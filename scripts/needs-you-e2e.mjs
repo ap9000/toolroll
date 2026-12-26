@@ -71,6 +71,8 @@ await w.check("Answer and approve the same Needs you cards on two devices", [], 
     fixture.close();
   }
   let version;
+  const draft = "Check the monthly statement totals against the daily balances.";
+  const composer = on => on.getByLabel("Plan, ask, build", { exact: true });
   for (const on of screens) {
     await on.goto(link);
     await card(on).locator("[data-home-confirm]").click();
@@ -86,27 +88,50 @@ await w.check("Answer and approve the same Needs you cards on two devices", [], 
     assert.equal(displayed, version);
     await approve.scrollIntoViewIfNeeded();
     await shot(on, "plan");
+    await composer(on).fill(draft);
     await approve.click();
     await on.getByLabel("Your password", { exact: true }).waitFor();
     await shot(on, "confirm");
   }
-  const confirm = async on => {
+  const confirm = async (on, password = w.passwords[who]) => {
     const field = on.getByLabel("Your password", { exact: true });
-    await field.fill(w.passwords[who]);
+    await field.fill(password);
     await field.press("Enter");
   };
-  await confirm(page);
+  await confirm(phone, "incorrect");
+  await card(phone).locator('[data-home-said="refused"]', { hasText: /password/i }).waitFor();
+  assert.equal(new URL(phone.url()).searchParams.get("confirm"), "plan");
+  const retry = card(phone).locator('[data-home-ready] [data-approval-mode="password"]');
+  await retry.waitFor();
+  await shot(phone, "refused");
+  await retry.click();
+  assert.equal(await phone.getByLabel("Your password", { exact: true }).inputValue(), "");
+
+  // Both devices must mint before either writes. Hold the phone POST until the desktop wins.
+  const action = base + "/t/" + id + "/approve";
+  const release = Promise.withResolvers();
+  await phone.route(action, async route => { await release.promise; await route.continue(); }, { times: 1 });
+  const sent = phone.waitForRequest(action);
+  const duplicate = phone.waitForResponse(action);
+  try {
+    await confirm(phone);
+    await sent;
+    const first = page.waitForResponse(action);
+    await confirm(page);
+    assert.equal((await first).status(), 200);
+  } finally { release.resolve(); }
+  assert.equal((await duplicate).status(), 409);
   const returned = async (on, words) => {
-    await on.locator('html[data-live] [data-work-said]', { hasText: words }).waitFor();
+    await on.locator('html[data-live] [data-work-said]', { hasText: words }).filter({ hasText: /daily balance/i }).waitFor();
     const params = new URL(on.url()).searchParams;
     assert.equal(params.get("view"), "needs-you");
     assert.ok(!params.has("confirm") && !params.has("planVersion"));
     assert.equal(await on.locator('input[type="password"]').count(), 0);
+    assert.equal(await composer(on).inputValue(), draft);
     await card(on).locator("[data-home-approval]").waitFor({ state: "detached" });
   };
   await returned(page, "Approved");
   await page.getByText("Approval version " + version.slice(0, 12)).waitFor();
-  await confirm(phone);
   await returned(phone, /already approved/i);
   await shot(phone, "already-approved");
 
@@ -120,6 +145,34 @@ await w.check("Answer and approve the same Needs you cards on two devices", [], 
   for (const on of screens) {
     // The worker's new question arrives without a manual refresh after the password document.
     await card(on).locator('input[value="omit"]').waitFor({ state: "attached" });
+  }
+
+  // The reply is lost after switching cards. The old task was cancelled, the new question has a draft.
+  const other = "statement-export";
+  cli(["task", "add", "Export statement dates", "--id", other, "--repo", repo, ...auth]);
+  cli(["task", "scope", other, "--goal", "Include the date on exported statements.", "--acceptance", "Each statement includes its date|check", ...auth]);
+  await phone.goto(home + "&task=" + other + "&confirm=plan");
+  await phone.locator(`[data-card="${other}"] [data-home-ready] [data-approval-mode="password"]`).click();
+  const pending = base + "/t/" + other + "/approve";
+  const drop = Promise.withResolvers();
+  await phone.route(pending, async route => { await drop.promise; await route.abort(); }, { times: 1 });
+  const posting = phone.waitForRequest(pending);
+  const note = "Keep the zero in exports too.";
+  try {
+    await confirm(phone);
+    await posting;
+    await phone.keyboard.press("Escape");
+    await phone.getByRole("button", { name: /^(Next|Previous) card$/, disabled: false }).click();
+    await card(phone).getByLabel("Add a note").fill(note);
+    const tasks = openStore(w.db);
+    try { assert.ok(tasks.cancelTask(other, new Date(), "No export needed").ok); }
+    finally { tasks.close(); }
+  } finally { drop.resolve(); }
+  await phone.locator("html[data-live] [data-work-said]", { hasText: /Export statement dates.*no longer waits/i }).waitFor();
+  assert.equal(new URL(phone.url()).searchParams.get("task"), id);
+  assert.equal(await card(phone).getByLabel("Add a note").inputValue(), note);
+  await shot(phone, "other-card");
+  for (const on of screens) {
     // Leave both reads still while the other device answers.
     await on.goto(link + "&confirm=plan");
     const panel = card(on);
@@ -129,7 +182,7 @@ await w.check("Answer and approve the same Needs you cards on two devices", [], 
     await panel.getByRole("checkbox", { name: /can’t be undone/ }).check();
     assert.equal(await send.isEnabled(), true);
     await panel.locator('input[value="zero"]').check();
-    await panel.getByLabel("Add a note").fill(on === phone ? "Keep the zero in exports too." : "Keep the statement date.");
+    await panel.getByLabel("Add a note").fill(on === phone ? note : "Keep the statement date.");
     await send.scrollIntoViewIfNeeded();
     await shot(on, "reply");
   }
@@ -145,7 +198,7 @@ await w.check("Answer and approve the same Needs you cards on two devices", [], 
     }
     assert.equal(new URL(on.url()).pathname, "/");
   }
-  assert.equal(rows(`SELECT note FROM decision WHERE id=${ask.id}`)[0].note, "Keep the zero in exports too.");
+  assert.equal(rows(`SELECT note FROM decision WHERE id=${ask.id}`)[0].note, note);
   await until("the checked result", () => rows(`SELECT r.id FROM run r JOIN task_ref t ON t.id=r.task_ref
     WHERE t.external_id='${id}' AND r.id>${ask.run} AND r.outcome='built'`)[0]);
   for (const on of screens) {

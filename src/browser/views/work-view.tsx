@@ -163,7 +163,7 @@ function Question({ item, onDone, onSettled }: { item: Item; onSettled: (title: 
   const question = row.question!;
   const csrf = useContext(FormToken);
   const [answers, setAnswers] = useContext(QuestionState)!;
-  const key = JSON.stringify([csrf, row.id, question]);
+  const key = JSON.stringify([draftSession(csrf), row.id, question]);
   const { choice, busy, error, note = "" } = answers[key] ?? { choice: "", busy: false, error: null };
   const [confirmed, confirm] = useState("");
   const irreversible = question.options.some(one => one.id === choice && "reversible" in one && one.reversible !== true);
@@ -331,6 +331,10 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
   const csrf = useContext(FormToken);
   const [drafts] = useState(() => new Map<string, string>());
   const questions = useState<Answers>({});
+  const [query, search] = useState("");
+  // A late approval can reload after the person has already typed on another card.
+  const typed = useRef({ answers: questions[0], query });
+  typed.current = { answers: questions[0], query };
   const phone = useMedia("(max-width: 760px)");
   const oneColumn = useMedia(WORK_ONE_COLUMN);
   const menu = useKMenu();
@@ -343,10 +347,13 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
     const { homeApproval, ...state } = window.history.state ?? {};
     if (!homeApproval) return;
     window.history.replaceState(state, "");
-    if (homeApproval.session === draftSession(csrf)) setSaid(homeApproval.receipt);
+    if (homeApproval.session !== draftSession(csrf)) return;
+    setSaid(homeApproval.receipt);
+    search(homeApproval.query ?? "");
+    questions[1](homeApproval.notes ?? {});
+    for (const [key, note] of homeApproval.drafts ?? []) drafts.set(key, note);
   }, []);
   const [dismissErrors, setDismissErrors] = useState<Record<number, string>>({});
-  const [query, search] = useState("");
   const [ask, filter] = useState<BrowserHomeAsk | null>(null);
   const [snoozed, snooze] = useState(new Set<string>());
   const [batch, setBatch] = useState<{ items: Item[]; kind: BatchItem["kind"]; trigger: HTMLElement } | null>(null);
@@ -467,22 +474,29 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
     setSaid(receipt);
     // A late reply can belong to a previous question or run on this very same task.
     const handled = items[at];
-    if (handled && !stillListed(latestSections.current, handled)) { nudge(); return; }
-    setDeparting(handled ?? null);
-    if (selectedNow.current === id || selectedNow.current === null || shownId === id && selectedNow.current === selected) {
+    const reload = workspace?.sensitive && handled?.home?.ask === "approve";
+    const replaced = handled && !stillListed(latestSections.current, handled);
+    if (replaced && !reload) { nudge(); return; }
+    if (!replaced && (selectedNow.current === id || selectedNow.current === null || shownId === id && selectedNow.current === selected)) {
       setSelected(next?.id ?? null);
       keepSelection(next?.id ?? null);
       if (drawer) setOpen(false);
     }
-    // Never reconnect the password document. Carry only the displayed outcome across a full load.
-    if (workspace?.sensitive && handled?.home?.ask === "approve") {
+    // Carry the receipt and unsent text only. Never restore a choice, confirmation or password.
+    if (reload) {
       const url = new URL(window.location.href);
       url.searchParams.delete("confirm");
       url.searchParams.delete("planVersion");
-      window.history.replaceState({ ...window.history.state, homeApproval: { session: draftSession(csrf), receipt } }, "", url);
+      const notes: Answers = {};
+      for (const [key, { note }] of Object.entries(typed.current.answers)) {
+        if (note) notes[key] = { note, choice: "", busy: false, error: null };
+      }
+      const homeApproval = { session: draftSession(csrf), receipt, drafts, notes, query: typed.current.query };
+      window.history.replaceState({ ...window.history.state, homeApproval }, "", url);
       window.location.reload();
       return;
     }
+    setDeparting(handled ?? null);
     // Work re-reads only once the row has gone: a read that landed first would clear `gone` and the row would then stay
     // hidden even where the task still waits on the person for something else.
     window.setTimeout(() => {
@@ -1223,7 +1237,7 @@ function ResultDecision({ item, href, workspace, again, onDone, onSettled }: { i
   const [said, setSaid] = useState<{ tone: "refused" | "words"; text: string } | null>(null);
   const [changed, setChanged] = useState(false);
   const drafts = useContext(FeedbackDrafts);
-  const draftKey = JSON.stringify([csrf, workspace.user, snapshot?.taskId, snapshot?.run, snapshot?.revision, snapshot?.sendBack?.source]);
+  const draftKey = JSON.stringify([draftSession(csrf), workspace.user, snapshot?.taskId, snapshot?.run, snapshot?.revision, snapshot?.sendBack?.source]);
   const [note, setNote] = useState(() => drafts?.get(draftKey) ?? "");
   useLayoutEffect(() => setNote(drafts?.get(draftKey) ?? ""), [draftKey, drafts]);
   // A press still on its way, or whose answer was lost: kept for this task outside the panel (pendingActs), so leaving and
