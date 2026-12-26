@@ -142,7 +142,7 @@ function checkedCommandOf(text: string): { command: string | null; exitCode: num
     const exit = /^\(exit (-?\d+)\)$/m.exec(text)?.[1];
     return { command: /^\$ (.+)$/m.exec(text)?.[1] ?? null, exitCode: exit === undefined ? null : Number(exit) };
   }
-  const step = steps.find(one => !/^checkout$|approved project setup/i.test(one[1] ?? "")) ?? steps.findLast(one => Number(one[3]) !== 0);
+  const step = steps.find(one => !/^checkout$|approved project setup/i.test(one[1] ?? "")) ?? [...steps].reverse().find(one => Number(one[3]) !== 0);
   return { command: step?.[2] ?? null, exitCode: step === undefined ? null : Number(step[3]) };
 }
 
