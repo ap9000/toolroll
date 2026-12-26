@@ -155,6 +155,11 @@ keeps refresh tokens and gives runs short-lived access. In API-key mode
 the agent’s own key is visible to its shell. Default subscription mode
 supplies no provider API key.
 
+A secret card can use 1Password on this computer. Toolroll keeps a sealed
+reference by its ids and reads the value again at each use. Item names go only
+to the person answering the card. An agent asking again never opens a 1Password
+prompt. A service account token goes only to `op`.
+
 - **Keychain.** Build agents and Claude reviewers can reach keychain services
   for sign-in. Any item open to every program may be read. Other items keep
   their app restrictions or prompts. Setup, checks, flows and tool servers

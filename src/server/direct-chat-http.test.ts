@@ -4,15 +4,17 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSyn
 import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Worker } from "node:worker_threads";
-import { afterEach, describe, expect, test } from "vitest";
-import { directChatDetailSchema, directChatStartedSchema, directChatsListSchema } from "../contracts/engine-api.js";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { fakeOp, idOf, VAULT } from "../../test/fake-op.mjs";
+import { parkSecret } from "../agent-thread/secret-request.js";
+import { directChatDetailSchema, directChatSecretChoicesSchema, directChatStartedSchema, directChatsListSchema } from "../contracts/engine-api.js";
 import { createDemoSandbox } from "../demo.js";
 import type { CustodyIO, ProcessWitness, ProcRow, SignalResult } from "../agent-thread/custody.js";
 import { declareNewInstallSolo } from "../install-mode.js";
 import { addApprover } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
 import { commitsSoFar } from "../sqlite-telemetry.js";
-import { openStore, type Store } from "../store.js";
+import { openStore, recordDirectChatTools, type Store } from "../store.js";
 import { launchOf } from "../acp-attest.js";
 import { register } from "../runner.js";
 
@@ -400,6 +402,58 @@ describe("Direct Chat HTTP + SSE routes", () => {
     const res = await fetch(`${base}/engine/direct-chats`, { headers: { cookie } });
     expect(res.status).toBe(403);
     expect(await res.json()).toMatchObject({ available: false });
+  });
+
+  test("1Password answers only the signed-in owner's own page for their open card, and stops when that page closes", async () => {
+    const world = await openDirectChatWorld();
+    worlds.push(world);
+    const bin = join(world.root, "op-bin"), value = "sentinel-value", id = `${VAULT}/${idOf("payments")}`;
+    mkdirSync(bin);
+    const op = fakeOp(bin, { value, items: [{ id: idOf("payments"), title: "Payments provider" }], fields: [{ id: "credential", type: "CONCEALED", label: "credential" }] });
+    vi.stubEnv("TOOLROLL_PATH_AS_GIVEN", "1");
+    vi.stubEnv("PATH", `${bin}:${process.env["PATH"]}`);
+    try {
+      const started = JSON.parse((await world.post("/engine/direct-chats", { project: "payments-api", prompt: "Check payments", provider: "claude", request: "d".repeat(32) })).body) as { threadId: string; turnId: string };
+      const scope = { turnId: started.turnId, threadId: started.threadId, person: "alex", repo: world.repo, agent: "claude" };
+      recordDirectChatTools(world.store, scope, '{"tools":[]}', new Date());
+      parkSecret(world.store, scope, { name: "PAYMENTS_KEY", label: "Payments key" }, new Date());
+      const at = new Date().toISOString();
+      world.store.handle.prepare("UPDATE direct_chat_turn SET status='completed', finished_at=? WHERE id=?").run(at, started.turnId);
+      world.store.handle.prepare("INSERT INTO direct_chat_custody (turn_id,settled_at) VALUES (?,?) ON CONFLICT (turn_id) DO UPDATE SET settled_at=excluded.settled_at").run(started.turnId, at);
+      const page = `/engine/direct-chats/${started.threadId}`, path = `${page}/secret-choices`;
+      const detail = directChatDetailSchema.parse(JSON.parse((await world.send(page, "GET", { cookie: world.cookie })).body));
+      const card = detail.turns[0]!.secretCard!;
+      expect(card.onePassword).toBe("Approve in 1Password on this computer");
+      const form = { turn: started.turnId, secretCard: card.id };
+      const answer = { ...form, secretRef: `${id}/credential`, destination: "1password" };
+      const encoded = new URLSearchParams({ csrf: world.csrf, ...form }).toString(), type = { "content-type": "application/x-www-form-urlencoded" };
+      const refusals = [
+        world.send(`${path}?${encoded}`, "GET", { cookie: world.cookie }),
+        world.send(path, "POST", { ...type, authorization: `Bearer ${world.token}` }, encoded),
+        world.send(path, "POST", { ...type, origin: world.origin }, encoded),
+        world.post(path, { ...form, csrf: "0".repeat(64) }),
+        world.post(path, form, { origin: "http://127.0.0.1:1", "sec-fetch-site": "cross-site" }),
+        world.post(path, form, { "x-forwarded-for": "100.64.0.1" }),
+        world.post(`${path}?turn=${started.turnId}`, form),
+        world.post(`${page}/messages?turn=${started.turnId}`, answer),
+        world.post(`${page}/messages`, { secretRef: answer.secretRef, prompt: "Read it", request: "e".repeat(32) }),
+      ];
+      for (const [index, refused] of (await Promise.all(refusals)).entries()) {
+        expect(refused.status, String(index)).not.toBe(200);
+        expect(refused.body, String(index)).not.toContain("Payments provider");
+      }
+      expect(op.calls()).toEqual([]);
+      const listed = await world.post(path, form);
+      expect(listed.headers["cache-control"]).toContain("no-store");
+      expect(directChatSecretChoicesSchema.parse(JSON.parse(listed.body))).toEqual({ ok: true, choices: [{ id, name: "Payments provider", vault: "Shop" }] });
+      expect(JSON.parse((await world.post(path, { ...form, secretRef: id })).body)).toEqual({ ok: true, choices: [{ id: answer.secretRef, name: "credential" }] });
+      op.mode("hang");
+      const gone = new AbortController(), closed = fetch(world.origin + path, { method: "POST", signal: gone.signal, headers: { ...type, cookie: world.cookie, origin: world.origin, "sec-fetch-site": "same-origin" }, body: encoded }).catch(() => "closed");
+      await vi.waitFor(() => expect(() => process.kill(op.pid(), 0)).not.toThrow());
+      gone.abort();
+      expect(await closed).toBe("closed");
+      await vi.waitFor(() => expect(() => process.kill(op.pid(), 0)).toThrow());
+    } finally { vi.unstubAllEnvs(); }
   });
 
   test("end-to-end loopback lifecycle: start, list, detail, SSE room, stop, switch model, follow-up, delete", async () => {

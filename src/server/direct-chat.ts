@@ -1,4 +1,4 @@
-import { answerSecret, localItemFor, secretFallback, secretView } from "../agent-thread/secret-answer.js";
+import { answerSecret, localItemFor, secretChoices, secretFallback, secretView } from "../agent-thread/secret-answer.js";
 import { changeTurbo, decideStep, guardrails, stepHistory } from "../turbo.js";
 import { CONSOLE_FORMS, readForm } from "../contracts/console-api.js";
 import { randomBytes } from "node:crypto";
@@ -29,7 +29,7 @@ import { projectName, rowVisible } from "../project.js";
 import { inRehearsal } from "../rehearsal.js";
 import type { HandlerContext } from "./handler-context.js";
 import { handlersOf } from "./handler-registry.js";
-import { redirect, respond } from "./http.js";
+import { redirect, respond, whileOpen } from "./http.js";
 import { rereadBrowser } from "./live.js";
 import type { ServerRuntime } from "./runtime.js";
 import { sessionWithinLifetime, type Who } from "./session.js";
@@ -38,6 +38,7 @@ const THREAD_PATH = /^\/engine\/direct-chats\/([a-f0-9]{32})(?:\/(messages|stop|
 const DIRECT_CHAT_HANDOFF_PATH = /^\/(?:api|engine)\/direct-chats\/([a-f0-9]{32})\/handoff$/;
 const DIRECT_CHAT_REWIND_PATH = /^\/(?:api|engine)\/direct-chats\/([a-f0-9]{32})\/(rewind|fork)$/;
 const ARTIFACT_PATH = /^\/engine\/direct-chats\/([a-f0-9]{32})\/artifacts\/([a-f0-9]{32})$/;
+const CHOICES_PATH = /^\/engine\/direct-chats\/([a-f0-9]{32})\/secret-choices$/;
 const PAGE_PATH = /^\/direct-chats\/([a-f0-9]{32})(?:\/(ship-review|ship|reply))?$/;
 const HEX32 = /^[0-9a-f]{32}$/;
 const STATUS_WORDS: Record<string, string> = { completed: "Finished", failed: "Failed", interrupted: "Stopped", stopped: "Stopped", running: "Working", queued: "Waiting" };
@@ -335,14 +336,30 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     return checked(ctx, 200, "directChatStarted", { ok: true, threadId: res.thread.id, turnId: res.turn.id, room: `direct-chat:${res.thread.id}`, ...(res.slashCommand ? { slashCommand: res.slashCommand } : {}) } satisfies DirectChatStarted);
   }
 
+  /** A card is answered from this console's own page or app, never by a link or another site. */
+  function fromCard(ctx: HandlerContext): boolean {
+    const origin = runtime.consoleOrigin(ctx.request.headers.host);
+    return !!origin && ctx.request.headers.origin === origin && !ctx.url.search && ctx.request.method === "POST";
+  }
+  const cardOf = (ctx: HandlerContext, a: { who: CookieWho; threadId: string; thread: DirectChatThreadRow }) => ({
+    thread: a.thread, turn: ctx.posted.get("turn") ?? "", clock: runtime.clock,
+    allowed: makeStillAllowed(ctx, a.who, "direct-chat-send", { threadId: a.threadId }),
+  });
+  /** `work`, told when the person's request goes away. */
+  async function choices(ctx: HandlerContext): Promise<void> {
+    const a = admitJsonThread(ctx, "direct-chat-send", "directChatSecretChoices", { pattern: CHOICES_PATH });
+    if (!a) return;
+    if (!fromCard(ctx)) return checked(ctx, 400, "directChatSecretChoices", { ok: false, error: "Use the card in this chat." });
+    const result = await whileOpen(ctx.response, signal => secretChoices({ store, root: stateRoot, ...cardOf(ctx, a), signal }, ctx.posted));
+    return checked(ctx, result.ok ? 200 : 409, "directChatSecretChoices", result);
+  }
+
   async function send(ctx: HandlerContext): Promise<void> {
     const a = admitJsonThread(ctx, "direct-chat-send", "directChatStarted");
     if (!a) return;
-    if (ctx.posted.has("secretCard") || ctx.posted.has("secretValue")) {
-      const origin = runtime.consoleOrigin(ctx.request.headers.host);
-      if (!origin || ctx.request.headers.origin !== origin || ctx.url.search || ctx.request.method !== "POST") return checked(ctx, 400, "directChatStarted", { ok: false, error: "Use the card in this chat." });
-      const result = await answerSecret({ store, host, thread: a.thread, turn: ctx.posted.get("turn") ?? "", clock: runtime.clock,
-        allowed: makeStillAllowed(ctx, a.who, "direct-chat-send", { threadId: a.threadId }) }, ctx.posted);
+    if (["secretCard", "secretValue", "secretRef"].some(field => ctx.posted.has(field))) {
+      if (!fromCard(ctx)) return checked(ctx, 400, "directChatStarted", { ok: false, error: "Use the card in this chat." });
+      const result = await whileOpen(ctx.response, signal => answerSecret({ store, host, ...cardOf(ctx, a), signal }, ctx.posted));
       return result.ok ? checked(ctx, 200, "directChatStarted", { ...result, threadId: a.threadId, room: "direct-chat:" + a.threadId })
         : checked(ctx, 409, "directChatStarted", result);
     }
@@ -786,7 +803,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
       "direct-chat.page-ship": pageShip, "direct-chat.page-ship-review-again": pageShipReviewAgain, "direct-chat.page-ship-done": pageShipDone,
       "direct-chat.page-reply": pageReply, "direct-chat.list": list, "direct-chat.detail": detail, "direct-chat.start": start,
       "direct-chat.steps": steps, "direct-chat.step": ctx => turboMutation(ctx), "direct-chat.turbo": ctx => turboMutation(ctx),
-      "direct-chat.send": send, "direct-chat.stop": stop, "direct-chat.model": switchModel, "direct-chat.delete": remove,
+      "direct-chat.send": send, "direct-chat.secret-choices": choices, "direct-chat.stop": stop, "direct-chat.model": switchModel, "direct-chat.delete": remove,
       "direct-chat.artifact": artifact, "direct-chat.attach": attach, "direct-chat.apply-main": applyMain,
       "direct-chat.repair": repair, "direct-chat.ship-preview": shipPreview, "direct-chat.ship": ship, "direct-chat.ship-cancel": shipCancel,
       "api.direct-chats.handoff": ctx => handoff(ctx), "engine.direct-chats.handoff": ctx => handoff(ctx),
