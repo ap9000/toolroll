@@ -515,8 +515,8 @@ final class CompanionJourneyUITests: JourneyCase {
         tap(action)
     }
 
-    private func startExportChat() {
-        launchLocked()
+    private func startExportChat(systemSheet: Bool = false) {
+        launchLocked(systemSheet ? ["--soft-passkey-sheet"] : [])
         openLeadTab()
         sendDirectJourney("Ask Codex to check exports.")
         reveal("Start a chat with Codex", timeout: 45)
@@ -524,25 +524,53 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("Explain any rounding differences.")
         shot("46-direct-card")
         tap("Start chat")
+        if systemSheet { answerPasskeySheet() }
         waitFor("I checked the rows.", timeout: 30)
     }
 
+    /// iOS's own alert, standing in for the passkey sheet: it leaves the app inactive, and the passkey answers as it goes.
+    private func answerPasskeySheet() {
+        let answer = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Cancel"]
+        XCTAssertTrue(answer.waitForExistence(timeout: 20))
+        answer.tap()
+    }
+
+    /// The typed value survives the passkey sheet, which leaves the app inactive, and never survives leaving the app.
     func testDirectSecretCard() throws {
-        startExportChat()
+        startExportChat(systemSheet: true)
         app.navigationBars.buttons.element(boundBy: 0).tap()
         sendDirectJourney("How is the export check going? Check payments too.")
-        waitFor("Codex is finished")
-        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Check the export totals")).firstMatch.tap()
-        let field = app.secureTextFields["Payments key"]
+        waitFor("Codex finished")
+        // Threads kept this conversation open. A row in the Lead chat moves as messages arrive.
+        app.tabBars.buttons["Threads"].tap()
+        let field = app.secureTextFields["Payments key"], save = button("Save securely")
         XCTAssertTrue(field.waitForExistence(timeout: 20))
-        XCTAssertFalse(button("Save securely").isEnabled)
+        XCTAssertTrue(field.wait(for: \.isEnabled, toEqual: true, timeout: 20))
+        XCTAssertFalse(save.isEnabled)
         XCTAssertFalse(element(containing: "Open this chat on the web").exists)
-        shot("synthetic-secret-request")
-        tap("Not now")
-        waitFor("PAYMENTS_KEY · Declined")
-        XCTAssertFalse(field.exists)
+        workflowShots("synthetic-secret-request")
+
+        field.tap()
+        field.typeText(UUID().uuidString)
+        XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        // Leaving wipes the field, and locks approvals on the Mac.
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(field.waitForExistence(timeout: 20))
+        XCTAssertTrue(field.wait(for: \.isEnabled, toEqual: true, timeout: 20))
+        XCTAssertFalse(save.isEnabled, "what was typed is gone after leaving the app")
+
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Destination'")).firstMatch.tap()
+        tap("This run only")
+        field.tap()
+        field.typeText(UUID().uuidString)
+        XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        save.tap()
+        answerPasskeySheet()
+        waitFor("PAYMENTS_KEY · This run only", timeout: 30)
         waitFor("Checking refunds now.")
-        shot("synthetic-secret-receipt")
+        XCTAssertFalse(field.exists)
+        workflowShots("synthetic-secret-receipt")
     }
 
     func test11dDirectChat() throws {
