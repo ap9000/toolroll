@@ -88,6 +88,9 @@ export const FLOW_KIND_WORDS: Record<FlowStageKind, { label: string; about: stri
   done: { label: "Done", about: "The end of the flow." },
 };
 
+/** The same words for a person setting up a workflow: its zones are steps. */
+export const stepWords = (words: string) => words.replace(/\bflow\b/g, "workflow").replace(/\bzone(?=s?\b)/g, "step").replace(/\bZone(?=s?\b)/g, "Step");
+
 export const LANGUAGE_WORDS: Record<ScriptLanguage, string> = { shell: "Shell", python: "Python", node: "Node" };
 
 /** The default for "sure enough to act alone". */
@@ -365,18 +368,6 @@ export function validateFlowDefinition(input: unknown, options: { stored?: boole
   const read = readFlowDefinition(input, options);
   if (!read.ok) throw new FlowContractError(read.issues.map(one => one.line));
   return read.value;
-}
-
-/** A drawing's refusal as the canvas shows it: each line as it is, after the name of the zone it is about, so a person
- * finds it on the canvas (`Build · stages[1].instructions: required`). */
-export function withZoneNames(lines: readonly string[], input: unknown): string {
-  const stages = isRecord(input) && Array.isArray(input["stages"]) ? input["stages"] : [];
-  return lines.map(line => {
-    const index = /^stages\[(\d+)\]/.exec(line)?.[1];
-    const stage = index === undefined ? undefined : stages[Number(index)];
-    const title = isRecord(stage) && typeof stage["title"] === "string" && stage["title"].trim() !== "" ? stage["title"].trim() : null;
-    return title === null ? line : `${title} · ${line}`;
-  }).join("\n");
 }
 
 /** The instructions 0.9.26 and earlier read from a saved zone: they re-check this length on every read, and a flow with a

@@ -326,14 +326,14 @@ describe("c3: another project, and Send me the result", () => {
         return { status: response.status, body: await response.json() as { ok: boolean; said: string } };
       };
       // sam may edit this flow, but can't point its build at a project they can't file in, even though its owner can.
-      expect(await save("sam", sam.token, elsewhere)).toEqual({ status: 400, body: { ok: false, said: "Zone Build the docs: you can't file work in that project, so you can't point a build there." } });
+      expect(await save("sam", sam.token, elsewhere)).toEqual({ status: 400, body: { ok: false, step: "build", path: "repo", said: "Step Build the docs: you can't file work in that project, so you can't point a build there." } });
       expect(flowDefinitionOf(store.getFlow(flow)!)!.stages[0]).not.toHaveProperty("repo");
       expect(await save("alex", alexToken, elsewhere)).toMatchObject({ status: 200, body: { ok: true } });
       expect(flowDefinitionOf(store.getFlow(flow)!)!.stages[0]).toMatchObject({ repo: BETA });
       // A {{stage.…}} a save adds must be one its zone hands on, named by its path; one the saved flow already had stays.
       const asking = (ask: string) => ({ ...here, stages: here.stages.map((one, index) => index === 0 ? { ...one, instructions: ask } : one) });
       expect(await save("alex", alexToken, asking("Write the docs. Notes: {{stage.build.items}}"))).toEqual({ status: 400, body: { ok: false,
-        said: "Build the docs · stages[0].instructions: stage.build.items is not available (Build the docs hands on {{stage.build}})" } });
+        step: "build", path: "instructions", said: "Build the docs · What the agent should do: stage.build.items is not available (Build the docs hands on {{stage.build}})" } });
       store.saveFlow(flow, { name: "Docs", definitionJson: JSON.stringify(asking("Write the docs. Notes: {{stage.build.items}}")), sawRevision: store.getFlow(flow)!.revision, by: "alex" }, now);
       expect(await save("alex", alexToken, asking("Write the docs, briefly. Notes: {{stage.build.items}}"))).toMatchObject({ status: 200, body: { ok: true } });
     } finally {

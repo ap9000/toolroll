@@ -107,6 +107,8 @@ export default function WorkflowPicker({ trigger, project, proposal, close, chan
   const start = () => read<WorkflowResult>("", result => { finish(result); changed?.(); },
     { step: "confirm", workflow: JSON.stringify(target()), digest: review!.digest, nonce: review!.nonce });
   const useRow = (item: WorkflowRow) => {
+    // A template opens on its steps, ready to change. Its name is one field there.
+    if (item.template && item.href && list?.canAct) return window.location.assign(item.href);
     const values = item.questions.map((_, i) => item.defaults[i] ?? "");
     pick(item); edit(values); fail("");
     if (list?.canAct && !item.questions.length) void preview(item, values);

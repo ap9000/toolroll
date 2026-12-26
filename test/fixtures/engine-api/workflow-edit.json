@@ -1,0 +1,1280 @@
+{
+  "id": "t-coding",
+  "project": "d526d190265be65f382a8dc59736e7ebadfc6e22f361682ed5a1e5f9fdc64e2b",
+  "projectName": "Shop",
+  "revision": 1,
+  "template": true,
+  "name": "Coding workflow",
+  "owner": "sam",
+  "owners": [
+    {
+      "value": "sam",
+      "label": "sam"
+    }
+  ],
+  "starts": "When you start it",
+  "button": "Create workflow",
+  "readOnly": null,
+  "start": "inbox",
+  "stages": [
+    {
+      "id": "inbox",
+      "title": "Inbox",
+      "kind": "inbox",
+      "zone": {
+        "x": 0,
+        "y": 0,
+        "w": 260,
+        "h": 300,
+        "color": "slate"
+      },
+      "instructions": null,
+      "planning": null,
+      "approver": null,
+      "message": null,
+      "close": null,
+      "script": null,
+      "sort": null,
+      "next": "triage",
+      "onFail": null
+    },
+    {
+      "id": "triage",
+      "title": "Triage",
+      "kind": "report",
+      "zone": {
+        "x": 300,
+        "y": 0,
+        "w": 260,
+        "h": 300,
+        "color": "violet"
+      },
+      "instructions": "Investigate this request in the repository and write a short triage: what is being asked, where in the code it lands, the risks, and a rough size.\n\nRequest: {{card.title}}\n{{card.description}}",
+      "planning": null,
+      "approver": null,
+      "message": null,
+      "close": null,
+      "script": null,
+      "sort": null,
+      "next": "go-ahead",
+      "onFail": null
+    },
+    {
+      "id": "go-ahead",
+      "title": "Go ahead?",
+      "kind": "approval",
+      "zone": {
+        "x": 600,
+        "y": 0,
+        "w": 260,
+        "h": 300,
+        "color": "amber"
+      },
+      "instructions": null,
+      "planning": null,
+      "approver": null,
+      "message": null,
+      "close": null,
+      "script": null,
+      "sort": null,
+      "next": "build",
+      "onFail": "inbox",
+      "toOwner": true
+    },
+    {
+      "id": "build",
+      "title": "Build",
+      "kind": "task",
+      "zone": {
+        "x": 900,
+        "y": 0,
+        "w": 260,
+        "h": 300,
+        "color": "blue"
+      },
+      "instructions": "{{card.title}}\n\n{{card.description}}\n\nTriage notes:\n{{stage.triage}}\n\nRequested changes (if any): {{note}}",
+      "planning": "auto",
+      "approver": null,
+      "message": null,
+      "close": null,
+      "script": null,
+      "sort": null,
+      "next": "review",
+      "onFail": null
+    },
+    {
+      "id": "review",
+      "title": "Review",
+      "kind": "approval",
+      "zone": {
+        "x": 900,
+        "y": 380,
+        "w": 260,
+        "h": 300,
+        "color": "amber"
+      },
+      "instructions": null,
+      "planning": null,
+      "approver": null,
+      "message": null,
+      "close": null,
+      "script": null,
+      "sort": null,
+      "next": "announce",
+      "onFail": "build",
+      "toOwner": true
+    },
+    {
+      "id": "announce",
+      "title": "Tell the team",
+      "kind": "notify",
+      "zone": {
+        "x": 600,
+        "y": 380,
+        "w": 260,
+        "h": 220,
+        "color": "green"
+      },
+      "instructions": null,
+      "planning": null,
+      "approver": null,
+      "message": "Shipped: {{card.title}}",
+      "close": null,
+      "script": null,
+      "sort": null,
+      "next": "done",
+      "onFail": null
+    },
+    {
+      "id": "done",
+      "title": "Done",
+      "kind": "done",
+      "zone": {
+        "x": 300,
+        "y": 380,
+        "w": 260,
+        "h": 220,
+        "color": "green"
+      },
+      "instructions": null,
+      "planning": null,
+      "approver": null,
+      "message": null,
+      "close": null,
+      "script": null,
+      "sort": null,
+      "next": null,
+      "onFail": null
+    }
+  ],
+  "groups": [
+    {
+      "id": "agents",
+      "label": "Agents"
+    },
+    {
+      "id": "people",
+      "label": "People"
+    },
+    {
+      "id": "decide",
+      "label": "Decide and wait"
+    },
+    {
+      "id": "connect",
+      "label": "Connect"
+    }
+  ],
+  "kinds": [
+    {
+      "kind": "task",
+      "label": "Build",
+      "about": "An agent does the work as a task, with the usual approvals and checks.",
+      "symbol": "hammer",
+      "group": "agents",
+      "defaults": {
+        "instructions": "{{card.title}}\n\n{{card.description}}",
+        "planning": "auto"
+      },
+      "fields": [
+        {
+          "path": "instructions",
+          "label": "What the agent should do",
+          "input": "longText",
+          "max": 8000,
+          "hint": "Use {{card.title}}, {{card.description}}, {{note}} for the latest send-back note, or {{stage.<step id>}} for an earlier report."
+        },
+        {
+          "path": "planning",
+          "label": "Plan first?",
+          "input": "choice",
+          "options": [
+            {
+              "label": "Let Toolroll decide",
+              "set": {
+                "planning": "auto"
+              }
+            },
+            {
+              "label": "Always plan first",
+              "set": {
+                "planning": "required"
+              }
+            },
+            {
+              "label": "Build directly",
+              "set": {
+                "planning": "skip"
+              }
+            }
+          ]
+        },
+        {
+          "path": "next",
+          "label": "Then",
+          "input": "step",
+          "empty": "Wait here"
+        },
+        {
+          "path": "onFail",
+          "label": "If it fails",
+          "input": "step",
+          "empty": "Wait here"
+        },
+        {
+          "path": "limit",
+          "label": "Time limit",
+          "input": "limit"
+        }
+      ]
+    },
+    {
+      "kind": "report",
+      "label": "Research",
+      "about": "An agent investigates and writes a report. No code changes.",
+      "symbol": "magnifyingglass",
+      "group": "agents",
+      "defaults": {
+        "instructions": "{{card.title}}\n\n{{card.description}}"
+      },
+      "fields": [
+        {
+          "path": "instructions",
+          "label": "What the agent should do",
+          "input": "longText",
+          "max": 8000,
+          "hint": "Use {{card.title}}, {{card.description}}, {{note}} for the latest send-back note, or {{stage.<step id>}} for an earlier report."
+        },
+        {
+          "path": "next",
+          "label": "Then",
+          "input": "step",
+          "empty": "Wait here"
+        },
+        {
+          "path": "onFail",
+          "label": "If it fails",
+          "input": "step",
+          "empty": "Wait here"
+        },
+        {
+          "path": "limit",
+          "label": "Time limit",
+          "input": "limit"
+        }
+      ]
+    },
+    {
+      "kind": "draft",
+      "label": "Draft",
+      "about": "Claude writes a reply, summary or note from the card in seconds. Nothing is sent until a later step sends it.",
+      "symbol": "pencil",
+      "group": "agents",
+      "defaults": {
+        "instructions": "Write a short, friendly reply to the person who sent this card, in plain words."
+      },
+      "fields": [
+        {
+          "path": "instructions",
+          "label": "What Claude should write",
+          "input": "longText",
+          "max": 8000,
+          "hint": "Claude reads the card and what earlier steps said. Put a “Person decides” step next to read and edit it first."
+        },
+        {
+          "path": "next",
+          "label": "Then",
+          "input": "step",
+          "empty": "Wait here"
+        },
+        {
+          "path": "limit",
+          "label": "Time limit",
+          "input": "limit"
+        }
+      ]
+    },
+    {
+      "kind": "subagent",
+      "label": "Subagent handles it",
+      "about": "A subagent reads the card, decides where it goes within its rules, and writes what the next steps send. When its rules say to ask, it asks you first.",
+      "symbol": "person",
+      "group": "agents",
+      "needs": "Add a subagent in Settings first.",
+      "defaults": {
+        "subagent": null,
+        "instructions": "Read the card and decide what happens next."
+      },
+      "fields": [
+        {
+          "path": "subagent",
+          "label": "Subagent",
+          "input": "choice",
+          "options": []
+        },
+        {
+          "path": "instructions",
+          "label": "What to do here",
+          "input": "longText",
+          "max": 8000
+        },
+        {
+          "path": "routes",
+          "label": "Answers (optional)",
+          "input": "list",
+          "min": 0,
+          "max": 12,
+          "add": "Add an answer",
+          "item": [
+            {
+              "path": "answer",
+              "label": "Answer",
+              "input": "text",
+              "max": 40
+            },
+            {
+              "path": "to",
+              "label": "Goes to",
+              "input": "step"
+            }
+          ],
+          "hint": "It picks one, and writes what the next steps send. With none, it moves the card on to “Then”."
+        },
+        {
+          "path": "reply",
+          "label": "Answer whoever asked",
+          "input": "toggle",
+          "hint": "What it writes goes back to the person who added the card, in their chat app."
+        },
+        {
+          "path": "next",
+          "label": "Then",
+          "input": "step",
+          "empty": "Wait here"
+        },
+        {
+          "path": "onFail",
+          "label": "If it can't handle it",
+          "input": "step",
+          "empty": "Wait here"
+        },
+        {
+          "path": "limit",
+          "label": "Time limit",
+          "input": "limit"
+        }
+      ]
+    },
+    {
+      "kind": "approval",
+      "label": "Person decides",
+      "about": "Someone approves, or sends it back with a note.",
+      "symbol": "person.badge.checkmark",
+      "group": "people",
+      "defaults": {
+        "toOwner": true
+      },
+      "fields": [
+        {
+          "path": "approver",
+          "label": "Who decides",
+          "input": "choice",
+          "options": [
+            {
+              "label": "The workflow's owner, in their chat app",
+              "set": {
+                "approver": null,
+                "toOwner": true,
+                "subagent": null
+              }
+            },
+            {
+              "label": "Anyone who can approve",
+              "set": {
+                "approver": null,
+                "toOwner": false,
+                "subagent": null
+              }
+            },
+            {
+              "label": "sam",
+              "set": {
+                "approver": "sam",
+                "toOwner": false,
+                "subagent": null
+              }
+            }
+          ]
+        },
+        {
+          "path": "next",
+          "label": "Then",
+          "input": "step",
+          "empty": "Wait here"
+        },
+        {
+          "path": "onFail",
+          "label": "If sent back",
+          "input": "step",
+          "empty": "Can't be sent back"
+        },
+        {
+          "path": "limit",
+          "label": "Time limit",
+          "input": "limit"
+        }
+      ]
+    },
+    {
+      "kind": "choose",
+      "label": "Person chooses",
+      "about": "Sends the card's owner what was done with 2 to 4 buttons you name, in their chat apps and here. Each leads to a step or ignores the card; a reply instead goes where replies go, as the note.",
+      "symbol": "signpost.right",
+      "group": "people",
+      "defaults": {
+        "next": null,
+        "options": [
+          {
+            "label": "Looks good",
+            "to": "end"
+          },
+          {
+            "label": "Ignore",
+            "to": "end"
+          }
+        ]
+      },
+      "fields": [
+        {
+          "path": "options",
+          "label": "Buttons",
+          "input": "list",
+          "min": 2,
+          "max": 4,
+          "add": "Add a button",
+          "item": [
+            {
+              "path": "label",
+              "label": "Button",
+              "input": "text",
+              "max": 40
+            },
+            {
+              "path": "to",
+              "label": "Goes to",
+              "input": "step",
+              "empty": "Ignore the card"
+            }
+          ]
+        },
+        {
+          "path": "onFail",
+          "label": "If they reply",
+          "input": "step",
+          "empty": "Where the first option goes",
+          "hint": "Their reply is the note there ({{note}})."
+        },
+        {
+          "path": "limit",
+          "label": "Time limit",
+          "input": "limit"
+        }
+      ]
+    },
+    {
+      "kind": "send",
+      "label": "Send to me",
+      "about": "Sends the card's owner what the step before produced: its summary, links and any screenshots, in each chat app they use and on the card. Then moves on.",
+      "symbol": "paperplane",
+      "group": "people",
+      "defaults": {},
+      "fields": [
+        {
+          "path": "next",
+          "label": "Then",
+          "input": "step",
+          "empty": "Wait here"
+        },
+        {
+          "path": "limit",
+          "label": "Time limit",
+          "input": "limit"
+        }
+      ]
+    },
+    {
+      "kind": "sort",
+      "label": "Sort",
+      "about": "Jev reads the card in under a second and sends it where its answer leads. Cards it isn't sure about take the not-sure path.",
+      "symbol": "arrow.triangle.branch",
+      "group": "decide",
+      "needs": "Add an OpenRouter key in Settings first.",
+      "defaults": {
+        "next": null,
+        "sort": {
+          "question": "What kind of card is this?",
+          "answers": [
+            {
+              "answer": "Yes",
+              "means": "Yes",
+              "to": ""
+            },
+            {
+              "answer": "No",
+              "means": "No",
+              "to": ""
+            }
+          ],
+          "sureAt": 0.8,
+          "notes": []
+        }
+      },
+      "fields": [
+        {
+          "path": "sort.question",
+          "label": "Question",
+          "input": "text",
+          "max": 300
+        },
+        {
+          "path": "sort.answers",
+          "label": "Answers",
+          "input": "list",
+          "min": 2,
+          "max": 12,
+          "add": "Add an answer",
+          "item": [
+            {
+              "path": "answer",
+              "label": "Answer",
+              "input": "text",
+              "max": 40
+            },
+            {
+              "path": "means",
+              "label": "What it means",
+              "input": "text",
+              "max": 200
+            },
+            {
+              "path": "to",
+              "label": "Goes to",
+              "input": "step"
+            }
+          ]
+        },
+        {
+          "path": "sort.sureAt",
+          "label": "Acts on its own when",
+          "input": "percent",
+          "min": 50,
+          "max": 99,
+          "hint": "Below this, the card takes the not-sure path."
+        },
+        {
+          "path": "sort.notes",
+          "label": "Also note",
+          "input": "list",
+          "min": 0,
+          "max": 3,
+          "add": "Add a note",
+          "item": [
+            {
+              "path": "kind",
+              "label": "Kind",
+              "input": "choice",
+              "options": [
+                {
+                  "label": "A score",
+                  "set": {
+                    "kind": "score",
+                    "levels": [
+                      "Low",
+                      "Medium",
+                      "High"
+                    ]
+                  }
+                },
+                {
+                  "label": "Yes or no",
+                  "set": {
+                    "kind": "yes-no",
+                    "levels": null
+                  }
+                }
+              ]
+            },
+            {
+              "path": "question",
+              "label": "Question",
+              "input": "text",
+              "max": 300
+            },
+            {
+              "path": "levels",
+              "label": "Levels, lowest first",
+              "input": "list",
+              "min": 2,
+              "max": 10,
+              "add": "Add a level",
+              "item": [
+                {
+                  "path": "",
+                  "label": "Level",
+                  "input": "text",
+                  "max": 120
+                }
+              ],
+              "when": {
+                "path": "kind",
+                "is": [
+                  "score"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "path": "onFail",
+          "label": "If it isn't sure",
+          "input": "step",
+          "empty": "Wait here for a person"
+        },
+        {
+          "path": "limit",
+          "label": "Time limit",
+          "input": "limit"
+        }
+      ]
+    },
+    {
+      "kind": "wait",
+      "label": "Wait",
+      "about": "Waits for a reply to the card's email, or for a set time. A reply moves the card on; if none comes in time, it takes the no-reply path.",
+      "symbol": "hourglass",
+      "group": "decide",
+      "defaults": {
+        "wait": {
+          "for": "reply",
+          "minutes": 4320
+        }
+      },
+      "fields": [
+        {
+          "path": "wait.for",
+          "label": "Wait for",
+          "input": "choice",
+          "options": [
+            {
+              "label": "A reply to the card's email",
+              "set": {
+                "wait.for": "reply",
+                "wait.minutes": 4320
+              }
+            },
+            {
+              "label": "A set time",
+              "set": {
+                "wait.for": "time",
+                "wait.minutes": 1440
+              }
+            },
+            {
+              "label": "Set hours, like overnight",
+              "set": {
+                "wait.for": "hours",
+                "wait.from": "22:00",
+                "wait.to": "06:00",
+                "wait.minutes": 0
+              }
+            }
+          ]
+        },
+        {
+          "path": "wait.from",
+          "label": "From",
+          "input": "time",
+          "when": {
+            "path": "wait.for",
+            "is": [
+              "hours"
+            ]
+          }
+        },
+        {
+          "path": "wait.to",
+          "label": "Until",
+          "input": "time",
+          "when": {
+            "path": "wait.for",
+            "is": [
+              "hours"
+            ]
+          }
+        },
+        {
+          "path": "wait.minutes",
+          "label": "For up to",
+          "input": "duration",
+          "when": {
+            "path": "wait.for",
+            "is": [
+              "reply"
+            ]
+          }
+        },
+        {
+          "path": "wait.minutes",
+          "label": "How long",
+          "input": "duration",
+          "when": {
+            "path": "wait.for",
+            "is": [
+              "time"
+            ]
+          }
+        },
+        {
+          "path": "next",
+          "label": "When they reply",
+          "input": "step",
+          "when": {
+            "path": "wait.for",
+            "is": [
+              "reply"
+            ]
+          },
+          "empty": "Wait here"
+        },
+        {
+          "path": "next",
+          "label": "Then",
+          "input": "step",
+          "when": {
+            "path": "wait.for",
+            "is": [
+              "hours",
+              "time"
+            ]
+          },
+          "empty": "Wait here"
+        },
+        {
+          "path": "onFail",
+          "label": "If no reply",
+          "input": "step",
+          "when": {
+            "path": "wait.for",
+            "is": [
+              "reply"
+            ]
+          },
+          "empty": "Stay here for a person"
+        }
+      ]
+    },
+    {
+      "kind": "inbox",
+      "label": "Holding",
+      "about": "Cards wait here until someone moves them.",
+      "symbol": "tray",
+      "group": "decide",
+      "defaults": {},
+      "fields": [
+        {
+          "path": "next",
+          "label": "Then",
+          "input": "step",
+          "empty": "Wait here"
+        },
+        {
+          "path": "limit",
+          "label": "Time limit",
+          "input": "limit"
+        }
+      ]
+    },
+    {
+      "kind": "pull-request",
+      "label": "Pull request",
+      "about": "Opens a pull request for the card's built result and waits for CI. Green moves it on; red takes the failure path with the failing check named. It can merge once checks pass, only after a person approved.",
+      "symbol": "arrow.triangle.pull",
+      "group": "connect",
+      "defaults": {},
+      "fields": [
+        {
+          "path": "merge",
+          "label": "When checks pass",
+          "input": "choice",
+          "options": [
+            {
+              "label": "Move on, a person merges",
+              "set": {
+                "merge": null
+              }
+            },
+            {
+              "label": "Merge (squash)",
+              "set": {
+                "merge": "squash"
+              }
+            },
+            {
+              "label": "Merge (merge commit)",
+              "set": {
+                "merge": "merge"
+              }
+            },
+            {
+              "label": "Merge (rebase)",
+              "set": {
+                "merge": "rebase"
+              }
+            }
+          ],
+          "hint": "Merging needs a “Person decides” step before this one, and a person's approval of the card since it was built."
+        },
+        {
+          "path": "next",
+          "label": "Then",
+          "input": "step",
+          "empty": "Wait here"
+        },
+        {
+          "path": "onFail",
+          "label": "If checks fail",
+          "input": "step",
+          "empty": "Wait here"
+        },
+        {
+          "path": "limit",
+          "label": "Time limit",
+          "input": "limit"
+        }
+      ]
+    },
+    {
+      "kind": "update",
+      "label": "Update where it came from",
+      "about": "Comments on the GitHub or Linear issue the card came from (and can close it), or answers in the chat thread it came from. Other cards pass straight through.",
+      "symbol": "arrowshape.turn.up.left",
+      "group": "connect",
+      "defaults": {
+        "close": true,
+        "message": "Done: {{card.title}}"
+      },
+      "fields": [
+        {
+          "path": "message",
+          "label": "Comment on the issue",
+          "input": "longText",
+          "max": 1000,
+          "hint": "Use {{card.title}}, {{note}} or {{stage.<step id>}}."
+        },
+        {
+          "path": "close",
+          "label": "Close the issue too (Linear: move it to done)",
+          "input": "toggle"
+        },
+        {
+          "path": "next",
+          "label": "Then",
+          "input": "step",
+          "empty": "Wait here"
+        },
+        {
+          "path": "onFail",
+          "label": "If it fails",
+          "input": "step",
+          "empty": "Wait here"
+        },
+        {
+          "path": "limit",
+          "label": "Time limit",
+          "input": "limit"
+        }
+      ]
+    },
+    {
+      "kind": "notify",
+      "label": "Message",
+      "about": "Posts a message to the project's chat, then moves on.",
+      "symbol": "megaphone",
+      "group": "connect",
+      "defaults": {
+        "message": "{{card.title}}"
+      },
+      "fields": [
+        {
+          "path": "message",
+          "label": "Message",
+          "input": "text",
+          "max": 1000
+        },
+        {
+          "path": "next",
+          "label": "Then",
+          "input": "step",
+          "empty": "Wait here"
+        },
+        {
+          "path": "limit",
+          "label": "Time limit",
+          "input": "limit"
+        }
+      ]
+    },
+    {
+      "kind": "email",
+      "label": "Send email",
+      "about": "Sends an email from your address in Settings → Email. {{card.email}} is the first email address the card mentions.",
+      "symbol": "envelope",
+      "group": "connect",
+      "needs": "Connect email in Settings first.",
+      "defaults": {
+        "email": {
+          "to": "{{card.email}}",
+          "subject": "Re: {{card.title}}",
+          "body": ""
+        }
+      },
+      "fields": [
+        {
+          "path": "email.to",
+          "label": "To",
+          "input": "text",
+          "max": 500
+        },
+        {
+          "path": "email.subject",
+          "label": "Subject",
+          "input": "text",
+          "max": 200
+        },
+        {
+          "path": "email.body",
+          "label": "Email",
+          "input": "longText",
+          "max": 8000,
+          "hint": "Fill-ins include {{card.title}}, {{card.description}}, {{card.email}} and {{stage.<step id>}}."
+        },
+        {
+          "path": "next",
+          "label": "Then",
+          "input": "step",
+          "empty": "Wait here"
+        },
+        {
+          "path": "onFail",
+          "label": "If it fails",
+          "input": "step",
+          "empty": "Wait here"
+        },
+        {
+          "path": "limit",
+          "label": "Time limit",
+          "input": "limit"
+        }
+      ]
+    },
+    {
+      "kind": "tool",
+      "label": "Use a tool",
+      "about": "Calls one of the project's tools (its connected MCP servers), like posting to Slack or adding a page to Notion.",
+      "symbol": "wrench",
+      "group": "connect",
+      "needs": "Add a tool to this project first.",
+      "defaults": {
+        "tool": {
+          "server": "",
+          "name": "",
+          "args": "{\"text\": \"{{card.title}}\"}"
+        }
+      },
+      "fields": [
+        {
+          "path": "tool.server",
+          "label": "Tool",
+          "input": "choice",
+          "options": []
+        },
+        {
+          "path": "tool.name",
+          "label": "What it does",
+          "input": "text",
+          "max": 100
+        },
+        {
+          "path": "tool.args",
+          "label": "Arguments",
+          "input": "longText",
+          "max": 4000,
+          "hint": "JSON, with fill-ins inside its strings. Fill-ins include {{card.title}}, {{card.description}}, {{card.email}} and {{stage.<step id>}}."
+        },
+        {
+          "path": "next",
+          "label": "Then",
+          "input": "step",
+          "empty": "Wait here"
+        },
+        {
+          "path": "onFail",
+          "label": "If it fails",
+          "input": "step",
+          "empty": "Wait here"
+        },
+        {
+          "path": "limit",
+          "label": "Time limit",
+          "input": "limit"
+        }
+      ]
+    },
+    {
+      "kind": "request",
+      "label": "Web request",
+      "about": "Calls an address on the web, like an API, with the card's details, and keeps what it answers. If it fails, the card takes its failure path.",
+      "symbol": "globe",
+      "group": "connect",
+      "defaults": {
+        "request": {
+          "method": "POST",
+          "url": "https://",
+          "headers": {},
+          "body": "{\"title\": \"{{card.title}}\", \"details\": \"{{card.description}}\"}"
+        }
+      },
+      "fields": [
+        {
+          "path": "request.method",
+          "label": "Method",
+          "input": "choice",
+          "options": [
+            {
+              "label": "GET",
+              "set": {
+                "request.method": "GET"
+              }
+            },
+            {
+              "label": "POST",
+              "set": {
+                "request.method": "POST"
+              }
+            },
+            {
+              "label": "PUT",
+              "set": {
+                "request.method": "PUT"
+              }
+            },
+            {
+              "label": "PATCH",
+              "set": {
+                "request.method": "PATCH"
+              }
+            },
+            {
+              "label": "DELETE",
+              "set": {
+                "request.method": "DELETE"
+              }
+            }
+          ]
+        },
+        {
+          "path": "request.url",
+          "label": "Address",
+          "input": "text",
+          "max": 2000,
+          "hint": "Write out the host. Fill-ins can go after it. Fill-ins include {{card.title}}, {{card.description}}, {{card.email}} and {{stage.<step id>}}."
+        },
+        {
+          "path": "request.headers",
+          "label": "Headers",
+          "input": "list",
+          "min": 0,
+          "max": 10,
+          "add": "Add a header",
+          "item": [
+            {
+              "path": "name",
+              "label": "Name",
+              "input": "text",
+              "max": 64
+            },
+            {
+              "path": "value",
+              "label": "Value",
+              "input": "text",
+              "max": 500
+            }
+          ]
+        },
+        {
+          "path": "request.body",
+          "label": "What it sends",
+          "input": "longText",
+          "max": 8000,
+          "hint": "JSON is sent as JSON, with fill-ins inside its strings. Other text is sent as plain text.",
+          "when": {
+            "path": "request.method",
+            "is": [
+              "POST",
+              "PUT",
+              "PATCH"
+            ]
+          }
+        },
+        {
+          "path": "next",
+          "label": "Then",
+          "input": "step",
+          "empty": "Wait here"
+        },
+        {
+          "path": "onFail",
+          "label": "If it fails",
+          "input": "step",
+          "empty": "Wait here"
+        },
+        {
+          "path": "limit",
+          "label": "Time limit",
+          "input": "limit"
+        }
+      ]
+    },
+    {
+      "kind": "check",
+      "label": "Run a script",
+      "about": "Runs one of the project's scripts (shell, Python or Node) with no AI. It gets the card; what it prints is passed on, and it can pick where the card goes next. If it fails, the card takes its failure path.",
+      "symbol": "terminal",
+      "group": "connect",
+      "needs": "Add a script to this project first.",
+      "defaults": {
+        "script": null,
+        "runIn": "folder"
+      },
+      "fields": [
+        {
+          "path": "script",
+          "label": "Script",
+          "input": "choice",
+          "options": []
+        },
+        {
+          "path": "runIn",
+          "label": "Runs in",
+          "input": "choice",
+          "options": [
+            {
+              "label": "An empty folder",
+              "set": {
+                "runIn": "folder"
+              }
+            },
+            {
+              "label": "A copy of the project, at the card's work",
+              "set": {
+                "runIn": "copy"
+              }
+            }
+          ]
+        },
+        {
+          "path": "browser",
+          "label": "Starts a browser",
+          "input": "toggle",
+          "hint": "Playwright's Chromium runs only once a person allows browser use for this workflow."
+        },
+        {
+          "path": "routes",
+          "label": "Answers (optional)",
+          "input": "list",
+          "min": 0,
+          "max": 12,
+          "add": "Add an answer",
+          "item": [
+            {
+              "path": "answer",
+              "label": "Answer",
+              "input": "text",
+              "max": 40
+            },
+            {
+              "path": "to",
+              "label": "Goes to",
+              "input": "step"
+            }
+          ],
+          "hint": "If its last line is “goto: answer”, the card goes where that answer leads."
+        },
+        {
+          "path": "secrets",
+          "label": "Secrets",
+          "input": "list",
+          "min": 0,
+          "max": 10,
+          "add": "Add a secret",
+          "item": [
+            {
+              "path": "",
+              "label": "Secret name",
+              "input": "text",
+              "max": 64
+            }
+          ]
+        },
+        {
+          "path": "next",
+          "label": "Then",
+          "input": "step",
+          "empty": "Wait here"
+        },
+        {
+          "path": "onFail",
+          "label": "If it fails",
+          "input": "step",
+          "empty": "Wait here"
+        },
+        {
+          "path": "limit",
+          "label": "Time limit",
+          "input": "limit"
+        }
+      ]
+    },
+    {
+      "kind": "done",
+      "label": "Done",
+      "about": "The end of the workflow.",
+      "symbol": "flag",
+      "defaults": {
+        "next": null,
+        "onFail": null
+      },
+      "fields": []
+    }
+  ]
+}
