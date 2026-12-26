@@ -123,6 +123,31 @@ test.each(["unlimited", "both projects"])("remote thread reads and waits stay in
       expect(ceiling).toEqual([repoB]);
       ceiling = [repoA];
     })).toMatchObject(hidden);
+    // The browser opens the owner's personal history even on a one-project console.
+    const personal = verifyApproverStanding(store, account, generation, ceiling, "personal");
+    if (!personal.ok) throw new Error(personal.reason);
+    for (const scope of [{ kind: "lead" }, { kind: "project", key: repoA }, { kind: "task", key: "t-a1" }] as const) {
+      // A limited token can still see an older answer. It cannot use that as the current reply's state.
+      if (scope.kind === "project") {
+        const prior = store.openLeadThread(account, verified.who, T0, scope).thread;
+        store.appendLeadMessage({ thread: prior.id, turn: null, role: "assistant", text: "Earlier totals" }, T0);
+        expect(store.startNewLeadThread(account, scope, T0)).toMatchObject({ closed: prior.id });
+      }
+      const opened = store.openLeadThread(account, personal.who, T0, scope).thread;
+      const key = scope.kind === "lead" ? lead : scope.kind + ":" + scope.key;
+      store.appendLeadMessage({ thread: opened.id, turn: null, role: "operator", text: "Check totals", pending: true }, T0);
+      const read = await observe(key);
+      const idle = await observe(key, "wait");
+      if (projects === null) {
+        expect.soft(read, key).toMatchObject({ code: 0, state: "queued", items: expect.arrayContaining([expect.objectContaining({ text: "Check totals" })]) });
+        expect.soft(JSON.stringify(read)).not.toContain(SECRET);
+        expect.soft(idle, key).toMatchObject({ code: 2, reason: "timeout", state: "queued" });
+      } else {
+        if (scope.kind === "project") expect(read.items).toMatchObject([{ text: "Earlier totals" }]);
+        expect.soft(JSON.stringify(read)).not.toContain("Check totals");
+        expect.soft(idle, key).toMatchObject(hidden);
+      }
+    }
     ceiling = [repoA, repoB];
     principal.projects = [repoA];
     expect(await observe("direct:private")).toMatchObject(hidden);

@@ -213,8 +213,8 @@ export async function runObservation(command: Command, args: readonly string[], 
       const enrolled = access.enrolled();
       if (!access.viewer || !enrolled) return denied;
       // Enrollment alone only fences shared threads. Bound both admission and each decision on every wake.
-      const limitedTo = access.consoleRepos?.()?.filter(access.allows) ?? access.limitedTo ?? null;
-      const facts = { enrolled, limitedTo };
+      const consoleRepos = access.consoleRepos?.()?.filter(access.allows) ?? null;
+      const facts = { enrolled, consoleRepos, limitedTo: access.limitedTo ?? null, requireLatest: command === "wait" };
       const admission = admitThread(store, access.viewer, parseThreadKey(id)!, facts);
       if (!admission) return missing;
       const state = threadState(store, admission);

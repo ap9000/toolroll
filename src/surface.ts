@@ -720,6 +720,7 @@ const LOCAL_ALLOW: Readonly<Record<string, LocalOwnerAct>> = {
   "plugin list": "read", "plugin validate": "read", "plugin install": "skill-library", "plugin update": "skill-library",
   "plugin rollback": "skill-library", "plugin remove": "skill-library",
   // Reads.
+  read: "read", wait: "read",
   pulls: "read", graph: "read", repos: "read", map: "read", "map area": "read", "map file": "read", "map search": "read", status: "read", ready: "read", gaps: "read", contract: "read", "skills list": "read", "skills get": "read",
   "flaky list": "read", "flaky show": "read", card: "read", "memory review": "read", "memory status": "read", "memory decisions": "read", "memory show": "read",
   // Learning loops (D3): a lesson note or a clean-up, decided by a person at the laptop (the writers check the act).

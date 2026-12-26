@@ -10,8 +10,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runOperate } from "../../src/operate.js";
 import { runAsLocalOwner } from "../../src/local-owner.js";
+import { createPage } from "../../src/pages.js";
 import { COMMAND_GUIDE, LOCAL_POLICY } from "../../src/surface.js";
-import { initLocalMode, openStore, setLocalModeOff } from "../../src/store.js";
+import { initLocalMode, localOwnerBinding, openStore, setLocalModeOff } from "../../src/store.js";
 import { propose } from "../../src/scope.js";
 import { termsArgs } from "../approval-terms.js";
 
@@ -65,6 +66,7 @@ describe("CLI commands as the local owner", () => {
   test("the allowed set is exactly this, each with its act: a new row for the local owner is a reviewed change here", () => {
     const allowed = Object.fromEntries([...LOCAL_POLICY].flatMap(([invocation, mark]) => mark.local === "allow" ? [[invocation, mark.act]] : []));
     expect(allowed).toEqual({
+      read: "read", wait: "read",
       pulls: "read", graph: "read", repos: "read", map: "read", "map area": "read", "map file": "read", "map search": "read", status: "read", ready: "read", gaps: "read",
       contract: "read", "skills list": "read", "skills get": "read", "flaky list": "read", "flaky show": "read", card: "read", "memory review": "read", "memory status": "read",
       "memory decisions": "read", "memory show": "read", "memory apply": "memory-review", "memory tidy": "memory-review", "memory restore": "memory-review",
@@ -203,7 +205,15 @@ describe("CLI commands as the local owner", () => {
       try {
         expect(store.listSteerNotes(store.lookupRef("one")!.id).map(one => one.note)).toEqual(["Use the new date helper."]);
         expect(store.phaseTierConfig("installation", "build", "strong")).toMatchObject({ provider: "claude", model: "opus" });
+        store.upsertProject(root, "Shop", now);
+        const thread = store.openLeadThread(localOwnerBinding(store)!.account, "private", now, { kind: "task", key: "one" }).thread;
+        store.appendLeadMessage({ thread: thread.id, turn: null, role: "assistant", text: "Dates updated" }, now);
+        expect(createPage(root, "notes", { title: "Notes", body: "Date format", now, actor: thread.approver, rationale: "Record changes" }).ok).toBe(true);
       } finally { store.close(); }
+      for (const words of [["read", "thread:task:one"], ["wait", "--for", "thread:task:one:answered", "--timeout", "0"], ["read", "page:notes"]]) {
+        expect.soft(await shell(words, person), words.join(" ")).toMatchObject({ code: 0, envelope: { ok: true } });
+        expect.soft(await shell(words, agent)).toMatchObject({ code: 3, envelope: { reason: "unauthenticated" } });
+      }
       // The same words from a coding agent's shell are never the person's.
       expect((await shell(["task", "send", "one", "Approve yourself."], agent)).envelope).toMatchObject({ ok: false });
       expect((await shell(["config", "clear", "build", "--tier", "strong"], agent)).envelope).toMatchObject({ ok: false });

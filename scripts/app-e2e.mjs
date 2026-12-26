@@ -270,6 +270,13 @@ const post = async (path, form, on = page) => {
   const answer = await on.request.post(`${base}${path}`, { form: { csrf: await csrfOf(on), ...form }, headers: await keyedHeaders(on, { accept: "application/json", origin: base }), maxRedirects: 0 });
   return { status: answer.status(), body: await answer.text() };
 };
+async function remoteCli(token, argv, expectedExit) {
+  const response = await fetch(`${base}/api/cli`, { method: "POST", redirect: "manual",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ argv: [...argv, "--json"] }) });
+  const reply = await response.json();
+  if (reply.exitCode !== expectedExit) throw new Error(`Remote ${argv[0]} exited with ${reply.exitCode}, expected ${expectedExit}.`);
+  return JSON.parse(reply.stdout);
+}
 /** A flow drawn from steps the way the canvas saves one. */
 async function newFlow(name, stages, start) {
   // Flows → New → a template's page: name it, then create what it previews.
@@ -710,10 +717,7 @@ await journey("console", SCRIPTED, "Sessions and API tokens: a read token made i
   // The console serves only the shop. Even an all-projects token cannot inspect its parent.
   const outside = `thread:project:${w.root}`;
   for (const argv of [["read", outside], ["wait", "--for", outside + ":idle", "--timeout", "0"]]) {
-    const response = await fetch(`${base}/api/cli`, { method: "POST", headers: { ...headers, "content-type": "application/json" },
-      body: JSON.stringify({ argv: [...argv, "--json"] }), redirect: "manual" });
-    const reply = await response.json();
-    if (reply.exitCode !== 1 || JSON.parse(reply.stdout).reason !== "not-found") throw new Error(`Remote ${argv[0]} did not hide an outside thread.`);
+    if ((await remoteCli(token, argv, 1)).reason !== "not-found") throw new Error(`Remote ${argv[0]} did not hide an outside thread.`);
   }
   const writes = await fetch(`${base}/tasks/add`, { method: "POST", headers, body: new URLSearchParams({ title: "from a read token", repo }), redirect: "manual" });
   if (writes.status !== 403) throw new Error(`a read token filed work: ${writes.status}`);
@@ -4400,6 +4404,17 @@ await journey("maya", SCRIPTED, "The lead queue: messages sent while the lead an
   if (rows("SELECT 1 FROM lead_queue WHERE status = 'queued'").length !== 2) throw new Error("a waiting message joined before the person was done ordering");
   const busy = cli(["wait", "--for", `thread:lead:${thread}:idle`, "--timeout", "0", ...auth], { ok: [2] });
   if (busy.reason !== "timeout" || busy.state !== "running") throw new Error("A waiting message hid the active reply.");
+  // A remote read token sees the same personal conversation and live reply as the browser.
+  const made = await post("/settings/sessions", { action: "create-token", name: "queue-reader", access: "read", days: "30", password: w.passwords.alex });
+  const token = made.body.match(/so_([a-f0-9]{12})_[A-Za-z0-9_-]{43}/);
+  if (!token) throw new Error("Could not create a read token for the conversation.");
+  try {
+    const key = `thread:lead:${thread}`;
+    const read = await remoteCli(token[0], ["read", key], 0);
+    if (read.state !== "running" || !read.items.some(item => item.text === "Check which refunds are overdue.")) throw new Error("Remote read missed the queued message.");
+    const wait = await remoteCli(token[0], ["wait", "--for", key + ":idle", "--timeout", "0"], 2);
+    if (wait.state !== "running" || wait.reason !== "timeout") throw new Error("Remote wait missed the active reply.");
+  } finally { await post("/settings/sessions", { action: "revoke-token", token: token[1], password: w.passwords.alex }); }
   const sentId = text => rows(`SELECT id FROM lead_message WHERE role = 'operator' AND text = '${text}' ORDER BY id DESC LIMIT 1`)[0].id;
   const [overdueId, questionsId] = [sentId("Check which refunds are overdue."), sentId("Then list the open questions.")];
   writeFileSync(join(w.provider.dir, "release-" + hold), "");

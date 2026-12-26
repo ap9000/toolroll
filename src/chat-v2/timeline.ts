@@ -23,7 +23,8 @@
  * project would give (attack row A14). Asides are projected only here, only for people: no model, memory, search or
  * queue reader imports this module.
  */
-import { admitsHistory, personalHistory } from "../principal.js";
+import { tokenProjects } from "../api-tokens.js";
+import { admitsHistory, ALL_PROJECTS_HISTORY, personalHistory } from "../principal.js";
 import { leadNameOf } from "../lead-identity.js";
 import { projectAccessAllows, readProjectAccess, type ProjectAccess } from "../project-access.js";
 import { LEAD_FOLLOW_MESSAGE, type Store } from "../store.js";
@@ -92,8 +93,14 @@ const num = (value: unknown): number => Number(value);
 function rank(role: unknown): number { return role === "manager" ? 2 : role === "contributor" ? 1 : 0; }
 const ROLES: readonly TimelineRole[] = ["viewer", "contributor", "manager"];
 
-/** Managed projects and the caller's token limit, intersected with current account access. */
-export type AdmissionFacts = { enrolled?: readonly string[]; limitedTo?: readonly string[] | null };
+export type AdmissionFacts = {
+  enrolled?: readonly string[];
+  limitedTo?: ProjectAccess;
+  /** The console bounds project visibility independently of the caller's token. */
+  consoleRepos?: ProjectAccess;
+  /** A wait needs the latest thread, even when an alias also covers older history. */
+  requireLatest?: boolean;
+};
 
 /**
  * Whether `viewer` may read the thread now, and as what; null when not. Reads Toolroll's records only. A shared thread
@@ -103,7 +110,8 @@ export function admitThread(store: Store, viewer: TimelineViewer, key: ThreadKey
   const db = store.handle;
   const account = store.accountOf(viewer.name);
   if (account === null || account.revokedAt !== null || account.generation !== viewer.generation) return null;
-  const access = facts.limitedTo == null ? account.projects : facts.limitedTo.filter(repo => account.projects === null || account.projects.includes(repo));
+  const personalAccess = tokenProjects(account.projects, facts.limitedTo ?? null);
+  const access = tokenProjects(personalAccess, facts.consoleRepos ?? null);
   const taskRepo = (task: string): string | null | undefined => {
     const ref = db.prepare("SELECT repo FROM task_ref WHERE backend = 'built-in' AND external_id = ?").get(task);
     return ref === undefined ? undefined : ref["repo"] === null ? null : text(ref["repo"]);
@@ -112,9 +120,11 @@ export function admitThread(store: Store, viewer: TimelineViewer, key: ThreadKey
   const personal = (rows: Row[], repo?: string | null): Admission | null => {
     if (repo !== undefined && (repo === null ? access !== null : !projectAccessAllows(access, repo))) return null;
     const history = personalHistory(account.generation, access?.filter(repo => !facts.enrolled || facts.enrolled.includes(repo)) ?? null);
-    const threads = rows.filter(one => admitsHistory(history, one["ceiling_digest"])).map(one => ({ id: num(one["id"]) }));
-    if (key.kind === "lead" && !threads.length) return null;
-    return { key, role: "owner", threads: threads.map(one => ({ key: `lead:${one.id}`, leadThread: one.id })), direct: null, leadId: null, leadName: leadNameOf(store, viewer.name), approver: viewer.name, access };
+    // An unrestricted person's own history survives console changes. Scoped histories still need an exact match.
+    const threads = rows.filter(one => admitsHistory(history, one["ceiling_digest"])
+      || (personalAccess === null && one["ceiling_digest"] === ALL_PROJECTS_HISTORY));
+    if ((key.kind === "lead" || facts.requireLatest) && (!threads.length || threads.at(-1) !== rows.at(-1))) return null;
+    return { key, role: "owner", threads: threads.map(one => ({ key: `lead:${one["id"]}`, leadThread: num(one["id"]) })), direct: null, leadId: null, leadName: leadNameOf(store, viewer.name), approver: viewer.name, access };
   };
   switch (key.kind) {
     case "lead": {
@@ -318,8 +328,7 @@ export function readTimeline(store: Store, viewer: TimelineViewer, keyText: stri
   const direction: Direction = options.after != null ? "newer" : "older";
   const limit = Math.min(TIMELINE_PAGE_MAX, Math.max(1, Math.trunc(options.limit ?? TIMELINE_PAGE_DEFAULT)));
 
-  const facts: AdmissionFacts = { ...(options.enrolled === undefined ? {} : { enrolled: options.enrolled }), ...(options.limitedTo == null ? {} : { limitedTo: options.limitedTo }) };
-  const admission = admitThread(store, viewer, key, facts);
+  const admission = admitThread(store, viewer, key, options);
   if (admission === null) return { ok: false, reason: "not-admitted" };
 
   // Items of a project the viewer cannot read are dropped after the fetch, and the fetch goes on from where it ended
@@ -341,7 +350,7 @@ export function readTimeline(store: Store, viewer: TimelineViewer, keyText: stri
   const picked = admitted.slice(0, limit), more = admitted.length > limit;
 
   // Re-proved after reading: an account revoked or narrowed meanwhile receives nothing read.
-  const again = admitThread(store, viewer, key, facts);
+  const again = admitThread(store, viewer, key, options);
   if (again === null) return { ok: false, reason: "not-admitted" };
 
   const ordered = direction === "older" ? picked.reverse() : picked;
