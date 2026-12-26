@@ -151,9 +151,13 @@ describe("Flexible project terms, lapse, lowering, delegation, and unreadable ro
     const take = () => g.flexibleDelegationAtUse(store, { repo: REPO, starter: { name: "alex", generation: gen("alex") }, digest, level: "full", freshProof: true, now: NOW });
     if (process.platform === "win32") expect(take().ok).toBe(true);
     else {
-      expect(take()).toMatchObject({ ok: false, reason: "terms-lapsed" });
-      expect(take()).toMatchObject({ ok: false, reason: "not-flexible" });
+      // The same answer every time, until someone approves again.
+      const again = { ok: false, reason: "terms-lapsed", message: "Toolroll no longer limits what threads can reach. Approve them again." };
+      expect(take()).toEqual(again);
       expect(liveRows()).toEqual([{ id: 1, end_reason: "lapsed", end_detail: "network-changed" }]);
+      expect(take()).toEqual(again);
+      expect(enable("alex").ok).toBe(true);
+      expect(take()).toMatchObject({ ok: false, reason: "terms-changed" });
     }
   });
 

@@ -90,10 +90,25 @@ Toolroll's own files:
 |---|---|---|
 | **Toolroll's database, backups, sign-ins, tokens and evidence** | No | No |
 | **Other tasks' checkouts and chats** | No | No |
+| **Profiles of Chrome, Chromium, Edge, Brave, Arc, Firefox and Safari** | No | No |
 | **Its own checkout** | Yes | Yes |
 | **Shell startup files, login items, agent settings, the project's Git settings and hooks** | Yes | No |
+| **Folders your programs run from**: those on Toolroll's PATH, Homebrew, Node, pnpm | Yes | No |
 | **The rest of your home folder and other projects** | Yes | Yes |
 | **The internet and local services** | Yes | Yes |
+
+**Global installs don't work inside a build**, as before: `npm install -g`,
+`brew install` and anything else that writes into those folders is refused.
+Toolroll runs `git`, `gh`, `ps` and other programs itself, with access to its
+database, so a build must not be able to put its own in their place.
+Installing into the project works: `npm ci`, a Python virtual environment, a
+Cargo build. Toolroll itself never looks for a program in your home folder, a
+folder that holds a project, or a project's own folder, such as
+`node_modules/.bin`. If your PATH lists one, Toolroll and the agents it starts
+leave it out.
+
+**Browser profiles are shut** because one that is signed in to Toolroll can act
+as you there. A build can still start a browser with a profile of its own.
 
 So approve only work you would run yourself. On Mac and Linux, the older
 project settings for hidden folders, workspace-only writes and allowed hosts no
@@ -117,7 +132,8 @@ checkout whose config includes a file or names a command.
   address and a token that stops working when the run ends. On a Mac, a build
   can read a tool server's environment through the process list.
 - On Linux, a build can add a startup or agent settings file that wasn't there
-  when it started.
+  when it started. Nor can Linux close a browser profile that is first made
+  while a build runs.
 
 Each run records how it was guarded. For research, Canvas and browser control,
 Toolroll starts Chrome separately with Chrome's sandbox enabled. See

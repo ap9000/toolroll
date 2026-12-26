@@ -7,6 +7,8 @@ import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "no
 import { fileURLToPath } from "node:url";
 import { evalHidden } from "./eval-gate.js";
 import { configBase, NAMES } from "./names.js";
+import { heldPrograms, notedFolders, settleProgramPath } from "./program-folders.js";
+import { browserStorageNames } from "./protected-storage.js";
 import { toolrollPackageRoot } from "./trust-repair.js";
 import { namesOf, startupFiles, resolvedPath } from "./startup-files.js";
 import { rootOwnedBinary } from "./trusted-path.js";
@@ -278,12 +280,22 @@ function locations(paths: GuardPaths) {
     hidden.push(...homes);
   }
   if (work.some(path => within(path, program)) || within(state, program)) fail();
+  // Linux has to make a name before it can cover it, so there a browser that was never used isn't covered.
+  hidden.push(...homes.flatMap(root => browserStorageNames(root)).filter(path => !hidden.includes(path) && !work.some(root => within(root, path)) && (process.platform === "darwin" || exists(path))));
+  // What Toolroll runs itself runs outside the guard: it never looks where this launch writes, and this launch writes
+  // nowhere else that it looks.
+  // A project it wasn't told of when it started (program-folders.ts) keeps its own such folder read-only until it restarts.
+  const mine = [...work, ...own], apart = mine.filter(path => within(path, state) || own.includes(path));
+  settleProgramPath(process.env, { home, state, projects: apart, around: mine });
+  const { programs, links: leading } = heldPrograms([...(process.env["PATH"] ?? "").split(delimiter), ...notedFolders(state) ?? []], home,
+    path => [home, state, ...mine, ...runRoots].some(root => within(root, path)) || apart.some(root => within(path, root)));
+  links.push(...leading);
   const metadata = (paths.lookup ?? []).map(settled).filter(path => within(path, join(state, "worktrees")))
     .map(path => checked(path, "input"));
   const fixed = distinct([...persistence(home, config, paths), ...links, ...commandNames().flatMap(namesOf)
     // Never the folder this launch works in: that one stays writable, and only the command's own file is held.
     .filter(p => process.platform === "darwin" || ![...work, ...own, ...runRoots, home].some(q => within(q, p)))]);
-  return { program, pkg, hidden, exceptions, work, fixed, gits: gitFolders(paths),
+  return { program, pkg, hidden, exceptions, work, fixed, programs, gits: gitFolders(paths),
     // A launch working in the project's own checkout writes its index and HEAD in the Git folder itself.
     inPlace: paths.checkout == null || paths.checkout === paths.primary,
     entry: paths.checkout && paths.readOnly == null ? ownEntry(paths.checkout) : null, own, runRoots, metadata, freshRun, keychain: paths.keychain === true && !paths.alone, alone: paths.alone === true, immutable: distinct([...immutable, ...inputs]) };
@@ -305,7 +317,7 @@ const plain = (text: string) => text.replace(/[\x00-\x1f\x7f"\\^\].*+?${}()|[]/g
 const QUIET_SERVICES = ["com.apple.system.logger", "com.apple.logd", "com.apple.system.notification_center", "com.apple.bsd.dirhelper",
   "com.apple.system.opendirectoryd.libinfo", "com.apple.system.opendirectoryd.membership", "com.apple.PowerManagement.control"];
 
-function seatbelt({ hidden, exceptions, immutable, work, fixed, gits, own, runRoots, metadata, keychain, alone }: Locations): string {
+function seatbelt({ hidden, exceptions, immutable, work, fixed, programs, gits, own, runRoots, metadata, keychain, alone }: Locations): string {
   const subpath = (path: string) => '(subpath ' + JSON.stringify(path) + ')';
   const rules = [
     // An app opened through LaunchServices starts outside this profile.
@@ -335,7 +347,8 @@ function seatbelt({ hidden, exceptions, immutable, work, fixed, gits, own, runRo
     }
   }
   for (const path of [...immutable, ...fixed]) rules.push('(deny file-write* ' + subpath(path) + ')');
-  for (const path of distinct([...hidden, ...immutable, ...exceptions, ...work, ...fixed, ...runRoots, ...own].flatMap(p => [...parents(p), p]))) {
+  for (const { path, open } of programs) rules.push('(deny file-write* ' + (open === null ? subpath(path) : '(require-all ' + subpath(path) + ' (require-not ' + subpath(open) + '))') + ')');
+  for (const path of distinct([...hidden, ...immutable, ...exceptions, ...work, ...fixed, ...programs.map(one => one.path), ...runRoots, ...own].flatMap(p => [...parents(p), p]))) {
     rules.push('(deny file-write-unlink file-write-create (literal ' + JSON.stringify(path) + '))');
   }
   // One rule for all of a project's worktrees: a rule for each made every start slower, by a third of a second at 200.
@@ -356,14 +369,19 @@ function seatbelt({ hidden, exceptions, immutable, work, fixed, gits, own, runRo
   return rules.join("\n");
 }
 
-function mounts({ hidden, exceptions, immutable, fixed, gits, inPlace, entry, runRoots, own, work, freshRun, alone }: Locations): string[] {
+function mounts({ hidden, exceptions, immutable, fixed, programs, gits, inPlace, entry, runRoots, own, work, freshRun, alone }: Locations): string[] {
   const args: string[] = [];
   const roots = hidden.filter(p => !hidden.some(q => q !== p && within(p, q)));
   // A mount needs something real under it. A link's target is held, and a startup file that isn't there yet can't be:
   // its stand-in would be left in the person's home, and sealing the home folder would stop every agent.
-  const held = fixed.filter(p => !inPlace && gits.some(dir => within(p, dir)) ? false : exists(p) ? realpathSync.native(p) === p
+  const held = [...programs.map(one => one.path), ...fixed.filter(p => !inPlace && gits.some(dir => within(p, dir)) ? false : exists(p) ? realpathSync.native(p) === p
     : [".git", ...gits.map(dir => basename(dir))].includes(basename(dirname(p))) && ["hooks", "modules"].includes(basename(p)) && exists(dirname(p))
-      || basename(dirname(p)) === ".config" && basename(p) === "git");
+      || basename(dirname(p)) === ".config" && basename(p) === "git")];
+  const hold = (p: string) => {
+    args.push("--ro-bind", p, p);
+    const open = alone ? null : programs.find(one => one.path === p)?.open;
+    if (open && lstatSync(open, { throwIfNoEntry: false })?.isDirectory()) args.push("--bind", open, open);
+  };
   // Under systemd, a sign-in during the run would make /run/user, and the new mount would reach this one. Without the
   // folder to cover, give the launch its own /run holding what is there now. First, so private temporary folders below
   // /run stay on top.
@@ -407,7 +425,7 @@ function mounts({ hidden, exceptions, immutable, fixed, gits, inPlace, entry, ru
   }
   // A held folder that Toolroll's own data sits under goes below the masks, or it would uncover what they hide.
   const above = (p: string) => roots.some(root => within(root, p));
-  for (const p of held) if (above(p) && exists(p)) args.push("--ro-bind", p, p);
+  for (const p of held) if (above(p) && exists(p)) hold(p);
   for (const p of immutable) {
     if (!roots.some(root => within(p, root))) args.push("--ro-bind", p, p);
   }
@@ -441,7 +459,7 @@ function mounts({ hidden, exceptions, immutable, fixed, gits, inPlace, entry, ru
   for (const p of held) {
     if (masked(p) || immutable.some(root => within(p, root))) continue;
     if (above(p)) continue;
-    if (exists(p)) args.push("--ro-bind", p, p);
+    if (exists(p)) hold(p);
     else args.push("--tmpfs", p, "--remount-ro", p);
   }
   return args;
@@ -520,7 +538,7 @@ export function guardAvailable(): boolean {
     const check = ["/bin/sh", "-c", "/bin/cat /dev/null && ! /bin/cat /etc/hosts"];
     const target = realpathSync.native("/etc/hosts");
     const args = binary === sandbox
-      ? ["-p", "(version 1)(allow default)" + seatbelt({ hidden: [target], exceptions: [], immutable: [], work: [], fixed: [], gits: [], inPlace: false, entry: null, own: [], runRoots: [], metadata: [], freshRun: false, keychain: false, alone: false }), ...check]
+      ? ["-p", "(version 1)(allow default)" + seatbelt({ hidden: [target], exceptions: [], immutable: [], work: [], fixed: [], programs: [], gits: [], inPlace: false, entry: null, own: [], runRoots: [], metadata: [], freshRun: false, keychain: false, alone: false }), ...check]
       : [...namespace, "--tmpfs", "/etc", "--", ...check];
     return ready = spawnSync(binary, args, { env: {}, stdio: "ignore", timeout: 750 }).status === 0;
   } catch { return false; }

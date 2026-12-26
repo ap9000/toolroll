@@ -89,6 +89,15 @@ such a limit is refused. It never starts with wider access.
 
 - Toolroll’s state folder, backups, logins, tokens and `~/.toolroll`, and other
   tasks’ checkouts and chats.
+- The profiles of Chrome, Chromium, Edge, Brave, Arc, Firefox and Safari. One
+  signed in to Toolroll holds the session and the browser key together.
+- The folders [Toolroll finds its own programs in](../src/program-folders.ts),
+  for writing: every folder on the service’s PATH your account can change, by
+  its real name and through each link, all of a Homebrew except `var`, all of a
+  Node install, and Xcode. Toolroll runs `git`, `gh` or `ps` outside the guard,
+  so a planted one would reach the database. A folder a launch must write (your
+  home, a project, a checkout) is dropped from Toolroll’s own PATH instead.
+  Global installs therefore fail inside a build.
 - Shell startup files, login items, agent settings and the primary checkout’s
   Git config, hooks and info, for writing. Toolroll’s Git disables hooks, file
   monitoring, submodules and signing and rejects command or include directives.
@@ -105,7 +114,11 @@ check.
 **What the guard does not do.** It covers a process and its children. A running
 Docker service, tmux server, local SSH server or another open app that accepts
 commands may still act with its own access to Toolroll files. On Linux a build
-can add a startup or agent settings file that did not exist when it started.
+can add a startup or agent settings file that did not exist when it started and
+read a browser profile first made while it runs. It cannot hold a link still,
+so Toolroll uses the real name of a program folder reached through one. pnpm’s package store stays
+writable. Programs you start yourself from folders Toolroll doesn’t search are
+not held.
 Rules are set at launch. Process environments on Mac can be read by a build.
 
 **Checks.** Setup and checks run under the same guard. In Fast mode planning,

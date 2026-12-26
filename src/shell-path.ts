@@ -20,7 +20,7 @@ export function withShellFolders(current: string, shell: string, exists: (path: 
 }
 
 /** The login shell's own PATH, or null when it can't say within `timeoutMs`. Its profile's other output is ignored. */
-export function shellPathOf(shell: string, env: NodeJS.ProcessEnv = process.env, timeoutMs = 8_000): Promise<string | null> {
+function shellPathOf(shell: string, env: NodeJS.ProcessEnv = process.env, timeoutMs = 8_000): Promise<string | null> {
   return new Promise(done => {
     const child = execFile(shell, ["-ilc", `printf '%s%s%s' ${MARK} "$PATH" ${MARK}`], { timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 1 << 20,
       env: { ...env, TERM: "dumb", DISABLE_AUTO_UPDATE: "true" } }, (_error, stdout) => done(stdout.split(MARK)[1] ?? null));

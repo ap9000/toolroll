@@ -230,6 +230,12 @@ export function flexibleStanding(store: Store, repo: string): FlexibleStanding {
   return lapse === null ? { state: "on", ...read } : { state: "lapsed", reason: lapse, ...read };
 }
 
+/** Whether the project's last approval ended because Toolroll's limits changed, and nobody has approved again since. */
+export function flexibleAwaitsApproval(store: Store, repo: string): boolean {
+  const last = qGet(store, "SELECT end_reason, end_detail FROM flexible_terms WHERE repo = ? ORDER BY id DESC LIMIT 1", repo);
+  return last?.["end_reason"] === "lapsed" && last["end_detail"] === "network-changed";
+}
+
 export type FlexibleRefusalReason = "not-available" | "not-an-approver" | "proof-required" | "two-person" | "above-ceiling" | "invalid-choice" | "terms-changed" | "not-flexible" | "terms-lapsed" | "terms-unreadable" | "not-lower" | "stale-generation" | "not-a-starter" | "above-max";
 export type FlexibleRefusal = { ok: false; reason: FlexibleRefusalReason; message: string };
 export const FLEXIBLE_UNAVAILABLE = "Interactive agent threads are off: Settings → General, or `toolroll config set flexible on`.";
@@ -342,7 +348,7 @@ export function flexibleDelegationAtUse(store: Store, input: { repo: string; sta
     if (standing.state === "lapsed" && standing.reason === "network-changed" && input.now) {
       endLapsedFlexible(store, { repo: input.repo }, "Toolroll", input.now);
     }
-    if (bad !== null) return bad;
+    if (bad !== null) return standing.state === "secure" && flexibleAwaitsApproval(store, input.repo) ? lapsed("network-changed") : bad;
     if (standing.state !== "on") return refuse("not-flexible");
     if (standing.digest !== input.digest) return refuse("terms-changed");
     const account = store.accountOf(input.starter.name);

@@ -70,8 +70,9 @@ if (quick !== null) {
     process.stderr.write(`Toolroll needs a Node whose SQLite has full-text search (FTS5); this Node (${versions.node}, SQLite ${versions.sqlite ?? "unknown"}) doesn't.\n${HOW}`);
     process.exit(2);
   }
-  // A worker or console started by the system finds the programs the person's terminal does (shell-path.ts).
-  if (["watch", "serve", "up"].includes(argv[0] ?? "up")) void (await import("./shell-path.js")).addShellPath();
+  // Before anything runs: never look for a program where a build can write one, and give a worker or console started by
+  // the system the programs the person's terminal finds (program-folders.ts, shell-path.ts).
+  await (await import("./program-folders.js")).startPrograms(argv);
   const { runCliProcess } = await import("./cli.js");
   await runCliProcess(argv);
 }

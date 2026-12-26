@@ -25,7 +25,7 @@ import {
 import { flexibleNetworkDigest, flexibleThreadNetwork, stopFlexibleThreadAgent, type FlexibleLauncher } from "./fence.js";
 import { flexibleThread, flexibleThreadTip, prepareFlexibleThread, readFlexibleChanges, removeFlexibleThread, withFlexibleThreadLock } from "./git-workspace.js";
 import {
-  FLEXIBLE_LAPSE_WORDS, FLEXIBLE_LEVEL_WORDS, FLEXIBLE_RELAY_UPSTREAMS, FLEXIBLE_UNAVAILABLE, FULL_ACCESS_WORDS, OPEN_NETWORK_WORDS,
+  flexibleAwaitsApproval, FLEXIBLE_LAPSE_WORDS, FLEXIBLE_LEVEL_WORDS, FLEXIBLE_RELAY_UPSTREAMS, FLEXIBLE_UNAVAILABLE, FULL_ACCESS_WORDS, OPEN_NETWORK_WORDS,
   admitFlexibleTurn, finishFlexibleTurn, flexibleAvailable, flexibleStanding, flexibleTurn, interruptFlexibleThreadTurns,
   interruptFlexibleTurnsOf, isFlexibleLevel, withdrawFlexibleTurn, type FlexibleClock, type FlexibleLevel, type FlexibleRuntime, type FlexibleTerms,
 } from "./guards.js";
@@ -177,9 +177,10 @@ export function flexibleStartCard(store: Store, input: { repo: string; by: { nam
   const model = input.model === null || input.model === "" ? FLEXIBLE_DEFAULT_MODEL : input.model;
   if (typeof input.repo !== "string" || input.repo === "" || typeof model !== "string" || !RELAY_MODEL.test(model) || typeof input.message !== "string" || typeof input.by?.name !== "string" || !Number.isSafeInteger(input.by.generation)) return pre("invalid-request");
   const standing = flexibleStanding(store, input.repo);
-  if (standing.state === "secure") return pre("not-flexible");
   if (standing.state === "unreadable") return pre("terms-unreadable");
-  if (standing.state === "lapsed") return { ok: false, reason: "terms-lapsed", message: `This project's Flexible terms no longer count. ${FLEXIBLE_LAPSE_WORDS[standing.reason]} Nothing was started.` };
+  const lapse = standing.state === "lapsed" ? standing.reason : standing.state === "secure" && flexibleAwaitsApproval(store, input.repo) ? "network-changed" : null;
+  if (lapse !== null) return { ok: false, reason: "terms-lapsed", message: `This project's Flexible terms no longer count. ${FLEXIBLE_LAPSE_WORDS[lapse]} Nothing was started.` };
+  if (standing.state !== "on") return pre("not-flexible");
   const terms = standing.terms; if (terms.starters === "signer" && input.by.name !== terms.signer) return pre("not-a-starter");
   const network = flexibleThreadNetwork(); if ("ok" in network) return pre("not-available");
   const credential = flexibleSignInBilling(store, input.by); if (!credential.ok) return pre(credential.reason);
