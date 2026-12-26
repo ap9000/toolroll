@@ -257,6 +257,7 @@ describe("the phone's reads, as its account", () => {
       checks: { status: string; exitCode: number; command: string; failingLine: number; lines: Array<{ line: number; text: string }>; cut: boolean };
     };
     expect(result.run).toBe(visibleRun);
+    expect(result).toMatchObject({ revision: null, proof: [{ artifact: logId, result: expect.stringMatching(/unavailable/i) }], outputArtifact: logId });
     expect(result.screenshots).toEqual([
       { artifact: beforeId, caption: "evidence/before.png", path: "evidence/before.png", mime: "image/png", size: before.length },
       { artifact: afterId, caption: "evidence/after.png", path: "evidence/after.png", mime: "image/png", size: after.length },

@@ -688,7 +688,8 @@ export function taskResultOf(store: Store, evidenceRoot: string, family: TaskFam
       path: one.path,
       url: `/r/${run.id}/evidence/${one.artifactId}`,
     }));
-  const unavailableScreens = (proof?.uncapturedScreenshots.length ?? 0) + (proof?.screenshots.length ?? 0) - screenshots.length;
+  const unavailableScreens = (proof?.uncapturedScreenshots.length ?? 0) + (proof?.screenshots.length ?? 0) - screenshots.length
+    + (report?.ok ? report.shots.filter(shot => shot.problem !== null).length : 0);
   const verdictRow = store.proofVerdictFor(run.id);
   const summary = (report !== null && report.ok ? report.summary : null) ?? handoff?.conclusion ?? null;
   return { version: ENGINE_API_VERSION, task: family.root.id, deliverable, run: run.id, role: run.role, outcome: run.outcome, verdict: verdictRow?.verdict ?? null, summary, report, handoff, screenshots,

@@ -4,12 +4,25 @@ import ImageIO
 
 public struct PagePicture: Identifiable {
     public let id = UUID()
+    let source: String?
     let caption: String
     let bytes: @MainActor (Bool) async throws -> Data
 
-    public init(_ caption: String, bytes: @escaping @MainActor (Bool) async throws -> Data) {
+    public init(_ caption: String, source: String? = nil, bytes: @escaping @MainActor (Bool) async throws -> Data) {
+        self.source = source
         self.caption = caption.isEmpty ? "Screenshot" : caption
         self.bytes = bytes
+    }
+}
+
+// A page can link both a task and a revision that open the same result.
+extension Array where Element == PagePicture {
+    mutating func appendScreens(_ pictures: [PagePicture]) {
+        var seen = Set(compactMap(\.source))
+        append(contentsOf: pictures.filter { picture in
+            guard let source = picture.source else { return true }
+            return seen.insert(source).inserted
+        })
     }
 }
 
@@ -38,12 +51,7 @@ public struct PageScreens: View {
                             ScrollView(.horizontal) {
                                 LazyHStack(alignment: .top, spacing: 16) {
                                     ForEach(images) { picture in
-                                        Button { selected = picture } label: {
-                                            VStack(alignment: .leading) {
-                                                Picture(picture: picture, full: false).frame(width: 200, height: 144)
-                                                Text(verbatim: picture.caption).lineLimit(2)
-                                            }.frame(width: 200)
-                                        }.buttonStyle(.plain)
+                                        Picture(picture: picture, open: { selected = picture })
                                     }
                                 }
                             }
@@ -63,7 +71,7 @@ public struct PageScreens: View {
                             do {
                                 let more = try await read(source)
                                 try Task.checkCancellation()
-                                images += more
+                                images.appendScreens(more)
                             } catch {
                                 if Task.isCancelled { return }
                                 failed = true
@@ -77,7 +85,7 @@ public struct PageScreens: View {
             .sheet(item: $selected) { picture in
                 VStack {
                     Button("Done") { selected = nil }.keyboardShortcut(.cancelAction)
-                    Picture(picture: picture, full: true)
+                    Picture(picture: picture)
                     Text(verbatim: picture.caption)
                 }.padding()
                 #if os(macOS)
@@ -89,17 +97,31 @@ public struct PageScreens: View {
 
     private struct Picture: View {
         let picture: PagePicture
-        let full: Bool
+        var open: (() -> Void)? = nil
+        private var full: Bool { open == nil }
         @State private var image: CGImage?
         @State private var failed = false
         @State private var retry = 0
 
+        @ViewBuilder private var preview: some View {
+            if let image { Image(decorative: image, scale: 1).resizable().scaledToFit() }
+            else if failed { Text("Image unavailable") }
+            else { ProgressView().accessibilityLabel("Loading image") }
+        }
+
         var body: some View {
-            Group {
-                if let image { Image(decorative: image, scale: 1).resizable().scaledToFit() }
-                else if failed && full { Button("Try again") { retry += 1 } }
-                else if failed { Text("Image unavailable") }
-                else { ProgressView() }
+            VStack {
+                if let open {
+                    Button(action: open) {
+                        VStack(alignment: .leading) {
+                            preview.frame(width: 200, height: 144)
+                            Text(verbatim: picture.caption).lineLimit(2)
+                        }.frame(width: 200)
+                    }.buttonStyle(.plain)
+                } else { preview }
+                if failed {
+                    Button { retry += 1 } label: { Text("Try again").frame(minHeight: 44) }
+                }
             }
             .task(id: retry) {
                 failed = false

@@ -584,7 +584,7 @@ private struct PageDocument<Footer: View>: View {
                 let result = try await app.resultEvidence(task: task, run: nil, scope: scope)
                 guard let run = result.run else { return [] }
                 return result.screenshots.map { shot in
-                    PagePicture(shot.title) { _ in
+                    PagePicture(shot.title, source: "/r/\(run)/evidence/\(shot.artifact)") { _ in
                         try await app.resultImage(task: task, run: run, artifact: shot.artifact, scope: scope)
                     }
                 }

@@ -81,6 +81,29 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
         }
     }
 
+    func testRetryPageThumbnail() {
+        launch(["--demo", "--demo-page-thumbnail-failure"])
+        let pages = app.buttons["Pages"].firstMatch
+        XCTAssertTrue(pages.waitForExistence(timeout: 20))
+        pages.tap()
+        waitFor("How should we round discounts?").tap()
+        let screens = waitFor("Screens")
+        screens.scrollIntoViewIfNeeded(in: app)
+        screens.tap()
+        let retry = waitFor("Try again")
+        retry.scrollIntoViewIfNeeded(in: app)
+        shot("synthetic-page-thumbnail-failure")
+        retry.tap()
+        waitGone("Try again")
+        waitGone("Loading image")
+        let picture = waitFor("/work")
+        picture.scrollIntoViewIfNeeded(in: app)
+        XCTAssertFalse(element(containing: "Image unavailable").exists)
+        shot("synthetic-page-thumbnail-recovered")
+        picture.tap()
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS '/work'")).firstMatch.waitForExistence(timeout: 10))
+    }
+
     func testPagesFromHomeAndLead() {
         for mode in ["light", "dark"] {
             launch(["--demo", "--scheme", mode, "--demo-page-save-failure"])

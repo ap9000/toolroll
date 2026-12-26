@@ -139,6 +139,9 @@ struct CanvasPageTests {
 
     @Test func clientContract() async throws {
         let server = StubServer { request, index in
+            if request.path == "/engine/library/items" {
+                return .json(200, index == 4 ? #"{"items":[],"indexState":"starting"}"# : #"{"items":[]}"#)
+            }
             if request.path == "/engine/canvas/pages" {
                 return .json(200, """
                 {"ok":true,"repo":"/private/work","project":{"id":"p1","name":"Work"},"canEdit":true,
@@ -198,6 +201,10 @@ struct CanvasPageTests {
         #expect(fields["project"] == "p1" && fields["expectedDigest"] == "version1")
         #expect(fields["chosenOption"] == "B" && fields["status"] == "decided" && fields["csrf"] == "csrf-1")
         #expect(fields["repo"] == nil && fields["rationale"]?.isEmpty == false)
+        let project = String(repeating: "a", count: 64)
+        await #expect(throws: ToolrollClientError.self) { try await client.pageCaptures(project: project) }
+        let captures = try await client.pageCaptures(project: project)
+        #expect(captures.isEmpty)
     }
 
     @Test func undoIsOfferedOnlyForTheExactReplyEdit() async throws {

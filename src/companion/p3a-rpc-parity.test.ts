@@ -426,7 +426,7 @@ describe("Companion task.pause & task.resume + daemon dispatch", () => {
       report: "# Drift\n\nThe footer sums raw rows.",
       followUps: [{ title: "Round the footer", goal: "Sum rounded rows." }],
       items: [{ title: "The footer sums raw rows", why: "Totals drift by a cent.", url: "https://shop.example.com/cart", image: null }],
-      images: [],
+      images: [{ file: "cart.png", caption: "Cart total", url: "https://shop.example.com/cart", artifact: 99, sha256: "a".repeat(64) }],
     };
     storeEvidence(store, evidenceRoot, scoutRun, "report", "report.json", Buffer.from(JSON.stringify(report), "utf8"), "scout report (validated)", T0);
     store.finishRun(scoutRun, { outcome: "built", reason: "report-delivered", committed: false, now: T0 });
@@ -438,10 +438,12 @@ describe("Companion task.pause & task.resume + daemon dispatch", () => {
       deliverable: "report",
       run: scoutRun,
       summary: "Two rounding sites disagree.",
+      unavailableScreens: 1,
       report: {
         ok: true,
         title: "Where the drift lives",
         document: "# Drift\n\nThe footer sums raw rows.",
+        shots: [{ file: "cart.png", artifactUrl: null, problem: expect.any(String) }],
         truncated: false,
       },
       screenshots: [],

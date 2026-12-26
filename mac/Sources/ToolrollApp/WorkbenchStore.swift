@@ -4826,6 +4826,7 @@ public final class WorkbenchStore {
         selectedTerminalId = nil
         guard selectedTaskId != taskId || stepCards?.task.id != taskId else { return }
         selectedTaskId = taskId
+        stepCards = nil
         taskViewMode = .activity
         detachHiddenTerminals()
         taskResult = nil
@@ -4974,6 +4975,7 @@ public final class WorkbenchStore {
     }
 
     public func loadSelectedTaskDetails(taskId: String) async {
+        guard selectedTaskId == taskId else { return }
         if activeProfile.isDemo {
             taskOverview = taskId == "t-handoff-rebase" ? DemoFixtures.watch(demoWatch).overview : nil
             stepCards = DemoFixtures.steps(for: taskId, watch: demoWatch)
@@ -5028,7 +5030,9 @@ public final class WorkbenchStore {
         async let overviewReq = client.fetchTaskOverview(taskId: taskId)
 
         var activeLiveRun: Int? = nil
-        if let steps = try? await stepsReq {
+        let fetchedSteps = try? await stepsReq
+        guard selectedTaskId == taskId, self.client === client else { return }
+        if let steps = fetchedSteps {
             stepCards = steps
             activeLiveRun = steps.liveRun
             let allRunIds = Set(steps.cards.flatMap(\.runs) + [steps.liveRun, steps.review?.run].compactMap { $0 })
