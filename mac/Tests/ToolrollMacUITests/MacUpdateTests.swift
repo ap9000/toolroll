@@ -272,6 +272,7 @@ struct MacUpdateTests {
         session.canCheckForUpdates = false
         model.check()
         callbacks.check()
+        callbacks.updater(updater, willScheduleUpdateCheckAfterDelay: 60)
         #expect(session.checks == 0)
         session.sessionInProgress = false
         session.canCheckForUpdates = true

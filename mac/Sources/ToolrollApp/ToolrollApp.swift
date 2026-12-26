@@ -217,7 +217,8 @@ struct ToolrollMacApp: App {
                 .frame(minWidth: 740, minHeight: 580)
                 .modifier(WindowOpenerRegistrar())
                 .task(id: "\(store.client.map(ObjectIdentifier.init).debugDescription) \(store.sseConnected)") {
-                    AutoUpdater.shared.connected(to: try? await store.client?.serviceVersion())
+                    let version = try? await store.client?.serviceVersion()
+                    if !Task.isCancelled { AutoUpdater.shared.connected(to: version) }
                 }
                 .onChange(of: store.isSetupOpen, initial: true) { _, _ in
                     if store.takePermissionsIntroduction() {

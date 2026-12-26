@@ -71,7 +71,7 @@ final class SparkleDriver: NSObject, UpdateDriver, SPUUserDriver, SPUUpdaterDele
     func finishedCycle() {
         guard waiting else { return }
         waiting = false
-        if model?.phase == .checking { session?.checkForUpdates() }
+        if model?.phase == .checking { check() }
     }
 
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: (any Error)?) {
