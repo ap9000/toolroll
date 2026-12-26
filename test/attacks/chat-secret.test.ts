@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { parkSecret, readSecretRequest, secretLog } from "../../src/agent-thread/secret-request.js";
+import { parkSecret, readSecretRequest, secretLog, secretScrubber } from "../../src/agent-thread/secret-request.js";
 import { ALL_CREDENTIAL_ENV } from "../../src/provider.js";
 import { LEAD_TOKEN_ENVS, TELEGRAM_TOKEN_ENVS } from "../../src/names.js";
 
@@ -329,6 +329,22 @@ test("a parked chat resumes through fenced admission once, without putting a run
     expect(failed.failedPatch).toContain("changed");
     expect(failed.errorText).toContain("refused");
     expect(host["secretScrubbers"].has(granted.id)).toBe(false);
+    // The turn is over and nothing in memory knows the value: only the person's own view may still show the file.
+    const record = () => host.getThreadRecord(owner, thread.id)!;
+    const after = host.inspectThreadDiff(owner, thread.id);
+    expect(after.ok && after.diff.diffText.includes(value)).toBe(true);
+    expect(JSON.stringify([host.refreshDiffCache(record()), record().diffCache])).not.toContain(value);
+    expect(record().diffCache.changedFiles).toContain("README.md");
+    expect(String(store.handle.prepare("SELECT diff_cache_json FROM direct_chat_thread").get()!["diff_cache_json"])).not.toContain(value);
+    // A turn that ends without the value in the files gives the saved copy its text back.
+    const readme = readFileSync(join(thread.clonePath, "README.md"));
+    writeFileSync(join(thread.clonePath, "README.md"), "safe\n");
+    unlinkSync(join(thread.clonePath, hex));
+    host["secretScrubbers"].set(granted.id, secretScrubber(value));
+    host["settleSecret"](record(), granted.id);
+    host["secretScrubbers"].clear();
+    expect(host.refreshDiffCache(record()).diffText).toContain("safe");
+    writeFileSync(join(thread.clonePath, "README.md"), readme);
     const snapshot = readFileSync(join(stateRoot, "direct-chat", "turns", thread.id, granted.id + ".diff.json"), "utf8");
     for (const text of [snapshot, failed.failedPatch!, failed.errorText!, JSON.stringify(host.readTurnDiff(owner, thread.id, granted.id))]) {
       expect(text.includes(value) || text.includes(hex)).toBe(false);
