@@ -135,3 +135,17 @@ test("a wait ends when its caller cancels it or hangs up, and answers neither", 
   await new Promise(done => setImmediate(done));
   expect(agent.lines).toHaveLength(1);
 });
+
+test("a database that can't be read right now refuses that call and keeps the server", async () => {
+  world = threadWorld();
+  const { id } = world.addThread("Retries", [{ prompt: "Go" }]);
+  const agent = world.connect();
+  // A transaction already open on this connection makes the first read of any call throw, as a busy database does.
+  world.store.handle.exec("BEGIN");
+  for (const [tool, args] of [["wait_thread", { thread: id }], ["list_threads", {}]] as const) {
+    expect((await agent.call(tool, args)).error, tool).toMatchObject({ code: -32000 });
+  }
+  world.store.handle.exec("COMMIT");
+  expect(agent.exits()).toBe(0);
+  expect((await agent.call("wait_thread", { thread: id })).body).toMatchObject({ woke: "finished" });
+});

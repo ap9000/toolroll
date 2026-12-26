@@ -97,8 +97,10 @@ export function serveMcp(
   // era-classified request decides, and the other era's metadata refuses.
   let pinnedEra: "modern" | "legacy" | null = null;
 
-  const error = (id: Json, code: number, message: string): void =>
+  const error = (id: Json, code: number, message: string): void => {
+    if (id !== null && cancelled.has(JSON.stringify(id))) return; // suppressed entirely
     io.write(JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } }));
+  };
 
   const respond = (id: Json, era: "modern" | "legacy", result: Record<string, Json>, cacheable: boolean): void => {
     if (id !== null && cancelled.has(JSON.stringify(id))) return; // suppressed entirely
@@ -260,13 +262,19 @@ export function serveMcp(
       const going = new AbortController();
       inFlight.set(key, going);
       const done = (): void => { inFlight.delete(key); cancelled.delete(key); };
+      // A busy database refuses this call only; the server stays for the next one.
+      const failed = (why: unknown): void => {
+        io.log(`toolroll mcp: ${why instanceof Error ? why.message : String(why)}`);
+        if (!left) error(id, -32000, "Toolroll could not read its database — try again");
+      };
       let later: void | Promise<void> = undefined;
       try {
         later = callTool(id, era, params, going.signal);
-      } finally {
-        if (!(later instanceof Promise)) done();
+      } catch (why) {
+        failed(why);
       }
-      if (later instanceof Promise) void later.catch(() => { if (!left) error(id, -32000, "the wait could not be finished — try again"); }).finally(done);
+      if (later instanceof Promise) void later.catch(failed).finally(done);
+      else done();
       return;
     }
     error(id, -32601, `unknown method \`${method}\``);

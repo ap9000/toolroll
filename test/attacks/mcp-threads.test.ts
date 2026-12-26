@@ -3,7 +3,7 @@
  * own repos: another person's chat, another project, a secret's name or value, an endless read, or a way to act.
  */
 import { afterEach, expect, test } from "vitest";
-import { revokeCoordinator } from "../../src/coordinator.js";
+import { mintCoordinator, revokeCoordinator } from "../../src/coordinator.js";
 import { callCoordinatorTool, LOCAL_TOOLS, TOOLS } from "../../src/mcp-core.js";
 import { threadWorld, type Reply } from "../thread-fixture.js";
 
@@ -68,6 +68,38 @@ test("a revoked credential ends every open wait and the server, once", async () 
   expect((await waiting[0]!.reply).error).toMatchObject({ code: -32000 });
   expect(agent.exits()).toBe(1);
   expect(agent.lines).toHaveLength(1);
+});
+
+test("a cancelled wait gets no reply, even when it was about to be refused, and a dead credential still ends the server", async () => {
+  world = threadWorld();
+  const { id } = world.addThread("Mine", [{ prompt: "Go", status: "running" }]);
+  const agent = world.connect();
+  revokeCoordinator(world.store, world.cid, "alex", new Date());
+  agent.cancel(agent.send("wait_thread", { thread: id }).id);
+  await new Promise(done => setImmediate(done));
+  expect(agent.lines).toEqual([]);
+  expect(agent.exits()).toBe(1);
+});
+
+test("a removed account takes its credential with it, and its name can't be made again to reach its chats", async () => {
+  world = threadWorld();
+  const { id } = world.addThread("quokka", [{ prompt: "Go" }]);
+  const { store, at } = world, agent = world.connect();
+  // A new password moves the account's generation. The same person keeps their credential and every chat.
+  store.saveApprover("alex", "new-hash", at.now);
+  expect((await agent.call("read_thread", { thread: id })).body).toBeDefined();
+  expect(ids(await agent.call("search_threads", { query: "quokka" }), "hits")).toEqual([id]);
+
+  store.saveApprover("blair", "hash", at.now);
+  expect(store.revokeAccount("alex", "blair", at.now).ok).toBe(true);
+  expect((await agent.call("read_thread", { thread: id })).error).toMatchObject({ code: -32000 });
+  store.saveApprover("alex", "another-hash", at.now);
+  expect(store.accountOf("alex")!.revokedAt).not.toBeNull();
+  const again = mintCoordinator(store, { name: "again", repos: ["/work/shop"], by: "alex", now: new Date() });
+  if (!again.ok) throw new Error(again.reason);
+  const next = world.connect(again.token);
+  expect((await next.call("search_threads", { query: "quokka" })).refused).toContain("solo local install");
+  expect((await next.call("list_threads")).refused).toContain("solo local install");
 });
 
 test("a secret request shows its state and nothing else about it", async () => {
