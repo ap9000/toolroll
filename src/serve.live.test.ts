@@ -82,7 +82,7 @@ beforeEach(async () => {
   // Robin works in project B only.
   expect(store.setAccountProjects("robin", [repoB], "alex", T0)).toEqual({ ok: true });
   register(store, { name: "builder-1", host: "here", capacity: 4, repos: [repoA, repoB], now: new Date(), newToken: () => "tok-builder-1" });
-  await w.boot({ repos: [repoA, repoB], clock: () => new Date() });
+  await w.boot({ repos: [repoA, repoB], clock: () => new Date(Date.now()) });
   base = w.base;
 
 });
