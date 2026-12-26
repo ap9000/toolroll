@@ -254,7 +254,7 @@ test("no app can delete the step a trigger starts in, and every app is told whic
   expect(addFlowTriggerTo(store, store.getFlow(id)!, { kind: "button", label: "Report a problem", zone: "triage" }, "sam", now, null).ok).toBe(true);
   const input = selection(open(String(id)));
   const without = (gone: string) => ({ ...input.edit, stages: input.edit.stages.filter(s => s.id !== gone).map(s => ({ ...s, next: s.next === gone ? "park" : s.next === "park" && gone === "park" ? "done" : s.next })) });
-  const said = /Report a problem.*starts in Triage/;
+  const said = /The “Report a problem” button starts in Triage\. Under Starts, remove it or choose another step first\./;
   expect(() => actions.workflowPreview(phone, { workflow: { ...input, edit: without("triage") } })).toThrow(said);
   const canvas = (edit: { start: string; stages: unknown[] }) => {
     const actor = verifyApproverStanding(store, "sam", store.accountOf("sam")!.generation, [repo], "personal");
@@ -266,6 +266,22 @@ test("no app can delete the step a trigger starts in, and every app is told whic
   // Any other step can still go, and the workflow still opens.
   canvas({ ...input.edit, stages: input.edit.stages.filter(s => s.id !== "park").map(s => s.next === "park" ? { ...s, next: "done" } : s) });
   expect(open(String(id)).readOnly).toBeNull();
+});
+
+test("no app can save a step that leads back to itself, unless it already did or is waiting again", () => {
+  const steps = flowFromSteps([{ id: "inbox", title: "Inbox", kind: "inbox" }, { id: "review", title: "Refund it?", kind: "approval" }, { id: "wait", title: "Wait", kind: "wait" }]);
+  const create = () => store.createFlow({ repo, name: "Returns", by: "sam", definitionJson: JSON.stringify(steps) }, now);
+  const id = create(), input = selection(open(String(id)));
+  const save = (at: string, change: object) => actions.workflowPreview(phone, { workflow: { ...input, edit: { ...input.edit, stages: input.edit.stages.map(s => s.id === at ? { ...s, ...change } : s) } } });
+  expect(() => save("review", { onFail: "review" })).toThrow(/"step":"review","path":"onFail","said":"Refund it\? · If sent back can’t lead back to the same step"/);
+  expect(() => save("inbox", { next: "inbox" })).toThrow(/Inbox · Then can’t lead back to the same step/);
+  expect(() => save("wait", { onFail: "wait" })).not.toThrow();
+  expect(() => flowFromSteps([{ id: "inbox", title: "Inbox", kind: "inbox" }, { id: "review", title: "Review", kind: "approval", ifFails: "review" }])).toThrow("steps[1].ifFails: can't lead back to the same step");
+  // One saved before this rule still opens and takes other changes.
+  store.handle.prepare("UPDATE flow SET definition_json = ? WHERE id = ?").run(JSON.stringify({ ...steps, stages: steps.stages.map(s => s.id === "review" ? { ...s, onFail: "review" } : s) }), id);
+  const old = selection(open(String(id)));
+  old.edit.name = "Returns desk";
+  expect(() => actions.workflowPreview(phone, { workflow: old })).not.toThrow();
 });
 
 test("a review names a step nothing leads to, unless a trigger starts there", () => {

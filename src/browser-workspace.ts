@@ -1483,6 +1483,8 @@ export type BrowserFlowCard = {
 /** What starts cards in a flow on its own. */
 export type BrowserFlowTrigger = {
   id: number; kind: string; words: string; name: string; detail: string; zone: string; zoneId: string; state: "active" | "paused" | "removed";
+  /** It names no step of its own: its cards start wherever new ones do. */
+  followsStart?: true;
   status: string | null; statusAt: string | null; failing: boolean;
   /** Where the status points a person (a plane review's long waits: Needs you). */
   statusLink: BrowserLink | null;

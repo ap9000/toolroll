@@ -5,8 +5,8 @@ import { stageReferenceProblems } from "./contracts/stage-output.js";
 import { ZONE_ID } from "./contracts/flow.js";
 import { hasDisguisedText } from "./decision.js";
 import { crossProjectProblem, flowDefinitionOf } from "./flow-engine.js";
-import { unreached } from "./flow-reach.js";
-import { addFlowTriggerTo, describeTrigger, triggerConfigOf, validateTriggerConfig, type TriggerConfig } from "./flow-triggers.js";
+import { selfLinks, startsThere, unreached } from "./flow-reach.js";
+import { addFlowTriggerTo, describeTrigger, triggerConfigOf, triggerHeadline, validateTriggerConfig, type TriggerConfig } from "./flow-triggers.js";
 import { FLOW_TEMPLATES, flowReviewLabel, readFlowDefinition, stepWords, type FlowDefinition } from "./flows.js";
 import { isRecord } from "./is-record.js";
 import { reproveApprover, type VerifiedApprover } from "./principal.js";
@@ -148,6 +148,12 @@ function prepareSave(store: Store, who: VerifiedApprover, source: {
   const definition = read.value;
   const [problem] = stageReferenceProblems(definition, flow ? source.definition : null);
   if (problem) invalid(store, repo, drawn, problem);
+  // One saved that way before still saves; a new one is a card going round for ever.
+  for (const [index, step] of definition.stages.entries()) {
+    const old = source.definition?.stages.find(s => s.id === step.id);
+    const path = selfLinks(step).find(way => old?.[way] !== step.id);
+    if (path) invalid(store, repo, drawn, { path: `stages[${index}].${path}`, line: `stages[${index}].${path} can’t lead back to the same step` });
+  }
   if (owner !== source.owner && !eligibleOwners(store, repo).some(one => one.value === owner)) throw new EditProblem("owner", "Choose someone who can approve on this project.");
   // The caller's own limit holds too: an account may reach a project this sign-in, or this console, doesn't.
   const elsewhere = crossProjectProblem(store, definition, { repo, owner }, who.name);
@@ -159,7 +165,7 @@ function prepareSave(store: Store, who: VerifiedApprover, source: {
     // One already pointing nowhere is mended under Starts; it doesn't hold up every other change.
     const was = source.definition?.stages.find(s => s.id === into);
     if (config && into && !definition.stages.some(s => s.id === into) && (was || !source.definition))
-      throw new EditProblem("stages", `“${describeTrigger(config, store)}” starts in ${was ? flowReviewLabel(was.title) : "a step that is gone"}. Under Starts, remove it or have it start in another step, then delete this one.`);
+      throw new EditProblem("stages", startsThere({ kind: config.kind, name: triggerHeadline(config, store).name }, "in " + (was ? flowReviewLabel(was.title) : "a step that is gone")));
   }
   const trigger = templateTrigger(store, who, source, definition);
   const run = () => {

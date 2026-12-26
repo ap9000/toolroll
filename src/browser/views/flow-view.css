@@ -14,11 +14,14 @@
 :is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-dot.wait { background: var(--tr-needs); }
 :is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-dot.run { background: var(--tr-live); }
 :is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-dot.ok { background: var(--tr-success); }
-:is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 0; margin: 0; color: var(--tr-text-muted); font-size: 12.5px; }
+:is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-meta { margin: 0; line-height: 1.6; color: var(--tr-text-muted); font-size: 12.5px; }
 :is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-meta > :not(:last-child)::after { content: "·"; padding: 0 6px; color: var(--tr-text-muted); }
-:is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-meta-item { display: inline-flex; align-items: center; gap: var(--tr-space-xs); min-width: 0; }
+:is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-meta-item > * + * { margin-inline-start: var(--tr-space-xs); }
 :is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-meta .k-btn-sm { height: 24px; padding: 0 6px; color: var(--tr-text-muted); text-decoration: underline; text-underline-offset: 3px; }
 :is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-outcome { margin: var(--tr-space-xs) 0 0; }
+:is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-said { padding: 14px var(--tr-space-2xl) 0; }
+:is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-said > * { margin: 0; }
+.fl-undo { display: flex; align-items: center; gap: var(--tr-space-sm); }
 
 /* The browser decision: the shared ink frame, then its full terms on demand. */
 :is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-browser { display: grid; gap: var(--tr-space-sm); margin: 14px var(--tr-space-2xl) 0; max-width: 760px; }
@@ -120,7 +123,7 @@
 :is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-signs ul { margin: 0; padding-left: 18px; display: grid; gap: var(--tr-space-xs); font-size: 12.5px; overflow-wrap: anywhere; }
 
 /* A setting's native select, with the kit's chevron. */
-:is([data-view] .fl-page, [data-view].fl-drawer-body, [data-workflow-editor]) :is(select, .fl-kind).bg-field { padding-right: 32px; text-overflow: ellipsis; background-repeat: no-repeat; background-position: right 17px center, right 12px center; background-size: 5px 5px;
+:is([data-view] .fl-page, [data-view].fl-drawer-body, [data-workflow-editor]) :is(select, .fl-kind).bg-field { text-overflow: ellipsis; background-repeat: no-repeat; background-position: right 17px center, right 12px center; background-size: 5px 5px;
   background-image: linear-gradient(45deg, transparent 40%, var(--tr-text-muted) 40% 60%, transparent 60%), linear-gradient(-45deg, transparent 40%, var(--tr-text-muted) 40% 60%, transparent 60%); }
 
 /* Editing: the drawing's own top bar. */

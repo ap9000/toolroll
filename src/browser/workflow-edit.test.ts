@@ -10,8 +10,10 @@ import { addApprover } from "../scope.js";
 import { openStore } from "../store.js";
 import { workflowEdit, workflowProject } from "../workflow-edit.js";
 import { unreached } from "../flow-reach.js";
+import { STEP_GROUPS } from "../workflow-kinds.js";
 import { ZonePanel } from "./views/flow-view.js";
-import { addStep, lastStep, withoutStep, type Draft } from "./views/workflow-steps.js";
+import { matchingSteps } from "./views/workflow-step-library.js";
+import { addStep, copyStep, lastStep, moveStep, startSpots, withoutStep, type Draft } from "./views/workflow-steps.js";
 
 // Observe data read by the controls, independent of their layout, text and styling.
 test("the web settings read every field described to native clients, and only those fields", () => {
@@ -101,6 +103,126 @@ test("a new step is always led to, and deleting one keeps the only way on", () =
   // Two ways on can't both be kept: the steps left behind are the ones named.
   const split = draft(step("ask", "choose", null, options("one", "two")), step("one", "inbox", "done"), step("two", "inbox", "done"));
   expect(names(withoutStep(split, split.stages[0]!))).toEqual(["two"]);
+});
+
+const place = (x: number, y: number, h = 220) => ({ x, y, w: 260, h, color: "slate" });
+const step = (id: string, kind: BrowserFlowStage["kind"], next: string | null, more: Partial<BrowserFlowStage> = {}): BrowserFlowStage =>
+  ({ id, title: id, kind, zone: place(0, 0), instructions: null, planning: null, approver: null, message: null, close: null, script: null, sort: null, next, onFail: null, ...more });
+const drawn = (...stages: BrowserFlowStage[]): Draft => ({ name: "Returns", owner: "sam", start: stages[0]!.id, stages });
+const get = (from: Draft, id: string) => from.stages.find(one => one.id === id)!;
+/** Every step a step's own ways lead to, by the way's name. */
+const ways = (one: BrowserFlowStage) => [["next", one.next], ["onFail", one.onFail], ["limit", one.limit?.to ?? null],
+  ...[...one.sort?.answers ?? [], ...one.routes ?? []].map(row => [row.answer, row.to]), ...(one.options ?? []).map(row => [row.label, row.to])] as [string, string | null][];
+/** Rows of a drawing, read left to right then back, as a workflow of six steps wraps on the canvas. */
+const returns = () => drawn(step("new", "inbox", "look", { zone: place(0, 0) }), step("look", "report", "decide", { zone: place(300, 0) }),
+  step("decide", "approval", "stock", { zone: place(600, 0), onFail: "look" }), step("stock", "request", "tell", { zone: place(600, 280) }),
+  step("tell", "notify", "done", { zone: place(300, 280) }), step("done", "done", null, { zone: place(0, 280) }));
+const covers = (a: { x: number; y: number; w: number; h: number }, b: typeof a) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+const apart = (from: Draft) => expect(from.stages.flatMap((a, i) => from.stages.slice(i + 1).filter(b => covers(a.zone, b.zone)).map(b => a.id + " on " + b.id))).toEqual([]);
+
+function withKinds(use: (kinds: ReturnType<typeof workflowEdit>["kinds"]) => void) {
+  const store = openStore(":memory:"), now = new Date("2026-11-11T12:00:00Z"), repo = "/repos/shop";
+  try {
+    addApprover(store, "sam", now); store.upsertProject(repo, "shop", now);
+    const actor = verifyApproverStanding(store, "sam", store.accountOf("sam")!.generation, [repo], "personal");
+    if (!actor.ok) throw Error(actor.reason);
+    use(workflowEdit(store, actor.who, workflowProject(repo), "t-coding", false, { dir: null, sortReady: false }).kinds);
+  } finally { store.close(); }
+}
+
+test("a new step of any kind goes on to what came after, never back or to itself", () => withKinds(kinds => {
+  for (const kind of kinds.filter(one => one.kind !== "done")) for (const { id } of returns().stages.filter(one => one.kind !== "done")) {
+    const from = returns(), after = get(from, id), next = addStep(from, kind as never, "added", after), added = get(next, "added"), what = kind.kind + " after " + after.id;
+    expect(get(next, after.id).next, what).toBe("added");
+    const on = ways(added).filter(([, to]) => to !== null);
+    // A choice's "Ignore" ends the card on purpose. Every other way it names leads on.
+    expect(on.length, what).toBeGreaterThan(0);
+    for (const [way, to] of on) expect([after.next, ...(way === "Ignore" ? ["end"] : [])], what + ", " + way).toContain(to);
+    expect(next.stages.flatMap(one => ways(one).filter(([, to]) => to === one.id)), what).toEqual([]);
+    apart(next);
+  }
+  // After a named answer, it goes on to where that answer led.
+  const sorts = drawn(step("sort", "sort", null, { sort: { question: "?", answers: [{ answer: "Yes", means: "", to: "a" }, { answer: "No", means: "", to: "b" }], sureAt: 0.8, notes: [] } }),
+    step("a", "inbox", null, { zone: place(320, 0) }), step("b", "inbox", null, { zone: place(320, 280) }));
+  for (const kind of kinds.filter(one => one.kind !== "done")) for (const [branch, to] of [[0, "a"], [1, "b"]] as const) {
+    const next = addStep(sorts, kind as never, "added", sorts.stages[0], branch);
+    expect(get(next, "sort").sort!.answers.map(one => one.to)).toEqual(branch ? ["a", "added"] : ["added", "b"]);
+    expect(ways(get(next, "added")).filter(([way, on]) => on !== null && way !== "Ignore").map(([, on]) => on)).toContain(to);
+    apart(next);
+  }
+}));
+
+test("deleting the step work is sent back to clears that way, and never leaves a step leading to itself", () => {
+  const next = withoutStep(returns(), get(returns(), "look"));
+  expect(get(next, "new").next).toBe("decide");
+  expect(get(next, "decide")).toMatchObject({ next: "stock", onFail: null });
+  const all = drawn(step("start", "inbox", "a"), step("a", "check", "b", { onFail: "b", limit: { minutes: 5, to: "b" }, routes: [{ answer: "Again", to: "b" }] }), step("b", "inbox", "a"));
+  expect(ways(get(withoutStep(all, all.stages[2]!), "a"))).toEqual([["next", null], ["onFail", null], ["limit", null], ["Again", ""]]);
+  const asks = drawn(step("ask", "choose", null, { options: [{ label: "Fix", to: "fix" }] }), step("fix", "inbox", "ask"));
+  expect(get(withoutStep(asks, asks.stages[1]!), "ask").options).toEqual([{ label: "Fix", to: "end" }]);
+});
+
+test("searching steps puts the name asked for first, and a ready step before one that needs setting up", () => withKinds(kinds => {
+  const view = { kinds, stepGroups: STEP_GROUPS } as never;
+  const found = (words: string) => matchingSteps(view, words).flatMap(group => group.kinds.map(kind => kind.kind));
+  expect(found("wait")[0]).toBe("wait");
+  expect(found("  WAIT ")[0]).toBe("wait");
+  expect(found("send")[0]).toBe("send");
+  expect(found("person")).toEqual(expect.arrayContaining(["approval", "choose"]));
+  expect(found("")).toEqual(kinds.filter(one => one.kind !== "done").map(one => one.kind));
+  const two = [{ kind: "sort", label: "Sort", about: "", group: "a", needs: "Add a key first." }, { kind: "send", label: "Sort later", about: "", group: "a" }, { kind: "wait", label: "Note", about: "sort", group: "b" }];
+  const pick = (rows: typeof two, words: string) => matchingSteps({ kinds: rows, stepGroups: [{ id: "a", label: "A" }, { id: "b", label: "B" }] } as never, words).flatMap(group => group.kinds.map(kind => kind.label));
+  expect(pick(two, "sort")).toEqual(["Sort", "Sort later", "Note"]);
+  expect(pick(two, "so")).toEqual(["Sort later", "Sort", "Note"]);
+}));
+
+test("a copied step follows the one it was made from, with its settings, and goes where that one went", () => {
+  const from = returns(), next = copyStep(from, get(from, "stock"), "stock-2");
+  expect(get(next, "stock").next).toBe("stock-2");
+  expect(get(next, "stock-2")).toEqual({ ...get(from, "stock"), id: "stock-2", title: "stock copy", zone: get(next, "stock-2").zone });
+  expect(next.stages.map(one => one.id)).toEqual(["new", "look", "decide", "stock", "stock-2", "tell", "done"]);
+  expect(unreached(next.stages, [next.start])).toEqual([]);
+  apart(next);
+  // Changing the copy leaves the original alone.
+  const asks = drawn(step("ask", "choose", null, { title: "A".repeat(60), options: [{ label: "Ship", to: "ship" }] }), step("ship", "inbox", null, { zone: place(320, 0) }));
+  const twice = copyStep(asks, asks.stages[0]!, "ask-2");
+  expect(get(twice, "ask-2").options).toEqual([{ label: "Ship", to: "ship" }]);
+  expect(get(twice, "ask-2").options).not.toBe(asks.stages[0]!.options);
+  expect(get(twice, "ask-2").title).toHaveLength(60);
+  // Its ways out are its own answers, so nothing leads to the copy until someone points one there.
+  expect(unreached(twice.stages, [twice.start]).map(one => one.id)).toEqual(["ask-2"]);
+});
+
+test("moving a step takes its place on the canvas too", () => {
+  const from = returns(), next = moveStep(from, from.stages, get(from, "stock"), 1)!;
+  expect(next.stages.map(one => one.id)).toEqual(["new", "look", "decide", "tell", "stock", "done"]);
+  expect(get(next, "tell").zone).toMatchObject({ x: 600, y: 280 });
+  expect(get(next, "stock").zone).toMatchObject({ x: 300, y: 280 });
+  expect(moveStep(next, next.stages, get(next, "stock"), -1)).toEqual(from);
+});
+
+test("a new step sits in line between its neighbours, and what starts cards covers none of them", () => {
+  const inbox = { kind: "inbox" as const, label: "Holding", about: "" };
+  const from = returns();
+  // Down the side the drawing turns on: between them, at their size, and in the same column.
+  const next = addStep(from, inbox, "added", get(from, "decide"));
+  expect(get(next, "added").zone).toMatchObject({ x: 600, w: 260, h: 220 });
+  expect(get(next, "added").zone.y).toBeGreaterThan(get(next, "decide").zone.y);
+  expect(get(next, "stock").zone.y).toBeGreaterThan(get(next, "added").zone.y);
+  expect(get(next, "look").zone).toEqual(get(from, "look").zone);
+  // Where there is room already, nothing else moves.
+  const wide = drawn(step("a", "inbox", "b", { zone: place(0, 0) }), step("b", "inbox", null, { zone: place(900, 0) }));
+  const roomy = addStep(wide, inbox, "added", wide.stages[0]);
+  expect(get(roomy, "b").zone).toEqual(wide.stages[1]!.zone);
+  expect(get(roomy, "added").zone).toMatchObject({ y: 0 });
+  // With room beside the step, but on the arrow into it, the box goes above instead.
+  expect(startSpots(roomy.stages, [{ id: "b", height: 78 }])[0]!.side).toBe("Top");
+  expect(startSpots(roomy.stages, [{ id: "a", height: 78 }])[0]!.side).toBe("Left");
+  for (const one of [next, roomy, from]) for (const id of one.stages.map(s => s.id)) {
+    const boxes = startSpots(one.stages, [{ id, height: 78 }, { id: one.start, height: 126 }]);
+    for (const box of boxes) expect(one.stages.filter(s => covers(box, s.zone)).map(s => s.id), id).toEqual([]);
+    expect(id !== one.start && covers(boxes[0]!, boxes[1]!), id).toBe(false);
+  }
 });
 
 test("the Coding workflow is described to the Mac and iPhone apps as in their shared example", () => {

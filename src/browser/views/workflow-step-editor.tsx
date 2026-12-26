@@ -3,19 +3,19 @@ import { createPortal } from "react-dom";
 import type { BrowserFlowStage as Step, BrowserFlowView } from "../../browser-workspace.js";
 import { KButton, KInput, KNotice, KSelect } from "../ui/kit/index.js";
 import { StepLibrary } from "./workflow-step-library.js";
-import { lastStep, moveStep, unreachedWords, type Draft } from "./workflow-steps.js";
+import { lastStep, unreachedWords, type Draft } from "./workflow-steps.js";
 
 type Kind = BrowserFlowView["kinds"][number];
 type Props = {
   view: BrowserFlowView; draft: Draft; order: Step[]; selected: Step | undefined; icons: Record<Step["kind"], ReactNode>;
   setDraft: (draft: Draft) => void; select: (id: string | null) => void;
   add: (kind: Kind, after?: Step, branch?: number) => void; change: (kind: Kind) => void; changing: HTMLElement | null; setChanging: (from: HTMLElement | null) => void;
-  dirty: boolean; busy: boolean; error: string | null; discard: () => void; save: () => void; children: ReactNode;
+  dirty: boolean; busy: boolean; error: string | null; note: ReactNode; discard: () => void; save: () => void; children: ReactNode;
 };
 
 const FAILURE: Partial<Record<Step["kind"], string>> = { wait: "If no reply", sort: "If it isn't sure", approval: "If sent back", choose: "If they reply" };
 
-export default function WorkflowStepEditor({ view, draft, order, selected, icons, setDraft, select, add, change, changing, setChanging, dirty, busy, error, discard, save, children }: Props) {
+export default function WorkflowStepEditor({ view, draft, order, selected, icons, setDraft, select, add, change, changing, setChanging, dirty, busy, error, note, discard, save, children }: Props) {
   // The step library takes the sheet's place while it is open.
   const [adding, setAdding] = useState<{ from: HTMLElement; after?: Step | undefined; branch?: number } | null>(null);
   /** The button that opened it. */
@@ -95,13 +95,10 @@ export default function WorkflowStepEditor({ view, draft, order, selected, icons
     </div>}
     <div ref={content} hidden={library !== null} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-4 [overflow-wrap:anywhere]">
       {(error || view.editReadOnly) && <div className="mb-3"><KNotice>{error ?? view.editReadOnly}</KNotice></div>}
+      {note}
       {selected ? <>
         {children}
         <div className="mt-3 flex flex-wrap gap-2 pb-[env(safe-area-inset-bottom)]">
-          {([-1, 1] as const).map(offset => {
-            const moved = moveStep(draft, order, selected, offset);
-            return moved && <KButton key={offset} label={offset === -1 ? "Move up" : "Move down"} onClick={() => { setDraft(moved); select(null); }} />;
-          })}
           {branches ? <details className="w-full"><summary>Add step</summary>
             {branches.map((branch, i) => <button key={i} className="block w-full text-left whitespace-normal" onClick={event => setAdding({ from: event.currentTarget, after: selected, branch: i })}>
               {"answer" in branch ? branch.answer : branch.label} → {title(branch.to)}

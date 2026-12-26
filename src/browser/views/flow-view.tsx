@@ -6,7 +6,8 @@
  * back or fails. Every change is the server's: it answers with the flow as
  * it now stands, and every open page hears the moment it changes (v88),
  * with the faces of whoever else has it open. */
-import { addStep, lastStep, unreachedWords, withKind, withoutStep, type Draft } from "./workflow-steps.js";
+import { startsThere } from "../../flow-reach.js";
+import { addStep, copyStep, lastStep, moveStep, startSpots, unreachedWords, withKind, withoutStep, type Draft } from "./workflow-steps.js";
 import { SteerControls, SteerNote } from "./steer-composer.js";
 import { ChatCardView } from "../ui/chat-card-view.js";
 import { roomName, useLiveRoom } from "../live.js";
@@ -33,8 +34,8 @@ function Face({ name, size = "sm" }: { name: string; size?: "sm" | "md" }) {
 }
 
 // Keep saved colour ids compatible; the displayed palette follows the approved light/dark tokens.
-const COLORS: Record<string, string> = { slate: "var(--tr-text-muted)", blue: "var(--tr-live)", violet: "var(--tr-text-primary)", amber: "var(--tr-neutral-ink)", green: "var(--tr-success)", rose: "var(--tr-danger)" };
-const COLOR_NAMES: Record<string, string> = { slate: "Muted", blue: "Blue", violet: "Ink", amber: "Neutral", green: "Green", rose: "Red" };
+const COLORS: Record<string, string> = { slate: "var(--tr-text-muted)", blue: "var(--tr-live)", violet: "var(--tr-text-primary)", amber: "var(--tr-text-muted)", green: "var(--tr-success)", rose: "var(--tr-danger)" };
+const COLOR_NAMES: Record<string, string> = { slate: "Muted", blue: "Blue", violet: "Ink", green: "Green", rose: "Red" };
 const KIND_ICONS: Record<BrowserFlowStage["kind"], ReactNode> = {
   inbox: <Inbox className="size-3.5" aria-hidden="true" />, task: <Hammer className="size-3.5" aria-hidden="true" />, report: <Search className="size-3.5" aria-hidden="true" />,
   approval: <UserCheck className="size-3.5" aria-hidden="true" />, notify: <Megaphone className="size-3.5" aria-hidden="true" />, done: <Flag className="size-3.5" aria-hidden="true" />,
@@ -200,13 +201,14 @@ function ZoneNode({ data, selected }: NodeProps<Node<ZoneData, "zone">>) {
   </div>;
 }
 
-type TriggerData = { triggers: BrowserFlowTrigger[]; onOpen: (id: number, from: HTMLElement | null) => void; onPress: (id: number, from: HTMLElement | null) => void };
+type TriggerData = { side: "Left" | "Top" | "Bottom"; triggers: BrowserFlowTrigger[]; onOpen: (id: number, from: HTMLElement | null) => void; onPress: (id: number, from: HTMLElement | null) => void };
 const TRIGGER_ROW = 48, TRIGGER_HEAD = 30;
 
-/** What starts cards in one zone, beside it: each trigger in a line, whether it is well, and Start for a button. One arrow into the zone. */
+/** What starts cards in one zone, beside, above or below it: each trigger in a line, whether it is well, and Start for a button. One arrow into the zone. */
 function TriggerNode({ data }: NodeProps<Node<TriggerData, "trigger">>) {
   return <div className="fl-trig-n" data-trigger-group>
-    <Handle type="source" position={Position.Right} id="out" className="fl-handle route" isConnectable={false} />
+    {([["Left", Position.Right], ["Top", Position.Bottom], ["Bottom", Position.Top]] as const).map(([side, at]) =>
+      <Handle key={side} type="source" position={at} id={side} className="fl-handle route" isConnectable={false} />)}
     <div className="fl-trig-h" style={{ height: TRIGGER_HEAD }}><KIcon name="bolt" small />Starts cards</div>
     {data.triggers.map(trigger => {
       const attention = trigger.failing || (trigger.hook !== null && !trigger.hook.ready);
@@ -530,9 +532,9 @@ function CardPanel({ card, view, csrf, apply, onAllowBrowser }: { card: BrowserF
 function Field({ label, hint, children }: { label: string; hint?: string | undefined; children: ReactNode }) {
   return <label className="grid gap-1.5"><span className="text-body font-medium">{label}</span>{children}{hint !== undefined && <span className="text-caption text-muted-foreground font-normal">{hint}</span>}</label>;
 }
-const SELECT = "h-9 w-full rounded-xl border border-transparent bg-field px-3 text-body";
+const SELECT = "h-9 w-full rounded-xl border border-transparent bg-field pl-3 pr-8 text-body";
 /** The same field-family select, sized to its words. */
-const SELECT_INLINE = "h-9 rounded-xl border border-transparent bg-field px-3 text-body";
+const SELECT_INLINE = "h-9 rounded-xl border border-transparent bg-field pl-3 pr-8 text-body";
 
 const SURE_LEVELS = [0.95, 0.9, 0.85, 0.8, 0.7, 0.6];
 type SortSettingsValue = NonNullable<BrowserFlowStage["sort"]>;
@@ -758,7 +760,7 @@ function ToolSettings({ tool, view, set }: { tool: NonNullable<BrowserFlowStage[
   </>;
 }
 
-export function ZonePanel({ phone = false, stage, stages, view, csrf, apply, update, pickKind, remove, makeStart, onClose }: { phone?: boolean; pickKind: (from: HTMLElement) => void; stage: BrowserFlowStage; stages: BrowserFlowStage[]; view: BrowserFlowView; csrf: string; apply: (result: Said) => void; update: (change: Partial<BrowserFlowStage>) => void; remove: () => void; makeStart: () => void; onClose: () => void }) {
+export function ZonePanel({ children, phone = false, stage, stages, view, csrf, apply, update, pickKind, remove, makeStart, onClose }: { children?: ReactNode; phone?: boolean; pickKind: (from: HTMLElement) => void; stage: BrowserFlowStage; stages: BrowserFlowStage[]; view: BrowserFlowView; csrf: string; apply: (result: Said) => void; update: (change: Partial<BrowserFlowStage>) => void; remove: () => void; makeStart: () => void; onClose: () => void }) {
   const others = stages.filter(one => one.id !== stage.id);
   const select = SELECT;
   const kind = view.kinds.find(one => one.kind === stage.kind);
@@ -842,13 +844,15 @@ export function ZonePanel({ phone = false, stage, stages, view, csrf, apply, upd
     </Field>}
     {stage.kind !== "wait" && stage.kind !== "done" && <TimeLimit stage={stage} others={others} update={update} />}
     {!phone && <div className="grid gap-1.5"><span className="text-body font-medium">Color</span>
-      <div className="flex gap-2">{view.colors.map(color => <KButton key={color} type="button" variant="ghost" sm iconOnly="check" label={COLOR_NAMES[color] ?? color} aria-pressed={stage.zone.color === color}
+      {/* Two saved colors can look the same: each look is offered once. */}
+      <div className="flex gap-2">{view.colors.filter(color => color !== "amber").map(color => <KButton key={color} type="button" variant="ghost" sm iconOnly="check" label={COLOR_NAMES[color] ?? color} aria-pressed={(stage.zone.color === "amber" ? "slate" : stage.zone.color) === color}
         className="rounded-full [&_svg]:invisible aria-pressed:[&_svg]:visible" style={{ background: COLORS[color], color: "var(--tr-surface-cell)" }}
         onClick={() => update({ zone: { ...stage.zone, color } })} />)}</div>
     </div>}
     <div className="flex flex-wrap gap-2 pt-1">
       {view.start !== stage.id && <Button variant="secondary" size="sm" onClick={makeStart}>New runs start here</Button>}
-      <Button variant="ghost" size="sm" className="text-destructive" onClick={remove} disabled={stages.length <= 1}>Delete step</Button>
+      {children}
+      <Button variant="ghost" size="sm" className="text-destructive" data-delete-step="" onClick={remove} disabled={stages.length <= 1}>Delete step</Button>
     </div>
   </div>;
 }
@@ -1649,7 +1653,7 @@ type CanvasProps = {
   mineOnly: boolean; selectedCard: number | null; lookers: Record<number, string[]>;
   onCard: (id: number, from: HTMLElement | null) => void; onDrop: (card: number, stage: string) => void;
   onTriggers: (id: number, from: HTMLElement | null) => void; onPress: (id: number, from: HTMLElement | null) => void;
-  zone: string | null; onZone: (id: string | null) => void; setDraft: (change: (current: Draft | null) => Draft | null) => void;
+  zone: string | null; onZone: (id: string | null) => void; onRemove: (ids: string[]) => void; setDraft: (change: (current: Draft | null) => Draft | null) => void;
   onExpand?: (from: HTMLElement) => void; onCollapse?: () => void; name: string;
   /** A drawer is open over the page (a card, triggers…): the expanded canvas steps back under it until it closes. */
   covered?: boolean;
@@ -1686,7 +1690,7 @@ function FlowCanvas(props: CanvasProps) {
       browserLine: stage.kind === "check" && stage.browser === true && view.browser != null && view.browser.status !== "allowed" ? "Starts a browser · not allowed" : null,
     },
   })), [stages, view, editing, start, props.mineOnly, props.lookers, props.selectedCard, props.owner, props.onCard, props.onDrop, props.setDraft, vertical]);
-  // Triggers sit to the left of the zone they start cards in (a desk's canvas; a phone's lists them under Triggers).
+  // Triggers sit by the zone they start cards in, never over one (a desk's canvas; a phone's lists them under Triggers).
   const liveTriggers = useMemo(() => view.triggers.filter(one => one.state !== "removed"), [view.triggers]);
   const triggerNodes: Node<TriggerData, "trigger">[] = useMemo(() => {
     if (vertical) return [];
@@ -1695,13 +1699,9 @@ function FlowCanvas(props: CanvasProps) {
       const zone = stages.some(one => one.id === trigger.zoneId) ? trigger.zoneId : start;
       byZone.set(zone, [...byZone.get(zone) ?? [], trigger]);
     }
-    return [...byZone].flatMap(([zoneId, triggers]) => {
-      const zone = stages.find(one => one.id === zoneId);
-      if (zone === undefined) return [];
-      const height = TRIGGER_HEAD + triggers.length * TRIGGER_ROW;
-      return [{ id: `trigger-${zoneId}`, type: "trigger" as const, position: { x: zone.zone.x - 272, y: zone.zone.y + Math.max(0, (zone.zone.h - height) / 2) }, width: 236, height, style: { width: 236, height },
-        draggable: false, selectable: false, data: { triggers, onOpen: props.onTriggers, onPress: props.onPress } }];
-    });
+    return startSpots(stages, [...byZone].map(([id, triggers]) => ({ id, height: TRIGGER_HEAD + triggers.length * TRIGGER_ROW }))).map(({ id, x, y, w: width, h: height, side }) =>
+      ({ id: `trigger-${id}`, type: "trigger" as const, position: { x, y }, width, height, style: { width, height }, draggable: false, selectable: false, deletable: false,
+        data: { side, triggers: byZone.get(id)!, onOpen: props.onTriggers, onPress: props.onPress } }));
   }, [liveTriggers, stages, start, vertical, props.onTriggers, props.onPress]);
   const computed: FlowNode[] = useMemo(() => [...zoneNodes, ...triggerNodes], [zoneNodes, triggerNodes]);
   // React Flow keeps its own node state (measurements, selection, a drag in progress); ours changes only when a drag
@@ -1738,7 +1738,7 @@ function FlowCanvas(props: CanvasProps) {
     };
     const label = { labelStyle: { fontSize: 11, fontWeight: 600, fill: "var(--tr-text-primary)" }, labelBgStyle: { fill: "var(--tr-surface-cell)" } };
     const quiet = { labelStyle: { fontSize: 11, fill: "var(--tr-text-muted)" }, labelBgStyle: { fill: "var(--tr-surface-cell)" } };
-    const fromTriggers: Edge[] = triggerNodes.map(node => ({ id: `${node.id}->zone`, source: node.id, sourceHandle: "out", target: node.id.slice("trigger-".length), targetHandle: "t-Left",
+    const fromTriggers: Edge[] = triggerNodes.map(node => ({ id: `${node.id}->zone`, source: node.id, sourceHandle: node.data.side, target: node.id.slice("trigger-".length), targetHandle: `t-${node.data.side}`,
       type: "smoothstep", deletable: false, markerEnd: { type: MarkerType.ArrowClosed }, style: { strokeWidth: 1.5 } }));
     return spreadLabels([...fromTriggers, ...stages.flatMap(stage => {
       const next = stage.next === null ? undefined : stages.find(one => one.id === stage.next);
@@ -1883,6 +1883,8 @@ function FlowCanvas(props: CanvasProps) {
       aria-label={`${props.name} steps and cards. Drag to move, pinch or press + and − to zoom, 0 to fit.`}>
       <ReactFlow nodes={nodes} edges={edges} nodeTypes={NODE_TYPES} edgeTypes={EDGE_TYPES} onNodesChange={onNodesChange} onNodeDragStop={onNodeDragStop} onConnect={onConnect}
         onEdgesDelete={deleted => { for (const edge of deleted) updateStage(edge.source, edge.id.endsWith("->fail") ? { onFail: null } : edge.id.endsWith("->limit") ? { limit: { ...(stages.find(one => one.id === edge.source)?.limit ?? { minutes: 1440 }), to: null } } : { next: null }); }}
+        // Delete on the canvas is the same as Delete step: links go on, a step something starts in stays, and it can be undone.
+        onBeforeDelete={async ({ nodes: going }) => { if (going.length > 0) props.onRemove(going.map(one => one.id)); return going.length === 0; }}
         onPaneClick={() => { if (editing) props.onZone(null); }}
         // A node with a click handler keeps its pointer events outside edit mode: cards are clicked and dragged.
         onNodeClick={() => undefined}
@@ -1943,8 +1945,10 @@ function useSteadyPrimary(next: Primary | null, settleMs = PRIMARY_SETTLE_MS) {
 type Overlay = { card: number } | { triggers: number | null } | { press: number } | { scripts: true } | { unattended: true } | { newCard: true };
 
 /** An act's outcome, in place: a refusal says what didn't change; a success is one quiet line. No toasts. */
-function Outcome({ outcome }: { outcome: { ok: boolean; said: string } | null }) {
+type Told = { ok: boolean; said: string; undo?: () => void };
+function Outcome({ outcome }: { outcome: Told | null }) {
   if (outcome === null) return null;
+  if (outcome.undo) return <div className="k-note fl-undo" role="status" data-flow-outcome><span>{outcome.said}</span><KButton variant="ghost" sm label="Undo" onClick={outcome.undo} /></div>;
   return outcome.ok ? <p className="k-note fl-outcome" role="status" data-flow-outcome>{outcome.said}</p> : <KNotice>{outcome.said}</KNotice>;
 }
 
@@ -1956,7 +1960,7 @@ function Outcome({ outcome }: { outcome: { ok: boolean; said: string } | null })
 export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf: string }) {
   const phone = usePhone();
   const [view, setView] = useState(initial);
-  const [outcome, setOutcome] = useState<{ ok: boolean; said: string } | null>(null);
+  const [outcome, setOutcome] = useState<Told | null>(null);
   const apply = useCallback((result: Said) => {
     setOutcome({ ok: result.ok, said: result.said });
     if (result.view !== undefined) setView(result.view);
@@ -2028,6 +2032,14 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
   const dirty = draft !== null && JSON.stringify({ name: draft.name, start: draft.start, stages: draft.stages, owner: draft.owner }) !== JSON.stringify({ name: view.flow.name, start: view.start, stages: view.stages, owner: view.flow.owner });
   const baseRevision = useRef(view.flow.revision);
   const startEditing = () => { baseRevision.current = view.flow.revision; setOutcome(null); setDraft({ name: view.flow.name, start: view.start, stages: view.stages, owner: view.flow.owner }); setEditing(true); setZone(null); close(); setTab("steps"); };
+  // "Edit" in the list of workflows opens on the steps. Only once: a reload shows the workflow.
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has("edit")) return;
+    url.searchParams.delete("edit");
+    window.history.replaceState(window.history.state, "", url);
+    if (view.canEdit && !view.editReadOnly && !view.template) startEditing();
+  }, []);
   const stopEditing = () => { setDraft(null); setEditing(false); setZone(null); };
   const discard = () => {
     if (saving || dirty && !window.confirm("Discard changes?")) return;
@@ -2061,23 +2073,48 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
     if (result.ok) stopEditing();
     else if (result.step && draft.stages.some(s => s.id === result.step)) setZone(result.step);
   };
-  const flowApi = useRef<{ show: (zone: BrowserFlowStage["zone"]) => void } | null>(null);
+  const flowApi = useRef<{ show: (zone: Omit<BrowserFlowStage["zone"], "color">) => void } | null>(null);
   // The step library: for a new step, or for what the selected one does.
   const [library, setLibrary] = useState<{ from: HTMLElement; change: boolean } | null>(null);
   const add = (kind: BrowserFlowView["kinds"][number], after?: BrowserFlowStage, branch?: number) => {
     if (draft === null) return;
     const id = slug(kind.label, new Set(draft.stages.map(one => one.id)));
     setDraft(addStep(draft, kind, id, after, branch)); setZone(id); setOutcome(null);
-    added.current = id;
   };
-  // Once its settings have opened beside the canvas, and so taken their room.
-  const added = useRef<string | null>(null);
-  useEffect(() => {
-    const step = draft?.stages.find(one => one.id === added.current);
-    added.current = null;
-    if (step) flowApi.current?.show(step.zone);
-  }, [zone]);
+  const order = flowOrder(stages, start);
+  const copy = (step: BrowserFlowStage) => {
+    if (draft === null) return;
+    const id = slug(step.title || step.kind, new Set(draft.stages.map(one => one.id)));
+    setDraft(copyStep(draft, step, id)); setZone(id); setOutcome(null);
+  };
+  // The step whose settings are open stays in sight: once they have opened beside the canvas and so taken their room, and
+  // wherever it is then moved.
+  const { x, y, w, h } = draft?.stages.find(one => one.id === zone)?.zone ?? {};
+  useEffect(() => { if (x !== undefined && y !== undefined && w !== undefined && h !== undefined) flowApi.current?.show({ x, y, w, h }); }, [zone, x, y, w, h]);
   const updateStage = (id: string, change: Partial<BrowserFlowStage>) => setDraft(current => current === null ? current : { ...current, stages: current.stages.map(one => one.id === id ? { ...one, ...change } : one) });
+  // The drawing right after a delete, and right before it. Undo is offered until anything else changes.
+  const [deleted, setDeleted] = useState<{ before: Draft; after: Draft; ids: string[]; said: string } | null>(null);
+  const remove = (ids: string[]) => {
+    if (draft === null || saving || view.editReadOnly) return;
+    const gone = draft.stages.filter(one => ids.includes(one.id));
+    if (gone.length === 0 || gone.length === draft.stages.length) return;
+    for (const one of gone) {
+      const starts = view.triggers.find(t => t.state !== "removed" && !t.followsStart && t.zoneId === one.id);
+      if (starts) { setOutcome({ ok: false, said: startsThere(starts, gone.length === 1 ? "here" : "in " + (one.title || "one of them")) }); return; }
+    }
+    const after = gone.reduce(withoutStep, draft);
+    setDraft(after); setZone(null); setOutcome(null);
+    setDeleted({ before: draft, after, ids, said: gone.length === 1 ? `Deleted ${gone[0]!.title || "the step"}.` : `Deleted ${gone.length} steps.` });
+  };
+  const undo = () => {
+    if (deleted === null) return;
+    const id = deleted.ids[0]!;
+    setDraft(deleted.before); setDeleted(null);
+    if (!phone && !view.template) setZone(id);
+    // Back to where the delete was pressed.
+    requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-edit-step="${CSS.escape(id)}"], [data-delete-step]`)?.focus());
+  };
+  const said: Told | null = outcome ?? (deleted !== null && deleted.after === draft ? { ok: true, said: deleted.said, undo } : null);
 
   // What the flow is doing, in one line, then the latest card and the facts.
   const active = view.cards.filter(card => card.state === "active");
@@ -2121,6 +2158,7 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
           <KSelect sm value={draft.owner} onChange={event => setDraft({ ...draft, owner: event.target.value })} aria-label="Workflow owner"
             items={[...new Set([draft.owner, ...view.approvers])].map(name => [name, name === view.me ? `${name} (you)` : name] as const)} /></label>
         <span className="k-grow" />
+        <KButton variant="ghost" sm lead="bolt" label="Starts" data-open-triggers onClick={event => open({ triggers: null }, event.currentTarget)} />
         <KButton variant="ghost" sm lead="code" label="Scripts" onClick={event => open({ scripts: true }, event.currentTarget)} />
         <KButton sm lead="plus" label="Add step" aria-haspopup="dialog" onClick={event => setLibrary({ from: event.currentTarget, change: false })} />
         <KButton variant="ghost" sm label="Discard" disabled={saving} onClick={discard} />
@@ -2183,21 +2221,31 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
     view={{ ...view, start, flow: { ...view.flow, owner: draft.owner } }} csrf={csrf} apply={apply}
     update={change => { setOutcome(null); updateStage(selected.id, change); }}
     pickKind={from => setLibrary({ from, change: true })}
-    remove={() => { setDraft(withoutStep(draft, selected)); setZone(null); setOutcome(null); }}
-    makeStart={() => setDraft({ ...draft, start: selected.id })} onClose={() => setZone(null)} />;
+    remove={() => remove([selected.id])} makeStart={() => setDraft({ ...draft, start: selected.id })} onClose={() => setZone(null)}>
+    {([-1, 1] as const).map(offset => {
+      const moved = moveStep(draft, order, selected, offset);
+      return moved && <KButton key={offset} sm={!phone} label={offset === -1 ? "Move up" : "Move down"} data-move-step="" onClick={() => {
+        setDraft(moved); setOutcome(null);
+        // A phone goes back to the list, to show where it went. Beside the canvas, at either end the other way is what's left.
+        if (phone || view.template) setZone(null);
+        else requestAnimationFrame(() => { if (document.activeElement === document.body) document.querySelector<HTMLElement>("[data-move-step]")?.focus(); });
+      }} />;
+    })}
+    {selected.kind !== "done" && <KButton sm={!phone} label="Copy step" onClick={() => copy(selected)} />}
+  </ZonePanel>;
   const change = (kind: BrowserFlowView["kinds"][number]) => {
     if (selected && kind.kind !== selected.kind) { setOutcome(null); updateStage(selected.id, withKind(selected, kind, stages)); }
   };
   if ((phone || view.template) && editing && draft) return <Suspense fallback={<p role="status">Opening steps…</p>}>
-    <WorkflowStepEditor view={view} draft={draft} selected={selected} icons={KIND_ICONS} order={flowOrder(stages, start)}
+    <WorkflowStepEditor view={view} draft={draft} selected={selected} icons={KIND_ICONS} order={order}
       setDraft={setDraft} select={id => { setZone(id); setOutcome(null); }} add={add} change={change}
       changing={library?.change ? library.from : null} setChanging={from => setLibrary(from && { from, change: true })} dirty={dirty} busy={saving}
-      error={outcome && !outcome.ok ? outcome.said : null} discard={discard} save={() => void save()}>{panel}</WorkflowStepEditor>
+      error={outcome && !outcome.ok ? outcome.said : null} note={said?.ok ? <Outcome outcome={said} /> : null} discard={discard} save={() => void save()}>{panel}</WorkflowStepEditor>
   </Suspense>;
 
   const canvas = <FlowCanvas view={view} stages={stages} start={start} owner={draft?.owner ?? view.flow.owner} editing={editing} vertical={phone} expanded={expanded}
     mineOnly={mineOnly} selectedCard={openCard} lookers={lookers} onCard={onCard} onDrop={(card, to) => void move(card, to)} onTriggers={onTriggers} onPress={onPress}
-    zone={zone} onZone={setZone} setDraft={setDraftFn} name={view.flow.name} covered={overlay !== null} onExpand={from => { expandFrom.current = from; setExpanded(true); }} onCollapse={collapse} />;
+    zone={zone} onZone={setZone} onRemove={remove} setDraft={setDraftFn} name={view.flow.name} covered={overlay !== null} onExpand={from => { expandFrom.current = from; setExpanded(true); }} onCollapse={collapse} />;
   const hasOthers = view.cards.some(card => card.state === "active" && !card.mine);
   const steps = <>
     {phone && <div className="fl-viewsw"><KSeg label="Layout" current={layout} onChange={key => { setLayout(key as "list" | "canvas"); setExpanded(false); }} items={[{ key: "list", label: "List" }, { key: "canvas", label: "Canvas" }]} /></div>}
@@ -2207,7 +2255,7 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
       {panel && <aside className="fl-aside" data-flow-drawer>{panel}</aside>}
       {editing && library && <Suspense fallback={null}><StepLibraryPopover title={library.change ? "What happens here" : "Add step"} trigger={library.from} view={view} icons={KIND_ICONS}
         current={library.change ? selected?.kind : undefined} onClose={() => setLibrary(null)}
-        pick={kind => { setLibrary(null); if (library.change) change(kind); else add(kind, selected && selected.kind !== "done" ? selected : draft ? lastStep(draft, flowOrder(stages, start)) : undefined); }} /></Suspense>}
+        pick={kind => { setLibrary(null); if (library.change) change(kind); else add(kind, selected && selected.kind !== "done" ? selected : draft ? lastStep(draft, order) : undefined); }} /></Suspense>}
     </div>
     {editing && draft && <p role="status" className="fl-hint k-note">{unreachedWords(draft, view.triggers)}</p>}
     {!editing && recentRuns}
@@ -2234,7 +2282,7 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
     {header}
     {phone && !editing && <div className="fl-phonebar">{tabs}{moreButton()}</div>}
     {!editing && head}
-    {editing && <Outcome outcome={outcome} />}
+    {editing && said !== null && <div className="fl-said"><Outcome outcome={said} /></div>}
     {!editing && <BrowserFrame view={view} csrf={csrf} apply={apply} phone={phone} {...browserTerms} />}
     <div className="fl-body">{tab === "runs" && !editing ? runs : steps}</div>
     {phone && !editing && primary !== null && !(browserBlocked && view.canEdit) && <KDock>{primaryButton(false)}</KDock>}
@@ -2255,17 +2303,32 @@ function BrowserDock({ view, csrf, apply, frozen: browser }: { view: BrowserFlow
 }
 
 /** Lets the page bring a step it just added into view, moving the canvas no further than that takes. */
-function CanvasApi({ api }: { api: { current: { show: (zone: BrowserFlowStage["zone"]) => void } | null } }) {
+function CanvasApi({ api }: { api: { current: { show: (zone: Omit<BrowserFlowStage["zone"], "color">) => void } | null } }) {
   const flow = useReactFlow();
   useEffect(() => {
+    // Not under a hand that is still dragging the step: once it lets go.
+    let held = false, waiting: Parameters<NonNullable<typeof api.current>["show"]>[0] | null = null;
+    const down = () => { held = true; };
+    const up = () => { held = false; setTimeout(() => { if (waiting !== null) api.current?.show(waiting); }); };
+    window.addEventListener("pointerdown", down, true);
+    window.addEventListener("pointerup", up, true);
+    window.addEventListener("pointercancel", up, true);
     api.current = { show: zone => {
+      waiting = held ? zone : null;
+      if (held) return;
       const room = document.querySelector(".fl-page .react-flow")?.getBoundingClientRect();
       if (!room) return;
       const { x, y, zoom } = flow.getViewport();
-      const into = (from: number, size: number, space: number) => Math.max(24 - from, Math.min(0, space - 24 - from - size));
-      void flow.setViewport({ zoom, x: x + into(zone.x * zoom + x, zone.w * zoom, room.width), y: y + into(zone.y * zoom + y, zone.h * zoom, room.height) });
+      const into = (from: number, size: number, space: number) => Math.max(24 - from, Math.min(0, space - from - size));
+      // Clear of the edges, and of the zoom bar along the bottom.
+      void flow.setViewport({ zoom, x: x + into(zone.x * zoom + x, zone.w * zoom, room.width - 24), y: y + into(zone.y * zoom + y, zone.h * zoom, room.height - 64) });
     } };
-    return () => { api.current = null; };
+    return () => {
+      api.current = null;
+      window.removeEventListener("pointerdown", down, true);
+      window.removeEventListener("pointerup", up, true);
+      window.removeEventListener("pointercancel", up, true);
+    };
   }, [flow, api]);
   return null;
 }

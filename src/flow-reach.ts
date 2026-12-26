@@ -1,4 +1,4 @@
-/** Which steps a card can reach. No imports, so the browser's editor and the engine say the same thing. */
+/** Where steps lead. No imports, so the browser's editor and the engine say the same thing. */
 type Links = { id: string; next: string | null; onFail: string | null; limit?: { to: string | null } | undefined;
   sort: { answers: { to: string }[] } | null; routes?: { to: string }[] | undefined; options?: { to: string }[] | undefined };
 
@@ -18,6 +18,14 @@ export function reachableWithout<S extends Links>(stages: readonly S[], start: s
   }
   return seen;
 }
+
+/** Why a step can't be deleted while something starts cards in it: the Mac and iPhone apps say it in the same words. */
+export const startsThere = (from: { kind: string; name: string }, where: string): string =>
+  `${from.kind === "button" ? `The “${from.name}” button` : `“${from.name}”`} starts ${where}. Under Starts, remove it or choose another step first.`;
+
+/** The ways on that lead a step straight back to itself. Waiting again when no reply comes is the one that makes sense. */
+export const selfLinks = (stage: Pick<Links, "id" | "next" | "onFail"> & { kind: string }): ("next" | "onFail")[] =>
+  (["next", "onFail"] as const).filter(path => stage[path] === stage.id && !(path === "onFail" && stage.kind === "wait"));
 
 /** The steps nothing leads to, from the first step or from where a trigger starts. */
 export function unreached<S extends Links>(stages: readonly S[], starts: readonly (string | null | undefined)[]): S[] {

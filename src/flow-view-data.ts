@@ -289,7 +289,7 @@ export function flowView(store: Store, flow: FlowRow, viewer: { name: string; ap
     return {
       id: trigger.id, kind: trigger.kind, words: config === null ? "This trigger can't be read." : describeTrigger(config, store),
       ...(config === null ? { name: "Trigger", detail: "Can't be read" } : triggerHeadline(config, store)),
-      zone: title(config?.zone ?? definition?.start ?? ""), zoneId: config?.zone ?? definition?.start ?? "", state: trigger.state, status: trigger.lastOutcome, statusLink: planeStatusLink(config, trigger.lastOutcome), statusAt: trigger.lastAt, failing: trigger.failures > 0,
+      zone: title(config?.zone ?? definition?.start ?? ""), zoneId: config?.zone ?? definition?.start ?? "", ...(config?.zone ? {} : { followsStart: true as const }), state: trigger.state, status: trigger.lastOutcome, statusLink: planeStatusLink(config, trigger.lastOutcome), statusAt: trigger.lastAt, failing: trigger.failures > 0,
       button: config?.kind === "button" ? { label: config.label, questions: config.questions } : null,
       hook: config !== null && takesDeliveries(config) ? hookView(trigger, config, setup.dir) : null,
       checkable: config !== null && canCheckTrigger(config),

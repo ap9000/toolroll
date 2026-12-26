@@ -6,12 +6,23 @@ import { KInput, KOverlay } from "../ui/kit/index.js";
 type Kind = BrowserFlowView["kinds"][number];
 type Props = { view: BrowserFlowView; icons: Record<BrowserFlowStage["kind"], ReactNode>; current?: string | undefined; pick: (kind: Kind) => void };
 
+/** The engine's groups with what matches in each. The best match leads: the name itself, then names that start with or hold
+ * the words, then descriptions; of two as good, one that is ready to use. */
+export function matchingSteps(view: Pick<BrowserFlowView, "kinds" | "stepGroups">, query: string) {
+  const words = query.trim().toLowerCase();
+  const rank = (kind: Kind) => {
+    const name = kind.label.toLowerCase();
+    return !words ? 0 : (name === words ? 0 : name.startsWith(words) ? 2 : name.includes(words) ? 4 : 6) + (kind.needs ? 1 : 0);
+  };
+  return (view.stepGroups ?? []).map(group => ({ ...group, kinds: view.kinds.filter(kind => kind.group === group.id
+    && [group.label, kind.label, kind.about].some(text => text.toLowerCase().includes(words))).sort((a, b) => rank(a) - rank(b)) }))
+    .filter(group => group.kinds.length > 0).sort((a, b) => rank(a.kinds[0]!) - rank(b.kinds[0]!));
+}
+
 export function StepLibrary({ view, icons, current, pick }: Props) {
   const id = useId();
   const [query, setQuery] = useState("");
-  const words = query.trim().toLowerCase();
-  const groups = (view.stepGroups ?? []).map(group => ({ ...group, kinds: view.kinds.filter(kind => kind.group === group.id
-    && [group.label, kind.label, kind.about].some(text => text.toLowerCase().includes(words))) })).filter(group => group.kinds.length > 0);
+  const groups = matchingSteps(view, query);
   const kinds = groups.flatMap(group => group.kinds);
   const [active, setActive] = useState(current);
   const at = Math.max(0, kinds.findIndex(kind => kind.kind === active));
