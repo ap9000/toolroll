@@ -10887,7 +10887,7 @@ async function outboxCommand(
     for (const one of pending) {
       if (!notificationClaimHeld(store, one, owner, clock())) { failed++; continue; }
       const sent = await run("sh", ["-lc", command], {
-        own: { always: true },
+        own: {},
         timeoutMs: 30_000,
         env: notificationCommandEnv(one),
       });

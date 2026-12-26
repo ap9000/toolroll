@@ -385,10 +385,9 @@ export function prepareCommand(file: string, env: Env, untrusted: readonly strin
   } } as const;
 }
 
-/** The checked command as it starts: a trusted install can still be one a build may write, which runs inside the guard. */
+/** The checked command as it starts, inside the guard. */
 export function ownStart(found: { file: string; args: string[]; env: Record<string, string> }, args: readonly string[], options: { cwd: string; terminal?: boolean }) {
-  const made = ownCommand(found.file, [...found.args, ...args], { ...options, agent: agentNamed(found.args[0] ?? found.file) });
-  return { file: made.file, args: made.args, env: { ...found.env, ...(made.file === found.file ? made.env : {}) } };
+  return ownCommand(found.file, [...found.args, ...args], { ...options, env: found.env, agent: agentNamed(found.args[0] ?? found.file) });
 }
 
 /** The worker and the in-process checker use the same launch path and refusal codes. */

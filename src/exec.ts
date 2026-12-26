@@ -14,7 +14,6 @@ import { APPROVE_AGAIN } from "./launch-access.js";
 import { personEnv } from "./program-folders.js";
 import { guardCommand, GUARD_REFUSAL, ownCommand, type GuardPaths, type OwnProgram } from "./toolroll-guard.js";
 import { linuxFenceAvailable, macosFenceAvailable, sandboxedSpawn, type FenceGrants } from "./agent-fence.js";
-import { withoutProtectedEnv } from "./protected-storage.js";
 import { isLeadTokenEnvName, withoutLeadTokenEnv } from "./names.js";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
@@ -328,10 +327,10 @@ export class ContainmentRefusal extends Error {
  * confinement is required and that no sandbox here can wrap is refused (ContainmentRefusal): nothing runs, and nothing
  * falls back to running it unwrapped.
  */
-export function confined(file: string, args: readonly string[], bag: { fence?: readonly string[] | undefined; fenceGrants?: FenceGrants | undefined; guard?: GuardPaths | undefined; confinement?: "required" | undefined; own?: OwnProgram | undefined; cwd?: string | undefined; temp?: string | undefined }): { file: string; args: string[]; env: Record<string, string> } {
+export function confined(file: string, args: readonly string[], bag: { fence?: readonly string[] | undefined; fenceGrants?: FenceGrants | undefined; guard?: GuardPaths | undefined; confinement?: "required" | undefined; own?: OwnProgram | undefined; cwd?: string | undefined; temp?: string | undefined; env?: Record<string, string | undefined> | undefined }): { file: string; args: string[]; env: Record<string, string> } {
   if (bag.own) {
     if (bag.guard || bag.fence || bag.fenceGrants) throw new ContainmentRefusal(GUARD_REFUSAL);
-    try { return ownCommand(file, args, { cwd: bag.cwd, ...bag.own }); }
+    try { return { ...ownCommand(file, args, { cwd: bag.cwd, env: bag.env, ...bag.own }), env: {} }; }
     catch { throw new ContainmentRefusal(GUARD_REFUSAL); }
   }
   const fence = bag.fence ?? [];
@@ -364,9 +363,8 @@ export function confined(file: string, args: readonly string[], bag: { fence?: r
 export function withSandboxEnv<T extends Record<string, string | undefined>>(env: T | undefined, added: Record<string, string>, fenced = false, ownPrograms = false): T | Record<string, string | undefined> {
   // A fenced launch never gets a chat, vault or lead-token variable (protected-storage.ts), whoever made its environment.
   if (fenced) {
-    const child = withoutProtectedEnv({ ...(ownPrograms ? env ?? process.env : personEnv(env ?? process.env)), ...added });
-    for (const key of Object.keys(child)) if (/^(?:LD_|DYLD_)/.test(key)) delete child[key];
-    return child;
+    const given = { ...(env ?? process.env), ...added }, child = personEnv(given);
+    return ownPrograms && given["PATH"] !== undefined ? { ...child, PATH: given["PATH"] } : child;
   }
   return withoutLeadTokenEnv({ ...(env ?? process.env), ...added });
 }
@@ -410,7 +408,7 @@ function spawnContained(
   contain = true,
 ): ContainedSpawn {
   // The agent fence wraps the target itself (sandbox-exec then execs it, same pid).
-  const sandboxed = confined(file, args, { ...bag, cwd: spawnOptions.cwd, temp: spawnOptions.env?.["TMPDIR"] });
+  const sandboxed = confined(file, args, { ...bag, cwd: spawnOptions.cwd, temp: spawnOptions.env?.["TMPDIR"], env: spawnOptions.env });
   ({ file, args } = sandboxed);
   spawnOptions = { ...spawnOptions, env: withSandboxEnv(spawnOptions.env, sandboxed.env, bag.own !== undefined || bag.guard !== undefined || (bag.fence?.length ?? 0) > 0, bag.guard?.ownPrograms) };
   // The policy refusal comes first: nothing is reserved, recorded or
@@ -928,7 +926,7 @@ export function run(file: string, args: readonly string[], options: RunOptions =
   // The plain road wraps exactly as the process-group road does: a fence given here is never dropped, and a spawn
   // whose confinement is required and can't be wrapped refuses before anything runs.
   let wrapped: { file: string; args: string[]; env: Record<string, string> };
-  try { wrapped = confined(file, args, { ...options, cwd, temp: childEnv?.["TMPDIR"] }); }
+  try { wrapped = confined(file, args, { ...options, cwd, temp: childEnv?.["TMPDIR"], env: childEnv }); }
   catch (error) {
     if (!(error instanceof ContainmentRefusal)) throw error;
     return Promise.resolve({ code: CONTAINMENT_REFUSED_CODE, stdout: "", stderr: error.message, timedOut: false, notFound: false, containment: { refused: error.message } });

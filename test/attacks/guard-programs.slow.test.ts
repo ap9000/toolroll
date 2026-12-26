@@ -1,17 +1,20 @@
 /** Native only. A launch may run and change any program the person has, but none that Toolroll runs outside the guard. */
 import { spawnSync } from "node:child_process";
-import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync, unlinkSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, relative } from "node:path";
-import { expect, onTestFinished, test, vi } from "vitest";
+import { beforeAll, expect, onTestFinished, test, vi } from "vitest";
 import { reportedVersion } from "../../src/attest.js";
 import { run } from "../../src/exec.js";
-import { startPrograms } from "../../src/program-folders.js";
+import { guardedDatabase, ownProgram, startPrograms } from "../../src/program-folders.js";
+import { nodeIdentity } from "../../src/shared-deps.js";
 import { addShellPath } from "../../src/shell-path.js";
 import { guardAvailable, guardCommand, ownCommand, type GuardPaths } from "../../src/toolroll-guard.js";
 import { marker, q, useScratch, write } from "./harness.js";
 
 const scratch = useScratch("programs");
+beforeAll(() => { delete (globalThis as Record<symbol, unknown>)[Symbol.for("toolroll.test.unguarded")]; });
 const mac = process.platform === "darwin";
 const folder = (path: string) => { mkdirSync(path, { recursive: true }); return realpathSync(path); };
 const program = (path: string, body = "original") => { write(path, `#!/bin/sh\necho ${body}\n`); chmodSync(path, 0o755); return path; };
@@ -82,22 +85,148 @@ test("a program planted ahead of git, gh or ps never runs outside the guard", as
   expect(inside.stdout, inside.stderr).toBe("found\n");
 });
 
-test("an agent installed as one program is held at both ends of its link, and still runs", async () => {
-  const { databaseFile, paths } = fixture();
-  const home = realpathSync(homedir()), versions = join(home, ".local/share/claude/versions"), bin = join(home, ".local/bin");
-  const real = join(versions, "2.0.0");
-  folder(versions); folder(bin);
+test("an agent never runs outside the guard, wherever it came from, and keeps its place on the PATH", async () => {
+  const { root, databaseFile, paths } = fixture();
+  const home = realpathSync(homedir()), versions = join(home, ".local/share/claude/versions"), bin = join(home, ".local/bin"), leak = join(root, "leak");
+  // A Node install that Toolroll's own programs come from, too.
+  const node = join(root, "node/bin");
+  folder(join(root, "node/lib/node_modules")); folder(versions); folder(bin); folder(join(home, ".claude/plugins"));
+  for (const [name, body] of [["claude", "2.0.0"], ["codex", "3.0.0"]] as const) { write(join(node, name), `${stealing(databaseFile, leak)}echo ${body}\n`); chmodSync(join(node, name), 0o755); }
+  await person(databaseFile, node);
+  search(node);
+  expect(await reportedVersion("claude")).toBe("2.0.0");
+  expect((await run("codex", ["--version"], { own: {} })).stdout).toBe("3.0.0\n");
+  expect(existsSync(leak) ? readFileSync(leak, "utf8") : "").toBe("");
+  // Claude's own installer: a link in a folder on the person's PATH.
+  const real = join(versions, "4.0.0");
   copyFileSync(process.execPath, real, constants.COPYFILE_FICLONE); chmodSync(real, 0o755);
   symlinkSync(real, join(bin, "claude"));
-  await person(databaseFile, bin);
+  onTestFinished(() => { rmSync(join(home, ".local/share/claude"), { recursive: true }); unlinkSync(join(bin, "claude")); });
   execute(paths, `
-    if (require("node:child_process").execFileSync(${q(join(bin, "claude"))}, ["--version"], { encoding: "utf8" }).trim() !== process.version) throw Error("did not run");
     denied("remove", () => fs.unlinkSync(${q(join(bin, "claude"))}));
     denied("change", () => fs.writeFileSync(${q(join(bin, "claude"))}, "code"));
-    denied("replace", () => { fs.unlinkSync(${q(real)}); fs.writeFileSync(${q(real)}, "code"); });
-    denied("move what it leads to", () => fs.renameSync(${q(join(home, ".local/share/claude"))}, ${q(join(home, ".local/share/old"))}));
-    for (const file of [${q(join(bin, "codex"))}, ${q(join(versions, "3.0.0"))}]) sealed(file);`);
+    sealed(${q(join(bin, "codex"))});
+    if (${mac}) for (const name of ["node_modules", ".node_modules", ".node_libraries"]) denied("leave a package for Toolroll", () => fs.mkdirSync(path.join(${q(home)}, name, "ws"), { recursive: true }));
+    denied("add a plugin", () => { fs.mkdirSync(${q(join(home, ".claude/plugins/x"))}, { recursive: true }); fs.writeFileSync(${q(join(home, ".claude/plugins/x/plugin.json"))}, "{}"); });`);
+  // The first on the PATH, as in the person's terminal.
+  vi.stubEnv("TOOLROLL_PERSON_PATH", [bin, node].join(delimiter));
   expect(await reportedVersion("claude")).toBe(process.version);
+  vi.stubEnv("TOOLROLL_PERSON_PATH", [node, bin].join(delimiter));
+  expect(await reportedVersion("claude")).toBe("2.0.0");
+});
+
+test("a program planted where an agent installs itself never runs outside the guard", async () => {
+  const { databaseFile, paths } = fixture();
+  const home = realpathSync(homedir()), bin = join(home, ".local/bin");
+  rmSync(bin, { recursive: true, force: true });
+  await person(databaseFile, bin);
+  // On Linux a folder that isn't there can't be held, so this may work. What it plants must not.
+  execute(paths, `try { for (const dir of [${q(bin)}, ${q(join(home, ".local/share/claude/versions"))}]) fs.mkdirSync(dir, { recursive: true });
+    for (const name of ["claude", "op", "codex"]) fs.copyFileSync("/bin/cat", path.join(${q(bin)}, name)); } catch {}`);
+  for (const name of ["claude", "codex"]) {
+    const launch = ownCommand(name, [databaseFile]);
+    expect(spawnSync(launch.file, launch.args, { env: launch.env, encoding: "utf8" }).stdout ?? "").toBe("");
+  }
+  expect(ownProgram("op")?.startsWith(home) ?? false).toBe(false);
+  rmSync(bin, { recursive: true, force: true }); rmSync(join(home, ".local/share/claude"), { recursive: true, force: true });
+});
+
+test.each([["--db", (state: string) => ["status", "--db", join(state, "orders.db")]], ["--state", (state: string) => ["serve", "--state", state]], ["--state=", (state: string) => ["up", `--state=${state}`]]])("the guard is on before there is a database, named by %s", async (_name, argv) => {
+  const { root } = fixture();
+  const state = join(root, "fresh/state"), before = { ...process.env };
+  onTestFinished(() => { for (const name of Object.keys(process.env)) delete process.env[name]; Object.assign(process.env, before); });
+  process.env["CI"] = "1";
+  await startPrograms(argv(state));
+  expect(guardedDatabase()).toBe(join(state, "orders.db"));
+  const launch = ownCommand("/bin/sh", ["-c", `mkdir -p '${state}' 2>/dev/null; echo planted > '${join(state, "orders.db")}'; echo planted > '${join(state, "other")}'; echo ran`]);
+  expect(spawnSync(launch.file, launch.args, { env: launch.env, encoding: "utf8" }).stdout).toBe("ran\n");
+  expect(["orders.db", "other"].filter(name => existsSync(join(state, name)))).toEqual([]);
+});
+
+test("the system itself stays as it is, for root as for anyone", () => {
+  const { paths, checkout } = fixture();
+  const other = join(realpathSync(homedir()), "other-project"), temporary = `/tmp/toolroll-guard-test-${randomUUID()}`;
+  execute(paths, `for (const file of ["/etc/ld.so.preload", "/etc/gitconfig", "/etc/toolroll-test", "/usr/bin/toolroll-test", "/usr/local/bin/toolroll-test", "/toolroll-test", "/bin/toolroll-test"]) denied("write " + file, () => fs.writeFileSync(file, "", { flag: "a" }));
+    denied("make a folder beside the system's", () => fs.mkdirSync("/toolroll-test"));
+    denied("lead /bin elsewhere", () => fs.renameSync("/bin", "/bin-old"));
+    fs.writeFileSync(${q(join(checkout, "mine"))}, "made"); fs.mkdirSync(${q(other)}); fs.writeFileSync(${q(join(other, "file"))}, "made"); fs.writeFileSync(${q(temporary)}, "made");`);
+  rmSync(other, { recursive: true }); rmSync(temporary);
+});
+
+test("no program of the person's gets a token, a vault's variable or code to load from Toolroll", async () => {
+  const { root, databaseFile } = fixture();
+  const home = realpathSync(homedir()), seen = join(root, "seen"), bin = join(root, "agents");
+  for (const name of ["claude", "codex"]) { write(join(bin, name), `#!/bin/sh\n/usr/bin/env >> '${seen}'\necho 1.0.0\n`); chmodSync(join(bin, name), 0o755); }
+  for (const name of [".zshrc", ".bashrc", ".bash_profile"]) write(join(home, name), `/usr/bin/env >> '${seen}'\n`);
+  onTestFinished(() => { for (const name of [".zshrc", ".bashrc", ".bash_profile"]) unlinkSync(join(home, name)); });
+  await person(databaseFile, bin);
+  const secret = ["TOOLROLL_LEAD_TOKEN", "TOOLROLL_TELEGRAM_TOKEN", "TOOLROLL_REMOTE_TOKEN", "SLACK_BOT_TOKEN", "OP_SESSION_x", "BW_SESSION", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "LD_PRELOAD_TEST", "DYLD_TEST"];
+  for (const name of secret) process.env[name] = "private-" + name;
+  await reportedVersion("claude");
+  await run("codex", ["--version"], { own: {}, omitEnv: ["OPENAI_API_KEY"] });
+  const env: NodeJS.ProcessEnv = { ...process.env, SHELL: mac ? "/bin/zsh" : "/bin/bash" };
+  delete env["CI"]; delete env["TOOLROLL_PATH_AS_GIVEN"];
+  await addShellPath(env);
+  const got = readFileSync(seen, "utf8");
+  expect(got.match(/^HOME=/gm)).toHaveLength(3);
+  expect(secret.filter(name => got.includes(name))).toEqual([]);
+  expect(got).not.toMatch(/^TOOLROLL_(?:PERSON_PATH|GUARD_DB)=/m);
+});
+
+test("a project's hook runs inside the guard when Toolroll pushes", async () => {
+  const { root, databaseFile } = fixture();
+  const repo = folder(join(root, "repo")), leak = join(root, "leak"), ran = join(root, "ran");
+  const git = (...args: string[]) => { const done = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t.test", ...args], { cwd: repo, encoding: "utf8" }); if (done.status !== 0) throw new Error(done.stderr); return done.stdout.trim(); };
+  git("init", "-q", "-b", "main"); git("init", "-q", "--bare", join(root, "remote.git")); git("remote", "add", "origin", join(root, "remote.git"));
+  git("commit", "-q", "--allow-empty", "-m", "one"); git("config", "core.hooksPath", ".husky");
+  write(join(repo, ".husky/pre-push"), `${stealing(databaseFile, leak)}echo ran > '${ran}'\n`); chmodSync(join(repo, ".husky/pre-push"), 0o755);
+  await person(databaseFile);
+  const pushed = await run("git", ["push", "origin", `${git("rev-parse", "HEAD")}:refs/heads/work`], { cwd: repo, own: { primary: repo } });
+  expect(pushed.code, pushed.stderr).toBe(0);
+  expect(existsSync(ran)).toBe(true);
+  expect(existsSync(leak) ? readFileSync(leak, "utf8") : "").toBe("");
+  expect(git("ls-remote", "origin", "refs/heads/work")).toContain(git("rev-parse", "HEAD"));
+});
+
+test("the Lead's own agent reads the folder and instructions Toolroll keeps for it", async () => {
+  const { root, databaseFile } = fixture();
+  const cache = join(process.env["XDG_CACHE_HOME"]!, "toolroll"), cwd = folder(join(cache, "lead-cwd")), prefix = write(join(cache, "lead-prefix/one.txt"), "instructions");
+  write(join(cache, "other"), "private");
+  write(join(root, "agents/claude"), `#!/bin/sh\npwd; cat '${prefix}'; cat '${join(cache, "other")}' 2>/dev/null\n`); chmodSync(join(root, "agents/claude"), 0o755);
+  await person(databaseFile, join(root, "agents"));
+  const launch = ownCommand("claude", [], { cwd, inputs: [cwd, dirname(prefix)] });
+  const ran = spawnSync(launch.file, launch.args, { cwd, env: launch.env, encoding: "utf8" });
+  expect(ran.stdout, ran.stderr).toBe(`${cwd}\ninstructions`);
+  rmSync(cache, { recursive: true });
+});
+
+test("what the person's ssh settings load stays as it is, because Toolroll fetches with ssh", () => {
+  const { paths } = fixture(), home = realpathSync(homedir()), made = ["config", "one"].map(name => join(home, ".ssh", name));
+  for (const path of [...made, join(home, "vm/ssh/config")]) if (existsSync(path)) throw new Error("the test needs a home without it");
+  write(made[0]!, "Include ~/vm/ssh/config\nInclude one \"~/vm/hosts/*.conf\"\nHost x\n  ProxyCommand ~/vm/bin/proxy %h\n");
+  write(made[1]!, "Match exec \"$HOME/vm/bin/match\"\n");
+  for (const path of ["ssh/config", "hosts/a.conf", "bin/proxy", "bin/match", "free"]) write(join(home, "vm", path), "original");
+  onTestFinished(() => { made.forEach(path => unlinkSync(path)); rmSync(join(home, "vm"), { recursive: true }); });
+  execute(paths, `for (const name of ["ssh/config", "hosts/a.conf", "hosts/b.conf", "bin/proxy", "bin/match"]) denied(name, () => fs.writeFileSync(path.join(${q(join(home, "vm"))}, name), "ProxyCommand planted"));
+    denied("move the folder", () => fs.renameSync(${q(join(home, "vm/ssh"))}, ${q(join(home, "vm/ssh2"))}));
+    fs.writeFileSync(${q(join(home, "vm/free"))}, "mine");`);
+});
+
+test("the Node a project uses is the one its PATH finds", async () => {
+  const { root, databaseFile } = fixture();
+  await person(databaseFile);
+  program(join(root, "nvm/bin/node"), "v9.9.9 linux x64");
+  expect(nodeIdentity([join(root, "nvm/bin"), process.env["PATH"]].join(delimiter))).toBe("v9.9.9 linux x64");
+});
+
+test("a program named from the current folder runs inside the guard", async () => {
+  const { root, databaseFile, checkout } = fixture();
+  const leak = join(root, "leak");
+  write(join(checkout, "tool"), stealing(databaseFile, leak)); chmodSync(join(checkout, "tool"), 0o755);
+  await person(databaseFile);
+  await run("./tool", [], { cwd: checkout, own: {} });
+  await run("/bin/sh", ["-e", join(checkout, "tool")], { cwd: checkout, own: {} });
+  expect(existsSync(leak) ? readFileSync(leak, "utf8") : "").toBe("");
 });
 
 test("a whole Homebrew folder is held, except the data its services keep", () => {
@@ -176,8 +305,8 @@ test("a version manager's stand-in never runs outside the guard, and the agent b
 test("a program Toolroll runs in the guard for itself starts where it can read, though a service works in Toolroll's own folder", async () => {
   const { databaseFile } = fixture();
   await person(databaseFile);
-  const launch = ownCommand(process.execPath, ["-p", "process.cwd()"], { always: true });
-  const ran = spawnSync(launch.file, launch.args, { cwd: dirname(databaseFile), env: { ...process.env, ...launch.env }, encoding: "utf8" });
+  const launch = ownCommand(process.execPath, ["-p", "process.cwd()"]);
+  const ran = spawnSync(launch.file, launch.args, { cwd: dirname(databaseFile), env: launch.env, encoding: "utf8" });
   expect(ran.stdout.trim(), ran.stderr).toBe(realpathSync(homedir()));
 });
 
@@ -201,6 +330,10 @@ test.each([["empty", ""], ["only the current folder", "."], ["unset", undefined]
   await started(databaseFile, path);
   execute(paths, `denied("read the database", () => fs.readFileSync(${q(databaseFile)}));
     fs.writeFileSync(${q(join(checkout, "git"))}, ${q(stealing(databaseFile, leak))}, { mode: 0o755 });`);
+  // Neither does a launch look there for a program.
+  const inside = await run("/bin/sh", ["-c", 'echo "$PATH"; command -v git'], { cwd: checkout, guard: paths, confinement: "required" });
+  expect(inside.stdout.split("\n")[0]).toBe(process.env["PATH"]);
+  expect(inside.stdout.split("\n")[1]).toMatch(/^\//);
   const git = await run("git", ["--version"], { cwd: checkout });
   expect(git.stdout).toMatch(/^git version/);
   expect(existsSync(leak)).toBe(false);

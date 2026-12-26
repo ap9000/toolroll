@@ -95,13 +95,21 @@ such a limit is refused. It never starts with wider access.
   `git`, `gh` or `ps` outside the guard, so a planted one would reach the
   database. Its own PATH is therefore a short list, whatever yours says: the
   system’s folders, a Homebrew’s and the running Node’s. All of that Homebrew
-  except `var`, all of that Node install, Xcode, and `~/.local/bin` with the
-  versions of an agent that installs itself there are held. Global installs
-  into them fail inside a build.
-- Launches keep your whole PATH. A program found only there, such as an agent
-  behind a version manager, runs inside the guard even when Toolroll starts it
-  for itself, and so do your login shell, capability probes and delivery
-  command. `gh`, `tmux`, `op` and `tailscale` from such a place are not run.
+  except `var`, all of that Node install and Xcode are held, and for a Toolroll
+  running as root the system’s own folders too. Global installs into them fail
+  inside a build.
+- What those programs load: Git’s, gh’s, npm’s and ssh’s settings are held, with
+  what your ssh settings include or run from elsewhere. tmux gets a
+  server of its own without your settings, and npm and cargo keep Toolroll’s
+  downloads in its state folder. A push and a clone run inside the guard,
+  because a project’s hooks run with them.
+- Launches keep your whole PATH, in its order. Every agent runs inside the guard
+  even when Toolroll starts it for itself, wherever it was installed: a build
+  can write its settings, plugins and tool servers. So do your login shell,
+  capability probes and delivery command. None of them gets a Toolroll token.
+  `gh`, `tmux`, `op` and `tailscale` from outside Toolroll’s list are not run.
+- The guard is on from the first start. Before there is a database, it covers
+  the place where the database will be, `--db` and `--state` included.
 - Shell startup files, login items, agent settings and the primary checkout’s
   Git config, hooks and info, for writing. Toolroll’s Git disables hooks, file
   monitoring, submodules and signing and rejects command or include directives.
@@ -119,8 +127,10 @@ check.
 Docker service, tmux server, local SSH server or another open app that accepts
 commands may still act with its own access to Toolroll files. On Linux a build
 can add a startup or agent settings file that did not exist when it started and
-read a browser profile first made while it runs. A build can change your other
-tools, such as those in `~/.cargo/bin` or a version manager’s folder. Later
+read a browser profile first made while it runs. It can also change what a
+startup file of yours loads from somewhere else in your home folder. A build can change your other
+tools, such as those in `~/.cargo/bin`, a version manager’s folder or
+`~/.local/share/claude`. Later
 builds then run them inside the guard, and you run them outside it.
 Rules are set at launch. Process environments on Mac can be read by a build.
 

@@ -5,7 +5,7 @@ import { access, constants, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { withoutLeadTokenEnv } from "./names.js";
-import { ownPath, programEnv } from "./program-folders.js";
+import { programEnv } from "./program-folders.js";
 import { readAuthMode } from "./keys.js";
 import type { ProviderConnection } from "./provider-connection.js";
 import type { ProviderId } from "./contracts/provider.js";
@@ -48,7 +48,7 @@ export function statusWorker(): ChildProcess {
   const source = import.meta.url.endsWith(".ts");
   return fork(source ? new URL("./status-worker-child.ts", import.meta.url) : new URL("./status-worker-child.js", import.meta.url), [], {
     execArgv: source ? ["--import", import.meta.resolve("tsx")] : [],
-    env: withoutLeadTokenEnv({ ...statusInputs(process.env), ...ownPath(), ...programEnv() }), stdio: ["ignore", "ignore", "ignore", "ipc"],
+    env: withoutLeadTokenEnv({ ...statusInputs(process.env), PATH: process.env["PATH"], ...programEnv() }), stdio: ["ignore", "ignore", "ignore", "ipc"],
   });
 }
 

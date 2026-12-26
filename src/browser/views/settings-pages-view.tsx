@@ -700,7 +700,7 @@ export function ModelsPageView({
                   {manage && one.behind && one.updateCommand !== null ? (
                     <PostButton action="/settings/models/update" fields={{ tool: one.tool }} label={`Update ${one.name}`} />
                   ) : one.behind ? (
-                    <span className="k-note">Update it the way you installed it</span>
+                    <span className="k-note">{one.tool === "claude" ? "Run claude update in a terminal" : "Update it the way you installed it"}</span>
                   ) : null}
                 </KFormRow>
               );

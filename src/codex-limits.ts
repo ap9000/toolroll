@@ -45,9 +45,9 @@ export function readCodexLimits(options: { command?: string; timeoutMs?: number;
     for (const key of ["OPENAI_API_KEY", "CODEX_API_KEY"]) delete env[key];
     let child: ChildProcess;
     try {
-      const launch = ownCommand(options.command ?? "codex", ["app-server", "--listen", "stdio://"], { cwd: tmpdir() });
+      const launch = ownCommand(options.command ?? "codex", ["app-server", "--listen", "stdio://"], { cwd: tmpdir(), env });
       child = spawn(launch.file, launch.args, {
-        cwd: tmpdir(), env: { ...env, ...launch.env }, shell: false, windowsHide: true, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "ignore"],
+        cwd: tmpdir(), env: launch.env, shell: false, windowsHide: true, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "ignore"],
       });
     } catch {
       resolve(null);

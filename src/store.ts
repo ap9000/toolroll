@@ -192,7 +192,8 @@ import { DEFAULT_CLEANUP, DEFAULT_IDLE, DEFAULT_LOW_DISK_GB, cleanupWords, idleW
 import { inReadOnlyRequest } from "./read-only-request.js";
 import { IN_RANGE, safeWhole, sealLedger, verifyLedgerChain, type LedgerChainReport, type VerifiedHead } from "./ledger-chain.js";
 import { NO_RULES, filerFor, isProtectedWork, protectedChanges, rulesWords, type ApprovalGate, type ApprovalRules, type ApproverKind, type Filer, type FilerKind } from "./approval-policy.js";
-import { configBase, envValue, namedPath, headWithin, withoutLeadTokenEnv } from "./names.js";
+import { headWithin, withoutLeadTokenEnv } from "./names.js";
+export { databasePath } from "./names.js";
 import { chatMicrousd, chatTurnAmountOf, combineReportedModels, providerTurnsOf, reportedCostUsdOf, reportedModelOf, runAmountOf, type ReportedAmount } from "./reported-usage.js";
 import { usageOf } from "./run-efficiency.js";
 import { cutOff, endedInterrupted, wasInterrupted } from "./run-ending.js";
@@ -1506,25 +1507,6 @@ export type Statement = {
 };
 
 export type Database = { exec(sql: string): void; prepare(sql: string): Statement; close(): void; };
-
-/**
- * Beside `repos.json`, for the same reason it is there: someone will want to
- * back it up, sync it, or delete it, and a database hidden somewhere clever is
- * a database nobody can find when it matters.
- */
-export function databasePath(env: Record<string, string | undefined>, home: string): string {
-  // Provider children receive a unique path through this variable. Keeping
-  // the override database-specific avoids changing XDG_CONFIG_HOME for every
-  // other tool an agent may need while ensuring a self-hosting task cannot
-  // migrate or lock the control plane that launched it.
-  const isolated = envValue(env, "DB");
-  if (isolated !== undefined && isolated !== "") return isolated;
-  // Each rename (nightorders → standing-orders, 2026-08-13; → toolroll,
-  // 2026-09-29) must not orphan an installation: a database that already
-  // lives under an older name keeps being found there until one exists
-  // under the new one. A fresh install gets ~/.config/toolroll.
-  return namedPath(configBase(env, home), ["orders.db"]);
-}
 
 export type OpenOptions = {
   /** Substituted in tests; production opens node:sqlite itself. */

@@ -773,12 +773,12 @@ const HELP_PROBE_CACHE_CAP = 32;
 
 function defaultProbeHelp(binary: string): string | null {
   try {
-    const launch = ownCommand(binary, ["--help"]);
+    const launch = ownCommand(binary, ["--help"], { env: resolveChildEnv({ omitEnv: ALL_CREDENTIAL_ENV }) });
     return execFileSync(launch.file, launch.args, {
       encoding: "utf8",
       timeout: 2_000,
       stdio: ["ignore", "pipe", "pipe"],
-      env: { ...resolveChildEnv({ omitEnv: ALL_CREDENTIAL_ENV }), ...launch.env },
+      env: launch.env,
     });
   } catch (error) {
     const out = error as { stdout?: unknown; stderr?: unknown };
@@ -1000,10 +1000,10 @@ function createClaudeStreamSession(
       ...(init.cacheTtl === undefined ? {} : { env: { CLAUDE_CODE_PROMPT_CACHE_TTL: init.cacheTtl } }),
     });
     try {
-      const launch = ownCommand("claude", args, { cwd, inputs: [cwd, dirname(systemPromptFile)] });
+      const launch = ownCommand("claude", args, { cwd, env, inputs: [cwd, dirname(systemPromptFile)] });
       const proc = spawnChild(launch.file, launch.args, {
         cwd,
-        env: { ...env, ...launch.env },
+        env: launch.env,
         stdio: ["pipe", "pipe", "pipe"],
         detached: process.platform !== "win32",
       });

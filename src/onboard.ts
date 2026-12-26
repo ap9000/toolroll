@@ -21,7 +21,7 @@ import { whyNotRun } from "./program-folders.js";
 import { mkdirSync, openSync, closeSync, writeSync, rmSync, constants as fsConstants } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { spawn } from "node:child_process";
-import { withoutLeadTokenEnv } from "./names.js";
+import { ownCommand } from "./toolroll-guard.js";
 import { drainPipesAfterExit } from "./pipes-after-exit.js";
 
 /** Strict, onboarding-only (finding 5/18): exactly owner/name, bounded
@@ -93,13 +93,15 @@ function runGhTree(
     }
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn("gh", [...args], {
+      // A clone runs what the person's Git settings name: a hook, a template, a filter.
+      const launch = ownCommand("gh", args, { cwd: options.cwd, env: { ...process.env, ...GH_ENV } });
+      child = spawn(launch.file, launch.args, {
         cwd: options.cwd,
         shell: false,
         windowsHide: true,
         detached: true,
         stdio: ["ignore", "pipe", "pipe"],
-        env: withoutLeadTokenEnv({ ...process.env, ...GH_ENV }),
+        env: launch.env,
       });
     } catch (error) {
       resolve({ code: 1, stdout: "", stderr: String(error), timedOut: false, notFound: false, treeGone: true });

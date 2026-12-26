@@ -7,7 +7,7 @@ import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:pa
 import { fileURLToPath } from "node:url";
 import { evalHidden } from "./eval-gate.js";
 import { configBase, NAMES } from "./names.js";
-import { guardedDatabase, heldInstalls, locateProgram, ownPath, personPath, sound, within } from "./program-folders.js";
+import { guardedDatabase, heldInstalls, locateProgram, ownCache, ownProgram, personEnv, personPath, ROOT_FOLDERS, sound, within } from "./program-folders.js";
 import { browserStorageNames } from "./protected-storage.js";
 import { toolrollPackageRoot } from "./trust-repair.js";
 import { namesOf, startupFiles, resolvedPath } from "./startup-files.js";
@@ -175,7 +175,8 @@ function commandNames(): string[] {
 }
 
 function locations(paths: GuardPaths) {
-  const database = checked(paths.databaseFile, "file");
+  // One that isn't there yet is guarded where it will be.
+  const database = checked(paths.databaseFile, exists(paths.databaseFile) ? "file" : "fixed");
   const state = checked(dirname(database), "directory");
   const home = checked(resolve(homedir()), "directory");
   const config = settled(configBase(process.env, home));
@@ -191,8 +192,8 @@ function locations(paths: GuardPaths) {
     return namesOf(path).at(-1)!;
   };
   const cached = process.env["XDG_CACHE_HOME"]?.trim();
-  const roots = [state, ...homes.flatMap(root => NAMES.flatMap(name => [join(root, "." + name), join(root, ".config", name)])),
-    ...NAMES.flatMap(name => [join(config, name), join(cached && isAbsolute(cached) ? cached : join(home, ".cache"), name)])].map((path, at) => at === 0 ? path : follow(path));
+  const caches = NAMES.map(name => follow(join(cached && isAbsolute(cached) ? cached : join(home, ".cache"), name)));
+  const roots = [state, ...[...homes.flatMap(root => NAMES.flatMap(name => [join(root, "." + name), join(root, ".config", name)])), ...NAMES.map(name => join(config, name))].map(follow), ...caches];
   // Read once: a sign-in between two looks must not leave the folder neither covered nor left out.
   const login = process.platform === "linux" ? loginFolder() : [];
   const freshRun = process.platform === "linux" && login.length === 0 && exists("/run/systemd/system");
@@ -224,7 +225,7 @@ function locations(paths: GuardPaths) {
     const externalEvidence = inputs.includes(path) && evidence.some(root => path !== root && within(path, root))
       && !within(path, state) && lstatSync(path).isFile();
     // The Lead's empty folder and fixed instructions, which it reads.
-    const lead = inputs.includes(path) && roots.slice(-NAMES.length).some(root => dirname(path) === root && basename(path).startsWith("lead-"));
+    const lead = inputs.includes(path) && caches.some(root => dirname(path) === root && basename(path).startsWith("lead-"));
     if ((!within(path, state) && !externalEvidence && !lead) || (dirname(path) === state && inputs.includes(path)) || hidden.some(root => within(root, path)) || within(path, program) ||
         [...services, ...privateRoots].some(root => within(path, root)) || within(database, path) ||
         roots.some(root => root !== state && within(root, state) && within(path, root)) ||
@@ -296,6 +297,10 @@ function locations(paths: GuardPaths) {
   // Linux can only cover a folder that is there.
   hidden.push(...homes.flatMap(root => browserStorageNames(root)).filter(path => !hidden.includes(path) && !work.some(root => within(root, path))
     && (process.platform === "darwin" || lstatSync(path, { throwIfNoEntry: false })?.isDirectory())));
+  // What a link in the folders on a login PATH leads to: Claude's own installer keeps the program itself elsewhere.
+  for (const dir of ["bin", ".local/bin"].map(name => join(home, name)).filter(isFolder)) {
+    links.push(...readdirSync(dir, { withFileTypes: true }).filter(one => one.isSymbolicLink()).flatMap(one => namesOf(join(dir, one.name))));
+  }
   // What Toolroll runs outside the guard, less what this launch works in.
   const mine = [...work, ...own];
   const installs = heldInstalls().filter(one => ![home, state, ...runRoots].some(root => within(root, one.path) && !one.open.some(open => within(root, open))))
@@ -432,6 +437,12 @@ function mounts({ hidden, exceptions, immutable, fixed, installs, gits, inPlace,
     checked(p, "reserved");
     if (exists(p) && !((freshRun || alone) && p === "/run") && !runRoots.includes(p) && !runRoots.some(root => within(root, p))) args.push(alone && ![...work, ...own].some(root => within(p, root)) ? "--ro-bind" : "--bind", p, p);
   }
+  // The folders above a held one were just mounted for writing, which for root may be the system's.
+  if (!alone && process.getuid!() === 0) {
+    const system = ROOT_FOLDERS.filter(path => isFolder(path) && !leads(path));
+    for (const path of system) args.push("--ro-bind", path, path);
+    for (const path of work) if (system.some(root => within(path, root))) args.push("--bind", path, path);
+  }
   // A held folder that Toolroll's own data sits under goes below the masks, or it would uncover what they hide.
   const above = (p: string) => roots.some(root => within(root, p));
   for (const p of held) if (above(p) && exists(p)) hold(p);
@@ -476,6 +487,13 @@ function mounts({ hidden, exceptions, immutable, fixed, installs, gits, inPlace,
 
 const namespace = ["--die-with-parent", "--unshare-user", "--disable-userns",
   "--unshare-pid", "--cap-drop", "ALL", "--bind", "/", "/", "--dev", "/dev", "--proc", "/proc"];
+/** The whole system read-only. Root owns all of it, so for root everything but the system itself is given back. */
+function readOnlyWorld(alone: boolean): string[] {
+  const given = alone ? [] : readdirSync("/", { withFileTypes: true }).filter(one => one.isDirectory()).map(one => "/" + one.name).filter(path => !["/dev", "/proc", "/sys", ...ROOT_FOLDERS].includes(path));
+  return ["--ro-bind", "/", "/", ...given.flatMap(path => ["--bind", path, path])];
+}
+const spaceFor = (alone: boolean): string[] => alone || process.getuid!() === 0
+  ? namespace.flatMap((word, at) => word === "--bind" ? readOnlyWorld(alone) : namespace[at - 1] === "--bind" || namespace[at - 2] === "--bind" ? [] : [word]) : namespace;
 
 function backend() {
   if (process.platform === "darwin") return sandbox;
@@ -495,19 +513,18 @@ let hangup: boolean | null = null;
 /** Whether this system's env can do it (coreutils 8.31, 2019). Without it a closed terminal's program ends at once. */
 const resetsHangup = (): boolean => hangup ??= spawnSync(RESET_HANGUP[0]!, [...RESET_HANGUP.slice(1), "true"], { env: {}, stdio: "ignore", timeout: 5_000 }).status === 0;
 
-/** The agents Toolroll starts by name, and whose sign-in each uses. */
+/** Whose sign-in each agent uses, by the name of its program. */
 const AGENTS: Readonly<Record<string, string>> = { claude: "claude", codex: "codex", gemini: "gemini", agy: "gemini", pi: "pi", grok: "grok" };
 export const agentNamed = (file: string): string | null => Object.hasOwn(AGENTS, basename(file)) ? AGENTS[basename(file)]! : null;
 
 export function guardCommand(file: string, args: readonly string[], paths: GuardPaths) {
   try {
-    if (Object.hasOwn(AGENTS, file)) file = locateProgram(file) ?? file;
     const binary = backend();
     const layout = locations(paths);
     if (!layout.hidden.includes(layout.program)) layout.hidden.push(layout.program);
     if (!guardAvailable()) return fail();
     const prefix = binary === sandbox ? ["-p", "(version 1)\n(allow default)\n" + seatbelt(layout)]
-      : [...(paths.terminal ? [] : ["--new-session"]), ...(layout.alone ? namespace.map((word, at) => namespace[at + 1] === "/" && word === "--bind" ? "--ro-bind" : word) : namespace), ...mounts(layout), ...(paths.start === undefined ? [] : ["--chdir", paths.start]), "--"];
+      : [...(paths.terminal ? [] : ["--new-session"]), ...spaceFor(layout.alone), ...mounts(layout), ...(paths.start === undefined ? [] : ["--chdir", paths.start]), "--"];
     // Closing a terminal hangs up its whole group. bwrap itself must not end first and take the program with it, before
     // the program has had its moment to save. Inside, the program hears the signal as usual.
     const patient = binary === bwrap && paths.terminal === true && resetsHangup();
@@ -525,28 +542,36 @@ export type OwnProgram = {
   inputs?: readonly string[];
   folder?: string | undefined;
   terminal?: boolean;
-  always?: boolean;
 };
+type OwnStart = OwnProgram & { cwd?: string | undefined; env?: Readonly<Record<string, string | undefined>> | undefined };
+/** Set only by a test's setup: most tests run where no guard can start, such as inside a build. */
+const UNGUARDED = Symbol.for("toolroll.test.unguarded");
 /**
- * How Toolroll starts, for itself, a program the person installed: an agent asked for its version, its sign-in or an
- * answer. As it is when no build can have changed it, else inside the guard with the person's own sign-in. `always`:
- * inside whatever it is, because it runs the person's own commands or profile.
+ * How Toolroll starts, for itself, what is the person's: an agent asked for its version, its sign-in or an answer, their
+ * login shell, a command they wrote. Always inside the guard, with their own sign-in, whichever folder it came from: what
+ * it loads (settings, plugins, tool servers) is theirs, and so a build's, to write.
  */
-export function ownCommand(file: string, args: readonly string[], options: OwnProgram & { cwd?: string | undefined } = {}): { file: string; args: string[]; env: Record<string, string> } {
-  const plain = (program: string) => ({ file: program, args: [...args], env: ownPath() });
-  if (process.platform === "win32") return plain(file);
-  const program = file.includes("/") ? file : locateProgram(file) ?? file, databaseFile = guardedDatabase();
-  // An interpreter starts what its first word names.
-  const runs = [program, ...(isAbsolute(args[0] ?? "") ? [args[0]!] : [])];
-  if (!options.always && (!isAbsolute(program) || runs.every(path => sound(path)))) return plain(program);
-  // Before there is a database, no build has run.
-  if (databaseFile === null || !exists(databaseFile)) return plain(program);
+export function ownCommand(file: string, args: readonly string[], options: OwnStart = {}): { file: string; args: string[]; env: Record<string, string> } {
+  const env = Object.fromEntries(Object.entries(personEnv({ ...options.env ?? process.env })).filter((one): one is [string, string] => one[1] !== undefined));
+  if (process.platform === "win32" || (globalThis as Record<symbol, unknown>)[UNGUARDED] === true) return { file, args: [...args], env };
+  // These two act with the person's GitHub sign-in on what Toolroll says, so they are Toolroll's own.
+  const program = file.includes("/") ? resolve(options.cwd ?? process.cwd(), file) : ["git", "gh"].includes(file) ? ownProgram(file) : locateProgram(file, env["PATH"]);
+  // Not found, as a start says it, and nothing that appears there in the meantime runs.
+  if (program === null || !exists(program)) return { file: join("/var/empty", basename(file)), args: [...args], env };
+  const databaseFile = guardedDatabase();
+  mkdirSync(dirname(databaseFile), { recursive: true, mode: 0o700 });
   const cwd = options.cwd === undefined ? null : resolvedPath(options.cwd), inputs = (options.inputs ?? []).map(resolvedPath), folder = options.folder === undefined ? null : resolvedPath(options.folder);
-  const made = guardCommand(program, args, { databaseFile, agent: options.agent ?? agentNamed(file), personal: true, keychain: true, terminal: options.terminal === true, ...(cwd === null ? { start: homedir() } : {}), primary: options.primary ?? null,
+  return { ...guardCommand(program, args, { databaseFile, agent: options.agent ?? agentNamed(file), personal: true, keychain: true, terminal: options.terminal === true, ...(cwd === null ? { start: homedir() } : {}), primary: options.primary ?? null,
     // Anywhere else it may write already.
     session: cwd !== null && !inputs.includes(cwd) && [tmpdir(), dirname(databaseFile)].map(resolvedPath).some(root => cwd !== root && within(cwd, root)) ? [cwd] : [],
-    inputs, runFolders: { root: tmpdir(), own: folder } });
-  return { ...made, env: { PATH: personPath() } };
+    inputs, runFolders: { root: tmpdir(), own: folder } }), env };
+}
+
+/** How the person's npm installs an agent for everyone: Toolroll's own npm, when it is that one, writes where no guarded
+ * program may. It keeps its downloads to itself, because a build can change the person's. */
+export function npmCommand(args: readonly string[], options: OwnStart = {}): ReturnType<typeof ownCommand> {
+  const made = ownCommand("npm", args, options), npm = locateProgram("npm", made.env["PATH"]);
+  return npm === null || !sound(npm) ? made : { file: npm, args: [...args], env: { ...made.env, PATH: process.env["PATH"]!, npm_config_cache: ownCache("npm") } };
 }
 
 // During the transition, intersect the guard with the stricter terms already

@@ -74,7 +74,7 @@ async function probeOne(
     cwd: capability.repo,
     timeoutMs: PROBE_TIMEOUT_MS,
     // A person wrote it, but their profile and what it names may be a build's by now.
-    own: { always: true, primary: capability.repo },
+    own: { primary: capability.repo },
     ...(env === undefined ? {} : { env }),
   });
 

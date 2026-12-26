@@ -19,7 +19,7 @@
 
 import { ACP_AGENTS, isAcpProvider } from "./acp-agents.js";
 import { ownCommand } from "./toolroll-guard.js";
-import { locateProgram, personEnv, personPath } from "./program-folders.js";
+import { locateProgram, personPath } from "./program-folders.js";
 import { execFile } from "node:child_process";
 import { realpathSync, statSync, accessSync, constants } from "node:fs";
 import { ALL_CREDENTIAL_ENV, type ProviderId } from "./provider.js";
@@ -145,8 +145,8 @@ const defaultProbe: VersionProbe = (file, args, timeoutMs) =>
     // attestation spawn cannot leak one.
     const env: Record<string, string | undefined> = withoutLeadTokenEnv({ ...process.env });
     for (const name of ALL_CREDENTIAL_ENV) delete env[name];
-    const launch = ownCommand(file, args);
-    execFile(launch.file, launch.args, { timeout: timeoutMs, encoding: "utf8", env: { ...personEnv(env), ...launch.env } }, (error, stdout) => {
+    const launch = ownCommand(file, args, { env });
+    execFile(launch.file, launch.args, { timeout: timeoutMs, encoding: "utf8", env: launch.env }, (error, stdout) => {
       resolve({ code: error === null ? 0 : 1, stdout: String(stdout ?? "") });
     });
   });

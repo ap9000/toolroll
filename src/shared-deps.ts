@@ -150,9 +150,9 @@ const nodeSeen = new Map<string, string | null>();
 /** The node a setup on this PATH would install with: version, platform and architecture (native modules differ). */
 export function nodeIdentity(path = personPath()): string | null {
   if (nodeSeen.has(path)) return nodeSeen.get(path)!;
-  const asked = ownCommand("node", ["-p", "process.version + ' ' + process.platform + ' ' + process.arch"], { always: true });
+  const asked = ownCommand("node", ["-p", "process.version + ' ' + process.platform + ' ' + process.arch"], { env: { PATH: path, HOME: process.env["HOME"] ?? "" } });
   const found = spawnSync(asked.file, asked.args, {
-    encoding: "utf8", timeout: 15_000, env: { PATH: path, HOME: process.env["HOME"] ?? "" }, shell: process.platform === "win32",
+    encoding: "utf8", timeout: 15_000, env: asked.env, shell: process.platform === "win32",
   });
   const identity = found.status === 0 && /^v\d+\.\d+\.\d+ \S+ \S+$/.test(found.stdout.trim()) ? found.stdout.trim() : null;
   nodeSeen.set(path, identity);

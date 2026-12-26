@@ -725,7 +725,7 @@ export function makeDemoRepos(root: string): { api: string; web: string } {
     }
     try {
       for (const args of [["init", "-q", "-b", "main"], ["add", "-A"], ["-c", "user.email=demo@localhost", "-c", "user.name=demo", "commit", "-q", "-m", "seed"]]) {
-        execFileSync("git", args, { cwd: dir, stdio: "ignore", timeout: 30_000, env: withoutLeadTokenEnv(process.env) });
+        execFileSync("git", args, { cwd: dir, stdio: "ignore", timeout: 30_000, env: { ...withoutLeadTokenEnv(process.env), GIT_CONFIG_GLOBAL: "/dev/null" } });
       }
     } catch {
       // No git on PATH: a plain directory still serves the demo.

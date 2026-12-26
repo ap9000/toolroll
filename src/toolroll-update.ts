@@ -23,7 +23,7 @@
  * failure is a ledger entry.
  */
 import { headlines, parseChangelog } from "./whats-new.js";
-import { personPath } from "./program-folders.js";
+import { ownCache, personPath } from "./program-folders.js";
 import { inReadOnlyRequest } from "./read-only-request.js";
 import { installMethod } from "./install-method.js";
 import { createHash, randomUUID, verify as signatureValid, X509Certificate } from "node:crypto";
@@ -1970,7 +1970,7 @@ export function markWhatsNewSeen(stateDir: string): void {
 
 type Exec = (command: string, args: string[], options?: { cwd?: string; timeout?: number; input?: string }) => { status: number | null; stdout: string; stderr: string };
 const exec: Exec = (command, args, options = {}) =>
-  spawnSync(command, args, { encoding: "utf8", timeout: options.timeout ?? 300_000, maxBuffer: 16 * 1024 * 1024, env: withoutLeadTokenEnv(process.env), ...(options.cwd ? { cwd: options.cwd } : {}), ...(options.input !== undefined ? { input: options.input } : {}) });
+  spawnSync(command, args, { encoding: "utf8", timeout: options.timeout ?? 300_000, maxBuffer: 16 * 1024 * 1024, env: { ...withoutLeadTokenEnv(process.env), npm_config_cache: ownCache("npm") }, ...(options.cwd ? { cwd: options.cwd } : {}), ...(options.input !== undefined ? { input: options.input } : {}) });
 const LABELS = ["com.toolroll.browser", "com.standing-orders.browser", LAPTOP_LABEL_DARWIN];
 
 export function currentRuntime(version: string): RuntimeRef {

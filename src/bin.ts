@@ -51,6 +51,8 @@ async function sqliteHasFts5(): Promise<boolean> {
     process.emitWarning = original;
   }
 }
+// ws loads these two itself when they are anywhere Node looks, the home folder included, where a build could put them.
+process.env["WS_NO_BUFFER_UTIL"] = process.env["WS_NO_UTF_8_VALIDATE"] = "1";
 // --version and the top-level usage answer here, before the CLI and its command families load.
 const argv = process.argv.slice(2);
 // Bare `toolroll` at a person's terminal: say so at once, before the CLI, the console and the screen take their seconds

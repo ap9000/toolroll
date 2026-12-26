@@ -20,7 +20,7 @@ import { Resolver } from "node:dns/promises";
 import { networkInterfaces, type NetworkInterfaceInfo } from "node:os";
 import { delimiter, join } from "node:path";
 import { isTailnetIpv4 } from "./companion/paths.js";
-import { personPath, sound } from "./program-folders.js";
+import { sound } from "./program-folders.js";
 import { run } from "./exec.js";
 
 type Runner = (file: string, args: readonly string[], options: { timeoutMs: number }) => Promise<{ code: number | null; stdout: string; notFound?: boolean }>;
@@ -59,8 +59,8 @@ export function runsMacApp(file: string): boolean {
   }
 }
 
-/** On a Mac, the first `tailscale` on `path` that isn't the app, by its real path; elsewhere the PATH's `tailscale`. */
-export function pathCli(platform: NodeJS.Platform, path = personPath(), safe: (file: string) => boolean = sound): string | null {
+/** On a Mac, `tailscale` in Toolroll's own folders unless it is the app, by its real path; elsewhere the PATH's. */
+export function pathCli(platform: NodeJS.Platform, path = process.env["PATH"] ?? "", safe: (file: string) => boolean = sound): string | null {
   if (platform !== "darwin") return "tailscale";
   for (const dir of path.split(delimiter)) {
     if (dir === "") continue;

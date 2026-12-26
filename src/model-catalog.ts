@@ -7,8 +7,8 @@
  * spend pins and "new model" notices read one saved snapshot.
  */
 import { isAcpProvider, type AcpProviderId } from "./acp-agents.js";
-import { ownCommand } from "./toolroll-guard.js";
-import { personEnv, personPath, sound } from "./program-folders.js";
+import { npmCommand, ownCommand } from "./toolroll-guard.js";
+import { personPath } from "./program-folders.js";
 import { runnerPathOf } from "./acp-inspect.js";
 import { piBuildModels } from "./pi-build.js";
 import { execFile } from "node:child_process";
@@ -37,7 +37,7 @@ export type RuntimeState = {
   updateCommand: string[] | null; problem: string | null; checkedAt: string; updatedAt: string | null; updatedBy: string | null;
   behind: boolean;
 };
-export type VersionRunner = (command: string, args: string[], options: { timeoutMs: number; env?: NodeJS.ProcessEnv; signal?: AbortSignal; personal?: boolean }) => Promise<{ code: number; stdout: string; stderr: string }>;
+export type VersionRunner = (command: string, args: string[], options: { timeoutMs: number; env?: NodeJS.ProcessEnv; signal?: AbortSignal }) => Promise<{ code: number; stdout: string; stderr: string }>;
 /** `signal`: a stopping watch ends the check at once (its probes and fetches are cancelled, nothing is recorded as checked). */
 export type CatalogSeams = { fetcher?: typeof fetch; runner?: VersionRunner; home?: string; path?: string; signal?: AbortSignal };
 
@@ -314,8 +314,8 @@ function withStop(seams: CatalogSeams): CatalogSeams {
 }
 
 const defaultRunner: VersionRunner = (command, args, options) => new Promise(resolve => {
-  const launch = ownCommand(command, args, { always: options.personal === true });
-  execFile(launch.file, launch.args, { timeout: options.timeoutMs, maxBuffer: 1_000_000, env: { ...personEnv(withoutLeadTokenEnv(options.env ?? process.env)), ...launch.env }, ...(options.signal === undefined ? {} : { signal: options.signal }) }, (error, stdout, stderr) => {
+  const launch = (command === "npm" ? npmCommand(args, { env: withoutLeadTokenEnv(options.env ?? process.env) }) : ownCommand(command, args, { env: withoutLeadTokenEnv(options.env ?? process.env) }));
+  execFile(launch.file, launch.args, { timeout: options.timeoutMs, maxBuffer: 1_000_000, env: launch.env, ...(options.signal === undefined ? {} : { signal: options.signal }) }, (error, stdout, stderr) => {
     const code = error === null ? 0 : typeof (error as NodeJS.ErrnoException & { code?: unknown }).code === "number" ? Number((error as { code: number }).code) : 1;
     resolve({ code, stdout: String(stdout), stderr: String(stderr) });
   });
@@ -332,7 +332,7 @@ function onPath(command: string, path: string): string | null {
 /** How this copy was installed decides the one safe update command. */
 function updateCommandFor(tool: RuntimeTool, resolved: string): string[] | null {
   const pkg = RUNTIME_TOOLS[tool].pkg;
-  if (tool === "claude" && /\/\.local\/share\/claude\/versions\//.test(resolved)) return ["claude", "update"];
+  // Claude's own installer ends by replacing the link in ~/.local/bin, which nothing in the guard may.
   if (resolved.includes(`/node_modules/${pkg}/`)) return ["npm", "install", "-g", `${pkg}@latest`];
   return null;
 }
@@ -392,7 +392,7 @@ async function checkRuntimes(store: Store, now: Date, seams: CatalogSeams = {}):
 export async function updateRuntime(store: Store, tool: RuntimeTool, by: string, now: Date, seams: CatalogSeams = {}): Promise<{ ok: boolean; message: string }> {
   const state = runtimeStates(store).find(one => one.tool === tool);
   if (state === undefined) return { ok: false, message: `${RUNTIME_TOOLS[tool].name} is not installed on this computer.` };
-  if (state.updateCommand === null) return { ok: false, message: `${state.name} was installed in a way Toolroll cannot update. Update it the way you installed it.` };
+  if (state.updateCommand === null) return { ok: false, message: tool === "claude" ? "Toolroll can’t update this Claude Code. Run claude update in a terminal." : `${state.name} was installed in a way Toolroll cannot update. Update it the way you installed it.` };
   const work = activeUpdateWork(store.handle);
   const busy = Object.values(work).reduce((sum, n) => sum + n, 0);
   if (busy > 0) return { ok: false, message: `Work is running (${busy} item${busy === 1 ? "" : "s"}). Update ${state.name} when it finishes.` };
@@ -400,9 +400,7 @@ export async function updateRuntime(store: Store, tool: RuntimeTool, by: string,
   const [command, ...args] = state.updateCommand;
   const env = withoutLeadTokenEnv({ ...process.env });
   delete env["NODE_OPTIONS"];
-  // One a build could write is updated from inside the guard, by the person's own npm.
-  const program = onPath(RUNTIME_TOOLS[tool].command, seams.path ?? personPath());
-  const ran = await runner(command!, args, { timeoutMs: 300_000, env, ...(program === null || sound(program) ? {} : { personal: true }) });
+  const ran = await runner(command!, args, { timeoutMs: 300_000, env });
   const after = (await checkRuntimes(store, now, seams)).find(one => one.tool === tool);
   if (ran.code !== 0) return { ok: false, message: `${state.name} did not update. ${(ran.stderr || ran.stdout).trim().split("\n").at(-1)?.slice(0, 200) ?? ""}`.trim() };
   store.handle.prepare("UPDATE runtime_check SET updated_at = ?, updated_by = ? WHERE tool = ?").run(now.toISOString(), by, tool);

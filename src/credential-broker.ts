@@ -9,11 +9,9 @@
  */
 
 import { execFile } from "node:child_process";
-import { statSync } from "node:fs";
-import { join } from "node:path";
 import { parse } from "tldts";
 import { withoutLeadTokenEnv } from "./names.js";
-import { personPath, sound, whyNotRun } from "./program-folders.js";
+import { ownProgram, whyNotRun } from "./program-folders.js";
 
 export type CredentialField = "username" | "password" | "otp";
 
@@ -35,15 +33,6 @@ const OP_TIMEOUT_MS = 15_000;
 const LIST_CACHE_TTL_MS = 15_000;
 const ITEM_ID = /^[A-Za-z0-9_-]{8,64}$/;
 
-function findOpCli(): string | null {
-  const dirs = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", ...personPath().split(":")];
-  for (const d of dirs) {
-    if (!d) continue;
-    const candidate = join(d, "op");
-    try { if (statSync(candidate).isFile() && sound(candidate)) return candidate; } catch { /* next */ }
-  }
-  return null;
-}
 
 function normalizeDomain(raw: string): string | null {
   const trimmed = raw.trim().toLowerCase();
@@ -112,7 +101,7 @@ export class CredentialBroker {
   private cachedList: { at: number; items: CredentialSummary[] } | null = null;
 
   constructor(deps: CredentialBrokerDeps = {}) {
-    this.opPath = deps.opPath ?? findOpCli;
+    this.opPath = deps.opPath ?? (() => ownProgram("op"));
     this.execOpOverride = deps.execOp;
     this.nowMs = deps.nowMs ?? Date.now;
   }

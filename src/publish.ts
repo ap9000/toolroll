@@ -198,10 +198,11 @@ export async function publishPass(
     if (publication.state === "intended") {
       // The exact SHA to the exact ref. A branch that moved since completion
       // is not what was accepted, and this push cannot be talked into it.
+      // The project's own hooks run at a push, and a build can write what they start.
       const push = await exec(
         "git",
         ["push", publication.remote, `${publication.headSha}:refs/heads/${publication.head}`],
-        { cwd: options.repo, timeoutMs: EXEC_TIMEOUT_MS },
+        { cwd: options.repo, timeoutMs: EXEC_TIMEOUT_MS, own: { primary: options.repo } },
       );
       if (push.code !== 0) {
         const why = push.notFound ? "git is not on PATH" : firstLine(push.stderr) || `git push exited ${push.code}`;
@@ -313,7 +314,8 @@ async function openOrAdopt(
         "--body-file", bodyFile,
         ...(publication.draft ? ["--draft"] : []),
       ],
-      { timeoutMs: EXEC_TIMEOUT_MS, env: { GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" } },
+      // Not in the project, where gh would have Git look for changes and start what its settings name.
+      { cwd: "/", timeoutMs: EXEC_TIMEOUT_MS, env: { GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" } },
     );
     if (created.code !== 0) {
       return { ok: false, why: firstLine(created.stderr) || `gh pr create exited ${created.code}` };

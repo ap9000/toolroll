@@ -3,18 +3,22 @@
  * own access, so Toolroll looks only in a short list of folders no build can change, whatever the person's PATH says:
  * the system's, a Homebrew and the running Node, the last two held read-only in every launch (toolroll-guard.ts).
  *
- * The person's whole PATH is kept beside it for what runs inside the guard. A program found only there, an agent's
- * most often, is started inside the guard too (toolroll-guard.ts ownCommand), or not at all.
+ * The person's whole PATH is kept beside it for what runs inside the guard. An agent always does, even when Toolroll
+ * starts it for itself (toolroll-guard.ts ownCommand): its settings and tools are a build's to write.
  */
-import { accessSync, closeSync, constants, lstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
+import { accessSync, constants, lstatSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { databasePath, TELEGRAM_TOKEN_ENVS } from "./names.js";
+import { withoutProtectedEnv } from "./protected-storage.js";
 import { namesOf, resolvedPath } from "./startup-files.js";
 
 const PERSON_PATH = "TOOLROLL_PERSON_PATH";
 /** The database this process works for, by which a launch that names none is guarded. */
 const GUARD_DB = "TOOLROLL_GUARD_DB";
-export const guardedDatabase = (): string | null => process.env[GUARD_DB] ?? null;
+export const guardedDatabase = (): string => process.env[GUARD_DB] ?? databasePath(process.env, homedir());
+/** A folder for what Toolroll downloads for itself: a build can change what lies in npm's and cargo's own. */
+export const ownCache = (name: string): string => join(dirname(guardedDatabase()), "downloads", name);
 /** What a helper process of Toolroll's needs of this one's, when it isn't given the whole environment. */
 export const programEnv = (): Record<string, string> =>
   Object.fromEntries([PERSON_PATH, GUARD_DB].flatMap(name => process.env[name] === undefined ? [] : [[name, process.env[name]!]]));
@@ -30,23 +34,30 @@ const distinct = (paths: string[]) => [...new Set(paths)];
 const real = (path: string) => { try { return realpathSync.native(path); } catch { return null; } };
 const foldersOf = (path: string | undefined) => (path ?? "").split(delimiter).filter(one => isAbsolute(one));
 
-/** `env`'s PATH as the person's: where it holds Toolroll's own list, theirs instead. */
+/** `env`'s PATH as the person's: where it holds Toolroll's own list, theirs instead. An empty one would mean the current
+ * folder, so whoever has none gets Toolroll's. */
 export function personPath(env: Readonly<Record<string, string | undefined>> = process.env): string {
   const own = process.env["PATH"], theirs = process.env[PERSON_PATH], path = env["PATH"] ?? "";
   if (theirs === undefined || !own || path !== own && !path.endsWith(delimiter + own)) return path;
-  return path.slice(0, path.length - own.length) + theirs;
+  return path.slice(0, path.length - own.length) + (foldersOf(theirs).length === 0 ? own : theirs);
 }
-/** What the environment of a program that runs outside the guard takes over: Toolroll's own PATH, once it has one. */
-export const ownPath = (): Record<string, string> => process.env[PERSON_PATH] === undefined ? {} : { PATH: process.env["PATH"] ?? "" };
-/** The environment of a program inside the guard: with the person's PATH, so it finds every tool they have. */
+const OWN_SECRET = /^TOOLROLL_(?:REMOTE_TOKEN|SESSION_SECRET)$/;
+/** The environment of every program inside the guard, whoever starts it: with the person's PATH, so it finds each tool
+ * they have, and without a token of Toolroll's, a chat or vault variable, or what makes a program load other code. */
 export function personEnv<T extends Record<string, string | undefined>>(env: T): T {
-  const { [PERSON_PATH]: _path, [GUARD_DB]: _database, ...rest } = env;
-  return { ...rest, ...(env["PATH"] === undefined ? {} : { PATH: personPath(env) }) } as unknown as T;
+  const kept = Object.entries(withoutProtectedEnv(env)).filter(([name]) => name !== PERSON_PATH && name !== GUARD_DB && !TELEGRAM_TOKEN_ENVS.includes(name) && !OWN_SECRET.test(name) && !/^(?:LD_|DYLD_)/.test(name));
+  return { ...Object.fromEntries(kept), ...(env["PATH"] === undefined ? {} : { PATH: personPath(env) }) } as unknown as T;
 }
+
+/** What root may write and every launch of root's leaves alone: the system itself, which anyone else can't write. */
+export const ROOT_FOLDERS: readonly string[] = process.platform === "darwin" ? ["/private/etc", "/Library"]
+  : ["/etc", "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/boot", "/nix", "/snap", "/var/spool"];
+const isRoot = () => process.getuid!() === 0;
 
 /** Whether the person, and so a launch, can change what `path` is. */
 function changeable(path: string): boolean {
   const me = process.getuid!();
+  if (isRoot() && ROOT_FOLDERS.some(root => within(path, root))) return false;
   return [...parents(path), path].some(part => {
     const stat = seen(part);
     if (stat === undefined) return false;
@@ -74,64 +85,53 @@ function installOf(bin: string, home: string): Install[] {
   return within(home, root) || root === join(home, ".local") ? [bin, join(root, "lib/node_modules")].map(path => ({ path, open: [] })) : [{ path: root, open: [] }];
 }
 
-/** What every launch leaves as it is: whatever Toolroll's own PATH leads to that the person's account could change, and
- * the agents that install themselves as one program in a folder of their own. */
-export function heldInstalls(): Install[] {
+/** Where a Homebrew is, or a build could make one appear. */
+const BREWS: readonly string[] = ["/opt/homebrew", "/usr/local", ...(process.platform === "darwin" ? [] : ["/home/linuxbrew/.linuxbrew"])];
+
+/** What every launch leaves as it is: whatever Toolroll's own PATH leads to that the person's account could change. */
+export function heldInstalls(brews = BREWS): Install[] {
   const home = resolvedPath(homedir()), found: Install[] = [];
   const add = (one: Install) => { if (!found.some(held => holds(held, one.path))) found.push(one); };
-  const folders = [dirname(process.execPath), ...foldersOf(process.env["PATH"]),
-    // `git` on a Mac runs from the developer folder this link names.
-    ...(process.platform === "darwin" ? ["/var/db/xcode_select_link"] : [])];
-  for (const folder of distinct(folders.map(real).filter((path): path is string => path !== null))) {
+  for (const root of brews.map(real)) if (root !== null && changeable(root)) add({ path: root, open: [join(root, "var")] });
+  for (const folder of distinct([dirname(process.execPath), ...foldersOf(process.env["PATH"]), ...developer()].map(real).filter((path): path is string => path !== null))) {
     if (changeable(folder)) installOf(folder, home).forEach(add);
   }
-  for (const agent of ["claude", "cursor-agent"]) {
-    const versions = join(home, ".local/share", agent, "versions");
-    if (real(versions) === versions && real(join(home, ".local/bin")) === join(home, ".local/bin")) [join(home, ".local/bin"), versions].forEach(path => add({ path, open: [] }));
-  }
+  if (isRoot() && process.platform === "darwin") ROOT_FOLDERS.forEach(path => add({ path, open: [] }));
   return found;
 }
 
-const script = (path: string): boolean => {
-  const file = openSync(path, "r");
-  try { const head = Buffer.alloc(2); return readSync(file, head, 0, 2, 0) === 2 && head.toString("latin1") === "#!"; } finally { closeSync(file); }
-};
-/** Whether `path` is a program no build can have changed: every link on the way to it, and what it runs from. A version
- * manager's stand-in, which starts whatever its own folder names, never is. */
-export function sound(path: string, installs: readonly Install[] = heldInstalls()): boolean {
-  try {
-    const names = namesOf(resolve(path)), program = names.at(-1)!, local = join(resolvedPath(homedir()), ".local") + sep;
-    return statSync(program).isFile() && names.every(name => installs.some(one => holds(one, name)) || !changeable(name))
-      && !/\/(?:Cellar|node_modules)\/(?:volta|asdf|mise|rustup|proto|corepack)\//.test(program)
-      && !(program.startsWith(local) && !program.includes("/node_modules/") && script(program));
-  } catch { return false; }
+/** Whether nothing a build can write is on the way to `path`, whether or not it is there. */
+function settled(path: string, installs: readonly Install[]): boolean {
+  return namesOf(resolve(path)).every(name => installs.some(one => holds(one, name)) || !changeable(name));
 }
+/** Whether `path` is a program no build can have changed: every link on the way to it, and what it runs from. */
+export const sound = (path: string): boolean => {
+  try { return statSync(path).isFile() && settled(path, heldInstalls()); } catch { return false; }
+};
 
+/** On a Mac, /usr/bin/git and its like only look up the real one, by a list kept in the temporary folder builds share. */
+const developer = (): string[] => process.platform !== "darwin" ? []
+  : ["/var/db/xcode_select_link", "/Applications/Xcode.app/Contents/Developer", "/Library/Developer/CommandLineTools"].map(root => join(root, "usr/bin")).filter(path => seen(join(path, "git"))).slice(0, 1);
 const SYSTEM = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 /** The programs Toolroll starts by name. A folder where one leads somewhere a build can write isn't used. */
 const BY_NAME = ["git", "gh", "node", "npm", "tmux"];
 
 /** Toolroll's own PATH: real folders that are there, each one held or not the person's to change. */
-export function ownFolders(): string[] {
-  const node = dirname(realpathSync.native(process.execPath)), home = resolvedPath(homedir());
-  const brews = ["/opt/homebrew", "/usr/local", ...(process.platform === "darwin" ? [] : ["/home/linuxbrew/.linuxbrew"])].filter(root => seen(join(root, "bin/brew")) && seen(join(root, "Cellar")));
-  const settled = [node, ...brews.map(root => join(root, "bin")),
+export function ownFolders(brews = BREWS): string[] {
+  const installs = heldInstalls(brews);
+  const found = [dirname(process.execPath), ...brews.filter(root => seen(join(root, "bin/brew")) && seen(join(root, "Cellar"))).map(root => join(root, "bin")),
     // An administrator's own additions.
-    "/usr/local/bin", "/usr/local/sbin", "/opt/local/bin", "/snap/bin", "/run/current-system/sw/bin"].map(real).filter((path): path is string => path !== null)
-    .filter(folder => {
-      const installs = folder === node || brews.some(root => within(folder, real(root)!)) ? installOf(folder, home) : [];
-      return (installs.length > 0 || !changeable(folder)) && BY_NAME.map(name => join(folder, name)).filter(seen).every(path => sound(path, installs));
-    });
-  return distinct([...settled, ...SYSTEM.map(real).filter((path): path is string => path !== null)]);
+    "/usr/local/bin", "/usr/local/sbin", "/opt/local/bin", "/snap/bin", "/run/current-system/sw/bin", ...developer()].map(real)
+    .filter((path): path is string => path !== null && settled(path, installs) && BY_NAME.map(name => join(path, name)).filter(seen).every(program => settled(program, installs)));
+  return distinct([...found, ...SYSTEM.map(real).filter((path): path is string => path !== null)]);
 }
 
-/** Where the person's PATH finds `name`: the first place no build can have changed, or else the first. */
+/** Where a PATH finds `name`. */
 export function locateProgram(name: string, path = personPath()): string | null {
-  const found = foldersOf(path).map(folder => join(folder, name)).filter(file => { try { accessSync(file, constants.X_OK); return statSync(file).isFile(); } catch { return false; } });
-  if (found.length < 2) return found[0] ?? null;
-  const installs = heldInstalls();
-  return found.find(file => sound(file, installs)) ?? found[0]!;
+  return foldersOf(path).map(folder => join(folder, name)).find(file => { try { accessSync(file, constants.X_OK); return statSync(file).isFile(); } catch { return false; } }) ?? null;
 }
+/** `name` from Toolroll's own folders, where no build can have put it. */
+export const ownProgram = (name: string): string | null => ownFolders().map(folder => join(folder, name)).find(sound) ?? null;
 
 /** Why Toolroll says it doesn't have a program that the person does. */
 export function whyNotRun(name: string): string | null {
@@ -143,15 +143,15 @@ export function whyNotRun(name: string): string | null {
 /** Once per process, before it runs anything. */
 export async function startPrograms(argv: readonly string[]): Promise<void> {
   if (process.platform === "win32") return;
-  const named = argv.findIndex(word => word === "--db" || word.startsWith("--db="));
-  const flag = named < 0 ? undefined : argv[named] === "--db" ? argv[named + 1] : argv[named]!.slice("--db=".length);
-  const verb = argv.find((word, at) => !word.startsWith("-") && argv[at - 1] !== "--db") ?? "up";
-  process.env[GUARD_DB] = resolve(flag || process.env[GUARD_DB] || (await import("./store.js")).databasePath(process.env, homedir()));
+  const valueOf = (flag: string) => { const at = argv.findIndex(word => word === flag || word.startsWith(flag + "=")); return at < 0 ? undefined : argv[at] === flag ? argv[at + 1] : argv[at]!.slice(flag.length + 1); };
+  const verb = argv.find((word, at) => !word.startsWith("-") && !["--db", "--state"].includes(argv[at - 1] ?? "")) ?? "up";
+  const service = ["watch", "serve", "up"].includes(verb), state = service ? valueOf("--state") : undefined;
+  process.env[GUARD_DB] = resolve(valueOf("--db") || (state ? join(state, "orders.db") : guardedDatabase()));
   // A throwaway world's own stand-ins are all it may find (scripts/isolated-env.mjs).
   if (process.env["TOOLROLL_PATH_AS_GIVEN"] === "1") return;
   process.env[PERSON_PATH] ??= process.env["PATH"] ?? "";
   process.env["PATH"] = ownFolders().join(delimiter);
-  if (!["watch", "serve", "up"].includes(verb)) return;
+  if (!service) return;
   const theirs = { ...process.env, PATH: process.env[PERSON_PATH] };
   void (await import("./shell-path.js")).addShellPath(theirs).then(() => { process.env[PERSON_PATH] = theirs.PATH; });
 }

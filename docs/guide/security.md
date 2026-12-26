@@ -92,8 +92,8 @@ Toolroll's own files:
 | **Other tasks' checkouts and chats** | No | No |
 | **Profiles of Chrome, Chromium, Edge, Brave, Arc, Firefox and Safari** | No | No |
 | **Its own checkout** | Yes | Yes |
-| **Shell startup files, login items, agent settings, the project's Git settings and hooks** | Yes | No |
-| **Programs Toolroll runs itself**: Homebrew, the Node running Toolroll, `~/.local/bin` | Yes | No |
+| **Shell startup files, login items, `~/.local/bin`, agent settings, the project's Git settings and hooks** | Yes | No |
+| **Programs Toolroll runs itself**: Homebrew and the Node running Toolroll | Yes | No |
 | **The rest of your home folder and other projects** | Yes | Yes |
 | **The internet and local services** | Yes | Yes |
 
@@ -105,13 +105,17 @@ Cargo build.
 **Toolroll finds its own programs in a short list of folders**, whatever your
 PATH says: the system's, Homebrew's and those of the Node that runs it. It runs
 `git`, `gh`, `ps` and others outside the guard, with access to its database, so
-a build must not be able to put its own in their place. Agents and builds run
-inside the guard with your whole PATH, so they find every tool you have.
+a build must not be able to put its own in their place. Everything else runs
+inside the guard with your whole PATH, so it finds every tool you have.
 
-- An agent installed anywhere else (Volta, asdf, mise, a second Node) works.
-  Toolroll starts it inside the guard even to ask for its version or sign-in.
-  Its sign-in window then prints the address to open instead of opening your
+- **Agents always run inside the guard**, wherever they were installed, even
+  when Toolroll only asks for a version or sign-in. A build can write what they
+  load. A sign-in window prints the address to open instead of opening your
   browser.
+- Claude Code from its own installer can't be updated from Settings. Run
+  `claude update` in a terminal.
+- `toolroll peek --tmux` uses a tmux server of its own, without your tmux
+  settings, and prints how to attach to it.
 - `gh`, `tmux`, `op` and `tailscale` have to come from Homebrew or your
   system's package manager. Toolroll says so when it finds one elsewhere.
 

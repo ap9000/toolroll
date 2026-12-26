@@ -1,9 +1,8 @@
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { guardedDatabase, heldInstalls, locateProgram, ownFolders, personEnv, personPath, programEnv, sound, startPrograms, whyNotRun, within } from "./program-folders.js";
-import { ownCommand } from "./toolroll-guard.js";
 
 const posix = test.skipIf(process.platform === "win32");
 let root: string, home: string, database: string, before: NodeJS.ProcessEnv;
@@ -36,7 +35,8 @@ posix.each([["the person's folders", "HOME/bin:HOME/.volta/bin:.:"], ["nothing",
   expect(own).toContain(realpathSync("/usr/bin"));
   for (const one of own) expect(realpathSync(one)).toBe(one);
   expect(own.some(one => within(one, root))).toBe(false);
-  expect(personPath()).toBe(theirs ?? "");
+  // An empty entry would mean the current folder, so nobody's launches get an empty PATH.
+  expect(personPath()).toBe(theirs === undefined || theirs === "" ? process.env["PATH"] : theirs);
 });
 
 posix("what runs inside the guard has the person's PATH, and Toolroll's own names nowhere", async () => {
@@ -50,9 +50,9 @@ posix("what runs inside the guard has the person's PATH, and Toolroll's own name
   expect(personEnv({ HOME: home })).toEqual({ HOME: home });
 });
 
-posix.each([["toolroll --db X up", ["--db", "DB", "up"]], ["toolroll --db=X", ["--db=DB"]], ["toolroll up --db X", ["up", "--db", "DB"]]])("%s knows its database", async (_name, argv) => {
+posix.each([["toolroll --db X up", ["--db", "DB", "up"]], ["toolroll --db=X", ["--db=DB"]], ["toolroll up --db X", ["up", "--db", "DB"]], ["toolroll serve --state X", ["serve", "--state", "FOLDER"]]])("%s knows its database", async (_name, argv) => {
   vi.stubEnv("CI", "1");
-  await start("/bin", ...argv.map(word => word.replace("DB", database)));
+  await start("/bin", ...argv.map(word => word.replace("DB", database).replace("FOLDER", root)));
   expect(guardedDatabase()).toBe(database);
   // Its helper processes are told, and one that names none keeps it.
   await startPrograms(["run-host"]);
@@ -78,25 +78,38 @@ posix("a program is sound only where no build can change it or anything on the w
   expect(sound(join(home, "middle/sh"))).toBe(false);
   symlinkSync(join(home, "round"), join(home, "round"));
   for (const gone of ["round", "round/sh", "none"]) expect(sound(join(home, gone))).toBe(false);
-  // An agent that installs itself as one program is held with its folder. A script beside it could start anything.
-  const native = program(join(home, ".local/share/claude/versions/2"), "binary");
-  folder(join(home, ".local/bin")); symlinkSync(native, join(home, ".local/bin/claude"));
-  expect(heldInstalls().map(one => one.path)).toEqual(expect.arrayContaining([join(home, ".local/bin"), dirname(native)]));
-  expect(sound(join(home, ".local/bin/claude"))).toBe(true);
-  expect(sound(program(join(home, ".local/bin/uv-tool")))).toBe(false);
+  // Whatever a build could have put there first: nothing in the person's own folders is Toolroll's to run.
+  symlinkSync(program(join(home, ".local/share/claude/versions/2"), "binary"), join(folder(join(home, ".local/bin")), "claude"));
+  expect(heldInstalls().filter(one => within(one.path, home))).toEqual([]);
+  expect(sound(join(home, ".local/bin/claude"))).toBe(false);
 });
 
-posix("an agent is found on the person's PATH, one that can't have changed first", async () => {
+posix("a program is found where the person's PATH finds it", async () => {
   const planted = program(join(home, "tools/sh")), mine = program(join(home, "tools/own"));
   await start([join(home, "tools"), "/bin"].join(delimiter), "status", "--db", database);
-  expect(locateProgram("sh")).toBe("/bin/sh");
-  expect(locateProgram("sh", dirname(planted))).toBe(planted);
+  expect(locateProgram("sh")).toBe(planted);
+  expect(locateProgram("sh", ["/bin", dirname(planted)].join(delimiter))).toBe("/bin/sh");
   expect(locateProgram("own")).toBe(mine);
   expect(locateProgram("none")).toBeNull();
-  // Before there is a database, no build has run.
-  expect(ownCommand("own", ["--version"])).toMatchObject({ file: mine, args: ["--version"], env: { PATH: process.env["PATH"] } });
-  writeFileSync(database, "");
-  expect(ownCommand("sh", [])).toMatchObject({ file: "/bin/sh" });
+});
+
+posix("a link that leads nowhere among Homebrew's programs doesn't cost the rest of them", async () => {
+  await start("", "status", "--db", database);
+  const brew = join(root, "brew"), bin = join(brew, "bin");
+  folder(join(brew, "Cellar/git/1/bin")); program(join(bin, "brew")); program(join(brew, "Cellar/gh/1/bin/gh"));
+  symlinkSync("../Cellar/gh/1/bin/gh", join(bin, "gh")); symlinkSync("../Cellar/git/0/bin/git", join(bin, "git"));
+  expect(ownFolders([brew])).toContain(bin);
+  // One that leads out of what is held could be made to lead to a program.
+  unlinkSync(join(bin, "git")); symlinkSync(join(home, "gone/git"), join(bin, "git"));
+  expect(ownFolders([brew])).not.toContain(bin);
+  // Held from the start, or a build could put one there.
+  expect(heldInstalls([folder(join(root, "later"))]).map(one => one.path)).toContain(join(root, "later"));
+});
+
+test("only a test's setup can start a person's program without the guard", () => {
+  const files = readdirSync("src", { recursive: true, encoding: "utf8" }).filter(name => /\.tsx?$/.test(name) && !/\.test\.tsx?$/.test(name));
+  expect(files.filter(name => readFileSync(join("src", name), "utf8").includes("toolroll.test.unguarded"))).toEqual(["toolroll-guard.ts"]);
+  expect(readFileSync("src/toolroll-guard.ts", "utf8").match(/UNGUARDED/g)).toHaveLength(2);
 });
 
 posix("a program that Toolroll won't run is named with where it is", async () => {
