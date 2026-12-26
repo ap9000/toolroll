@@ -134,6 +134,18 @@ const liveFileParam = (params: Record<string, unknown>): "main" | "sub" => {
   refuse("invalid_params", "file must be main or sub");
 };
 
+/** The check a saved log is about, and how it ended. The checkout and the project's setup are logged before it, so they
+ * count only when they failed and no check followed. Older logs have no step headings. */
+function checkedCommandOf(text: string): { command: string | null; exitCode: number | null } {
+  const steps = [...text.matchAll(/^(?:=== (.+) ===\n)?\$ (.+)\n\(exit (-?\d+)[^\n]*\)$/gm)];
+  if (steps.length === 0) {
+    const exit = /^\(exit (-?\d+)\)$/m.exec(text)?.[1];
+    return { command: /^\$ (.+)$/m.exec(text)?.[1] ?? null, exitCode: exit === undefined ? null : Number(exit) };
+  }
+  const step = steps.find(one => !/^checkout$|approved project setup/i.test(one[1] ?? "")) ?? steps.findLast(one => Number(one[3]) !== 0);
+  return { command: step?.[2] ?? null, exitCode: step === undefined ? null : Number(step[3]) };
+}
+
 export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHandlers {
   const { runtime } = deps;
   const store: Store = runtime.store;
@@ -256,8 +268,8 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         text = read.ok ? read.content.toString("utf8") : null;
       } catch { text = null; }
     }
-    const exitMatch = text === null ? null : /^\(exit (-?[0-9]+)\)$/m.exec(text);
-    const logExit = exitMatch === null ? null : Number(exitMatch[1]);
+    const logged = text === null ? null : checkedCommandOf(text);
+    const logExit = logged?.exitCode ?? null;
     const recorded = checks.status === "passed" || checks.status === "failed";
     if (!recorded && text === null && checks.command === null) return { checks: null };
     // As explainAttempt reads a failure: the receipt's, else the saved log's own exit line.
@@ -268,8 +280,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
     const status = checks.status === "passed" && !exact ? "unavailable"
       : !recorded && logExit !== null && logExit !== 0 ? "failed" : checks.status;
     const exitCode = checks.exitCode ?? logExit;
-    const loggedCommand = text === null ? null : /^\$ (.+)$/m.exec(text)?.[1] ?? null;
-    const command = logArtifact?.capture === FOLLOW_UP_LOG ? loggedCommand : checks.command ?? loggedCommand;
+    const command = logArtifact?.capture === FOLLOW_UP_LOG ? logged?.command ?? null : checks.command ?? logged?.command ?? null;
     let lines: Array<{ line: number; text: string }> = [];
     let cut = false;
     const found = text !== null && status === "failed" ? lastErrorLineOf(text) : null;
@@ -299,9 +310,9 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       if (!ids.has(file.id) || selected === file.id || !(file.kind === "check-log" || (file.kind === "structured-output" && file.capture === FOLLOW_UP_LOG))) continue;
       const read = readVerifiedArtifact(runtime.evidenceRoot, file);
       if (!read.ok) continue;
-      const header = /^\$ (.+)\n\(exit (-?\d+)[^\n]*\)$/m.exec(read.content.toString("utf8"));
-      if (!header) continue;
-      const output = { status: "unavailable", command: header[1]!.slice(0, RESULT_CHECK_LINE_CHARS), exitCode: Number(header[2]), lines: [], cut: true };
+      const logged = checkedCommandOf(read.content.toString("utf8"));
+      if (logged?.command == null || logged.exitCode === null) continue;
+      const output = { status: "unavailable", command: logged.command.slice(0, RESULT_CHECK_LINE_CHARS), exitCode: logged.exitCode, lines: [], cut: true };
       remaining -= Buffer.byteLength(JSON.stringify(output));
       if (remaining < 0) break;
       outputs[file.id] = output;

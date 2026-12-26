@@ -307,6 +307,15 @@ describe("the phone's reads, as its account", () => {
     expect(JSON.stringify(result)).not.toMatch(/passed/i);
   });
 
+  test("a failed check is shown by its own command and exit, not the checkout or setup logged before it", async () => {
+    const step = (label: string, command: string, exit: number, out: string) => `=== ${label} ===\n$ ${command}\n(exit ${exit})\n\n--- stdout ---\n${out}\n\n--- stderr ---\n`;
+    const log = [step("Checkout", "git worktree add --detach <fresh folder> abc", 0, ""), step("Approved project setup", "npm ci", 0, "added 9 packages"),
+      step("Quick check", "npm run quick", 2, "Error: totals are wrong")].join("\n");
+    storeEvidence(store, evidenceRoot, visibleRun, "check-log", "check.log", Buffer.from(log), "npm run quick (exit 2)", T0, { captureStatus: "failed" });
+    store.finishRun(visibleRun, { outcome: "built", committed: true, now: T0 });
+    expect(await reads.taskResult!(principal, { task: "t-mine" })).toMatchObject({ checks: { status: "failed", command: "npm run quick", exitCode: 2 } });
+  });
+
   test("a result with nothing saved sends no screenshots and no checks", async () => {
     store.finishRun(visibleRun, { outcome: "built", committed: true, now: T0 });
     expect(await reads.taskResult!(principal, { task: "t-mine" })).toMatchObject({ run: visibleRun, screenshots: [], checks: null });
