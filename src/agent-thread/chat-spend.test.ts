@@ -337,11 +337,18 @@ describe("Direct Chat through the host", () => {
   });
 
   test.each([
-    ["after restart", 1000, 2_000_000],
-    ["before reading either round", 1000, 2_000_000],
-    ["usage without text", 200_000, 3_100_000],
-    ["error without a bill", 200_000, 3_100_000],
-  ] as const)("Stop keeps the reservation or higher usage after a Claude background reply (%s)", async (when, output_tokens, spent) => {
+    ["after restart", 2, "stopped", 1000, 2_000_000],
+    ["before reading either round", 2, "stopped", 1000, 2_000_000],
+    ["usage without text", 2, "stopped", 200_000, 3_100_000],
+    ["error without a bill", 2, "stopped", 200_000, 3_100_000],
+    ["stop before streaming", 2, "stopped", 0, 2_000_000],
+    ["quiet exit", 2, "completed", 0, 2_000_000],
+    ["crash", 2, "interrupted", 200_000, 3_100_000],
+    ["restart after exit", 2, "interrupted", 200_000, 3_100_000],
+    ["first round crash", 1, "interrupted", 200_000, 3_000_000],
+    ["first round stop", 1, "stopped", 200_000, 3_000_000],
+    ["first round failure", 1, "failed", 1000, 2_000_000],
+  ] as const)("Claude keeps the reservation or higher usage without a final bill (%s)", async (when, round, status, output_tokens, spent) => {
     const { root, repo, store, file } = world();
     const { host, spawned, custody } = hostOf(store, root, () => "api-key");
     const owner = "owner", limitMicrousd = 2_000_000;
@@ -351,19 +358,32 @@ describe("Direct Chat through the host", () => {
     if (!made.ok) throw Error(made.error);
     const threadId = made.thread.id, log = spawned[0]!.logPath;
     const emit = (frame: object) => appendFileSync(log, JSON.stringify(frame) + "\n");
-    emit({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "check" }] });
-    emit({ type: "result", result: "Checking.", total_cost_usd: 0.1, usage: { input_tokens: 1000 } });
-    emit({ type: "system", subtype: "background_tasks_changed", tasks: [] });
-    if (when !== "usage without text") emit({ type: "stream_event", event: { type: "message_start" } });
+    if (round === 2) {
+      emit({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "check" }] });
+      // Repricing this already billed cache read at the input rate would add $3.
+      emit({ type: "result", result: "Checking.", total_cost_usd: 0.1, usage: { input_tokens: 1000, cache_read_input_tokens: 1_000_000 } });
+      emit({ type: "system", subtype: "background_tasks_changed", tasks: [] });
+    }
+    if (output_tokens && when !== "usage without text") emit({ type: "stream_event", event: { type: "message_start" } });
+    const usage = { type: "assistant", message: { usage: { output_tokens } } };
+    if (when === "restart after exit") emit(usage);
     if (when !== "before reading either round") host.drainRunningTurnLogs();
+    if (when === "restart after exit") {
+      custody.kill(made.turn.pid!);
+      store.handle.prepare("UPDATE direct_chat_turn SET status='interrupted', finished_at=? WHERE id=?").run(T0.toISOString(), made.turn.id);
+    }
     host.close(); store.close();
-    emit({ type: "assistant", message: { usage: { output_tokens } } });
+    if (output_tokens && when !== "restart after exit") emit(usage);
     const next = openStore(file), recovered = hostOf(next, root, () => "api-key", custody).host;
     try {
       if (when !== "before reading either round") recovered.reconcileRunningTurns();
-      if (when === "error without a bill") emit({ type: "result", is_error: true, result: "Interrupted" });
-      expect(recovered.stopThread(owner, threadId)).toMatchObject({ stopped: true });
-      expect(recovered.getThread(owner, threadId)?.turns[0]?.status).toBe("stopped");
+      if (when === "error without a bill" || status === "failed") emit({ type: "result", is_error: true, result: "Interrupted" });
+      if (status === "stopped") expect(recovered.stopThread(owner, threadId)).toMatchObject({ stopped: true });
+      else {
+        custody.kill(made.turn.pid!);
+        recovered.reconcileRunningTurns();
+      }
+      expect(recovered.getThread(owner, threadId)?.turns[0]?.status).toBe(status);
       expect(next.monthSpend(T0).budgets[0]?.spentMicrousd).toBe(spent);
       expect(charge(next, made.turn.id)).toMatchObject(spent > limitMicrousd ? { state: "settled", cost_basis: "estimated" } : { state: "unknown" });
       expect(await recovered.sendMessage({ owner, threadId, requestId: hex("2"), prompt: "Continue" }))
@@ -372,9 +392,10 @@ describe("Direct Chat through the host", () => {
   });
 
   test.each([
-    ["fails", { is_error: true, result: "Interrupted" }],
-    ["finishes", { result: "Done." }],
-  ] as const)("a later Claude round that %s without a bill keeps the reservation, though nobody pressed Stop", async (_how, end) => {
+    ["fails", { is_error: true, result: "Interrupted" }, 1000, 2_000_000],
+    ["finishes", { result: "Done." }, 1000, 2_000_000],
+    ["reports empty usage", { is_error: true, usage: {} }, 200_000, 3_100_000],
+  ] as const)("a later Claude round that %s without a bill keeps the reservation or higher usage, though nobody pressed Stop", async (_how, end, output_tokens, spent) => {
     const { root, repo, store } = world();
     const { host, spawned } = hostOf(store, root, () => "api-key");
     const owner = "owner";
@@ -388,11 +409,11 @@ describe("Direct Chat through the host", () => {
       emit({ type: "result", result: "Checking.", total_cost_usd: 0.1, usage: { input_tokens: 1000 } });
       emit({ type: "system", subtype: "background_tasks_changed", tasks: [] });
       emit({ type: "stream_event", event: { type: "message_start" } });
-      emit({ type: "assistant", message: { usage: { output_tokens: 1000 } } });
+      emit({ type: "assistant", message: { usage: { output_tokens } } });
       emit({ type: "result", ...end });
       host.drainRunningTurnLogs();
-      expect(store.monthSpend(T0).budgets[0]?.spentMicrousd).toBe(2_000_000);
-      expect(charge(store, made.turn.id)).toMatchObject({ state: "unknown" });
+      expect(store.monthSpend(T0).budgets[0]?.spentMicrousd).toBe(spent);
+      expect(charge(store, made.turn.id)).toMatchObject(spent > 2_000_000 ? { cost_basis: "estimated" } : { state: "unknown" });
     } finally { host.close(); store.close(); }
   });
 

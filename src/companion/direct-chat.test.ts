@@ -234,6 +234,13 @@ test("Direct Chat on a paired phone keeps the interrupted Claude reply after swi
   expect(await call("read", { threadId, version: before["version"] })).toMatchObject({
     chat: { live }, turns: [{ agent: "Claude", reply: "Checking refunds.", retryable: false, problem: live.problem }],
   });
+  host.close();
+  host = new DirectChatHost(store, { stateRoot: host.stateRoot, custody });
+  direct = connect();
+  expect.soft(await call("list")).toMatchObject({ chats: [{ id: threadId, live }] });
+  expect(await call("read", { threadId })).toMatchObject({
+    chat: { live }, turns: [{ agent: "Claude", reply: "Checking refunds.", retryable: false, problem: live.problem }],
+  });
 });
 
 test("a phone cannot change a proposal, act on hidden words, or use a dismissed card", async () => {

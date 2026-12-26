@@ -31,7 +31,7 @@ import type { Store } from "../store.js";
 import { buildHandoffBrief, HandoffBriefBudgetError, normalizeRelayChain, renderHandoffBrief, summarizeHandoffBrief, type HandoffBrief, type HandoffBriefSummary } from "../agent-handoff.js";
 import { captureNewWorkspaceArtifacts, extractBase64ImagesFromLine, getDirectChatArtifact, listArtifactsForThread, saveDirectChatArtifact, snapshotWorkspaceImages, type WorkspaceImageSnapshot } from "./artifacts.js";
 import { assessProcessCustody, defaultCustodyIO, lookupProcessSpawn, type CustodyIO } from "./custody.js";
-import { admitDirectChatTurn, directChatBillingOf, directChatCapArgs, directChatLaunchSource, endDirectChatCharge, hasOpenDirectChatCharge, directChatLaunchModel, directChatPiPin, directChatPiPinHolds, recordDirectChatUsage, sweepDirectChatCharges, type DirectChatBilling, type DirectChatSource } from "./chat-spend.js";
+import { admitDirectChatTurn, directChatBillingOf, directChatCapArgs, directChatLaunchSource, endDirectChatCharge, hasOpenDirectChatCharge, directChatLaunchModel, directChatPiPin, directChatPiPinHolds, recordDirectChatUsage, sweepDirectChatCharges, type ClaudeRounds, type DirectChatBilling, type DirectChatSource } from "./chat-spend.js";
 import { acpChatDefaultModel, admitAcpChat, removeAcpTurnOwned, type AcpTurnSpec } from "./acp-chat.js";
 import { admitOpenRouterChat, openRouterChatDefaultModel } from "./openrouter-chat.js";
 import { readOpenRouterKey } from "../openrouter-key.js";
@@ -206,15 +206,9 @@ export function diffCacheOf(raw: unknown): DirectChatDiffSummary {
 }
 const formatCloneDiff = (files: readonly string[], diffRaw: string, dirty: boolean): DirectChatDiffSummary =>
   ({ changedFiles: files.map(sanitizeLine), diffText: chatPatch(diffRaw), dirty });
-type TurnBackgroundState = {
-  tasks: DirectChatBackgroundTask[];
-  waitingOnly: boolean;
+type TurnBackgroundState = ClaudeRounds & {
   priorText: string;
   roundText: string;
-  completedUsage: DirectChatUsage | null;
-  roundUsage: DirectChatUsage | null;
-  sawSubResult: boolean;
-  endingForNewMessage: boolean;
   endingStartedAtMs: number | null;
   endedTasks: DirectChatBackgroundTask[];
 };
@@ -222,7 +216,23 @@ type TurnBackgroundState = {
 const joinAnswerParts = (prior: string, round: string): string =>
   prior === "" ? round : round === "" ? prior : `${prior}\n\n${round}`;
 
-function combineBackgroundUsage(completed: DirectChatUsage, round: DirectChatUsage, fallbackWindow: number | null): DirectChatUsage {
+function finishBackgroundRound(bg: TurnBackgroundState, usage: DirectChatUsage | null) {
+  if (bg.roundUsage?.costUsd != null && usage) bg.billedUsage = usage;
+  bg.completedUsage = usage ?? emptyUsage();
+  bg.roundUsage = null;
+  bg.waitingOnly = true;
+  bg.roundText = "";
+}
+
+function claudeUsage(bg: TurnBackgroundState, patch: Partial<DirectChatUsage>, cumulative: boolean, fallbackWindow: number | null): DirectChatUsage {
+  const completed = bg.completedUsage, round = bg.roundUsage ??= emptyUsage(fallbackWindow);
+  // An unbilled result may have an empty or partial usage block. Keep the stream's counts.
+  if (cumulative && patch.costUsd == null) {
+    for (const key of ["inputTokens", "outputTokens", "cacheReadTokens", "cacheCreationTokens"] as const)
+      patch[key] = Math.max(round[key], patch[key] ?? 0);
+  }
+  accumulateUsage(round, patch, cumulative, fallbackWindow);
+  if (!completed) return round;
   return {
     inputTokens: completed.inputTokens + round.inputTokens,
     outputTokens: completed.outputTokens + round.outputTokens,
@@ -2035,7 +2045,7 @@ export class DirectChatHost {
     let errorText: string | null = endingBg || wasStop ? null : latest.errorText;
     // A background answer is final only if the tasks emptied without another reply starting.
     // A session id supports the person's next message, never a retry of this one.
-    const quietEnd = bg?.sawSubResult && bg.waitingOnly && bg.tasks.length === 0;
+    const quietEnd = bg?.waitingOnly && bg.tasks.length === 0;
     if (!wasStop && !endingBg && !quietEnd && !this.sawTerminalByTurn.has(turn.id)) {
       const empty = latest.assistantText.trim() === "" && latest.tools.length === 0;
       const showStderr = thread.provider === "claude" ? empty : latest.assistantText.trim() === "";
@@ -2046,18 +2056,17 @@ export class DirectChatHost {
         errorText = thread.provider === "claude" ? CLAUDE_INTERRUPTED : "Turn ended before a response was recorded.";
       }
     }
-    let settledChanges = 0;
-    if ((quietEnd || endingBg || wasStop) && bg?.sawSubResult && latest.usage !== null && hasOpenDirectChatCharge(this.store, turn.id)) {
-      this.store.transact(() => {
-        settledChanges = Number(this.settleTurnRows(thread.id, turn.id, finalStatus, errorText, stamp, "?").changes);
-        // Once Claude starts another reply, the last bill covers only the earlier rounds.
-        recordDirectChatUsage(this.store, turn.id, latest.usage, this.now(), thread.providerSessionId, bg.waitingOnly ? "final" : "interrupted", bg.roundUsage);
+    const charge = bg && latest.usage && hasOpenDirectChatCharge(this.store, turn.id);
+    const settle = () => {
+      const changes = Number(this.settleTurnRows(thread.id, turn.id, finalStatus, errorText, stamp, "?").changes);
+      if (changes && charge) {
+        recordDirectChatUsage(this.store, turn.id, latest.usage, this.now(), thread.providerSessionId, "interrupted", bg);
         const threadUsageJson = this.recomputeThreadUsageJson(thread);
         if (threadUsageJson !== null) this.qRun("UPDATE direct_chat_thread SET usage_json = ?, updated_at = ? WHERE id = ?", threadUsageJson, stamp, thread.id);
-      });
-    } else {
-      settledChanges = Number(this.settleTurnRows(thread.id, turn.id, finalStatus, errorText, stamp, "?").changes);
-    }
+      }
+      return changes;
+    };
+    const settledChanges = charge ? this.store.transact(settle) : settle();
     this.finalizeSettledTurn(thread, turn, { ...latest, status: finalStatus, errorText }, true, settledChanges === 1, finalStatus === "completed" ? undefined : null);
   }
   // Display only. Key by turn, never by thread. A restarted host waits for another agent signal.
@@ -2076,7 +2085,7 @@ export class DirectChatHost {
   private seedRunningTurnState(turn: DirectChatTurnRow, thread: DirectChatThreadRow): void {
     const timeline = createTimelineBuilder();
     const bg: TurnBackgroundState | null = thread.provider === "claude"
-      ? { tasks: [], waitingOnly: false, priorText: "", roundText: "", completedUsage: null, roundUsage: null, sawSubResult: false, endingForNewMessage: false, endingStartedAtMs: null, endedTasks: [] }
+      ? { tasks: [], waitingOnly: false, priorText: "", roundText: "", completedUsage: null, roundUsage: null, endingForNewMessage: false, endingStartedAtMs: null, endedTasks: [] }
       : null;
     let resetNext = false;
     let usage: DirectChatUsage | null = null;
@@ -2107,21 +2116,12 @@ export class DirectChatHost {
             break;
           case "usage":
             bg.waitingOnly = false;
-            if (bg.completedUsage !== null) {
-              bg.roundUsage = accumulateUsage(bg.roundUsage ?? emptyUsage(window), ev.usage, ev.cumulative === true, window);
-              usage = combineBackgroundUsage(bg.completedUsage, bg.roundUsage, window);
-            } else {
-              usage = accumulateUsage(usage ?? emptyUsage(window), ev.usage, ev.cumulative === true, window);
-            }
+            usage = claudeUsage(bg, ev.usage, ev.cumulative === true, window);
             break;
           case "completed":
             if (bg.tasks.length > 0) {
-              bg.waitingOnly = true;
-              bg.sawSubResult = true;
               bg.priorText = joinAnswerParts(bg.priorText, bg.roundText);
-              bg.roundText = "";
-              bg.completedUsage = usage ? { ...usage } : null;
-              bg.roundUsage = null;
+              finishBackgroundRound(bg, usage);
               resetNext = true;
               markTimelineSubResult(timeline);
             }
@@ -2165,7 +2165,7 @@ export class DirectChatHost {
     }
     let bg = this.backgroundByTurn.get(turn.id);
     if (thread.provider === "claude" && bg === undefined) {
-      bg = { tasks: [], waitingOnly: false, priorText: "", roundText: turn.assistantText, completedUsage: null, roundUsage: null, sawSubResult: false, endingForNewMessage: false, endingStartedAtMs: null, endedTasks: [] };
+      bg = { tasks: [], waitingOnly: false, priorText: "", roundText: turn.assistantText, completedUsage: null, roundUsage: null, endingForNewMessage: false, endingStartedAtMs: null, endedTasks: [] };
       this.backgroundByTurn.set(turn.id, bg);
     }
     let discovered: DiscoveredCapabilities | undefined;
@@ -2179,8 +2179,10 @@ export class DirectChatHost {
       if (cumulative && turnUsage && events.some(e => e.kind === "completed")) turnUsage.costUsd = null;
       for (const ev of events) {
         changed = true;
-        const endingBg = bg?.endingForNewMessage === true;
-        if (endingBg) {
+        if (bg?.waitingOnly && (ev.kind === "message_start" || ev.kind === "text_delta" || ev.kind === "text_replace" || ev.kind === "tool" || ev.kind === "usage")) {
+          bg.waitingOnly = false;
+        }
+        if (bg?.endingForNewMessage && ev.kind !== "usage" && ev.kind !== "background_tasks") {
           if (ev.kind === "session_id") { nextSessionId = ev.sessionId; continue; }
           if (ev.kind === "completed" || ev.kind === "failed") {
             this.sawTerminalByTurn.add(turn.id);
@@ -2188,8 +2190,7 @@ export class DirectChatHost {
             nextStatus = "completed";
             errorText = null;
             finishedAt = stamp;
-            if (bg && bg.priorText !== "") assistantText = bg.priorText;
-            if (bg?.completedUsage) turnUsage = { ...bg.completedUsage };
+            if (bg.priorText !== "") assistantText = bg.priorText;
             this.qRun("UPDATE direct_chat_tool SET status = 'done', updated_at = ? WHERE turn_id = ? AND status = 'running'", stamp, turn.id);
           }
           continue;
@@ -2207,9 +2208,6 @@ export class DirectChatHost {
             break;
           }
           case "plan": case "started": case "text_delta": case "text_replace": case "message_start": case "tool": case "tool_status": case "usage": {
-            if (bg?.waitingOnly && (ev.kind === "message_start" || ev.kind === "text_delta" || ev.kind === "text_replace" || ev.kind === "tool" || ev.kind === "usage")) {
-              bg.waitingOnly = false;
-            }
             // A host notice is not a signal from the agent.
             if (ev.kind !== "tool" || ev.name !== "Note") {
               const activity = ev.kind === "usage" && progress ? progress.activity
@@ -2250,9 +2248,8 @@ export class DirectChatHost {
             break;
           case "usage": {
             const window = defaultContextWindowFor(thread.provider, thread.modelId);
-            if (bg && bg.completedUsage !== null) {
-              bg.roundUsage = accumulateUsage(bg.roundUsage ?? emptyUsage(window), ev.usage, ev.cumulative === true, window);
-              turnUsage = combineBackgroundUsage(bg.completedUsage, bg.roundUsage, window);
+            if (bg) {
+              turnUsage = claudeUsage(bg, ev.usage, ev.cumulative === true, window);
             } else {
               if (cumulative && turnUsage) {
                 // Cost-only and reset events must not erase the running counters saved for resume.
@@ -2290,12 +2287,8 @@ export class DirectChatHost {
           case "completed":
             if (bg && bg.tasks.length > 0) {
               // Claude finished an answer while background work is still running: stay open until it reports back.
-              bg.waitingOnly = true;
-              bg.sawSubResult = true;
               bg.priorText = assistantText;
-              bg.roundText = "";
-              bg.completedUsage = turnUsage ? { ...turnUsage } : null;
-              bg.roundUsage = null;
+              finishBackgroundRound(bg, turnUsage);
               this.resetOnNextTextDelta.add(turn.id);
               markTimelineSubResult(timeline);
               this.qRun("UPDATE direct_chat_tool SET status = 'done', updated_at = ? WHERE turn_id = ? AND status = 'running'", stamp, turn.id);
@@ -2335,11 +2328,8 @@ export class DirectChatHost {
           const session = nextSessionId ?? thread.providerSessionId;
           // A drain can contain several totals, including a reset or failure after a higher reading.
           for (const reading of readings.slice(0, -1)) recordDirectChatUsage(this.store, turn.id, reading, this.now(), session, "progress");
-          // A later round with no bill of its own: the last bill covers only the rounds before it.
-          const missingBill = bg?.sawSubResult && bg.roundUsage?.costUsd == null
-            && (stopRequested || !bg.waitingOnly || (nextStatus === "failed" && !bg.endingForNewMessage));
-          const mode = !terminalNow ? "progress" : missingBill || (cumulative && nextStatus !== "completed") ? "interrupted" : "final";
-          stopForBudget = recordDirectChatUsage(this.store, turn.id, turnUsage, this.now(), session, mode, bg?.roundUsage);
+          const mode = !terminalNow ? "progress" : cumulative && nextStatus !== "completed" ? "interrupted" : "final";
+          stopForBudget = recordDirectChatUsage(this.store, turn.id, turnUsage, this.now(), session, mode, bg);
         }
         const threadUsageJson = usageUpdated || terminalNow ? this.recomputeThreadUsageJson(thread) : null, sets: string[] = [], vals: unknown[] = [];
         // A replay agent's session is fresh every turn: its id is never kept (nothing resumes it).

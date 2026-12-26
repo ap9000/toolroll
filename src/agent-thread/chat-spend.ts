@@ -23,7 +23,7 @@ import { readAuthModeStrict } from "../keys.js";
 import { chatMicrousd } from "../reported-usage.js";
 import { budgetLabel, countsToward, ceilingPriceFor, monthOf, priceFor, reportsCost } from "../spend.js";
 import { forgetSpendCache, type Store } from "../store.js";
-import { parseUsageJson, type DirectChatUsage } from "./providers.js";
+import { parseUsageJson, type DirectChatBackgroundTask, type DirectChatUsage } from "./providers.js";
 import { predecessorUnchangedByLaterTurns } from "./slash-commands.js";
 import { piCredentialSnapshot, type PiCredentialSnapshot } from "../pi-build.js";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
@@ -250,14 +250,24 @@ function previousSessionTotal(store: Store, threadId: string, session: string, t
   return row && { tokensIn: Number(row["session_in"]), tokensOut: Number(row["session_out"]), last: parseUsageJson(row["usage_json"]) };
 }
 
+export type ClaudeRounds = {
+  completedUsage: DirectChatUsage | null;
+  billedUsage?: DirectChatUsage;
+  roundUsage: DirectChatUsage | null;
+  endingForNewMessage: boolean;
+  waitingOnly: boolean;
+  tasks: DirectChatBackgroundTask[];
+};
+
 /** Price a cumulative reading against the pinned prices and previous session total. A progress
  * reading never releases room. Return true only when the host should stop a still-running agent. */
 export function recordDirectChatUsage(store: Store, turnId: string, usage: DirectChatUsage | null, now: Date,
-  session: string | null, mode: "progress" | "final" | "interrupted", unfinishedRound?: DirectChatUsage | null): boolean {
+  session: string | null, mode: "progress" | "final" | "interrupted", bg?: ClaudeRounds): boolean {
   const row = store.handle.prepare("SELECT * FROM direct_chat_spend WHERE turn_id = ? AND state = 'reserved'").get(turnId);
   if (!row) return false;
   const agent = String(row["agent"]), cumulative = SESSION_TOTAL_AGENTS.has(agent);
-  if (mode === "progress" && (!cumulative || row["trust"] !== "priced")) return false;
+  const claude = agent === "claude" && row["trust"] === "priced";
+  if (mode === "progress" && ((!cumulative && !claude) || row["trust"] !== "priced")) return false;
   const total = usage && row["trust"] === "priced" ? chargeableTokens(agent, usage) : null;
   const resumed = row["resumed_session"] === null ? null : String(row["resumed_session"]);
   const base = cumulative && resumed ? previousSessionTotal(store, String(row["thread_id"]), resumed, turnId, String(row["admitted_at"])) : null;
@@ -269,27 +279,36 @@ export function recordDirectChatUsage(store: Store, turnId: string, usage: Direc
       tokens = { tokensIn: total.tokensIn - prior.tokensIn, tokensOut: total.tokensOut - prior.tokensOut };
   }
   const dollars = total && chatMicrousd(usage?.costUsd);
-  const reported = mode === "final" && reportsCost(String(row["ledger_provider"])) ? dollars : null;
+  let reported = mode === "final" && reportsCost(String(row["ledger_provider"])) ? dollars : null;
   const price = (counts: NonNullable<typeof tokens>) =>
     counts.tokensIn * Number(row["price_in_usd"]) + counts.tokensOut * Number(row["price_out_usd"]);
   let priced = tokens && (tokens.tokensIn || tokens.tokensOut) && row["price_in_usd"] !== null ? Math.round(price(tokens)) : null;
   const reserved = Number(row["reserved_microusd"]), seen = Number(row["settled_microusd"] ?? 0);
-  if (mode === "interrupted" && agent === "claude") {
-    // The last dollar total predates this round. Count its new tokens on top, without pricing earlier tokens twice.
-    const extra = unfinishedRound && row["price_in_usd"] !== null ? Math.ceil(price(chargeableTokens(agent, unfinishedRound))) : 0;
-    priced = Math.max(seen, priced ?? 0, (dollars ?? 0) + extra);
-    if (priced <= reserved) {
-      closeCharge(store, turnId, "unknown", "Stopped before the agent said what it used.", now);
+  if (claude) {
+    // Only a new message cancelling still-pending jobs can finish on the previous
+    // bill. Once the jobs empty, another round could start before its first frame.
+    const cancelledJobs = mode === "interrupted" && bg?.endingForNewMessage && bg.waitingOnly
+      && bg.tasks.length > 0 && bg.billedUsage === bg.completedUsage;
+    reported = cancelledJobs || (mode === "final" && bg?.roundUsage?.costUsd != null) ? dollars : null;
+    // Bills supersede earlier estimates. Price only tokens since the last bill.
+    // A sweep without round boundaries retains the estimate saved with the log offset.
+    const billed = bg?.billedUsage && chargeableTokens(agent, bg.billedUsage);
+    const extra = total && (billed || dollars === null)
+      ? price({ tokensIn: total.tokensIn - (billed?.tokensIn ?? 0), tokensOut: total.tokensOut - (billed?.tokensOut ?? 0) }) : 0;
+    priced = Math.max(bg ? 0 : seen, (dollars ?? 0) + Math.ceil(extra));
+    if (mode !== "progress" && reported === null && priced <= reserved) {
+      closeCharge(store, turnId, "unknown", "Ended without a final bill.", now);
       return false;
     }
   }
-  const observed = reported ?? Math.max(seen, cumulative ? dollars ?? 0 : 0, priced ?? 0);
+  const observed = reported ?? (cumulative ? Math.max(seen, dollars ?? 0, priced ?? 0) : priced ?? 0);
   if (mode === "progress") {
-    if (observed > seen) {
-      store.handle.prepare("UPDATE direct_chat_spend SET settled_microusd=? WHERE turn_id=? AND state='reserved'").run(observed, turnId);
+    const save = claude && observed <= reserved ? null : observed;
+    if ((save ?? 0) !== seen) {
+      store.handle.prepare("UPDATE direct_chat_spend SET settled_microusd=? WHERE turn_id=? AND state='reserved'").run(save, turnId);
       forgetSpendCache(store);
     }
-    return observed >= reserved && store.budgets().some(b => b.hardStop && countsToward({ project: String(row["repo"]), person: String(row["person"]), subagent: null }, b));
+    return cumulative && observed >= reserved && store.budgets().some(b => b.hardStop && countsToward({ project: String(row["repo"]), person: String(row["person"]), subagent: null }, b));
   }
   const incomplete = cumulative && (mode === "interrupted" || (reported === null && priced === null));
   if (row["trust"] === "priced" && reported === null && priced === null && !observed && (!tokens || !tokens.tokensIn && !tokens.tokensOut || cumulative)) {
@@ -314,7 +333,7 @@ export function endDirectChatCharge(store: Store, turnId: string, how: "unknown"
   if (how === "unknown") {
     const row = store.handle.prepare(`SELECT t.usage_json, h.provider_session_id, s.settled_microusd FROM direct_chat_spend s
       LEFT JOIN direct_chat_turn t ON t.id=s.turn_id LEFT JOIN direct_chat_thread h ON h.id=s.thread_id
-      WHERE s.turn_id=? AND s.state='reserved' AND s.agent IN ('codex','openrouter') AND s.trust='priced'`).get(turnId);
+      WHERE s.turn_id=? AND s.state='reserved' AND s.agent IN ('claude','codex','openrouter') AND s.trust='priced'`).get(turnId);
     if (row && (row["usage_json"] != null || row["settled_microusd"] != null)) {
       recordDirectChatUsage(store, turnId, parseUsageJson(row["usage_json"]), now, row["provider_session_id"] == null ? null : String(row["provider_session_id"]), "interrupted");
       return true;
@@ -327,7 +346,7 @@ function closeCharge(store: Store, turnId: string, how: "unknown" | "released", 
   const changed = store.handle.prepare(`UPDATE direct_chat_spend SET
       state=CASE WHEN trust='untrusted' AND ?='unknown' THEN 'settled' ELSE ? END,
       cost_basis=CASE WHEN trust='untrusted' AND ?='unknown' THEN 'unpriced' END,
-      ended_at=?, end_detail=? WHERE turn_id=? AND state='reserved'`)
+      settled_microusd=NULL, ended_at=?, end_detail=? WHERE turn_id=? AND state='reserved'`)
     .run(how, how, how, now.toISOString(), detail.slice(0, 400), turnId);
   forgetSpendCache(store);
   return Number(changed.changes) === 1;

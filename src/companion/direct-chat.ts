@@ -180,6 +180,11 @@ export function directThreadRoom(runtime: Runtime, p: Phone, sessionViewOf?: (ow
   }) };
 }
 
+// Before the first message to a new agent, a restart loses the pending switch.
+function replyAgent(turn: Record<string, unknown> | undefined, provider: DirectChatThreadRow["provider"]) {
+  return turn?.["status"] === "interrupted" && turn["error"] === CLAUDE_INTERRUPTED ? "Claude" : directChatProviderLabel(provider);
+}
+
 function failure(status: unknown, error: string, agent: string) {
   if (status === "interrupted" && agent === "Claude") return CLAUDE_INTERRUPTED;
   if (status === "interrupted") return "The connection to the agent was interrupted.";
@@ -314,7 +319,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       state: held ? "held" : last?.["stop_requested_at"] && last["status"] === "running" ? "stopping" : last?.["status"] ?? "empty",
       startedAt: last?.["created_at"], signalAt: (running ? null : last?.["finished_at"]) ?? progress?.at ?? null,
       activity: progress?.activity, steps: running ? progress?.plan.map(step => ({ state: step.state })) : undefined,
-      problem: held ? holdReason(held) : failure(last?.["status"], String(last?.["error"] ?? ""), directChatProviderLabel(host.switchedFrom(t.id) ?? t.provider)),
+      problem: held ? holdReason(held) : failure(last?.["status"], String(last?.["error"] ?? ""), replyAgent(last, host.switchedFrom(t.id) ?? t.provider)),
     };
   }
 
@@ -449,9 +454,9 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
     for (const r of rows) {
       const prompt = String(r["prompt"]), reply = String(r["reply"]);
       const error = String(r["error"] ?? "");
-      const agent = directChatProviderLabel(provider);
+      const agent = replyAgent(r, provider);
       const problem = failure(r["status"], error, agent);
-      const interruptedClaude = provider === "claude" && r["status"] === "interrupted";
+      const interruptedClaude = problem === CLAUDE_INTERRUPTED;
       if (isDirectChatProvider(r["switched_from_provider"])) provider = r["switched_from_provider"];
       // Automatic dispatch gives the batch its own synthetic request id. A held batch can also
       // be sent with a new message, so only omit that id when the recorded parts explain the text.
