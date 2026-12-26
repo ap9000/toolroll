@@ -539,36 +539,61 @@ function redactSecretText(text: string): string {
   return redactSecretAssignments(text).slice(0, 200);
 }
 
-const NAMED = /(?<![A-Za-z0-9_-])([A-Za-z0-9_-]+)(?:\\*["'])?\s*[=:]\s*/g;
+const NAMED = /(?<![A-Za-z0-9_-])([A-Za-z0-9_-]+)(\\*["'])?\s*[=:]\s*/g;
 const NAMED_HERE = new RegExp(NAMED.source, "y");
 const CREDENTIAL = /token|secret|password|passwd|apikey|api_key|authorization|bearer|credential/i;
 const SCHEME = /(?:bearer|basic|token|digest)[ \t]+/iy;
+/** What may follow a quote that ends a value: a space, the end, or what separates one field from the next. */
+const AFTER_VALUE = /[\s,;&}\])]/;
 
-/** Where a value ends: the first space outside quotes, or the end of the line for a quote nothing closes. */
-function valueEnd(text: string, from: number): number {
-  let quote = "", escape = 0;
-  for (let at = from; at < text.length; at++) {
+const lineEnd = (text: string, from: number): number => { const end = text.indexOf("\n", from); return end < 0 ? text.length : end; };
+
+/** The first quote from here like `quote` and escaped the same way, on this line; or -1. */
+function closingQuote(text: string, from: number, quote: string, escape: number): number {
+  for (let at = from; at < text.length && text[at] !== "\n"; at++) {
     const start = at;
     while (text[at] === "\\") at++;
-    const one = text[at] ?? "", slashes = at - start;
-    if (one === "\n" || (quote === "" && /\s/.test(one))) return at;
-    if (one !== '"' && one !== "'") continue;
-    if (quote === "") { quote = one; escape = slashes; }
-    // Only the same quote, escaped the same way, closes it.
-    else if (one === quote && slashes === escape) quote = "";
+    if (text[at] === quote && at - start === escape) return at;
+    if (text[at] === "\n") return -1;
   }
-  return text.length;
+  return -1;
+}
+
+/** Whether the quote here ends a field, not only part of a value: 'abc'"def". */
+function endsField(text: string, quote: number): boolean {
+  let after = quote + 1;
+  while (text[after] === "\\") after++;
+  return after >= text.length || AFTER_VALUE.test(text[after]!);
+}
+
+/** Where a value ends. When its quotes don't say, the rest of the line goes with it. */
+function valueEnd(text: string, name: number, ownQuote: boolean, from: number): number {
+  // The name stands just inside a quote that was still open: "Authorization: Bearer x". The value ends where that does.
+  let before = name - 1;
+  const around = text[before];
+  if (!ownQuote && (around === '"' || around === "'")) {
+    while (text[before - 1] === "\\") before--;
+    const end = closingQuote(text, from, around, name - 1 - before);
+    // A value that opens with that same quote has its own.
+    if (end < 0 || !/^\\*$/.test(text.slice(from, Math.min(end, from + 20)))) return end < 0 || !endsField(text, end) ? lineEnd(text, from) : end;
+  }
+  let at = from;
+  while (text[at] === "\\") at++;
+  const opened = text[at];
+  if (opened === '"' || opened === "'") at = closingQuote(text, at + 1, opened, at - from);
+  else while (at < text.length && !/[\s"']/.test(text[at]!)) at++;
+  if (at < 0) return lineEnd(text, from);
+  if (text[at] !== '"' && text[at] !== "'") return at;
+  return endsField(text, at) ? at + 1 : lineEnd(text, at);
 }
 
 /** Blanks what follows each credential's name. One pass over the text, however long or odd it is. */
 function blankCredentials(text: string): string {
   let out = "", at = 0;
-  const named = (from: number): number | null => {
-    NAMED.lastIndex = from;
-    for (let one = NAMED.exec(text); one !== null; one = NAMED.exec(text)) if (CREDENTIAL.test(one[1]!)) return NAMED.lastIndex;
-    return null;
-  };
-  for (let value = named(0); value !== null; value = named(at)) {
+  NAMED.lastIndex = 0;
+  for (let one = NAMED.exec(text); one !== null; one = NAMED.exec(text)) {
+    if (!CREDENTIAL.test(one[1]!)) continue;
+    const value = NAMED.lastIndex;
     out += text.slice(at, value);
     at = value;
     // A scheme goes with its credential, and a credential can look like the next name: then that name's value goes too.
@@ -578,8 +603,9 @@ function blankCredentials(text: string): string {
       const next = NAMED_HERE.exec(text);
       if (next !== null && CREDENTIAL.test(next[1]!)) at = NAMED_HERE.lastIndex;
     }
-    at = valueEnd(text, at);
+    at = valueEnd(text, one.index, one[2] !== undefined, at);
     if (at > value) out += "[redacted]";
+    NAMED.lastIndex = at;
   }
   return out + text.slice(at);
 }
