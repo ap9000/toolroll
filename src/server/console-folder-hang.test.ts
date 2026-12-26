@@ -34,13 +34,14 @@ vi.mock("node:fs", async original => {
       if (path !== null) {
         const root = (name === "readdirSync" || name === "opendirSync" || name === "statfsSync") && (path === "/" || path === "/Volumes" || path.startsWith("/Volumes/"));
         const project = hang.on && PROJECT.test(path);
+        if (!root && !project) return fn(...args);
         // The world's own setup (test/quiet-world.ts seeding the store) is not the console.
         const limit = Error.stackTraceLimit;
         Error.stackTraceLimit = 80;
         const stack = new Error().stack!;
         Error.stackTraceLimit = limit;
         const seeding = stack.includes("quiet-world.ts") && !stack.includes("/src/serve.ts");
-        if ((root || project) && !seeding) {
+        if (!seeding) {
           hang.reached.push(`${name} ${path}\n${stack.split("\n").slice(2, 7).join("\n")}`);
           if (project && hang.blockMs > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, hang.blockMs);
         }
@@ -91,25 +92,27 @@ const timed = async (send: () => Promise<{ status: number }>): Promise<{ status:
   return { status: answer.status, ms: Date.now() - at };
 };
 
-async function open(hungFromTheStart: boolean) {
+async function open(hungFromTheStart: boolean, onBackgroundPass = (): void => {}) {
   hang.on = hungFromTheStart;
   vi.spyOn(globalThis, "fetch").mockImplementation(async () => { throw new Error("no network in this test"); });
   const identities = projectIdentities({ runner: looks, deadlineMs: 300 });
-  const opened = await openQuietWorld(() => {}, { identities, backgroundChecks: true, backgroundChecksMs: 200 });
+  const opened = await openQuietWorld(() => {}, { identities, backgroundChecks: true, backgroundChecksMs: 200, onBackgroundPass });
   world = opened;
   return { world: opened, identities };
 }
 
 test("started while the project folder doesn't answer: /healthz and /login answer at once, and nothing reads the folder on the console's thread", async () => {
   hang.blockMs = 5_000;
-  const { world: w } = await open(true);
+  let passes = 0;
+  const settled = Promise.withResolvers<void>();
+  const { world: w } = await open(true, () => { if (++passes === 3) settled.resolve(); });
   // The background pass is under way (its first run starts as the console listens), and its look at the folder hangs.
   const [health, login] = await Promise.all([timed(() => w.send("/healthz", "GET")), timed(() => w.send("/login", "GET"))]);
   expect(health).toMatchObject({ status: 200 });
   expect(login).toMatchObject({ status: 200 });
   expect(Math.max(health.ms, login.ms)).toBeLessThan(2_000);
   // A few background passes later, still nothing on the thread.
-  await new Promise(done => setTimeout(done, 700));
+  await settled.promise;
   expect((await timed(() => w.send("/healthz", "GET"))).ms).toBeLessThan(2_000);
   expect(hang.reached).toEqual([]);
 }, 30_000);
