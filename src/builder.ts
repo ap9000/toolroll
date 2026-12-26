@@ -539,8 +539,8 @@ function redactSecretText(text: string): string {
   return redactSecretAssignments(text).slice(0, 200);
 }
 
-// A value can start on a later line: indented, quoted, or alone there. A sentence on the next line is not one.
-const NAMED = /(?<![A-Za-z0-9_-])([A-Za-z0-9_-]+)(\\*["'])?[^\S\n]*[=:][^\S\n]*(?:(?:\n[^\S\n]*)*\n(?:[^\S\n]+(?=\S)|(?=\\*["'])|(?=(?:(?:bearer|basic|token|digest)[^\S\n]+)?\S+[^\S\n]*(?:\n|$))))?/gi;
+// A value starts at the next thing written, on this line or a later one. When it was really empty, a word of the log goes.
+const NAMED = /(?<![A-Za-z0-9_-])([A-Za-z0-9_-]+)(\\*["'])?\s*[=:]\s*/gi;
 /** A name where a value was expected, bare or in quotes of its own: secrets: { password: x } is about x. */
 const NAMED_HERE = new RegExp(`(?:\\\\*["'](?=[A-Za-z0-9_-]+\\\\*["']))?${NAMED.source.replace("(?<![A-Za-z0-9_-])", "")}`, "iy");
 const CREDENTIAL = /token|secret|password|passwd|apikey|api_key|authorization|bearer|credential/i;
@@ -560,13 +560,12 @@ function closingQuote(text: string, from: number, quote: string, escape: number)
   return -1;
 }
 
-/** Whether the quote here ends a value, not only part of one: 'abc'"def". Between quoted fields a comma is enough; after
- * a bare NAME='abc' it could be part of the value, so a space has to follow it. */
+/** Whether the quote here ends a value, not only part of one: 'abc'"def". Between quoted fields a comma is enough, unless
+ * more of a word touches it; after a bare NAME='abc' it could be part of the value, so a space has to follow it. */
 function endsValue(text: string, quote: number, fields: boolean): boolean {
   let after = quote + 1;
-  if (fields && /[,;&}\])]/.test(text[after] ?? "")) return true;
   while (/[,;&}\])]/.test(text[after] ?? "")) after++;
-  return after >= text.length || /\s/.test(text[after]!);
+  return after >= text.length || /\s/.test(text[after]!) || (fields && after > quote + 1 && /["'\\{[]/.test(text[after]!));
 }
 
 /** Where a value ends. When its quotes don't say, the rest of the line goes with it. */
@@ -599,8 +598,9 @@ function blankCredentials(text: string): string {
   let out = "", at = 0;
   NAMED.lastIndex = 0;
   for (let one = NAMED.exec(text); one !== null; one = NAMED.exec(text)) {
-    if (!CREDENTIAL.test(one[1]!)) continue;
     const value = NAMED.lastIndex;
+    // A name inside a value already blanked counts only when its own value is past the end of that one.
+    if (value < at || !CREDENTIAL.test(one[1]!)) continue;
     out += text.slice(at, value);
     at = value;
     // A scheme goes with its credential, and a value can start with another name, or look like one: what follows goes too.
@@ -615,7 +615,7 @@ function blankCredentials(text: string): string {
     // A digest sign-in is a list of fields to the end of its line.
     at = digest ? lineEnd(text, at) : valueEnd(text, one.index, one[2] !== undefined, fields, at);
     if (at > value) out += "[redacted]";
-    NAMED.lastIndex = at;
+    NAMED.lastIndex = value;
   }
   return out + text.slice(at);
 }
