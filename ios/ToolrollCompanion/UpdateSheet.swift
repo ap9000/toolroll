@@ -187,7 +187,7 @@ struct UpdateSheet: View {
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(
-                    model.usesNeedsYouTone ? appearance.signal : ToolrollTheme.border,
+                    model.usesNeedsYouTone ? appearance.tint : ToolrollTheme.border,
                     lineWidth: model.usesNeedsYouTone ? 1.5 : 1
                 )
         )

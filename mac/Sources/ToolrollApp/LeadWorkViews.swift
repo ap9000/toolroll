@@ -193,7 +193,7 @@ struct LeadLiveRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            ToolrollKineticLoader(height: 16, color: ToolrollPalette.signal, still: ease == nil)
+            ToolrollKineticLoader(height: 16, color: ToolrollPalette.tint, still: ease == nil)
                 .frame(width: 20)
             HStack(spacing: 8) {
                 Text(shown.words)

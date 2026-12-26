@@ -237,10 +237,10 @@ struct LiveWatchView: View {
                     } label: {
                         Label("Jump to latest", systemImage: "arrow.down")
                             .font(.footnote.weight(.semibold))
-                            .foregroundStyle(appearance.onSignal)
+                            .foregroundStyle(appearance.onTint)
                             .padding(.horizontal, 14)
                             .frame(minHeight: 38)
-                            .background(appearance.signal, in: Capsule())
+                            .background(appearance.tint, in: Capsule())
                     }
                     .padding(.bottom, 12)
                     .transition(.opacity)
@@ -256,7 +256,7 @@ struct LiveWatchView: View {
             HStack(spacing: 6) {
                 Image(systemName: "person.2")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(appearance.signalText)
+                    .foregroundStyle(appearance.tintText)
                     .accessibilityHidden(true)
                 Text(activeHelperCount > 0 ? "Helpers · \(activeHelperCount) active" : "Helpers · \(helperGroups.count)")
                     .font(.caption.weight(.semibold))
@@ -279,7 +279,7 @@ struct LiveWatchView: View {
         .background(ToolrollTheme.terminalSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(appearance.signal.opacity(0.28), lineWidth: 1)
+                .strokeBorder(appearance.tint.opacity(0.28), lineWidth: 1)
         )
     }
 
@@ -389,10 +389,10 @@ struct LiveWatchView: View {
                             Task { await appState.loadLiveRunDiff(runId: run, taskId: taskId) }
                         }
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(appearance.onSignal)
+                        .foregroundStyle(appearance.onTint)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
-                        .background(appearance.signal, in: Capsule())
+                        .background(appearance.tint, in: Capsule())
                     }
                     .frame(maxWidth: .infinity)
                     .padding(24)
@@ -998,7 +998,7 @@ private struct HelperDisclosureRow: View {
                 .padding(.leading, 10)
                 .overlay(alignment: .leading) {
                     Rectangle()
-                        .fill(appearance.signal.opacity(0.4))
+                        .fill(appearance.tint.opacity(0.4))
                         .frame(width: 2)
                 }
             }
@@ -1062,7 +1062,7 @@ private struct TerminalCommandCard: View {
                         } label: {
                             Text(expanded ? "Hide output" : "Show \(hiddenCount) more \(hiddenCount == 1 ? "line" : "lines")")
                                 .font(.caption2.weight(.semibold))
-                                .foregroundStyle(appearance.signalText)
+                                .foregroundStyle(appearance.tintText)
                                 .padding(.top, 2)
                         }
                         .buttonStyle(.plain)

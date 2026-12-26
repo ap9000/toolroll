@@ -275,7 +275,7 @@ struct CanvasProjectView: View {
                         }
                     }
                     .disabled(isCapturing)
-                    .tint(appearance.signalText)
+                    .tint(appearance.tintText)
                     .accessibilityLabel(isCapturing ? "Capturing screens on your Mac" : "Capture or refresh screens on your Mac")
                 }
             }
@@ -306,7 +306,7 @@ struct CanvasProjectView: View {
     private func captureRunningBanner(_ status: CanvasCaptureStatus) -> some View {
         HStack(spacing: 12) {
             ProgressView()
-                .tint(appearance.signalText)
+                .tint(appearance.tintText)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Capturing on your Mac")
                     .font(.subheadline.weight(.semibold))

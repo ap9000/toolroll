@@ -273,7 +273,7 @@ public struct TaskCockpitView: View {
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                                         .strokeBorder(
-                                            highlightedSection == "approval-card" ? ToolrollPalette.signal.opacity(0.55) : Color.clear,
+                                            highlightedSection == "approval-card" ? ToolrollPalette.tint.opacity(0.55) : Color.clear,
                                             lineWidth: 1.5
                                         )
                                         .animation(.easeInOut(duration: 0.25), value: highlightedSection)
@@ -1118,7 +1118,7 @@ public struct TaskCockpitView: View {
                     HStack(spacing: 5) {
                         Image(systemName: "exclamationmark.triangle")
                             .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(ToolrollPalette.signal)
+                            .foregroundStyle(ToolrollPalette.tint)
                         Text(elevatedLine)
                             .font(.system(size: 11.5))
                             .foregroundStyle(ToolrollPalette.muted)
@@ -2951,7 +2951,7 @@ public struct TaskCockpitView: View {
                         if !subagents.isEmpty {
                             Text(subagents.count == 1 ? "1 helper" : "\(subagents.count) helpers")
                                 .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(ToolrollPalette.signal)
+                                .foregroundStyle(ToolrollPalette.tint)
                         }
                         Spacer()
                         if isRunning, let activeLiveRunId = store.stepCards?.liveRun {
@@ -3104,7 +3104,7 @@ public struct TaskCockpitView: View {
             HStack(spacing: 6) {
                 Image(systemName: "arrow.turn.down.right")
                     .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.signal)
+                    .foregroundStyle(ToolrollPalette.tint)
                 Text(subagents.count == 1 ? "Helper agent" : "Helper agents (\(subagents.count))")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(ToolrollPalette.ink)
@@ -3198,7 +3198,7 @@ public struct TaskCockpitView: View {
                 .overlay(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .strokeBorder(
-                            sub.status == .running ? ToolrollPalette.signal.opacity(0.28) : ToolrollPalette.line,
+                            sub.status == .running ? ToolrollPalette.tint.opacity(0.28) : ToolrollPalette.line,
                             lineWidth: 1
                         )
                 )

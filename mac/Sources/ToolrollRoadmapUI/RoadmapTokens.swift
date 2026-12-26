@@ -2,7 +2,7 @@ import SwiftUI
 import ToolrollShared
 import ToolrollSharedUI
 
-public enum RoadmapSignal {
+public enum RoadmapColors {
     public static let ink = DesignTokens.textPrimary
     public static let inverseInk = DesignTokens.tintOnAction
     public static let line = DesignTokens.separator
@@ -73,8 +73,8 @@ public struct RoadmapPriorityBars: View {
     }
 
     private func barColor(level: Int) -> Color {
-        guard priority >= level else { return RoadmapSignal.line }
-        return priority == 3 ? RoadmapSignal.danger : RoadmapSignal.ink
+        guard priority >= level else { return RoadmapColors.line }
+        return priority == 3 ? RoadmapColors.danger : RoadmapColors.ink
     }
 }
 

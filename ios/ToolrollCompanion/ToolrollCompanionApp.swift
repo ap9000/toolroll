@@ -16,10 +16,10 @@ struct ToolrollCompanionApp: App {
                 .background(appearance.model.value.palette.colors.surfaceWindow.ignoresSafeArea())
                 .environment(\.toolrollAppearance, appearance)
                 .environment(\.toolrollInterface, appearance.model.value.style(reduced: reduced))
-                .environment(\.toolrollButtonAccent, appearance.signal)
+                .environment(\.toolrollButtonAccent, appearance.tint)
                 .environment(\.toolrollThemeColors, appearance.model.value.palette.colors)
                 .preferredColorScheme(appearance.model.value.colorScheme)
-                .tint(appearance.signalText)
+                .tint(appearance.tintText)
                 .overlay {
                     // Cover the app as soon as it stops being active (C7), so the app switcher never keeps a snapshot
                     // of a diff, a pairing code or a pasted payload: SwiftUI may not draw the cover in time if it waits

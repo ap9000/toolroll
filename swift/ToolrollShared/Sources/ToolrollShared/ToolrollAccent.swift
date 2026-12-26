@@ -1,6 +1,6 @@
 import Foundation
 
-public struct SignalAccentPreset: Equatable, Hashable, Sendable, Identifiable {
+public struct ToolrollAccentPreset: Equatable, Hashable, Sendable, Identifiable {
     public let id: String
     public let name: String
     public let hex: String
@@ -12,7 +12,7 @@ public struct SignalAccentPreset: Equatable, Hashable, Sendable, Identifiable {
     }
 }
 
-public struct SignalAccentRGB: Equatable, Hashable, Sendable {
+public struct ToolrollAccentRGB: Equatable, Hashable, Sendable {
     public let r: Double
     public let g: Double
     public let b: Double
@@ -28,44 +28,44 @@ public struct SignalAccentRGB: Equatable, Hashable, Sendable {
     }
 }
 
-public struct SignalAccentPalette: Equatable, Sendable {
-    public let signal: SignalAccentRGB
-    public let on: SignalAccentRGB
-    public let soft: SignalAccentRGB
+public struct ToolrollAccentPalette: Equatable, Sendable {
+    public let tint: ToolrollAccentRGB
+    public let on: ToolrollAccentRGB
+    public let soft: ToolrollAccentRGB
 
-    public init(signal: SignalAccentRGB, on: SignalAccentRGB, soft: SignalAccentRGB) {
-        self.signal = signal
+    public init(tint: ToolrollAccentRGB, on: ToolrollAccentRGB, soft: ToolrollAccentRGB) {
+        self.tint = tint
         self.on = on
         self.soft = soft
     }
 }
 
-public struct SignalAccentTokens: Equatable, Sendable {
-    public let light: SignalAccentPalette
-    public let dark: SignalAccentPalette
+public struct ToolrollAccentTokens: Equatable, Sendable {
+    public let light: ToolrollAccentPalette
+    public let dark: ToolrollAccentPalette
 
-    public init(light: SignalAccentPalette, dark: SignalAccentPalette) {
+    public init(light: ToolrollAccentPalette, dark: ToolrollAccentPalette) {
         self.light = light
         self.dark = dark
     }
 }
 
-public enum SignalAccent {
+public enum ToolrollAccent {
     public static let defaultHex = "#171717"
 
-    public static let presets: [SignalAccentPreset] = [
-        SignalAccentPreset(id: "ink", name: "Ink", hex: defaultHex),
-        SignalAccentPreset(id: "signal-blue", name: "Signal blue", hex: "#3b82f6"),
-        SignalAccentPreset(id: "chart-magenta", name: "Chart magenta", hex: "#c0267e"),
-        SignalAccentPreset(id: "built-mint", name: "Built mint", hex: "#16a34a"),
-        SignalAccentPreset(id: "violet", name: "Violet", hex: "#6e56cf"),
+    public static let presets: [ToolrollAccentPreset] = [
+        ToolrollAccentPreset(id: "ink", name: "Ink", hex: defaultHex),
+        ToolrollAccentPreset(id: "blue", name: "Blue", hex: "#3b82f6"),
+        ToolrollAccentPreset(id: "chart-magenta", name: "Chart magenta", hex: "#c0267e"),
+        ToolrollAccentPreset(id: "built-mint", name: "Built mint", hex: "#16a34a"),
+        ToolrollAccentPreset(id: "violet", name: "Violet", hex: "#6e56cf"),
     ]
 
-    private static let paperLight = SignalAccentRGB(r: 1, g: 1, b: 1)
-    private static let frameLight = SignalAccentRGB(r: 0xef / 255.0, g: 0xef / 255.0, b: 0xef / 255.0)
-    private static let paperDark = SignalAccentRGB(r: 0x16 / 255.0, g: 0x16 / 255.0, b: 0x16 / 255.0)
-    private static let inkDark = SignalAccentRGB(r: 0x0a / 255.0, g: 0x0a / 255.0, b: 0x0a / 255.0)
-    private static let white = SignalAccentRGB(r: 1, g: 1, b: 1)
+    private static let paperLight = ToolrollAccentRGB(r: 1, g: 1, b: 1)
+    private static let frameLight = ToolrollAccentRGB(r: 0xef / 255.0, g: 0xef / 255.0, b: 0xef / 255.0)
+    private static let paperDark = ToolrollAccentRGB(r: 0x16 / 255.0, g: 0x16 / 255.0, b: 0x16 / 255.0)
+    private static let inkDark = ToolrollAccentRGB(r: 0x0a / 255.0, g: 0x0a / 255.0, b: 0x0a / 255.0)
+    private static let white = ToolrollAccentRGB(r: 1, g: 1, b: 1)
 
     public static func normalHex(_ raw: String?) -> String? {
         guard let raw else { return nil }
@@ -89,21 +89,21 @@ public enum SignalAccent {
         return hex.uppercased()
     }
 
-    public static func parseRGB(_ raw: String) -> SignalAccentRGB? {
+    public static func parseRGB(_ raw: String) -> ToolrollAccentRGB? {
         guard let hex = normalHex(raw), let val = UInt32(hex.dropFirst(), radix: 16) else { return nil }
-        return SignalAccentRGB(
+        return ToolrollAccentRGB(
             r: Double((val >> 16) & 0xff) / 255.0,
             g: Double((val >> 8) & 0xff) / 255.0,
             b: Double(val & 0xff) / 255.0
         )
     }
 
-    public static func tokens(for raw: String?) -> SignalAccentTokens? {
+    public static func tokens(for raw: String?) -> ToolrollAccentTokens? {
         guard let hex = normalHex(raw), !isDefaultInk(hex), let rgb = parseRGB(hex) else { return nil }
         let (l0, c, h) = toOklch(rgb)
 
         var light = rgb
-        func readsLight(_ candidate: SignalAccentRGB) -> Bool {
+        func readsLight(_ candidate: ToolrollAccentRGB) -> Bool {
             contrast(candidate, mix(candidate, paperLight, weight: 0.12)) >= 4.5 && contrast(candidate, frameLight) >= 3.0
         }
         var lLight = l0
@@ -113,7 +113,7 @@ public enum SignalAccent {
         }
 
         var dark = rgb
-        func readsDark(_ candidate: SignalAccentRGB) -> Bool {
+        func readsDark(_ candidate: ToolrollAccentRGB) -> Bool {
             contrast(candidate, paperDark) >= 6.0 && contrast(candidate, mix(candidate, paperDark, weight: 0.13)) >= 4.5
         }
         var lDark = l0
@@ -124,9 +124,9 @@ public enum SignalAccent {
 
         let lightOn = contrast(light, white) >= 4.5 ? white : inkDark
         let darkOn = contrast(dark, inkDark) >= 4.5 ? inkDark : white
-        return SignalAccentTokens(
-            light: SignalAccentPalette(signal: light, on: lightOn, soft: mix(light, paperLight, weight: 0.12)),
-            dark: SignalAccentPalette(signal: dark, on: darkOn, soft: mix(dark, paperDark, weight: 0.13))
+        return ToolrollAccentTokens(
+            light: ToolrollAccentPalette(tint: light, on: lightOn, soft: mix(light, paperLight, weight: 0.12)),
+            dark: ToolrollAccentPalette(tint: dark, on: darkOn, soft: mix(dark, paperDark, weight: 0.13))
         )
     }
 
@@ -138,7 +138,7 @@ public enum SignalAccent {
         c <= 0.0031308 ? 12.92 * c : 1.055 * pow(max(0, c), 1.0 / 2.4) - 0.055
     }
 
-    private static func toOklch(_ rgb: SignalAccentRGB) -> (Double, Double, Double) {
+    private static func toOklch(_ rgb: ToolrollAccentRGB) -> (Double, Double, Double) {
         let r = lin(rgb.r), g = lin(rgb.g), b = lin(rgb.b)
         let l = cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
         let m = cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
@@ -151,7 +151,7 @@ public enum SignalAccent {
         return (L, C, H)
     }
 
-    private static func fromOklch(_ L: Double, c: Double, h: Double) -> SignalAccentRGB? {
+    private static func fromOklch(_ L: Double, c: Double, h: Double) -> ToolrollAccentRGB? {
         let rad = h * .pi / 180.0
         let A = c * cos(rad), B = c * sin(rad)
         let l = pow(L + 0.3963377774 * A + 0.2158037573 * B, 3)
@@ -161,26 +161,26 @@ public enum SignalAccent {
         let g = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s
         let b = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s
         guard r >= -0.0001 && r <= 1.0001 && g >= -0.0001 && g <= 1.0001 && b >= -0.0001 && b <= 1.0001 else { return nil }
-        return SignalAccentRGB(r: gam(r), g: gam(g), b: gam(b))
+        return ToolrollAccentRGB(r: gam(r), g: gam(g), b: gam(b))
     }
 
-    private static func atLightness(_ L: Double, c: Double, h: Double) -> SignalAccentRGB {
+    private static func atLightness(_ L: Double, c: Double, h: Double) -> ToolrollAccentRGB {
         var cur = c
         while cur >= 0 {
             if let rgb = fromOklch(L, c: cur, h: h) { return rgb }
             cur -= 0.002
         }
-        return fromOklch(L, c: 0, h: h) ?? SignalAccentRGB(r: L, g: L, b: L)
+        return fromOklch(L, c: 0, h: h) ?? ToolrollAccentRGB(r: L, g: L, b: L)
     }
 
-    public static func contrast(_ a: SignalAccentRGB, _ b: SignalAccentRGB) -> Double {
-        func lum(_ c: SignalAccentRGB) -> Double { 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b) }
+    public static func contrast(_ a: ToolrollAccentRGB, _ b: ToolrollAccentRGB) -> Double {
+        func lum(_ c: ToolrollAccentRGB) -> Double { 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b) }
         let la = lum(a), lb = lum(b)
         return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
     }
 
-    private static func mix(_ a: SignalAccentRGB, _ b: SignalAccentRGB, weight: Double) -> SignalAccentRGB {
-        SignalAccentRGB(
+    private static func mix(_ a: ToolrollAccentRGB, _ b: ToolrollAccentRGB, weight: Double) -> ToolrollAccentRGB {
+        ToolrollAccentRGB(
             r: a.r * weight + b.r * (1 - weight),
             g: a.g * weight + b.g * (1 - weight),
             b: a.b * weight + b.b * (1 - weight)
