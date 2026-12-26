@@ -21,6 +21,7 @@ import type { CompanionReadHandlers, PairedDevicePrincipal } from "./daemon.js";
 import { checkpointStates } from "./reads.js";
 import { activatePendingDevice, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
 import { budgetedStatJson, parseNumstat, storeEvidence } from "../evidence.js";
+import { boundedContext } from "./diff-parts.js";
 import { MAX_LOGICAL_UNARY_RESPONSE_BYTES } from "./framing.js";
 
 const T0 = new Date("2026-11-27T10:00:00.000Z");
@@ -203,7 +204,7 @@ describe("the phone's reads, as its account", () => {
       env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: repo, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } }).trim();
     mkdirSync(join(repo, "src"));
     const total = (second: string) => ["export function total(items) {", second, "}", "", "export function tax(items) {", "  return sum(items) * 0.2;", "}", ""].join("\n");
-    // A text file whose every character JSON-escapes to six bytes: 100 lines of 2,000 make 1.2 MB as JSON.
+    // Control characters JSON-escape to six bytes each: sent as they are, 100 lines of 2,000 would make 1.2 MB.
     const wide = (last: string) => [...Array.from({ length: 99 }, () => "\u0001".repeat(2_000)), last, ""].join("\n");
     writeFileSync(join(repo, "src/total.ts"), total("  return sum(items);"));
     writeFileSync(join(repo, "src/wide.txt"), wide("before"));
@@ -228,13 +229,19 @@ describe("the phone's reads, as its account", () => {
     expect(shown).toEqual(JSON.parse(readFileSync(fixture, "utf8")));
     expect(context["lines"]).toEqual([{ newLine: 4, text: "" }, { newLine: 5, text: "export function tax(items) {" }, { newLine: 6, text: "  return sum(items) * 0.2;" }]);
 
-    // Lines that fill the frame: the answer is cut to whole lines that fit, from the first asked, and says the length.
+    // An answer never passes a frame: whole lines that fit, from the first asked, with the file's length.
     const big = await reads.taskDiff(principal, { task: "t-mine", run: String(visibleRun), file: fileOf("src/wide.txt"), from: 1, count: 100 }) as { lines: Array<{ newLine: number }>; lineCount: number };
     expect(Buffer.byteLength(JSON.stringify({ ok: true, result: big }), "utf8")).toBeLessThan(MAX_LOGICAL_UNARY_RESPONSE_BYTES);
     expect(big.lineCount).toBe(100);
-    expect(big.lines.length).toBeGreaterThan(0);
-    expect(big.lines.length).toBeLessThan(100);
-    expect(big.lines.map(one => one.newLine)).toEqual(Array.from({ length: big.lines.length }, (_, index) => index + 1));
+    // Control characters can disguise code, so none is sent and every line fits.
+    expect(big.lines.map(one => one.newLine)).toEqual(Array.from({ length: 100 }, (_, index) => index + 1));
+    expect(JSON.stringify(big.lines)).not.toContain("\\u0001");
+    const cut = boundedContext({ lineCount: 100, lines: Array.from({ length: 100 }, (_, index) => ({ newLine: index + 1, text: "\u0001".repeat(2_000) })) });
+    expect(Buffer.byteLength(JSON.stringify({ ok: true, result: cut }), "utf8")).toBeLessThan(MAX_LOGICAL_UNARY_RESPONSE_BYTES);
+    expect(cut.lineCount).toBe(100);
+    expect(cut.lines.length).toBeGreaterThan(0);
+    expect(cut.lines.length).toBeLessThan(100);
+    expect(cut.lines.map(one => one.newLine)).toEqual(Array.from({ length: cut.lines.length }, (_, index) => index + 1));
   });
 
   test("a result's evidence for the phone: both screenshots, the failed check's command, exit and failing line; only that run's screenshots are served", async () => {
