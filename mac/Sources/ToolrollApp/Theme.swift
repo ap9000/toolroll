@@ -234,7 +234,8 @@ public enum ToolrollPalette {
         WorkspaceThemeEngine.shared.appearance.value.accentChoice == .theme ? base.tint : WorkspaceThemeEngine.shared.appearance.value.action
     }
     public static var onTint: Color {
-        WorkspaceThemeEngine.shared.appearance.value.accentChoice == .theme && theme != .system ? base.surfaceWindow : DesignTokens.tintOnAction
+        let choice = WorkspaceThemeEngine.shared.appearance.value.accentChoice
+        return choice == .ink || (choice == .theme && theme != .system) ? base.surfaceWindow : DesignTokens.tintOnAction
     }
     public static var tintSoft: Color {
         tint.opacity(0.16)

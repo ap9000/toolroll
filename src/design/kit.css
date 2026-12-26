@@ -67,7 +67,7 @@
 .k-count.ink { color: var(--tr-text-primary); font-weight: 600; }
 
 /* ---------- Segmented filter and tabs ---------- */
-.k-seg { display: inline-flex; padding: 2px; gap: 2px; border-radius: 9px; background: var(--tr-surface-raised); }
+.k-seg { display: inline-flex; padding: 2px; gap: 2px; border-radius: 9px; background: light-dark(var(--tr-surface-raised), var(--tr-surface-field)); }
 .k-seg > a, .k-seg > button { display: inline-flex; align-items: center; gap: 6px; height: 26px; min-height: 0; margin: 0; padding: 0 9px; border: 0; border-radius: 7px; background: transparent; color: var(--tr-text-secondary); font: var(--tr-type-headline); font-size: 12.5px; white-space: nowrap; text-decoration: none; cursor: pointer; box-shadow: none; }
 .k-seg > [aria-current], .k-seg > [aria-pressed="true"], .k-seg > [aria-selected="true"] { background: var(--tr-seg-thumb, var(--tr-surface-cell)); color: var(--tr-text-primary); box-shadow: none; }
 .k-seg .k-count { color: inherit; line-height: 1; }

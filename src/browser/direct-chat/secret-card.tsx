@@ -35,7 +35,7 @@ export function SecretCard({ card, thread, turn, refresh, inline }: { inline?: b
   if (card.local) items.push(["local",card.local]);
   if (card.github) items.push(["github","GitHub repo secret"]);
   const choices: [string,string][] = card.reuse ? [["reuse", "Use saved · " + card.reuse], [store, "Replace · " + card.reuse]] : items;
-  const destination = selected ?? (card.reuse ? "reuse" : saved ? store : card.local ? "local" : "run");
+  const destination = selected ?? (card.reuse ? "reuse" : saved && items.some(([key]) => key === store) ? store : card.local ? "local" : "run");
   const replacing = destination === "env" ? card.replace : destination === "local" ? card.localSaved : destination === "github" && store === "github";
   const id = "secret-" + card.id;
 

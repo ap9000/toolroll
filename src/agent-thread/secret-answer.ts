@@ -52,13 +52,14 @@ function computer() {
   const store = secretStorage();
   return store.problem ? null : store.kind === "macos-keychain" ? "macOS Keychain" : "This computer";
 }
-function reusable(store: Store, thread: DirectChatThreadRow, name: string, own = false) {
+function reusable(store: Store, thread: DirectChatThreadRow, card: Request, own = false) {
+  const { name } = card;
   const row = store.handle.prepare("SELECT outcome, actor FROM action_ledger WHERE repo=? AND action=? AND detail=? ORDER BY id DESC LIMIT 1")
     .get(thread.repo, saved, name);
   if (own && row?.["actor"] !== thread.owner) return null;
   const last = row?.["outcome"];
   if (last === "macOS Keychain" || last === "This computer") return last === computer() ? last : null;
-  if (last === "Project .env" && envReplacement(thread.repo, name)) return last;
+  if (last === "Project .env" && card.ignored && envReplacement(thread.repo, name)) return last;
   if (typeof last === "string" && last.startsWith("GitHub repo secret · ") && last === "GitHub repo secret · " + githubTarget(store, thread.repo)) return last;
   return null;
 }
@@ -77,7 +78,7 @@ export function secretView(store: Store, thread: DirectChatThreadRow, turn: stri
   const result = card.outcome ?? (!open ? "Expired" : card.held ? "Saving…" : null);
   const replace = result || !card.ignored ? null : envReplacement(thread.repo, card.name);
   const local = result ? null : computer();
-  const known = result ? null : reusable(store, thread, card.name);
+  const known = result ? null : reusable(store, thread, card);
   const localSaved = !!local && (localItem === card.id || (localItem === undefined && known === local));
   const savedAt = (known === local ? null : known) ?? (localSaved ? local : replace ? "Project .env" : null);
   return { secretCard: {
@@ -94,7 +95,7 @@ type Context = { store: Store; host: Pick<DirectChatHost, "sendMessage" | "state
 export async function continueSaved(input: Context) {
   const { store, thread, turn, clock } = input;
   const row = read(store, thread, turn, clock());
-  if (!row?.open || row.card.replace || row.card.held || row.card.outcome || !reusable(store, thread, row.card.name, true)) return;
+  if (!row?.open || row.card.replace || row.card.held || row.card.outcome || !reusable(store, thread, row.card, true)) return;
   await answerSecret(input, new URLSearchParams({ secretCard: row.card.id, destination: "reuse" }));
 }
 
@@ -128,7 +129,9 @@ export async function answerSecret(input: Context, form: URLSearchParams) {
     });
     const { name } = card;
     const check = () => { store.transact(() => current(claim)); };
-    const known = reusable(store, thread, name);
+    let known = reusable(store, thread, card);
+    // Someone may have removed it from the Keychain since.
+    if (known && known === computer() && !(await hasProjectSecret(host.stateRoot, thread.repo, name).catch(() => true))) known = null;
     const reuse = destination === "reuse-local" ? computer() : destination === "reuse-env" ? (card.ignored ? "Project .env" : null) : known;
     const replace = form.get("replace") === "yes";
     let outcome: string;

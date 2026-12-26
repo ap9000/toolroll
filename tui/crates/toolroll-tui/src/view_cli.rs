@@ -198,9 +198,9 @@ pub const THEME_STATUS: &str = "That theme changes status colours, so only you c
 /// Said when tui.toml changed between the agent's change being checked and being written.
 pub const CHANGED_MEANWHILE: &str = "Your settings changed meanwhile; ask again.";
 
-/// The backgrounds a base theme is drawn on: the terminal theme on whatever the terminal's is (a dark and a light one).
+/// The backgrounds a base theme is drawn on: the terminal and named themes on whatever the terminal's is (a dark and a light one).
 fn backgrounds_of(base: ThemeName) -> &'static [Option<Rgb>] {
-    if base == ThemeName::Terminal {
+    if matches!(base, ThemeName::Terminal | ThemeName::Named(_)) {
         &[None, Some(Rgb(255, 255, 255)), Some(Rgb(0, 0, 0))]
     } else {
         &[None]

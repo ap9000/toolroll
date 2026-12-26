@@ -75,7 +75,7 @@
   --tr-text-placeholder: var(--tr-text-secondary);
   --tr-composer-control: var(--tr-surface-raised);
   --tr-code-bg: var(--tr-surface-field);
-  --tr-tint-hover: var(--tr-tint-action);
+  --tr-tint-hover: color-mix(in srgb, var(--tr-tint-action) 88%, var(--tr-text-primary));
   --tr-danger-soft: #feebe7;
   --tr-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --tr-field-line: #8f8f8f;
@@ -100,7 +100,7 @@
   --tr-tint-soft: var(--tr-selection);
   --tr-success-soft: #e6f6eb;
   --tr-user-bubble: var(--tr-message-sent);
-  --tr-warning: #ab6400;
+  --tr-warning: #8a4f00;
   --tr-warning-soft: #fff4d5;
   --tr-seg-thumb: var(--tr-surface-cell);
   --tr-text-live: color-mix(in srgb, var(--tr-live) 82%, var(--tr-text-primary));
@@ -400,10 +400,10 @@
   --tr-composer-control: light-dark(#dcdcdf, #3a3a3a);
   --tr-code-bg: light-dark(#fafafa, #111111);
   --tr-nav-hover: light-dark(#e4e4e4, #171717);
-  --tr-nav-text: light-dark(#525252, #a1a1a1);
-  --tr-live: light-dark(#0d74ce, #70b8ff);
-  --tr-success: light-dark(#218358, #3dd68c);
-  --tr-danger: light-dark(#c4320a, #ff977d);
+  --tr-nav-text: light-dark(#525252, #bcbcc4);
+  --tr-live: light-dark(#0058bd, #8cc8ff);
+  --tr-success: light-dark(#156943, #3dd68c);
+  --tr-danger: light-dark(#b82e08, #ff9d85);
   --tr-neutral-soft: light-dark(#f0f0f0, #1f1f1f);
   --tr-neutral-ink: light-dark(#525252, #b4b4b4);
   --tr-user-bubble: light-dark(#f2f2f2, #202020);

@@ -134,6 +134,15 @@ function checkTheme(name, mode, colors) {
         requireAA(`${name} ${mode} placeholder on a ${where} over ${key}`, chrome["text.placeholder"], bg);
       }
     }
+    // Words in a status or navigation color, on every surface and on that status's own soft fill.
+    const at = role => { const value = tokens.namedWebRoles[role] ?? tokens.webRoles[role]; return value[mode === "dark" ? 1 : 0].replace(/^rgb\((\S+) (\S+) (\S+) \/ (\S+)\)$/, "rgba($1,$2,$3,$4)"); };
+    for (const [role, soft] of [["nav-text", "composer-control"], ["live", "info-soft"], ["success", "success-soft"], ["danger", "danger-soft"]]) {
+      for (const key of [...derivedSurfaceKeys, "surface.content"]) {
+        const bg = key === "surface.content" ? colors[key] : surfaces[key];
+        requireAA(`${name} ${mode} ${role} on ${key}`, at(role), bg);
+        requireAA(`${name} ${mode} ${role} on ${soft} over ${key}`, at(role), at(soft).startsWith("#") ? at(soft) : composite(at(soft), bg));
+      }
+    }
     // A border you can see: the separator stands apart from every surface it can be drawn on (1.3:1 or more).
     for (const key of derivedSurfaceKeys) {
       if (contrast(chrome.separator, surfaces[key]) < 1.3) throw new Error(`${name} ${mode} separator vanishes on ${key}`);

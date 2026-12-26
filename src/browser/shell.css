@@ -52,7 +52,7 @@ a.so-nav-sub { font-weight: 400; }
 }
 
 @media (max-width: 760px) {
-  .so-ph { display: flex; align-items: center; gap: 2px; flex: none; height: 52px; padding: 0 var(--tr-space-xs); padding-top: env(safe-area-inset-top); box-sizing: content-box; position: sticky; top: 0; z-index: 8; background: var(--tr-surface-raised); }
+  .so-ph { display: flex; align-items: center; gap: 2px; flex: none; height: 52px; padding: 0 var(--tr-space-xs); padding-top: env(safe-area-inset-top); box-sizing: content-box; position: sticky; top: 0; z-index: 8; background: var(--tr-surface-cell); }
   .so-ph .k-dock-needs { padding-inline: var(--tr-space-sm); color: var(--tr-text-secondary); font-variant-numeric: tabular-nums; }
   .so-ph-t { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 16px/1.2 var(--tr-font-sans); padding-left: var(--tr-space-xs); }
   .so-ph .k-dock-needs-s { display: block; overflow: hidden; text-overflow: ellipsis; color: var(--tr-text-secondary); font: var(--tr-type-footnote); }
