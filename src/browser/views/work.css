@@ -56,7 +56,7 @@
   .so-work { background: var(--tr-surface-window); }
   .so-work > .so-work-tools { padding: var(--tr-space-sm) var(--tr-phone-gutter) 0; }
   /* The segment track sits a shade darker than the grouped background, like iOS. */
-  .so-work-tools .k-seg { margin-right: auto; background: color-mix(in srgb, var(--tr-text-primary) 7%, var(--tr-surface-raised)); }
+  .so-work-tools .k-seg { margin-right: auto; background: light-dark(color-mix(in srgb, var(--tr-text-primary) 7%, var(--tr-surface-raised)), var(--tr-surface-field)); }
   .so-work-tools .k-face { flex-direction: row-reverse; gap: var(--tr-space-xs); }
   .so-work-tools .k-seg > a { padding-inline: var(--tr-space-sm); gap: var(--tr-space-xs); }
   [data-view] .so-work :is(.so-work-setup, .so-work-team-filter) { padding: 0 var(--tr-phone-gutter) var(--tr-space-sm); }
