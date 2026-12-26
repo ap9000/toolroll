@@ -507,23 +507,46 @@ final class CompanionJourneyUITests: JourneyCase {
         }
     }
 
-    func test11dDirectChat() throws {
+    private func sendDirectJourney(_ text: String, action: String = "Send") {
+        let field = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
+        XCTAssertTrue(field.waitForExistence(timeout: 20))
+        field.tap()
+        field.typeText(text)
+        tap(action)
+    }
+
+    private func startExportChat() {
         launchLocked()
         openLeadTab()
-        func send(_ text: String, action: String = "Send") {
-            let field = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
-            XCTAssertTrue(field.waitForExistence(timeout: 20))
-            field.tap()
-            field.typeText(text)
-            tap(action)
-        }
-        send("Ask Codex to check exports.")
+        sendDirectJourney("Ask Codex to check exports.")
         reveal("Start a chat with Codex", timeout: 45)
         tap("direct.prompt.more")
         waitFor("Explain any rounding differences.")
         shot("46-direct-card")
         tap("Start chat")
         waitFor("I checked the rows.", timeout: 30)
+    }
+
+    func testDirectSecretCard() throws {
+        startExportChat()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        sendDirectJourney("How is the export check going? Check payments too.")
+        waitFor("Codex is finished")
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Check the export totals")).firstMatch.tap()
+        let field = app.secureTextFields["Payments key"]
+        XCTAssertTrue(field.waitForExistence(timeout: 20))
+        XCTAssertFalse(button("Save securely").isEnabled)
+        XCTAssertFalse(element(containing: "Open this chat on the web").exists)
+        shot("synthetic-secret-request")
+        tap("Not now")
+        waitFor("PAYMENTS_KEY · Declined")
+        XCTAssertFalse(field.exists)
+        waitFor("Checking refunds now.")
+        shot("synthetic-secret-receipt")
+    }
+
+    func test11dDirectChat() throws {
+        startExportChat()
         XCTAssertFalse(element(containing: "matches to the cent").exists)
         let tabs = app.tabBars.buttons
         XCTAssertTrue(tabs["Threads"].isSelected)
@@ -565,7 +588,7 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("1 file changed")
         back.tap()
         waitFor("Codex is finished")
-        send("Ask Codex about refunds in that chat.")
+        sendDirectJourney("Ask Codex about refunds in that chat.")
         XCTAssertTrue(app.staticTexts["Ask Codex about refunds in that chat."].firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 10),
                       "Your own message comes into view when you send it")
         reveal("Can you check refunds separately?")
@@ -579,7 +602,7 @@ final class CompanionJourneyUITests: JourneyCase {
         XCTAssertTrue(tabs["Lead"].isSelected)
         receipt.tap()
         waitFor("Checking refunds now.")
-        send("Include the last two weeks.", action: "Queue message")
+        sendDirectJourney("Include the last two weeks.", action: "Queue message")
         waitFor("Sent to Codex")
         tap("Stop")
         waitFor("Stopped")

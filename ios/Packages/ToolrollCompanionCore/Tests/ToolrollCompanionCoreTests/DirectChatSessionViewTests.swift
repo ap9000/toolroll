@@ -165,3 +165,31 @@ struct DirectChatSessionViewTests {
         #expect(review.approval.wording == "Open Claude terminal · Shop on Alex's Mac")
     }
 }
+
+extension DirectChatSessionViewTests {
+    @Test func directSecretRequiresNegotiatedConnection() async throws {
+        let json = """
+        {"id":1,"turnId":"\(terminalId)","prompt":"Check payments","reply":"","status":"completed","truncated":false,
+         "secretCard":{"id":"\(threadId)","name":"PAYMENTS_KEY","label":"Payments key","chat":"Shop","href":""}}
+        """
+        let turn = try JSONDecoder().decode(DirectTurn.self, from: Data(json.utf8))
+        let card = try #require(turn.secretCard)
+        let stable = try #require(turn.turnId)
+        #expect(stable == terminalId && turn.reply.isEmpty)
+        let params = ["turn": stable, "secretCard": card.id, "destination": "decline"]
+        let h = try Harness()
+        let source = LiveCompanionSource(client: h.client)
+        _ = try await h.connect()
+        await #expect(throws: DirectSecretFailure.self) { try await source.directSecret(threadId, fields: params) }
+        await h.client.disconnect()
+        await #expect(throws: DirectSecretFailure.self) { try await source.directSecret(threadId, fields: params) }
+        let methods = await h.mac.methods
+        #expect(!methods.contains("chat.direct.secret"))
+        await h.mac.set("chat.direct.secret", .result(#"{"ok":true,"turnId":"\#(threadId)"}"#))
+        _ = try await h.connect()
+        try await source.directSecret(threadId, fields: params)
+        let sent = await h.mac.params.last
+        #expect(sent?["turn"] == stable && sent?["secretCard"] == card.id && sent?["idempotencyKey"] == nil)
+        await h.client.disconnect()
+    }
+}

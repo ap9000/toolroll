@@ -2,6 +2,7 @@ import os
 import SwiftUI
 import ToolrollCompanionCore
 import ToolrollSharedUI
+import enum ToolrollShared.DirectSecretFailure
 
 @MainActor
 private final class DemoDirectTerminalLineBuffer {
@@ -559,8 +560,8 @@ struct DirectChatView: View {
         var items: [DirectRowItem] = []
         items.reserveCapacity(value.turns.count * 2)
         for turn in value.turns {
-            items.append(.prompt(turn))
-            if !turn.reply.isEmpty {
+            if !turn.prompt.isEmpty || turn.problem != nil || turn.stoppedByUser { items.append(.prompt(turn)) }
+            if !turn.reply.isEmpty || turn.secretCard != nil {
                 let isStreamingTail = value.running && turn.id == lastTurnID
                 items.append(.reply(turn, streaming: isStreamingTail))
             }
@@ -621,7 +622,16 @@ struct DirectChatView: View {
                             .id(entry.id)
                         case .reply(let turn, let streaming):
                             VStack(alignment: .leading, spacing: 8) {
-                                row(turn.reply, role: .assistant, number: turn.id, agent: turn.agent, streaming: streaming)
+                                if !turn.reply.isEmpty {
+                                    row(turn.reply, role: .assistant, number: turn.id, agent: turn.agent, streaming: streaming)
+                                }
+                                if let card = turn.secretCard, let turnID = turn.turnId {
+                                    DirectSecretView(card: card, turn: turnID, enabled: canAct(on: value) && !showingTerminal &&
+                                                     app.macFeatures?.contains(DirectChat.secretFeature) == true) { take in
+                                        try await answerSecret(turn, take: take)
+                                    }
+                                    .id(card.id + String(app.connectionGeneration))
+                                }
                                 if turn.truncated { Text("Part of this message is too long to show.").font(.footnote) }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -701,7 +711,9 @@ struct DirectChatView: View {
             .modifier(UserScrollTracker(isScrolling: $userScrolling))
             .modifier(EndOvershootFix { proxy.scrollTo("end", anchor: .bottom) })
             .scrollDismissesKeyboard(.interactively)
-            .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
+            .simultaneousGesture(TapGesture().onEnded {
+                if value.turns.last?.secretCard == nil || value.turns.last?.secretCard?.result != nil { dismissKeyboard() }
+            })
             .onChange(of: userScrolling) { _, scrolling in
                 if scrolling { scrollThrottler.cancel() }
             }
@@ -760,6 +772,40 @@ struct DirectChatView: View {
             }
             throw error
         }
+    }
+
+    private func answerSecret(_ turn: DirectTurn, take: @MainActor () throws -> [String: String]) async throws {
+        let mac = app.sessionTicket()
+        guard let session = app.currentSession(mac), let ticket = chat.ticket(), let grant = authority.grant,
+              !app.isDemoMode, app.macFeatures?.contains(DirectChat.secretFeature) == true else { throw DirectSecretFailure.changed }
+        func validate() throws {
+            try Task.checkCancellation()
+            guard chat.admits(ticket), app.currentSession(mac) === session, !showingTerminal, !busy,
+                  let current = snapshot, current.chat.id == id, current.turns.last?.turnId == turn.turnId,
+                  current.turns.last?.secretCard == turn.secretCard,
+                  authority.admitsDispatch(grant, current: currentAuthorityContext, connected: app.canRunActions,
+                                           active: conversationActive, readError: readError, readOnly: current.chat.readOnly)
+            else { throw DirectSecretFailure.changed }
+        }
+        try validate()
+        let owed = session.lockOwed
+        let safe = await app.windowSafe(session)
+        try validate()
+        if owed || !safe || app.approvalsUnlockedUntil(now: Date()) == nil {
+            do { try await app.unlockApprovalsNow(ticket: mac, session: session) }
+            catch { throw DirectSecretFailure.unlock }
+        }
+        try validate()
+        guard !session.lockOwed else { throw DirectSecretFailure.unlock }
+        busy = true
+        defer {
+            busy = false
+            if chat.admits(ticket), app.currentSession(mac) === session {
+                authority.invalidate()
+                readLifecycle.requestRefresh()
+            }
+        }
+        try await session.source.directSecret(id, fields: take())
     }
 
     private func performTurbo(_ action: TurboAction) {

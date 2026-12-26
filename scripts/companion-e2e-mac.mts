@@ -314,6 +314,7 @@ const server = createDecisionServer({
     const last = request.history[request.history.length - 1];
     const operator = request.history.filter(one => one.role === "operator").at(-1)?.text;
     if (operator?.includes("How is the export check going?")) {
+      if (operator.includes("Check payments too.")) (await import("../ios/scripts/direct-secret-journey.js")).requestPaymentsKey(store, name, repo);
       finishExport?.();
       finishExport = undefined;
       return { ok: true, answer: { text: "Here’s the latest.", calls: [], tokensIn: 10, tokensOut: 10, reportedCostMicrousd: null } };

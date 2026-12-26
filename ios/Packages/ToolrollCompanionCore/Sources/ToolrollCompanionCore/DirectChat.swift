@@ -59,6 +59,8 @@ public struct DirectChatSummary: Decodable, Identifiable, Sendable {
 }
 
 public struct DirectTurn: Decodable, Sendable, Identifiable {
+    public let turnId: String?
+    public let secretCard: DirectChatSecretCard?
     public let id: Int
     public let agent: String?
     public let origin: String?
@@ -73,6 +75,8 @@ public struct DirectTurn: Decodable, Sendable, Identifiable {
 
     public init(
         id: Int,
+        turnId: String? = nil,
+        secretCard: DirectChatSecretCard? = nil,
         agent: String? = nil,
         origin: String? = nil,
         receipt: String? = nil,
@@ -85,6 +89,8 @@ public struct DirectTurn: Decodable, Sendable, Identifiable {
         truncated: Bool = false
     ) {
         self.id = id
+        self.turnId = turnId
+        self.secretCard = secretCard
         self.agent = agent
         self.origin = origin
         self.receipt = receipt
@@ -213,6 +219,7 @@ public struct DirectDiff: Decodable, Sendable {
 public enum DirectChat {
     public static let liveFeature = "threads.live.v1"
     public static let feature = "chat.direct.v1"
+    public static let secretFeature = "chat.direct.secret.v1"
 
     /// Tracks whether the displayed Direct Chat snapshot came from an authoritative Mac read bound to the exact
     /// `(pairing, connectionGeneration, readRevision)` currently active on screen.
@@ -519,6 +526,21 @@ extension LiveCompanionSource {
     public func directSend(_ id: String, message: String, key: String) async throws -> String {
         let reply: DirectResult = try await client.call("chat.direct.send", params: DirectSend(threadId: id, message: message, idempotencyKey: key))
         return reply.threadId
+    }
+
+    public func directSecret(_ id: String, fields: [String: String]) async throws {
+        var params = fields
+        params["threadId"] = id
+        do {
+            let answer: DirectChatStartedResponse = try await client.call("chat.direct.secret", params: params)
+            guard answer.ok, answer.turnId != nil else { throw DirectSecretFailure(answer.error) }
+        } catch let failure as DirectSecretFailure {
+            throw failure
+        } catch let error as CompanionRPCError where error.code == "passkey_step_up_required" {
+            throw DirectSecretFailure.unlock
+        } catch {
+            throw DirectSecretFailure.unavailable
+        }
     }
 
     public func directStop(_ id: String) async throws {

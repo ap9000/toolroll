@@ -285,3 +285,67 @@ func homeFigureIdentity() {
     try partial.append(WhatsNew(versions: [empty]))
     #expect(partial.versions.isEmpty)
 }
+
+@MainActor @Test("A Direct Chat answer can leave the masked field once, only for the chosen destination")
+func directSecretCustody() async throws {
+    let turn = UUID().uuidString
+    func request(reuse: String? = nil, replaceAt: String? = nil, result: String? = nil) -> DirectChatSecretCard {
+        DirectChatSecretCard(id: UUID().uuidString, name: "PAYMENTS_KEY", label: "Payments key", chat: "Shop", href: "",
+                             localSaved: true, replaceAt: replaceAt, result: result, local: "macOS Keychain",
+                             github: "shop/payments", replace: true, reuse: reuse)
+    }
+    let card = request()
+    #expect(card.choice(nil)?.id == "local")
+    #expect(request(replaceAt: "Project .env").choice(nil)?.id == "env")
+    #expect(request(result: "Expired").choices.isEmpty)
+    let entry = DirectSecretEntry()
+    for option in card.choices {
+        let sample = UUID().uuidString
+        entry.value = sample
+        entry.select(option.id)
+        #expect(!entry.value.isEmpty)
+        await entry.submit(option, card: card, turn: turn) { take in
+            let fields = try take()
+            let delivered = fields["secretValue"] == sample
+            #expect(delivered && entry.value.isEmpty && entry.busy)
+            #expect(fields["destination"] == option.id && fields["turn"] == turn)
+            #expect((fields["replace"] == "yes") == option.replacing)
+            #expect(fields["githubRepo"] == (option.id == "github" ? card.github : nil))
+            do { _ = try take(); Issue.record("A second body was created") } catch is CancellationError {}
+            throw NSError(domain: sample, code: 1)
+        }
+        #expect(entry.value.isEmpty && entry.problem == .unavailable && entry.result == nil && !entry.busy)
+    }
+    let run = try #require(card.choice("run"))
+    entry.value = UUID().uuidString
+    await entry.submit(run, card: card, turn: turn) { take in
+        entry.clear()
+        _ = try take()
+        Issue.record("Leaving during unlock allowed a send")
+    }
+    #expect(entry.value.isEmpty && entry.result == nil)
+    entry.value = UUID().uuidString
+    await entry.submit(.decline, card: card, turn: turn) { take in
+        let fields = try take()
+        #expect(entry.value.isEmpty && fields["secretValue"] == nil && fields["destination"] == "decline")
+    }
+    #expect(entry.result == "Declined")
+    await entry.submit(.decline, card: card, turn: turn) { _ in Issue.record("Repeated an answer") }
+    for (store, use) in [("Project .env", "reuse-env"), ("macOS Keychain", "reuse-local"), ("GitHub repo secret · shop/payments", "reuse")] {
+        let saved = request(reuse: store)
+        let reuse = try #require(saved.choice(nil))
+        #expect(reuse.id == use && !reuse.needsValue)
+        let replace = try #require(saved.choices.last)
+        #expect(replace.replacing && replace.needsValue)
+        let fresh = DirectSecretEntry()
+        fresh.select(replace.id)
+        fresh.value = UUID().uuidString
+        fresh.select(reuse.id)
+        #expect(fresh.value.isEmpty)
+        await fresh.submit(reuse, card: saved, turn: turn) { take in
+            let fields = try take()
+            #expect(fields["secretValue"] == nil && fields["replace"] == nil)
+        }
+        #expect(fresh.result == store)
+    }
+}

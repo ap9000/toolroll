@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Testing
+import struct ToolrollShared.DirectChatSecretCard
 @testable import ToolrollCore
 @testable import ToolrollApp
 
@@ -100,6 +101,20 @@ struct DirectChatSessionViewProof {
         if let dir = ProcessInfo.processInfo.environment["TOOLROLL_DUALUI_SHOTS"], !dir.isEmpty {
             let out = URL(fileURLWithPath: dir, isDirectory: true)
             try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+
+            for result in [nil, "This run only"] as [String?] {
+                let card = DirectChatSecretCard(id: terminalId, name: "PAYMENTS_KEY", label: "Payments key",
+                    why: "Check whether the payment service includes refunded orders in the export totals.",
+                    chat: "Check exports", href: "", result: result, local: "macOS Keychain", replace: false)
+                var sample = AgentChatThread(id: codexThreadId, title: "Check exports", projectName: "Shop", provider: .codex)
+                sample.messages = AgentChatThread.messagesFromTurns([
+                    DirectChatTurnDTO(id: claudeThreadId, seq: 1, userPrompt: "Check the export totals.", secretCard: card,
+                                      status: "completed", assistantText: "", createdAt: "2026-12-20T12:00:00Z")
+                ])
+                try renderBothAppearances(view: AgentChatView(store: store, thread: sample),
+                    size: CGSize(width: 1440, height: 900), stem: result == nil ? "synthetic-secret-request" : "synthetic-secret-receipt",
+                    directory: out)
+            }
 
             store.queuedTerminalMessagesByThread[claudeThreadId] = "Also double-check edge cases with 0% discount"
             store.selectChatThread(claudeThreadId)
