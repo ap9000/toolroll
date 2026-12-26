@@ -43,6 +43,7 @@ Decide where you are: answer in Needs you, see the proof beside the result, and 
 - **One approval per version.** Two devices can no longer both approve the same plan.
 - **Gemini runs side by side.** Each works in a private folder and can't read your own Gemini sign-in files.
 - **Spending limits in Claude chats.** A reply cut short no longer counts as less than it may have used.
+- **Private keys in chat changes.** A file holding a key is now hidden whole. Before, part of the key could show.
 
 ## 0.9.225 — 2026-12-25
 
