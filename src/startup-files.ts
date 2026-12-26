@@ -33,7 +33,8 @@ export function resolvedPath(path: string): string {
   return path;
 }
 
-/** Every name a write could change `path` through: each link on the way to it, one part at a time, and where it leads. */
+/** Every name a write could change `path` through: each link on the way to it, one part at a time, and where it leads.
+ * Links that lead in a circle lead to the last of them. */
 export function namesOf(path: string): string[] {
   const names: string[] = [];
   let at = "/";
@@ -46,7 +47,7 @@ export function namesOf(path: string): string[] {
     let to: string | null = null;
     try { if (lstatSync(next).isSymbolicLink()) to = readlinkSync(next); } catch { /* absent */ }
     if (to === null) { at = next; continue; }
-    if (++links > 40) throw new Error("Too many links in " + path);
+    if (++links > 40) return [...new Set(names), next];
     names.push(next);
     if (isAbsolute(to)) at = "/";
     rest.push(...to.split("/").filter(Boolean).reverse());

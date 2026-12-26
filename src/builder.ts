@@ -1,4 +1,6 @@
 import { readTaskHandoffMode } from "./agent-handoff.js";
+import { ownCommand } from "./toolroll-guard.js";
+import { personEnv, personPath } from "./program-folders.js";
 import { leadSuggestionFor } from "./lead-try-again.js";
 import { endedInterrupted } from "./run-ending.js";
 import { formatAgentLimits, type AgentBudgetLimits } from "./agent-limits.js";
@@ -668,7 +670,8 @@ function providerVersionOf(provider: string): string | null {
     const bin = provider === "claude" ? "claude" : provider === "gemini" ? "gemini" : provider === "pi" ? "pi" : "codex";
     const probeEnv: Record<string, string | undefined> = withoutLeadTokenEnv({ ...process.env });
     for (const name of ALL_CREDENTIAL_ENV) delete probeEnv[name];
-    version = execFileSync(bin, ["--version"], { timeout: 2_000, encoding: "utf8", env: probeEnv }).trim().slice(0, 100) || null;
+    const launch = ownCommand(bin, ["--version"]);
+    version = execFileSync(launch.file, launch.args, { timeout: 2_000, encoding: "utf8", env: { ...personEnv(probeEnv), ...launch.env } }).trim().slice(0, 100) || null;
   } catch {
     version = null;
   }
@@ -3743,7 +3746,7 @@ async function settleProof(
     };
     const ownInstall = baselineUnverifiable === null ? await ownInstallIfChanged() : null;
     // A missing program short-circuits the first launch; never execute build code and then infer that nothing ran.
-    const missingProgram = configured.recoverySetupDigest === null ? null : approvedProgramMissing(configured.command, worktree, process.env["PATH"]);
+    const missingProgram = configured.recoverySetupDigest === null ? null : approvedProgramMissing(configured.command, worktree, personPath());
     const first = baselineUnverifiable === null && ownInstall === null ? await runVerification("Project check · attempt 1", missingProgram) : null;
     if (first === null) {
       verifyCommand = { configured: true, ran: false, attemptFailed: true, failure: baselineUnverifiable !== null ? "baseline-unverifiable" : ownInstall ?? "own-install-failed" };

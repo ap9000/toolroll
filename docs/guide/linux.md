@@ -30,8 +30,7 @@ sudo apk add bubblewrap                          # Alpine
 
 Leave out `sudo` when you are already root (a container). Toolroll uses it to
 keep its database, sign-ins and service files away from the agents it starts, and
-the folders your programs run from read-only for them. A folder on Toolroll's
-PATH that doesn't exist yet is made, empty, so that it can be held.
+the programs it runs itself read-only for them.
 It runs on 64-bit Linux only (x86_64, aarch64). Until bubblewrap is there,
 `toolroll` says so and doesn't start. See [Security](security.md).
 

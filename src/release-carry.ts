@@ -317,7 +317,7 @@ export function fencedBuildRunner(store: Store): BuildRunner {
     if (!databaseFile) return { code: 1, stdout: "", stderr: GUARD_REFUSAL, timedOut: false, notFound: false };
     return run(file, args, {
       cwd: options.cwd, envAllowlist: [], env: options.env, timeoutMs: options.timeoutMs, processGroup: true,
-      guard: { databaseFile, alone: true, checkout: options.cwd, runFolders: runFolders(dirname(options.cwd)), inputs: [options.env["npm_config_cache"]].filter((path): path is string => !!path && existsSync(path)),
+      guard: { databaseFile, alone: true, ownPrograms: true, checkout: options.cwd, runFolders: runFolders(dirname(options.cwd)), inputs: [options.env["npm_config_cache"]].filter((path): path is string => !!path && existsSync(path)),
         readOnly: options.writable.includes(options.cwd) ? null : options.cwd },
       confinement: "required",
     });

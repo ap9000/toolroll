@@ -174,14 +174,14 @@ export function browserStorageNames(home: string, env: Readonly<Record<string, s
   return [...new Set([...names, ...listed].map(name => storagePath(name, home, platform).path))].filter(path => !tooWide(path, home)).sort();
 }
 
-/** The absolute `Path=` entries of a profiles.ini in `root`, read only as the plain file it is, bounded. On a Mac this
+/** The `Path=` entries of a profiles.ini in `root` that lead out of it, read only as the plain file it is, bounded. On a Mac this
  * runs only inside the storage check's child process (prepareProtectedStorage), where an open that waits on macOS
  * holds up nothing else. */
 function profilesElsewhere(root: string): string[] {
   const text = profilesIniHere(join(root, "profiles.ini"));
   return (text ?? "").split(/\r?\n/)
     .map(line => /^\s*Path\s*=\s*(.+?)\s*$/i.exec(line)?.[1] ?? null)
-    .filter((path): path is string => path !== null && isAbsolute(path));
+    .flatMap(path => path === null ? [] : [resolve(root, path)]).filter(path => !within(path, resolve(root)) && path !== resolve(root));
 }
 
 function profilesIniHere(file: string): string | null {

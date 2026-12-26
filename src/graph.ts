@@ -28,6 +28,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { run, type ExecResult, type RunOptions } from "./exec.js";
+import { whyNotRun } from "./program-folders.js";
 
 export type BackendKind = "beads" | "backlog-md" | "github-issues";
 
@@ -310,7 +311,7 @@ async function detectIssues(repos: readonly string[], runner: Runner): Promise<D
   let counted = false;
 
   if (runtime.state === "missing") {
-    problems.push("gh is not installed — GitHub Issues were not read");
+    problems.push(whyNotRun("gh") ?? "gh is not installed — GitHub Issues were not read");
   } else {
     for (const repo of repos) {
       const result = await runner(

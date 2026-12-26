@@ -19,6 +19,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { daemonStatus, installedServiceDefinition, planDaemon, type ServiceDefinition, type SupervisorRunner } from "./daemon.js";
+import { personPath } from "./program-folders.js";
 import { isPatchedNodeSqlite, nodeCandidates, nodeSqliteWarning } from "./engine-sqlite-floor.js";
 import { scanForSecrets } from "./evidence.js";
 import { envelopeJson } from "./envelope.js";
@@ -106,7 +107,7 @@ async function agentTrustProblems(env: NodeJS.ProcessEnv, uid: number): Promise<
   const { agentTrustWords } = await import("./agent-detect.js");
   const { platformAcl } = await import("./trusted-path.js");
   const untrusted = await excludedFolders({}) ?? [];
-  const path = (env["PATH"] ?? "").split(":").filter(one => one.startsWith("/")).join(":");
+  const path = personPath(env).split(":").filter(one => one.startsWith("/")).join(":");
   const found: { name: string; problem: string }[] = [];
   for (const [binary, name] of [["claude", "Claude Code"], ["codex", "Codex"]] as const) {
     const words = agentTrustWords(statusBinaryDiagnosis(binary, { path, uid, untrusted, acl: platformAcl() }));

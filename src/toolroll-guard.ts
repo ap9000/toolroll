@@ -1,13 +1,13 @@
 /** Paths supplied by the supervisor, before changing HOME or TOOLROLL_DB for a child.
  * Never take one from the command line, checkout metadata or child environment. */
 import { spawnSync } from "node:child_process";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { evalHidden } from "./eval-gate.js";
 import { configBase, NAMES } from "./names.js";
-import { heldPrograms, notedFolders, settleProgramPath } from "./program-folders.js";
+import { guardedDatabase, heldInstalls, locateProgram, ownPath, personPath, sound, within } from "./program-folders.js";
 import { browserStorageNames } from "./protected-storage.js";
 import { toolrollPackageRoot } from "./trust-repair.js";
 import { namesOf, startupFiles, resolvedPath } from "./startup-files.js";
@@ -21,6 +21,8 @@ export type GuardPaths = {
   /** A launch that needs neither the internet nor the person's files: no network, no other programs' sockets, and of the
    * home folder only what the launch names and the tools a command runs from. */
   alone?: boolean;
+  /** What it makes is Toolroll's own (a release, a grade), so its programs come from where Toolroll's do. */
+  ownPrograms?: boolean;
   /** The agent starting, which may save its own sign-in. */
   agent?: string | null;
   /** A terminal the person opened: its agent uses their own sign-in, not a private copy. */
@@ -52,7 +54,6 @@ export type GuardPaths = {
 };
 
 const fail = (): never => { throw new Error(GUARD_REFUSAL); };
-const within = (path: string, root: string) => path === root || path.startsWith(root + sep);
 const distinct = (paths: string[]) => [...new Set(paths)];
 const parents = (path: string) => {
   const result: string[] = [];
@@ -137,12 +138,15 @@ function persistence(home: string, config: string, paths: GuardPaths): string[] 
 }
 
 const exists = (path: string) => !!lstatSync(path, { throwIfNoEntry: false });
+const isFolder = (path: string) => { try { return statSync(path).isDirectory(); } catch { return false; } };
+/** Whether `path` is a link or below one, wherever that leads. */
+const leads = (path: string) => { try { return realpathSync.native(path) !== path; } catch { return true; } };
 
 /** The tools a command runs from that live in the home folder: what is on the PATH, a Node install around it, and Rust's
  * toolchains and downloaded packages. Never a folder that also keeps sign-ins or settings. */
 function homeTools(home: string): string[] {
   const tools = ["rustup/toolchains", "rustup/settings.toml", "cargo/registry", "cargo/git"].map(name => join(home, "." + name));
-  for (const dir of [dirname(process.execPath), ...(process.env["PATH"] ?? "").split(delimiter).filter(isAbsolute)]) {
+  for (const dir of [dirname(process.execPath), ...personPath().split(delimiter).filter(isAbsolute)]) {
     try {
       const bin = realpathSync.native(dir), root = dirname(bin);
       tools.push(basename(bin) === "bin" && root !== join(home, ".local") && exists(join(root, "lib/node_modules/npm")) ? root : bin);
@@ -161,11 +165,11 @@ function loginFolder(): string[] {
 
 /** The `toolroll` command and app the person starts: another program under that name would run outside the guard. */
 function commandNames(): string[] {
-  const names = (process.env["PATH"] ?? "").split(delimiter).filter(isAbsolute).flatMap(dir => NAMES.map(name => join(resolve(dir), name)));
+  const names = personPath().split(delimiter).filter(dir => isAbsolute(dir) && isFolder(dir)).flatMap(dir => NAMES.map(name => join(resolve(dir), name)));
   // A Mac can also hold a name that isn't there, so nothing takes its place earlier on the PATH.
   if (process.platform === "darwin") return [...names, "/Applications/Toolroll.app"];
   // Linux can't hold a link, which is how npm installs the command, so it holds the folder the link is in.
-  return names.filter(exists).flatMap(name => lstatSync(name).isSymbolicLink() ? [name, realpathSync.native(dirname(name))] : [name]);
+  return names.filter(exists).flatMap(name => lstatSync(name).isSymbolicLink() ? [name, resolvedPath(dirname(name))] : [name]);
 }
 
 function locations(paths: GuardPaths) {
@@ -182,7 +186,7 @@ function locations(paths: GuardPaths) {
     const through = namesOf(path).slice(0, -1);
     if (through.length && process.platform === "linux" && within(path, home)) fail();
     links.push(...through);
-    return resolvedPath(path);
+    return namesOf(path).at(-1)!;
   };
   const cached = process.env["XDG_CACHE_HOME"]?.trim();
   const roots = [state, ...homes.flatMap(root => NAMES.flatMap(name => [join(root, "." + name), join(root, ".config", name)])),
@@ -217,7 +221,9 @@ function locations(paths: GuardPaths) {
   for (const path of exceptions) {
     const externalEvidence = inputs.includes(path) && evidence.some(root => path !== root && within(path, root))
       && !within(path, state) && lstatSync(path).isFile();
-    if ((!within(path, state) && !externalEvidence) || (dirname(path) === state && inputs.includes(path)) || hidden.some(root => within(root, path)) || within(path, program) ||
+    // The Lead's empty folder and fixed instructions, which it reads.
+    const lead = inputs.includes(path) && roots.slice(-NAMES.length).some(root => dirname(path) === root && basename(path).startsWith("lead-"));
+    if ((!within(path, state) && !externalEvidence && !lead) || (dirname(path) === state && inputs.includes(path)) || hidden.some(root => within(root, path)) || within(path, program) ||
         [...services, ...privateRoots].some(root => within(path, root)) || within(database, path) ||
         roots.some(root => root !== state && within(root, state) && within(path, root)) ||
         (work.includes(path) && evidence.some(p => within(path, p)))) fail();
@@ -236,11 +242,16 @@ function locations(paths: GuardPaths) {
     ...(privateFolders ? [privateFolders.root, ...privateFolders.also ?? []] : [])].map(p => checked(p, "directory")));
   const own = distinct([...(privateFolders?.own ? [privateFolders.own] : []), ...privateFolders?.alsoOwn ?? []])
     .map(path => checked(path, "directory")).filter(path => runRoots.includes(dirname(path)) && RUN_FOLDER_PREFIXES.some(prefix => basename(path).startsWith(prefix)));
-  const through = (path: string) => { links.push(...namesOf(path).slice(0, -1)); return resolvedPath(path); };
+  // One that leads in a circle holds no sign-in.
+  const through = (named: string) => {
+    const names = namesOf(named), path = names.pop()!;
+    links.push(...names);
+    return lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ? [] : [checked(path, "reserved")];
+  };
   // An agent given a private copy never reaches the person's own sign-in or sessions.
   if (!paths.personal) for (const root of homes) {
-    if (paths.agent === "gemini") hidden.push(checked(through(join(root, ".gemini")), "reserved"));
-    if (paths.agent === "codex" || paths.agent === "openrouter") hidden.push(checked(through(join(root, ".codex")), "reserved"));
+    if (paths.agent === "gemini") hidden.push(...through(join(root, ".gemini")));
+    if (paths.agent === "codex" || paths.agent === "openrouter") hidden.push(...through(join(root, ".codex")));
   }
   // These masks have narrowly scoped exceptions of their own. Never let one
   // reopen another hidden root, including a database kept beside a project.
@@ -280,22 +291,19 @@ function locations(paths: GuardPaths) {
     hidden.push(...homes);
   }
   if (work.some(path => within(path, program)) || within(state, program)) fail();
-  // Linux has to make a name before it can cover it, so there a browser that was never used isn't covered.
-  hidden.push(...homes.flatMap(root => browserStorageNames(root)).filter(path => !hidden.includes(path) && !work.some(root => within(root, path)) && (process.platform === "darwin" || exists(path))));
-  // What Toolroll runs itself runs outside the guard: it never looks where this launch writes, and this launch writes
-  // nowhere else that it looks.
-  // A project it wasn't told of when it started (program-folders.ts) keeps its own such folder read-only until it restarts.
-  const mine = [...work, ...own], apart = mine.filter(path => within(path, state) || own.includes(path));
-  settleProgramPath(process.env, { home, state, projects: apart, around: mine });
-  const { programs, links: leading } = heldPrograms([...(process.env["PATH"] ?? "").split(delimiter), ...notedFolders(state) ?? []], home,
-    path => [home, state, ...mine, ...runRoots].some(root => within(root, path)) || apart.some(root => within(path, root)));
-  links.push(...leading);
+  // Linux can only cover a folder that is there.
+  hidden.push(...homes.flatMap(root => browserStorageNames(root)).filter(path => !hidden.includes(path) && !work.some(root => within(root, path))
+    && (process.platform === "darwin" || lstatSync(path, { throwIfNoEntry: false })?.isDirectory())));
+  // What Toolroll runs outside the guard, less what this launch works in.
+  const mine = [...work, ...own];
+  const installs = heldInstalls().filter(one => ![home, state, ...runRoots].some(root => within(root, one.path) && !one.open.some(open => within(root, open))))
+    .map(one => ({ ...one, open: [...one.open, ...mine.filter(root => root !== one.path && within(root, one.path))] }));
   const metadata = (paths.lookup ?? []).map(settled).filter(path => within(path, join(state, "worktrees")))
     .map(path => checked(path, "input"));
   const fixed = distinct([...persistence(home, config, paths), ...links, ...commandNames().flatMap(namesOf)
     // Never the folder this launch works in: that one stays writable, and only the command's own file is held.
     .filter(p => process.platform === "darwin" || ![...work, ...own, ...runRoots, home].some(q => within(q, p)))]);
-  return { program, pkg, hidden, exceptions, work, fixed, programs, gits: gitFolders(paths),
+  return { program, pkg, hidden, exceptions, work, fixed, installs, gits: gitFolders(paths),
     // A launch working in the project's own checkout writes its index and HEAD in the Git folder itself.
     inPlace: paths.checkout == null || paths.checkout === paths.primary,
     entry: paths.checkout && paths.readOnly == null ? ownEntry(paths.checkout) : null, own, runRoots, metadata, freshRun, keychain: paths.keychain === true && !paths.alone, alone: paths.alone === true, immutable: distinct([...immutable, ...inputs]) };
@@ -317,7 +325,7 @@ const plain = (text: string) => text.replace(/[\x00-\x1f\x7f"\\^\].*+?${}()|[]/g
 const QUIET_SERVICES = ["com.apple.system.logger", "com.apple.logd", "com.apple.system.notification_center", "com.apple.bsd.dirhelper",
   "com.apple.system.opendirectoryd.libinfo", "com.apple.system.opendirectoryd.membership", "com.apple.PowerManagement.control"];
 
-function seatbelt({ hidden, exceptions, immutable, work, fixed, programs, gits, own, runRoots, metadata, keychain, alone }: Locations): string {
+function seatbelt({ hidden, exceptions, immutable, work, fixed, installs, gits, own, runRoots, metadata, keychain, alone }: Locations): string {
   const subpath = (path: string) => '(subpath ' + JSON.stringify(path) + ')';
   const rules = [
     // An app opened through LaunchServices starts outside this profile.
@@ -347,8 +355,8 @@ function seatbelt({ hidden, exceptions, immutable, work, fixed, programs, gits, 
     }
   }
   for (const path of [...immutable, ...fixed]) rules.push('(deny file-write* ' + subpath(path) + ')');
-  for (const { path, open } of programs) rules.push('(deny file-write* ' + (open === null ? subpath(path) : '(require-all ' + subpath(path) + ' (require-not ' + subpath(open) + '))') + ')');
-  for (const path of distinct([...hidden, ...immutable, ...exceptions, ...work, ...fixed, ...programs.map(one => one.path), ...runRoots, ...own].flatMap(p => [...parents(p), p]))) {
+  for (const { path, open } of installs) rules.push('(deny file-write* (require-all ' + [subpath(path), ...open.map(p => '(require-not ' + subpath(p) + ')')].join(" ") + '))');
+  for (const path of distinct([...hidden, ...immutable, ...exceptions, ...work, ...fixed, ...installs.map(one => one.path), ...runRoots, ...own].flatMap(p => [...parents(p), p]))) {
     rules.push('(deny file-write-unlink file-write-create (literal ' + JSON.stringify(path) + '))');
   }
   // One rule for all of a project's worktrees: a rule for each made every start slower, by a third of a second at 200.
@@ -369,18 +377,17 @@ function seatbelt({ hidden, exceptions, immutable, work, fixed, programs, gits, 
   return rules.join("\n");
 }
 
-function mounts({ hidden, exceptions, immutable, fixed, programs, gits, inPlace, entry, runRoots, own, work, freshRun, alone }: Locations): string[] {
+function mounts({ hidden, exceptions, immutable, fixed, installs, gits, inPlace, entry, runRoots, own, work, freshRun, alone }: Locations): string[] {
   const args: string[] = [];
   const roots = hidden.filter(p => !hidden.some(q => q !== p && within(p, q)));
   // A mount needs something real under it. A link's target is held, and a startup file that isn't there yet can't be:
   // its stand-in would be left in the person's home, and sealing the home folder would stop every agent.
-  const held = [...programs.map(one => one.path), ...fixed.filter(p => !inPlace && gits.some(dir => within(p, dir)) ? false : exists(p) ? realpathSync.native(p) === p
+  const held = [...installs.map(one => one.path), ...fixed.filter(p => !inPlace && gits.some(dir => within(p, dir)) ? false : exists(p) ? !leads(p)
     : [".git", ...gits.map(dir => basename(dir))].includes(basename(dirname(p))) && ["hooks", "modules"].includes(basename(p)) && exists(dirname(p))
       || basename(dirname(p)) === ".config" && basename(p) === "git")];
   const hold = (p: string) => {
     args.push("--ro-bind", p, p);
-    const open = alone ? null : programs.find(one => one.path === p)?.open;
-    if (open && lstatSync(open, { throwIfNoEntry: false })?.isDirectory()) args.push("--bind", open, open);
+    if (!alone) for (const open of installs.find(one => one.path === p)?.open ?? []) if (lstatSync(open, { throwIfNoEntry: false })?.isDirectory()) args.push("--bind", open, open);
   };
   // Under systemd, a sign-in during the run would make /run/user, and the new mount would reach this one. Without the
   // folder to cover, give the launch its own /run holding what is there now. First, so private temporary folders below
@@ -486,8 +493,13 @@ let hangup: boolean | null = null;
 /** Whether this system's env can do it (coreutils 8.31, 2019). Without it a closed terminal's program ends at once. */
 const resetsHangup = (): boolean => hangup ??= spawnSync(RESET_HANGUP[0]!, [...RESET_HANGUP.slice(1), "true"], { env: {}, stdio: "ignore", timeout: 5_000 }).status === 0;
 
+/** The agents Toolroll starts by name, and whose sign-in each uses. */
+const AGENTS: Readonly<Record<string, string>> = { claude: "claude", codex: "codex", gemini: "gemini", agy: "gemini", pi: "pi", grok: "grok" };
+export const agentNamed = (file: string): string | null => Object.hasOwn(AGENTS, basename(file)) ? AGENTS[basename(file)]! : null;
+
 export function guardCommand(file: string, args: readonly string[], paths: GuardPaths) {
   try {
+    if (Object.hasOwn(AGENTS, file)) file = locateProgram(file) ?? file;
     const binary = backend();
     const layout = locations(paths);
     if (!layout.hidden.includes(layout.program)) layout.hidden.push(layout.program);
@@ -501,6 +513,38 @@ export function guardCommand(file: string, args: readonly string[], paths: Guard
       : patient ? ["/bin/sh", "-c", 'trap "" HUP; exec "$@"', "terminal", binary] : [binary];
     return { file: command[0]!, args: [...command.slice(1), ...prefix, ...(patient ? RESET_HANGUP : []), file, ...args], env: {} as Record<string, string> };
   } catch { return fail(); }
+}
+
+export type OwnProgram = {
+  agent?: string | null;
+  /** The project a person's command is about, whose Git settings it leaves alone. */
+  primary?: string;
+  /** Toolroll's own folders it reads, and the private one it signs in from. */
+  inputs?: readonly string[];
+  folder?: string | undefined;
+  terminal?: boolean;
+  always?: boolean;
+};
+/**
+ * How Toolroll starts, for itself, a program the person installed: an agent asked for its version, its sign-in or an
+ * answer. As it is when no build can have changed it, else inside the guard with the person's own sign-in. `always`:
+ * inside whatever it is, because it runs the person's own commands or profile.
+ */
+export function ownCommand(file: string, args: readonly string[], options: OwnProgram & { cwd?: string | undefined } = {}): { file: string; args: string[]; env: Record<string, string> } {
+  const plain = (program: string) => ({ file: program, args: [...args], env: ownPath() });
+  if (process.platform === "win32") return plain(file);
+  const program = file.includes("/") ? file : locateProgram(file) ?? file, databaseFile = guardedDatabase();
+  // An interpreter starts what its first word names.
+  const runs = [program, ...(isAbsolute(args[0] ?? "") ? [args[0]!] : [])];
+  if (!options.always && (!isAbsolute(program) || runs.every(path => sound(path)))) return plain(program);
+  // Before there is a database, no build has run.
+  if (databaseFile === null || !exists(databaseFile)) return plain(program);
+  const cwd = options.cwd === undefined ? null : resolvedPath(options.cwd), inputs = (options.inputs ?? []).map(resolvedPath), folder = options.folder === undefined ? null : resolvedPath(options.folder);
+  const made = guardCommand(program, args, { databaseFile, agent: options.agent ?? agentNamed(file), personal: true, keychain: true, terminal: options.terminal === true, primary: options.primary ?? null,
+    // Anywhere else it may write already.
+    session: cwd !== null && !inputs.includes(cwd) && [tmpdir(), dirname(databaseFile)].map(resolvedPath).some(root => cwd !== root && within(cwd, root)) ? [cwd] : [],
+    inputs, runFolders: { root: tmpdir(), own: folder } });
+  return { ...made, env: { PATH: personPath() } };
 }
 
 // During the transition, intersect the guard with the stricter terms already
@@ -538,7 +582,7 @@ export function guardAvailable(): boolean {
     const check = ["/bin/sh", "-c", "/bin/cat /dev/null && ! /bin/cat /etc/hosts"];
     const target = realpathSync.native("/etc/hosts");
     const args = binary === sandbox
-      ? ["-p", "(version 1)(allow default)" + seatbelt({ hidden: [target], exceptions: [], immutable: [], work: [], fixed: [], programs: [], gits: [], inPlace: false, entry: null, own: [], runRoots: [], metadata: [], freshRun: false, keychain: false, alone: false }), ...check]
+      ? ["-p", "(version 1)(allow default)" + seatbelt({ hidden: [target], exceptions: [], immutable: [], work: [], fixed: [], installs: [], gits: [], inPlace: false, entry: null, own: [], runRoots: [], metadata: [], freshRun: false, keychain: false, alone: false }), ...check]
       : [...namespace, "--tmpfs", "/etc", "--", ...check];
     return ready = spawnSync(binary, args, { env: {}, stdio: "ignore", timeout: 750 }).status === 0;
   } catch { return false; }

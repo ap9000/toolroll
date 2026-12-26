@@ -262,7 +262,7 @@ export function claudeTurnRunner(runner: CommandRunner = run): TurnRunner {
       const started = Date.now();
       const result = await runner("claude", [
         "-p", "--output-format", "json", "--json-schema", JSON.stringify(TURN_MODEL_SCHEMA), ...CLAUDE_NO_TOOLS_ARGS, ...claudeModelArgs(request.model),
-      ], { cwd: dir, stdin: request.prompt, timeoutMs: request.timeoutMs, maxBuffer: 512 * 1024, env: { ...CLAUDE_ONE_SHOT_CACHE_ENV }, omitEnv: ALL_CREDENTIAL_ENV, processGroup: true });
+      ], { cwd: dir, stdin: request.prompt, timeoutMs: request.timeoutMs, maxBuffer: 512 * 1024, env: { ...CLAUDE_ONE_SHOT_CACHE_ENV }, omitEnv: ALL_CREDENTIAL_ENV, processGroup: true, own: {} });
       if (result.notFound) return { ok: false, said: "Claude isn't installed on this computer.", backupReason: "unavailable" };
       if (result.timedOut) return { ok: false, said: "Claude took too long to decide." };
       const body = claudeJsonBody(result.stdout, 512 * 1024);

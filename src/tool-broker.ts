@@ -21,6 +21,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { operation, viewTools, type Operation } from "./computer-use/wire.js";
+import { personEnv } from "./program-folders.js";
 import { readBoundedHttpBody } from "./broker-body.js";
 import type { AddressInfo } from "node:net";
 import { accessSync, constants, existsSync, realpathSync } from "node:fs";
@@ -155,7 +156,8 @@ class LocalServer {
 
   private start(): ChildProcess | null {
     const childEnv = serverEnv(this.options.env ?? process.env, this.options.omitEnv ?? [], this.options.pass ?? {}, this.tool.values);
-    const env = { ...playwrightMcpEnv(this.tool.spec, childEnv), ...childEnv };
+    // Local servers start inside the guard.
+    const env = personEnv({ ...playwrightMcpEnv(this.tool.spec, childEnv), ...childEnv });
     const planted = workspaceBytes(this.tool.spec.command!, this.tool.spec.args, this.options.cwd, env["PATH"], this.options.untrusted ?? []);
     if (planted !== null) { this.refusal = `The tool's server would run ${planted}, inside what this build can write, so it was not started.`; return null; }
     const wrap = this.options.wrap?.() ?? null;

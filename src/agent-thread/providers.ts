@@ -1,4 +1,5 @@
 import { COMPUTER_ACCESS } from "../launch-access.js";
+import { personEnv } from "../program-folders.js";
 /**
  * Agent provider definitions, stream parsers, subscription model catalog,
  * child environment sanitization, turn launcher, and Codex transport for `agent-thread`.
@@ -919,7 +920,7 @@ export function createCodexCodingProvider(options: { guard?: GuardPaths; cwd?: s
     const made = createContainer(currentContainment(), "coding-session"); if ("refused" in made) throw new CodingProviderRequestError(-32000, made.refused);
     container = made.container;
     let launch: ReturnType<Container["launch"]> | undefined;
-    try { launch = container?.launch(command, args); child = spawn(launch?.file ?? command, launch?.args ?? args, { ...(options.cwd === undefined ? {} : { cwd: options.cwd }), env: codingEnvironment(), shell: false, windowsHide: true, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe", ...(launch?.extraStdio ?? [])] }); }
+    try { launch = container?.launch(command, args); child = spawn(launch?.file ?? command, launch?.args ?? args, { ...(options.cwd === undefined ? {} : { cwd: options.cwd }), env: personEnv(codingEnvironment()), shell: false, windowsHide: true, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe", ...(launch?.extraStdio ?? [])] }); }
     catch { container?.release(); container = null; throw new CodingProviderRequestError(-32000, "Codex could not start. Check that the Codex CLI is installed and the project directory exists."); }
     const changed = () => emit({ kind: "custody", custody: custody() });
     if (container === null) {

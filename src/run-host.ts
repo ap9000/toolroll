@@ -12,6 +12,7 @@
  * `exit.json`, or retires hosts that vanished without an exit record.
  */
 import type { Store } from "./store.js";
+import { programEnv } from "./program-folders.js";
 import { hostedLeaseHeld, hostIdentityKey, runOccupancyProblem } from "./host-custody.js";
 import { spawn, type SpawnOptions } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -826,6 +827,7 @@ export function withoutCredentialEnv(spec: RunHostSpec, secrets: Record<string, 
 /** Minimal environment for the host process itself: Node + PATH/HOME/TMPDIR + only this launch's `secretEnv`. */
 function runHostProcessEnv(secrets: Record<string, string>, baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
+    ...programEnv(),
     PATH: baseEnv["PATH"] ?? "/usr/bin:/bin",
     HOME: baseEnv["HOME"] ?? homedir(),
     ELECTRON_RUN_AS_NODE: "1",

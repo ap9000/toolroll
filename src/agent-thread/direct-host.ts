@@ -1,4 +1,5 @@
 import { secretScrubber } from "./secret-request.js";
+import { programEnv } from "../program-folders.js";
 import { continueSaved } from "./secret-answer.js";
 import { withdrawSteps } from "../turbo.js";
 import { threadUsage } from "./thread-usage.js";
@@ -345,7 +346,7 @@ const isChatTurnProvider = (p: DirectChatProvider): p is ChatTurnProvider => p =
 /** The turn process's own environment: enough to start this build's Node, nothing of a person's shell beside it. Its
  * agent's environment is the spec's. TMPDIR is kept so the turn finds the temp folder the host made for it. */
 function acpTurnRunnerEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: process.env["HOME"] ?? homedir(), ELECTRON_RUN_AS_NODE: "1" };
+  const env: NodeJS.ProcessEnv = { ...programEnv(), PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: process.env["HOME"] ?? homedir(), ELECTRON_RUN_AS_NODE: "1" };
   for (const name of ["TMPDIR", "LANG"]) if (process.env[name] !== undefined) env[name] = process.env[name];
   if (process.env["TOOLROLL_CHAT_TIMING"] === "1") env["TOOLROLL_CHAT_TIMING"] = "1";
   return env;

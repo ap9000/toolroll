@@ -37,6 +37,8 @@ import { accessSync, closeSync, constants, existsSync, lstatSync, mkdtempSync, o
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { ExecResult, RunOptions } from "./exec.js";
+import { agentNamed, ownCommand } from "./toolroll-guard.js";
+import { personEnv, personPath } from "./program-folders.js";
 import type { Store } from "./store.js";
 import { trustRepair, type TrustRepair } from "./trust-repair.js";
 import { withoutLeadTokenEnv } from "./names.js";
@@ -61,7 +63,7 @@ type Env = Readonly<Record<string, string | undefined>>;
 export function statusInputs(source: Env): Record<string, string> {
   const values: Record<string, string> = {};
   for (const name of ["PATH", ...STATUS_ENV_NAMES, ...STATUS_LOCATION_NAMES]) {
-    const value = source[name];
+    const value = name === "PATH" ? personPath(source) : source[name];
     if (value !== undefined) values[name] = value;
   }
   return values;
@@ -383,6 +385,12 @@ export function prepareCommand(file: string, env: Env, untrusted: readonly strin
   } } as const;
 }
 
+/** The checked command as it starts: a trusted install can still be one a build may write, which runs inside the guard. */
+export function ownStart(found: { file: string; args: string[]; env: Record<string, string> }, args: readonly string[], options: { cwd: string; terminal?: boolean }) {
+  const made = ownCommand(found.file, [...found.args, ...args], { ...options, agent: agentNamed(found.args[0] ?? found.file) });
+  return { file: made.file, args: made.args, env: { ...found.env, ...(made.file === found.file ? made.env : {}) } };
+}
+
 /** The worker and the in-process checker use the same launch path and refusal codes. */
 export function statusProbe(options: StatusProbeOptions & {
   deadline?: number;
@@ -394,7 +402,7 @@ export function statusProbe(options: StatusProbeOptions & {
 } = {}): (file: string, args: readonly string[], runOptions?: RunOptions) => Promise<ExecResult> {
   return async (file, args, runOptions) => {
     const deadline = options.deadline ?? Date.now() + Math.min(runOptions?.timeoutMs ?? STATUS_TIMEOUT_MS, options.timeoutMs ?? STATUS_TIMEOUT_MS);
-    const env = options.env ?? process.env;
+    const env = personEnv(options.env ?? process.env);
     const untrusted = await excludedFolders({ store: options.store, databaseFile: options.databaseFile }, options.untrusted?.() ?? []);
     if (untrusted === null) return REFUSED;
     const launch = prepareCommand(file, env, untrusted, deadline, options.uid, options.aclFor);
@@ -406,7 +414,8 @@ export function statusProbe(options: StatusProbeOptions & {
     let cwd: string;
     try { cwd = mkdtempSync(join(tmpdir(), "toolroll-status-")); } catch { return REFUSED; }
     try {
-      return await runBoundedStatus(found.file, [...found.args, ...args], { env: found.env, cwd, group: options.group, signal: options.signal, timeoutMs: deadline - Date.now(), maxBuffer: Math.min(runOptions?.maxBuffer ?? STATUS_MAX_BUFFER, STATUS_MAX_BUFFER) });
+      const start = ownStart(found, args, { cwd });
+      return await runBoundedStatus(start.file, start.args, { env: start.env, cwd, group: options.group, signal: options.signal, timeoutMs: deadline - Date.now(), maxBuffer: Math.min(runOptions?.maxBuffer ?? STATUS_MAX_BUFFER, STATUS_MAX_BUFFER) });
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }

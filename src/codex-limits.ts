@@ -3,6 +3,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { tmpdir } from "node:os";
 import { codingEnvironment } from "./agent-thread/providers.js";
+import { ownCommand } from "./toolroll-guard.js";
 import { codexLimitsOf, record, type LimitReading, setLimitAsker } from "./provider-limits.js";
 import { refreshSubscriptions, type SubscriptionReaders } from "./subscription-usage.js";
 import { directChatRunning, onPlanLimitsViewed, planLimitsWanted, type ProcessAlive } from "./plan-limits-demand.js";
@@ -44,8 +45,9 @@ export function readCodexLimits(options: { command?: string; timeoutMs?: number;
     for (const key of ["OPENAI_API_KEY", "CODEX_API_KEY"]) delete env[key];
     let child: ChildProcess;
     try {
-      child = spawn(options.command ?? "codex", ["app-server", "--listen", "stdio://"], {
-        cwd: tmpdir(), env, shell: false, windowsHide: true, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "ignore"],
+      const launch = ownCommand(options.command ?? "codex", ["app-server", "--listen", "stdio://"]);
+      child = spawn(launch.file, launch.args, {
+        cwd: tmpdir(), env: { ...env, ...launch.env }, shell: false, windowsHide: true, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "ignore"],
       });
     } catch {
       resolve(null);

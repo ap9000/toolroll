@@ -91,13 +91,17 @@ such a limit is refused. It never starts with wider access.
   tasks’ checkouts and chats.
 - The profiles of Chrome, Chromium, Edge, Brave, Arc, Firefox and Safari. One
   signed in to Toolroll holds the session and the browser key together.
-- The folders [Toolroll finds its own programs in](../src/program-folders.ts),
-  for writing: every folder on the service’s PATH your account can change, by
-  its real name and through each link, all of a Homebrew except `var`, all of a
-  Node install, and Xcode. Toolroll runs `git`, `gh` or `ps` outside the guard,
-  so a planted one would reach the database. A folder a launch must write (your
-  home, a project, a checkout) is dropped from Toolroll’s own PATH instead.
-  Global installs therefore fail inside a build.
+- [What Toolroll runs itself](../src/program-folders.ts), for writing. It runs
+  `git`, `gh` or `ps` outside the guard, so a planted one would reach the
+  database. Its own PATH is therefore a short list, whatever yours says: the
+  system’s folders, a Homebrew’s and the running Node’s. All of that Homebrew
+  except `var`, all of that Node install, Xcode, and `~/.local/bin` with the
+  versions of an agent that installs itself there are held. Global installs
+  into them fail inside a build.
+- Launches keep your whole PATH. A program found only there, such as an agent
+  behind a version manager, runs inside the guard even when Toolroll starts it
+  for itself, and so do your login shell, capability probes and delivery
+  command. `gh`, `tmux`, `op` and `tailscale` from such a place are not run.
 - Shell startup files, login items, agent settings and the primary checkout’s
   Git config, hooks and info, for writing. Toolroll’s Git disables hooks, file
   monitoring, submodules and signing and rejects command or include directives.
@@ -115,10 +119,9 @@ check.
 Docker service, tmux server, local SSH server or another open app that accepts
 commands may still act with its own access to Toolroll files. On Linux a build
 can add a startup or agent settings file that did not exist when it started and
-read a browser profile first made while it runs. It cannot hold a link still,
-so Toolroll uses the real name of a program folder reached through one. pnpm’s package store stays
-writable. Programs you start yourself from folders Toolroll doesn’t search are
-not held.
+read a browser profile first made while it runs. A build can change your other
+tools, such as those in `~/.cargo/bin` or a version manager’s folder. Later
+builds then run them inside the guard, and you run them outside it.
 Rules are set at launch. Process environments on Mac can be read by a build.
 
 **Checks.** Setup and checks run under the same guard. In Fast mode planning,

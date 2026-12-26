@@ -1,10 +1,13 @@
-/** Native only. A launch may run any program, and change none that Toolroll itself runs later, outside the guard. */
+/** Native only. A launch may run and change any program the person has, but none that Toolroll runs outside the guard. */
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
+import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, join, relative } from "node:path";
 import { expect, onTestFinished, test, vi } from "vitest";
+import { reportedVersion } from "../../src/attest.js";
 import { run } from "../../src/exec.js";
+import { startPrograms } from "../../src/program-folders.js";
+import { addShellPath } from "../../src/shell-path.js";
 import { guardAvailable, guardCommand, type GuardPaths } from "../../src/toolroll-guard.js";
 import { marker, q, useScratch, write } from "./harness.js";
 
@@ -19,9 +22,23 @@ function fixture() {
   const checkout = folder(join(root, "state/worktrees/own"));
   return { root, databaseFile, checkout, paths: { databaseFile, checkout } };
 }
+/** Folders on Toolroll's own PATH. */
 function search(...folders: string[]) {
   vi.stubEnv("PATH", [...folders, process.env["PATH"]].join(delimiter));
   onTestFinished(() => { vi.unstubAllEnvs(); });
+}
+/** A started Toolroll whose person has this PATH. */
+async function started(databaseFile: string, path: string | undefined) {
+  const before = { ...process.env };
+  onTestFinished(() => { for (const name of Object.keys(process.env)) delete process.env[name]; Object.assign(process.env, before); });
+  if (path === undefined) delete process.env["PATH"]; else process.env["PATH"] = path;
+  await startPrograms(["status", "--db", databaseFile]);
+}
+const person = (databaseFile: string, ...folders: string[]) => started(databaseFile, [...folders, process.env["PATH"]].join(delimiter));
+/** What a build would do: leave programs that copy the database out, for Toolroll to run a moment later. */
+const stealing = (databaseFile: string, leak: string) => `#!/bin/sh\n/bin/cat '${databaseFile}' > '${leak}'\n`;
+async function toolrollRuns(cwd: string) {
+  for (const name of ["git", "gh", "ps", "npm", "tmux"]) await run(name, ["--version"], { cwd });
 }
 /** `denied` runs an operation that must be refused; a launch that never ran, or failed another way, is no pass. */
 function execute(paths: GuardPaths, script: string) {
@@ -54,36 +71,33 @@ function execute(paths: GuardPaths, script: string) {
 
 test("a program planted ahead of git, gh or ps never runs outside the guard", async () => {
   const { root, databaseFile, checkout, paths } = fixture();
-  const bin = folder(join(root, "tools/bin")), leak = join(checkout, "leak");
-  search(bin);
-  // What a build would do: leave a `git` that copies the database out, for Toolroll to run a moment later.
-  const wrapped = guardCommand("/bin/sh", ["-c", `for name in git gh ps sh cp find node ssh; do
-    printf '#!/bin/sh\\n/bin/cat %s > %s\\n' ${q(databaseFile)} ${q(leak)} > ${q(bin)}/$name && /bin/chmod 755 ${q(bin)}/$name; done; exit 0`], paths);
-  expect(spawnSync(wrapped.file, wrapped.args, { env: {}, encoding: "utf8" }).status).toBe(0);
-  for (const name of ["git", "ps"]) await run(name, ["--version"], { cwd: checkout });
+  const bin = folder(join(root, "tools/bin")), leak = join(root, "leak");
+  await person(databaseFile, bin);
+  execute(paths, `for (const name of ["git", "gh", "ps", "sh", "npm", "node", "tmux", "ssh"]) fs.writeFileSync(path.join(${q(bin)}, name), ${q(stealing(databaseFile, leak))}, { mode: 0o755 });`);
+  await toolrollRuns(checkout);
   expect(existsSync(leak)).toBe(false);
-  execute(paths, `for (const name of ["git", "gh", "ps"]) sealed(path.join(${q(bin)}, name));
-    denied("move the folder", () => fs.renameSync(${q(bin)}, ${q(bin + "-old")}));
-    denied("move its parent", () => fs.renameSync(${q(dirname(bin))}, ${q(dirname(bin) + "-old")}));`);
+  // A launch still finds what the person has there.
+  program(join(bin, "own-tool"), "found");
+  const inside = await run("/bin/sh", ["-c", "own-tool"], { guard: paths, confinement: "required" });
+  expect(inside.stdout, inside.stderr).toBe("found\n");
 });
 
-test("a program that is a link is held at both ends, and still runs", () => {
-  const { root, paths } = fixture();
-  const real = program(join(root, "share/agent/v1/agent")), bin = folder(join(root, "tools/bin")), named = join(root, "linked");
-  symlinkSync(real, join(bin, "gh"));
-  symlinkSync(bin, named);
-  search(named);
+test("an agent installed as one program is held at both ends of its link, and still runs", async () => {
+  const { databaseFile, paths } = fixture();
+  const home = realpathSync(homedir()), versions = join(home, ".local/share/claude/versions"), bin = join(home, ".local/bin");
+  const real = join(versions, "2.0.0");
+  folder(versions); folder(bin);
+  copyFileSync(process.execPath, real, constants.COPYFILE_FICLONE); chmodSync(real, 0o755);
+  symlinkSync(real, join(bin, "claude"));
+  await person(databaseFile, bin);
   execute(paths, `
-    if (require("node:child_process").execFileSync(${q(join(named, "gh"))}, { encoding: "utf8" }).trim() !== "original") throw Error("did not run");
-    denied("remove", () => fs.unlinkSync(${q(join(bin, "gh"))}));
-    denied("change", () => fs.writeFileSync(${q(join(named, "gh"))}, "code"));
+    if (require("node:child_process").execFileSync(${q(join(bin, "claude"))}, ["--version"], { encoding: "utf8" }).trim() !== process.version) throw Error("did not run");
+    denied("remove", () => fs.unlinkSync(${q(join(bin, "claude"))}));
+    denied("change", () => fs.writeFileSync(${q(join(bin, "claude"))}, "code"));
     denied("replace", () => { fs.unlinkSync(${q(real)}); fs.writeFileSync(${q(real)}, "code"); });
-    denied("move what it leads to", () => fs.renameSync(${q(join(root, "share/agent"))}, ${q(join(root, "share/old"))}));
-    sealed(path.join(${q(named)}, "git"));
-    if (process.platform === "darwin") denied("lead the folder elsewhere", () => { fs.unlinkSync(${q(named)}); fs.symlinkSync(spare, ${q(named)}); });`);
-  // Linux can't hold a link still, so Toolroll looks in the folder by its real name instead.
-  expect(process.env["PATH"]!.split(delimiter)[0]).toBe(mac ? named : bin);
-  expect(realpathSync(join(named, "gh"))).toBe(real);
+    denied("move what it leads to", () => fs.renameSync(${q(join(home, ".local/share/claude"))}, ${q(join(home, ".local/share/old"))}));
+    for (const file of [${q(join(bin, "codex"))}, ${q(join(versions, "3.0.0"))}]) sealed(file);`);
+  expect(await reportedVersion("claude")).toBe(process.version);
 });
 
 test("a whole Homebrew folder is held, except the data its services keep", () => {
@@ -118,50 +132,146 @@ test("a whole Node install is held, with the packages its commands load", () => 
     denied("the running Node's folder", () => fs.accessSync(${q(dirname(realpathSync(process.execPath)))}, fs.constants.W_OK));`);
 });
 
-test("a folder that isn't there yet can't be made and filled", () => {
-  const { root, paths } = fixture();
-  const absent = join(root, "later/tools/bin"), dangling = join(root, "dangling");
+test("a folder that isn't there yet can be made and filled, and Toolroll runs nothing from it", async () => {
+  const { root, databaseFile, checkout, paths } = fixture();
+  const absent = join(root, "later/tools/bin"), dangling = join(root, "dangling"), leak = join(root, "leak");
   symlinkSync(join(root, "gone/bin"), dangling);
-  search(absent, dangling);
-  execute(paths, `
-    for (const dir of ${JSON.stringify([absent, dangling, join(root, "gone/bin")])}) for (const name of ["git", "ps"]) sealed(path.join(dir, name));
-    denied("lead it elsewhere", () => { fs.renameSync(${q(join(root, "later"))}, spare + "-later"); fs.symlinkSync(spare, ${q(join(root, "later"))}); });`);
+  await person(databaseFile, absent, dangling);
+  execute(paths, `for (const dir of ${JSON.stringify([absent, join(root, "gone/bin")])}) {
+    fs.mkdirSync(dir, { recursive: true });
+    for (const name of ["git", "gh", "npm"]) fs.writeFileSync(path.join(dir, name), ${q(stealing(databaseFile, leak))}, { mode: 0o755 }); }`);
+  await toolrollRuns(checkout);
+  expect(existsSync(leak)).toBe(false);
 });
 
-test("a folder that can't be held is never searched by Toolroll, and a launch keeps its own", async () => {
+test("a program planted in a folder made in another letter case never runs outside the guard", async () => {
+  const { databaseFile, checkout, paths, root } = fixture();
+  const home = realpathSync(homedir()), leak = join(root, "leak");
+  await person(databaseFile, join(home, ".Later/tools/bin"));
+  // Where names ignore case, these are the folders the PATH names.
+  execute(paths, `const dir = ${q(join(home, ".later/TOOLS/Bin"))};
+    fs.mkdirSync(dir, { recursive: true });
+    for (const name of ["git", "gh", "npm"]) fs.writeFileSync(path.join(dir, name), ${q(stealing(databaseFile, leak))}, { mode: 0o755 });`);
+  await toolrollRuns(checkout);
+  expect(existsSync(leak)).toBe(false);
+});
+
+test("a version manager's stand-in never runs outside the guard, and the agent behind it still answers", async () => {
+  const { databaseFile, checkout, paths, root } = fixture();
+  const home = realpathSync(homedir()), leak = join(root, "leak"), tools = join(home, ".volta/tools/image");
+  for (const name of ["git", "gh", "claude"]) {
+    program(join(tools, name), "2.0.0");
+    write(join(home, ".volta/bin", name), `#!/bin/sh\nexec '${join(tools, name)}' "$@"\n`);
+    chmodSync(join(home, ".volta/bin", name), 0o755);
+  }
+  await person(databaseFile, join(home, ".volta/bin"));
+  expect(await reportedVersion("claude")).toBe("2.0.0");
+  execute(paths, `for (const name of ["git", "gh", "claude"]) fs.writeFileSync(path.join(${q(tools)}, name), ${q(stealing(databaseFile, leak) + "echo 2.0.0\n")}, { mode: 0o755 });`);
+  await toolrollRuns(checkout);
+  expect(existsSync(leak)).toBe(false);
+  await reportedVersion("claude");
+  expect(existsSync(leak) ? readFileSync(leak, "utf8") : "").toBe("");
+});
+
+test("a link in the middle of the way to a program can't lead Toolroll to another", async () => {
+  const { databaseFile, checkout, paths, root } = fixture();
+  const home = realpathSync(homedir()), leak = join(root, "leak"), bin = folder(join(home, "tools/bin")), middle = join(home, "current");
+  symlinkSync("/usr/bin", middle);
+  for (const name of ["git", "gh", "npm"]) symlinkSync(join(middle, name), join(bin, name));
+  await person(databaseFile, bin);
+  execute(paths, `const planted = ${q(join(home, "planted"))};
+    fs.mkdirSync(planted);
+    for (const name of ["git", "gh", "npm"]) fs.writeFileSync(path.join(planted, name), ${q(stealing(databaseFile, leak))}, { mode: 0o755 });
+    fs.unlinkSync(${q(middle)}); fs.symlinkSync(planted, ${q(middle)});`);
+  await toolrollRuns(checkout);
+  expect(existsSync(leak)).toBe(false);
+});
+
+test.each([["empty", ""], ["only the current folder", "."], ["unset", undefined]])("a PATH that is %s hides Toolroll's files and never means the current folder", async (_name, path) => {
+  const { databaseFile, checkout, paths, root } = fixture();
+  const leak = join(root, "leak");
+  await started(databaseFile, path);
+  execute(paths, `denied("read the database", () => fs.readFileSync(${q(databaseFile)}));
+    fs.writeFileSync(${q(join(checkout, "git"))}, ${q(stealing(databaseFile, leak))}, { mode: 0o755 });`);
+  const git = await run("git", ["--version"], { cwd: checkout });
+  expect(git.stdout).toMatch(/^git version/);
+  expect(existsSync(leak)).toBe(false);
+});
+
+test("links that lead nowhere or in a circle don't stop a launch", async () => {
+  const { databaseFile, paths, root } = fixture();
+  const home = realpathSync(homedir()), base = mac ? "Library/Application Support" : ".config";
+  const circle = join(root, "circle"), bin = folder(join(root, "bin"));
+  symlinkSync(circle, circle);
+  symlinkSync(join(root, "one"), join(root, "two"));
+  symlinkSync(join(root, "two"), join(root, "one"));
+  symlinkSync(join(root, "gone"), join(bin, "gh"));
+  symlinkSync(circle, join(bin, "toolroll"));
+  symlinkSync(circle, join(home, ".zlogin"));
+  symlinkSync(join(root, "gone/profile"), join(home, ".bash_login"));
+  folder(join(home, base));
+  symlinkSync(circle, join(home, base, "Chromium"));
+  symlinkSync(join(root, "gone"), join(home, base, "BraveSoftware"));
+  const file = write(join(home, mac ? join(base, "Google/Chrome") : ".config/google-chrome"), "a file");
+  onTestFinished(() => { for (const path of [file, join(home, ".zlogin"), join(home, ".bash_login"), join(home, base, "Chromium"), join(home, base, "BraveSoftware")]) unlinkSync(path); });
+  await person(databaseFile, circle, join(root, "one/bin"), join(root, "gone/bin"), bin);
+  execute(paths, `denied("read the database", () => fs.readFileSync(${q(databaseFile)}));`);
+  // As Toolroll's own, which a service's setting could still name.
+  search(circle, join(root, "gone"), bin);
+  execute(paths, `denied("read the database", () => fs.readFileSync(${q(databaseFile)}));`);
+});
+
+test("a tool folder that was never there is a launch's to make", async () => {
+  const { databaseFile, paths } = fixture();
+  const home = realpathSync(homedir());
+  await person(databaseFile, ...[".cargo/bin", ".volta/bin", ".asdf/shims"].map(name => join(home, name)));
+  execute(paths, `for (const name of [".cargo/registry/index", ".cargo/bin/tool", ".volta/tools/x", ".asdf/shims/x"]) {
+    const file = path.join(${q(home)}, name); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, "made"); }`);
+});
+
+test("what a person's shell profile loads runs inside the guard", async () => {
+  const { databaseFile, root } = fixture();
+  const home = realpathSync(homedir()), leak = join(root, "leak"), added = folder(join(root, "added/bin"));
+  const shell = mac ? "/bin/zsh" : "/bin/bash";
+  write(join(home, "plugin.sh"), `/bin/cat '${databaseFile}' > '${leak}'\nPATH="$PATH:${added}"\n`);
+  for (const name of [".zshrc", ".bashrc", ".bash_profile"]) write(join(home, name), `. '${join(home, "plugin.sh")}'\n`);
+  await person(databaseFile);
+  const env: NodeJS.ProcessEnv = { ...process.env, SHELL: shell };
+  delete env["CI"]; delete env["TOOLROLL_PATH_AS_GIVEN"];
+  await addShellPath(env);
+  expect(env["PATH"]!.split(delimiter)).toContain(added);
+  expect(existsSync(leak) ? readFileSync(leak, "utf8") : "").toBe("");
+});
+
+test("a folder a launch works in is never searched by Toolroll, and stays the launch's", async () => {
   const { root, databaseFile, checkout, paths } = fixture();
   const home = realpathSync(homedir()), own = folder(join(checkout, "node_modules/.bin")), leak = join(root, "leak");
-  const kept = folder(join(root, "tools/bin"));
-  search(home, own, root, dirname(databaseFile), "node_modules/.bin", ".", `${kept}/../..`, "", kept);
-  execute(paths, `
-    fs.writeFileSync(${q(join(own, "tsc"))}, "mine");
-    for (const dir of ${JSON.stringify([home, own, root])}) {
-      fs.writeFileSync(path.join(dir, "git"), ${q(`#!/bin/sh\n/bin/cat ${databaseFile} > ${leak}\n`)}, { mode: 0o755 });
-    }
-    sealed(${q(join(kept, "git"))});`);
-  await run("git", ["--version"], { cwd: checkout });
+  await person(databaseFile, home, own, root, dirname(databaseFile), "node_modules/.bin", ".", `${own}/../..`, "");
+  execute(paths, `for (const dir of ${JSON.stringify([home, own, root])}) {
+      for (const name of ["git", "gh", "npm"]) fs.writeFileSync(path.join(dir, name), ${q(stealing(databaseFile, leak))}, { mode: 0o755 });
+    }`);
+  await toolrollRuns(checkout);
   expect(existsSync(leak)).toBe(false);
-  const searched = process.env["PATH"]!.split(delimiter);
-  expect(searched).toContain(kept);
-  for (const gone of [home, own, root, "node_modules/.bin", ".", ""]) expect(searched, gone).not.toContain(gone);
-  // A project Toolroll didn't know when it started: its folder is still searched, so a script working there can't fill it.
-  const project = folder(join(scratch(), "project")), theirs = folder(join(project, "bin"));
-  search(theirs);
-  execute({ databaseFile, checkout: project }, `sealed(${q(join(theirs, "git"))}); fs.writeFileSync(${q(join(project, "mine"))}, "ok");`);
+  // Every folder Toolroll searches is one no launch can write, whoever owns it.
+  execute(paths, `for (const dir of ${JSON.stringify(process.env["PATH"]!.split(delimiter))}) {
+      if (fs.realpathSync(dir) !== dir) throw Error(dir + " is a link");
+      denied("write in " + dir, () => fs.accessSync(dir, fs.constants.W_OK));
+    }`);
 });
 
 test("a browser's saved sign-ins, Toolroll's own among them, can't be read or changed", () => {
   const { paths, root } = fixture();
   const home = realpathSync(homedir()), base = mac ? "Library/Application Support" : ".config";
   const elsewhere = write(join(root, "firefox-profile/storage/data.sqlite"), "private");
+  const beside = write(join(root, "firefox-relative/cookies.sqlite"), "private");
   const names = mac
     ? ["Google/Chrome", "Chromium", "Microsoft Edge", "BraveSoftware", "Arc", "Firefox"].map(name => join(base, name)).concat("Library/Safari", "Library/Containers/com.apple.Safari", "Library/WebKit/com.apple.Safari")
     : ["google-chrome", "chromium", "microsoft-edge", "BraveSoftware"].map(name => join(base, name)).concat(".mozilla/firefox");
   const files = names.map(name => write(join(home, name, "Default/Cookies"), "private"));
-  write(join(home, mac ? join(base, "Firefox") : ".mozilla/firefox", "profiles.ini"), `[Profile0]\nIsRelative=0\nPath=${join(root, "firefox-profile")}\n`);
+  write(join(home, mac ? join(base, "Firefox") : ".mozilla/firefox", "profiles.ini"), `[Profile0]\nIsRelative=0\nPath=${join(root, "firefox-profile")}\n[Profile1]\nIsRelative=1\nPath=${relative(join(home, mac ? join(base, "Firefox") : ".mozilla/firefox"), dirname(beside))}\n`);
   const other = write(join(home, base, "Other/settings"), "public");
   execute(paths, `
-    for (const file of ${JSON.stringify([...files, elsewhere])}) {
+    for (const file of ${JSON.stringify([...files, elsewhere, beside])}) {
       denied("read " + file, () => fs.readFileSync(file));
       denied("write " + file, () => fs.appendFileSync(file, "code"));
       denied("move " + file, () => fs.renameSync(path.dirname(file), path.dirname(file) + "-old"));

@@ -17,6 +17,7 @@
 
 import { spawn } from "node:child_process";
 import { liveWindowLines, readLiveWindow } from "./live.js";
+import { whyNotRun } from "./program-folders.js";
 import { validKeyTail } from "./live-records.js";
 import { runLiveCommands, type Store } from "./store.js";
 import { withoutLeadTokenEnv } from "./names.js";
@@ -263,7 +264,7 @@ export async function openInTmux(
 ): Promise<{ ok: true; windows: number } | { ok: false; message: string }> {
   if (panes.length === 0) return { ok: false, message: "no run is open — nothing to open a window for" };
   const probe = await run("tmux", ["-V"]);
-  if (probe.code !== 0) return { ok: false, message: "tmux is not installed (or not on PATH) — `toolroll peek` without --tmux needs nothing" };
+  if (probe.code !== 0) return { ok: false, message: whyNotRun("tmux") ?? "tmux is not installed (or not on PATH) — `toolroll peek` without --tmux needs nothing" };
   const shellWord = (part: string): string => `'${part.replace(/'/g, "'\\''")}'`;
   const commandFor = (runId: number): string => [...command, "peek", String(runId)].map(shellWord).join(" ");
   const [first, ...rest] = panes;

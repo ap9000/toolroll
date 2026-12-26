@@ -729,7 +729,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   const codexServers = async (repo: string): Promise<unknown[] | null> => {
     try {
       const listed = await (options.codexToolList ?? (async (cwd: string) => {
-        const result = await execRun("codex", ["mcp", "list", "--json"], { cwd, timeoutMs: 10_000, omitEnv: ALL_CREDENTIAL_ENV });
+        const result = await execRun("codex", ["mcp", "list", "--json"], { cwd, timeoutMs: 10_000, omitEnv: ALL_CREDENTIAL_ENV, own: {} });
         return result.code === 0 ? result.stdout : null;
       }))(repo);
       const parsed = listed === null ? null : JSON.parse(listed) as unknown;

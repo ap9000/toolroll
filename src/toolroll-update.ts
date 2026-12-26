@@ -23,6 +23,7 @@
  * failure is a ledger entry.
  */
 import { headlines, parseChangelog } from "./whats-new.js";
+import { personPath } from "./program-folders.js";
 import { inReadOnlyRequest } from "./read-only-request.js";
 import { installMethod } from "./install-method.js";
 import { createHash, randomUUID, verify as signatureValid, X509Certificate } from "node:crypto";
@@ -2016,7 +2017,7 @@ export function driftFact(service: { version: string | null; dist: string }, cli
 }
 /** The `toolroll` command on PATH: the runtime its bin.js sits in and that runtime's version, or null when it is not a
  * linked Toolroll runtime. For the console, which runs as the service and so asks where the command points. */
-export function commandRuntime(path = process.env["PATH"] ?? ""): { dist: string; version: string | null } | null {
+export function commandRuntime(path = personPath()): { dist: string; version: string | null } | null {
   for (const dir of path.split(":").filter(one => isAbsolute(one))) {
     const candidate = join(dir, NAME);
     if (!existsSync(candidate)) continue;
@@ -2167,7 +2168,7 @@ export function machineSystem(home = homedir(), env: Record<string, string | und
     },
     commands: () => {
       const found = new Set<string>();
-      for (const dir of (env["PATH"] ?? "").split(":").filter(Boolean)) {
+      for (const dir of personPath(env).split(":").filter(Boolean)) {
         for (const name of [NAME, "standing-orders"]) {
           const path = join(dir, name);
           try { lstatSync(path); found.add(path); } catch { /* not here */ }

@@ -52,10 +52,10 @@
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
-import { homedir } from "node:os";
-import { basename, delimiter, dirname, isAbsolute, join, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnHoldingLink } from "./engine-handoff.js";
+import { locateProgram, sound } from "./program-folders.js";
 import { withoutLeadTokenEnv } from "./names.js";
 import { platformAcl, trustedBinary, trustedFolders } from "./trusted-path.js";
 export { aclVerdictOf, trustedBinary } from "./trusted-path.js";
@@ -272,13 +272,12 @@ export type TuiEnsureInput = TuiChoiceInput & {
 };
 
 async function defaultRebuildCheckoutTui(tuiDir: string, env: NodeJS.ProcessEnv): Promise<TuiRebuildResult> {
-  const existingPath = env["PATH"] ?? "";
-  const seen = new Set(existingPath.split(delimiter).filter(Boolean));
-  const extras = ["/opt/homebrew/opt/rustup/bin", join(homedir(), ".cargo", "bin")].filter(dir => !seen.has(dir));
-  const pathValue = [existingPath, ...extras].filter(Boolean).join(delimiter);
-  const child = spawn("cargo", ["build", "--release", "--locked", "-p", "toolroll-tui"], {
+  // rustup starts whatever its own folder names, which a build can change.
+  const cargo = locateProgram("cargo", process.env["PATH"] ?? "");
+  if (cargo === null || !sound(cargo)) return { ok: false, why: "run `cargo build --release --locked -p toolroll-tui` in its `tui` folder, then start Toolroll again" };
+  const child = spawn(cargo, ["build", "--release", "--locked", "-p", "toolroll-tui"], {
     cwd: tuiDir,
-    env: withoutLeadTokenEnv({ ...env, PATH: pathValue }),
+    env: withoutLeadTokenEnv(env),
     stdio: ["ignore", "ignore", "pipe"],
   });
   let stderr = "";

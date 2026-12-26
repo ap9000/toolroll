@@ -11,7 +11,7 @@ import type { Billing } from "./spend.js";
  * null when it says neither (not signed in, or it didn't answer). */
 export async function codexLoginBilling(binary: string, omitEnv: readonly string[], env?: Record<string, string | undefined>, cwd?: string): Promise<Billing | null> {
   try {
-    const status = await runCommand(binary, ["login", "status"], { timeoutMs: 15_000, omitEnv, processGroup: true, ...(cwd === undefined ? {} : { cwd }),
+    const status = await runCommand(binary, ["login", "status"], { timeoutMs: 15_000, omitEnv, processGroup: true, own: { folder: env?.["CODEX_HOME"] }, ...(cwd === undefined ? {} : { cwd }),
       ...(env === undefined ? {} : { envAllowlist: [], env: Object.fromEntries(Object.entries(env).filter((one): one is [string, string] => one[1] !== undefined)) }) });
     const said = `${status.stdout}\n${status.stderr}`;
     // Strict: the status line itself, at the start of a line. A line naming both is never read as a plan.
@@ -33,7 +33,7 @@ export const PLAN_LOGIN_PROVABLE: ReadonlySet<string> = new Set(["claude", "code
  */
 export async function claudeLoginBilling(binary: string, omitEnv: readonly string[], env: Record<string, string | undefined>, cwd?: string): Promise<Billing | null> {
   try {
-    const status = await runCommand(binary, ["auth", "status", "--json"], { timeoutMs: 15_000, omitEnv, processGroup: true, ...(cwd === undefined ? {} : { cwd }),
+    const status = await runCommand(binary, ["auth", "status", "--json"], { timeoutMs: 15_000, omitEnv, processGroup: true, own: {}, ...(cwd === undefined ? {} : { cwd }),
       envAllowlist: [], env: Object.fromEntries(Object.entries(env).filter((one): one is [string, string] => one[1] !== undefined)) });
     if (status.code !== 0) return null;
     const read: unknown = JSON.parse(status.stdout);

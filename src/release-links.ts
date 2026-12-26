@@ -11,6 +11,7 @@
 import { randomUUID } from "node:crypto";
 import { lstatSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
+import { personPath } from "./program-folders.js";
 
 const CLI_NAMES = Object.freeze(["toolroll", "standing-orders"] as const);
 
@@ -18,7 +19,7 @@ const CLI_NAMES = Object.freeze(["toolroll", "standing-orders"] as const);
 export type CliLink = { name: string; path: string; before: string | null; foreign?: true };
 
 /** Where each name is on PATH. A missing name is made beside the other one; none on PATH at all is an empty list. */
-export function findCliLinks(path = process.env["PATH"] ?? "", names: readonly string[] = CLI_NAMES): CliLink[] {
+export function findCliLinks(path = personPath(), names: readonly string[] = CLI_NAMES): CliLink[] {
   const found = names.map((name): { name: string; path: string | null; before: string | null; foreign?: true } => {
     for (const dir of path.split(delimiter).filter(Boolean)) {
       const at = join(dir, name);

@@ -93,19 +93,27 @@ Toolroll's own files:
 | **Profiles of Chrome, Chromium, Edge, Brave, Arc, Firefox and Safari** | No | No |
 | **Its own checkout** | Yes | Yes |
 | **Shell startup files, login items, agent settings, the project's Git settings and hooks** | Yes | No |
-| **Folders your programs run from**: those on Toolroll's PATH, Homebrew, Node, pnpm | Yes | No |
+| **Programs Toolroll runs itself**: Homebrew, the Node running Toolroll, `~/.local/bin` | Yes | No |
 | **The rest of your home folder and other projects** | Yes | Yes |
 | **The internet and local services** | Yes | Yes |
 
 **Global installs don't work inside a build**, as before: `npm install -g`,
 `brew install` and anything else that writes into those folders is refused.
-Toolroll runs `git`, `gh`, `ps` and other programs itself, with access to its
-database, so a build must not be able to put its own in their place.
 Installing into the project works: `npm ci`, a Python virtual environment, a
-Cargo build. Toolroll itself never looks for a program in your home folder, a
-folder that holds a project, or a project's own folder, such as
-`node_modules/.bin`. If your PATH lists one, Toolroll and the agents it starts
-leave it out.
+Cargo build.
+
+**Toolroll finds its own programs in a short list of folders**, whatever your
+PATH says: the system's, Homebrew's and those of the Node that runs it. It runs
+`git`, `gh`, `ps` and others outside the guard, with access to its database, so
+a build must not be able to put its own in their place. Agents and builds run
+inside the guard with your whole PATH, so they find every tool you have.
+
+- An agent installed anywhere else (Volta, asdf, mise, a second Node) works.
+  Toolroll starts it inside the guard even to ask for its version or sign-in.
+  Its sign-in window then prints the address to open instead of opening your
+  browser.
+- `gh`, `tmux`, `op` and `tailscale` have to come from Homebrew or your
+  system's package manager. Toolroll says so when it finds one elsewhere.
 
 **Browser profiles are shut** because one that is signed in to Toolroll can act
 as you there. A build can still start a browser with a profile of its own.

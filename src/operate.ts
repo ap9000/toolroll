@@ -5590,7 +5590,7 @@ async function providersCommand(
     const runnerName = text(flags, "runner");
     const runnerToken = text(flags, "token");
     if (runnerName === undefined || runnerToken === undefined) return fail(write, json, "providers", "usage", "`toolroll providers --report --runner <name> --token <t>` records readiness under that runner", EXIT.usage);
-    const observed = await observeProviderReadiness((file, args, options) => probe(file, args, { timeoutMs: options?.timeoutMs ?? 5_000, ...(options?.omitEnv === undefined ? {} : { omitEnv: options.omitEnv }) }), process.env, PROVIDER_IDS, provider => store.acpAttestationFor(provider, runnerName));
+    const observed = await observeProviderReadiness((file, args, options) => probe(file, args, { own: {}, timeoutMs: options?.timeoutMs ?? 5_000, ...(options?.omitEnv === undefined ? {} : { omitEnv: options.omitEnv }) }), process.env, PROVIDER_IDS, provider => store.acpAttestationFor(provider, runnerName));
     const reported = reportProviderReadinessAuthed(store, { name: runnerName, token: runnerToken, observations: observed }, context.clock());
     if (!reported.ok) return fail(write, json, "providers", reported.reason, describeAuth(reported.reason, runnerName), EXIT.refused);
     recorded = observed;
@@ -10887,6 +10887,7 @@ async function outboxCommand(
     for (const one of pending) {
       if (!notificationClaimHeld(store, one, owner, clock())) { failed++; continue; }
       const sent = await run("sh", ["-lc", command], {
+        own: { always: true },
         timeoutMs: 30_000,
         env: notificationCommandEnv(one),
       });
@@ -16411,7 +16412,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         if (observing || stopping) return;
         observing = true;
         void observeProviderReadiness(
-          (file, args, options) => run(file, args, { timeoutMs: options?.timeoutMs ?? 5_000, ...(options?.omitEnv === undefined ? {} : { omitEnv: options.omitEnv }) }),
+          (file, args, options) => run(file, args, { own: {}, timeoutMs: options?.timeoutMs ?? 5_000, ...(options?.omitEnv === undefined ? {} : { omitEnv: options.omitEnv }) }),
           process.env,
           PROVIDER_IDS,
           provider => stopping ? null : store.acpAttestationFor(provider, runnerName),

@@ -21,6 +21,7 @@
  * of its own (oauth-run-token.ts).
  */
 import { launchStorage, storageRefusalOf, type ProtectedStorage } from "./protected-storage.js";
+import { personEnv } from "./program-folders.js";
 import { inReadOnlyRequest } from "./read-only-request.js";
 import { toolRefusal } from "./policy.js";
 import { createHash } from "node:crypto";
@@ -665,7 +666,7 @@ function exchangeStdio(spec: ToolSpec, values: Record<string, string>, timeoutMs
       const launch = confined(spec.command!, spec.args, { ...fence, temp: childEnv["TMPDIR"] });
       // A fenced server gets no chat or vault variable (protected-storage.ts) but the tool's own secrets, set by name;
       // no server ever receives a lead-token variable.
-      child = spawn(launch.file, launch.args, { env: { ...childEnv, ...launch.env }, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
+      child = spawn(launch.file, launch.args, { env: { ...(fence === null ? childEnv : personEnv(childEnv)), ...launch.env }, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
     } catch (error) {
       if (error instanceof ContainmentRefusal) { resolve({ ok: false, problem: error.message }); return; }
       resolve({ ok: false, problem: `It could not start: ${error instanceof Error ? error.message : "unknown error"}.` });

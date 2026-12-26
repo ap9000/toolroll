@@ -7,6 +7,8 @@
  * spend pins and "new model" notices read one saved snapshot.
  */
 import { isAcpProvider, type AcpProviderId } from "./acp-agents.js";
+import { ownCommand } from "./toolroll-guard.js";
+import { personEnv, personPath, sound } from "./program-folders.js";
 import { runnerPathOf } from "./acp-inspect.js";
 import { piBuildModels } from "./pi-build.js";
 import { execFile } from "node:child_process";
@@ -35,7 +37,7 @@ export type RuntimeState = {
   updateCommand: string[] | null; problem: string | null; checkedAt: string; updatedAt: string | null; updatedBy: string | null;
   behind: boolean;
 };
-export type VersionRunner = (command: string, args: string[], options: { timeoutMs: number; env?: NodeJS.ProcessEnv; signal?: AbortSignal }) => Promise<{ code: number; stdout: string; stderr: string }>;
+export type VersionRunner = (command: string, args: string[], options: { timeoutMs: number; env?: NodeJS.ProcessEnv; signal?: AbortSignal; personal?: boolean }) => Promise<{ code: number; stdout: string; stderr: string }>;
 /** `signal`: a stopping watch ends the check at once (its probes and fetches are cancelled, nothing is recorded as checked). */
 export type CatalogSeams = { fetcher?: typeof fetch; runner?: VersionRunner; home?: string; path?: string; signal?: AbortSignal };
 
@@ -312,7 +314,8 @@ function withStop(seams: CatalogSeams): CatalogSeams {
 }
 
 const defaultRunner: VersionRunner = (command, args, options) => new Promise(resolve => {
-  execFile(command, args, { timeout: options.timeoutMs, maxBuffer: 1_000_000, env: withoutLeadTokenEnv(options.env ?? process.env), ...(options.signal === undefined ? {} : { signal: options.signal }) }, (error, stdout, stderr) => {
+  const launch = ownCommand(command, args, { always: options.personal === true });
+  execFile(launch.file, launch.args, { timeout: options.timeoutMs, maxBuffer: 1_000_000, env: { ...personEnv(withoutLeadTokenEnv(options.env ?? process.env)), ...launch.env }, ...(options.signal === undefined ? {} : { signal: options.signal }) }, (error, stdout, stderr) => {
     const code = error === null ? 0 : typeof (error as NodeJS.ErrnoException & { code?: unknown }).code === "number" ? Number((error as { code: number }).code) : 1;
     resolve({ code, stdout: String(stdout), stderr: String(stderr) });
   });
@@ -363,7 +366,7 @@ export function runtimeStates(store: Store): RuntimeState[] {
 }
 
 async function checkRuntimes(store: Store, now: Date, seams: CatalogSeams = {}): Promise<RuntimeState[]> {
-  const runner = seams.runner ?? defaultRunner, fetcher = seams.fetcher ?? fetch, path = seams.path ?? process.env["PATH"] ?? "";
+  const runner = seams.runner ?? defaultRunner, fetcher = seams.fetcher ?? fetch, path = seams.path ?? personPath();
   for (const tool of Object.keys(RUNTIME_TOOLS) as RuntimeTool[]) {
     if (seams.signal?.aborted === true) break;
     const spec = RUNTIME_TOOLS[tool];
@@ -397,7 +400,9 @@ export async function updateRuntime(store: Store, tool: RuntimeTool, by: string,
   const [command, ...args] = state.updateCommand;
   const env = withoutLeadTokenEnv({ ...process.env });
   delete env["NODE_OPTIONS"];
-  const ran = await runner(command!, args, { timeoutMs: 300_000, env });
+  // One a build could write is updated from inside the guard, by the person's own npm.
+  const program = onPath(RUNTIME_TOOLS[tool].command, seams.path ?? personPath());
+  const ran = await runner(command!, args, { timeoutMs: 300_000, env, ...(program === null || sound(program) ? {} : { personal: true }) });
   const after = (await checkRuntimes(store, now, seams)).find(one => one.tool === tool);
   if (ran.code !== 0) return { ok: false, message: `${state.name} did not update. ${(ran.stderr || ran.stdout).trim().split("\n").at(-1)?.slice(0, 200) ?? ""}`.trim() };
   store.handle.prepare("UPDATE runtime_check SET updated_at = ?, updated_by = ? WHERE tool = ?").run(now.toISOString(), by, tool);

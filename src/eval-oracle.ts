@@ -26,6 +26,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkLaunchRoot, runFolders } from "./agent-fence.js";
+import { programEnv } from "./program-folders.js";
 import { GUARD_REFUSAL } from "./toolroll-guard.js";
 import { OVERFLOW_CODE, run } from "./exec.js";
 import { readNoFollow } from "./eval-gate.js";
@@ -68,7 +69,7 @@ const fencedGradeRunner: GradeRunner = async ({ databaseFile, cwd, stdin, timeou
   const result = await run(process.execPath, ["probe.mjs"], {
     cwd, stdin, timeoutMs, maxBuffer: ORACLE_OUTPUT_BYTES, processGroup: true,
     envAllowlist: ["PATH"], env: { HOME: cwd, TMPDIR: cwd },
-    guard: { databaseFile, alone: true, runFolders: runFolders(cwd), hidden: deny }, confinement: "required",
+    guard: { databaseFile, alone: true, ownPrograms: true, runFolders: runFolders(cwd), hidden: deny }, confinement: "required",
   });
   if (result.code === 126 && result.stderr.includes(GUARD_REFUSAL)) throw Error(GUARD_REFUSAL);
   return result;
@@ -159,7 +160,7 @@ function oracleEntry(): { file: string; args: string[] } {
 export async function runOracle(input: { databaseFile?: string | null; caseDir: string; inputDir: string; timeoutMs: number; deny?: readonly string[] }, entry: { file: string; args: string[] } = oracleEntry()): Promise<OracleVerdict> {
   // The trusted oracle needs the same guard roots as the worker. Only the
   // probe receives the private grading folder as HOME and TMPDIR.
-  const env = { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: process.env["HOME"] ?? "/", TMPDIR: tmpdir(),
+  const env = { ...programEnv(), PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: process.env["HOME"] ?? "/", TMPDIR: tmpdir(),
     XDG_CONFIG_HOME: process.env["XDG_CONFIG_HOME"], XDG_CACHE_HOME: process.env["XDG_CACHE_HOME"] };
   const child = spawn(entry.file, entry.args, { stdio: ["pipe", "pipe", "ignore"], env, detached: true });
   let stdout = "";

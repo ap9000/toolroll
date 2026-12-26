@@ -1,4 +1,5 @@
 import { APPROVE_AGAIN, promisedLimit } from "./launch-access.js";
+import { personEnv } from "./program-folders.js";
 import { logEvent } from "./computer-use/retention.js";
 /**
  * The invocation gateway: the only door to any provider binary (§5).
@@ -1356,7 +1357,7 @@ export async function invokeAgent(
       const secretEnvList: string[] = [];
       // Exactly the environment this agent would get without a host (the worker's, narrowed as exec resolves it), so the
       // host needs none of the worker's own: its credentials ride the host's spawn environment, never spec.json.
-      for (const [k, v] of Object.entries(resolveChildEnv(launchOptions) ?? childEnv)) {
+      for (const [k, v] of Object.entries(personEnv(resolveChildEnv(launchOptions) ?? childEnv))) {
         if (v === undefined) continue;
         if (secretNames.has(k) || isCredentialEnvName(k)) {
           hostSecrets[k] = v;

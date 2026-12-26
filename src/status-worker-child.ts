@@ -5,7 +5,7 @@ import { resolveExecutable } from "./attest.js";
 import { signInFacts } from "./provider-connection.js";
 import type { StatusAnswer, StatusJob } from "./status-executor.js";
 import type { SetupJob } from "./agent-pty.js";
-import { prepareCommand, excludedFolders, statusBinaryDiagnosis, statusProbe } from "./status-probe.js";
+import { ownStart, prepareCommand, excludedFolders, statusBinaryDiagnosis, statusProbe } from "./status-probe.js";
 import { openStoreReadOnly, type Store } from "./store.js";
 import { boundedAcl } from "./trusted-path.js";
 
@@ -50,7 +50,8 @@ async function run(job: StatusJob | SetupJob): Promise<StatusAnswer | null | voi
       if (!launch.ok) return refused(launch.missing ? `\`${binary}\` isn't installed on this computer.` : `Toolroll won't run \`${binary}\`: ${launch.why}.`);
       const found = launch.confirm();
       if (!found || !await unchanged(untrusted)) return refused(changed);
-      const command = { file: found.file, args: [...found.args, ...job.args], env: { ...found.env, TERM: "xterm-256color", COLORTERM: "truecolor" } };
+      const start = ownStart(found, job.args, { cwd: job.pane.cwd, terminal: true });
+      const command = { ...start, env: { ...start.env, TERM: "xterm-256color", COLORTERM: "truecolor" } };
       return await runAgentPty(job, command, () => admit(job, store));
     }
     const { provider } = job;

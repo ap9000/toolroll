@@ -7,6 +7,7 @@
  * stops. Sessions are in memory; the worktree and its branch outlive them.
  */
 import { quarantined } from "./checkout-hold.js";
+import { personEnv } from "./program-folders.js";
 import { copyMarksArgs, copyMayHideWork, reflogCommits } from "./copy-deletion.js";
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
@@ -673,7 +674,9 @@ export class TerminalHost {
     // A take-over's shell starts from a short list of the person's own settings, not the console's whole environment;
     // an interactive agent take-over keeps coding auth variables while scrubbing PATH to trusted folders.
     const roots = [this.options.worktreeRoot, ...(this.options.buildWritable?.() ?? []), ...this.moreBuildWritable.flatMap(more => more())];
-    const baseEnv = from === null && !ticket ? this.env() : program === "shell" ? takeOverEnvironment(this.env(), roots) : takeOverAgentEnvironment(this.env(), roots);
+    // It runs inside the guard, with every tool the person has.
+    const theirs = personEnv(this.env());
+    const baseEnv = from === null && !ticket ? theirs : program === "shell" ? takeOverEnvironment(theirs, roots) : takeOverAgentEnvironment(theirs, roots);
     const env = { ...baseEnv, TERM: "xterm-256color", COLORTERM: "truecolor" };
     const command = this.options.programs?.[program] ?? defaultProgram(program, env, from?.prompt);
     if (command === null) {

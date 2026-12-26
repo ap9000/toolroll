@@ -1,4 +1,5 @@
 import { APPROVE_AGAIN, promisedLimit } from "./launch-access.js";
+import { personEnv } from "./program-folders.js";
 import { evalHidden } from "./eval-gate.js";
 import { INSTANCE_DIR } from "./console-instance.js";
 import { ACP_AGENTS, ACP_PROVIDER_IDS, PI_AGENT } from "./acp-agents.js";
@@ -761,7 +762,8 @@ export function removeCheckoutBuildCache(repo: string, worktree: string, home: s
  * time zone and who is signed in to this computer): never a token, key or provider variable. */
 export const PLAIN_AGENT_ENV: readonly string[] = ["PATH", "LANG", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "TERM", "TZ", "USER", "LOGNAME", "SHELL", "COLORTERM"];
 export function plainAgentEnv(base: Readonly<Record<string, string | undefined>>): Record<string, string> {
-  return Object.fromEntries(PLAIN_AGENT_ENV.flatMap(name => base[name] === undefined ? [] : [[name, base[name]!]]));
+  const env = personEnv(base);
+  return Object.fromEntries(PLAIN_AGENT_ENV.flatMap(name => env[name] === undefined ? [] : [[name, env[name]!]]));
 }
 
 /** The environment that points a build's package managers at its project's cache folder, not the user's own. */

@@ -14,6 +14,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
 import { sleep } from "./sleep.js";
+import { personPath } from "./program-folders.js";
 import { withoutLeadTokenEnv } from "./names.js";
 import { callLabel, readOnlyCall, retryCall, retryingExec, writeWithRecheck, type ExecResult, type RetryOptions } from "./release-net.js";
 // Loaded on first use, like the store: a static import prints Node's SQLite warning before the CLI can quiet it.
@@ -99,7 +100,7 @@ export function serviceRuntimes(agents = join(homedir(), "Library", "LaunchAgent
 }
 
 /** The runtime each CLI name resolves to on PATH: the `dist` folder its `bin.js` sits in, or null when not linked there. */
-export function cliRuntimes(path = process.env["PATH"] ?? "", names = ["toolroll", "standing-orders"]): Installed["clis"] {
+export function cliRuntimes(path = personPath(), names = ["toolroll", "standing-orders"]): Installed["clis"] {
   return names.map(name => {
     for (const dir of path.split(delimiter).filter(Boolean)) {
       const candidate = join(dir, name);

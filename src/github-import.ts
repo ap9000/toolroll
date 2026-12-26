@@ -13,8 +13,10 @@
  */
 import { execFile } from "node:child_process";
 import { realpathSync } from "node:fs";
+import { delimiter } from "node:path";
 import { fileTaskProposal } from "./proposal.js";
 import { withoutLeadTokenEnv } from "./names.js";
+import { ownFolders } from "./program-folders.js";
 import { releaseTools } from "./release-git.js";
 import type { Store } from "./store.js";
 import { ISSUE_IMPORT_FILED_VIA, ISSUE_IMPORT_VERIFIED } from "./task-source.js";
@@ -52,9 +54,9 @@ export function importEnv(base: Readonly<NodeJS.ProcessEnv> = process.env): Node
   return { ...Object.fromEntries(kept), PATH: "/usr/bin:/bin", GH_HOST: "github.com", GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" };
 }
 
-/** gh from the system's own folders, as its real file: PATH is never asked, so a planted `gh` is never run. */
+/** gh from Toolroll's own folders, as its real file: PATH is never asked, so a planted `gh` is never run. */
 export function pinnedGh(): string {
-  const found = releaseTools("").gh;
+  const found = releaseTools(ownFolders().join(delimiter)).gh;
   try { return realpathSync(found); } catch { return found; }
 }
 

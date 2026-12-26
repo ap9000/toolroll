@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { resolveExecutable } from "./attest.js";
+import { ownCommand } from "./toolroll-guard.js";
 import { runnerPathOf } from "./acp-inspect.js";
 import { codingEnvironment } from "./agent-thread/providers.js";
 import { readCodexLimits } from "./codex-limits.js";
@@ -192,7 +193,8 @@ function readAgyCommand(bin: string, args: string[], timeoutMs = 12_000): Promis
   return new Promise(resolve => {
     let child;
     try {
-      child = spawn(bin, args, { cwd: tmpdir(), env: codingEnvironment(), shell: false, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+      const launch = ownCommand(bin, args);
+      child = spawn(launch.file, launch.args, { cwd: tmpdir(), env: { ...codingEnvironment(), ...launch.env }, shell: false, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
     } catch {
       resolve({ code: null, out: "", note: "Could not start agy" });
       return;

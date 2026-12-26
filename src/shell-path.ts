@@ -8,6 +8,7 @@ import { execFile } from "node:child_process";
 import { statSync, type Stats } from "node:fs";
 import { delimiter, isAbsolute } from "node:path";
 import { addKegFolders } from "./missing-tools.js";
+import { ownCommand } from "./toolroll-guard.js";
 
 const MARK = "__toolroll_path__";
 const isFolder = (path: string): boolean => { let at: Stats | undefined; try { at = statSync(path); } catch { return false; } return at.isDirectory(); };
@@ -22,7 +23,9 @@ export function withShellFolders(current: string, shell: string, exists: (path: 
 /** The login shell's own PATH, or null when it can't say within `timeoutMs`. Its profile's other output is ignored. */
 function shellPathOf(shell: string, env: NodeJS.ProcessEnv = process.env, timeoutMs = 8_000): Promise<string | null> {
   return new Promise(done => {
-    const child = execFile(shell, ["-ilc", `printf '%s%s%s' ${MARK} "$PATH" ${MARK}`], { timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 1 << 20,
+    // Their profile loads more than the guard holds, so it runs inside.
+    const asked = ownCommand(shell, ["-ilc", `printf '%s%s%s' ${MARK} "$PATH" ${MARK}`], { always: true });
+    const child = execFile(asked.file, asked.args, { timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 1 << 20,
       env: { ...env, TERM: "dumb", DISABLE_AUTO_UPDATE: "true" } }, (_error, stdout) => done(stdout.split(MARK)[1] ?? null));
     child.stdin?.end();
     child.unref();
