@@ -7,7 +7,6 @@ struct HomePlanReview {
     var card: ApprovalCard?
     var needsSetup: Bool { card?.problem == "Set a password to approve this." }
 
-    // A submitted nonce needs a fresh read even if the reply is lost. A blocked press leaves it intact.
     mutating func begin(_ shown: ApprovalCard, current: Bool, busy: Bool) -> String? {
         guard current, card == shown else { return "The plan changed. Review it again." }
         if needsSetup { return shown.problem }
