@@ -29,6 +29,7 @@ func allEngineAPIFixturesDecode() throws {
     let chat = try decoder.decode(DirectChatDetailResponse.self, from: engineFixture("direct-chat-detail"))
     #expect(chat.guardrails == nil)
     _ = try decoder.decode(DirectChatStepsResponse.self, from: engineFixture("direct-chat-steps"))
+    _ = try decoder.decode(DirectChatSecretChoicesResponse.self, from: engineFixture("direct-chat-secret-choices"))
     _ = try decoder.decode(DirectChatMutatedResponse.self, from: engineFixture("direct-chat-mutate-refused"))
     _ = try decoder.decode(DirectChatMutatedResponse.self, from: engineFixture("direct-chat-mutated"))
     _ = try decoder.decode(DirectChatShipPreview.self, from: engineFixture("direct-chat-ship-preview"))

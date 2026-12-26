@@ -93,7 +93,7 @@ export function domainMatchesOrigin(currentOrigin: string, itemDomains: readonly
 
 function defaultExecOp(opBin: string): (args: readonly string[], timeoutMs: number) => Promise<string> {
   return (args, timeoutMs) => new Promise((resolveRun, rejectRun) => {
-    execFile(opBin, [...args], { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, env: withoutLeadTokenEnv(process.env) }, (err, stdout, stderr) => {
+    execFile(opBin, [...args, "--cache=false"], { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, env: withoutLeadTokenEnv(process.env) }, (err, stdout, stderr) => {
       if (err) {
         const msg = stderr?.trim() || err.message || "1Password CLI failed";
         rejectRun(new Error(msg));

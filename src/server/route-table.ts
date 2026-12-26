@@ -241,6 +241,7 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   "direct-chat.step": "direct-chat-send",
   "direct-chat.turbo": "direct-chat-send",
   "direct-chat.send": "direct-chat-send",
+  "direct-chat.secret-choices": "direct-chat-send",
   "direct-chat.stop": "direct-chat-stop",
   "direct-chat.model": "direct-chat-manage",
   "direct-chat.delete": "direct-chat-manage",
@@ -952,6 +953,7 @@ get("tasks", "direct-chat.steps", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/ste
 post("tasks", "direct-chat.step", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/steps\\/[1-9][0-9]{0,14}$`, { ...DIRECT_CHAT, jsonBody: true, sample: `/engine/direct-chats/${"a".repeat(32)}/steps/1` });
 post("tasks", "direct-chat.turbo", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/turbo$`, { ...DIRECT_CHAT, jsonBody: true, scope: "step-up", sample: `/engine/direct-chats/${"a".repeat(32)}/turbo` });
 post("tasks", "direct-chat.send", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/messages$`, { ...DIRECT_CHAT, scope: "step-up", sample: `/engine/direct-chats/${"a".repeat(32)}/messages` });
+post("tasks", "direct-chat.secret-choices", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/secret-choices$`, { ...DIRECT_CHAT, scope: "step-up", sample: `/engine/direct-chats/${"a".repeat(32)}/secret-choices` });
 post("tasks", "direct-chat.stop", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/stop$`, { ...DIRECT_CHAT, sample: `/engine/direct-chats/${"a".repeat(32)}/stop` });
 post("tasks", "direct-chat.model", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/model$`, { ...DIRECT_CHAT, sample: `/engine/direct-chats/${"a".repeat(32)}/model` });
 post("tasks", "direct-chat.delete", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/delete$`, { ...DIRECT_CHAT, sample: `/engine/direct-chats/${"a".repeat(32)}/delete` });
@@ -1165,6 +1167,7 @@ for (const one of ["messaging", "permission-default", "quality-default", "notifi
 for (const one of ["provider-key", "telegram-token", "email", "google"]) {
   post("settings", `settings.${one}-send`, `/settings/${one}`, { callers: ["cookie"], scope: "step-up" });
 }
+post("settings", "settings.1password-send", "/settings/1password", { callers: ["cookie"], scope: "step-up", ...operator("An instance operator sets up 1Password.", "/settings/integrations") });
 post("pages", "projects.github-list", "/projects/github", { callers: ["cookie"], ...anyApprover("your login can watch — adding projects is an approver's act") });
 post("pages", "projects.select", "/projects/select", { project: "form-path", limited: "unscoped", viewer: true });
 post("pages", "projects.map-refresh", "^\\/projects\\/[^/]+\\/map\\/refresh$", { project: "form", sample: "/projects/payments-api/map/refresh", ...approver("An approver asks for a check of main.", "/projects") });
