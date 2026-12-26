@@ -733,7 +733,7 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
             {view.list.pages.first && <a href={view.list.pages.first}>First page</a>}{view.list.pages.first && view.list.pages.next && " · "}{view.list.pages.next && <a href={view.list.pages.next} rel="next">Next page</a>}
           </p>}
         </div>
-        <HomeComposer key={JSON.stringify([csrf, view.project])} view={view} user={workspace?.user ?? ""} />
+        <HomeComposer key={JSON.stringify([csrf, view.project])} view={view} user={workspace?.user ?? ""} phone={phone} />
       </div>
       {panel && !oneColumn && !drawer && <section className="so-tri-open so-work-panel" aria-label="Selected task" aria-live="polite" data-work-panel>{panel}</section>}
     </div>

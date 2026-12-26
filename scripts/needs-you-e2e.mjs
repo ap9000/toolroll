@@ -172,6 +172,8 @@ await w.check("Answer and approve the same Needs you cards on two devices", [], 
   assert.equal(new URL(phone.url()).searchParams.get("task"), id);
   assert.equal(await card(phone).getByLabel("Add a note").inputValue(), note);
   await shot(phone, "other-card");
+  const [textWidth, fieldWidth] = await composer(phone).evaluate(box => [box.clientWidth, box.closest(".k-composer-field").clientWidth]);
+  assert.ok(fieldWidth > 0 && textWidth >= fieldWidth * 0.8, `Wrapped Home draft uses ${textWidth}px of the ${fieldWidth}px field`);
   for (const on of screens) {
     // Leave both reads still while the other device answers.
     await on.goto(link + "&confirm=plan");
