@@ -6,7 +6,7 @@ import { createE2EWorld, HttpSession } from "./harness.js";
 const PASS = "e2e-pass-12345";
 const VIEWER_PASS = "viewer-pass-12345";
 
-describe("F1 & F2 — Web Console (SSR + React), Signal Accent & Zero-Amber UI", () => {
+describe("F1 & F2 — Web Console (SSR + React), System Accent & Zero-Amber UI", () => {
   const world = createE2EWorld();
   let baseUrl = "";
   let admin: HttpSession;
@@ -165,7 +165,7 @@ describe("F1 & F2 — Web Console (SSR + React), Signal Accent & Zero-Amber UI",
       const html = await res.text();
       expect(html).toContain('data-theme="system"');
       expect(html).not.toContain('data-theme="dark"');
-      expect(html).not.toMatch(/#ab6400|#ffca16|#fff4d5|--so-warning/i);
+      expect(html).not.toMatch(/#ab6400|#ffca16|#fff4d5|--tr-warning/i);
     });
 
     test("4. POST /settings/appearance saves the look to the account, clears the old cookies, and the next page shows it", async () => {
@@ -190,19 +190,19 @@ describe("F1 & F2 — Web Console (SSR + React), Signal Accent & Zero-Amber UI",
       const bundleRes = await admin.get(bundlePath!);
       expect(bundleRes.status).toBe(200);
       const bundleWithoutThemeVar = (await bundleRes.text())
-        .replace(/--color-warning(?:-soft)?:\s*var\(--so-warning(?:-soft)?\);?/g, "");
+        .replace(/--color-warning(?:-soft)?:\s*var\(--tr-warning(?:-soft)?\);?/g, "");
       expect(bundleWithoutThemeVar).not.toMatch(
-        /var\(--(?:so|color)-warning|\.(?:text|bg|border|ring|outline|fill|stroke|decoration|from|to|via)-warning\b|#ab6400|#ffca16|#fff4d5/i,
+        /var\(--(?:tr|color)-warning|\.(?:text|bg|border|ring|outline|fill|stroke|decoration|from|to|via)-warning\b|#ab6400|#ffca16|#fff4d5/i,
       );
       const baseRes = await admin.get(basePath!);
       expect(baseRes.status).toBe(200);
       const baseCss = await baseRes.text();
       // "Needs you" is ink, never amber (DESIGN.md).
-      expect(baseCss).toMatch(/--so-needs:\s*var\(--tr-text-primary\)/);
+      expect(baseCss).toMatch(/--tr-needs:\s*var\(--tr-text-primary\)/);
       const baseWithoutTokenDefs = baseCss
-        .replace(/--so-warning(?:-soft)?:\s*(?:#ab6400|#ffca16|#fff4d5|rgb\(255 202 22 \/ \.12\));?/gi, "");
+        .replace(/--tr-warning(?:-soft)?:\s*(?:#ab6400|#ffca16|#fff4d5|rgb\(255 202 22 \/ \.12\));?/gi, "");
       expect(baseWithoutTokenDefs).not.toMatch(
-        /var\(--so-warning|\b(?:text|bg|border|ring|outline|fill|stroke|decoration|from|to|via)-warning\b|#ab6400|#ffca16|#fff4d5/i,
+        /var\(--tr-warning|\b(?:text|bg|border|ring|outline|fill|stroke|decoration|from|to|via)-warning\b|#ab6400|#ffca16|#fff4d5/i,
       );
     });
   });

@@ -4,7 +4,7 @@
  * `src/server/chrome.ts`, backed by `WORKSPACE_STYLE` (`src/browser-shell.ts`) without
  * `console.css` or `shell()`.
  */
-import { paletteCSS } from "../design/palettes.js";
+import { paletteCSS, systemWindow } from "../design/palettes.js";
 import { WORKSPACE_STYLE } from "../browser-shell.js";
 import { attributes, html, joinHtml, scriptElement, styleElement, type Html, type HtmlValue } from "../html.js";
 import { kitSprite } from "./kit.js";
@@ -59,10 +59,10 @@ export function bareDocument(options: BareDocumentOptions): Html {
       html`<html lang="en"${themeAttribute()}><head><meta charset="utf-8">`,
       html`<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">`,
       ...(requestContext.getStore()?.theme
-        ? [html`<meta name="theme-color" content="${requestContext.getStore()?.theme === "dark" ? "#0b0b0b" : "#efefef"}">`]
+        ? [html`<meta name="theme-color" content="${requestContext.getStore()?.theme === "dark" ? systemWindow.dark : systemWindow.light}">`]
         : [
-            html`<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b0b0b">`,
-            html`<meta name="theme-color" media="(prefers-color-scheme: light)" content="#efefef">`,
+            html`<meta name="theme-color" media="(prefers-color-scheme: dark)" content="${systemWindow.dark}">`,
+            html`<meta name="theme-color" media="(prefers-color-scheme: light)" content="${systemWindow.light}">`,
           ]),
       html`<meta name="mobile-web-app-capable" content="yes">`,
       html`<meta name="apple-mobile-web-app-capable" content="yes">`,

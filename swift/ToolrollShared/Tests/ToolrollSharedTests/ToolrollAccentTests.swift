@@ -13,7 +13,7 @@ func toolrollAccentDerivation() {
     #expect(ToolrollAccent.label(for: "#3b82f6") == "Blue")
     #expect(ToolrollAccent.label(for: "#22aa88") == "#22AA88")
 
-    let paperDark = ToolrollAccentRGB(r: 0x16 / 255.0, g: 0x16 / 255.0, b: 0x16 / 255.0)
+    let paperDark = ToolrollAccentRGB(r: 0x2c / 255.0, g: 0x2c / 255.0, b: 0x2e / 255.0)
     for preset in ToolrollAccent.presets where !ToolrollAccent.isDefaultInk(preset.hex) {
         let tokens = ToolrollAccent.tokens(for: preset.hex)
         #expect(tokens != nil)

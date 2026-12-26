@@ -229,7 +229,7 @@ function Lines({ lines, short, tall = false }: { lines: string[]; short: boolean
       tall ? "max-h-[60vh]" : short ? "max-h-[calc(4*1.5*12px+1rem)]" : "max-h-[calc(12*1.5*12px+1rem)] phone:max-h-[calc(4*1.5*12px+1rem)]")}>
       <pre className="whitespace-pre-wrap break-words font-mono text-[12px] leading-[1.5] text-foreground" data-live-lines>{lines.join("\n")}</pre>
     </div>
-    {hiddenAbove && <span aria-hidden="true" className="pointer-events-none absolute inset-x-px top-px h-6 rounded-t-md bg-[linear-gradient(to_bottom,var(--so-code-bg)_30%,transparent)]" />}
+    {hiddenAbove && <span aria-hidden="true" className="pointer-events-none absolute inset-x-px top-px h-6 rounded-t-md bg-[linear-gradient(to_bottom,var(--tr-code-bg)_30%,transparent)]" />}
     {!following && <button type="button" onClick={() => setFollowing(true)} className="absolute bottom-2 right-2 rounded-sm border border-border bg-card px-2 py-0.5 text-[11.5px] text-foreground shadow-pill phone:min-h-11">Jump to latest</button>}
   </div>;
 }
@@ -289,9 +289,9 @@ function actionNonce(prefix: string): string {
   return `${prefix}-${rand}`;
 }
 
-const ACT_BTN = "inline-flex h-7 items-center justify-center rounded-md bg-[var(--tr-surface-raised)] px-2.5 text-[12px] font-medium text-foreground transition-colors hover:bg-[var(--so-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--so-signal)] disabled:opacity-50 phone:min-h-11 phone:px-3";
-const ACT_BTN_DANGER = "inline-flex h-7 items-center justify-center rounded-md bg-[var(--so-danger-soft)] px-2.5 text-[12px] font-medium text-[var(--so-danger)] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--so-danger)] disabled:opacity-50 phone:min-h-11 phone:px-3";
-const ACT_BTN_PRIMARY = "inline-flex h-7 items-center justify-center rounded-md bg-[var(--so-signal)] px-2.5 text-[12px] font-medium text-[var(--so-on-signal)] transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--so-signal)] disabled:opacity-50 phone:min-h-11 phone:px-3";
+const ACT_BTN = "inline-flex h-7 items-center justify-center rounded-md bg-[var(--tr-surface-raised)] px-2.5 text-[12px] font-medium text-foreground transition-colors hover:bg-[var(--tr-surface-field)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--tr-tint-action)] disabled:opacity-50 phone:min-h-11 phone:px-3";
+const ACT_BTN_DANGER = "inline-flex h-7 items-center justify-center rounded-md bg-[var(--tr-danger-soft)] px-2.5 text-[12px] font-medium text-[var(--tr-danger)] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--tr-danger)] disabled:opacity-50 phone:min-h-11 phone:px-3";
+const ACT_BTN_PRIMARY = "inline-flex h-7 items-center justify-center rounded-md bg-[var(--tr-tint-action)] px-2.5 text-[12px] font-medium text-[var(--tr-tint-on-action)] transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--tr-tint-action)] disabled:opacity-50 phone:min-h-11 phone:px-3";
 
 function RunCounts({ tile, stream, childrenCount }: { tile: Tile; stream: Stream; childrenCount: number }) {
   const helpers = Math.max(tile.subagentCount ?? 0, childrenCount);
@@ -475,7 +475,7 @@ function LiveDiffPane({ runId, running, active }: { runId: number; running: bool
   const totalRemoved = data.totals?.removed ?? data.files.reduce((sum, one) => sum + one.removed, 0);
   return <div className="flex flex-col gap-3" data-live-diff>
     <div className="agents-diff-head">
-      <span className={cn("agents-diff-badge inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11.5px] font-medium", isLiveWorktree ? "agents-diff-badge--live border-[var(--so-signal)]/40 bg-[var(--so-signal-soft)] text-[var(--so-signal)]" : "border-[var(--so-line)] bg-[var(--so-raised)] text-foreground")} data-live-diff-badge>
+      <span className={cn("agents-diff-badge inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11.5px] font-medium", isLiveWorktree ? "agents-diff-badge--live border-[var(--tr-tint-action)]/40 bg-[var(--tr-tint-soft)] text-[var(--tr-tint-action)]" : "border-[var(--tr-separator)] bg-[var(--tr-surface-raised)] text-foreground")} data-live-diff-badge>
         {isLiveWorktree ? "Live worktree" : "Diff snapshot"}
       </span>
       <span className="agents-diff-totals">
@@ -539,7 +539,7 @@ function InlineSteerComposer({ tile, csrf, onSent }: { tile: Tile; csrf: string;
   return <div className="agents-inspector-steer" data-inspector-steer>
     <div className="agents-inspector-steer-row">
       <textarea
-        className="agents-inspector-steer-input min-h-[38px] max-h-[120px] min-w-0 flex-1 resize-y rounded-md border border-[var(--so-input-line)] bg-[var(--so-raised)] px-2.5 py-2 text-[13px] leading-[1.45] text-foreground placeholder:text-muted-foreground focus-visible:border-[var(--so-signal)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--so-signal)]"
+        className="agents-inspector-steer-input min-h-[38px] max-h-[120px] min-w-0 flex-1 resize-y rounded-md border border-[var(--tr-input-line)] bg-[var(--tr-surface-raised)] px-2.5 py-2 text-[13px] leading-[1.45] text-foreground placeholder:text-muted-foreground focus-visible:border-[var(--tr-tint-action)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tr-tint-action)]"
         aria-label="Steer this agent"
         placeholder="Steer this agent…"
         rows={2}
@@ -554,7 +554,7 @@ function InlineSteerComposer({ tile, csrf, onSent }: { tile: Tile; csrf: string;
           }
         }}
       />
-      <button type="button" className="agents-inspector-steer-send inline-flex h-[38px] shrink-0 items-center justify-center rounded-md border border-[var(--so-signal)] bg-[var(--so-signal)] px-3.5 text-[12.5px] font-medium text-[var(--so-on-signal)] transition-opacity hover:opacity-90 disabled:opacity-45" data-inspector-steer-send disabled={busy || note.trim() === ""}
+      <button type="button" className="agents-inspector-steer-send inline-flex h-[38px] shrink-0 items-center justify-center rounded-md border border-[var(--tr-tint-action)] bg-[var(--tr-tint-action)] px-3.5 text-[12.5px] font-medium text-[var(--tr-tint-on-action)] transition-opacity hover:opacity-90 disabled:opacity-45" data-inspector-steer-send disabled={busy || note.trim() === ""}
         onClick={() => { void submit(); }}>{busy ? "Sending…" : "Steer"}</button>
     </div>
     {status !== null && <p className={cn("text-[12px]", status.ok ? "text-muted-foreground" : "text-destructive")} role="status" data-inspector-steer-status>{status.text}</p>}
@@ -1142,7 +1142,7 @@ export function LiveGrid() {
           type="button"
           data-open-shared-browser=""
           onClick={() => setBrowserOpen(true)}
-          className="inline-flex h-7 items-center gap-1.5 rounded-md !border !border-[var(--so-input-line)] !bg-[var(--so-raised)] px-2.5 text-[12px] font-medium text-foreground transition-colors hover:!border-[var(--so-field-line)] hover:!bg-[var(--so-soft)]"
+          className="inline-flex h-7 items-center gap-1.5 rounded-md !border !border-[var(--tr-input-line)] !bg-[var(--tr-surface-raised)] px-2.5 text-[12px] font-medium text-foreground transition-colors hover:!border-[var(--tr-field-line)] hover:!bg-[var(--tr-surface-field)]"
         >
           Shared browser
         </button>

@@ -1,5 +1,5 @@
 /**
- * Roadmap web views (`/roadmap` and `/roadmap/:id`) — Signal design, Linear UX & keyboard shortcuts.
+ * Roadmap web views (`/roadmap` and `/roadmap/:id`) — Linear UX and keyboard shortcuts.
  * Lazy-loaded in its own browser chunk ("roadmap"); drawers/popovers split into `roadmap-overlays.tsx`.
  * Uses only kit components from `../ui/kit/index.js` and safe AST Markdown rendering via `../ui/reply-blocks.js`
  * (zero `dangerouslySetInnerHTML`).

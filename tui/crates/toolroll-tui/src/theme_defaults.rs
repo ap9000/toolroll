@@ -30,7 +30,7 @@ pub fn dark() -> Palette {
         Role::Paper => "#2c2c2e",
         Role::Ink => "#f5f5f7",
         Role::Muted => "#bcbcc4",
-        Role::Line => "#444447",
+        Role::Line => "#464649",
         Role::Selection => "#253e58",
         Role::SelectionInk => "#f5f5f7",
         Role::NeedsYou => "#ffd60a",

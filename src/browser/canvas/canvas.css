@@ -169,7 +169,7 @@
 .cv-paper.cv-history summary { min-height: 44px; padding-block: 10px; color: var(--tr-tint-action); }
 .cv-pickers { display: flex; gap: 12px; flex-wrap: wrap; }
 .cv-pickers label { flex: 1 1 210px; min-width: 0; font: var(--tr-type-callout); color: var(--tr-text-secondary); }
-.cv-paper.cv-history select { display: block; width: 100%; min-height: 44px; margin-top: 4px; padding: 8px 2.1rem 8px 12px; border: 0; border-radius: var(--tr-radius-md); background-color: var(--tr-surface-field); color: var(--tr-text-primary); font: var(--tr-type-body); background-image: linear-gradient(45deg, transparent 50%, var(--so-muted) 50%), linear-gradient(135deg, var(--so-muted) 50%, transparent 50%); background-position: calc(100% - 17px) 52%, calc(100% - 12px) 52%; background-size: 5px 5px, 5px 5px; background-repeat: no-repeat; }
+.cv-paper.cv-history select { display: block; width: 100%; min-height: 44px; margin-top: 4px; padding: 8px 2.1rem 8px 12px; border: 0; border-radius: var(--tr-radius-md); background-color: var(--tr-surface-field); color: var(--tr-text-primary); font: var(--tr-type-body); background-image: linear-gradient(45deg, transparent 50%, var(--tr-text-muted) 50%), linear-gradient(135deg, var(--tr-text-muted) 50%, transparent 50%); background-position: calc(100% - 17px) 52%, calc(100% - 12px) 52%; background-size: 5px 5px, 5px 5px; background-repeat: no-repeat; }
 .cv-pane .cv-citation {
   display: inline-block; max-width: 100%; min-height: 44px; min-width: 44px; padding: 0;
   border: none; background: none; color: var(--tr-tint-action); font: inherit; text-decoration: underline;
@@ -204,24 +204,24 @@
 
 .lc .lc-page {
   display: grid; align-content: center; gap: 3px; grid-template-columns: minmax(0, 1fr); width: 100%;
-  box-sizing: border-box; border: 0; padding: 8px 14px; text-align: left; color: var(--so-ink); background: var(--so-raised);
-  border-radius: var(--so-radius-md); font: inherit; cursor: pointer;
+  box-sizing: border-box; border: 0; padding: 8px 14px; text-align: left; color: var(--tr-text-primary); background: var(--tr-surface-raised);
+  border-radius: var(--tr-radius-md); font: inherit; cursor: pointer;
 }
 .lc .lc-page[data-latest=false] { background: transparent; padding-inline: 0; }
 .lc .lc-page strong, .lc .lc-page-slot { font-size: 14px; line-height: 20px; }
 .lc .lc-page strong { font-weight: 600; }
 .lc .lc-page strong::before {
   content: ""; display: inline-block; box-sizing: border-box; width: 11px; height: 14px; margin-right: 9px; vertical-align: -2px;
-  border: 1.5px solid var(--so-muted); border-radius: 2.5px;
-  background: linear-gradient(var(--so-muted) 0 0) 50% 3px / 4px 1px no-repeat, linear-gradient(var(--so-muted) 0 0) 50% 6px / 4px 1px no-repeat;
+  border: 1.5px solid var(--tr-text-muted); border-radius: 2.5px;
+  background: linear-gradient(var(--tr-text-muted) 0 0) 50% 3px / 4px 1px no-repeat, linear-gradient(var(--tr-text-muted) 0 0) 50% 6px / 4px 1px no-repeat;
 }
-.lc .lc-page[data-latest=false] strong { font-weight: 500; color: var(--so-muted); }
-.lc .lc-page:hover strong { color: var(--so-ink); text-decoration: underline; text-underline-offset: 3px; }
-.lc .lc-page-slot { display: flex; align-items: center; color: var(--so-muted); }
+.lc .lc-page[data-latest=false] strong { font-weight: 500; color: var(--tr-text-muted); }
+.lc .lc-page:hover strong { color: var(--tr-text-primary); text-decoration: underline; text-underline-offset: 3px; }
+.lc .lc-page-slot { display: flex; align-items: center; color: var(--tr-text-muted); }
 .lc .lc-page > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.lc .lc-page small, .lc .lc-page > span { font-size: 13px; color: var(--so-muted); }
+.lc .lc-page small, .lc .lc-page > span { font-size: 13px; color: var(--tr-text-muted); }
 .lc .lc-page span > span { margin-right: 14px; }
-.lc .lc-page [aria-current=true] { font-weight: 600; color: var(--so-ink); }
+.lc .lc-page [aria-current=true] { font-weight: 600; color: var(--tr-text-primary); }
 .lc .lc-page:focus-visible { outline: 2px solid var(--tr-focus); }
 .lc .lc-page-more, .lc-page-slot button { min-height: 44px; }
 @media (min-width: 761px) {
@@ -234,7 +234,7 @@
 .lc .lc-page-actions .lc-undo {
   grid-area: 1 / 1; place-self: center end; display: grid; place-items: center end; text-align: end;
   min-height: 44px; min-width: 44px; margin-inline-end: 14px; padding: 0;
-  border: 0; border-radius: 0; background: none; box-shadow: none; color: var(--so-muted); font: inherit; font-size: 13px;
+  border: 0; border-radius: 0; background: none; box-shadow: none; color: var(--tr-text-muted); font: inherit; font-size: 13px;
 }
 .lc button.lc-undo:hover { text-decoration: underline; }
 .lc button.lc-undo:focus-visible { outline: 2px solid var(--tr-focus); }

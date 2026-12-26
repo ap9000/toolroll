@@ -14,7 +14,7 @@ a.so-nav { display: flex; align-items: center; gap: var(--tr-space-sm); min-widt
 .so-nav[aria-current] > .k-i { opacity: 1; }
 a.so-nav-sub { font-weight: 400; }
 .so-nav-n { color: var(--tr-text-secondary); font-size: 12px; }
-.so-kbd { font: 500 11px/1 var(--tr-font-mono); color: var(--tr-text-secondary); border-radius: var(--so-radius-badge); padding: 2px 5px; background: var(--tr-surface-cell); }
+.so-kbd { font: 500 11px/1 var(--tr-font-mono); color: var(--tr-text-secondary); border-radius: var(--tr-radius-badge); padding: 2px 5px; background: var(--tr-surface-cell); }
 .so-rail-h { margin: 0; padding: 14px var(--tr-space-sm) var(--tr-space-xs); font: 500 12px/1 var(--tr-font-sans); color: var(--tr-text-secondary); }
 .so-rail-projects { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; }
 .so-acct { display: grid; gap: var(--tr-space-xs); padding: var(--tr-space-sm) 0 0 var(--tr-space-sm); margin-top: 6px; }

@@ -236,7 +236,7 @@ function SettingsFieldView({ field }: { field: SettingsFieldSpec }): React.React
   if (field.kind === "color") {
     return (
       <KFormRow label={field.label} hint={field.hint ?? undefined}>
-        <input type="color" name={field.name} defaultValue={field.value} aria-label={field.ariaLabel} style={{ width: "40px", height: "36px", padding: "2px", border: "1px solid var(--so-input-line)", borderRadius: "8px", background: "var(--so-paper)", cursor: "pointer" }} />
+        <input type="color" name={field.name} defaultValue={field.value} aria-label={field.ariaLabel} style={{ width: "40px", height: "36px", padding: "2px", border: "1px solid var(--tr-input-line)", borderRadius: "8px", background: "var(--tr-surface-cell)", cursor: "pointer" }} />
       </KFormRow>
     );
   }

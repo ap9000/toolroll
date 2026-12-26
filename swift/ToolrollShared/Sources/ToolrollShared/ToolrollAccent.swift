@@ -62,9 +62,9 @@ public enum ToolrollAccent {
     ]
 
     private static let paperLight = ToolrollAccentRGB(r: 1, g: 1, b: 1)
-    private static let frameLight = ToolrollAccentRGB(r: 0xef / 255.0, g: 0xef / 255.0, b: 0xef / 255.0)
-    private static let paperDark = ToolrollAccentRGB(r: 0x16 / 255.0, g: 0x16 / 255.0, b: 0x16 / 255.0)
-    private static let inkDark = ToolrollAccentRGB(r: 0x0a / 255.0, g: 0x0a / 255.0, b: 0x0a / 255.0)
+    private static let frameLight = ToolrollAccentRGB(r: 0xf2 / 255.0, g: 0xf2 / 255.0, b: 0xf7 / 255.0)
+    private static let paperDark = ToolrollAccentRGB(r: 0x2c / 255.0, g: 0x2c / 255.0, b: 0x2e / 255.0)
+    private static let inkDark = ToolrollAccentRGB(r: 0x1c / 255.0, g: 0x1c / 255.0, b: 0x1e / 255.0)
     private static let white = ToolrollAccentRGB(r: 1, g: 1, b: 1)
 
     public static func normalHex(_ raw: String?) -> String? {
