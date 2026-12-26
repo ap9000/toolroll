@@ -322,7 +322,7 @@ pub(super) fn step_label(card: &StepCard) -> String {
     }
 }
 
-/// A step's outcome in a word, in its theme role (DESIGN.md: blue running, green passed, red failed, ink needs you).
+/// A step's outcome in words and its status colour.
 pub(super) fn outcome_of(card: &StepCard) -> (&'static str, Style) {
     match card.mark.as_str() {
         "done" => ("done", passed()),
@@ -445,15 +445,14 @@ pub(super) fn layout_steps(
         !(waiting_approval && h.eq_ignore_ascii_case("Needs you")
             || steps.live_run.is_some() && h.eq_ignore_ascii_case("Building"))
     }) {
+        let needs = headline.eq_ignore_ascii_case(crate::theme::status::NEEDS_YOU.word);
+        let style = if needs { needs_you() } else { ink() };
         for l in wrap(&clean(headline), w) {
-            lines.push(Line::from(Span::styled(l, ink())));
+            lines.push(Line::from(Span::styled(l, style)));
         }
         // "Needs you" on a task with no plan asked for yet: nothing else on the screen says what to do, so say it
         // (every other step that needs you explains itself in its own card).
-        if headline.eq_ignore_ascii_case("Needs you")
-            && app.live_run().is_none()
-            && app.plan_pins().is_some()
-        {
+        if needs && app.live_run().is_none() && app.plan_pins().is_some() {
             let key = app
                 .prefs
                 .settings
@@ -573,11 +572,7 @@ pub(super) fn layout_steps(
             right.push(Span::styled(indicator, dim()));
         }
         let right_w: usize = right.iter().map(|s| width(&s.content)).sum();
-        let name_style = if card.needs_you {
-            ink().add_modifier(Modifier::BOLD)
-        } else {
-            ink()
-        };
+        let name_style = if card.needs_you { needs_you() } else { ink() };
         let name = fit(&step_label(card), w.saturating_sub(right_w + 4).max(4));
         let gap = if room.whole() {
             2

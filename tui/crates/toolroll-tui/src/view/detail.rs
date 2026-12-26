@@ -387,8 +387,7 @@ pub(crate) fn draw_right(f: &mut Frame, app: &mut App, area: Rect) {
     }
 }
 
-/// The question waiting, as a card outlined in ink with the needs-you chip: its words, then each answer (the one
-/// picked lit). Small windows: the question and the answers only.
+/// A question and its answers. Small windows omit the yellow status heading and key hint.
 pub(super) fn draw_question(
     f: &mut Frame,
     app: &App,
@@ -414,7 +413,7 @@ pub(super) fn draw_question(
     if roomy {
         lines.push(Line::from(vec![Span::styled(
             format!("{} {}", marks().needs, crate::theme::status::NEEDS_YOU.word),
-            needs_you(),
+            crate::theme::badge(crate::theme::Role::NeedsYou),
         )]));
     }
     lines.push(Line::from(vec![

@@ -1,5 +1,5 @@
 //! Colours as named roles, from DESIGN.md: paper, ink, muted, line, selection, and the four that carry
-//! meaning — needs you (ink, never amber), running (blue only), passed (green only), failed (red only).
+//! meaning — needs you (yellow), running (blue), passed (green), failed (red).
 //!
 //! A theme is a palette of roles drawn at the colour depth the terminal has: truecolor, 256 colours, the terminal's own
 //! 16, or none at all (`NO_COLOR`), where weight, dimming and reversal carry what colour would. A person may set any
@@ -152,7 +152,11 @@ pub enum Role {
     Ground,
     Raised,
     Fill,
+    /// The solid yellow chip and its dark text, independent of the gold used for words on paper.
+    NeedsYouFill,
+    OnNeeds,
     /// The quiet washes behind a status badge (and a changed line in Diff): each status's own hue, faint.
+    NeedsYouSoft,
     RunningSoft,
     PassedSoft,
     FailedSoft,
@@ -162,7 +166,7 @@ pub enum Role {
 }
 
 impl Role {
-    pub const ALL: [Role; 18] = [
+    pub const ALL: [Role; 21] = [
         Role::Paper,
         Role::Ink,
         Role::Muted,
@@ -176,6 +180,9 @@ impl Role {
         Role::Ground,
         Role::Raised,
         Role::Fill,
+        Role::NeedsYouFill,
+        Role::OnNeeds,
+        Role::NeedsYouSoft,
         Role::RunningSoft,
         Role::PassedSoft,
         Role::FailedSoft,
@@ -201,6 +208,9 @@ impl Role {
             Role::Ground => "ground",
             Role::Raised => "raised",
             Role::Fill => "fill",
+            Role::NeedsYouFill => "needs-you-fill",
+            Role::OnNeeds => "on-needs",
+            Role::NeedsYouSoft => "needs-you-soft",
             Role::RunningSoft => "running-soft",
             Role::PassedSoft => "passed-soft",
             Role::FailedSoft => "failed-soft",
@@ -229,6 +239,9 @@ impl Role {
             Role::Ground => "the frame around the panels",
             Role::Raised => "raised blocks",
             Role::Fill => "badges and keys",
+            Role::NeedsYouFill => "the Needs you chip",
+            Role::OnNeeds => "text on the Needs you chip",
+            Role::NeedsYouSoft => "the Needs you background",
             Role::RunningSoft => "running's badge",
             Role::PassedSoft => "passed's badge",
             Role::FailedSoft => "failed's badge",
@@ -243,7 +256,7 @@ impl Role {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Palette([Paint; 18]);
+pub struct Palette([Paint; Role::ALL.len()]);
 
 impl Palette {
     pub fn get(&self, role: Role) -> Paint {
@@ -252,15 +265,16 @@ impl Palette {
     pub fn set(&mut self, role: Role, paint: Paint) {
         self.0[role.index()] = paint;
     }
-    fn of(hex: [&str; 18]) -> Palette {
+    fn of(hex: [&str; Role::ALL.len()]) -> Palette {
         Palette(hex.map(|h| Paint::Rgb(Rgb::parse(h).expect("built-in colour"))))
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeName {
-    /// The terminal's own foreground and background (and needs you in its ink); the other roles from light or dark,
-    /// whichever matches the background the terminal reports (OSC 11), dark when it doesn't say.
+    /// The terminal's own foreground and background, with status colours from light or dark,
+    /// whichever matches the background the terminal reports (OSC 11), dark when it doesn't say. Needs you
+    /// keeps the terminal's ink when it doesn't say.
     Terminal,
     Light,
     Dark,
@@ -384,7 +398,6 @@ impl ContentColors {
             (Role::Ground, self.terminal_background),
             (Role::Paper, paper),
             (Role::Ink, ink),
-            (Role::NeedsYou, ink),
             (Role::Muted, self.syntax_comment),
             (Role::Line, mix(paper, ink, 0.25)),
             (Role::Raised, raised),
@@ -399,6 +412,7 @@ impl ContentColors {
         // Stronger light washes can round to pink at 256 colours and obscure the error mark.
         let strength = if dark { 0.10 } else { 0.06 };
         for (status, wash) in [
+            (Role::NeedsYou, Role::NeedsYouSoft),
             (Role::Running, Role::RunningSoft),
             (Role::Passed, Role::PassedSoft),
             (Role::Failed, Role::FailedSoft),
@@ -460,21 +474,24 @@ pub const DRAWN_PAIRS: &[(Role, Role, f64)] = &[
     (Role::ChatBubbleInk, Role::ChatBubble, TEXT_FLOOR),
     // A search match: the raised block's colour on ink (the match reversed out of its line).
     (Role::Raised, Role::Ink, TEXT_FLOOR),
-    // The one verb and the solid chip: the sheet's paper on ink, and on needs you.
+    // Reversed text and the solid yellow chip.
     (Role::Paper, Role::Ink, TEXT_FLOOR),
     (Role::Paper, Role::NeedsYou, TEXT_FLOOR),
+    (Role::OnNeeds, Role::NeedsYouFill, TEXT_FLOOR),
     (Role::Paper, Role::Muted, MARK_FLOOR),
     // Quiet text, everywhere it is drawn.
     (Role::Muted, Role::Paper, MARK_FLOOR),
     (Role::Muted, Role::Ground, MARK_FLOOR),
     (Role::Muted, Role::Raised, MARK_FLOOR),
     (Role::Muted, Role::Fill, MARK_FLOOR),
+    (Role::Muted, Role::NeedsYouSoft, MARK_FLOOR),
     (Role::Muted, Role::RunningSoft, MARK_FLOOR),
     (Role::Muted, Role::PassedSoft, MARK_FLOOR),
     (Role::Muted, Role::FailedSoft, MARK_FLOOR),
     // The status marks and words: on the sheet, the selected row, raised blocks and their own washes.
     (Role::NeedsYou, Role::Paper, MARK_FLOOR),
     (Role::NeedsYou, Role::Raised, MARK_FLOOR),
+    (Role::NeedsYou, Role::NeedsYouSoft, TEXT_FLOOR),
     (Role::Running, Role::Paper, MARK_FLOOR),
     (Role::Running, Role::Raised, MARK_FLOOR),
     (Role::Running, Role::RunningSoft, MARK_FLOOR),
@@ -545,11 +562,13 @@ impl Theme {
             Paint::Terminal => Rgb(0, 0, 0),
         };
         if name == ThemeName::Terminal {
-            // The terminal's own paper and ink, and needs you in that ink: readable even when its background was
-            // guessed wrong.
+            // Keep the terminal's own paper and ink. Status words use the detected scheme.
             palette.set(Role::Paper, Paint::Terminal);
             palette.set(Role::Ink, Paint::Terminal);
-            palette.set(Role::NeedsYou, Paint::Terminal);
+            if background.is_none() {
+                // Yellow words vanish on a light terminal taken for a dark one.
+                palette.set(Role::NeedsYou, Paint::Terminal);
+            }
             if let Some(b) = background {
                 reference = b;
                 // The sheets' frame and fills drawn from the terminal's own background, so they sit with its colours.
@@ -565,6 +584,7 @@ impl Theme {
                     Paint::Rgb(c) => c,
                     Paint::Terminal => b,
                 };
+                let needs = hue(Role::NeedsYou);
                 let (run, pass, fail) = (hue(Role::Running), hue(Role::Passed), hue(Role::Failed));
                 let set = |p: &mut Palette, r: Role, c: Rgb| p.set(r, Paint::Rgb(c));
                 set(
@@ -591,6 +611,7 @@ impl Theme {
                 // A lighter wash on a light terminal: a 256-colour terminal rounds it to a grey, not a pink the status
                 // can't be read on (DRAWN_PAIRS, quantized).
                 let soft = if is_dark { 0.14 } else { 0.12 };
+                set(&mut palette, Role::NeedsYouSoft, mix(b, needs, soft));
                 set(&mut palette, Role::RunningSoft, mix(b, run, soft));
                 set(&mut palette, Role::PassedSoft, mix(b, pass, soft));
                 set(&mut palette, Role::FailedSoft, mix(b, fail, soft));
@@ -618,12 +639,13 @@ impl Theme {
         let has_bubble_ink = overrides.iter().any(|(r, _)| *r == Role::ChatBubbleInk);
         let auto_bubble_ink = |bg: Rgb| -> Rgb {
             let candidates = [
-                Rgb(0x17, 0x17, 0x17),
-                Rgb(0xed, 0xed, 0xed),
-                Rgb(0, 0, 0),
-                Rgb(255, 255, 255),
+                light().get(Role::Ink),
+                dark().get(Role::Ink),
+                Paint::Rgb(Rgb(0, 0, 0)),
+                Paint::Rgb(Rgb(255, 255, 255)),
             ];
-            for c in candidates {
+            for paint in candidates {
+                let Paint::Rgb(c) = paint else { continue };
                 if c.contrast(bg) >= TEXT_FLOOR
                     && c.quantized256().contrast(bg.quantized256()) >= TEXT_FLOOR
                 {
@@ -686,9 +708,7 @@ impl Theme {
                 Paint::Rgb(c) => Some(c),
                 Paint::Terminal => match r {
                     Role::Paper => Some(self.reference),
-                    Role::Ink | Role::NeedsYou | Role::SelectionInk | Role::ChatBubbleInk => {
-                        Some(ink_on)
-                    }
+                    Role::Ink | Role::SelectionInk | Role::ChatBubbleInk => Some(ink_on),
                     _ => None,
                 },
             }
@@ -822,7 +842,7 @@ impl Theme {
         }
     }
 
-    /// What waits on a person: ink, bold (never amber).
+    /// What waits on a person: bold gold, or weight alone without a reliable text shade.
     pub fn needs_you(&self) -> Style {
         let s = Style::default().add_modifier(Modifier::BOLD);
         if self.painted() {
@@ -877,9 +897,8 @@ impl Theme {
         }
     }
 
-    /// Code in the Diff tab (syntax.rs classes): never a meaning colour (no blue, green or red, no amber). Keywords
-    /// and types are ink by weight, comments muted and italic, and strings and numbers one quiet violet (the
-    /// terminal's magenta at 16 colours); with colour off only weight and slant remain.
+    /// Default Diff syntax uses violet for strings and numbers, leaving status colours distinct.
+    /// With colour off only weight and slant remain.
     pub fn code(&self, token: crate::syntax::Token) -> Style {
         use crate::syntax::Token;
         if let Some(theme) = self.name.named() {
@@ -973,9 +992,10 @@ impl Theme {
         self.ink().patch(self.fill())
     }
 
-    /// A status badge: the hue on its wash (at 16 colours the hue alone; with colour off, plain).
+    /// A status word on its wash. Needs you keeps its weight even without colour.
     pub fn badge(&self, role: Role) -> Style {
         let (wash, ansi) = match role {
+            Role::NeedsYou => return self.needs_you().patch(self.wash(role)),
             Role::Running => (Role::RunningSoft, Color::Blue),
             Role::Passed => (Role::PassedSoft, Color::Green),
             Role::Failed => (Role::FailedSoft, Color::Red),
@@ -991,6 +1011,7 @@ impl Theme {
     /// A status's wash behind a whole row (a changed line in Diff); nothing without fills.
     pub fn wash(&self, role: Role) -> Style {
         let wash = match role {
+            Role::NeedsYou => Role::NeedsYouSoft,
             Role::Running => Role::RunningSoft,
             Role::Passed => Role::PassedSoft,
             Role::Failed => Role::FailedSoft,
@@ -1003,11 +1024,12 @@ impl Theme {
         }
     }
 
-    /// The solid "Needs you" chip: the needs-you ink, reversed onto the sheet (solid in every depth, NO_COLOR too).
+    /// Reverse yellow on dark to get a solid yellow chip. Reversal also works without colour.
     pub fn chip(&self) -> Style {
         let s = Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED);
         if self.painted() {
-            s.fg(self.color(Role::NeedsYou)).bg(self.color(Role::Paper))
+            s.fg(self.color(Role::NeedsYouFill))
+                .bg(self.color(Role::OnNeeds))
         } else {
             s
         }
@@ -1679,7 +1701,7 @@ mod tests {
         assert_eq!(Rgb(0x16, 0x16, 0x16).ansi256(), 233);
         assert_eq!(Rgb(0x70, 0xb8, 0xff).ansi256(), 75);
         let t = Theme::build(ThemeName::Dark, Depth::Ansi256, None, &[]).0;
-        assert_eq!(t.running(), Style::default().fg(Color::Indexed(75)));
+        assert_eq!(t.running(), Style::default().fg(Color::Indexed(111)));
     }
 
     #[test]
@@ -1724,7 +1746,7 @@ mod tests {
             refused[0].contains("passed and running would look alike"),
             "{refused:?}"
         );
-        // No amber can stand in for needs you when it fades on light paper.
+        // A bright fill colour is too faint for Needs you text on light paper.
         let amber = Rgb::parse("#f5a524").unwrap();
         let (t, refused) = Theme::build(
             ThemeName::Light,
@@ -1751,6 +1773,8 @@ mod tests {
             t.base(),
             t.ink(),
             t.needs_you(),
+            t.chip(),
+            t.badge(Role::NeedsYou),
             t.muted(),
             t.line(),
             t.running(),
