@@ -257,11 +257,7 @@ function main() {
 
   // Local parity with CI's cheap-to-miss judges: the cleanliness ratchet (knip/oxlint/test types) and the
   // gate-changes disclosure, which the focused tests and typecheck above never look at.
-  if (!feedback && process.env.CI) step("Cleanliness ratchet", npm, ["run", "check:clean"]);
-  else if (!feedback) {
-    step("Cleanliness ratchet", process.execPath, ["scripts/clean-gates.mjs", "--local-quick"]);
-    step("Swift comment lint", process.execPath, ["scripts/lint-comments.mjs", "mac/Sources", "mac/Tests"]);
-  } else if (changed.some(file => file.startsWith("mac/") && file.endsWith(".swift"))) {
+  if (!feedback) step("Cleanliness ratchet", npm, ["run", "check:clean"]); else if (changed.some(file => file.startsWith("mac/") && file.endsWith(".swift"))) {
     step("Swift comment lint", process.execPath, ["scripts/lint-comments.mjs", "mac/Sources", "mac/Tests"]);
   }
 

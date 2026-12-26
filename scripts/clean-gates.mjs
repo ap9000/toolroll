@@ -196,7 +196,28 @@ const tally = keys => {
  * @param {string} stdout */
 const tscErrors = stdout => [...stdout.matchAll(/^(.+?)\(\d+,\d+\): error TS(\d+):/gm)].map(([, file, code]) => ({ file, code }));
 
-async function measure(local = false) {
+/** A full TypeScript graph and Knip can each occupy gigabytes. Bound concurrent tools on both
+ * hosted and local machines; never drop a command or change its timeout.
+ * @param {number} [memory] @param {number} [cores] */
+export function cleanGateWorkers(memory = process.availableMemory(), cores = availableParallelism()) {
+  const fits = Number.isFinite(memory) && memory > 0 ? Math.floor(memory / (8 * 1024 ** 3)) : 1;
+  return Math.max(1, Math.min(3, fits, Math.max(1, cores - 1)));
+}
+
+/** Preserve the command/result order and stop admitting later batches after a failure.
+ * @template T, R
+ * @param {readonly T[]} commands @param {(command: T) => Promise<R>} run @param {number} workers */
+export async function runGateBatches(commands, run, workers) {
+  if (!Number.isSafeInteger(workers) || workers < 1) throw Error("invalid clean gate worker count");
+  /** @type {R[]} */
+  const results = [];
+  for (let at = 0; at < commands.length; at += workers) {
+    results.push(...await Promise.all(commands.slice(at, at + workers).map(run)));
+  }
+  return results;
+}
+
+async function measure() {
   const timeoutMs = resolveTimeoutMs();
   const run = (/** @type {string} */ bin, /** @type {readonly string[]} */ args) => runGateTool(bin, args, { timeoutMs });
   let results;
@@ -209,17 +230,13 @@ async function measure(local = false) {
       ["tsc", ["-p", "tsconfig.test.json", "--noUnusedLocals", "--noUnusedParameters"]],
       ["tsc", ["-p", "tsconfig.attacks.json"]],
     ];
-    // Only local quick checks change scheduling; constrained laptops should not launch five heavy tools at once.
-    const workers = local ? Math.max(1, Math.min(3, availableParallelism() - 1, Math.floor(process.availableMemory() / (8 * 1024 ** 3)))) : commands.length;
-    results = [];
-    if (local) console.log("clean gates: " + workers + " concurrent tools (local memory and CPU)");
-    for (let at = 0; at < commands.length; at += workers) {
-      results.push(...await Promise.all(commands.slice(at, at + workers).map(async ([bin, args]) => {
-        const start = performance.now();
-        try { return await run(bin, args); }
-        finally { if (local) console.log("clean gates: " + [bin, ...args].join(" ") + " (" + ((performance.now() - start) / 1000).toFixed(1) + "s)"); }
-      })));
-    }
+    const workers = cleanGateWorkers();
+    console.log("clean gates: " + workers + " concurrent tools (available memory and CPU)");
+    results = await runGateBatches(commands, async ([bin, args]) => {
+      const start = performance.now();
+      try { return await run(bin, args); }
+      finally { console.log("clean gates: " + [bin, ...args].join(" ") + " (" + ((performance.now() - start) / 1000).toFixed(1) + "s)"); }
+    }, workers);
   } catch (error) {
     for (const pid of [...activePids]) killProcessGroup(pid, "SIGKILL");
     throw error;
@@ -244,7 +261,7 @@ const sorted = counts => Object.fromEntries(Object.entries(counts).filter(([, n]
 
 const isMain = process.argv[1] !== undefined && resolvePath(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
-  const now = await measure(process.argv.includes("--local-quick"));
+  const now = await measure();
   const baseline = JSON.parse(readFileSync(baselinePath, "utf8"));
   if (process.argv.includes("--update")) {
     for (const [rule, count] of Object.entries(now.design)) {
