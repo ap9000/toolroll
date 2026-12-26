@@ -198,7 +198,13 @@ export function flexibleThreadFence(store: Store, input: FlexibleThreadLaunchInp
   launch.fenceGrants.guard.session = [paths.tmp, paths.cache, paths.home];
   launch.fenceGrants.guard.objects = objects;
   launch.fenceGrants.guard.cloneGit = join(paths.repo, ".git");
-  launch.fenceGrants.guard.settings = [join(paths.home, "settings.json"), ...TOP_PROTECTED.map(({ name }) => join(paths.repo, name))];
+  const settings = join(paths.home, "settings.json");
+  // Linux can only hold a file that exists. Without one here, a turn could leave its own for the next.
+  if (process.platform === "linux") {
+    try { writeFileSync(settings, "{}\n", { flag: "wx", mode: 0o600 }); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") return refuse("containment", GUARD_REFUSAL); }
+  }
+  launch.fenceGrants.guard.settings = [settings, ...TOP_PROTECTED.map(({ name }) => join(paths.repo, name))];
   return { ok: true, launch, paths, thread };
 }
 export const flexibleThreadEnv = (paths: FlexibleThreadPaths, proxy: Record<string, string>, base: Readonly<Record<string, string | undefined>> = process.env, identity: GitIdentity = THREAD_IDENTITY): Record<string, string> => ({

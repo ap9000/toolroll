@@ -1817,7 +1817,7 @@ export function ProjectSettingsPageView({
       {view.windowsAccess && <WindowsProjectAccess view={view} networkRequest={networkRequest} missingSignInHosts={missingSignInHosts} />}
       {checks?.shareSignIns !== undefined && (
         <KSettingsSection id="check-access" title="Extra sign-ins for project checks" state={checks.shareSignIns ? " · On" : " · Off"}>
-          <KNote>Checks can use this computer and the network. Sharing also gives them your model and GitHub sign-ins.</KNote>
+          <KNote>Checks can use this computer and the network, so they can read sign-in files in your home folder even when this is off. Turning it on also hands them your model and GitHub sign-ins directly.</KNote>
           {(checks.shareSignIns ? checks.canNarrow : checks.canWiden) && (
             <KDisclose summary="Change">
               <SettingsSectionForm form={{
