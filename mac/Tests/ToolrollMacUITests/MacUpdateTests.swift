@@ -262,6 +262,44 @@ struct MacUpdateTests {
         }
     }
 
+    @Test func aCheckWaitsWhileTheNextAutomaticOneIsPlanned() {
+        let model = AutoUpdater(installed: "1.2.0")
+        model.start(TestDriver())
+        let session = TestSession()
+        let callbacks = SparkleDriver(model: model, session: session)
+        let updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: callbacks, delegate: callbacks)
+        session.sessionInProgress = true
+        session.canCheckForUpdates = false
+        model.check()
+        callbacks.check()
+        callbacks.updater(updater, willScheduleUpdateCheckAfterDelay: 60)
+        #expect(session.checks == 0)
+        session.sessionInProgress = false
+        session.canCheckForUpdates = true
+        callbacks.updater(updater, willScheduleUpdateCheckAfterDelay: 60)
+        #expect(session.checks == 1 && model.phase == .checking)
+    }
+
+    @Test func theOpenCardSurvivesARefusedUpdate() {
+        let (model, driver) = started()
+        driver.offer()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 300), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = NSHostingView(rootView: AboutUpdateView(updates: model).workspaceTheme())
+        window.alphaValue = 0
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+        func draw() {
+            window.contentView?.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            RunLoop.main.run(until: Date())
+        }
+        draw()
+        #expect(!model.notes.isEmpty)
+        model.fail()
+        draw()
+        #expect(model.notes.isEmpty)
+    }
+
     @Test func aFailedAutomaticCheckStaysQuiet() {
         let (model, driver) = started()
         let callbacks = SparkleDriver(model: model)
@@ -281,6 +319,22 @@ struct MacUpdateTests {
         model.fail()
         fail()
         #expect(model.phase == .failed("Couldn’t check for updates."))
+    }
+
+    @Test func saysWhenTheConnectedToolrollIsNewer() {
+        let model = AutoUpdater(installed: "0.9.206")
+        for version in [nil, "0.9.206", "0.9.99", "0.9.0230", "development"] {
+            model.connected(to: version)
+            #expect(model.mismatch == nil)
+        }
+        model.connected(to: "0.9.229")
+        #expect(model.newerService == "0.9.229")
+        #expect(model.mismatch?.contains("Build and install the app again") == true && !model.hasUpdate)
+        let driver = TestDriver()
+        model.start(driver)
+        #expect(model.mismatch?.contains("(0.9.229).") == true && model.mismatch?.contains("Build") == false)
+        model.connected(to: "0.9.206")
+        #expect(model.mismatch == nil)
     }
 
     @Test func aFailedStartLeavesNothingBehind() {

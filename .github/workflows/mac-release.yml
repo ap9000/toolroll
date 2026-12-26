@@ -76,7 +76,9 @@ jobs:
             HAS_NOTARY=1
           fi
           if { [ "$EVENT_NAME" = "release" ] || [ "$PUBLISH_RELEASE" = "true" ]; } && { [ "$HAS_SIGNING" -eq 0 ] || [ "$HAS_NOTARY" -eq 0 ]; }; then
-            echo "::notice::Apple signing/notarization secrets are not configured yet; skipping macOS DMG build and release upload for ${RELEASE_TAG}. See docs/guide/mac-release.md."
+            echo "::warning title=No Mac download published::${RELEASE_TAG} has no Mac download from this run: Apple signing is not set up on GitHub. Publish it from the owner's Mac. See docs/guide/mac-release.md."
+            echo "### No Mac download was published for ${RELEASE_TAG}" >> "$GITHUB_STEP_SUMMARY"
+            echo "Apple signing is not set up on GitHub. On the owner's Mac, run \`node mac/scripts/release.mjs ${RELEASE_TAG}\`." >> "$GITHUB_STEP_SUMMARY"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           elif [ "$HAS_SIGNING$HAS_NOTARY" = "11" ] && ! [[ "$TOOLROLL_SPARKLE_PUBLIC_KEY" =~ ^[A-Za-z0-9+/]{43}=$ ]]; then
             echo "::error::Set TOOLROLL_SPARKLE_PUBLIC_KEY. Without it the signed app can't update itself. See docs/guide/mac-release.md."
