@@ -18,6 +18,11 @@ let package = Package(
         .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.21.0"),
     ],
     targets: [
+        .binaryTarget(
+            name: "Sparkle",
+            url: "https://github.com/sparkle-project/Sparkle/releases/download/2.10.1/Sparkle-for-Swift-Package-Manager.zip",
+            checksum: "4c2e48a3e50ebcc2c88a58a4c7264a1a99c3c31857ce754357afb9cdb323022a"
+        ),
         .target(
             name: "ToolrollCore",
             dependencies: [
@@ -43,6 +48,7 @@ let package = Package(
             dependencies: [
                 "ToolrollCore",
                 "ToolrollRoadmapUI",
+                "Sparkle",
                 .product(name: "ToolrollShared", package: "ToolrollShared"),
                 .product(name: "ToolrollSharedUI", package: "ToolrollShared"),
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
