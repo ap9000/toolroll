@@ -543,8 +543,6 @@ const NAMED = /(?<![A-Za-z0-9_-])([A-Za-z0-9_-]+)(\\*["'])?\s*[=:]\s*/g;
 const NAMED_HERE = new RegExp(NAMED.source, "y");
 const CREDENTIAL = /token|secret|password|passwd|apikey|api_key|authorization|bearer|credential/i;
 const SCHEME = /(?:bearer|basic|token|digest)[ \t]+/iy;
-/** What may follow a quote that ends a value: a space, the end, or what separates one field from the next. */
-const AFTER_VALUE = /[\s,;&}\])]/;
 
 const lineEnd = (text: string, from: number): number => { const end = text.indexOf("\n", from); return end < 0 ? text.length : end; };
 
@@ -559,11 +557,14 @@ function closingQuote(text: string, from: number, quote: string, escape: number)
   return -1;
 }
 
-/** Whether the quote here ends a field, not only part of a value: 'abc'"def". */
-function endsField(text: string, quote: number): boolean {
+/** Whether the quote here ends a value, not only part of one: 'abc'"def". Between quoted fields a comma is enough; after
+ * a bare NAME='abc' it could be part of the value, so a space has to follow it. */
+function endsValue(text: string, quote: number, fields: boolean): boolean {
   let after = quote + 1;
   while (text[after] === "\\") after++;
-  return after >= text.length || AFTER_VALUE.test(text[after]!);
+  if (fields && /[,;&}\])]/.test(text[after] ?? "")) return true;
+  while (/[,;&}\])]/.test(text[after] ?? "")) after++;
+  return after >= text.length || /\s/.test(text[after]!);
 }
 
 /** Where a value ends. When its quotes don't say, the rest of the line goes with it. */
@@ -575,16 +576,18 @@ function valueEnd(text: string, name: number, ownQuote: boolean, from: number): 
     while (text[before - 1] === "\\") before--;
     const end = closingQuote(text, from, around, name - 1 - before);
     // A value that opens with that same quote has its own.
-    if (end < 0 || !/^\\*$/.test(text.slice(from, Math.min(end, from + 20)))) return end < 0 || !endsField(text, end) ? lineEnd(text, from) : end;
+    if (end < 0 || !/^\\*$/.test(text.slice(from, Math.min(end, from + 20)))) return end < 0 || !endsValue(text, end, true) ? lineEnd(text, from) : end;
   }
   let at = from;
   while (text[at] === "\\") at++;
   const opened = text[at];
-  if (opened === '"' || opened === "'") at = closingQuote(text, at + 1, opened, at - from);
-  else while (at < text.length && !/[\s"']/.test(text[at]!)) at++;
-  if (at < 0) return lineEnd(text, from);
-  if (text[at] !== '"' && text[at] !== "'") return at;
-  return endsField(text, at) ? at + 1 : lineEnd(text, at);
+  if (opened === '"' || opened === "'") {
+    const end = closingQuote(text, at + 1, opened, at - from);
+    return end >= 0 && endsValue(text, end, ownQuote) ? end + 1 : lineEnd(text, from);
+  }
+  while (at < text.length && !/[\s"']/.test(text[at]!)) at++;
+  // A quote further on could close something around the value or open more of it.
+  return text[at] === '"' || text[at] === "'" ? lineEnd(text, at) : at;
 }
 
 /** Blanks what follows each credential's name. One pass over the text, however long or odd it is. */
