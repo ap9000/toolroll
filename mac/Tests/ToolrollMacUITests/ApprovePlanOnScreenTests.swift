@@ -78,7 +78,6 @@ private final class PlanConsole: URLProtocol, @unchecked Sendable {
             state.approved.append(parts[1] + ":" + state.digest)
             return (200, ["outcome": "approved", "words": "Approved."])
         }
-        // The slow task's plan arrives when the test says so.
         guard parts != ["t", "slow", "approval"] else {
             let finish = FinishLate(owner: self)
             Self.with { $0.late = { finish.owner.send(status, reply) } }
@@ -145,7 +144,6 @@ func approvesOnlyThePlanOnScreen() async throws {
     await store.approveSelectedTask(second, password: "typed")
     #expect(approved() == ["b:two"])
 
-    // A plan that arrives after another task was opened stays off that task.
     let opening = Task { await store.selectTask("slow") }
     var events = PlanConsole.slow.stream.makeAsyncIterator()
     _ = await events.next()

@@ -37,7 +37,7 @@ async function journey(browser, width, height, colorScheme) {
     const body = "synthetic" + "Tail".repeat(7);
     const original = readFileSync(path, "utf8");
     const patch = original.slice(0, original.lastIndexOf("@@ -")) +
-      "@@ -0,0 +1,9 @@\n[redacted: private-key detected on this line]\n" + "+" + body.repeat(1200) + "\n" + ("+" + body + "\n").repeat(7);
+      "@@ -0,0 +1,9 @@\n[redacted: private-key detected on this line]\n+" + body.repeat(1200) + "\n" + ("+" + body + "\n").repeat(7);
     writeFileSync(path, patch);
     store.handle.prepare("UPDATE artifact SET sha256=?, bytes_original=?, bytes_stored=?, redacted=1 WHERE id=?")
       .run(createHash("sha256").update(patch).digest("hex"), Buffer.byteLength(patch), Buffer.byteLength(patch), artifact.id);

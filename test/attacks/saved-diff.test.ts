@@ -42,7 +42,7 @@ test.each([
     const range = line.startsWith("+") ? "-0,0 +1,2" : line.startsWith("-") ? "-1 +1" : "-1 +1,2";
     const patch = ["diff --git a/file b/file", `@@ ${range} @@`, line, kind === "JWK" ? `+"d": "${secret}"` : "+" + secret, ""].join("\n") + safe;
     const gitRead = async (_file: string, args: readonly string[]) => ({ code: 0, stderr: "", stdout: args.includes("--numstat") ? "2\t0\tfile\0" : patch, timedOut: false, notFound: false });
-    const legacy = patch.replace("+" + begin, "[redacted: " + "private-key detected on this line]");
+    const legacy = patch.replace("+" + begin, ["[redacted:", "private-key detected on this line]"].join(" "));
     const key = writeEvidenceFile(root, run, "old.patch", Buffer.from(legacy));
     const size = Buffer.byteLength(legacy);
     store.saveArtifact({ run, key, kind: "terminal-diff", bytesOriginal: size, bytesStored: size, truncated: false, sha256: sha256(legacy), capture: "git diff (exit 0)" }, now);

@@ -62,7 +62,7 @@ export function reviewText(raw: string, format: "blob" | "patch" | "range" = "bl
   const hits = new Map((format === "patch" ? scanPatchForSecrets(raw.replace(/^[ -]/gm, "+")) : scanForSecrets(raw)).map(hit => [hit.line, hit.name]));
   return lines.map((line, i) => {
     const body = bodies[i]!;
-    const mask = hidden.has(i) || (hasKey && ((/=$/.test(body) && encoded.test(body)) || (body.match(embedded) ?? []).some(mixed)));
+    const mask = hidden.has(i) || (hasKey && ((body.endsWith("=") && encoded.test(body)) || (body.match(embedded) ?? []).some(mixed)));
     const hit = hits.get(i + 1);
     if (!mask && !hit && !rows.has(i) && !(inKey && keyBody(body))) return line;
     if (rows.has(i) && /^[+-]/.test(line)) onHidden?.();

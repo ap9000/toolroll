@@ -1641,7 +1641,7 @@ test.each([
   ["a key before a shell command", "+" + "-".repeat(5) + "BEGIN PRIVATE KEY-----\n+shortTail==\n+reboot", true],
   ["a key next to an assignment", "+" + "-".repeat(5) + "BEGIN PRIVATE KEY-----\n+shortTail==\n+approved=true", true],
   ["a private exponent", '+ "kty": "RSA",\n+ "d": "shortTail1234"', true],
-  ["a PuTTY body", "+Private-" + "Lines: 1\n+shortTail==", true],
+  ["a PuTTY body", ["+Private", "Lines: 1\n+shortTail=="].join("-"), true],
   ["an open key", "+" + "-".repeat(5) + "BEGIN PRIVATE KEY-----\n+shortTail==", true],
   ["a key ending", "-shortTail==\n-" + "-".repeat(5) + "END PRIVATE KEY-----", true],
   ["a closed key", "+" + "-".repeat(5) + "BEGIN PRIVATE KEY-----\n+shortTail==\n+-----END PRIVATE KEY-----", true],

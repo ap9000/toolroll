@@ -61,6 +61,7 @@
     "scripts/chat-stop-resume-journey.mjs",
     "scripts/file-overlap-journey.mjs",
     "scripts/needs-you-e2e.mjs",
+    "scripts/saved-diff-journey.mjs",
     "scripts/worker-preflight.mjs",
     "scripts/worker-preflight-journey.mjs",
     "scripts/idle-fuzz.mjs",
