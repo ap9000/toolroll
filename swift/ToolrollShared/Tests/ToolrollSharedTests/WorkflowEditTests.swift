@@ -289,6 +289,9 @@ struct WorkflowEditTests {
                     let ways = (["next", "onFail", "limit.to"] + new.branches.map(\.path)).compactMap { new[$0]?.text }
                     #expect(Set(ways).isSubset(of: ["", "end", led]) && !ways.contains("new") && (spot.after == nil || !ways.contains(spot.after!)),
                             "\(kind.label) \(spot.label) leads to \(ways)")
+                    if kind.kind == "sort", !led.isEmpty, led != "end" {
+                        #expect(new.branches.allSatisfy { $0.target == led }, "Every answer of a new Sort leads on")
+                    }
                 }
             }
         }

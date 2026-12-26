@@ -95,6 +95,13 @@ public enum WorkflowValue: Codable, Equatable, Sendable {
         return links
     }
 
+    /// Its first answer, and each other one that leads nowhere yet, goes on to this step.
+    fileprivate mutating func lead(to next: String) {
+        for (index, branch) in branches.enumerated() where index == 0 || branch.target.isEmpty {
+            self[branch.path] = .string(next)
+        }
+    }
+
     fileprivate var links: [String] {
         ["next"] + branches.map(\.path) + ["onFail", "limit.to"]
     }
@@ -219,9 +226,7 @@ public struct WorkflowEdit: Decodable, Sendable {
         if result["limit.to"] != nil, kind.fields.first(where: { $0.path == "limit" })?.empty == nil {
             result["limit.to"] = .null
         }
-        if !kind.acceptsNext, let next = step.next, let branch = result.branches.first {
-            result[branch.path] = .string(next)
-        }
+        if !kind.acceptsNext, let next = step.next { result.lead(to: next) }
         return result
     }
 
@@ -257,15 +262,15 @@ public struct WorkflowEdit: Decodable, Sendable {
             if let previous, let index = stages.firstIndex(where: { $0.id == previous }) {
                 let target = stages[index][link] ?? .null
                 if target != .string("end") {
-                    if !kind.acceptsNext, let branch = value.branches.first {
-                        if target != .null { value[branch.path] = target }
+                    if !kind.acceptsNext, !value.branches.isEmpty {
+                        if case .string(let next) = target, !next.isEmpty { value.lead(to: next) }
                     } else { value["next"] = target }
                 }
                 stages[index][link] = .string(id)
                 stages.insert(value, at: index + 1)
             } else {
-                if !kind.acceptsNext, let branch = value.branches.first {
-                    if !start.isEmpty { value[branch.path] = .string(start) }
+                if !kind.acceptsNext, !value.branches.isEmpty {
+                    if !start.isEmpty { value.lead(to: start) }
                 } else { value["next"] = start.isEmpty ? .null : .string(start) }
                 start = id
                 stages.insert(value, at: 0)
