@@ -11,13 +11,12 @@ import { cleanTempDirs, FakeCustody, listenLocal, makeGitRepo, mkTempDir } from 
 import { DirectChatHost } from "../../src/agent-thread/direct-host.js";
 import { secretName } from "../../src/agent-thread/secret-entry.js";
 import { permittedSecret } from "../../src/agent-thread/secret-request.js";
-import { secretCommand } from "../../src/agent-thread/slash-commands.js";
 import { directChatDetailSchema, directChatStartedSchema } from "../../src/contracts/engine-api.js";
 import { mintCoordinator } from "../../src/coordinator.js";
 import { declareNewInstallSolo } from "../../src/install-mode.js";
 import { addApprover } from "../../src/scope.js";
 import { keepText, keptText } from "../../src/browser/kept-text.js";
-import { findSecret } from "../../src/secret-shapes.js";
+import { findSecret, secretCommand } from "../../src/secret-shapes.js";
 import { createDecisionServer } from "../../src/serve.js";
 import { openStore } from "../../src/store.js";
 import { fakePid } from "../fake-pid.js";
@@ -96,7 +95,7 @@ test("a tab never keeps a key a person typed, however it sits in what is saved",
     none();
   } finally { vi.unstubAllGlobals(); }
   // One helper keeps it all, so a new composer can't forget. These read and write the tab nowhere else.
-  const files = [...readdirSync("src/browser/direct-chat").map(name => "direct-chat/" + name), "team-chat.tsx"];
+  const files = [...readdirSync("src/browser/direct-chat").map(name => "direct-chat/" + name), "views/steer-composer.tsx", "team-chat.tsx"];
   for (const file of files.filter(name => !name.includes(".test."))) expect(readFileSync("src/browser/" + file, "utf8"), file).not.toMatch(/(?:session|local)Storage\s*[.[]/);
 });
 

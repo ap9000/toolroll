@@ -4,7 +4,6 @@
  * and the Direct Chat browser composer popover.
  */
 
-import { looksLikeValue } from "../secret-shapes.js";
 import type { DirectChatProvider, DirectChatUsage } from "./providers.js";
 
 export type DirectChatSlashCommandKind = "builtin" | "skill" | "provider" | "terminal";
@@ -126,15 +125,6 @@ export function parseDirectChatSlashCommand(input: string): ParsedDirectChatSlas
     args: (match[2] ?? "").trim(),
     raw,
   };
-}
-
-/** `/secret [NAME]`. `extra` says something followed the name. It may be the value itself, so it is never handed on. */
-export function secretCommand(input: string): { name: string | null; extra: boolean } | null {
-  const match = /^\s*\/secret(?:$|[\s:=]+([^]*)$)/i.exec(input);
-  if (!match) return null;
-  const rest = (match[1] ?? "").trim(), word = /^[A-Z][A-Z0-9_]*(?=$|[\s:=])/.exec(rest)?.[0];
-  const name = word === undefined || looksLikeValue(word) ? null : word;
-  return { name, extra: rest !== (name ?? "") };
 }
 
 export function isTerminalOnlySlashCommand(name: string): boolean {

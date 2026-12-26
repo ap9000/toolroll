@@ -1,11 +1,9 @@
-import { secretCommand } from "../agent-thread/slash-commands.js";
-import { findSecret } from "../secret-shapes.js";
+import { findSecret, secretCommand } from "../secret-shapes.js";
 
 /** Text that may hold a key stays on this page. */
 export const mayHoldSecret = (text: string): boolean => findSecret(text) !== null || secretCommand(text)?.extra === true;
 const strings = (value: unknown): string[] => typeof value === "string" ? [value]
   : value !== null && typeof value === "object" ? Object.values(value).flatMap(strings) : [];
-
 /**
  * The one way a composer keeps what a person writes in this tab. Text with a key in it isn't kept, nor are the undo
  * steps that have it. Every string is read as it was written: encoded, a tab or a quote hides a key. `sent` is the

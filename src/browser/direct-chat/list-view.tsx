@@ -5,7 +5,7 @@
  * Preserves every data-direct-chat-* attribute, project-scoped model refresh, retry without losing draft, and phone layout.
  */
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { secretCommand } from "../../agent-thread/slash-commands.js";
+import { secretCommand } from "../../secret-shapes.js";
 import type { AgentsRead, DirectChatDetail, DirectChatsList as DirectChatsListApi } from "../../contracts/engine-api.js";
 import { keepText } from "../kept-text.js";
 import { returnSends } from "../return-sends.js";

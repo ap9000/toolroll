@@ -1,4 +1,4 @@
-import { secretCommand } from "../../agent-thread/slash-commands.js";
+import { secretCommand } from "../../secret-shapes.js";
 import { keepText, keptText, mayHoldSecret } from "../kept-text.js";
 import { SecretCard, type Card } from "./secret-card.js";
 import { cutSecret, PastedSecret, postChat, SecretName, type Pasted } from "./secret-entry.js";
