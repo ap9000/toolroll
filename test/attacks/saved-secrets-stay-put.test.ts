@@ -55,4 +55,5 @@ test("a saved client secret isn't sent to a new sign-in provider", () => {
 
 test("a kept error blanks the whole sign-in header, not just its first word", () => {
   for (const scheme of ["Bearer", "Basic", "token"]) expect(redactSecretAssignments(`curl -H Authorization: ${scheme} abc123 failed`)).toBe("curl -H Authorization: [redacted] failed");
+  expect(redactSecretAssignments("token_type: bearer\naccess_token: abc123")).toBe("token_type: [redacted]\naccess_token: [redacted]");
 });

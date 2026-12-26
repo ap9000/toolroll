@@ -542,7 +542,9 @@ function redactSecretText(text: string): string {
 /** The same blanking with no length cap, for a log that keeps its length (a flow script's output). */
 export function redactSecretAssignments(text: string): string {
   return text
-    .replace(/([A-Za-z0-9_-]*(?:token|secret|password|passwd|apikey|api_key|authorization|bearer|credential)[A-Za-z0-9_-]*\s*[=:]\s*)(?:(?:bearer|basic|token|digest)\s+)?\S+/gi, "$1[redacted]")
+    // The scheme and its credential go together, or the credential would stay.
+    .replace(/(authorization\s*[=:]\s*)(?:bearer|basic|token|digest)[ \t]+\S+/gi, "$1[redacted]")
+    .replace(/([A-Za-z0-9_-]*(?:token|secret|password|passwd|apikey|api_key|authorization|bearer|credential)[A-Za-z0-9_-]*\s*[=:]\s*)\S+/gi, "$1[redacted]")
     .replace(/\/\/[^\s/@]+:[^\s/@]+@/g, "//[redacted]@")
     .replace(/([?&](?:token|key|secret|password|access_token|auth)[^=\s]*=)[^&\s]+/gi, "$1[redacted]");
 }
