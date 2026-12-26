@@ -670,7 +670,7 @@ const REMOTE_STEP_UP: readonly string[] = [
   // Putting tasks away, restoring them, and moving them to the Roadmap: a person's act, in the console or on the server's machine.
   "task archive", "task restore", "task tidy", "task move-to-roadmap", "task land", "knowledge apply",
   // Changing project memory: a person's own password, never a token (the lead only proposes it in chat).
-  "memory decide", "memory retire", "memory apply", "memory tidy", "memory restore", "memory unmerge",
+  "memory decide", "memory retire", "memory apply", "memory tidy", "memory restore", "memory unmerge", "memory on", "memory off",
   "flows card approve", "flows card send-back", "flows script approve", "flows unattended",
   "roadmap config", "roadmap split",
   "approver list", "approver add", "people list", "people invite", "people projects", "people revoke",

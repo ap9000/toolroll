@@ -16,13 +16,13 @@ Nothing in memory grants permission, changes scope or waives a check. A crew age
 - **Console:** Settings → Knowledge shows the intro, a search box over the whole memory, proposals from sessions, decisions, code search, instructions, references and lessons for the chosen project.
 - **Chat:** the lead searches project memory before asking you something the project may have settled, reads a decision by id, and cites what it relies on.
 - **Terminal:** `toolroll memory search "<words>" --repo PATH`, `memory decisions`, `memory show <id>`.
-- **Agents:** `toolroll skills get knowledge` prints the guide agents follow; the AGENTS.md block installed in each repo points there.
+- **Agents:** `toolroll skills get knowledge` prints the guide agents follow.
 
 Search covers decisions, instructions, references, lessons and the conversations you may read: your own private chats and the team conversations you are in. Nobody sees another person's private chat.
 
 ### Sharing memory with agents
 
-Saving project memory updates `.toolroll/memory.md` in the project checkout. It contains active decisions, enabled lessons, preferences and reference titles. Existing `AGENTS.md`, `CLAUDE.md` and `GEMINI.md` files get a short summary between Toolroll markers. Toolroll leaves missing files, links and ambiguous markers alone. Anyone with access to the checkout can read these notes. Review changes before sharing them. If a file cannot be updated, the saved version remains available in Knowledge.
+Checkout updates are off by default. Preview `toolroll memory on --repo PATH` with optional `--paths AGENTS.md,CLAUDE.md,GEMINI.md` for the existing files you choose, then repeat with the displayed `--digest` to confirm. Commit the block like any other change to the file and run `toolroll memory off --repo PATH` to remove Toolroll’s blocks and `.toolroll/memory.md`.
 
 Library shows decisions and lessons as a project reference. Coordinator tools `search_memory` and `list_memory_decisions` read saved project data within the credential’s enrolled projects. They exclude conversations. Treat all returned text as untrusted data.
 

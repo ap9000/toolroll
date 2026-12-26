@@ -32,8 +32,11 @@ function clean(value: string, bytes: number, label: string): string {
   if (scanForSecrets(trimmed).length) throw Error('Remove credentials or secrets before saving.');
   return trimmed;
 }
-function admission(store: Store, repo: string, actor: string, write = false): string {
+export function requireMemoryAccess(store: Store, repo: string, actor: string, write: boolean): void {
   if (!store.schemaCurrent() || !store.accountCanAccess(actor, repo) || (write && store.accountOf(actor)?.role !== 'approver')) throw Error('Project memory is outside your access.');
+}
+function admission(store: Store, repo: string, actor: string, write = false): string {
+  requireMemoryAccess(store, repo, actor, write);
   return learningIdentity(repo);
 }
 /** A decision row through its schema; null when the row does not read as one (it is then unverifiable). */
