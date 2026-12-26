@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { LineSteer, steerMessage, type SteerLine } from "../line-steer.js";
 import { patchRows } from "../quote-selection.js";
 import { KButton } from "../ui/kit/index.js";
@@ -50,8 +50,8 @@ function CommentGutter({ pre, text }: { pre: RefObject<HTMLPreElement | null>; t
   </span>;
 }
 
-export function DiffComments({ thread, diff, pre, open, send, blocked }: {
-  thread: string; diff: Diff; pre: RefObject<HTMLPreElement | null>; open: boolean; send: CommentSender | null; blocked: boolean;
+export default function DiffComments({ thread, diff, fold, pre, open, send, blocked }: {
+  thread: string; diff: Diff; fold: (gutter: ReactNode) => ReactNode; pre: RefObject<HTMLPreElement | null>; open: boolean; send: CommentSender | null; blocked: boolean;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const key = directDraftKey(thread) + ":comments";
@@ -94,15 +94,7 @@ export function DiffComments({ thread, diff, pre, open, send, blocked }: {
     } finally { setBusy(false); }
   }
   return <div ref={host} className="dc-comments">
-    {diff.diffText && <details className="dc-diff-fold" open>
-      <summary>Diff</summary>
-      <div className="dc-patch">
-        <pre ref={pre} className="k-mono dc-diff-pre" data-direct-chat-diff="" tabIndex={0} aria-label="Current diff">
-          {diff.diffText}{diff.truncated ? "\n… (shortened)" : ""}
-        </pre>
-        {send && open && !busy && !over && !diff.unread && <CommentGutter pre={pre} text={diff.diffText} />}
-      </div>
-    </details>}
+    {fold(send && open && !busy && !over && !diff.unread && <CommentGutter pre={pre} text={diff.diffText} />)}
     <div className="dc-editor" />
     {send && <LineSteer host={host} maxChars={20000} direct={{ snapshot, editing: setEditing, add: c => save([...comments, c]) }} />}
     {sent && !editing && <p role="status">Comments added to chat.</p>}

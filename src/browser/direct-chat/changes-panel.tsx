@@ -4,11 +4,14 @@
  * Always rendered in the tree (hidden visually when closed) so SSR HTML keeps every data-direct-chat-* attribute and
  * contract text, and clicking a file link in an answer opens the panel and jumps to that file in the diff.
  */
-import type { RefObject } from "react";
+import { lazy, Suspense, useRef, type ReactNode, type RefObject } from "react";
 import type { BrowserDirectChatDetailView } from "../views/extra-types.js";
 import { KButton, KNote } from "../ui/kit/index.js";
-import { DiffComments, type CommentSender } from "./diff-comments.js";
+import type { CommentSender } from "./diff-comments.js";
 import { PostForm } from "../ui/index.js";
+
+// The diff reads without them: comments load the first time the panel opens, and stay for the draft being written.
+const DiffComments = lazy<typeof import("./diff-comments.js").default>(() => import("./diff-comments.js").catch(() => ({ default: ({ fold }) => <>{fold(null)}</> })));
 
 export function ChangesPanel({
   threadId,
@@ -37,6 +40,19 @@ export function ChangesPanel({
   onClose: () => void;
   onJumpToFile: (path: string, offset: number) => void;
 }) {
+  const opened = useRef(open);
+  opened.current ||= open;
+  const fold = (gutter: ReactNode) => diff.diffText !== "" && (
+    <details className="dc-diff-fold" open>
+      <summary>Diff</summary>
+      <div className="dc-patch">
+        <pre ref={diffRef} className="k-mono dc-diff-pre" data-direct-chat-diff="" tabIndex={0} aria-label="Current diff">
+          {diff.diffText}{diff.truncated ? "\n… (shortened)" : ""}
+        </pre>
+        {gutter}
+      </div>
+    </details>
+  );
   return (
     <aside
       className="dc-panel"
@@ -79,7 +95,9 @@ export function ChangesPanel({
               </ul>
             </>
           )}
-          <DiffComments key={threadId} thread={threadId} diff={diff} pre={diffRef} open={open} send={sendComments} blocked={blocked} />
+          {opened.current ? <Suspense fallback={fold(null)}>
+            <DiffComments key={threadId} thread={threadId} diff={diff} fold={fold} pre={diffRef} open={open} send={sendComments} blocked={blocked} />
+          </Suspense> : fold(null)}
         </section>
 
         <section className="dc-panel-section dc-panel-ship">
