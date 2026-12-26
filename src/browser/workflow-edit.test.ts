@@ -23,7 +23,7 @@ test("the web settings read every field described to native clients, and only th
     const view = flowView(store, store.getFlow(id)!, { name: "sam", approver: true }, null, { dir: null, repos, now });
     view.tools = [{ name: "notes", functions: ["save"], about: "Keep a note", ready: true }];
     view.subagents = [{ handle: "helper", label: "Helper", name: "Helper", working: true, href: "/settings/lead/subagents/1" }];
-    const edit = workflowEdit(store, actor.who, workflowProject(repo), String(id), false);
+    const edit = workflowEdit(store, actor.who, workflowProject(repo), String(id), false, { dir: null, sortReady: false });
     const unused = () => { throw Error("Rendering should only read the draft"); };
     for (const { kind, defaults, fields } of edit.kinds) {
       const expected = new Set(fields.flatMap(f => [f.path, ...(f.options ?? []).flatMap(o => Object.keys(o.set))]));
@@ -51,7 +51,7 @@ test("the web settings read every field described to native clients, and only th
         if (kind === "subagent" || kind === "check") sample.routes = [{ answer: "Ready", to: view.stages[1]!.id }];
         const stage = track(sample);
         renderToStaticMarkup(createElement(ZonePanel, { stage, stages: [stage, view.stages[1]!], view, csrf: "",
-          apply: unused, update: unused, remove: unused, makeStart: unused, onClose: unused }));
+          apply: unused, update: unused, pickKind: unused, remove: unused, makeStart: unused, onClose: unused }));
       }
       expect(seen, kind).toEqual(expected);
     }

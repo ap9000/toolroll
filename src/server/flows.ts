@@ -71,6 +71,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
 
   // ---- reads ---------------------------------------------------------------
 
+  const stepSetup = () => ({ dir: options.configDir ?? null, sortReady: keyStatus("openrouter", providerHome).set });
   /** Known when the page opens, never after the work: only a full sign-in can save. */
   const editorAccess = (who: Who) => who.via === "cookie" && who.authority === "full" ? {} : { editReadOnly: "Sign in fully to save changes." };
 
@@ -126,7 +127,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
       const path = projects.find(p => workflowProject(p) === projectId);
       if (!person || !path || !id.startsWith("t-")) return refuse(response, who, 404, "Choose a template in one of your projects.", "/flows");
       let edit;
-      try { edit = workflowEdit(store, person, workflowProject(path), id, false); }
+      try { edit = workflowEdit(store, person, workflowProject(path), id, false, stepSetup()); }
       catch { return refuse(response, who, 404, "Choose a template in one of your projects.", "/flows"); }
       const now = clock(), at = now.toISOString();
       const view = flowView(store, { id: 0, name: edit.name, owner: edit.owner, repo: path, state: "active", revision: edit.revision,
@@ -215,7 +216,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
     if (!person) return sendJson(response, 403, { said: "Sign in to use workflows." });
     try {
       if (url.pathname === "/engine/workflows/edit") {
-        const edit = workflowEdit(store, person, url.searchParams.get("project") ?? "", url.searchParams.get("id") ?? "", false);
+        const edit = workflowEdit(store, person, url.searchParams.get("project") ?? "", url.searchParams.get("id") ?? "", false, stepSetup());
         if (who.authority !== "full") edit.readOnly = "Sign in fully to save changes.";
         return sendJson(response, 200, edit);
       }

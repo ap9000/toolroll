@@ -459,14 +459,21 @@ await journey("steps", SCRIPTED, "A Draft step writes a reply with Claude, and t
     await action("Done");
     await step("post").click();
     await action("Add step");
+    // The library: groups, a search, and what a kind still needs. Done is the end, so it isn't offered.
+    const option = kind => page.locator(`[data-step-library] [data-step-kind="${kind}"]`);
+    await option("email").getByText("Connect email in Settings first.").waitFor();
+    if (await option("done").count()) throw Error("Done was offered as a step");
+    if (await editor.evaluate(el => el.scrollWidth > innerWidth || [...el.querySelectorAll("[role=option]")].some(row => row.getBoundingClientRect().height < 44))) throw Error("The step library doesn't fit");
+    await shot("workflow-library-phone");
+    await editor.getByLabel("Search steps").fill("send to");
+    await option("send").click();
     await editor.getByLabel("Step name").fill("Send the summary");
-    await editor.getByLabel("What happens here").selectOption("send");
     await action("Done");
     await step("post").click();
     await action("Delete step");
-    await step("new-step").click();
+    await step("send-to-me").click();
     await action("Move up");
-    await step("new-step").click();
+    await step("send-to-me").click();
     await action("Move down");
     await checkFit();
     await shot("workflow-edit-phone");
@@ -474,21 +481,36 @@ await journey("steps", SCRIPTED, "A Draft step writes a reply with Claude, and t
     await editor.waitFor({ state: "detached" });
     await page.reload();
     await edit();
-    await step("new-step").getByText("Send the summary").waitFor();
+    await step("send-to-me").getByText("Send the summary").waitFor();
     if (await step("post").count()) throw Error("The deleted step came back");
     await step("reply").click();
     if (await instructions.inputValue() !== words) throw Error("The new instructions were lost");
     await action("Done");
     await action("Discard");
     const editedSteps = (await flowView(id)).stages;
-    if (editedSteps.find(s => s.id === "check")?.next !== "new-step" || editedSteps.find(s => s.id === "new-step")?.next !== "done"
+    if (editedSteps.find(s => s.id === "check")?.next !== "send-to-me" || editedSteps.find(s => s.id === "send-to-me")?.next !== "done"
       || editedSteps.find(s => s.id === "reply")?.zone.x !== 300) throw Error("Editing lost a link or moved the drawing");
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.locator('[data-zone="reply"]').waitFor();
     await edit();
-    await page.locator('[data-zone="new-step"]').click({ position: { x: 24, y: 14 } });
-    await page.locator('[data-flow-zone-panel="new-step"]').waitFor();
+    await page.locator('[data-zone="send-to-me"]').click({ position: { x: 24, y: 14 } });
+    await page.locator('[data-flow-zone-panel="send-to-me"]').waitFor();
     await shot("workflow-step-desktop");
+    // A popover at a desk, worked from the keyboard: the new step goes after the selected one, linked, with its settings open.
+    await page.getByRole("button", { name: "Add step", exact: true }).click();
+    await page.locator("#step-library").getByLabel("Search steps").waitFor();
+    await shot("workflow-library-desktop");
+    await page.keyboard.type("agents");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await page.locator('[data-flow-zone-panel="research"]').waitFor();
+    await page.getByRole("button", { name: "What happens here: Research" }).click();
+    await option("sort").click();
+    await page.getByLabel(/^Where Yes goes$/).waitFor();
+    if (await page.getByLabel(/^Where Yes goes$/).inputValue() !== "done") throw Error("A new sort lost the way on");
+    await page.getByRole("button", { name: "Delete step" }).click();
+    await page.getByRole("button", { name: "Fit" }).click();
+    await page.locator('[data-zone="send-to-me"]').click({ position: { x: 24, y: 14 } });
     await page.getByRole("button", { name: "Delete step" }).click();
     await page.getByRole("button", { name: "Save workflow" }).click();
     await until("deleting on desktop to relink the preceding step", async () => (await flowView(id)).stages.find(s => s.id === "check")?.next === "done");

@@ -120,7 +120,7 @@
 :is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-signs ul { margin: 0; padding-left: 18px; display: grid; gap: var(--tr-space-xs); font-size: 12.5px; overflow-wrap: anywhere; }
 
 /* A setting's native select, with the kit's chevron. */
-:is([data-view] .fl-page, [data-view].fl-drawer-body, [data-workflow-editor]) select.bg-field { padding-right: 32px; text-overflow: ellipsis; background-repeat: no-repeat; background-position: right 17px center, right 12px center; background-size: 5px 5px;
+:is([data-view] .fl-page, [data-view].fl-drawer-body, [data-workflow-editor]) :is(select, .fl-kind).bg-field { padding-right: 32px; text-overflow: ellipsis; background-repeat: no-repeat; background-position: right 17px center, right 12px center; background-size: 5px 5px;
   background-image: linear-gradient(45deg, transparent 40%, var(--tr-text-muted) 40% 60%, transparent 60%), linear-gradient(-45deg, transparent 40%, var(--tr-text-muted) 40% 60%, transparent 60%); }
 
 /* Editing: the drawing's own top bar. */

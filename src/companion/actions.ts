@@ -14,6 +14,7 @@
  * Every paired-device call runs under `PairedDevicePrincipal` (`requestFromThisComputer === false`), never over loopback.
  */
 
+import { homedir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 import { readRuntimeUpdate } from "../toolroll-update.js";
@@ -32,6 +33,7 @@ import { approveReleaseCard, releaseApprovalCard, releaseTaskOf } from "../relea
 import { requestContext } from "../server/request-context.js";
 import { canvasProjectId } from "../canvas-reads.js";
 import { canvasIdKey } from "./canvas.js";
+import { keyStatus } from "../keys.js";
 import { EditProblem, workflowEdit } from "../workflow-edit.js";
 import { confirmWorkflow, onMac, previewWorkflow, workflowChallenge, workflowList, WorkflowFieldError } from "../workflow-start.js";
 import { decideFlowCard } from "../flow-engine.js";
@@ -1072,7 +1074,8 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
     workflowOpen: (principal, params) => workflowCall(() => {
       const { project, id } = params;
       if (typeof project !== "string" || typeof id !== "string") throw new CompanionActionError("invalid_params", "Choose a workflow.");
-      return workflowEdit(store, workflowActor(principal), project, id, true);
+      return workflowEdit(store, workflowActor(principal), project, id, true, { dir: runtime.options?.configDir ?? null,
+        sortReady: keyStatus("openrouter", runtime.options?.connectionHome ?? homedir()).set });
     }),
     workflowPreview: (principal, params) => workflowCall(() => previewWorkflow(store, workflowActor(principal), params["workflow"], now(), true)),
     workflowConfirm: (principal, params) => {

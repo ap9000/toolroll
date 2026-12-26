@@ -99,7 +99,7 @@ describe("the engine API's fixtures", () => {
       store.upsertProject(repo, "Shop", now);
       const actor = verifyApproverStanding(store, "sam", store.accountOf("sam")!.generation, [repo], "personal");
       if (!actor.ok) throw Error(actor.reason);
-      expect(fixture(workflowFixture)).toEqual(workflowEdit(store, actor.who, workflowProject(repo), "t-coding", true));
+      expect(fixture(workflowFixture)).toEqual(workflowEdit(store, actor.who, workflowProject(repo), "t-coding", true, { dir: null, sortReady: false }));
     } finally { store.close(); }
   });
 

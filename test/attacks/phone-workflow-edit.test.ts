@@ -181,7 +181,7 @@ async function consoleCall(caller: string, path: string, workflow?: unknown, aut
   if (!actor.ok) throw Error(actor.reason);
   const url = new URL(path, "http://localhost");
   const route = matchRoute(workflow ? "POST" : "GET", url.pathname, "console")!;
-  const runtime = { store, clock: () => now, leadPrincipal: () => actor.who } as unknown as ServerRuntime;
+  const runtime = { store, clock: () => now, leadPrincipal: () => actor.who, options: {}, providerHome: "/tmp/none" } as unknown as ServerRuntime;
   const handler = createFlowsHandlers(runtime).registrations.find(r => r.id === route.id);
   if (handler?.stage !== "console") throw Error("Missing console handler");
   let status = 0, data: unknown;
@@ -196,7 +196,9 @@ test("only a full session can save and a changed drawing ends both kinds of appr
   const id = create(repo, { kind: "check", script: "inspect", browser: true });
   const flow = store.getFlow(id)!;
   const path = "/engine/workflows";
-  const input = selection((await consoleCall("cookie", path + "/edit?project=" + project + "&id=" + id)).data as WorkflowEdit);
+  const read = await consoleCall("cookie", path + "/edit?project=" + project + "&id=" + id);
+  expect(read.status).toBe(200);
+  const input = selection(read.data as WorkflowEdit);
   input.edit.name = "Check refunds";
   const sawDigest = browserApprovalDigest(browserTermsOf(store, flow)!);
   expect(signFlowBrowser(store, { flow: id, signer: "sam", proof: "session", sawDigest }, now).ok).toBe(true);

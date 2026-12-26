@@ -1570,7 +1570,9 @@ export type BrowserFlowView = {
   approvers: string[];
   /** The projects a Build zone may work in: the flow's own first, then others the viewer can reach. */
   projects?: { path: string; name: string }[];
-  kinds: { kind: BrowserFlowStage["kind"]; label: string; about: string }[];
+  /** What "Add step" offers, in groups (workflow-kinds.ts). */
+  stepGroups?: readonly { id: string; label: string }[];
+  kinds: { kind: BrowserFlowStage["kind"]; label: string; about: string; group?: string; needs?: string; defaults?: Partial<BrowserFlowStage> }[];
   colors: string[];
 };
 

@@ -6,7 +6,7 @@
  * back or fails. Every change is the server's: it answers with the flow as
  * it now stands, and every open page hears the moment it changes (v88),
  * with the faces of whoever else has it open. */
-import { withoutStep, type Draft } from "./workflow-steps.js";
+import { addStep, lastStep, withKind, withoutStep, type Draft } from "./workflow-steps.js";
 import { SteerControls, SteerNote } from "./steer-composer.js";
 import { ChatCardView } from "../ui/chat-card-view.js";
 import { roomName, useLiveRoom } from "../live.js";
@@ -758,7 +758,7 @@ function ToolSettings({ tool, view, set }: { tool: NonNullable<BrowserFlowStage[
   </>;
 }
 
-export function ZonePanel({ phone = false, stage, stages, view, csrf, apply, update, remove, makeStart, onClose }: { phone?: boolean; stage: BrowserFlowStage; stages: BrowserFlowStage[]; view: BrowserFlowView; csrf: string; apply: (result: Said) => void; update: (change: Partial<BrowserFlowStage>) => void; remove: () => void; makeStart: () => void; onClose: () => void }) {
+export function ZonePanel({ phone = false, stage, stages, view, csrf, apply, update, pickKind, remove, makeStart, onClose }: { phone?: boolean; pickKind: (from: HTMLElement) => void; stage: BrowserFlowStage; stages: BrowserFlowStage[]; view: BrowserFlowView; csrf: string; apply: (result: Said) => void; update: (change: Partial<BrowserFlowStage>) => void; remove: () => void; makeStart: () => void; onClose: () => void }) {
   const others = stages.filter(one => one.id !== stage.id);
   const select = SELECT;
   const kind = view.kinds.find(one => one.kind === stage.kind);
@@ -766,22 +766,8 @@ export function ZonePanel({ phone = false, stage, stages, view, csrf, apply, upd
     {!phone && <div className="flex items-center gap-2"><h2 className="flex-1 text-title">Edit step</h2><Button variant="ghost" size="icon" onClick={onClose} aria-label="Close"><X className="size-4" /></Button></div>}
     <Field label="Name"><Input value={stage.title} maxLength={60} onChange={event => update({ title: event.target.value })} aria-label="Step name" /></Field>
     <Field label="What happens here" {...(kind === undefined ? {} : { hint: kind.about })}>
-      <select className={select} aria-label="What happens here" value={stage.kind} onChange={event => update({ kind: event.target.value as BrowserFlowStage["kind"], ...(event.target.value === "done" ? { next: null, onFail: null } : {}),
-        ...(event.target.value === "update" ? { close: stage.close ?? true, message: stage.message ?? "Done: {{card.title}}" } : {}), ...(event.target.value === "check" ? { script: stage.script ?? view.scripts[0]?.name ?? null, runIn: stage.runIn ?? "folder" } : {}),
-        ...(event.target.value === "request" ? { request: stage.request ?? { method: "POST", url: "https://", headers: {}, body: '{"title": "{{card.title}}", "details": "{{card.description}}"}' } } : {}),
-        ...(event.target.value === "email" ? { email: stage.email ?? { to: "{{card.email}}", subject: "Re: {{card.title}}", body: stages.find(one => one.kind === "draft") ? `{{stage.${stages.find(one => one.kind === "draft")!.id}}}` : "" } } : {}),
-        ...(event.target.value === "tool" ? { tool: stage.tool ?? { server: view.tools[0]?.name ?? "", name: view.tools[0]?.functions[0] ?? "", args: '{"text": "{{card.title}}"}' } } : {}),
-        ...(event.target.value === "draft" ? { instructions: stage.instructions ?? "Write a short, friendly reply to the person who sent this card, in plain words." } : {}),
-        ...(event.target.value === "approval" ? { toOwner: stage.toOwner ?? true } : {}),
-        ...(event.target.value === "wait" ? { wait: stage.wait ?? { for: "reply", minutes: 3 * 24 * 60 } } : {}),
-        ...(event.target.value === "subagent" ? { subagent: stage.subagent ?? view.subagents?.[0]?.handle, instructions: stage.instructions ?? "Read the card and decide what happens next." }
-          : event.target.value !== "approval" ? { subagent: undefined } : {}),
-        ...(event.target.value === "wait" || event.target.value === "done" ? { limit: undefined } : event.target.value !== "inbox" && event.target.value !== "approval" && event.target.value !== "choose" && stage.limit !== undefined ? { limit: { ...stage.limit, to: null } } : {}),
-        ...(event.target.value === "choose" ? { next: null, options: stage.options ?? [{ label: "Looks good", to: others.find(one => one.kind === "done")?.id ?? others[0]?.id ?? "end" }, { label: "Ignore", to: "end" }] } : { options: undefined }),
-        ...(event.target.value === "task" ? {} : { repo: undefined }),
-        ...(event.target.value === "sort" ? { next: null, sort: stage.sort ?? { question: "What kind of card is this?", answers: others.slice(0, 2).map(one => ({ answer: one.title.slice(0, 40), means: one.title, to: one.id })), sureAt: 0.8, notes: [] } } : { sort: null }) })}>
-        {view.kinds.map(one => <option key={one.kind} value={one.kind}>{one.label}</option>)}
-      </select>
+      <button type="button" className={cn(SELECT, "fl-kind flex items-center gap-2 text-left")} aria-label={`What happens here: ${kind?.label ?? stage.kind}`} aria-haspopup="dialog" data-step-kind-button=""
+        onClick={event => pickKind(event.currentTarget)}>{KIND_ICONS[stage.kind]}<span className="truncate">{kind?.label ?? stage.kind}</span></button>
     </Field>
     {stage.kind === "draft" && <Field label="What Claude should write" hint="Claude reads the card and what earlier steps said. Put a “Person decides” step next to read and edit it first.">
       <Textarea rows={5} value={stage.instructions ?? ""} maxLength={8000} onChange={event => update({ instructions: event.target.value })} aria-label="What Claude should write" />
@@ -1628,6 +1614,7 @@ function usePhone(): boolean {
 }
 
 const WorkflowStepEditor = lazy(() => import("./workflow-step-editor.js"));
+const StepLibraryPopover = lazy(() => import("./workflow-step-library.js"));
 const ZOOM = { min: 0.4, max: 2.5 } as const;
 const PHONE_ZONE_WIDTH = 300;
 
@@ -1662,7 +1649,7 @@ type CanvasProps = {
   mineOnly: boolean; selectedCard: number | null; lookers: Record<number, string[]>;
   onCard: (id: number, from: HTMLElement | null) => void; onDrop: (card: number, stage: string) => void;
   onTriggers: (id: number, from: HTMLElement | null) => void; onPress: (id: number, from: HTMLElement | null) => void;
-  onZone: (id: string | null) => void; setDraft: (change: (current: Draft | null) => Draft | null) => void;
+  zone: string | null; onZone: (id: string | null) => void; setDraft: (change: (current: Draft | null) => Draft | null) => void;
   onExpand?: (from: HTMLElement) => void; onCollapse?: () => void; name: string;
   /** A drawer is open over the page (a card, triggers…): the expanded canvas steps back under it until it closes. */
   covered?: boolean;
@@ -1726,6 +1713,12 @@ function FlowCanvas(props: CanvasProps) {
       return old === undefined ? node : { ...old, ...node, ...(old.measured === undefined ? {} : { measured: old.measured }), selected: editing && old.selected === true };
     }));
   }, [computed, editing]);
+  // The step whose settings are open is the selected one, however they opened or closed. A wider selection holding it stays.
+  const open = props.zone;
+  useEffect(() => {
+    setNodes(previous => previous.some(node => node.id === open && node.selected) ? previous
+      : previous.map(node => (node.selected === true) === (node.id === open) ? node : { ...node, selected: node.id === open }));
+  }, [open]);
 
   const edges: Edge[] = useMemo(() => {
     const center = (stage: BrowserFlowStage) => ({ x: stage.zone.x + stage.zone.w / 2, y: stage.zone.y + stage.zone.h / 2 });
@@ -2059,19 +2052,22 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
     if (result.ok) stopEditing();
     else if (result.step && draft.stages.some(s => s.id === result.step)) setZone(result.step);
   };
-  const flowApi = useRef<{ center: () => { x: number; y: number } } | null>(null);
-  const newStep = (): BrowserFlowStage => {
-    const taken = new Set(stages.map(one => one.id));
-    const at = (!phone && flowApi.current) ? flowApi.current.center() : { x: Math.max(0, ...stages.map(s => s.zone.x + s.zone.w)) + 180, y: 120 };
-    return { id: slug("New step", taken), title: "New step", kind: "inbox", zone: { x: Math.round(at.x - 140), y: Math.round(at.y - 120), w: 280, h: 300, color: "slate" },
-      instructions: null, planning: null, approver: null, message: null, close: null, script: null, sort: null, next: null, onFail: null };
-  };
-  const addZone = () => {
+  const flowApi = useRef<{ show: (zone: BrowserFlowStage["zone"]) => void } | null>(null);
+  // The step library: for a new step, or for what the selected one does.
+  const [library, setLibrary] = useState<{ from: HTMLElement; change: boolean } | null>(null);
+  const add = (kind: BrowserFlowView["kinds"][number], after?: BrowserFlowStage, branch?: number) => {
     if (draft === null) return;
-    const stage = newStep();
-    setDraft({ ...draft, stages: [...draft.stages, stage] });
-    setZone(stage.id);
+    const id = slug(kind.label, new Set(draft.stages.map(one => one.id)));
+    setDraft(addStep(draft, kind, id, after, branch)); setZone(id); setOutcome(null);
+    added.current = id;
   };
+  // Once its settings have opened beside the canvas, and so taken their room.
+  const added = useRef<string | null>(null);
+  useEffect(() => {
+    const step = draft?.stages.find(one => one.id === added.current);
+    added.current = null;
+    if (step) flowApi.current?.show(step.zone);
+  }, [zone]);
   const updateStage = (id: string, change: Partial<BrowserFlowStage>) => setDraft(current => current === null ? current : { ...current, stages: current.stages.map(one => one.id === id ? { ...one, ...change } : one) });
 
   // What the flow is doing, in one line, then the latest card and the facts.
@@ -2117,7 +2113,7 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
             items={[...new Set([draft.owner, ...view.approvers])].map(name => [name, name === view.me ? `${name} (you)` : name] as const)} /></label>
         <span className="k-grow" />
         <KButton variant="ghost" sm lead="code" label="Scripts" onClick={event => open({ scripts: true }, event.currentTarget)} />
-        <KButton sm lead="plus" label="Add step" onClick={addZone} />
+        <KButton sm lead="plus" label="Add step" aria-haspopup="dialog" onClick={event => setLibrary({ from: event.currentTarget, change: false })} />
         <KButton variant="ghost" sm label="Discard" disabled={saving} onClick={discard} />
         <KButton variant="primary" sm label="Save workflow" busy={saving ? "Saving…" : false} disabled={!dirty} onClick={() => void save()} />
       </div>
@@ -2177,17 +2173,22 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
   const panel = draft && selected && <ZonePanel key={selected.id} phone={phone || !!view.template} stage={selected} stages={draft.stages}
     view={{ ...view, start, flow: { ...view.flow, owner: draft.owner } }} csrf={csrf} apply={apply}
     update={change => { setOutcome(null); updateStage(selected.id, change); }}
+    pickKind={from => setLibrary({ from, change: true })}
     remove={() => { setDraft(withoutStep(draft, selected)); setZone(null); setOutcome(null); }}
     makeStart={() => setDraft({ ...draft, start: selected.id })} onClose={() => setZone(null)} />;
+  const change = (kind: BrowserFlowView["kinds"][number]) => {
+    if (selected && kind.kind !== selected.kind) { setOutcome(null); updateStage(selected.id, withKind(selected, kind, stages)); }
+  };
   if ((phone || view.template) && editing && draft) return <Suspense fallback={<p role="status">Opening steps…</p>}>
     <WorkflowStepEditor view={view} draft={draft} selected={selected} icons={KIND_ICONS} order={flowOrder(stages, start)}
-      setDraft={setDraft} select={id => { setZone(id); setOutcome(null); }} newStep={newStep} dirty={dirty} busy={saving}
+      setDraft={setDraft} select={id => { setZone(id); setOutcome(null); }} add={add} change={change}
+      changing={library?.change === true} setChanging={open => { if (!open) setLibrary(null); }} dirty={dirty} busy={saving}
       error={outcome && !outcome.ok ? outcome.said : null} discard={discard} save={() => void save()}>{panel}</WorkflowStepEditor>
   </Suspense>;
 
   const canvas = <FlowCanvas view={view} stages={stages} start={start} owner={draft?.owner ?? view.flow.owner} editing={editing} vertical={phone} expanded={expanded}
     mineOnly={mineOnly} selectedCard={openCard} lookers={lookers} onCard={onCard} onDrop={(card, to) => void move(card, to)} onTriggers={onTriggers} onPress={onPress}
-    onZone={setZone} setDraft={setDraftFn} name={view.flow.name} covered={overlay !== null} onExpand={from => { expandFrom.current = from; setExpanded(true); }} onCollapse={collapse} />;
+    zone={zone} onZone={setZone} setDraft={setDraftFn} name={view.flow.name} covered={overlay !== null} onExpand={from => { expandFrom.current = from; setExpanded(true); }} onCollapse={collapse} />;
   const hasOthers = view.cards.some(card => card.state === "active" && !card.mine);
   const steps = <>
     {phone && <div className="fl-viewsw"><KSeg label="Layout" current={layout} onChange={key => { setLayout(key as "list" | "canvas"); setExpanded(false); }} items={[{ key: "list", label: "List" }, { key: "canvas", label: "Canvas" }]} /></div>}
@@ -2195,6 +2196,9 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
     <div className={cn("fl-stage", editing && zone !== null && "with-aside")}>
       {phone && layout === "list" ? phoneList : <ReactFlowProvider><CanvasApi api={flowApi} />{canvas}</ReactFlowProvider>}
       {panel && <aside className="fl-aside" data-flow-drawer>{panel}</aside>}
+      {editing && library && <Suspense fallback={null}><StepLibraryPopover title={library.change ? "What happens here" : "Add step"} trigger={library.from} view={view} icons={KIND_ICONS}
+        current={library.change ? selected?.kind : undefined} onClose={() => setLibrary(null)}
+        pick={kind => { setLibrary(null); if (library.change) change(kind); else add(kind, selected && selected.kind !== "done" ? selected : lastStep(flowOrder(stages, start))); }} /></Suspense>}
     </div>
     {!editing && recentRuns}
   </>;
@@ -2240,9 +2244,18 @@ function BrowserDock({ view, csrf, apply, frozen: browser }: { view: BrowserFlow
     act={async password => { const result = await send(`${view.flow.href}/browser`, { digest, password }, csrf); if (!result.ok) return result.said; apply(result); return null; }} /></KDock>;
 }
 
-/** Lets the page ask the canvas where its middle is (a new zone lands there). */
-function CanvasApi({ api }: { api: { current: { center: () => { x: number; y: number } } | null } }) {
+/** Lets the page bring a step it just added into view, moving the canvas no further than that takes. */
+function CanvasApi({ api }: { api: { current: { show: (zone: BrowserFlowStage["zone"]) => void } | null } }) {
   const flow = useReactFlow();
-  useEffect(() => { api.current = { center: () => flow.screenToFlowPosition({ x: window.innerWidth / 2, y: window.innerHeight / 2 }) }; return () => { api.current = null; }; }, [flow, api]);
+  useEffect(() => {
+    api.current = { show: zone => {
+      const room = document.querySelector(".fl-page .react-flow")?.getBoundingClientRect();
+      if (!room) return;
+      const { x, y, zoom } = flow.getViewport();
+      const into = (from: number, size: number, space: number) => Math.max(24 - from, Math.min(0, space - 24 - from - size));
+      void flow.setViewport({ zoom, x: x + into(zone.x * zoom + x, zone.w * zoom, room.width), y: y + into(zone.y * zoom + y, zone.h * zoom, room.height) });
+    } };
+    return () => { api.current = null; };
+  }, [flow, api]);
   return null;
 }
