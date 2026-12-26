@@ -8,6 +8,7 @@ import { pageReferences, roadmapEmbed } from "./contracts/page-blocks.js";
 import { homedir } from "node:os";
 import { ensureGitViewsRoot, gitViewsRoot } from "./git-views.js";
 import { acquireDeploymentLock } from "./deploy-lock.js";
+import { pageDecision } from "./page-decision.js";
 import { changeSection } from "./page-sections.js";
 import type { SectionChange } from "./contracts/canvas-page.js";
 import { isUtf8 } from "node:buffer";
@@ -54,6 +55,7 @@ const TEMPLATES: Record<PageGenre, string> = {
   note: "# {{title}}\n\n",
   spec: "# {{title}}\n\n## Goal\n\n## Requirements\n\n## Out of scope\n\n## Open questions\n",
   roadmap: "# {{title}}\n\n[[roadmap:board=global view=board]]\n",
+  design: "# {{title}}\n\n## Goal\n\n## Layout\n",
   "user-journey": "# {{title}}\n\n## Who\n\n## Steps\n\n1. \n\n## Done when\n",
   "ab-decision": "# {{title}}\n\n## Option A\n\n## Option B\n\n## Decision\n\n## Why\n",
   deck: "# {{title}}\n\n---\n\n## Slide 1\n\n---\n\n## Slide 2\n",
@@ -260,7 +262,7 @@ export function recentPages(projects: { path: string; id: string }[]) {
 }
 
 function summaryOf({ slug, frontmatter: f, path, body, digest }: PageRecord): PageSummary {
-  const options = pageParts(body).options.map(({ key, title, body }) => ({ key, title, preview: plainPreview(body, 280) }));
+  const options = f.genre === "deck" ? [] : pageParts(body).options.map(({ key, title, body }) => ({ key, title, preview: plainPreview(body, 280) }));
   return { slug, title: f.title, genre: f.genre, status: f.status, updatedAt: f.updated_at, path, digest,
     threadIds: f.thread_ids, taskIds: f.task_ids, chosenOption: f.chosen_option, options, preview: plainPreview(body, 280) };
 }
@@ -305,7 +307,9 @@ function allPages(project: string): PageRecord[] {
   return out;
 }
 
-export function pageOptions(body: string): PageOption[] {
+export function pageOptions(body: string, genre?: string): PageOption[] {
+  // "## A: ..." in a deck is a slide, never a choice to record.
+  if (genre === "deck") return [];
   return pageParts(body).options.map(({ key, title }) => ({ key, title }));
 }
 
@@ -319,6 +323,7 @@ export type PageWrite = {
   threadIds?: string[]; taskIds?: string[];
   /** "A".."Z" chooses an option; null reopens the decision; undefined keeps it. */
   chosenOption?: string | null;
+  decision?: { store: Store; repo: string; project: string };
   actor: string; rationale: string; now: Date;
   /** Optimistic concurrency: the digest read earlier. */
   expectedDigest?: string;
@@ -375,24 +380,41 @@ function writeAtomic(dir: string, slug: string, text: string, input: PageWrite, 
   try {
     if (realpathSync(dir) !== dir) return fail(409, "pages-folder", "The Pages folder moved.");
     if (input.allowed && !input.allowed()) return denied();
-    if (previous === undefined) {
-      // Publish only if absent, including when two clients create at once.
-      try { linkSync(tmp, path); }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        return fail(409, "exists", "This page already exists.");
+    const publish = (): ParsedPage => {
+      if (previous === undefined) {
+        // Publish only if absent, including when two clients create at once.
+        try { linkSync(tmp, path); }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+          return fail(409, "exists", "This page already exists.");
+        }
+      } else {
+        const unchanged = () => { const now = pageFile(dir, slug)?.parsed; return now?.ok === true && now.page.digest === previous.digest; };
+        // Checked before Undo is recorded too: a refused save must not use it up.
+        if (!unchanged()) return stale();
+        const commit = input.prepare?.(previous, parsed.page);
+        if (input.allowed && !input.allowed()) return denied();
+        if (!unchanged()) return stale();
+        renameSync(tmp, path);
+        commit?.();
       }
-    } else {
-      const unchanged = () => { const now = pageFile(dir, slug)?.parsed; return now?.ok === true && now.page.digest === previous.digest; };
-      // Checked before Undo is recorded too: a refused save must not use it up.
-      if (!unchanged()) return stale();
-      const commit = input.prepare?.(previous, parsed.page);
-      if (input.allowed && !input.allowed()) return denied();
-      if (!unchanged()) return stale();
-      renameSync(tmp, path);
-      commit?.();
+      return parsed;
+    };
+    const memory = input.decision;
+    if (!memory || input.chosenOption === undefined || input.chosenOption === (previous?.frontmatter.chosen_option ?? null)) return publish();
+    // Stage the file first. A refused decision never publishes, and a failed
+    // final access/digest check or rename rolls the decision back.
+    let failure: PageFailure | undefined;
+    try {
+      return memory.store.transact(() => {
+        pageDecision(memory.store, memory.repo, memory.project, input.actor, input.now, parsed.page);
+        const result = publish();
+        if (!result.ok) { failure = result; throw Error("Page changed"); }
+        return result;
+      });
+    } catch {
+      return failure ?? fail(409, "decision", "Couldn’t save this choice in project memory. Check the page and try again.");
     }
-    return parsed;
   } finally {
     if (lstatSync(tmp, { throwIfNoEntry: false })) unlinkSync(tmp);
   }
@@ -412,6 +434,9 @@ function createLocked(project: string, name: string, input: PageWrite): ParsedPa
   const genre = (input.genre ?? "note") as PageGenre;
   const title = (input.title ?? name).trim();
   const body = input.body ?? TEMPLATES[genre].replaceAll("{{title}}", title);
+  if (input.chosenOption != null && !pageOptions(body, genre).some(o => o.key === input.chosenOption)) {
+    return fail(400, "unknown-option", "Choose an option on this page.");
+  }
   const result = writeAtomic(dir, name, renderPage({ title, genre, status: (input.status ?? "draft") as PageStatus, updated_at: input.now.toISOString(),
     updated_by: input.actor.trim(), rationale: input.rationale.trim(), links: [...new Set(input.links ?? [])],
     thread_ids: [...new Set(input.threadIds ?? [])], task_ids: [...new Set(input.taskIds ?? [])], chosen_option: input.chosenOption ?? null }, body), input);
@@ -518,7 +543,7 @@ function updateLocked(project: string, slug: string, input: PageWrite): ParsedPa
   }
   if (input.expectedDigest !== undefined && input.expectedDigest !== page.digest) return stale();
   const body = input.body ?? page.body;
-  if (input.chosenOption != null && !pageOptions(body).some(o => o.key === input.chosenOption)) {
+  if (input.chosenOption != null && !pageOptions(body, input.genre ?? f.genre).some(o => o.key === input.chosenOption)) {
     return fail(400, "unknown-option", "Choose an option on this page.");
   }
   const fields = { title: input.title?.trim(), genre: input.genre, status: input.status, links: input.links,
@@ -685,7 +710,7 @@ export function pageView(store: Store, repo: string, project: PageProject, slug:
   if (!read.ok) return read;
   const { page } = read;
   const pages = allPages(repo);
-  return { ok: true, repo, project, canEdit: access.canEdit && !store.isDemo(), page, options: pageOptions(page.body),
+  return { ok: true, repo, project, canEdit: access.canEdit && !store.isDemo(), page, options: pageOptions(page.body, page.frontmatter.genre),
     returns: pageReturns(store, repo, page, access.person, access.includeUnscoped === true),
     ...pageLinks(store, repo, page, access, now, pages), backlinks: pageBacklinks(repo, slug, pages) };
 }

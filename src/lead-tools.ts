@@ -988,7 +988,7 @@ const sectionTooLarge = { ok: false as const, message: "This section is too larg
 /** A Page's A/B/C options and the threads and tasks the reader returns to from it. */
 function pageDetail(ctx: LeadToolContext, project: string, page: Parameters<typeof pageReturns>[2]) {
   const includeUnscoped = ctx.store.accountOf(ctx.who.name)?.projects === null;
-  return { notice: pageNotice, page, options: pageOptions(page.body), returns: pageReturns(ctx.store, project, page, ctx.who.name, includeUnscoped) };
+  return { notice: pageNotice, page, options: pageOptions(page.body, page.frontmatter.genre), returns: pageReturns(ctx.store, project, page, ctx.who.name, includeUnscoped) };
 }
 
 const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
@@ -3254,7 +3254,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   page_create: {
-    description: "Create a Page (docs/pages/<slug>.md) from one of 6 genres: note, spec, roadmap, user-journey, ab-decision, deck. Pass thread_id or task_id to attach it to that Direct Chat thread or task. For a dashboard use the blocks in page_write. To export, open the Page card and choose More, then Save HTML or PDF. Say why in rationale; you are recorded as its writer. Chat shows the Page card. Don’t paste its text or path.",
+    description: "Create a Page (docs/pages/<slug>.md) as note, spec, roadmap, user-journey, design, ab-decision or deck. For slides use ## headings and open Present on the Page. For saved screens open Screens on a design, spec or user-journey Page. Pass thread_id or task_id to attach it to that Direct Chat thread or task. For a dashboard use the blocks in page_write. To export, open the Page card and choose More, then Save HTML or PDF. Say why in rationale; you are recorded as its writer. Chat shows the Page card. Don’t paste its text or path.",
     handle: (ctx, args) => {
       const project = pageProjectOf(ctx, args.repo);
       if (project === null) return PAGE_REPO_REFUSAL;
@@ -3278,7 +3278,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   page_write: {
-    description: "Edit a Page's title, genre, status or body, or choose an A/B/C option with chosen_option (null reopens it). Say why in rationale; you are recorded as its writer. Read with page_read first and pass page.digest as expected_digest. Use page_edit for one section. Cite up to 40 results from this project in Markdown with [[run:482|Build]], [[check:482|Project checks]], [[file:482/3|Checkout.swift]] or [[pr:482|Pull request]]. Use the run ID and, for a file, its zero-based index in the saved diff. For a dashboard put each block on its own line (six blocks, limits 1–20): [[live:tasks limit=8]], [[roadmap:board=global view=list]], [[live:pr-ci limit=5]], [[live:spend period=month limit=10]] (operators only), [[live:memory limit=6]] (active decisions). Include a short description for readers who see plain Markdown. Chat shows the Page card. Don’t paste its text or path.",
+    description: "Edit a Page's title, genre, status or body, or set chosen_option (null reopens it). Only a person choosing on the Page records a project decision. Open the Page card for that. Say why in rationale; you are recorded as its writer. Read with page_read first and pass page.digest as expected_digest. Use page_edit for one section. Cite up to 40 results from this project in Markdown with [[run:482|Build]], [[check:482|Project checks]], [[file:482/3|Checkout.swift]] or [[pr:482|Pull request]]. Use the run ID and, for a file, its zero-based index in the saved diff. For a dashboard put each block on its own line (six blocks, limits 1–20): [[live:tasks limit=8]], [[roadmap:board=global view=list]], [[live:pr-ci limit=5]], [[live:spend period=month limit=10]] (operators only), [[live:memory limit=6]] (active decisions). Include a short description for readers who see plain Markdown. Chat shows the Page card. Don’t paste its text or path.",
     handle: (ctx, args) => {
       const project = pageProjectOf(ctx, args.repo);
       if (project === null) return PAGE_REPO_REFUSAL;

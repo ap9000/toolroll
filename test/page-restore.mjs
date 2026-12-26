@@ -4,7 +4,7 @@ import { parsePage } from "../dist/pages.js";
 // The Canvas journey's synthetic long Page has different text and genre from its earliest commit.
 export async function restorePageDraft({ on, pane, button, capture, file, original, git }) {
   const before = readFileSync(file, "utf8");
-  const reply = on.locator("#direct-chat-reply");
+  const reply = on.locator("#direct-chat-reply, #task-message");
   const message = await reply.inputValue();
   const history = pane.locator(".cv-back");
   const restore = button(history, "Restore as draft");

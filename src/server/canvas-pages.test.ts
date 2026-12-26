@@ -16,6 +16,7 @@ import { attachReadExecutor, ReadExecutor } from "../read-executor.js";
 import { createRoadmapItem } from "../roadmap.js";
 import { addApprover } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
+import { listDecisions } from "../project-memory.js";
 import { openStore } from "../store.js";
 
 test("a demo Page shows its own Ready build alongside other tasks", async () => {
@@ -381,6 +382,21 @@ test("Page selectors follow current thread ownership, project membership and wri
     expect(JSON.parse(saved.body)).toMatchObject({ project: { id: project }, page: { frontmatter: { chosen_option: "B", status: "decided" } } });
     const stale = await choose(alex, { task: "plan", chosenOption: "A" });
     expect([stale.status, JSON.parse(stale.body).error]).toEqual([409, "stale"]);
+    const actor = made.page.frontmatter.updated_by!;
+    const pickHistory = () => listDecisions(store, w.repo, actor, { status: "all" });
+    const picked = JSON.parse(saved.body).page.digest;
+    expect(pickHistory()).toMatchObject([{ decidedBy: actor, sourceRef: "/canvas/layout?project=" + project,
+      claim: expect.stringContaining("B"), why: expect.stringContaining(picked) }]);
+    const firstPick = pickHistory()[0]!;
+    expect(firstPick.claim).toContain("Sheet");
+    expect(firstPick.claim + firstPick.why).toContain(made.page.frontmatter.title);
+    const refused = await choose(alex, { project, expectedDigest: picked, chosenOption: "A", rationale: "bad\u0001text" });
+    expect(refused.status).toBeGreaterThanOrEqual(400);
+    expect(readPage(w.repo, "layout")).toMatchObject({ page: { digest: picked } });
+    const changed = await choose(alex, { project, expectedDigest: picked, chosenOption: "A", actor: "guest" });
+    expect(changed.status, changed.body).toBe(200);
+    expect(pickHistory()).toMatchObject([{ decidedBy: actor, supersedes: firstPick.id, status: "active", claim: expect.stringContaining("Split") },
+      { id: firstPick.id, status: "superseded" }]);
     const { editedReply } = await import("../../test/page-reply.js");
     const receiptEdit = editedReply(store, w.repo, made.page.frontmatter.updated_by!, now, "policy");
     const listCards = async () => JSON.parse((await serverRequest(server, root + "?replies=" + receiptEdit.reply, alex)).body).cards;
@@ -396,9 +412,9 @@ test("Page selectors follow current thread ownership, project membership and wri
     expect(readPage(w.repo, receiptEdit.slug)).toMatchObject({ page: { body: receiptEdit.body } });
     store.recordInstallationFact("demo", "yes", now);
     expect(JSON.parse((await serverRequest(server, root + "?project=" + project, alex)).body).canEdit).toBe(false);
-    expect((await choose(alex, { project, expectedDigest: JSON.parse(saved.body).page.digest, chosenOption: "A" })).status).toBe(403);
-    expect(readPage(w.repo, "layout")).toMatchObject({ page: { digest: JSON.parse(saved.body).page.digest } });
-    const current = JSON.parse(saved.body).page.digest;
+    expect((await choose(alex, { project, expectedDigest: JSON.parse(changed.body).page.digest, chosenOption: "B" })).status).toBe(403);
+    expect(readPage(w.repo, "layout")).toMatchObject({ page: { digest: JSON.parse(changed.body).page.digest } });
+    const current = JSON.parse(changed.body).page.digest;
     const list = () => serverRequest(server, address.replace(made.page.digest, current) + "list", alex);
     // Revoke after authentication, exactly when the live task read starts.
     const prepare = db.prepare.bind(db);

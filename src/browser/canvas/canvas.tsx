@@ -34,6 +34,10 @@ export type Place = {
   activity?: () => void;
 };
 
+const Screens = lazy(() => import("./screens.js").catch(() => ({ default: () =>
+  <p role="alert">Couldn’t load screens. Reload the page to try again.</p> })));
+const Present = lazy(() => import("./present.js").catch(() => ({ default: ({ done }: { done: () => void }) =>
+  <div role="alert">Couldn’t load the slides. Reload to try again. <KButton label="Dismiss" onClick={done} /></div> })));
 const Evidence = lazy(() => import("./evidence.js").catch(() => ({ default: () =>
   <p role="alert">This item is unavailable.</p> })));
 const CitedPreview = lazy(() => import("./evidence.js").then(module => ({ default: module.CitedPreview }))
@@ -341,6 +345,7 @@ function Page({source,summary,initial,context,back}: {
           say(changed);
           return;
         }
+        if (!response.ok && result.error === "decision") { say(result.message); return; }
         if (!response.ok || !result.ok) throw new Error();
         data = {...data,...result};
         setDetail(data);
@@ -362,7 +367,7 @@ function Page({source,summary,initial,context,back}: {
 
   const controls = <Options options={card.options} current={key} select={choose} />;
   const notice = <div role="status" className="cv-status">{status === applied && saved ? "Send the message when you’re ready." : status}{fallback && <p>{fallback}</p>}</div>;
-  const check = saved && <span className="cv-applied"><KIcon name="check" small /> Applied {saved}</span>;
+  const check = saved && <span className="cv-applied"><KIcon name="check" small /> Chose {saved}</span>;
   const reader = visible && <Reader unavailable={() => {
     setDetail(undefined);
     setError("This page changed or is no longer available.");
@@ -440,6 +445,7 @@ function Reader({unavailable,onSave,open,detail,card,text,option,unlock,controls
   };
   const [menu,setMenu] = useState<{trigger:HTMLElement; more:boolean} | null>(null);
   const [message,say] = useState("");
+  const [presenting,present] = useState(false);
   const [painting,paint] = useState(false);
   const preview = useRef<HTMLDivElement>(null);
   const returns = detail?.returns.filter(r => r.visible) ?? [];
@@ -520,11 +526,19 @@ function Reader({unavailable,onSave,open,detail,card,text,option,unlock,controls
         {!detail ? <div className="cv-loading" role="status">Opening Canvas…</div> :
           <div className="cv-paper">
             <h1 className="cv-title">{card.title}</h1>
+            {!changes && card.genre === "deck" && <>
+              <KButton className="cv-present" label="Present" onClick={() => present(true)} />
+              {presenting && <Suspense fallback={<p role="status">Opening slides…</p>}>
+                <Present key={detail.page.digest} detail={detail} done={() => present(false)} />
+              </Suspense>}
+            </>}
             <div ref={preview} hidden={changes}>{detail.page.body.includes("[[") ?
               <Suspense fallback={<p role="status">Opening…</p>}>
                 <CitedPreview key={detail.project.id + card.slug + detail.page.digest + option}
                   active={!changes && !browsing} unavailable={unavailable} detail={detail} option={option} open={(index, trigger) => showHistory({ index, trigger, detail })} />
               </Suspense> : <Preview text={text} project={detail.project.id} />}</div>
+            {!changes && ["user-journey","design","spec"].includes(card.genre) &&
+              <Suspense fallback={null}><Screens detail={detail} key={detail.page.digest} /></Suspense>}
             {changes && (detail.base?.state === "edit"
               ? <Changes current={savedText(detail.page)} option="" base={detail.base} />
               : <Changes current={text} option={option} base={detail.base} />)}

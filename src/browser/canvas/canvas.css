@@ -238,3 +238,20 @@
 }
 .lc button.lc-undo:hover { text-decoration: underline; }
 .lc button.lc-undo:focus-visible { outline: 2px solid var(--tr-focus); }
+
+.cv-deck[open] {
+  display: grid; grid-template-rows: minmax(0, 1fr) auto;
+  width: 100%; height: 100dvh; max-width: none; max-height: none;
+  margin: 0; border: 0; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+  background: var(--tr-surface-content); color: var(--tr-text-primary);
+}
+.cv-slide { display: flex; overflow: auto; padding: clamp(16px, 5vw, 64px); overflow-wrap: anywhere; }
+.cv-slide .cv-document { margin: auto; width: min(100%, 60ch); min-width: 0; }
+.cv-pane .cv-slide .cv-document :is(p,li,blockquote) { font-size: clamp(1.1rem, 2.4vw, 2rem); line-height: 1.5; }
+.cv-pane .cv-slide .cv-document h2 { font: var(--tr-type-large-title); font-size: clamp(1.6rem, 4vw, 3rem); }
+.cv-deck footer { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; padding: 12px; font-variant-numeric: tabular-nums; }
+.cv-deck .k-btn, .cv-paper .cv-present { min-height: 44px; }
+.cv-screens summary { cursor: pointer; padding-block: 12px; min-height: 44px; color: var(--tr-tint-action); }
+.cv-images { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 16px; }
+.cv-images a { min-height: 44px; overflow-wrap: anywhere; }
+.cv-images img { width: 100%; height: 160px; object-fit: contain; margin-bottom: 8px; }

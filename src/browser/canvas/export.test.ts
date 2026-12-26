@@ -16,3 +16,16 @@ test("a portable Page keeps the saved document and code examples, never live row
   expect(html).toContain("Option B");
   expect(html).toContain("Live data is not included.");
 });
+
+test("deck exports preserve slide boundaries, escaped examples and the saved source only", () => {
+  const copy = { title: "Checkout", deck: true, body: [
+    "# Checkout", "Overview", "---", "## Receipt", "~~~", "## Example", "~~~", "### Total",
+    "[[live:tasks limit=2]]", "---", "## Discounts", "<script>alert(1)</script>",
+  ].join("\r\n") };
+  const html = renderToStaticMarkup(createElement(PageCopy, copy));
+  const pages = html.split("</section>");
+  expect(pages).toHaveLength(3);
+  expect(pages[0]).toMatch(/Overview.*Receipt.*Example.*Total/s);
+  expect(pages[1]).toContain("Discounts");
+  expect(html).not.toMatch(/<script|\[\[live:/);
+});

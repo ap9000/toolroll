@@ -6968,6 +6968,8 @@ await journey("direct-chat", SCRIPTED, "Canvas: a page attached to a thread and 
       build = citationRun(fixture, project, root, now, id, storeEvidence, sealVerificationReceipt, {
         extraPatch: "diff --git a/receipt b/receipt\nnew file mode 100644\n",
       });
+      storeEvidence(fixture, root, build, "screenshot", "discounts.png", await on.screenshot(),
+        "agent-claimed screenshot at evidence/discounts.png (validated png)", now);
       const followup = "receipt-formatting";
       fixture.createTask({ id: followup, title: "Check receipt formatting" }, now);
       fixture.placeTask(fixture.lookupRef(followup).id, project, {}, now);
@@ -7210,6 +7212,7 @@ await journey("direct-chat", SCRIPTED, "Canvas: a page attached to a thread and 
       await button(pane, "Apply to thread").click();
       await until("the choice appended", async () => await box.inputValue() === expected);
       if (!readFileSync(file, "utf8").includes('chosen_option: "B"')) throw new Error("Choice not saved");
+      await card.getByText("Chose B", { exact: true }).waitFor();
       await capture("applied");
       await open();
       await button(pane, "More").click();
@@ -7328,6 +7331,7 @@ await journey("direct-chat", SCRIPTED, "Canvas: a page attached to a thread and 
       await button(pane, "Try again").click();
       await waitFor(pane.getByRole("heading", { name: "Receipt details" }), "recovery after a failed read");
       await (await import("../test/page-restore.mjs")).restorePageDraft({ on, pane, button, capture, file, original, git });
+      await (await import("../test/page-presentation.mjs")).presentPages({ on, file, url, button, capture, width, orders, build });
     }
     // Turbo mode's own line stays in the chat's header, and opens, with a Page beside it.
     await on.setViewportSize({ width: 1280, height: 800 });

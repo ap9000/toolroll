@@ -180,6 +180,7 @@ public struct CanvasPageDetail: Codable, Sendable, Hashable {
     public var page: Page
     public var canEdit: Bool?
     public var draftScope: String?
+    public var canvasProject: String?
     public var fullText: String { page.frontmatter.title + "\n" + page.body }
     public var options: [CanvasPageOption]
     public var returns: [CanvasPageReturn]

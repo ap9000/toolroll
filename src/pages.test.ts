@@ -61,7 +61,7 @@ const personCtx = () => ({ actor: { person: "alex", agent: null }, createdVia: "
 describe("git-file Pages store", () => {
   test("creates every starter genre as docs/pages/<slug>.md with page/v1 frontmatter, reads, edits and lists", () => {
     const { repo } = world();
-    for (const genre of ["note", "spec", "roadmap", "user-journey", "ab-decision", "deck"]) {
+    for (const genre of ["note", "spec", "roadmap", "user-journey", "design", "ab-decision", "deck"]) {
       const made = createPage(repo, "g-" + genre, { ...who, genre, title: "Title " + genre });
       expect(made.ok, genre).toBe(true);
       const text = readFileSync(join(repo, "docs", "pages", "g-" + genre + ".md"), "utf8");
@@ -72,7 +72,7 @@ describe("git-file Pages store", () => {
     }
     expect(readFileSync(join(repo, "docs", "pages", "g-spec.md"), "utf8")).toContain("## Requirements");
     expect(readFileSync(join(repo, "docs", "pages", "g-roadmap.md"), "utf8")).toContain("[[roadmap:board=global view=board]]");
-    expect(listPages(repo).pages.map(p => p.slug)).toHaveLength(6);
+    expect(listPages(repo).pages.map(p => p.slug)).toHaveLength(7);
     expect(createPage(repo, "g-note", who)).toMatchObject({ ok: false, status: 409 });
     expect(createPage(repo, "bad", { ...who, genre: "novel" })).toMatchObject({ ok: false, error: "bad-genre" });
     expect(createPage(repo, "norat", { ...who, rationale: " " })).toMatchObject({ ok: false, error: "rationale-required" });
@@ -367,7 +367,9 @@ describe("Library indexing", () => {
   test("indexes docs/pages as page and deck kinds, searchable, and hides a page once its file goes", () => {
     const { base, repo, store } = world();
     createPage(repo, "notes", { ...who, body: "Quarterly zephyr notes\n" });
-    createPage(repo, "pitch", { ...who, genre: "deck", title: "Pitch deck" });
+    createPage(repo, "pitch", { ...who, genre: "deck", title: "Pitch deck", body: "## A: Today\n## B: Tomorrow" });
+    expect(listPages(repo).pages.find(page => page.slug === "pitch")?.options).toEqual([]);
+    expect(updatePage(repo, "pitch", { ...who, chosenOption: "B" })).toMatchObject({ ok: false, error: "unknown-option" });
     const alex = libraryActor(store, "alex", 1, () => true, "chat")!;
     indexLibrary(store, base, () => true);
     const rows = libraryList(alex, {}, T0).items;

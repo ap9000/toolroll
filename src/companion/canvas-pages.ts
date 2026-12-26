@@ -159,7 +159,9 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
         if (!link.visible || attachedRepo(link.kind, link.id) === repo) return link;
         return { ...link, visible: false, title: null };
       });
-      return { ok: true, project, ...rights(repo), page, options: pages.pageOptions(page.body), returns };
+      const canvasProject = ["user-journey", "design", "spec"].includes(page.frontmatter.genre)
+        ? phoneProjects(runtime, phone, new Set([repo]))[0]?.id : undefined;
+      return { ok: true, project, ...rights(repo), ...(canvasProject && { canvasProject }), page, options: pages.pageOptions(page.body, page.frontmatter.genre), returns };
     };
 
     if (!write) {
@@ -235,7 +237,7 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
       const page = read(repo, slug);
       if (prior) return prior["digest"] === page.digest ? detail(page) : stale();
       if (expectedDigest !== page.digest) return stale();
-      if (!editing && !pages.pageOptions(page.body).some(one => one.key === option)) return refuse("unknown_option", "Choose an option on this page.");
+      if (!editing && !pages.pageOptions(page.body, page.frontmatter.genre).some(one => one.key === option)) return refuse("unknown_option", "Choose an option on this page.");
     }
     const limit = writes.take(phone.deviceId, person, clock().getTime());
     if (limit !== "ok") refuse("rate_limited", "Wait before applying another choice.");
@@ -248,7 +250,7 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
     if (intent["replayed"]) return refuse("outcome_unknown", "Check this page before applying again.");
     check();
     const now = clock();
-    const input = { actor: person, now, allowed: () => { check(); return true; }, ...change, ...(genre === undefined ? {} : { genre }) };
+    const input = { actor: person, now, decision: { store, repo, project: id }, allowed: () => { check(); return true; }, ...change, ...(genre === undefined ? {} : { genre }) };
     const saved = expectedDigest === null ? pages.createPage(repo, slug, input)
       : pages.updatePage(repo, slug, { ...input, expectedDigest });
     if (!saved.ok) {

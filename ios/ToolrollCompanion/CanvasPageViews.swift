@@ -89,7 +89,7 @@ private struct PageOptions: View {
 }
 
 private let pageChanged = "This page changed. Check it and apply again."
-private let pageApplied = "Applied. Send the message when you’re ready."
+private let pageApplied = "Send the message when you’re ready."
 
 private struct CanvasPageCard: View {
     let app: CompanionAppState
@@ -208,7 +208,7 @@ private struct CanvasPageCard: View {
         .accessibilityFocused($openFocused)
         if let option {
             if chosen == option.key {
-                Label("Applied \(option.key)", systemImage: "checkmark").font(.callout)
+                Label("Chose \(option.key)", systemImage: "checkmark").font(.callout)
             } else if canEdit {
                 Button { apply() } label: {
                     Text(applyLabel).font(.callout).frame(minHeight: 44).contentShape(Rectangle())
@@ -228,7 +228,7 @@ private struct CanvasPageCard: View {
                     VStack(spacing: 8) {
                         if app.isOffline { Text("Offline").font(.footnote) }
                         if let option, chosen == option.key {
-                            Label("Applied \(option.key)", systemImage: "checkmark")
+                            Label("Chose \(option.key)", systemImage: "checkmark")
                         } else {
                             Button { apply() } label: {
                                 Text(applyLabel).frame(maxWidth: .infinity, minHeight: 44)
@@ -426,6 +426,10 @@ private struct PageDocument<Footer: View>: View {
                             PageChanges(detail: detail, option: option)
                         } else {
                             Text(verbatim: pageTitle).font(DesignTokens.typeTitle2)
+                            if detail.page.frontmatter.genre == "deck" {
+                                CanvasPresenter(page: detail.page) { PagePreview(markdown: $0) }
+                                    .id(detail.page.digest)
+                            }
                             document(detail, session: app.canvasSession)
                                 .environment(\.openURL, OpenURLAction { url in
                                     if let index = PageCitations.index(url) {
@@ -438,6 +442,7 @@ private struct PageDocument<Footer: View>: View {
                                     }
                                     return ["http", "https"].contains(url.scheme?.lowercased() ?? "") ? .systemAction : .discarded
                                 })
+                            screens(detail, session: app.canvasSession, scope: app.chatScope)
                         }
                     }
                     .frame(maxWidth: 680, alignment: .leading)
@@ -569,6 +574,40 @@ private struct PageDocument<Footer: View>: View {
             }
         }
         .task(id: "\(reload)-\(retry)-\(changes)") { await load() }
+    }
+
+    private func screens(_ current: CanvasPageDetail, session: String, scope: String?) -> some View {
+        PageScreens(detail: current) { task in
+            guard session == app.canvasSession else { throw CancellationError() }
+            if let task {
+                guard app.supportsResultEvidence else { throw CanvasImageError.malformed }
+                let result = try await app.resultEvidence(task: task, run: nil, scope: scope)
+                guard let run = result.run else { return [] }
+                return result.screenshots.map { shot in
+                    PagePicture(shot.title) { _ in
+                        try await app.resultImage(task: task, run: run, artifact: shot.artifact, scope: scope)
+                    }
+                }
+            }
+            guard let project = current.canvasProject else { return [] }
+            let listing = try await app.canvasFetch { try await $0.listing(project: project) }
+            let gate = CanvasImageGate()
+            return listing.sections.flatMap(\.screens).flatMap { screen in
+                screen.variants.map { entry in
+                    PagePicture(screen.title + " · " + entry.variant.label) { full in
+                        await gate.enter()
+                        defer { Task { await gate.leave() } }
+                        try Task.checkCancellation()
+                        guard session == app.canvasSession else { throw CancellationError() }
+                        let image = try await app.canvasFetch { source in
+                            if full { return try await source.image(project: project, screen: screen.id, variant: entry.variant, key: entry.key) }
+                            return try await source.thumbnail(project: project, screen: screen.id, variant: entry.variant, key: entry.key)
+                        }
+                        return image.data
+                    }
+                }
+            }
+        }.id(current.page.digest).id(session)
     }
 
     @ViewBuilder private func document(_ current: CanvasPageDetail, session: String) -> some View {
@@ -741,6 +780,7 @@ private struct PageStart: Identifiable {
         Self(id: "note", title: "Note", hint: "Capture an idea and a next step.", outline: "## Idea\n\n\n## Next steps\n\n- [ ] Follow up"),
         Self(id: "spec", title: "Spec", hint: "Define what to build and how to check it.", outline: "## Goal\n\n\n## Requirements\n\n- \n\n## Acceptance checks\n\n- [ ] Verify the main flow"),
         Self(id: "roadmap", title: "Roadmap", hint: "Plan what comes next.", outline: "## Now\n\n- \n\n## Next\n\n- \n\n## Later\n\n- "),
+        Self(id: "design", title: "Design", hint: "Review a layout with saved screens.", outline: "## Goal\n\n## Layout\n"),
         Self(id: "user-journey", title: "User journey", hint: "Walk through a task from start to finish.", outline: "## Who and why\n\n\n## Steps\n\n1. \n2. \n\n## Done when\n\n"),
         Self(id: "ab-decision", title: "A/B decision", hint: "Compare two options and pick one.", outline: "## Option A\n\nBenefits and tradeoffs\n\n## Option B\n\nBenefits and tradeoffs\n\n## Why\n\n"),
         Self(id: "deck", title: "Deck", hint: "Turn an argument into slides.", outline: "## The problem\n\n\n---\n\n## The proposal\n\n\n---\n\n## Next steps\n\n")

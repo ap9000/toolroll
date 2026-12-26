@@ -225,6 +225,18 @@ private final class DraftTextView: UITextView {
     let provider = try #require(CGDataProvider(data: data as CFData))
     let pdf = try #require(CGPDFDocument(provider))
     #expect(pdf.numberOfPages > 1)
+
+    var deck = page
+    deck.frontmatter.genre = "deck"
+    deck.body = "## Totals\r\n~~~\r\n## Example\r\n~~~\r\n### Details\n---\n## Savings\n" + page.body
+    let slides = CanvasPageExport(deck)
+    let exported = String(decoding: slides.html(), as: UTF8.self)
+    #expect(exported.components(separatedBy: "</section>").count == 3)
+    #expect(!exported.contains("live:spend"))
+    let slideData = try slides.pdf()
+    let slideProvider = try #require(CGDataProvider(data: slideData as CFData))
+    let presentation = try #require(CGPDFDocument(slideProvider))
+    #expect(presentation.numberOfPages == 2)
 }
 
 @Test func pageBlockGrammar() throws {

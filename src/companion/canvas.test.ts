@@ -138,7 +138,7 @@ describe("the Canvas reads, as the phone's account", () => {
       idempotencyKey: "b7946e74-b07a-49b8-8664-aae0faf83f26", ...fields });
     for (const value of ["other", null, 1]) await expect(save(value)).rejects.toMatchObject({ code: "invalid_params" });
     const saved = await save("user-journey");
-    expect(saved).toMatchObject({ page: { frontmatter: { genre: "user-journey" } } });
+    expect(saved).toMatchObject({ canvasProject: idOf(mine.repo), page: { frontmatter: { genre: "user-journey" } } });
     expect(await save("user-journey")).toEqual(saved);
     await expect(save("note")).rejects.toMatchObject({ code: "idempotency_key_conflict" });
     await expect(save("deck", { operation: "update", expectedDigest: "a".repeat(64) })).rejects.toMatchObject({ code: "invalid_params" });
@@ -263,6 +263,10 @@ describe("the Canvas reads, as the phone's account", () => {
     expect(JSON.stringify(seen), "a phone gets the project's id, never its folder").not.toContain(mine.repo);
     pruneDeviceIdempotency(store.handle, new Date("2035-01-01"));
     expect(await choose()).toEqual(first);
+    const { listDecisions } = await import("../project-memory.js");
+    expect(listDecisions(store, mine.repo, principal.accountName)).toMatchObject([
+      { decidedBy: principal.accountName, claim: expect.stringContaining("Roomy") },
+    ]);
     await expect(choose({ ...input, option: "A" })).rejects.toMatchObject({ code: "idempotency_key_conflict" });
     store.handle.prepare("UPDATE approver SET role='viewer' WHERE name='bea'").run();
     await expect(choose()).rejects.toMatchObject({ code: "not_approver" });

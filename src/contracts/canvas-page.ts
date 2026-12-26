@@ -2,7 +2,7 @@
 export const MAX_PAGE_BYTES = 256 * 1024;
 export const PAGE_TOO_LARGE = "Shorten the page to fit within 256 KB, including page details.";
 
-export const PAGE_GENRES = ["note", "spec", "roadmap", "user-journey", "ab-decision", "deck"] as const;
+export const PAGE_GENRES = ["note", "spec", "roadmap", "user-journey", "design", "ab-decision", "deck"] as const;
 export type PageGenre = (typeof PAGE_GENRES)[number];
 export const PAGE_STATUSES = ["draft", "active", "decided", "archived"] as const;
 export type PageStatus = (typeof PAGE_STATUSES)[number];
@@ -77,7 +77,7 @@ export type PageList = PageResponse & {
   truncated?: true;
   invalid: { slug: string; message: string }[];
 };
-type PageChoice = PageResponse & { page: PageRecord; options: PageOption[]; returns: PageReturn[] };
+type PageChoice = PageResponse & { canvasProject?: string; page: PageRecord; options: PageOption[]; returns: PageReturn[] };
 export type PageRead = PageChoice & { links: ResolvedLink[]; truncated?: true; backlinks: Backlink[]; base?: PageBase };
 export type PageSection = PageOption & { body: string };
 
