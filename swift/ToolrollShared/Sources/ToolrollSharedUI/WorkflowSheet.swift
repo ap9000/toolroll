@@ -75,9 +75,9 @@ public struct WorkflowSheet: View {
 
     public var body: some View {
         Group {
-            if let editor, let openEdit {
+            if let editor {
                 WorkflowEditor(source: editor, offline: offline, reload: openEdit, preview: preview, confirm: confirm,
-                               save: save, onMac: onMac, start: startAction, close: leaveEditor) { saved in
+                               save: save, onMac: openMac, start: startAction, close: leaveEditor) { saved in
                     self.editor = nil
                     result = saved
                 }
@@ -103,6 +103,10 @@ public struct WorkflowSheet: View {
                 }
             }
         }
+    }
+
+    private var openMac: (() -> Void)? {
+        onMac.map { action in { finish(); action() } }
     }
 
     private var startAction: (() -> Void)? {
@@ -193,7 +197,7 @@ public struct WorkflowSheet: View {
         } else if needsMac {
             VStack {
                 Text(verbatim: problem ?? "This workflow needs a full review.")
-                if row == nil { Button("Open on your Mac") { finish(); onMac?() }.frame(minHeight: 44) }
+                if row == nil, let openMac { Button("Open on your Mac", action: openMac).frame(minHeight: 44) }
             }
         } else if let review {
             grouped {
@@ -233,10 +237,14 @@ public struct WorkflowSheet: View {
         }
     }
 
-    private var primary: some View {
+    @ViewBuilder private var primary: some View {
+        if !needsMac || onMac != nil { primaryButton }
+    }
+
+    private var primaryButton: some View {
         let label = needsMac ? "Open on your Mac" : review?.button ?? (row != nil ? "Review" : proposal == nil ? "Try again" : "Review again")
         return Button {
-            if needsMac { finish(); onMac?() }
+            if needsMac { openMac?() }
             else if let review, let target {
                 Task {
                     await perform {
@@ -457,7 +465,7 @@ public struct WorkflowSheet: View {
         var previous = 0
         while templatesOnly && page.more, let offset = page.offset, offset > previous {
             try Task.checkCancellation()
-            page = try await load(page.project, offset)
+            page = page.appending(try await load(page.project, offset))
             previous = offset
         }
         return page

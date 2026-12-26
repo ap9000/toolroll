@@ -542,6 +542,10 @@ final class CompanionJourneyUITests: JourneyCase {
         workflowShots("workflow-settings")
         instructions.tap()
         instructions.typeText(" " + extra)
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackgroundSuspended, timeout: 60))
+        app.activate()
+        XCTAssertTrue((workflowField("workflow.field.instructions").value as? String)?.contains(extra) == true)
         backToSteps()
         tap("workflow.add")
         let search = app.searchFields.firstMatch
@@ -568,7 +572,17 @@ final class CompanionJourneyUITests: JourneyCase {
         openWorkflow("Customer replies")
         waitFor("Message for the team")
         tap("workflow.step.write")
-        XCTAssertTrue((workflowField("workflow.field.instructions").value as? String)?.contains(extra) == true)
+        let saved = workflowField("workflow.field.instructions")
+        XCTAssertTrue((saved.value as? String)?.contains(extra) == true)
+        saved.tap()
+        saved.typeText(" {{secret.shop}}")
+        backToSteps()
+        tap("workflow.save")
+        waitFor("This workflow needs a full review on your Mac.")
+        workflowShots("workflow-needs-mac")
+        tap("Open on your Mac")
+        tap("Discard changes")
+        waitFor("Open Toolroll → Workflows.")
     }
 
     func test11dDirectChat() throws {

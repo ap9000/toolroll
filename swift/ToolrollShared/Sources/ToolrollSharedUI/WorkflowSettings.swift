@@ -8,6 +8,9 @@ struct WorkflowText: View {
     var max: Int?
     var identifier = ""
     @Environment(\.toolrollThemeColors) private var colors
+    #if os(iOS)
+    @FocusState private var focused: Bool
+    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -22,11 +25,16 @@ struct WorkflowText: View {
     }
 
     private var field: some View {
-        TextField("", text: $text, axis: long ? .vertical : .horizontal)
+        #if os(iOS)
+        let wraps = true
+        #else
+        let wraps = long
+        #endif
+        return TextField("", text: $text, axis: wraps ? .vertical : .horizontal)
             .textFieldStyle(.plain)
             .multilineTextAlignment(.leading)
-            .lineLimit(long ? nil : 1)
-            .fixedSize(horizontal: false, vertical: long)
+            .lineLimit(wraps ? nil : 1)
+            .fixedSize(horizontal: false, vertical: wraps)
             .foregroundStyle(.primary)
             .frame(maxWidth: .infinity, alignment: .topLeading)
             #if os(macOS)
@@ -35,6 +43,12 @@ struct WorkflowText: View {
             .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: 8))
             #else
             .frame(minHeight: long ? 66 : 28, alignment: long ? .topLeading : .leading)
+            .focused($focused)
+            .onChange(of: text) { _, typed in
+                guard !long, typed.contains(where: \.isNewline) else { return }
+                text = typed.filter { !$0.isNewline }
+                focused = false
+            }
             #endif
             .accessibilityLabel(Text(verbatim: label))
             .accessibilityIdentifier(identifier)
@@ -96,33 +110,44 @@ struct WorkflowMenu<Value: Hashable>: View {
 private struct WorkflowDuration: View {
     let label: String
     @Binding var minutes: Int
-    @State private var unit: Int
+    @State private var length: WorkflowLength
     @State private var amount: String
     @Environment(\.toolrollThemeColors) private var colors
+    @Environment(\.dynamicTypeSize) private var size
     @ScaledMetric(relativeTo: .body) private var width = 56.0
-    private let longest = 43_200
 
     init(label: String, minutes: Binding<Int>) {
         self.label = label
         _minutes = minutes
-        let value = minutes.wrappedValue
-        let unit = value > 0 ? [1_440, 60].first { value.isMultiple(of: $0) } ?? 1 : 1_440
-        _unit = State(initialValue: unit)
-        _amount = State(initialValue: value > 0 ? String(value / unit) : "")
+        let length = WorkflowLength(minutes: minutes.wrappedValue)
+        _length = State(initialValue: length)
+        _amount = State(initialValue: length.amount)
+    }
+
+    private func show(_ next: WorkflowLength) {
+        length = next
+        if amount != next.amount { amount = next.amount }
+        if minutes != next.minutes { minutes = next.minutes }
     }
 
     private var units: some View {
-        WorkflowMenu(label: label + ", unit", selection: $unit, choices: [(1, "minutes"), (60, "hours"), (1_440, "days")])
-        .labelsHidden().fixedSize()
-        .onChange(of: unit) { write() }
+        WorkflowMenu(label: label + ", unit", selection: Binding(get: { length.unit }, set: { unit in
+            var next = length
+            next.choose(unit)
+            show(next)
+        }), choices: [(1, "minutes"), (60, "hours"), (1_440, "days")])
+        .labelsHidden()
+        .fixedSize(horizontal: !size.isAccessibilitySize, vertical: true)
     }
 
     var body: some View {
+        let stacked = size.isAccessibilitySize
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 4))
         WorkflowLine(label: label) {
-            HStack(spacing: 4) {
+            layout {
                 TextField("", text: $amount)
-                    .textFieldStyle(.plain).multilineTextAlignment(.trailing).monospacedDigit()
-                    .frame(width: width)
+                    .textFieldStyle(.plain).multilineTextAlignment(stacked ? .leading : .trailing).monospacedDigit()
+                    .frame(maxWidth: stacked ? .infinity : width)
                     #if os(iOS)
                     .keyboardType(.numberPad)
                     #else
@@ -131,56 +156,56 @@ private struct WorkflowDuration: View {
                     #endif
                     .accessibilityLabel(Text(verbatim: label))
                     .onChange(of: amount) { _, text in
-                        let digits = text.filter { $0.isASCII && $0.isNumber }
-                        if digits != text { amount = digits } else { write() }
+                        guard text != length.amount else { return }
+                        var next = length
+                        next.enter(text)
+                        show(next)
                     }
                 units
             }
         }
         .onChange(of: minutes) { _, value in
-            if value != total { amount = value > 0 ? String(value / unit) : "" }
+            var next = length
+            next.reload(value)
+            if next != length { show(next) }
         }
     }
-
-    private var total: Int { min(longest, (Int(amount) ?? 0) * unit) }
-    private func write() { if total != minutes { minutes = total } }
 }
 
-private struct WorkflowPairs: View {
+private struct WorkflowPairFields: View {
     let field: WorkflowEdit.Field
     @Binding var value: WorkflowValue?
-    @State private var rows: [[String]]
+    @State private var edited: WorkflowPairs
 
     init(field: WorkflowEdit.Field, value: Binding<WorkflowValue?>) {
         self.field = field
         _value = value
-        _rows = State(initialValue: Self.rows(value.wrappedValue))
+        _edited = State(initialValue: WorkflowPairs(value.wrappedValue))
     }
 
-    private static func rows(_ value: WorkflowValue?) -> [[String]] {
-        guard case .object(let map) = value else { return [] }
-        return map.keys.sorted().map { [$0, map[$0]?.text ?? ""] }
-    }
+    private var pairs: WorkflowPairs { edited.value == value ? edited : WorkflowPairs(value) }
 
-    private var map: WorkflowValue {
-        .object(Dictionary(rows.filter { !$0[0].isEmpty }.map { ($0[0], WorkflowValue.string($0[1])) }) { _, last in last })
+    private func edit(_ change: (inout WorkflowPairs) -> Void) {
+        var next = pairs
+        change(&next)
+        edited = next
+        if value != next.value { value = next.value }
     }
 
     var body: some View {
+        let rows = pairs.rows
         ForEach(rows.indices, id: \.self) { index in
-            WorkflowEntry(name: "\(field.label) \(index + 1)", remove: { rows.remove(at: index) }) {
+            WorkflowEntry(name: "\(field.label) \(index + 1)", remove: { edit { $0.remove(index) } }) {
                 ForEach([0, 1], id: \.self) { part in
                     WorkflowText(label: field.item?[part].label ?? field.label, text: Binding(
-                        get: { rows.indices.contains(index) ? rows[index][part] : "" },
-                        set: { if rows.indices.contains(index) { rows[index][part] = $0 } }
+                        get: { pairs.rows.indices.contains(index) ? pairs.rows[index][part] : "" },
+                        set: { text in edit { $0.set(text, row: index, part: part) } }
                     ), max: field.item?[part].max)
                 }
             }
         }
-        .onChange(of: rows) { if value != map { value = map } }
-        .onChange(of: value) { if value != map { rows = Self.rows(value) } }
         if rows.count < field.max ?? Int.max {
-            Button(field.add ?? "Add") { rows.append(["", ""]) }.workflowAction()
+            Button(field.add ?? "Add") { edit { $0.add() } }.workflowAction()
         }
     }
 }
@@ -264,7 +289,7 @@ struct WorkflowSetting: View {
             }
         case "list":
             if case .object = current, field.item?.count == 2 {
-                WorkflowPairs(field: field, value: Binding(get: { value[path] }, set: { value[path] = $0 }))
+                WorkflowPairFields(field: field, value: Binding(get: { value[path] }, set: { value[path] = $0 }))
             } else {
                 entries(current?.list ?? [])
             }
@@ -272,7 +297,9 @@ struct WorkflowSetting: View {
             WorkflowLine(label: field.label) {
                 Text(verbatim: current?.text ?? "—").foregroundStyle(.secondary).textSelection(.enabled)
             }
-            .accessibilityElement(children: .combine)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: field.label))
+            .accessibilityValue(Text(verbatim: current?.text ?? "Not set"))
         }
     }
 

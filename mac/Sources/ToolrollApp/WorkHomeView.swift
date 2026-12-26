@@ -1155,6 +1155,7 @@ struct MacWorkflowSheet: View {
     @State private var editsWorkflows = false
     var close: (() -> Void)? = nil
     @State private var signedIn: Bool?
+    @State private var client: ToolrollClient?
     @Environment(\.dismiss) private var dismiss
 
     private func finish() {
@@ -1171,13 +1172,14 @@ struct MacWorkflowSheet: View {
                               workflowID: workflowID, templatesOnly: templatesOnly, close: close)
             } else if signedIn == nil {
                 ProgressView().padding().task {
+                    client = store.client
                     if card == nil {
                         if workflowID != nil || templatesOnly { editsWorkflows = true }
-                        else { editsWorkflows = await store.client?.supportsWorkflowEditing() ?? false }
+                        else { editsWorkflows = await client?.supportsWorkflowEditing() ?? false }
                     }
-                    signedIn = await store.client?.canConfirmWorkflow ?? false
+                    signedIn = await client?.canConfirmWorkflow ?? false
                 }
-            } else if let client = store.client, store.isLocalSession {
+            } else if let client, store.isLocalSession {
                 WorkflowSheet(project: store.resolvedProjectPath(for: project), proposal: card?.id,
                               load: { try await client.workflowList(project: $0, offset: $1) },
                               preview: { input in

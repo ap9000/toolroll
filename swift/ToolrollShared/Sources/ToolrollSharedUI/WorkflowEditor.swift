@@ -4,7 +4,7 @@ import ToolrollShared
 struct WorkflowEditor: View {
     @State private var source: WorkflowEdit
     let offline: Bool
-    let reload: WorkflowSheet.Open
+    let reload: WorkflowSheet.Open?
     let preview: WorkflowSheet.Preview
     let confirm: WorkflowSheet.Confirm
     let save: WorkflowSheet.Save?
@@ -21,8 +21,8 @@ struct WorkflowEditor: View {
     @State private var path: [String] = []
     @State private var review: WorkflowReview?
     @State private var busy = false
-    @State private var discard = false
-    @State private var discardForReload = false
+    private enum Leaving { case close, reload, mac }
+    @State private var leaving: Leaving?
     @State private var stale = false
     @State private var problem: WorkflowEditError?
     @State private var needsMac = false
@@ -31,7 +31,7 @@ struct WorkflowEditor: View {
     @State private var undoTarget = NSObject()
     #endif
 
-    init(source: WorkflowEdit, offline: Bool, reload: @escaping WorkflowSheet.Open, preview: @escaping WorkflowSheet.Preview,
+    init(source: WorkflowEdit, offline: Bool, reload: WorkflowSheet.Open?, preview: @escaping WorkflowSheet.Preview,
          confirm: @escaping WorkflowSheet.Confirm, save: WorkflowSheet.Save?, onMac: (() -> Void)?,
          start: (() -> Void)?, close: @escaping () -> Void, completed: @escaping (WorkflowResult) -> Void) {
         _source = State(initialValue: source)
@@ -55,10 +55,8 @@ struct WorkflowEditor: View {
     var body: some View {
         layout
             .interactiveDismissDisabled(changed || busy)
-            .alert("Discard changes?", isPresented: $discard) {
-                Button("Discard changes", role: .destructive) {
-                    if discardForReload { refresh() } else { close() }
-                }
+            .alert("Discard changes?", isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } }), presenting: leaving) { way in
+                Button("Discard changes", role: .destructive) { go(way) }
                 Button("Keep editing", role: .cancel) {}
             }
             .onChange(of: draft) {
@@ -66,6 +64,18 @@ struct WorkflowEditor: View {
                 review = nil
                 needsMac = false
             }
+    }
+
+    private func leave(_ way: Leaving) {
+        if changed { leaving = way } else { go(way) }
+    }
+
+    private func go(_ way: Leaving) {
+        switch way {
+        case .close: close()
+        case .reload: refresh()
+        case .mac: onMac?()
+        }
     }
 
     #if os(macOS)
@@ -209,15 +219,17 @@ struct WorkflowEditor: View {
     }
 
     private var leave: some View {
-        Button(changed ? "Cancel" : "Done") {
-            discardForReload = false
-            if changed { discard = true } else { close() }
-        }.disabled(busy)
+        Button(changed ? "Cancel" : "Done") { leave(.close) }.disabled(busy)
     }
 
     private var submitButton: some View {
         Button { submit(nil) } label: {
-            Text(verbatim: source.button).lineLimit(1)
+            Text(verbatim: source.button)
+                #if os(macOS)
+                .lineLimit(1)
+                #else
+                .multilineTextAlignment(.center)
+                #endif
                 .opacity(busy ? 0 : 1)
                 .overlay { if busy { ProgressView().controlSize(.small) } }
         }
@@ -257,20 +269,17 @@ struct WorkflowEditor: View {
         if offline { Text("Reconnect to continue.").foregroundStyle(.secondary) }
         else if needsMac {
             Text(verbatim: problem?.said ?? "This workflow needs a full review on your Mac.").fixedSize(horizontal: false, vertical: true)
-            Button("Open on your Mac") { onMac?() }
+            if onMac != nil { Button("Open on your Mac") { leave(.mac) }.workflowAction() }
         } else if let problem, problem.step.flatMap({ draft.step($0) }) == nil {
             Text(verbatim: problem.said).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             if stale {
-                Button("Reload") {
-                    if changed { discardForReload = true; discard = true }
-                    else { refresh() }
-                }.disabled(busy)
+                Button("Reload") { leave(.reload) }.disabled(busy || reload == nil)
             }
         }
     }
 
     private func refresh() {
-        guard !busy, !offline else { return }
+        guard !busy, !offline, let reload else { return }
         busy = true
         Task {
             defer { busy = false }

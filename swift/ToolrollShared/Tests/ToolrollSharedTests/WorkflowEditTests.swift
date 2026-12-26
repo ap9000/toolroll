@@ -59,7 +59,7 @@ struct WorkflowEditTests {
         #expect(flow.stages[0]["options.0.to"] == .string("c"))
         #expect(flow.stages[0]["options.1.to"] == .string("end"))
         for path in ["onFail", "limit.to", "sort.answers.0.to", "routes.0.to"] {
-            #expect(flow.stages[1][path] == .string("c"))
+            #expect(flow.stages[1][path] == .null)
         }
         #expect(flow.stages[1]["email.to"] == .string("b"))
         #expect(flow.stages[1]["next"] == .string("a"))
@@ -192,5 +192,52 @@ struct WorkflowEditTests {
         #expect(sent["edit.stages"]?.list.last == unknown)
         #expect(sent["edit.stages.0.title"] == .string("Changed") && sent["edit.stages.0.id"] == start)
         #expect(sent["edit.stages"]?.list.dropFirst().dropLast() == reply["stages"]?.list.dropFirst().dropLast())
+    }
+
+    @Test func aDurationSavesWhatItShows() {
+        var length = WorkflowLength(minutes: 1_440)
+        #expect(length.amount == "1" && length.unit == 1_440)
+        for (typed, unit) in [("60", 1_440), ("3000", 60), ("99999", 1), ("9999999999999999", 1_440), ("99999999999999999999999", 60), ("12", 60), ("", 1)] {
+            length.choose(unit)
+            length.enter(typed)
+            #expect(length.minutes == (Int(length.amount) ?? 0) * unit, "\(typed) × \(unit)")
+            #expect(length.minutes <= 43_200 && (length.minutes > 0) == !typed.isEmpty)
+        }
+        length = WorkflowLength(minutes: 1_440)
+        length.reload(90)
+        #expect(length.minutes == 90 && length.amount == "90" && length.unit == 1)
+        length.enter(length.amount)
+        #expect(length.minutes == 90)
+        length = WorkflowLength(minutes: 50_000)
+        #expect(length.minutes == 50_000 && length.amount == "50000")
+    }
+
+    @Test func removingAPairRemovesItFromWhatIsSaved() {
+        var pairs = WorkflowPairs(.object(["Accept": .string("json"), "X-Shop": .string("returns")]))
+        pairs.remove(0)
+        #expect(pairs.value == .object(["X-Shop": .string("returns")]))
+        pairs.remove(0)
+        #expect(pairs.rows.isEmpty && pairs.value == .object([:]))
+        pairs.add()
+        #expect(pairs.rows.count == 1 && pairs.value == .object([:]))
+        pairs.set("Accept", row: 0, part: 0)
+        pairs.set("json", row: 0, part: 1)
+        #expect(pairs.value == .object(["Accept": .string("json")]))
+    }
+
+    @Test func deletingAStepNeverLinksAStepToItselfOrToAMissingStep() throws {
+        var flow = try draft("""
+        {"id":"a","options":[{"label":"Yes","to":"b"},{"label":"No","to":"end"}],"next":"b","onFail":"b","limit":{"minutes":60,"to":"b"}},
+        {"id":"b","next":"a"},
+        {"id":"c","next":"b","routes":[{"to":"b"}]}
+        """)
+        flow.delete("b")
+        let a = try #require(flow.step("a")), c = try #require(flow.step("c"))
+        #expect(a["options.0.to"] == .string("end") && a["next"] == .null && a["onFail"] == .null && a["limit.to"] == .null)
+        #expect(c["next"] == .string("a") && c["routes.0.to"] == .string("a"))
+        flow = try draft(#"{"id":"a","next":"gone"},{"id":"b","next":"a","options":[{"label":"Yes","to":"a"}]}"#)
+        flow.delete("a")
+        #expect(flow.start == "b")
+        #expect(flow.step("b")?["next"] == .null && flow.step("b")?["options.0.to"] == .string("end"))
     }
 }

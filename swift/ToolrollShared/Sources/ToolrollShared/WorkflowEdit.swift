@@ -266,11 +266,12 @@ public struct WorkflowEdit: Decodable, Sendable {
         public mutating func delete(_ id: String) {
             guard let removed = step(id) else { return }
             stages.removeAll { $0.id == id }
-            let next = removed.next == id ? nil : removed.next
+            let next = removed.next.flatMap { step($0)?.id }
             if start == id { start = next ?? stages.first?.id ?? "" }
             for index in stages.indices {
+                let target = next == stages[index].id ? nil : next
                 for path in stages[index].links where stages[index][path] == .string(id) {
-                    stages[index][path] = next.map(WorkflowValue.string) ?? (path.hasPrefix("options.") ? .string("end") : .null)
+                    stages[index][path] = target.map(WorkflowValue.string) ?? (path.hasPrefix("options.") ? .string("end") : .null)
                 }
             }
         }
