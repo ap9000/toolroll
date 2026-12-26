@@ -3040,6 +3040,9 @@ await journey("console", SCRIPTED, "Knowledge: instructions saved for a project 
   const said = await page.locator('p[role="status"]').first().innerText().catch(() => "");
   if (!/Saved for future tasks/.test(said)) throw new Error(`saving said: ${said}`);
   if (!/Every function gets a test/.test(await page.locator("body").innerText())) throw new Error("the instructions aren't shown back");
+  // Library covers the projects a person has opened.
+  const opened = await post("/projects/open", { path: repo });
+  if (opened.status !== 303) throw new Error("opening the project returned " + opened.status);
   try { await (await import("./project-memory-journey.mjs")).checkProjectMemory(w, await alexPhone("dark")); }
   finally { await putPhoneDown(); }
 });
