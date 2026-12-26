@@ -4,7 +4,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vitest";
 import type { BrowserFlowStage } from "../browser-workspace.js";
 import { flowView } from "../flow-view-data.js";
-import { FLOW_TEMPLATES } from "../flows.js";
+import { MAX_FRAME_PAYLOAD_BYTES } from "../companion/framing.js";
+import { addFlowTriggerTo } from "../flow-triggers.js";
+import { FLOW_TEMPLATES, flowFromSteps } from "../flows.js";
 import { verifyApproverStanding } from "../principal.js";
 import { addApprover } from "../scope.js";
 import { openStore } from "../store.js";
@@ -112,5 +114,31 @@ test("the Coding workflow is described to the Mac and iPhone apps as in their sh
     if (!actor.ok) throw Error(actor.reason);
     expect(JSON.parse(readFileSync("test/fixtures/workflow-edit.json", "utf8")))
       .toEqual(workflowEdit(store, actor.who, workflowProject(repo), "t-coding", true, { dir: null, sortReady: false }));
+  } finally { store.close(); }
+});
+
+test("the Mac and iPhone apps are told which step each start begins in, and nothing else about it", () => {
+  const store = openStore(":memory:"), now = new Date("2026-11-11T12:00:00Z"), repo = "/repos/Shop";
+  try {
+    addApprover(store, "sam", now);
+    store.upsertProject(repo, "Shop", now);
+    const actor = verifyApproverStanding(store, "sam", store.accountOf("sam")!.generation, [repo], "personal");
+    if (!actor.ok) throw Error(actor.reason);
+    const steps = flowFromSteps([{ id: "inbox", title: "Inbox", kind: "inbox" }, { id: "triage", title: "Triage", kind: "report", instructions: "Look into it." }]);
+    const id = store.createFlow({ repo, name: "Orders", by: "sam", definitionJson: JSON.stringify(steps) }, now);
+    const start = (config: object) => expect(addFlowTriggerTo(store, store.getFlow(id)!, config, "sam", now, null)).toMatchObject({ ok: true });
+    const open = (phone: boolean) => workflowEdit(store, actor.who, workflowProject(repo), String(id), phone, { dir: null, sortReady: false });
+    start({ kind: "button", label: "Check orders", questions: ["Which order?"], zone: "triage" });
+    start({ kind: "schedule", schedule: "daily 09:00", title: "Morning check", zone: "inbox" });
+    start({ kind: "button", label: "Anything else" });
+    for (const phone of [false, true])
+      expect(open(phone).startSteps).toEqual([{ step: "triage", name: "The “Check orders” button" }, { step: "inbox", name: "“Daily at 09:00”" }]);
+    // A reply that outgrows the phone's frame is only a summary, with no starts in it.
+    for (let i = 0; i < 40; i++) start({ kind: "button", label: `Check order ${i}`, zone: "triage" });
+    expect(open(false).startSteps).toHaveLength(42);
+    const summary = open(true);
+    expect(summary.readOnly).toMatch(/Mac/);
+    expect(summary.startSteps).toEqual([]);
+    expect(Buffer.byteLength(JSON.stringify({ ok: true, result: summary }))).toBeLessThan(MAX_FRAME_PAYLOAD_BYTES);
   } finally { store.close(); }
 });
