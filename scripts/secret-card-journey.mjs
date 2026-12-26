@@ -11,7 +11,7 @@ export async function secretAgent(args, fs, say, session, usage, prompt) {
   const replace = rotated && value?.split(".")[0].length === 32;
   if (value && !replace) {
     const [left, right] = value.split(".");
-    if (left.length !== (rotated ? 34 : 32) || right !== [...left].reverse().join("") || args.some(arg => arg.includes(value))) throw Error();
+    if (left.length !== (rotated ? 34 : 32) || right !== left.split("").reverse().join("") || args.some(arg => arg.includes(value))) throw Error();
     result = "The payment check passed.";
   } else {
     const config = JSON.parse(fs.readFileSync(args[args.indexOf("--mcp-config") + 1], "utf8"));
@@ -78,7 +78,7 @@ export async function secretJourney(w, install, setup) {
       await save.click();
       await waitFor(card.getByRole("alert"), "oversize refusal");
       const half = randomBytes(16).toString("hex");
-      const sample = half + "." + [...half].reverse().join("");
+      const sample = half + "." + half.split("").reverse().join("");
       await field.fill(sample);
       await field.press("Escape");
       if (await field.inputValue() !== sample) throw Error("Escape discarded the answer");
@@ -97,7 +97,7 @@ export async function secretJourney(w, install, setup) {
         if (await field.inputValue() || !(await card.innerText()).includes("This replaces the saved PAYMENTS_KEY.")) throw Error("Missing replacement warning or empty field");
         await pictures(card, "replace");
         const next = randomBytes(17).toString("hex");
-        const updated = next + "." + [...next].reverse().join("");
+        const updated = next + "." + next.split("").reverse().join("");
         await field.fill(updated);
         await field.press("Enter");
         await waitFor(on.locator(".dc-secret-line:focus"), "focus on the replacement receipt");

@@ -6,7 +6,8 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const names = JSON.parse(readFileSync(join(root, "scripts/design-rename.json"), "utf8"));
-const prefix = "--" + "so-";
+const retired = "so";
+const prefix = `--${retired}-`;
 const property = new RegExp(prefix + "([\\w-]*)", "g");
 
 export function retiredProperties() {
