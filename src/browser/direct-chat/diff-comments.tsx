@@ -3,7 +3,6 @@ import { LineSteer, steerMessage, type SteerLine } from "../line-steer.js";
 import { patchRows } from "../quote-selection.js";
 import { KButton } from "../ui/kit/index.js";
 import type { BrowserDirectChatDetailView } from "../views/extra-types.js";
-import { directDraftKey, makeHex32RequestId } from "./helpers.js";
 
 type Diff = BrowserDirectChatDetailView["diff"];
 type Comment = SteerLine & { note: string; snapshot: string };
@@ -50,11 +49,10 @@ function CommentGutter({ pre, text }: { pre: RefObject<HTMLPreElement | null>; t
   </span>;
 }
 
-export default function DiffComments({ thread, diff, fold, pre, open, send, blocked }: {
-  thread: string; diff: Diff; fold: (gutter: ReactNode) => ReactNode; pre: RefObject<HTMLPreElement | null>; open: boolean; send: CommentSender | null; blocked: boolean;
+export default function DiffComments({ draft: key, newRequest, diff, fold, pre, open, send, blocked }: {
+  draft: string; newRequest: () => string; diff: Diff; fold: (gutter: ReactNode) => ReactNode; pre: RefObject<HTMLPreElement | null>; open: boolean; send: CommentSender | null; blocked: boolean;
 }) {
   const host = useRef<HTMLDivElement>(null);
-  const key = directDraftKey(thread) + ":comments";
   const [batch, setBatch] = useState<Batch | null>(null);
   const [problem, setProblem] = useState("");
   const [editing, setEditing] = useState(false);
@@ -70,7 +68,7 @@ export default function DiffComments({ thread, diff, fold, pre, open, send, bloc
     } catch { /* Storage unavailable. */ }
   }, [key]);
   function save(comments: Comment[]) {
-    const next = comments.length ? { comments, request: makeHex32RequestId() } : null;
+    const next = comments.length ? { comments, request: newRequest() } : null;
     setBatch(next);
     setSent(false);
     setProblem("");

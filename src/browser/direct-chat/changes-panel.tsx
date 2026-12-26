@@ -8,6 +8,7 @@ import { lazy, Suspense, useRef, type ReactNode, type RefObject } from "react";
 import type { BrowserDirectChatDetailView } from "../views/extra-types.js";
 import { KButton, KNote } from "../ui/kit/index.js";
 import type { CommentSender } from "./diff-comments.js";
+import { directDraftKey, makeHex32RequestId } from "./helpers.js";
 import { PostForm } from "../ui/index.js";
 
 // The diff reads without them: comments load the first time the panel opens, and stay for the draft being written.
@@ -96,7 +97,7 @@ export function ChangesPanel({
             </>
           )}
           {opened.current ? <Suspense fallback={fold(null)}>
-            <DiffComments key={threadId} thread={threadId} diff={diff} fold={fold} pre={diffRef} open={open} send={sendComments} blocked={blocked} />
+            <DiffComments key={threadId} draft={directDraftKey(threadId) + ":comments"} newRequest={makeHex32RequestId} diff={diff} fold={fold} pre={diffRef} open={open} send={sendComments} blocked={blocked} />
           </Suspense> : fold(null)}
         </section>
 
