@@ -1,4 +1,4 @@
-import { chmodSync, cpSync, lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, lstatSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
@@ -30,6 +30,9 @@ function makeCheckout(dir: string): void {
   write("src/bin.ts", "export {};\n");
   write("src/foo.ts", "export const foo = 1;\n");
   write("src/foo.test.ts", "export {};\n");
+  write("src/agent-thread/answers.ts", "export {};\n");
+  write("src/agent-thread/_test-kit.ts", "export {};\n");
+  write("src/contracts/chat.ts", "export {};\n");
   write("src/types.d.ts", "export type T = string;\n");
   write("src/design/tokens.css", ":root {}\n");
   write("src/design/kit.css", ".k {}\n");
@@ -37,6 +40,8 @@ function makeCheckout(dir: string): void {
   write("src/browser/app.tsx", "export {};\n");
   for (const rel of REQUIRED_DIST_FILES) write(join("dist", rel));
   write("dist/foo.js", "export const foo = 1;\n");
+  write("dist/agent-thread/answers.js", "export {};\n");
+  write("dist/contracts/chat.js", "export {};\n");
   chmodSync(join(dir, "dist", "bin.js"), 0o644);
   chmodSync(join(dir, "dist", "cli.js"), 0o644);
 }
@@ -59,6 +64,14 @@ describe("scripts/dist-ready.mjs", () => {
     expect(buildIsStale(copy)).toBe(true);
     const { touched } = preparePrebuiltDist(copy);
     expect(touched).toBeGreaterThanOrEqual(REQUIRED_DIST_FILES.length + 1);
+    expect(buildIsStale(copy)).toBe(false);
+    // Children load compiled modules from every folder: an edit in any of them must bring a build.
+    for (const module of ["agent-thread/answers.js", "contracts/chat.js"]) {
+      const { atime, mtime } = statSync(join(copy, "dist", module));
+      utimesSync(join(copy, "dist", module), older, older);
+      expect(buildIsStale(copy), module).toBe(true);
+      utimesSync(join(copy, "dist", module), atime, mtime);
+    }
     expect(buildIsStale(copy)).toBe(false);
     expect(lstatSync(join(copy, "dist", "bin.js")).mode & 0o777).toBe(0o755);
     expect(lstatSync(join(copy, "dist", "cli.js")).mode & 0o777).toBe(0o755);
