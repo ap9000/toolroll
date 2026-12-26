@@ -89,7 +89,7 @@ describe("builder self-check on current main", () => {
         checkExitCode: 0,
         ran: true,
         repairAttempted: false,
-        reason: null,
+        reason: expect.stringContaining("couldn't verify"),
       };
       expect(handoffOf(runId).selfCheck).toMatchObject(expectedSelfCheck);
       const typed = parseHandoffResult(store.artifactsFor(runId), evidence);
@@ -328,6 +328,8 @@ describe("builder self-check on current main", () => {
         repairAttempted: false,
       });
       expect(String(handoffOf(runId).selfCheck?.["reason"] ?? "")).toContain("can't continue its session");
+      expect(structuredHandoffView(store.artifactsFor(runId), evidence)?.selfCheck?.line).toContain("quick check failed (exit 2)");
+      expect(store.notesForRun(runId).map(one => one.note).join("\n")).toContain("lint failed");
     } finally {
       store.close();
     }

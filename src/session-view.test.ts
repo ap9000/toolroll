@@ -29,6 +29,9 @@ import { ANSWER_IN_TERMINAL_WORDS } from "./session-view-pty.js";
 import { SessionViewCoordinator } from "./session-view.js";
 import { until, writeFakeClaudeBinary } from "./session-view.test-kit.js";
 
+/** The stand-in creates the file before it fills it: wait for the closing brace. */
+const written = (path: string): boolean => existsSync(path) && readFileSync(path, "utf8").trimEnd().endsWith("}");
+
 const ptySpawn = loadPtySpawn();
 
 /** Lightweight test fence returning real-shape fence metadata without needing nested sandbox-exec inside unit tests.
@@ -170,7 +173,7 @@ describe.skipIf(ptySpawn === null || process.platform === "win32")("SessionViewC
 
       const realClone = realpathSync(thread.clonePath);
       const launchPath = join(realClone, ".fake-claude-launch.json");
-      await until(() => existsSync(launchPath), 6_000, "fake claude launch record");
+      await until(() => written(launchPath), 6_000, "fake claude launch record");
       const launch = JSON.parse(readFileSync(launchPath, "utf8")) as { argv: string[]; cwd: string; isTTY: boolean };
       expect(launch.cwd).toBe(realClone);
       expect(launch.isTTY).toBe(true);
@@ -268,7 +271,7 @@ describe.skipIf(ptySpawn === null || process.platform === "win32")("SessionViewC
 
       const realClone = realpathSync(created.thread.clonePath);
       const launchPath = join(realClone, ".fake-claude-launch.json");
-      await until(() => existsSync(launchPath), 6_000, "fake claude launch with --session-id");
+      await until(() => written(launchPath), 6_000, "fake claude launch with --session-id");
       const launch = JSON.parse(readFileSync(launchPath, "utf8")) as { argv: string[]; sessionId: string };
       expect(launch.argv).toContain("--session-id");
       expect(launch.argv).not.toContain("--resume");

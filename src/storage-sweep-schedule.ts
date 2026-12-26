@@ -158,7 +158,7 @@ export function idleStorageSweep(store: Store, deps: SweepDeps, now: () => Date,
   // This handle belongs to the flight, not to the pass that has already returned by the time it finishes.
   // When an external owner (toolroll-engine) owns WAL checkpointing for this database, keep Node checkpointing off
   // on both the result connection and the forked sweep child.
-  const externalCheckpointer = deps.databaseFile !== ":memory:" && store.databaseFile() !== null && store.databaseFile() !== ":memory:" && !store.walCheckpointerActive();
+  const externalCheckpointer = deps.databaseFile !== ":memory:" && store.databaseFile() !== null && store.databaseFile() !== ":memory:" && !store.localCheckpointerActive();
   const connection = openStoreNoMigrate(deps.databaseFile, externalCheckpointer ? { walCheckpoint: { disabled: true } } : undefined);
   if (!connection.ok) throw new Error("Sweep result store unavailable");
   const results = connection.store;
@@ -199,7 +199,7 @@ export function idleStorageSweep(store: Store, deps: SweepDeps, now: () => Date,
         // No exception/path from a process or database is safe to copy into a log.
         console.error("Could not save the storage sweep result.");
       } finally {
-        if (deps.databaseFile !== ":memory:" && !store.walCheckpointerActive()) {
+        if (deps.databaseFile !== ":memory:" && !store.localCheckpointerActive()) {
           disableNodeAutoCheckpoint(results.handle);
         }
         results.close();

@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
  * live peek and phase route.
  */
 
-import { createTestWorld } from "../test/test-world.js";
+import { closeServer, createTestWorld } from "../test/test-world.js";
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
 import { createHash } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -2295,5 +2295,9 @@ test("a local owner can request repair, while other follow-through acts remain r
       const result = await serverRequest(localServer, "/t/repair/follow-through", { cookie, origin: "http://127.0.0.1:4180", "content-type": "application/x-www-form-urlencoded" }, { method: "POST", body: new URLSearchParams({ csrf: csrf!, act, run: "999", note: "Check the failed run" }).toString() });
       expect(result.status, act).toBe(status);
     }
-  } finally { localServer?.close(); localStore.close(); rmSync(root, { recursive: true, force: true }); }
+  } finally {
+    if (localServer) await closeServer(localServer);
+    localStore.close();
+    rmSync(root, { recursive: true, force: true });
+  }
 });

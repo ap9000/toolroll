@@ -15,7 +15,7 @@ import { scopeApprovedForDispatch } from "./dispatch.js";
 import { register } from "./runner.js";
 import { acquireIfReady } from "./claim.js";
 import { advanceFlows } from "./flow-engine.js";
-import { GALLERY, useGalleryTemplate } from "./flow-gallery.js";
+import { GALLERY, previewGallery, useGalleryTemplate } from "./flow-gallery.js";
 import { addFlowTriggerTo, hookReady, receiveFlowHook, setUpFlowHook, triggerConfigOf } from "./flow-triggers.js";
 import { signUnattended } from "./flow-unattended.js";
 import { originOf } from "./task-source.js";
@@ -36,7 +36,8 @@ afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); 
 /** "Webhook to build", made from the gallery as a person makes it, and its webhook trigger. */
 function fromGallery() {
   const template = GALLERY.find(one => one.id === "webhook-to-build")!;
-  const used = useGalleryTemplate(store, template, repo, {}, { by: "alex", now: T0, dir });
+  const previewed = previewGallery(store, template, repo, {}, "alex").digest;
+  const used = useGalleryTemplate(store, template, repo, {}, { previewed, by: "alex", now: T0, dir });
   if (!used.ok) throw new Error(used.said);
   const trigger = store.flowTriggers(used.flow).find(one => one.kind === "webhook")!;
   return { flow: used.flow, trigger: trigger.id };

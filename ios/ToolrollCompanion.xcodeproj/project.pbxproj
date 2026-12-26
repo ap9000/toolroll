@@ -34,6 +34,7 @@
 		AA0000340000000000000001 /* ChatMessageRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000340000000000000001 /* ChatMessageRow.swift */; };
 		AA0000330000000000000001 /* ChatComposer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000330000000000000001 /* ChatComposer.swift */; };
 		AADC00330000000000000001 /* DirectChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBDC00330000000000000001 /* DirectChatView.swift */; };
+		AADC00330000000000000002 /* TurboModeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBDC00330000000000000002 /* TurboModeView.swift */; };
 		AADC00340000000000000001 /* ThreadViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBDC00340000000000000001 /* ThreadViews.swift */; };
 		AA00AF330000000000000001 /* ListActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00AF330000000000000001 /* ListActions.swift */; };
 		AA0000F50000000000000001 /* VoiceInputController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000F50000000000000001 /* VoiceInputController.swift */; };
@@ -51,6 +52,7 @@
 		AACA00030000000000000001 /* CanvasViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBCA00030000000000000001 /* CanvasViews.swift */; };
 		AABR00010000000000000001 /* BrowserViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBBR00010000000000000001 /* BrowserViews.swift */; };
 		AACA00040000000000000001 /* CanvasViewer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBCA00040000000000000001 /* CanvasViewer.swift */; };
+		AACA00050000000000000001 /* CanvasPageViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBCA00050000000000000001 /* CanvasPageViews.swift */; };
 		AA0000080000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB0000080000000000000001 /* Assets.xcassets */; };
 		AA00000E0000000000000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = BB00000E0000000000000001 /* PrivacyInfo.xcprivacy */; };
 		AA0D00030000000000000001 /* THIRD_PARTY_NOTICES.md in Resources */ = {isa = PBXBuildFile; fileRef = BB0D00030000000000000001 /* THIRD_PARTY_NOTICES.md */; };
@@ -87,6 +89,7 @@
 		AAUI00090000000000000001 /* ThemeSurfacesUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI00090000000000000001 /* ThemeSurfacesUITests.swift */; };
 		AAUI00100000000000000001 /* LeadTranscriptJourneyUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI00100000000000000001 /* LeadTranscriptJourneyUITests.swift */; };
 		AAUI00110000000000000001 /* DirectChatTerminalJourneyUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI00110000000000000001 /* DirectChatTerminalJourneyUITests.swift */; };
+		AAUI00110000000000000002 /* TurboModeJourneyUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI00110000000000000002 /* TurboModeJourneyUITests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -156,6 +159,7 @@
 		BB0000340000000000000001 /* ChatMessageRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatMessageRow.swift; sourceTree = "<group>"; };
 		BB0000330000000000000001 /* ChatComposer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatComposer.swift; sourceTree = "<group>"; };
 		BBDC00330000000000000001 /* DirectChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectChatView.swift; sourceTree = "<group>"; };
+		BBDC00330000000000000002 /* TurboModeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TurboModeView.swift; sourceTree = "<group>"; };
 		BBDC00340000000000000001 /* ThreadViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThreadViews.swift; sourceTree = "<group>"; };
 		BB00AF330000000000000001 /* ListActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListActions.swift; sourceTree = "<group>"; };
 		BB0000F50000000000000001 /* VoiceInputController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceInputController.swift; sourceTree = "<group>"; };
@@ -173,6 +177,7 @@
 		BBCA00030000000000000001 /* CanvasViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasViews.swift; sourceTree = "<group>"; };
 		BBBR00010000000000000001 /* BrowserViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserViews.swift; sourceTree = "<group>"; };
 		BBCA00040000000000000001 /* CanvasViewer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasViewer.swift; sourceTree = "<group>"; };
+		BBCA00050000000000000001 /* CanvasPageViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasPageViews.swift; sourceTree = "<group>"; };
 		BB0000080000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		BB00000E0000000000000001 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		BB0D00030000000000000001 /* THIRD_PARTY_NOTICES.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; name = THIRD_PARTY_NOTICES.md; path = ../THIRD_PARTY_NOTICES.md; sourceTree = SOURCE_ROOT; };
@@ -208,6 +213,7 @@
 		BBUI00090000000000000001 /* ThemeSurfacesUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThemeSurfacesUITests.swift; sourceTree = "<group>"; };
 		BBUI00100000000000000001 /* LeadTranscriptJourneyUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LeadTranscriptJourneyUITests.swift; sourceTree = "<group>"; };
 		BBUI00110000000000000001 /* DirectChatTerminalJourneyUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectChatTerminalJourneyUITests.swift; sourceTree = "<group>"; };
+		BBUI00110000000000000002 /* TurboModeJourneyUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TurboModeJourneyUITests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -295,6 +301,7 @@
 				BB0000340000000000000001 /* ChatMessageRow.swift */,
 				BB0000330000000000000001 /* ChatComposer.swift */,
 				BBDC00330000000000000001 /* DirectChatView.swift */,
+				BBDC00330000000000000002 /* TurboModeView.swift */,
 				BBDC00340000000000000001 /* ThreadViews.swift */,
 				BB00AF330000000000000001 /* ListActions.swift */,
 				BB0000F50000000000000001 /* VoiceInputController.swift */,
@@ -312,6 +319,7 @@
 				BBCA00030000000000000001 /* CanvasViews.swift */,
 				BBBR00010000000000000001 /* BrowserViews.swift */,
 				BBCA00040000000000000001 /* CanvasViewer.swift */,
+				BBCA00050000000000000001 /* CanvasPageViews.swift */,
 				BB0000080000000000000001 /* Assets.xcassets */,
 				BB00000E0000000000000001 /* PrivacyInfo.xcprivacy */,
 				BB0000090000000000000001 /* Info.plist */,
@@ -375,6 +383,7 @@
 				BBUI00090000000000000001 /* ThemeSurfacesUITests.swift */,
 				BBUI00100000000000000001 /* LeadTranscriptJourneyUITests.swift */,
 				BBUI00110000000000000001 /* DirectChatTerminalJourneyUITests.swift */,
+				BBUI00110000000000000002 /* TurboModeJourneyUITests.swift */,
 				BBUI000050000000000000001 /* IPadJourneyUITests.swift */,
 				BBUI000040000000000000001 /* CompanionJourneyUITests.swift */,
 				BBUI000030000000000000001 /* JourneySupport.swift */,
@@ -583,6 +592,7 @@
 				AA0000340000000000000001 /* ChatMessageRow.swift in Sources */,
 				AA0000330000000000000001 /* ChatComposer.swift in Sources */,
 				AADC00330000000000000001 /* DirectChatView.swift in Sources */,
+				AADC00330000000000000002 /* TurboModeView.swift in Sources */,
 				AADC00340000000000000001 /* ThreadViews.swift in Sources */,
 				AA00AF330000000000000001 /* ListActions.swift in Sources */,
 				AA0000F50000000000000001 /* VoiceInputController.swift in Sources */,
@@ -600,6 +610,7 @@
 				AACA00030000000000000001 /* CanvasViews.swift in Sources */,
 				AABR00010000000000000001 /* BrowserViews.swift in Sources */,
 				AACA00040000000000000001 /* CanvasViewer.swift in Sources */,
+				AACA00050000000000000001 /* CanvasPageViews.swift in Sources */,
 				AA5Y00010000000000000001 /* ToolrollSystemShared.swift in Sources */,
 				AA5Y00020000000000000001 /* SystemIntents.swift in Sources */,
 				AA5Y00030000000000000001 /* SystemSurfaces.swift in Sources */,
@@ -638,6 +649,7 @@
 				AAUI00090000000000000001 /* ThemeSurfacesUITests.swift in Sources */,
 				AAUI00100000000000000001 /* LeadTranscriptJourneyUITests.swift in Sources */,
 				AAUI00110000000000000001 /* DirectChatTerminalJourneyUITests.swift in Sources */,
+				AAUI00110000000000000002 /* TurboModeJourneyUITests.swift in Sources */,
 				AAUI000050000000000000001 /* IPadJourneyUITests.swift in Sources */,
 				AAUI000040000000000000001 /* CompanionJourneyUITests.swift in Sources */,
 				AAUI000030000000000000001 /* JourneySupport.swift in Sources */,

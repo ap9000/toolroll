@@ -12,7 +12,7 @@
  */
 import { resolvePhaseAgent, routeOfTask } from "./agentconfig.js";
 import { authorityStandsSql } from "./approval-authority.js";
-import { buildersFor, taskReadinessBlocker } from "./dispatch.js";
+import { buildersFor, DETACHED_PROJECT, scopeApprovedForDispatch, taskReadinessBlocker } from "./dispatch.js";
 import { outOfQuota, peekDispatchEntryOf, sealedBaseAuthModeOf } from "./fallback.js";
 import { readAuthModeStrict, type AuthMode } from "./keys.js";
 import { legOf } from "./phase-routing.js";
@@ -130,6 +130,31 @@ export function recordDispatchSkips(
     }
     return inserted;
   });
+}
+
+/** A single engine dispatch only looks up its own task. A CLI pass covers the runner's ready builders here. */
+export function recordDetachedProject(store: Store, repo: string, runner: string, target: number | null, now: Date, observedSince: Date): void {
+  const ready = target === null ? store.listReady(now, runner) : [store.refForId(target)];
+  const entries: DispatchSkipInput[] = [];
+  for (const ref of ready) {
+    if (ref === null || ref.repo !== repo || ref.deliverable === "report") continue;
+    if (target !== null && ((ref.assignedRunner !== null && ref.assignedRunner !== runner) || taskReadinessBlocker(store, ref.id, now) !== null)) continue;
+    if (scopeApprovedForDispatch(store, ref.id, now)) {
+      entries.push({ taskRef: ref.id, taskId: ref.externalId, reason: "project-detached", detail: DETACHED_PROJECT.detail });
+    }
+  }
+  recordDispatchSkips(store, entries, now, { observedSince });
+}
+
+/** A usable base ends just this project's branch refusal, even if another check prevents a claim.
+ * Probe the open index first so ordinary passes take no write lock. */
+export function clearDetachedProject(store: Store, repo: string, observedSince: Date, now: Date): void {
+  const open = `ended_at IS NULL AND reason = 'project-detached' AND last_seen <= ?
+    AND EXISTS (SELECT 1 FROM task_ref r WHERE r.id = dispatch_skip.task_ref AND r.repo = ?)`;
+  const since = observedSince.toISOString();
+  if (store.handle.prepare(`SELECT 1 FROM dispatch_skip WHERE ${open} LIMIT 1`).get(since, repo)) {
+    store.handle.prepare(`UPDATE dispatch_skip SET ended_at = ? WHERE ${open}`).run(now.toISOString(), since, repo);
+  }
 }
 
 /** Close a task's active skip rows (retaining episode history with `ended_at`) and resolve any open stall alert. Runs inside `acquireLocked`'s transaction. */

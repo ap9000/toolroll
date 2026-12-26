@@ -1,3 +1,4 @@
+import { workflowOperation } from "../chat-actions.js";
 /**
  * Pure non-HTML chat projections, state types, and constants shared across
  * server/chat, server/live, companion/chat, and engine-api.
@@ -21,7 +22,7 @@ import type {
   BrowserReplyInline,
   BrowserThreadExtra,
 } from "../browser-workspace.js";
-import { cardOfProposal, cardPlainOf, cardsFirst, isCardProposal } from "../chat-card.js";
+import { publicCard, cardOfProposal, cardPlainOf, cardsFirst, isCardProposal } from "../chat-card.js";
 import { CHAT_ACTIONS, sharedActionNeedsReview, sharedActionPayload, sharedActionReviewPath } from "../chat-actions.js";
 import { CHAT_CONTROLS, chatControlHref, isChatControl } from "../chat-controls.js";
 import { CHAT_TASK_ACTIONS, isChatTaskAction } from "../chat-task-actions.js";
@@ -424,7 +425,8 @@ function proposalCardData(view: ProposalCardView, inert: boolean, decision: Deci
     return { id: view.id, kind: view.kind, label: "Question closed", state: view.state as BrowserActionCard["state"], body: closedBody, said: null, links: [], primary: null, dismissable: false, note: null };
   }
   if (isCardProposal(view)) {
-    const shown = cardOfProposal(view);
+    const saved = cardOfProposal(view);
+    const shown = saved && publicCard(saved, view.id);
     const links = shown?.buttons.map(one => ({ label: one.label, href: one.path })) ?? [];
     const label = shown?.title ?? "Card";
     const cardBody: BrowserCardBlock[] = shown === null ? [{ kind: "p", parts: [cardPlainOf(view)] }] : [{ kind: "chat-card", card: shown }];
@@ -678,6 +680,16 @@ function proposalCardData(view: ProposalCardView, inert: boolean, decision: Deci
   const reviewAction = view.kind === "action" ? sharedActionPayload(payload) : null;
   const sentence = (words: string): string => words.charAt(0).toUpperCase() + words.slice(1);
   const pending = view.state === "pending" && !inert;
+  if (flowHref && workflowOperation(reviewAction?.operation)) return {
+    id: view.id, kind: "action", label: reviewAction.operation === "flow_create" ? "Workflow created" : "Workflow started",
+    state: "confirmed", body: [], said: null, note: null, primary: null, dismissable: false,
+    links: [{ label: "Open workflow", href: flowHref }],
+  };
+  if (pending && workflowOperation(reviewAction?.operation)) return {
+    id: view.id, kind: "action", workflow: true, label: reviewAction.operation === "flow_create" ? "Create workflow" : "Start workflow",
+    state: "pending", body: [], said: null, note: null, links: [], dismissable: true,
+    primary: { kind: "link", label: "Review workflow", href: sharedActionReviewPath(view.id) },
+  };
   const primary: BrowserActionCard["primary"] = !pending ? null
     : reviewAction !== null && sharedActionNeedsReview(reviewAction) ? { kind: "link", label: reviewWords(reviewAction), href: sharedActionReviewPath(view.id) }
     : view.kind === "control" ? (isChatControl(payload["control"]) ? { kind: "link", label: CHAT_CONTROLS[payload["control"]].label, href: chatControlHref(payload["control"], task, payload["run"], payload["project"]) } : null)
@@ -692,7 +704,7 @@ function proposalCardData(view: ProposalCardView, inert: boolean, decision: Deci
     said: view.state === "confirmed" || view.state === "refused" ? said : null,
     links: view.state !== "confirmed" ? [] : [
       ...(filedTask === null ? [] : [{ label: view.kind === "task" ? "Open the new task" : "Open the task", href: taskHref(filedTask) }]),
-      ...(flowHref === null ? [] : [{ label: "Open the flow", href: flowHref }]),
+      ...(flowHref === null ? [] : [{ label: "Open workflow", href: flowHref }]),
     ],
     primary,
     dismissable: pending && view.kind !== "control",
@@ -705,7 +717,8 @@ function proposalCardData(view: ProposalCardView, inert: boolean, decision: Deci
 }
 
 export function leadProposalCardData(proposal: LeadProposal, inert: boolean, decision: Decision | null): BrowserActionCard {
-  return proposalCardData({ id: proposal.id, kind: proposal.kind, payload: proposal.payload, state: proposal.state, outcome: proposal.outcome, by: { mate: true }, actionBase: "/chat/proposal" }, inert, decision);
+  const card = proposalCardData({ id: proposal.id, kind: proposal.kind, payload: proposal.payload, state: proposal.state, outcome: proposal.outcome, by: { mate: true }, actionBase: "/chat/proposal" }, inert, decision);
+  return proposal.taskHeadline ? { ...card, taskHeadline: proposal.taskHeadline } : card;
 }
 
 export function teamProposalCardData(
@@ -719,7 +732,8 @@ export function teamProposalCardData(
 ): BrowserActionCard {
   const gate = proposalActGate(store, actor, proposal.thread, now, provider);
   const reason = !gate.ok ? gate.said : null;
-  const card = leadProposalCardData(proposal, reason !== null, decision);
+  // A shared draft needs the team review route, whose access check uses the conversation.
+  const { workflow: _personal, ...card } = leadProposalCardData(proposal, reason !== null, decision);
   if (reason !== null && reason !== PROPOSAL_WAIT_REASON && proposal.state === "pending") {
     return { ...card, note: reason };
   }
@@ -747,6 +761,7 @@ export type LeadThreadRows = {
   previous?: ReplacedThread | null;
   /** Chat v2: the lead thread the rows came from, and where this person has read to in it. */
   thread?: number | null;
+  threadKey?: string | null;
   readMark?: { key: string; at: string } | null;
   older?: string | null;
   extras?: BrowserThreadExtra[];
@@ -835,6 +850,7 @@ export function leadBrowserMessages(
       .map(one => leadProposalCardData(one, rows.pending !== null, rows.decisions.get(typeof one.payload["decision"] === "number" ? one.payload["decision"] : -1) ?? null));
     return {
       id: message.id, role: message.role, text: message.text, blocks,
+      ...(message.pageRefs ? { pageRefs: message.pageRefs } : {}),
       ...(message.automatic ? { automatic: true } : {}),
       ...(message.updateTitle ? { updateTitle: message.updateTitle } : {}),
       ...(message.earlierUpdate ? { earlierUpdate: true } : {}),
@@ -867,10 +883,10 @@ export function replacedBrowserMessages(previous: ReplacedThread): BrowserMessag
 export function leadChatVersion(rows: LeadThreadRows): string {
   const focus = rows.focusTask;
   const facts = [
-    rows.messages.map(one => [one.id, one.role, one.turn]),
+    rows.messages.map(one => [one.id, one.role, one.turn, one.pageRefs]),
     rows.queue === undefined ? null : [...rows.queue.values()].map(one => [one.message, one.status, one.revision, one.error]),
     rows.previous == null ? null : rows.previous.messages.map(one => one.id),
-    rows.proposals.map(one => [one.id, one.state, one.outcome === null ? null : JSON.stringify(one.outcome)]),
+    rows.proposals.map(one => [one.id, one.state, one.taskHeadline, one.outcome === null ? null : JSON.stringify(one.outcome)]),
     rows.coordinatorProposals.map(one => [one.id, one.state, one.outcome === null ? null : JSON.stringify(one.outcome)]),
     [...rows.decisions.values()].map(one => [one.id, one.state, one.choice ?? null]),
     rows.pending === null ? null : [rows.pending.id, rows.pending.steps],

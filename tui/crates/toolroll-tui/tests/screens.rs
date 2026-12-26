@@ -609,6 +609,21 @@ fn while_the_live_stream_is_up_its_rooms_drive_the_reads_not_the_tick() {
     assert!(polled > 0);
 }
 
+#[test]
+fn live_stream_refreshes_the_open_diff_and_recovers_after_reload() {
+    let mut app = scenario_app("t-live");
+    app.tab = Tab::Diff;
+    app.update(Msg::Signal(LiveSignal::Up));
+    let changed = Msg::Signal(LiveSignal::Change(format!("agent:{}", fake::LIVE_RUN)));
+    assert!(app
+        .update(changed)
+        .iter()
+        .any(|e| matches!(e, Effect::FetchLiveRunDiff(_))));
+    let reload = app.update(Msg::Signal(LiveSignal::Reload));
+    assert!(reload.contains(&Effect::FetchWork));
+    assert!(!app.live_up);
+}
+
 /// A pinned panel on `task`, showing `run`, with the given steps.
 fn pinned(
     task: &str,
@@ -1144,8 +1159,11 @@ fn builder_report_on_the_result() {
     let report = parse(
         serde_json::json!({ "version": 1, "task": "t-done", "deliverable": "report", "run": 2,
       "role": "scout", "outcome": "built", "verdict": null, "summary": "Reviewed the saved result.", "handoff": null, "screenshots": [],
-      "report": { "ok": true, "title": "Result review", "summary": "The retry guard preserves the draft.", "document": "Reviewed the result.", "truncated": false, "items": [], "followUps": [], "shots": [] } }),
+      "unavailableScreens": 1,
+      "report": { "ok": true, "title": "Result review", "summary": "The retry guard preserves the draft.", "document": "Reviewed the result.", "truncated": false, "items": [], "followUps": [],
+        "shots": [{ "file": "cart.png", "caption": "Cart", "url": "https://shop.example/cart", "artifactUrl": null, "problem": "Missing" }] } }),
     );
     app.update(Msg::Result("t-done".into(), Ok(Some(report))));
     assert!(screen(&mut app, 120, 44).contains("The retry guard preserves the draft."));
+    assert!(screen(&mut app, 120, 44).contains("Screenshots unavailable (1)"));
 }

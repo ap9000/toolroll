@@ -30,10 +30,11 @@ import {
   type TaskSizing,
 } from "./phase-routing.js";
 import { openStore, type Store } from "./store.js";
-import { addApprover, approve, propose } from "./scope.js";
+import { addApprover, approve, canonicalProfileJson, digestOf, propose } from "./scope.js";
+import { approvalSummaryOf } from "./approval-summary.js";
 import { proveApprovedProfile } from "./builder.js";
 import { register } from "./runner.js";
-import { agentChoicesFor, resolvePhaseAgent, resolveRouteCandidates } from "./agentconfig.js";
+import { agentChoicesFor, resolvePhaseAgent, resolveRouteCandidates, resolveScopeProfile } from "./agentconfig.js";
 import type { ProviderId } from "./provider.js";
 
 const T0 = new Date("2026-10-04T12:00:00.000Z");
@@ -56,6 +57,27 @@ function input(over: Partial<RouteInput> = {}): RouteInput {
 }
 
 describe("tiers by size", () => {
+  test("only the selected row contributes effort, including when the same model is chosen by hand", () => {
+    const rows = candidates();
+    rows.build.routine.effort = "high";
+    rows.plan.routine.effort = "low";
+    rows.review.routine.effort = "max";
+    rows.repair.routine = { ...c("claude", "sonnet"), effort: "xhigh" };
+    const choice = { provider: "claude", model: "sonnet" } as const;
+    const ordinary = recommendRoute(input({ candidates: rows }));
+    expect(ordinary.legs.map(one => one.effort)).toEqual(["low", "high", "xhigh", "max"]);
+    const chosen = recommendRoute(input({ candidates: rows, pins: { plan: choice, build: null, repair: choice },
+      taskChoices: { build: choice, review: choice } }));
+    expect(canonicalRouteJson(chosen)).not.toContain('"effort"');
+    const override = recommendRoute(input({ candidates: rows, overrides: [{ phase: "build", ...choice, by: "alex", at: T0.toISOString() }] }));
+    expect(legOf(override, "build").effort).toBeUndefined();
+    const earned = recommendRoute(input({ candidates: rows, size: sized("medium"), earned: {
+      release: false, protected: false, rules: [{ id: 1, generation: 1, cohortSize: "medium", provider: "claude", model: "haiku", configured: choice }],
+    } }));
+    expect(legOf(earned, "build").selection?.kind).toBe("rule");
+    expect(legOf(earned, "build").effort).toBeUndefined();
+  });
+
   test("a small change builds on the light tier, makes no plan, and the card says so with the reason", () => {
     const route = recommendRoute(input({ size: sized("small") }));
     expect(route.version).toBe(PLAIN_ROUTE_VERSION);
@@ -320,7 +342,7 @@ describe("the store", () => {
     const store = openStore(":memory:");
     try {
       store.setPhaseConfig("installation", "plan", "claude", "sonnet", "ops", T0);
-      store.setPhaseConfig("installation", "build", "claude", "sonnet", "ops", T0);
+      store.setPhaseConfig("installation", "build", "claude", "sonnet", "ops", T0, "max");
       store.setPhaseTierAlternate("installation", "build", "routine", "codex", "gpt-5.6", "ops", T0);
       // The same provider as the tier's own agent is shadowed, not doubled.
       store.setPhaseTierAlternate("installation", "build", "routine", "claude", "sonnet-alt", "ops", T0);
@@ -334,6 +356,7 @@ describe("the store", () => {
       expect(store.createConsoleTask({ id: "feat", title: "Add a filter", repo: "/repo/shop", goal: "Filter orders by date", acceptance: [{ id: "c1", statement: "It filters", evidence: ["check"] }], sizing: sized("medium") }, T0).ok).toBe(true);
       const route = routeFromJson(store.getScope("feat")!.proposedRouteJson ?? null)!;
       expect(legOf(route, "build")).toMatchObject({ provider: "codex", model: "gpt-5.6" });
+      expect(legOf(route, "build").effort).toBeUndefined();
       expect(legOf(route, "build").reasons.at(-1)).toContain("codex has more room (2% used)");
       expect(store.clearPhaseTierAlternates("installation", "build", "routine", "codex")).toBe(1);
       expect(() => store.setPhaseTierConfig("installation", "plan", "light", "claude", "haiku", "ops", T0)).toThrow(/build phase only/);
@@ -415,14 +438,59 @@ describe("sealed routes and runner readiness in the store", () => {
       ["repair", "claude", "sonnet"],
       ["review", "claude", "sonnet"],
     ]);
-    // Same terms, same route, same digest — deterministic.
+    // A pre-effort candidate has no effort key. A stored NULL must produce exactly the same signed bytes.
+    const legacyRoute = recommendRoute(input({ candidates: candidates({ light: false, strong: false }) }));
+    const legacy = resolveScopeProfile(store, "/repo/app", undefined, {
+      provider: "claude", model: "sonnet", effort: "medium", repairEffort: "low",
+    });
+    if (!legacy.ok) throw new Error(legacy.problem);
+    expect(plain.proposedRouteJson).toBe(canonicalRouteJson(legacyRoute));
+    expect(plain.profileJson).toBe(canonicalProfileJson(legacy.profile));
+    expect(plain.digest).toBe(digestOf(plain, legacy.profile, legacyRoute));
+    expect(plain.proposedRouteJson).not.toContain('"effort"');
+    for (const phase of ["plan", "build", "review"] as const) {
+      store.setPhaseConfig("installation", phase, "claude", "sonnet", "test", ROUTED_T0, null);
+    }
     fileRouted(store, "twin");
-    expect(store.getScope("twin")!.digest).toBe(plain.digest);
+    const twin = store.getScope("twin")!;
+    expect(twin.proposedRouteJson).toBe(plain.proposedRouteJson);
+    expect(twin.profileJson).toBe(plain.profileJson);
+    expect(twin.digest).toBe(plain.digest);
+    expect(approvalSummaryOf(twin)).toEqual(approvalSummaryOf(plain));
     // The size rides the route, a signed term: the digest moves. Every route files at routine risk.
     fileRouted(store, "large", "large");
     const large = store.getScope("large")!;
     expect(large.riskLevel).toBe("routine");
     expect(large.digest).not.toBe(plain.digest);
+  });
+
+  test("each phase seals the selected tier's effort and keeps it after a settings change", () => {
+    store = openStore(":memory:");
+    for (const [phase, routine, strong] of [
+      ["plan", "high", "ultra"], ["build", "ultra", "low"], ["repair", "medium", "high"], ["review", "xhigh", "max"],
+    ] as const) {
+      store.setPhaseConfig("installation", phase, "codex", "gpt-6-astra", "ops", ROUTED_T0, routine);
+      store.setPhaseTierConfig("installation", phase, "strong", "codex", "gpt-6-astra", "ops", ROUTED_T0, strong);
+    }
+    store.setPhaseTierConfig("/repo/app", "build", "light", "codex", "gpt-6-sol", "ops", ROUTED_T0, "xhigh");
+    for (const size of ["small", "medium", "large"] as const) fileRouted(store, size, size);
+    const medium = store.getScope("medium")!;
+    const route = routeFromJson(medium.proposedRouteJson!)!;
+    expect(route.legs.map(leg => leg.effort)).toEqual(["high", "ultra", "medium", "xhigh"]);
+    expect(medium.profile).toMatchObject({ effort: "ultra", repairEffort: "medium" });
+    expect(approvalSummaryOf(medium).decisions.find(row => row.label === "Effort")?.words)
+      .toBe("plan high · build ultra · repair medium · review xhigh");
+    expect(legOf(routeFromJson(store.getScope("small")!.proposedRouteJson!)!, "build").effort).toBe("xhigh");
+    expect(routeFromJson(store.getScope("large")!.proposedRouteJson!)!.legs.map(leg => leg.effort)).toEqual(["ultra", "low", "high", "xhigh"]);
+    const resolved = resolveRouteCandidates(store, "/repo/app");
+    if (!resolved.ok) throw new Error(resolved.problem);
+    const strict = recommendRoute(input({ candidates: resolved.candidates, qualityMode: "strict" }));
+    expect(legOf(strict, "review").effort).toBe("max");
+    addApprover(store, "alex", ROUTED_T0, undefined, () => "tok-alex");
+    expect(approve(store, "medium", "alex", ROUTED_T0, medium.digest, "tok-alex").ok).toBe(true);
+    store.setPhaseConfig("installation", "build", "codex", "gpt-6-astra", "ops", ROUTED_T0, "low");
+    expect(store.sealedRouteOf("medium")).toMatchObject({ ok: true, route });
+    expect(store.getScope("medium")?.approvedDigest).toBe(medium.digest);
   });
 
   test("runner readiness rows are per runner and survive reopen; a cascade removes a retired runner's rows", () => {

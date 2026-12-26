@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { bindFlowClock, FLOW_CLOCK_MARKER, flowClockSpeedup, scaledMs } from "./flow-clock.js";
-import { firstFireAt, instanceId, nextFireAt, parseSchedule, standingApproval, standingDigestOf, type StandingOrder } from "./flow-schedule.js";
+import { describeSchedule, firstFireAt, instanceId, nextFireAt, parseSchedule, standingApproval, standingDigestOf, type StandingOrder } from "./flow-schedule.js";
 import { parseAcceptanceCriteria, type ExecutionProfile } from "./scope.js";
 import type { PhaseRoute } from "./phase-routing.js";
 
@@ -18,6 +18,10 @@ const later = (ms: number) => new Date(T0.getTime() + ms);
 
 describe("the schedule algebra", () => {
   test("parses the readable shapes and refuses everything else", () => {
+    for (const [minutes, words] of [[5, "every 5 minutes"], [60, "every hour"], [120, "every 2 hours"],
+      [1440, "every day"], [10080, "every 7 days"]] as const) {
+      expect.soft(describeSchedule(parseSchedule("every:" + minutes)!)).toBe(words);
+    }
     expect(parseSchedule("every:60")).toEqual({ kind: "every", minutes: 60 });
     expect(parseSchedule("daily:03:30")).toEqual({ kind: "daily", hhmm: "03:30" });
     expect(parseSchedule("weekdays:09:00@Europe/London")).toEqual({ kind: "weekdays", hhmm: "09:00", timezone: "Europe/London" });
@@ -125,7 +129,7 @@ describe("a standing order's digest", () => {
 });
 
 describe("where a standing order can come from", () => {
-  test("no trigger a person, a flow file or the lead gives can carry one (only the v115 migration writes an approval)", async () => {
+  test("no trigger a person, a workflow file or the lead gives can carry an approval", async () => {
     const { readTriggerSettings } = await import("./flow-triggers.js");
     const { flowFileTriggerSchema, leadTriggerSchema } = await import("./contracts/flow.js");
     const given = { kind: "schedule", schedule: "every:60", title: "Deps", order: { ...ORDER, approval: { digest: "0".repeat(32), by: "sam", at: T0.toISOString(), profileJson: "{}", routeJson: "{}" } } };

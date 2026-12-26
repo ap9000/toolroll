@@ -255,7 +255,7 @@ public enum Theme: String, CaseIterable, Sendable {
             surfaceWindow: ToolrollColor.dynamic(light: 0xfdeddc, dark: 0x281b18),
             surfaceCell: ToolrollColor.dynamic(light: 0xfffdfb, dark: 0x3d271f),
             surfaceRaised: ToolrollColor.dynamic(light: 0xfbe4cc, dark: 0x482e23),
-            surfaceField: ToolrollColor.dynamic(light: 0xfce8d3, dark: 0x422a21)
+            surfaceField: ToolrollColor.dynamic(light: 0xfce8d3, dark: 0x33221c)
         )
         case .fernPrint: ThemeColors(
             tint: ToolrollColor.dynamic(light: 0x226433, dark: 0x93dba1),
@@ -273,7 +273,7 @@ public enum Theme: String, CaseIterable, Sendable {
             surfaceWindow: ToolrollColor.dynamic(light: 0xe7f4e4, dark: 0x17241e),
             surfaceCell: ToolrollColor.dynamic(light: 0xfdfefc, dark: 0x1f362b),
             surfaceRaised: ToolrollColor.dynamic(light: 0xdceed9, dark: 0x233f32),
-            surfaceField: ToolrollColor.dynamic(light: 0xe1f1de, dark: 0x213a2f)
+            surfaceField: ToolrollColor.dynamic(light: 0xe1f1de, dark: 0x1b2e25)
         )
         case .nightFerry: ThemeColors(
             tint: ToolrollColor.dynamic(light: 0x00626b, dark: 0x93c4ff),
@@ -291,7 +291,7 @@ public enum Theme: String, CaseIterable, Sendable {
             surfaceWindow: ToolrollColor.dynamic(light: 0xe2f3f4, dark: 0x141d31),
             surfaceCell: ToolrollColor.dynamic(light: 0xfcfefe, dark: 0x1e2c49),
             surfaceRaised: ToolrollColor.dynamic(light: 0xd4edee, dark: 0x233456),
-            surfaceField: ToolrollColor.dynamic(light: 0xdaf0f1, dark: 0x20304f)
+            surfaceField: ToolrollColor.dynamic(light: 0xdaf0f1, dark: 0x19253e)
         )
         case .orchardBlush: ThemeColors(
             tint: ToolrollColor.dynamic(light: 0xa12854, dark: 0xffa9c7),
@@ -309,7 +309,7 @@ public enum Theme: String, CaseIterable, Sendable {
             surfaceWindow: ToolrollColor.dynamic(light: 0xfdecf1, dark: 0x291823),
             surfaceCell: ToolrollColor.dynamic(light: 0xfffdfe, dark: 0x3e2435),
             surfaceRaised: ToolrollColor.dynamic(light: 0xfbe3ea, dark: 0x4a2b3f),
-            surfaceField: ToolrollColor.dynamic(light: 0xfce7ee, dark: 0x44273a)
+            surfaceField: ToolrollColor.dynamic(light: 0xfce7ee, dark: 0x351f2d)
         )
         case .saltAir: ThemeColors(
             tint: ToolrollColor.dynamic(light: 0x00626b, dark: 0x6ae2db),
@@ -327,7 +327,7 @@ public enum Theme: String, CaseIterable, Sendable {
             surfaceWindow: ToolrollColor.dynamic(light: 0xe2f3f4, dark: 0x11252a),
             surfaceCell: ToolrollColor.dynamic(light: 0xfcfefe, dark: 0x18343a),
             surfaceRaised: ToolrollColor.dynamic(light: 0xd4edee, dark: 0x1b3c43),
-            surfaceField: ToolrollColor.dynamic(light: 0xdaf0f1, dark: 0x19383e)
+            surfaceField: ToolrollColor.dynamic(light: 0xdaf0f1, dark: 0x152d33)
         )
         case .violetIndex: ThemeColors(
             tint: ToolrollColor.dynamic(light: 0x6140ab, dark: 0xc8adff),
@@ -345,7 +345,7 @@ public enum Theme: String, CaseIterable, Sendable {
             surfaceWindow: ToolrollColor.dynamic(light: 0xf1edfd, dark: 0x201d33),
             surfaceCell: ToolrollColor.dynamic(light: 0xfefdff, dark: 0x2d2845),
             surfaceRaised: ToolrollColor.dynamic(light: 0xeae4fc, dark: 0x342e4e),
-            surfaceField: ToolrollColor.dynamic(light: 0xede8fc, dark: 0x302b49)
+            surfaceField: ToolrollColor.dynamic(light: 0xede8fc, dark: 0x27233d)
         )
         }
     }
@@ -362,6 +362,8 @@ public enum Vocabulary {
         public static let needsYou = Mark(word: "Needs you", sf: "questionmark", web: "status-needs", tui: "?", role: "status.needs", filled: true)
         public static let waiting = Mark(word: "Waiting", sf: "clock", web: "clock", tui: "…", role: "status.neutral", filled: false)
         public static let building = Mark(word: "Building", sf: "ellipsis", web: "status-working", tui: "◐◓◑◒", role: "status.working", filled: true)
+        public static let checking = Mark(word: "Checking", sf: "ellipsis", web: "status-working", tui: "◐◓◑◒", role: "status.working", filled: true)
+        public static let reviewing = Mark(word: "Reviewing", sf: "ellipsis", web: "status-working", tui: "◐◓◑◒", role: "status.working", filled: true)
         public static let ready = Mark(word: "Ready", sf: "checkmark", web: "status-done", tui: "✓", role: "status.done", filled: true)
         public static let complete = Mark(word: "Complete", sf: "checkmark", web: "status-done", tui: "✔", role: "status.done", filled: true)
         public static let failed = Mark(word: "Failed", sf: "exclamationmark.triangle", web: "status-error", tui: "✗", role: "status.failed", filled: true)
@@ -431,6 +433,7 @@ public enum Vocabulary {
         public static let nextUp = "text.line.first.and.arrowtriangle.forward"
     }
     public enum Verbs {
+        public static let workflow = "Workflow"
         public static let reviewPlan = "Review plan"
         public static let approve = "Approve"
         public static let sendBack = "Send back"
@@ -483,9 +486,9 @@ public enum Vocabulary {
         public static let leadProvider = "Lead runs on…"
         public static let agentSignIn = "Sign in to…"
         public static let fleetShow = "Live fleet"
-        public static let flowRun = "Run flow…"
-        public static let flowPause = "Pause flow"
-        public static let flowResume = "Resume flow"
+        public static let flowRun = "Run workflow…"
+        public static let flowPause = "Pause workflow"
+        public static let flowResume = "Resume workflow"
         public static let chatStatus = "What needs me"
         public static let chatNext = "What next"
         public static let chatSummary = "Summarise"

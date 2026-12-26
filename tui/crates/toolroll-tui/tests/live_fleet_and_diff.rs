@@ -185,6 +185,8 @@ fn live_fleet_overview_navigation_rendering_and_actions() {
     let mut app = on("t-done");
     let fx = app.key(key('L'));
     assert_eq!(app.mode, Mode::LiveFleet);
+    assert!(fx.contains(&Effect::Watch(app.rooms())));
+    assert!(app.rooms().contains(&"agents-live".to_string()));
     assert!(
         fx.contains(&Effect::FetchLiveFleet),
         "L should fetch /agents/live: {fx:?}"
@@ -302,6 +304,8 @@ fn live_fleet_overview_navigation_rendering_and_actions() {
 
     app.key(key('L'));
     assert_eq!(app.mode, Mode::LiveFleet);
-    app.key(code(KeyCode::Esc));
+    let closed = app.key(code(KeyCode::Esc));
     assert_eq!(app.mode, Mode::Normal);
+    assert!(closed.contains(&Effect::Watch(app.rooms())));
+    assert!(!app.rooms().contains(&"agents-live".to_string()));
 }

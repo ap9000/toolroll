@@ -11,11 +11,11 @@ import { guardDiscord } from "./outbound-privacy.js";
 import { randomBytes } from "node:crypto";
 import {
   ChatDeliveryError,
+  chatObject as object,
   chatHash,
   withheldPart,
   type ChatIdentity,
 } from "./chat-delivery-state.js";
-import { chatObject as object } from "./chat-delivery.js";
 export { object };
 export const discordId = (v: unknown): v is string =>
   typeof v === "string" && /^[1-9][0-9]{16,19}$/.test(v);

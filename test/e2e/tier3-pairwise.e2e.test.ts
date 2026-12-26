@@ -85,7 +85,7 @@ describe("Tier 3 — Cross-Feature Pairwise Combinations (P1–P20)", () => {
       expect(html).toContain('data-accent="theme"');
       expect(html).toContain('data-theme="violet-index"');
       expect(html).toContain('data-scheme="dark"');
-      expect(html).not.toMatch(/#ab6400|#ffca16|#fff4d5|--so-warning/i);
+      expect(html).not.toMatch(/#ab6400|#ffca16|#fff4d5|--tr-warning/i);
     }
     expect((await admin.postForm("/settings/appearance", { theme: "system", scheme: "auto", interface: "glass", accent: "auto" })).status).toBe(303);
   });

@@ -125,8 +125,8 @@ type AcpReaction = {
 export type AcpConversation = {
   /** The first line to send (`initialize`). */
   start(): string[];
-  /** Hand over one line the agent wrote. */
-  receive(line: string): AcpReaction;
+  /** After process exit another writer may still hold stdout. */
+  receive(line: string, exited?: boolean): AcpReaction;
   /** Ask the agent to stop the prompt in flight (a notification; the prompt still answers, with `cancelled`). */
   cancel(): string[];
   /** Send a follow-up `session/prompt` turn on the open session after the previous prompt ended, appending
@@ -736,8 +736,10 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
   };
 
   /** One line from the agent: what to send back, and what to show. */
-  const receiveLine = (raw: string): AcpReaction => {
-    if (raw.length > ACP_LINE_CAP || Buffer.byteLength(raw, "utf8") > ACP_LINE_CAP) return fail("protocol", "the agent wrote a line too long to read");
+  const receiveLine = (raw: string, exited: boolean): AcpReaction => {
+    // Ignore only unrecognizable lines after both endings. All RPC messages still go through validation.
+    const noise = (text: string) => exited && phase === "ended" ? { send: [], live: [] } : fail("protocol", text);
+    if (raw.length > ACP_LINE_CAP || Buffer.byteLength(raw, "utf8") > ACP_LINE_CAP) return noise("the agent wrote a line too long to read");
     if (raw.trim() === "") return { send: [], live: [] };
     let incoming: unknown;
     try {
@@ -754,9 +756,9 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
         return value;
       });
     } catch {
-      return fail("protocol", "the agent wrote a line that is not JSON");
+      return noise("the agent wrote a line that is not JSON");
     }
-    if (!isRecord(incoming) || incoming["jsonrpc"] !== "2.0") return fail("protocol", "the agent wrote something that is not JSON-RPC 2.0");
+    if (!isRecord(incoming) || incoming["jsonrpc"] !== "2.0") return noise("the agent wrote something that is not JSON-RPC 2.0");
     // The message's own id is read by its token, as an exact integer (4, 4e0 and 4.0 are one id; 1.0000000000000001
     // is none), so no reply goes out under, and no answer is taken for, an id other than the one on the wire.
     const hasId = Object.prototype.hasOwnProperty.call(incoming, "id");
@@ -836,11 +838,11 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
       }, "initialize")];
     },
-    receive(raw) {
+    receive(raw, exited = false) {
       if (phase === "failed") return { send: [], live: [] };
       // Nothing the agent writes may throw out of the client: whatever does is the agent's protocol failure.
       try {
-        return receiveLine(raw);
+        return receiveLine(raw, exited);
       } catch (error) {
         return fail("protocol", `the agent wrote a message the client couldn't read (${error instanceof Error ? error.name : "error"})`);
       }

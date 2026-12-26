@@ -540,6 +540,7 @@ final class LeadChatModel {
         set {
             ensureBook()
             book.setDraft(newValue, for: thread.key)
+            appliedPageThread = nil
             if notice != nil { notice = nil }
             scheduleSave()
         }
@@ -698,9 +699,10 @@ final class LeadChatModel {
     /// Whether Retry can resend a refused outbox message (controls and `retry(_:)` share this exact rule).
     var canRetry: Bool { actionAvailability.canRetry }
 
-    func setDirectDraft(_ text: String, thread: String) {
+    func setDirectDraft(_ text: String, thread: String, quote: String? = nil, diff: DirectDiff? = nil) {
         ensureBook()
         book.setDraft(text, for: "direct:" + thread)
+        if let quote, let diff { book.rememberQuote(quote, diff: diff, thread: thread) }
         scheduleSave()
     }
 
@@ -771,7 +773,7 @@ final class LeadChatModel {
                 let res = try await self?.confirmOnce(cardId: cardId, app: app, owner: owner, ridesWindow: card?.needsUnlock == true)
                 guard let self, self.fence.admits(owner.book) else { return }
                 self.sentCount += 1
-                self.finish(cardId, label: card?.label, outcome: .done(res?.said ?? "Done."))
+                self.finish(cardId, label: card?.label, outcome: .done(res?.said ?? "Confirmed."))
                 await self.refresh()
                 if let taskId = res?.task, !taskId.isEmpty, app.isCurrent(owner.session) || app.isDemoMode {
                     await app.loadInbox(.needsYou, quiet: true)
@@ -995,6 +997,26 @@ final class LeadChatModel {
     /// Photos (from the library, the camera or the clipboard): prepared off the main thread, then uploaded.
     func addPhotos(_ photos: [(data: Data, name: String)]) {
         addPhotos(photos, prepare: ChatImagePrep.prepare)
+    }
+
+    var canvasFocusTarget: ChatThread?
+    private(set) var appliedPageThread: ChatThread?
+
+    func canvasDraftReady() {
+        canvasFocusTarget = thread
+        appliedPageThread = thread
+    }
+
+    func addCanvasImage(_ image: PreparedAttachment) {
+        guard canAttach, photosLeft > 0 else {
+            notice = "A message takes up to \(ChatLimits.maxImages) photos."
+            return
+        }
+        let item = ComposerAttachment(id: UUID(), kind: image.kind, filename: image.filename, mime: image.mime,
+                                      prepared: image, state: .waiting, uploadKey: UUID().uuidString.lowercased(), pageKeys: [])
+        appendComposer(item)
+        startUpload(item.id)
+        canvasFocusTarget = thread
     }
 
     func addImages(_ images: [UIImage], name: String) {
@@ -1702,6 +1724,7 @@ final class LeadChatModel {
         if !isWorking { asked = (entry.key, entry.createdAt) }
         book.outbox.append(entry)
         book.setDraft("", for: thread.key)
+        appliedPageThread = nil
         let sentIds = files.map(\.id)
         let owner = canceller(bookIdentity)
         Task { for one in sentIds { await owner?.sent(one) } }
@@ -1862,6 +1885,8 @@ final class LeadChatModel {
         let switching = bookIdentity != nil
         let left = bookIdentity
         bookIdentity = identity
+        appliedPageThread = nil
+        canvasFocusTarget = nil
         // A new generation: every send, upload and drop ticket of the previous book is stale from here on.
         if let identity { fence.enter(identity) } else { fence.retire() }
         if switching {

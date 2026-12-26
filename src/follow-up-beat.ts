@@ -12,6 +12,16 @@
  *   are run by whichever loop claims `orphans`.
  */
 
+import type { Store } from "./store.js";
+
+// Bound cold scans too. Start at the next real row so gaps in ledger ids cost no extra turns.
+export function ledgerPageEnd(store: Store, through: number, top: number): number {
+  const size = 4096;
+  if (top - through <= size) return top;
+  const first = store.handle.prepare("SELECT id FROM action_ledger WHERE id > ? ORDER BY id LIMIT 1").get(through);
+  return Math.min(top, Number(first?.["id"] ?? top) + size - 1);
+}
+
 /** How often the slow reads (trusted mains, GitHub nightlies, learning) look whether one is due: each acts at most
  * every 30 minutes per project. */
 export const SLOW_EVERY_MS = 60_000;

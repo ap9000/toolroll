@@ -12,10 +12,7 @@ import { resultRowsOf } from "./sqlite-telemetry.js";
  * says who changed what, when). The quick command is a second approved
  * verification grant with its own digest, kept under a `quick:` key beside
  * the full one, so approving it is the same ceremony as `verify set`. */
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import type { Store, VerifyCommand } from "./store.js";
-import { folderAnswers } from "./folder-gate.js";
 import { approvalOf } from "./scope.js";
 
 export const CHECK_LEVELS = ["quick", "full", "off"] as const;
@@ -158,37 +155,6 @@ export function runCheckLevel(store: Store, runId: number): CheckLevel | null {
   const row = lines ? { outcome: lines.filter(line => line["repo"] === (params[0] ?? null) && line["action"] === RUN_LEVEL_ACTION).at(-1)?.["outcome"] }
     : newest(store, `SELECT actor, at, outcome FROM action_ledger WHERE ${where} AND run_id = ? AND action = ? ORDER BY id DESC LIMIT 1`, ...params, runId, RUN_LEVEL_ACTION);
   return row !== null && isCheckLevel(row.outcome) ? row.outcome : null;
-}
-
-/** A starting point for the quick command, from the project's own scripts.
- * It is only a suggestion: a person approves the exact command. */
-export function suggestQuickCommand(repo: string): string | null {
-  // On the console's thread, a folder that stopped answering gets no suggestion rather than a frozen page.
-  if (!folderAnswers(repo)) return null;
-  const file = join(repo, "package.json");
-  if (!existsSync(file)) return null;
-  let scripts: Record<string, unknown> = {};
-  let deps: Record<string, unknown> = {};
-  try {
-    const parsed = JSON.parse(readFileSync(file, "utf8")) as { scripts?: Record<string, unknown>; devDependencies?: Record<string, unknown>; dependencies?: Record<string, unknown> };
-    scripts = parsed.scripts ?? {};
-    deps = { ...parsed.dependencies, ...parsed.devDependencies };
-  } catch { return null; }
-  const has = (name: string) => typeof scripts[name] === "string";
-  const runner = existsSync(join(repo, "pnpm-lock.yaml")) ? "pnpm" : existsSync(join(repo, "yarn.lock")) ? "yarn" : "npm";
-  const run = (name: string) => runner === "npm" ? `npm run ${name}` : `${runner} ${name}`;
-  // A project's own quick script knows its tests best (Toolroll's runs the attack suite when a guard changes).
-  if (has("check:quick")) return run("check:quick");
-  const exec = runner === "npm" ? "npx" : `${runner} exec`;
-  const typecheck = ["typecheck", "type-check", "check-types", "tsc"].find(has) ?? null;
-  // Toolroll supplies this from its run record. Refuse an absent base rather
-  // than quietly checking only the last commit of a multi-commit revision.
-  const changed = '$(git diff --name-only "${TOOLROLL_TASK_BASE}" --)';
-  const tests = "vitest" in deps ? `${exec} vitest related --run ${changed}`
-    : "jest" in deps ? `${exec} jest --findRelatedTests --passWithNoTests ${changed}` : null;
-  const parts = [typecheck === null ? null : run(typecheck), tests].filter((one): one is string => one !== null);
-  if (parts.length > 0) return (tests === null ? "" : ': "${TOOLROLL_TASK_BASE:?Toolroll task base is required}" && ') + parts.join(" && ");
-  return has("lint") ? run("lint") : null;
 }
 
 /** "skip the tests", "run the full checks": a filing request in chat, as a level. */

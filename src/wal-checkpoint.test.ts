@@ -24,6 +24,7 @@ import {
   WAL_CHECKPOINT_MAX_FRAMES,
   WAL_CHECKPOINT_QUIET_MS,
   WalBackpressureError,
+  WalCheckpointer,
   type Database,
   type WalCheckpointInfo,
   type WalCheckpointPressureInfo,
@@ -589,7 +590,7 @@ describe("batched WAL checkpointing", () => {
     }
   });
 
-  test("H3: bounded backpressure stops unbounded WAL growth when repeated escalation fails, and unblocks immediately once reader leaves", () => {
+  test.each(["transact", "savepoint"] as const)("H3: bounded backpressure stops unbounded WAL growth when repeated escalation fails, and unblocks immediately once reader leaves (%s)", write => {
     vi.useFakeTimers();
     let nowMs = 1_000;
     const events: WalCheckpointInfo[] = [];
@@ -649,11 +650,18 @@ describe("batched WAL checkpointing", () => {
 
       // Additional writes while reader remains pinned fail fast without growing the WAL by even 1 byte.
       expect(() => store.transact(() => { insert.run("bp-blocked", payload); })).toThrow(WalBackpressureError);
+      expect(() => store.savepoint(() => { insert.run("bp-blocked", payload); })).toThrow(WalBackpressureError);
+      // A savepoint that only reads is not refused, alone or inside a transaction opened on the handle.
+      const read = () => store.savepoint(() => store.handle.prepare("SELECT COUNT(*) AS n FROM task").get()?.["n"]);
+      expect(read()).toBe(written);
+      store.handle.exec("BEGIN");
+      expect(read()).toBe(written);
+      store.handle.exec("ROLLBACK");
       expect(statSync(`${file}-wal`).size).toBe(boundedWalBytes);
 
       // Once the reader finishes, the very next write's zero-wait TRUNCATE probe reclaims the WAL and succeeds.
       reader.exec("ROLLBACK");
-      expect(() => store.transact(() => { insert.run("bp-recovered", payload); })).not.toThrow();
+      expect(() => store[write](() => { insert.run("bp-recovered", payload); })).not.toThrow();
       expect(events.some(e => e.reason === "backpressure-probe" && e.mode === "TRUNCATE" && e.busy === 0)).toBe(true);
       expect(statSync(`${file}-wal`).size).toBeLessThan(boundedWalBytes);
     } finally {
@@ -935,6 +943,25 @@ describe("batched WAL checkpointing", () => {
         store.close();
       }
     }
+  });
+
+  test("armed timers yield to a handover before the toggle message arrives", () => {
+    vi.useFakeTimers();
+    const file = tempDb();
+    openStore(file).close();
+    const db = new DatabaseSync(file);
+    const events: WalCheckpointInfo[] = [];
+    let handedOff = false;
+    const wal = new WalCheckpointer(db, file, 4096, { maxFrames: 1, pressureFrames: 2, maxWalFrames: 100,
+      onCheckpoint: event => events.push(event) }, () => handedOff);
+    try {
+      db.exec("CREATE TABLE burst AS SELECT randomblob(32768) AS payload");
+      wal.onCommit();
+      expect(events.map(event => event.mode)).toEqual(["PASSIVE"]);
+      handedOff = true;
+      vi.advanceTimersByTime(WAL_CHECKPOINT_QUIET_MS);
+      expect(events.map(event => event.mode)).toEqual(["PASSIVE"]);
+    } finally { wal.close(); db.close(); }
   });
 
   test("#649: a thread opened while the engine owned checkpointing takes it back when the engine goes", () => {

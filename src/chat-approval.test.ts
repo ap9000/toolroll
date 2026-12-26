@@ -3,7 +3,7 @@
  * project's own row first, never lapsing by date but ending with the account's generation, and every change ledgered.
  * Turned on from Settings with the nonce and password; off in one step; and from the CLI with --as/--token.
  */
-import { listenLocal } from "../test/test-world.js";
+import { closeServer, listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -115,14 +115,15 @@ describe("the lasting setting", () => {
 });
 
 describe("turning it on and off", () => {
-  let server: Server, base: string;
-  beforeEach(async () => {
-    server = createDecisionServer({ store, evidenceRoot: root, repos: [alpha, beta], clock: () => NOW });
-    base = await listenLocal(server);
+  let server: Server | undefined;
+  afterEach(async () => {
+    if (server) await closeServer(server);
+    server = undefined;
   });
-  afterEach(async () => { await new Promise<void>(resolve => server.close(() => resolve())); });
 
   test("Settings turns it on with the nonce and password, refuses a stale or changed form, and turns it off in one step", async () => {
+    server = createDecisionServer({ store, evidenceRoot: root, repos: [alpha, beta], clock: () => NOW });
+    const base = await listenLocal(server);
     const signedIn = await fetch(base + "/login", { method: "POST", body: new URLSearchParams({ name: "owner", token: ownerToken }), redirect: "manual" });
     const cookie = signedIn.headers.get("set-cookie")!.split(";")[0]!;
     const page = await (await fetch(base + "/tasks/new", { headers: { cookie } })).text();

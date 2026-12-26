@@ -4,65 +4,80 @@
  * result; the deploy gates accept it only when the coordinator's proof of exactly the approved commit was recorded
  * after the approval; a branch release never deploys on it.
  */
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { afterEach, describe, expect, test } from "vitest";
-import { recordRunCheckLevel } from "./check-levels.js";
-import { CHECK_INVENTORY_CAPTURE, CHECK_REPORT_CAPTURE, deployCheckProblem, prepareCheckAttempt, sealCheckOutcome } from "./check-report.js";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
+import { rehearseMain } from "../test/main-release-rehearsal.js";
+import { checkMain, evidenceRoot, scriptGate as checkScriptGate } from "../test/deploy-check-fixture.js";
+import * as installedScope from "./scope.js";
+import { releaseAdapters } from "./release-adapters.js";
+import { completeCandidate } from "../test/deploy-candidate-fixture.js";
+import { deployCheckProblem } from "./check-report.js";
 import type { CheckReport } from "./contracts/release-check.js";
 import { deploymentGate } from "./deploy-gate.js";
-import { storeEvidence } from "./evidence.js";
 import { releaseCheckPurposeFor } from "./release-carry.js";
 import { MAIN_PROOF_VALID_MS, mainReleaseProofProblem, recordMainReleaseProof, recordMainReleaseProofFailure } from "./release-main-proof.js";
-import { settleCoverage } from "./release-recheck.js";
-import { propose } from "./scope.js";
-import { effectiveCheckFacts, sealVerificationReceipt, verificationEvidence } from "./verification-evidence.js";
-import { approveReleaseWithPasskey, builtRun, EVIDENCE, RELEASE_NOW, releaseFixture, VERSION, type ReleaseFixture } from "../test/release-fixture.js";
+import { approveReleaseWithPasskey, builtRun, keepFixture, RELEASE_NOW, releaseFixture, VERSION, type ReleaseFixture } from "../test/release-fixture.js";
 import { mainReleaseProofProblem as candidateRule } from "../scripts/deploy-candidate.mjs";
 import { DEPLOY_PART_NAMES, parseHandshake } from "../scripts/release-check.mjs";
 
 let f: ReleaseFixture | undefined;
+let unapproved: ReturnType<typeof keepFixture>;
 afterEach(() => { f?.close(); f = undefined; });
 
 const LATER = new Date(RELEASE_NOW.getTime() + 60_000), EARLIER = new Date(RELEASE_NOW.getTime() - 60_000);
 const deployParts = (overrides: Partial<Record<string, Partial<CheckReport["parts"][number]>>> = {}) =>
   DEPLOY_PART_NAMES.map(part => ({ part: part as CheckReport["parts"][number]["part"], selected: part !== "upgrade", ran: part !== "upgrade", code: part === "upgrade" ? null : 0, timedOut: false, ...overrides[part] }));
 
-/** The fixture's release task, sealed as a release from main (or, `kind: "branch"`, a branch release's purpose). */
-function mainRelease(kind: "main" | "branch" = "main") {
-  f = releaseFixture({ termsless: true, approve: false });
+/** A release from main, or the same commit checked by a branch release or an ordinary task. */
+function mainRelease(kind: "main" | "branch" | "ordinary" = "main") {
+  f = unapproved.use();
   const g = f;
   const purpose = releaseCheckPurposeFor(g.store, { repo: g.repo, version: VERSION, branch: `release-${VERSION}`, pr: 240, candidate: g.approved, ...(kind === "main" ? { main: { check: "deploy" as const } } : {}) });
   if (!purpose.ok) throw new Error(purpose.why);
-  const scope = propose(g.store, { taskId: g.taskId, goal: `Release ${VERSION} from main`, candidate: g.approved, acceptance: [{ id: "c1", statement: "The deploy check passes", how: null, evidence: ["check"] }], releaseCheck: purpose.purpose, now: RELEASE_NOW });
+  const scope = installedScope.propose(g.store, { taskId: g.taskId, goal: `Check ${VERSION}`, candidate: g.approved,
+    acceptance: [{ id: "c1", statement: "The deploy check passes", how: null, evidence: ["check"] }],
+    releaseCheck: kind === "ordinary" ? null : purpose.purpose, now: RELEASE_NOW });
+  if (kind === "ordinary") expect(scope.releaseCheck).toBeNull();
   const yes = approveReleaseWithPasskey(g.store, g.taskId, "alex", RELEASE_NOW, scope.digest);
   if (!yes.ok) throw new Error(yes.reason);
   return purpose.purpose;
 }
 
-/** One deploy check of the release task's build, sealed as the builder seals it. */
-function sealedDeployCheck(parts = deployParts(), exitCode = 0) {
-  const f = fixture();
-  const store = f.store, root = EVIDENCE(f);
-  const runId = builtRun(store, f.taskId, f.approved);
-  recordRunCheckLevel(store, { id: runId, taskId: f.taskId, repo: f.repo }, "full", "project", RELEASE_NOW);
-  const command = store.liveVerifyCommand(f.repo)!;
-  const prepared = prepareCheckAttempt(store, root, { runId, repo: f.repo, head: f.approved, command, access: "unsandboxed", authority: null, watch: [], release: true, deploy: { copy: "/private/tmp/copy/orders.db" } }, RELEASE_NOW)!;
-  expect(prepared.mode).toBe("deploy");
-  expect(JSON.parse(prepared.stdin)).toMatchObject({ mode: "deploy", copy: "/private/tmp/copy/orders.db", plan: null });
-  const report = { version: 1, nonce: prepared.nonce, mode: "deploy", planDigest: null, exitCode, parts, units: null, journeys: [], upgrades: null };
-  sealCheckOutcome(store, root, prepared, { stdout: `TOOLROLL_CHECK_REPORT ${JSON.stringify(report)}\n`, exitCode }, RELEASE_NOW);
-  const settled = settleCoverage(store, root, { runId, taskId: f.taskId, exitCode, now: RELEASE_NOW }, run => { const gate = verificationEvidence(store, root, run); return gate.ok ? gate.digest : null; });
-  storeEvidence(store, root, runId, "check-log", "check-log.txt", Buffer.from(`exit ${exitCode}\n`), command.command, RELEASE_NOW, { captureStatus: "ok" });
-  const sha = (capture: string) => store.artifactsFor(runId).find(a => a.kind === "structured-output" && a.capture === capture)?.sha256 ?? null;
-  const effective = effectiveCheckFacts({ configured: true, ran: true, exitCode }, { coverage: settled.coverage, check: { attempt: "full", report: sha(CHECK_REPORT_CAPTURE), inventory: sha(CHECK_INVENTORY_CAPTURE), retried: [] }, composed: settled.composed });
-  sealVerificationReceipt(store, root, runId, f.approved, command, effective.result, RELEASE_NOW, undefined, effective.facts ?? undefined);
-  return { runId, coverage: settled.coverage, receipt: verificationEvidence(store, root, runId) };
+function sealedDeployCheck(parts = deployParts(), exitCode = 0, head = fixture().approved, base = head) {
+  return checkMain(fixture(), "/private/tmp/copy/orders.db", prepared => {
+    expect(prepared.mode).toBe("deploy");
+    expect(JSON.parse(prepared.stdin)).toMatchObject({ mode: "deploy", copy: "/private/tmp/copy/orders.db", plan: null });
+    const report = { version: 1, nonce: prepared.nonce, mode: "deploy", planDigest: null, exitCode, parts, units: null, journeys: [], upgrades: null };
+    return { stdout: `TOOLROLL_CHECK_REPORT ${JSON.stringify(report)}\n`, exitCode };
+  }, head, base);
 }
 
 const fixture = (): ReleaseFixture => { if (f === undefined) throw new Error("no fixture"); return f; };
 const proof = (sha: string, tree: string) => ({ sha, tree, pr: 240, head: "d".repeat(40), branch: `release-${VERSION}` });
 
+function scriptGate(f: ReleaseFixture, runId: number, head: string, now = LATER) {
+  return checkScriptGate(f, runId, head, now);
+}
+
+function bothRefuse(runId: number, words: RegExp, now = LATER) {
+  const f = fixture(), head = f.store.getRun(runId)!.headRevision!;
+  const result = deploymentGate(f.store, { runId, evidenceRoot: evidenceRoot(f), now });
+  if (result.ok) expect.fail("Deployment should have been refused");
+  expect.soft(result.message).toMatch(words);
+  expect(() => scriptGate(f, runId, head, now)).toThrow(new Error(result.message));
+}
+
+const notBuilt = /is not a built candidate at/;
+
 describe("the deploy check's coverage", () => {
+  beforeAll(() => {
+    unapproved = keepFixture(releaseFixture({ termsless: true, approve: false, files: { "scripts/deploy-browser.mjs": "// deployment stand-in" } }));
+  });
+  afterAll(() => unapproved.dispose());
+
   test("a release from main sealed with the deploy check: coverage `deploy`, and its receipt verifies", () => {
     mainRelease();
     const sealed = sealedDeployCheck();
@@ -78,31 +93,88 @@ describe("the deploy check's coverage", () => {
     expect(sealedDeployCheck().coverage).toBe("no-result");
   });
 
-  test("the deploy gates accept it only with the coordinator's proof of exactly the approved commit, made after the approval", () => {
+  test("the release rehearsal reaches publication only through completion and both deployment gates", async () => {
+    const f = unapproved.use();
+    try {
+      const git = (...args: string[]) => execFileSync("git", ["-C", f.repo, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" }).trim();
+      // As in Toolroll's own repository, whose upgrade path would otherwise be owed.
+      mkdirSync(join(f.repo, "scripts"), { recursive: true });
+      writeFileSync(join(f.repo, "scripts", "upgrade-path.mjs"), "");
+      git("add", "scripts/upgrade-path.mjs");
+      git("commit", "-q", "-m", "upgrade path");
+      const events = await rehearseMain(f.repo, git("rev-parse", "HEAD"), attempt => {
+        const handshake = parseHandshake(attempt.stdin);
+        expect(handshake).toMatchObject({ mode: "deploy", owed: ["build", "rehearsal"] });
+        const report = { version: 1, nonce: attempt.nonce, mode: "deploy", planDigest: null, exitCode: 0, parts: deployParts(), units: null, journeys: [], upgrades: null };
+        return { stdout: `TOOLROLL_CHECK_REPORT ${JSON.stringify(report)}\n`, exitCode: 0 };
+      });
+      expect(events).toEqual(["check", "complete", "deploy", "tag", "npm", "homebrew"]);
+    } finally { f.close(); }
+  });
+
+  test("the first check of main completes and reaches deployment through both gates", async () => {
     const purpose = mainRelease();
     const f = fixture();
     const { runId } = sealedDeployCheck();
-    const gate = () => deploymentGate(f.store, { runId, evidenceRoot: EVIDENCE(f), now: LATER });
+    const { store, taskId, approved, repo } = f;
+    expect(store.runsFor(store.lookupRef(taskId)!.id)).toMatchObject([{ id: runId, role: "builder", outcome: "no-change",
+      reason: "handoff", committed: false, baseRevision: approved, headRevision: approved, scopeDigest: store.getScope(taskId)!.approvedDigest }]);
+    const receipt = completeCandidate(store, taskId, repo, evidenceRoot(f), f.password, RELEASE_NOW);
+    expect(receipt).toMatchObject({ runId, head: approved, checks: { status: "passed", coverage: "deploy" } });
+    const adapters = releaseAdapters({ checkout: repo, database: f.databaseFile, now: () => LATER,
+      run: async (_command, args) => {
+        const run = Number(args[args.indexOf("--run") + 1]), head = args[args.indexOf("--head") + 1]!;
+        expect(scriptGate(f, run, head)).toMatchObject({ taskId, runId, completion: { digest: receipt.digest } });
+        return { code: 0, stdout: JSON.stringify({ runtime: "/new/dist" }), stderr: "" };
+      } });
+    await adapters.release!.proved!({ taskId, version: VERSION, proof: proof(approved, purpose.approvedTree) });
+    const deployed = await adapters.toolroll.deploy({ run: runId, worktree: repo, stage: join(f.dir, "stage") });
+    expect.soft(deployed).toEqual({ ok: true, runtime: "/new/dist" });
+    expect(scriptGate(f, runId, approved)).toMatchObject({ runId, taskId });
+  });
+
+  test.each(["different base", "different candidate", "ordinary task", "earlier build at another head", "failed receipt"] as const)(
+    "both gates refuse a no-change run (%s)", problem => {
+      const purpose = mainRelease(problem === "ordinary task" ? "ordinary" : "main");
+      const f = fixture();
+      const head = problem === "different candidate" ? f.commit({ "docs/guide.md": "Later" }) : f.approved;
+      if (problem === "earlier build at another head") builtRun(f.store, f.taskId, "2".repeat(40));
+      const failed = problem === "failed receipt";
+      const { runId } = sealedDeployCheck(deployParts(failed ? { rehearsal: { code: 1 } } : {}), failed ? 1 : 0,
+        head, problem === "different base" ? "1".repeat(40) : head);
+      recordMainReleaseProof(f.store, { taskId: f.taskId, version: VERSION, proof: proof(f.approved, purpose.approvedTree), now: LATER });
+      bothRefuse(runId, failed ? /did not pass this candidate/ : notBuilt);
+    });
+
+  test.each(["first check", "regate"])("both gates require proof of the approved commit after approval (%s)", kind => {
+    const purpose = mainRelease();
+    const f = fixture();
+    // A regate qualifies on its earlier build, so its deploy-only coverage must still independently require proof.
+    if (kind === "regate") builtRun(f.store, f.taskId, f.approved);
+    const { runId } = sealedDeployCheck();
     const scope = () => f.store.getScope(f.taskId);
+    const refuseProof = (words: RegExp, now = LATER) => bothRefuse(runId, words, now);
     // No proof recorded: refused, by both gates.
-    expect(gate()).toMatchObject({ ok: false, message: expect.stringMatching(/deploys a release from main alone: the release commit's proof isn't recorded/) });
+    refuseProof(kind === "regate" ? /deploys a release from main alone: the release commit's proof isn't recorded/ : /the release commit's proof isn't recorded/);
     expect(candidateRule(f.store, f.taskId, scope(), LATER)).toMatch(/proof isn't recorded/);
     // A proof from before the approval, or of another commit: refused.
     recordMainReleaseProof(f.store, { taskId: f.taskId, version: VERSION, proof: proof(f.approved, purpose.approvedTree), now: EARLIER });
+    refuseProof(/wasn't proven since it was approved/);
     expect(mainReleaseProofProblem(f.store, f.taskId, scope(), LATER)).toMatch(/wasn't proven since it was approved/);
     recordMainReleaseProof(f.store, { taskId: f.taskId, version: VERSION, proof: proof("e".repeat(40), purpose.approvedTree), now: LATER });
+    refuseProof(/another release commit/);
     expect(mainReleaseProofProblem(f.store, f.taskId, scope(), LATER)).toMatch(/another release commit/);
     expect(candidateRule(f.store, f.taskId, scope(), LATER)).toMatch(/another release commit/);
     // The approved commit, proven after the approval: the deploy check's coverage stands (the gate goes on to completion).
     recordMainReleaseProof(f.store, { taskId: f.taskId, version: VERSION, proof: proof(f.approved, purpose.approvedTree), now: LATER });
     expect(mainReleaseProofProblem(f.store, f.taskId, scope(), LATER)).toBeNull();
     expect(candidateRule(f.store, f.taskId, scope(), LATER)).toBeNull();
-    expect(gate()).toMatchObject({ ok: false, message: expect.stringMatching(/not marked this exact result complete/) });
+    bothRefuse(runId, /not marked this exact result complete/);
     // A proof stands 30 minutes; after that (a direct deploy later on) both gates refuse it.
     const STALE = new Date(LATER.getTime() + MAIN_PROOF_VALID_MS + 1);
     expect(mainReleaseProofProblem(f.store, f.taskId, scope(), STALE)).toMatch(/older than 30 minutes/);
     expect(candidateRule(f.store, f.taskId, scope(), STALE)).toMatch(/older than 30 minutes/);
-    expect(deploymentGate(f.store, { runId, evidenceRoot: EVIDENCE(f), now: STALE })).toMatchObject({ ok: false, message: expect.stringMatching(/older than 30 minutes/) });
+    refuseProof(/older than 30 minutes/, STALE);
     // Exactly 30 minutes is already too old, and a clock set back (a negative age) never extends it.
     const EDGE = new Date(LATER.getTime() + MAIN_PROOF_VALID_MS), BACK = new Date(LATER.getTime() - 1000);
     for (const at of [EDGE, BACK]) {
@@ -113,10 +185,26 @@ describe("the deploy check's coverage", () => {
     recordMainReleaseProofFailure(f.store, { taskId: f.taskId, version: VERSION, why: "node 24 · macos-latest: failure", now: LATER });
     expect(mainReleaseProofProblem(f.store, f.taskId, scope(), LATER)).toMatch(/last proof failed \(node 24/);
     expect(candidateRule(f.store, f.taskId, scope(), LATER)).toMatch(/last proof failed/);
-    expect(gate()).toMatchObject({ ok: false, message: expect.stringMatching(/last proof failed/) });
+    refuseProof(/last proof failed/);
     // Only a fresh proof, after it, stands again.
     recordMainReleaseProof(f.store, { taskId: f.taskId, version: VERSION, proof: proof(f.approved, purpose.approvedTree), now: LATER });
     expect(mainReleaseProofProblem(f.store, f.taskId, scope(), LATER)).toBeNull();
+    // A fresh proof cannot qualify a run stamped for different terms.
+    f.store.handle.prepare("UPDATE run SET scope_digest = ? WHERE id = ?").run("f".repeat(64), runId);
+    bothRefuse(runId, kind === "regate" ? /signed scope is no longer the approved one/ : notBuilt);
+  });
+
+  test.each(["null", "[]", "42", "proof date", "approval date"])("both proof readers refuse damaged records (%s)", damage => {
+    const purpose = mainRelease();
+    const { store, taskId, approved, repo } = fixture();
+    const scope = store.getScope(taskId)!;
+    const detail = damage.endsWith("date") ? JSON.stringify(proof(approved, purpose.approvedTree)) : damage;
+    store.recordAction({ at: damage === "proof date" ? "invalid" : LATER.toISOString(), actor: "toolroll release", repo, taskId,
+      runId: null, action: "main release proved", outcome: VERSION, source: "work", detail });
+    if (damage === "approval date") scope.approvedAt = "invalid";
+    const problem = mainReleaseProofProblem(store, taskId, scope, LATER);
+    expect(problem).toMatch(/can't be read/);
+    expect(candidateRule(store, taskId, scope, LATER)).toBe(problem);
   });
 
   test("a branch release never deploys on a deploy check's coverage", () => {

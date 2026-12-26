@@ -61,6 +61,7 @@ test("an API token is shown once, reads or acts as its person (never more), is n
   const filed = await fetch(`${base}/tasks/add`, { method: "POST", headers: { authorization: `Bearer ${actor}` }, body: new URLSearchParams({ title: "from CI", repo: "/repo/main" }), redirect: "manual" });
   expect(filed.status).toBeLessThan(400);
   expect(store.actionLedger({ repos: null, source: "request" }).find(one => one.detail === "API token: CI")).toMatchObject({ actor: "alex" });
+  await store.requestWriter?.drain(); // Saved off the thread, after the answer.
   expect(store.apiTokens("alex").find(one => one.name === "CI")?.lastUsedAt).not.toBeNull();
   // Revoked: names no one.
   const page = await (await fetch(`${base}/settings/sessions`, { headers: { cookie } })).text();

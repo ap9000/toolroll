@@ -42,7 +42,7 @@ const sha256 = (text: string): string => createHash("sha256").update(text).diges
  * attempt), when it differs from the last reading recorded: the sheet and the CLI show it, and the card digest binds
  * it. The coordinator is Toolroll's own runtime reading GitHub through the plane's recorded repository.
  */
-export function recordReleaseCi(store: Store, input: { taskId: string; candidate: string; state: ReleaseCiSnapshot["state"]; failed: readonly string[];
+export function recordReleaseCi(store: Store, input: { taskId: string; candidate: string; history?: string; state: ReleaseCiSnapshot["state"]; failed: readonly string[];
   runs: readonly { id?: number | null; name: string; status: string; conclusion: string | null }[]; now: Date }): boolean {
   if (!SHA.test(input.candidate) || store.lookupRef(input.taskId) === null) return false;
   // The newest attempt of each check (the adapter lists attempts oldest first), by name.
@@ -53,7 +53,7 @@ export function recordReleaseCi(store: Store, input: { taskId: string; candidate
     latest.set(name, { id: typeof run.id === "number" && Number.isSafeInteger(run.id) ? run.id : null, name, status: ciName(run.status).slice(0, 40), conclusion: run.conclusion === null ? null : ciName(run.conclusion).slice(0, 40) });
   }
   const runs = [...latest.values()].sort((a, b) => a.name.localeCompare(b.name)).slice(0, 200);
-  const detail = JSON.stringify({ v: 1, candidate: input.candidate, state: input.state, failed: input.failed.map(ciName).slice(0, 50), runs });
+  const detail = JSON.stringify({ v: 1, candidate: input.candidate, state: input.state, history: input.history, failed: input.failed.map(ciName).slice(0, 50), runs });
   const last = store.handle.prepare("SELECT detail FROM action_ledger WHERE task_id = ? AND action = ? ORDER BY id DESC LIMIT 1").get(input.taskId, RELEASE_CI_SEEN_ACTION);
   if (last !== undefined && last["detail"] === detail) return false;
   store.recordAction({ at: input.now.toISOString(), actor: "toolroll", repo: store.lookupRef(input.taskId)?.repo ?? null, taskId: input.taskId, runId: null,
@@ -64,7 +64,7 @@ export function recordReleaseCi(store: Store, input: { taskId: string; candidate
 /** What of a CI reading the card binds: its state and each check's attempt, whether it finished, and how. Queued and
  * in progress read alike (neither is finished); the time it was read is not bound. */
 function ciBinding(ci: ReleaseCiSnapshot | null): unknown {
-  return ci === null ? null : { candidate: ci.candidate, state: ci.state, failed: ci.failed, runs: ci.runs.map(run => [run.id, run.name, run.status === "completed", run.conclusion]) };
+  return ci === null ? null : { candidate: ci.candidate, state: ci.state, history: ci.history, failed: ci.failed, runs: ci.runs.map(run => [run.id, run.name, run.status === "completed", run.conclusion]) };
 }
 
 // ---- the card --------------------------------------------------------------------------------------------------
@@ -193,9 +193,9 @@ export function noteReleaseReady(store: Store, input: { taskId: string; now: Dat
     const id = found.seal.identity;
     const short = id.approvedSha.slice(0, 7);
     const ci = releaseCiOf(store, input.taskId, id.approvedSha);
-    const body = ci?.state === "passed"
+    const body = ci?.history ?? (ci?.state === "passed"
       ? `GitHub CI passed on ${short}. Approve to run the release check, deploy, merge and publish.`
-      : `Release ${id.packageVersion} (${short}) is ready to approve. You can approve now: Toolroll runs the release check after your yes, and deploys, merges and publishes only once GitHub CI and the check pass. You're told if something fails.`;
+      : `Release ${id.packageVersion} (${short}) is ready to approve. You can approve now: Toolroll runs the release check after your yes, and deploys, merges and publishes only once GitHub CI and the check pass. You're told if something fails.`);
     return store.enqueueNotification({ dedupeKey: key, kind: RELEASE_READY_KIND, pushClass: "decision", link: releaseSheetHref(input.taskId), source: { taskRef: found.ref.id },
       ...(input.to === undefined ? {} : { recipient: input.to }),
       subject: `Release ${id.packageVersion} is ready for your approval`, body }, input.now);

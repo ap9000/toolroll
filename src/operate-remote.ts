@@ -79,7 +79,7 @@ export const REMOTE_SCOPES: ReadonlyMap<string, RemoteScope> = new Map<string, R
   ["webhook status", installation], ["review show", installation],
   ["chat-approval show", self], ["chat-approval off", self],
   // The person's own remote actions, or everyone's within their projects for an approver (remote-audit.ts).
-  ["audit", self],
+  ["audit", self], ["read", self], ["wait", self],
   ["canvas list", self], ["canvas pins", self],
   ["knowledge search", repo], ["knowledge impact", repo], ["knowledge refresh", repo],
   ["map", repo], ["map area", repo], ["map file", repo], ["map search", repo], ["map refresh", repo],

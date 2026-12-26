@@ -186,6 +186,16 @@ test("no secret, token, key or password hash appears in the export", () => {
   expect(redactKeyShapes(`Authorization: Bearer ${"a".repeat(40)}`)).toBe("Authorization: [redacted]");
 });
 
+test("the Page text kept for Undo stays out of the export", () => {
+  seed();
+  const keep = store.handle.prepare("INSERT INTO installation_fact(key, value, created_at) VALUES(?, ?, ?)");
+  keep.run("page-revision:7", JSON.stringify({ edits: [{ before: "An earlier draft" }] }), NOW.toISOString());
+  keep.run("kept-setting", "on", NOW.toISOString());
+  const files = exportOf().files;
+  expect(files.filter(one => one.data.includes("An earlier draft"))).toEqual([]);
+  expect(files.find(one => one.path === "settings/installation_fact.jsonl")!.data.toString("utf8")).toContain('"on"');
+});
+
 test("the command line writes a new folder or .zip and records the export in the ledger", async () => {
   const { apiToken } = seed();
   store.close();

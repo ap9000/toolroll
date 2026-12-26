@@ -14,6 +14,8 @@ import { linuxFenceAvailable, macosFenceAvailable, sandboxedSpawn, type FenceGra
 import { withoutProtectedEnv } from "./protected-storage.js";
 import { isLeadTokenEnvName, withoutLeadTokenEnv } from "./names.js";
 import { execFile, execFileSync, spawn } from "node:child_process";
+import type { Readable, Writable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { drainPipesAfterExit, PIPES_HELD_NOTE } from "./pipes-after-exit.js";
 import { closeSync, constants as fsConstants, fstatSync, openSync, readlinkSync, readSync, realpathSync } from "node:fs";
 import { QUIET_LOOKS, QUIET_CEILING_MS, QUIET_SAMPLE_MS, sampleCpu, usedProcessor, type CpuSample } from "./quiet-check.js";
@@ -36,6 +38,8 @@ export type ExecResult = {
   timedOut: boolean;
   /** Binary is not on PATH — distinct from "ran and failed", and worth saying so. */
   notFound: boolean;
+  /** The OS still had no process slot or file descriptor after the bounded spawn retries. */
+  transientSpawnFailure?: boolean;
   /**
    * The OS containment this spawn had (OS containment plan). Absent under
    * observed containment. `refused` = required containment could not be
@@ -76,6 +80,8 @@ export type RunOptions = ProcessTreeObserver & {
   confinement?: "required";
   /** UTF-8 input for JSONL or buffered process-group transports; closed after delivery. */
   stdin?: string;
+  /** Binary process-group streams. Apply backpressure and require delivery before reporting success. */
+  pipes?: { stdin?: Readable; stdout?: Writable };
   /** One ACP conversation (runAcpSession only): the brief, the sealed model, and the agent the attestation names. */
   acp?: AcpRun;
   /** The conformance check's own admission (the gateway only; set by the check job and nothing else): this run is the
@@ -147,6 +153,8 @@ export type RunOptions = ProcessTreeObserver & {
    * full buffer is still returned). A listener error never affects the run.
    */
   onStdout?: (chunk: string) => void;
+  /** Deliver process-group stdout only to onStdout, without retaining a second copy. */
+  streamStdout?: boolean;
   /** Live stderr for a process-group run, with the same observational rules. */
   onStderr?: (chunk: string) => void;
   /**
@@ -846,7 +854,7 @@ export async function retryTransientSpawn(
     await sleep(delay);
     last = await attempt();
   }
-  return last.result;
+  return last.transient ? { ...last.result, transientSpawnFailure: true } : last.result;
 }
 
 export function run(file: string, args: readonly string[], options: RunOptions = {}): Promise<ExecResult> {
@@ -867,13 +875,14 @@ export function run(file: string, args: readonly string[], options: RunOptions =
         maxBuffer,
         ...(options.signal === undefined ? {} : { signal: options.signal }),
         ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
+        ...(options.pipes === undefined ? {} : { pipes: options.pipes }),
         ...(cwd === undefined ? {} : { cwd }),
         ...(childEnv === undefined ? {} : { childEnv }),
         ...(options.onSpawn === undefined ? {} : { onSpawn: options.onSpawn }),
         ...(options.onSpawnFailed === undefined ? {} : { onSpawnFailed: options.onSpawnFailed }),
         ...(options.owner === undefined ? {} : { owner: options.owner }),
         ...(options.beforeSpawn === undefined ? {} : { beforeSpawn: options.beforeSpawn }),
-        ...(options.onStdout === undefined ? {} : { onStdout: options.onStdout }),
+        ...(options.onStdout === undefined ? {} : { onStdout: options.onStdout, streamStdout: options.streamStdout === true }),
         ...(options.onStderr === undefined ? {} : { onStderr: options.onStderr }),
         ...(options.fence === undefined ? {} : { fence: options.fence }),
         ...(options.fenceGrants === undefined ? {} : { fenceGrants: options.fenceGrants }),
@@ -1001,7 +1010,7 @@ export { drainPipesAfterExit, PIPES_AFTER_EXIT_MS, PIPES_HELD_NOTE } from "./pip
 function runBufferedGroup(
   file: string,
   args: readonly string[],
-  bag: ProcessTreeObserver & { cwd?: string; stdin?: string; timeoutMs?: number; idleTimeoutMs?: number; signal?: AbortSignal; maxBuffer: number; childEnv?: Record<string, string | undefined>; onSpawn?: (pid: number) => void; onSpawnFailed?: () => void; owner?: string; beforeSpawn?: (names?: readonly string[]) => boolean; onContainer?: RunOptions["onContainer"]; onContainerEmpty?: RunOptions["onContainerEmpty"]; onStdout?: (chunk: string) => void; onStderr?: (chunk: string) => void; fence?: readonly string[]; fenceGrants?: FenceGrants; confinement?: "required" },
+  bag: ProcessTreeObserver & { cwd?: string; stdin?: string; pipes?: RunOptions["pipes"]; timeoutMs?: number; idleTimeoutMs?: number; signal?: AbortSignal; maxBuffer: number; childEnv?: Record<string, string | undefined>; onSpawn?: (pid: number) => void; onSpawnFailed?: () => void; owner?: string; beforeSpawn?: (names?: readonly string[]) => boolean; onContainer?: RunOptions["onContainer"]; onContainerEmpty?: RunOptions["onContainerEmpty"]; onStdout?: (chunk: string) => void; streamStdout?: boolean; onStderr?: (chunk: string) => void; fence?: readonly string[]; fenceGrants?: FenceGrants; confinement?: "required" },
 ): Promise<SpawnAttempt> {
   return new Promise(resolve => {
     let child!: ReturnType<typeof spawn>;
@@ -1011,7 +1020,7 @@ function runBufferedGroup(
       const spawned = spawnContained(
         file,
         args,
-        { cwd: bag.cwd, env: bag.childEnv, stdio: [bag.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"], detached: process.platform !== "win32" },
+        { cwd: bag.cwd, env: bag.childEnv, stdio: [bag.stdin === undefined && !bag.pipes?.stdin ? "ignore" : "pipe", "pipe", "pipe"], detached: process.platform !== "win32" },
         bag.owner ?? "buffered",
         { owner: bag.owner, beforeSpawn: bag.beforeSpawn, onSpawn: bag.onSpawn, onSpawnFailed: bag.onSpawnFailed, onContainer: bag.onContainer, onContainerEmpty: bag.onContainerEmpty, onUnknown: bag.onUnknown, fence: bag.fence, fenceGrants: bag.fenceGrants, confinement: bag.confinement },
       );
@@ -1059,16 +1068,27 @@ function runBufferedGroup(
     if (bag.signal?.aborted === true) aborted();
     else bag.signal?.addEventListener("abort", aborted, { once: true });
 
-    child.stdout?.setEncoding("utf8");
-    child.stdout?.on("data", (chunk: string) => {
-      watchdog.touch();
-      stdout += chunk;
-      if (stdout.length > bag.maxBuffer) {
-        overflowed = true;
-        killGroup(child);
-      }
-      try { bag.onStdout?.(chunk); } catch { /* a listener never breaks the run */ }
-    });
+    const transfers: Promise<void>[] = [];
+    const failedTransfer = () => {
+      inputFailed = true;
+      stderr = "The command's stream closed before delivery completed.";
+      killGroup(child);
+    };
+    if (bag.pipes?.stdout && child.stdout) {
+      child.stdout.on("data", () => watchdog.touch());
+      transfers.push(pipeline(child.stdout, bag.pipes.stdout).catch(failedTransfer));
+    } else {
+      child.stdout?.setEncoding("utf8");
+      child.stdout?.on("data", (chunk: string) => {
+        watchdog.touch();
+        if (!bag.streamStdout) stdout += chunk;
+        if (stdout.length > bag.maxBuffer) {
+          overflowed = true;
+          killGroup(child);
+        }
+        try { bag.onStdout?.(chunk); } catch { /* a listener never breaks the run */ }
+      });
+    }
     child.stderr?.setEncoding("utf8");
     child.stderr?.on("data", (chunk: string) => {
       watchdog.touch();
@@ -1111,9 +1131,15 @@ function runBufferedGroup(
       if (stderr === "") stderr = String(error);
       finish(null);
     });
-    child.on("close", (code, signal) => { endSignal = code === null ? signal ?? null : null; finish(code); });
+    child.on("close", (code, signal) => {
+      endSignal = code === null ? signal ?? null : null;
+      if (transfers.length) void Promise.all(transfers).then(() => finish(code));
+      else finish(code);
+    });
     drainPipesAfterExit(child, () => { stderr = `${stderr}\n${PIPES_HELD_NOTE}`.trim(); });
-    if (bag.stdin !== undefined && child.stdin !== null) {
+    if (bag.pipes?.stdin && child.stdin) {
+      transfers.push(pipeline(bag.pipes.stdin, child.stdin).catch(failedTransfer));
+    } else if (bag.stdin !== undefined && child.stdin !== null) {
       child.stdin.on("error", () => {
         inputFailed = true;
         stderr = "prompt input failed: the provider closed its input before delivery completed";
@@ -2107,10 +2133,12 @@ export function runAcpSession(
 
     const onLine = (framed: BoundedJsonlLine): void => {
       if (settled) return;
+      // The agent has exited and answered: this is another writer on its output.
+      if (framed.overflowed && exited() && conversation.phase() === "ended") return;
       armHandshake();
       const reaction = framed.overflowed
         ? (conversation.refuse("the agent wrote a line too long to read"), { send: [], live: [] })
-        : conversation.receive(framed.prefix.toString("utf8"));
+        : conversation.receive(framed.prefix.toString("utf8"), exited());
       write(reaction.send);
       const id = conversation.sessionId();
       if (id !== null && announced === null) {

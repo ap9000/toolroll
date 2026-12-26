@@ -24,7 +24,8 @@ import type { Database } from './store.js';
  *   a checkpoint back.
  *
  * Deliberately left alone:
- * - synchronous stays FULL (node's default for WAL): the owner's decision. Acknowledged commits survive power loss.
+ * - synchronous stays FULL (node's default for WAL): the owner's decision. On a Mac plain fsync does not flush the drive's
+ *   own cache, so FULL alone cannot promise that a commit survives a power cut.
  * - mmap_size stays 0: an A/B on the read workers showed no gain worth an I/O error turning into SIGBUS.
  * - No ANALYZE or PRAGMA optimize: statistics made the work projection slower on the owner-size copy.
  * - busy_timeout is set by the Store's own open (CONCURRENT_WRITER_WAIT_MS), unchanged.
@@ -48,6 +49,10 @@ export function tuneConnection(db: Database): void {
     try { db.exec(pragma); } catch { /* this one keeps its default */ }
   }
 }
+
+/** SQLITE_BUSY in its primary or any extended form (node:sqlite reports
+ * the extended code as `errcode`; the low byte is the primary code). */
+export function isDatabaseBusy(error: unknown): boolean { const code = (error as { errcode?: unknown } | null)?.errcode; return typeof code === "number" && (code & 0xff) === 5; }
 
 const nodeCheckpointerToggle = new WeakMap<object, (disabled: boolean) => void>();
 

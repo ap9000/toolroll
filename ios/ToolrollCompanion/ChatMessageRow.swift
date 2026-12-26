@@ -15,6 +15,7 @@ struct ChatMessageRow: View {
     let leadName: String
     let onOpenTask: (String) -> Void
     let onOpenOnMac: (String?) -> Void
+    var onOpenCardPath: (String) -> Void = { _ in }
     var taskLink: (String) -> URL? = { _ in nil }
     let onRetry: (String) -> Void
     var canRetry = false
@@ -30,7 +31,7 @@ struct ChatMessageRow: View {
     var onDirect: ((String) -> Void)?
     var threads: [DirectChatSummary] = []
     var offline = false
-    var taskCard: (String) -> ThreadCard? = { _ in nil }
+    var onWorkflow: ((PhoneChatCard) -> Void)? = nil
     var onConfirmCard: (Int) -> Void = { _ in }
     var onDismissCard: (Int) -> Void = { _ in }
     var onApproveCard: (PhoneChatCard) -> Void = { _ in }
@@ -205,7 +206,7 @@ struct ChatMessageRow: View {
         }
         let shortcuts = message.visibleCards.filter(\.opensTask)
         if !shortcuts.isEmpty {
-            ChatTaskList(cards: shortcuts, taskLink: taskLink, onOpenTask: onOpenTask, taskCard: taskCard)
+            ChatTaskList(cards: shortcuts, taskLink: taskLink, onOpenTask: onOpenTask)
         }
         if let ask = message.ask {
             ChatAskCard(ask: ask, leadName: leadName, enabled: canAnswer) { onAnswer(ask, $0) }
@@ -213,7 +214,15 @@ struct ChatMessageRow: View {
     }
 
     @ViewBuilder private func proposal(_ card: PhoneChatCard) -> some View {
-        if let direct = card.direct, let id = direct.threadId, let onDirect,
+        if card.workflow, let onWorkflow {
+            Button { onWorkflow(card) } label: { LeadPageLabel(.workflow(card.id, title: card.label)) }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("lead.workflow.\(card.id)")
+                .disabled(!canActOnCards)
+            if case .refused(let words)? = cardOutcomes[card.id], card.showsTapRefusal {
+                Text(verbatim: words).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        } else if let direct = card.direct, let id = direct.threadId, let onDirect,
            !direct.reply || direct.message != nil,
            let item = threads.first(where: { $0.id == id }) {
             if direct.reply, let text = direct.message {
@@ -236,7 +245,7 @@ struct ChatMessageRow: View {
         } else {
             ChatCardView(card: card, canAct: canActOnCards, inFlight: actingCards.contains(card.id),
                          outcome: cardOutcomes[card.id], approvalAsksPasskey: approvalAsksPasskey,
-                         onOpenTask: onOpenTask, onOpenOnMac: onOpenOnMac, taskLink: taskLink, onDirect: onDirect,
+                         onOpenTask: onOpenTask, onOpenOnMac: onOpenOnMac, onOpenCardPath: onOpenCardPath, taskLink: taskLink, onDirect: onDirect,
                          onConfirm: { onConfirmCard(card.id) }, onDismiss: { onDismissCard(card.id) },
                          onApprove: { onApproveCard(card) })
         }
@@ -901,7 +910,7 @@ private struct LiveRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            LiveMark(color: appearance.signal, height: 16).frame(width: 20, height: 16)
+            LiveMark(color: appearance.tint, height: 16).frame(width: 20, height: 16)
             let words = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
                 : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
             words {
@@ -964,7 +973,7 @@ struct StreamingReply: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                LiveMark(color: appearance.signal, height: 11).frame(width: 14, height: 11)
+                LiveMark(color: appearance.tint, height: 11).frame(width: 14, height: 11)
                 TimelineView(.periodic(from: .now, by: 1)) { tick in
                     Text(ChatReplyWords.timedStatus(statusWords, started: snapshot.stepStartedAt, now: tick.date, minimumSeconds: 3))
                         .font(.subheadline)

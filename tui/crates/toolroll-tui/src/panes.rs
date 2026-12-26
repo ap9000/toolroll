@@ -636,7 +636,6 @@ pub fn draw_watch(f: &mut Frame, app: &mut App, slot: usize, area: Rect) {
         .unwrap_or_else(|| watch.task.clone());
     let waits = item.is_some_and(|i| i.section == Section::NeedsYou);
     // The title first and whole when it can be (two lines at most, then cut), never given up for the model's name.
-    let title_style = if waits { needs_you() } else { ink() };
     let mut wrapped = crate::text::wrap(&title, w);
     if wrapped.len() > 2 {
         let rest = wrapped[1..].join(" ");
@@ -645,10 +644,11 @@ pub fn draw_watch(f: &mut Frame, app: &mut App, slot: usize, area: Rect) {
     }
     let mut lines: Vec<Line> = wrapped
         .into_iter()
-        .map(|l| Line::from(Span::styled(l, title_style)))
+        .map(|l| Line::from(Span::styled(l, ink())))
         .collect();
+    let needs = crate::theme::status::NEEDS_YOU.word;
     let state = if waits {
-        "Needs you".to_string()
+        needs.to_string()
     } else if let Some(wait) = item.and_then(|i| i.waiting.as_ref()) {
         match wait.retry_at.as_deref().and_then(crate::view::epoch) {
             Some(at) if at > app.now => format!(
@@ -695,11 +695,19 @@ pub fn draw_watch(f: &mut Frame, app: &mut App, slot: usize, area: Rect) {
             facts.push(agent.to_string());
         }
     }
-    lines.extend(
-        crate::text::wrap(&facts.join(" · "), w)
-            .into_iter()
-            .map(|l| Line::from(Span::styled(l, dim()))),
-    );
+    for line in crate::text::wrap(&facts.join(" · "), w) {
+        if waits {
+            if let Some((before, after)) = line.split_once(needs) {
+                lines.push(Line::from(vec![
+                    Span::styled(before.to_owned(), dim()),
+                    Span::styled(needs, needs_you()),
+                    Span::styled(after.to_owned(), dim()),
+                ]));
+                continue;
+            }
+        }
+        lines.push(Line::from(Span::styled(line, dim())));
+    }
     if let Some(steps) = &watch.steps {
         let row = lines.len() as u16;
         let rect = Rect::new(

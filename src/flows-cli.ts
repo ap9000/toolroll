@@ -67,7 +67,7 @@ export const FLOWS_DESCRIPTORS = [
     { name: 'note', takesValue: true, meaning: 'what should change' }] },
   { action: 'export', synopsis: 'write a flow as a *.toolroll-flow.json file: zones, paths, trigger settings and scripts; never secrets, webhook addresses, names or cards', mutation: 'none', positionals: ['flow'], flags: [...read,
     { name: 'out', takesValue: true, meaning: 'write the file here (default: print it)' }] },
-  { action: 'import', synopsis: 'make a flow from a flow file or a gist/GitHub https address; previews in plain words until --yes; triggers arrive off and scripts wait for approval', mutation: 'unkeyed', positionals: ['file'], flags: [...write, yes, repo,
+  { action: 'import', synopsis: 'import a workflow file from disk or a gist/GitHub https address; previews in plain words until --yes; triggers arrive off and scripts wait for approval', mutation: 'unkeyed', positionals: ['file'], flags: [...write, yes, repo,
     { name: 'param', takesValue: true, meaning: 'a value the file asks for, as name=value (repeat for more)' }] },
   { action: 'script approve', synopsis: 'approve a script an imported flow brought, so it runs', mutation: 'identity-idempotent', flags: [...write, repo, { name: 'name', takesValue: true, meaning: "the script's name" }] },
   { action: 'unattended', synopsis: `let a flow's own schedule run without approving each card (on: the owner signs, 1 to ${MODE_MAX_DAYS} days; off: any approver revokes)`, mutation: 'identity-idempotent', audience: 'operator', positionals: ['flow', 'on|off'], flags: [...write,
@@ -285,7 +285,7 @@ export async function runFlowsCommand(positional: readonly string[], flags: Flag
       else {
         let size = 0;
         try { size = source === '-' ? 0 : statSync(resolve(source)).size; } catch { /* readInput says it can't be read */ }
-        if (size > FLOW_FILE_MAX_BYTES) throw new FlowFileError(`That file is too big: a flow file is at most ${FLOW_FILE_MAX_BYTES / 1024} KB.`);
+        if (size > FLOW_FILE_MAX_BYTES) throw new FlowFileError(`That file is too big: a workflow file is at most ${FLOW_FILE_MAX_BYTES / 1024} KB.`);
         try { raw = readInput(source); } catch { throw new FlowFileError(`${source} couldn't be read.`); }
       }
       plan = planFlowImport(store, project, parseFlowFile(raw), params, who);

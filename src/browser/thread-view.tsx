@@ -37,11 +37,45 @@ const compareKeys = (a: string, b: string): number => {
 const compare = (a: ThreadItem, b: ThreadItem): number => a.at !== b.at ? (a.at < b.at ? -1 : 1) : RANK[a.kind] !== RANK[b.kind] ? RANK[a.kind] - RANK[b.kind] : compareKeys(a.key, b.key);
 
 /** `base` and `extras` as one ordered list, each key once (the page's own copy of a message wins). */
-export function mergeThreadItems(base: readonly ThreadItem[], extras: readonly ThreadItem[]): ThreadItem[] {
+export function mergeThreadItems(base: readonly ThreadItem[], extras: readonly ThreadItem[], history: readonly ThreadItem[] = []): ThreadItem[] {
   const seen = new Map<string, ThreadItem>();
+  // Only retain the prefix before the live window. Rows removed within it stay removed.
+  if (history.length && base.length) {
+    const first = base.reduce((a, b) => compare(a, b) < 0 ? a : b);
+    for (const one of history) if (compare(one, first) < 0) seen.set(one.key, one);
+  }
   for (const one of extras) seen.set(one.key, one);
   for (const one of base) seen.set(one.key, one);
   return [...seen.values()].sort(compare);
+}
+
+// Four earlier pages. Drop back to the live cursor at the end, or keep a contiguous
+// older slice with its server cursor while reading back. Never splice across an eviction.
+const HISTORY_LIMIT = 160;
+type HistoryPage = { items: ThreadItem[]; older: string | null };
+type PageRequest = { first: boolean };
+export type ThreadHistory = HistoryPage & {
+  threadKey: string;
+  source: BrowserMessage[];
+  pending: PageRequest | null;
+  detached: boolean;
+};
+
+export function advanceHistory(history: ThreadHistory, threadKey: string | null, source: BrowserMessage[], items: ThreadItem[], reading: boolean): ThreadHistory | null {
+  if (history.threadKey !== threadKey) return null;
+  if (history.source === source) return history;
+  if (history.detached) return { ...history, source };
+  if (!source.some(message => history.source.some(old => old.id === message.id))) return null;
+  if (items.length > HISTORY_LIMIT) return reading ? { ...history, source, detached: true } : null;
+  return { ...history, source, items };
+}
+
+export function finishHistory(history: ThreadHistory | null, pending: PageRequest, page: HistoryPage | null): ThreadHistory | null {
+  // Request identity also rules out a response from a previous visit to the same conversation.
+  if (history?.pending !== pending) return history;
+  if (!page) return pending.first ? null : { ...history, pending: null };
+  const items = [...page.items, ...history.items];
+  return { ...history, older: page.older, items: items.slice(0, HISTORY_LIMIT), detached: history.detached || items.length > HISTORY_LIMIT, pending: null };
 }
 
 /** The page's own messages as items (`lm:<id>`), so one list orders them with the rest. The page's order wins: the server
@@ -54,7 +88,7 @@ export function threadItemsOf(messages: readonly BrowserMessage[], viewer: strin
     sender: message.role === "operator" ? { kind: "person", name: viewer } : { kind: "lead", leadId: null, name: message.automatic ? "Automatic update" : leadName },
     // The page's blocks carry more kinds (a queued state, a question with buttons); its own row draws those.
     blocks: message.blocks.filter(block => block.kind === "paragraph" || block.kind === "list" || block.kind === "code" || block.kind === "steer") as ThreadMessage["blocks"],
-    cards: [], attachments: [],
+    cards: [], attachments: [], ...(message.pageRefs ? { pageRefs: message.pageRefs } : {}),
   }));
 }
 
@@ -82,7 +116,7 @@ const senderName = (sender: ThreadMessage["sender"]): string => sender.kind === 
 
 /** A message the page did not open with (shown earlier, or another person's in a shared thread): named, with its words,
  * files and what the lead proposed in it, read-only. */
-function MessageRow({ item }: { item: ThreadMessage }) {
+export function MessageRow({ item }: { item: ThreadMessage }) {
   const name = senderName(item.sender);
   return <article className="lc-msg lc-lead tv-msg" data-message-key={item.key} aria-label={name}>
     <header className="lc-who"><Mark sender={item.sender} /><b>{name}</b><When at={item.at} />{item.pending && <span className="tv-pending">Queued</span>}</header>
@@ -91,7 +125,7 @@ function MessageRow({ item }: { item: ThreadMessage }) {
     </ul>}
     <div className="lc-body"><ReplyBlocks blocks={item.blocks as BrowserReplyBlock[]} wrapCopy /></div>
     {item.cards.length > 0 && <ul className="tv-cards" aria-label="Proposed">
-      {item.cards.map(card => <li key={card.id} className="tv-card"><span>{card.label}</span><span className="tv-card-state">{cardState(card.state)}</span></li>)}
+      {item.cards.map(card => <li key={card.id} className="tv-card"><span>{card.label}</span><span className="tv-card-state">{card.taskHeadline ?? cardState(card.state)}</span></li>)}
     </ul>}
   </article>;
 }

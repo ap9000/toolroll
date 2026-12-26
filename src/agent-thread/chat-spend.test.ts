@@ -3,7 +3,7 @@
  * replay and restart; stop/crash/launch-failure accounting; the spend ledger and Spend page reading chat; and two
  * stores racing for the last of a budget. Paid Direct Chat doesn't exist yet, so the host is driven through its
  * billing-source seam with fake agents, as the other host tests do. */
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { fakePid } from "../../test/fake-pid.js";
@@ -334,6 +334,173 @@ describe("Direct Chat through the host", () => {
       expect(spawned).toHaveLength(2);
       expect(charge(store, made.turn.id)).toMatchObject({ state: "unknown", acknowledged_by: null, settled_microusd: null });
     } finally { host.close(); store.close(); }
+  });
+
+  test.each([
+    ["after restart", 2, "stopped", 1000, 2_000_000],
+    ["before reading either round", 2, "stopped", 1000, 2_000_000],
+    ["usage without text", 2, "stopped", 200_000, 3_100_000],
+    ["error without a bill", 2, "stopped", 200_000, 3_100_000],
+    ["stop before streaming", 2, "stopped", 0, 2_000_000],
+    ["quiet exit", 2, "completed", 0, 2_000_000],
+    ["crash", 2, "interrupted", 200_000, 3_100_000],
+    ["restart after exit", 2, "interrupted", 200_000, 3_100_000],
+    ["first round crash", 1, "interrupted", 200_000, 3_000_000],
+    ["first round stop", 1, "stopped", 200_000, 3_000_000],
+    ["first round failure", 1, "failed", 1000, 2_000_000],
+  ] as const)("Claude keeps the reservation or higher usage without a final bill (%s)", async (when, round, status, output_tokens, spent) => {
+    const { root, repo, store, file } = world();
+    const { host, spawned, custody } = hostOf(store, root, () => "api-key");
+    const owner = "owner", limitMicrousd = 2_000_000;
+    store.setBudget({ scope: "person", key: owner, limitMicrousd, hardStop: true }, owner, T0);
+    const made = await host.createThread({ owner, localGeneration: 1, accountGeneration: 1, requestId: hex("1"), repo,
+      provider: "claude", modelId: "sonnet", prompt: "Review the totals" });
+    if (!made.ok) throw Error(made.error);
+    const threadId = made.thread.id, log = spawned[0]!.logPath;
+    const emit = (frame: object) => appendFileSync(log, JSON.stringify(frame) + "\n");
+    if (round === 2) {
+      emit({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "check" }] });
+      // Repricing this already billed cache read at the input rate would add $3.
+      emit({ type: "result", result: "Checking.", total_cost_usd: 0.1, usage: { input_tokens: 1000, cache_read_input_tokens: 1_000_000 } });
+      emit({ type: "system", subtype: "background_tasks_changed", tasks: [] });
+    }
+    if (output_tokens && when !== "usage without text") emit({ type: "stream_event", event: { type: "message_start" } });
+    const usage = { type: "assistant", message: { usage: { output_tokens } } };
+    if (when === "restart after exit") emit(usage);
+    if (when !== "before reading either round") host.drainRunningTurnLogs();
+    if (when === "restart after exit") {
+      custody.kill(made.turn.pid!);
+      store.handle.prepare("UPDATE direct_chat_turn SET status='interrupted', finished_at=? WHERE id=?").run(T0.toISOString(), made.turn.id);
+    }
+    host.close(); store.close();
+    if (output_tokens && when !== "restart after exit") emit(usage);
+    const next = openStore(file), recovered = hostOf(next, root, () => "api-key", custody).host;
+    try {
+      if (when !== "before reading either round") recovered.reconcileRunningTurns();
+      if (when === "error without a bill" || status === "failed") emit({ type: "result", is_error: true, result: "Interrupted" });
+      if (status === "stopped") expect(recovered.stopThread(owner, threadId)).toMatchObject({ stopped: true });
+      else {
+        custody.kill(made.turn.pid!);
+        recovered.reconcileRunningTurns();
+      }
+      expect(recovered.getThread(owner, threadId)?.turns[0]?.status).toBe(status);
+      expect(next.monthSpend(T0).budgets[0]?.spentMicrousd).toBe(spent);
+      expect(charge(next, made.turn.id)).toMatchObject(spent > limitMicrousd ? { state: "settled", cost_basis: "estimated" } : { state: "unknown" });
+      expect(await recovered.sendMessage({ owner, threadId, requestId: hex("2"), prompt: "Continue" }))
+        .toMatchObject({ ok: false, error: expect.stringContaining("budget is used up") });
+    } finally { recovered.close(); next.close(); }
+  });
+
+  test.each([
+    ["fails", { is_error: true, result: "Interrupted" }, 1000, 2_000_000],
+    ["finishes", { result: "Done." }, 1000, 2_000_000],
+    ["reports empty usage", { is_error: true, usage: {} }, 200_000, 3_100_000],
+  ] as const)("a later Claude round that %s without a bill keeps the reservation or higher usage, though nobody pressed Stop", async (_how, end, output_tokens, spent) => {
+    const { root, repo, store } = world();
+    const { host, spawned } = hostOf(store, root, () => "api-key");
+    const owner = "owner";
+    store.setBudget({ scope: "person", key: owner, limitMicrousd: 2_000_000, hardStop: true }, owner, T0);
+    try {
+      const made = await host.createThread({ owner, localGeneration: 1, accountGeneration: 1, requestId: hex("1"), repo,
+        provider: "claude", modelId: "sonnet", prompt: "Review the totals" });
+      if (!made.ok) throw Error(made.error);
+      const emit = (frame: object) => appendFileSync(spawned[0]!.logPath, JSON.stringify(frame) + "\n");
+      emit({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "check" }] });
+      emit({ type: "result", result: "Checking.", total_cost_usd: 0.1, usage: { input_tokens: 1000 } });
+      emit({ type: "system", subtype: "background_tasks_changed", tasks: [] });
+      emit({ type: "stream_event", event: { type: "message_start" } });
+      emit({ type: "assistant", message: { usage: { output_tokens } } });
+      emit({ type: "result", ...end });
+      host.drainRunningTurnLogs();
+      expect(store.monthSpend(T0).budgets[0]?.spentMicrousd).toBe(spent);
+      expect(charge(store, made.turn.id)).toMatchObject(spent > 2_000_000 ? { cost_basis: "estimated" } : { state: "unknown" });
+    } finally { host.close(); store.close(); }
+  });
+
+  test.each(["partial", "background", "switch", "no session", "result"] as const)("Claude reconnects at the saved message boundary without repeating work (%s)", async ending => {
+    const { root, repo, store, file } = world();
+    const { host, spawned, custody } = hostOf(store, root, () => "api-key");
+    const request = { owner: "owner", localGeneration: 1, accountGeneration: 1, requestId: hex("1"), repo, provider: "claude" as const, modelId: "sonnet", prompt: "Update the header" };
+    const made = await host.createThread(request);
+    if (!made.ok) throw Error(made.error);
+    const log = spawned[0]!.logPath, threadId = made.thread.id;
+    const emit = (frame: object) => appendFileSync(log, JSON.stringify(frame) + "\n");
+    if (ending !== "no session") emit({ type: "system", subtype: "init", session_id: "saved-session" });
+    if (ending === "partial") {
+      store.handle.exec("CREATE TEMP TRIGGER cut_session BEFORE UPDATE OF provider_session_id ON direct_chat_thread BEGIN SELECT RAISE(ABORT, 'session write lost'); END");
+      expect(() => host.drainRunningTurnLogs()).toThrow(/session write lost/);
+      expect(store.handle.prepare("SELECT byte_offset FROM direct_chat_turn WHERE id=?").get(made.turn.id)?.["byte_offset"]).toBe(0);
+      store.handle.exec("DROP TRIGGER cut_session");
+    }
+    emit({ type: "assistant", message: { content: [{ type: "text", text: "Editing." }, { type: "tool_use", id: "edit", name: "Edit" }] } });
+    emit({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "edit" }] } });
+    if (ending === "background") {
+      emit({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "check" }] });
+      emit({ type: "result", result: "Checking.", total_cost_usd: 0.1 });
+      emit({ type: "system", subtype: "background_tasks_changed", tasks: [] });
+    }
+    emit({ type: "stream_event", event: { type: "message_start" } });
+    host.drainRunningTurnLogs();
+    host.close(); store.close();
+    emit({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "Header updated." } } });
+    const next = openStore(file), recovered = hostOf(next, root, () => "api-key", custody);
+    try {
+      recovered.host.reconcileRunningTurns();
+      const detail = () => recovered.host.getThread(request.owner, threadId)!;
+      expect(detail().turns[0]?.assistantText).toBe(ending === "background" ? "Checking.\n\nHeader updated." : "Header updated.");
+      expect(detail().running).toBe(true);
+      if (ending === "result") {
+        // The process exits with more than two bounded log reads waiting, including the final bill.
+        const line = " ".repeat(4 * 1024 * 1024) + "{}\n";
+        appendFileSync(log, line.repeat(3) + claudeResult(0.42));
+      } else {
+        expect(await recovered.host.sendMessage({ owner: request.owner, threadId, requestId: hex("3"), prompt: "List the files", queueIfRunning: true })).toMatchObject({ queued: true });
+        emit({ type: "assistant", message: { content: [{ type: "tool_use", id: "check", name: "Bash" }] } });
+        appendFileSync(log, '{"type":"result",');
+      }
+      custody.kill(made.turn.pid!);
+      for (let pass = 0; pass < 5 && detail().running; pass++) recovered.host.reconcileRunningTurns();
+      await recovered.host.drainPendingCleanups();
+      expect(await recovered.host.createThread(request)).toMatchObject({ ok: true, created: false, turn: { id: made.turn.id } });
+      expect(recovered.spawned).toHaveLength(0);
+      expect(charges(next)).toBe(1);
+      const turn = detail().turns[0]!;
+      expect(turn.tools[0]).toMatchObject({ id: "edit", status: "done" });
+      if (ending === "result") {
+        expect(turn).toMatchObject({ status: "completed", assistantText: "Done." });
+        expect(charge(next, turn.id)).toMatchObject({ state: "settled", settled_microusd: 420_000 });
+      } else {
+        expect(turn).toMatchObject({ status: "interrupted", assistantText: expect.stringContaining("Header updated."), errorText: expect.stringMatching(/safely/) });
+        expect(turn.tools[1]).toMatchObject({ id: "check", status: "error", detail: expect.stringContaining("unknown") });
+        expect(detail().queuedFollowUp?.held).toBeTruthy();
+        expect(charge(next, turn.id)).toMatchObject({ state: "unknown" });
+        const queue = join(root, "state", "direct-chat", "queued-follow-ups.json"), pending = readFileSync(queue);
+        if (ending === "switch") {
+          expect(recovered.host.switchModel({ owner: request.owner, threadId, provider: "codex", modelId: "gpt-6-astra" })).toMatchObject({ ok: true, queued: false });
+        }
+        const sent = await recovered.host.sendMessage({ owner: request.owner, threadId, requestId: hex("2"), prompt: "Summarize the changes" });
+        if (!sent.ok) throw Error(sent.error);
+        expect(recovered.spawned).toHaveLength(1);
+        const argv = recovered.spawned[0]!.args;
+        if (ending === "no session" || ending === "switch") expect(argv).not.toContain("--resume");
+        else expect(argv.slice(argv.indexOf("--resume"), argv.indexOf("--resume") + 2)).toEqual(["--resume", "saved-session"]);
+        if (ending !== "switch") expect(argv.join(" ")).not.toContain(request.prompt);
+        if (ending === "partial" || ending === "switch") {
+          // Crash after the queued message launched, before either queue file caught up.
+          recovered.host.close();
+          writeFileSync(queue, pending);
+          writeFileSync(join(dirname(queue), "carried-requests.json"), "{}");
+          const again = hostOf(next, root, () => "api-key", custody);
+          try {
+            expect(again.host.getThread(request.owner, threadId)?.queuedFollowUp).toBeNull();
+            expect(again.host.carriedRequests(threadId)).toEqual([[hex("3"), sent.turn.id]]);
+            expect(await again.host.sendMessage({ owner: request.owner, threadId, requestId: hex("3"), prompt: "List the files" }))
+              .toMatchObject({ created: false, turn: { id: sent.turn.id } });
+            expect(charges(next)).toBe(2);
+          } finally { again.host.close(); }
+        }
+      }
+    } finally { recovered.host.close(); next.close(); }
   });
 
   test("a crash is unknown spend: an agent gone without its usage, and a turn ended while Toolroll was down", async () => {

@@ -19,6 +19,11 @@ import { checkedEnv, ownRoot } from "../../scripts/e2e-kit.mjs";
 import { isolatedEnvironment } from "../../scripts/isolated-env.mjs";
 import { admitBeginTurn, cleanTempDirs, insertFakeLaunch, mkTempDir } from "./_test-kit.js";
 
+// Run the four crash and race children against the candidate built by ensure-build, without compiling TypeScript in each.
+const modules = {
+  store: new URL("../../dist/store.js", import.meta.url).href,
+  answers: new URL("../../dist/agent-thread/answers.js", import.meta.url).href,
+};
 const NOW = new Date("2026-11-14T10:00:00.000Z"), at = (ms: number) => () => new Date(NOW.getTime() + ms);
 const T1 = tid(1), L1 = tid(0xa1), L2 = tid(0xa2), tempDirs: string[] = [], children: ChildProcess[] = [];
 let dir: string, file: string, catalogFile: string, REPO: string, store: Store, catalog: FlexibleAnswerCatalog, raw: DatabaseSync, turn: string, digest: string, refs = 0;
@@ -291,8 +296,8 @@ describe("token replay, bindings, cancellation, ack/recovery, crashes & catalog 
 
   test.each([["after-bytes", 1], ["before-bytes", 0]] as const)("killed child (%s) recovers to uncertain without resend", async (mode, bytes) => {
     const asked = decided(), receiver = join(dir, `recv-${mode}.bin`), root = join(dir, `w-${mode}`); mkdirSync(root); const world = isolatedEnvironment({ root, outer: process.env }); ownRoot(root);
-    const job = { file, request: asked.request, connection: L1, now: NOW.toISOString(), receiver, mode, modules: { store: new URL("../store.ts", import.meta.url).href, answers: new URL("./answers.ts", import.meta.url).href } };
-    const code = await new Promise<number | null>((resolve, reject) => execFile(process.execPath, ["--import", "tsx", "--input-type=module", "-e", CRASH, JSON.stringify(job)], { cwd: fileURLToPath(new URL("../..", import.meta.url)), env: checkedEnv(world.env), timeout: 60_000 }, (e, _o, err) => e === null ? reject(new Error(`not killed: ${err}`)) : resolve(typeof e.code === "number" ? e.code : null)));
+    const job = { file, request: asked.request, connection: L1, now: NOW.toISOString(), receiver, mode, modules };
+    const code = await new Promise<number | null>((resolve, reject) => execFile(process.execPath, ["--input-type=module", "-e", CRASH, JSON.stringify(job)], { cwd: fileURLToPath(new URL("../..", import.meta.url)), env: checkedEnv(world.env), timeout: 60_000 }, (e, _o, err) => e === null ? reject(new Error(`not killed: ${err}`)) : resolve(typeof e.code === "number" ? e.code : null)));
     expect(code).toBe(9);
     expect(existsSync(receiver) ? JSON.parse(readFileSync(receiver, "utf8")) : null).toEqual(bytes === 1 ? { ref: expect.any(String), answer: { decision: "accept" } } : null);
     expect(recoverFlexibleAnswersOf(store, catalog, { holder: "h1", clock: at(5) })).toMatchObject({ ok: true, uncertain: 1 });
@@ -303,10 +308,10 @@ describe("token replay, bindings, cancellation, ack/recovery, crashes & catalog 
   test("two processes racing send + blocked pipe + catalog path safety", async () => {
     const asked = decided(), root = join(dir, "race"); mkdirSync(root); const world = isolatedEnvironment({ root, outer: process.env }), go = join(dir, "go"); ownRoot(root);
     const runs = ["one", "two"].map(name => {
-      const job = { file, request: asked.request, connection: L1, now: NOW.toISOString(), receiver: join(dir, `r-${name}.bin`), ready: join(dir, `ready-${name}`), go, modules: { store: new URL("../store.ts", import.meta.url).href, answers: new URL("./answers.ts", import.meta.url).href } };
+      const job = { file, request: asked.request, connection: L1, now: NOW.toISOString(), receiver: join(dir, `r-${name}.bin`), ready: join(dir, `ready-${name}`), go, modules };
       let child: ChildProcess | undefined;
       const done = new Promise<{ result: { ok: boolean; reason?: string; state?: string } } | { error: Error }>(resolve => {
-        child = execFile(process.execPath, ["--import", "tsx", "--input-type=module", "-e", RACE_SEND, JSON.stringify(job)], { cwd: fileURLToPath(new URL("../..", import.meta.url)), env: checkedEnv(world.env), timeout: 60_000 },
+        child = execFile(process.execPath, ["--input-type=module", "-e", RACE_SEND, JSON.stringify(job)], { cwd: fileURLToPath(new URL("../..", import.meta.url)), env: checkedEnv(world.env), timeout: 60_000 },
           (e, out, err) => resolve(e === null ? { result: JSON.parse(out) as { ok: boolean; reason?: string; state?: string } } : { error: new Error(`${e.message}\n${err}`) }));
       });
       children.push(child!); return { job, done };

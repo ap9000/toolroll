@@ -18,8 +18,16 @@ export function deploymentCandidate(store, { runId, head, evidenceRoot, now, rel
   const built = run ? store.runsFor(run.taskRef).find(one => one.id < runId && one.role === 'builder' && one.outcome === 'built') : undefined;
   const regated = run?.outcome === 'no-change' && built?.headRevision === head &&
     (scope?.candidate === head || ((scope?.candidate ?? null) !== null && built.scopeDigest === run.scopeDigest));
-  requireFact(run?.role === 'builder' && (run.outcome === 'built' || regated) && run.headRevision === head,
+  // Main already held the approved commit. With no earlier build, only the coordinator's fresh proof qualifies it.
+  const checkedMain = built === undefined && run?.outcome === 'no-change' && run.baseRevision === head &&
+    scope?.candidate === head && scope.approvedDigest === scope.digest && run.scopeDigest === scope.digest &&
+    scope.releaseCheck?.purpose === 'main-release';
+  requireFact(run?.role === 'builder' && (run.outcome === 'built' || regated || checkedMain) && run.headRevision === head,
     `Run ${runId} is not a built candidate at ${head.slice(0, 7)}.`);
+  if (checkedMain) {
+    const problem = mainReleaseProofProblem(store, ref.externalId, scope, now);
+    requireFact(problem === null, `This release can't deploy: ${problem}.`);
+  }
   requireFact(scope && scope.approvedDigest === scope.digest && scope.digest === run.scopeDigest,
     "The run's signed scope is no longer the approved one.");
   // A put-away task (v145, docs/plans/task-tidy.md) deploys nothing, read from the plane itself: a database from before
@@ -302,11 +310,16 @@ export function mainReleaseProofProblem(store, taskId, scope, now) {
   if (row === undefined) return "the release commit's proof isn't recorded: run `toolroll release` to prove it";
   // A failed re-proof makes every earlier proof unusable; a proof stands 30 minutes (src/release-main-proof.ts).
   if (row.action === 'main release proof failed') return `the release commit's last proof failed (${String(row.detail ?? 'no reason kept')})`;
-  const age = now instanceof Date ? now.getTime() - Date.parse(String(row.at)) : Number.NaN;
+  const provedAt = Date.parse(String(row.at)), approvedAt = Date.parse(scope.approvedAt);
+  if (!Number.isFinite(provedAt)) return "the release commit's proof date can't be read";
+  if (!Number.isFinite(approvedAt)) return "the release approval date can't be read";
+  const age = now instanceof Date ? now.getTime() - provedAt : Number.NaN;
   if (!(age >= 0 && age < 30 * 60_000)) return "the release commit's proof is older than 30 minutes: run `toolroll release` to prove it again";
+  const unreadable = "the release commit's proof can't be read";
   let facts;
-  try { facts = JSON.parse(String(row.detail)); } catch { return "the release commit's proof can't be read"; }
-  if (Date.parse(String(row.at)) < Date.parse(scope.approvedAt)) return "the release commit wasn't proven since it was approved: run `toolroll release` to prove it";
-  if (facts?.sha !== purpose.approvedSha || facts.sha !== scope.candidate || facts.tree !== purpose.approvedTree || facts.pr !== purpose.pr || facts.branch !== purpose.branch) return 'the recorded proof names another release commit than the one approved';
+  try { facts = JSON.parse(String(row.detail)); } catch { return unreadable; }
+  if (typeof facts !== 'object' || facts === null || Array.isArray(facts)) return unreadable;
+  if (provedAt < approvedAt) return "the release commit wasn't proven since it was approved: run `toolroll release` to prove it";
+  if (facts.sha !== purpose.approvedSha || facts.sha !== scope.candidate || facts.tree !== purpose.approvedTree || facts.pr !== purpose.pr || facts.branch !== purpose.branch) return 'the recorded proof names another release commit than the one approved';
   return null;
 }

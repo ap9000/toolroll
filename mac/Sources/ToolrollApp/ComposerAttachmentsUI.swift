@@ -475,7 +475,7 @@ public struct DroppedFolderProjectBar: View {
         HStack(spacing: 8) {
             Image(systemName: "folder.badge.plus")
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(ToolrollPalette.signal)
+                .foregroundStyle(ToolrollPalette.tint)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(existingProjectName != nil
@@ -517,10 +517,10 @@ public struct DroppedFolderProjectBar: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .background(ToolrollPalette.signalSoft, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .background(ToolrollPalette.tintSoft, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(ToolrollPalette.signal.opacity(0.45), lineWidth: 1)
+                .strokeBorder(ToolrollPalette.tint.opacity(0.45), lineWidth: 1)
         )
     }
 }
@@ -610,12 +610,18 @@ public func appendUniqueAttachments(
     }
 }
 
+extension WorkbenchStore {
+    func draftHistoryKey(_ thread: String) -> String {
+        let scope = [localDatabasePath ?? activeProfile.workspaceId ?? activeProfile.origin, activeProfile.account, thread]
+        return "toolroll.draft." + scope.map { "\($0.utf8.count):\($0)" }.joined()
+    }
+}
+
 extension View {
     @MainActor
     func draftHistory(store: WorkbenchStore, thread: String, focused: Bool, draft: Binding<ComposerDraft>) -> some View {
         let profile = store.activeProfile
-        let scope = [store.localDatabasePath ?? profile.workspaceId ?? profile.origin, profile.account, thread]
-        let key = "toolroll.draft." + scope.map { "\($0.utf8.count):\($0)" }.joined()
+        let key = store.draftHistoryKey(thread)
         return self
             .onChange(of: key, initial: true) { _, newKey in
                 if !profile.isDemo { draft.wrappedValue.restoreHistory(key: newKey) }

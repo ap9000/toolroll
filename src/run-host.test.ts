@@ -615,7 +615,7 @@ describe("detached run host (src/run-host.ts)", () => {
 });
 
 describe("run host owns a launch's provider folders across a handoff (c4-adopt)", () => {
-  test("Codex and Pi sessions are copied back to the task's kept folders once the agent is gone, and the homes removed", async () => {
+  test("Codex, Pi and Gemini sessions are kept once the agent is gone, and the homes removed", async () => {
     const stateDir = scratch();
     const hostDir = createRunHostDir(stateDir, 303);
     const codexHome = join(scratch(), "so-codex-x"), piHome = join(scratch(), "so-pi-x");
@@ -624,10 +624,17 @@ describe("run host owns a launch's provider folders across a handoff (c4-adopt)"
     writeFileSync(join(codexHome, "sessions", "2026", "rollout-1.jsonl"), "{\"codex\":1}\n", { mode: 0o600 });
     writeFileSync(join(piHome, "sessions", "session.jsonl"), "{\"pi\":1}\n", { mode: 0o600 });
     const keptRoot = scratch();
+    const geminiHome = { dir: scratch(), session: "abcdefgh", keepTo: join(keptRoot, "gemini"), marker: join(stateDir, "launch") };
+    writeFileSync(geminiHome.marker, "");
+    const chats = join("project", "chats");
+    mkdirSync(join(geminiHome.dir, ".gemini", "tmp", chats), { recursive: true });
+    const chat = join(chats, "session-2026-01-01T00-00-abcdefgh.jsonl");
+    writeFileSync(join(geminiHome.dir, ".gemini", "tmp", chat), '{"sessionId":"abcdefgh"}\n');
     const spec: RunHostSpec = {
       v: RUN_HOST_PROTOCOL_VERSION, runId: 303, runtimeDist: "/tmp/dist", hostDir, transport: "plain", file: process.execPath,
       args: ["-e", "process.exit(0)"], env: { PATH: process.env["PATH"] ?? "" }, secretEnv: [], owner: "test-303",
-      ownedPaths: [codexHome, piHome],
+      ownedPaths: [codexHome, piHome, geminiHome.dir],
+      geminiHome,
       codexSessions: { dir: codexHome, keepTo: join(keptRoot, "codex", "task-1") },
       piSessions: { dir: piHome, keepTo: join(keptRoot, "pi", "task-1") },
     };
@@ -637,6 +644,9 @@ describe("run host owns a launch's provider folders across a handoff (c4-adopt)"
     expect(readFileSync(join(keptRoot, "pi", "task-1", "session.jsonl"), "utf8")).toBe("{\"pi\":1}\n");
     expect(existsSync(codexHome)).toBe(false);
     expect(existsSync(piHome)).toBe(false);
+    expect(readFileSync(join(geminiHome.keepTo, chat), "utf8")).toContain(geminiHome.session);
+    expect(existsSync(geminiHome.dir)).toBe(false);
+    expect(existsSync(geminiHome.marker)).toBe(false);
     expect(readRunHostExit(hostDir)?.code).toBe(0);
   });
 

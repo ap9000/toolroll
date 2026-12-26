@@ -1,3 +1,4 @@
+import { SecretCard, type Card } from "./secret-card.js";
 /**
  * Direct Chat detail view (/direct-chats/<id>), built on the Lead chat's visual language and shared components:
  * - Message / MessageContent (ui/conversation.tsx), ReplyBlocks (via markdown.tsx), WorkFold / LiveRow (lead-work.tsx)
@@ -44,6 +45,7 @@ import type {
   BrowserSessionViewState,
 } from "../views/extra-types.js";
 import { AgentFace } from "./agent-face.js";
+import { AttachedPages } from "../canvas/attached.js";
 import { ChangesPanel } from "./changes-panel.js";
 import { DirectChatScroll } from "./chat-scroll.js";
 import { DirectChatHarnessPicker, DirectChatProviderFix } from "./harness-picker.js";
@@ -69,6 +71,8 @@ import {
   type DirectChatTurnItem,
   type UploadedDirectAttachment,
 } from "./helpers.js";
+import { changeChat } from "./turbo-api.js";
+import { HeaderPopover, TurboHeader, useTurboControl } from "./turbo-header.js";
 import { TurnWork } from "./turn-work.js";
 
 const STATUS_WORDS: Record<string, string> = {
@@ -91,6 +95,7 @@ type PendingUpload = {
 };
 
 type EngineDetailPayload = {
+  guardrails?: BrowserDirectChatDetailView["guardrails"];
   thread?: {
     title?: string;
     provider?: string;
@@ -102,6 +107,7 @@ type EngineDetailPayload = {
     usage?: BrowserDirectChatDetailView["usage"];
   };
   turns?: Array<{
+    secretCard?: Card;
     id: string;
     requestId?: string | null;
     userPrompt: string;
@@ -109,6 +115,7 @@ type EngineDetailPayload = {
     status: "running" | "completed" | "stopped" | "failed" | "interrupted";
     assistantText: string;
     errorText: string | null;
+    failedPatch?: string;
     createdAt?: string;
     finishedAt?: string | null;
     tools?: BrowserDirectChatTool[];
@@ -173,12 +180,14 @@ function mergeEngineDetail(
     const searches = tools.filter(one => isWebSearchTool(one.name)).map(one => formatToolStep(one, false)).slice(0, 20);
     return {
       id: t.id,
+      ...(t.secretCard ? { secretCard: t.secretCard } : {}),
       status: t.status,
       statusLabel: STATUS_WORDS[t.status] ?? t.status,
       requestId: t.requestId ?? old?.requestId ?? null,
       userPrompt: t.userPrompt,
       assistantText: t.assistantText,
       errorText: t.errorText,
+      ...(t.failedPatch ? { failedPatch: t.failedPatch } : {}),
       tools,
       searches,
       ...(t.timeline !== undefined ? { timeline: t.timeline } : old?.timeline !== undefined ? { timeline: old.timeline } : {}),
@@ -237,6 +246,7 @@ function mergeEngineDetail(
 
   return {
     ...prev,
+    guardrails: data.guardrails ?? null,
     title: thread?.title || prev.title,
     provider: nextProvider,
     ...(nextPickerProvider !== undefined ? { pickerProvider: nextPickerProvider } : {}),
@@ -457,7 +467,6 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const diffRef = useRef<HTMLPreElement>(null);
-  const usageRef = useRef<HTMLDetailsElement>(null);
   const segWrapRef = useRef<HTMLDivElement>(null);
   const chatScrollTopRef = useRef<number | null>(null);
   const startAbortRef = useRef<AbortController | null>(null);
@@ -513,23 +522,6 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
     if (!view.running) setStopping(false);
     if (view.reviewAgain) setChangesOpen(true);
   }, [view]);
-
-  // Close the usage disclosure when clicking outside or pressing Escape.
-  useEffect(() => {
-    const onPointer = (e: MouseEvent) => {
-      const el = usageRef.current;
-      if (el?.open && e.target instanceof Node && !el.contains(e.target)) el.open = false;
-    };
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key === "Escape" && usageRef.current?.open) usageRef.current.open = false;
-    };
-    document.addEventListener("pointerdown", onPointer);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("pointerdown", onPointer);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, []);
 
   // Restore draft from sessionStorage and clear once the submitted request appears in turns.
   useEffect(() => {
@@ -610,7 +602,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
     const controller = new AbortController();
     refreshAbortRef.current = controller;
     try {
-      const res = await fetch(`/engine/direct-chats/${encodeURIComponent(state.id)}`, {
+      const res = await fetch(`/engine/direct-chats/${encodeURIComponent(state.id)}?inline=1`, {
         credentials: "same-origin",
         cache: "no-store",
         headers: { accept: "application/json" },
@@ -931,7 +923,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
   }
 
   // ---- File / picture attachment upload ----
-  const attachFile = useCallback((file: File) => {
+  const attachFile = useCallback((file: File, preview = true) => {
     setAttachError(null);
     const problem = validateDirectChatFile(file);
     if (problem !== null) {
@@ -940,7 +932,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
     }
     const tempId = `up-${++uploadSeqRef.current}`;
     let previewUrl: string | undefined;
-    if (isImageAttachment(file.type, file.name) && typeof URL.createObjectURL === "function") {
+    if (preview && isImageAttachment(file.type, file.name) && typeof URL.createObjectURL === "function") {
       try {
         previewUrl = URL.createObjectURL(file);
         previewUrlsRef.current.add(previewUrl);
@@ -1099,13 +1091,32 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
   const sendBlocked = selectedUnready || switching || switchError !== null || pendingUploads.length > 0 || queuing;
   const showStopOnly = state.running && isEmpty && pendingUploads.length === 0;
 
-  async function queueFollowUp(promptToSend: string) {
+  // Comments use the same message endpoint, keeping any independent composer draft and uploads intact.
+  const commentTarget = useRef<string | null>(null);
+  commentTarget.current = sendBlocked || state.isLegacy || state.id !== view.id ? null : state.id;
+  async function queueFollowUp(promptToSend: string, commentRequest?: string): Promise<string | null> {
+    if (commentRequest) {
+      try {
+        const res = await fetch(`/engine/direct-chats/${encodeURIComponent(state.id)}?inline=1`, { cache: "no-store", credentials: "same-origin" });
+        const latest = res.ok ? await res.json() as EngineDetailPayload & { thread: { id: string } } : null;
+        if (latest?.thread?.id !== state.id || !latest.diff || latest.diff.unread || typeof latest.diff.diffText !== "string")
+          return "Couldn’t check the latest changes. Try again.";
+        if (commentTarget.current !== state.id || !formRef.current?.isConnected)
+          return "Check the chat before sending comments.";
+        const next = mergeEngineDetail(state, latest);
+        if (next.diff.diffText !== state.diff.diffText || JSON.stringify(next.diff.changedFiles) !== JSON.stringify(state.diff.changedFiles)
+            || next.provider !== state.provider || next.modelId !== state.modelId) {
+          setState(prev => mergeEngineDetail(prev, latest));
+          return "The chat changed. Review your comments before sending.";
+        }
+      } catch { return "Couldn’t check the latest changes. Try again."; }
+    }
     setQueuing(true);
-    setSendError(null);
+    if (!commentRequest) setSendError(null);
     try {
       const body = new URLSearchParams({
         csrf,
-        request: makeHex32RequestId(),
+        request: commentRequest ?? makeHex32RequestId(),
         prompt: promptToSend,
         queueIfRunning: "1",
       });
@@ -1122,18 +1133,21 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
         queuedFollowUp?: { requestId?: string; prompt: string; queuedAt: string; held?: string | null; removeAction?: string | null };
       } | null;
       if (!res.ok || !data?.ok) {
-        setSendError(data?.error ?? "Couldn’t send that follow-up. Try again.");
-        return;
+        return data?.error ?? "Couldn’t send that follow-up. Try again.";
       }
-      setDraft({ text: "" });
-      try { sessionStorage.removeItem(draftKey); } catch { /* ignore */ }
-      setUploadedFiles([]);
+      if (commentRequest && prevThreadIdRef.current !== state.id) return null;
+      if (!commentRequest) {
+        setDraft({ text: "" });
+        try { sessionStorage.removeItem(draftKey); } catch { /* ignore */ }
+        setUploadedFiles([]);
+      }
       if (data.queued && data.queuedFollowUp) {
         setState(prev => ({ ...prev, queuedFollowUp: data.queuedFollowUp! }));
       }
       void refreshDetail();
+      return null;
     } catch {
-      setSendError("Could not reach the Toolroll console.");
+      return "Delivery isn’t confirmed. Check the chat before trying again.";
     } finally {
       setQueuing(false);
     }
@@ -1152,7 +1166,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
     }
     if (state.running || terminalOpen) {
       event.preventDefault();
-      void queueFollowUp(livePrompt);
+      void queueFollowUp(livePrompt).then(setSendError);
       return;
     }
     try {
@@ -1233,6 +1247,17 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
   const queued = state.queuedFollowUp ?? null;
   const queuedHeld = queued !== null && queued.held !== null && queued.held !== undefined && queued.held !== "";
   const contextMeter = formatDirectChatContextMeter(state.usage);
+  const rails = state.guardrails?.state === "off" ? null : state.guardrails;
+  const waiting = !!rails?.pending.length;
+  const turbo = useTurboControl(state.id, rails, () => void refreshDetail());
+  const [Card, setCard] = useState<typeof import("./turbo-card.js").TurboCard | null>(null);
+  const [cardFailed, setCardFailed] = useState(false);
+  const preload = !!rails;
+  useEffect(() => {
+    if (!preload) return;
+    void import("./turbo-card.js").then(module => setCard(() => module.TurboCard)).catch(() => setCardFailed(true));
+  }, [preload]);
+  const Meta = rails ? "div" : "p";
 
   return (
     <div className={cn("lc dc", changesOpen && "dc--panel-open")} data-direct-chat-page="" data-direct-chat-id={state.id}>
@@ -1245,7 +1270,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
             </a>
             <div className="dc-header-title">
               <h1 className="k-same">{state.title || "Direct Chat"}</h1>
-              <p className="dc-header-meta">
+              <Meta className="dc-header-meta">
                 <span>{state.project}</span>
                 <span aria-hidden="true">·</span>
                 <span>{state.providerLabel}</span>
@@ -1255,7 +1280,11 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
                     <span className="dc-header-model">{activeModelLabel}</span>
                   </>
                 )}
-              </p>
+                {rails && <>
+                  <span aria-hidden="true">·</span>
+                  <TurboHeader key={state.id} thread={state.id} rails={rails} button={turbo.button} />
+                </>}
+              </Meta>
             </div>
           </div>
 
@@ -1287,30 +1316,25 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
               </span>
             )}
             {state.usage && (
-              <details ref={usageRef} className="dc-usage">
-                <summary className="k-btn k-btn-ghost k-btn-sm dc-usage-btn" aria-label="Token usage">
-                  <span className="tabular-nums">{formatTokenCount(totalTokens)} tokens</span>
-                </summary>
-                <div className="dc-usage-pop" role="region" aria-label="Token usage details">
-                  <p className="dc-usage-title">Token usage</p>
-                  <dl className="tabular-nums dc-usage-dl">
-                    {contextMeter ? (
-                      <div><dt>Context</dt><dd>{contextMeter.percent}% ({contextMeter.contextTokens.toLocaleString("en-US")} / {contextMeter.contextWindow.toLocaleString("en-US")})</dd></div>
-                    ) : state.usage.contextTokens > 0 ? (
-                      <div><dt>Context</dt><dd>{state.usage.contextTokens.toLocaleString("en-US")}</dd></div>
-                    ) : null}
-                    <div><dt>Input</dt><dd>{state.usage.inputTokens.toLocaleString("en-US")}</dd></div>
-                    <div><dt>Cached</dt><dd>{state.usage.cacheReadTokens.toLocaleString("en-US")}</dd></div>
-                    {state.usage.cacheCreationTokens > 0 && (
-                      <div><dt>Cache writes</dt><dd>{state.usage.cacheCreationTokens.toLocaleString("en-US")}</dd></div>
-                    )}
-                    <div><dt>Output</dt><dd>{state.usage.outputTokens.toLocaleString("en-US")}</dd></div>
-                    {state.usage.costUsd !== null && (
-                      <div><dt>Estimated cost</dt><dd>${state.usage.costUsd.toFixed(4)}</dd></div>
-                    )}
-                  </dl>
-                </div>
-              </details>
+              <HeaderPopover label="Token usage" summary={<span className="tabular-nums">{formatTokenCount(totalTokens)} tokens</span>}>
+                <p className="dc-usage-title">Token usage</p>
+                <dl className="tabular-nums dc-usage-dl">
+                  {contextMeter ? (
+                    <div><dt>Context</dt><dd>{contextMeter.percent}% ({contextMeter.contextTokens.toLocaleString("en-US")} / {contextMeter.contextWindow.toLocaleString("en-US")})</dd></div>
+                  ) : state.usage.contextTokens > 0 ? (
+                    <div><dt>Context</dt><dd>{state.usage.contextTokens.toLocaleString("en-US")}</dd></div>
+                  ) : null}
+                  <div><dt>Input</dt><dd>{state.usage.inputTokens.toLocaleString("en-US")}</dd></div>
+                  <div><dt>Cached</dt><dd>{state.usage.cacheReadTokens.toLocaleString("en-US")}</dd></div>
+                  {state.usage.cacheCreationTokens > 0 && (
+                    <div><dt>Cache writes</dt><dd>{state.usage.cacheCreationTokens.toLocaleString("en-US")}</dd></div>
+                  )}
+                  <div><dt>Output</dt><dd>{state.usage.outputTokens.toLocaleString("en-US")}</dd></div>
+                  {state.usage.costUsd !== null && (
+                    <div><dt>Estimated cost</dt><dd>${state.usage.costUsd.toFixed(4)}</dd></div>
+                  )}
+                </dl>
+              </HeaderPopover>
             )}
             <KButton
               variant={changesOpen ? "tinted" : "ghost"}
@@ -1326,8 +1350,10 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
                 <KButton variant="tinted" sm type="submit" label="Ship" />
               </PostForm>
             )}
+            {turbo.more}
           </div>
         </header>
+        {turbo.problem && <KNotice>{turbo.problem}</KNotice>}
 
         {passwordDialog !== null && (
           <DirectChatTerminalPasswordPopover
@@ -1381,7 +1407,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
                 const isStoppedTurn = turn.status === "stopped" || (turn.status === "interrupted" && !turn.errorText);
                 const turnProvider = turn.provider ?? state.pickerProvider ?? state.provider;
                 const turnProviderLabel = turn.providerLabel ?? state.providerLabel;
-                const friendlyErr = turn.errorText ? (capacityProblem(turnProviderLabel, turn.errorText) ?? turn.errorText) : null;
+                const friendlyErr = turn.errorText ? (capacityProblem(turnProviderLabel, turn.errorText) ?? turn.errorText) : turn.failedPatch ? "The agent stopped before it could finish." : null;
                 const hasAgentContent = isRunningTurn
                   || turn.assistantText.trim() !== ""
                   || (turn.tools?.length ?? 0) > 0
@@ -1399,7 +1425,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
                       </p>
                     )}
 
-                    <UserMessageBubble prompt={turn.userPrompt} attachments={state.attachments ?? []} />
+                    {turn.userPrompt && <UserMessageBubble prompt={turn.userPrompt} attachments={state.attachments ?? []} />}
 
                     {hasAgentContent && (
                       <Message from="assistant" className="lc-msg lc-lead dc-agent-msg" aria-label={turnProviderLabel}>
@@ -1411,6 +1437,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
                         <TurnWork
                           turn={turn}
                           running={isRunningTurn}
+                          waiting={waiting && isRunningTurn}
                           hydrated={hydrated}
                           paths={paths}
                           onOpenFile={jumpToDiffOffset}
@@ -1421,9 +1448,16 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
                         {isStoppedTurn && <p className="lc-stopped" data-stopped-answer="">{STOPPED_ANSWER}</p>}
 
                         {friendlyErr !== null && <KNotice>{friendlyErr}</KNotice>}
+                        {turn.failedPatch && (
+                          <details className="dc-diff-fold" data-failed-patch="">
+                            <summary>Changes before the error</summary>
+                            <pre className="k-mono dc-diff-pre" tabIndex={0} aria-label="Changes before the error">{turn.failedPatch}</pre>
+                          </details>
+                        )}
                       </Message>
                     )}
-                    {!state.isLegacy && !state.running && !isRunningTurn && (
+                    {turn.secretCard && <SecretCard inline key={turn.secretCard.id} card={turn.secretCard} thread={state.id} turn={turn.id} refresh={() => void refreshDetail()} />}
+                    {!turn.secretCard && !state.isLegacy && !state.running && !isRunningTurn && (
                       <TurnHistoryActions threadId={state.id} turnId={turn.id} csrf={csrf} last={turn.id === state.turns.at(-1)?.id} />
                     )}
                   </div>
@@ -1459,6 +1493,9 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
               )}
             </div>
           )}
+          <AttachedPages key={state.id} kind="thread" id={state.id} running={state.running} readOnly={!!state.isLegacy}
+            competing={changesOpen || activeView !== "chat"} onOpen={() => setChangesOpen(false)}
+            attach={file => attachFile(file, false)} edit={text => saveDraft(recordEdit(draft, text))} />
         </DirectChatScroll>
 
         {state.isLegacy ? (
@@ -1556,6 +1593,10 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
                 <a className="k-link" href={DIRECT_CHAT_TERMINAL_URL}>Open Terminal</a>
               </p>
             )}
+            {rails && Card && <Card key={state.id} thread={state.id} pending={rails.pending} change={changeChat} refresh={() => void refreshDetail()} />}
+            {waiting && !Card && (cardFailed
+              ? <KNotice>Couldn’t load the request. <a href={`/direct-chats/${state.id}`}>Reload chat</a></KNotice>
+              : <p role="status">Loading request…</p>)}
             <div className="k-composer-field">
               <div
                 className={cn(
@@ -1737,6 +1778,8 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
         reviewAgain={state.reviewAgain}
         paths={paths}
         diffRef={diffRef}
+        blocked={sendBlocked}
+        sendComments={state.isLegacy ? null : queueFollowUp}
         onClose={() => setChangesOpen(false)}
         onJumpToFile={jumpToDiffOffset}
       />

@@ -104,6 +104,12 @@ async function compareOwners(app: typeof server, db: Store, persona: string, hea
     target === undefined || data.nouns.some(n => n.id === target && n.actions.some(a => a.id === id))
       ? data.commands.find(c => c.id === id)?.availability.state : undefined;
   const browser = !!headers.cookie;
+  if (browser) {
+    expect(data.destinations, persona).toContainEqual({ id: "help.whats-new", href: "/whats-new" });
+    const notes = await get("/whats-new");
+    expect(notes.status, persona).toBe(200);
+    expect(workspaceOf(notes.body).view?.kind, persona).toBe("whats-new");
+  }
   // Both API tokens belong to alex. A browser-only link must work in that same account's
   // actual browser session and must never be reported as executable by the token.
   const remote = browser ? null : terminalConnectionSchema.parse(JSON.parse((await serverRequest(app, "/engine/connection",

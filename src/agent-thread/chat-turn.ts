@@ -1,3 +1,6 @@
+import { permittedSecret, secretLog, secretScrubber } from "./secret-request.js";
+import { turboProject } from "../turbo.js";
+import { turboChannel, initError, channelError } from "./turbo-channel.js";
 import { hasRetentionWriter, logWriter } from "../computer-use/retention.js";
 /**
  * `toolroll internal chat-turn --spec <file>`: one Direct Chat turn with Claude, Codex, OpenRouter (Codex on the
@@ -16,7 +19,7 @@ import { hasRetentionWriter, logWriter } from "../computer-use/retention.js";
  */
 import { tempEnv } from "../temp-env.js";
 import { spawn, type ChildProcess } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { appendFileSync, realpathSync, mkdirSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { computerNetwork, type FenceGrants } from "../agent-fence.js";
 import { proxyEnv, startEgressProxy, type EgressProxy, type LoopbackMode } from "../egress.js";
@@ -44,6 +47,10 @@ const MAX_CLAUDE_OBSERVER_LINE_BYTES = 8 * 1024 * 1024;
 export type ChatTurnOptions = {
   /** Override the empty-background-list stdin grace (ms) in tests. */
   emptyGraceMs?: number;
+  clock?: () => Date;
+  signal?: AbortSignal;
+  /** Test-only process identity for a stand-in on hosts where the process table is unavailable. */
+  spawnedIdentity?: (pid: number) => ReturnType<typeof lookupProcessSpawn>;
   /** Override the max idle hold duration (ms) in tests. */
   idleMaxMs?: number;
   /** @internal Test seams for proving concurrent proxy/tools startup and refusal cleanup. */
@@ -93,6 +100,7 @@ export type ChatTurnSpec = {
   cwd: string;
   env: Record<string, string>;
   secretEnv: string[];
+  requestedName?: string;
   /** The turn's fence (fence.ts directChatCliFence), less its network; null: none of Toolroll's (`agy -p`, or an
    * unconfined agent an instance operator allowed where no OS fence exists). */
   fence: { fence: string[]; fenceGrants: FenceGrants } | null;
@@ -176,6 +184,18 @@ export async function runChatTurn(
   // A key handed for this turn moves from this process's environment to the agent's alone, after the fence check.
   const secrets: Record<string, string> = {};
   for (const name of spec.secretEnv) { const value = process.env[name]; delete process.env[name]; if (value !== undefined && value !== "") secrets[name] = value; }
+  const requested = secrets["TOOLROLL_TURN_VALUE"];
+  delete secrets["TOOLROLL_TURN_VALUE"];
+  if (requested !== undefined || spec.requestedName !== undefined) {
+    if (!requested || !spec.fence || typeof spec.requestedName !== "string" || !permittedSecret(spec.requestedName)
+      || (spec.provider !== "claude" && spec.provider !== "codex") || Object.hasOwn(spec.env, spec.requestedName)) {
+      out({ kind: "failed", message: "This chat can’t receive that variable. Nothing started." });
+      return 1;
+    }
+    secrets[spec.requestedName] = requested;
+    const emit = out, scrub = secretScrubber(requested);
+    out = line => emit(line["kind"] === "failed" ? { ...line, message: scrub(String(line["message"])) } : line);
+  }
   const turn = spec, name = NAMES[turn.provider];
   const storeOpenOpts = turn.disableCheckpointer === true ? { walCheckpoint: { disabled: true } } : undefined;
   let custodyMs = 0, proxyMs = 0, toolsMs = 0, parallelMs = 0, confineMs = 0, spawnMs = 0, gateMs = 0;
@@ -200,18 +220,36 @@ export async function runChatTurn(
   };
   // If the host died between spawning this wrapper and saving its pid, save it ourselves before starting anything.
   // Recovery keeps a reserved turn with no process identity occupied until this handoff is resolved.
+  let turbo = false;
   if (turn.tools !== null) {
     const tCustody = performance.now();
     const opened = openStoreNoMigrate(turn.databaseFile, storeOpenOpts);
     if (!opened.ok) { custodyMs = Math.round(performance.now() - tCustody); emitTiming("error"); out({ kind: "failed", message: "Toolroll couldn't open this turn's process record. Nothing was started." }); return 1; }
     try {
+      const owner = turn.tools;
+      const record = opened.store.handle.prepare(`SELECT t.pid, h.repo, h.clone_path FROM direct_chat_turn t JOIN direct_chat_custody c ON c.turn_id=t.id
+        JOIN direct_chat_thread h ON h.id=t.thread_id WHERE t.id=? AND h.id=? AND h.owner=? AND h.repo=? AND h.archived_at IS NULL AND c.settled_at IS NULL`);
+      const readRecord = () => record.get(owner.turnId, owner.threadId, owner.person, owner.repo);
+      const initial = readRecord();
+      const identity = initial?.["pid"] === null ? lookupProcessSpawn(defaultCustodyIO(), process.pid) : null;
+      // Resolve without holding the writer. Only the launch mode read inside the transaction decides if this is required.
+      const clonePath = initial?.["clone_path"];
+      let resolved: string | null = null;
+      if (turn.provider === "claude" && typeof clonePath === "string") {
+        try { resolved = realpathSync.native(clonePath); } catch { /* A folder that can't be resolved never matches, so the turn is refused below. */ }
+      }
       opened.store.transact(() => {
-        const row = opened.store.handle.prepare("SELECT t.pid FROM direct_chat_turn t JOIN direct_chat_custody c ON c.turn_id = t.id WHERE t.id = ? AND c.settled_at IS NULL").get(turn.tools!.turnId);
+        const row = readRecord();
         if (row === undefined) throw new Error("This turn's process record is no longer open. Nothing was started.");
+        turbo = turn.provider === "claude" && turboProject(opened.store, String(row["repo"])).enabled;
+        // The permission channel is fixed at launch. Keep its mode with this turn across host restarts.
+        if (turn.provider === "claude") opened.store.setServiceCursor("turbo-turn:" + owner.turnId, Number(turbo), opts?.clock?.() ?? new Date());
+        if (turbo) {
+          if (row["clone_path"] !== clonePath || resolved !== turn.cwd) throw Error(initError);
+        }
         if (row["pid"] === null) {
-          const identity = lookupProcessSpawn(defaultCustodyIO(), process.pid);
-          if (identity.startIdentity === null || identity.pgid !== identity.pid) throw new Error("Toolroll couldn't identify this turn's process. Nothing was started.");
-          opened.store.handle.prepare("UPDATE direct_chat_turn SET pid = ?, pgid = ?, start_identity = ? WHERE id = ? AND pid IS NULL").run(identity.pid, identity.pgid, identity.startIdentity, turn.tools!.turnId);
+          if (!identity || identity.startIdentity === null || identity.pgid !== identity.pid) throw new Error("Toolroll couldn't identify this turn's process. Nothing was started.");
+          opened.store.handle.prepare("UPDATE direct_chat_turn SET pid = ?, pgid = ?, start_identity = ? WHERE id = ? AND pid IS NULL").run(identity.pid, identity.pgid, identity.startIdentity, owner.turnId);
         }
       });
     } catch (error) { custodyMs = Math.round(performance.now() - tCustody); emitTiming("error"); out({ kind: "failed", message: error instanceof Error ? error.message : String(error) }); return 1; }
@@ -226,6 +264,7 @@ export async function runChatTurn(
   let stopHook: (() => void) | null = null;
   let stopKillTimer: ReturnType<typeof setTimeout> | null = null;
   const end = async (line: Line | null, code: number, provenGone = false): Promise<number> => {
+    opts?.signal?.removeEventListener("abort", onStop);
     process.off("SIGTERM", onStop);
     process.off("SIGINT", onStop);
     if (stopKillTimer !== null) { clearTimeout(stopKillTimer); stopKillTimer = null; }
@@ -258,6 +297,7 @@ export async function runChatTurn(
     stopKillTimer.unref();
   };
   process.on("SIGTERM", onStop);
+  opts?.signal?.addEventListener("abort", onStop, { once: true });
   process.on("SIGINT", onStop);
   if (turn.notice !== null) out({ kind: "notice", text: turn.notice });
   // Start the egress proxy and project-tools broker concurrently: neither depends on the other, and whichever succeeds
@@ -270,7 +310,9 @@ export async function runChatTurn(
     ? startProxyFn(turn.network.open ? { hosts: [], open: true } : { hosts: turn.network.hosts }).finally(() => { proxyMs = Math.round(performance.now() - tProxy); })
     : Promise.resolve(null);
   const tTools = performance.now();
-  const toolsPromise = prepareToolsFn(turn, turn.provider as DirectChatProvider, turn.fence !== null).finally(() => { toolsMs = Math.round(performance.now() - tTools); });
+  // A successful broker write ends the process group. Only the settled turn can be answered.
+  const park = !turbo && turn.fence && (turn.provider === "claude" || turn.provider === "codex") ? onStop : undefined;
+  const toolsPromise = prepareToolsFn(turn, turn.provider as DirectChatProvider, turn.fence !== null, park, turn.requestedName).finally(() => { toolsMs = Math.round(performance.now() - tTools); });
   const [proxySettled, toolsSettled] = await Promise.allSettled([proxyPromise, toolsPromise]);
   parallelMs = Math.round(performance.now() - tParallel);
   if (proxySettled.status === "fulfilled") proxy = proxySettled.value;
@@ -298,8 +340,13 @@ export async function runChatTurn(
   if (tools?.privateDir !== undefined) { try { writeFileSync(ownedPath, JSON.stringify({ ...turn.owned, tools: tools.privateDir }), { mode: 0o600 }); } catch {} }
   if (stopping) { emitTiming("refused"); return end(null, 0); }
   const useClaudeStdin = turn.provider === "claude";
-  const argv = directChatCapArgs(turn.provider, buildProviderCommand({ provider: turn.provider, modelId: turn.model, effort: turn.effort, prompt: turn.prompt, sessionId: turn.sessionId, fenced: turn.fence !== null, ...(useClaudeStdin ? { stdinPrompt: true } : {}), ...(tools === null ? {} : { toolArgv: tools.argv }) }), turn.capMicrousd);
+  const argv = directChatCapArgs(turn.provider, buildProviderCommand({ turbo, provider: turn.provider, modelId: turn.model, effort: turn.effort, prompt: turn.prompt, sessionId: turn.sessionId, fenced: turn.fence !== null, ...(useClaudeStdin ? { stdinPrompt: true } : {}), ...(tools === null ? {} : { toolArgv: tools.argv }) }), turn.capMicrousd);
   if (argv === null) { emitTiming("refused"); return end({ kind: "failed", message: `${name} can't hold the spending cap this chat needs, so nothing was started.` }, 1); }
+  if (requested) {
+    if (tools?.computerUse || turbo) return end({ kind: "failed", message: "The chat mode changed. Nothing started." }, 1);
+    if (turn.provider === "claude") argv.push("--no-session-persistence");
+    else argv.splice(turn.sessionId ? 3 : 1, 0, "--ephemeral");
+  }
   const env: Record<string, string> = withoutLeadTokenEnv({ ...turn.env, ...secrets, ...tools?.env, ...(turn.home === null ? {} : chatHomeEnv(turn.home.kind, turn.home.dir)) });
   if (tools?.computerUse && turn.provider !== "claude") {
     if (!turn.home || turn.home.kind !== turn.provider || !turn.temp) { emitTiming("refused"); return end({ kind: "failed", message: "The private chat folder is unavailable." }, 1); }
@@ -335,10 +382,12 @@ export async function runChatTurn(
   const started = await new Promise<{ code: number | null; error: string | null; pgid: number | null }>(done => {
     let spawned: ChildProcess;
     const tSpawn = performance.now();
-    try { spawned = spawn("/bin/sh", ["-c", 'IFS= read -r turn_gate || exit 125; [ "$turn_gate" = start ] || exit 125; exec "$@"', "toolroll-chat-gate", launch.file, ...launch.args], { cwd: turn.cwd, env: withoutLeadTokenEnv({ ...env, ...launch.env }), detached: true, stdio: ["pipe", "pipe", "pipe"] }); }
+    try { spawned = spawn("/bin/sh", ["-c", 'IFS= read -r turn_gate || exit 125; [ "$turn_gate" = start ] || exit 125; exec "$@"', "toolroll-chat-gate", launch.file, ...launch.args], { cwd: turn.cwd, env: withoutLeadTokenEnv({ ...env, ...launch.env, ...(turbo ? { CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: "1" } : {}) }), detached: true, stdio: ["pipe", "pipe", "pipe"] }); }
     catch (error) { spawnMs = Math.round(performance.now() - tSpawn); emitTiming("error"); done({ code: null, error: error instanceof Error ? error.message : String(error), pgid: null }); return; }
     spawnMs = Math.round(performance.now() - tSpawn);
     child = spawned;
+    let channel: ReturnType<typeof turboChannel> | undefined;
+    const writeFiltered = tools?.computerUse ? logWriter(turn.provider, line => { writeSync(1, line); }) : (chunk: Buffer) => { writeSync(1, chunk); };
     let stdinClosed = false;
     let pendingBgTasks = 0;
     let awaitingBgFollowUp = false;
@@ -354,7 +403,7 @@ export async function runChatTurn(
     };
     const scheduleEmptyGrace = () => {
       clearEmptyGrace();
-      if (stdinClosed || stopping) return;
+      if (stdinClosed || stopping || channel?.pending()) return;
       // guard: bound waiting for Claude to start a follow-up turn after background tasks empty
       emptyGraceTimer = setTimeout(() => { emptyGraceTimer = null; closeStdin(); }, emptyGraceMs);
       emptyGraceTimer.unref();
@@ -362,6 +411,7 @@ export async function runChatTurn(
     const resetIdleTimer = () => {
       if (!useClaudeStdin || stopping) return;
       clearIdleTimer();
+      if (channel?.pending()) { clearEmptyGrace(); return; }
       // guard: bound maximum idle time without output on an open Claude stream-json turn
       idleTimer = setTimeout(() => {
         idleTimer = null;
@@ -376,7 +426,9 @@ export async function runChatTurn(
       }, idleMaxMs);
       idleTimer.unref();
     };
-    stopHook = () => { clearIdleTimer(); closeStdin(); };
+    const closeChannel = () => { try { channel?.close(); } catch { identityError = channelError; } };
+    const fail = (message: string) => { identityError = message; onStop(); };
+    stopHook = () => { clearIdleTimer(); closeStdin(); closeChannel(); };
     let lineChunks: Buffer[] = [], lineBytes = 0, skipLine = false;
     const observeClaudeLine = (line: string) => {
       const trimmed = line.trim();
@@ -385,6 +437,11 @@ export async function runChatTurn(
       try { parsed = JSON.parse(trimmed); } catch { return; }
       if (!isRecord(parsed)) return;
       const type = typeof parsed["type"] === "string" ? parsed["type"] : "";
+      if (turbo) {
+        if (type.startsWith("control_")) { channel?.handle(parsed); return; }
+        if (!channel?.ready() && type === "result") { fail(initError); return; }
+        try { writeFiltered(Buffer.from(line + "\n")); } catch { fail(channelError); return; }
+      }
       if (type === "system" && parsed["subtype"] === "background_tasks_changed") {
         const tasks = Array.isArray(parsed["tasks"]) ? parsed["tasks"] : [];
         pendingBgTasks = tasks.length;
@@ -410,7 +467,7 @@ export async function runChatTurn(
         if (nl < 0) {
           if (!skipLine && start < chunk.length) {
             const tail = chunk.subarray(start);
-            if (lineBytes + tail.length > MAX_CLAUDE_OBSERVER_LINE_BYTES) { lineChunks = []; lineBytes = 0; skipLine = true; }
+            if (lineBytes + tail.length > MAX_CLAUDE_OBSERVER_LINE_BYTES) { lineChunks = []; lineBytes = 0; skipLine = true; if (turbo) fail(channelError); }
             else { lineChunks.push(Buffer.from(tail)); lineBytes += tail.length; }
           }
           return;
@@ -420,7 +477,7 @@ export async function runChatTurn(
           if (lineBytes + piece.length <= MAX_CLAUDE_OBSERVER_LINE_BYTES) {
             const line = lineChunks.length === 0 ? piece.toString("utf8") : Buffer.concat([...lineChunks, piece]).toString("utf8");
             observeClaudeLine(line);
-          }
+          } else if (turbo) fail(channelError);
         }
         lineChunks = []; lineBytes = 0; skipLine = false;
         start = nl + 1;
@@ -429,7 +486,14 @@ export async function runChatTurn(
     const onStdoutChunk = (chunk: Buffer) => {
       if (useClaudeStdin) { resetIdleTimer(); feedClaudeStdout(chunk); }
     };
-    if (tools?.computerUse) {
+    if (requested) {
+      const filtered = secretLog(requested, line => { writeSync(1, line); });
+      spawned.stdout?.on("data", (chunk: Buffer) => { onStdoutChunk(chunk); filtered(chunk); });
+      spawned.stderr?.on("data", () => { if (useClaudeStdin) resetIdleTimer(); });
+    } else if (turbo) {
+      spawned.stdout?.on("data", onStdoutChunk);
+      spawned.stderr?.on("data", (chunk: Buffer) => { resetIdleTimer(); if (!tools?.computerUse) { try { writeSync(2, chunk); } catch {} } });
+    } else if (tools?.computerUse) {
       const writeLog = logWriter(turn.provider, line => { writeSync(1, line); });
       spawned.stdout?.on("data", (chunk: Buffer) => { onStdoutChunk(chunk); writeLog(chunk); });
       spawned.stderr?.on("data", () => { if (useClaudeStdin) resetIdleTimer(); });
@@ -441,6 +505,8 @@ export async function runChatTurn(
     const finish = (error: string | null) => {
       if (finished) return;
       finished = true;
+      if (channel && !channel.ready() && !stopping) identityError = initError;
+      closeChannel();
       clearEmptyGrace();
       clearIdleTimer();
       stopHook = null;
@@ -463,7 +529,7 @@ export async function runChatTurn(
     const tGate = performance.now();
     try {
       if (spawned.pid === undefined || turn.tools === null) throw new Error("the agent has no process record");
-      const identity = lookupProcessSpawn(defaultCustodyIO(), spawned.pid);
+      const identity = opts?.spawnedIdentity?.(spawned.pid) ?? lookupProcessSpawn(defaultCustodyIO(), spawned.pid);
       if (identity.startIdentity === null || identity.pgid !== identity.pid) throw new Error("the agent's process couldn't be identified");
       const opened = openStoreNoMigrate(turn.databaseFile, storeOpenOpts);
       if (!opened.ok) throw new Error("the agent's process record couldn't be opened");
@@ -477,7 +543,15 @@ export async function runChatTurn(
       else if (useClaudeStdin) {
         emitTiming("started");
         resetIdleTimer();
-        spawned.stdin?.write(`start\n${encodeClaudeStreamPrompt(turn.prompt)}`);
+        if (turbo) {
+          const connection = openStoreNoMigrate(turn.databaseFile, storeOpenOpts);
+          if (!connection.ok) throw Error(initError);
+          channel = turboChannel(connection.store, turn.tools, turn.cwd, opts?.clock ?? (() => new Date()),
+            frame => { spawned.stdin?.write(JSON.stringify(frame) + "\n"); },
+            () => { spawned.stdin?.write(encodeClaudeStreamPrompt(turn.prompt)); }, resetIdleTimer, fail);
+          spawned.stdin?.write("start\n");
+          channel.start();
+        } else spawned.stdin?.write(`start\n${encodeClaudeStreamPrompt(turn.prompt)}`);
       } else {
         emitTiming("started");
         spawned.stdin?.end("start\n");
@@ -490,7 +564,8 @@ export async function runChatTurn(
       if (spawned.pid !== undefined) { try { process.kill(-spawned.pid, "SIGKILL"); } catch {} }
     }
   });
-  if (started.error !== null) return end({ kind: "failed", message: `Couldn't start ${name}: ${started.error}` }, 1);
+  const failed = started.error === null ? null : { kind: "failed" as const, message: `Couldn't start ${name}: ${started.error}` };
+  if (failed !== null && started.pgid === null) return end(failed, 1);
   // Keep resources and custody until the whole agent group is gone, even if its leader already closed its output.
   const io = defaultCustodyIO();
   const gone = () => {
@@ -500,6 +575,7 @@ export async function runChatTurn(
   if (!gone()) await new Promise<void>(done => {
     const timer = setInterval(() => { if (gone()) { clearInterval(timer); done(); } }, 50);
   });
+  if (failed !== null) return end(failed, 1);
   const provenGone = gone();
   // A person's stop ends the turn with no words of its own: the host settles it as stopped.
   return end(null, stopping ? 0 : (started.code ?? 1), provenGone);

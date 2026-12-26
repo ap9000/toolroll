@@ -4,6 +4,7 @@
  * it asks (Decide, Review, Unblock), each with its one action; then Running, Queued and Finished. The Board view is
  * the same index as columns. Filters and paging stay server-side (real addresses), so Back and bookmarks work; the
  * text filter narrows the rows already on the page. */
+import { FileOverlap } from "./file-overlap.js";
 import { useMemo, useState, type ReactNode } from "react";
 import type { BrowserLimits, BrowserTaskRow, BrowserTasksView } from "../../browser-workspace.js";
 import {
@@ -44,7 +45,7 @@ function TaskRow({ row }: { row: BrowserTaskRow }) {
   const action = row.action !== null ? <KLinkButton sm label={row.action.label} href={row.action.href} data-primary-action="" />
     : restore !== null ? <RestoreAct tidy={restore} /> : undefined;
   return <KRow href={row.href} chip={<KChip word={row.word.word} tone={row.word.tone} />} title={row.title}
-    desc={row.detail ?? row.problem ?? ""} meta={<Meta row={row} />} wait={row.ask !== null} {...(action === undefined ? {} : { action })} />;
+    message={row.fileOverlap && <FileOverlap line={row.fileOverlap} />} desc={row.detail ?? row.problem ?? ""} meta={<Meta row={row} />} wait={row.ask !== null} {...(action === undefined ? {} : { action })} />;
 }
 
 /** Where a row sits below the Needs-you groups: running, queued, finished or stopped (by its status rank). */
@@ -76,7 +77,7 @@ export function TaskBoard({ view, match }: { view: BrowserTasksView; match: (row
       items={columns.map(one => ({ key: one.key, label: one.label, count: <KCount n={one.count} ink={one.key === "needs"} /> }))} /></div>
     <KBoard label="Tasks by status">{columns.map(one => <KBoardCol key={one.key} label={one.label} count={<KCount n={one.count} ink={one.key === "needs"} />}
       needs={one.key === "needs"} on={column === one.key} empty={one.empty}>
-      {one.rows.filter(match).map(row => <KCard key={row.id} href={row.href} title={row.title} meta={<><KChip word={row.word.word} tone={row.word.tone} /><Meta row={row} /></>} />)}
+      {one.rows.filter(match).map(row => <KCard key={row.id} href={row.href} title={row.title} meta={<><KChip word={row.word.word} tone={row.word.tone} /><Meta row={row} /><FileOverlap line={row.fileOverlap} /></>} />)}
       {/* A column shows its first cards; its count covers them all, and the list holds the rest. */}
       {one.count > one.rows.length && <p className="k-col-e" data-column-more={one.key}><a className="k-link" href={one.href}>View all {one.count}</a></p>}
     </KBoardCol>)}</KBoard>

@@ -197,6 +197,9 @@ export async function sweepRetention(store: Store, evidenceRoot: string, now: Da
   store.setServiceCursor(SWEEP_CURSOR, now.getTime(), now);
   // Progress updates and undeliverable legacy receipts go on a fixed rule, whatever the chosen periods.
   const lifecycle = sweepNotificationLifecycle(store, now);
+  store.handle.prepare(`DELETE FROM turbo_step WHERE id IN (SELECT id FROM turbo_step
+    WHERE state<>'pending' AND created_at<? ORDER BY created_at LIMIT ?)`)
+    .run(new Date(now.getTime() - 90 * 86400_000).toISOString(), RETENTION_BATCH);
   // Stale agent-reported harness problems auto-resolve once their run ends + retention window.
   try { expireStaleHarnessProblems(store, now); } catch { /* advisory cleanup never blocks retention */ }
   // A family held over (too large for one sweep) is reported in the ledger too.

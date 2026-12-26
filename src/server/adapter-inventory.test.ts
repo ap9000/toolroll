@@ -59,7 +59,7 @@ test("every route row is marked for the local owner; an allow names one of its a
     // Direct Chat (server-backed local-clone agent chats, loopback + solo only; src/server/direct-chat.ts re-checks each act).
     "direct-chat.apply-main=direct-chat-manage", "direct-chat.attach=direct-chat-send", "direct-chat.delete=direct-chat-manage",
     "direct-chat.model=direct-chat-manage", "direct-chat.page-reply=direct-chat-send", "direct-chat.page-ship-review=read", "direct-chat.page-ship=direct-chat-ship", "direct-chat.repair=direct-chat-manage", "direct-chat.send=direct-chat-send", "direct-chat.ship-cancel=direct-chat-manage",
-    "direct-chat.ship-preview=read", "direct-chat.ship=direct-chat-ship", "direct-chat.start=direct-chat-start", "direct-chat.stop=direct-chat-stop",
+    "direct-chat.ship-preview=read", "direct-chat.ship=direct-chat-ship", "direct-chat.start=direct-chat-start", "direct-chat.step=direct-chat-send", "direct-chat.stop=direct-chat-stop", "direct-chat.turbo=direct-chat-send",
     // The Agents screen (terminal workbench): looking for agents again, an agent's own sign-in or install in a pane, and
     // the installation's models on a solo install (model-choices.ts re-checks `change-models` and solo).
     "engine.agents-attest=check-agent",
@@ -109,6 +109,7 @@ test("every route row is marked for the local owner; an allow names one of its a
     "settings.project-live-view=project-live-view",
     "settings.project-network=project-network",
     "settings.project-sandbox=project-sandbox",
+    "settings.project-turbo=project-turbo",
     // Global skill library (v186): solo owner manages library skills, GitHub bundles, opt-outs and local sync without a password.
     "settings.skills-library=skill-library",
     // Settings → General: task sizing on or off (the handler re-checks `task-sizing-switch` in its write).

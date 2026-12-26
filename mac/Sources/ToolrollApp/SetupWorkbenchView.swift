@@ -198,6 +198,18 @@ struct AgentsSection: View {
             ForEach(store.modelsRead.roles.filter(\.isPrimaryRole)) { role in
                 roleMenu(role)
             }
+            if store.modelsRead.canChange, let offer = store.modelsRead.reviewSuggestion {
+                let digest = store.modelsRead.digest
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(offer.words).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button(offer.action) { Task { await store.respondToReviewSuggestion(offer, digest: digest, dismiss: false) } }
+                        Button("Dismiss") { Task { await store.respondToReviewSuggestion(offer, digest: digest, dismiss: true) } }
+                            .buttonStyle(.link)
+                    }
+                }
+                .disabled(store.busyLabel != nil || store.modelPasswordPrompt != nil)
+            }
             let overrides = store.modelsRead.roles.filter { !$0.isPrimaryRole }
             if !overrides.isEmpty {
                 DisclosureGroup("Model overrides", isExpanded: $showingOverrides) {

@@ -479,9 +479,12 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## Mac agent marks — MIT
+## Mac, iOS and web agent marks
 
-The Mac app embeds vector paths in `ProviderBrandKit.swift`.
+The web paths in `src/browser/components/provider-paths.ts` come from the iOS
+`ToolrollCompanion/Assets.xcassets/Agent-*.imageset` SVGs. These share the Mac
+app’s `ProviderBrandKit.swift` artwork, including the original Claude, OpenAI
+(Codex) and Gemini marks. The additional marks come from two MIT sources.
 
 - [Lobe Icons](https://github.com/lobehub/lobe-icons/tree/master/src), from each mark’s
   `components/Mono.tsx` — Amp, Antigravity, Cline, Cursor, GitHub Copilot, Goose,

@@ -44,7 +44,7 @@ export function telegramProgressCard(store: Store, run: Run, taskId: string, pro
   const accessBlocked = run.reason === "retryable-infra" && /^could not re-read (?:the branch|HEAD) in /i.test(run.handoff ?? "");
   // The one shared status: the same headline, sentence and rows as the console.
   let facts: TaskStatusFacts;
-  if (assignment !== null && assignment.state !== "working" && assignment.state !== "checking") {
+  if (assignment !== null && assignment.state !== "working") {
     facts = assignmentStatusFacts(assignment, pullRequest === undefined ? {} : { pullRequest });
   } else if (built) {
     // A saved result is Ready even in the moment before its worker lets go of
@@ -68,7 +68,7 @@ export function telegramProgressCard(store: Store, run: Run, taskId: string, pro
   } else if (operatorHold) {
     facts = { stage: "stopped", reason: `On hold: ${phoneText(operatorHold.reason, 150)}` };
   } else if (run.outcome === null) {
-    facts = { stage: run.phase !== null && run.phase !== "agent-running" ? "checking" : run.role === "planner" ? "planning" : "building",
+    facts = { stage: run.phase === "verifying-proof" ? "checking" : run.role === "reviewer" ? "reviewing" : run.role === "planner" ? "planning" : "building",
       ...(machineChecked(store, taskId) ? { machine: true } : {}) };
   } else if (run.outcome === "parked") {
     facts = { stage: "needs-you", need: "answer" };
@@ -87,7 +87,7 @@ export function telegramProgressCard(store: Store, run: Run, taskId: string, pro
   }
   const status = taskStatusOf(facts);
   const checkProgress = store.checkProgress(run.id);
-  const progress = status.headline === "Building" && checkProgress !== null ? [`● ${checkProgress.line}`] : [];
+  const progress = (status.headline === "Building" || status.headline === "Checking") && checkProgress !== null ? [`● ${checkProgress.line}`] : [];
   // A short human title: never "— revision" or an id (chat-voice.ts).
   const title = chatTitle(store, taskId);
   const heading = `${headlineEmoji(status.headline)} ${status.headline}`;

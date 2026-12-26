@@ -1,3 +1,4 @@
+import { clearPageDrafts } from "./canvas/page-drafts.js";
 /**
  * One live stream per page (GET /live). Every part of the page that follows
  * something joins its room here — the workspace, a task, a flow, the chat's
@@ -153,6 +154,7 @@ export class LiveHub {
   private setConnection(next: LiveConnectionState): void {
     if (this.connection === next) return;
     this.connection = next;
+    if (next === "signed-out") clearPageDrafts();
     if (next === "idle") delete document.documentElement.dataset["liveState"];
     else document.documentElement.dataset["liveState"] = next;
     for (const listener of [...this.stateListeners]) listener();
@@ -213,6 +215,7 @@ export class LiveHub {
     // once into a request that can't sign in; try once more in a while, as after an error answer.
     source.addEventListener("ended", () => {
       if (this.source !== source) return;
+      clearPageDrafts();
       this.unsettle();
       this.reconnecting = true;
       this.cursors.clear();

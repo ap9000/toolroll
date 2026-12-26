@@ -29,7 +29,7 @@ const COOKIE_ONLY_POSTS = [
   'agents.seen', 'agents.watch',
   // The shared browser: a person's own session only (its frames are the human view; takeover and fill act as the person).
   'api.browser.open', 'api.browser.takeover', 'api.browser.fill', 'api.browser.close',
-  'engine.canvas.capture',
+  'engine.canvas.capture', 'engine.workflow',
   'engine.browser.open', 'engine.browser.takeover', 'engine.browser.fill', 'engine.browser.close',
   // A Flexible thread's owner answering its agent's request, and starting a thread (refused while Flexible is off).
   'agents.live.thread.answer', 'agents.live.thread.start', 'agents.live.thread.turn', 'agents.live.thread.stop', 'agents.live.thread.end', 'agents.live.thread.ship', 'agents.live.thread.ship-cancel', 'agents.live.thread.ship-send-back', 'agents.live.thread.save',
@@ -62,7 +62,7 @@ const COOKIE_ONLY_POSTS = [
   // Flexible projects: an approver's project switch, from a browser (turning on proves a typed password in the handler).
   'settings.project-flexible',
   // Lead plan approval: an approver's project switch, from a browser (off is one click; on checks a fresh credential).
-  'settings.project-lead-plans',
+  'settings.project-lead-plans', 'settings.project-turbo',
   // Quiet page visits (docs/plans/get-side-effects.md): asking this computer's agent CLIs again, listing GitHub
   // repositories, from the person's own page.
   'lead.check', 'projects.github-list',
@@ -89,7 +89,7 @@ const COOKIE_ONLY_POSTS = [
   // Start release & console release passkey / phone-push handoff (plan-v2 §Slice B #4, Codex finding 8): approver cookie session only, never a token.
   'release.start', 'task.release.passkey-challenge', 'task.release.push-phone',
   // Direct Chat: local-clone direct agent chats, loopback + cookie session only, never a token.
-  'direct-chat.start', 'direct-chat.send', 'direct-chat.stop', 'direct-chat.model', 'direct-chat.delete',
+  'direct-chat.step', 'direct-chat.turbo', 'direct-chat.start', 'direct-chat.send', 'direct-chat.stop', 'direct-chat.model', 'direct-chat.delete',
   'direct-chat.attach', 'direct-chat.apply-main', 'direct-chat.repair', 'direct-chat.ship-preview', 'direct-chat.ship', 'direct-chat.ship-cancel',
   'api.direct-chats.handoff', 'engine.direct-chats.handoff', 'api.direct-chats.rewind', 'engine.direct-chats.rewind', 'api.direct-chats.fork', 'engine.direct-chats.fork',
   // The Direct Chat pages' Ship (everyday-8 #6): its review and its yes, from this computer's browser only.

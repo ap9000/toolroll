@@ -34,6 +34,7 @@ export const CHAT_CONTROLS = {
   tools: { label: "Manage tools", href: "/settings/tools" },
   knowledge: { label: "Edit project knowledge", href: "/settings/knowledge" },
   learning: { label: "Review learning history", href: "/settings/learning" },
+  turbo: { label: "Review Turbo mode", href: "/settings/project#turbo" },
   mode: { label: "Review automatic approvals", href: "/mode" },
   // Settings → Approvals and safety: Finish green results automatically (auto-finish.ts), changed there by an approver.
   computerUse: { label: "Review computer use", href: "/settings/approval#computer-use" },
@@ -54,6 +55,7 @@ export function chatResultHref(task: string, run: number, tab: ChatResultTab = "
 }
 export function chatControlHref(control: ChatControl, task: string, run?: unknown, project?: unknown): string {
   const entry = CHAT_CONTROLS[control];
+  if (control === "turbo" && typeof project === "string" && project) return "/settings/project?repo=" + encodeURIComponent(project) + "#turbo";
   if (control === "computerUse" && typeof project === "string" && project) return "/settings/approval?repo=" + encodeURIComponent(project) + "#computer-use";
   if (control === "skills" || control === "tools") return CHAT_CONTROLS[control].href + (typeof project === "string" && project ? "?repo=" + encodeURIComponent(project) : "");
   if ("href" in entry) return entry.href;

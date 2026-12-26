@@ -47,7 +47,14 @@ async function runIn(argv: string[], options: { interrupt?: boolean; env?: Recor
   for (const stream of [child.stdout, child.stderr]) stream.on("data", chunk => { output += String(chunk); });
   const ended = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(done => child.on("exit", (code, signal) => done({ code, signal })));
   if (options.interrupt) {
-    await until(() => existsSync(reportFile), 60_000);
+    // Both fixtures create the file before writing the JSON. Interrupt only once it can be read.
+    await until(() => {
+      try { JSON.parse(readFileSync(reportFile, "utf8")); return true; }
+      catch (error) {
+        if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === "ENOENT") return false;
+        throw error;
+      }
+    }, 60_000);
     child.kill("SIGINT");
   }
   return { ...await ended, output };

@@ -85,6 +85,7 @@ describe("the machine envelope", () => {
       "chat-approval": ["show", "--json"],
       ready: ["--json"],
       task: ["list", "--json"],
+      read: ["--json"], wait: ["--json"],
       // A person's own threads: listed, or refused for want of a person's proof; one envelope either way.
       thread: ["list", "--json"],
       ledger: ["verify", "--json"],

@@ -34,7 +34,11 @@ function sha256Of(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
+// The offline deploy build pins Cargo and requires the engine. npm prepends its own bin folders to PATH.
+const deployToolchain = process.env.TOOLROLL_DEPLOY_TOOLCHAIN;
+const cargo = deployToolchain ? join(deployToolchain, "bin", "cargo") : "cargo";
 function cargoEnv(extra = {}) {
+  if (deployToolchain) return { ...process.env, PATH: `${dirname(cargo)}:${process.env.PATH}`, ...extra };
   const pathParts = [
     "/opt/homebrew/opt/rustup/bin",
     join(homedir(), ".cargo", "bin"),
@@ -44,7 +48,7 @@ function cargoEnv(extra = {}) {
 }
 
 function hasCargo() {
-  const probe = spawnSync("cargo", ["--version"], { encoding: "utf8", env: cargoEnv(), timeout: 10_000 });
+  const probe = spawnSync(cargo, ["--version"], { encoding: "utf8", env: cargoEnv(), timeout: 10_000 });
   return probe.status === 0;
 }
 
@@ -235,7 +239,7 @@ function bundleHost({ dir, profile }) {
   }
   const expected = expectedContract();
   const cargoArgs = ["build", "--locked", "-p", ENGINE_BINARY, "--profile", profile];
-  execFileSync("cargo", cargoArgs, { cwd: tui, stdio: "inherit", env: cargoEnv() });
+  execFileSync(cargo, cargoArgs, { cwd: tui, stdio: "inherit", env: cargoEnv() });
   const targetDir = process.env.CARGO_TARGET_DIR ? resolve(process.env.CARGO_TARGET_DIR) : join(tui, "target");
   const built = join(targetDir, profile, ENGINE_BINARY);
   const outPath = bundledEngine(dir, host);
@@ -303,11 +307,12 @@ export function verifyHostEngine({ dir, packageRoot = root }) {
 /** Ensure dist/engine/<host>/toolroll-engine is present and up-to-date without disturbing adopted release binaries. */
 function ensureHostEngine({ profile, requireCargo }) {
   const host = hostPlatform();
-  if (!Object.hasOwn(PLATFORMS, host)) return 0;
+  if (!Object.hasOwn(PLATFORMS, host)) return deployToolchain ? 1 : 0;
   const expected = expectedContract();
   const targetPath = bundledEngine(join(root, "dist", "engine"), host);
   const trustCachedMtime = process.env.TOOLROLL_ENGINE_CACHE_HIT === "true";
-  if (existsSync(targetPath)) {
+  // The deploy check builds this checkout with the pinned compiler, even after a previous attempt.
+  if (!deployToolchain && existsSync(targetPath)) {
     try {
       const st = lstatSync(targetPath);
       if (st.isFile() && !st.isSymbolicLink()) {
@@ -330,7 +335,7 @@ function ensureHostEngine({ profile, requireCargo }) {
   }
   if (!hasCargo()) {
     const msg = `engine-build: cargo not found and ${targetPath} is absent/stale`;
-    if (requireCargo) { console.error(`REFUSED: ${msg}`); return 1; }
+    if (requireCargo || deployToolchain) { console.error(`REFUSED: ${msg}`); return 1; }
     console.log(`${msg}; skipping host engine build`);
     return 0;
   }

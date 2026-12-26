@@ -1561,7 +1561,6 @@ function backfillOneBatch(store: Store, now: Date, afterRun: number, batchSize: 
       const revision = runRow?.headRevision ?? runRow?.baseRevision ?? null;
       const approvalRules = repo === "" ? null : store.approvalRules(repo);
       const followUpRow = store.handle.prepare("SELECT outcome FROM action_ledger WHERE run_id = ? AND action = 'review-follow-up' ORDER BY id LIMIT 1").get(runId);
-      const followUpTask = followUpRow === undefined ? null : String(followUpRow["outcome"]);
       // Preserve pass identity: `build_review.findings_json` carries the latest reviewed pass (including `final`).
       const isFinal = reviewPassesOf(store, runId).some(pass => pass.passKind === "final" && pass.state === "reviewed");
       // One historical occurrence = one finding: never reuse the same finding across two indexes in one review pass.
@@ -1575,6 +1574,8 @@ function backfillOneBatch(store: Store, now: Date, afterRun: number, batchSize: 
         const key = isFinal ? `build-review:${runId}:final:${index}` : `build-review:${runId}:${index}`;
         const fullKey = `build-review:${runId}:full:${index}`;
         const tier: FindingTier = isHigh ? "blocker" : "follow-up";
+        // A filed task only covers MEDIUM findings. Preserve any older explicit links.
+        const followUpTask = one.severity === "MEDIUM" && followUpRow ? String(followUpRow["outcome"]) : null;
         const summary = cleanFindingText(one.scenario, FINDING_TEXT_LIMIT) || "Review finding";
         const file = typeof one.file === "string" ? cleanFindingText(one.file, 300) || null : null;
         const line = typeof one.line === "number" && Number.isInteger(one.line) && one.line >= 1 ? one.line : null;

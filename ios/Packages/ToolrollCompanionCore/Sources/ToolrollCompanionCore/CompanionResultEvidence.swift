@@ -1,4 +1,5 @@
 import CryptoKit
+import struct ToolrollShared.ResultCheckRow
 import Foundation
 
 /// What a result's review shows besides its changes (`work.result.v1`, src/companion/reads.ts `task.result`): the proof
@@ -15,6 +16,11 @@ public struct TaskResultEvidence: Codable, Equatable, Sendable {
     public let run: Int?
     public let screenshots: [ResultScreenshot]
     public let checks: ResultCheckOutput?
+    public private(set) var revision: String?
+    public private(set) var proof: [ResultCheckRow]?
+    public private(set) var outputArtifact: Int?
+    public private(set) var otherOutputs: [String: ResultCheckOutput]?
+    public private(set) var unavailableScreens: Int?
 
     public init(version: Int, task: String, run: Int?, screenshots: [ResultScreenshot], checks: ResultCheckOutput?) {
         self.version = version
@@ -29,8 +35,9 @@ public struct TaskResultEvidence: Codable, Equatable, Sendable {
         return HomeDecision.leadScreenshot(screenshots, caption: \.caption)
     }
 
-    /// Nothing to show: no screenshots and no saved check.
-    public var isEmpty: Bool { screenshots.isEmpty && checks == nil }
+    public var isEmpty: Bool {
+        screenshots.isEmpty && checks == nil && (proof?.isEmpty ?? true) && (unavailableScreens ?? 0) == 0
+    }
 }
 
 /// When the phone reads a result's evidence again, and how its check shows next to the review's own "checks passed" line.

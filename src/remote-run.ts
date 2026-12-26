@@ -7,6 +7,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 /** A principal re-proved against the store for one remote run. */
 export type RemoteRun = {
   readonly account: string;
+  /** Recheck the exact credential and project limits at every observation, including after a wait. */
+  readonly reader?: () => import("./observe-cli.js").Reader | null;
   readonly scope: "read" | "act";
   readonly tokenName: string;
   readonly source: "api" | "mcp";

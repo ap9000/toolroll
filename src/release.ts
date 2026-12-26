@@ -17,8 +17,7 @@
  * final JSON names; an interrupted one is recovered from its saved stage (--phase recover) before anything else. link
  * points both CLI names at that runtime's bin.js, putting them back if either doesn't answer, and goes on only when
  * the console, worker and both names run the gated commit. ci waits for every
- * reported pull-request check on that same commit to pass, with every required check present: pending, missing,
- * skipped or failed never merges. merge
+ * reported pull-request check on that same commit to pass or have an allowed skip. Every required check must pass. merge
  * squash-merges with the head pinned to the gated commit, tree proves main's new commit has exactly the gated tree,
  * and only then tag pushes the version tag, whose macOS matrix must pass before npm publication (publish.yml). publish
  * waits for npm, the GitHub release and the macOS checks; homebrew updates the tap's formula and merges it (after its checks, when the tap runs any).
@@ -33,6 +32,7 @@
  * GitHub, npm or a running Toolroll.
  */
 
+import { cleanTerminalLine } from "./terminal-text.js";
 import { isNewer } from "./releases.js";
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -42,7 +42,7 @@ import { RELEASE_CI_RUNNING_WORDS as CI_RUNNING_WORDS } from "./release-ci-hold.
 import { transientFailure } from "./release-net.js";
 import { CheckoutBusy } from "./git-views.js";
 import { NotYetPublished, type HealBudget, type StopReason, type WaitLimit } from "./release-stops.js";
-import { changelogHas, harnessChanges, mainJournalFile, mainResumeCommand, releaseBranchFor, sameRelease, VERSION_PATTERN, type MainProof, type MainPull } from "./release-main.js";
+import { changelogHas, harnessChanges, mainJournalFile, mainResumeCommand, releaseBranchFor, sameRelease, usedReleaseBranch, VERSION_PATTERN, type MainProof, type MainPull } from "./release-main.js";
 
 /** The pull-request checks a release waits for, by exact job name (docs/plans/test-matrix.md). Every one must have
  * concluded `success` — executed, never skipped — on the gated commit; src/ci-workflow.test.ts holds the workflows to
@@ -81,18 +81,29 @@ export const REQUIRED_PR_CHECKS_WORKFLOW: Readonly<Record<typeof REQUIRED_PR_CHE
   "journeys · flows (scripted)": ".github/workflows/journeys.yml",
   "journeys · roadmap (scripted)": ".github/workflows/journeys.yml",
 };
-/**
- * The checks GitHub's nightly tracks as lanes (nightly-github.ts): every required pull-request check, plus Node 22 (the
- * engines floor), which runs nightly only (release-candidate.yml called by nightly.yml, Alex 2026-12-07) and so is no
- * pull-request requirement, but whose nightly failure still holds the next release like any lane's.
- */
+/** GitHub keeps the literal matrix name when the job is skipped before expansion. */
+export const RELEASE_FILE_SKIPS: readonly string[] = Object.freeze([
+  "engine · darwin-arm64",
+  "node ${{ matrix.node }} · macos shard ${{ matrix.shard }}/5",
+  "node ${{ matrix.node }} · macos shard ${{ matrix.shard }}/${{ matrix.total }}",
+]);
+const MAC_JOIN = "node 24 · macos-latest";
+const CI_WORKFLOW = ".github/workflows/ci.yml";
+const IOS_APP_BUILD = "App build (Simulator, unsigned)";
+
+export type ReleaseFilesProof = { only: true; pr: number; base: string; head: string } | { only: false; why: string };
 /** The workflow whose jobs run nightly only and skip on every pull request (Node 22, the engines floor). */
 export const NIGHTLY_ONLY_WORKFLOW = ".github/workflows/release-candidate.yml";
+/**
+ * The nightly tracks required CI checks, Node 22 and the release rehearsal. A nightly-only
+ * failure holds releases without adding a required pull-request check.
+ */
 export const NIGHTLY_LANE_CHECKS: Readonly<Record<string, string>> = {
   // The nightly runs ci.yml whole, not the journeys (the release check runs those on a Mac).
   ...Object.fromEntries(Object.entries(REQUIRED_PR_CHECKS_WORKFLOW).filter(([, file]) => file === ".github/workflows/ci.yml")),
   "node 22 · ubuntu-latest": ".github/workflows/release-candidate.yml",
   "node 22 · macos-latest": ".github/workflows/release-candidate.yml",
+  "nightly · release rehearsal": ".github/workflows/nightly.yml",
 };
 /**
  * The pull-request checks main's GitHub protection is not yet required to name (eval-harness review 2, finding 1).
@@ -199,10 +210,13 @@ export type CheckRun = { name: string; status: string; conclusion: string | null
  */
 export const INFRA_RERUNS_PER_INCIDENT = 1;
 export const INFRA_RERUNS_PER_CANDIDATE = 2;
-/** One failed attempt that a later attempt of the same job passed. */
+/** An earlier failed attempt, even if the latest run dropped that job. */
 export type CheckFailure = { id: number; name: string; conclusion: string | null };
 
 export type PullRequest = { number: number; state: "open" | "closed" | "merged"; head: string; base: string; mergeCommit: string | null };
+/** The task id was taken between the gate read and task add. This is a refusal, not a lost answer. */
+export class GateTaskOccupied extends Error {}
+
 /** The release task as Toolroll records it (`task show --json`). */
 export type GateState = {
   exists: boolean;
@@ -276,6 +290,8 @@ type ReleaseAuthorityAdapter = {
    * the authority could not be stopped (a stale epoch, a merge already reserved): the coordinator fails closed. */
   needsApproval(authority: number, reason: string, epoch: number): Promise<boolean>;
   operations(authority: number): Promise<OperationView[]>;
+  /** The latest finished release check still awaits settlement and has no recorded failure. */
+  settling?(taskId: string, digest: string, shownRun: number | null): Promise<boolean>;
   /** After a failed release check (check-failure.ts): the plane classifies it from its own records and, only for
    * confirmed infrastructure within its limits, runs the check again on the same candidate under the same approval.
    * Absent on an older plane: a failed check stops as before. */
@@ -312,7 +328,7 @@ type ReleaseReadyAdapter = {
   /** The approval step was entered (a fresh filing or a resumed one): one notification per task and scope digest. */
   asked(taskId: string): Promise<void>;
   /** The pull request's required checks on the candidate, as this coordinator just read them. */
-  ci(input: { taskId: string; candidate: string; state: "passed" | "running" | "failed"; failed: readonly string[]; runs: readonly CheckRun[] }): Promise<void>;
+  ci(input: { taskId: string; candidate: string; history?: string; state: "passed" | "running" | "failed"; failed: readonly string[]; runs: readonly CheckRun[] }): Promise<void>;
   /** A person's release stopped: one attention notification per task, step and reason. */
   stopped(input: { taskId: string; step: string; reason: string; message: string }): Promise<void>;
   /** Main's merge commit was proved to hold the approved tree: the plane checks it again and keeps the release's record. */
@@ -375,7 +391,9 @@ export type ReleaseAdapters = {
     installed(): Promise<Installed>;
     /** The exact commit recorded in the deployment's runtime/package.json. */
     runtimeCommit(runtime: string): Promise<string | null>;
-    gate(taskId: string): Promise<GateState>;
+    /** `bin`: the build that reads it. After the deploy that is the deployed one: this build may no longer open the
+     * database its first start upgraded. */
+    gate(taskId: string, bin?: string): Promise<GateState>;
     fileGate(input: { taskId: string; title: string; checkout: string; candidate: string; goal: string; acceptance: string;
       /** Release terms to file with the scope (task scope --release): the version, pull request and branch. */
       release?: { version: string; pr: number; branch: string; noCarry: boolean;
@@ -402,6 +420,8 @@ export type ReleaseAdapters = {
     pullRequest(repo: string, branch: string): Promise<PullRequest | null>;
     /** `tag`: a release tag's push binds its workflow file too (only that exact tag's push). */
     checks(repo: string, sha: string, options?: { tag?: string }): Promise<CheckRun[]>;
+    /** Prove the version change and the Mac check on the merge base. After a squash, use its parent. */
+    releaseFiles?(repo: string, pr: number, head: string, merge: string | null): Promise<ReleaseFilesProof>;
     /** Whether GitHub's check history of this commit can be read whole (fewer check suites than the check-runs
      * endpoint's ceiling). Absent or false: an automatic release fails closed; a person's is unaffected. */
     complete?(repo: string, sha: string): Promise<boolean>;
@@ -443,8 +463,7 @@ export type ReleaseAdapters = {
 
 /** GitHub, as a release from main reads it: every answer is GitHub's own, never a checkout's refs. */
 export type MainAdapter = {
-  /** The newest pull request from `release-<version>` into main in this repository: merged (its squash commit), still
-   * open, or none. */
+  /** The sole pull request into main, or whether this version's branch is unused or already taken. */
   pull(repo: string, version: string): Promise<MainPull>;
   /** publish.yml's proof (scripts/release-proof.mjs proveRelease), read through the plane's own gh. */
   prove(repo: string, sha: string): Promise<({ ok: true } & MainProof) | { ok: false; why: string }>;
@@ -493,7 +512,7 @@ export type ReleaseJournal = {
   operations?: { deploy?: string; merge?: string };
   /** A pull request check failed after the deploy: nothing continues until a person approves again (--new). */
   needsApproval?: boolean;
-  /** This journal's task was picked fresh after a CI failure after the deploy: an id that never existed, never another. */
+  /** This journal picked an unused task id for a fresh approval. */
   freshTask?: boolean;
   /** The automatic road (auto-approve-green.md): `checking` once the plane sealed `auto-check`, `approved` once it sealed
    * `auto-green`, `refused` (and why) when it wouldn't — then a person approves, as before. */
@@ -512,7 +531,9 @@ export type ReleaseJournal = {
   /** `--full`: the full release check on this Mac instead of the deploy check. */
   full?: boolean;
   /** GitHub's record of the release commit this journal is bound to: every proof must name the same. */
-  main?: { head: string; branch: string; previousTag: string | null; harness: string[] | null; after: string[] };
+  main?: { head: string; branch: string; previousTag: string | null; harness: string[] | null; after: string[];
+    /** Earlier failures on the tested PR head, separate from a branch release's post-deploy CI. */
+    failures?: CheckFailure[]; complete?: boolean; history?: string };
   /** When each step was about to change something outside this machine: what a resume must look for before acting. */
   intents: Partial<Record<ReleaseStep, string>>;
   stopped: { step: ReleaseStep; reason: string; message: string; at: string;
@@ -660,16 +681,22 @@ export function tagChecksVerdict(runs: readonly CheckRun[]): ReturnType<typeof c
 export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapters): Promise<ReleaseOutcome> {
   const fromMain = options.version !== undefined;
   const file = fromMain ? mainJournalFile(options.stateDir, options.version!) : journalFile(options.stateDir, options.branch);
-  const resume = fromMain ? mainResumeCommand(options.version!, options.checkout) : resumeCommand(options.branch, options.checkout);
+  let resume = fromMain ? mainResumeCommand(options.version!, options.checkout) : resumeCommand(options.branch, options.checkout);
   const limits = { ...RELEASE_LIMITS, ...options.limits };
   const pollMs = options.pollMs ?? POLL_MS;
   const say = adapters.say;
+  let reportedIosHead: string | undefined;
+  const noteIosBuild = (head: string) => {
+    if (reportedIosHead === head) return;
+    say("  GitHub skipped the iPhone build. npm run check:push was meant to build it on this Mac before the push.");
+    reportedIosHead = head;
+  };
   let journal: ReleaseJournal | null = null;
   let step: ReleaseStep | "preflight" = "preflight";
   let freshApproval = false;
   let supersededTask: string | null = null;
-  /** The commit whose check stopped the release being set aside. The stop tells a person to approve it again with --new. */
-  let stoppedCheck: string | null = null;
+  /** A new journal for this same commit needs an unused id. The earlier filing intent belongs to its own journal. */
+  let freshTaskFor: string | null = null;
 
   const save = () => { journal!.updatedAt = adapters.now().toISOString(); writeJournal(file, journal!); };
   let markSeq = 0;
@@ -697,15 +724,16 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
    * Toolroll's own git still holding the checkout (git-views.ts CheckoutBusy: a check's build, say): the release waits
    * for it, it is never told to anyone as a config problem. `atLimit`: what to stop with instead of a plain timeout when
    * the limit runs out (a check that failed and nobody fixed, say). */
-  const waitFor = async <T>(at: WaitingStep, what: string, probe: () => Promise<T | null>, atLimit?: () => Stop | null): Promise<T> => {
+  const waitFor = async <T>(at: WaitingStep, what: string, probe: (wakeBy: (time: number) => void) => Promise<T | null>, atLimit?: () => Stop | null): Promise<T> => {
     const started = adapters.now().getTime();
     const deadline = started + limits[at] * 60_000;
     let said = false, nextProgress = started + PROGRESS_MS, unreachable: string | null = null, busy = false;
     for (;;) {
       const markedBefore = markSeq;
+      let wakeAt = Infinity;
       let answer: T | null;
       try {
-        answer = await probe();
+        answer = await probe(time => { wakeAt = time; });
         unreachable = null;
         busy = false;
       } catch (error) {
@@ -728,7 +756,7 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
         throw new Stop("timeout", `Still waiting for ${what} after ${limits[at]} minutes${unreachable === null ? busy ? " (Toolroll's own git on this checkout was still busy)" : "" : ` (GitHub last didn't answer: ${unreachable})`}.`, false, at);
       }
       if (!said) {
-        say(`  waiting for ${what} (up to ${limits[at]} min)`);
+        if (wakeAt === Infinity) say(`  waiting for ${what} (up to ${limits[at]} min)`);
         said = true;
         if (journal !== null && markSeq === markedBefore) mark(journal.step, "waiting", `waiting for ${what}`);
       } else if (now >= nextProgress) {
@@ -736,7 +764,7 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
         say(`  still waiting for ${what} (${elapsed} of ${limits[at]} min)`);
         while (nextProgress <= now) nextProgress += PROGRESS_MS;
       }
-      await adapters.sleep(pollMs);
+      await adapters.sleep(Math.min(pollMs, Math.max(0, wakeAt - now)));
     }
   };
 
@@ -751,31 +779,27 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
     catch (error) { if (error instanceof Stop && error.reason === "timeout") return null; throw error; }
   };
   /**
-   * `--new` sets the earlier release aside (release-supersede.ts) before starting over, when the new release won't use
-   * its task again: its check failed, CI failed after its deploy (both get a task of their own for the same commit), or
-   * its branch moved (a new commit). The intent is written to the earlier journal first; each step is then the plane's,
-   * re-read and safe to repeat, until the task is stopped, cancelled, put away and holds no approval or release.
+   * `--new` sets the earlier release aside (release-supersede.ts) before starting over: the new release never uses the
+   * task this journal filed. A task it didn't file is someone else's, and is left alone. The intent is written to the
+   * earlier journal first; each step is then the plane's, re-read and safe to repeat, until the task is stopped,
+   * cancelled, put away and holds no approval or release.
    */
+  const filedByUs = (old: ReleaseJournal) => old.needsApproval === true || old.intents.gate !== undefined || old.stopped?.reason === "check-failed";
   const supersede = async (old: ReleaseJournal): Promise<void> => {
     const plane = adapters.release;
-    if (plane?.supersede === undefined) return;
+    if (plane?.supersede === undefined || !filedByUs(old)) return;
     const keep = () => { old.updatedAt = adapters.now().toISOString(); writeJournal(file, old); };
     // The intent first, with what is already known (a failed check, a CI failure after the deploy): a stop or crash from
     // here on finishes it on the next run, --new or not.
     if (old.superseding == null) {
       old.superseding = { at: adapters.now().toISOString(), task: old.task.id, scopeDigest: old.task.scopeDigest, authority: old.authority ?? null,
-        apart: old.needsApproval === true || old.stopped?.reason === "check-failed" ? true : null, steps: [], done: null };
+        apart: true, steps: [], done: null };
       keep();
     }
     const record = old.superseding;
+    // Recorded by an older coordinator, which kept the task for the same commit: this one won't, so it is put away.
+    if (record.apart !== true) { record.apart = true; record.done = null; keep(); }
     if (record.done !== null) return;
-    if (record.apart === null) {
-      // A moved branch is a new commit, so a new task: the earlier one is set aside. The same commit keeps its task.
-      const head = old.mode === "main" ? old.candidate.sha : (await waitFor("quiet", `${old.branch}'s head on GitHub`, async () => ({ head: await adapters.repo.remoteHead(old.branch) }))).head;
-      record.apart = head !== old.candidate.sha;
-      keep();
-    }
-    if (!record.apart) { record.done = adapters.now().toISOString(); keep(); return; }
     let why = "";
     const answer = await waitFor("quiet", `the earlier release task ${record.task} to stop`, async () => {
       const step = await plane.supersede!({ taskId: record.task, scopeDigest: record.scopeDigest, authority: record.authority, by: "toolroll release --new" });
@@ -801,7 +825,8 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
     journal = readJournal(file);
     // A start over the journal recorded but didn't finish (a crash between its steps) is finished first, whatever this
     // command asked: the person asked for it when it was recorded.
-    if (journal !== null && (options.fresh === true || journal.superseding != null) && journal.step !== "done") {
+    const startOver = options.fresh === true;
+    if (journal !== null && (startOver || journal.superseding != null) && journal.step !== "done") {
       // This journal must be this command's own release before anything is recovered or set aside (Codex final review,
       // finding 2): journals are named by branch or version alone, so another checkout's release of the same name is
       // never touched. The checkout, the mode, the release's own name and the recorded repository, read first.
@@ -822,9 +847,7 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
       say(`Kept the earlier release journal at ${aside}.`);
       freshApproval = journal.needsApproval === true;
       supersededTask = journal.task.id;
-      // Set aside (its task stopped, put away, holding no approval): the same commit gets a task of its own, never that one,
-      // whatever the journal stopped at since (a crash between the steps of setting it aside, say).
-      if (journal.stopped?.reason === "check-failed" || journal.superseding?.apart === true) stoppedCheck = journal.candidate.sha;
+      if (filedByUs(journal)) freshTaskFor = journal.candidate.sha;
       journal = null;
     }
     if (journal?.step === "done") {
@@ -838,14 +861,15 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
     /** A release from main proven by its first run moments ago: its gate doesn't prove it a second time. */
     let provenNow = false;
     if (journal === null) {
-      journal = fromMain ? await beginMain(options, adapters, adapters.now()) : await begin(options, adapters, adapters.now());
+      journal = fromMain ? await beginMain(options, adapters, adapters.now(), noteIosBuild) : await begin(options, adapters, adapters.now());
       provenNow = fromMain;
       // The earlier attempt needs a person's fresh approval (a CI failure after its deploy): this one files a task of its
       // own for the same commit, so the old approval can't carry it.
       // A check that stopped this same commit is the same: its task keeps that failure, so reusing it would only stop again
       // (a passing run on it, run 3333, can't erase it). A new task reruns the check and asks a person, never the plane.
       // Only an id that has never existed, numbered after the superseded one: never a task whose approval still stands.
-      if (freshApproval || journal.candidate.sha === stoppedCheck) {
+      // An id someone else's task holds is never this release's either.
+      if (freshApproval || journal.candidate.sha === freshTaskFor || (startOver && (await adapters.toolroll.gate(journal.task.id)).exists)) {
         const base = journal.task.id;
         const suffix = supersededTask === null ? null : supersededTask === base ? 1 : supersededTask.startsWith(`${base}-`) ? Number(supersededTask.slice(base.length + 1)) : null;
         let picked: string | null = null;
@@ -862,6 +886,11 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
     const j = journal;
     // A journal is read as what it is: a release from main never by a branch command, nor a branch's by a version.
     if ((j.mode === "main") !== fromMain) throw new Stop("usage", j.mode === "main" ? `This journal is the release of ${j.packageVersion} from main: run \`${mainResumeCommand(j.packageVersion, j.checkout)}\`.` : `This journal is a branch release; run \`${resumeCommand(j.branch, j.checkout)}\`.`);
+    const checkPullRequest = async (head: string, merge: string | null, checks?: ReleaseCheckOptions) => {
+      const verdict = await releaseChecks(adapters.github, j.github, j.pr, head, merge, checks);
+      if (verdict.state === "passed" && verdict.iosBuildSkipped) noteIosBuild(head);
+      return verdict;
+    };
     const isMain = j.mode === "main";
     if (isMain && j.full !== true && options.full === true) throw new Stop("usage", `The release of ${j.packageVersion} was filed with the deploy check; to run the full check instead, start it again with \`toolroll release ${j.packageVersion} --full --new\`.`);
     // A journal an older coordinator filed ahead of CI: its deploy reads CI fresh too.
@@ -1124,7 +1153,7 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
       if (j.auto?.state !== "approved") return;
       const read = await adapters.github.checks(j.github, j.candidate.sha);
       const whole = adapters.github.complete === undefined ? false : await adapters.github.complete(j.github, j.candidate.sha);
-      const verdict = whole ? prChecksVerdict(read, j.candidate.sha, REQUIRED_PR_CHECKS, { auto: true, workflow: REQUIRED_PR_CHECKS_WORKFLOW }) : { state: "failed" as const, failed: ["GitHub's check history of this commit can't be read whole"] };
+      const verdict = whole ? await checkPullRequest(j.candidate.sha, j.merge?.sha ?? null, { runs: read, auto: true }) : { state: "failed" as const, failed: ["GitHub's check history of this commit can't be read whole"] };
       if (verdict.state === "passed") { await liftCiHold(false, `The release cannot continue before ${before}`); return; }
       if (before === "the tag") {
         // Already merged: nothing to revoke. It isn't tagged or published, and a person decides — durably, in the plane.
@@ -1186,9 +1215,13 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
       if (!placed.ok) throw new Stop("drift", `${short} is no longer on main's history (${placed.why}): main was rewritten or the commit removed. ${nothing}.`);
       // Every other check GitHub reported on the tested head (node 26 · SQLite, say), judged as a person's release
       // judges them: the required ones from their own workflows, advisory ones left out, anything else must pass.
-      const verdict = prChecksVerdict(await adapters.github.checks(j.github, j.main!.head), j.main!.head, REQUIRED_PR_CHECKS, { workflow: REQUIRED_PR_CHECKS_WORKFLOW });
+      const runs = await adapters.github.checks(j.github, proven.head);
+      const verdict = await checkPullRequest(proven.head, proven.sha, { runs });
       if (verdict.state !== "passed") throw new Stop("ci-failed", mainProofWords(j.packageVersion, short, `the checks on pull request #${j.pr}'s head ${j.main!.head.slice(0, 7)} aren't all passing: ${(verdict.state === "failed" ? verdict.failed : verdict.waiting).join(", ")}`, nothing));
-      if (j.task.scopeDigest !== null) await rel?.proved?.({ taskId: j.task.id, version: j.packageVersion, proof: { sha: j.candidate.sha, tree: j.candidate.tree, pr: j.pr, head: j.main!.head, branch: j.main!.branch } });
+      if (j.step === "gate") {
+        const history = await mainHistory(adapters.github, j.github, proven.head, runs, verdict.failures, j.main!.failures);
+        j.main = { ...j.main!, ...history };
+      } else if (j.task.scopeDigest !== null) await rel?.proved?.({ taskId: j.task.id, version: j.packageVersion, proof: { sha: j.candidate.sha, tree: j.candidate.tree, pr: j.pr, head: j.main!.head, branch: j.main!.branch } });
       if (placed.after.join() !== j.main!.after.join()) { j.main = { ...j.main!, after: placed.after }; save(); }
       if (placed.after.length > 0) say(`  ${placed.after.length} later commit${placed.after.length === 1 ? "" : "s"} on main go${placed.after.length === 1 ? "es" : ""} in the next release`);
       return placed.after;
@@ -1279,7 +1312,7 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
       let runs: CheckRun[];
       try { runs = await adapters.github.checks(j.github, j.candidate.sha); }
       catch (error) { if (transientNetworkError(error)) return false; throw error; }
-      const verdict = prChecksVerdict(runs, j.candidate.sha, REQUIRED_PR_CHECKS, { workflow: REQUIRED_PR_CHECKS_WORKFLOW });
+      const verdict = await checkPullRequest(j.candidate.sha, null, { runs });
       await noteCi(runs, verdict);
       // Red: waited for within the step's limit (a rerun, once, for the runner's own failure); never a stop by itself.
       if (verdict.state === "failed") { await ciRed(runs, verdict); return false; }
@@ -1324,6 +1357,16 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
       const owner = ownerApproval(gate, j.task.scopeDigest);
       if (!owner.ok) throw new Stop("approval", `Task ${j.task.id}: ${owner.why}. An active approver must approve the release scope.`);
     };
+    const mainApproval = async () => {
+      const stopped = "The new version may already be running on this Mac. Toolroll stopped before tagging or publishing.";
+      const gate = await adapters.toolroll.gate(j.task.id, join(j.deploy!.runtime, "bin.js")).catch(() => null);
+      if (!gate?.exists) throw new Stop("approval", `Can't verify approval for ${j.task.id}. ${stopped}`);
+      if (gate.candidate !== j.candidate.sha || gate.scopeDigest !== j.task.scopeDigest)
+        throw new Stop("scope-changed", `The release commit or scope changed after approval. ${stopped}`);
+      const owner = ownerApproval(gate, j.task.scopeDigest);
+      if (!owner.ok || owner.by !== j.approval?.by || owner.at !== j.approval?.at)
+        throw new Stop("approval", `Toolroll could not confirm the original approval (${owner.ok ? "the approval changed" : owner.why}). ${stopped}`);
+    };
     /** A failed check, in the words of the release it stops: a branch's (checkFailedWords) or a release from main's. */
     const checkFailed = (input: { run: number; class: FailureClassName | null; why: string }) => isMain
       ? `The ${j.full === true ? "full release check" : "deploy check"} of ${j.candidate.sha.slice(0, 7)} failed (run ${input.run}): ${input.why}. Nothing was deployed, tagged or published; Toolroll here is unchanged. Fix it on main, merge a release pull request for ${j.packageVersion} again, then run \`toolroll release ${j.packageVersion} --new\`.`
@@ -1362,7 +1405,7 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
           else await pinned();
           // The same commit's earlier gate belongs to a release that no longer stands (a CI failure after its deploy, a
           // revoke): a fresh task asks a person again, and their yes opens a new generation.
-          if (rel !== undefined && j.freshTask !== true) {
+          if (rel !== undefined && j.freshTask !== true && j.intents.gate === undefined) {
             const base = gateTaskId(j.packageVersion, j.candidate.sha);
             for (let n = 1; n < 50; n++) {
               const id = n === 1 ? base : `${base}-${n}`;
@@ -1382,12 +1425,17 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
             }
             if (j.intents.gate === undefined) await mainProtection(adapters, j, false, "Nothing was filed or sent for approval");
           }
+          const occupied = (): never => {
+            delete j.intents.gate;
+            resume += `${j.full ? " --full" : ""}${!isMain && options.noCarry ? " --no-carry" : ""} --new`;
+            throw new Stop("conflict", `Task ${j.task.id} is already in use. Give this release its own task with \`${resume}\`.`);
+          };
           const existing = await adapters.toolroll.gate(j.task.id);
-          // A fresh task this journal never filed has appeared under its id: it isn't ours, and isn't a fresh approval.
-          if (existing.exists && j.freshTask === true && j.intents.gate === undefined) throw new Stop("approval", `Task ${j.task.id} appeared before this release filed it; rerun with --new.`);
           if (existing.exists) {
-            // Filed already (a resume after a lost answer): the task stands, and the ci step judges its checks.
-            if (existing.candidate !== j.candidate.sha) throw new Stop("conflict", `Task ${j.task.id} exists for a different commit (${existing.candidate?.slice(0, 7) ?? "none"}).`);
+            // The CLI filer isn't unique to the coordinator. Only this journal's intent for this id can
+            // recover a lost filing answer. Never replace a digest the journal already knows.
+            if (!j.intents.gate || existing.candidate !== j.candidate.sha || !existing.scopeDigest
+              || (j.task.scopeDigest !== null && j.task.scopeDigest !== existing.scopeDigest)) occupied();
             j.task.scopeDigest = existing.scopeDigest;
           } else {
             // The gate only stops on a check that already failed: the task is filed and a person asked while CI runs, and
@@ -1401,8 +1449,8 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
             if (!settled) j.ciBeforeDeploy = true;
             save();
             if (!settled) { say(`  Pull request checks on ${j.candidate.sha.slice(0, 7)} are still running: the release check runs beside them, and nothing deploys before they pass`); }
-            intend("gate");
             await adapters.repo.sync(j.branch);
+            intend("gate");
             const filed = await adapters.toolroll.fileGate(isMain ? {
               taskId: j.task.id, title: `Release ${j.packageVersion}`, checkout: j.checkout, candidate: j.candidate.sha,
               goal: mainGoalWords(j),
@@ -1413,15 +1461,18 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
               goal: `Verify ${j.packageName} ${j.packageVersion} (${j.branch} at ${j.candidate.sha}) passes the approved release check before it is deployed, merged, tagged and published.`,
               acceptance: "The approved release check passes on the candidate commit|check",
               ...(rel === undefined ? {} : { release: { version: j.packageVersion, pr: j.pr, branch: j.branch, noCarry: options.noCarry === true } }),
+            }).catch(error => {
+              if (error instanceof GateTaskOccupied) occupied();
+              throw error;
             });
             j.task.scopeDigest = filed.scopeDigest;
             save();
-            // The plane keeps this proof for the task it now has (its deploy gates read it).
-            if (isMain) await rel?.proved?.({ taskId: j.task.id, version: j.packageVersion, proof: { sha: j.candidate.sha, tree: j.candidate.tree, pr: j.pr, head: j.main!.head, branch: j.main!.branch } });
             // The checks the gate read before the task existed, kept for its approval sheet now that it does.
             const seen = currentCi();
             if (seen !== null) await tell(ready => ready.ci({ taskId: j.task.id, ...seen }));
           }
+          // A lost answer can leave the task filed but its proof missing.
+          if (isMain) await rel?.proved?.({ taskId: j.task.id, version: j.packageVersion, proof: { sha: j.candidate.sha, tree: j.candidate.tree, pr: j.pr, head: j.main!.head, branch: j.main!.branch } });
           advance("approval");
           break;
         }
@@ -1460,6 +1511,12 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
           }
           // One push, on every entry to this step (a fresh filing or a resumed one): the plane files it once per task and
           // scope digest, so a crash between filing and here is healed by the next run.
+          if (isMain) {
+            const history = j.main!.history ?? "GitHub check history is incomplete.";
+            say(`  ${history}`);
+            // Only the PR head was tested. Bind its summary to the release commit the sheet approves.
+            await tell(ready => ready.ci({ taskId: j.task.id, candidate: j.candidate.sha, state: "passed", history, failed: [], runs: [] }));
+          }
           await tell(ready => ready.asked(j.task.id));
           say(`  The release scope needs your approval: \`toolroll task approve ${j.task.id} --digest ${j.task.scopeDigest}\`, or open the task in the console.`);
           say(`  Or approve it from here: \`toolroll release approve ${isMain ? j.packageVersion : releaseBranchArg(j.branch)}\`.`);
@@ -1487,14 +1544,32 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
         }
         case "check": {
           let lastDispatch: string | null = null;
-          const checkProbe = async () => {
+          let settleUntil: number | null = null;
+          const checkProbe = async (wakeBy: (time: number) => void) => {
             // Before acting on an old candidate's failure: a moved head restarts the release first.
             await watch("dispatch");
             const gate = await adapters.toolroll.gate(j.task.id);
             await approved(gate);
             const dispatch = gate.dispatch ?? null;
+            // task show can read the assignment before the builder finishes and dispatch after.
+            // Settlement doesn't change the proof. Read the Full check again before acting.
+            const settling = dispatch?.code === "needs-verification" && gate.failed === null && gate.scopeDigest !== null
+              && await rel?.settling?.(j.task.id, gate.scopeDigest, gate.result?.run ?? null);
+            if (settling) {
+              const now = adapters.now().getTime();
+              if (settleUntil === null) {
+                settleUntil = now + 2 * 60_000;
+                const reason = `waiting for the worker to finish saving the release check for ${j.task.id}`;
+                say(`  ${reason}`);
+                mark("check", "waiting", reason);
+              }
+              if (now < settleUntil) {
+                wakeBy(settleUntil);
+                return null;
+              }
+            }
             const resultRunning = gate.result !== null && (gate.result.check === "running" || gate.result.check === "pending");
-            const waitingForRun = (gate.pending === true && gate.result?.check !== "passed") || (gate.failed === null && gate.result === null);
+            const waitingForRun = settling || (gate.pending === true && gate.result?.check !== "passed") || (gate.failed === null && gate.result === null);
             // A move to running is said once and lifts a waiting mark, whichever signal shows it first: the dispatch
             // code or a running result from task show (a plane that says no dispatch at all stays quiet, as before).
             // A running result is never stopped by dispatch.
@@ -1556,8 +1631,8 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
             }
             return { run: gate.result.run, receipt: gate.result.receipt, worktree: gate.result.worktree, head };
           };
-          const result = await waitFor("check", `the release check of ${j.candidate.sha.slice(0, 7)}`, async () => {
-            try { return await checkProbe(); }
+          const result = await waitFor("check", `the release check of ${j.candidate.sha.slice(0, 7)}`, async wakeBy => {
+            try { return await checkProbe(wakeBy); }
             catch (error) {
               // A failed check (or a changed candidate) ends the automatic road: the owner is told, and a person decides.
               // A failed check is told, and stays checkable again on the same commit (a flake); anything else ends the road.
@@ -1717,6 +1792,7 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
           // A relink that fails puts every name back (switchLinks): it is tried again a bounded number of times, each try
           // only while the console and worker still run this runtime, and it counts only once all of them answer it.
           for (let attempt = 1; ; attempt++) {
+            if (isMain) await mainApproval();
             try { await adapters.toolroll.switchLinks(j.links, join(runtime, "bin.js"), j.packageVersion); break; }
             catch (error) {
               if (attempt >= RELINK_TRIES) throw new Stop("link", `The CLI names were not moved to ${runtime} after ${RELINK_TRIES} tries (they point where they did): ${(error as Error).message}. The service already runs the new build; nothing else changed.`);
@@ -1739,7 +1815,7 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
         case "ci": {
           await waitFor("ci", `the pull request checks on ${j.candidate.sha.slice(0, 7)}`, async () => {
             await pinned();
-            const verdict = prChecksVerdict(await adapters.github.checks(j.github, j.candidate.sha), j.candidate.sha, REQUIRED_PR_CHECKS, { ...autoCap(), workflow: REQUIRED_PR_CHECKS_WORKFLOW });
+            const verdict = await checkPullRequest(j.candidate.sha, null, autoCap());
             if (verdict.state === "failed") await ciFailedAfterDeploy(`Pull request checks failed on ${j.candidate.sha.slice(0, 7)}: ${verdict.failed.join(", ")}`);
             return verdict.state === "passed" ? true : null;
           });
@@ -1768,11 +1844,12 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
               j.needsApproval = true; save();
               throw new Stop("approval", `${j.branch} was behind main, so it's now at ${head.slice(0, 7)}. Nothing was merged. The new commit needs a person's approval: run \`toolroll release ${j.branch} --repo ${j.checkout} --new\`.`);
             }
+            await checkReleaseBranch(adapters.github.main, j.github, j.branch);
             // Every release merges only where GitHub itself refuses a branch behind main.
             await mainProtection(adapters, j, j.auto?.state === "approved", "Nothing was merged");
             // The checks again, at the moment of merging: a rerun that failed since must not merge.
-            const verdict = prChecksVerdict(await adapters.github.checks(j.github, j.candidate.sha), j.candidate.sha, REQUIRED_PR_CHECKS, { ...autoCap(), workflow: REQUIRED_PR_CHECKS_WORKFLOW });
-            if (verdict.state !== "passed") await ciFailedAfterDeploy(`Pull request checks are no longer all passing on ${j.candidate.sha.slice(0, 7)}`);
+            const verdict = await checkPullRequest(j.candidate.sha, null, autoCap());
+            if (verdict.state !== "passed") await ciFailedAfterDeploy(`Pull request checks are no longer all passing on ${j.candidate.sha.slice(0, 7)}: ${(verdict.state === "failed" ? verdict.failed : verdict.waiting).join(", ")}`);
             // GitHub's nightly lane debt (a bounded read), before main's last read so it doesn't widen that window; the
             // reservation below checks the stored debt again in its own transaction.
             await nightlyHolds("merge");
@@ -1836,7 +1913,9 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
             // A release from main: its complete proof again, immediately before the tag (publish.yml proves it once more).
             if (isMain) await mainProof("It runs here; nothing was tagged or published");
             else await autoCiHolds("the tag");
-            await nightlyHolds("tag"); intend("tag");
+            await nightlyHolds("tag");
+            if (isMain) await mainApproval();
+            intend("tag");
             try { await adapters.github.createTag(j.github, j.tag, merge.sha); }
             catch (error) {
               if (!transientNetworkError(error)) throw error;
@@ -1917,13 +1996,21 @@ async function oneRuntime(adapters: ReleaseAdapters): Promise<void> {
   if (installed.services.length === 0 || runtimes.size !== 1) throw new Stop("mixed-runtime", mixedRuntimeWords(installed));
 }
 
+/** The branch command can merge a version PR itself. Check its history before filing and again before merging. */
+async function checkReleaseBranch(main: MainAdapter | undefined, repo: string, branch: string): Promise<void> {
+  const version = /^release-(\d+\.\d+\.\d+)$/.exec(branch)?.[1];
+  if (main !== undefined && version !== undefined && (await main.pull(repo, version)).kind === "used") throw new Stop("version", usedReleaseBranch(version));
+}
+
 /** The first run: everything checked before anything changes. */
 async function begin(options: ReleaseOptions, adapters: ReleaseAdapters, now: Date): Promise<ReleaseJournal> {
   const { branch, checkout } = options;
   if (["main", "master"].includes(branch)) throw new Stop("usage", "Release a branch with an open pull request, not main.");
   await oneRuntime(adapters);
   const github = await adapters.repo.github();
+  // The checkout's own Git settings are judged first (sync refuses a poisoned one); only then is anything asked for it.
   await adapters.repo.sync(branch);
+  await checkReleaseBranch(adapters.github.main, github, branch);
   const sha = await adapters.repo.remoteHead(branch);
   if (sha === null) throw new Stop("no-branch", `${branch} is not on ${github}: push it first.`);
   const pr = await adapters.github.pullRequest(github, branch);
@@ -1957,11 +2044,48 @@ function mainGoalWords(j: Pick<ReleaseJournal, "packageName" | "packageVersion" 
   const check = j.full === true
     ? "runs the full release check on this Mac (about 40 minutes)"
     : "runs the deploy check on this Mac: it builds it, upgrades a copy of your database and starts it against that copy (about 4 minutes)";
-  return `Release ${j.packageName} ${j.packageVersion} from main at ${j.candidate.sha} (pull request #${j.pr}). GitHub ran every required check on this tree on #${j.pr} (its head ${j.main?.head ?? "unknown"}). After your approval Toolroll ${check}, then deploys it here, tags ${j.tag} and publishes to npm and Homebrew. ${j.full === true ? "The check runs this commit's code with full access to this computer." : "The deploy check's own scripts run this commit's code with this project's check access (for Toolroll, full access to this computer); its build, the upgraded copy and the console run fenced: no network but their own loopback port, nothing written outside a throwaway folder."}`;
+  return `Release ${j.packageName} ${j.packageVersion} from main at ${j.candidate.sha} (pull request #${j.pr}). GitHub tested this tree at ${j.main?.head ?? "unknown"}. ${j.main?.history ?? "GitHub check history is incomplete."} After your approval Toolroll ${check}, then deploys it here, tags ${j.tag} and publishes to npm and Homebrew. ${j.full === true ? "The check runs this commit's code with full access to this computer." : "The deploy check's own scripts run this commit's code with this project's check access (for Toolroll, full access to this computer); its build, the upgraded copy and the console run fenced: no network but their own loopback port, nothing written outside a throwaway folder."}`;
+}
+
+/** A person's pass can include earlier failures. Keep every failure in the journal and fit the
+ * summary in the CI ledger's 300 characters, including its JSON envelope (request-writer.ts). */
+async function mainHistory(github: ReleaseAdapters["github"], repo: string, head: string, runs: readonly CheckRun[],
+  observed: CheckFailure[], previous: CheckFailure[] = []) {
+  // A partial read on resume cannot erase a failure this journal has already seen.
+  const ids = new Set(observed.map(one => one.id));
+  const failures = [...observed, ...previous.filter(one => !ids.has(one.id))];
+  let complete = false;
+  try { complete = failures.length === observed.length && await github.complete?.(repo, head) === true && runs.every(run => run.status === "completed"); }
+  catch { /* An unreadable history is disclosed, never a reason to refuse a person's release. */ }
+  const current = [...standingChecks(runs)];
+  const counts = new Map<string, { first: number; count: number }>();
+  for (const failure of failures) {
+    const group = counts.get(failure.name);
+    if (group) group.count++;
+    else counts.set(failure.name, { first: failure.id, count: 1 });
+  }
+  const status = `GitHub checks passed on ${head.slice(0, 7)}.`;
+  let history = complete ? status : `Check history is incomplete. ${status}`;
+  let remaining = failures.length;
+  for (const [job, { first, count }] of counts) {
+    // A newer workflow may have dropped or renamed this job.
+    const earlier = runs.find(run => run.id === first);
+    const passed = earlier !== undefined && current.some(run => run.name === job && run.app === earlier.app
+      && run.suite === earlier.suite && run.conclusion === "success" && run.id! > first);
+    const name = cleanTerminalLine(job).replace(/\s+/gu, " ").trim() || "A check";
+    const line = `${name} failed ${count === 1 ? "once" : count + " times"}${passed ? ", then passed on a re-run" : ""}.`;
+    const next = `${history} ${line}`;
+    // Reserve space for the count of any attempts that don't fit. Count JSON escapes too.
+    if (JSON.stringify(next).length > 145) break;
+    history = next;
+    remaining -= count;
+  }
+  if (remaining) history += ` ${remaining}${remaining === failures.length ? " earlier" : " more"} failed attempt${remaining === 1 ? "" : "s"}.`;
+  return { failures, complete, history };
 }
 
 /** The first run of a release from main: the release commit found and proven before anything changes. */
-async function beginMain(options: ReleaseOptions, adapters: ReleaseAdapters, now: Date): Promise<ReleaseJournal> {
+async function beginMain(options: ReleaseOptions, adapters: ReleaseAdapters, now: Date, noteIosBuild: (head: string) => void): Promise<ReleaseJournal> {
   const version = options.version!;
   const { checkout } = options;
   if (!VERSION_PATTERN.test(version)) throw new Stop("usage", `${version} isn't a version: \`toolroll release <major.minor.patch>\`.`);
@@ -1971,6 +2095,7 @@ async function beginMain(options: ReleaseOptions, adapters: ReleaseAdapters, now
   const github = await adapters.repo.github();
   const nothing = "Nothing was checked, deployed, tagged or published";
   const pull = await main.pull(github, version);
+  if (pull.kind === "used") throw new Stop("version", usedReleaseBranch(version));
   if (pull.kind === "none") throw new Stop("no-release-commit", mainProofWords(version, "main", `no pull request from ${releaseBranchFor(version)} has merged into main`, nothing));
   if (pull.kind === "open") throw new Stop("not-merged", `Releases now go from main. Merge #${pull.pr} like any pull request once its checks pass, then run \`toolroll release ${version}\`.`);
   const short = pull.sha.slice(0, 7);
@@ -1982,7 +2107,8 @@ async function beginMain(options: ReleaseOptions, adapters: ReleaseAdapters, now
   if (!placed.ok) throw new Stop("proof", mainProofWords(version, short, `it isn't on main's history (${placed.why})`, nothing));
   // Every other check GitHub reported on the tested head (node 26 · SQLite, say) passing too, judged as a person's
   // release judges them.
-  const verdict = prChecksVerdict(await adapters.github.checks(github, proven.head), proven.head, REQUIRED_PR_CHECKS, { workflow: REQUIRED_PR_CHECKS_WORKFLOW });
+  const runs = await adapters.github.checks(github, proven.head);
+  const verdict = await releaseChecks(adapters.github, github, proven.pr, proven.head, proven.sha, { runs });
   if (verdict.state !== "passed") throw new Stop("ci-failed", mainProofWords(version, short, `the checks on pull request #${proven.pr}'s head ${proven.head.slice(0, 7)} aren't all passing: ${(verdict.state === "failed" ? verdict.failed : verdict.waiting).join(", ")}`, nothing));
   // The checkout reads the release commit's own files (fetched from the recorded remote, read through hardened Git).
   await adapters.repo.sync(releaseBranchFor(version));
@@ -2001,6 +2127,7 @@ async function beginMain(options: ReleaseOptions, adapters: ReleaseAdapters, now
   const harness = changed === null ? null : harnessChanges(changed.filter(path => path !== "package.json" && path !== "package-lock.json" && path !== "CHANGELOG.md"));
   const at = now.toISOString();
   adapters.say(`Releasing ${pkg.name} ${version} from main at ${short} (pull request #${proven.pr}).`);
+  if (verdict.iosBuildSkipped) noteIosBuild(proven.head);
   if (harness !== null && harness.length > 0 && options.full !== true) {
     adapters.say(`  CI's own rules, the build or the test harness changed since ${previous} (${harness.slice(0, 5).join(", ")}${harness.length > 5 ? `, and ${harness.length - 5} more` : ""}). \`toolroll release ${version} --full --new\` runs the full check on this Mac first, about 40 minutes.`);
   }
@@ -2011,7 +2138,8 @@ async function beginMain(options: ReleaseOptions, adapters: ReleaseAdapters, now
     // The release commit is main's own squash commit: what tag and publication name.
     merge: { sha: pull.sha, tree: proven.tree }, tagged: null, published: null, homebrew: null, intents: {}, stopped: null, createdAt: at, updatedAt: at,
     mode: "main", ...(options.full === true ? { full: true } : {}),
-    main: { head: proven.head, branch: proven.branch, previousTag: previous === null ? null : `v${previous}`, harness, after: placed.after },
+    main: { head: proven.head, branch: proven.branch, previousTag: previous === null ? null : `v${previous}`, harness, after: placed.after,
+      ...await mainHistory(adapters.github, github, proven.head, runs, verdict.failures) },
   };
 }
 
@@ -2107,6 +2235,7 @@ async function earlyChecks(adapters: ReleaseAdapters, j: ReleaseJournal, wait: <
         unread = true;
         return null;
       }
+      // Required checks only here. None can use the Mac skip exception.
       const verdict = prChecksVerdict(runs.filter(run => required.includes(run.name)), j.candidate.sha, required, { workflow: REQUIRED_PR_CHECKS_WORKFLOW });
       await options.seen?.(runs, verdict);
       failing = verdict.state === "failed" ? verdict.failed : null;
@@ -2142,6 +2271,70 @@ function networkWords(error: unknown): string {
   return transientFailure(String((error as Error)?.message ?? error))?.words ?? "a network failure";
 }
 
+function standingChecks(valid: readonly CheckRun[]): Set<CheckRun> {
+  // Supersession by trusted workflow identity (GitHub's workflow-run API, read by the adapter): a newer run of the same
+  // workflow on this commit replaces the older ones — its jobs are the current ones. A suite whose workflow isn't known
+  // is its own workflow (nothing supersedes it), and another app's suites stand on their own.
+  const workflowOf = (run: CheckRun): string => run.app === "github-actions" && typeof run.workflow === "number" ? `w:${run.workflow}` : `s:${run.app ?? ""}:${run.suite ?? ""}`;
+  const current = new Map<string, number | null>();
+  for (const run of valid) { const key = workflowOf(run), suite = run.suite ?? null; const was = current.get(key); if (was === undefined || (suite !== null && (was === null || suite > was))) current.set(key, suite); }
+  // Jobs: a workflow and a name, every attempt in every suite of it; judged by the latest attempt in the current suite.
+  const groups = new Map<string, CheckRun[]>();
+  for (const run of valid) { const key = JSON.stringify([workflowOf(run), run.name]); groups.set(key, [...(groups.get(key) ?? []), run]); }
+  // The attempt each current job stands on (its latest in the current run); every other attempt on the commit is
+  // history, whatever its job is called now.
+  const standing = new Set<CheckRun>();
+  for (const attempts of groups.values()) {
+    const ordered = [...attempts].sort((a, b) => a.id! - b.id!);
+    const now = current.get(workflowOf(ordered[0]!)) ?? null;
+    const live = ordered.filter(one => (one.suite ?? null) === now);
+    // A job only an older run had (the newer run no longer has it, or calls it something else) doesn't stand for a
+    // required check; its failures are still history below.
+    if (live.length === 0) continue;
+    standing.add(live.at(-1)!);
+  }
+  return standing;
+}
+
+function macSkip(run: CheckRun): boolean {
+  return run.status === "completed" && run.conclusion === "skipped" && RELEASE_FILE_SKIPS.includes(run.name)
+    && run.app === "github-actions" && workflowIs(run.workflowPath, CI_WORKFLOW)
+    && Number.isSafeInteger(run.suite) && (run.suite ?? 0) > 0 && Number.isSafeInteger(run.workflow) && (run.workflow ?? 0) > 0;
+}
+
+function sameMacRun(skip: CheckRun, join: CheckRun): boolean {
+  return join.app === "github-actions" && workflowIs(join.workflowPath, CI_WORKFLOW)
+    && join.suite === skip.suite && join.workflow === skip.workflow && join.head === skip.head;
+}
+
+/** Only read the diff for a current skip after its own join passes. */
+export function needsReleaseFiles(runs: readonly CheckRun[]): boolean {
+  if (!runs.some(macSkip)) return false;
+  const standing = [...standingChecks(runs)];
+  const joins = standing.filter(run => run.name === MAC_JOIN);
+  const join = joins[0];
+  return joins.length === 1 && join?.status === "completed" && join.conclusion === "success"
+    && standing.some(run => macSkip(run) && sameMacRun(run, join));
+}
+
+type ReleaseCheckOptions = { auto?: true; runs?: readonly CheckRun[] };
+
+/** All full PR verdicts use the same proof, read afresh at this boundary. No proof survives in a journal. */
+async function releaseChecks(github: ReleaseAdapters["github"], repo: string, pr: number, head: string, merge: string | null,
+  options: ReleaseCheckOptions = {}) {
+  const runs = options.runs ?? await github.checks(repo, head);
+  let releaseFiles: ReleaseFilesProof | undefined;
+  if (needsReleaseFiles(runs) && github.releaseFiles !== undefined) {
+    try {
+      releaseFiles = await github.releaseFiles(repo, pr, head, merge);
+      if (releaseFiles.only && releaseFiles.pr !== pr) releaseFiles = { only: false, why: `Check the base and head of pull request #${pr}` };
+    } catch {
+      releaseFiles = { only: false, why: `Couldn't read pull request #${pr}'s changes. Check GitHub access and retry` };
+    }
+  }
+  return prChecksVerdict(runs, head, REQUIRED_PR_CHECKS, { ...(options.auto ? { auto: true } : {}), workflow: REQUIRED_PR_CHECKS_WORKFLOW, releaseFiles });
+}
+
 /**
  * The pull request's checks on exactly `head`, every attempt (the adapter asks GitHub for all of them, filter=all):
  * each reported attempt must be filed under `head` with a check-run id; a required check counts only from GitHub
@@ -2152,8 +2345,8 @@ function networkWords(error: unknown): string {
  * infrastructure), and at most INFRA_RERUNS_PER_CANDIDATE of them on the commit; any other earlier failure — a test,
  * a typecheck, or one nothing explains — fails the verdict, so a person decides. The failures it tolerated are returned.
  */
-export function prChecksVerdict(runs: readonly CheckRun[], head: string, required: readonly string[], options: { auto?: true; workflow?: string | Readonly<Record<string, string>> } = {}):
-  { state: "passed"; failures: CheckFailure[] } | { state: "pending"; waiting: string[] } | { state: "failed"; failed: string[];
+export function prChecksVerdict(runs: readonly CheckRun[], head: string, required: readonly string[], options: { auto?: true; releaseFiles?: ReleaseFilesProof | undefined; workflow?: string | Readonly<Record<string, string>> } = {}):
+  { state: "passed"; failures: CheckFailure[]; iosBuildSkipped?: true } | { state: "pending"; waiting: string[] } | { state: "failed"; failed: string[];
     /** Every failure, when each is a current job's latest attempt that concluded unsuccessfully (that attempt, so a
      * caller can read GitHub's job record of it); absent when any failure is something else (a binding, a workflow, a
      * skip, a history rule), which no rerun answers. */
@@ -2178,37 +2371,52 @@ export function prChecksVerdict(runs: readonly CheckRun[], head: string, require
     if (run.app === "github-actions" && (typeof run.suite !== "number" || !Number.isSafeInteger(run.suite))) { failed.push(`${run.name} (no workflow run)`); continue; }
     valid.push(run);
   }
-  // Supersession by trusted workflow identity (GitHub's workflow-run API, read by the adapter): a newer run of the same
-  // workflow on this commit replaces the older ones — its jobs are the current ones. A suite whose workflow isn't known
-  // is its own workflow (nothing supersedes it), and another app's suites stand on their own.
-  const workflowOf = (run: CheckRun): string => run.app === "github-actions" && typeof run.workflow === "number" ? `w:${run.workflow}` : `s:${run.app ?? ""}:${run.suite ?? ""}`;
-  const current = new Map<string, number | null>();
-  for (const run of valid) { const key = workflowOf(run), suite = run.suite ?? null; const was = current.get(key); if (was === undefined || (suite !== null && (was === null || suite > was))) current.set(key, suite); }
-  // Jobs: a workflow and a name, every attempt in every suite of it; judged by the latest attempt in the current suite.
-  const groups = new Map<string, CheckRun[]>();
-  for (const run of valid) { const key = JSON.stringify([workflowOf(run), run.name]); groups.set(key, [...(groups.get(key) ?? []), run]); }
-  const judged = new Set<string>();
-  // The attempt each current job stands on (its latest in the current run); every other attempt on the commit is
-  // history, whatever its job is called now.
-  const standing = new Set<CheckRun>();
-  for (const attempts of groups.values()) {
-    const ordered = [...attempts].sort((a, b) => a.id! - b.id!);
-    const now = current.get(workflowOf(ordered[0]!)) ?? null;
-    const live = ordered.filter(one => (one.suite ?? null) === now);
-    // A job only an older run had (the newer run no longer has it, or calls it something else) doesn't stand for a
-    // required check; its failures are still history below.
-    if (live.length === 0) continue;
-    const latest = live.at(-1)!, name = latest.name;
-    judged.add(name);
-    standing.add(latest);
+  let iosBuildSkipped = false;
+  const standing = standingChecks(valid);
+  const current = [...standing];
+  const judged = new Set(current.map(run => run.name));
+  // A skip needs the join that actually stands, regardless of API order or earlier successful attempts.
+  const joins = current.filter(run => run.name === MAC_JOIN);
+  const macJoin = required.includes(MAC_JOIN) && joins.length === 1 ? joins[0] : undefined;
+  const ciMissing = REQUIRED_PR_CHECKS.some(name => name !== MAC_JOIN && REQUIRED_PR_CHECKS_WORKFLOW[name] === CI_WORKFLOW
+    && required.includes(name) && !judged.has(name));
+  for (const latest of standing) {
+    const name = latest.name;
     if (latest.status !== "completed") { waiting.push(`${name} (${latest.status})`); continue; }
-    // A skipped check is never success (test-matrix.md): GitHub's protection reads a skipped job as passing a merge, a
-    // release never does, so a release needs every lane it was shown executed on its exact head. The one exception is
-    // the nightly-only Node 22 workflow (release-candidate.yml), which skips every job on every pull request by design
-    // (#657): a skip from it, for a job no release requires, says nothing about this commit.
     if (latest.conclusion === "skipped") {
-      if (!required.includes(name) && latest.app === "github-actions" && workflowIs(latest.workflowPath, NIGHTLY_ONLY_WORKFLOW)) continue;
-      failed.push(`${name} (skipped: a release needs it run on this exact commit)`);
+      const optional = !required.includes(name) && latest.app === "github-actions";
+      const skipped = `${name} (skipped: a release needs it run on this exact commit)`;
+      // Our release branches build the app on this Mac before push. A skip proves nothing, so it never hides an attempt on this commit that failed or didn't finish.
+      if (name === IOS_APP_BUILD) {
+        // Core tests also build Debug, except in a run that skipped the app build. There they are swift test alone.
+        const swiftOnly = new Set(valid.filter(run => run.name === IOS_APP_BUILD && run.conclusion === "skipped").map(run => run.suite));
+        const unproven = valid.some(run => (run.name === IOS_APP_BUILD || (run.name === "Core tests (swift test)" && !swiftOnly.has(run.suite)))
+          && !standing.has(run) && run.conclusion !== "skipped"
+          && (run.status !== "completed" || run.conclusion !== "success"));
+        if (optional && !unproven && workflowIs(latest.workflowPath, ".github/workflows/ios.yml")) iosBuildSkipped = true;
+        else failed.push(skipped);
+        continue;
+      }
+      if (optional && macSkip(latest)) {
+        // Let the normal waiting list report the join while this suite is still starting or running.
+        if (required.includes(MAC_JOIN) && joins.length === 0
+          && (ciMissing || current.some(run => run.suite === latest.suite && run.status !== "completed"))) continue;
+        const matching = macJoin && sameMacRun(latest, macJoin) ? macJoin : undefined;
+        if (matching && matching.status !== "completed") continue;
+        if (matching?.conclusion !== "success") {
+          failed.push(`${skipped}. Check ${MAC_JOIN} in the same CI run. It must finish successfully`);
+          continue;
+        }
+        const proof = options.releaseFiles;
+        if (proof?.only !== true || proof.head !== head || !/^[0-9a-f]{40}$/.test(head)
+          || !/^[0-9a-f]{40}$/.test(proof.base) || proof.base === head || !Number.isSafeInteger(proof.pr) || proof.pr < 1) {
+          failed.push(`${skipped}. ${proof?.only === false ? proof.why : "Check the pull request's base and head and retry the version-only comparison"}`);
+        }
+        continue;
+      }
+      // Nightly-only Node 22 jobs skip every PR. Neither Mac job above belongs to that workflow.
+      if (optional && !RELEASE_FILE_SKIPS.includes(name) && workflowIs(latest.workflowPath, NIGHTLY_ONLY_WORKFLOW)) continue;
+      failed.push(skipped);
       continue;
     }
     if (latest.conclusion !== "success") { failed.push(`${name} (${latest.conclusion ?? "no conclusion"})`); failedAttempts.push(latest); continue; }
@@ -2233,7 +2441,7 @@ export function prChecksVerdict(runs: readonly CheckRun[], head: string, require
   if (options.auto === true && infrastructure > INFRA_RERUNS_PER_CANDIDATE) failed.push(`GitHub's runners failed ${infrastructure} times on this commit before the tests ran (at most ${INFRA_RERUNS_PER_CANDIDATE} are rerun)`);
   for (const name of required) if (!judged.has(name)) waiting.push(`${name} (not started)`);
   if (failed.length > 0) return failedAttempts.length === failed.length ? { state: "failed", failed, attempts: failedAttempts } : { state: "failed", failed };
-  return waiting.length > 0 ? { state: "pending", waiting } : { state: "passed", failures };
+  return waiting.length > 0 ? { state: "pending", waiting } : { state: "passed", failures, ...(iosBuildSkipped ? { iosBuildSkipped: true } : {}) };
 }
 
 /**

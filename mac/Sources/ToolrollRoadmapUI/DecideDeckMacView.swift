@@ -14,8 +14,11 @@ public struct DecideDeckMacView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var noteDraft: String = ""
 
-    public init(controller: DecideDeckController, onOpenCard: ((DecideCard) -> Void)? = nil) {
+    private let proofClient: ToolrollClient?
+
+    public init(controller: DecideDeckController, proofClient: ToolrollClient? = nil, onOpenCard: ((DecideCard) -> Void)? = nil) {
         self.controller = controller
+        self.proofClient = proofClient
         self.onOpenCard = onOpenCard
     }
 
@@ -35,7 +38,7 @@ public struct DecideDeckMacView: View {
 
         VStack(spacing: 0) {
             headerBar
-            Divider().overlay(RoadmapSignal.line)
+            Divider().overlay(RoadmapColors.line)
 
             if let reason = bannerText {
                 inlineReasonBanner(reason, dismissible: bannerDismissible)
@@ -82,7 +85,7 @@ public struct DecideDeckMacView: View {
         HStack(spacing: 10) {
             Text("Swipe to decide")
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(RoadmapSignal.ink)
+                .foregroundStyle(RoadmapColors.ink)
 
             if !controller.cards.isEmpty {
                 Menu("\(controller.currentIndex + 1) / \(controller.cards.count)") {
@@ -152,7 +155,7 @@ public struct DecideDeckMacView: View {
         HStack(spacing: 8) {
             Text(reason)
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(RoadmapSignal.ink)
+                .foregroundStyle(RoadmapColors.ink)
             Spacer()
             if dismissible {
                 Button {
@@ -168,7 +171,7 @@ public struct DecideDeckMacView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
         .background(colors.surfaceCell)
-        .overlay(alignment: .bottom) { Divider().overlay(RoadmapSignal.line) }
+        .overlay(alignment: .bottom) { Divider().overlay(RoadmapColors.line) }
     }
 
     private var inlineUndoQueueBar: some View {
@@ -180,7 +183,7 @@ public struct DecideDeckMacView: View {
                     HStack(spacing: 8) {
                         Text("\(item.choice.label) · \(item.card.title) · Sending in \(secs)s")
                             .font(.system(size: 12))
-                            .foregroundStyle(RoadmapSignal.ink)
+                            .foregroundStyle(RoadmapColors.ink)
                             .lineLimit(1)
                             .truncationMode(.tail)
                         Spacer()
@@ -192,7 +195,7 @@ public struct DecideDeckMacView: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
                     .background(colors.surfaceRaised)
-                    .overlay(alignment: .bottom) { Divider().overlay(RoadmapSignal.line) }
+                    .overlay(alignment: .bottom) { Divider().overlay(RoadmapColors.line) }
                 }
             }
         }
@@ -202,7 +205,7 @@ public struct DecideDeckMacView: View {
         HStack(spacing: 8) {
             Text(status)
                 .font(.system(size: 12))
-                .foregroundStyle(RoadmapSignal.ink)
+                .foregroundStyle(RoadmapColors.ink)
             Spacer()
             if dismissible {
                 Button {
@@ -218,7 +221,17 @@ public struct DecideDeckMacView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
         .background(colors.surfaceRaised)
-        .overlay(alignment: .bottom) { Divider().overlay(RoadmapSignal.line) }
+        .overlay(alignment: .bottom) { Divider().overlay(RoadmapColors.line) }
+    }
+
+    private func reviewLabel(_ card: DecideCard) -> String? {
+        if card.mainChoice?.actKind == "approve-plan" { return "Review plan" }
+        if card.mainChoice?.actKind == "accept-result", controller.requiresResultConfirmation() { return "Review result" }
+        return nil
+    }
+
+    private func primaryLabel(_ card: DecideCard) -> String {
+        reviewLabel(card) ?? card.mainChoice?.label ?? "Open card"
     }
 
     private func deckStage(_ card: DecideCard, presentation: DecideCardPresentation) -> some View {
@@ -258,7 +271,7 @@ public struct DecideDeckMacView: View {
                         .font(.system(size: 11.5))
                         .foregroundStyle(muted)
                 }
-                Text("→ \(presentation.rightVerdict.allowed ? (card.mainChoice?.label ?? "Open card") : "Open card")")
+                Text("→ \(presentation.rightVerdict.allowed ? primaryLabel(card) : "Open card")")
                     .font(.system(size: 11.5))
                     .foregroundStyle(muted)
                 Text("⌘Z Undo (4s)")
@@ -276,7 +289,7 @@ public struct DecideDeckMacView: View {
         let label: String = {
             if !allowed { return "Open card" }
             switch direction {
-            case .right: return card.mainChoice?.label ?? "Accept"
+            case .right: return primaryLabel(card)
             case .left: return card.otherChoices.first?.label ?? "Send back"
             case .up: return card.upChoice?.label ?? "Turn into task"
             }
@@ -285,11 +298,11 @@ public struct DecideDeckMacView: View {
             if direction == .left { Spacer() }
             Text(label)
                 .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(committed ? RoadmapSignal.inverseInk : RoadmapSignal.ink)
+                .foregroundStyle(committed ? RoadmapColors.inverseInk : RoadmapColors.ink)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
-                .background(committed ? RoadmapSignal.ink : colors.surfaceCell, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(RoadmapSignal.ink, lineWidth: 1.2))
+                .background(committed ? RoadmapColors.ink : colors.surfaceCell, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(RoadmapColors.ink, lineWidth: 1.2))
             if direction == .right { Spacer() }
         }
         .padding(.horizontal, 16)
@@ -319,13 +332,13 @@ public struct DecideDeckMacView: View {
 
             Text(verbatim: card.title)
                 .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(RoadmapSignal.ink)
+                .foregroundStyle(RoadmapColors.ink)
                 .fixedSize(horizontal: false, vertical: true)
 
             if let summary = card.summary, !summary.isEmpty {
                 Text(verbatim: summary)
                     .font(.system(size: 13))
-                    .foregroundStyle(RoadmapSignal.ink.opacity(0.88))
+                    .foregroundStyle(RoadmapColors.ink.opacity(0.88))
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -335,7 +348,7 @@ public struct DecideDeckMacView: View {
                     : quote.attribution
                 HStack(alignment: .top, spacing: 8) {
                     Rectangle()
-                        .fill(RoadmapSignal.line)
+                        .fill(RoadmapColors.line)
                         .frame(width: 2)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(verbatim: byLine)
@@ -343,7 +356,7 @@ public struct DecideDeckMacView: View {
                             .foregroundStyle(muted)
                         Text(verbatim: quote.text)
                             .font(.system(size: 12.5))
-                            .foregroundStyle(RoadmapSignal.ink)
+                            .foregroundStyle(RoadmapColors.ink)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -360,18 +373,22 @@ public struct DecideDeckMacView: View {
                 }
             }
 
+            if card.kind == "result", let client = proofClient, let task = card.taskId, let run = card.mainChoice?.runId {
+                ResultProofLine(client: client, task: task, run: run)
+            }
+
             if !presentation.visibleCaveats.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(presentation.visibleCaveats, id: \.self) { caveat in
                         Text(caveat)
                             .font(.body.weight(.medium))
-                            .foregroundStyle(RoadmapSignal.ink)
+                            .foregroundStyle(RoadmapColors.ink)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            Divider().overlay(RoadmapSignal.line)
+            Divider().overlay(RoadmapColors.line)
 
             if card.kind == "question" {
                 DeckAnswers(card: card, open: {
@@ -382,7 +399,7 @@ public struct DecideDeckMacView: View {
                 }
             } else {
                 HStack(spacing: 10) {
-                    if rightVerdict.allowed {
+                    if rightVerdict.allowed, reviewLabel(card) == nil {
                         Button("Open card") {
                             onOpenCard?(card)
                         }
@@ -414,8 +431,8 @@ public struct DecideDeckMacView: View {
 
                     Spacer()
 
-                    if rightVerdict.allowed, let main = card.mainChoice {
-                        Button(main.label) {
+                    if rightVerdict.allowed, card.mainChoice != nil {
+                        Button(primaryLabel(card)) {
                             _ = controller.triggerSwipe(.right)
                         }
                         .buttonStyle(RoadmapButtonStyle(.primary, compact: false))
@@ -432,7 +449,7 @@ public struct DecideDeckMacView: View {
         .background(colors.surfaceCell, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(card.chipTone == "needs" ? RoadmapSignal.ink : RoadmapSignal.line, lineWidth: 1)
+                .strokeBorder(card.chipTone == "needs" ? RoadmapColors.ink : RoadmapColors.line, lineWidth: 1)
         )
         .shadow(color: Color.black.opacity(0.08), radius: 12, y: 3)
     }
@@ -441,7 +458,7 @@ public struct DecideDeckMacView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(prompt.choice.label)
                 .font(.system(size: 14.5, weight: .semibold))
-                .foregroundStyle(RoadmapSignal.ink)
+                .foregroundStyle(RoadmapColors.ink)
             Text("Tell the agent what should change on \(prompt.card.title).")
                 .font(.system(size: 12))
                 .foregroundStyle(muted)
@@ -481,7 +498,7 @@ public struct DecideDeckMacView: View {
             } else {
                 Text("Nothing waiting on you")
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(RoadmapSignal.ink)
+                    .foregroundStyle(RoadmapColors.ink)
                 Text(!controller.pendingCommits.isEmpty || !controller.sendingLabels.isEmpty
                      ? "Waiting to finish your recent swipes."
                      : "You're caught up across approvals, results, and Roadmap Inbox.")

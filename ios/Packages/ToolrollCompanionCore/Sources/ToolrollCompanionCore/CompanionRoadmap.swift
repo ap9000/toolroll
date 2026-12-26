@@ -888,7 +888,7 @@ extension DemoCompanionSource {
         RoadmapCard(
             id: "rm_demo_5", version: 1, boardId: "global", columnId: "done",
             repo: "/demo/toolroll", projectName: "companion", schemaId: "idea",
-            title: "Ship monochrome Signal palette on widgets",
+            title: "Use the Toolroll palette on widgets",
             priority: 1, assignee: "demo", dueAt: nil,
             labels: [RoadmapLabel(k: "area", v: "design")], extraLabelsCount: 0,
             linkedTasks: [], extraTasksCount: 0, needsYou: false,
@@ -1020,7 +1020,7 @@ extension DemoCompanionSource {
             comments: [
                 RoadmapComment(
                     id: 1,
-                    body: "Keep this aligned with Signal tokens and Dynamic Type.",
+                    body: "Keep this aligned with the Toolroll tokens and Dynamic Type.",
                     blocks: [],
                     actor: RoadmapActor(person: "demo"),
                     contentProvenance: "person",

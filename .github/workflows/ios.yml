@@ -1,5 +1,4 @@
-# The iPhone companion: Swift core tests (which read the shared Node/Swift fixtures in test/fixtures/companion-*),
-# an unsigned Simulator build of the app, and Simulator PNG screenshots for PR review. Informational, not a required check.
+# Swift core tests and unsigned builds for the iPhone companion.
 name: iOS companion
 
 on:
@@ -7,6 +6,9 @@ on:
     paths:
       - "ios/**"
       - "swift/**"
+      - "!ios/README.md"
+      - "!swift/README.md"
+      - "!ios/scripts/capture-ci-screenshots.sh"
       - "test/fixtures/companion-*"
       - "test/fixtures/companion-*/**"
       - ".github/workflows/ios.yml"
@@ -16,27 +18,57 @@ permissions:
   contents: read
 
 concurrency:
-  group: ios-${{ github.event.pull_request.number || github.ref }}
+  group: ios-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
+  priority:
+    name: ios scheduling
+    permissions:
+      actions: read
+    uses: ./.github/workflows/mac-priority.yml
+
+  # Keep the two existing Macs. Run both Debug builds serially after swift test
+  # while app-build links Release on its own clean runner.
   core-tests:
+    needs: priority
+    if: ${{ !cancelled() }}
     name: Core tests (swift test)
     runs-on: macos-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
-      - name: Toolchain
+      - &xcode
+        name: Toolchain
+        id: xcode
         run: |
-          xcodebuild -version
+          version="$(xcodebuild -version)"
+          echo "$version"
+          echo "version=$(tr -d '[:space:]' <<< "$version")" >> "$GITHUB_OUTPUT"
           swift --version
       - name: swift test
         working-directory: ios/Packages/ToolrollCompanionCore
         run: swift test
+      - name: Restore SwiftPM downloads
+        if: &build-app ${{ !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-') && github.event.pull_request.head.repo.full_name == github.repository) }}
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with: &downloads
+          path: |
+            ~/Library/Caches/org.swift.swiftpm/repositories
+            ~/Library/Caches/org.swift.swiftpm/artifacts
+          key: ios-swiftpm-${{ steps.xcode.outputs.version }}-${{ hashFiles('ios/ToolrollCompanion.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+      - name: Debug Simulator app and UI tests
+        if: *build-app
+        run: bash ios/scripts/build-ci.sh debug "$RUNNER_TEMP/dd"
+      - name: Debug device app and launch hook checks
+        if: *build-app
+        run: bash ios/scripts/build-ci.sh device "$RUNNER_TEMP/dd"
 
   app-build:
+    needs: priority
+    if: ${{ !cancelled() && !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-') && github.event.pull_request.head.repo.full_name == github.repository) }}
     name: App build (Simulator, unsigned)
     runs-on: macos-latest
     timeout-minutes: 40
@@ -44,48 +76,9 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
-      - name: Build (Debug)
-        run: |
-          xcodebuild build \
-            -project ios/ToolrollCompanion.xcodeproj \
-            -scheme ToolrollCompanion \
-            -configuration Debug \
-            -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath "$RUNNER_TEMP/dd" \
-            CODE_SIGNING_ALLOWED=NO
-      - name: Build (Release, no test hooks)
-        run: |
-          xcodebuild build \
-            -project ios/ToolrollCompanion.xcodeproj \
-            -scheme ToolrollCompanion \
-            -configuration Release \
-            -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath "$RUNNER_TEMP/dd" \
-            CODE_SIGNING_ALLOWED=NO
-          app="$RUNNER_TEMP/dd/Build/Products/Release-iphonesimulator/ToolrollCompanion.app"
-          test -f "$app/PrivacyInfo.xcprivacy"
-          # Every DEBUG-only launch argument is inside #if DEBUG and absent from the Release binary.
-          ios/scripts/check-release-hooks.sh "$app"
-      - name: Build (Debug, iOS device, no software passkey)
-        run: |
-          xcodebuild build \
-            -project ios/ToolrollCompanion.xcodeproj \
-            -scheme ToolrollCompanion \
-            -configuration Debug \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath "$RUNNER_TEMP/dd" \
-            CODE_SIGNING_ALLOWED=NO
-          # The UI tests' software passkey is Simulator-only: a Debug build for a device never contains it.
-          ios/scripts/check-release-hooks.sh --device-debug "$RUNNER_TEMP/dd/Build/Products/Debug-iphoneos/ToolrollCompanion.app"
-      - name: Capture Simulator screenshots
-        run: |
-          bash ios/scripts/capture-ci-screenshots.sh \
-            "$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator/ToolrollCompanion.app" \
-            "$RUNNER_TEMP/ios-screenshots"
-      - name: Upload iOS screenshots
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: ios-screenshots
-          path: ${{ runner.temp }}/ios-screenshots
-          if-no-files-found: error
-          retention-days: 14
+      - *xcode
+      - name: Restore SwiftPM downloads
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with: *downloads
+      - name: Release Simulator app and privacy checks
+        run: bash ios/scripts/build-ci.sh release "$RUNNER_TEMP/dd"

@@ -48,6 +48,7 @@ export type FolderLookRequest =
   | { op: "identities"; paths: readonly string[] }
   /** A project's own `.mcp.json`, read as a plain bounded file and parsed (null when absent or not a JSON object). */
   | { op: "projectMcp"; path: string }
+  | { op: "quickChecks"; path: string }
   /** What a folder really is, for a choice that widens what the server may open (the projects folder, a repository
    * added from outside it): its real path in the disk's own spelling (realpath.native: on a case-insensitive disk
    * `/users/me` answers `/Users/me`), whether it is a folder, its owner, and the identity (device and inode) of it and of
@@ -92,12 +93,12 @@ const offLimits = (p, roots) => fenced.some(one => within(p, one) && !roots.some
 const rootOf = (p, roots) => roots.filter(root => within(p, root)).sort((a, b) => b.length - a.length)[0];
 // A plain file read bounded by construction (ghlist review, finding 1): never through a link (O_NOFOLLOW), never
 // waiting on a FIFO (O_NONBLOCK), a regular file under the cap by the opened descriptor, at most the limit read.
-function readBounded(file, cap, limit) {
+function readBounded(file, cap, limit, singleLink = false) {
   let fd = null;
   try {
     fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
     const stat = fs.fstatSync(fd);
-    if (!stat.isFile() || stat.size > cap) return null;
+    if (!stat.isFile() || stat.size > cap || (singleLink && stat.nlink !== 1)) return null;
     const buffer = Buffer.alloc(Math.min(limit, stat.size));
     const read = buffer.length === 0 ? 0 : fs.readSync(fd, buffer, 0, buffer.length, 0);
     return buffer.toString("utf8", 0, read);
@@ -169,6 +170,44 @@ function facts(p) {
   } catch { return { kind: "unreadable" }; }
 }
 function look() {
+  if (request.op === "quickChecks") {
+    // Only this disposable child changes directory. Pin each directory before reading relative
+    // names, so swapping a parent for a symlink can't send a workflow read outside the checkout.
+    const root = path.resolve(request.path);
+    const enter = (name, expected) => {
+      const before = fs.lstatSync(name, { bigint: true });
+      if (!before.isDirectory()) return false;
+      process.chdir(name);
+      const here = fs.statSync(".", { bigint: true });
+      return here.ino === before.ino && here.dev === before.dev && fs.realpathSync(".") === expected;
+    };
+    if (!enter(root, root)) return null;
+    const files = {};
+    for (const name of ["package.json", "Makefile", "Cargo.toml", "pyproject.toml", "go.mod", ".gitlab-ci.yml", ".travis.yml", "azure-pipelines.yml"]) {
+      const body = readBounded(name, 128 * 1024, 128 * 1024, true);
+      if (body !== null) files[name] = body;
+    }
+    for (const lock of ["pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"]) {
+      try { if (fs.lstatSync(lock).isFile()) files[lock] = ""; } catch {}
+    }
+    try {
+      if (!enter(".github", path.join(root, ".github")) || !enter("workflows", path.join(root, ".github/workflows"))) return files;
+      const dir = fs.opendirSync(".");
+      try {
+        const names = [];
+        for (let i = 0; i < 64; i++) {
+          const entry = dir.readSync();
+          if (!entry) break;
+          if (entry.isFile() && /[.]ya?ml$/i.test(entry.name)) names.push(entry.name);
+        }
+        for (const name of names.sort().slice(0, 8)) {
+          const body = readBounded(name, 32 * 1024, 32 * 1024, true);
+          if (body !== null) files["workflows/" + name] = body;
+        }
+      } finally { dir.closeSync(); }
+    } catch { /* no readable workflows */ }
+    return files;
+  }
   if (request.op === "proveSaved") {
     const target = path.resolve(request.path);
     let real;
@@ -304,6 +343,7 @@ function lookKey(request: FolderLookRequest): string {
     case "folder": return JSON.stringify([request.op, resolve(request.path), sorted(request.compare)]);
     case "origins": return JSON.stringify([request.op, sorted(request.registered), sorted(request.roots), request.home]);
     case "identities": return JSON.stringify([request.op, sorted(request.paths)]);
+    case "quickChecks":
     case "projectMcp": return JSON.stringify([request.op, resolve(request.path)]);
     case "proveSaved": return JSON.stringify([request.op, resolve(request.path)]);
   }

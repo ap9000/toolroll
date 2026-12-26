@@ -10,6 +10,7 @@
  *  - `←` / `→` (and `↑` for Roadmap Turn into task), `z` undo, `[` / `]` or arrows/count menu to move without answering.
  *  - `prefers-reduced-motion: reduce` disables drag transforms and presents explicit action buttons.
  */
+import { ResultProof } from "../result-proof.js";
 import { useQuestionKeys } from "../shortcuts.js";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import {
@@ -698,7 +699,7 @@ export type DecideDeckViewProps = {
 };
 
 const isInteractiveTarget = (target: EventTarget | null): boolean =>
-  target instanceof Element && target.closest("a, button, input, textarea, select, [role='dialog']") !== null;
+  target instanceof Element && target.closest("a, button, [data-result-proof], input, textarea, select, [role='dialog']") !== null;
 
 const isEditableElement = (target: EventTarget | null): boolean =>
   target instanceof HTMLElement && (target.isContentEditable || target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT");
@@ -1040,6 +1041,7 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.target instanceof Element && event.target.closest("[data-result-proof]")) return;
       if (isEditableElement(event.target) || notePrompt !== null || choicesPrompt !== null) return;
       if (document.querySelector('[role=dialog]:not([hidden]),dialog[open]') !== null) return;
       if (event.repeat) return;
@@ -1409,6 +1411,9 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
                 ))}
               </ul>
             )}
+
+            {currentCard.kind === "result" && currentCard.taskId && currentCard.mainChoice?.runId != null &&
+              <ResultProof key={currentCard.mainChoice.runId} task={currentCard.taskId} run={currentCard.mainChoice.runId} />}
 
             {currentCard.caveats.length > 0 && (
               <div className="dd-caveats" data-deck-caveats="">

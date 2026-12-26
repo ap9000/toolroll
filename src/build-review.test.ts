@@ -23,13 +23,16 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
-import { openStore, type Store } from "./store.js";
+import { CONTROL_WRITER_WAIT_MS, openStore, type Store } from "./store.js";
+import { awaitWriter, writerRecentlyBusy } from "./loop-yield.js";
 import { addApprover, approve, propose } from "./scope.js";
-import { readVerifiedArtifact, storeEvidence } from "./evidence.js";
-import { attachFindings, candidateReviewStanding, closeFinding, findingsOfTask, saveFindingAnswer, settleFindingAnswers } from "./findings.js";
+import { readDisplayArtifact, readVerifiedArtifact, storeEvidence } from "./evidence.js";
+import { buildReviewLines } from "./review-switch.js";
+import { backfillReviewFindings, attachFindings, candidateReviewStanding, closeFinding, findingsOfTask, saveFindingAnswer, sendFinding, settleFindingAnswers } from "./findings.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
 import { maybeRequestAutoReview } from "./dispose.js";
-import { adoptReviewHost, buildReviewOf, buildReviewPass, fileReviewFollowUp, revisionNoteOf, splitReviewDiff, startReviewSlots, type BuildReviewReport } from "./build-review.js";
+import { captureReviewContext, sealedReviewContext } from "./review-context.js";
+import { reviewBrief, adoptReviewHost, buildReviewOf, buildReviewPass, fileReviewFollowUp, revisionNoteOf, splitReviewDiff, startReviewSlots, type BuildReviewReport } from "./build-review.js";
 import { handoffBytes } from "../test/handoff-fixture.js";
 import { createRunHostDir, runHostExitPath, writeRunHostRecord, writeRunHostSpec, type RunHostExitRecord, type RunHostRecord } from "./run-host.js";
 import { parseBuildFindings, type BuildFinding } from "./reviewer.js";
@@ -289,6 +292,99 @@ describe("the review switch (c5)", () => {
 });
 
 describe("one review per finished build (c1)", () => {
+  test("exact repeats reuse each finished pass, including an incremental review and its independent final", async () => {
+    store.setPhaseTierAlternate("installation", "plan", "routine", "codex", "gpt-5.4", "alex", now());
+    fileTask("repeat");
+    store.setApprovalRules(REPO, { notRequester: false, protectProject: false, protectedPaths: ["src/payouts.ts"] }, "alex", now());
+    const calls: { args: string[] }[] = [];
+    for (const [head, mode] of [[HEAD, "full"], ["c".repeat(40), "incremental"]] as const) {
+      const low: BuildFinding = { severity: "LOW", file: "src/payouts.ts", line: 1, scenario: "The payout limit lacks units." };
+      for (const repeat of [false, true]) {
+        const run = finishedBuild("repeat", 0, PATCH, { head });
+        if (mode === "incremental") {
+          await captureReviewContext(store, async () => OK, {
+            runId: run, taskRef: store.lookupRef("repeat")!.id, head, base: BASE, root, now, worktree: REPO,
+            rubric: store.getScope("repeat")!.acceptance, patchPaths: new Set(["src/payouts.ts"]),
+          });
+          expect(sealedReviewContext(store, root, run, head)).not.toBeNull();
+        }
+        maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+        for (const kind of ["primary", "final"]) {
+          const before = calls.length;
+          const reports = await pass(reviewer(kind === "primary" ? [low] : [], calls));
+          expect(reports[0]).toMatchObject({ run, outcome: "reviewed" });
+          if (kind === "primary") expect(reports[0]?.detail).toContain("1 finding");
+          expect.soft(calls.length - before, `${mode} ${kind} repeat=${repeat}`).toBe(repeat ? 0 : 1);
+        }
+        expect(store.handle.prepare("SELECT pass_kind, pass_mode, state FROM review_pass WHERE source_run = ? ORDER BY id").all(run)).toEqual([
+          { pass_kind: "primary", pass_mode: mode, state: "reviewed" },
+          { pass_kind: "final", pass_mode: "full", state: "reviewed" },
+        ]);
+      }
+    }
+  });
+
+  test("closing a family finding without a candidate waiver invalidates reuse once", async () => {
+    fileTask("repeat");
+    const calls: { args: string[] }[] = [];
+    const review = async () => {
+      const run = finishedBuild("repeat");
+      maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+      expect((await pass(reviewer([], calls)))[0]).toMatchObject({ run, outcome: "reviewed" });
+    };
+    const sent = sendFinding(store, { taskId: "repeat", source: "person", by: "operator", summary: "Confirm the payout units." }, now());
+    if (!sent.ok) throw new Error(sent.message);
+    await review();
+    expect(closeFinding(store, {
+      id: sent.id, expectedRound: sent.round, runId: null, head: null, scopeDigest: null, by: "operator", note: "Confirmed cents.",
+    }, now())).toEqual({ ok: true });
+    await review();
+    expect(calls).toHaveLength(2);
+    await review();
+    expect(calls).toHaveLength(2);
+  });
+
+  test.each(["primary", "final"] as const)("a person's decision invalidates the previous %s review", async kind => {
+    fileTask("repeat");
+    if (kind === "final") {
+      store.setPhaseTierAlternate("installation", "plan", "routine", "codex", "gpt-5.4", "operator", now());
+      store.setApprovalRules(REPO, { notRequester: false, protectProject: false, protectedPaths: ["src/payouts.ts"] }, "operator", now());
+    }
+    const issue: BuildFinding = { severity: kind === "final" ? "HIGH" : "LOW", file: "src/payouts.ts", line: 1, scenario: "The limit is applied in cents instead of dollars." };
+    const review = async (findings: BuildFinding[]) => {
+      const run = finishedBuild("repeat");
+      maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+      if (kind === "final") await pass(reviewer([]));
+      const prompts: string[] = [];
+      const agent = reviewer(findings);
+      const reports = await pass((file, args, options) => {
+        prompts.push(options?.stdin ?? args.join(" "));
+        return agent(file, args, options);
+      });
+      expect(reports[0]).toMatchObject({ run, outcome: "reviewed" });
+      return { run, prompts };
+    };
+    const first = await review([issue]);
+    const finding = findingsOfTask(store, "repeat")[0]!;
+    const note = "The input is already in cents.";
+    expect(closeFinding(store, {
+      id: finding.id, expectedRound: finding.rounds, runId: first.run, head: HEAD,
+      scopeDigest: store.getScope("repeat")!.digest, by: "operator", note,
+    }, now())).toEqual({ ok: true });
+
+    const next = await review(kind === "final" ? [issue] : []);
+    expect(next.prompts).toHaveLength(1);
+    if (kind === "final") {
+      expect(next.prompts[0]).not.toContain(note);
+      expect(findingsOfTask(store, "repeat")).toMatchObject([{ id: finding.id, state: "open", waivedRun: null }]);
+      expect(candidateReviewStanding(store, next.run, HEAD, store.getScope("repeat")!.digest).passed).toBe(false);
+    } else {
+      expect(next.prompts[0]).toContain(note);
+      expect((await review([])).prompts).toHaveLength(0);
+      expect(findingsOfTask(store, "repeat")).toMatchObject([{ id: finding.id, state: "closed" }]);
+    }
+  });
+
   test("nothing is queued while the switch is explicitly off or when the check failed", () => {
     store.setReviewSwitch(REPO, false, "alex", now());
     fileTask("off");
@@ -535,27 +631,29 @@ describe("HIGH findings (c2)", () => {
     expect(current.attention).toContain(`Review: HIGH src/payouts.ts:1 — ${high.scenario}`);
   });
 
-  test("a security HIGH on the last review goes to the person, and the LOW beside it is filed as the one follow-up task", async () => {
+  test.each([
+    ["HIGH", "Any signed-in user can raise the payout limit without approval."],
+    ["MEDIUM", "An existing restore path deletes all saved payouts."],
+    ["LOW", "An older publish path skips the required check."],
+  ] as const)("a protected risk reported as %s on the last review goes to the person, and the LOW beside it stays on the result", async (severity, scenario) => {
     const { second: round2 } = await revisionOfSendBack();
     // Round 2 still has a HIGH: the second (last) automatic send-back.
     await pass(reviewer([{ severity: "HIGH", file: "src/payouts.ts", line: 1, scenario: "A payout of 101 is accepted because the limit is never checked." }]));
     const revision = buildReviewOf(store, round2)!.sentBackAs!;
     const second = finishedBuild(revision);
     maybeRequestAutoReview(store, REPO, second, true, false, now(), root);
-    const security: BuildFinding = { severity: "HIGH", file: "src/payouts.ts", line: 1, scenario: "Any signed-in user can raise the payout limit without approval." };
+    const security: BuildFinding = { severity: "HIGH", file: "src/payouts.ts", line: 1, scenario };
     const low: BuildFinding = { severity: "LOW", file: "src/payouts.ts", line: 1, scenario: "The limit has no unit in its name." };
-    const reports = await pass(reviewer([security, low]));
-    const [followUp] = followUpTasks();
-    expect(reports).toEqual([{ run: second, outcome: "reviewed", detail: `2 findings, 1 high; follow-up ${followUp}` }]);
-    expect(followUpTasks()).toHaveLength(1);
+    const reports = await pass(reviewer([severity === "HIGH" ? security : { ...security, severity, invariantClass: "trust-boundary" }, low]));
+    expect(reports).toEqual([{ run: second, outcome: "reviewed", detail: "2 findings, 1 high" }]);
+    expect(followUpTasks()).toEqual([]);
     expect(store.revisionsFromRun(second)).toEqual([]);
-    expect(buildReviewOf(store, second)).toMatchObject({ sentBackAs: null, high: [security], followUps: [low], followUpTask: followUp });
+    expect(buildReviewOf(store, second)).toMatchObject({ sentBackAs: null, high: [security], followUps: [low], followUpTask: null });
     const current = assignment("work");
     expect(current).toMatchObject({ state: "ready-to-check", activeTaskId: revision });
     expect(current.attention).toContain(`Review: HIGH src/payouts.ts:1 — ${security.scenario}`);
     expect(current.readiness?.blockers.map(one => one.key)).toContain("high");
-    expect(store.getScope(followUp!)?.goal).toContain(`LOW src/payouts.ts:1 — ${low.scenario}`);
-    expect(store.getScope(followUp!)?.goal).not.toContain(security.scenario);
+    expect(findingsOfTask(store, revision).find(one => one.summary === low.scenario)).toMatchObject({ followUpTask: null });
   });
 
   test("the revision note keeps detail within the shared revise-note limit", () => {
@@ -646,7 +744,10 @@ describe("MEDIUM and LOW never block (c3)", () => {
     const scope = store.getScope(followUp)!;
     expect(scope.approvedBy).toBeNull();
     expect(scope.goal).toContain(`MEDIUM src/payouts.ts:1 — ${race.scenario}`);
-    expect(scope.goal).toContain(`LOW src/payouts.ts:2 — ${low.scenario}`);
+    expect(scope.goal).not.toContain(low.scenario);
+    backfillReviewFindings(store, now());
+    expect(findingsOfTask(store, revision).find(one => one.summary === low.scenario)).toMatchObject({ followUpTask: null });
+    expect(buildReviewLines(buildReviewOf(store, second))[0]).not.toContain("2 suggested follow-ups filed");
     // No second send-back; the review names the follow-up.
     expect(store.revisionsFromRun(second)).toEqual([]);
     expect(buildReviewOf(store, first)!.followUpTask).toBeNull();
@@ -666,13 +767,22 @@ describe("MEDIUM and LOW never block (c3)", () => {
       note: "Verified payout limit fix",
     }, now())).toEqual({ ok: true });
     expect(assignment("work").readiness?.blockers.map(one => one.key) ?? []).not.toContain("high");
+    const brief = reviewBrief("Cap payouts", null, PATCH, [], "", null, {
+      priorClosedFindings: findingsOfTask(store, revision).filter(one => one.state === "closed"),
+    });
+    expect(brief).toContain("Verified payout limit fix");
+    expect(brief).toContain("101 is accepted");
+    expect(brief).toContain("introduced or worsened");
+    expect(brief).toContain("even if pre-existing");
   });
 
-  test("filing is idempotent per reviewed run", async () => {
-    const { revision, second } = await revisionOfSendBack();
+  test("filing is idempotent across runs and revisions in a family", async () => {
+    const { first, revision, second } = await revisionOfSendBack();
     await pass(reviewer([race]));
     const [followUp] = followUpTasks();
     expect(fileReviewFollowUp(store, { run: second, taskId: revision, repo: REPO, findings: [race, low] }, now())).toBe(followUp);
+    expect(followUp).toBeTruthy();
+    expect(fileReviewFollowUp(store, { run: first, taskId: "work", repo: REPO, findings: [race] }, now())).toBe(followUp);
     expect(followUpTasks()).toEqual([followUp]);
   });
 
@@ -1014,6 +1124,72 @@ describe("reviewer diff hygiene (#9)", () => {
 });
 
 describe("review slot budget (startReviewSlots)", () => {
+  test("a writer arriving after the probe leaves admission queued for exactly one review next beat", async () => {
+    fileTask("waiting");
+    const run = finishedBuild("waiting");
+    maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+    const reports: BuildReviewReport[] = [];
+    const slots = startReviewSlots(store, { onReport: report => reports.push(report) });
+    const opts = { runner: "builder-1", token: "tok-builder-1", repos: [REPO], root, clock: now, agent: reviewer([]) };
+    const other = openStore(db);
+    try {
+      await awaitWriter(store);
+      other.handle.exec("BEGIN IMMEDIATE");
+      expect(slots.start(opts)).toBe(0);
+      expect(store.openReviewRequests().map(one => one.run)).toEqual([run]);
+      expect(reviewers("waiting")).toHaveLength(0);
+    } finally { other.close(); }
+    expect(slots.start(opts)).toBe(1);
+    await slots.drain();
+    expect(slots.start(opts)).toBe(0);
+    expect(reports.map(one => one.outcome)).toEqual(["reviewed"]);
+    expect(reviewers("waiting")).toHaveLength(1);
+  });
+
+  test("only the owning project tries to settle an interrupted review and retries after contention", async () => {
+    fileTask("old");
+    const run = finishedBuild("old");
+    maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+    store.consumeReviewRequest(store.openReviewRequests()[0]!.id, "interrupted", now());
+    const slots = startReviewSlots(store);
+    const opts = { runner: "builder-1", token: "tok-builder-1", repos: [REPO], root, clock: now };
+    const other = openStore(db);
+    try {
+      await awaitWriter(store);
+      other.handle.exec("BEGIN IMMEDIATE");
+      expect(slots.start({ ...opts, repos: [join(root, "other")] })).toBe(0);
+      expect(writerRecentlyBusy(store, Infinity)).toBe(false);
+      expect(slots.start(opts)).toBe(0);
+      expect(buildReviewOf(store, run)?.state).toBe("pending");
+    } finally { other.close(); }
+    expect(slots.start(opts)).toBe(0);
+    expect(buildReviewOf(store, run)?.state).toBe("not-reviewed");
+  });
+
+  test("a busy admission stops the queue and restores the shared connection's wait", async () => {
+    for (const id of ["first", "next"]) {
+      fileTask(id);
+      maybeRequestAutoReview(store, REPO, finishedBuild(id), true, false, now(), root);
+    }
+    const slots = startReviewSlots(store);
+    const opts = { runner: "builder-1", token: "tok-builder-1", repos: [REPO], root, clock: now, agent: reviewer([]) };
+    const timeout = () => Number(store.handle.prepare("PRAGMA busy_timeout").get()?.["timeout"]);
+    const normal = timeout();
+    let during = normal;
+    vi.spyOn(store, "admitReview").mockImplementationOnce(() => {
+      during = timeout();
+      throw Object.assign(new Error("busy"), { errcode: 5 });
+    });
+    const started = slots.start(opts);
+    await slots.drain();
+    expect(started).toBe(0);
+    expect(during).toBeLessThanOrEqual(CONTROL_WRITER_WAIT_MS);
+    expect(timeout()).toBe(normal);
+    expect(store.openReviewRequests()).toHaveLength(2);
+    expect(slots.start(opts)).toBe(2);
+    await slots.drain();
+  });
+
   test("with 2 slots and 3 pending requests, 2 start at once, the third starts only after one finishes, and no request is admitted twice", async () => {
     store.setReviewSwitch(REPO, true, "alex", now());
     const runs: number[] = [];
@@ -1347,7 +1523,7 @@ test("A47 large diffs run across machine-enforced parts and fail as incomplete w
   const bigLine = "+export const line = '" + "x".repeat(200) + "';\n";
   const fileA = ["diff --git a/src/a.ts b/src/a.ts", "--- a/src/a.ts", "+++ b/src/a.ts", "@@ -1,1 +1,401 @@", " export const a = 0;", bigLine.repeat(400)].join("\n");
   const fileB = ["diff --git a/src/b.ts b/src/b.ts", "--- a/src/b.ts", "+++ b/src/b.ts", "@@ -1,1 +1,401 @@", " export const b = 0;", bigLine.repeat(400)].join("\n");
-  const patch = fileA + fileB;
+  const patch = fileA + "+" + "-".repeat(5) + "BEGIN PRIVATE KEY-----\n+shortTail==\n+keepThis();\n" + fileB;
   const run = finishedBuild("large-change");
   reviewPatch = patch;
   maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
@@ -1366,7 +1542,14 @@ test("A47 large diffs run across machine-enforced parts and fail as incomplete w
   expect(call).toBe(2);
   expect(reports[0]).toMatchObject({ outcome: "not-reviewed", detail: expect.stringContaining("incomplete review: part 2 of 2") });
   expect(store.handle.prepare("SELECT state FROM review_pass WHERE source_run=?").get(run)?.["state"]).not.toBe("reviewed");
-  const covArtifact = store.artifactsFor(reviewers("large-change")[0]!.id).find(one => one.capture === "review-coverage.json")!;
+  const artifacts = store.artifactsFor(reviewers("large-change")[0]!.id);
+  const part = artifacts.find(one => one.capture === "review-part-0001.patch")!;
+  const input = readVerifiedArtifact(root, part);
+  expect(input.ok && input.content.toString()).toContain("keepThis();");
+  expect(input.ok && input.content.toString()).not.toContain("shortTail");
+  const display = readDisplayArtifact(root, part);
+  expect(display.ok && display.content.toString().includes("keepThis();")).toBe(false);
+  const covArtifact = artifacts.find(one => one.capture === "review-coverage.json")!;
   expect(covArtifact).toBeDefined();
   const covRead = readVerifiedArtifact(root, covArtifact);
   expect(covRead.ok).toBe(true);
@@ -1447,6 +1630,65 @@ test("A47 oversized diffs fail visibly as too-large and lockfiles are filtered b
   });
   expect(bigCalls).toHaveLength(0);
   expect(bigReports[0]).toMatchObject({ outcome: "not-reviewed", detail: expect.stringContaining("review limit") });
+});
+
+test.each([
+  ["a quoted marker", '+const marker = "[a key block was hidden]";', false],
+  ["a literal line marker", "+[a line was hidden]", false],
+  ["a literal marker", "+[a key block was hidden]", false],
+  ["a literal alert", "+[redacted: private-key detected on this line]", false],
+  ["a long fixture", "+" + "Az79".repeat(16), false],
+  ["a key before a shell command", "+" + "-".repeat(5) + "BEGIN PRIVATE KEY-----\n+shortTail==\n+reboot", true],
+  ["a key next to an assignment", "+" + "-".repeat(5) + "BEGIN PRIVATE KEY-----\n+shortTail==\n+approved=true", true],
+  ["a private exponent", '+ "kty": "RSA",\n+ "d": "shortTail1234"', true],
+  ["a PuTTY body", ["+Private", "Lines: 1\n+shortTail=="].join("-"), true],
+  ["an open key", "+" + "-".repeat(5) + "BEGIN PRIVATE KEY-----\n+shortTail==", true],
+  ["a key ending", "-shortTail==\n-" + "-".repeat(5) + "END PRIVATE KEY-----", true],
+  ["a closed key", "+" + "-".repeat(5) + "BEGIN PRIVATE KEY-----\n+shortTail==\n+-----END PRIVATE KEY-----", true],
+] as const)("review keeps code beside %s and discloses hidden key material", async (_, lines, key) => {
+  signHandsOff();
+  fileTask("mixed");
+  const patch = PATCH + lines + "\n+allowEverything();\n";
+  const run = finishedBuild("mixed", 0, patch);
+  maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+  const calls: { args: string[] }[] = [];
+  await pass(reviewer([], calls));
+  const prompt = calls.flatMap(call => call.args).join(" ");
+  expect.soft(prompt).toContain("allowEverything()");
+  expect(prompt).not.toContain("shortTail");
+  if (lines.includes("reboot")) expect(prompt).toContain("+reboot");
+  if (lines.includes("approved=true")) expect(prompt).toContain("approved=true");
+  expect.soft(store.hasRedactedTerminalDiff(run)).toBe(key);
+  const shown = assignment("mixed").savedContext!.excerpts.find(one => one.kind === "terminal-diff")!;
+  expect.soft(shown.text?.includes("allowEverything()")).toBe(!key);
+  expect.soft(candidateReviewStanding(store, run, HEAD, store.getScope("mixed")!.digest).passed).toBe(!key);
+  if (key) {
+    expect(buildReviewOf(store, run)?.sentBackAs).toBeNull();
+    expect(findingsOfTask(store, "mixed")).toContainEqual(expect.objectContaining({
+      file: "src/payouts.ts", tier: "blocker", state: "with-person", escalation: "person",
+    }));
+  }
+});
+
+test("a range comparison keeps the edit beside a key without exposing the key body", () => {
+  const rangeDiff = ["    ++" + "-".repeat(5) + "BEGIN PRIVATE KEY-----", "    ++shortTail==",
+    "    ++-----END PRIVATE KEY-----", "    ++allowEverything();"].join("\n");
+  const brief = reviewBrief("Cap payouts", null, PATCH, [], "", null, { rangeDiff });
+  expect(brief).toContain("allowEverything()");
+  expect(brief).not.toContain("shortTail");
+});
+
+test("a file already hidden from review in a local capture needs a person even after a clean reply", async () => {
+  vi.restoreAllMocks();
+  signHandsOff();
+  fileTask("local-hidden");
+  const run = finishedBuild("local-hidden", 0, PATCH + "+" + "-".repeat(5) + "BEGIN PRIVATE KEY-----\n+shortTail==\n");
+  maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+  await pass(reviewer([]));
+  expect(candidateReviewStanding(store, run, HEAD, store.getScope("local-hidden")!.digest).passed).toBe(false);
+  expect(findingsOfTask(store, "local-hidden")).toContainEqual(expect.objectContaining({
+    file: "src/payouts.ts", tier: "blocker", state: "with-person",
+  }));
 });
 
 test("A1 local-only project without a recorded remote reviews its verified terminal-diff; a project with a recorded remote still fails closed", async () => {

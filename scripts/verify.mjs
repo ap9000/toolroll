@@ -767,7 +767,10 @@ async function exercise(feature, context) {
       shown = await wait(new RegExp(feature.expected)); state = 'saved view changed';
     }
   }
-  if (!new RegExp(feature.expected).test(shown)) throw new Error(`Expected ${feature.expected}`);
+  if (!new RegExp(feature.expected).test(shown)) {
+    const filed = feature.id === 'approval' && /Filed\. [^\n]*/.exec(shown)?.[0].trim();
+    throw new Error(`Expected ${feature.expected}${filed ? ` (got “${filed}”)` : ''}`);
+  }
   return { excerpt: shown, ...(state ? { state } : {}) };
 }
 

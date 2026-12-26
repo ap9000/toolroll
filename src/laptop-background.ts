@@ -71,7 +71,7 @@ export type LaptopSeams = {
 
 type BackgroundState = "on" | "off" | "other-service";
 
-type Resolved = Required<Omit<LaptopSeams, "foreground" | "node" | "dist" | "pathEnv">> & Pick<LaptopSeams, "foreground" | "pathEnv"> & { node: string; dist: string };
+type Resolved = Required<Omit<LaptopSeams, "agent" | "foreground" | "node" | "dist" | "pathEnv">> & Pick<LaptopSeams, "foreground" | "pathEnv"> & { node: string; dist: string };
 
 function resolveSeams(seams: LaptopSeams): Resolved {
   return {
@@ -82,7 +82,6 @@ function resolveSeams(seams: LaptopSeams): Resolved {
     dist: seams.dist ?? dirname(fileURLToPath(import.meta.url)),
     ...(seams.pathEnv === undefined ? {} : { pathEnv: seams.pathEnv }),
     terminal: seams.terminal ?? false,
-    agent: seams.agent ?? underAgent(process.env),
     confirm: seams.confirm ?? (async () => false),
     proveConsole: seams.proveConsole ?? ((databaseFile, store) => proveLiveConsole(databaseFile, store, packageVersion())),
     probe: seams.probe ?? realProcessProbe,
@@ -329,7 +328,7 @@ export async function backgroundOn(store: Store, databaseFile: string, requested
   const platform = s.platform;
   if (platform !== "darwin" && platform !== "linux") return { ok: false, reason: "unsupported", message: `there is no background service for ${platform}; keep \`toolroll up\` running yourself` };
   // A login item runs at every login: something a person sets up, never a coding agent on their behalf.
-  if (s.agent) return { ok: false, reason: "agent", message: "a coding agent can't set Toolroll to start at login; run `toolroll background on` yourself at a terminal" };
+  if (seams.agent ?? underAgent(process.env)) return { ok: false, reason: "agent", message: "a coding agent can't set Toolroll to start at login; run `toolroll background on` yourself at a terminal" };
   const first = await s.proveConsole(databaseFile, store);
   const port = requestedPort ?? (first.ok ? first.port : laptopPortOf(store) ?? DEFAULT_PORT);
   const definition = definitionFor(s, platform, databaseFile, port);

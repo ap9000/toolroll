@@ -1,0 +1,18 @@
+[
+  {"body":"[[run:1|\uFEFFBuild]] [[run:2|Second]] [[run:3|\u0085bad]] [[run:4|Fourth]]","labels":["Build","Second","Fourth"]},
+  {"body":"https://example.org/\uFEFF[[run:1|After]] https://example.org/\u0085[[run:2|ignored]]","labels":["After"]},
+  {"body":"```\n```\u000cnot-a-close\n[[run:1|hidden]]\n```\n[[run:2|Visible]]","labels":["Visible"]},
+  {"body":"TODO [check\n\n[[run:1|One]]\n`oops\n \t\n[[run:2|Two]]\n[x](open\r\n\r\n[[run:3|Three]]","labels":["One","Two","Three"]},
+  {"body":"```inline``` [[run:1|Outside]]\n```\n[[run:2|Code]]\n```\n[[run:3|After]]","labels":["Outside","After"]},
+  {"body":"`code\r\n[[run:1|inside]]` [[run:2|After]]","labels":["After"]},
+  {"body":"See [[check:482|Project checks]], [[run:482|Build]], [[file:482/3|Checkout.swift]] and [[pr:482|Pull request]].","labels":["Project checks","Build","Checkout.swift","Pull request"]},
+  {"body":"`[[run:1|example]]` and ``a ` [[run:2|code]]``\n~~~swift\r\n[[pr:2|ignored]]\n~~~\n    [[run:1|indented]]\n[[file:1/0|First]]","labels":["First"]},
+  {"body":"\\[[run:2|escaped]] [see [[check:3|label]]](https://example.org) [a](url([[run:4|target]])) [[pr:3|PR]]","labels":["PR"]},
+  {"body":"[[file:1|missing]] [[file:4/01|x]] [[run:00|x]] [[run:0|x]] [[run:-3|x]] [[run:1/2|x]] [[run:3| ]] [[pr:1|a|b]] [[pr:9007199254740992|overflow]] [[file:4/1000000|large]] [[run:1|a\nb]] [[future:4|x]]","labels":[]},
+  {"body":"[[pr:2|https://wrong.invalid/]] [[run:3|A & B]]\n[[check:4|tests]]","labels":["https://wrong.invalid/","A & B","tests"]},
+  {"body":"[read [[run:3|a]]][ref]\n[ref]: https://example.org/[[pr:3|pr]]\n> ```\n> [[check:2|no]]\n> ```\n[[run:4|yes]]","labels":["yes"]},
+  {"body":"[[run:1|nested [[run:2|x]]]] [[run:2|broken] [[run:3|good]]\n```\n[[run:5|no]]","labels":["good"]},
+  {"body":"<https://example.org/[[run:1|ignored]]> https://example.org/[[run:2|ignored]] [[run:3|Third]]","labels":["Third"]},
+  {"body":"[[run:123|unfinished\n\n[[run:1|One]] [[run:2|Two]]","labels":["One","Two"]},
+  {"body":"[label](dest \"[[run:8|not active]]\") `[[pr:9|ignored]]` [[check:2|OK]]","labels":["OK"]}
+]

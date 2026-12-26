@@ -11,7 +11,7 @@ export function PhoneHeader({ workspace, title, back, states, current, trailing 
   const [projects, setProjects] = useState<HTMLElement | null>(null);
   const view = workspace.view;
   const Title = (!view && workspace.conversation) || view?.kind === "work" || view?.kind === "roadmap" || view?.kind === "roadmap-item" ||
-    view?.kind === "library" || view?.kind === "archive" || (view?.kind === "agents" && !view.selected) ? "h1" : "p";
+    view?.kind === "library" || view?.kind === "whats-new" || view?.kind === "archive" || (view?.kind === "agents" && !view.selected) ? "h1" : "p";
   const work = view?.kind === "work" && !view.deck && view.list.layout !== "board" &&
     ["all", "needs-you"].includes(view.list.tabs.find(tab => tab.active)?.key ?? "all");
   return <header className="so-ph">

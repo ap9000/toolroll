@@ -48,9 +48,6 @@ export function searchIndex(workspace: BrowserWorkspace): SearchEntry[] {
     { kind: "page", title: "Chat with the lead", sub: "Chat", href: "/chat", also: "lead ask" },
     ...(workspace.sharedThreadsHref ? [{ kind: "page" as const, title: "Shared threads", sub: "Chat", href: workspace.sharedThreadsHref, also: "leads team chat conversations" }] : []),
     { kind: "page", title: "Projects", sub: "Manage projects", href: "/projects", also: "add repository open project" },
-    ...(workspace.advanced === false ? [] : [
-      { kind: "page" as const, title: "Flows", sub: "Agents", href: "/flows", also: "automation recipes" },
-    ]),
     ...DESTINATIONS.map(([title, href, where, also]): SearchEntry => ({ kind: "setting", title, sub: where, href, ...(also ? { also } : {}) })),
     ...LEGACY.map(([title, href, now, also]): SearchEntry => ({ kind: "page", title, sub: `Now ${now}`, href, legacy: true, ...(also ? { also } : {}) })),
   ];

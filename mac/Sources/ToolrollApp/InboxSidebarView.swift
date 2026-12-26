@@ -137,9 +137,15 @@ public struct InboxSidebarView: View {
                     }
                 }
                 let needsChats = store.filteredChatThreads.filter { store.sessionView(for: $0.id)?.needsAnswer == true }
-                let needsCount = store.needsRows.count + needsChats.count
+                let turbo = store.turboNeeds.filter { need in
+                    store.filteredChatThreads.contains { $0.id == need.turboThreadId }
+                        || (store.selectedProject == nil && store.sidebarSearch.isEmpty)
+                }
+                let turboIDs = Set(turbo.compactMap(\.turboThreadId))
+                let needsCount = store.needsRows.count + needsChats.count + turbo.count
                 if needsCount > 0 {
                     Section {
+                        ForEach(turbo, id: \.id) { need in TurboNeedRow(store: store, need: need) }
                         ForEach(needsChats) { chat in chatThreadRow(chat) }
                         ForEach(store.needsRows) { row in activeRow(row) }
                     } header: {
@@ -152,7 +158,7 @@ public struct InboxSidebarView: View {
                 }
                 Group {
                     let activeTasks = store.runningRows + store.queuedRows
-                    let activeChats = store.filteredChatThreads.filter { store.sessionView(for: $0.id)?.needsAnswer != true }
+                    let activeChats = store.filteredChatThreads.filter { store.sessionView(for: $0.id)?.needsAnswer != true && !turboIDs.contains($0.id) }
                     let activeTerminals = store.standaloneTerminalRows
                     if store.sidebarGrouping == .project {
                         let taskGroups = Dictionary(grouping: activeTasks) { ($0.project?.isEmpty == false ? $0.project! : "Workspace") }
@@ -195,7 +201,7 @@ public struct InboxSidebarView: View {
 
                     if !store.settledRows.isEmpty {
                         historySection
-                    } else if activeTasks.isEmpty && activeChats.isEmpty && activeTerminals.isEmpty && store.needsRows.isEmpty && !store.isLoading {
+                    } else if activeTasks.isEmpty && activeChats.isEmpty && activeTerminals.isEmpty && needsCount == 0 && !store.isLoading {
                         let filtered = hasActiveFilter || !store.sidebarSearch.isEmpty
                         ContentUnavailableView {
                             Label(filtered ? "No matching threads" : "No threads yet",
@@ -346,10 +352,10 @@ public struct InboxSidebarView: View {
             store.workspaceMode = store.workspaceMode == .canvas ? .workbench : .canvas
         }
         .help("Canvas (⌘3)")
-        navigationRow("Automations", icon: "clock.arrow.2.circlepath", count: waiting, selected: store.workspaceMode == .automations) {
+        navigationRow("Workflows", icon: "clock.arrow.2.circlepath", count: waiting, selected: store.workspaceMode == .automations) {
             store.workspaceMode = store.workspaceMode == .automations ? .workbench : .automations
         }
-        .accessibilityLabel(waiting > 0 ? "Automations, \(waiting) waiting" : "Automations")
+        .accessibilityLabel(waiting > 0 ? "Workflows, \(waiting) waiting" : "Workflows")
     }
 
     private func navigationRow(_ title: String, icon: String, count: Int = 0, selected: Bool, action: @escaping () -> Void) -> some View {
@@ -816,6 +822,9 @@ private struct SidebarHoverPeekTaskRow: View {
                     Spacer()
                 }
                 .padding(.leading, showsGlyph ? 23 : 0)
+                if let overlap = row.fileOverlap {
+                    Text(verbatim: overlap).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
             }
             .padding(.horizontal, 9)
             .padding(.vertical, WorkspaceThemeEngine.shared.config.isCompact ? 5 : 6.5)
@@ -829,6 +838,7 @@ private struct SidebarHoverPeekTaskRow: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(row.title), \(row.word)\(row.check == nil ? "" : ", " + row.checkSummary(steps: nil).label)")
+        .accessibilityValue(row.fileOverlap ?? "")
         .accessibilityHint("Opens the task. More actions in its context menu.")
         .contextMenu { TaskRowMenuItems(store: store, row: row) }
         .onHover { hovering in

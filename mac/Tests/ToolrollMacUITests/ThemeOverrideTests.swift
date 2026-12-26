@@ -68,19 +68,19 @@ func workspaceContrast() throws {
             let expected = [shared.surfaceWindow, shared.surfaceCell, shared.surfaceRaised, shared.surfaceField]
             for (surface, token) in zip(surfaces, expected) {
                 #expect(surface.resolve(in: environment) == token.resolve(in: environment))
-                for text in [ToolrollPalette.ink, ToolrollPalette.muted, ToolrollPalette.signal] {
+                for text in [ToolrollPalette.ink, ToolrollPalette.muted, ToolrollPalette.tint] {
                     #expect(contrast(text, surface) >= 4.5, "\(theme) \(scheme)")
                 }
             }
             for role in [ButtonTheme.Role.primary, .secondary, .stop] {
-                let pair = shared.buttons.pair(role, accent: ToolrollPalette.signal, cell: shared.surfaceCell, in: environment)
+                let pair = shared.buttons.pair(role, accent: ToolrollPalette.tint, cell: shared.surfaceCell, in: environment)
                 #expect(contrast(pair.text, pair.fill) >= 4.5)
                 if role == .stop {
                     let red = pair.text.resolve(in: environment)
                     #expect(red.red > red.green && red.red > red.blue)
                 }
             }
-            #expect(contrast(ToolrollPalette.onSignal, ToolrollPalette.signal) >= 4.5)
+            #expect(contrast(ToolrollPalette.onTint, ToolrollPalette.tint) >= 4.5)
             #expect(contrast(ToolrollPalette.chatBubbleInk, ToolrollPalette.chatBubble) >= 4.5)
         }
     }

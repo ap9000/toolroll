@@ -46,6 +46,8 @@ const handoffSelfCheckSchema = z.strictObject({
   checkExitCode: z.int().nullable(),
   ran: z.boolean(),
   repairAttempted: z.boolean(),
+  /** The same command ran again without an agent turn. Absent on earlier results. */
+  retried: z.boolean().optional(),
   reason: z.string().nullable(),
   tests: z.array(z.strictObject({ command: z.string(), result: z.enum(SELF_CHECK_STATUSES) })),
   notes: z.array(z.string()),

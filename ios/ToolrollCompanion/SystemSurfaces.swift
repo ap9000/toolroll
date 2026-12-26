@@ -184,16 +184,17 @@ final class SystemSurfaces {
 /// exists, `LiveActivityPush` hands the activity's push token to the Mac and the same content arrives remotely.
 @MainActor
 final class LiveActivityController {
-    /// Past this, the activity shows itself as stale (the app only updates it while it runs).
+    /// The Mac also supplies this stale date on remote updates.
     static let staleAfter: TimeInterval = 15 * 60
 
     private var tokenTasks: [String: Task<Void, Never>] = [:]
 
     func apply(_ glance: CompanionGlance?, enabled: Bool) {
         let running = Activity<ToolrollWorkAttributes>.activities
-        // At most one: end any extra (a crash between request and bookkeeping can leave two).
-        for extra in running.dropFirst() { end(extra) }
-        let current = running.first
+        // Switch to local updates for a combined glance. A push token belongs to one activity for its lifetime.
+        let combined = (glance?.macCount ?? 1) > 1
+        let current = running.first { ($0.attributes.combined ?? false) == combined }
+        for extra in running where extra.id != current?.id { end(extra) }
         let canStart = UIApplication.shared.applicationState == .active && ActivityAuthorizationInfo().areActivitiesEnabled
         let plan = CompanionActivityPlan.decide(
             current: current?.content.state, next: glance.map(CompanionActivityContent.init(glance:)),
@@ -203,7 +204,7 @@ final class LiveActivityController {
         case .none:
             break
         case .start(let content):
-            start(content)
+            start(content, combined: combined)
         case .update(let content):
             guard let id = current?.id else { return }
             let update = ActivityContent(state: content, staleDate: content.updatedAt.addingTimeInterval(Self.staleAfter))
@@ -231,15 +232,16 @@ final class LiveActivityController {
         Activity<ToolrollWorkAttributes>.activities.first { $0.id == id }
     }
 
-    private func start(_ content: CompanionActivityContent) {
+    private func start(_ content: CompanionActivityContent, combined: Bool) {
+        let push = LiveActivityPush.isEnabled && !combined
         let initial = ActivityContent(state: content, staleDate: content.updatedAt.addingTimeInterval(Self.staleAfter))
         do {
             let activity = try Activity.request(
-                attributes: ToolrollWorkAttributes(),
+                attributes: ToolrollWorkAttributes(combined: combined),
                 content: initial,
-                pushType: LiveActivityPush.isEnabled ? .token : nil
+                pushType: push ? .token : nil
             )
-            if LiveActivityPush.isEnabled { observeToken(activity) }
+            if push { observeToken(activity) }
         } catch {
             // Not allowed right now (turned off in iOS Settings, too many activities): the widgets still show it.
         }

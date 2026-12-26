@@ -11,6 +11,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { envelopeJson } from './envelope.js';
+import { terminalText } from './terminal-text.js';
 import { COMMAND_GUIDE } from './surface.js';
 import { centralProfile, UsageError, type ConnectOptions } from './connect-cli.js';
 import { CLI_FILES_BYTES, CLI_WAIT_SECONDS, type CliRequest } from './cli-http.js';
@@ -106,6 +107,7 @@ export async function maybeRunRemoteCommand(argv: readonly string[], options: Re
   const out = options.stdout ?? (chunk => { process.stdout.write(chunk); });
   const err = options.stderr ?? (chunk => { process.stderr.write(chunk); });
   const json = argv.includes('--json');
+  if ((first === 'read' || first === 'wait') && (argv.includes('--help') || argv.includes('-h'))) return null;
   const lookup = options.modeOf ?? contractRow;
   const row = lookup(argv);
   const command = row?.invocation ?? first;
@@ -156,34 +158,40 @@ export async function maybeRunRemoteCommand(argv: readonly string[], options: Re
       ? `${profile.origin} could not be reached or answered unexpectedly.`
       : `The answer from ${profile.origin} could not be confirmed. Check the task's state before running this again; it was not retried.`, EXIT.failed);
   };
-  if (row?.invocation === 'task wait') return waitRemotely(sent, files, profile, options, deliver);
+  if (row?.invocation === 'task wait' || row?.invocation === 'wait') return waitRemotely(sent, files, profile, options, deliver);
   return deliver(await postCli(profile.origin, profile.token, { argv: sent, files }, options));
 }
 
 /**
- * `task wait` holds the server for at most CLI_WAIT_SECONDS per request; the client keeps asking within the caller's
+ * Both wait commands hold the server for at most CLI_WAIT_SECONDS per request; the client keeps asking within the caller's
  * own --timeout (none: until the task settles or the wait is interrupted). The final answer is the server's own.
  */
 async function waitRemotely(argv: string[], files: Record<string, string>, profile: { origin: string; token: string }, options: RemoteExecOptions, deliver: (outcome: Outcome) => number): Promise<number> {
+  argv = argv.flatMap(arg => arg.startsWith('--timeout=') ? ['--timeout', arg.slice('--timeout='.length)] : [arg]);
   const at = argv.indexOf('--timeout');
   const given = at < 0 ? null : Number(argv[at + 1]);
   const base = at < 0 ? argv : argv.filter((_one, index) => index !== at && index !== at + 1);
-  if (given !== null && (!Number.isFinite(given) || given < 0)) return deliver(await postCli(profile.origin, profile.token, { argv, files }, options));
+  if (given !== null && (!argv[at + 1]?.trim() || !Number.isFinite(given) || given < 0 || base.includes('--timeout'))) return deliver(await postCli(profile.origin, profile.token, { argv, files }, options));
   const json = base.includes('--json');
   const probe = json ? base : [...base, '--json'];
-  const started = Date.now();
+  const started = performance.now();
   const sleep = options.sleep ?? ((ms: number, signal: AbortSignal) => delay(ms, undefined, { signal }));
   const signal = options.signal ?? new AbortController().signal;
   while (true) {
-    const remaining = given === null ? CLI_WAIT_SECONDS : Math.max(0, given - (Date.now() - started) / 1_000);
+    const remaining = given === null ? CLI_WAIT_SECONDS : Math.max(0, given - (performance.now() - started) / 1_000);
     const slice = Math.min(CLI_WAIT_SECONDS, Math.floor(remaining * 1_000) / 1_000);
     const outcome = await postCli(profile.origin, profile.token, { argv: [...probe, '--timeout', String(slice)], files }, options);
     if (outcome.kind !== 'answer') return deliver(outcome);
-    let reason: unknown;
-    try { reason = (JSON.parse(outcome.answer.stdout) as { reason?: unknown }).reason; } catch { return deliver(outcome); }
-    const timedOut = reason === 'timeout';
+    let snapshot: { reason?: unknown; message?: unknown; line?: unknown };
+    try { snapshot = JSON.parse(outcome.answer.stdout); } catch { return deliver(outcome); }
+    const timedOut = snapshot?.reason === 'timeout';
     if (!timedOut || slice <= 0 || given !== null && remaining - slice <= 0) {
       if (json) return deliver(outcome);
+      // A transient condition can be gone by the next request. Keep the server's matching observation.
+      const line = snapshot?.line ?? snapshot?.message;
+      if (argv[0] === 'wait' && typeof line === 'string') {
+        return deliver({ kind: 'answer', answer: { ...outcome.answer, stdout: terminalText(line) + '\n' } });
+      }
       // Settled (or out of time): the server renders the final answer in the person's own format.
       return deliver(await postCli(profile.origin, profile.token, { argv: [...base, '--timeout', '0'], files }, options));
     }

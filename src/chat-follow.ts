@@ -7,6 +7,16 @@ export const busyError = (error: unknown): boolean => {
   return typeof code === "number" && (code & 0xff) === 5;
 };
 
+/** Take the connection's lease. A busy database is no answer: not held for now, and the follower looks again shortly. */
+export const leaseHeld = (take: () => boolean): boolean => {
+  try {
+    return take();
+  } catch (error) {
+    if (busyError(error)) return false;
+    throw error;
+  }
+};
+
 /** A pause that ends early, and quietly, when `signal` aborts. */
 export const abortablePause = (signal: AbortSignal) => async (ms: number): Promise<void> => {
   try {

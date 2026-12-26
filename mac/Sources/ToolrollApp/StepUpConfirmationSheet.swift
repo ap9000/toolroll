@@ -19,7 +19,7 @@ struct StepUpConfirmationSheet: View {
             HStack(spacing: 8) {
                 Image(systemName: "lock.shield")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.signal)
+                    .foregroundStyle(ToolrollPalette.tint)
                 Text(title)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(ToolrollPalette.ink)

@@ -79,6 +79,7 @@ public struct ThreadLive: Decodable, Sendable {
 
 public struct ThreadCard: Identifiable, Equatable, Sendable {
     public enum Destination: Hashable, Sendable { case task(String), direct(String) }
+    public private(set) var runId: Int?
     public let id: Destination
     public let title: String
     public let agent: String
@@ -97,11 +98,20 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
     public let steps: [ThreadStep]
     public let retryAt: Date?
 
-    public init(_ chat: DirectChatSummary) {
+    public init(_ chat: DirectChatSummary, turboPending: Bool = false) {
         retryAt = nil
         id = .direct(chat.id)
-        title = chat.title
         agent = chat.agent
+        if turboPending {
+            title = "Allow this step?"
+            status = .asking
+            summary = "\(chat.agent) · Needs you"
+            activity = chat.title
+            steps = []
+            signal = nil
+            return
+        }
+        title = chat.title
         let live = chat.readOnly ? nil : chat.live
         let needsAnswer = !chat.readOnly && (chat.sessionView?.needsAnswer == true || live?.state == "asking")
         status = chat.readOnly ? .fine : (needsAnswer ? .asking : live?.status ?? .unknown)
@@ -142,8 +152,10 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
 
     public init(_ row: WorkRow, tile: LiveFleetTile?) {
         id = .task(row.id)
+        if row.kind == .running, let tile, tile.isActive { runId = tile.runId }
         title = row.title
         let kind = row.kind
+        let afterBuild = ["Checking", "Reviewing"].contains(kind.word(for: row))
         agent = row.threadAgent ?? Self.agentName(tile?.provider) ?? "Agent"
         // The fleet and work reads can land in either order. A newer answer from the
         // same run supersedes "Running", never a decision already on the work row.
@@ -152,7 +164,7 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
             case ("needs-you", "question"): (.asking, "Has a question")
             case ("failed", _): (.stuck, "Failed")
             case ("stopped", _): (.stuck, "Stopped")
-            case ("done", _): (.fine, "Done")
+            case ("done", _) where !afterBuild: (.fine, "Checking status")
             default: nil
             }
             if let (state, word) = outcome {
@@ -165,7 +177,7 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
                 return
             }
         }
-        let active = kind == .running && tile?.isActive == true
+        let active = kind == .running && !afterBuild && tile?.isActive == true
         steps = active ? (tile?.stepStates ?? []).map { ThreadStep(title: nil, state: $0) } : []
         signal = active ? RelativeTime.date(tile?.signalAt) : nil
         retryAt = RelativeTime.date(row.waiting?.retryAt)
@@ -176,7 +188,7 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
         case .stopped, .failed: status = .stuck
         case .queued: status = .waiting
         case .running: status = steps.contains { $0.state == "blocked" } ? .stuck : tile?.isPaused == true ? .waiting : .working
-        case .done: status = .fine
+        case .ready, .done: status = .fine
         }
         if let progress = ThreadLive.progress(steps), tile?.isPaused != true {
             summary = "\(agent), \(progress)"

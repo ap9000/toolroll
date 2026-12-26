@@ -1,6 +1,6 @@
 /** A single leased Discord Gateway connection, hosted by the ordinary worker. */
 import { randomBytes } from "node:crypto";
-import { abortablePause, busyError, workChatQueue } from "./chat-follow.js";
+import { abortablePause, busyError, leaseHeld, workChatQueue } from "./chat-follow.js";
 import {
   loadDiscordCredentials,
   discordApi,
@@ -42,7 +42,7 @@ export async function followDiscord(
     const credentials = loadDiscordCredentials(options.dir);
     if (
       !credentials ||
-      !state.lease(credentials.installation, owner, new Date())
+      !leaseHeld(() => state.lease(credentials.installation, owner, new Date()))
     ) {
       await pause(2000);
       continue;

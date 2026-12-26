@@ -303,6 +303,15 @@ describe("what a thread changed, for its owner to read (never an import)", () =>
     expect(JSON.stringify(nf)).not.toContain(key.slice(13, 33)); expect(nf.file.path).toBe("[a name was hidden]");
     expect(nf.file.meta).toEqual(["diff --git a/[a name was hidden] b/[a name was hidden]", "index 1111111..2222222 100644", "--- a/[a name was hidden]", "+++ b/[a name was hidden]"]);
 
+    const fence = "-".repeat(5);
+    for (const marker of [fence + "BEGIN PRIVATE KEY" + fence, fence + "END PGP PRIVATE KEY BLOCK" + fence,
+      "PuTTY-User-Key-File-3: ssh-rsa", "Private-Lines: 2", "Private-MAC:"]) {
+      const section = `diff --git a/example b/example\n@@ -1 +1 @@ ${marker}\n+shortTail==\n`;
+      const source = { ok: true as const, patch: section + patch, truncated: false };
+      expect(threadDiffFileOf(thread.id, 1, source, 0)!.file.hunks).toEqual([]);
+      expect(threadDiffFileOf(thread.id, 1, source, 1)).toEqual({ ...r2, file: { ...r2.file, file: 1 } });
+    }
+
     for (const split of ["\u200b", "\u2060", "\u200e", "\x1b[0m"]) {
       const h = `to${split}ken=opaquecredential9f8e7d6c`, p3 = [`diff --git a/src/${h}.ts b/src/${h}.ts`, `--- a/src/${h}.ts`, `+++ b/src/${h}.ts`, `@@ -1,2 +1,3 @@ const ${h}`, " keep", `+const ${h};`, `-AKIA${split}Q7ZKM3XWP9TRB2NV`, ""].join("\n");
       const r3 = threadDiffFileOf(thread.id, 1, { ok: true, patch: p3, truncated: false }, 0)!;

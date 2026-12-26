@@ -116,20 +116,26 @@ public enum AgentRequestStore {
         now: Date = Date()
     ) -> AgentRequest? {
         let path = requestsFilePath(databasePath: databasePath)
-        var envelope = FileEnvelope(version: 1, requests: load(databasePath: databasePath))
-        guard let index = envelope.requests.firstIndex(where: { $0.id == id }) else {
+        guard var updated = load(databasePath: databasePath).first(where: { $0.id == id }),
+              let data = FileManager.default.contents(atPath: path),
+              var file = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              var rows = file["requests"] as? [[String: Any]],
+              let index = rows.firstIndex(where: { $0["id"] as? String == id }) else {
             return nil
         }
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        envelope.requests[index].status = status
-        envelope.requests[index].resolvedAt = formatter.string(from: now)
+        updated.status = status
+        updated.resolvedAt = formatter.string(from: now)
         if let note, !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            envelope.requests[index].resolutionNote = String(note.trimmingCharacters(in: .whitespacesAndNewlines).prefix(400))
+            updated.resolutionNote = String(note.trimmingCharacters(in: .whitespacesAndNewlines).prefix(400))
         }
-        let updated = envelope.requests[index]
-        save(envelope: envelope, to: path)
-        return updated
+        rows[index]["status"] = status.rawValue
+        rows[index]["resolvedAt"] = updated.resolvedAt
+        rows[index]["resolutionNote"] = updated.resolutionNote
+        file["requests"] = rows
+        guard let changed = try? JSONSerialization.data(withJSONObject: file, options: [.prettyPrinted, .sortedKeys]) else { return nil }
+        return write(changed, to: path) ? updated : nil
     }
 
     public static func appendForTesting(databasePath: String, request: AgentRequest) {
@@ -140,19 +146,22 @@ public enum AgentRequestStore {
     }
 
     private static func save(envelope: FileEnvelope, to path: String) {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(envelope) else { return }
+        _ = write(data, to: path)
+    }
+
+    private static func write(_ data: Data, to path: String) -> Bool {
         let dir = (path as NSString).deletingLastPathComponent
         try? FileManager.default.createDirectory(
             atPath: dir,
             withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700]
         )
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        guard var data = try? encoder.encode(envelope) else { return }
-        data.append(0x0A)
         let tmp = "\(path).\(ProcessInfo.processInfo.processIdentifier).\(UUID().uuidString.prefix(8)).tmp"
-        FileManager.default.createFile(atPath: tmp, contents: data, attributes: [.posixPermissions: 0o600])
-        _ = try? FileManager.default.replaceItemAt(URL(fileURLWithPath: path), withItemAt: URL(fileURLWithPath: tmp))
+        guard FileManager.default.createFile(atPath: tmp, contents: data + [0x0A], attributes: [.posixPermissions: 0o600]) else { return false }
+        return (try? FileManager.default.replaceItemAt(URL(fileURLWithPath: path), withItemAt: URL(fileURLWithPath: tmp))) != nil
     }
 }
 

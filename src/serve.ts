@@ -1,3 +1,5 @@
+import { projectReplyPages } from "./lead-pages.js";
+import { CHAT_PAGE_MESSAGES, replyTaskStatus, replyTurns, taskHeadlines } from "./lead-reply-status.js";
 import { secretFolder } from "./tool-secret-store.js";
 import { pendingNetworkRequests } from "./agent-network-request.js";
 import { admitRemoteTerminalRequest, isRemoteTerminalRequest, REMOTE_TUI_READ_ROUTES, sendTerminalConnectionRefusal } from "./terminal-connection.js";
@@ -51,6 +53,7 @@ import { carryLeadFollow,type LeadFollowStart,recordLeadFollowFailure,runLeadFol
 import { leadNameOf } from "./lead-identity.js";
 import { createLiveBus,followWorkspace } from "./live-bus.js";
 import { startMaintenance } from './maintenance.js';
+import { writerFree, WRITER_WAIT_MS } from "./loop-yield.js";
 import { checkoutPlanOffLoop } from './checkout-plan-off-loop.js';
 import { asReadOnlyRequest } from './read-only-request.js';
 import { connectionsOf,localConnectOf,oneClickOf,type ConnectVisit } from "./mcp-connect.js";
@@ -65,6 +68,7 @@ import { createSharedGuards } from "./server/guards.js";
 import { createDirectionHandlers } from "./server/directions.js";
 import { createRoadmapHandlers } from "./server/roadmap.js";
 import { canvasPagesHandlers } from "./server/canvas-pages.js";
+import { PAGE_TOO_LARGE } from "./contracts/canvas-page.js";
 import { createDecideHandlers } from "./server/decide.js";
 import { createChatThreadHandlers, readMarkOf, threadWindowExtras } from "./server/chat-thread.js";
 import { createPanelHandlers } from "./server/panels.js";
@@ -92,9 +96,9 @@ import { askedPages, outsideWorkReads, pageReaderOf, pageReadsOf, prefetchedPage
 import { WorkSnapshots, type SnapshotJob, type SnapshotPage } from "./work-snapshots.js";
 import { createEngineHandlers } from "./server/engine-api.js";
 import { isPatchedNodeSqlite, nodeCandidates, nodeSqliteWarning } from "./engine-sqlite-floor.js";
-import { enterRehearsal } from "./rehearsal.js";
+import { enterRehearsal, inRehearsal } from "./rehearsal.js";
 import type { WorkSummaryAccess } from "./work-summary.js";
-import { prepareWorkspaceRevision,WorkspaceValidatorCache } from "./workspace-revision.js";
+import { onlyChatReceipts, prepareWorkspaceRevision, WorkspaceValidatorCache } from "./workspace-revision.js";
 /**
  * The web console (§7, grown per the console review): the whole built-in
  * queue, visible and operable from a phone. `toolroll serve` — node:http,
@@ -236,7 +240,7 @@ import { settleInterruptedDirectCards } from './direct-chat-card.js';
 import { createCompanionWork } from './companion/work.js';
 import { createCompanionRoadmap } from './companion/roadmap.js';
 import { createCompanionBrowser } from './companion/browser.js';
-import { createCompanionPush } from './companion/push.js';
+import { createCompanionPush, getOrCreateStoreApnsCoordinator } from './companion/push.js';
 import { terminalAccess } from './companion/terminal-access.js';
 import { createCompanionUpdate } from './companion/update.js';
 import { markLocalActivity } from './presence-hold.js';
@@ -258,7 +262,7 @@ import { bareDocument,focusDocument,pinnedSwipeDecide,pinnedTheme } from "./serv
 import { DEMO_BANNER,DEMO_BANNER_SHORT } from "./server/chrome-helpers.js";
 import { refuse } from "./server/refuse.js";
 import { authoredSensitive,ONE_TIME_SECRET,SENSITIVE_INPUT } from "./server/sensitivity.js";
-import { BODY_CAP,form,loginHref,passwordSetNext,refusalNext,matchTaskPath,page,projectChatHref,redactedPath,redirect,respond,safeReturn,SHUTDOWN_WAIT_MS,taskChatHref,type ServeOptions } from "./server/http.js";
+import { BODY_CAP,BodyTooLarge,PAGE_DRAIN,form,loginHref,passwordSetNext,refusalNext,matchTaskPath,page,projectChatHref,redactedPath,redirect,respond,safeReturn,SHUTDOWN_WAIT_MS,taskChatHref,type ServeOptions } from "./server/http.js";
 import { type Compression } from "./server/compress.js";
 import { validatorMatches, weakValidator } from "./server/validators.js";
 import { decisionsFor,LEAD_BY_DEFAULT_FACT,leadBrowserMessages,leadChatVersion,NOT_STARTED_SESSION,TASK_COMPOSER_MODES,teamProposalCardData,type ChatEnablement,type LiveTurn,type ReplacedThread,type TaskChatFocus } from "./server/chat-projection.js";
@@ -274,6 +278,9 @@ import { readSsoSettings } from "./sso-settings.js";
 import type { ChatConfig,CoordinatorProposal,DirectChatProviderId,LeadMessage,LeadProposal,LeadThread,LeadTurn,SubscriptionChatProviderId } from "./store.js";
 import {
 LEAD_THREAD,
+backgroundWrites,
+briefly,
+isDatabaseBusy,
 latestLeadTurnOfThread,
 liftOldSubscriptionTurnDefault,
 localOwnerBinding,
@@ -416,7 +423,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     workspaceRevision,
     clock,
     job => reads.snapshot(job),
-    { readBackground: (job, signal) => reads.snapshotBackground(job, signal) },
+    { readBackground: (job, signal) => reads.snapshotBackground(job, signal), onlyReceipts: (from, to) => onlyChatReceipts(store.handle, from, to) },
   );
   /** The work index pages each address asked for last time, by address and reader (work-snapshots.ts reads them ahead). */
   const learnedPages = new Map<string, SnapshotPage[]>();
@@ -828,6 +835,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       return { ...summary, card: teamProposalCardData(store, actor, proposal, snapshot, decision, clock(), teamChatProvider) };
     }) } };
   };
+  const proofWrites = new Set(["ledger.checkpoint", "settings.data-send", "settings.backups-now-send"]);
   // v112: one request budget per server for person API tokens, shared by every route a token signs in at (request-budget.ts).
   const requestBudget = new RequestBudget({ store, ...(options.requestBudgetClock === undefined ? {} : { clock: options.requestBudgetClock }) });
   // Unproved password attempts share a source budget. Only successful proof spends an account budget.
@@ -869,6 +877,12 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // A GET or HEAD only reads (docs/plans/get-side-effects.md): store reads that would tidy up as they go don't.
     const answer = () => consoleFolders(options, identities, () => routeRequest(request, response));
     void withPasswordSource(joinSourceOf(request), () => request.method === "GET" || request.method === "HEAD" ? asReadOnlyRequest(answer) : answer()).catch(error => {
+      // The rest of this request is never read, so its connection can't be used again: left open, it was held for the
+      // whole keep-alive time, signed in or not.
+      if (error instanceof BodyTooLarge && !response.headersSent) {
+        response.setHeader("Connection", "close");
+        return respond(response, 413, "text/plain; charset=utf-8", "That's too long to send. Shorten it and try again.");
+      }
       // Every unhandled error is logged (v99): the path and the message, never the request's body or query. The reference
       // is what a person's error page shows, so the log line can be found from it.
       const reference = `err_${randomBytes(4).toString("hex")}`;
@@ -938,10 +952,17 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // The engine API's upkeep rides this tick (engine-api.ts: a Flexible thread's answers past their deadlines; nothing
     // while Flexible is off). Its handlers exist before the first tick: they are made while this server is built.
     // No upkeep in a rehearsal: it would settle and stop the copy's threads, whose processes are the real computer's.
-    const flushBudget = () => { try { requestBudget.flush(); } catch { /* the next admit refuses if the database is unwell */ } if (options.rehearsal !== true) engineHandlers.upkeep(); };
+    const flushBudget = () => {
+      try { requestBudget.flush(); } catch (error) { console.error("Could not save request limits", error); }
+      if (!leadClosing && options.rehearsal !== true) {
+        // Like the queue timers, let busy upkeep retry next tick without holding up HTTP.
+        backgroundWrites(store, () => engineHandlers.upkeep());
+        void backgroundWrites(store, updateActivities);
+      }
+    };
     const timer = setInterval(flushBudget, REQUEST_BUDGET_FLUSH_MS);
     timer.unref?.();
-    server.on("close", () => { clearInterval(timer); flushBudget(); });
+    server.once("close", () => { clearInterval(timer); flushBudget(); });
   }
   const servedPort = (): number | null => {
     const address = server.address();
@@ -1232,13 +1253,26 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     if (purpose !== 'prefetch') response.once("finish", () => keepSlowRequest(store, timeline, matchedRoute?.id ?? "unmatched", response.statusCode, clock()));
     if (method === "GET" || isWriteMethod) return freshFacts.run(fresh, () => provenPasswordAccount.run(passwordProof, () => requestContext.run(requestFacts, async () => {
       if (edgeRoute?.domain === 'live') return dispatchEdge(edgeRoute, { url, who, request, response, method });
-      const body = isWriteMethod ? await form(request, (matchedRoute?.stage === "console" ? matchedRoute.bodyCap : undefined) ?? BODY_CAP, matchedRoute?.stage === "console" && matchedRoute.jsonBody === true) : null;
+      const consoleRoute = matchedRoute?.stage === "console" ? matchedRoute : null;
+      const pages = consoleRoute?.id.includes(".pages.") === true;
+      let body: URLSearchParams | null = null;
+      try {
+        if (isWriteMethod) body = await form(request, consoleRoute?.bodyCap ?? BODY_CAP, consoleRoute?.jsonBody === true, pages ? PAGE_DRAIN : 0);
+      } catch (error) {
+        if (!(error instanceof BodyTooLarge) || !pages) throw error;
+        response.setHeader("Connection", "close");
+        const message = consoleRoute?.bodyCap ? PAGE_TOO_LARGE : "Keep the request within 64 KB.";
+        return respond(response, 413, "application/json", JSON.stringify({ ok: false, error: "too-large", message }));
+      }
       const target = actionTarget(url, who, request, body === null ? null : readForm(body, CONSOLE_FORMS.ledgerTarget));
+      // Only caller and scope are conclusive here. Project resolution can answer, so it must follow the audit.
+      const bearerPolicy = isWriteMethod && who.via === "bearer" && matchedRoute?.stage === "console"
+        ? evaluateRoutePolicy(matchedRoute, routePrincipalOf(who), () => true) : null;
       const execute = async () => {
         // THE ROUTE TABLE (server/route-table.ts): nothing reaches a handler unless a row declares this method and
         // path and admits this kind of caller. Undeclared addresses retain the legacy instance-access refusal
         // for project-limited accounts, before the unrestricted router's not-found response.
-        const route = matchedRoute?.stage === "console" ? matchedRoute : null;
+        const route = consoleRoute;
         if (route === null) return restricted()
           ? refuse(response, who, 403, "This area requires instance access. Your account operates within its assigned projects.", "/projects")
           : refuse(response, who, 404, "There's no page at this address.", "/chat");
@@ -1248,8 +1282,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           request.resume();
           return refuseLocalOwner(response, who, method, url, request.headers.accept);
         }
-        const policy = evaluateRoutePolicy(route, routePrincipalOf(who),
+        const policy = bearerPolicy ?? evaluateRoutePolicy(route, routePrincipalOf(who),
           source => projectRequestAllowed(route, source, url, who, request, response, body));
+        if (bearerPolicy?.ok && !projectRequestAllowed(route, route.project, url, who, request, response, body)) return;
         if (!policy.ok) {
           if (policy.reason === "project") return;
           request.resume();
@@ -1308,7 +1343,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
             facts.earlyValidator = { key, revision, expiresAt: Math.min(workspaceRevision.expiresAt(now), now.getTime() + EARLY_MAX_AGE_MS) };
           }
           // Work knows its exact inputs at the handler, including the very first visit.
-          const ahead = workRoute ? null : await prefetchChrome(route, url, who);
+          const ahead = workRoute || route.retired ? null : await prefetchChrome(route, url, who);
           // The live anchor: the revision this page's data stands for, read before the page reads anything (a
           // validator's own revision, else a snapshot's, else the cursor now). Never newer than the data; a later
           // snapshot one behind lowers it below.
@@ -1367,15 +1402,35 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       // Request acceptance is separate from durable work completion. Never
       // persist a body, query string, token, password, or arbitrary URL.
       const entry = { at: clock().toISOString(), actor: who.name, ...target, source: "request" as const, ...(who.via === "bearer" && who.token !== undefined ? { detail: `API token: ${who.token}` } : {}) };
-      store.recordAction({ ...entry, outcome: "requested" });
+      // Commit each entry with its cursor. A savepoint keeps the audit even if the owner lapsed,
+      // and the cursor trigger still wakes live views without a second signal from transact().
+      const audit = (row: Parameters<typeof store.recordAction>[0]) => store.savepoint(() => store.recordAction(row));
+      const requested = { ...entry, outcome: "requested" };
+      const defer = writer && bearerPolicy && !bearerPolicy.ok && bearerPolicy.reason !== "project";
+      if (!defer) {
+        try { audit(requested); }
+        catch (error) {
+          if (isDatabaseBusy(error) && matchedRoute && proofWrites.has(matchedRoute.id)) {
+            return respond(response, 503, "text/plain; charset=utf-8", "Try again shortly.");
+          }
+          throw error;
+        }
+      }
+      let result: Parameters<typeof store.recordAction>[0];
       try {
         await projectAuthority.run({ actor: who.name, repo: target.repo }, run);
         const createdTask = requestContext.getStore()?.createdTask;
         const placement = createdTask === undefined ? null : store.lookupRef(createdTask);
-        store.recordAction({ ...entry, ...(placement === null ? {} : { repo: placement.repo, taskId: placement.externalId }), at: clock().toISOString(), outcome: response.statusCode >= 500 ? "error" : response.statusCode >= 400 ? "refused" : "accepted" });
+        result = { ...entry, ...(placement === null ? {} : { repo: placement.repo, taskId: placement.externalId }), at: clock().toISOString(), outcome: response.statusCode >= 500 ? "error" : response.statusCode >= 400 ? "refused" : "accepted" };
+        if (!defer) audit(result);
       } catch (error) {
-        store.recordAction({ ...entry, at: clock().toISOString(), outcome: "error" });
+        if (defer) audit(requested);
+        audit({ ...entry, at: clock().toISOString(), outcome: "error" });
         throw error;
+      }
+      if (defer) {
+        try { writer.enqueue({ kind: "refusal", rows: [requested, result] }); }
+        catch (error) { console.error("Could not save request refusal", error); }
       }
     })));
     return respond(response, 405, "text/plain; charset=utf-8", "no such method here");
@@ -1506,18 +1561,23 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     if (needsProject) return redirect(response, `/projects?return=${encodeURIComponent(safeReturn(url.pathname + url.search))}`);
     const context = { url, who, request, response, route, now, project, chosenProject, posted: new URLSearchParams() };
     if (route.id !== "home" && route.id !== "work.rows" && route.id !== "engine.decide.deck" && route.id !== "engine.chat.tray" && route.id !== "engine.commands" && route.id !== "ledger") return dispatchConsole(route, context);
+    return dispatchConsole(route, { ...context, proveWork: workProof(context) });
+  }
+
+  function workProof({ route, url, who, request, response, project, posted }: HandlerContext): () => boolean {
     const session = who.via === "cookie" ? { project: who.session.project, revision: who.session.projectRevision } : null;
     const address = url.href, generation = identities.generation();
-    const proveWork = (): boolean => {
+    return (): boolean => {
       const deny = () => { respond(response, 403, "application/json", JSON.stringify({ error: "Your access changed. Sign in again." })); return false; };
-      const remote = who.via === "bearer" && who.principal !== undefined && isRemoteTerminalRequest(request);
+      const remote = REMOTE_TUI_READ_ROUTES.has(route.id) && isRemoteTerminalRequest(request);
       const account = store.accountOf(who.name);
       if (who.via === "cookie") {
         const current = rereadBrowser(handlerRuntime, request, who);
         const hash = sessions.hashOf(who.session);
         const saved = hash === null ? null : store.webSession(hash);
         if (!current || !saved || saved.keyEpoch !== who.session.keyEpoch || saved.keyHash !== who.session.keyHash) {
-          redirect(response, loginHref(url.pathname + url.search));
+          if (route.method === "GET") redirect(response, loginHref(url.pathname + url.search));
+          else respond(response, 401, "text/plain; charset=utf-8", "authenticate first");
           return false;
         }
         if (saved.project !== session?.project || saved.projectRevision !== session.revision
@@ -1537,11 +1597,10 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         || (project !== null && !visible(project)) || url.href !== address || identities.generation() !== generation) return deny();
       if (route.id === "home" && project !== null && !sidebarProjects().some(one => one.path === project)) return deny();
       const policy = evaluateRoutePolicy(route, routePrincipalOf(who),
-        source => projectRequestAllowed(route, source, url, who, request, response, null));
+        source => projectRequestAllowed(route, source, url, who, request, response, route.method === "GET" ? null : posted));
       if (policy.ok) return true;
       return response.writableEnded ? false : deny();
     };
-    return dispatchConsole(route, { ...context, proveWork });
   }
 
   /**
@@ -1587,6 +1646,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   }
   let localSignIn: { at: number; signedIn: boolean; states: Record<"claude" | "codex", ProviderConnection["state"] | "unverified"> } | null = null;
   let localSignInChecking: Promise<void> | null = null;
+  let filingRetry = false;
   let checkedBoth = false;
   /** Every supported agent on this computer, as the last detection saw them (agent-detect.ts): what the welcome and the
    * engine's agents read show. Null until the first detection answers. */
@@ -1610,24 +1670,33 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     return value;
   }
   /** Ask this computer's agent CLIs again (no model, nothing spent); `bypassCache` skips their 30-second cache. */
-  function checkLocalAgents(bypassCache = false, startup = false): Promise<void> {
+  function checkLocalAgents(bypassCache = false, reason?: "startup" | "filing"): Promise<void> {
     if (localSignInChecking !== null) return localSignInChecking;
     const before = observation;
-    const ask = (again: boolean) => {
-      checkedBoth = again;
-      return Promise.all(LOCAL_AGENTS.map(one => connectionCheck(one, again).catch(() => null)));
-    };
-    // Only initial detection has the first task's two-check budget. Keep its second look for a
-    // command that ran out of time, never for a refusal, crash or a cached display answer.
-    localSignInChecking = ask(bypassCache)
-      .then(first => first.some(one => one && SIGNED_IN_STATES.has(one.state)) ? first
-        : Promise.all(first.map(async (value, i) => {
-          if (value?.state !== "unverified") return value;
+    const filing = reason === "filing";
+    filingRetry = false;
+    checkedBoth = bypassCache;
+    const ask = (provider: LocalAgent, again: boolean) => connectionCheck(provider, again).catch(() => null);
+    // Settings may have checked again since detection. A sign-in must be verified here before it can choose models.
+    const initial = filing ? Promise.resolve(LOCAL_AGENTS.map(connectionKnown))
+      : Promise.all(LOCAL_AGENTS.map(one => ask(one, bypassCache)));
+    localSignInChecking = initial
+      .then(first => {
+        const signedIn = first.some(one => one && SIGNED_IN_STATES.has(one.state));
+        if (signedIn && !filing) return first;
+        return Promise.all(first.map(async (value, i) => {
+          if (!value || (filing && !observed.has(value))) return value;
           const provider = LOCAL_AGENTS[i]!;
-          if (status.display(value)?.failed && !(startup && (observed.get(value) ?? 0) > before
-            && await status.retryableTimeout(value, provider))) return value;
-          return connectionCheck(provider, true).catch(() => null);
-        })))
+          if (signedIn) return SIGNED_IN_STATES.has(value.state) ? ask(provider, true) : value;
+          if (value.state !== "unverified" || (filing && !value.timedOut)) return value;
+          // A failed worker may only be replaced after a live timeout and after its command has exited.
+          if (status.display(value)?.failed) {
+            if (!filing && (reason !== "startup" || (observed.get(value) ?? 0) <= before)) return value;
+            if (!await status.retryableTimeout(value, provider)) return value;
+          }
+          return ask(provider, true);
+        }));
+      })
       .then(async answers => {
         const at = clock().getTime();
         const current = answers.map(value => value && (observed.get(value) ?? 0) > before ? value.state : "unverified" as const);
@@ -1638,6 +1707,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         // Claude Code's and Codex's own answers are published as soon as they are read, as before: the detection of every
         // other agent can take longer than a person's Check again waits (8 s), and the rows must not keep the last answer.
         localSignIn = { at: Date.now(), signedIn: [claude, codex].some(state => SIGNED_IN_STATES.has(state)), states: { claude, codex } };
+        filingRetry = !filing && !localSignIn.signedIn && options.leadByDefault === true && !store.isDemo()
+          && answers.some(value => value?.timedOut && (observed.get(value) ?? 0) > before);
         leadByDefault(states);
         // Models for an agent signed in after the first start (model-choices.ts fillRoutingOnSignIn): the first start's
         // policy and door, only while no models were ever chosen here, never touching the lead (one turned off stays
@@ -1693,12 +1764,19 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     }
     return checkLocalAgents(again);
   }
-  /** The check under way, if one is, waited for at most `maxMs` (the first task's filing: tasks.ts). */
-  function localAgentsSettled(maxMs: number): Promise<void> {
-    const checking = localSignInChecking;
-    if (checking === null) return Promise.resolve();
+  /** Joining detection and sharing its one follow-up use the same filing deadline. */
+  async function localAgentsSettled(maxMs: number): Promise<void> {
+    if (!localSignInChecking && !filingRetry) return;
+    const deadline = Date.now() + maxMs;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    return Promise.race([checking, new Promise<void>(done => { timer = setTimeout(done, maxMs); timer.unref?.(); })]).finally(() => clearTimeout(timer));
+    const limit = new Promise<void>(done => { timer = setTimeout(done, maxMs); timer.unref?.(); });
+    try {
+      if (localSignInChecking) await Promise.race([localSignInChecking, limit]);
+      if (Date.now() < deadline && firstTaskRouted(store) === null) {
+        const next = localSignInChecking ?? (filingRetry && checkLocalAgents(false, "filing"));
+        if (next) await Promise.race([next, limit]);
+      }
+    } finally { clearTimeout(timer); }
   }
   /** The last answer only (docs/plans/get-side-effects.md): this computer is asked again by the background checks or a
    * person's Check now, never because a page was opened. */
@@ -1731,7 +1809,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   // Reconcile any saved direct-API price pin matching a known-superseded wrong fallback (idempotent, writes once).
   reconcileStaleChatPricePin(store, clock());
   // Look once at start, so the lead is on by the time the browser opens.
-  if (options.leadByDefault === true && !store.isDemo() && store.getChatConfig() === null) void checkLocalAgents(false, true);
+  if (options.leadByDefault === true && !store.isDemo() && store.getChatConfig() === null) void checkLocalAgents(false, "startup");
   /** What the lead runs on, in words for one line ("your Claude Code sign-in"); null for a direct API or no lead. */
   function leadWords(): string | null {
     const config = store.getChatConfig();
@@ -1785,21 +1863,21 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
    * live update can never show a card the page would not. A task lens
    * keeps only that task's coordinator cards; the lead's own thread is one
    * thread regardless of lens. */
-  /** The messages a chat page carries at first paint (chat-v2.md V2-A2: the last 15–20); earlier ones arrive through GET /engine/chat/thread/<key>. */
-  const CHAT_PAGE_MESSAGES = 20;
   /** An earlier conversation shows whole up to this many messages (it never grows). */
   const PAST_PAGE_MESSAGES = 200;
   function leadConversationRows(who: Who, principal: VerifiedApprover, focusTask: TaskChatFocus | null, now: Date, chatProject: string | null = null, past: LeadThread | null = null, timeline = false): {
     messages: LeadMessage[]; proposals: LeadProposal[]; decisions: Map<number, Decision>; coordinatorProposals: CoordinatorProposal[]; pending: LeadTurn | null; recent: LeadTurn[]; ask: LeadAsk | null; staleAsk: number | null; asks: Map<number, LeadAsk>; queue: Map<number, LeadQueueRow>;
-    previous: ReplacedThread | null; failure: string | null; thread: number | null; readMark: { key: string; at: string } | null;
+    previous: ReplacedThread | null; failure: string | null; thread: number | null; threadKey: string | null; readMark: { key: string; at: string } | null;
     older: string | null; extras: import("./browser-workspace.js").BrowserThreadExtra[];
   } {
     // An earlier conversation (New conversation), read only: its own words and cards, nothing running, nothing to answer.
     if (past !== null) {
       const messages = store.listLeadMessages(past.id, PAST_PAGE_MESSAGES), proposals = store.listLeadProposals(past.id);
       const asks = new Map(messages.flatMap(one => { const asked = one.role === "assistant" && one.turn !== null ? store.leadAsk(one.turn) : null; return asked === null ? [] : [[asked.turn, asked] as const]; }));
+      projectReplyPages(store, who.name, principal.repos, messages);
+      taskHeadlines(proposals, replyTaskStatus(store, principal.repos, now, evidenceRoot));
       return { messages, proposals, decisions: decisionsFor(store, proposals), coordinatorProposals: [], pending: null, recent: [], ask: null, staleAsk: null, asks,
-        queue: new Map(), previous: null, failure: null, thread: null, readMark: null, older: null, extras: [] };
+        queue: new Map(), previous: null, failure: null, thread: null, threadKey: null, readMark: null, older: null, extras: [] };
     }
     const allCoordinatorRows = store.listCoordinatorProposals({ repos: [...principal.repos], states: ["pending", "confirmed", "refused"], limit: 30 });
     const coordinatorProposals = focusTask !== null ? allCoordinatorRows.filter(one => focusTask.family.versions.some(version => version.id === one.payload["task"]))
@@ -1813,6 +1891,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     const live = store.liveLeadTurnFor(who.name);
     const messages = thread === null ? [] : store.listVisibleLeadMessages(thread.id, CHAT_PAGE_MESSAGES);
     // The lead's question with buttons, while its reply is the last word in the thread.
+    projectReplyPages(store, who.name, principal.repos, messages, live?.id);
+    const { turns, pending } = replyTurns(messages);
+    taskHeadlines(proposals.filter(p => (p.state === "pending" ? pending : turns).has(p.turn)), replyTaskStatus(store, principal.repos, now, evidenceRoot));
     const last = messages.at(-1);
     const asking = last?.role === "assistant" && last.turn !== null && store.getLeadTurn(last.turn)?.approver === who.name ? store.leadAskOpen(last.turn, now) : null;
     // A question about this task loses its buttons once the version shown moved after it was asked (its plan
@@ -1831,12 +1912,14 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     const lastTurn = thread === null ? null : latestLeadTurnOfThread(store, thread.id);
     const failure = lastTurn !== null && lastTurn.state === "failed" && lastTurn.failureReason !== "taken-back" && !messages.some(one => one.role === "assistant" && one.turn === lastTurn.id)
       ? leadFailureText(lastTurn.failureReason, lastTurn.failureDetail ?? null) : null;
-    const window = !timeline || thread === null
+    // Only unscoped conversations admit their storage key as a timeline address.
+    const threadKey = thread === null ? null : thread.scope.kind === "lead" ? `lead:${thread.id}` : `${thread.scope.kind}:${thread.scope.key}`;
+    const window = !timeline || threadKey === null
       ? { older: null, extras: [] }
       : threadWindowExtras(
           store,
           { name: who.name, generation: who.via === "cookie" ? who.session.generation : who.generation },
-          `lead:${thread.id}`,
+          threadKey,
           { enrolled: managedRepos(), limitedTo: who.via === "bearer" ? who.principal?.projects ?? null : null },
           CHAT_PAGE_MESSAGES,
           displayLeadMessages(messages),
@@ -1844,6 +1927,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     return {
       failure,
       thread: thread?.id ?? null,
+      threadKey,
       readMark: thread === null ? null : readMarkOf(store, `lead:${thread.id}`, who.name),
       older: window.older,
       extras: window.extras,
@@ -1885,6 +1969,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     const rows = leadConversationRows(who, principal, focusTask, now, chatProject);
     return {
       sessionId: session?.id ?? NOT_STARTED_SESSION, user: session?.approver ?? who.name, version: leadChatVersion({ ...rows, focusTask }),
+      ...(rows.thread === null ? {} : { threadId: rows.thread }),
       messages: leadBrowserMessages(rows, back, { task: focusTask?.id ?? null, project: chatProject }),
       pendingTurnId: rows.pending?.id ?? null, requestId: randomBytes(16).toString("hex"), maxChars: LEAD_MESSAGE_MAX_CHARS,
       taskId: focusTask?.id ?? null, resultRunId, project: focusTask === null ? chatProject : null, failure: rows.pending === null ? rows.failure : null,
@@ -2441,7 +2526,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     return chromeRead(`asks\u0000${name}\u0000${project ?? ''}\u0000${accessKey(access)}`, () => {
       const now = clock();
       const asks = otherAsks(pageReaderOf(store), now, { access, project, asks: askInputs(handlerRuntime, name, project, now) });
-      return asks.held.length + asks.flows.length + (asks.projects?.length ?? 0) + (asks.harnessProblems?.length ?? 0) + asks.setup.length;
+      return (asks.turbo?.length ?? 0) + asks.held.length + asks.flows.length + (asks.projects?.length ?? 0) + (asks.harnessProblems?.length ?? 0) + asks.setup.length;
     });
   }
   /** One work index page for an already-admitted reader, through the chrome cache: a whole view the chat landing reads
@@ -2661,13 +2746,17 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     if (!options.backgroundChecks) void syncLibrary();
     team.start();
     personalQueue.start();
-    const runFollow = (trigger: "receipt" | "sweep") => runLeadFollowPass({ store, repos: managedRepos, evidenceRoot, clock, trigger,
-      live: { begin: (thread, turn) => chatHandlers.beginLiveTurn(thread, {}, true, turn),
-        end: (thread, ok, progress) => chatHandlers.endLiveTurn(thread, ok, progress) },
-      provider: () => { const enabled = chatEnablement(); return enabled.ok ? { config: enabled.config, key: enabled.key } : null; },
-      fetcher: chatFetcher, ...(options.subscriptionChatRunner ? { subscriptionRunner: options.subscriptionChatRunner } : {}),
-      // The scan's projections on a read worker, never on this event loop (lead-follow.ts observe).
-      ...(reads === null ? {} : { observe: job => reads.leadObservations(job) }) });
+    const runFollow = async (trigger: "receipt" | "sweep") => {
+      // Even an idle pass opens a write transaction to settle expired turns. Wait off the console thread.
+      if (!await writerFree(store, WRITER_WAIT_MS, { shouldStop: () => leadClosing })) return;
+      return runLeadFollowPass({ store, repos: managedRepos, evidenceRoot, clock, trigger,
+        live: { begin: (thread, turn) => chatHandlers.beginLiveTurn(thread, {}, true, turn),
+          end: (thread, ok, progress) => chatHandlers.endLiveTurn(thread, ok, progress) },
+        provider: () => { const enabled = chatEnablement(); return enabled.ok ? { config: enabled.config, key: enabled.key } : null; },
+        fetcher: chatFetcher, ...(options.subscriptionChatRunner ? { subscriptionRunner: options.subscriptionChatRunner } : {}),
+        // The scan's projections on a read worker, never on this event loop (lead-follow.ts observe).
+        ...(reads === null ? {} : { observe: job => reads.leadObservations(job) }) });
+    };
     // Safety fallback sweep (10 s) for commitments and non-worker transitions; worker done receipts wake immediately via WakeHub below.
     leadMaintenance = startMaintenance({ intervalMs: 10_000, shouldStop: () => leadClosing,
       run: () => runFollow("sweep"),
@@ -2699,8 +2788,11 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   let libraryFirstAt = Number.POSITIVE_INFINITY;
   let libraryFirst: ReturnType<typeof setTimeout> | null = null;
   const LIBRARY_FIRST_DELAY_MS = 15_000;
+  // The first timer and the recurring pass must not interleave projections from different snapshots.
+  let indexing = false;
   async function syncLibrary() {
-    if (leadClosing || store.isDemo()) return;
+    if (leadClosing || indexing || store.isDemo()) return;
+    indexing = true;
     try {
       const file = store.databaseFile();
       const shown = visibleNow();
@@ -2711,9 +2803,10 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     } catch {
       // The next maintenance pass retries. Reads still recheck the native source.
       libraryState = "delayed";
-    }
+    } finally { indexing = false; }
   }
   let backgroundChecks: ReturnType<typeof startMaintenance> | null = null;
+  let signInChecks: ReturnType<typeof startMaintenance> | null = null;
   let agentsCheckedAt = 0;
   if (options.backgroundChecks === true && options.rehearsal !== true) server.once('listening', () => {
     libraryFirstAt = Date.now() + LIBRARY_FIRST_DELAY_MS;
@@ -2721,21 +2814,34 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     libraryFirst.unref?.();
     // This Toolroll's folder for secrets, checked once now, so a page can read which are set without preparing it.
     try { secretFolder(); } catch { /* a page says secrets can't be read; the next action reports why */ }
-    backgroundChecks = startMaintenance({ intervalMs: options.backgroundChecksMs ?? BACKGROUND_CHECKS_MS, shouldStop: () => leadClosing,
-      run: () => consoleFolders(options, identities, async () => {
+    const schedule = { intervalMs: options.backgroundChecksMs ?? BACKGROUND_CHECKS_MS, shouldStop: () => leadClosing,
+      onError: () => { /* each check keeps its own last answer; the next pass asks again */ } };
+    // Start this timer first. A full pass joins these checks, but a slow recovery or lookup never holds the next sign-in.
+    let signInPass = Promise.resolve();
+    signInChecks = startMaintenance({ ...schedule,
+      run: () => signInPass = consoleFolders(options, identities, async () => {
         const now = Date.now();
         const waits: Promise<unknown>[] = [];
         // While neither agent is signed in and one couldn't be read (its check ran out of time on a busy computer, say),
-        // it is asked again on every pass, not two minutes later: the welcome would say "couldn't check" all that time.
-        const regular = options.backgroundChecksMs ?? LOCAL_AGENTS_EVERY_MS;
+        // it is asked again on the next pass, not two minutes later: the welcome would say "couldn't check" all that time.
         const unread = localSignIn !== null && !localSignIn.signedIn && Object.values(localSignIn.states).includes("unverified");
-        if (unread || now - agentsCheckedAt >= regular) {
+        // A timer may fire a little early by the clock, so a pass's worth is nine tenths of one.
+        const every = options.backgroundChecksMs ?? (unread ? BACKGROUND_CHECKS_MS : LOCAL_AGENTS_EVERY_MS);
+        if (now - agentsCheckedAt >= every * 0.9) {
           agentsCheckedAt = now;
           // Asked again past the checks' short cache, which would only repeat the answer that couldn't be read.
           waits.push(checkLocalAgents(unread));
           // The other agents Settings lists: their last answer is what the page shows.
           for (const provider of PROVIDER_IDS.filter(isKeyedProvider).filter(one => one !== "claude" && one !== "codex")) waits.push(connectionCheck(provider).catch(() => undefined));
         }
+        await Promise.all(waits);
+      }),
+    });
+    void signInChecks.runNow();
+    backgroundChecks = startMaintenance({ ...schedule,
+      run: () => consoleFolders(options, identities, async () => {
+        const signInsAsked = signInPass.catch(() => {}); // Its failure never cuts this pass short.
+        const waits: Promise<unknown>[] = [signInsAsked];
         // Project identities, resolved off the thread: what pages asked about, and answers gone stale.
         waits.push(identities.refresh([...configuredPaths, ...exactRepos(), ...(options.currentRepos?.() ?? []), ...store.listProjects().map(one => one.path), ...store.knownRepos()]).then(() => Date.now() >= libraryFirstAt ? syncLibrary() : undefined));
         integrations.refreshIfDue();
@@ -2749,9 +2855,13 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         // grant past its expiry, a stalled update, old coordinator proposals. (Lead turns past their deadline are the
         // follow pass's, which settles them even while an update drains.)
         const at = clock();
-        store.closeExpiredModes(at);
-        closeExpiredUnattendedGrants(store, at);
-        store.sweepCoordinatorProposals(at);
+        try {
+          briefly(store, () => {
+            store.closeExpiredModes(at);
+            closeExpiredUnattendedGrants(store, at);
+            store.sweepCoordinatorProposals(at);
+          }, 25);
+        } catch (error) { if (!isDatabaseBusy(error)) throw error; } // Still expired. Retry cleanup next pass.
         // The demo's scripted story, if a beat timer missed (its pages only read it).
         try { options.demoLead?.advance(at); } catch { /* the next pass tries again */ }
         const databaseFile = store.databaseFile();
@@ -2785,7 +2895,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
             // their own (learning-look.ts): a folder that doesn't answer costs its own recovery, never the console. An
             // in-memory database (a test) can't be shared, so it is read here.
             if (databaseFile !== null) {
-              await recoverLearningOffThread({ databaseFile, evidenceRoot, repos: managedRepos(), ...(store.walCheckpointerActive() ? {} : { disableCheckpointer: true }) }, options.learningRunner === undefined ? {} : { runner: options.learningRunner });
+              await recoverLearningOffThread({ databaseFile, evidenceRoot, repos: managedRepos(), ...(store.localCheckpointerActive() ? {} : { disableCheckpointer: true }) }, options.learningRunner === undefined ? {} : { runner: options.learningRunner });
               return;
             }
             for (const repo of managedRepos()) {
@@ -2800,12 +2910,12 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           if (options.identities !== undefined && lastChecks.due(`project-mcp:${repo}`, 10 * 60_000)) {
             waits.push(lastChecks.run(`project-mcp:${repo}`, async () => { const looked = await lookProjectMcp(repo); if (looked.ok) savedProjectMcp.set(repo, looked.value); return looked.ok; }));
           }
-          // Only for a Codex the last sign-in check saw signed in: a signed-out (or not yet checked) Codex is never started
-          // for its servers (eight stranger 2).
-          // The last answer said signed in: asked again, fresh, right before Codex is started (a sign-out since is seen).
-          if (SIGNED_IN_STATES.has(knownConnections.get("codex")?.state ?? "") && lastChecks.due(`codex-tools:${repo}`, 10 * 60_000)) {
-            waits.push(lastChecks.run(`codex-tools:${repo}`, async () => SIGNED_IN_STATES.has((await connectionCheck("codex", true)).state) ? codexServers(repo) : null));
-          }
+          // Wait for this pass's answer, then verify again just before starting Codex. The shared connection checker
+          // joins any in-flight probe for the same credentials, including one from the next sign-in pass.
+          if (lastChecks.due(`codex-tools:${repo}`, 10 * 60_000)) waits.push(signInsAsked.then(() => {
+            if (leadClosing || !SIGNED_IN_STATES.has(knownConnections.get("codex")?.state ?? "")) return;
+            return lastChecks.run(`codex-tools:${repo}`, async () => SIGNED_IN_STATES.has((await connectionCheck("codex", true)).state) ? codexServers(repo) : null);
+          }));
         }
         if (databaseFile !== null && lastChecks.due("storage", 30 * 60_000)) {
           // On a thread of its own (checkout-plan-off-loop.ts): each checkout's look is a whole synchronous .git walk.
@@ -2817,7 +2927,6 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         if (databaseFile !== null) { try { waitingUpdate(databaseFile, run => store.stopQuiescenceProblem(run) !== null, at); } catch { /* shown as last saved */ } }
         await Promise.all(waits);
       }).finally(() => options.onBackgroundPass?.()),
-      onError: () => { /* each check keeps its own last answer; the next pass asks again */ },
     });
     void backgroundChecks.runNow();
   });
@@ -2852,17 +2961,29 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     try { requestBudget.flush(); } catch { /* saved again on the close event when it can be */ }
     flowRooms.close();
     taskRooms.close();
+    remoteHandlers.close();
     liveHandlers.close();
     directChatHandlers.close();
     sharedBrowserManagerRef?.closeAll();
     detachReads();
     liveFollower.close();
     if (libraryFirst !== null) { clearTimeout(libraryFirst); libraryFirst = null; }
-    void Promise.all([stopLibraryIndexing(), status.close(), captures.close(), closeCoding(), terminalClosing.close?.().then(problem => { terminalClosing.problem = problem; }), bounded(team.close()), bounded(personalQueue.close()), bounded(leadFollowWake?.stop()), bounded(leadMaintenance?.stop()), bounded(backgroundChecks?.stop()), bounded((snapshots?.close(), reads?.close())), bounded(engineHandlers.close()), bounded(phoneAccessRef?.stop())])
+    void Promise.all([stopLibraryIndexing(), status.close(), captures.close(), closeCoding(), terminalClosing.close?.().then(problem => { terminalClosing.problem = problem; }), bounded(team.close()), bounded(personalQueue.close()), bounded(leadFollowWake?.stop()), bounded(leadMaintenance?.stop()), bounded(signInChecks?.stop()), bounded(backgroundChecks?.stop()), bounded((snapshots?.close(), reads?.close())), bounded(engineHandlers.close()), bounded(phoneAccessRef?.stop())])
       // The server always closes; a terminal whose processes couldn't be proved stopped is the close's error.
       // Every live stream and handler is closed by now, so the sockets left are idle keep-alives (kept 65 s, above) or
       // streams their clients already dropped: close them all, so they never hold the shutdown open.
-      .then(() => { const closing = closeServer(error => callback?.(error ?? terminalClosing.problem ?? undefined)); server.closeAllConnections?.(); return closing; }).catch(error => {
+      .then(() => new Promise<Error | undefined>(resolve => { closeServer(resolve); server.closeAllConnections?.(); }))
+      .then(async error => {
+        try { await writer?.close(); }
+        catch (problem) {
+          if (!error || (error as NodeJS.ErrnoException).code === "ERR_SERVER_NOT_RUNNING") {
+            error = problem instanceof Error ? problem : Error("Could not save pending requests.");
+          }
+        } finally {
+          if (writer && store.requestWriter === writer) store.requestWriter = null;
+        }
+        callback?.(error ?? terminalClosing.problem ?? undefined);
+      }).catch(error => {
       if (callback) callback(error instanceof Error ? error : Error('Coding session shutdown failed.'));
       else server.emit('error', error);
     });
@@ -2993,6 +3114,32 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     credentials: sharedCredentialBroker,
     onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }),
   });
+  // Only the console knows which projects this phone can see. Use the same Work page and extra asks as work.rows.
+  let sendingActivities = false;
+  async function updateActivities() {
+    if (sendingActivities) return;
+    sendingActivities = true;
+    try {
+      if (store.isDemo() || !phoneAccessRef?.enabled()) return;
+      if (!store.handle.prepare("SELECT 1 FROM companion_push_token WHERE kind='liveactivity' LIMIT 1").get()) return;
+      const configDir = options.configDir ?? (readFile === null ? undefined : dirname(readFile));
+      if (configDir === undefined) return;
+      const sender = getOrCreateStoreApnsCoordinator(store, { configDir, clock: () => clock().getTime() });
+      await sender?.syncLiveActivities(name => asActor(name, () => {
+        if (leadClosing || !phoneAccessRef?.enabled()) return null;
+        const access = workAccess();
+        // Read every few seconds while a phone shows it, so nothing is counted again until something changes.
+        return chromeReads.read(`activity:${name}:${JSON.stringify(access)}`, () => {
+          const page = sharedIndexPage(access, { limit: 1, root: evidenceRoot });
+          const asks = otherAsks(store, clock(), { access, project: null, asks: store.accountOf(name)?.role !== "approver" ? null :
+            { name, phone: true, managed: [], flows: managedRepos().filter(visible), steps: null, blocked: [] } });
+          const problems = (asks.harnessProblems ?? []).filter(one => one.repo === null || visible(one.repo));
+          return { page, other: asks.flows.length + asks.held.length + (asks.turbo?.length ?? 0) + problems.length };
+        });
+      }));
+    } catch { /* Best effort. The next upkeep retries without logging phone data. */ }
+    finally { sendingActivities = false; }
+  }
   const companionPush = createCompanionPush({ store });
   const companionUpdate = createCompanionUpdate({
     runtime: handlerRuntime,
@@ -3041,6 +3188,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   const peopleHandlers = createPeopleHandlers(handlerRuntime, passkeySignIn.addressOf);
 
   const remoteRuntime: RemoteRuntime = {
+    consoleAccess: { visible, admissionList, managedRepos },
     identify, browserKeys, freshFactsOf, store, admitPasswordSource, admitBearer, allowedHost, team, teamBrowserReply, requestBudget, options,
     codingProjects, codingActorAllowed, codingProjectAllowed, liveCeiling, clock, evidenceRoot, consoleOrigin, managedRepos, joinSourceOf,
     ssoSettings, oauthTokenBudget, hookContext, teamsSourceBudget, teamsTenantBudget, taskRooms,
@@ -3081,12 +3229,26 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     ...sharedBrowserHandlers.registrations,
   ]);
   /** The row's role, after admission and before its one handler. */
-  function dispatchConsole(route: RouteDeclaration, ctx: HandlerContext): Promise<void> {
-    const { who, response } = ctx;
+  async function dispatchConsole(route: RouteDeclaration, ctx: HandlerContext): Promise<void> {
+    const { who, response, url } = ctx;
     if (!holdsRole(route, who, name => store.isInstanceOperator(name))) {
       ctx.request.resume();
       const refusal = route.roleRefusal!;
-      return Promise.resolve("message" in refusal ? refuse(response, who, 403, refusal.message, refusal.back) : respond(response, refusal.status, refusal.type, refusal.body));
+      return "message" in refusal ? refuse(response, who, 403, refusal.message, refusal.back) : respond(response, refusal.status, refusal.type, refusal.body);
+    }
+    if (writer?.pending) {
+      const proof = proofWrites.has(route.id) || route.id === "ledger.export" || route.id === "task.evidence"
+        || (route.id === "ledger" && url.searchParams.get("format") === "csv");
+      if (proof || ["ledger", "metrics", "settings.monitoring", "settings.sessions"].includes(route.id)
+        || (route.id === "people.page" && url.searchParams.has("person"))
+        || (route.id === "task.page" && url.searchParams.get("tab") === "record")) {
+        const prove = ctx.proveWork ?? workProof(ctx);
+        const saved = await writer.waitForSave();
+        if (!outsideWorkReads(prove)) return;
+        if (!holdsRole(route, who, name => store.isInstanceOperator(name))) return refuse(response, who, 403, "Your access changed. Sign in again.");
+        if (!saved && proof) return respond(response, 503, "text/plain; charset=utf-8", "Try again shortly.");
+        ctx.now = clock();
+      }
     }
     if (who.via === "cookie") markLocalActivity();
     return registry.console(route, ctx);
@@ -3147,6 +3309,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     }
     return mintApprovalNonce(name, taskId, digest);
   }
+  const writer = inRehearsal() ? null : store.attachRequestWriter();
+  if (options.backgroundChecks) writer?.start();
   return Object.assign(server, { mintSignInLink, mintLocalLink, keyEpoch, closeCoding });
 }
 

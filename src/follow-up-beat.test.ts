@@ -10,6 +10,8 @@ import { join } from "node:path";
 import { expect, test } from "vitest";
 import { joinFollowUps, SLOW_EVERY_MS } from "./follow-up-beat.js";
 import { startLoopLag } from "./loop-lag.js";
+import { hasCheckRecoveryHeld, warmCheckRequests } from "./result-follow-ups.js";
+import { CHECK_RECOVERY_HELD } from "./check-recovery-hold.js";
 import { refreshTrustedMains } from "./nightly-check.js";
 import { openStore, shortWriterWait } from "./store.js";
 import { followBridge } from "./telegram.js";
@@ -96,10 +98,19 @@ test("refreshTrustedMains scans action_ledger incrementally by id instead of ful
   const store = openStore(":memory:");
   try {
     const now = new Date("2026-12-08T00:00:00.000Z");
-    for (let i = 0; i < 50; i++) {
-      store.recordAction({ at: now.toISOString(), actor: "toolroll", repo: "/repo/a", taskId: null, runId: null, action: "note", outcome: "ok", source: "work", detail: null });
-    }
+    store.handle.exec(`WITH RECURSIVE notes(n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM notes WHERE n < 12000)
+      INSERT INTO action_ledger(at, actor, action, outcome, source)
+      SELECT '2026-12-08', 'toolroll', 'note', 'ok', 'work' FROM notes`);
+    let turned = false;
+    setImmediate(() => { turned = true; });
     await refreshTrustedMains(store, "/tmp/unused", now);
+    expect(turned).toBe(true);
+    store.recordAction({ at: now.toISOString(), actor: "toolroll", repo: "/repo/a", taskId: null, runId: null, action: CHECK_RECOVERY_HELD, outcome: "held", source: "work", detail: null });
+    turned = false;
+    setImmediate(() => { turned = true; });
+    await warmCheckRequests(store);
+    expect(turned).toBe(true);
+    expect(hasCheckRecoveryHeld(store)).toBe(true);
     const seenSql: string[] = [];
     const origPrepare = store.handle.prepare.bind(store.handle);
     store.handle.prepare = ((sql: string) => {

@@ -4,6 +4,12 @@ import Testing
 
 @Suite("Work row status → sidebar section")
 struct WorkRowStatusTests {
+    @Test("Active phases retain the running section", arguments: ["Checking", "Reviewing", "review-pending", "checks-running"])
+    func activePhase(_ phase: String) {
+        #expect(TaskStatusTone(fromWire: phase) == .running)
+        #expect(TaskStatusTone(workTone: "live", token: "assignment-checking") == .running)
+    }
+
     static let tones = ["attention", "problem", "live", "ready", "done", "muted", "neutral"]
     static let tokens = ["assignment-working", "assignment-needs-decision", "assignment-ready-to-check", "assignment-complete", "assignment-cancelled"]
 

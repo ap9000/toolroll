@@ -27,7 +27,7 @@ import {
   type RoadmapIngestNotice,
   type RoadmapPriority,
 } from "./roadmap-types.js";
-import type { Store } from "./store.js";
+import { briefly, CONTROL_WRITER_WAIT_MS, isDatabaseBusy, type Store } from "./store.js";
 import { hasDisguisedText, hasForbiddenControls } from "./decision.js";
 
 const INGEST_WINDOW_MS = 7 * 24 * 60 * 60_000;
@@ -96,7 +96,7 @@ function recordReceipt(
   note: string | null,
   now: Date,
 ): void {
-  store.handle.prepare(
+  briefly(store, () => store.handle.prepare(
     `INSERT INTO roadmap_ingest_receipt (source_kind, source_run_id, status, counts_json, note, created_at)
      VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT(source_kind, source_run_id) DO UPDATE SET
@@ -104,17 +104,17 @@ function recordReceipt(
        counts_json = excluded.counts_json,
        note = excluded.note,
        created_at = excluded.created_at`,
-  ).run(sourceKind, String(sourceRunId), status, JSON.stringify(counts), note === null ? null : sanitizeIngestText(note, false, 240), now.toISOString());
+  ).run(sourceKind, String(sourceRunId), status, JSON.stringify(counts), note === null ? null : sanitizeIngestText(note, false, 240), now.toISOString()), CONTROL_WRITER_WAIT_MS);
 }
 
 function linkFollowUpItem(store: Store, itemId: string, taskId: string, actorPerson: string, actorAgent: string, now: Date): void {
   const idNum = parseRoadmapItemId(itemId);
   if (idNum === null) return;
   if (store.getTask(taskId) === null) return;
-  store.handle.prepare(
+  briefly(store, () => store.handle.prepare(
     `INSERT OR IGNORE INTO roadmap_item_task (item_id, task_id, relation, actor_person, actor_agent, created_at)
      VALUES (?, ?, 'follow-up', ?, ?, ?)`,
-  ).run(idNum, taskId, actorPerson, actorAgent, now.toISOString());
+  ).run(idNum, taskId, actorPerson, actorAgent, now.toISOString()), CONTROL_WRITER_WAIT_MS);
 }
 
 function parseReviewFindings(raw: string | null): BuildFinding[] {
@@ -237,7 +237,7 @@ export async function captureRoadmapFollowUps(
         originAutoReview: true,
       };
 
-      const created = createRoadmapItem(store, ctx, {
+      const created = briefly(store, () => createRoadmapItem(store, ctx, {
         boardId: boardForRepo(store, repo),
         repo,
         schemaId: "followup@1",
@@ -248,7 +248,7 @@ export async function captureRoadmapFollowUps(
         fields: { source_task: taskId },
         dedupeKey: `auto-review:${runId}`,
         sourceRef: `run:${runId}`,
-      });
+      }), CONTROL_WRITER_WAIT_MS);
 
       if (!created.ok) {
         if (created.status === 429) {
@@ -266,6 +266,7 @@ export async function captureRoadmapFollowUps(
         if (!created.replayed) result.reviewCaptured += 1;
       }
     } catch (error) {
+      if (isDatabaseBusy(error)) throw error;
       recordReceipt(store, "build_review", Number(row.run), "failed", { created: 0 }, error instanceof Error ? error.message : String(error), options.now);
       result.errors += 1;
     }
@@ -370,7 +371,7 @@ export async function captureRoadmapFollowUps(
           true,
           2000,
         );
-        const created = createRoadmapItem(store, ctx, {
+        const created = briefly(store, () => createRoadmapItem(store, ctx, {
           boardId: targetBoard,
           repo,
           schemaId: "followup@1",
@@ -381,7 +382,7 @@ export async function captureRoadmapFollowUps(
           fields: { source_task: taskId },
           dedupeKey: `auto-handoff:${runId}:${i + 1}`,
           sourceRef: `run:${runId}`,
-        });
+        }), CONTROL_WRITER_WAIT_MS);
         if (!created.ok) {
           if (created.status === 429) {
             hitCapMessage = created.message;
@@ -410,6 +411,7 @@ export async function captureRoadmapFollowUps(
         recordReceipt(store, "handoff", runId, "captured", { created: createdCount, truncated }, note, options.now);
       }
     } catch (error) {
+      if (isDatabaseBusy(error)) throw error;
       recordReceipt(store, "handoff", runId, "failed", { created: 0 }, error instanceof Error ? error.message : String(error), options.now);
       result.errors += 1;
     }

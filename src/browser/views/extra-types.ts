@@ -71,14 +71,7 @@ export type BrowserNewFlowView = {
     }[];
   }[];
   kits: { id: string; name: string; promise: string; line: string; href: string | null; actionLabel: string }[];
-  recipes: {
-    error: string | null;
-    rows: { id: string; revision: number; name: string; description: string; line: string; href: string | null }[];
-    project: string | null;
-    projectName: string | null;
-    revision: number;
-    recent: { name: string; href: string; state: string }[];
-  };
+  recipes: { project: string | null; revision: number };
   starters: {
     repo: string;
     projectName: string;
@@ -616,7 +609,8 @@ export type BrowserRunView = {
   handoff: { conclusion: string; changes: string[]; verification: string[]; followUps: string[] } | null;
   terminalDiff: {
     files: { path: string; added: number | null; removed: number | null; editorHref: string | null }[];
-    patchText: string | null;
+    /** Absent until the diff opens, null when there's no patch. */
+    patchText?: string | null;
     truncated: boolean;
     problem: string | null;
     downloadHref: string;
@@ -1016,6 +1010,7 @@ export type BrowserDirectChatTimelineEntry =
 export type BrowserDirectChatDetailView = {
   usage?: import("../../agent-thread/providers.js").DirectChatUsage | null;
   kind: "direct-chat-detail";
+  guardrails?: import("../../contracts/engine-api.js").DirectChatDetail["guardrails"];
   id: string;
   title: string;
   project: string;
@@ -1040,6 +1035,7 @@ export type BrowserDirectChatDetailView = {
     statusLabel: string;
     requestId?: string | null;
     userPrompt: string;
+    secretCard?: import("../../contracts/engine-api.js").DirectChatDetail["turns"][number]["secretCard"];
     /** What its agent searched the web for, one line each. */
     searches?: readonly string[];
     tools?: readonly BrowserDirectChatTool[];
@@ -1050,6 +1046,7 @@ export type BrowserDirectChatDetailView = {
     finishedAt?: string | null;
     assistantText: string;
     errorText: string | null;
+    failedPatch?: string;
     provider?: string;
     providerLabel?: string;
     switchedFromProvider?: string | null;

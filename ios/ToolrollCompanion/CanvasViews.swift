@@ -79,6 +79,9 @@ struct CanvasHomeView: View {
             path.append(.task(id))
         })
         .discardingLinks()
+        .onChange(of: appState.leadChat.tab) { _, tab in
+            if tab == .lead { dismiss() }
+        }
         // Removed, refused, paired again, demo in or out: the old store is retired for good (nothing it read stays on
         // screen), a new one stands in for the new session, and the Canvas closes.
         .onChange(of: appState.canvasSession) { _, _ in
@@ -182,6 +185,7 @@ struct CanvasProjectView: View {
     let project: CanvasProject
     var openScreen: String?
     let openTask: (String) -> Void
+    @State private var showingPages = false
     @State private var viewing: CanvasViewing?
     @State private var refreshed = 0
     @Environment(\.colorScheme) private var colorScheme
@@ -256,6 +260,9 @@ struct CanvasProjectView: View {
         .navigationTitle(project.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            if store.appState.usesDemoData || CanvasFeature.supportsPages(store.appState.macFeatures) {
+                ToolbarItem(placement: .topBarTrailing) { Button("Pages") { showingPages = true } }
+            }
             if canCapture, listing.value?.sections.contains(where: { $0.capturedCount > 0 }) == true {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -268,7 +275,7 @@ struct CanvasProjectView: View {
                         }
                     }
                     .disabled(isCapturing)
-                    .tint(appearance.signalText)
+                    .tint(appearance.tintText)
                     .accessibilityLabel(isCapturing ? "Capturing screens on your Mac" : "Capture or refresh screens on your Mac")
                 }
             }
@@ -287,6 +294,7 @@ struct CanvasProjectView: View {
             openDebugScreen()
             #endif
         }
+        .sheet(isPresented: $showingPages) { CanvasProjectPages(app: store.appState, canvas: project.id) }
         .fullScreenCover(item: $viewing) { item in
             CanvasScreenViewer(store: store, project: project, screen: item.screen, startVariant: item.variant, openFirstPin: item.openPin) { task in
                 viewing = nil
@@ -298,7 +306,7 @@ struct CanvasProjectView: View {
     private func captureRunningBanner(_ status: CanvasCaptureStatus) -> some View {
         HStack(spacing: 12) {
             ProgressView()
-                .tint(appearance.signalText)
+                .tint(appearance.tintText)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Capturing on your Mac")
                     .font(.subheadline.weight(.semibold))

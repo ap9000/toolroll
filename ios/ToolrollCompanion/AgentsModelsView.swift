@@ -347,6 +347,26 @@ private struct ModelList: View {
                         }
                     }
                     Button("Add a provider…", action: addProvider).disabled(saving)
+                    if choice.role == "review", search.isEmpty, settings.canChange, let offer = settings.reviewSuggestion,
+                       !appState.lists["review-default"].hidden {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(offer.words).foregroundStyle(.secondary)
+                            HStack(spacing: 20) {
+                                Button(offer.action) { save(provider: offer.provider, model: offer.model) }
+                                    .frame(minHeight: 44)
+                                Button("Dismiss") {
+                                    saving = true
+                                    Task {
+                                        defer { saving = false }
+                                        do { try await appState.setListItem("review-default", to: .deleted) }
+                                        catch { problem = "Couldn’t dismiss the suggestion. Try again." }
+                                    }
+                                }
+                                .frame(minHeight: 44)
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
                     if groups.isEmpty && !search.isEmpty {
                         ContentUnavailableView.search(text: search)
                             .listRowBackground(Color.clear)

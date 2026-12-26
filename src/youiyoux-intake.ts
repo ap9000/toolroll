@@ -97,7 +97,7 @@ const INTAKE_EVERY_MS = 30_000;
 const REQUEST_FILE = /^(r-[0-9a-f]{10})\.json$/;
 
 export const STATUS_OF_HEADLINE: Readonly<Record<Headline, YouiyouxTaskStatus>> = {
-  Queued: "queued", Planning: "building", "Needs you": "needs-you", Waiting: "building", Building: "building",
+  Queued: "queued", Planning: "building", "Needs you": "needs-you", Waiting: "building", Building: "building", Checking: "building", Reviewing: "building",
   "Ready": "ready", Complete: "done", Failed: "failed", Stopped: "stopped",
 };
 

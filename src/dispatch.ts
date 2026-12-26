@@ -15,7 +15,7 @@ import { leadPlanSealStillStands } from "./lead-plan-approval.js";
 import { isAlive, type Runner } from "./runner.js";
 import { effectiveConcurrency, PROJECT_CONCURRENCY_DEFAULT, projectConcurrency } from "./project-concurrency.js";
 import { updateAdmissionPaused, UPDATE_PAUSED } from "./update-gate.js";
-import { approvalOf, type ExecutionProfile } from "./scope.js";
+import { approvalOf, checksOnlyRelease, type ExecutionProfile } from "./scope.js";
 import { plannerSourceProblemOf } from "./planner-source.js";
 import { authPauseOf, authWaitOf, messageCommand, signInReason, type AuthPause } from "./provider-auth.js";
 import { signInCommandFor } from "./first-run.js";
@@ -104,6 +104,7 @@ type DispatchDiagnosisCode =
   | "needs-agent-profile"
   | "needs-approval"
   | "missing-requirement"
+  | "project-detached"
   | "no-worker-registered"
   | "no-worker-online"
   /** Self-healing: the builder checks in but its loop for this project stopped (no live watch lease); Toolroll is
@@ -351,6 +352,10 @@ function watchingProject(store: Store, runner: string, repo: string, now: Date):
 
 /** The words for a project whose builder checks in while its loop there stopped. */
 const WATCH_STALLED_WORDS = "This project's builder stopped; Toolroll is restarting it.";
+export const DETACHED_PROJECT = {
+  summary: "Project isn't on a branch",
+  detail: "The project folder has no branch checked out, so nothing can start. Switch it to a branch, such as main; the task then starts by itself.",
+};
 
 /** Whether a task in `repo` could start for want of nothing but a person: a live builder bound to it, whose loop for
  * the project is running. */
@@ -568,9 +573,10 @@ export function diagnoseTaskDispatch(
   const available = watching.filter(one => store.liveClaimCount(one.name, now) < one.capacity);
   if (available.length === 0) return answer("worker-at-capacity", "retrying", "Waiting its turn", "Builders are busy; it starts when one is free.", { role });
 
+  const checksOnly = role === "builder" && checksOnlyRelease(scope, ref.repo);
   const profile = approvedProfile(scope);
   const runnerNames = available.map(one => one.name);
-  const fallback = role === "builder" && profile !== null ? peekDispatchEntryOf(store, ref.id, taskId, now, runnerNames) : null;
+  const fallback = !checksOnly && role === "builder" && profile !== null ? peekDispatchEntryOf(store, ref.id, taskId, now, runnerNames) : null;
   const activeFallback = fallback !== null && !("problem" in fallback) ? fallback : null;
   const effectiveProfile = activeFallback !== null ? activeFallback.entry.profile : profile;
   const resolvedBaseAuthMode = (): AuthMode => {
@@ -583,14 +589,14 @@ export function diagnoseTaskDispatch(
     return strict.ok ? strict.mode : "subscription";
   };
   const effectiveAuthMode: AuthMode = activeFallback !== null ? activeFallback.entry.authMode : resolvedBaseAuthMode();
-  if (effectiveProfile !== null && role === "builder") {
+  if (!checksOnly && effectiveProfile !== null && role === "builder") {
     // The agents' own usage readings or runner quota rows say the build agent is out, and no approved fallback takes it.
     const out = outOfQuota(store, { provider: effectiveProfile.provider, model: effectiveProfile.model, authMode: effectiveAuthMode }, now, { runners: runnerNames });
     if (out !== null) {
       return answer("provider-quota", "retrying", quotaStallWords(effectiveProfile.model, out, now), out.resetAt === null ? "It gave no reset time. Choose another agent, or wait for the limit to reset." : QUOTA_STALL_DETAIL, { action: out.resetAt === null ? "select-agent" : null, nextAt: out.resetAt, role });
     }
   }
-  if (effectiveProfile !== null) {
+  if (!checksOnly && effectiveProfile !== null) {
     const exhausted = available.map(one => store.readQuotaState(one.name, effectiveProfile.provider, effectiveProfile.model, now, effectiveAuthMode)).filter(one => one?.state === "exhausted");
     if (exhausted.length === available.length) {
       const resets = exhausted.map(one => one?.resetAt ?? null).filter((one): one is string => one !== null).sort();
@@ -603,7 +609,7 @@ export function diagnoseTaskDispatch(
   // The sign-in pause: the task's provider stopped working; nothing it would
   // run starts until someone signs in (or a run or check on it works again).
   const provider = effectiveProfile?.provider ?? (role === "planner" ? ref.planProvider : null) ?? null;
-  const signedOut = provider !== null ? authPauseOf(store, provider) : authWaitOf(store, ref.id);
+  const signedOut = checksOnly ? null : provider !== null ? authPauseOf(store, provider) : authWaitOf(store, ref.id);
   if (signedOut !== null) {
     return answer("signed-out", "waiting", signInReason(signedOut), signInAgainWords(signedOut), { role });
   }
@@ -618,7 +624,7 @@ export function diagnoseTaskDispatch(
   const routed = role === "planner"
     ? ref.planProvider ?? store.phaseConfig(ref.repo, "plan")?.provider ?? store.phaseConfig(INSTALLATION_SCOPE, "plan")?.provider ?? null
     : effectiveProfile?.provider ?? null;
-  if (routed !== null && available.every(one => { const seen = store.runnerReadinessOf(one.name, routed); return seen !== null && notInstalled(seen); })) {
+  if (!checksOnly && routed !== null && available.every(one => { const seen = store.runnerReadinessOf(one.name, routed); return seen !== null && notInstalled(seen); })) {
     const words = notInstalledWords(routed);
     if (words !== null) return answer("agent-not-installed", "waiting", words.title, words.sentence, { role });
   }
@@ -640,6 +646,10 @@ export function diagnoseTaskDispatch(
   if (quietHolds(role) && runningReleaseCheck(store, now, ref.id) !== null) return answer("release-check-quiet", "waiting", "Waiting for a release check", RELEASE_CHECK_WAIT_DETAIL, { role });
   if (role === "scout") return answer("scouting-ready", "retrying", "Waiting to research", "A builder can write the report next.", { role });
   if (role === "builder" && ref.repo !== null) {
+    // Only the worker inspects HEAD. This observation never gates a claim or a later tick.
+    if (store.handle.prepare("SELECT 1 FROM dispatch_skip WHERE task_ref = ? AND reason = 'project-detached' AND ended_at IS NULL").get(ref.id)) {
+      return answer("project-detached", "waiting", DETACHED_PROJECT.summary, DETACHED_PROJECT.detail, { role });
+    }
     // As the engine decides (scheduler.rs): each free builder holds this project to its own limit, builds only.
     const file = store.databaseFile(), setting = file === null ? PROJECT_CONCURRENCY_DEFAULT : projectConcurrency(file, ref.repo);
     const limits = available.map(one => effectiveConcurrency(setting, one.capacity));

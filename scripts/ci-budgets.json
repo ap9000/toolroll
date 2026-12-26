@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "mode": "observe",
+  "growthPercent": 5,
+  "lanes": {
+    "linux:all": {
+      "maxProjectedShardSeconds": 375,
+      "maxProjectedWorkerSeconds": 13350,
+      "maxMeasuredFileSeconds": 15000
+    },
+    "darwin:macos-pr": {
+      "maxProjectedShardSeconds": 435,
+      "maxProjectedWorkerSeconds": 3870,
+      "maxMeasuredFileSeconds": 4600
+    }
+  }
+}

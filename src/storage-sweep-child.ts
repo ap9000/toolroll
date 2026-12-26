@@ -1,6 +1,7 @@
 /** Launched only by storage-sweep-process. All potentially expensive sweep work stays in this process. */
 import { Worker } from "node:worker_threads";
 import { withoutLeadTokenEnv } from "./names.js";
+import { currentMachineId } from "./machine-identity.js";
 import { openStoreNoMigrate, type Store } from "./store.js";
 import { WorktreePool } from "./worktree.js";
 import { executeSweep } from "./storage-sweep.js";
@@ -46,6 +47,8 @@ if (parent <= 1 || !process.connected) abandon();
 
 process.once("message", async (request: unknown) => {
   if (!sweepRequest(request)) { finish(1); return; }
+  // Which Mac this is comes from ioreg, which can time out once in the background; the answer is kept for the sweep.
+  currentMachineId();
   // Node and the sweep's code are loaded: from here on, on macOS, the work and everything it starts runs in the background.
   enterSweepBackground();
   try {

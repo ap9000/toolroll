@@ -647,6 +647,8 @@ export function upsertPanelDefinition(
   if (err !== null) return { ok: false, error: err };
 
   const loaded = loadPanelDefinitions(options);
+  // Writing back only the panels that were read would erase the rest.
+  if (loaded.errors.length > 0) return { ok: false, error: `Nothing was saved: panels.toml has a problem to fix first. ${loaded.errors[0]}` };
   const existingIdx = loaded.panels.findIndex(p => p.id === normalized.id);
   if (existingIdx === -1 && loaded.panels.length >= MAX_PANELS) {
     return { ok: false, error: `Maximum of ${MAX_PANELS} panels reached.` };
@@ -668,6 +670,7 @@ export function removePanelDefinition(
     return { ok: false, error: `Panel id "${id}" must match [a-z0-9_-]{1,48}.` };
   }
   const loaded = loadPanelDefinitions(options);
+  if (loaded.errors.length > 0) return { ok: false, error: `Nothing was saved: panels.toml has a problem to fix first. ${loaded.errors[0]}` };
   const next = loaded.panels.filter(p => p.id !== id);
   if (next.length === loaded.panels.length) {
     return { ok: true, file: loaded.file, id, removed: false };

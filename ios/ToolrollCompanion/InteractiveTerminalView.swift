@@ -88,7 +88,7 @@ struct InteractiveTerminalScreen: View {
                         } label: {
                             Text("Back")
                                 .font(.body.weight(.semibold))
-                                .foregroundStyle(appearance.signalText)
+                                .foregroundStyle(appearance.tintText)
                                 .frame(minHeight: DesignTokens.targetTouch)
                                 .padding(.horizontal, 16)
                                 .contentShape(Rectangle())
@@ -101,7 +101,7 @@ struct InteractiveTerminalScreen: View {
                         } label: {
                             Text(problem.contains("open") || problem.contains("reach") ? "Retry" : "Reconnect")
                                 .font(.body.weight(.semibold))
-                                .foregroundStyle(appearance.signalText)
+                                .foregroundStyle(appearance.tintText)
                                 .frame(minHeight: DesignTokens.targetTouch)
                                 .padding(.horizontal, 16)
                                 .contentShape(Rectangle())
@@ -128,7 +128,7 @@ struct InteractiveTerminalScreen: View {
                     } label: {
                         Text("View terminals")
                             .font(.body.weight(.semibold))
-                            .foregroundStyle(appearance.signalText)
+                            .foregroundStyle(appearance.tintText)
                             .frame(minHeight: DesignTokens.targetTouch)
                             .padding(.horizontal, 16)
                             .contentShape(Rectangle())
@@ -571,7 +571,7 @@ struct InteractiveTerminalScreen: View {
                 }
                 .buttonStyle(.plain)
                 .font(.body.weight(.semibold))
-                .foregroundStyle(appearance.signalText)
+                .foregroundStyle(appearance.tintText)
                 .frame(minHeight: DesignTokens.targetTouch)
                 .contentShape(Rectangle())
                 .accessibilityIdentifier("terminal.find.done")
@@ -778,7 +778,7 @@ struct InteractiveTerminalScreen: View {
         } label: {
             Text(title)
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(appearance.signalText)
+                .foregroundStyle(appearance.tintText)
                 .frame(minHeight: DesignTokens.targetTouch)
                 .contentShape(Rectangle())
         }
@@ -1028,7 +1028,7 @@ private struct TerminalDecision: View {
                     } label: {
                         Text(action)
                             .font(.body.weight(.semibold))
-                            .foregroundStyle(appearance.signalText)
+                            .foregroundStyle(appearance.tintText)
                             .frame(minHeight: DesignTokens.targetTouch)
                             .padding(.horizontal, 16)
                             .contentShape(Rectangle())
@@ -1381,7 +1381,7 @@ struct TerminalTextSizeSheet: View {
                         } label: {
                             Text("Smaller")
                                 .font(.body)
-                                .foregroundStyle(store.canDecreaseFont(scaledDefault: scaledDefault) ? appearance.signalText : ToolrollTheme.subtle)
+                                .foregroundStyle(store.canDecreaseFont(scaledDefault: scaledDefault) ? appearance.tintText : ToolrollTheme.subtle)
                                 .frame(maxWidth: .infinity, minHeight: DesignTokens.targetTouch, alignment: .leading)
                                 .contentShape(Rectangle())
                         }
@@ -1401,7 +1401,7 @@ struct TerminalTextSizeSheet: View {
                         } label: {
                             Text("Larger")
                                 .font(.body)
-                                .foregroundStyle(store.canIncreaseFont() ? appearance.signalText : ToolrollTheme.subtle)
+                                .foregroundStyle(store.canIncreaseFont() ? appearance.tintText : ToolrollTheme.subtle)
                                 .frame(maxWidth: .infinity, minHeight: DesignTokens.targetTouch, alignment: .trailing)
                                 .contentShape(Rectangle())
                         }
@@ -1420,7 +1420,7 @@ struct TerminalTextSizeSheet: View {
                     } label: {
                         Text("Use default")
                             .font(.body)
-                            .foregroundStyle(store.fontOffset != 0 ? appearance.signalText : ToolrollTheme.subtle)
+                            .foregroundStyle(store.fontOffset != 0 ? appearance.tintText : ToolrollTheme.subtle)
                             .frame(maxWidth: .infinity, minHeight: DesignTokens.targetTouch, alignment: .leading)
                             .contentShape(Rectangle())
                     }
@@ -1530,7 +1530,7 @@ struct TerminalPasteReviewSheet: View {
                     Button { onPaste() } label: {
                         Text("Paste")
                             .font(.body.weight(.semibold))
-                            .foregroundStyle(appearance.signalText)
+                            .foregroundStyle(appearance.tintText)
                             .frame(minHeight: DesignTokens.targetTouch)
                             .padding(.leading, 12)
                             .contentShape(Rectangle())
@@ -1623,7 +1623,7 @@ private struct SheetActionBarView: View {
                 Button(action: onPrimary) {
                     Label(primaryTitle, systemImage: "faceid")
                         .font(.body.weight(.semibold))
-                        .foregroundStyle(submitting ? ToolrollTheme.subtle : appearance.signalText)
+                        .foregroundStyle(submitting ? ToolrollTheme.subtle : appearance.tintText)
                         .frame(minHeight: DesignTokens.targetTouch)
                         .contentShape(Rectangle())
                 }

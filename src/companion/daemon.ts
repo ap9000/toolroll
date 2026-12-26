@@ -138,6 +138,7 @@ export interface PairedDevicePrincipal {
 /** Explicit static Gate 1 Read-Only RPC allowlist (modeled on REMOTE_TUI_READ_ROUTES). */
 const PAIRED_DEVICE_GATE1_ROUTES = new Set<string>([
   "device.hello",
+  "whats-new",
   "work.rows",
   "decide.deck",
   "task.steps",
@@ -164,6 +165,7 @@ const PAIRED_DEVICE_GATE2_ROUTES = new Set<string>([
   "approval.challenge",
   "task.approve",
   "release.approve",
+  "workflow.list", "workflow.preview", "workflow.confirm",
   "flow.card.read",
   "flow.card.decide",
   "flow.card.choose",
@@ -222,6 +224,8 @@ export const CANVAS_FEATURE = "canvas.v1";
 export const CANVAS_WRITE_FEATURE = "canvas.v2";
 /** Capture-bound pin creation with a per-draft retry key. Older phones still use v2. */
 const CANVAS_CAPTURE_FEATURE = "canvas.v3";
+const CANVAS_PAGE_FEATURE = "canvas.v4";
+const CANVAS_HISTORY_FEATURE = "canvas.v5";
 export const PAIRED_DEVICE_CANVAS_ROUTES = new Set<string>([
   "canvas.projects",
   "canvas.list",
@@ -233,6 +237,9 @@ export const PAIRED_DEVICE_CANVAS_ROUTES = new Set<string>([
   "canvas.pin.status",
   "canvas.capture.start",
   "canvas.capture.status",
+  "canvas.pages.list",
+  "canvas.page.read",
+  "canvas.page.choose",
 ]);
 
 /** Starting work and sending a result back from the iPhone (companion/work.ts): approvers' Gate 1 acts that end at a
@@ -312,6 +319,7 @@ export interface CompanionReadHandlers {
   canvas?: CompanionCanvasHandlers;
   appearance?: (principal: PairedDevicePrincipal, params: Record<string, unknown>, save: boolean) => unknown;
   deviceHello: (principal: PairedDevicePrincipal) => Promise<unknown> | unknown;
+  whatsNew?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   workRows: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   /** "Swipe to decide" deck (`decide.deck`): read-only projection of Needs-you + Roadmap Inbox with fail-closed swipe rules. */
   decideDeck?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
@@ -1621,6 +1629,7 @@ export class CompanionDaemonEngine {
 
   private async dispatchMethod(peer: ActivePeerConn, streamId: number, method: string, params: Record<string, unknown>): Promise<void> {
     const principal = peer.principal!;
+    const pageSignal = method === "canvas.page.read" && params.blocks !== undefined ? peer.streamGuard.closeSignal(streamId) : undefined;
     // The account's access as the read begins: what it yields is delivered only while this still holds.
     if (this.handlers.accessSignature !== undefined) peer.streamAccess.set(streamId, this.handlers.accessSignature(principal));
     try {
@@ -1688,6 +1697,7 @@ export class CompanionDaemonEngine {
             "appearance.read": () => r.appearance!(p, params, false),
             "appearance.save": () => r.appearance!(p, params, true),
             "work.rows": () => r.workRows(p, params),
+            ...(r.whatsNew && { "whats-new": () => r.whatsNew!(p, params) }),
             "decide.deck": () => r.decideDeck !== undefined ? r.decideDeck(p, params) : Promise.reject(Object.assign(new Error("Swipe to decide is not available on this Mac."), { code: "unsupported" })),
             "task.steps": () => r.taskSteps(p, params), "task.diff": () => r.taskDiff(p, params),
             "task.approval.read": () => r.taskApprovalRead(p, params), "run.window.read": () => r.runWindowRead(p, params),
@@ -1698,6 +1708,7 @@ export class CompanionDaemonEngine {
             "task.result.image": () => r.taskResultImage !== undefined ? r.taskResultImage(p, params) : Promise.reject(Object.assign(new Error("Result evidence is not configured."), { code: "unsupported" })),
             "passkey.status": () => a.passkeyStatus(p), "passkey.lock": () => a.passkeyLock(p), "passkey.unlock": () => a.passkeyUnlock(p, params),
             "passkey.register.begin": () => a.passkeyRegisterBegin(p, params), "passkey.register.finish": () => a.passkeyRegisterFinish(p, params),
+            "workflow.list": () => a.workflowList(p, params), "workflow.preview": () => a.workflowPreview(p, params), "workflow.confirm": () => a.workflowConfirm(p, params),
             "approval.challenge": () => a.approvalChallenge(p, params), "task.approve": () => a.taskApprove(p, params), "flow.card.read": () => a.flowCardRead(p, params), "flow.card.decide": () => a.flowCardDecide(p, params), "flow.card.choose": () => a.flowCardChoose(p, params),
             "release.approve": () => a.releaseApprove(p, params), "task.accept": () => a.taskAccept(p, params),
             "task.land": () => a.taskLand(p, params), "task.ship": () => a.taskShip(p, params),
@@ -1723,7 +1734,7 @@ export class CompanionDaemonEngine {
             "chat.upload.cancel": () => c.attachments!.uploadCancel(p, params), "chat.attachment.read": () => c.attachments!.attachmentRead(p, params),
           };
           const call = calls[method]
-            ?? (r.canvas !== undefined && PAIRED_DEVICE_CANVAS_ROUTES.has(method) ? () => r.canvas!.call(p, method, params)
+            ?? (r.canvas !== undefined && PAIRED_DEVICE_CANVAS_ROUTES.has(method) ? () => r.canvas!.call(p, method, params, pageSignal)
               : this.roadmap !== null && (PAIRED_DEVICE_ROADMAP_READ_ROUTES.has(method) || PAIRED_DEVICE_ROADMAP_WRITE_ROUTES.has(method)) ? () => this.roadmap!.call(p, method, params)
                 : this.directChat !== null && DIRECT_ROUTES.has(method) ? () => this.directChat!.call(p, method, params, peer.link.relay ?? null)
                 : this.work !== null && PAIRED_DEVICE_WORK_ROUTES.has(method) ? () => this.work!.call(p, method, params)
@@ -1747,7 +1758,7 @@ export class CompanionDaemonEngine {
       const raw = err instanceof Error ? (err as Error & { code?: unknown }).code : undefined;
       const code = typeof raw === "string" && /^[a-z_]{1,40}$/.test(raw) ? raw : "handler_error";
       const msg = code === "handler_error" ? "Something went wrong reading that on your Mac." : (err as Error).message;
-      this.sendRpcError(peer, streamId, code, msg);
+      if (!pageSignal?.aborted) this.sendRpcError(peer, streamId, code, msg);
       if (code === "standing_revoked" && this.peers.get(peer.key) === peer) this.refuseLive(peer, this.standingOf(peer, true) ?? "account_revoked");
     }
   }
@@ -1757,6 +1768,7 @@ export class CompanionDaemonEngine {
     const given = (hello as { features?: unknown }).features;
     const features = Array.isArray(given) ? given.filter((one): one is string => typeof one === "string" && one !== TERMINAL_FEATURE) : [];
     if (this.terminals) features.push(TERMINAL_FEATURE);
+    if (this.actions?.workflowList && !features.includes("workflows.v1")) features.push("workflows.v1");
     if (this.actions?.agents && !features.includes("models.v1")) features.push("models.v1");
     if (this.chat !== null && !features.includes(CHAT_FEATURE)) features.push(CHAT_FEATURE);
     if (this.chat !== null && !features.includes(CHAT_CARDS_FEATURE)) features.push(CHAT_CARDS_FEATURE);
@@ -1766,6 +1778,8 @@ export class CompanionDaemonEngine {
     if (this.handlers.canvas !== undefined && !features.includes(CANVAS_FEATURE)) features.push(CANVAS_FEATURE);
     if (this.handlers.canvas !== undefined && !features.includes(CANVAS_WRITE_FEATURE)) features.push(CANVAS_WRITE_FEATURE);
     if (this.handlers.canvas !== undefined && !features.includes(CANVAS_CAPTURE_FEATURE)) features.push(CANVAS_CAPTURE_FEATURE);
+    if (this.handlers.canvas !== undefined && !features.includes(CANVAS_PAGE_FEATURE)) features.push(CANVAS_PAGE_FEATURE);
+    if (this.handlers.canvas !== undefined && !features.includes(CANVAS_HISTORY_FEATURE)) features.push(CANVAS_HISTORY_FEATURE);
     if (this.directChat !== null && !features.includes("chat.direct.v1")) features.push("chat.direct.v1");
     if (this.directChat !== null && !features.includes("threads.live.v1")) features.push("threads.live.v1");
     if (this.work !== null && !features.includes(WORK_FEATURE)) features.push(WORK_FEATURE);
@@ -1780,6 +1794,7 @@ export class CompanionDaemonEngine {
     if (this.handlers.taskResult !== undefined && this.handlers.taskResultImage !== undefined && !features.includes(RESULT_FEATURE)) features.push(RESULT_FEATURE);
     if (this.handlers.workspaceEvents !== undefined && !features.includes(WORKSPACE_EVENTS_FEATURE)) features.push(WORKSPACE_EVENTS_FEATURE);
     if (this.handlers.runWatchSubscribe !== undefined && !features.includes(WATCHES_FEATURE)) features.push(WATCHES_FEATURE);
+    if (this.handlers.whatsNew && !features.includes("whats-new.v1")) features.push("whats-new.v1");
     // Always listed (possibly empty) so a phone can tell a current Mac from an older one that sends none.
     return { features };
   }

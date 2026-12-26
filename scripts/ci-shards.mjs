@@ -7,7 +7,7 @@
  * elsewhere, every report's counts consistent and tests actually executed.
  *
  *   node <trusted copy>/scripts/ci-shards.mjs verify <shards-folder> --root <candidate checkout> --base <trusted checkout>
- *     --sha <sha> --node <n> --shards <K> [--native linux|darwin] [--lane all|macos --linux-reports <folder> --linux-shards <K>]
+ *     --sha <sha> --node <n> --shards <K> [--native linux|darwin] [--lane all|macos|macos-pr --linux-reports <folder> --linux-shards <K>]
  *
  * `--lane macos` (docs/plans/ci-speed.md): the macOS shards ran the macOS lane, not the whole suite (`--lane all`, as the
  * nightly runs it, is the whole suite) — every file
@@ -16,20 +16,26 @@
  * lane, `--linux-reports` names the same run's Linux shard reports: every file Linux skipped any test of must be one the
  * macOS shards ran (linuxSkipsProblem), so a native test the lane's words miss fails the join instead of running nowhere.
  *
+ * `--lane macos-pr` requires every surviving file selected in the candidate or the base. The trusted planner
+ * writes this union for the isolated test runner. The join recomputes it and refuses to lose a surviving
+ * base test on the next pull request, even if this run covered it through the base alone.
+ *
  * `--native <platform>` (docs/plans/test-matrix.md): the shards ran with TOOLROLL_REQUIRE_NATIVE=<platform>, so that
  * platform's native fence attacks run or fail. The skip policy agrees: a file whose base copy can skip only through a
  * native probe of that platform (NATIVE_PROBES) may not report a skipped test at all.
  *
  * Trust (Codex review round 1, finding 1): the join never runs the candidate's code. It runs THIS file as the trusted
  * base revision has it (the pull request's base, or main itself on a push; ci.yml checks it out apart) and only reads
- * the candidate's tree (which files exist) and the shards' reports. The file inventory policy (INCLUDE) and the skip
+ * the candidate's files, Git renames and the shards' reports. The file inventory policy (INCLUDE) and the skip
  * policy live here, on the trusted side; the skip policy reads the base revision's copy of each test file. What stays
  * trusted is the candidate's test code and test configuration, which run in the shard jobs and could rewrite a report
  * before it is uploaded (AGENTS.md: coverage trusts test code; report provenance is not authenticated). A missing,
  * unreadable, malformed or inconsistent report is a failure, never a pass.
  */
-import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join, relative, sep } from "node:path";
+import { parseNameStatus } from "./ci-scope.mjs";
+import { headOf, readGit } from "./deploy-git.mjs";
 
 const SHA = /^[0-9a-f]{40}$/;
 /** The unit suite's test files: vitest.config.ts `include` (src/ci-shards.test.ts holds the two equal). Vitest's own
@@ -49,6 +55,35 @@ export const NATIVE_PROBES = {
   darwin: /\bneeds\(\s*ctx\s*,\s*(?:seatbelt|osFence)\(\)\s*\)/g,
   linux: /\bneeds\(\s*ctx\s*,\s*osFence\(\)\s*\)/g,
 };
+// The verifier runs before npm install. Scan without importing a parser from the candidate.
+// Keep OS literals but ignore comments, prose and quoted source used as fixture data.
+const trivia = /\/\/[^\n\r]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\n\r])*"|'(?:\\.|[^'\\\n\r])*'|`(?:\\.|[^`\\])*`/g;
+const host = String.raw`\b(?:process\s*\.\s*platform|(?:os\s*\.\s*)?platform\s*\(\s*\))`;
+const system = '"(?:darwin|linux)"';
+const comparison = String.raw`\s*[!=]==?\s*`;
+const hostBranch = new RegExp(host + comparison + system + "|" + system + comparison + host);
+// A context can have any name or be an expression. Selection grants no permission to skip.
+const nativeAttack = /\bneeds\s*\([^;]*?,\s*(?:osFence|seatbelt)\s*\(\s*\)\s*\)/;
+// liveUse probes working directories through the host process table.
+const capability = /\bliveUse\s*\(|\b(?:\w+Available|caseInsensitive|caseSensitive)\s*\(\s*\)|\bneeds\s*\(\s*ctx\b|\b(?:NO_OS_FENCE|FENCED|INSIDE_FENCE)\b/;
+// Exempt only these complete skip conditions. A compound condition might still skip Linux.
+const conditional = /\b(?:test|it|describe)\s*\([^;()]*\{[^{}]*\bskip\s*:|\bskip\s*\(/;
+const runIf = /\.\s*runIf\s*\((?!\s*process\.platform\s*!==\s*"win32"\s*\))/;
+const skipIf = /\.\s*skipIf\s*\((?!\s*(?:process\.platform\s*===\s*"win32"|SOCKETS_TOO_DEEP|lan\s*===\s*undefined)\s*\))/;
+
+function maskTrivia(token) {
+  if (/^["'`](?:darwin|linux|win32)["'`]$/.test(token)) return '"' + token.slice(1, -1) + '"';
+  // Interpolated expressions run on the host even when the rest of the template is fixture data.
+  if (token.startsWith("`")) return token.match(/\$\{[^}]*\}/g)?.join(" ").replace(trivia, maskTrivia) ?? " ";
+  return " ";
+}
+
+function macPrEvidence(source) {
+  if (nativeAttack.test(source)) return true;
+  const code = source.replace(trivia, maskTrivia);
+  return hostBranch.test(code) || capability.test(code) || conditional.test(code) || runIf.test(code) || skipIf.test(code);
+}
+
 /**
  * The test lanes a shard set may run instead of the whole inventory (docs/plans/ci-speed.md, item 3). `macos`: what
  * can behave differently on a Mac — the fences and Seatbelt, launchd, TCC and the keychain, path handling, git on a Mac,
@@ -76,6 +111,60 @@ export const LANES = {
       "src/store.test.ts", "src/serve.console.slow.test.ts", "src/up-processes.test.ts", "src/up-split.slow.test.ts",
     ],
   },
+  "macos-pr": {
+    smoke: [
+      "src/shared-deps-cow.test.ts", // APFS clones and isolation when seeding a cache succeeds
+      "src/stop-proof.test.ts", // detached orphan through lsof and BSD ps
+      "src/isolated-env.test.ts", // real zsh login and path_helper
+      "src/folder-look.test.ts", // exclude mounted volumes from the root listing
+      "src/shutdown-proof.test.ts", // surviving process group after shutdown
+      "src/pipes-after-exit.test.ts", // background child holding a pipe
+      "src/ci-candidate.test.ts", // parse this host's ps user and process listing
+      "src/deploy-stop.test.ts", // find live supervisors and orphans with ps
+      "src/agent-thread/coding-compat.slow.test.ts", // identify a live service tree during migration
+      "src/agent-thread/session.test.ts", // native process start identity
+      "src/agent-thread/session.slow.test.ts", // reclaim a detached agent group
+      "src/agent-thread/providers.test.ts", // stop live provider groups by identity
+      "src/evals.slow.test.ts", // detached group still writing after its leader exits
+      "src/release-check-report.slow.test.ts", // ps and surviving groups after SIGKILL
+      "src/e2e-scripts.slow.test.ts", // recover a detached console after abrupt exit
+      "src/orphan-sweep.test.ts", // locate live working directories and signal detached sleepers
+      "src/run-closeout.test.ts", // lsof identifies processes in a checkout
+      "src/run-host.test.ts", // native start identity during host adoption
+      "src/protected-storage-spawn.test.ts", // inherited output pipe after timeout
+      "src/subscription-chat.test.ts", // abort a shell and its descendants
+      "src/shell-path.test.ts", // login shell lookup and platform path defaults
+      "src/test-home-guard.test.ts", // host tools visible to test workers
+      "src/evidence.test.ts", // refuse a real FIFO without blocking
+      "src/grant.test.ts", // refuse a FIFO in git includes
+      "src/checkout-idle.slow.test.ts", // checkout cleanup after splitting out live process checks
+      "src/release-check.slow.test.ts", // release checks after splitting out Mac assertions
+      "src/up-authority.slow.test.ts", // platform sign-in opener in test/up-harness.ts
+      "src/server/console-folder-hang.test.ts", // console access to /Volumes
+      "src/laptop-service.test.ts", // validate launchd argument quoting with macOS plutil
+      "src/check-access.test.ts", // real temporary keychain
+      "test/attacks/fence-apple-events.test.ts", // Apple Events and TCC under Seatbelt
+      "src/run-roots.test.ts", // /private aliases for temporary paths
+      "src/link.test.ts", // execute the installed CLI link
+      "src/laptop-background.slow.test.ts", // real laptop start and service installation paths
+      "src/engine-supervision.test.ts", // live engine, host death and restart
+      "src/worktree.slow.test.ts", // checkout occupancy after the group leader exits
+      "test/attacks/checkout-git-view-binding.test.ts", // real git checkout and redirected admin links
+      "src/up-handoff.slow.test.ts", // real terminal start and platform sign-in opener
+      "src/up-split.slow.test.ts", // ps and stopped worker recovery
+      "src/up-signoff.slow.test.ts", // supervisor death and surviving children
+      "src/watch-heal.slow.test.ts", // adopt a live host by process birth time
+      "src/toolroll-update.slow.test.ts", // hand off detached process groups during install
+      "src/toolroll-update.recovery.slow.test.ts", // recover live groups on rollback
+      "src/restart-certification.test.ts", // recheck a live process across a simulated restart
+      "test/attacks/local-owner-plan-retry.test.ts", // Darwin process reuse before retry
+      "test/attacks/release-once-review.test.ts", // compare issuer birth time with real ps
+      "src/evals.test.ts", // native process identity against ps
+      "src/agent-thread/relay.test.ts", // bind the real process group to a relay
+      "test/attacks/direct-chat-behavior.test.ts", // reap the provider and its background children
+    ],
+    evidence: macPrEvidence,
+  },
 };
 
 /** The files of `lane` among `root`'s inventory, sorted. A file whose text can't be read as a regular file is in (fail
@@ -83,15 +172,77 @@ export const LANES = {
 export function laneFiles(root, lane, listed = inventory(root)) {
   const policy = Object.hasOwn(LANES, lane) ? LANES[lane] : null;
   if (policy === null) throw new Error(`no lane ${String(lane)}`);
+  return selectFiles(root, policy, listed);
+}
+
+/** @param {string[]} listed */
+function selectFiles(root, policy, listed) {
   return listed.filter(file => {
-    if (policy.paths.some(re => re.test(file)) || policy.smoke.includes(file)) return true;
+    if (policy.paths?.some(re => re.test(file)) || policy.smoke.includes(file)) return true;
     try {
       const at = join(root, file);
       if (!lstatSync(at).isFile()) return true;
       const text = readFileSync(at, "utf8");
+      if (policy.evidence) return policy.evidence(text);
       return policy.markers.test(text) || policy.probes.test(text);
     } catch { return true; }
   });
+}
+
+// Compare the two checkouts directly, including when the base has advanced past the merge base.
+function testRenames(root, base) {
+  const env = { PATH: process.env.PATH ?? "/usr/bin:/bin" };
+  const from = headOf(["-C", base], env);
+  const changes = parseNameStatus(readGit(["-C", root], ["diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all",
+    "--find-renames", "--name-status", "-z", from, "HEAD", "--"], env));
+  if (changes === null) throw new Error("could not read test renames");
+  return new Map(changes.filter(change => change.status === "R").map(change => change.paths));
+}
+
+function macPrSelection(root, base) {
+  if (!lstatSync(base).isDirectory()) throw new Error("missing base checkout");
+  const current = inventory(root), present = new Set(current);
+  const previous = laneFiles(base, "macos-pr");
+  const renames = previous.some(file => !present.has(file)) ? testRenames(root, base) : new Map();
+  const surviving = [], deleted = [];
+  for (const file of previous) {
+    const path = present.has(file) ? file : renames.get(file);
+    if (path !== undefined) surviving.push(path);
+    else deleted.push(file);
+  }
+  const policy = LANES["macos-pr"];
+  const evidence = new Set(selectFiles(root, { ...policy, smoke: [] }, current));
+  const required = new Set([...policy.smoke, ...evidence, ...surviving]);
+  return { files: current.filter(file => required.has(file)), surviving, deleted, evidence };
+}
+
+export function macPrFiles(root, base) {
+  return macPrSelection(root, base).files;
+}
+
+// A PR can pin a test in the same change that moves its probe. Read only literal smoke entries,
+// never load candidate code or let its list narrow the trusted union due in this run.
+function candidateSmoke(root) {
+  const dir = join(root, "scripts"), path = join(dir, "ci-shards.mjs");
+  if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() || !lstatSync(path, { throwIfNoEntry: false })?.isFile()) return new Set();
+  const block = /^\s*"macos-pr":\s*\{\s*smoke:\s*\[([\s\S]*?)\],\s*evidence:/m.exec(readFileSync(path, "utf8"));
+  if (block) {
+    const entries = block[1].replace(trivia, token => token.startsWith("/") ? " " : token).replace(/,\s*$/, "");
+    try { return new Set(JSON.parse(`[${entries}]`)); } catch { /* require literal paths */ }
+  }
+  throw new Error("cannot read the macos-pr smoke list in scripts/ci-shards.mjs");
+}
+
+function macRetentionProblem(root, { files, surviving, deleted, evidence }) {
+  if (deleted.length && process.env.GITHUB_STEP_SUMMARY) {
+    const paths = deleted.map(file => "    " + JSON.stringify(file)).join("\n");
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n### Mac tests removed or split without a detected rename\n\n${paths}\n`);
+  }
+  const smoke = candidateSmoke(root);
+  const lost = surviving.filter(file => !files.includes(file) || (!evidence.has(file) && !smoke.has(file)));
+  if (!lost.length) return null;
+  const restore = lost.some(file => !files.includes(file)) ? " Restore paths outside the test suite as .test.ts files first." : "";
+  return `Future Mac runs would miss ${lost.map(file => JSON.stringify(file)).join(", ")}.${restore} Add the test paths to the macos-pr smoke list in scripts/ci-shards.mjs. If main changed since this branch started, update the branch first.`;
 }
 
 /** Assertion states that mean a test didn't run. */
@@ -247,16 +398,18 @@ export function reportsIn(folder, node) {
 if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
   const [command, folder, ...args] = process.argv.slice(2);
   try {
-    if (command !== "verify") { console.error("usage: ci-shards.mjs verify <shards-folder> --root <checkout> --base <trusted checkout> --sha <sha> --node <n> --shards <K> [--native linux|darwin] [--lane all|macos --linux-reports <folder> --linux-shards <K>]"); process.exit(2); }
+    if (command !== "verify") { console.error("usage: ci-shards.mjs verify <shards-folder> --root <checkout> --base <trusted checkout> --sha <sha> --node <n> --shards <K> [--native linux|darwin] [--lane all|macos|macos-pr --linux-reports <folder> --linux-shards <K>]"); process.exit(2); }
     const shards = Number(flag(args, "shards")), sha = flag(args, "sha"), node = flag(args, "node"), root = flag(args, "root"), base = flag(args, "base"), native = flag(args, "native"), lane = flag(args, "lane");
     if (!SHA.test(sha ?? "")) throw new Error("no tested commit");
     if (typeof root !== "string" || typeof base !== "string") throw new Error("--root and --base are required");
     if (args.includes("--lane") && lane !== "all" && !Object.hasOwn(LANES, lane ?? "")) throw new Error(`--lane takes all or ${Object.keys(LANES).join(" or ")}`);
-    const listed = lane === undefined || lane === "all" ? inventory(root) : laneFiles(root, lane);
+    const mac = lane === "macos-pr" ? macPrSelection(root, base) : null;
+    const listed = lane === undefined || lane === "all" ? inventory(root) : mac?.files ?? laneFiles(root, lane);
     const reports = reportsIn(folder, node);
     if (args.includes("--native") && !Object.hasOwn(NATIVE_PROBES, native ?? "")) throw new Error(`--native takes ${Object.keys(NATIVE_PROBES).join(" or ")}`);
     const problem = shardsProblem(reports, listed, { shards, root, base, native });
-    if (problem !== null) { console.error(`node ${node}: ${problem}`); process.exit(1); }
+    const retention = mac && macRetentionProblem(root, mac);
+    if (problem || retention) throw new Error(`node ${node}: ${[problem, retention].filter(Boolean).join("\n")}`);
     // A lane, not the suite: what Linux skipped must be in it (--linux-reports <folder> --linux-shards <K>).
     const linuxFolder = flag(args, "linux-reports");
     if (lane !== undefined && lane !== "all" && linuxFolder === undefined) throw new Error("a lane needs --linux-reports: what Linux skipped must be in it");

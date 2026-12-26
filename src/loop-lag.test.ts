@@ -99,10 +99,17 @@ test("tracks async and sync labels across ticks, releases on throw/reject, repor
   expect(lines).toEqual([]);
 
   // 1.5 s late inside async "landed work": logs one line naming "landed work" and 1.5s.
-  clock.advance(50 + 1_500);
+  lag.during("short", () => clock.burn(10));
+  await lag.during("lease", async () => {
+    clock.burn(240);
+    await Promise.resolve();
+    clock.burn(1_300);
+  });
+  clock.advance(0);
   expect(lines).toHaveLength(1);
   expect(lines[0]).toContain("landed work");
   expect(lines[0]).toContain("1.5s");
+  expect(lines[0]).toContain("longest measured sync: lease 240ms");
   releaseLanded();
   await landed;
 
@@ -111,18 +118,20 @@ test("tracks async and sync labels across ticks, releases on throw/reject, repor
   expect(lines).toHaveLength(1);
 
   // Synchronous work that enters and exits before the late tick still gets named.
-  expect(lag.during("tick", () => 42)).toBe(42);
+  expect(lag.during("tick", () => { clock.burn(2); return 42; })).toBe(42);
   clock.advance(50 + 1_400);
   expect(lines).toHaveLength(2);
   expect(lines[1]).toContain("tick");
   expect(lines[1]).toContain("1.4s");
   expect(lines[1]).not.toContain("landed work");
+  expect(lines[1]).not.toContain("measured sync");
 
   // Idle block over 1 s logs idle.
   clock.advance(50 + 1_200);
   expect(lines).toHaveLength(3);
   expect(lines[2]).toContain("idle");
   expect(lines[2]).toContain("1.2s");
+  expect(lines[2]).not.toContain("lease");
 
   // Throwing sync and rejecting async work still releases its label.
   expect(() => lag.during("bad-sync", () => { throw new Error("boom"); })).toThrow("boom");

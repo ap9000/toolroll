@@ -1,7 +1,7 @@
 /**
  * Web decision card (a waiting plan's `/t/<id>` by default, option B Infinitary-style): reads the same `ApprovalDecision` data as the
  * iPhone card (`src/approval-decision.ts`) and reuses the existing approve, plan and cancel doors. Built only
- * from kit components (`src/browser/ui/kit`) and Signal tokens.
+ * from kit components (`src/browser/ui/kit`); colors from the --tr-* tokens.
  */
 import { useEffect, useState, type MutableRefObject } from "react";
 import type { ApprovalDecision } from "../../approval-summary.js";

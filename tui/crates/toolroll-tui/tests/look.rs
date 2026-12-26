@@ -132,7 +132,7 @@ fn styled(buf: &Buffer) -> String {
     format!("{}\n{map}\n{}\n", text(buf), legend.join("\n"))
 }
 
-/// No amber anywhere, and no colour outside the theme's roles.
+/// Only theme roles and the terminal fallbacks, never unadjusted ANSI yellow or the old amber.
 fn roles_only(buf: &Buffer, app: &App) {
     let t = app.prefs.theme;
     let allowed: Vec<Color> = Role::ALL
@@ -385,10 +385,8 @@ fn glyphs_nerd() {
 
 #[test]
 fn the_settings_screen_and_t() {
-    let s = Settings {
-        colors: vec![(Role::Running, Rgb::parse("#3dd68c").unwrap())],
-        ..Settings::default()
-    };
+    let (s, warnings) = settings::parse("theme = \"signal\"\n[colors]\nrunning = \"#3dd68c\"\n");
+    assert!(warnings.is_empty());
     let mut p = prefs(s, Depth::TrueColor, None);
     p.file = FileState::Read;
     p.file_warnings = vec!["tui.toml: Line 3: themes isn't a setting, so it was ignored.".into()];
@@ -411,6 +409,22 @@ fn the_settings_screen_and_t() {
     assert!(text(&draw(&mut app, 110, 36)).contains("light for this session (saved: terminal)"));
     app.key(key('x'));
     assert_eq!(app.mode, Mode::Normal);
+    // Back on Work, the heading and question mark both carry the status colour.
+    let buf = draw(&mut app, 100, 24);
+    let shown = text(&buf);
+    let foreground = |word: &str| {
+        shown
+            .lines()
+            .enumerate()
+            .find_map(|(y, line)| {
+                let x = line.split_once(word)?.0.chars().count();
+                Some(buf[(x as u16, y as u16)].fg)
+            })
+            .unwrap()
+    };
+    assert_eq!(foreground("Needs you"), foreground("? Fix"));
+    assert_ne!(foreground("Needs you"), foreground("Working"));
+    assert_eq!(Some(foreground("Question")), app.prefs.theme.chip().fg);
 }
 
 // ---- the settings file ------------------------------------------------------------------------------------------

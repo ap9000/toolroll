@@ -13,6 +13,7 @@ import {
   LibraryView,
   LibraryItem,
   ArchiveView,
+  WhatsNewView,
   ChatFallbackView,
   CodeMapView,
   CodeNoticeView,
@@ -138,7 +139,10 @@ function renderView(
     case "home":
       return null;
 
-    // SettingsBrowserView (22)
+    case "whats-new":
+      return <WhatsNewView view={view.view} />;
+
+    // SettingsBrowserView
     case "people":
     case "settings-passkeys":
     case "settings-sessions":

@@ -234,7 +234,7 @@ test("an empty project keeps an unsaved task draft and offers the task form when
 test("Work's stylesheets name no warning or attention colour and no hand-written colour: tokens only", () => {
   for (const file of ["home.css", "work.css"]) {
     const css = readFileSync(join(process.cwd(), "src/browser/views", file), "utf8");
-    expect(css, file).not.toMatch(/--so-warning|--so-attention|#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i);
+    expect(css, file).not.toMatch(/--tr-warning|--tr-needs|#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i);
   }
 });
 
@@ -287,8 +287,8 @@ test("search finds a setting by any of its words and an old name says where it l
     rank(searchIndex(source).map(one => ({ ...one, key: one.title, aliases: one.also ?? "" })), q);
   expect(searchResults(workspace, "backup").filter(one => one.kind !== "action").map(one => one.title)).toEqual(["Backups"]);
   expect(searchResults(workspace, "opus").map(one => one.title)).toContain("Models");
-  const recipes = searchResults(workspace, "recipes").find(one => one.title === "Recipes")!;
-  expect(recipes.sub).toBe("Now Flows → New flow");
+  const workflows = searchResults(workspace, "recipes").filter(one => one.href === "/flows");
+  expect(workflows.map(one => [one.title, one.sub])).toEqual([["Workflows", "Agents"]]);
   // Every destination is an address inside the console.
   for (const [, href] of [...DESTINATIONS, ...LEGACY]) expect(href.startsWith("/") && !href.startsWith("//")).toBe(true);
   // Ask in Chat never sends from a link: it only starts a draft.

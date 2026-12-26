@@ -120,7 +120,7 @@ function isStoredDirection(value: unknown): value is StandingDirection {
   );
 }
 
-function readAll(target: StandingDirectionsTarget): StandingDirection[] {
+function readAll(target: StandingDirectionsTarget, toWrite = false): StandingDirection[] {
   const file = standingDirectionsPath(target);
   if (file === null) {
     const existing = memoryStores.get(target as Store);
@@ -129,9 +129,13 @@ function readAll(target: StandingDirectionsTarget): StandingDirection[] {
   if (!existsSync(file)) return [];
   try {
     const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<StoredDirectionsFile>;
-    if (!parsed || !Array.isArray(parsed.directions)) return [];
-    return parsed.directions.filter(isStoredDirection).map(one => ({ ...one }));
+    if (!parsed || !Array.isArray(parsed.directions)) throw new Error("not a list of directions");
+    const rows = parsed.directions.filter(isStoredDirection).map(one => ({ ...one }));
+    if (toWrite && rows.length !== parsed.directions.length) throw new Error("a direction is damaged");
+    return rows;
   } catch {
+    // Writing back only what could be read would erase the rest.
+    if (toWrite) throw new Error(`Nothing was changed: the saved directions can't be read. Fix or move ${file}, then try again.`);
     return [];
   }
 }
@@ -230,7 +234,7 @@ export function addStandingDirection(
   const scope = normalizeDirectionScope(input.scope);
   const source: StandingDirectionSource = input.source === "lead" ? "lead" : "user";
   const enabled = input.enabled ?? true;
-  const rows = readAll(target);
+  const rows = readAll(target, true);
   if (rows.length >= STANDING_DIRECTIONS_MAX_COUNT) {
     throw new Error(`Standing directions limit reached (${STANDING_DIRECTIONS_MAX_COUNT}). Remove unused rules first.`);
   }
@@ -259,7 +263,7 @@ export function updateStandingDirection(
   patch: UpdateStandingDirectionPatch,
   now = new Date(),
 ): StandingDirection | null {
-  const rows = readAll(target);
+  const rows = readAll(target, true);
   const index = rows.findIndex(one => one.id === id);
   if (index === -1) return null;
   const current = rows[index]!;
@@ -290,7 +294,7 @@ export function updateStandingDirection(
 
 /** Remove a standing direction by id. Returns true if removed, false if not found. */
 export function removeStandingDirection(target: StandingDirectionsTarget, id: string): boolean {
-  const rows = readAll(target);
+  const rows = readAll(target, true);
   const next = rows.filter(one => one.id !== id);
   if (next.length === rows.length) return false;
   writeAll(target, next);

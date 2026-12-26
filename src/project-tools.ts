@@ -681,21 +681,30 @@ function exchangeStdio(spec: ToolSpec, values: Record<string, string>, timeoutMs
     const timer = setTimeout(() => finish({ ok: false, problem: `It did not answer within ${Math.round(timeoutMs / 1000)} seconds.` }), timeoutMs);
     const send = (message: unknown) => { try { child.stdin?.write(`${JSON.stringify(message)}\n`); } catch { /* the exit handler reports */ } };
     child.on("error", error => finish({ ok: false, problem: `It could not start: ${error.message}.` }));
-    child.on("exit", code => finish({ ok: false, problem: `It stopped before ${request.doing} (exit ${code ?? "signal"})${stderr.trim() === "" ? "" : `: ${safeLine(stderr)}`}.` }));
-    child.stderr?.on("data", (chunk: Buffer) => { stderr = (stderr + chunk.toString("utf8")).slice(-2_000); });
-    child.stdout?.on("data", (chunk: Buffer) => {
-      buffer += chunk.toString("utf8");
+    // What it said last can arrive just after its exit. A process it left behind may hold the pipe open: a second is enough.
+    child.on("exit", code => {
+      if (settled) return;
+      const said = () => safeLine(stderr, values, cut);
+      const ended = () => finish({ ok: false, problem: `It stopped before ${request.doing} (exit ${code ?? "signal"})${said() === "" ? "" : `: ${said()}`}.` });
+      const held = setTimeout(ended, 1_000);
+      child.on("close", () => { clearTimeout(held); ended(); });
+    });
+    const kept = 2_000 + longestOf(values);
+    let cut = false;
+    child.stderr?.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; cut ||= stderr.length > kept; stderr = stderr.slice(-kept); });
+    child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
+      buffer += chunk;
       for (let newline = buffer.indexOf("\n"); newline >= 0; newline = buffer.indexOf("\n")) {
         const line = buffer.slice(0, newline).trim();
         buffer = buffer.slice(newline + 1);
         let message: { id?: unknown; result?: unknown; error?: { message?: unknown } };
         try { message = JSON.parse(line) as typeof message; } catch { continue; }
         if (message.id === 1) {
-          if (message.error !== undefined) { finish({ ok: false, problem: `It refused to start a session: ${safeLine(String(message.error.message ?? "error"))}.` }); return; }
+          if (message.error !== undefined) { finish({ ok: false, problem: `It refused to start a session: ${safeLine(String(message.error.message ?? "error"), values)}.` }); return; }
           send({ jsonrpc: "2.0", method: "notifications/initialized" });
           send({ jsonrpc: "2.0", id: 2, method: request.method, params: request.params });
         } else if (message.id === 2) {
-          if (message.error !== undefined) finish({ ok: false, problem: `It refused ${request.doing}: ${safeLine(String(message.error.message ?? "error"))}.` });
+          if (message.error !== undefined) finish({ ok: false, problem: `It refused ${request.doing}: ${safeLine(String(message.error.message ?? "error"), values)}.` });
           else finish({ ok: true, result: message.result });
         }
       }
@@ -709,8 +718,9 @@ async function exchangeHttp(spec: ToolSpec, values: Record<string, string>, time
   if (spec.bearer !== null && values[spec.bearer]) headers["authorization"] = `Bearer ${values[spec.bearer]}`;
   for (const [header, secret] of Object.entries(spec.headerSecrets)) if (values[secret]) headers[header] = values[secret]!;
   const signal = AbortSignal.timeout(timeoutMs);
+  // Never followed: a redirect would carry the sign-in headers to wherever it points.
   const call = async (body: unknown, session: string | null): Promise<{ status: number; session: string | null; message: { result?: unknown; error?: { message?: unknown } } | null }> => {
-    const response = await fetch(spec.url!, { method: "POST", headers: { ...headers, ...(session === null ? {} : { "mcp-session-id": session }) }, body: JSON.stringify(body), signal });
+    const response = await fetch(spec.url!, { method: "POST", redirect: "error", headers: { ...headers, ...(session === null ? {} : { "mcp-session-id": session }) }, body: JSON.stringify(body), signal });
     const text = (await response.text()).slice(0, 2_000_000);
     const json = (response.headers.get("content-type") ?? "").includes("text/event-stream")
       ? text.split("\n").filter(line => line.startsWith("data:")).map(line => line.slice(5).trim()).find(line => line.startsWith("{")) ?? ""
@@ -723,21 +733,27 @@ async function exchangeHttp(spec: ToolSpec, values: Record<string, string>, time
     const opened = await call(initialize(1), null);
     if (opened.status === 401 || opened.status === 403) return { ok: false, problem: "It refused the sign-in. Check the secret's value." };
     if (opened.status >= 400 || opened.message === null) return { ok: false, problem: `It did not start a session (HTTP ${opened.status}).` };
-    if (opened.message.error !== undefined) return { ok: false, problem: `It refused to start a session: ${safeLine(String(opened.message.error.message ?? "error"))}.` };
-    await fetch(spec.url!, { method: "POST", headers: { ...headers, ...(opened.session === null ? {} : { "mcp-session-id": opened.session }) }, body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }), signal }).then(r => r.body?.cancel()).catch(() => undefined);
+    if (opened.message.error !== undefined) return { ok: false, problem: `It refused to start a session: ${safeLine(String(opened.message.error.message ?? "error"), values)}.` };
+    await fetch(spec.url!, { method: "POST", redirect: "error", headers: { ...headers, ...(opened.session === null ? {} : { "mcp-session-id": opened.session }) }, body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }), signal }).then(r => r.body?.cancel()).catch(() => undefined);
     const answered = await call({ jsonrpc: "2.0", id: 2, method: request.method, params: request.params }, opened.session);
     if (answered.message === null) return { ok: false, problem: `It did not answer ${request.doing} (HTTP ${answered.status}).` };
-    if (answered.message.error !== undefined) return { ok: false, problem: `It refused ${request.doing}: ${safeLine(String(answered.message.error.message ?? "error"))}.` };
+    if (answered.message.error !== undefined) return { ok: false, problem: `It refused ${request.doing}: ${safeLine(String(answered.message.error.message ?? "error"), values)}.` };
     return { ok: true, result: answered.message.result };
   } catch (error) {
     return { ok: false, problem: error instanceof Error && error.name === "TimeoutError" ? `It did not answer within ${Math.round(timeoutMs / 1000)} seconds.` : localAppOf(spec)?.offline ?? "It could not be reached." };
   }
 }
 
-/** One line of a server's own words, never a secret. */
-function safeLine(text: string): string {
-  const line = text.replace(/\s+/g, " ").trim().slice(0, 200);
-  return scanForSecrets(line).length > 0 ? "(its message was withheld: it looked like a secret)" : line;
+const longestOf = (values: Readonly<Record<string, string>>): number => Math.max(0, ...Object.values(values).map(one => one.length));
+
+/** One line of a server's own words, never a secret: not one of the tool's own `values`, nor anything shaped like one.
+ * Both are looked for before the line is shortened. Each value becomes one character first, so text only gets shorter:
+ * where it was `cut` at its start, the length of the longest value and the word it lands in cover any half-kept secret. */
+function safeLine(text: string, values: Readonly<Record<string, string>> = {}, cut = false): string {
+  for (const value of Object.values(values).filter(one => one.length >= 4).sort((a, b) => b.length - a.length)) text = text.replaceAll(value, "\0");
+  if (cut) text = text.slice(longestOf(values)).replace(/^\S+/, "");
+  const line = text.replace(/\s+/g, " ").trim().slice(0, 2_000).replaceAll("\0", "[secret]");
+  return scanForSecrets(line).length > 0 ? "(its message was withheld: it looked like a secret)" : line.slice(0, 200);
 }
 
 // ---- launch ------------------------------------------------------------------------
@@ -757,11 +773,11 @@ const toml = (value: string) => `"${value.replace(/\\/g, "\\\\").replace(/"/g, '
 const tomlList = (values: readonly string[]): string => `[${values.map(toml).join(",")}]`;
 
 /** How a launch's tools are offered: research steps' servers only their read-only actions. */
-export type ToolLaunchOptions = { builtin?: BuiltinTool; broker?: BrokerOptions; enabledTools?: Readonly<Record<string, readonly string[]>> };
+export type ToolLaunchOptions = { requestBroker?: import("./tool-broker.js").RequestBroker; builtin?: BuiltinTool; broker?: BrokerOptions; enabledTools?: Readonly<Record<string, readonly string[]>> };
 
 /** The launch's broker, holding its tools' values; the agent gets only its address and token. */
 function brokerFor(launch: ToolLaunch, options: ToolLaunchOptions): Promise<ToolBroker> {
-  return startToolBroker(launch.tools.map(tool => tool.spec.name === "computer-use" && options.builtin ? options.builtin : ({ spec: tool.spec, values: tool.values, ...(options.enabledTools?.[tool.spec.name] === undefined ? {} : { actions: options.enabledTools[tool.spec.name]! }) })), options.broker);
+  return startToolBroker(launch.tools.map(tool => tool.spec.name === "toolroll-secrets" && options.requestBroker ? options.requestBroker : tool.spec.name === "computer-use" && options.builtin ? options.builtin : ({ spec: tool.spec, values: tool.values, ...(options.enabledTools?.[tool.spec.name] === undefined ? {} : { actions: options.enabledTools[tool.spec.name]! }) })), options.broker);
 }
 
 /** A private 0700 folder for one launch's files, and its cleanup with the broker's. */
@@ -960,7 +976,7 @@ async function computerTool(store: Store, key: { kind: "build"; runId: number } 
   return verified ? mintLaunch(store, launch, send, new Date(), verified) : initial;
 }
 
-async function prepareLaunch(store: ToolRows, launch: ToolLaunch, provider: ProviderId, options: { home?: string; now: Date; containment: ToolContainment; readOnly?: Readonly<Record<string, readonly string[]>>; broker?: BrokerOptions; fetcher?: typeof fetch; signInWaitMs?: number }, record: (json: string) => void, computer: Awaited<ReturnType<typeof computerTool>> | null): Promise<ToolLaunchArgs> {
+async function prepareLaunch(store: ToolRows, launch: ToolLaunch, provider: ProviderId, options: { home?: string; now: Date; containment: ToolContainment; readOnly?: Readonly<Record<string, readonly string[]>>; broker?: BrokerOptions; fetcher?: typeof fetch; signInWaitMs?: number }, record: (json: string) => void, computer: Awaited<ReturnType<typeof computerTool>> | null, requestBroker?: ToolLaunchOptions["requestBroker"]): Promise<ToolLaunchArgs> {
   if (computer?.allow) {
     // mcp-connect also uses this module to renew sign-ins.
     const { grantOf, ONE_CLICK, readOnlyGrant, researchToolsOf } = await import("./mcp-connect.js");
@@ -1000,6 +1016,11 @@ async function prepareLaunch(store: ToolRows, launch: ToolLaunch, provider: Prov
       return computer.call(op);
     } };
     launch.tools.push({ digest: computer.digest, values: {}, spec: { name: "computer-use", transport: "http", url: null, command: null, args: [], secrets: [], bearer: null, headerSecrets: {}, about: "Computer use" } });
+  }
+  if (requestBroker && !computer?.allow && !toolless && !launch.tools.some(t => t.spec.name === requestBroker.spec.name)) {
+    offered.requestBroker = requestBroker;
+    const spec: ToolSpec = { name: requestBroker.spec.name, transport: "http", url: null, command: null, args: [], secrets: [], bearer: null, headerSecrets: {}, about: "Request a secret" };
+    launch.tools.push({ digest: toolDigest(spec), values: {}, spec });
   }
   let launched: ToolLaunchArgs;
   try {
@@ -1047,7 +1068,7 @@ export class RunSignInError extends Error {}
 
 /** What a Direct Chat turn's tools are prepared from: the chat's own records (its thread's project and person), never
  * anything its clone says. `agent` is the chat's agent, as recorded; `provider` is how its tools are delivered. */
-export type ChatToolTurn = { turnId: string; threadId: string; person: string; repo: string; agent: string };
+export type ChatToolTurn = { requestedName?: string; onSecretRequest?: () => void; turnId: string; threadId: string; person: string; repo: string; agent: string };
 export type ChatToolStore = Pick<Store, "projectTools" | "orgPolicy" | "accountOf" | "accountCanAccess" | "handle">;
 
 /** Why `person` can't hand this chat's agent the project's tools now (re-read at the moment of use), or null when they can:
@@ -1080,7 +1101,21 @@ export async function prepareChatTools(store: ChatToolStore, turn: ChatToolTurn,
     "SELECT 1 FROM direct_chat_turn t JOIN direct_chat_thread h ON h.id=t.thread_id WHERE t.id=? AND h.id=? AND h.owner=? AND h.repo=?"
   ).get(turn.turnId,turn.threadId,turn.person,turn.repo)
     ? await computerTool(store, { kind: "chat", turnId: turn.turnId }, provider, options) : null;
-  return prepareLaunch(store, launch, provider, options, record, builtin);
+  const canAsk = turn.onSecretRequest && store instanceof Store && options.containment.fence !== "none" && (provider === "claude" || provider === "codex")
+    && store.serviceCursor("turbo-turn:" + turn.turnId) === 0 && store.handle.prepare(
+      "SELECT 1 FROM direct_chat_custody WHERE turn_id=? AND settled_at IS NULL").get(turn.turnId);
+  if (!canAsk || !(store instanceof Store)) return prepareLaunch(store, launch, provider, options, record, builtin);
+  const { parkSecret, readSecretRequest, requestTool } = await import("./agent-thread/secret-request.js");
+  return prepareLaunch(store, launch, provider, options, record, builtin, {
+    kind: "request", spec: { name: "toolroll-secrets" }, definition: requestTool,
+    request: async (raw, active) => {
+      if (!readSecretRequest(raw)) return "Use a non-reserved environment name and short plain text without links.";
+      const { runHardenedMainGitAsync } = await import("./agent-thread/git-workspace.js");
+      const ignored = await runHardenedMainGitAsync(["check-ignore", "-q", "--", ".env"], turn.repo).then(() => true, () => false);
+      if (!active() || chatToolAuthority(store, turn.person, turn.repo)) return "This turn can no longer ask.";
+      return parkSecret(store, turn, raw, new Date(), turn.onSecretRequest, ignored);
+    },
+  });
 }
 
 /** A Direct Chat turn whose agent can't be handed the project's tools yet: none, and the record says why for each. */

@@ -12,6 +12,9 @@ import { addApprover } from "../../src/scope.js";
 import { openStore, type Store } from "../../src/store.js";
 import { TeamLeads } from "../../src/team-leads.js";
 import { readTimeline } from "../../src/chat-v2/timeline.js";
+import { mintApiToken } from "../../src/api-tokens.js";
+import { runOperateAs, type Principal } from "../../src/operate.js";
+import { verifyApproverStanding } from "../../src/principal.js";
 
 const T0 = new Date("2026-12-13T09:00:00.000Z");
 const at = (s: number): Date => new Date(T0.getTime() + s * 1000);
@@ -19,7 +22,8 @@ const SECRET = "Migrate the vault schema to the new tenant layout";
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
-type World = { store: Store; conversation: string; lead: string; viewer: { name: string; generation: number } };
+type World = { store: Store; conversation: string; lead: string; viewer: { name: string; generation: number };
+  actor: { name: string; generation: number }; repoA: string; repoB: string };
 
 /** A shared thread of project A read by quinn, who may read A only; `withB` adds items that belong to project B after every shared row, so shared ids agree between the two worlds. */
 function world(withB: boolean): World {
@@ -64,8 +68,91 @@ function world(withB: boolean): World {
     anchor.run("proposal", String(proposalB), key, `lm:${messages[5]}`, at(60).toISOString());
     anchor.run("decision", String(decisionIn(repoB, "t-b3", SECRET, at(-5))), key, null, at(-5).toISOString());
   }
-  return { store, conversation: conversationId, lead: leadId, viewer: { name: "quinn", generation: store.accountOf("quinn")!.generation } };
+  return { store, conversation: conversationId, lead: leadId, viewer: { name: "quinn", generation: store.accountOf("quinn")!.generation }, actor, repoA, repoB };
 }
+
+test.each(["unlimited", "both projects"])("remote thread reads and waits stay inside the console with a token for %s", async limit => {
+  const { store, actor, repoA, repoB, conversation } = world(true);
+  try {
+    const { name: account, generation } = actor;
+    const projects = limit === "unlimited" ? null : [repoA, repoB];
+    const token = mintApiToken();
+    store.createApiToken({ id: token.id, account, name: "reader", secretHash: token.hash, access: "read",
+      projects, expiresAt: at(600).toISOString(), by: account }, T0);
+    const principal: Principal = { kind: "person", account, generation, scope: "read", tokenId: token.id, projects };
+    const verified = verifyApproverStanding(store, account, generation, [repoA], "restricted");
+    if (!verified.ok) throw new Error(verified.reason);
+    const { thread } = store.openLeadThread(account, verified.who, T0);
+    const lead = `lead:${thread.id}`;
+    store.appendLeadMessage({ thread: thread.id, turn: null, role: "assistant", text: "Totals" }, T0);
+    const proposal = store.draftLeadProposal({ thread: thread.id, turn: 1, kind: "task", payload: { title: SECRET, repo: repoB }, ceilingDigest: "d" }, T0);
+    store.handle.prepare("INSERT INTO decision_anchor (kind, ref, thread_key, created_at) VALUES ('proposal', ?, ?, ?)")
+      .run(String(proposal), lead, T0.toISOString());
+    store.handle.prepare(`INSERT INTO direct_chat_thread (id, owner, account_generation, title, repo, clone_path,
+      branch, base_sha, provider, model_id, created_at, updated_at) VALUES ('private', ?, ?, 'Totals', ?, ?, 'b', 's', 'claude', 'opus', ?, ?)`)
+      .run(account, generation, repoB, repoB, T0.toISOString(), T0.toISOString());
+    let ceiling = [repoA];
+    const consoleAccess = { visible: (repo: string | null) => repo !== null && ceiling.includes(repo),
+      admissionList: () => ceiling, managedRepos: () => ceiling };
+    const observe = async (key: string, command = "read", waitSleep?: () => Promise<void>) => {
+      const lines: string[] = [];
+      const args = command === "read" ? ["read", "thread:" + key]
+        : ["wait", "--for", `thread:${key}:${waitSleep ? "running" : "idle"}`, "--timeout", waitSleep ? "1" : "0"];
+      const code = await runOperateAs([...args, "--json"], { principal, store, consoleAccess, write: line => lines.push(line),
+        options: { now: T0, ...(waitSleep && { waitSleep }) } });
+      return { code, ...JSON.parse(lines.join("")) };
+    };
+    const team = "team:" + conversation;
+    for (const key of [lead, team]) {
+      const read = await observe(key);
+      expect(read.code).toBe(0);
+      expect(read.items.length).toBeGreaterThan(0);
+      expect.soft(JSON.stringify(read)).not.toContain(SECRET);
+      expect((await observe(key, "wait")).code).toBe(0);
+    }
+    const hidden = { code: 1, reason: "not-found" };
+    for (const key of ["project:" + repoB, "task:t-b1", "direct:private"]) {
+      for (const command of ["read", "wait"]) expect.soft(await observe(key, command), key).toMatchObject(hidden);
+    }
+    ceiling = [repoB];
+    for (const key of [lead, team]) {
+      for (const command of ["read", "wait"]) expect.soft(await observe(key, command), key).toMatchObject(hidden);
+    }
+    expect((await observe("direct:private")).code).toBe(0);
+    expect(await observe("direct:private", "wait", async () => {
+      expect(ceiling).toEqual([repoB]);
+      ceiling = [repoA];
+    })).toMatchObject(hidden);
+    // The browser opens the owner's personal history even on a one-project console.
+    const personal = verifyApproverStanding(store, account, generation, ceiling, "personal");
+    if (!personal.ok) throw new Error(personal.reason);
+    for (const scope of [{ kind: "lead" }, { kind: "project", key: repoA }, { kind: "task", key: "t-a1" }] as const) {
+      // A limited token can still see an older answer. It cannot use that as the current reply's state.
+      if (scope.kind === "project") {
+        const prior = store.openLeadThread(account, verified.who, T0, scope).thread;
+        store.appendLeadMessage({ thread: prior.id, turn: null, role: "assistant", text: "Earlier totals" }, T0);
+        expect(store.startNewLeadThread(account, scope, T0)).toMatchObject({ closed: prior.id });
+      }
+      const opened = store.openLeadThread(account, personal.who, T0, scope).thread;
+      const key = scope.kind === "lead" ? lead : scope.kind + ":" + scope.key;
+      store.appendLeadMessage({ thread: opened.id, turn: null, role: "operator", text: "Check totals", pending: true }, T0);
+      const read = await observe(key);
+      const idle = await observe(key, "wait");
+      if (projects === null) {
+        expect.soft(read, key).toMatchObject({ code: 0, state: "queued", items: expect.arrayContaining([expect.objectContaining({ text: "Check totals" })]) });
+        expect.soft(JSON.stringify(read)).not.toContain(SECRET);
+        expect.soft(idle, key).toMatchObject({ code: 2, reason: "timeout", state: "queued" });
+      } else {
+        if (scope.kind === "project") expect(read.items).toMatchObject([{ text: "Earlier totals" }]);
+        expect.soft(JSON.stringify(read)).not.toContain("Check totals");
+        expect.soft(idle, key).toMatchObject(hidden);
+      }
+    }
+    ceiling = [repoA, repoB];
+    principal.projects = [repoA];
+    expect(await observe("direct:private")).toMatchObject(hidden);
+  } finally { store.close(); }
+});
 
 /** The two worlds' only random ids, named alike so their bytes can be compared. */
 const alike = (w: World, text: string): string => text.replaceAll(w.conversation, "<conversation>").replaceAll(w.lead, "<lead>");

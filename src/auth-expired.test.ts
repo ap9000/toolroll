@@ -20,6 +20,7 @@ import { AUTH_TRIAL_MS, authPauseOf, authWaitOf, claimAuthTrial, giveBackAuthTri
 import { agentlessCommand, diagnoseTaskDispatch } from "./dispatch.js";
 import { workIndexPage } from "./work-index.js";
 import { installationStatus, renderInstallationStatus } from "./lead-status.js";
+import { workspaceRevisionOf } from "./workspace-revision.js";
 
 const T0 = new Date("2026-09-29T21:00:00.000Z");
 const at = (ms: number) => new Date(T0.getTime() + ms);
@@ -200,6 +201,10 @@ describe("sign-in pauses", () => {
     expect(noteSignInProbe(store, "claude", "connected", at(2_000))).toBeNull();
     expect(authPauseOf(store, "claude")).not.toBeNull();
     expect(noteSignInProbe(store, "claude", "signed-out", at(3_000))).toBeNull();
+    // Every later check says the same. That is no news, so a page being read then is still current.
+    const revision = workspaceRevisionOf(store.handle).current();
+    expect(noteSignInProbe(store, "claude", "signed-out", at(3_500))).toBeNull();
+    expect(workspaceRevisionOf(store.handle).current()).toBe(revision);
     expect(noteSignInProbe(store, "claude", "connected", at(4_000))).toEqual({ resumed: 1 });
     expect(authPauseOf(store, "claude")).toBeNull();
     expect(authNotices().filter(one => one["kind"] === "auth-restored").map(one => one["subject"])).toEqual(["Claude is signed in again, 1 task resumed"]);

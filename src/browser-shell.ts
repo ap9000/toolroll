@@ -16,10 +16,10 @@ import { deferredPartsOf, LAZY_PARTS, lazyPartsOf, type LazyPart } from './brows
 const SHELL_DIR = dirname(fileURLToPath(import.meta.url));
 const STANDALONE_CSS =
   '.so-brand-mark{width:18px;height:22px;display:flex;align-items:center;gap:3px;transform:skewY(-10deg)}' +
-  '.so-brand-mark i{display:block;width:4px;height:15px;background:var(--so-signal);border-radius:1px}' +
+  '.so-brand-mark i{display:block;width:4px;height:15px;background:var(--tr-tint-action);border-radius:1px}' +
   '.so-brand-mark i:nth-child(2){height:22px}' +
   '.sso-step-up{display:inline-flex;align-items:center;min-height:36px;font-size:.9rem}' +
-  '.sso-step-up[data-sso-step-up="confirmed"]{color:var(--so-success)}' +
+  '.sso-step-up[data-sso-step-up="confirmed"]{color:var(--tr-success)}' +
   '.sso-step-up[data-sso-step-up="confirmed"]::before{content:"✓";margin-right:6px}' +
   '.focus-page{max-width:40rem;margin:0 auto;padding:2rem 1.25rem 3rem}' +
   '.focus-page .focus-brand{display:inline-flex;margin:0 0 2.5rem}' +

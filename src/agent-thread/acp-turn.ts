@@ -20,6 +20,7 @@ import { DEFAULT_STREAM_IDLE_TIMEOUT_MS, runAcpSession, type AcpControl, type Ex
 import { agentRefusal } from "../policy.js";
 import { acpIsWebSearch, acpWebSearchQuery, cleanLiveText, HIDDEN_TARGET, liveSecretHit } from "../live-records.js";
 import { WEB_SEARCH_TOOL_LABEL, webSearchSummary } from "./direct-progress.js";
+import { parseAcpAvailableCommands } from "./provider-capabilities.js";
 import { startToolSecrets, type ToolLaunchArgs } from "../project-tools.js";
 import { openStoreNoMigrate, openStoreReadOnly } from "../store.js";
 import { acpTurnSpecFrom, removeAcpTurnOwned, type AcpTurnSpec } from "./acp-chat.js";
@@ -78,6 +79,12 @@ export function acpTurnLines(update: Record<string, unknown>, steps: Map<string,
   if (kind === "permission") {
     const granted = update["granted"] === true, what = short(update["title"]) || short(update["kind"]) || "a step";
     return [{ kind: "tool", id: `permission-${steps.size}-${id ?? "none"}-${granted ? "yes" : "no"}`, name: "Permission", detail: granted ? `Allowed once: ${what}` : `Refused: ${what}`, status: granted ? "done" : "error" }];
+  }
+  if (kind === "available_commands_update") {
+    // Keep only display fields. Provider metadata doesn't belong in the log.
+    const commands = parseAcpAvailableCommands(update)?.commands;
+    return commands ? [{ kind: "available_commands", availableCommands: commands.map(({ name, description, argsHint }) =>
+      ({ name, description, ...(argsHint ? { input: { hint: argsHint } } : {}) })) }] : [];
   }
   if (kind === "usage_update") {
     const used = Number(update["used"]), size = Number(update["size"]);
@@ -138,7 +145,7 @@ export function acpTurnFailure(
  * recorded there. Null: none (a turn with nothing to hand, or a store this process can't open); `refused`: its sign-ins
  * couldn't be kept, and it doesn't start.
  */
-export async function turnToolsOf(turn: Pick<AcpTurnSpec, "tools" | "databaseFile" | "untrusted" | "disableCheckpointer">, agent: DirectChatProvider, fenced: boolean): Promise<ToolLaunchArgs | { refused: string } | null> {
+export async function turnToolsOf(turn: Pick<AcpTurnSpec, "tools" | "databaseFile" | "untrusted" | "disableCheckpointer">, agent: DirectChatProvider, fenced: boolean, onSecretRequest?: () => void, requestedName?: string): Promise<ToolLaunchArgs | { refused: string } | null> {
   if (turn.tools === null) return null;
   const opened = openStoreNoMigrate(turn.databaseFile, turn.disableCheckpointer === true ? { walCheckpoint: { disabled: true } } : undefined);
   if (!opened.ok) return null;
@@ -151,10 +158,10 @@ export async function turnToolsOf(turn: Pick<AcpTurnSpec, "tools" | "databaseFil
     if (thread === undefined || thread.owner !== turn.tools.person || thread.repo !== turn.tools.repo) return null;
     // Toolroll's folder for tool secrets, as the database recorded it: read only if a tool needs one.
     try { startToolSecrets(store, turn.databaseFile, () => new Date(), { eager: false }); } catch { /* a tool with secrets is left out, saying why */ }
-    const prepared = await chatTurnTools(store, { ...turn.tools, agent }, { untrusted: turn.untrusted, containment: chatContainment(fenced), now: new Date() });
+    const prepared = await chatTurnTools(store, { ...turn.tools, agent, ...(onSecretRequest ? { onSecretRequest } : {}), ...(requestedName ? { requestedName } : {}) }, { untrusted: turn.untrusted, containment: chatContainment(fenced), now: new Date() });
     if (prepared === null || "refused" in prepared) return prepared;
     if (prepared.brokerPort === undefined) { prepared.cleanup(); return null; }
-    if (!prepared.computerUse) return prepared;
+    if (!prepared.computerUse && !onSecretRequest) return prepared;
     retained = true;
     return { ...prepared, cleanup: () => { try { prepared.cleanup(); } finally { store.close(); } } };
   } finally { if (!retained) store.close(); }

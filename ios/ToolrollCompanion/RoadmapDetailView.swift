@@ -3,7 +3,7 @@ import ToolrollCompanionCore
 import ToolrollShared
 import UIKit
 
-// MARK: - Shared Signal Primitives for Roadmap (monochrome paper/ground, hairlines, zero amber)
+// MARK: - Shared Roadmap views
 
 struct RoadmapStatusGlyph: View {
     let role: String
@@ -78,7 +78,7 @@ func roadmapActorLabel(_ actor: RoadmapActor) -> String {
     return actor.person
 }
 
-/// Signal-styled Roadmap card for board columns (iPhone pager & iPad multi-column board).
+/// Roadmap card for board columns (iPhone pager & iPad multi-column board).
 /// Zero descriptions or inline action buttons directly on cards; solid ink border ONLY when `card.needsYou`.
 struct RoadmapBoardCardView: View {
     let card: RoadmapCard
@@ -153,7 +153,7 @@ struct RoadmapBoardCardView: View {
                 if let task = card.linkedTasks.first {
                     Label(task.statusWord, systemImage: "checklist")
                         .font(.caption2)
-                        .foregroundStyle(task.needsYou ? appearance.signalText : ToolrollTheme.muted)
+                        .foregroundStyle(task.needsYou ? appearance.tintText : ToolrollTheme.muted)
                         .lineLimit(1)
                 }
             }
@@ -581,7 +581,7 @@ struct RoadmapDetailView: View {
                                     .multilineTextAlignment(.leading)
                                 Text(task.statusWord)
                                     .font(.caption)
-                                    .foregroundStyle(task.needsYou ? appearance.signalText : ToolrollTheme.muted)
+                                    .foregroundStyle(task.needsYou ? appearance.tintText : ToolrollTheme.muted)
                             }
                             Spacer()
                             if task.needsYou {

@@ -1,6 +1,7 @@
 /** HTTP answers every console route shares: server options, body limits, safe responses, redirects and return paths. */
+import { systemPaint as paint } from "../design/palettes.js";
 import type { TerminalHost } from "../live-terminal.js";
-import { html, htmlString, isHtml, type Html } from "../html.js";
+import { html, htmlString, isHtml, styleElement, type Html } from "../html.js";
 import { chatResultHref as sharedResultHref } from "../chat-controls.js";
 import { taskLinkOf } from "../task-link.js";
 import { type CliHttpOptions,type RunOperateAs } from "../cli-http.js";
@@ -355,7 +356,7 @@ export function page(response: ServerResponse, status: number, document: Html, n
  * can start a sign-in and have someone else finish it into their project.
  */
 /** A moment's page on the way to or back from another site's sign-in: no stylesheet may load there, so the palette rides inline. */
-export const HANDOFF_STYLE = html`<style>body{font:15px/1.5 -apple-system,system-ui,sans-serif;margin:2rem;background:#efefef;color:#171717}a{color:#171717;text-decoration-color:#8f8f8f;text-underline-offset:3px}@media(prefers-color-scheme:dark){body{background:#0b0b0b;color:#ededed}a{color:#ededed;text-decoration-color:#ff6fb5}}</style>`;
+export const HANDOFF_STYLE = styleElement(`:root{color-scheme:light dark}body{font:15px/1.5 -apple-system,system-ui,sans-serif;margin:2rem;background:${paint.surfaceWindow};color:${paint.textPrimary}}a{color:${paint.tintAction};text-underline-offset:3px}`);
 export const SIGN_IN_COOKIE = "so-sign-in";
 export function startedHere(request: IncomingMessage, state: string): boolean {
   const held = new RegExp(`(?:^|;\\s*)${SIGN_IN_COOKIE}=([A-Za-z0-9_-]{16,128})`).exec(request.headers.cookie ?? "")?.[1];
@@ -415,9 +416,9 @@ export function safeReturn(raw: string | null | undefined): string {
  * work and board views, and the fixed control destinations a phone
  * button can name, and a Settings change document (`/settings/change/<section>`, the page an
  * identity-provider re-check returns to). Nothing here is a second redirect framework: one
- * same-site path, or "/".
+ * same-site path, or "/". A Page's copied link (`/canvas/<slug>?project=&option=`) lands on it after sign-in.
  */
-const LOGIN_RETURN_PAGES = /^\/(oauth\/authorize|t\/[^/]+|r\/[1-9]\d*|code(?:\/[a-f0-9]{32}(?:\/ship)?)?|review|chat|tasks|work|board|projects|routines|recipes|fleet|settings(\/[a-z-]+|\/change\/[a-z-]+)?|mode)$/;
+const LOGIN_RETURN_PAGES = /^\/(oauth\/authorize|t\/[^/]+|r\/[1-9]\d*|canvas\/[a-zA-Z0-9_-]{1,100}|code(?:\/[a-f0-9]{32}(?:\/ship)?)?|review|chat|tasks|work|board|projects|routines|recipes|fleet|settings(\/[a-z-]+|\/change\/[a-z-]+)?|mode)$/;
 export function loginReturn(raw: string | null | undefined): string {
   const safe = safeReturn(raw);
   if (safe === "/") return "/";
@@ -504,14 +505,20 @@ export function jsonBodyOf(params: URLSearchParams): { ok: true; data: Record<st
   return JSON_BODIES.get(params) ?? null;
 }
 
-export async function form(request: IncomingMessage, cap = BODY_CAP, allowJson = false): Promise<URLSearchParams> {
+export class BodyTooLarge extends Error {}
+/** How far Pages read past their limit, so a browser still sending gets its 413 instead of a broken connection. */
+export const PAGE_DRAIN = 4 * 1024 * 1024;
+
+/** Reads a request body up to `cap` and cuts the connection past it. With `drain`, up to that much more is read and dropped first. */
+export async function form(request: IncomingMessage, cap = BODY_CAP, allowJson = false, drain = 0): Promise<URLSearchParams> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request) {
     size += (chunk as Buffer).length;
-    if (size > cap) throw new Error("body too large");
-    chunks.push(chunk as Buffer);
+    if (size > cap + drain) throw new BodyTooLarge("body too large");
+    if (size <= cap) chunks.push(chunk as Buffer); else chunks.length = 0;
   }
+  if (size > cap) throw new BodyTooLarge("body too large");
   const raw = Buffer.concat(chunks).toString("utf8");
   const contentType = String(request.headers["content-type"] ?? "");
   if (allowJson && request.method === "DELETE" && raw.trim() === "" && contentType === "") {
@@ -606,10 +613,13 @@ export function answersInPlace(request: IncomingMessage | null | undefined): boo
  * `x-toolroll-act: in-place` and `x-toolroll-client: terminal`; serve.ts notes it in the request's facts. Its refusals
  * then answer `{ outcome: "refused", words }` with their status instead of a page: the same words the page would show,
  * so the terminal says them in one line. It shapes only the answer, read where a refusal is already decided (refuse,
- * a task page's or the new-task page's refusal); no decision reads it. True when it answered.
+ * a task page's or the new-task page's refusal). Work's in-place Retry and Archive use the same answer.
+ * No decision reads it. True when it answered.
  */
 export function refusedInPlace(response: ServerResponse, status: number, words: string): boolean {
-  if (requestContext.getStore()?.terminalAct !== true || status < 400 || response.headersSent) return false;
+  const facts = requestContext.getStore();
+  const batch = (facts?.routeId === "task.act.requeue" || facts?.routeId === "task.act.archive") && answersInPlace(response.req);
+  if ((!batch && !facts?.terminalAct) || status < 400 || response.headersSent) return false;
   respond(response, status, "application/json; charset=utf-8", JSON.stringify({ outcome: "refused", words }));
   return true;
 }

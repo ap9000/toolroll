@@ -21,7 +21,7 @@ const now = new Date('2026-09-14T12:00:00Z');
 describe('quiet learning', () => {
   let root: string, repo: string, evidence: string, db: string, store: Store, head: string, password: string;
   let counter = 0;
-  const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore','pipe','pipe'] }).trim();
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'maintenance.auto=false', ...args], { encoding: 'utf8', stdio: ['ignore','pipe','pipe'] }).trim();
   beforeEach(() => {
     root = realpathSync(mkdtempSync(join(tmpdir(), 'learning-'))); repo = join(root, 'repo'); evidence = join(root, 'evidence'); db = join(root, 'test.db');
     mkdirSync(repo); mkdirSync(evidence); git('init','-q');

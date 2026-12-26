@@ -208,17 +208,17 @@ Exception routing, Email replies, Reply and follow up (a nudge in the same
 thread after 3 days without an answer), Decisions that don't stall (a
 reminder, then anyone can decide), and Blank.
 
-## Sharing a flow as a file
+## Sharing a workflow as a file
 
-A flow travels as one readable JSON file, `*.toolroll-flow.json`
+A workflow travels as one readable JSON file, `*.toolroll-flow.json`
 (schema via `npx tsx scripts/flow-file-schema.ts --stdout`): its zones in the lead's step words
 (titles, kinds, `next`/`ifFails`, instructions), its triggers' settings and
 the scripts it runs.
 
 - **Export:** the **⋯** menu on a flow → **Export as a file**, or
   `toolroll flows export <id> [--out file]`.
-- **Import:** Flows → **New flow** → **Or import a flow file** (a file, or a
-  gist or GitHub file address), or
+- In **Workflows**, open **More** (⋯) → **Import a workflow file**. Choose a file
+  or paste a gist or GitHub file address. From the terminal, run
   `toolroll flows import <file|https address> --repo <path> [--param name=value …] [--yes]`.
   Addresses are fetched over HTTPS from GitHub only, up to 256 KB.
 

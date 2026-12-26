@@ -1,5 +1,5 @@
 /**
- * Slice B item 7: Plan-first default in fast mode when an explicit planner is configured, the Team preset
+ * Slice B item 7: Plan-first default in fast mode when an explicit planner is configured, a mixed route
  * ("Opus plans -> Gemini Neon builds -> Codex reviews"), and mixed-tier repair inheritance (Codex round-2 finding).
  */
 import { execFileSync } from "node:child_process";
@@ -17,9 +17,8 @@ import {
   GEMINI_NEON,
   HAIKU,
   OPUS,
-  presetChange,
-  presetInUse,
-  PRESETS,
+  SLOTS,
+  type ModelChange,
   rowAt,
   SONNET,
   stateDigest,
@@ -107,7 +106,7 @@ describe("plan-first default in fast mode (B7)", () => {
     const noPlanFiled = fileTaskProposal(store, { title: "Fix typo", repo, filedVia: "console" }, NOW);
     expect(noPlanFiled).toMatchObject({ ok: true, planning: false });
 
-    // An installation planner (a setup preset) never turns on the plan-first default...
+    // An installation planner (a starter route) never turns on the plan-first default...
     store.setPhaseConfig(INSTALLATION_SCOPE, "plan", "claude", OPUS, "alex", NOW);
     expect(hasExplicitPlanner(store, repo)).toBe(false);
     // ...a planner chosen for this project does. Configure it (Claude Opus) + routine builder.
@@ -146,20 +145,20 @@ describe("plan-first default in fast mode (B7)", () => {
       evidenceRoot: join(dir, "evidence"),
       repo,
       configDir: join(dir, "config"),
-      allowedHosts: ["127.0.0.1:4180"],
+      allowedHosts: ["127.0.0.1:49153"],
     });
     try {
       const login = await serverRequest(
         server,
         "/login",
-        { origin: "http://127.0.0.1:4180", host: "127.0.0.1:4180", "content-type": "application/x-www-form-urlencoded" },
+        { origin: "http://127.0.0.1:49153", host: "127.0.0.1:49153", "content-type": "application/x-www-form-urlencoded" },
         { method: "POST", body: new URLSearchParams({ name: "alex", token: password }).toString() },
       );
       const cookie = login.headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
-      const hello = await serverRequest(server, "/engine/hello", { host: "127.0.0.1:4180", cookie });
+      const hello = await serverRequest(server, "/engine/hello", { host: "127.0.0.1:49153", cookie });
       expect(JSON.parse(hello.body)).toMatchObject({ mode: "solo", defaultChain: "plan-first" });
 
-      const form = await serverRequest(server, "/tasks/new", { host: "127.0.0.1:4180", cookie });
+      const form = await serverRequest(server, "/tasks/new", { host: "127.0.0.1:49153", cookie });
       expect(form.status).toBe(200);
       expect(form.body).toContain('"planOn":true');
 
@@ -167,7 +166,7 @@ describe("plan-first default in fast mode (B7)", () => {
       // A refused filing, a preview and an actual filing are distinct replies to the same composer.
       const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(form.body)![1]!;
       const send = (values: Record<string, string>) => serverRequest(server, "/tasks/add", {
-        origin: "http://127.0.0.1:4180", cookie, "content-type": "application/x-www-form-urlencoded", "x-toolroll-act": "file-task",
+        host: "127.0.0.1:49153", origin: "http://127.0.0.1:49153", cookie, "content-type": "application/x-www-form-urlencoded", "x-toolroll-act": "file-task",
       }, { method: "POST", body: new URLSearchParams({ csrf, repo, "planning-policy": "choice", ...values }).toString() });
       const refused = await send({ title: "", "plan-first": "1" });
       expect(refused.status).toBe(400);
@@ -184,7 +183,7 @@ describe("plan-first default in fast mode (B7)", () => {
       expect(store.handle.prepare("SELECT count(*) AS n FROM task WHERE title = ?").get(BIG)?.["n"]).toBe(1);
       // A separate draft from the Mac gets its own task. Losing the redirect is safe too.
       const mac = () => serverRequest(server, "/tasks/add", {
-        origin: "http://127.0.0.1:4180", cookie, "content-type": "application/x-www-form-urlencoded",
+        host: "127.0.0.1:49153", origin: "http://127.0.0.1:49153", cookie, "content-type": "application/x-www-form-urlencoded",
         "x-toolroll-act": "in-place", "x-toolroll-client": "terminal", accept: "application/json",
       }, { method: "POST", body: new URLSearchParams({
         csrf, repo, ...draft, "planning-policy": "choice", plain: "1", "filing-key": "b".repeat(32),
@@ -207,8 +206,14 @@ describe("plan-first default in fast mode (B7)", () => {
   });
 });
 
-describe("Team preset and mixed-tier repair inheritance (B7 + Codex round-2)", () => {
-  test("Team preset sets Opus plans -> Gemini Neon builds -> Codex reviews across every tier and clears stale repair rows in one transaction", () => {
+const mixed = (): ModelChange[] => SLOTS.map(slot => ({
+  slot, to: slot.phase === "plan" ? { provider: "claude", model: OPUS }
+    : slot.phase === "review" ? { provider: "codex", model: CODEX_FRONTIER }
+    : slot.phase === "build" ? { provider: "antigravity", model: GEMINI_NEON } : null,
+}));
+
+describe("Mixed agents and mixed-tier repair inheritance (B7 + Codex round-2)", () => {
+  test("One save sets Opus plans -> Gemini Neon builds -> Codex reviews across every tier and clears stale repair rows in one transaction", () => {
     // Seed old Claude rows including explicit repair and repair-strong rows.
     store.setPhaseConfig(INSTALLATION_SCOPE, "plan", "claude", SONNET, "alex", NOW);
     store.setPhaseConfig(INSTALLATION_SCOPE, "build", "claude", SONNET, "alex", NOW);
@@ -220,7 +225,7 @@ describe("Team preset and mixed-tier repair inheritance (B7 + Codex round-2)", (
       store,
       {
         scope: INSTALLATION_SCOPE,
-        change: presetChange("team", { store, scope: INSTALLATION_SCOPE }),
+        change: mixed(), followRepair: true,
         expected: { state: stateDigest(store, INSTALLATION_SCOPE) },
         strict: true,
         knownProject: () => false,
@@ -230,7 +235,6 @@ describe("Team preset and mixed-tier repair inheritance (B7 + Codex round-2)", (
     );
     expect(applied).toMatchObject({ ok: true });
     expect(checkScope(store, null)).toEqual({ kind: "ok" });
-    expect(presetInUse(store, INSTALLATION_SCOPE)).toBe("team");
     expect(rowAt(store, INSTALLATION_SCOPE, { phase: "repair", tier: "routine" })).toBeNull();
     expect(rowAt(store, INSTALLATION_SCOPE, { phase: "repair", tier: "strong" })).toBeNull();
 
@@ -247,7 +251,7 @@ describe("Team preset and mixed-tier repair inheritance (B7 + Codex round-2)", (
     }
   });
 
-  test("Team preset at project scope overrides inherited installation repair rows in one transaction", () => {
+  test("A project save overrides inherited installation repair rows in one transaction", () => {
     store.setPhaseConfig(INSTALLATION_SCOPE, "plan", "claude", OPUS, "alex", NOW);
     store.setPhaseConfig(INSTALLATION_SCOPE, "build", "claude", SONNET, "alex", NOW);
     store.setPhaseConfig(INSTALLATION_SCOPE, "repair", "claude", HAIKU, "alex", NOW);
@@ -258,7 +262,7 @@ describe("Team preset and mixed-tier repair inheritance (B7 + Codex round-2)", (
       store,
       {
         scope: repo,
-        change: presetChange("team", { store, scope: repo }),
+        change: mixed(), followRepair: true,
         expected: { state: stateDigest(store, repo) },
         strict: true,
         knownProject: candidate => candidate === repo,
@@ -268,9 +272,8 @@ describe("Team preset and mixed-tier repair inheritance (B7 + Codex round-2)", (
     );
     expect(applied).toMatchObject({ ok: true });
     expect(checkScope(store, repo)).toEqual({ kind: "ok" });
-    expect(presetInUse(store, repo)).toBe("team");
-    expect(rowAt(store, repo, { phase: "repair", tier: "routine" })).toEqual({ provider: "antigravity", model: GEMINI_NEON });
-    expect(rowAt(store, repo, { phase: "repair", tier: "strong" })).toEqual({ provider: "antigravity", model: GEMINI_NEON });
+    expect(rowAt(store, repo, { phase: "repair", tier: "routine" })).toEqual({ provider: "antigravity", model: GEMINI_NEON, effort: null });
+    expect(rowAt(store, repo, { phase: "repair", tier: "strong" })).toEqual({ provider: "antigravity", model: GEMINI_NEON, effort: null });
   });
 
   test("mixed tiers stay valid when switching routine build while light/strong builders remain on another provider (Codex round-2)", () => {
@@ -302,7 +305,7 @@ describe("Team preset and mixed-tier repair inheritance (B7 + Codex round-2)", (
     expect(rowAt(store, INSTALLATION_SCOPE, { phase: "repair", tier: "routine" })).toBeNull();
     expect(checkScope(store, null)).toEqual({ kind: "ok" });
 
-    // A project inheriting the Team preset can also mix a single tier (e.g., Claude Haiku for small tasks) cleanly.
+    // A project inheriting a mixed route can also mix a single tier (e.g., Claude Haiku for small tasks) cleanly.
     const effective = effectiveRoutes(store, null, { rules: false });
     expect(effective.ok).toBe(true);
     if (effective.ok) {
@@ -317,41 +320,38 @@ describe("Team preset and mixed-tier repair inheritance (B7 + Codex round-2)", (
     }
   });
 
-  test("Settings -> Models HTTP view offers and applies Team preset without password in fast mode", async () => {
+  test("Settings -> Models saves a mixed route without password in fast mode", async () => {
     setOwnerMode(store, "fast", "alex", NOW);
     const server = createDecisionServer({
       store,
       evidenceRoot: join(dir, "evidence"),
       repo,
       configDir: join(dir, "config"),
-      allowedHosts: ["127.0.0.1:4180"],
+      allowedHosts: ["127.0.0.1:49153"],
     });
     try {
       const login = await serverRequest(
         server,
         "/login",
-        { origin: "http://127.0.0.1:4180", host: "127.0.0.1:4180", "content-type": "application/x-www-form-urlencoded" },
+        { origin: "http://127.0.0.1:49153", host: "127.0.0.1:49153", "content-type": "application/x-www-form-urlencoded" },
         { method: "POST", body: new URLSearchParams({ name: "alex", token: password }).toString() },
       );
       const cookie = login.headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
-      const page = await serverRequest(server, "/settings/models?preset=team", { host: "127.0.0.1:4180", cookie });
+      const page = await serverRequest(server, "/tasks/new", { host: "127.0.0.1:49153", cookie });
       expect(page.status).toBe(200);
-      expect(page.body).toContain(PRESETS.team.label);
-      expect(page.body).toContain("Opus plans");
-      expect(page.body).toContain(GEMINI_NEON);
       const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page.body)![1]!;
-      const digest = /"digest":"([0-9a-f]{64})"/.exec(page.body)![1]!;
-      const change = /"change":"([0-9a-f]{64})"/.exec(page.body)![1]!;
-
+      const digest = stateDigest(store, INSTALLATION_SCOPE);
+      const fields = Object.fromEntries(mixed().map(({ slot, to }) => [slot.tier === "routine" ? slot.phase : `${slot.phase}-${slot.tier}`, to ? `${to.provider}|${to.model}` : "clear"]));
       const apply = await serverRequest(
         server,
-        "/settings/models/apply",
-        { origin: "http://127.0.0.1:4180", host: "127.0.0.1:4180", cookie, "content-type": "application/x-www-form-urlencoded" },
-        { method: "POST", body: new URLSearchParams({ csrf, scope: INSTALLATION_SCOPE, preset: "team", digest, change, password: "" }).toString() },
+        "/settings/models/agent",
+        { origin: "http://127.0.0.1:49153", host: "127.0.0.1:49153", cookie, "content-type": "application/x-www-form-urlencoded" },
+        { method: "POST", body: new URLSearchParams({ csrf, scope: INSTALLATION_SCOPE, ...fields, digest, password: "" }).toString() },
       );
       expect(apply.status).toBe(303);
-      expect(presetInUse(store, INSTALLATION_SCOPE)).toBe("team");
-    } finally {
+      expect(store.phaseConfig(INSTALLATION_SCOPE, "review")).toMatchObject({ provider: "codex", model: CODEX_FRONTIER });
+      expect(store.phaseConfig(INSTALLATION_SCOPE, "build")).toMatchObject({ provider: "antigravity", model: GEMINI_NEON });
+      } finally {
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
   });

@@ -54,7 +54,7 @@ worstCaseForPrice
 type DemoResultView = BrowserDemoResultView;
 import type { DemoExchange } from "../demo.js";
 import { builderReadyFor,firstRunBuilderRepo,withDispatchDiagnoses } from "../dispatch.js";
-import { readVerifiedArtifact,scanForSecrets } from "../evidence.js";
+import { readDisplayArtifact,scanForSecrets } from "../evidence.js";
 import { firstTaskSuggestions,HOW_IT_WORKS,START_COMMAND,withBuilderStep,type FirstTaskSuggestion } from "../first-run.js";
 import { browserFirstRunAgentsFromCache, firstRunAgentDecision } from "../first-run-detect.js";
 import { leadBriefData } from '../lead-context.js';
@@ -452,6 +452,7 @@ export function createChatHandlers(
         });
       }
       const review=mintSharedActionReview(store,principal,id,evidenceRoot,clock()),action=review.payload;
+      const { workflow } = review;
       // Cockpit B2: approving standard work may stand on a password remembered on this session, exactly as on the task
       // page (the same rule approve() applies when the form comes back); the field then may be left empty.
       // The one password rule every approve form reads (approval-password.ts).
@@ -483,11 +484,11 @@ export function createChatHandlers(
             kind: 'action-review',
             mode: 'confirm',
             proposalId: id,
-            title: action.title,
+            title: workflow ? workflow.title + " · " + projectName(action.repo) : action.title,
             evidenceRunId: action.operation === 'result_accept' ? Number(action.request['run']) : null,
-            terms: [...action.terms],
+            terms: workflow?.lines ?? [...action.terms],
             nonce: review.nonce,
-            label: CHAT_ACTIONS[action.operation].label,
+            label: workflow?.button ?? CHAT_ACTIONS[action.operation].label,
             passwordMode,
             ...(localWords !== null ? { localRefusal: localWords } : {}),
             ...(freshSince !== null ? { freshSince: freshSince.toISOString() } : {}),
@@ -1662,7 +1663,7 @@ export function createChatHandlers(
     const text = (kind: string): string | null => {
       const artifact = artifacts.find(one => one.kind === kind);
       if (artifact === undefined) return null;
-      const read = readVerifiedArtifact(evidenceRoot, artifact);
+      const read = readDisplayArtifact(evidenceRoot, artifact);
       return read.ok ? read.content.toString("utf8") : null;
     };
     const shot = artifacts.find(one => one.kind === "screenshot");
@@ -2049,7 +2050,8 @@ function leadScreenData(chrome: Chrome, data: LeadThreadRows & {
         failure: data.pending === null ? data.failure ?? null : null,
         ...(data.previous == null ? {} : { previous: { messages: replacedBrowserMessages(data.previous) } }),
         // Chat v2: the thread's key for the timeline window, its read mark, and SSR older cursor + non-message extras.
-        threadKey: data.thread == null ? null : `lead:${data.thread}`,
+        threadKey: data.threadKey ?? null,
+        ...(!isLanding && data.thread != null ? { threadId: data.thread } : {}),
         readMark: data.readMark ?? null,
         older: data.older ?? null,
         extras: data.extras ?? [],

@@ -74,6 +74,8 @@ describe("Lead instant solo actions and Direct Chat tools", () => {
     expect(isSafeInstantLocalProposal("answer", { decision: 1, option: "a" })).toBe(false);
     const aboutAction = prepareSharedAction(store, who, "lead_about_you", { line: "keep copy terse" }, undefined, T0);
     expect(isSafeInstantLocalProposal("action", { ...aboutAction })).toBe(true);
+    for (const operation of ["flow_trigger_pause", "flow_browser_off", "flow_unattended_off"])
+      expect(isSafeInstantLocalProposal("action", { ...aboutAction, operation, request: operation === "flow_trigger_pause" ? { trigger: 1 } : { flow: 1 } })).toBe(false);
     expect(isSafeInstantLocalProposal("action", { ...aboutAction, operation: "scope_approve", protected: true })).toBe(false);
     expect(isSafeInstantLocalProposal("action", { ...aboutAction, operation: "tool_add", protected: true, password: true })).toBe(false);
   });
@@ -566,5 +568,12 @@ describe("Lead instant solo actions and Direct Chat tools", () => {
     if (confirmed.ok) {
       expect(confirmed.href).toBe(`/direct-chats/${chatId}/ship`);
     }
+    const archived = { ...diffCache, diffText: "diff --git a/k b/k\n@@ -1 +1 @@\n+shortTail==\n[a line was hidden]\n" +
+      diffCache.diffText + "+partial " + "word ".repeat(50) };
+    store.handle.prepare("UPDATE direct_chat_thread SET archived_at=?, diff_cache_json=? WHERE id=?")
+      .run(T0.toISOString(), JSON.stringify(archived), chatId);
+    const saved = executeLeadTool(ctx, "get_direct_chat_diff", { chat: chatId, max_patch_chars: 200 });
+    expect(saved).toMatchObject({ ok: true, body: { patch: expect.stringContaining("Hero"), patchTruncated: true, canShip: false } });
+    expect(JSON.stringify(saved)).not.toMatch(/shortTail|partial/);
   });
 });

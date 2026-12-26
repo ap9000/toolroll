@@ -215,6 +215,7 @@ export function leadContextData(store: Store, repos: readonly string[], now: Dat
   const repoId = (repo: string | null) => `r${repos.indexOf(repo ?? '') + 1}`;
   const task = (one: AssignmentCatchUp['assignments'][number]) => ({
     repo: repoId(one.repo), id: one.rootId, currentExecution: one.taskId,
+    ...(one.fileOverlap ? { fileOverlap: one.fileOverlap } : {}),
     title: one.title, state: one.state, goal: one.goal, outcome: one.outcome,
     checks: one.checks?.status ?? null, next: one.nextAction?.label ?? null,
     decisions: one.decisions.filter(decision => decision.state !== 'answered').map(decision => ({ id: decision.id, question: decision.question })),
@@ -603,6 +604,7 @@ export function leadBriefData(brief: AssignmentCatchUp): NonNullable<BrowserCatc
           rootId: one.rootId,
           title: one.title,
           state: one.state,
+          ...(one.fileOverlap ? { fileOverlap: one.fileOverlap } : {}),
           chipWords: words === group.title ? null : words,
           detail: quiet ? null : publicChatText(one.detail || one.outcome || '', 160),
           nextAction: one.state === 'needs-decision' && one.nextAction !== null && one.nextHref
@@ -642,6 +644,7 @@ export function leadBriefHtml(brief: AssignmentCatchUp): Html {
     return [html`<section><h3>${group.title}</h3><ul>${entries.map(one => html`<li><a href="/chat?task=${encodeURIComponent(one.rootId)}">${one.title}</a>${
       stateChip(one.state, one.detail)}${
       quiet ? '' : html`<span class="lead-brief-detail">${publicChatText(one.detail || one.outcome || '', 160)}</span>`}${
+      one.fileOverlap ? html`<span class="lead-brief-detail">${one.fileOverlap}</span>` : ''}${
       // Needs you: the one action that resolves it, under its sentence.
       one.state === 'needs-decision' && one.nextAction !== null && one.nextHref ? html`<a class="lead-brief-act button-link" href="${one.nextHref}" data-catch-up-action>${one.nextAction.label}</a>` : ''}</li>`)}</ul></section>`];
   });

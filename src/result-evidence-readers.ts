@@ -1,7 +1,7 @@
 /** Shared verified readers for result screens and the compact CLI review. */
 import { HARNESS_PROBLEMS_MAX } from "./contracts/harness-problem.js";
 import type { Artifact } from "./store.js";
-import { readVerifiedArtifact } from "./evidence.js";
+import { readDisplayArtifact, readVerifiedArtifact } from "./evidence.js";
 import { estimateHandoffTokens, HANDOFF_CONCLUSION_MAX_TOKENS, HANDOFF_REPORT_CAP, SELF_CHECK_TEST_CAP, hasDisguisedText, hasForbiddenControls, isSafeHandoffPath } from "./decision.js";
 import { parseHandoffArtifact, readHandoffResult, type HandoffResult } from "./contracts/handoff.js";
 import { selfCheckLine } from "./self-check-words.js";
@@ -244,7 +244,7 @@ export function terminalDiffView(artifacts: Artifact[], root: string): TerminalD
     if (exit !== null && exit[1] !== "0") {
       view.patch = { problem: `capture failed — ${patchArtifact.capture}` };
     } else {
-      const read = readVerifiedArtifact(root, patchArtifact);
+      const read = readDisplayArtifact(root, patchArtifact);
       view.patch = read.ok
         ? { text: read.content.toString("utf8"), truncated: patchArtifact.truncated, artifactId: patchArtifact.id }
         : { problem: `stored but unverifiable — ${read.problem}` };

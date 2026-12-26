@@ -37,11 +37,12 @@ import { hasDisguisedText } from "../decision.js";
 import type { Store } from "../store.js";
 import type { ServerRuntime } from "../server/runtime.js";
 import { deviceActors, deviceReceipts, EngineError, idempotencyKeyOf, sha256 } from "../engine-service.js";
+import { createPageHandler } from "./canvas-pages.js";
 import { readCompanionHostKeys } from "./store.js";
 import type { CompanionReadHandlers, PairedDevicePrincipal } from "./daemon.js";
 
 export interface CompanionCanvasHandlers {
-  call: (principal: PairedDevicePrincipal, method: string, params: Record<string, unknown>) => Promise<unknown>;
+  call: (principal: PairedDevicePrincipal, method: string, params: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
 }
 
 type CompanionCanvasRuntime = Pick<ServerRuntime, "store" | "visible" | "managedRepos" | "familyOf" | "clock">;
@@ -68,6 +69,7 @@ export interface CompanionCanvasDeps {
   onMutated?: () => void;
   capture?: CanvasCaptureRunnerDeps;
   manager?: CanvasCaptureManager;
+  pageBase?: Parameters<typeof createPageHandler>[1];
 }
 
 const canvasActionError = (code: string, message: string): Error => new EngineError(code, message);
@@ -122,7 +124,7 @@ export function canvasIdKey(store: Store): Buffer {
 export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanvasHandlers {
   const { runtime } = deps;
   const store: Store = runtime.store;
-  const limiter = new CanvasLimiter(deps.limits, deps.nowMs);
+  const limiter = new CanvasLimiter(deps.limits, deps.nowMs ?? (() => runtime.clock().getTime()));
   const captures = deps.manager ?? new CanvasCaptureManager({
     ...(deps.reads?.home !== undefined ? { home: deps.reads.home } : {}),
     ...deps.capture,
@@ -133,6 +135,8 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
   });
 
   const gate = deviceActors(runtime);
+  const pages = createPageHandler(runtime, deps.pageBase, deps.onMutated,
+    (phone, id) => resolveCanvasProject(scopeOf(phone), id));
   const { admit } = gate;
   const receipts = deviceReceipts(store, runtime.clock, admit, {
     conflict: "This pin was already saved with different details. Reopen it to review the note.",
@@ -329,7 +333,10 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
     return canvasPins(reads, scope, { project, ...(screen === undefined ? {} : { screen }) }).pins.find(one => one.id === pinId) ?? null;
   }
 
-  async function read(principal: PairedDevicePrincipal, method: string, params: Record<string, unknown>): Promise<unknown> {
+  async function read(principal: PairedDevicePrincipal, method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+    if (method === "canvas.pages.list" || method === "canvas.page.read" || method === "canvas.page.choose") {
+      return pages(principal, method, params, signal);
+    }
     const scope = scopeOf(principal), reads = readDeps(principal);
     // Old Swift decoders require a string. An empty byline conveys no claim of authorship.
     const wirePin = (pin: CanvasPin | null) => pin === null || params["version"] === 3 ? pin : { ...pin, author: "" };
@@ -526,10 +533,12 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
   }
 
   return {
-    call: async (principal, method, params) => {
+    call: async (principal, method, params, signal) => {
       const release = limiter.enter(principal.deviceId);
       try {
-        const result = await asDevice(principal, () => read(principal, method, params));
+        const prepared = await asDevice(principal, () => read(principal, method, params, signal));
+        const result = method === "canvas.page.read" && typeof prepared === "function"
+          ? gate.as(principal, () => prepared()) : prepared;
         // The answer as the daemon will send it, envelope included, under the unary limit.
         if (Buffer.byteLength(JSON.stringify({ ok: true, result })) > MAX_LOGICAL_UNARY_RESPONSE_BYTES) {
           throw new CanvasReadError("too_large", "That is too much to send to your phone at once.");

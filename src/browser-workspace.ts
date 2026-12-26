@@ -145,6 +145,8 @@ export type BrowserReplyBlock =
   | { kind: 'ask'; turn: number; question: string; options: string[]; open: boolean; stale: boolean; composerId: string; task: string | null; project: string | null };
 
 export type BrowserMessage = {
+  pageRefs?: import("./contracts/engine-api.js").LeadPageRef[];
+
   updateTitle?: string;
   earlierUpdate?: boolean;
   automatic?: boolean;
@@ -173,6 +175,7 @@ export type BrowserCatchUpBrief = {
         rootId: string;
         title: string;
         state: string;
+        fileOverlap?: string;
         chipWords: string | null;
         detail: string | null;
         nextAction: { label: string; href: string } | null;
@@ -217,6 +220,8 @@ export type BrowserCardBlock =
 
 /** A card the lead proposed: what it would do and the one act it offers. Confirming posts to the card's own door. */
 export type BrowserActionCard = {
+  workflow?: boolean;
+  taskHeadline?: string;
   id: number; kind: string; label: string;
   state: 'drafting' | 'pending' | 'confirming' | 'confirmed' | 'refused' | 'dismissed' | 'expired';
   body: BrowserCardBlock[];
@@ -242,6 +247,8 @@ export type BrowserConversation = {
   failure?: string | null;
   /** Chat v2 (V2-A2): the thread's key for GET /engine/chat/thread/<key>, null before the first message opens one. */
   threadKey?: string | null;
+  /** A task or project keeps its alias across conversations. Live updates name the current one by id. */
+  threadId?: number;
   /** Where this person has read to in that thread (the unread hairline sits after it); null when never marked. */
   readMark?: { key: string; at: string } | null;
   /** Cursor for "Show earlier" (`GET /engine/chat/thread/<key>?before=`), null at the start of the thread. */
@@ -294,6 +301,7 @@ export type BrowserTasksView = {
   states?: (BrowserLink & { active: boolean })[];
 };
 export type BrowserTaskRow = {
+  fileOverlap?: string;
   /** A live build whose latest checkpoint explicitly reports a blocked step. */
   blocked?: true;
   /** Verified totals from this result's saved diff, when it contains line changes. */
@@ -647,6 +655,7 @@ export type BrowserTaskFact = { label: string; vital?: string; parts: (string | 
  * conversation: the plan, the agent's progress notes and results, its
  * questions, and the person's replies. */
 export type BrowserTaskThreadItem = {
+  proof?: { task: string; run: number };
   key: string; at: string; kind: 'filed' | 'plan' | 'progress' | 'result' | 'question' | 'reply';
   who: 'agent' | 'person'; author: string; title: string; text: string | null;
   link: BrowserLink | null; progress?: import('./task-projection.js').MilestoneProgressView[] | null;
@@ -759,6 +768,8 @@ export type BrowserPlanDocEditor = {
 export type BrowserTaskDetailGroup = { title: 'Work' | 'Links' | 'Review' | 'About'; facts: BrowserTaskFact[] };
 export type BrowserTaskView = {
   kind: 'task';
+  /** The family as read for a batch preview. */
+  archiveVersion?: string;
   id: string; title: string; project: string | null; scout: boolean;
   tabs: (BrowserLink & { active: boolean })[];
   version: { label: string; current: BrowserLink } | null;
@@ -1106,7 +1117,7 @@ export type BrowserResultChangesView = {
     | { kind: 'none' }
     | { kind: 'problem'; problem: string }
     | { kind: 'empty' }
-    | { kind: 'raw'; text: string; truncated: boolean; downloadHref: string; downloadLabel: string }
+    | { kind: 'raw'; text: string | null; truncated: boolean; downloadHref: string; downloadLabel: string }
     | {
         kind: 'files';
         files: {
@@ -1564,6 +1575,7 @@ export type BrowserFlowView = {
 export type AgentGroupKey = 'needs-you' | 'working' | 'offline' | 'stuck' | 'done' | 'idle';
 /** One agent: its task, project, last activity line, elapsed time and diff size. */
 export type BrowserAgentRow = {
+  fileOverlap?: string;
   runId: number; taskId: string; title: string; project: string | null; href: string;
   /** Its one line: what it is doing, its question, or why it ended; null when there is nothing the state chip doesn't say. */
   group: AgentGroupKey; label: string; line: string | null;
@@ -1766,6 +1778,7 @@ export type BrowserView =
   | BrowserRoadmapView
   | LibraryView | LibraryItemView
   | BrowserRoadmapItemView
+  | { kind: "whats-new"; view: import("./whats-new.js").WhatsNew }
   | SettingsBrowserView
   | ExtraBrowserView;
 
@@ -1957,6 +1970,7 @@ export type WorkNeedsGroup = 'decide' | 'review' | 'unblock';
 /** What a waiting row asks (work-index.ts WorkAskGroup), plus a flow card waiting on you and a first-run step. */
 export type BrowserHomeAsk = 'release' | 'approve' | 'answer' | 'flow' | 'wrong' | 'review' | 'setup' | 'other';
 export type BrowserHomeRow = {
+  blocker?: { count: number; tasks: string[]; reason: string };
   /** Preview only. A plan is reviewed through the existing task controls. */
   plan?: Pick<import("./decide-deck-types.js").DecideCard, "summary" | "facts">;
   /** A task row's family id; a row that isn't a task is namespaced (`release:<task>`, `flow:<card>`, `setup:<step>`). */
@@ -1976,7 +1990,9 @@ export type BrowserHomeRow = {
   /** The one act that resolves it (a link), or null. A release, a flow card or a setup step is never acted on at
    * Home: its one link opens its own page. */
   action: { label: string; href: string } | null;
-  /** An agent's question, answered in place (POST /d/<id>/answer, one click); null when it must be answered on its page. */
+  /** Fetch this decision's full options before answering. Older clients still open the question. */
+  confirmDecision?: number;
+  /** A question with only reversible choices. */
   question: { id: number; text: string; recap: string; agent?: string | null; options: { id: string; label: string; consequence: string; recommended: boolean }[] } | null;
   /** Untrusted agent-reported text isolated in an attributed quote block (never title or Toolroll copy). */
   agentQuote?: { attribution: string; text: string; count?: number } | null;

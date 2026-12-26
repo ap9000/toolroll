@@ -2,7 +2,7 @@
  * (browser-shell.ts), and the app waits for them before it draws it (browser/lazy-views.tsx). One list for both. */
 import type { BrowserWorkspace } from "./browser-workspace.js";
 
-export const LAZY_PARTS = ["views", "more-views", "search", "task", "settings", "general", "appearance", "flows", "pages", "flow", "result", "agents-live", "team-chat", "chat", "roadmap", "roadmap-item", "decide-deck", "archive", "kit-gallery", "library", "library-item", "direct-chat"] as const;
+export const LAZY_PARTS = ["views", "more-views", "search", "task", "whats-new", "settings", "general", "appearance", "flows", "pages", "flow", "result", "agents-live", "team-chat", "chat", "roadmap", "roadmap-item", "decide-deck", "archive", "kit-gallery", "library", "library-item", "direct-chat"] as const;
 export type LazyPart = (typeof LAZY_PARTS)[number];
 
 /** The views each split part draws (views/bundle.ts, more-views.ts, task-view.tsx, settings-view.tsx, flows-extra-view.tsx, pages-bundle.ts); the Flows
@@ -17,7 +17,8 @@ const PART_OF = new Map<string, LazyPart>([
   ["search", "search"],
   ...["projects", "agents"].map(kind => [kind, "more-views"] as const),
   ["task", "task"],
-  // SettingsBrowserView (22)
+  ["whats-new", "whats-new"],
+  // SettingsBrowserView
   ...["settings-home", "settings-area", "settings-spend", "settings-mode", "settings-mode-confirm",
     "settings-control", "settings-models", "settings-tools", "settings-project", "settings-project-picker",
     "settings-approval", "settings-updates", "settings-knowledge", "settings-learning", "settings-lead",
@@ -47,7 +48,7 @@ export function appearanceOf(view: NonNullable<BrowserWorkspace["view"]>) {
  * The parts a page the server drew is taken over without: their markup stays on screen as the server drew it, and their
  * code is asked for once the page is interactive (lazy-views.tsx DeferredPart), so the phone's first visit doesn't wait
  * on it. A page with a view (a task, a result) shows the Lead chat's code beside it: the docked chat, the task card,
- * line notes and a thread's cards. The chat page itself, where the chat is the page, still loads it up front.
+ * and a thread's cards. The chat page itself, where the chat is the page, still loads it up front.
  */
 export function deferredPartsOf(page: Parameters<typeof lazyPartsOf>[0]): LazyPart[] {
   return page.view != null && !page.team && lazyPartsOf(page).includes("chat") ? ["chat"] : [];
@@ -71,7 +72,7 @@ export function lazyPartsOf(page: Pick<BrowserWorkspace, "view" | "team"> & Part
   }
   if (page.result != null && !parts.includes("result")) parts.push("result");
   if (page.team) parts.push("team-chat");
-  // The lead chat, a conversation's cards and line notes, the first-run steps, the focused task's card (chat-parts.tsx):
+  // The lead chat, a conversation's cards, the first-run steps, the focused task's card (chat-parts.tsx):
   // only where they're drawn.
   if (page.conversation != null || page.firstRun != null || page.focus != null) parts.push("chat");
   return parts;

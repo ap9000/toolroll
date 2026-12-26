@@ -59,6 +59,8 @@ const SHA = /^[0-9a-f]{40}$/;
 const LANE_PREFIX: Readonly<Record<string, string>> = {
   ".github/workflows/ci.yml": "nightly / ",
   ".github/workflows/release-candidate.yml": "nightly floor / ",
+  // Last, direct jobs keep their whole name. Only a seeded lane or an explicit alias resolves.
+  [NIGHTLY_WORKFLOW_PATH]: "",
 };
 /** An aggregate lane: the join of a sharded unit suite. */
 const AGGREGATE = /^node (\d+) · (ubuntu|macos)-latest$/;

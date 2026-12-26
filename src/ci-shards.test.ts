@@ -4,13 +4,15 @@
  * executed tests, it skipped only what the trusted base allows, and together the shards ran every test file the include
  * policy finds exactly once. Each way a shard set can fall short is one row (Codex review round 1, finding 1).
  */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
 import { spawnSync } from "node:child_process";
-import { INCLUDE, inventory, laneFiles, LANES, linuxSkipsProblem, NATIVE_PROBES, readReport, reportsIn, shardsProblem } from "../scripts/ci-shards.mjs";
-import { FILE_OVERHEAD_SECONDS, medianTimes, planShards } from "../scripts/ci-timings.mjs";
+import { INCLUDE, inventory, laneFiles, LANES, linuxSkipsProblem, macPrFiles, NATIVE_PROBES, readReport, reportsIn, shardsProblem } from "../scripts/ci-shards.mjs";
+import { FILE_OVERHEAD_SECONDS, medianTimes, planShards, readTimings } from "../scripts/ci-timings.mjs";
+import { assessBudget, measuredFiles, renderBudget, readBudget } from "../scripts/ci-budget.mjs";
+import { gitIn } from "../test/release-check-fixture.js";
 
 const scratch = mkdtempSync(join(tmpdir(), "ci-shards-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
@@ -109,6 +111,12 @@ describe("pipeline-speed A: the shards' join", () => {
     write(scratch, "outside/e.test.ts", "");
     symlinkSync(join(scratch, "outside"), join(tree, "src", "linked"));
     expect(inventory(tree)).toEqual(["src/a.test.ts", "src/deep/b.test.ts", "test/attacks/c.test.ts"]);
+    // An existing manifest, including a link, must never redirect the trusted planner's write.
+    const target = join(scratch, "outside/e.test.ts");
+    symlinkSync(target, join(tree, ".macos-pr.json"));
+    const plan = spawnSync(process.execPath, [join(REPO, "scripts/ci-timings.mjs"), "plan-macos-pr", tree, base], { encoding: "utf8" });
+    expect(plan.status).toBe(1);
+    expect(readFileSync(target, "utf8")).toBe("");
   });
 
   test("the reports' folder holds exactly one report per shard folder of this Node version, nothing else", () => {
@@ -166,6 +174,140 @@ describe("ci-speed item 3: the macOS lane", () => {
     // It is a lane, not the suite: the release policy's own attacks run on Linux only.
     expect(lane).not.toContain("test/attacks/auto-approve-green.test.ts");
     expect(lane.length).toBeLessThan(all.length / 2);
+  });
+
+  test("macos-pr follows host decisions and capabilities, independent of names and fixtures", () => {
+    const tree = join(scratch, "pr-policy");
+    const inside = [
+      "process.platform /* host */ === 'darwin'", '"linux" !== os.platform()', "platform() == 'linux'", "`uses ${process.platform === 'darwin' ? a : b}`",
+      "if (macosFenceAvailable()) {}", "if (INSIDE_FENCE) {}", "if (cameraAvailable()) {}",
+      "test.skipIf(process.platform === 'win32' || !native)", "describe.runIf(hasKey)", "ctx.skip(reason)", "test(name, { skip: !supported }, run)",
+      "needs(t, osFence())", "needs (testContext, seatbelt())", "needs(context(), osFence())",
+      "needs(ctx, seatbelt())", "needs(ctx, osFence())", "needs(ctx, codexSandbox())",
+    ];
+    const outside = [
+      "// process.platform === 'darwin'", "/* macosFenceAvailable() */", "run({ platform: 'darwin' })",
+      "test.skipIf(process.platform === 'win32')", "test.runIf(process.platform !== 'win32')", "test.skipIf(SOCKETS_TOO_DEEP)", "test.skipIf(lan === undefined)",
+      "const fixture = \"process.platform === 'linux'\"",
+    ];
+    [...inside, ...outside].forEach((source, i) => write(tree, `src/checkout-${i}.test.ts`, source));
+    const expected = inside.map((_, i) => `src/checkout-${i}.test.ts`);
+    symlinkSync("absent", join(tree, "src/link-out.test.ts"));
+    expect(laneFiles(tree, "macos-pr")).toEqual([...expected, "src/link-out.test.ts"].sort());
+    expect(laneFiles(tree, "macos-pr", ["src/gone.test.ts"])).toEqual(["src/gone.test.ts"]);
+  });
+
+  test("macos-pr covers every native probe and every removal still runs in both complete inventories", () => {
+    const all = inventory(REPO);
+    const kept = new Set(laneFiles(REPO, "macos-pr"));
+    for (const suite of ["shared-deps-cow", "stop-proof", "isolated-env", "folder-look", "shutdown-proof", "pipes-after-exit",
+      "ci-candidate", "deploy-stop", "agent-thread/session", "agent-thread/session.slow", "agent-thread/providers",
+      "agent-thread/coding-compat.slow", "protected-storage-spawn", "subscription-chat", "shell-path", "test-home-guard",
+      "evidence", "grant", "evals.slow", "release-check-report.slow", "e2e-scripts.slow", "orphan-sweep", "run-closeout", "run-host", "server/console-folder-hang",
+      "checkout-idle.slow", "release-check.slow", "up-authority.slow"]) {
+      expect(kept, suite).toContain(`src/${suite}.test.ts`);
+    }
+    for (const file of LANES["macos-pr"].smoke) expect(kept.has(file), file).toBe(true);
+    for (const probe of Object.values(NATIVE_PROBES)) {
+      const native = new RegExp(probe.source);
+      expect(all.filter(file => native.test(readFileSync(join(REPO, file), "utf8")) && !kept.has(file))).toEqual([]);
+    }
+    const removed = laneFiles(REPO, "macos").filter(file => !kept.has(file));
+    expect(removed.length).toBeGreaterThan(0);
+    // Linux leaves the lane unset and nightly sets all. Check Vitest's actual include expression for both.
+    const config = readFileSync(join(REPO, "vitest.config.ts"), "utf8");
+    expect(config).toContain('include: lane === undefined || lane === "" || lane === "all" ? ' + JSON.stringify(INCLUDE).replace('","', '", "'));
+    for (const file of removed) expect(all, file).toContain(file);
+    const missing = new Map([[1, report([file(removed[0]!, 1, 1)])]]);
+    expect(linuxSkipsProblem(missing, kept, { shards: 1, root })).toMatch(/ran in no macOS shard/);
+    expect(linuxSkipsProblem(new Map(), kept, { shards: 1, root })).toMatch(/no readable report/);
+  });
+
+  test.each([
+    ["needs(ctx, osFence())", "useFence(t)"],
+    ["needs(ctx, seatbelt())", "useSeatbelt(t)"],
+    ["needs(ctx, osFence())", "needs(t, osFence())"],
+    ["liveUse(store)", "useComputer(store)"],
+    ["process.platform === 'darwin'", "isMac()"],
+    ["process.platform === 'darwin'", "switch (process.platform) { case 'darwin': break }"],
+    ["process.platform === 'darwin'", "const os = process.platform; if (os === 'darwin') {}"],
+    ["process.platform === 'darwin'", "const re = /[`]/; process.platform === 'darwin'; const end = /[`]/"],
+    ["process.platform === 'darwin'", 'const re = /["]/; process.platform === "darwin"; const end = /["]/'],
+  ])("macos-pr still requires the file after %s becomes %s", (before, after) => {
+    const tree = mkdtempSync(join(scratch, "union-")), trusted = join(tree, "base");
+    const script = join(REPO, "scripts/ci-shards.mjs");
+    write(trusted, "src/kept.test.ts", before);
+    write(tree, "src/kept.test.ts", after);
+    write(tree, "src/added.test.ts", "needs(ctx, seatbelt())");
+    write(tree, "src/plain.test.ts", "ordinary()");
+    const rows = ["added", "kept"].map(id => ({ ...file(id), name: join(tree, `src/${id}.test.ts`) }));
+    const verify = (files: FileResult[]) => {
+      write(tree, "mac/shard-24-1/shard-report.json", JSON.stringify(report(files)));
+      write(tree, "linux/shard-24-1/shard-report.json", JSON.stringify(report(rows)));
+      return spawnSync(process.execPath, [script, "verify", join(tree, "mac"), "--root", tree, "--base", trusted,
+        "--sha", "a".repeat(40), "--node", "24", "--shards", "1", "--lane", "macos-pr", "--linux-reports", join(tree, "linux"), "--linux-shards", "1"], { encoding: "utf8" });
+    };
+    const missing = verify(rows.slice(0, 1));
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toContain("ran in no shard (src/kept.test.ts)");
+    const plan = spawnSync(process.execPath, [join(REPO, "scripts/ci-timings.mjs"), "plan-macos-pr", tree, trusted], { encoding: "utf8" });
+    expect(plan.status, plan.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(join(tree, ".macos-pr.json"), "utf8"))).toEqual(["src/added.test.ts", "src/kept.test.ts"]);
+    write(tree, ".macos-pr.json", "[]");
+    const complete = verify(rows);
+    if (after === "needs(t, osFence())") expect(complete.status, complete.stderr).toBe(0);
+    else {
+      expect(complete.status).toBe(1);
+      expect(complete.stderr).toContain("src/kept.test.ts");
+      expect(complete.stderr).toMatch(/macos-pr.*smoke/);
+    }
+    expect(verify(rows.slice(0, 1)).status).toBe(1);
+  });
+
+  test("macos-pr follows a Git rename, accepts a smoke entry and reports an unmatched deletion", () => {
+    const trusted = mkdtempSync(join(scratch, "trusted-")), tree = join(scratch, "renamed");
+    const old = "src/old.test.ts", moved = "src/new name.test.ts", deleted = "src/deleted.test.ts", other = "src/other.test.ts";
+    const body = "test('still checks the same native behavior', () => { expect(result).toBe(true); });\n";
+    write(trusted, old, "liveUse(store);\n" + body);
+    write(trusted, deleted, "needs(ctx, osFence())");
+    write(trusted, other, "needs(ctx, seatbelt())");
+    gitIn(trusted, "init", "-q", "-b", "main");
+    gitIn(trusted, "add", ".");
+    gitIn(trusted, "commit", "-qm", "base");
+    cpSync(trusted, tree, { recursive: true });
+    const script = join(REPO, "scripts/ci-shards.mjs"), summary = join(tree, "summary");
+    const verify = (...paths: string[]) => {
+      writeFileSync(summary, "");
+      const rows = [other, ...paths].map(path => ({ ...file(path), name: join(tree, path) }));
+      write(tree, "reports/shard-24-1/shard-report.json", JSON.stringify(report(rows)));
+      return spawnSync(process.execPath, [script, "verify", join(tree, "reports"), "--root", tree, "--base", trusted,
+        "--sha", gitIn(tree, "rev-parse", "HEAD"), "--node", "24", "--shards", "1", "--lane", "macos-pr", "--linux-reports", join(tree, "reports"), "--linux-shards", "1"],
+        { encoding: "utf8", env: { HOME: process.env["HOME"], PATH: process.env["PATH"], GITHUB_STEP_SUMMARY: summary } });
+    };
+    gitIn(tree, "rm", "-q", deleted);
+    gitIn(tree, "mv", old, moved);
+    write(tree, moved, "useComputer(store);\n" + body);
+    gitIn(tree, "commit", "-qam", "move");
+    expect(macPrFiles(tree, trusted)).toEqual([moved, other]);
+    const policy = (entry: string) => write(tree, "scripts/ci-shards.mjs",
+      readFileSync(script, "utf8").replace(/("macos-pr": \{\s*smoke: \[)/, `$1\n${entry}`));
+    policy(`/*\n      "${moved}",\n*/`);
+    const lost = verify(moved);
+    expect(lost.status).toBe(1);
+    expect(lost.stderr).toContain(moved);
+    expect(lost.stderr).toMatch(/macos-pr.*smoke/);
+    expect(readFileSync(summary, "utf8")).toContain(deleted);
+    policy(`      "${moved}",`);
+    const kept = verify(moved);
+    expect(kept.status, kept.stderr).toBe(0);
+    expect(readFileSync(summary, "utf8")).toContain(deleted);
+    expect(readFileSync(summary, "utf8")).not.toContain(old);
+    const helper = "src/helper.ts";
+    gitIn(tree, "mv", moved, helper);
+    gitIn(tree, "commit", "-qm", "rename outside the test inventory");
+    const outside = verify();
+    expect(outside.status).toBe(1);
+    expect(outside.stderr).toContain(helper);
   });
 
   test("the join judges the lane: the shards must run exactly its files, once", () => {
@@ -240,11 +382,104 @@ describe("ci-speed item 1: timing-balanced shards", () => {
     expect(medianTimes([])).toEqual({});
   });
 
-  test("the committed timings cover this checkout's suite", () => {
-    const committed = JSON.parse(readFileSync(join(REPO, "test", "timings.json"), "utf8")) as { linux: Record<string, number> };
+  test("a refresh reports only the newest Node 22 timings without changing the checkout", () => {
+    const tree = join(scratch, "refresh");
+    for (const script of ["ci-timings", "ci-shards", "ci-scope", "deploy-git"]) {
+      cpSync(join(REPO, "scripts", script + ".mjs"), join(tree, "scripts", script + ".mjs"));
+    }
+    write(tree, "test/timings.json", "{}");
+    write(tree, "src/a.test.ts", "");
+    for (const [shard, endTime] of [["shard-22-1-a1", 1000], ["shard-22-1-a2", 2000], ["macos-shard-22-1-a1", 3000], ["shard-24-1-a1", 4000]]) {
+      write(tree, `reports/${shard}/shard-report.json`, JSON.stringify({
+        testResults: [{ name: join(tree, "src/a.test.ts"), startTime: 0, endTime }],
+      }));
+    }
+    const refresh = () => spawnSync(process.execPath, ["scripts/ci-timings.mjs", "refresh", "--from", "reports"], { cwd: tree, encoding: "utf8" });
+    const result = refresh();
+    expect(result.status, result.stderr).toBe(0);
+    expect(readFileSync(join(tree, "test/timings.json"), "utf8")).toBe("{}");
+    expect(JSON.parse(result.stdout)).toMatchObject({ linux: { "src/a.test.ts": 2 }, darwin: { "src/a.test.ts": 3 } });
+    // The coverage requirement belongs to a fresh snapshot, never to a release checkout.
+    write(tree, "src/b.test.ts", "");
+    expect(refresh().status).toBe(1);
+  });
+
+  test("old and missing timings still assign this checkout's entire suite exactly once", () => {
     const all = inventory(REPO);
-    // New files plan as typical ones until the next refresh; most of the suite must be timed.
-    expect(all.filter(file => committed.linux[file] !== undefined).length).toBeGreaterThan(all.length * 0.9);
+    write(scratch, "old.json", JSON.stringify({ linux: { "src/gone.test.ts": 9, [all[0]!]: 5 } }));
+    const checked = join(scratch, "checked.json");
+    write(scratch, "checked.json", JSON.stringify({ linux: { [all[0]!]: 3, [all[1]!]: 7 }, darwin: { [all[0]!]: 12 } }));
+    const combined = readTimings(join(scratch, "old.json"), checked);
+    expect(combined.linux[all[0]!]).toBe(4);
+    expect(combined.linux[all[1]!]).toBe(7);
+    expect(combined.darwin[all[0]!]).toBe(12);
+    expect(readTimings(join(scratch, "missing.json"), checked)).toEqual(readTimings(checked));
+    for (const name of ["old.json", "missing.json"]) {
+      const table = readTimings(join(scratch, name));
+      for (const [platform, count] of [["linux", 12], ["darwin", 5]] as const) {
+        const { plan } = planShards(all, table, count, { platform });
+        expect(new Set(plan.keys())).toEqual(new Set(all));
+        expect(new Set(plan.values())).toEqual(new Set(Array.from({ length: count }, (_, i) => i)));
+        expect(planShards([...all].reverse(), table, count, { platform }).plan).toEqual(plan);
+      }
+    }
+  });
+});
+
+describe("CI cost budget is read from the trusted base", () => {
+  const baseFiles = ["src/a.test.ts", "src/b.test.ts"];
+  const files = [...baseFiles, "src/new.slow.test.ts"];
+  const timings = { linux: { [baseFiles[0]!]: 10, [baseFiles[1]!]: 10 }, darwin: {} };
+  const policy = { version: 1, mode: "observe", growthPercent: 5, lanes: {
+    "linux:all": { maxProjectedShardSeconds: 50, maxProjectedWorkerSeconds: 30, maxMeasuredFileSeconds: 50 },
+  } };
+  const data = (list: string[], actual: number[]) => new Map([[1, { success: true, testResults: list.map((name, at) => ({
+    name: join(root, name), startTime: 1_000, endTime: 1_000 + actual[at]! * 1000,
+  })) }]]);
+  const assess = (list: string[], actual: number[], mode = "observe") => assessBudget({
+    baseFiles, files: list, timings, platform: "linux", lane: "all", shards: 1, policy: { ...policy, mode },
+    measured: measuredFiles(data(list, actual), list, root),
+  });
+
+  test("reports added cost in observe mode and refuses it after calibrated enforcement; no files are selected away", () => {
+    const observed = assess(files, [10, 10, 20]);
+    expect(observed).toMatchObject({ blocked: false, verdict: "over budget (observed)", added: [files[2]], untimed: [files[2]], measuredSeconds: 40 });
+    expect(observed.candidate.files).toBe(3);
+    expect(observed.growth).toBeGreaterThan(5);
+    expect(assess(files, [10, 10, 20], "enforce").blocked).toBe(true);
+    expect(renderBudget(observed, "linux", "all")).toContain("src/new.slow.test.ts");
+  });
+
+  test("an existing file's measured regression shows even when the inventory and projection did not grow", () => {
+    const result = assess(baseFiles, [60, 10], "enforce");
+    expect(result.growth).toBe(0);
+    expect(result.blocked).toBe(true);
+    expect(result.regressions).toEqual([{ file: baseFiles[0], actual: 60, baseline: 10, delta: 50 }]);
+    expect(assess(baseFiles, [10, 10], "enforce").blocked).toBe(false);
+  });
+
+  test("duplicate, absent, out-of-checkout or invalid times never count as a fast complete sample", () => {
+    const incomplete = measuredFiles(data([baseFiles[0]!, baseFiles[0]!, "../outside.test.ts"], [10, 10, 1]), baseFiles, root);
+    expect(incomplete.complete).toBe(false);
+    expect(incomplete.missing).toEqual(baseFiles);
+    const invalid = measuredFiles(data(baseFiles, [10, -1]), baseFiles, root);
+    const result = assessBudget({ baseFiles, files: baseFiles, timings, platform: "linux", lane: "all", shards: 1,
+      policy: { ...policy, mode: "enforce" }, measured: invalid });
+    expect(result).toMatchObject({ measuredSeconds: null, blocked: true });
+    expect(result.violations).toContain("measured file times are incomplete");
+    const noBaseline = assessBudget({ baseFiles, files: baseFiles, timings: { linux: {}, darwin: {} }, platform: "linux", lane: "all", shards: 1,
+      policy: { ...policy, mode: "enforce" }, measured: measuredFiles(data(baseFiles, [10, 10]), baseFiles, root) });
+    expect(noBaseline).toMatchObject({ timedBasePercent: 0, blocked: true });
+    expect(noBaseline.violations.join(" ")).toContain("trusted timing model");
+  });
+
+  test("reads the policy from the named base and refuses a malformed ceiling", () => {
+    const trusted = join(scratch, "budget-trusted"), candidate = join(scratch, "budget-candidate");
+    write(trusted, "scripts/ci-budgets.json", JSON.stringify(policy));
+    write(candidate, "scripts/ci-budgets.json", JSON.stringify({ ...policy, growthPercent: 100 }));
+    expect(readBudget(trusted).growthPercent).toBe(5);
+    write(trusted, "scripts/ci-budgets.json", JSON.stringify({ ...policy, lanes: { "linux:all": {} } }));
+    expect(() => readBudget(trusted)).toThrow(/invalid trusted budget/);
   });
 });
 
@@ -288,13 +523,13 @@ describe("Codex review round 1, P1: what Linux skips, the macOS lane runs", () =
     expect(linuxSkipsProblem(linux, new Set(), { shards: 0, root: tree })).toMatch(/no Linux shard count/);
   });
 
-  test("the command line refuses a lane without the Linux reports, and fails a lane that misses a Linux skip", () => {
+  test.each(["macos", "macos-pr"])("the command line refuses %s without Linux reports or with a missed skip", lane => {
     const tree = join(scratch, "linux-skips-cli");
     write(tree, "src/mac.test.ts", "test('m', () => { if (process.platform === 'darwin') {} });\n");
     write(tree, "src/plain.test.ts", "test('p', () => {});\n");
     const mac = join(scratch, "mac-reports"), lin = join(scratch, "linux-reports");
     write(mac, "shard-24-1/shard-report.json", JSON.stringify(report([{ name: join(tree, "src/mac.test.ts"), status: "passed", assertionResults: [{ status: "passed" }] }])));
-    const cli = (extra: string[]) => spawnSync(process.execPath, [join(REPO, "scripts/ci-shards.mjs"), "verify", mac, "--root", tree, "--base", tree, "--sha", "a".repeat(40), "--node", "24", "--shards", "1", "--lane", "macos", ...extra], { encoding: "utf8" });
+    const cli = (extra: string[]) => spawnSync(process.execPath, [join(REPO, "scripts/ci-shards.mjs"), "verify", mac, "--root", tree, "--base", tree, "--sha", "a".repeat(40), "--node", "24", "--shards", "1", "--lane", lane, ...extra], { encoding: "utf8" });
     expect(cli([]).stderr).toMatch(/a lane needs --linux-reports/);
     // Linux skipped part of plain.test.ts, which the lane doesn't hold: the join fails.
     write(lin, "shard-24-1/shard-report.json", JSON.stringify(report([{ name: join(tree, "src/plain.test.ts"), status: "passed", assertionResults: [{ status: "passed" }, { status: "skipped" }] }])));

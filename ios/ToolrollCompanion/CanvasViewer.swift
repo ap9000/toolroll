@@ -105,9 +105,9 @@ struct CanvasScreenViewer: View {
                     if let draft = draftPinPoint, shown != nil {
                         Image(systemName: "mappin")
                             .font(.caption.weight(.bold))
-                            .foregroundStyle(appearance.onSignal)
+                            .foregroundStyle(appearance.onTint)
                             .frame(width: 28, height: 28)
-                            .background(Circle().fill(appearance.signal))
+                            .background(Circle().fill(appearance.tint))
                             .overlay(Circle().strokeBorder(ToolrollTheme.surface, lineWidth: 2))
                             .shadow(color: .black.opacity(0.24), radius: 4, y: 1)
                             .scaleEffect(1 / scale)
@@ -117,7 +117,7 @@ struct CanvasScreenViewer: View {
                 }
                 .frame(width: fitted.width, height: fitted.height)
                 .contentShape(Rectangle())
-                .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(droppingPin ? appearance.signal : ToolrollTheme.border, lineWidth: shown == nil ? 0 : (droppingPin ? 2 : 1)))
+                .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(droppingPin ? appearance.tint : ToolrollTheme.border, lineWidth: shown == nil ? 0 : (droppingPin ? 2 : 1)))
                 .highPriorityGesture(
                     SpatialTapGesture(coordinateSpace: .local).onEnded { value in
                         guard droppingPin, shown != nil, fitted.width > 1, fitted.height > 1 else { return }
@@ -152,18 +152,18 @@ struct CanvasScreenViewer: View {
                     HStack(spacing: 10) {
                         Image(systemName: "mappin.and.ellipse")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(appearance.onSignal)
+                            .foregroundStyle(appearance.onTint)
                         Text("Tap anywhere on the screen to drop a pin")
                             .font(.footnote.weight(.medium))
-                            .foregroundStyle(appearance.onSignal)
+                            .foregroundStyle(appearance.onTint)
                         Spacer(minLength: 4)
                         Button("Cancel") { droppingPin = false }
                             .font(.footnote.weight(.semibold))
-                            .foregroundStyle(appearance.onSignal)
+                            .foregroundStyle(appearance.onTint)
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9)
-                    .background(appearance.signal, in: RoundedRectangle(cornerRadius: 12))
+                    .background(appearance.tint, in: RoundedRectangle(cornerRadius: 12))
                     .padding(.horizontal, 16)
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }
@@ -399,7 +399,7 @@ struct CanvasScreenViewer: View {
     }
 }
 
-/// A numbered pin on the screenshot, coloured by where it stands: open (Signal accent), task filed (blue), done (green).
+/// A numbered pin on the screenshot, coloured by where it stands: open (accent), task filed (blue), done (green).
 struct CanvasPinMarker: View {
     let number: Int
     let pin: CanvasPin
@@ -410,7 +410,7 @@ struct CanvasPinMarker: View {
         Text("\(number)")
             .font(.caption.weight(.bold))
             .monospacedDigit()
-            .foregroundStyle(isOpen ? appearance.onSignal : Color.white)
+            .foregroundStyle(isOpen ? appearance.onTint : Color.white)
             .frame(minWidth: 26, minHeight: 26)
             .background(Circle().fill(CanvasPinStyle.tone(pin.status, appearance: appearance)))
             .overlay(Circle().strokeBorder(ToolrollTheme.surface, lineWidth: 2))
@@ -423,7 +423,7 @@ struct CanvasPinMarker: View {
 @MainActor enum CanvasPinStyle {
     static func tone(_ status: CanvasPinStatus, appearance: ToolrollAppearance? = nil) -> Color {
         switch status {
-        case .open, .other: return appearance?.signal ?? ToolrollTheme.ink
+        case .open, .other: return appearance?.tint ?? ToolrollTheme.ink
         case .filed: return ToolrollTheme.info
         case .done: return ToolrollTheme.success
         }
@@ -484,7 +484,7 @@ struct CanvasPinView: View {
                     Button { openTask(task.id) } label: {
                         HStack(spacing: 12) {
                             Image(systemName: "checklist")
-                                .foregroundStyle(appearance.signalText)
+                                .foregroundStyle(appearance.tintText)
                                 .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(verbatim: task.title ?? task.id)

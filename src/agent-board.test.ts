@@ -10,6 +10,7 @@ import { agentNowForTask, agentTurnHistory, answerAgentQuestion, attemptKeyOf, h
   noteOpenTool, noteTranscript, openAgentQuestions, pageQuestions, QUESTION_PAGE_EVERY_MS, QUESTIONS_OVERFLOW_NOTE, recordAgentTurn, releaseAgentView,
   STUCK_AFTER_MS, TOOL_STUCK_AFTER_MS, VIEW_LEASE_MS,
   watchedPing, watchingAgent, type AgentTurn } from "./agent-board.js";
+import { leadContextData } from "./lead-context.js";
 import { taskFingerprint } from "./task-live.js";
 import { taskOverviewOf } from "./task-overview.js";
 import { builderLog, taskLog, parseStatusLine, pulseAgentBoard, readStatusFile, type AgentPulseState } from "./agent-pulse.js";
@@ -54,6 +55,73 @@ const repairOf = (parent: number, when: Date) => {
 };
 const rowOf = (run: number, when: Date, account = "alex") => agentRowOf(store, agentFactsFor(store, run, { repos: null }, account)!, when);
 const states = (run: number): AgentTurn[] => agentTurnHistory(store, run).map(one => one.state);
+
+test("shared files follow open attempts in one project, even when the file count stays the same", async () => {
+  function lane(id: string, repo: string, touches: string[]): AgentPulseState {
+    const worktree = join(dir, id);
+    mkdirSync(worktree);
+    store.createTask({ id, title: `Update ${id}` }, T0);
+    const ref = store.refFor(BUILT_IN, id).id;
+    store.placeTask(ref, repo);
+    const run = store.startRun({ taskRef: ref, leaseId: id, runner: "builder-1", branch: "feat/" + id, worktree, now: T0, ...route("claude") });
+    store.handle.prepare("INSERT INTO task_scope(task_id, goal, touches, proposed_at, digest) VALUES (?, 'Update', ?, ?, 'scope')")
+      .run(id, JSON.stringify(touches), T0.toISOString());
+    store.handle.prepare("INSERT INTO claim (lease_id, task_ref, lease_generation, runner, acquired_at, expires_at, heartbeat_at) VALUES (?, ?, 1, 'builder-1', ?, ?, ?)")
+      .run(id, ref, T0.toISOString(), at(86_400_000).toISOString(), T0.toISOString());
+    store.setTaskState(id, "running", T0);
+    const attemptKey = keyOf(run);
+    recordAgentTurn(store, { run, attemptKey, state: "busy", at: T0 });
+    return { run, attemptKey, root: dir, worktree, status: null, base: [], looking: false };
+  }
+  const beat = async (state: AgentPulseState, stamp: number) => {
+    pulseAgentBoard(store, state, at(stamp));
+    await vi.waitFor(() => expect(state.looking).toBe(false));
+  };
+  const a = lane("cart", "/projects/shop", ["./total.ts", "src/*"]);
+  const b = lane("tax", "/projects/shop", ["total.ts", "src/*"]);
+  const other = lane("private", "/projects/data", ["total.ts"]);
+  const line = (state: AgentPulseState) => rowOf(state.run, at(100)).fileOverlap;
+  await beat(other, 1);
+  await beat(a, 2);
+  expect(line(a)).toContain("Update tax");
+  expect(line(b)).toContain("total.ts");
+  expect(line(a)).not.toMatch(/private|src\/\*/);
+  expect(line(other)).toBeUndefined();
+  for (const state of [a, b]) {
+    for (const name of ["prices.ts", "unsafe\nname", "sk-ant-api03-" + "x".repeat(40)]) writeFileSync(join(state.worktree, name), "change");
+    await beat(state, 3);
+  }
+  expect(line(a)).toContain("prices.ts");
+  expect(line(a)).toContain("total.ts");
+  expect(line(b)).toContain("Update cart");
+  expect(line(a)).not.toMatch(/unsafe|sk-ant/);
+  const before = taskFingerprint(store, "cart", at(100));
+  renameSync(join(b.worktree, "prices.ts"), join(b.worktree, "discount.ts"));
+  await beat(b, 4);
+  expect(taskFingerprint(store, "cart", at(100))).not.toEqual(before);
+  expect(line(a)).not.toContain("prices.ts");
+  expect(line(b)).toContain("total.ts");
+  const { data } = leadContextData(store, ["/projects/shop"], at(100));
+  expect([...data.needsYou, ...data.rest.tasks].find(task => task.id === "cart")?.fileOverlap).toEqual(line(a));
+  const move = store.handle.prepare("UPDATE task_ref SET repo=? WHERE external_id='tax'");
+  move.run("/projects/data");
+  expect(line(a)).toBeUndefined();
+  expect(line(b)).toBeUndefined();
+  move.run("/projects/shop");
+  // A deletion in one checkout and a modification in the other are real edits to the same tracked file.
+  for (const state of [a, b]) state.base = [{ path: "tracked.ts", mode: "100644", sha: "0".repeat(40), size: 0 }];
+  writeFileSync(join(a.worktree, "tracked.ts"), "new");
+  await beat(a, 5);
+  await beat(b, 5);
+  expect(line(a)).toContain("tracked.ts");
+  expect(line(b)).toContain("tracked.ts");
+  const active = taskFingerprint(store, "cart", at(100));
+  store.finishRun(b.run, { outcome: "no-change", now: at(6) });
+  expect(taskFingerprint(store, "cart", at(100))).not.toEqual(active);
+  await beat(b, 7);
+  expect(line(a)).toBeUndefined();
+  expect(line(b)).toBeUndefined();
+});
 
 // Canonical stream shapes, as the providers print them.
 const CLAUDE = [

@@ -8,7 +8,12 @@
 import { afterEach, expect, test } from "vitest";
 import { notInstalledWords } from "./agent-detect.js";
 import { resolve } from "node:path";
+import { workNeeds } from "./server/home.js";
+import { NO_HOME_ASKS, setupAsks } from "./server/home-asks.js";
 import { buildTasksView } from "./server/work-view-data.js";
+import { pauseForAuth } from "./provider-auth.js";
+import { STORAGE_HOLD_PREFIX } from "./needs-you.js";
+import { collectNeeds } from "./needs-cli.js";
 import { register } from "./runner.js";
 import { addApprover, approve } from "./scope.js";
 import { openStore, type Store, type TaskState } from "./store.js";
@@ -23,12 +28,12 @@ let store: Store;
 afterEach(() => store?.close());
 
 /** A placed task with approved terms (as dispatch.test.ts files one); with no models chosen, unapproved. */
-function setup(models = true): string {
+function setup(models = true, extra: string[] = []): string {
   store = openStore(":memory:");
   if (models) for (const phase of ["build", "plan", "review"] as const) store.setPhaseConfig("installation", phase, "claude", "sonnet", "test", T0);
   const added = addApprover(store, "operator", T0);
   if (!added.ok) throw new Error("approver bootstrap refused");
-  for (const id of ["t-blocker", "t-lazy"]) {
+  for (const id of ["t-blocker", "t-lazy", ...extra]) {
     store.createTask({ id, title: id }, T0);
     store.placeTask(store.refFor("built-in", id).id, REPO);
     store.saveScope({ taskId: id, goal: `finish ${id}`, outOfScope: null, touches: [], acceptance: [], budgetMicrousd: null, proposedAt: T0.toISOString(), digest: `digest-${id}`, approvedAt: null, approvedBy: null, approvedDigest: null });
@@ -44,6 +49,7 @@ const setState = (id: string, state: TaskState) => store.raw().prepare("UPDATE t
 function rowOf(id: string): WorkIndexItem {
   const listed = workIndexPage(store, T0, operator, { limit: 100 }).items.find(one => one.activeTaskId === id);
   if (listed === undefined) throw new Error(`${id} is not listed`);
+  expect(listed).not.toHaveProperty("archiveVersion");
   expect(workIndexTask(store, id, T0, operator)).toEqual(listed);
   expect(withWorkReads(() => workIndexPage(store, T0, operator, { limit: 100 }).items.find(one => one.activeTaskId === id))).toEqual(listed);
   return listed;
@@ -81,6 +87,96 @@ test("online_count: the builder stopped checking in", () => {
   const id = setup();
   enroll(new Date(T0.getTime() - 3_600_000));
   cycles(id, "start-worker");
+});
+
+test("ten tasks waiting for one offline builder raise one ask before paging", () => {
+  setup(true, Array.from({ length: 8 }, (_, i) => `offline-${i}`));
+  enroll(new Date(T0.getTime() - 3_600_000));
+  const check = () => {
+    const needs = workIndexPage(store, T0, operator, { view: "needs-you", limit: 1 });
+    expect(needs.totals).toMatchObject({ all: 10, "needs-you": 1, queued: 9 });
+    expect(needs.nextCursor).toBeNull();
+    expect(needs.items[0]?.primaryAction?.code).toBe("start-worker");
+    const waiting = workIndexPage(store, T0, operator, { view: "queued" });
+    expect(waiting.items.every(row => row.status.label === "Waiting" && row.ask === null)).toBe(true);
+    expect(new Set(needs.items[0]?.blocker?.tasks)).toEqual(new Set([...waiting.items, ...needs.items].map(row => row.rootId)));
+    expect(workStateRows(store, T0, operator).filter(row => row.needs)).toHaveLength(1);
+  };
+  check();
+  withWorkReads(check);
+
+  // A one-row page still previews the first 40 held families, newest reference first.
+  const extra = Array.from({ length: 40 }, (_, i) => `later-${i}`);
+  for (const id of extra) {
+    store.createTask({ id, title: id }, T0);
+    const ref = store.refFor("built-in", id).id;
+    store.placeTask(ref, REPO);
+    expect(store.requestPlan(ref, T0).ok).toBe(true);
+  }
+  const preview = () => workIndexPage(store, T0, operator, { view: "needs-you", limit: 1 }).items[0]?.blocker;
+  const expected = { count: 50, tasks: extra.reverse(), reason: "Builder offline" };
+  expect(preview()).toEqual(expected);
+  expect(withWorkReads(preview)).toEqual(expected);
+});
+
+test("the terminal lists one sign-in with both tasks and keeps unrelated provider alerts", () => {
+  const id = setup();
+  enroll();
+  const taskRef = store.lookupRef(id)!.id;
+  const route = store.routeAuthorityFor(taskRef, "builder");
+  if (!route?.ok) throw Error("fixture route");
+  const runId = store.startRun({ taskRef, leaseId: "auth", runner: "worker", branch: "test", worktree: REPO, route: route.stamp, now: T0 });
+  store.finishRun(runId, { outcome: "parked", now: T0 });
+  for (const provider of ["claude", "codex"]) pauseForAuth(store, { provider, taskRef, runId, authMode: "subscription", now: T0 });
+  const page = workIndexPage(store, T0, operator, { view: "needs-you" });
+  expect(page.items[0]?.blocker?.count).toBe(2);
+  const report = collectNeeds(store, T0, { stateDir: REPO, evidenceRoot: REPO, access: operator, viewer: null, env: {} });
+  expect(report.items.map(one => one.id)).toEqual([page.items[0]!.rootId, "sign-in:codex"]);
+  expect(report.items[0]?.reason).toContain("t-blocker");
+});
+
+test("storage waits group only matching causes in an admitted project", () => {
+  setup(true, ["other-cause"]);
+  store.createTask({ id: "elsewhere", title: "elsewhere" }, T0);
+  const hidden = resolve("other-project");
+  for (const id of ["t-blocker", "t-lazy", "other-cause", "elsewhere"]) {
+    const taskRef = store.lookupRef(id)!.id;
+    if (id === "elsewhere") expect(store.placeTask(taskRef, hidden)).toBe(true);
+    store.holdOwned({ taskRef, ownerKind: "backoff", ownerId: `storage:${taskRef}`,
+      reason: STORAGE_HOLD_PREFIX + (id === "other-cause" ? "Drive offline" : "Access denied"), until: null }, T0);
+  }
+  const needs = (repos: string[] | null) => workIndexPage(store, T0, { ...operator, repos }, { view: "needs-you" });
+  expect(needs(null).items).toHaveLength(3);
+  const scoped = needs([REPO]);
+  expect(scoped.items).toHaveLength(2);
+  expect(scoped.items[0]?.blocker?.tasks).toEqual(["t-lazy", "t-blocker"]);
+});
+
+test("five unanswered questions do not hold up unrelated work with a parking history", () => {
+  const id = setup();
+  enroll();
+  const ref = store.lookupRef("t-blocker")!.id;
+  const route = store.routeAuthorityFor(ref, "builder");
+  if (!route?.ok) throw Error("fixture route");
+  for (let i = 0; i < 5; i++) {
+    const run = store.startRun({ taskRef: ref, leaseId: `question-${i}`, runner: "worker", branch: "test", worktree: REPO, route: route.stamp, now: T0 });
+    store.finishRun(run, { outcome: "parked", now: T0 });
+    store.saveDecision({ run, urgency: "blocking", recap: "Need input", question: "Which version?",
+      options: ["a", "b"].map(key => ({ id: key, label: key, consequence: key, reversible: true })), recommendation: "a" }, T0);
+  }
+  store.raw().prepare("UPDATE task_ref SET park_rate = 1 WHERE external_id = ?").run(id);
+  expect(store.countUnanswered()).toBe(5);
+  expect(rowOf(id).ask).toBeNull();
+  expect(rowOf("t-blocker").primaryAction?.code).toBe("answer-decision");
+});
+
+test("shared causes lead the first page without hiding unrelated decisions", () => {
+  setup(true, ["plan"]);
+  store.raw().prepare("UPDATE task_scope SET approval_basis = NULL WHERE task_id='plan'").run();
+  const first = workIndexPage(store, T0, operator, { view: "needs-you", limit: 1 });
+  expect(first.items[0]?.blocker?.count).toBe(2);
+  const next = workIndexPage(store, T0, operator, { view: "needs-you", cursor: first.nextCursor });
+  expect(next.items.map(row => row.rootId)).toEqual(["plan"]);
 });
 
 test("dependency_id and dependency_state: a cancelled blocker, named on the row", () => {
@@ -121,6 +217,12 @@ test("no_agent: a first run with no coding agent signed in on the builder", () =
     { provider: "codex", state: "unavailable", reason: "`codex` is not installed on this runner's PATH", probe: "path" },
   ], T0);
   cycles(id, "sign-in", /No coding agent is signed in/);
+  expect(store.requestPlan(store.refFor("built-in", "t-blocker").id, T0).ok).toBe(true);
+  const page = workIndexPage(store, T0, operator, { view: "needs-you" });
+  expect(page.items[0]?.blocker?.count).toBe(2);
+  const steps = setupAsks([{ key: "agent", title: "Agent", done: false, action: { kind: "command", command: "login" } }], true);
+  expect(workNeeds({ store, now: T0, project: null, projects: [], access: operator, canAnswer: true, chat: false,
+    closedDoor: () => null, asks: { ...NO_HOME_ASKS, setup: steps } }, page, false).total).toBe(1);
 });
 
 test("scope validity is remembered per connection by the terms' exact text: changed terms are validated again", () => {

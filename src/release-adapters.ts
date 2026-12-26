@@ -19,8 +19,9 @@ import { callLabel, readOnlyCall, retryCall, retryingExec, writeWithRecheck, typ
 // Loaded on first use, like the store: a static import prints Node's SQLite warning before the CLI can quiet it.
 const sqlite = (): typeof import("node:sqlite") => createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
 import type { CheckRun, DeployStop, GateState, HomebrewState, Installed, MainAdapter, MainProtection, PullRequest, ReleaseAdapters } from "./release.js";
-import { PROTECTION_MINIMUM_CHECKS, PROTECTION_REPORT_ONLY_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW } from "./release.js";
-import { bumpVersion, changelogHas, changelogWith, firstParentAfter, releaseBranchFor, type MainPull } from "./release-main.js";
+import { readReleaseFiles } from "./release-files.js";
+import { GateTaskOccupied, needsReleaseFiles, PROTECTION_MINIMUM_CHECKS, PROTECTION_REPORT_ONLY_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW } from "./release.js";
+import { bumpVersion, changelogHas, changelogWith, firstParentAfter, releaseBranchFor, usedReleaseBranch, type MainPull } from "./release-main.js";
 import { recordMainReleaseProof, recordMainReleaseProofFailure } from "./release-main-proof.js";
 import { activeUpdateWork } from "./update-gate.js";
 import { BEFORE_SWAP, deployActionOf, stoppedWhereNothingChanged } from "./deploy-phase.js";
@@ -39,7 +40,7 @@ import { macosCases, skipCoverage, skippedCases, uncoveredWords } from "./fenced
 import { runCheckStamp } from "./store.js";
 import { runtimeVersionAt } from "./toolroll-update.js";
 import { noteCiRunning, releaseCiHoldOf, releaseCiRunningOf } from "./release-ci-hold.js";
-import { autoPublishHeld, holdAutoPublish, liftCiHold, authorizeAutoCheck, giveUpAutoApproval, noteAutoCheckFailed, noteAutoRelease, releaseAutoApproves, sealAutoGreen, type CiObservation } from "./release-auto.js";
+import { autoPublishHeld, holdAutoPublish, liftCiHold, releaseCheckPr, authorizeAutoCheck, giveUpAutoApproval, noteAutoCheckFailed, noteAutoRelease, releaseAutoApproves, sealAutoGreen, type CiObservation } from "./release-auto.js";
 import { proveCarry, type BuildRunner } from "./release-carry.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { deploymentGate } from "./deploy-gate.js";
@@ -271,19 +272,24 @@ export function releaseAdapters(options: AdapterOptions): ReleaseAdapters {
   // The build running this release, never a PATH lookup: until the link step, `toolroll` on PATH is still the previous
   // build, which refuses a database the deployment migrated, so a release resumed after its deploy couldn't read its task.
   const cli = options.cli ?? ownCli();
-  const toolroll = async (...args: string[]): Promise<Json> => {
-    const result = await run(cli[0]!, [...cli.slice(1), ...args, "--json"], { env: cleanEnv(), timeoutMs: 120_000 });
+  const asked = async (by: readonly string[], ...args: string[]): Promise<Json> => {
+    const result = await run(by[0]!, [...by.slice(1), ...args, "--json"], { env: cleanEnv(), timeoutMs: 120_000 });
     try { return object(JSON.parse(result.stdout)); } catch { throw new Error(`toolroll ${args[0]} ${args[1] ?? ""} answered no JSON (exit ${result.code}): ${(result.stderr || result.stdout).trim().slice(0, 300)}`); }
   };
+  const toolroll = (...args: string[]) => asked(cli, ...args);
   const refused = (answer: Json) => `${String(answer["message"] ?? answer["reason"] ?? "refused")}`;
   /** gh for every CI and merge-base read (auto-approve-green.md): found only in the system's own folders, never the
    * caller's PATH (a test hands its own). */
   const ciGh = options.tools?.gh ?? releaseTools("").gh;
-  const observeCi = async (sha: string): Promise<CiObservation> => {
+  const releaseFiles = (repo: string, pr: number, head: string, merge: string | null) =>
+    readReleaseFiles(githubJson(reads, ciGh), repo, pr, head, merge);
+  const observeCi = async (sha: string, pr?: number): Promise<CiObservation> => {
     const observedAt = (options.now ?? (() => new Date()))().toISOString();
     const runs = (await readCheckRuns(reads, ciGh, releaseRepo().slug, sha)).map(one => ({ id: one.id ?? null, name: one.name, status: one.status, conclusion: one.conclusion, app: one.app ?? null, suite: one.suite ?? null, head: one.head ?? null, workflow: one.workflow ?? null, workflowPath: one.workflowPath ?? null,
       ...(one.beforeTests === undefined ? {} : { beforeTests: one.beforeTests }) }));
-    return { head: sha, observedAt, runs, complete: await readSuitesComplete(reads, ciGh, releaseRepo().slug, sha) };
+    const files = pr !== undefined && needsReleaseFiles(runs) ? await releaseFiles(releaseRepo().slug, pr, sha, null) : undefined;
+    return { head: sha, observedAt, runs, complete: await readSuitesComplete(reads, ciGh, releaseRepo().slug, sha),
+      ...(files === undefined ? {} : { releaseFiles: files }) };
   };
   const database = options.database ?? databasePath(process.env, homedir());
   let recorded: ReleaseRepo | null = options.releaseRepo ?? null;
@@ -406,7 +412,7 @@ export function releaseAdapters(options: AdapterOptions): ReleaseAdapters {
   };
 
   const release = storeReleaseAdapter(() => openStore(database), store => store.close(), options.now ?? (() => new Date()), undefined,
-    { observe: sha => observeCi(sha), mergeBase: (base, sha) => readMergeBase(reads, ciGh, releaseRepo().slug, base, sha),
+    { observe: observeCi, mergeBase: (base, sha) => readMergeBase(reads, ciGh, releaseRepo().slug, base, sha),
       upToDateRequired: () => readUpToDateRequired(reads, ciGh, releaseRepo().slug), evidenceRoot: join(dirname(database), "evidence"),
       macosCases: sha => macosCasesOf(run, ciGh, releaseRepo().slug, sha),
       // A successful Actions job authenticates the job, not the candidate-writable JSON it uploads. Until the
@@ -473,15 +479,17 @@ export function releaseAdapters(options: AdapterOptions): ReleaseAdapters {
           return typeof candidate === "string" && /^[0-9a-f]{40}$/.test(candidate) ? candidate : null;
         } catch { return null; }
       },
-      async gate(taskId) {
-        const answer = await toolroll("task", "show", taskId);
+      async gate(taskId, bin) {
+        const by = bin === undefined ? cli : [process.execPath, bin];
+        const answer = await asked(by, "task", "show", taskId);
         if (textOr(object(answer["scope"])["approvedBy"]) === null) return gateStateOf(answer);
-        const people = await toolroll("people", "list");
+        const people = await asked(by, "people", "list");
         if (people["ok"] !== true || !Array.isArray(people["accounts"])) throw new Error(`Cannot verify the release approver: ${refused(people)}`);
         return gateStateOf(answer, people["accounts"]);
       },
       async fileGate(input) {
         const added = await toolroll("task", "add", input.title, "--id", input.taskId, "--repo", input.checkout, "--checks", "full");
+        if (added["ok"] !== true && added["reason"] === "exists") throw new GateTaskOccupied();
         if (added["ok"] !== true) throw new Error(`task add: ${refused(added)}`);
         const scoped = await toolroll("task", "scope", input.taskId, "--candidate", input.candidate, "--goal", input.goal, "--acceptance", input.acceptance,
           ...(input.release === undefined ? [] : ["--release", `${input.release.version}:${input.release.pr}:${input.release.branch}`, ...(input.release.noCarry ? ["--no-carry"] : []),
@@ -596,6 +604,7 @@ export function releaseAdapters(options: AdapterOptions): ReleaseAdapters {
       },
       // Every attempt (filter=all), with its app, check suite and commit: the release judges each job by its latest attempt.
       async checks(repo, sha, options) { return readCheckRuns(reads, ciGh, repo, sha, options); },
+      releaseFiles,
       async complete(repo, sha) { return readSuitesComplete(reads, ciGh, repo, sha); },
       async mainHead(repo) { return readMainHead(reads, ciGh, repo); },
       async contains(repo, sha, ancestor) { return readContains(reads, ciGh, repo, sha, ancestor); },
@@ -899,6 +908,16 @@ export function storeReleaseAdapter(open: () => Store, done: (store: Store) => v
     // A release from main's proof, kept by the plane for its deploy gates (release-main-proof.ts).
     async proved(input) { withStore(store => { recordMainReleaseProof(store, { ...input, now: now() }); }); },
     async proofFailed(input) { withStore(store => { recordMainReleaseProofFailure(store, { ...input, now: now() }); }); },
+    async settling(taskId, digest, shownRun) {
+      // Choose the newest attempt first. An older unsettled pass must never hide a failure or a settled check.
+      const row = withStore(store => store.handle.prepare(`SELECT a.settled_at, c.status FROM task_ref t
+        JOIN run r ON r.task_ref = t.id JOIN release_check_attempt a ON a.run = r.id
+        LEFT JOIN run_check c ON c.run = r.id
+        WHERE t.backend = 'built-in' AND t.external_id = ? AND r.role = 'builder'
+          AND r.scope_digest = ? AND r.id >= ? AND r.finished_at IS NOT NULL
+          AND r.outcome IN ('built', 'no-change') ORDER BY r.id DESC LIMIT 1`).get(taskId, digest, shownRun ?? 0));
+      return row?.["settled_at"] === null && (row["status"] === null || row["status"] === "passed");
+    },
     // After a failed release check, and before a pass is taken: the plane's own classification (check-failure.ts).
     ...(auto === undefined ? {} : {
       async recheck(taskId: string) {
@@ -987,6 +1006,8 @@ export function storeReleaseAdapter(open: () => Store, done: (store: Store) => v
 /** The plane's automatic release approval through a store (release-auto.ts): what `toolroll release` asks. It hands the
  * plane ids only; the plane reads CI itself (`observe`) right before it seals. */
 function autoReleaseAdapter(withStore: <T>(body: (store: Store) => T) => T, now: () => Date, auto: AutoObservers): NonNullable<NonNullable<ReleaseAdapters["release"]>["auto"]> {
+  const observe = (taskId: string, candidate: string) =>
+    auto.observe(candidate, withStore(store => releaseCheckPr(store, taskId, candidate)));
   const reportProblem = () => auto.reportsProtected === true ? null
     : "CI test reports aren't protected from candidate writes, so a person must approve this release";
   return {
@@ -1019,7 +1040,7 @@ function autoReleaseAdapter(withStore: <T>(body: (store: Store) => T) => T, now:
       let ci: CiObservation | null = null, problem = "";
       // A short network failure is asked again a few times; GitHub not answering is never a pass.
       for (let attempt = 0; attempt < 3 && ci === null; attempt++) {
-        try { ci = await auto.observe(input.candidate); } catch (error) { problem = String((error as Error)?.message ?? error).slice(0, 200); }
+        try { ci = await observe(input.taskId, input.candidate); } catch (error) { problem = String((error as Error)?.message ?? error).slice(0, 200); }
       }
       if (ci === null) {
         const why = `GitHub CI on ${input.candidate.slice(0, 7)} couldn't be read (${problem})`;
@@ -1039,7 +1060,7 @@ function autoReleaseAdapter(withStore: <T>(body: (store: Store) => T) => T, now:
       // The plane reads CI itself; a short network failure is asked again a few times, and unreadable is never a pass.
       let ci: CiObservation | null = null, problem = "";
       for (let attempt = 0; attempt < 3 && ci === null; attempt++) {
-        try { ci = await auto.observe(candidate); } catch (error) { problem = String((error as Error)?.message ?? error).slice(0, 200); }
+        try { ci = await observe(taskId, candidate); } catch (error) { problem = String((error as Error)?.message ?? error).slice(0, 200); }
       }
       if (ci === null) return { ok: false as const, why: `GitHub CI on ${candidate.slice(0, 7)} couldn't be read (${problem})` };
       const observed = ci;
@@ -1057,7 +1078,7 @@ export type AutoObservers = {
   /** The plane's executor policy, never a report field or project setting. Unknown refuses. Production currently
    * cannot establish this; synthetic observers may supply protected execution to exercise the remaining gates. */
   reportsProtected?: boolean;
-  observe: (sha: string) => Promise<CiObservation>;
+  observe: (sha: string, pr?: number) => Promise<CiObservation>;
   /** GitHub's merge base of `sha` with the branch `base` of the recorded repository. */
   mergeBase: (base: string, sha: string) => Promise<string>;
   /** Whether main's protection holds for the account that merges (readMainProtection); null when unreadable. */
@@ -1427,14 +1448,17 @@ export function mainReads(run: Exec, gh: string, proof: () => Promise<ProofModul
       const branch = releaseBranchFor(version), owner = repo.split("/")[0]!;
       const rows = await api(`repos/${repo}/pulls?state=all&head=${encodeURIComponent(`${owner}:${branch}`)}&per_page=100`);
       if (!Array.isArray(rows)) throw new Error("GitHub's pull requests couldn't be read");
-      // Only this repository's own branch into main; a fork's pull request of the same name never counts.
-      const own = rows.map(object).filter(pr => object(pr["base"])["ref"] === "main" && object(object(pr["base"])["repo"])["full_name"] === repo
-        && object(pr["head"])["ref"] === branch && object(object(pr["head"])["repo"])["full_name"] === repo && Number.isSafeInteger(pr["number"]));
-      const merged = own.filter(pr => typeof pr["merged_at"] === "string" && typeof pr["merge_commit_sha"] === "string" && /^[0-9a-f]{40}$/.test(pr["merge_commit_sha"] as string))
-        .sort((a, b) => Date.parse(String(b["merged_at"])) - Date.parse(String(a["merged_at"])));
-      if (merged[0] !== undefined) return { kind: "merged", pr: Number(merged[0]["number"]), sha: String(merged[0]["merge_commit_sha"]) };
-      const open = own.find(pr => pr["state"] === "open");
-      return open === undefined ? { kind: "none" } : { kind: "open", pr: Number(open["number"]), head: String(object(open["head"])["sha"]) };
+      // GitHub can drop the workflow's PR binding after merge. Publication then needs exactly one PR
+      // ever from this branch, including closed PRs and those targeting a different base.
+      const own = rows.map(object).filter(pr => object(pr["head"])["ref"] === branch && object(object(pr["head"])["repo"])["full_name"] === repo);
+      if (rows.length >= 100 || own.length > 1) return { kind: "used" };
+      const pr = own[0];
+      if (pr === undefined) return { kind: "none" };
+      if (object(pr["base"])["ref"] !== "main" || object(object(pr["base"])["repo"])["full_name"] !== repo || !Number.isSafeInteger(pr["number"])) return { kind: "used" };
+      if (typeof pr["merged_at"] === "string" && typeof pr["merge_commit_sha"] === "string" && /^[0-9a-f]{40}$/.test(pr["merge_commit_sha"])) {
+        return { kind: "merged", pr: Number(pr["number"]), sha: pr["merge_commit_sha"] };
+      }
+      return pr["state"] === "open" ? { kind: "open", pr: Number(pr["number"]), head: String(object(pr["head"])["sha"]) } : { kind: "used" };
     },
     async prove(repo, sha) {
       const proven = await (await proof()).proveRelease({ repo, sha, required: { ...REQUIRED_PR_CHECKS_WORKFLOW } }, api);
@@ -1483,6 +1507,7 @@ export async function prepareRelease(run: Exec, gh: string, input: { repo: strin
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || !/^\d+\.\d+\.\d+$/.test(version)) return { ok: false, why: "not a repository and version this prepares" };
   const api = githubJson(run, gh);
   const branch = releaseBranchFor(version);
+  if ((await mainReads(run, gh).pull(repo, version)).kind !== "none") return { ok: false, why: usedReleaseBranch(version) };
   const exists = await run(gh, ["api", "--hostname", "github.com", "--method", "GET", `repos/${repo}/git/ref/heads/${branch}`], { cwd: "/", env: ciEnv() });
   if (exists.code === 0) return { ok: false, why: `${branch} already exists on GitHub; open its pull request or delete the branch first` };
   const head = await readMainHead(run, gh, repo);

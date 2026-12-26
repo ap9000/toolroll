@@ -1,10 +1,6 @@
 /**
- * Answering a question on the page it is asked on, run by the app (docs/plans/task-page-in-app.md §4). It is the
- * app's version of `decisionAnswerScript` (server/render-tasks.ts), kept the same by one test table that runs against
- * both: the same POST to the form's own action with the same body, the same landed-page check, the same card-local
- * receipt. Two differences, both because the app changes pages without a document load: every listener ends with
- * `signal`, and an answer that lands after the page was replaced touches nothing and loads nothing. (Stopping never
- * undoes an answer the server already took: the POST is not aborted.)
+ * Answer a question in place. Replacing the page ends the listener and discards any late response.
+ * The POST itself continues because the server may already have taken the answer.
  */
 import { loadDocument } from "../navigate.js";
 
@@ -17,26 +13,31 @@ export function answerWork(signal: AbortSignal, deps: AnswerDeps = { fetch: (inp
     if (!form || !form.classList || !form.classList.contains("decide-inline")) return;
     event.preventDefault();
     const card = form.closest("[data-decision-id]");
+    const task = card?.closest<HTMLElement>("[data-task-page]");
+    const taskId = task?.dataset.taskPage;
     // The action attribute, not form.action: a field named "action" would shadow that property (DOM clobbering).
     const to = new URL(HTMLFormElement.prototype.getAttribute.call(form, "action") || "", window.location.href).href;
     const page = to.replace(/\/answer$/, "");
-    const leave = (): void => { if (!signal.aborted) deps.load(page); };
+    const current = (): boolean => !signal.aborted && (!task || (task.isConnected && task.dataset.taskPage === taskId));
+    const leave = (): void => { if (current()) deps.load(page); };
     // `new FormData(form)` fires `formdata`, so the shell's key fill adds this tab's key as on any form.
     // The pressed answer's own name and value go with the form, as the browser itself would send them.
     const pressed = (event as SubmitEvent).submitter;
+    const told = pressed?.getAttribute("data-answer") ?? null;
     const body = new URLSearchParams(new FormData(form, pressed) as unknown as Record<string, string>).toString();
     deps.fetch(to, { method: "POST", credentials: "same-origin", headers: { "content-type": "application/x-www-form-urlencoded" }, body })
       .then(response => response.text().then(text => ({ response, text })))
       .then(({ response, text }) => {
-        if (signal.aborted) return;
+        if (!current()) return;
         let landed = "";
         try { landed = new URL(response.url).pathname; } catch { /* no address: not the decision's page */ }
         if (!response.ok || landed !== new URL(page, window.location.href).pathname) { leave(); return; }
-        const receipt = new DOMParser().parseFromString(text, "text/html").querySelector(".answered");
         if (!card) { leave(); return; }
-        const told = pressed?.getAttribute("data-answer") ?? null;
-        // The card says so itself when it can; a card that doesn't listen is replaced or removed.
-        if (told !== null && !card.dispatchEvent(new CustomEvent("decision-answered", { detail: told, bubbles: true, cancelable: true }))) return;
+        // A live read may have removed the card. Bubble once from the card or its original task.
+        const target = card.isConnected && card.closest("[data-task-page]") === task ? card : task;
+        if (told !== null && target && !target.dispatchEvent(new CustomEvent("decision-answered", { detail: told, bubbles: true, cancelable: true }))) return;
+        if (target !== card) return;
+        const receipt = new DOMParser().parseFromString(text, "text/html").querySelector(".answered");
         if (receipt) card.replaceChildren(document.importNode(receipt, true)); else card.remove();
       }, leave);
   }, { signal });

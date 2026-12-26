@@ -922,6 +922,7 @@ test("c4-adopt: detached run host survives update, is adopted by pid/identity/di
     } finally { d.close(); }
 
     // Spawn a REAL detached run host that waits for a release sentinel file, prints output, and exits 0.
+    // The host's 30 s limit must outlast the agent's 20 s wait for the update.
     const sentinel = join(f.root, "release-agent.flag");
     const agentCode = `const fs = require("fs");
 process.stdout.write("before-restart\\n");
@@ -947,7 +948,7 @@ const wait = setInterval(() => {
       env: { PATH: process.env["PATH"] ?? "" },
       secretEnv: [],
       owner: "builder",
-      timeoutMs: 15_000,
+      timeoutMs: 30_000,
     }, {
       probe,
     });
@@ -993,13 +994,14 @@ const wait = setInterval(() => {
       rebindAdoptedRunClaim(store, runId, "new-worker", "inc-2", new Date("2026-09-29T20:01:00.000Z"));
       expect(store.raw().prepare("SELECT runner FROM claim WHERE lease_id='lease-adopt'").get()!["runner"]).toBe("new-worker");
       writeFileSync(sentinel, "go");
-      const tailed = await superviseRunHost(f.stateDir, inspected.record, { databaseFile: f.databaseFile, deadlineMs: 12_000 });
+      // The update is complete and the agent is released. Allow 20 s to observe its exit.
+      const tailed = await superviseRunHost(f.stateDir, inspected.record, { databaseFile: f.databaseFile, deadlineMs: 20_000 });
       expect(tailed.kind).toBe("exited");
       if (tailed.kind !== "exited") throw new Error("expected exited");
       expect(tailed.exit.code).toBe(0);
       expect(tailed.exit.stdout).toContain("before-restart");
       expect(tailed.exit.stdout).toContain("after-restart");
-      expect(await waitForHostExit(inspected.record, probe, 5_000)).toBe(true);
+      expect(await waitForHostExit(inspected.record, probe, 10_000)).toBe(true);
       removeRunHostRecord(f.stateDir, runId);
       expect(readRunHostRecord(f.stateDir, runId)).toBeNull();
       expect(store.raw().prepare("SELECT strikes FROM task_ref WHERE id=?").get(ref1)!["strikes"]).toBe(0);

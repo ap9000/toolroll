@@ -267,7 +267,7 @@ export const COMMAND_INVENTORY: Readonly<Record<keyof typeof COMMAND_TITLES, Ent
   "help.keys": device("src/browser/shortcuts.ts#helpOverlay", "read", "Only shortcuts available in the current context.",
     open("/keys"), { "web-local": client("src/browser/shortcuts.ts"), "mac-local": browser, "tui-local": browser }),
   "help.commands": planned("Commands C7, all commands", "/commands"),
-  "help.whats-new": route("settings.updates", "Browser operator with release notes available.", adapters(open("/whatsnew"))),
+  "help.whats-new": route("settings.whats-new", "Any signed-in account.", adapters(open("/whatsnew"))),
   "help.feedback": planned("Commands, report a problem", "/feedback"),
 };
 

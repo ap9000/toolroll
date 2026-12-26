@@ -147,6 +147,14 @@ describe("the ACP conversation fails closed", () => {
       conversation.receive(bad);
       expect(conversation.failure()).toMatchObject({ kind: "protocol" });
       expect(acpParse(conversation.retained()).protocolError).not.toBeNull();
+      const live = ready();
+      live.conversation.receive(answer(live.prompt.id, { stopReason: "end_turn" }));
+      live.conversation.receive(bad);
+      expect(live.conversation.failure()).toMatchObject({ kind: "protocol" });
+      const exited = ready();
+      exited.conversation.receive(answer(exited.prompt.id, { stopReason: "end_turn" }));
+      exited.conversation.receive(bad, true);
+      expect(acpParse(exited.conversation.retained())).toMatchObject({ promptConsumed: true, protocolError: null });
     }
   });
 
@@ -165,6 +173,18 @@ describe("the ACP conversation fails closed", () => {
     twice.conversation.receive(answer(twice.prompt.id, { stopReason: "end_turn" }));
     expect(acpParse(twice.conversation.retained())).toMatchObject({ promptConsumed: false });
     expect(twice.conversation.failure()).toMatchObject({ kind: "protocol" });
+
+    for (const exited of [false, true]) {
+      const { conversation, prompt } = ready();
+      conversation.receive(answer(prompt.id, { stopReason: "end_turn" }));
+      conversation.receive(answer(prompt.id, { stopReason: "refusal" }), exited);
+      expect(conversation.failure()).toMatchObject({ kind: "protocol" });
+      const live = ready();
+      live.conversation.receive(answer(live.prompt.id, { stopReason: "end_turn" }));
+      const [close] = sent(live.conversation.close());
+      live.conversation.receive(answer(close!.id, "bad"), exited);
+      expect(live.conversation.failure()).toMatchObject({ kind: "protocol" });
+    }
 
     for (const error of [{ code: 1, message: "x" }, null, { code: "1", message: "x" }]) {
       const both = ready();

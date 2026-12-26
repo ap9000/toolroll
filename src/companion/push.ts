@@ -10,7 +10,8 @@
  *   APNs responds with `410 Unregistered` / `400 BadDeviceToken`.
  */
 
-import { previewLine } from "../activity-line.js";
+import type { WorkIndexPage } from "../work-index.js";
+import { phaseOf, previewLine } from "../activity-line.js";
 import { runActivityOf } from "../task-activity.js";
 import type { Notification, Store } from "../store.js";
 import { checkProgressState, isLifecycleNotification, readNotification } from "../notification-rows.js";
@@ -366,6 +367,7 @@ export class ApnsPushCoordinator {
   private readonly deliveredAlerts = new Map<number, Map<string, { sandbox: boolean }>>();
   /** notificationId -> Set<holdKey> currently waiting in PresenceHold. */
   private readonly heldByNotification = new Map<number, Set<string>>();
+  private readonly activities = new Map<string, { state: string; at: number }>();
   private prunedCounter = 0;
   private lastPassFailed = 0;
 
@@ -647,10 +649,50 @@ export class ApnsPushCoordinator {
     return report;
   }
 
+  /** The console supplies Work as this phone's account, including its project limits.
+   * The titles preference lives on the phone. Send only counts, a task link and fixed status words. */
+  async syncLiveActivities(read: (name: string) => { page: WorkIndexPage; other: number } | null): Promise<void> {
+    if (this.store.isDemo()) return;
+    const tokens = listActivePushTokens(this.store, { kind: "liveactivity" });
+    for (const key of this.activities.keys()) {
+      if (!tokens.some(t => t.tokenHex === key)) this.activities.delete(key);
+    }
+    for (const token of tokens) {
+      const { accountName, tokenHex } = token;
+      const work = read(accountName);
+      if (!work) return;
+      const { page, other } = work;
+      const needsCount = page.totals["needs-you"] + other;
+      const runningCount = page.totals.running;
+      const top = page.items[0];
+      const topNeedsYou = top?.status.views.includes("needs-you") ?? false;
+      const run = top?.liveRunId == null ? null : this.store.getRun(top.liveRunId);
+      const active = needsCount > 0 || runningCount > 0;
+      const state = {
+        needsCount, runningCount, runningMore: false, topNeedsYou,
+        topTaskId: topNeedsYou || run ? top?.rootId ?? null : null,
+        topStatus: topNeedsYou ? "Needs you" : run ? phaseOf(run.phase)?.live ?? "Running" : null,
+        workspaceLabel: "Your Mac", topTitle: null,
+      };
+      const now = this.clock();
+      const fingerprint = JSON.stringify(state);
+      const last = this.activities.get(tokenHex);
+      // Refresh long phases before the phone's 15-minute stale mark. Retry failures on the next pass.
+      if (last?.state === fingerprint && now - last.at < 10 * 60_000) continue;
+      const result = await this.pushLiveActivityUpdate({ ...state, updatedAt: new Date(now) }, {
+        approver: accountName, target: token,
+        ...(active ? { staleDateSec: now / 1000 + 900 } : { event: "end", dismissalDateSec: now / 1000 }),
+      });
+      if (!result.sent) continue;
+      if (active) this.activities.set(tokenHex, { state: fingerprint, at: now });
+      else deleteCompanionPushToken(this.store.handle, token);
+    }
+  }
+
   /** Push a remote Live Activity update (or end event) to every active registered Live Activity token. */
   async pushLiveActivityUpdate(
     contentState: ApnsLiveActivityContentState,
-    opts: { event?: "update" | "end"; staleDateSec?: number; dismissalDateSec?: number; approver?: string | null } = {},
+    opts: { event?: "update" | "end"; staleDateSec?: number; dismissalDateSec?: number; approver?: string | null; target?: CompanionPushTokenRow } = {},
   ): Promise<{ sent: number; pruned: number; failed: number; results: ApnsDeliveryResult[] }> {
     const tokens = listActivePushTokens(this.store, {
       kind: "liveactivity",
@@ -662,6 +704,9 @@ export class ApnsPushCoordinator {
     const results: ApnsDeliveryResult[] = [];
 
     for (const token of tokens) {
+      // Re-prove this exact registration after any earlier asynchronous send.
+      const target = opts.target;
+      if (target && (target.deviceId !== token.deviceId || target.activityId !== token.activityId || target.tokenHex !== token.tokenHex)) continue;
       const res = await this.sender.sendLiveActivity(
         token.tokenHex,
         {

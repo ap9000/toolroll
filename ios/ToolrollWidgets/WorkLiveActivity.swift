@@ -4,7 +4,7 @@ import ToolrollCompanionCore
 import WidgetKit
 
 /// Running work and what needs you, on the Lock Screen and in the Dynamic Island. A tap opens the task (what needs you
-/// first); nothing is decided from here. Updated by the app while it runs; marked stale after 15 minutes without one.
+/// first); nothing is decided from here. The app or the paired Mac updates it. After 15 minutes without an update it shows as stale.
 struct WorkLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: ToolrollWorkAttributes.self) { context in

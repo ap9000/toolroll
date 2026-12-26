@@ -225,7 +225,11 @@ pub(crate) fn facts_line(app: &App, steps: &StepCards, w: usize) -> Option<Line<
         clean(&format!(
             "{} {}",
             toolroll_api::agent_display_name(&agent.provider),
-            agent.model.as_deref().unwrap_or("")
+            agent
+                .model_change
+                .as_deref()
+                .or(agent.model.as_deref())
+                .unwrap_or("")
         ))
         .trim()
         .to_string()
@@ -318,7 +322,7 @@ pub(super) fn step_label(card: &StepCard) -> String {
     }
 }
 
-/// A step's outcome in a word, in its theme role (DESIGN.md: blue running, green passed, red failed, ink needs you).
+/// A step's outcome in words and its status colour.
 pub(super) fn outcome_of(card: &StepCard) -> (&'static str, Style) {
     match card.mark.as_str() {
         "done" => ("done", passed()),
@@ -420,6 +424,11 @@ pub(super) fn layout_steps(
     };
     let mut lines = vec![];
     let waiting_approval = app.approval_waiting();
+    if let Some(line) = &steps.file_overlap {
+        for piece in wrap(&clean(line), w) {
+            lines.push(Line::from(Span::styled(piece, dim())));
+        }
+    }
     let why = failure_lines(app, room);
     let stopped = plan_stopped_lines(app, room);
     if !why.is_empty() {
@@ -436,15 +445,14 @@ pub(super) fn layout_steps(
         !(waiting_approval && h.eq_ignore_ascii_case("Needs you")
             || steps.live_run.is_some() && h.eq_ignore_ascii_case("Building"))
     }) {
+        let needs = headline.eq_ignore_ascii_case(crate::theme::status::NEEDS_YOU.word);
+        let style = if needs { needs_you() } else { ink() };
         for l in wrap(&clean(headline), w) {
-            lines.push(Line::from(Span::styled(l, ink())));
+            lines.push(Line::from(Span::styled(l, style)));
         }
         // "Needs you" on a task with no plan asked for yet: nothing else on the screen says what to do, so say it
         // (every other step that needs you explains itself in its own card).
-        if headline.eq_ignore_ascii_case("Needs you")
-            && app.live_run().is_none()
-            && app.plan_pins().is_some()
-        {
+        if needs && app.live_run().is_none() && app.plan_pins().is_some() {
             let key = app
                 .prefs
                 .settings
@@ -465,6 +473,18 @@ pub(super) fn layout_steps(
         }
         lines.push(Line::raw(""));
     }
+    let selected_result = app.result.as_ref().filter(|r| {
+        r.task == steps.task.root
+            && r.run
+                == steps.review.as_ref().map(|r| r.run).or_else(|| {
+                    steps
+                        .cards
+                        .iter()
+                        .flatten()
+                        .find(|c| c.key == "build")
+                        .and_then(|c| c.runs.iter().copied().max())
+                })
+    });
     let cards = chain_cards(steps);
     if cards.is_empty() {
         lines.push(Line::from(Span::styled(
@@ -552,11 +572,7 @@ pub(super) fn layout_steps(
             right.push(Span::styled(indicator, dim()));
         }
         let right_w: usize = right.iter().map(|s| width(&s.content)).sum();
-        let name_style = if card.needs_you {
-            ink().add_modifier(Modifier::BOLD)
-        } else {
-            ink()
-        };
+        let name_style = if card.needs_you { needs_you() } else { ink() };
         let name = fit(&step_label(card), w.saturating_sub(right_w + 4).max(4));
         let gap = if room.whole() {
             2
@@ -580,7 +596,14 @@ pub(super) fn layout_steps(
         if let Some(button) = second_line {
             c.push(button);
         }
-        let sentence = if waiting_approval && card.key == "plan" {
+        let proof = selected_result.filter(|r| card.key == "checks" && r.proof.is_some());
+        let sentence = if proof.is_some() && card.mark == "done" {
+            if expanded {
+                ""
+            } else {
+                "Checks and screenshots"
+            }
+        } else if waiting_approval && card.key == "plan" {
             card.sentence
                 .strip_suffix(" · shown below")
                 .unwrap_or(&card.sentence)
@@ -609,6 +632,31 @@ pub(super) fn layout_steps(
             }
         }
         if expanded {
+            if let Some(result) = proof {
+                let mut detail = |text: String| {
+                    for line in wrap(&clean(&text), w.saturating_sub(2)) {
+                        c.push(Line::raw(format!("  {line}")));
+                    }
+                };
+                if let Some(head) = &result.revision {
+                    detail(format!(
+                        "Version {}",
+                        head.chars().take(8).collect::<String>()
+                    ));
+                }
+                for row in result.proof.iter().flatten() {
+                    detail(format!("{} — {}", row.label, row.result));
+                }
+                for shot in &result.screenshots {
+                    detail(shot.caption.clone());
+                }
+                if let Some(count) = result.unavailable_screens {
+                    detail(format!("Screenshots unavailable ({count})"));
+                } else if result.screenshots.is_empty() {
+                    detail("No screenshots saved".into());
+                }
+                detail("Press w to open the task, then Activity for the files.".into());
+            }
             if card.key == "plan" && waiting_approval {
                 if let Some(terms) = cards
                     .iter()
@@ -664,7 +712,11 @@ pub(super) fn layout_steps(
                 clean(&format!(
                     "{} {}",
                     toolroll_api::agent_display_name(&agent.provider),
-                    agent.model.as_deref().unwrap_or("")
+                    agent
+                        .model_change
+                        .as_deref()
+                        .or(agent.model.as_deref())
+                        .unwrap_or("")
                 ))
                 .trim()
                 .to_string(),
@@ -688,10 +740,21 @@ pub(super) fn layout_steps(
             });
         }
         if !facts.is_empty() && !compact_done {
-            c.push(fit_line(
-                Line::from(Span::styled(format!("  {}", facts.join(" · ")), dim())),
-                w,
-            ));
+            let text = facts.join(" · ");
+            if card
+                .agent
+                .as_ref()
+                .is_some_and(|a| a.model_change.is_some())
+            {
+                for line in wrap(&text, w.saturating_sub(2)) {
+                    c.push(Line::from(Span::styled(format!("  {line}"), dim())));
+                }
+            } else {
+                c.push(fit_line(
+                    Line::from(Span::styled(format!("  {text}"), dim())),
+                    w,
+                ));
+            }
         }
         // The result waiting for you: what Accept and Send back act on, said on the Ready card.
         let mut ready_actions: Option<ReadyActions> = None;
@@ -796,23 +859,15 @@ pub(super) fn layout_steps(
         }
         ranges.push((start..lines.len() - usize::from(fills), link));
     }
-    if let Some(result) = app.result.as_ref().filter(|r| {
-        r.task == steps.task.root
-            && r.run
-                == steps.review.as_ref().map(|r| r.run).or_else(|| {
-                    steps
-                        .cards
-                        .iter()
-                        .flatten()
-                        .find(|c| c.key == "build")
-                        .and_then(|c| c.runs.iter().copied().max())
-                })
-    }) {
+    if let Some(result) = selected_result {
         if let Some(report) = &result.report {
             match report {
                 toolroll_api::TaskResultReport::Ok { title, summary, .. } => {
                     lines.push(Line::from(Span::styled(clean(title), ink())));
                     lines.extend(wrap(&clean(summary), w).into_iter().map(Line::raw));
+                    if let Some(count) = result.unavailable_screens {
+                        lines.push(Line::raw(format!("Screenshots unavailable ({count})")));
+                    }
                 }
                 toolroll_api::TaskResultReport::Problem { problem, .. } => {
                     lines.extend(wrap(&clean(problem), w).into_iter().map(Line::raw))
@@ -839,7 +894,7 @@ pub(super) fn layout_steps(
                 }
             }
         }
-        if !result.screenshots.is_empty() {
+        if result.proof.is_none() && !result.screenshots.is_empty() {
             lines.push(Line::raw(
                 "Screenshots saved · press w to view in the browser.",
             ));

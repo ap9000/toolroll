@@ -79,7 +79,15 @@ struct DiffFileView: View {
 
     @State private var preview: DiffReview?
 
-    init(appState: CompanionAppState, direct: ResultDiffFileBody) {
+    var addToThread: ((String, String) -> Bool)?
+    var reviewMessage: (() -> Void)?
+    @State private var addedToMessage = false
+    @State private var addFailed = false
+
+    init(appState: CompanionAppState, direct: ResultDiffFileBody,
+         addToThread: ((String, String) -> Bool)?, reviewMessage: @escaping () -> Void) {
+        self.addToThread = addToThread
+        self.reviewMessage = reviewMessage
         self.appState = appState
         let lines = direct.hunks.flatMap(\.lines)
         _route = State(initialValue: DiffRoute(task: "", run: 0, file: direct.file, path: direct.path,
@@ -101,6 +109,7 @@ struct DiffFileView: View {
 
     /// Comments go back only on the task's current sealed result, to a Mac that takes them.
     private var canComment: Bool {
+        if preview != nil { return addToThread != nil }
         guard !route.isLiveRun, let list, list.current == true, list.source != nil else { return false }
         return appState.macFeatures?.contains(WorkFeature.flag) == true
     }
@@ -167,7 +176,14 @@ struct DiffFileView: View {
             if let target = commenting {
                 LineCommentComposer(target: target, initial: review.draft(for: target.key)?.note ?? "",
                                     cancel: { commenting = nil }) { note in
-                    review.setComment(note, for: target.key, quote: target.quote)
+                    if preview != nil {
+                        let quote = DiffReviewEngine.messageQuote(path: target.key.path, start: target.key.line,
+                                                                  old: target.key.side == "old", lines: [target.quote])
+                        guard addToThread?(quote, note) == true else { addFailed = true; return }
+                        addedToMessage = true
+                    } else {
+                        review.setComment(note, for: target.key, quote: target.quote)
+                    }
                     commenting = nil
                 }
                 .id(target.key)
@@ -176,6 +192,10 @@ struct DiffFileView: View {
                                  cancel: { sendBackSource = nil }) { await send(source: source) }
             } else if preview == nil {
                 bottomBar
+            } else if addedToMessage, let reviewMessage {
+                Button("Review message", action: reviewMessage).frame(minHeight: 44)
+            } else if canComment {
+                Text("Tap a line to comment.").font(.footnote).foregroundStyle(.secondary).padding(12)
             }
         }
         .task(id: "\(appState.refreshTick)#\(route.task)#\(route.run)#\(route.file)#\(route.isLiveRun)") {
@@ -195,6 +215,9 @@ struct DiffFileView: View {
                            comments: Dictionary(grouping: review.drafts, by: \.key.path).mapValues(\.count)) { entry in
                 if let next = siblings.first(where: { $0.file == entry.file }) { route = next }
             }
+        }
+        .alert("Reopen this chat to add the comment.", isPresented: $addFailed) {
+            Button("OK", role: .cancel) {}
         }
         .sensoryFeedback(.success, trigger: sent)
         .userActivity(TaskDetailView.handoffActivity, isActive: handoffURL != nil) { activity in
@@ -500,9 +523,14 @@ struct DiffFileView: View {
         .background(Rectangle().fill(background(line.kind)))
         .contentShape(Rectangle())
         .contextMenu {
-            if let n = line.newLine ?? line.oldLine {
+            if preview == nil || canComment, let n = line.newLine ?? line.oldLine {
                 Button("Quote in message") {
                     let quote = DiffReviewEngine.messageQuote(path: route.path, start: n, old: line.newLine == nil, lines: [line.text])
+                    if preview != nil {
+                        guard addToThread?(quote, "") == true else { addFailed = true; return }
+                        addedToMessage = true
+                        return
+                    }
                     let chat = appState.leadChat
                     chat.open(.task(route.task))
                     chat.draft += (chat.draft.isEmpty ? "" : "\n\n") + quote

@@ -15,6 +15,8 @@ import { openStore, type Store } from "./store.js";
 import { NOW, paginate, SET, worldDeps, type WorldSpec } from "../test/eval-worlds.js";
 
 const REPO_ROOT = realpathSync(join(EVALS_ROOT, ".."));
+// Every setup command starts a fresh CLI inside the same one-minute case budget.
+const WORLD_ENTRY = pathToFileURL(join(REPO_ROOT, "dist/eval-world.js")).href;
 let dir: string;
 let store: Store;
 let password: string;
@@ -37,7 +39,7 @@ const attempt = async (spec: WorldSpec, script: string, one: EvalCase, over: Par
 };
 
 describe("the package", () => {
-  test("the package ships evals/ (manifest and every case file)", () => {
+  test("the package ships evals/ (manifest and every case file)", async () => {
     const packed = JSON.parse(execFileSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], { cwd: REPO_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 })) as { files: { path: string }[] }[];
     const files = new Set(packed[0]!.files.map(one => one.path));
     expect(files.has("evals/manifest.json")).toBe(true);
@@ -46,6 +48,11 @@ describe("the package", () => {
     }
     // The provider-gate logic the runner needs ships in dist; the script stays out.
     expect(files.has("scripts/provider-gate.mjs")).toBe(false);
+    // Exercise the packaged worker and CLI, without charging each invocation for loading TypeScript.
+    const { evalCliEntry } = await import(WORLD_ENTRY);
+    expect(evalCliEntry().args).toEqual([join(REPO_ROOT, "dist/bin.js")]);
+    expect(files.has("dist/eval-world.js")).toBe(true);
+    expect(files.has("dist/bin.js")).toBe(true);
   }, 60_000);
 });
 
@@ -79,8 +86,8 @@ describe("a world's whole process tree", () => {
     const one = paginate({ pin: { provider: "claude", model: "claude-scripted" }, timeoutMinutes: 1 });
     const ran = await attempt({}, "", one, { keepWorlds: true, command: input => ({
       file: process.execPath,
-      args: ["--import", import.meta.resolve("tsx"), "--input-type=module", "-e",
-        `import { runEvalWorld } from ${JSON.stringify(pathToFileURL(join(REPO_ROOT, "src/eval-world.ts")).href)};
+      args: ["--input-type=module", "-e",
+        `import { runEvalWorld } from ${JSON.stringify(WORLD_ENTRY)};
          console.log(JSON.stringify(await runEvalWorld(${JSON.stringify(one)}, ${JSON.stringify({ worldDir: input.worldDir, databaseFile: input.databaseFile, deny: [], timeoutMs: 55_000 })})));`],
       env: { ...process.env, PATH: `${scripted.bin}:${process.env["PATH"]}` } as Record<string, string>,
     }) });

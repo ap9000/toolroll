@@ -10,6 +10,7 @@ import { register } from "./runner.js";
 import { MARKER, WorktreePool, worktreePath, type Runner } from "./worktree.js";
 import { HANDOFF_PREFIX, MAILBOX_SUFFIX } from "./evidence.js";
 import { run } from "./exec.js";
+import { repoSeed } from "../test/repo-seed.js";
 import { fakePid } from "../test/fake-pid.js";
 import { bareLegacy } from "../test/route-fixture.js";
 
@@ -382,20 +383,22 @@ describe("the pool, against real git", () => {
   let repo: string;
   let store: Store;
 
-  beforeEach(async () => {
-    base = await mkdtemp(join(tmpdir(), "standing-orders-pool-"));
-    repo = join(base, "repo");
-    await mkdir(repo, { recursive: true });
-    store = openStore(":memory:");
-    register(store, { name: "builder-1", host: "test", now: T0 });
-
+  const copyRepo = repoSeed(async repo => {
     const git = (args: string[]) => run("git", args, { cwd: repo });
     await git(["init", "-q", "-b", "main"]);
     await git(["config", "user.email", "test@example.com"]);
     await git(["config", "user.name", "Test"]);
     await writeFile(join(repo, "README.md"), "hello\n");
     await git(["add", "."]);
-    await git(["commit", "-qm", "first"]);
+    await git(["-c", "maintenance.auto=false", "commit", "-qm", "first"]);
+  });
+
+  beforeEach(async () => {
+    base = await mkdtemp(join(tmpdir(), "standing-orders-pool-"));
+    repo = join(base, "repo");
+    copyRepo(repo);
+    store = openStore(":memory:");
+    register(store, { name: "builder-1", host: "test", now: T0 });
   });
 
   afterEach(async () => {
@@ -919,11 +922,15 @@ describe("the pool, against real git", () => {
     expect(await pool.lease({ repo, branch, reuseBranch: true, runner: "builder-1", now: later(1_000) })).toMatchObject({ ok: true });
   });
 
-  test.each(["discard", "discardChanges", "prune"])("%s uses only hardened Git and never runs planted hooks", async method => {
+  test.each(["discard", "discardChanges", "prune", "discardChanges with a marked file"])("%s uses only hardened Git and never runs planted hooks", async method => {
     const ordinary = new WorktreePool(store, { root: join(base, "pool") });
     const made = await ordinary.lease({ repo, branch: "toolroll/disposable", base: "main", runner: "builder-1", now: T0 });
     if (!made.ok) throw new Error(made.message);
     await ordinary.release(made.worktree.path, T0);
+    if (method === "discardChanges with a marked file") {
+      execFileSync("git", ["update-index", "--assume-unchanged", "README.md"], { cwd: made.worktree.path });
+      await writeFile(join(made.worktree.path, "README.md"), "discard this draft\n");
+    }
     const marker = join(base, "hook-ran");
     for (const hook of ["post-checkout", "reference-transaction"]) writeFileSync(join(repo, ".git", "hooks", hook), `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o755 });
     let calls = 0;

@@ -8,5 +8,8 @@
     "declaration": false,
     "declarationMap": false,
     "removeComments": true
-  }
+  },
+  // tsconfig.json's own list, plus the tests' helper: the package leaves it out, and a deploy takes only a package that
+  // holds every built file.
+  "exclude": ["**/*.test.ts", "**/*.test.tsx", "src/browser", "src/agent-thread/_test-kit.ts"]
 }

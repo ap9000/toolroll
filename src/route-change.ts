@@ -19,8 +19,9 @@ import { ownerMode } from "./owner-mode.js";
 import type { Slot } from "./model-choices.js";
 
 const ROLE: Readonly<Record<"plan" | "build" | "repair" | "review", string>> = { plan: "planner", build: "builder", repair: "repair agent", review: "reviewer" };
-type Pair = { provider: string; model: string | null };
-const named = (one: Pair): string => `${providerName(one.provider)} ${one.model ?? "(its default model)"}`;
+type Pair = { provider: string; model: string | null; effort?: string | undefined };
+const sameChoice = (a: Pair, b: Pair) => a.provider === b.provider && a.model === b.model && a.effort === b.effort;
+const named = (one: Pair): string => `${providerName(one.provider)} ${one.model ?? "(its default model)"}${one.effort === undefined ? "" : ` (${one.effort} effort)`}`;
 const billing = (mode: string | null | undefined): string | null => mode === "api-key" ? "API key" : mode === "subscription" ? "subscription" : null;
 
 /** What changed in what builds may reach, sealed against proposed: one clause each, in plain words. */
@@ -46,7 +47,11 @@ export function routeChangeWords(sealed: { route: PhaseRoute | null; profile: Sc
     const now = legOf(next.route, phase);
     const was: Pair | null = sealed.route !== null ? legOf(sealed.route, phase) : phase === "build" && sealed.profile != null ? { provider: sealed.profile.provider, model: "model" in sealed.profile ? (sealed.profile.model ?? null) : null } : null;
     if (was === null) { if (phase === "build") changes.push(`The builder is ${named(now)}`); continue; }
-    if (was.provider === now.provider && was.model === now.model) continue;
+    if (sameChoice(was, now)) continue;
+    if (was.provider === now.provider && was.model === now.model) {
+      changes.push(`${changes.length === 0 ? "The" : "the"} ${ROLE[phase]}'s effort changes from ${was.effort ?? "automatic"} to ${now.effort ?? "automatic"}`);
+      continue;
+    }
     const line = `changes from ${named(was)} to ${named(now)}`;
     // The repair agent is the builder's usual twin: one change is one sentence.
     if (changes.some(one => one.endsWith(line))) continue;
@@ -138,7 +143,7 @@ export function proposeNewRoute(
           const prevLeg = legOf(currentRoute, phase);
           const nextLeg = legOf(route, phase);
           if (nextLeg.chosen === "pinned" || nextLeg.chosen === "override") continue;
-          if (prevLeg.provider !== nextLeg.provider || prevLeg.model !== nextLeg.model) {
+          if (!sameChoice(prevLeg, nextLeg)) {
             touched = true;
             break;
           }
@@ -160,8 +165,7 @@ export function proposeNewRoute(
         .run(taskRef, refiled.digest, routeDigestOf(route), words, now.toISOString());
 
       const plannerChanged = currentRoute !== null
-        && (legOf(currentRoute, "plan").provider !== legOf(route, "plan").provider
-          || legOf(currentRoute, "plan").model !== legOf(route, "plan").model);
+        && !sameChoice(legOf(currentRoute, "plan"), legOf(route, "plan"));
       let replanned = false;
       if (options.replanIfPlannerChanged !== false && plannerChanged && ref.plan === "drafted") {
         replanned = store.restartPlanning(taskRef, now);
@@ -345,7 +349,7 @@ export function eligibleModelChangeTasks(
       const prevLeg = legOf(currentRoute, phase);
       const nextLeg = legOf(nextRoute, phase);
       if (nextLeg.chosen === "pinned" || nextLeg.chosen === "override") continue;
-      if (prevLeg.provider !== nextLeg.provider || prevLeg.model !== nextLeg.model) {
+      if (!sameChoice(prevLeg, nextLeg)) {
         changedPhases.push(phase);
       }
     }

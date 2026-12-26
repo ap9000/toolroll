@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /** Build a self-contained browser client. No CDN, provider token, or runtime loader. */
-import { build } from "esbuild";
+import { build, transform } from "esbuild";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { brotliCompress, constants as zlib, gzip } from "node:zlib";
@@ -17,10 +17,19 @@ const outdir = join(root, "dist", "browser");
 const development = process.argv.includes("--development");
 const mode = { minify: !development, define: { "process.env.NODE_ENV": development ? '"development"' : '"production"' } };
 
+// Styles rendered inside one component, including on the server. Keep the picker CSS in its
+// on-demand module and the saved rows in Settings without adding a request to first paint.
+for (const [name, file] of [["__SO_MODEL_STEPS__", "model-steps"], ["__SO_MODEL_PICKER__", "model-effort-picker"]]) {
+  const source = await readFile(join(root, "src/browser/models", file + ".css"), "utf8");
+  mode.define[name] = JSON.stringify((await transform(source, { loader: "css", minify: mode.minify })).code);
+}
+
 // Split views whose stylesheet stays out of shared workspace.css: built with esbuild into a content-hashed CSS chunk
 // (`chunk-<name>.<sha256>.css`), linked in <head> and preloaded only on pages showing one of `parts` (browser-shell.ts),
 // and attached before render on in-place loads (e.g. roadmap-shared.tsx ensureRoadmapStyles).
 const LAZY_STYLES = {
+  canvas: { source: "src/browser/canvas/canvas.css", parts: [], define: "__SO_CANVAS_CSS__" },
+  "workflow-picker": { source: "src/browser/workflow-picker.css", parts: [], define: "__SO_WORKFLOW_PICKER_CSS__" },
   "kit-gallery": { source: "src/browser/views/kit-gallery.css", parts: ["kit-gallery"], define: "__SO_KIT_GALLERY_CSS__" },
   library: { source: "src/browser/views/library.css", parts: ["library", "library-item"], define: "__SO_LIBRARY_CSS__" },
   roadmap: { source: "src/browser/views/roadmap.css", parts: ["roadmap", "roadmap-item"], define: "__SO_ROADMAP_CSS__" },
@@ -95,6 +104,7 @@ for (const built of [result, terminalBuild]) {
 // named after every chunk it imports has its final name (the import graph has no cycles: esbuild's chunks never import
 // an entry point). The workspace entry keeps its plain name here and is hashed with the other bundles below.
 const LAZY_VIEWS = {
+  "src/browser/views/whats-new-view.tsx": "whats-new",
   "src/browser/views/general-view.tsx": "general",
   "src/browser/views/search-view.tsx": "search",
   "src/browser/views/appearance-view.tsx": "appearance",
@@ -108,6 +118,15 @@ const BANNER = "/*! Third-party notices: /assets/THIRD_PARTY_NOTICES.txt */";
 // A file's name: metafile paths are relative with "/", outputFiles' are absolute with the platform's separator (a
 // backslash on Windows), so both go through the platform's basename, which on Windows splits on either.
 const base = path => basename(path);
+
+/** Every piece is in core, so the minified imports that open a file name core once per piece. Joins the ones that name
+ * the same file, in the order the files are first named, so they still load and run in the same order. */
+function oneImportPerFile(text) {
+  const opening = /^(?:import\{[^{}]*\}from"[^"]+";)+/.exec(text)?.[0] ?? "";
+  const names = new Map();
+  for (const [, list, file] of opening.matchAll(/import\{([^{}]*)\}from"([^"]+)";/g)) names.set(file, [...(names.get(file) ?? []), list]);
+  return [...names].map(([file, lists]) => `import{${lists.join(",")}}from"${file}";`).join("") + text.slice(opening.length);
+}
 
 /**
  * The chunks the workspace bundle imports at once arrive together on every page, so they are one file, `chunk-core`.
@@ -131,6 +150,13 @@ async function joinAtOnce(built) {
   const formSources = new Set(["src/browser/views/settings-form.tsx", "src/browser/views/settings-area-view.tsx"]);
   const forms = [...meta].find(([name, info]) => !index.has(name) && !info.entryPoint && info.inputs["src/browser/views/settings-form.tsx"]
     && Object.keys(info.inputs).every(source => formSources.has(source)))?.[0];
+  const inline = new Set([forms]);
+  for (const [name, info] of meta) {
+    const sources = Object.keys(info.inputs);
+    if (!index.has(name) && !info.entryPoint && sources.length === 1 &&
+        ["src/browser/canvas/attached.tsx", "src/browser/canvas/pane.ts", "src/browser/direct-chat/markdown.tsx", "src/browser/direct-chat/turbo-words.ts",
+          "src/browser/lazy-style.ts", "src/browser/line-steer.tsx", "src/browser/result-proof.tsx", "src/browser/views/file-overlap.tsx", "src/browser/workflow-button.tsx", "src/browser/workflow-picker.tsx"].includes(sources[0])) inline.add(name);
+  }
   const exportsOf = piece => meta.get(piece)?.exports ?? [];
   const CORE = "chunk-core-JOINED00.js";
   const chunkPath = /^\.\/(chunk-[A-Za-z0-9-]+\.js)$/;
@@ -142,19 +168,19 @@ async function joinAtOnce(built) {
         setup(builder) {
           builder.onResolve({ filter: /^\.\/chunk-/ }, args => {
             const target = chunkPath.exec(args.path)?.[1];
-            if (target === undefined || (!index.has(target) && target !== forms)) return { path: args.path, external: true };
+            if (target === undefined || (!index.has(target) && !inline.has(target))) return { path: args.path, external: true };
             if (args.kind === "dynamic-import") throw new Error(`browser build: ${name} imports ${target}, an inlined module, dynamically`);
             return { path: target, namespace: "piece" };
           });
           builder.onLoad({ filter: /.*/, namespace: "piece" }, args => {
-            const contents = args.path === forms ? text.get(args.path) : piece(args.path);
+            const contents = inline.has(args.path) ? text.get(args.path) : piece(args.path);
             if (contents === undefined) throw new Error(`browser build: ${name} imports ${args.path}, which pass one did not write`);
             return { contents, loader: "js", resolveDir: outdir };
           });
         },
       }] });
     const info = Object.values(out.metafile.outputs)[0];
-    return { text: out.outputFiles[0].text, imports: info.imports.filter(one => chunkPath.test(one.path)).map(one => ({ path: chunkPath.exec(one.path)[1], kind: one.kind })) };
+    return { text: oneImportPerFile(out.outputFiles[0].text), imports: info.imports.filter(one => chunkPath.test(one.path)).map(one => ({ path: chunkPath.exec(one.path)[1], kind: one.kind })) };
   };
   // Core: every piece as pass one wrote it, its exports renamed by piece.
   const coreSource = pieces.map((piece, at) => exportsOf(piece).length === 0 ? `import "./${piece}";`
@@ -163,7 +189,7 @@ async function joinAtOnce(built) {
   // Everything else: a piece's import is core's renamed export.
   const toCore = piece => exportsOf(piece).length === 0 ? `import "./${CORE}";`
     : `export { ${exportsOf(piece).map(name => `p${index.get(piece)}$${name} as ${name}`).join(", ")} } from "./${CORE}";`;
-  for (const name of text.keys()) if (!index.has(name) && name !== forms) joined.set(name, await outOf(text.get(name), name, toCore));
+  for (const name of text.keys()) if (!index.has(name) && !inline.has(name)) joined.set(name, await outOf(text.get(name), name, toCore));
   return { joined, entryOf: name => meta.get(name)?.entryPoint };
 }
 

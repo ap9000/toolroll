@@ -33,6 +33,62 @@ struct StaleSessionTests {
         return (client, oldServer, freshServer, renewals)
     }
 
+    @Test("Live rooms renew once after a 401 and read with the new session")
+    func liveStreamRenews() async {
+        let (client, old, fresh, _) = await setUp(refuseReconnect: false, old: { _, _ in
+            .refused(401, "Session ended")
+        }, resend: { _ in
+            StubReply(status: 200, body: Data("event: hello\ndata: {}\n\n".utf8), headers: ["Content-Type": "text/event-stream"])
+        })
+        var signals: [LiveSignal] = []
+        for await signal in await client.streamLive(rooms: ["workspace"]) { signals.append(signal) }
+        #expect(signals == [.hello, .ended])
+        #expect(old.requests.count == 1)
+        #expect(fresh.requests.map(\.path) == ["/login/once", "/live"])
+        #expect(fresh.requests.last?.header("Cookie") == "tr_s=fresh")
+        #expect(fresh.requests.last?.header("x-toolroll-live") == "1")
+    }
+
+    @Test("What's New renews a redirected read once and keeps the page cursor")
+    func whatsNewRenews() async throws {
+        let (client, old, fresh, _) = await setUp(refuseReconnect: false, old: { _, _ in
+            StubReply(status: 303, body: Data(), headers: ["Location": "/login?next=%2Fengine%2Fwhats-new"])
+        }, resend: { _ in .json(200, #"{"before":"0.9.202","versions":[]}"#) })
+        let page = try await client.fetchWhatsNew(before: "0.9.202")
+        #expect(page?.before == "0.9.202")
+        #expect(old.requests.map(\.path) == ["/engine/whats-new"])
+        #expect(fresh.requests.map(\.path) == ["/login/once", "/engine/whats-new"])
+        #expect(fresh.requests.last?.query == "before=0.9.202")
+        #expect(fresh.requests.last?.header("Cookie") == "tr_s=fresh")
+    }
+
+    @Test("What's New checks support again on open and tolerates older servers", arguments: [403, 404])
+    func whatsNewSupport(_ status: Int) async throws {
+        let server = StubServer { request, index in
+            if request.path == "/engine/hello" {
+                return .json(200, index == 0 ? #"{"responses":["hello"]}"# : #"{"responses":["whatsNew"]}"#)
+            }
+            return .refused(status, "Unavailable")
+        }
+        let port = StubRegistry.register(server)
+        let client = ToolrollClient(localSession: .stub(port: port), session: StubURLProtocol.session())
+        #expect(try await client.fetchWhatsNew(before: nil) == nil)
+        #expect(try await client.fetchWhatsNew(before: nil) == nil)
+        #expect(server.requests.map(\.path) == ["/engine/hello", "/engine/hello", "/engine/whats-new"])
+    }
+
+    @Test("A scoped remote login redirect falls back to release notes")
+    func whatsNewRemote() async throws {
+        let server = StubServer { _, _ in
+            StubReply(status: 303, body: Data(), headers: ["Location": "/login?next=%2Fengine%2Fhello"])
+        }
+        let port = StubRegistry.register(server)
+        let profile = ConnectionProfile(name: "remote", origin: "http://127.0.0.1:\(port)", account: "reader", token: "test")
+        let client = ToolrollClient(profile: profile, session: StubURLProtocol.session())
+        #expect(try await client.fetchWhatsNew(before: nil) == nil)
+        #expect(server.requests.map(\.path) == ["/engine/hello"])
+    }
+
     @Test("A stale refusal reconnects and resends once with the fresh session")
     func resendsOnceAfterReconnect() async throws {
         let (client, old, fresh, renewals) = await setUp(refuseReconnect: false,

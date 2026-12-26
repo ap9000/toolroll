@@ -1,10 +1,12 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { expect, test } from "vitest";
 import { designFiles, checkContrast } from "../scripts/design-tokens.mjs";
+import { retiredProperties } from "../scripts/design-rename.mjs";
 import { HEADLINES, OPEN_RESULT } from "./task-status.js";
 
 const root = new URL("../", import.meta.url);
 test("all generated language files are in sync", () => {
+  expect([...retiredProperties().keys()], "Run node scripts/design-rename.mjs").toEqual([]);
   const files = designFiles();
   const assets = "swift/ToolrollShared/Sources/ToolrollSharedUI/Colors.xcassets";
   const catalog = readdirSync(new URL(assets, root), { recursive: true, encoding: "utf8" })
@@ -39,6 +41,10 @@ test("each task headline resolves to a mark on every target", async () => {
 test("generation rejects illegible text in either appearance", () => {
   for (const mode of ["light", "dark"] as const) {
     const tokens = JSON.parse(readFileSync(new URL("design/tokens.json", root), "utf8"));
+    const separator = tokens.colors.separator.web[mode];
+    tokens.colors.separator.web[mode] = tokens.colors["surface.raised"].web[mode];
+    expect(() => checkContrast(tokens)).toThrow(/separator/);
+    tokens.colors.separator.web[mode] = separator;
     tokens.colors["text.primary"].web[mode] = tokens.colors["surface.field"].web[mode];
     expect(() => checkContrast(tokens)).toThrow(/text.primary/);
   }
@@ -68,20 +74,18 @@ test("built-ins resolve both schemes, including a paired variant, and keep chrom
   }
 });
 
-test("on the web every named theme repaints the window, cards, text, muted text and borders in both layers; System leaves them be", async () => {
+test("on the web every named theme repaints the window, cards, text, muted text and borders in both schemes; System leaves them be", async () => {
   const { loadThemes, derivedChrome } = await import("../scripts/design-tokens.mjs");
   const { paletteCSS } = await import("./design/palettes.js");
   expect(paletteCSS["system"]).toBe("");
-  const roles: Record<string, string[]> = {
-    "surface.window": ["--tr-surface-window", "--so-ground"], "surface.cell": ["--tr-surface-cell", "--so-paper", "--so-nav-current"],
-    "surface.raised": ["--tr-surface-raised", "--so-raised"], "surface.field": ["--tr-surface-field", "--so-soft"],
-    "text.primary": ["--tr-text-primary", "--so-ink", "--so-nav-current-ink"], "text.muted": ["--so-muted"], "text.placeholder": ["--so-placeholder"], "separator": ["--tr-separator", "--so-line"],
-  };
+  const roles = ["surface.window", "surface.cell", "surface.raised", "surface.field",
+    "text.primary", "text.muted", "text.placeholder", "separator"];
   for (const theme of loadThemes().slice(1)) {
     const css = paletteCSS[theme.id]!;
     const day: Record<string, string> = derivedChrome(theme.light, "light"), night: Record<string, string> = derivedChrome(theme.dark, "dark");
-    for (const [role, names] of Object.entries(roles)) {
-      for (const name of names) expect(css, `${theme.id} ${name}`).toContain(`${name}: light-dark(${day[role]}, ${night[role]});`);
+    for (const role of roles) {
+      const name = "--tr-" + role.replace(".", "-");
+      expect(css, `${theme.id} ${name}`).toContain(`${name}: light-dark(${day[role]}, ${night[role]});`);
     }
     // The text is the theme's own foreground, never the shared one.
     expect(day["text.primary"]).toBe(theme.light["terminal.foreground"]);

@@ -1,4 +1,5 @@
 /** A read-only packet of saved result facts. Never opens a worktree or emits logs, patches or saved shell commands. */
+import { modelChanges } from './run-model.js';
 import type { Artifact, Run, Store } from './store.js';
 import { assignmentChecksForRun, assignmentOf, type AssignmentAccess } from './assignment.js';
 import { assignmentPresentationOf } from './assignment-presentation.js';
@@ -14,7 +15,7 @@ import { parseExecutionPlanDocument } from './plan.js';
 const MISSING = 'not recorded' as const;
 type Missing = typeof MISSING;
 export type ReviewBrief = {
-  header: { task: string; run: number | Missing; provider: string; model: string; minutes: number | Missing; outcome: string; base: string; head: string; state: string };
+  header: { task: string; run: number | Missing; provider: string; model: string; modelChange?: string; minutes: number | Missing; outcome: string; base: string; head: string; state: string };
   conclusion: string;
   report: AgentReport | Missing;
   changedFiles: { files: { path: string; additions: number | Missing; deletions: number | Missing }[]; total: number; omitted: number } | Missing;
@@ -55,6 +56,7 @@ export function taskReviewBrief(store: Store, task: string, root: string, now: D
   const assignment = assignmentOf(store, task, now, access, root);
   const safe = (value: unknown, cap?: number) => safeText(value, options.secrets ?? [], cap);
   const sha = (value: string | null | undefined) => /^[a-f0-9]{40,64}$/.test(value ?? '') ? value!.slice(0, 12) : MISSING;
+  const change = run && modelChanges(store, [run.id]).get(run.id);
   const artifacts = run === null ? [] : store.artifactsFor(run.id);
   // Pass only the inventory: this reader does not need to open the patch for a brief.
   const statView = terminalDiffView(artifacts.filter(one => one.kind === 'diff-stat' && one.captureStatus !== 'failed'), root)?.stat;
@@ -115,7 +117,7 @@ export function taskReviewBrief(store: Store, task: string, root: string, now: D
   }
   return { ok: true, brief: {
     header: { task: safe(run === null ? task : store.externalIdFor(run.taskRef)), run: run?.id ?? MISSING,
-      provider: safe(run?.provider), model: safe(run?.model), minutes: Number.isFinite(duration) && duration >= 0 ? Math.round(duration * 10) / 10 : MISSING,
+      provider: safe(run?.provider), model: safe(run?.model), ...(change && { modelChange: safe(change.line) }), minutes: Number.isFinite(duration) && duration >= 0 ? Math.round(duration * 10) / 10 : MISSING,
       outcome: safe(run?.outcome), base: sha(run?.baseRevision), head: sha(run?.headRevision), state: run !== null && !current ? 'Earlier result' : assignment === null ? MISSING : assignmentPresentationOf(assignment).status.label },
     conclusion: safe(conclusion, 600),
     report: handoff?.report ?? MISSING,
@@ -143,7 +145,7 @@ function planTitles(store: Store, root: string, run: Run): string[] | null {
 /** Text and JSON share this bounded projection; --all includes LOW details within the same line budget. */
 export function renderReviewBrief(brief: ReviewBrief): string[] {
   const h = brief.header;
-  const lines = [`${h.task} · run ${h.run} · ${h.provider}/${h.model} · ${h.minutes} min · ${h.outcome} · ${h.base} → ${h.head} · ${h.state}`,
+  const lines = [`${h.task} · run ${h.run} · ${h.provider}${h.modelChange ? ` · ${h.modelChange}` : `/${h.model}`} · ${h.minutes} min · ${h.outcome} · ${h.base} → ${h.head} · ${h.state}`,
     `Conclusion: ${brief.conclusion}`, 'Changed files:'];
   if (brief.changedFiles === MISSING) lines.push(`  ${MISSING}`);
   else {

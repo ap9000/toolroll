@@ -387,8 +387,7 @@ pub(crate) fn draw_right(f: &mut Frame, app: &mut App, area: Rect) {
     }
 }
 
-/// The question waiting, as a card outlined in ink with the needs-you chip: its words, then each answer (the one
-/// picked lit). Small windows: the question and the answers only.
+/// A question and its answers. Small windows omit the yellow status heading and key hint.
 pub(super) fn draw_question(
     f: &mut Frame,
     app: &App,
@@ -414,7 +413,7 @@ pub(super) fn draw_question(
     if roomy {
         lines.push(Line::from(vec![Span::styled(
             format!("{} {}", marks().needs, crate::theme::status::NEEDS_YOU.word),
-            needs_you(),
+            crate::theme::badge(crate::theme::Role::NeedsYou),
         )]));
     }
     lines.push(Line::from(vec![
@@ -900,7 +899,13 @@ pub fn situation_lines(app: &App, room: Room) -> Vec<Line<'static>> {
             .map(Line::raw)
             .collect();
     }
-    waiting_lines(app, room)
+    let mut lines = waiting_lines(app, room);
+    if let Some(line) = app.steps_here().and_then(|s| s.file_overlap.as_deref()) {
+        for piece in wrap(&clean(line), room.w) {
+            lines.push(Line::from(Span::styled(piece, dim())));
+        }
+    }
+    lines
 }
 
 /// Active live checklist from `overview.checklist`, or extracted from the latest `LiveRecord::Step.checklist`.

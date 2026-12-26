@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import ToolrollCore
+import struct ToolrollSharedUI.LeadInformationView
 import enum ToolrollShared.ChatReplyWords
 import enum ToolrollShared.RelativeTime
 
@@ -299,6 +300,7 @@ struct LeadMessageRow: View {
     var isTakingBack: Bool = false
     var onTakeBack: (() -> Void)? = nil
     var onSelectAskOption: ((String) -> Void)? = nil
+    var workflowLabel: ((LeadChatCard) -> AnyView)? = nil
     var onConfirmProposal: ((LeadChatCard) -> Void)? = nil
     var onDismissProposal: ((LeadChatCard) -> Void)? = nil
     var onOpenLink: ((LeadChatLink) -> Void)? = nil
@@ -343,7 +345,27 @@ struct LeadMessageRow: View {
 
     @ViewBuilder private var cardsAndQuestion: some View {
         ForEach(message.cards) { card in
-            leadCardView(card)
+            if let view = card.card {
+                LeadInformationView(card: view) { button in
+                    let link = card.links.first { $0.href == button.path }
+                    onOpenLink?(link ?? LeadChatLink(label: button.label, href: button.path))
+                }
+                .padding(view.activity == nil ? 12 : 18)
+                .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            } else if card.workflow == true, card.state == "pending", let workflowLabel {
+                workflowLabel(card)
+            } else if card.kind == "control", let headline = card.taskHeadline, let link = card.links.first {
+                Button { onOpenLink?(link) } label: {
+                    HStack(spacing: 12) {
+                        Text(verbatim: card.label).fontWeight(.medium).multilineTextAlignment(.leading)
+                        Spacer(minLength: 0)
+                        Text(verbatim: headline).foregroundStyle(.secondary).fixedSize()
+                    }
+                    .padding(.horizontal, 14).frame(minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityHint("Open task")
+            } else {
+                leadCardView(card)
+            }
         }
 
         if let ask = message.ask {
@@ -465,14 +487,16 @@ struct LeadMessageRow: View {
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 7) {
-                if !card.data {
+                if !card.data && !(card.taskHeadline != nil && (card.kind == "control" || isConfirmed)) {
                     StatusGlyph(tone: cardTone(state: card.state, isApprovalPending: isApprovalPending))
                 }
                 Text(card.label.isEmpty ? card.kind.capitalized : card.label)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(ToolrollPalette.ink)
                 Spacer(minLength: 6)
-                if !card.data && !isPending {
+                if let headline = card.taskHeadline, card.kind == "control" || isConfirmed {
+                    Text(verbatim: headline).font(.callout).foregroundStyle(.secondary).fixedSize()
+                } else if !card.data && !isPending {
                     Text(cardStateLabel(card.state))
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(isConfirmed ? ToolrollPalette.success : (isRefused ? ToolrollPalette.danger : ToolrollPalette.muted))

@@ -25,7 +25,7 @@ export type ProviderId = z.infer<typeof providerIdSchema>;
 export type AgentSpec = z.infer<typeof agentSpecSchema>;
 
 /** Native reasoning/thinking effort levels sealed into routes and profiles and passed to each CLI natively. */
-const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
+const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max", "ultra"] as const;
 export const effortLevelSchema = z.enum(EFFORT_LEVELS);
 export type EffortLevel = z.infer<typeof effortLevelSchema>;
 
@@ -39,9 +39,10 @@ export function providerEffort(effort: EffortLevel | null | undefined, provider:
   // OpenRouter proxies heterogeneous models through Codex without a guaranteed reasoning-effort contract;
   // the Google `gemini` CLI accepts no --effort/--thinking flag.
   if (provider === "openrouter" || provider === "gemini") return null;
-  if (provider === "claude" || provider === "codex") return effort;
+  if (provider === "codex") return effort;
+  if (provider === "claude") return effort === "ultra" ? "max" : effort;
   // Pi (`--thinking`) and ACP agents (including Antigravity `agy`) top out at `xhigh`.
-  return effort === "max" ? "xhigh" : effort;
+  return effort === "max" || effort === "ultra" ? "xhigh" : effort;
 }
 
 /** Deterministic default effort per phase, tier, and task size (reproducible when sealed into routes and profiles). */

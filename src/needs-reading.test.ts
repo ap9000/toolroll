@@ -1,8 +1,14 @@
 /** Needs you is honest (docs/plans/plain-toolroll.md P1.2): every code is a need, a wait or a plain state, never two;
  * each need keeps the act it has always had; a wait is never Needs you and pings no phone. Over a seeded throwaway
  * store, a stopping build reads Waiting and a vanished build reads one plain need over its own act. */
+import { workRowChip } from "./task-projection.js";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { openStore, type Store } from "./store.js";
+import { acquire } from "./claim.js";
+import { assignmentOf } from "./assignment.js";
+import { assignmentPresentationOf } from "./assignment-presentation.js";
+import { taskWorkSummaryOf } from "./work-summary.js";
+import { phoneTask } from "./telegram-status.js";
 import { register } from "./runner.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { ACTIVITY_ONLY_KINDS, askChipOf, CODE_READING, NEEDS, WAITS } from "./needs-you.js";
@@ -42,7 +48,7 @@ describe("the code table", () => {
       expect(CODE_READING[code]?.stage, code).toBe("waiting");
       expect(WAITING_CODES, code).toContain(code);
     }
-    for (const [code, reading] of Object.entries(CODE_READING)) if (reading.stage === "waiting" && code !== "build-stopping" && code !== "other-computer") expect(WAITING_CODES, code).toContain(code);
+    for (const [code, reading] of Object.entries(CODE_READING)) if (["waiting", "checking", "reviewing"].includes(reading.stage)) expect(WAITING_CODES, code).toContain(code);
     // The needs P1.2 names stay needs, over their own acts.
     for (const code of ["vanished-run", "no-worker-online", "earlier-active", "history-problem"]) expect(CODE_READING[code]?.stage, code).toBe("needs-you");
     expect(CODE_READING["waiting-incident"]).toMatchObject({ stage: "failed", act: "retry-task" });
@@ -71,7 +77,7 @@ describe("the code table", () => {
 describe("over the work index", () => {
   let store: Store, password = "";
   const runs: Record<string, number> = {};
-  function started(id: string): number {
+  function started(id: string, live = false): number {
     store.createTask({ id, title: id }, NOW);
     const ref = store.refFor("built-in", id).id;
     store.placeTask(ref, REPO, {}, NOW);
@@ -80,6 +86,7 @@ describe("over the work index", () => {
     if (!ok.ok) throw new Error(ok.reason);
     const authority = store.routeAuthorityFor(ref, "builder");
     if (!authority?.ok) throw new Error("route");
+    if (live) expect(acquire(store, ref, "builder-1", { now: NOW, token: "tok", newLeaseId: () => `l-${id}` }).ok).toBe(true);
     const run = store.startRun({ taskRef: ref, leaseId: `l-${id}`, runner: "builder-1", branch: `b/${id}`, worktree: `/pool/${id}`, route: authority.stamp, now: NOW });
     runs[id] = run;
     store.setTaskState(id, "running", NOW);
@@ -99,6 +106,23 @@ describe("over the work index", () => {
   afterAll(() => store.close());
   const page = (view: "all" | "needs-you" = "all") => workIndexPage(store, NOW, { principal: "operator", repos: [REPO] }, { view }).items;
 
+  test("a live lease tracks the check phase across Work and the assignment without asking for a decision", () => {
+    const id = "checking-totals", run = started(id, true);
+    const access = { principal: "operator" as const, repos: [REPO] };
+    for (const [phase, label] of [["agent-running", "Building"], ["verifying-proof", "Checking"], ["agent-running", "Building"]] as const) {
+      store.setRunPhase(run, phase, NOW);
+      const list = workIndexPage(store, NOW, access, { view: "all" });
+      const item = list.items.find(one => one.rootId === id)!;
+      expect(item.status).toMatchObject({ label, tone: "live", rank: 1 });
+      expect(workRowChip(item)).toEqual({ word: label, tone: "live" });
+      expect(item.status.views).not.toContain("needs-you");
+      expect(list.totals["needs-you"]).toBe(page("needs-you").length);
+      expect(taskWorkSummaryOf(store, id, NOW, access)!.status.label).toBe(label);
+      expect(assignmentPresentationOf(assignmentOf(store, id, NOW, access)!).taskStatus.headline).toBe(label);
+      expect(phoneTask(store, [REPO], id, NOW).split("\n")[4]).toBe(label);
+    }
+  });
+
   test("a stopping build reads Waiting, says what Toolroll is doing, and is not Needs you", () => {
     const row = page().find(one => one.rootId === "stopping-one")!;
     expect(row.status.label).toBe("Waiting");
@@ -112,5 +136,21 @@ describe("over the work index", () => {
     expect(row.status.label).toBe("Needs you");
     expect(row.status.detail).toBe(`Build #${runs["vanished-one"]} stopped unexpectedly. Retry it.`);
     expect(row.primaryAction).toMatchObject({ code: "reconcile-run", target: { runId: runs["vanished-one"] } });
+  });
+
+  test("a lead handling a decision leaves no personal ask in the row, groups or assignment", () => {
+    const id = "lead-handles-plan";
+    store.createTask({ id, title: id }, NOW);
+    store.placeTask(store.refFor("built-in", id).id, REPO, {}, NOW);
+    store.recordAction({ at: NOW.toISOString(), actor: "lead for sam", repo: REPO, taskId: id, runId: null, action: "lead is on it", outcome: "ok", source: "work" });
+    const access = { principal: "operator" as const, repos: [REPO], viewer: "sam" };
+    const list = workIndexPage(store, NOW, access, {});
+    expect(list.groups.decide + list.groups.review + list.groups.unblock).toBe(list.totals["needs-you"]);
+    const row = list.items.find(one => one.rootId === id)!;
+    expect(row.status.rank).not.toBe(0);
+    expect(row.status.views).not.toContain("needs-you");
+    const shown = assignmentPresentationOf(assignmentOf(store, id, NOW, access)!);
+    expect(shown.status.views).not.toContain("needs-you");
+    expect(shown.status.rank).toBe(row.status.rank);
   });
 });

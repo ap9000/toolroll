@@ -46,8 +46,9 @@ export type AutoFinishReport = { finished: string[]; kept: { taskId: string; why
  * are walked by service cursor (a page per pass, wrapping), and a pass with nothing moved since the last full cycle is
  * skipped (sweep-gate.ts). Each finish is its own transaction; a refusal leaves the result Ready.
  */
-export function finishGreenResults(store: Store, now: Date, repos: readonly string[], root?: string): AutoFinishReport {
-  const report: AutoFinishReport = { finished: [], kept: [] };
+export function finishGreenResults(store: Store, now: Date, repos: readonly string[], root?: string, finished: string[] = []): AutoFinishReport {
+  // Publish each committed id even if a later transaction in the same beat hits a busy writer.
+  const report: AutoFinishReport = { finished, kept: [] };
   const projects = [...new Set(repos)].filter(repo => autoFinishApplies(store, repo, now)).sort();
   if (projects.length === 0) return report;
   const key = `auto-finish:${createHash("sha256").update(JSON.stringify(projects)).digest("hex").slice(0, 16)}`;

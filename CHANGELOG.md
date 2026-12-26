@@ -1,14 +1,331 @@
 # Changelog
 
 Each release opens with one line on its theme, then **New**, **Changed**, **Fixed** and **Action needed** (only
-the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
-tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
+the ones it has). New items start with a bold title of two to six words. Each item takes at most two lines and says
+where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
+the older format.
 
-## Unreleased
+## 0.9.229 — 2026-12-26
+
+Agents can ask for a secret without it ever landing in the chat, and one look carries across every app.
+
+### New
+
+- **Secrets in Direct Chat.** A Claude or Codex chat can ask for a key on a small card. Save it to your Keychain, `.env`
+  or GitHub, or use it for one run. The value never enters the chat, and a new chat asks before using a saved one.
 
 ### Changed
-- Settings → Models presets now use Claude Opus and Sonnet 5.6 and GPT-6.3 Astra. Saved choices stay as they are.
+
+- **One dark mode on the web.** Cards, fields and lines use the same native colors as the Mac and iPhone apps.
+- **Quieter plan approval.** The plan on a task page sits on a soft fill instead of a bright outline.
+- **Native colors in the terminal app.** “Needs you” is gold, or your own text color when the terminal doesn't share its
+  background.
+
+## 0.9.228 — 2026-12-26
+
+Your files and saved passwords stay safe where a full read of the code found gaps.
+
+### Fixed
+
+- **New files survive a rebase.** `toolroll handoff rebase` stops when Git isn't tracking a new file yet. It used to
+  delete it.
+- **Damaged files aren't overwritten.** Saving a panel or a standing direction no longer erases the parts of its file
+  that Toolroll couldn't read.
+- **Declining one request on the Mac.** The other requests waiting beside it stay whole, and a decline that couldn't be
+  saved says so.
+- **Saved passwords stay with their server.** Change the mail server or the sign-in provider in Settings and Toolroll
+  asks for the password or secret again.
+- **Keys don't follow redirects.** A project tool, workflow request or sign-in provider that sends Toolroll to another
+  address no longer gets your key there.
+- **Passwords stay out of the address.** Adding a passkey or checking an agent before its page had finished loading could
+  put your password in the address bar.
+- **Tokens in saved errors.** The whole sign-in header is hidden, not only its first word.
+- **Clicks in a shared browser.** They land where you point when the picture doesn't fill the panel.
+
+## 0.9.227 — 2026-12-26
+
+The Mac approves only the plan in front of you, private keys stay hidden, and the newest features get steadier.
+
+### Changed
+
+- **Faster project memory.** Searches and memory files use the newest 200 decisions and lessons, and say when older
+  ones were left out.
+
+### Fixed
+
+- **Approving on the Mac.** The Mac app approves a plan, or accepts a result, only in the version you're looking at. The
+  floating card opens the plan first, and changed work asks you to look again.
+- **Private keys in finished results.** A file holding a key is hidden in changes, downloads and the Lead's previews,
+  older results included. An automatic review that couldn't read part of a change now asks you to look.
+- **Needs you after a password.** The page updates again however an approval ends, even if you moved to another card or
+  approved on another device. What you were typing stays.
+- **Writing on a phone's Home.** A longer message gets the full width instead of a narrow column.
+- **Missing screenshots are counted.** A result says how many of its screenshots can't be shown, on every app.
+- **Screenshots in Pages.** No duplicates, and one that failed to load can be tried again.
+- **Fairer chat costs.** Stopping background work in a Claude chat no longer repeats an earlier charge.
+- **Memory files save together.** If one file can't be saved, the others go back to how they were.
+- **Waiting on an empty chat.** `toolroll wait` returns at once when a chat has nothing running.
+
+## 0.9.226 — 2026-12-25
+
+Decide where you are: answer in Needs you, see the proof beside the result, and turn Pages into slides.
+
+### New
+
+- **Decide inside Needs you.** Answer a question or approve a plan on its card, on web, Mac and iPhone.
+- **Checks and screenshots together.** Open one line in a task or decision to see what ran on that version.
+- **Pages as slides.** Present a deck Page, or export any Page to HTML or PDF, from its More menu.
+- **Live blocks in Pages.** Show pull request checks, decisions and, for operators, this month's spending.
+- **Sort and chart tables.** Choose a column heading in a Page's table to sort it, or show its numbers as a chart.
+- **Comment on several lines.** Pick lines in a chat's changes and send your comments together. You're told if the
+  code changed since.
+- **More slash commands.** Type `/` in a chat for the agent's own commands, or `/swarm`, `/goal` and `/loop` to propose
+  work you then approve.
+- **Tasks touching the same files.** Running tasks say when they change a file another one is changing.
+- **CPU and memory per agent.** See them in Agents → Live and with `toolroll peek --json`.
+- **Suggested quick checks.** Adding a project offers up to three checks to review, edit or skip.
+- **A second pair of eyes.** With two agents signed in, Settings → Models offers one to review the other's work.
+- **Wait and read from the terminal.** Use `toolroll wait --for` and `toolroll read` for tasks, runs, chats and Pages.
+- **Share project memory.** `toolroll memory on` writes a project's decisions to a file its agents read. Off until you
+  turn it on.
+
+### Changed
+
+- **Restore an old Page.** An earlier version opens as a draft, so nothing changes until you save.
+- **Picks are remembered.** Choosing A, B or C in a Page records a project decision. It starts no work.
+- **Interrupted Claude replies.** The chat keeps what was written and continues in the same session.
+- **Model and effort used.** A run says when it used a different model or effort than you asked for, and why.
+- **What a failed reply changed.** Open the changes made before the error, right in the chat.
+
+### Fixed
+
+- **Spending in Pages.** Only operators can read spending through a Page's data. Viewers could before.
+- **Library keeps its width.** A search that finds nothing no longer squeezes the page into a narrow column.
+- **One approval per version.** Two devices can no longer both approve the same plan.
+- **Gemini runs side by side.** Each works in a private folder and can't read your own Gemini sign-in files.
+- **Spending limits in Claude chats.** A reply cut short no longer counts as less than it may have used.
+- **Private keys in chat changes.** A file holding a key is now hidden whole. Before, part of the key could show.
+
+## 0.9.225 — 2026-12-25
+
+The Lead edits your Pages without losing your words, and you can undo it.
+
+### New
+
+- **Undo the Lead's edits.** Choose Undo on the Page in its reply, on web, Mac and iPhone, for 30 days.
+
+### Changed
+
+- **Edits to one section.** Ask the Lead to add or change part of a Page and the rest stays as it is, including what
+  you're writing elsewhere on it.
+- **Long Pages in chat.** The Lead can read and edit Pages too long for one reply, part by part.
+
+### Fixed
+
+- **Your newest words stay.** The Lead can no longer replace a Page you changed since it read it.
+- **Why a tool can't be reached.** Giving a subagent a tool that can't start now says what went wrong.
+
+## 0.9.224 — 2026-12-25
+
+Quicker to start, and quicker to move between tasks while builds run.
+
+### Changed
+
+- **Faster task switching.** Pages read ahead of your click survive other tasks' updates, and a diff loads when you
+  open Changes.
+- **Faster startup.** `toolroll up` is ready about a quarter sooner.
+
+### Fixed
+
+- **Sign-in checks on time.** Slow background jobs no longer hold them up.
+- **Too much text at once.** Sending more than fits is refused right away with a clear message, not left hanging.
+
+## 0.9.223 — 2026-12-25
+
+### Changed
+
+- **Quicker commands.** `toolroll task`, `status`, `config` and other quick commands start about a third sooner.
+
+## 0.9.222 — 2026-12-25
+
+Workflows from every screen, a Lead that shows its answers, and a console that doesn't freeze.
+
+### New
+
+- **Workflows everywhere.** Start one, or review the Lead's draft, on web, Mac and iPhone.
+  The review shows what starts it and every step before you say yes.
+- **Work in progress.** Ask the Lead what's running to see busy computers, failed tasks and queued work by project.
+- **Lead chat views.** Read tables, charts, facts and notes right in chat on iPhone and Mac.
+- **Live build updates.** iPhone Live Activities follow builds in the background.
+  Mac and terminal views catch up after a disconnect.
+
+### Changed
+
+- **Calmer Needs you.** Shared blockers appear once and reviews file fewer follow-ups.
+  Select similar tasks to accept, retry or archive together.
+- **Faster Work page.** It loads sooner, and says why a selected task couldn't be retried or archived.
+- **Quick under load.** Pausing tasks, claiming work and opening pages stay responsive during background upkeep.
+
+### Fixed
+
+- **Starts after a busy moment.** An approved task that met a busy database is tried again in a second, not fifteen.
+- **Home while signed out.** Each sign-in check that still found an agent signed out made Home read its lists again. Not any more.
+- **No freeze while checking integrations.** Pages stay responsive when a check is saved while the database is busy.
+- **Selected tasks stay selected** on Home when the page updates while you're choosing.
+- **Unsaved edits.** Terminal and chat copies stay when Git may be hiding changes, or Toolroll can't tell.
+- **Hidden changes in builds.** A build's check stops and names the file if Git was told to ignore changes to it.
+- **Large sparse projects.** Build checks now work when Git leaves out thousands of files.
+- **Lead's cache report** counts the last reply even when you close Toolroll right away.
+
+## 0.9.221 — 2026-12-24
+
+Calmer reviews, clearer task status and a steadier chat.
+
+### New
+- **Busy machine.** When a builder's quick check fails because the computer was busy, it runs once more by itself.
+
+### Changed
+- **Task status.** Every app says Checking or Reviewing while that happens, and neither counts as Needs you.
+- **Calmer reviews.** Reviewers see what was already decided, and block only on new problems that matter.
+- **Builds** check against the latest main.
+
+### Fixed
+- **Chat keeps your place** as new replies arrive, and Jump to latest goes straight to the newest message.
+- **Chat history** stays in order after reconnecting, and Show earlier works after switching conversations.
+- **Task and project chats** show pins and earlier messages again.
+- **Stopping a worker** frees its project within seconds, even when the database is busy.
+- **Stopping an agent on Linux** no longer says it is still running because another program was just starting.
+
+## 0.9.219 — 2026-12-24
+
+Pages you can reach, write and watch from anywhere, including the Lead chat.
+
+### New
+- **Pages in Lead chat.** When the Lead writes or edits a Page, its card appears in the reply on web, Mac and iPhone.
+  Open it beside the chat, and go back to the same place.
+- **Pages on iPhone.** Open Pages from For you or Lead, search every project, and start from an outline or ask the Lead.
+  Format as you write and tick checklists.
+- **Live lists on Pages.** Tasks and Roadmap items on a Page show where they stand now, on web, Mac and iPhone.
+- **Evidence on Pages.** Open builds, checks, file changes and pull requests from a Page.
+  Saved file changes hide passwords and keys, as chat does.
+
+### Changed
+- **Task cards in Lead chat** always say where the task stands, and say Done only when it's complete.
+
+### Fixed
+- **iPhone chat** moves smoothly with the keyboard.
+- **Chat on a computer** no longer jumps as it opens on a busy machine.
+- **Several projects waking together** no longer hold each other up, and stopping Toolroll during a Git check is quick.
+- **Roadmap on Pages** shows only work from the Page's project, includes older work and counts each column correctly.
+- **Task buttons** such as Define the task are readable again in chat and Work.
+- **After a crash**, the helper that checks protected folders stops too.
+
+## 0.9.218 — 2026-12-24
+
+See how a Page changed over time.
+
+### New
+- **Page history.** Open a Page in Canvas and choose History, on web, Mac and iPhone.
+  Pick any two saved versions to see what was added and removed.
+
+### Changed
+- **Release approval** shows GitHub checks that failed before they passed.
+  Toolroll checks the approval again before publishing.
+
+### Fixed
+- **Release checks** start even when Claude or Codex is signed out, because they don't use an agent.
+- **Builders on a busy computer** try once more when Toolroll's engine is slow to start, instead of stopping.
+- **Chats** save each change in one step, so deleting, stopping or updating one is quicker on a busy disk.
+
+## 0.9.217 — 2026-12-24
+
+Let Claude handle routine steps, and write Pages right in Canvas.
+
+### New
+- **Turbo mode.** In Settings → Project, choose whether Claude can read or edit files, run tests and builds,
+  or use local Git without asking. Pause it in the chat at any time.
+- **Write in Canvas.** Open a Page and select Edit, or start a new one from Library, on web, Mac and iPhone.
+  See what changed before you save. If someone else saved first, compare both versions.
+
+### Fixed
+- **Reviews and Roadmap updates** keep moving while the database is busy.
+
+## 0.9.215 — 2026-12-23
+
+See what changed in each version, on every device.
+
+### New
+- **What's new on iPhone and Mac.** Each version has its own card. Open it in Settings on iPhone or the Toolroll menu on Mac.
+
+## 0.9.214 — 2026-12-23
+
+See what's new in Toolroll.
+
+### New
+- **Follow Toolroll updates.** Open What's new from your account menu to see new features and improvements.
+
+## 0.9.213 — 2026-12-23
+
+A finished build stays finished.
+
+### Fixed
+- A build that had finished could be marked as failed when a program its agent left running wrote something afterwards.
+
+## 0.9.212 — 2026-12-23
+
+Toolroll stays quick when several projects work at once.
+
+### Fixed
+- With several projects open, Toolroll could stop for seconds while each one waited for a busy database. They no
+  longer hold each other up.
+- Slack, Discord and Teams no longer say they stopped, or wait up to 30 seconds to reconnect, because the database was
+  busy for a moment.
+
+## 0.9.211 — 2026-12-23
+
+Fixes for first tasks on slow computers, Linux checks that run side by side, and answers on the Task page.
+
+### Fixed
+- On a busy computer, a task could show Running even though its agent never started. Toolroll now tries again
+  automatically.
+- First task: on a slow computer the start-up sign-in check could run out of time, and the task was filed without its
+  Build card. Filing it now checks your sign-in once more first.
+- Linux: a good build is no longer marked as failed because another build's temporary folder went away while a check's
+  sandbox was being set up. Setup is tried again for up to 10 seconds; what the sandbox blocks is unchanged.
+- Task page: after you answer a question, "has your answer" shows even when a live update removes the question first.
+- After a restart, a run that finishes while Toolroll is taking it over is no longer missed.
+- The Task page now explains when a project has no branch checked out. Switch to a branch and the task starts
+  automatically.
+
+## 0.9.209 — 2026-12-22
+
+Direct Chat can rewind and fork, and Pages open inside Canvas.
+
+### New
+- **Rewind or fork a chat.** In Direct Chat, restore the conversation, files or both from an earlier turn,
+  or start a new chat from any reply.
+- **Direct Chat commands.** Type `/` for `/model`, `/effort`, `/compact` and your project's skills. A meter shows
+  how much of the context window the chat has used.
+- **Direct Chat notifications.** Your phone and browser tell you when a turn finishes or fails without showing
+  the chat's words.
+- **Search Direct Chat.** Find messages, replies and titles in Search.
+- **Pages in Canvas.** On web, Mac and iPhone, open Pages in Canvas, compare and pick A/B/C options, and attach
+  a Page to a Direct Chat or task.
+- **Project access in Pages.** Accounts limited to certain projects see only those projects' checks, tasks and spend.
+- **Gemini Helium.** Choose Low, Medium, High or Extra High effort in Direct Chat and Settings → Models. Helium
+  replaces Gemini 4 Hydrogen as the fast Gemini. Chats saved on Hydrogen keep working.
+- **Rank your Roadmap.** The Lead proposes a new queue order or a batch to start on a card. Nothing moves until
+  you approve it.
+
+### Changed
+- Settings → Models: choose one model for every step, or set Plan, Build, Repair and Review separately, each with its
+  own effort.
+- Claude Opus and Sonnet 5.6 and GPT-6.3 Astra are the default models. Saved choices stay as they are.
 - New Direct Chats default to Opus 5.6 or GPT-6.3 Astra. Claude short names follow the installed CLI.
+- The console saves to its database fewer times for each action, and repeat calls with the same API token don't wait
+  for a save.
+- The console answers requests refused for sign-in type or token scope before saving them to the Audit log.
+  A crash can lose pending refusals. Accepted actions keep their existing safeguards.
 
 ### Fixed
 - Lead and fleet chat discard replies that fail Claude’s format check. No tool calls from those replies run.
@@ -21,10 +338,12 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 Your Lead can look things up, and a Claude Direct Chat is one session in chat and terminal.
 
 ### New
-- The Lead can search the web, read a page and read public GitHub while it answers. Each search shows as a live row.
-- The Lead can list, search and read your project's code to answer questions about it.
-- A Claude Direct Chat switches between Chat and Terminal on the web, Mac and iPhone, and both show the same session.
-- `toolroll doctor` lists each agent's install, PATH and sign-in, with numbered steps to fix what isn't ready.
+- **Web searches in Lead chat.** The Lead can search the web, read pages and read public GitHub while answering.
+  Each search appears as a live row.
+- **Ask about your code.** The Lead can list, search and read your project's code to answer questions.
+- **Switch between Chat and Terminal.** In a Claude Direct Chat on web, Mac and iPhone, both views show the same session.
+- **Check your agents.** Run `toolroll doctor` to see each agent's installation, PATH and sign-in, with numbered
+  steps to fix what isn't ready.
 
 ### Changed
 - A message you send while the Lead answers joins that answer in order. Messages still waiting can be moved or removed.
@@ -88,8 +407,8 @@ Your iPhone no longer gives up on an approval.
 Sign in to the web console with a passkey.
 
 ### New
-- Sign in with Face ID, Touch ID or your password manager: add a passkey in Settings → People and sign-in → Passkeys,
-  then use "Sign in with a passkey" or the Username field's suggestion. It needs your https address; passwords still work.
+- **Sign in with a passkey.** On HTTPS, add one in Settings → People and sign-in → Passkeys with Face ID, Touch ID or
+  a password manager. Use “Sign in with a passkey” or the Username suggestion. Passwords still work.
 
 ### Changed
 - Settings → Sessions says when a browser signed in with a passkey. Removing the passkey signs those browsers out.
@@ -197,10 +516,10 @@ Work keeps going through quiet stretches, restarts and used-up plans.
 Good work is no longer thrown away, and limits stop stuck agents, not working ones.
 
 ### New
-- **Toolroll asks before a build goes without a missing tool.** When the work needs a program this computer doesn't have, such as
-  Deno or PostgreSQL, you get one card with **Install**. Toolroll installs it with Homebrew and the build continues.
-- **A build can wait for another task.** When work depends on something that hasn't landed, its question offers to wait, and the
-  task starts again by itself once the other one lands.
+- **Install missing tools.** If a build needs a program like Deno or PostgreSQL, Toolroll asks before going without
+  it. Choose Install on the card to install it with Homebrew and continue the build.
+- **Wait for another task.** If a build depends on work that hasn't landed, choose to wait in the question.
+  The task restarts automatically when that work lands.
 
 ### Changed
 - **Needs you shows an agent's problem only when you can act on it**, such as an expired sign-in. Anything the agent
@@ -276,9 +595,9 @@ The Lead's questions reach your iPhone.
 Questions you can't miss, on every screen.
 
 ### New
-- **Questions on Mac and web** use the iPhone's yellow card: who is asking, the question in large type, and one-click
-  answers with room for a note. It sits at the top of the task's page.
-- **"Has your answer"**, with the agent's name, stays on the task's page after you answer, with the choice you made.
+- **Questions on Mac and web.** The iPhone's yellow card tops the task page with who’s asking, the question in
+  large type and one-click answers with room for a note.
+- **See your answer.** After you reply, “Has your answer” stays on the task page with the agent's name and your choice.
 
 ### Fixed
 - **The web task page on a phone** no longer puts "Answer the question" on top of the message box.
@@ -306,10 +625,10 @@ Answer an agent's question at a glance, sign in on your Mac with Touch ID, and s
 ### New
 - **Touch ID on your Mac.** The Mac app signs in with the login Toolroll saved on this Mac, once each time it opens.
   Anything that gives more access asks again. Without Touch ID, use your Mac password.
-- **Questions lead the task page on iPhone.** The question is the headline, with its choices right below. After you
+- **Questions first on iPhone.** The task page leads with the question and its choices right below. After you
   answer, your choice and the plan stay on screen while the agent picks the work up.
 - **Plans and reasons.** Agents say what they plan to do and why, and you watch each step on web, iPhone and Mac.
-- **Grok and other agents** that use Toolroll's lead tools read the same status line you do.
+- **Shared task status.** Grok and other agents using Toolroll's lead tools read the same status line you do.
 
 ### Changed
 - **One terminal setting per iPhone.** In Settings → Phone → Terminals, choose Off, Watch only or Watch and control for
@@ -350,7 +669,7 @@ See and steer every agent from a new Threads tab on iPhone, with live progress a
 Use your Direct Chats from iPhone.
 
 ### New
-- **Direct Chat on iPhone.** Read the whole request on the lead's card, tap **Start chat** and follow the reply as it's
+- **Direct Chat on iPhone.** Read the whole request on the lead's card, tap Start chat and follow the reply as it's
   written. Send, queue and stop messages and see the changed files. Your Direct Chats are in the Lead tab's list.
 
 ## 0.9.186 — 2026-12-15
@@ -370,7 +689,7 @@ Chat no longer stops to confirm a cost, results open faster, and builds survive 
 ### New
 - **Builds pick up where they left off.** After a crash, restart or quit, a build continues the same agent conversation
   instead of starting over. Planning and scouting still start again.
-- **`toolroll spend --project <path>`** shows what one project cost this month.
+- **Monthly project costs.** Run `toolroll spend --project <path>` to see what one project cost this month.
 
 ### Changed
 - **Results open much faster** in large workspaces.
@@ -426,12 +745,12 @@ The System theme looks exactly as before.
 Watch and control your Mac's terminals from iPhone with explicit access and passkey sign-in.
 
 ### New
-- **iPhone terminal.** Watch your Mac's terminals from Work → **More** → **Terminals** (or a task's **Terminal** row),
-  take control with your passkey, and type with a key row (Esc/Tab/Ctrl/Alt/arrows), landscape, Find, text size, and copy/paste.
-- **Per-device, per-project access.** Access stays off until you turn it on per device and project in
-  Settings → **Phone** → **Terminal access** on your Mac; start new shells on the Mac.
-- **One writer at a time, no blind resend.** Only one device types in a terminal at once, and nothing is resent after a
-  dropped connection until you review the screen and take control again.
+- **iPhone terminal.** Watch your Mac's terminals from Work → More → Terminals or a task's Terminal row. Take control
+  with a passkey. Use the key row (Esc/Tab/Ctrl/Alt/arrows), landscape, Find, text size and copy/paste.
+- **Choose devices and projects.** Access defaults off for each device and project. Turn it on in Settings → Phone →
+  Terminal access on your Mac. Start new shells on the Mac.
+- **One writer at a time.** Only one device types in a terminal at once. After a disconnect, nothing is resent
+  until you review the screen and take control again.
 
 ## 0.9.181 — 2026-12-14
 

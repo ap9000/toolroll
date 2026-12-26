@@ -14,6 +14,8 @@
  * - Open rows refuse targeted planning and block the deploy and merge of a composed release (scope.ts liveReleaseOf).
  * - A missed, stalled or disabled nightly gives no signal but its flow's own health notice after 26 hours.
  */
+import { ledgerPageEnd } from "./follow-up-beat.js";
+import { projectTurn } from "./loop-yield.js";
 import { createHash } from "node:crypto";
 import { projectGitDir } from "./check-report.js";
 import { readVerifiedCommit, verifiedFirstParentWalk } from "./commit-extract.js";
@@ -98,21 +100,23 @@ export function trustedMainOf(store: Store, repo: string, now: Date, maxAgeMs: n
 type NightlyRepoIndex = { through: number; repos: Set<string> };
 const nightlyRepoIndexes = new WeakMap<object, NightlyRepoIndex>();
 
-function nightlyLedgerRepos(store: Store): Set<string> {
+async function nightlyLedgerRepos(store: Store): Promise<Set<string>> {
   const db = store.handle as { isTransaction?: boolean };
   const open = db.isTransaction !== false;
   const kept = open ? undefined : nightlyRepoIndexes.get(store);
   const index: NightlyRepoIndex = kept ?? { through: 0, repos: new Set() };
   const top = Number(store.handle.prepare("SELECT COALESCE(MAX(id), 0) AS top FROM action_ledger").get()?.["top"] ?? 0);
   if (top < index.through) { index.through = 0; index.repos.clear(); }
-  if (top > index.through) {
+  if (!open) nightlyRepoIndexes.set(store, index);
+  while (top > index.through) {
+    const end = open ? top : ledgerPageEnd(store, index.through, top);
     for (const row of store.handle.prepare("SELECT DISTINCT repo FROM action_ledger WHERE id > ? AND id <= ? AND action IN (?, ?) AND repo IS NOT NULL")
-      .all(index.through, top, NIGHTLY_APPROVED, GITHUB_NIGHTLY_ON)) {
+      .all(index.through, end, NIGHTLY_APPROVED, GITHUB_NIGHTLY_ON)) {
       index.repos.add(String(row["repo"]));
     }
-    index.through = top;
+    index.through = end;
+    if (end < top) await projectTurn();
   }
-  if (!open) nightlyRepoIndexes.set(store, index);
   return index.repos;
 }
 
@@ -124,7 +128,7 @@ function nightlyLedgerRepos(store: Store): Set<string> {
 export async function refreshTrustedMains(store: Store, root: string, now: Date, runner: Runner = run, building: (repos: string[]) => string[] = () => []): Promise<number> {
   const repos = new Set<string>([
     ...store.handle.prepare("SELECT DISTINCT repo FROM main_check_failure WHERE cleared_at IS NULL").all().map(row => String(row["repo"])),
-    ...nightlyLedgerRepos(store),
+    ...await nightlyLedgerRepos(store),
     // A build running in a project that publishes through pull requests (`building`, the caller's filter): its
     // self-check merges this fetched read of main (builder-self-check.ts trustedMainFor), never the project's local main.
     ...building(store.handle.prepare("SELECT DISTINCT task_ref.repo AS repo FROM run JOIN task_ref ON task_ref.id = run.task_ref WHERE run.outcome IS NULL AND run.role = 'builder' AND task_ref.repo IS NOT NULL").all()

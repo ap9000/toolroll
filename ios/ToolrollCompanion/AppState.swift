@@ -4,6 +4,12 @@ import Network
 import Observation
 import ToolrollCompanionCore
 import struct ToolrollShared.AppearancePreference
+import struct ToolrollShared.WorkflowList
+import struct ToolrollShared.WorkflowInput
+import struct ToolrollShared.WorkflowReview
+import struct ToolrollShared.WorkflowResult
+import enum ToolrollSharedUI.WorkflowProblem
+import struct ToolrollShared.WhatsNew
 import UIKit
 
 /// Where one screen's data stands. `value` survives a failed refresh, so cached data stays visible (dimmed).
@@ -326,7 +332,7 @@ final class CompanionAppState {
     @ObservationIgnored private var snapshotTask: Task<Void, Never>?
     @ObservationIgnored private var connectTask: Task<Bool, Never>?
     /// Bumped whenever a mode or pairing changes: work started under an older one never publishes.
-    @ObservationIgnored private var epoch = 0
+    @ObservationIgnored private var epoch = 0 { didSet { lastPages = nil } }
     /// Bumped on background: a connect that finishes after the app left the foreground is dropped.
     @ObservationIgnored private var connectEpoch = 0
     @ObservationIgnored private var pairingTask: Task<Void, Never>?
@@ -431,6 +437,7 @@ final class CompanionAppState {
     /// What the Canvas's reads belong to: when it changes (another pairing, removed, refused, demo in or out), the
     /// Canvas drops everything it read and closes (CanvasStore.swift).
     var canvasSession: String { "\(epoch)|\(activeMacID ?? "-")|\(pairedRecord?.deviceId ?? "-")|\(isTerminal)|\(connection == .unpaired)|\(usesDemoData)" }
+    @ObservationIgnored var lastPages: (session: String, list: RecentPages)?
     var isPaired: Bool { pairedRecord != nil }
 
     /// Cached data is shown under a "Last updated" banner while the Mac can't be reached.
@@ -478,6 +485,23 @@ final class CompanionAppState {
         guard isCurrent(ticket, session) else { throw CompanionMacRoutingError.notActive }
         if change.role == "lead" { leadChat.leadSettingChanged() }
         return result
+    }
+
+    var whatsNewAvailability: WhatsNewAvailability {
+        usesDemoData || !isPaired || isTerminal ? .unsupported : WhatsNewAvailability(features: macFeatures)
+    }
+
+    func whatsNew(before: String?) async throws -> WhatsNew? {
+        switch whatsNewAvailability {
+        case .connecting: throw OfflineError()
+        case .unsupported: return nil
+        case .available: break
+        }
+        do {
+            return try await fetch { try await $0.whatsNew(before: before) }
+        } catch let error as CompanionRPCError where error.code == CompanionRPCError.routeNotAllowed || error.code == CompanionRPCError.unsupported {
+            return nil
+        }
     }
 
     /// True when this paired Mac advertises `update.v1` (standing instance operators only).
@@ -1572,6 +1596,36 @@ final class CompanionAppState {
     }
 
     /// Decides exactly the card on screen: a challenge for its digest and decision, a live passkey, then the act.
+    func workflowList(_ project: String?, _ offset: Int) async throws -> WorkflowList {
+        if usesDemoData { return .example }
+        return try await fetch { try await $0.workflowList(project: project, offset: offset) }
+    }
+
+    func workflowPreview(_ input: WorkflowInput) async throws -> WorkflowReview {
+        if usesDemoData { return .example(input) }
+        do { return try await fetch { try await $0.workflowPreview(input) } }
+        catch let error as CompanionRPCError where error.code == "refused" { throw WorkflowProblem.mac }
+    }
+
+    func workflowConfirm(_ input: WorkflowInput, _ review: WorkflowReview) async throws -> WorkflowResult {
+        if usesDemoData { return .example(input) }
+        let ticket = sessions.ticket()
+        guard !actionInFlight, canRunActions, let session = sessions.current(ticket) else { throw OfflineError() }
+        actionInFlight = true
+        defer { actionInFlight = false }
+        do {
+            let challenge = try await session.source.workflowChallenge(input, review: review)
+            guard isCurrent(ticket, session), challenge.verb == "flow", challenge.binding?.action == "workflow",
+                  challenge.binding?.sawDigest == review.digest, challenge.freshApproved != true,
+                  challenge.userVerification == "required", !challenge.challenge.isEmpty else { throw WorkflowProblem.unavailable }
+            let assertion = try await confirmWithPasskey(challenge, demo: false)
+            guard isCurrent(ticket, session), canRunActions else { throw OfflineError() }
+            let result = try await session.source.workflowConfirm(input, review: review, challenge: challenge.challenge, assertion: assertion)
+            guard isCurrent(ticket, session) else { throw OfflineError() }
+            return result
+        } catch let error as CompanionRPCError where error.code == "refused" { throw WorkflowProblem.mac }
+    }
+
     func decideFlow(_ read: FlowCardRead, choice: FlowDecisionChoice, note: String?) async -> FlowDecisionResult {
         guard !actionInFlight else { return .failed("Another action is still finishing.") }
         guard canRunActions else { return .failed("Approvals are paused until your Mac is back. Nothing is queued.") }
@@ -2224,6 +2278,8 @@ final class CompanionAppState {
         guard !isDemoMode, !isDebugFrozen, connection == .connected else { return }
         guard macFeatures?.contains(PushFeature.registerFlag) == true else { return }
         guard let ticket = sessions.ticket(), let session = sessions.current(ticket) else { return }
+        // Never forward one Mac's activity token to a second Mac when switching sessions.
+        if request.kind == .liveactivity && request.action == .register && macs.count != 1 { return }
         var request = request
         let alert = request.kind == .alert && request.action == .register
         if alert { request.onlyWhenNeeded = onlyWhenNeeded }

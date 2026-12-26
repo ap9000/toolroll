@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import class ToolrollShared.CanvasPageDraftStore
 
 /// A thread the person opened recently (the thread switcher lists them).
 public struct ChatRecentThread: Codable, Equatable, Sendable, Identifiable {
@@ -30,6 +31,25 @@ public struct CompanionChatBook: Codable, Equatable, Sendable {
     public var deviceId: String
     public var drafts: [String: String]
     public var homeDraft: String?
+    // Local to this pairing. Keep the quoted lines and a digest, never a second copy of the patch.
+    public private(set) var directQuotes: [String: [String: Data]]?
+
+    public mutating func rememberQuote(_ quote: String, diff: DirectDiff, thread: String) {
+        guard let stamp = diff.previewStamp else { return }
+        if directQuotes == nil { directQuotes = [:] }
+        if directQuotes?[thread]?[quote] == nil { directQuotes?[thread, default: [:]][quote] = stamp }
+    }
+
+    public func checkingQuotes(in message: String, thread: String, latest: DirectDiff) -> String {
+        guard let quotes = directQuotes?[thread] else { return message }
+        let stamp = latest.previewStamp
+        let warning = "The diff changed since this comment.\n"
+        var checked = message
+        for (quote, original) in quotes where original != stamp && !checked.contains(warning + quote) {
+            checked = checked.replacingOccurrences(of: quote, with: warning + quote)
+        }
+        return checked
+    }
 
     /// Transfer only for review. The existing conversation owns attachments and delivery.
     public mutating func moveHomeDraftToLead() {
@@ -65,6 +85,10 @@ public struct CompanionChatBook: Codable, Equatable, Sendable {
     }
 
     public mutating func setDraft(_ text: String, for threadKey: String) {
+        if threadKey.hasPrefix("direct:"), let quotes = directQuotes?[String(threadKey.dropFirst(7))] {
+            let kept = quotes.filter { text.contains($0.key) }
+            directQuotes?[String(threadKey.dropFirst(7))] = kept.isEmpty ? nil : kept
+        }
         if text.isEmpty { drafts.removeValue(forKey: threadKey) } else { drafts[threadKey] = text }
     }
 
@@ -116,6 +140,15 @@ public struct CompanionChatBookStore: Sendable {
         directory.appendingPathComponent(Self.fileName(machineId: machineId, deviceId: deviceId))
     }
 
+    private func pageDirectory(_ scope: String) -> URL {
+        let name = SHA256.hash(data: Data(scope.utf8)).map { String(format: "%02x", $0) }.joined()
+        return directory.appendingPathComponent("chat-pages-" + name, isDirectory: true)
+    }
+
+    @MainActor public func pageDrafts(scope: String) -> CanvasPageDraftStore {
+        CanvasPageDraftStore(directory: pageDirectory(scope)) { try tombstones.ifLive(scope, write: $0) }
+    }
+
     public func save(_ book: CompanionChatBook) throws {
         let key = CompanionPairingTombstones.key(machineId: book.machineId, deviceId: book.deviceId)
         try tombstones.ifLive(key) {
@@ -149,7 +182,9 @@ public struct CompanionChatBookStore: Sendable {
 
     /// Removes one pairing's book: its drafts, sends and cached conversations (the other Macs' stay).
     public func delete(machineId: String, deviceId: String) {
-        tombstones.bury(CompanionPairingTombstones.key(machineId: machineId, deviceId: deviceId)) {
+        let scope = CompanionPairingTombstones.key(machineId: machineId, deviceId: deviceId)
+        tombstones.bury(scope) {
+            try? FileManager.default.removeItem(at: pageDirectory(scope))
             try? FileManager.default.removeItem(at: url(machineId: machineId, deviceId: deviceId))
         }
     }
@@ -263,5 +298,14 @@ public struct LeadChatAvailability: Equatable, Sendable {
         self.canRetry = self.canSend
         self.canStop = liveConnected && isStreaming
         self.canActOnCards = liveConnected && supportsChatCards
+    }
+}
+
+private extension DirectDiff {
+    var previewStamp: Data? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        guard let data = try? encoder.encode(files) else { return nil }
+        return Data(SHA256.hash(data: data))
     }
 }

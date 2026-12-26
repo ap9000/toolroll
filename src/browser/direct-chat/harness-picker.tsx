@@ -1,4 +1,5 @@
 /** Quiet inline Agent · Model · Effort picker for the Direct Chat composer bar, plus its unready-agent fix note. */
+import { ProviderMark } from "../components/provider-mark.js";
 import type { BrowserDirectChatAgent, BrowserDirectChatModelItem } from "../views/extra-types.js";
 import { effortWords } from "./helpers.js";
 
@@ -54,6 +55,7 @@ export function DirectChatHarnessPicker({
   return (
     <div className="dc-picker" data-direct-chat-harness-picker="" role="group" aria-label="Agent, model and effort">
       <span className="dc-picker-item">
+        {chosen && <ProviderMark provider={chosen.id} size={16} />}
         <select
           id="dc-agent-select"
           className="dc-picker-select dc-picker-select--agent"

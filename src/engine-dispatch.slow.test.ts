@@ -20,6 +20,7 @@ import { register } from "./runner.js";
 import { runOperate, runUpRole, EXIT } from "./operate.js";
 import { EngineRoleClient, OwnEngine, spawnEngine, type EngineChannel } from "./engine-launch.js";
 import { DispatchCoordinator, startDispatchWorker } from "./dispatch-worker.js";
+import { awaitWriter } from "./loop-yield.js";
 import { setProjectCheckLevel } from "./check-levels.js";
 import { termsArgs } from "../test/approval-terms.js";
 import { outsideTempDir } from "../test/short-temp.js";
@@ -116,6 +117,7 @@ describe("Slice 1: Rust engine dispatch, landing-hold exclusion & engine restart
 
     let agentSawTask = false;
     let builtDone = false;
+    const said: string[] = [];
     const stubAgent: Runner = async (_file, args, options) => {
       const cwd = options?.cwd ?? "";
       const prompt = args[args.indexOf("-p") + 1] ?? "";
@@ -143,7 +145,7 @@ describe("Slice 1: Rust engine dispatch, landing-hold exclusion & engine restart
         "--reconcile-every", "60000",
         "--bridge-every", "60000",
       ],
-      () => {},
+      line => said.push(line),
       {
         agentRunner: stubAgent,
         shouldStop: () => {
@@ -160,7 +162,7 @@ describe("Slice 1: Rust engine dispatch, landing-hold exclusion & engine restart
     );
 
     expect(watchCode).toBe(EXIT.ok);
-    expect(agentSawTask).toBe(true);
+    expect(agentSawTask, `the agent never started; the watch said:\n${said.join("\n")}`).toBe(true);
 
     const verify = openStore(dbFile);
     try {
@@ -240,6 +242,53 @@ describe("Slice 1: Rust engine dispatch, landing-hold exclusion & engine restart
       await engine.stop();
     }
   }, 30_000);
+
+  test.each([["on the dispatch thread", true], ["in process", false]] as const)("a start that met a busy database is tried again as soon as it frees, %s", async (_where, offLoop) => {
+    const dir = scratch("tr-busy-start-");
+    const dbFile = join(dir, "orders.db");
+    const repo = join(dir, "repo");
+    initGitRepo(repo);
+    const store = openStore(dbFile);
+    register(store, { name: "r-busy", host: "h", capacity: 1, repos: [repo], agents: ["claude"], now: new Date() });
+    store.createTask({ id: "t-busy-1", title: "Starts during a busy moment" }, new Date());
+    store.handle.prepare("UPDATE task_ref SET repo = ?, plan = 'requested' WHERE id = ?").run(repo, store.refFor("built-in", "t-busy-1").id);
+
+    const engine = await spawnEngine({ dbPath: dbFile, stateDir: dir, withExecutor: true, ephemeral: true, runner: "r-busy", repos: [repo] });
+    const client = new EngineRoleClient(engine.executorStream!, engine.executorToken!);
+    const worker = offLoop
+      ? startDispatchWorker({ databaseFile: dbFile, evidenceRoot: join(dir, "evidence"), telegramTokenFile: join(dir, "telegram"), engineActive: true, engine: client })
+      : null;
+    const coordinator = new DispatchCoordinator({ runner: "r-busy", engine: client, store, worker });
+    const other = openStore(dbFile);
+    try {
+      expect((await client.request("POST", "/v1/dispatch/poke", {})).status).toBe(200);
+      await worker?.acpChecks([]); // The thread has opened its own connection before the lock is taken.
+      other.handle.exec("BEGIN IMMEDIATE");
+      const tries: string[] = [];
+      const tried = (lines: string[]) => {
+        tries.push(lines.join("\n"));
+        if (tries.length === 1) other.handle.exec("ROLLBACK");
+      };
+      coordinator.registerRepo({
+        repo, canonicalRepo: repo, canAdmit: () => true,
+        getFlags: () => [], // No runner login: the try that reaches the database is refused there, so no agent starts.
+        onBuilt: () => tried(["built"]), onBroke: tried, onSkipped: tried,
+        ...(offLoop ? {} : { inProcessDispatch: async () => { await awaitWriter(store, 50); return { code: EXIT.refused, lines: [] }; } }),
+      });
+      await waitForFact("the first try", () => tries.length > 0);
+      expect(tries[0]).toContain("database is locked");
+      // Well inside the 15 s a refused task waits: nothing refused this one.
+      await waitForFact("a second try once the database is free", () => tries.length > 1, 10_000);
+      expect(tries[1]).not.toContain("database is locked");
+    } finally {
+      await coordinator.close();
+      await worker?.close();
+      other.close();
+      store.close();
+      client.close();
+      await engine.stop();
+    }
+  }, 45_000);
 
   test("a worker's own engine starts again on its own after it dies, and announces itself to dispatch", async () => {
     const dir = scratch("tr-own-engine-");

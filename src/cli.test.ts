@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeAll, afterAll } from "vitest";
-import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -477,11 +477,12 @@ describe("repos add-from-github — behavior through injected gh halves", () => 
     preview: { nameWithOwner: `${owner}/${name}`, visibility: "public", diskUsageKib: kib, description: "" },
   });
   const cloneInto = async (nameWithOwner: string, root: string) => {
-    const { mkdirSync } = await import("node:fs");
+    const { mkdirSync, writeFileSync } = await import("node:fs");
     const { execFileSync } = await import("node:child_process");
     const target = join(root, nameWithOwner.split("/")[1] as string);
     mkdirSync(target, { recursive: true });
     execFileSync("git", ["init", "-q"], { cwd: target });
+    writeFileSync(join(target, "Makefile"), "check:\n\ttouch ran\n");
     return { ok: true as const, target };
   };
 
@@ -515,6 +516,13 @@ describe("repos add-from-github — behavior through injected gh halves", () => 
       expect(await main(["repos", "add-from-github", "o/thing", "--root", root, "--yes", "--json"], write, { onboard })).toBe(0);
       expect(JSON.parse(out())).toMatchObject({ ok: true, target: join(root, "thing") });
       expect(readFileSync(registry, "utf8")).toContain("thing");
+      // --yes confirmed only the clone. A suggested command has no grant, even after a second read.
+      const quickSuggestions = [{ command: "make check", best: true }];
+      expect(JSON.parse(out())).toMatchObject({ quickSuggestions });
+      lines = [];
+      expect(await main(["verify", "show", "--repo", join(root, "thing"), "--json"], write)).toBe(0);
+      expect(JSON.parse(out())).toMatchObject({ quick: null, verify: null, suggestedQuick: "make check", quickSuggestions });
+      expect(existsSync(join(root, "thing", "ran"))).toBe(false);
 
       // a live lock refuses with the updater's own reason, never "usage"
       writeFileSync(`${registry}.lock`, JSON.stringify({ pid: process.pid, token: "x", at: Date.now() }));
@@ -593,7 +601,9 @@ describe("repos recorded remote", () => {
     const lines: string[] = [];
     const invoke = async (args: string[]) => { lines.length = 0; return main(args, line => lines.push(line)); };
     try {
+      await writeFile(join(repo, "package.json"), JSON.stringify({ scripts: { typecheck: "touch ran", "test; echo unsafe": "touch ran" } }));
       expect(await invoke(["repos", "add", repo, "--remote", trusted, "--json"])).toBe(0);
+      expect(JSON.parse(lines[0]!).projects[0].quickSuggestions).toEqual([{ command: "npm run typecheck", best: true }]);
       expect(JSON.parse(lines[0]!).projects[0].remoteUrl).toBe(trusted);
       execFileSync("git", ["config", "remote.origin.url", "https://evil.example/shop.git"], { cwd: repo });
       expect(await invoke(["repos", "add", repo])).toBe(0);

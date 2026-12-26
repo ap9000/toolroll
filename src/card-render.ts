@@ -3,7 +3,8 @@
  * made inert for each app, so a value can't become a link, a mention or formatting. Whatever an app can't show comes out
  * as readable text, and every renderer has the same plain version to fall back on.
  */
-import type { ChatCard, ChatCardBlock } from "./contracts/chat-card.js";
+import { activityAge, activitySummary, computerLoad } from "./card-activity.js";
+import type { CardActivity, ChatCard, ChatCardBlock } from "./contracts/chat-card.js";
 import { html, joinHtml, type Html } from "./html.js";
 
 type Table = Extract<ChatCardBlock, { kind: "table" }>;
@@ -45,8 +46,32 @@ function chartLines(block: Chart): string[] {
   return block.points.map(one => `${fit(one.label, name).padEnd(name)} ${"█".repeat(top === 0 ? 0 : Math.round(one.value / top * 14)).padEnd(14)} ${one.shown}`);
 }
 
+function activityText(activity: CardActivity, age: string, limit = Infinity): string {
+  const summary = activitySummary(activity, true);
+  const headline = [`${activity.running} running`, summary.failure + summary.detail].filter(Boolean).join("\n");
+  const lines = [
+    ...activity.computers.map(one => `${one.name}, ${computerLoad(one)}${one.online && one.capacity ? " running" : ""}`),
+    ...activity.projects.map(one => {
+      const { failure, detail } = activitySummary(one);
+      return `${one.name}, ${failure}${detail}`;
+    }),
+    ...activity.idle,
+  ];
+  let text = headline;
+  for (const [index, line] of lines.entries()) {
+    const next = text + (index === 0 || index === activity.computers.length || index === activity.computers.length + activity.projects.length ? "\n\n" : "\n") + line;
+    if (next.length + age.length + 20 > limit) {
+      text += `\n${moreWords(lines.length - index)}`;
+      break;
+    }
+    text = next;
+  }
+  return age ? `${text}\n\n${age}` : text;
+}
+
 /** The whole card as plain text: the version every app can show. */
-export function cardPlainText(card: ChatCard): string {
+export function cardPlainText(card: ChatCard, now = new Date()): string {
+  if (card.activity) return activityText(card.activity, activityAge(card.asOf, now));
   const parts = card.blocks.flatMap((block): string[] => {
     switch (block.kind) {
       case "text": return [`${LEAD_NOTE_WORDS}:\n${block.text}`];
@@ -140,7 +165,11 @@ export function discordCardEmbed(card: ChatCard, plain: (text: string) => string
 // ---- Telegram ------------------------------------------------------------------------------------------------------
 
 /** The card as one Telegram message: plain words, tables and charts as `pre` entities, so nothing in a value is parsed. */
-export function telegramCardMessage(card: ChatCard): { text: string; entities: { type: "pre" | "bold"; offset: number; length: number }[] } {
+export function telegramCardMessage(card: ChatCard, now = new Date()): { text: string; entities: { type: "pre" | "bold"; offset: number; length: number }[] } {
+  if (card.activity) {
+    const text = activityText(card.activity, activityAge(card.asOf, now), 4000);
+    return { text, entities: [{ type: "bold", offset: 0, length: `${card.activity.running} running`.length }] };
+  }
   // A phone can't fit a table's columns side by side, so each row is a short list item. Past Telegram's limit, rows are
   // cut from the end (counted in "and N more") before falling back to the plain version.
   for (let keep = TELEGRAM_ROWS; keep >= 1; keep = Math.floor(keep / 2)) {
@@ -210,7 +239,30 @@ function webChart(block: Chart): Html {
 const partHead = (card: ChatCard, heading: string): Html => joinHtml(headOf(card, heading).map(one => html`<h4>${one}</h4>`));
 
 /** The card as the web chat's own markup; every value is escaped by `html`. */
-export function webCardHtml(card: ChatCard): Html {
+export function webCardHtml(card: ChatCard, now = new Date()): Html {
+  if (card.activity) {
+    const activity = card.activity, updated = activityAge(card.asOf, now);
+    const counts = (one: CardActivity | CardActivity["projects"][number]) => {
+      const { failure, detail } = activitySummary(one, one === activity);
+      return html`${failure && html`<span class="tc-failed">${failure}</span>`}${detail}`;
+    };
+    const computers = activity.computers.map(one => {
+      const { name, online, running, capacity } = one, load = computerLoad(one);
+      return html`<div role="group" aria-label="${name}, ${load}${online && capacity ? " running" : ""}">
+        <div class="tc-load" aria-hidden="true"><strong>${name}</strong><span>${load}</span></div>
+        ${online && capacity > 0 && html`<div class="tc-meter" aria-hidden="true">${capacity > 16
+          ? html`<span><i style="width:${Math.min(100, running / capacity * 100)}%"></i></span>`
+          : Array.from({ length: capacity }, (_, i) => html`<span>${i < running && html`<i></i>`}</span>`)} </div>`}
+      </div>`;
+    });
+    return html`<div class="tc-activity so-native-region"><div><h3>${activity.running} running</h3>${counts(activity)}</div>
+      ${computers.length > 0 && html`<div class="tc-group">${computers}</div>`}
+      ${(activity.projects.length > 0 || activity.idle.length > 0) && html`<div class="tc-group">
+        ${activity.projects.map(one => html`<div class="tc-load"><span>${one.name}</span><span>${counts(one)}</span></div>`)}
+        ${activity.idle.length > 0 && html`<details class="k-disclose"><summary>${activity.idle.length} more</summary><div class="tc-group">${activity.idle.map(name => html`<span>${name}</span>`)}</div></details>`}
+      </div>`}${updated && html`<time datetime="${card.asOf}">${updated}</time>`}
+    </div>`;
+  }
   const blocks = card.blocks.map(block => {
     switch (block.kind) {
       case "text": return html`<div class="tc-lead"><p class="tc-note">${LEAD_NOTE_WORDS}</p><p class="tc-text">${block.text}</p></div>`;

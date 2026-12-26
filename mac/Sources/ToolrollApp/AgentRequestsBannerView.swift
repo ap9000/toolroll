@@ -101,7 +101,7 @@ private struct AgentRequestRowCard: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 10) {
                 Circle()
-                    .fill(ToolrollPalette.signal)
+                    .fill(ToolrollPalette.tint)
                     .frame(width: 7, height: 7)
                     .padding(.top, 5)
 

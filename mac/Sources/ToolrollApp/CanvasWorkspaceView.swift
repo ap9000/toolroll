@@ -14,6 +14,7 @@ public struct CanvasWorkspaceView: View {
 
     @State private var tool: CanvasTool = .select
     @State private var isAddingRoute: Bool = false
+    @State private var showingLibrary = false
     @State private var newRouteDraft: String = "/"
     @State private var isSubmitBatchOpen: Bool = false
     @State private var isCompareGuideOpen: Bool = false
@@ -247,6 +248,15 @@ public struct CanvasWorkspaceView: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
+
+            if let root = store.canvasProjectRoot, !store.activeProfile.isDemo, store.client != nil {
+                Button { showingLibrary = true } label: {
+                    Label("Library", systemImage: "books.vertical").labelStyle(.iconOnly)
+                }
+                .buttonStyle(.borderless)
+                .help("Library")
+                .sheet(isPresented: $showingLibrary) { CanvasPageLibrary(store: store, repo: root) }
+            }
 
             captureControls
 

@@ -76,10 +76,13 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
     public let role: String
     public let provider: String
     public let model: String?
+    public let modelChange: String?
     public let state: String
     public let now: String?
+    public private(set) var fileOverlap: String?
     public let plan: LivePlan?
     public let subagentCount: Int
+    public private(set) var usage: SessionUsage?
     public let changedFiles: Int
     public let insertions: Int?
     public let deletions: Int?
@@ -129,6 +132,7 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
         self.role = role
         self.provider = provider
         self.model = model
+        self.modelChange = nil
         self.state = state
         self.now = now
         self.plan = plan
@@ -150,8 +154,8 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
     }
 
     private enum CodingKeys: String, CodingKey {
-        case signalAt, activity, stepStates
-        case runId, id, taskId, title, project, role, provider, agent, model, state, now, current, plan
+        case signalAt, activity, stepStates, fileOverlap
+        case runId, id, taskId, title, project, role, provider, agent, model, modelChange, state, now, current, plan
         case subagentCount, changedFiles, insertions, deletions
         case startedAt, endedAt, why, stuckWhy, quietSince, local, parentRun, taskHref
     }
@@ -177,11 +181,14 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
             ?? (try c.decodeIfPresent(String.self, forKey: .agent))
             ?? ""
         model = try c.decodeIfPresent(String.self, forKey: .model)
+        modelChange = try c.decodeIfPresent(String.self, forKey: .modelChange)
         state = try c.decodeIfPresent(String.self, forKey: .state) ?? "working"
+        fileOverlap = try c.decodeIfPresent(String.self, forKey: .fileOverlap)
         plan = try? c.decode(LivePlan.self, forKey: .plan)
         struct Current: Decodable { let text: String }
         now = try (try? c.decode(Current.self, forKey: .current))?.text ?? c.decodeIfPresent(String.self, forKey: .now)
         subagentCount = max(0, try c.decodeIfPresent(Int.self, forKey: .subagentCount) ?? 0)
+        usage = try? SessionUsage(from: decoder)
         changedFiles = max(0, try c.decodeIfPresent(Int.self, forKey: .changedFiles) ?? 0)
         insertions = try c.decodeIfPresent(Int.self, forKey: .insertions)
         deletions = try c.decodeIfPresent(Int.self, forKey: .deletions)
@@ -200,6 +207,7 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
+        try usage?.encode(to: encoder)
         try c.encode(runId, forKey: .runId)
         try c.encode(taskId, forKey: .taskId)
         try c.encode(title, forKey: .title)
@@ -207,8 +215,10 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
         try c.encode(role, forKey: .role)
         try c.encode(provider, forKey: .provider)
         try c.encodeIfPresent(model, forKey: .model)
+        try c.encodeIfPresent(modelChange, forKey: .modelChange)
         try c.encode(state, forKey: .state)
         try c.encodeIfPresent(now, forKey: .now)
+        try c.encodeIfPresent(fileOverlap, forKey: .fileOverlap)
         try c.encodeIfPresent(plan, forKey: .plan)
         try c.encode(subagentCount, forKey: .subagentCount)
         try c.encode(changedFiles, forKey: .changedFiles)
@@ -241,7 +251,7 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
     public var isActive: Bool { state == "working" || state == "needs-you" || state == "paused" }
 
     public var agentLabel: String? {
-        let parts = [provider, model].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let parts = [provider, modelChange ?? model].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         return parts.isEmpty ? nil : parts.joined(separator: " / ")
     }
 

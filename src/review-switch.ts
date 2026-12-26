@@ -30,7 +30,7 @@ export type BuildReviewView = {
   /** MEDIUM and LOW findings: suggested follow-ups, never blocking. */
   followUps: BuildFinding[];
   sentBackAs: string | null;
-  /** The one follow-up task filed for the MEDIUM/LOW findings on the revision of the family's automatic send-back. */
+  /** The family's follow-up task, on the review that filed it. */
   followUpTask: string | null;
   /** The reviewed work is itself a follow-up: its MEDIUM/LOW findings stay on this result, never a new task. */
   followUpFolded?: boolean;
@@ -105,7 +105,7 @@ function buildReviewHeadline(view: BuildReviewView | null): string | null {
   }
   if (view.sentBackAs !== null) return `Sent back as ${view.sentBackAs}: ${view.high.length} high finding${view.high.length === 1 ? "" : "s"}.`;
   const suggested = `${view.followUps.length} suggested follow-up${view.followUps.length === 1 ? "" : "s"}`;
-  const filed = view.followUpTask !== null ? `; ${suggested} filed as ${view.followUpTask}` : view.followUpFolded === true ? `; ${suggested} stay on this result` : "";
+  const filed = view.followUpTask !== null ? `. See follow-up task ${view.followUpTask}` : view.followUpFolded === true ? `; ${suggested} stay on this result` : "";
   if (view.high.length > 0) return `Reviewed: ${view.high.length} high finding${view.high.length === 1 ? "" : "s"} for you to decide${filed}.`;
   if (view.followUps.length === 0) return "Reviewed: no high findings.";
   return `Reviewed: no high findings${filed === "" ? `; ${suggested}` : filed}.`;

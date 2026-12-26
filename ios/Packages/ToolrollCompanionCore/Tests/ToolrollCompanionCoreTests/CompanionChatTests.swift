@@ -28,6 +28,42 @@ func helloWithoutFeatures() throws {
 
 // MARK: - Models
 
+@Test func informationCardRoundTrip() throws {
+    let view = try SharedDemoFixtures.decode("lead-builders", as: PhoneChatCard.self)
+    let saved = try JSONDecoder().decode(PhoneChatCard.self, from: JSONEncoder().encode(view))
+    let card = try #require(saved.card)
+    #expect(card.blocks.count == 3)
+    let counts = card.blocks.compactMap { block -> Int? in
+        if case let .table(_, _, _, rows, _) = block { return rows.count }
+        return nil
+    }
+    #expect(counts == [2, 10])
+    let activity = try #require(card.activity)
+    #expect(activity.running == 3 && activity.failed == 1 && activity.queued == 4)
+    #expect(activity.computers.first?.capacity == 8)
+    #expect(activity.projects.first?.failed == 1)
+    #expect(activity.idle.count == 5)
+    let quiet = try SharedDemoFixtures.decode("lead-quiet", as: PhoneChatCard.self)
+    #expect(quiet.card?.activity?.running == 0)
+    #expect(quiet.card?.activity?.idle.count == 8)
+    let legacy = try JSONDecoder().decode(PhoneChatCard.self, from: Data(#"{"id":1,"kind":"control","label":"Builders"}"#.utf8))
+    #expect(legacy.label == "Builders")
+    #expect(legacy.card == nil)
+}
+
+@Test func receiptTaskStatusRequiresConfirmationAndAHeadline() throws {
+    let legacy = #"{"id":1,"kind":"task","label":"Refunds","state":"confirmed","lines":[],"task":"t-1"}"#
+    let card = try JSONDecoder().decode(PhoneChatCard.self, from: Data(legacy.utf8))
+    #expect(card.receiptTaskHeadline == nil)
+    #expect(ChatReplyWords.cardState(card.state) == "Confirmed")
+    for state in ["confirmed", "dismissed", "expired"] {
+        for headline in ["Ready", "Needs you", "Done"] {
+            let receipt = PhoneChatCard(id: 1, kind: "task", label: "Refunds", state: state, task: "t-1", taskHeadline: headline)
+            #expect(receipt.receiptTaskHeadline == (state == "confirmed" ? headline : nil))
+        }
+    }
+}
+
 // chat.read after moving Second before First in src/companion/chat.test.ts.
 @Test("Edit queue gets both waiting IDs in execution order, including after a round trip")
 func waitingMessagesRoundTrip() throws {
@@ -516,6 +552,10 @@ func demoChatStreams() async throws {
 
 @Test("Replies split into prose and fenced code; bullets and headings become plain forms; an open fence is code so far")
 func splitsReplyMarkdown() {
+    let citations = PageCitations("```example```\n```\n[[run:1|Code]]\n```\n[[run:2|Build]]")
+    let page = ChatMarkdown.blocks(citations.markdown, page: true)
+    #expect(page.contains(.code(language: nil, text: "[[run:1|Code]]")))
+    #expect(citations.labels == ["Build"])
     let blocks = ChatMarkdown.blocks("# Plan\n- one\n  * two\n\n```swift\nlet x = 1\n```\nDone.\n```\nhalf")
     #expect(blocks == [
         .prose("**Plan**\n• one\n  • two"),
@@ -768,6 +808,20 @@ func directCardDecoding() throws {
     #expect(try decode(#"{"id":7,"state":"confirmed","direct":{"reply":true,"threadId":"chat"}}"#).direct?.threadId == "chat")
     let diff = try JSONDecoder().decode(DirectDiff.self, from: Data(#"{"files":[{"file":0,"path":"a","meta":[],"hunks":[]}],"truncated":false}"#.utf8))
     #expect(diff.files.first?.path == "a")
+    let later = try JSONDecoder().decode(DirectDiff.self, from: Data(#"{"files":[],"truncated":false}"#.utf8))
+    var book = CompanionChatBook(machineId: "test", deviceId: "phone")
+    let quote = "a:4\n```\nold\n```\n"
+    let message = quote + "Keep this."
+    book.setDraft(message, for: "direct:chat")
+    book.rememberQuote(quote, diff: diff, thread: "chat")
+    let restored = try JSONDecoder().decode(CompanionChatBook.self, from: JSONEncoder().encode(book))
+    #expect(restored.checkingQuotes(in: message, thread: "chat", latest: diff) == message)
+    #expect(restored.checkingQuotes(in: message, thread: "another", latest: later) == message)
+    let marked = restored.checkingQuotes(in: message, thread: "chat", latest: later)
+    #expect(marked != message && marked.hasSuffix(message))
+    #expect(restored.checkingQuotes(in: marked, thread: "chat", latest: later) == marked)
+    book.setDraft("", for: "direct:chat")
+    #expect(book.directQuotes?["chat"] == nil)
 }
 
 @Test("Only visible running chats poll, using the latest version through unchanged replies")
@@ -862,11 +916,23 @@ func taskThreadFacts() throws {
         ThreadCard(row, tile: LiveFleetTile(runId: 1, taskId: "t", provider: "codex", state: state,
                                            startedAt: start, why: why, stepStates: steps, signalAt: signal))
     }
+    for phase in ["Checking", "Reviewing"] {
+        let current = WorkRow(id: "t", title: "Export", href: "/t/t", age: "", status: .init(label: phase, tone: .live, token: "assignment-checking"),
+                              word: .init(word: phase, tone: .live), group: .rest, rank: 2)
+        let thread = ThreadCard(current, tile: LiveFleetTile(runId: 1, taskId: "t", provider: "codex", state: "done", startedAt: start))
+        #expect(current.kind.word(for: current) == phase)
+        #expect(thread.status == .working && thread.summary.contains(phase))
+    }
     let old = card("working")
     #expect(old.status == .working && old.signal == nil && old.age(at: now) == nil && !old.quiet(at: now))
     #expect(card("working", signal: start).quiet(at: now))
     let question = card("needs-you", why: "question", signal: start, steps: ["in_progress"])
     #expect(question.status == .asking && question.steps.isEmpty && question.age(at: now) == nil)
+    #expect(!card("done").summary.contains("Done"))
+    let ready = WorkRow(id: "t", title: "Export", href: "/t/t", age: "", status: .init(label: "Ready", tone: .ready, token: "ready"),
+                        word: .init(word: "Ready", tone: .none), group: .rest, rank: 3)
+    #expect(ready.kind == .ready)
+    #expect(ThreadCard(ready, tile: nil).summary.contains("Ready"))
     for (state, expected) in [("failed", ThreadStatus.stuck), ("stopped", .stuck), ("done", .fine), ("parked", .waiting)] {
         let ended = card(state, signal: start, steps: ["in_progress"])
         #expect(ended.status == expected && ended.steps.isEmpty && ended.age(at: now) == nil)

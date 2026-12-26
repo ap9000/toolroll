@@ -3,6 +3,7 @@ import { request as httpRequest, type IncomingHttpHeaders, type Server } from "n
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { Worker } from "node:worker_threads";
 import { afterEach, describe, expect, test } from "vitest";
 import { directChatDetailSchema, directChatStartedSchema, directChatsListSchema } from "../contracts/engine-api.js";
 import { createDemoSandbox } from "../demo.js";
@@ -10,6 +11,7 @@ import type { CustodyIO, ProcessWitness, ProcRow, SignalResult } from "../agent-
 import { declareNewInstallSolo } from "../install-mode.js";
 import { addApprover } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
+import { commitsSoFar } from "../sqlite-telemetry.js";
 import { openStore, type Store } from "../store.js";
 import { launchOf } from "../acp-attest.js";
 import { register } from "../runner.js";
@@ -22,6 +24,19 @@ const GIT_ENV = {
 };
 
 const T0 = new Date("2026-10-27T12:00:00.000Z");
+
+/** A POST from a thread of its own, timed there: what a person waits for, without what the server still does after it
+ * answered (this thread runs both, so a request made here would wait for that too). */
+const postFromOutside = (world: { port: number; origin: string; cookie: string; csrf: string }, path: string, form: Record<string, string>) =>
+  new Promise<{ status: number; body: string; ms: number }>((done, fail) => {
+    const worker = new Worker(`const { request } = require("node:http"), { parentPort, workerData: w } = require("node:worker_threads");
+      const from = performance.now(), sent = request(w.options, got => { let body = ""; got.setEncoding("utf8").on("data", part => { body += part; })
+        .on("end", () => parentPort.postMessage({ status: got.statusCode, body, ms: performance.now() - from })); });
+      sent.on("error", error => { throw error; }).end(w.body);`, { eval: true, workerData: { body: new URLSearchParams({ csrf: world.csrf, ...form }).toString(),
+      options: { host: "127.0.0.1", port: world.port, path, method: "POST", headers: { host: `127.0.0.1:${world.port}`, connection: "close", cookie: world.cookie,
+        origin: world.origin, "sec-fetch-site": "same-origin", "content-type": "application/x-www-form-urlencoded" } } } });
+    worker.once("message", done).once("error", fail);
+  });
 
 class FakeCustody implements CustodyIO {
   readonly platform: NodeJS.Platform = "darwin";
@@ -580,12 +595,13 @@ describe("Direct Chat HTTP + SSE routes", () => {
     expect(existsSync(row.clone_path)).toBe(true);
 
     // With discard=1, HTTP delete returns fast without blocking on recursive unlink and clone path is gone immediately.
-    const t0 = performance.now();
-    const delRes = await world.post(`/engine/direct-chats/${started.threadId}/delete`, { discard: "1" });
-    const elapsedMs = performance.now() - t0;
+    const saved = commitsSoFar();
+    const delRes = await postFromOutside(world, `/engine/direct-chats/${started.threadId}/delete`, { discard: "1" });
+    // Each save waits for the disk: the request's own two log rows, and the chat's change with its revision in one.
+    expect(commitsSoFar() - saved).toBe(3);
     expect(delRes.status).toBe(200);
     expect(JSON.parse(delRes.body)).toMatchObject({ ok: true });
-    expect(elapsedMs).toBeLessThan(250);
+    expect(delRes.ms).toBeLessThan(250);
     expect(existsSync(row.clone_path)).toBe(false);
 
     const listAfter = JSON.parse((await world.send("/engine/direct-chats", "GET", { cookie: world.cookie })).body) as { threads: unknown[] };

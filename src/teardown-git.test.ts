@@ -34,9 +34,9 @@ describe("command-running settings refuse teardown", () => {
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync, existsSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { run } from "./exec.js";
-import { carriedSettings, checkoutGit, CONFIG_READ_BYTES, CONFIG_READ_MS, resolveGitExecutable, setActiveGitEngineClient, syncWriteArgv, teardownGit, TEARDOWN_FLAGS, viewedGitSync } from "./teardown-git.js";
+import { carriedSettings, checkoutGit, CONFIG_READ_BYTES, CONFIG_READ_MS, lazyFetchSupported, prepareWorkerGit, resolveGitExecutable, setActiveGitEngineClient, syncWriteArgv, teardownGit, TEARDOWN_FLAGS, viewedGitSync } from "./teardown-git.js";
 import { setEngineBinaryForTests } from "./engine-launch.js";
 import { onGitIncident, type GitIncident } from "./git-incident.js";
 import { HANDOFF_HOLD } from "./warm-slot.js";
@@ -368,6 +368,26 @@ test("a config parse that doesn't finish in time still refuses, and says so, not
     rmSync(dir, { recursive: true, force: true }); rmSync(slowEngine, { force: true });
   }
 }, 40_000);
+
+test("worker git retries an interrupted probe and shares a completed answer only for that executable", async () => {
+  const bin = realpathSync(mkdtempSync(join(tmpdir(), "worker-git-")));
+  const git = join(bin, "git"), old = join(bin, "old"), log = join(bin, "probes");
+  const path = process.env["PATH"]!;
+  try {
+    process.env["PATH"] = bin + delimiter + path;
+    writeFileSync(git, "#!/bin/sh\nkill -KILL $$\n", { mode: 0o700 });
+    await expect(prepareWorkerGit()).rejects.toThrow(/git version/);
+    writeFileSync(git, `#!/bin/sh\necho "$*" >> "${log}"\nexit 0\n`);
+    writeFileSync(old, "#!/bin/sh\nexit 129\n", { mode: 0o700 });
+    let yielded = false;
+    setImmediate(() => { yielded = true; });
+    await Promise.all([prepareWorkerGit(), prepareWorkerGit()]);
+    expect(yielded).toBe(true);
+    expect(lazyFetchSupported()).toBe(true);
+    expect(lazyFetchSupported(old)).toBe(false);
+    expect(readFileSync(log, "utf8")).toBe("--no-lazy-fetch version\n");
+  } finally { process.env["PATH"] = path; rmSync(bin, { recursive: true, force: true }); }
+});
 
 test("resolveGitExecutable preserves custom PATH binaries and unwraps macOS /usr/bin/git xcrun stub", () => {
   const bin = realpathSync(mkdtempSync(join(tmpdir(), "so-git-resolve-")));

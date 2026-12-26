@@ -16,9 +16,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const ENGINE_DIRTY_CURSOR_KEY: &str = "engine-dirty:v1";
 pub const ENGINE_DIRTY_OVERFLOW_KEY: &str = "engine-dirty:overflow";
 pub const AUTH_TRIAL_MS: i64 = 10 * 60_000;
-const REBUILD_BATCH_SIZE: usize = 50;
-/// Pause briefly between multi-batch startup projection writes so external Node lease renewals and startup
-/// heartbeats can win SQLite's write lock cleanly without starving behind back-to-back rebuild chunks.
+const PROJECTION_BATCH_SIZE: usize = 50;
+/// Pause briefly between projection batches so external Node lease renewals and startup
+/// heartbeats can win SQLite's write lock cleanly without starving behind back-to-back chunks.
 const REBUILD_BATCH_YIELD: Duration = Duration::from_millis(4);
 const DIRTY_DRAIN_LIMIT: i64 = 500;
 const PRODUCT_DOT_NAMES: &[&str] = &[".toolroll", ".standing-orders", ".nightorders"];
@@ -881,11 +881,63 @@ pub struct DrainSummary {
     pub needs_rebuild: bool,
 }
 
+/// Delete orphans before replacements (task IDs can be reused). Keep dirty events
+/// replayable until the final batch commits, including after a partial failure.
+async fn write_projection_batches(
+    db: &EngineDb,
+    priority: WritePriority,
+    deletes: Vec<i64>,
+    rows: Vec<ProjectionRow>,
+    dirty_through: Option<i64>,
+) -> Result<(), String> {
+    let mut deletes = deletes.into_iter();
+    let mut rows = rows.into_iter();
+    loop {
+        let orphans: Vec<_> = deletes.by_ref().take(PROJECTION_BATCH_SIZE).collect();
+        let batch: Vec<_> = rows
+            .by_ref()
+            .take(PROJECTION_BATCH_SIZE - orphans.len())
+            .collect();
+        let last = deletes.len() + rows.len() == 0;
+        let started = Instant::now();
+        db.write_immediate(priority, move |tx| {
+            for task_ref in orphans {
+                tx.execute("DELETE FROM task_dispatch_state WHERE task_ref = ?1", [task_ref])
+                    .map_err(|e| format!("delete orphan projection {task_ref}: {e}"))?;
+            }
+            for row in &batch {
+                upsert_projection_row(tx, row)?;
+            }
+            if let Some(seq) = dirty_through.filter(|_| last) {
+                tx.execute("DELETE FROM engine_dirty WHERE seq <= ?1", [seq])
+                    .map_err(|e| format!("delete drained dirty <= {seq}: {e}"))?;
+                tx.execute(
+                    "INSERT INTO housekeeping_cursor (key, value, updated_at) VALUES (?1, ?2, ?3)
+                     ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                    params![ENGINE_DIRTY_CURSOR_KEY, seq.to_string(), now_iso()],
+                )
+                .map_err(|e| format!("advance cursor {seq}: {e}"))?;
+            }
+            Ok(())
+        }).await?;
+        if last {
+            return Ok(());
+        }
+        // Other processes cannot signal our queue. Give them a turn between commits,
+        // capped at the existing rebuild pause even when the writer was busy.
+        let pause = match priority {
+            WritePriority::P2 => REBUILD_BATCH_YIELD,
+            _ => started.elapsed().min(REBUILD_BATCH_YIELD),
+        };
+        tokio::time::sleep(pause).await;
+    }
+}
+
 /// Snapshot-consistent full rebuild (Fixes Codex Round-1 HIGH 2):
 /// 1. Pauses admission (`admission_open = false`).
 /// 2. Inside ONE read transaction (`BEGIN DEFERRED`), captures `cursor_0 = MAX(seq)` from `engine_dirty`
 ///    TOGETHER with all source rows and evaluates every task's projection row in memory.
-/// 3. Commits rows in 100-row `BEGIN IMMEDIATE` batches, removes stale projection rows, and persists `cursor_0`.
+/// 3. Removes stale rows, commits bounded `BEGIN IMMEDIATE` batches, and persists `cursor_0`.
 /// 4. Replays every `engine_dirty` entry with `seq > cursor_0` until drained before returning `GateTable`
 ///    and reopening admission (`admission_open = true`).
 pub async fn rebuild_dispatch_projection(
@@ -911,7 +963,7 @@ pub async fn rebuild_dispatch_projection_with_hook(
         let now_str_read = now_str.clone();
 
         // Step 1: Single consistent WAL read transaction capturing cursor_0, overflow_0, AND all source rows together.
-        let (cursor_0, overflow_0, computed_rows): (i64, i64, Vec<ProjectionRow>) = db
+        let (cursor_0, overflow_0, orphans, computed_rows) = db
             .read(Duration::from_secs(15), false, move |conn| {
                 conn.execute_batch("BEGIN DEFERRED;")
                     .map_err(|e| format!("rebuild begin: {e}"))?;
@@ -950,7 +1002,16 @@ pub async fn rebuild_dispatch_projection_with_hook(
                             rows.push(row);
                         }
                     }
-                    Ok((cursor_0, overflow_0, rows))
+                    // Scan on the snapshot reader so pruning never scans the table under a write lock.
+                    let live: HashSet<_> = rows.iter().map(|row| row.task_ref).collect();
+                    let mut stmt = conn.prepare("SELECT task_ref FROM task_dispatch_state")
+                        .map_err(|e| format!("prune select: {e}"))?;
+                    let mut orphans = stmt.query_map([], |r| r.get::<_, i64>(0))
+                        .map_err(|e| format!("prune map: {e}"))?
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(|e| format!("prune collect: {e}"))?;
+                    orphans.retain(|id| !live.contains(id));
+                    Ok((cursor_0, overflow_0, orphans, rows))
                 })();
                 let _ = conn.execute_batch("COMMIT;");
                 res
@@ -963,49 +1024,9 @@ pub async fn rebuild_dispatch_projection_with_hook(
             }
         }
 
-        let snapshot_refs: HashSet<i64> = computed_rows.iter().map(|r| r.task_ref).collect();
-
-        // Step 2: Prune orphans absent from snapshot FIRST (before upserting) so a deleted+reused
-        // task_id cannot collide on UNIQUE(task_id) with a stale task_ref (Codex HIGH c).
-        // Uses P2 (background) priority so higher-priority dispatch/control writes jump ahead.
-        db.write_immediate(WritePriority::P2, move |tx| {
-            let mut existing_stmt = tx
-                .prepare("SELECT task_ref FROM task_dispatch_state")
-                .map_err(|e| format!("prune select: {e}"))?;
-            let existing: Vec<i64> = existing_stmt
-                .query_map([], |r| r.get::<_, i64>(0))
-                .map_err(|e| format!("prune map: {e}"))?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| format!("prune collect: {e}"))?;
-            drop(existing_stmt);
-            for task_ref in existing {
-                if !snapshot_refs.contains(&task_ref) {
-                    tx.execute(
-                        "DELETE FROM task_dispatch_state WHERE task_ref = ?1",
-                        [task_ref],
-                    )
-                    .map_err(|e| format!("prune delete {task_ref}: {e}"))?;
-                }
-            }
-            Ok(())
-        })
-        .await?;
-
-        // Step 3: Upsert in small P2 BEGIN IMMEDIATE batches with a brief yield between batches so
-        // external Node writers (watch lease renewals, startup adoption, heartbeats) never starve.
-        let total_chunks = computed_rows.len().div_ceil(REBUILD_BATCH_SIZE);
-        for (idx, chunk) in computed_rows.chunks(REBUILD_BATCH_SIZE).enumerate() {
-            let batch = chunk.to_vec();
-            db.write_immediate(WritePriority::P2, move |tx| {
-                for row in &batch {
-                    upsert_projection_row(tx, row)?;
-                }
-                Ok(())
-            })
-            .await?;
-            if idx + 1 < total_chunks {
-                tokio::time::sleep(REBUILD_BATCH_YIELD).await;
-            }
+        // Steps 2–3: prune stale rows and write the snapshot at background priority.
+        if !orphans.is_empty() || !computed_rows.is_empty() {
+            write_projection_batches(db, WritePriority::P2, orphans, computed_rows, None).await?;
         }
 
         // Step 4: Persist cursor_0, trim drained engine_dirty <= cursor_0, and clear overflow ONLY
@@ -1237,29 +1258,13 @@ pub async fn drain_engine_dirty(
         })
         .await?;
 
-    let now_commit = now_iso();
-    db.write_immediate(WritePriority::P1, move |tx| {
-        // Delete orphaned rows BEFORE upserting replacements so a deleted+reused task_id never collides (Codex HIGH c).
-        for orphan_ref in &to_delete_refs {
-            tx.execute(
-                "DELETE FROM task_dispatch_state WHERE task_ref = ?1",
-                [orphan_ref],
-            )
-            .map_err(|e| format!("delete orphan projection {orphan_ref}: {e}"))?;
-        }
-        for row in &to_upsert {
-            upsert_projection_row(tx, row)?;
-        }
-        tx.execute("DELETE FROM engine_dirty WHERE seq <= ?1", [last_seq])
-            .map_err(|e| format!("delete drained dirty <= {last_seq}: {e}"))?;
-        tx.execute(
-            "INSERT INTO housekeeping_cursor (key, value, updated_at) VALUES (?1, ?2, ?3)
-             ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-            params![ENGINE_DIRTY_CURSOR_KEY, last_seq.to_string(), now_commit],
-        )
-        .map_err(|e| format!("advance cursor {last_seq}: {e}"))?;
-        Ok(())
-    })
+    write_projection_batches(
+        db,
+        WritePriority::P1,
+        to_delete_refs,
+        to_upsert,
+        Some(last_seq),
+    )
     .await?;
 
     db.metrics()
@@ -1312,20 +1317,7 @@ pub async fn refresh_due_timers(db: &Arc<EngineDb>, home_dir: &Path) -> Result<V
         return Ok(Vec::new());
     }
 
-    db.write_immediate(WritePriority::P1, move |tx| {
-        for orphan in &deletes {
-            tx.execute(
-                "DELETE FROM task_dispatch_state WHERE task_ref = ?1",
-                [orphan],
-            )
-            .map_err(|e| format!("due timer delete {orphan}: {e}"))?;
-        }
-        for row in &upserts {
-            upsert_projection_row(tx, row)?;
-        }
-        Ok(())
-    })
-    .await?;
+    write_projection_batches(db, WritePriority::P1, deletes, upserts, None).await?;
 
     Ok(touched)
 }
@@ -1425,17 +1417,7 @@ pub async fn reconcile_slice(
 
     let repaired = drifts.len() + orphans.len();
     if repaired > 0 {
-        db.write_immediate(WritePriority::P2, move |tx| {
-            for o in &orphans {
-                tx.execute("DELETE FROM task_dispatch_state WHERE task_ref = ?1", [o])
-                    .map_err(|e| format!("reconcile delete orphan {o}: {e}"))?;
-            }
-            for row in &drifts {
-                upsert_projection_row(tx, row)?;
-            }
-            Ok(())
-        })
-        .await?;
+        write_projection_batches(db, WritePriority::P2, orphans, drifts, None).await?;
         db.metrics().add_projection_drift_repaired(repaired as u64);
     }
     Ok((next_cursor, repaired))
@@ -1480,6 +1462,78 @@ mod tests {
              END;",
         )
         .expect("seed schema");
+    }
+
+    #[tokio::test]
+    async fn dirty_drain_yields_to_a_hold_and_replays_it_after_the_batch() {
+        let dir = std::env::temp_dir().join(format!("tr-drain-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("orders.db");
+        let conn = Connection::open(&path).unwrap();
+        seed_minimal_schema(&conn);
+        conn.execute_batch(
+            "WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<500)
+             INSERT INTO task_ref(id,backend,external_id) SELECT n,'built-in','t'||n FROM ids;
+             INSERT INTO task SELECT external_id,'Task','queued','now','now',0 FROM task_ref;
+             INSERT INTO task_scope(task_id,digest,approved_at,approved_digest)
+               SELECT id,'d','now','d' FROM task;
+             INSERT INTO engine_dirty(kind,key_id,created_at) SELECT 'task',id,'now' FROM task_ref;
+             CREATE TRIGGER fail_later BEFORE INSERT ON housekeeping_cursor
+               BEGIN SELECT RAISE(ABORT,'interrupted drain'); END;",
+        )
+        .unwrap();
+        let db = EngineDb::open(&path, 2, Arc::new(EngineMetrics::new()), false).unwrap();
+        // Queue a hold once the writer has taken the first projection write.
+        let hold = async {
+            let deadline = Instant::now() + Duration::from_secs(2); // guard: bound writer wait
+            while db.metrics().snapshot().writer_queue_age_p1_ms.count == 0 {
+                assert!(Instant::now() < deadline);
+                tokio::task::yield_now().await;
+            }
+            let start = Instant::now();
+            let rows: i64 = db
+                .write_immediate(WritePriority::P0, |tx| {
+                    tx.execute(
+                        "INSERT INTO hold(task_ref,owner_kind,owner_id,reason,held_at)
+                            VALUES(1,'operator','1','pause','now')",
+                        [],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    tx.query_row("SELECT count(*) FROM task_dispatch_state", [], |r| r.get(0))
+                        .map_err(|e| e.to_string())
+                })
+                .await
+                .unwrap();
+            eprintln!("hold completed in {:?} after {rows} rows", start.elapsed());
+            rows
+        };
+        let (hold, drain) = tokio::join!(biased; hold, drain_engine_dirty(&db, &dir));
+        assert!(drain.unwrap_err().contains("interrupted drain"));
+        // The partial projection must leave the original prefix and concurrent hold replayable.
+        let pending: (i64, i64) = conn
+            .query_row(
+                "SELECT count(*), (SELECT count(*) FROM housekeeping_cursor) FROM engine_dirty",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(pending, (501, 0));
+        conn.execute_batch("DROP TRIGGER fail_later").unwrap();
+        let retried = drain_engine_dirty(&db, &dir).await.unwrap();
+        assert_eq!((retried.processed_dirty, retried.last_seq), (500, 500));
+        let tail = drain_engine_dirty(&db, &dir).await.unwrap();
+        assert_eq!((tail.processed_dirty, tail.last_seq), (1, 501));
+        let counts: (i64, i64) = conn
+            .query_row(
+                "SELECT count(*),sum(task_ref=1 AND state='blocked') FROM task_dispatch_state",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (500, 1));
+        db.shutdown();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(hold, 50);
     }
 
     /// Proves Codex Round-1 HIGH 2 fix: a concurrent `hold` committed AFTER the rebuild snapshot

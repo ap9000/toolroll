@@ -196,6 +196,7 @@ const PATH_TYPE_NAMES = {
   "responses.taskResult.report#ok=true.followUps[]": { rust: "TaskResultReportFollowUp", swift: "TaskResultReportFollowUp" },
   "responses.taskResult.report#ok=true.shots[]": { rust: "TaskResultReportShot", swift: "TaskResultReportShot" },
   "responses.taskResult.handoff": { rust: "TaskResultHandoff", swift: "TaskResultHandoff" },
+  "responses.taskResult.proof[]": { rust: "ResultCheckRow", swift: "ResultCheckRow" },
   "responses.taskResult.screenshots[]": { rust: "TaskResultScreenshot", swift: "TaskResultScreenshot" },
 
   // Sign-in, refusals, handshake
@@ -203,6 +204,11 @@ const PATH_TYPE_NAMES = {
   "responses.linkRedemption.cookie": { rust: "SessionCookie", swift: "SessionCookie" },
   "requests.linkRedemption": { rust: "LinkRedemptionRequest", swift: "LinkRedemptionRequest" },
   "responses.refusal": { rust: "Refusal", swift: "EngineRefusal" },
+  "responses.whatsNew": { rust: "WhatsNew", swift: "WhatsNew" },
+  "responses.whatsNew.versions[]": { rust: "UpdateVersion", swift: "UpdateVersion" },
+  "responses.whatsNew.versions[].actions[]": { rust: "NoteItem", swift: "NoteItem" },
+  "responses.whatsNew.versions[].additions[]": { rust: "NoteItem", swift: "NoteItem" },
+  "responses.whatsNew.versions[].improvements[]": { rust: "NoteItem", swift: "NoteItem" },
   "responses.hello": { rust: "Hello", swift: "EngineHello" },
 
   // Agents & Models
@@ -213,6 +219,7 @@ const PATH_TYPE_NAMES = {
   "responses.agents.agents[].build": { rust: "AgentBuildUse", swift: "AgentBuildUse" },
   "responses.agents.firstTask": { rust: "FirstTask", swift: "FirstTaskAgent" },
   "responses.models": { rust: "ModelsRead", swift: "ModelsReadResponse" },
+  "responses.models.reviewSuggestion": { rust: "ReviewSuggestion", swift: "ReviewSuggestion" },
   "responses.models.roles[]": { rust: "ModelRole", swift: "ModelRoleSummary" },
   "responses.models.roles[].choices[]": { rust: "ModelChoice", swift: "ModelChoice" },
   "responses.models.roles[].choices[].models[]": { rust: "ModelOption", swift: "ModelOption" },
@@ -229,6 +236,9 @@ const PATH_TYPE_NAMES = {
   "responses.leadChat.messages[].work.parts[]#work.calls[]": { rust: "LeadWorkCall", swift: "LeadWorkCall" },
   "responses.leadChat.messages[].cards[]": { rust: "LeadCard", swift: "LeadChatCard" },
   "responses.leadChat.messages[].cards[].card": { rust: "ChatCard", swift: "ChatCard" },
+  "responses.leadChat.messages[].cards[].card.activity": { rust: "CardActivity", swift: "CardActivity" },
+  "responses.leadChat.messages[].cards[].card.activity.computers[]": { rust: "CardComputer", swift: "CardComputer" },
+  "responses.leadChat.messages[].cards[].card.activity.projects[]": { rust: "CardProject", swift: "CardProject" },
   "responses.leadChat.messages[].cards[].card.blocks[]": { rust: "ChatCardBlock", swift: "ChatCardBlock", kind: "tagged_union", tag: "kind" },
   "responses.leadChat.messages[].cards[].card.blocks[]#facts.items[]": { rust: "ChatCardFact", swift: "ChatCardFact" },
   "responses.leadChat.messages[].cards[].card.blocks[]#table.columns[]": { rust: "ChatCardColumn", swift: "ChatCardColumn" },
@@ -237,6 +247,7 @@ const PATH_TYPE_NAMES = {
   "responses.leadChat.messages[].cards[].card.actions[]": { rust: "ChatCardAction", swift: "ChatCardAction" },
   "responses.leadChat.messages[].cards[].primary": { rust: "LeadCardPrimary", swift: "LeadCardPrimary", kind: "tagged_union", tag: "kind" },
   "responses.leadChat.messages[].cards[].links[]": { rust: "LeadLink", swift: "LeadChatLink" },
+  "responses.leadChat.messages[].pageRefs[]": { rust: "LeadPageRef", swift: "LeadPageRef" },
   "responses.leadChat.messages[].ask": { rust: "LeadAsk", swift: "LeadChatAsk" },
 
   // Automations & Projects
@@ -262,6 +273,11 @@ const PATH_TYPE_NAMES = {
   "responses.directChatsList.threads[].usage": { rust: "DirectChatUsage", swift: "DirectChatUsage" },
   "responses.directChatsList.threads[].sessionView": { rust: "SessionView", swift: "SessionView" },
   "responses.directChatsList.threads[].sessionView.pendingPrompt": { rust: "SessionViewPendingPrompt", swift: "SessionViewPendingPrompt" },
+  "responses.directChatSteps": { rust: "DirectChatSteps", swift: "DirectChatStepsResponse" },
+  "responses.directChatSteps.steps[]": { rust: "TurboStep", swift: "TurboStep" },
+  "responses.directChatDetail.guardrails": { rust: "DirectChatGuardrails", swift: "DirectChatGuardrails" },
+  "responses.directChatDetail.guardrails.scopes[]": { rust: "TurboScope", swift: "TurboScope" },
+  "responses.directChatDetail.guardrails.pending[]": { rust: "TurboRequest", swift: "TurboRequest" },
   "responses.directChatDetail": { rust: "DirectChatDetail", swift: "DirectChatDetailResponse" },
   "responses.directChatDetail.thread": { rust: "DirectChatSummary", swift: "DirectChatSummary" },
   "responses.directChatDetail.thread.posture": { rust: "DirectChatPosture", swift: "DirectChatPosture" },
@@ -269,6 +285,7 @@ const PATH_TYPE_NAMES = {
   "responses.directChatDetail.thread.sessionView": { rust: "SessionView", swift: "SessionView" },
   "responses.directChatDetail.thread.sessionView.pendingPrompt": { rust: "SessionViewPendingPrompt", swift: "SessionViewPendingPrompt" },
   "responses.directChatDetail.turns[]": { rust: "DirectChatTurn", swift: "DirectChatTurn" },
+  "responses.directChatDetail.turns[].secretCard": { rust: "DirectChatSecretCard", swift: "DirectChatSecretCard" },
   "responses.directChatDetail.turns[].usage": { rust: "DirectChatUsage", swift: "DirectChatUsage" },
   "responses.directChatDetail.turns[].tools[]": { rust: "DirectChatTool", swift: "DirectChatTool" },
   "responses.directChatDetail.turns[].artifacts[]": { rust: "DirectChatArtifact", swift: "DirectChatArtifact" },
@@ -285,6 +302,10 @@ const PATH_TYPE_NAMES = {
   "responses.termStarted#ok=true.sessionView.pendingPrompt": { rust: "SessionViewPendingPrompt", swift: "SessionViewPendingPrompt" },
   "responses.directChatStarted": { rust: "DirectChatStarted", swift: "DirectChatStartedResponse", kind: "ok_union" },
   "responses.directChatStarted#ok=true.queuedFollowUp": { rust: "DirectChatQueuedFollowUp", swift: "DirectChatQueuedFollowUp" },
+  "responses.directChatDetail.providerCapabilities": { rust: "DirectChatProviderCapabilities", swift: "DirectChatProviderCapabilities" },
+  "responses.directChatDetail.providerCapabilities.commands[]": { rust: "ProviderCommandCapability", swift: "ProviderCommandCapability" },
+  "responses.directChatDetail.providerCapabilities.skills[]": { rust: "ProviderCommandCapability", swift: "ProviderCommandCapability" },
+  "responses.directChatDetail.providerCapabilities.models[]": { rust: "ProviderModelCapability", swift: "ProviderModelCapability" },
   "responses.directChatDetail.slashCommands[]": { rust: "DirectChatSlashCommand", swift: "DirectChatSlashCommand" },
   "responses.directChatStarted#ok=true.slashCommand": { rust: "DirectChatSlashReceipt", swift: "DirectChatSlashReceipt" },
   "responses.directChatMutated": { rust: "DirectChatMutated", swift: "DirectChatMutatedResponse", kind: "ok_union" },
@@ -441,12 +462,16 @@ const PATH_TYPE_NAMES = {
   "responses.chatThread.readMark": { rust: "ThreadReadMark", swift: "ThreadReadMark" },
   "responses.chatThread.items[]": { rust: "ThreadItem", swift: "ThreadItem", kind: "tagged_union", tag: "kind" },
   "responses.chatThread.items[]#message.sender": { rust: "ThreadSender", swift: "ThreadSender", kind: "tagged_union", tag: "kind" },
+  "responses.chatThread.items[]#message.pageRefs[]": { rust: "LeadPageRef", swift: "LeadPageRef" },
   "responses.chatThread.items[]#message.blocks[]": { rust: "ThreadBlock", swift: "ThreadBlock", kind: "tagged_union", tag: "kind" },
   "responses.chatThread.items[]#message.blocks[]#paragraph.lines[][]": { rust: "RoadmapMarkdownInline", swift: "RoadmapMarkdownInline", kind: "tagged_union", tag: "kind" },
   "responses.chatThread.items[]#message.blocks[]#list.items[]": { rust: "RoadmapMarkdownListItem", swift: "RoadmapMarkdownListItem" },
   "responses.chatThread.items[]#message.blocks[]#list.items[].pieces[]": { rust: "RoadmapMarkdownInline", swift: "RoadmapMarkdownInline", kind: "tagged_union", tag: "kind" },
   "responses.chatThread.items[]#message.cards[]": { rust: "LeadCard", swift: "LeadChatCard" },
   "responses.chatThread.items[]#message.cards[].card": { rust: "ChatCard", swift: "ChatCard" },
+  "responses.chatThread.items[]#message.cards[].card.activity": { rust: "CardActivity", swift: "CardActivity" },
+  "responses.chatThread.items[]#message.cards[].card.activity.computers[]": { rust: "CardComputer", swift: "CardComputer" },
+  "responses.chatThread.items[]#message.cards[].card.activity.projects[]": { rust: "CardProject", swift: "CardProject" },
   "responses.chatThread.items[]#message.cards[].card.blocks[]": { rust: "ChatCardBlock", swift: "ChatCardBlock", kind: "tagged_union", tag: "kind" },
   "responses.chatThread.items[]#message.cards[].card.blocks[]#facts.items[]": { rust: "ChatCardFact", swift: "ChatCardFact" },
   "responses.chatThread.items[]#message.cards[].card.blocks[]#table.columns[]": { rust: "ChatCardColumn", swift: "ChatCardColumn" },
@@ -648,6 +673,11 @@ function collectModelIR(schemas) {
   function resolveFieldType(rawSchema, fieldPath, rustParentName) {
     const { schema, nullable } = unwrapNullable(rawSchema);
     if (!schema) throw new Error(`Missing schema at ${fieldPath}`);
+
+    // The recursive, untagged NoteText union has a custom decoder in WhatsNew.swift.
+    if (rustParentName === "NoteItem" && schema.$ref && /\.(title|sentence)$/.test(fieldPath)) {
+      return { rust: "Vec<NotePart>", swift: "[NotePart]", nullable };
+    }
 
     if (schema.enum) {
       const rEnum = registerRustEnum(fieldPath, schema.enum);
@@ -905,6 +935,11 @@ function generateRust(contract, schemas, ir) {
   lines.push("}");
   lines.push("");
 
+  lines.push("#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]");
+  lines.push("#[serde(untagged)]");
+  lines.push("pub enum NotePart { Plain(String), Code { code: String }, Strong { strong: Vec<NotePart> } }");
+  lines.push("");
+
   // Emit closed Rust enums
   for (const e of ir.rustEnums.values()) {
     const derives = e.spec.copyEq
@@ -1084,6 +1119,9 @@ const SWIFT_IDENTIFIABLE_KEY = {
   LeadMessage: "id",
   LeadQueuedMessage: "id",
   LeadEarlierConversation: "id",
+  TurboScope: "id",
+  TurboStep: "id",
+  TurboRequest: "id",
   DirectChatTool: "id",
   DirectChatArtifact: "id",
   DirectChatShipSummary: "id",
@@ -1119,6 +1157,7 @@ const SWIFT_COMPANION_ENRICHMENTS = {
 
 // Fields kept optional in Swift for older companion RPC compatibility (per existing ios EngineAPIModels.swift)
 const SWIFT_COMPAT_OPTIONAL_FIELDS = new Set([
+  "WhatsNew.currentYear",
   "StepCards.latestRun",
   "StepCards.models",
   "StepCards.scopeDigest",
@@ -1494,6 +1533,17 @@ function generateSwift(contract, schemas, ir) {
       lines.push(`${indent}        self.${escapeSwiftIdent(propName)} = ${escapeSwiftIdent(f.name)}`);
     }
     lines.push(`${indent}    }`);
+
+    // A partial changelog can omit a section, an item's sentence or a page of versions.
+    if (["WhatsNew", "UpdateVersion", "NoteItem"].includes(fullName)) {
+      lines.push("", "    public init(from decoder: Decoder) throws {", "        let c = try decoder.container(keyedBy: CodingKeys.self)");
+      for (const f of allFields) {
+        const empty = f.defaultExpr === "[]";
+        const decode = f.optional || empty ? "decodeIfPresent" : "decode";
+        lines.push(`        ${f.name} = try c.${decode}(${f.swiftType}.self, forKey: .${f.name})${empty ? " ?? []" : ""}`);
+      }
+      lines.push("    }");
+    }
 
     if (fullName === "StepCards") {
       lines.push("");

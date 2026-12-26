@@ -14,6 +14,7 @@ export type AssignmentCatchUp = {
   version: 1; asOf: string; readOnly: true;
   assignments: {
     rootId: string; taskId: string; repo: string | null; title: string; state: AssignmentSnapshot["state"];
+    fileOverlap?: string;
     detail: string; goal: string | null; updatedAt: string; runId: number | null; resultRunId: number | null;
     outcome: string | null; checks: { status: string; exitCode: number | null; detail: string } | null;
     nextAction: AssignmentSnapshot["primaryAction"]; attention: string[];
@@ -158,6 +159,7 @@ export function assignmentCatchUp(store: Store, now: Date, access: AssignmentAcc
       ].filter((one): one is string => one !== null);
       const entry: AssignmentCatchUp["assignments"][number] = {
         rootId: item.rootId, taskId: item.activeTaskId, repo: item.repo, title: text(item.title, 120), state: item.assignmentState,
+        ...(item.fileOverlap ? { fileOverlap: text(item.fileOverlap, 512) } : {}),
         detail: text(item.status.detail, 240), goal: goal == null ? null : text(goal, 400), updatedAt: item.updatedAt,
         runId: item.liveRunId ?? item.unfinishedRunId ?? item.resultRunId, resultRunId: item.resultRunId,
         outcome: handoff == null ? null : text(handoff, 400),

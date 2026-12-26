@@ -343,8 +343,18 @@ describe("toolroll onboard offers the starter flows", () => {
   const withAccountAndGithub = () => {
     execFileSync("git", ["remote", "add", "origin", "git@github.com:alex/shop.git"], { cwd: repo });
     const store = openStore(db);
+    // Recorded by a person (`repos add --remote`): onboarding never takes an address from the project's own folder.
+    store.upsertProject(repo, "shop", new Date("2026-09-30T09:00:00Z"), { remoteUrl: "git@github.com:alex/shop.git" });
     try { if (!addApprover(store, "alex", new Date("2026-09-30T09:00:00Z")).ok) throw new Error("account"); } finally { store.close(); }
   };
+
+  test("an address only the project's folder names is never saved, and GitHub starters say how to add it", async () => {
+    execFileSync("git", ["remote", "add", "origin", "git@github.com:alex/shop.git"], { cwd: repo });
+    expect(await onboard(["--yes", "--json", "--starter", "ci-fix"], { pullRequests: async () => "off" })).toBe(0);
+    expect(envelope().starters[0]).toMatchObject({ id: "ci-fix", state: "unavailable", said: expect.stringContaining("--remote <address>") });
+    const store = openStore(db);
+    try { expect(store.projectRemote(repo)).toBeNull(); } finally { store.close(); }
+  });
 
   test("c3: --starter switches on the named starters, each making its trigger and zones; the rest are offered with the command", async () => {
     withAccountAndGithub();

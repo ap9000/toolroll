@@ -36,7 +36,10 @@ const RULES: ApprovalRulesView = { ok: true, rules: EMPTY_RULES, available: [] }
 const MODELS_VIEW: ModelsView = {
   runtimes: [],
   watch: { state: "off", label: "Off" } as unknown as ModelsView["watch"],
-  roles: [],
+  steps: (["plan", "build", "repair", "review"] as const).map(key => ({
+    key, own: null, effective: null, follows: key === "repair" ? "build" : null, installation: null, slots: [], sizes: [],
+  })),
+  marks: {}, savedEfforts: {}, singleProviders: [],
   chat: null,
   fresh: [],
   csrf: "c",
@@ -44,8 +47,6 @@ const MODELS_VIEW: ModelsView = {
   said: null,
   problem: null,
   scope: { value: "installation", label: "Installation", options: [{ value: "installation", label: "Installation" }], digest: "d" },
-  inUse: null,
-  presets: [],
   newer: [],
   preview: null,
   unresolved: null,
@@ -114,6 +115,8 @@ describe("with Advanced off, never hidden", () => {
     const on = renderElement(createElement(ModelsPageView, {
       view: MODELS_VIEW, projects: [], repo: "/r", providerKeys: providers, openrouter: null, advancedOn: true, said: null, problem: null,
     }));
+    expect(off).not.toContain("/settings/models/agent");
+    expect(on).not.toContain("/settings/models/agent");
     expect(off).not.toContain('id="models-providers"');
     expect(on).toContain('id="models-providers"');
   });

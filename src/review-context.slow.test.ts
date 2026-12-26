@@ -29,7 +29,7 @@ import { addApprover, approve, propose } from "./scope.js";
 import type { AcceptanceCriterion } from "./contracts/scope.js";
 import { register } from "./runner.js";
 import { adjudicate, changedListProblems, coverageWords, foldReview, semanticCoverage, type CriterionMatrixRow } from "./proof.js";
-import { captureReviewContext, citesSuppliedProvenance, parseReviewContext, REVIEW_CONTEXT_LIMITS, LEGACY_REVIEW_CONTEXT_LIMITS, reviewContextRules, reviewContextCustodyProblem, serializeReviewContext, type ReviewContextInventory } from "./review-context.js";
+import { sealedReviewContext, captureReviewContext, citesSuppliedProvenance, parseReviewContext, REVIEW_CONTEXT_LIMITS, LEGACY_REVIEW_CONTEXT_LIMITS, reviewContextRules, reviewContextCustodyProblem, serializeReviewContext, type ReviewContextInventory } from "./review-context.js";
 import { parseReview } from "./reviewer.js";
 import { evidenceRange, evidenceRequest, isEvidenceOnlyReply } from "./review-evidence.js";
 import { sealedDiffStatFacts } from "./builder.js";
@@ -307,9 +307,13 @@ describe("inherited review context (v51)", () => {
     expect(result!.inventory.handoff?.content).toContain("Inspect the retry boundary");
     expect(parseReviewContext(serializeReviewContext(result!.inventory))).toMatchObject({ ok: true });
     expect(reviewContextCustodyProblem(f.store, f.evidenceRoot, result!.inventory)).toBeNull();
+    const mounted = () => sealedReviewContext(f.store, f.evidenceRoot, f.sourceRun, f.shas.source);
+    expect(mounted()?.items.get("ctx-1")).toBe(LIMIT_TS);
+    expect(sealedReviewContext(f.store, f.evidenceRoot, f.sourceRun, "0".repeat(40))).toBeNull();
     const handoff = f.store.artifactsFor(f.sourceRun).find(one => one.kind === "handoff")!;
     writeFileSync(join(f.evidenceRoot, handoff.key), "changed notes");
     expect(reviewContextCustodyProblem(f.store, f.evidenceRoot, result!.inventory)).toMatch(/builder notes no longer verify/);
+    expect(mounted()).toBeNull();
   });
 
   test("first review: two connections still admit one reviewer and cannot request a second successful review", async () => {
@@ -528,12 +532,13 @@ describe("inherited review context (v51)", () => {
 
   test.each(["whole file", "partial patch"] as const)("valid Unicode and quoted redaction text remain usable in a %s", async variant => {
     const padding = variant === "partial patch" ? "// existing code\n".repeat(Math.ceil(REVIEW_CONTEXT_LIMITS.itemBytes / 17)) : "";
-    const marker = 'const marker = "[redacted: example detected on this line]";\n';
+    const marker = 'const marker = "[redacted: example detected on this line] [a line was hidden] [a key block was hidden]";\n';
     const text = padding + marker + '// A literal replacement character is valid UTF-8: \uFFFD\n' + GUARD_TS;
     const f = await seed({ baseFiles: { "src/guard.ts": padding + "// old\n" }, guardSource: text });
     const inventory = (await capture(f))!.inventory;
     const item = inventory.items.find(one => one.path === "src/guard.ts");
     expect(item?.content).toContain(marker.trim());
+    expect(sealedReviewContext(f.store, f.evidenceRoot, f.revisionRun, f.shas.revision)).not.toBeNull();
     expect(item?.content).toContain("\uFFFD");
     expect(Boolean(item?.patch)).toBe(variant === "partial patch");
     expect(inventory.priorReview.find(one => one.criterionId === "c2")?.support).toBe("eligible");
@@ -834,13 +839,17 @@ describe("inherited review context (v51)", () => {
       const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
       const f = await seed({
         baseFiles: { "src/big.ts": bigBase },
-        extraSourceFiles: { "src/big.ts": big, "assets/dot.png": png },
+        extraSourceFiles: { "src/big.ts": big, "assets/dot.png": png, "src/fixture.txt": "-".repeat(5) + "BEGIN PRIV\u200bATE KEY" + "-".repeat(5) + "\nshortTail==\n" },
         guardSource: `${GUARD_TS}// token: AKIAABCDEFGHIJKLMNOP\n`,
       });
       const inventory = (await capture(f))!.inventory;
       const reasons = new Map(inventory.gaps.map(one => [`${one.reason}:${one.path}`, one]));
       expect(inventory.gaps.some(one => one.path === "src/big.ts" && one.reason === "over-limit" && /exceeds the .*item limit/.test(one.detail))).toBe(true);
       expect(inventory.gaps.some(one => one.path === "assets/dot.png")).toBe(false);
+      expect(reasons.has("secret-redacted:src/fixture.txt")).toBe(true);
+      const context = sealedReviewContext(f.store, f.evidenceRoot, f.revisionRun, f.shas.revision);
+      expect(context).toMatchObject({ hidden: ["src/fixture.txt"] });
+      expect(JSON.stringify(inventory)).not.toContain("shortTail==");
       expect(reasons.get("secret-redacted:src/guard.ts")?.criteria).toEqual(["c2", "c4"]);
       expect(inventory.items.some(one => one.path === "src/big.ts" || one.path === "assets/dot.png")).toBe(false);
       const guard = inventory.items.find(one => one.path === "src/guard.ts")!;

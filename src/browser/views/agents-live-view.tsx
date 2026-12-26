@@ -4,6 +4,7 @@
  * (four reads at most, one per file, a deadline each, backoff on failure, all stopped when the page goes), and hears
  * its own room. Tiles keep their order; nothing leaves while the grid is being looked at (pointer over it or focus in
  * it) — changes wait, and the header says so. */
+import { FileOverlap } from "./file-overlap.js";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import { Badge, cn } from "../ui/index.js";
@@ -18,7 +19,7 @@ import { keyed } from "../mutation-key.js";
 import { useBrowserState } from "../render-env.js";
 import { SharedBrowserDrawer } from "./shared-browser-panel.js";
 
-type Tile = { runId: number; role: string; taskId: string; title: string; project: string | null; agent: string; model: string | null; startedAt: string; endedAt: string | null;
+type Tile = { runId: number; role: string; taskId: string; title: string; project: string | null; agent: string; model: string | null; modelChange?: string; startedAt: string; endedAt: string | null;
   state: "working" | "needs-you" | "done" | "failed" | "stopped" | "parked"; why: "quiet" | "question" | null; quietSince: string | null; local: boolean; parentRun: number | null;
   taskHref: string | null;
   /** Optional peek summary metadata emitted by the live fleet endpoint (graceful fallback when omitted). */
@@ -26,12 +27,18 @@ type Tile = { runId: number; role: string; taskId: string; title: string; projec
   current?: NowCard;
   paused?: boolean;
   pauseState?: "paused" | "pausing" | null;
+  cpuPercent?: number;
+  rssBytes?: number;
   subagentCount?: number;
   changedFiles?: number;
   insertions?: number;
   deletions?: number;
   /** The viewer's own lead chat that filed this task (docs/plans/lead-dispatched-tiles.md): it nests under that lead. */
   filedBy?: { thread: number; chat: "lead" | "project" | "task" } | null };
+function withoutUsage({ cpuPercent: _cpu, rssBytes: _rss, ...tile }: Tile): Tile {
+  return tile;
+}
+
 type Wire = { k: string; at?: string; s?: number; t?: string[]; id?: string; kind?: string; target?: string; once?: boolean; ok?: boolean | null; out?: string[]; parent?: string | null; via?: number; desc?: string };
 type FileState = "loading" | "ready" | "off" | "unavailable" | "error";
 /** One stream's lines, open steps (by id, in order), and edited file paths observed in-flight. */
@@ -222,7 +229,7 @@ function Lines({ lines, short, tall = false }: { lines: string[]; short: boolean
       tall ? "max-h-[60vh]" : short ? "max-h-[calc(4*1.5*12px+1rem)]" : "max-h-[calc(12*1.5*12px+1rem)] phone:max-h-[calc(4*1.5*12px+1rem)]")}>
       <pre className="whitespace-pre-wrap break-words font-mono text-[12px] leading-[1.5] text-foreground" data-live-lines>{lines.join("\n")}</pre>
     </div>
-    {hiddenAbove && <span aria-hidden="true" className="pointer-events-none absolute inset-x-px top-px h-6 rounded-t-md bg-[linear-gradient(to_bottom,var(--so-code-bg)_30%,transparent)]" />}
+    {hiddenAbove && <span aria-hidden="true" className="pointer-events-none absolute inset-x-px top-px h-6 rounded-t-md bg-[linear-gradient(to_bottom,var(--tr-code-bg)_30%,transparent)]" />}
     {!following && <button type="button" onClick={() => setFollowing(true)} className="absolute bottom-2 right-2 rounded-sm border border-border bg-card px-2 py-0.5 text-[11.5px] text-foreground shadow-pill phone:min-h-11">Jump to latest</button>}
   </div>;
 }
@@ -282,15 +289,18 @@ function actionNonce(prefix: string): string {
   return `${prefix}-${rand}`;
 }
 
-const ACT_BTN = "inline-flex h-7 items-center justify-center rounded-md bg-[var(--tr-surface-raised)] px-2.5 text-[12px] font-medium text-foreground transition-colors hover:bg-[var(--so-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--so-signal)] disabled:opacity-50 phone:min-h-11 phone:px-3";
-const ACT_BTN_DANGER = "inline-flex h-7 items-center justify-center rounded-md bg-[var(--so-danger-soft)] px-2.5 text-[12px] font-medium text-[var(--so-danger)] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--so-danger)] disabled:opacity-50 phone:min-h-11 phone:px-3";
-const ACT_BTN_PRIMARY = "inline-flex h-7 items-center justify-center rounded-md bg-[var(--so-signal)] px-2.5 text-[12px] font-medium text-[var(--so-on-signal)] transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--so-signal)] disabled:opacity-50 phone:min-h-11 phone:px-3";
+const ACT_BTN = "inline-flex h-7 items-center justify-center rounded-md bg-[var(--tr-surface-raised)] px-2.5 text-[12px] font-medium text-foreground transition-colors hover:bg-[var(--tr-surface-field)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--tr-tint-action)] disabled:opacity-50 phone:min-h-11 phone:px-3";
+const ACT_BTN_DANGER = "inline-flex h-7 items-center justify-center rounded-md bg-[var(--tr-danger-soft)] px-2.5 text-[12px] font-medium text-[var(--tr-danger)] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--tr-danger)] disabled:opacity-50 phone:min-h-11 phone:px-3";
+const ACT_BTN_PRIMARY = "inline-flex h-7 items-center justify-center rounded-md bg-[var(--tr-tint-action)] px-2.5 text-[12px] font-medium text-[var(--tr-tint-on-action)] transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--tr-tint-action)] disabled:opacity-50 phone:min-h-11 phone:px-3";
 
 function RunCounts({ tile, stream, childrenCount }: { tile: Tile; stream: Stream; childrenCount: number }) {
   const helpers = Math.max(tile.subagentCount ?? 0, childrenCount);
   const touched = tile.changedFiles ?? stream.main.editedFiles.length;
-  if (helpers <= 0 && touched <= 0) return null;
+  const usage = tile.endedAt === null && tile.cpuPercent !== undefined && tile.rssBytes !== undefined
+    ? `${tile.cpuPercent.toFixed(1)}% CPU  ${Math.round(tile.rssBytes / 1_000_000)} MB` : null;
+  if (helpers <= 0 && touched <= 0 && !usage) return null;
   return <div className="flex flex-wrap gap-3 text-body tabular-nums text-muted-foreground">
+    {usage && <span data-live-usage className="whitespace-pre-wrap">{usage}</span>}
     {helpers > 0 && <span data-live-helpers={helpers}>
       {helpers} {helpers === 1 ? "helper" : "helpers"}
     </span>}
@@ -348,7 +358,7 @@ function LiveTile({ tile, stream, streamed, now, repairs, streams, streamedIds, 
   const line = fleetLine(tile, now);
   const children = [...stream.children.values()].filter(child => !child.expired).sort((a, b) => a.s - b.s);
   const top = children.filter(child => child.via === undefined || !children.some(one => one.s === child.via));
-  const meta = [tile.project?.split("/").pop(), tile.role, tile.agent, tile.model].filter(Boolean).join(" · ");
+  const meta = [tile.project?.split("/").pop(), tile.role, tile.agent, tile.modelChange ?? tile.model].filter(Boolean).join(" · ");
   const key = needsYou ? "needs" : tile.state;
   return <li className={cn("flex min-w-0 flex-col gap-2", nested !== undefined && elbow(nested.last))} data-live-tile={tile.runId} data-live-state={tile.state}>
     <article className={cn("flex min-w-0 flex-col gap-2.5 rounded-card border bg-card p-3.5", needsYou ? NEEDS_TILE : "border-border")}>
@@ -359,10 +369,11 @@ function LiveTile({ tile, stream, streamed, now, repairs, streams, streamedIds, 
           </h2>
           {tile.state !== "working" && <Chip tone={key === "needs" ? "needs" : TONE[key] ?? "info"}>{STATE_WORDS[tile.state]}</Chip>}
         </div>
-        <p className="truncate font-mono text-[11px] text-muted-foreground" title={meta}>{meta}</p>
+        <p className="font-mono text-[11px] text-muted-foreground [overflow-wrap:anywhere]">{meta}</p>
       </header>
       <p className="flex gap-2 text-[13px]"><span className="min-w-0 flex-1 select-text break-words" data-live-now>{line}</span>
         <span className="shrink-0 text-[12px] tabular-nums text-muted-foreground">{elapsedWords(tile.startedAt, tile.endedAt === null ? now : Date.parse(tile.endedAt))}</span></p>
+      <FileOverlap line={tile.current?.fileOverlap} />
       <LivePlan now={tile.current} />
       <RunCounts tile={tile} stream={stream} childrenCount={children.length} />
       <Output tile={tile} stream={stream} streamed={streamed} showLive={() => showLive(tile.runId)} />
@@ -464,7 +475,7 @@ function LiveDiffPane({ runId, running, active }: { runId: number; running: bool
   const totalRemoved = data.totals?.removed ?? data.files.reduce((sum, one) => sum + one.removed, 0);
   return <div className="flex flex-col gap-3" data-live-diff>
     <div className="agents-diff-head">
-      <span className={cn("agents-diff-badge inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11.5px] font-medium", isLiveWorktree ? "agents-diff-badge--live border-[var(--so-signal)]/40 bg-[var(--so-signal-soft)] text-[var(--so-signal)]" : "border-[var(--so-line)] bg-[var(--so-raised)] text-foreground")} data-live-diff-badge>
+      <span className={cn("agents-diff-badge inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11.5px] font-medium", isLiveWorktree ? "agents-diff-badge--live border-[var(--tr-tint-action)]/40 bg-[var(--tr-tint-soft)] text-[var(--tr-tint-action)]" : "border-[var(--tr-separator)] bg-[var(--tr-surface-raised)] text-foreground")} data-live-diff-badge>
         {isLiveWorktree ? "Live worktree" : "Diff snapshot"}
       </span>
       <span className="agents-diff-totals">
@@ -528,7 +539,7 @@ function InlineSteerComposer({ tile, csrf, onSent }: { tile: Tile; csrf: string;
   return <div className="agents-inspector-steer" data-inspector-steer>
     <div className="agents-inspector-steer-row">
       <textarea
-        className="agents-inspector-steer-input min-h-[38px] max-h-[120px] min-w-0 flex-1 resize-y rounded-md border border-[var(--so-input-line)] bg-[var(--so-raised)] px-2.5 py-2 text-[13px] leading-[1.45] text-foreground placeholder:text-muted-foreground focus-visible:border-[var(--so-signal)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--so-signal)]"
+        className="agents-inspector-steer-input min-h-[38px] max-h-[120px] min-w-0 flex-1 resize-y rounded-md border border-[var(--tr-input-line)] bg-[var(--tr-surface-raised)] px-2.5 py-2 text-[13px] leading-[1.45] text-foreground placeholder:text-muted-foreground focus-visible:border-[var(--tr-tint-action)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tr-tint-action)]"
         aria-label="Steer this agent"
         placeholder="Steer this agent…"
         rows={2}
@@ -543,7 +554,7 @@ function InlineSteerComposer({ tile, csrf, onSent }: { tile: Tile; csrf: string;
           }
         }}
       />
-      <button type="button" className="agents-inspector-steer-send inline-flex h-[38px] shrink-0 items-center justify-center rounded-md border border-[var(--so-signal)] bg-[var(--so-signal)] px-3.5 text-[12.5px] font-medium text-[var(--so-on-signal)] transition-opacity hover:opacity-90 disabled:opacity-45" data-inspector-steer-send disabled={busy || note.trim() === ""}
+      <button type="button" className="agents-inspector-steer-send inline-flex h-[38px] shrink-0 items-center justify-center rounded-md border border-[var(--tr-tint-action)] bg-[var(--tr-tint-action)] px-3.5 text-[12.5px] font-medium text-[var(--tr-tint-on-action)] transition-opacity hover:opacity-90 disabled:opacity-45" data-inspector-steer-send disabled={busy || note.trim() === ""}
         onClick={() => { void submit(); }}>{busy ? "Sending…" : "Steer"}</button>
     </div>
     {status !== null && <p className={cn("text-[12px]", status.ok ? "text-muted-foreground" : "text-destructive")} role="status" data-inspector-steer-status>{status.text}</p>}
@@ -585,7 +596,7 @@ function InspectorDrawer({ runId, tile, stream, streamed, now, lost, csrf, actio
         <header className="flex items-start gap-3">
           <div className="min-w-0 flex-1">
             <DialogPrimitive.Title className="text-[18px] font-semibold leading-[1.3]" data-live-full-title>{tile?.title ?? "This agent isn't on the grid anymore"}</DialogPrimitive.Title>
-            {tile !== null && <p className="truncate font-mono text-[11px] text-muted-foreground">{[tile.project?.split("/").pop(), tile.role, tile.agent, tile.model].filter(Boolean).join(" · ")}</p>}
+            {tile !== null && <p className="font-mono text-[11px] text-muted-foreground [overflow-wrap:anywhere]">{[tile.project?.split("/").pop(), tile.role, tile.agent, tile.modelChange ?? tile.model].filter(Boolean).join(" · ")}</p>}
           </div>
           {tile !== null && tile.state !== "working" && <Chip tone={tile.state === "needs-you" ? "needs" : TONE[tile.state] ?? "info"}>{STATE_WORDS[tile.state]}</Chip>}
           <DialogPrimitive.Close ref={close} className={cn("shrink-0", ACT_BTN)}>Close</DialogPrimitive.Close>
@@ -608,6 +619,7 @@ function InspectorDrawer({ runId, tile, stream, streamed, now, lost, csrf, actio
                 <span className="shrink-0 text-[12px] tabular-nums text-muted-foreground">{elapsedWords(tile.startedAt, tile.endedAt === null ? now : Date.parse(tile.endedAt))}</span>
                 {tile.taskHref !== null && <a href={tile.taskHref} className="shrink-0 text-[12.5px] underline decoration-border underline-offset-4 hover:decoration-current phone:inline-flex phone:min-h-11 phone:items-center">Open task</a>}
               </p>
+              <FileOverlap line={tile.current?.fileOverlap} />
               <LivePlan now={tile.current} />
               <RunCounts tile={tile} stream={stream} childrenCount={children.length} />
               <RunActionButtons tile={tile} actionState={actionState} onAction={onAction} />
@@ -717,7 +729,7 @@ function LeadFull({ thread, lead, now, lost, onClose, filed }: { thread: number;
         {filed.length > 0 && <section aria-label="Tasks it filed" className="flex flex-col gap-2" data-live-full-filed>
             <h3 className="text-[13px] font-semibold">Tasks it filed <span className="font-normal tabular-nums text-muted-foreground">{filed.length}</span></h3>
             <ul className="flex flex-col gap-1.5">{filed.map(tile => <li key={tile.runId} className="flex items-center gap-2 text-[13px]">
-              <span className="min-w-0 flex-1 truncate" title={tile.title}>{tile.title}</span>
+              <span className="min-w-0 flex-1"><span className="block truncate" title={tile.title}>{tile.title}</span><FileOverlap line={tile.current?.fileOverlap} /></span>
               {tile.state === "working" ? <span className="min-w-0 flex-1 break-words text-muted-foreground">{fleetLine(tile, now)}</span>
                 : <Chip tone={tile.state === "needs-you" ? "needs" : TONE[tile.state] ?? "info"}>{STATE_WORDS[tile.state]}</Chip>}
               {tile.taskHref !== null && <a href={tile.taskHref} className={link}>Open task</a>}
@@ -993,19 +1005,39 @@ export function LiveGrid() {
     setOpenLeadId(null);
   };
   const showLive = (run: number) => setPinned(previous => [run, ...previous.filter(one => one !== run)].slice(0, STREAMED));
-  const refresh = useCallback(() => {
+  const reading = useRef(false);
+  const refresh = useCallback((usageOnly = false) => {
+    if (document.hidden || (usageOnly && reading.current)) return;
+    reading.current = true;
     const mine = ++generation.current;
-    fetch("/agents/live", { credentials: "same-origin" }).then(response => response.ok ? response.json() : null).then((answer: { tiles: Tile[]; leads?: Lead[] } | null) => {
+    const unavailable = () => {
+      if (mine !== generation.current) return;
+      setTiles(previous => previous.map(withoutUsage));
+      setLoaded(previous => previous === "ready" ? "ready" : "error");
+    };
+    fetch("/agents/live?usage=1", { credentials: "same-origin" }).then(response => response.ok ? response.json() : null).then((answer: { tiles: Tile[]; leads?: Lead[] } | null) => {
       if (mine !== generation.current) return; // a newer read already answered
-      if (answer === null) { setLoaded(previous => previous === "ready" ? "ready" : "error"); return; }
+      if (answer === null) return unavailable();
       setTiles(answer.tiles.map(tile => tile.state === "needs-you" && tile.why === "quiet" ? { ...tile, state: "working" } : tile));
       setLeads(answer.leads ?? []);
       setLoaded("ready");
+      if (usageOnly) return;
       // A nudge: every file being shown is read again from its cursor (the selection itself is kept by the effect).
       scheduler.current?.want([...streamedIdsRef.current].flatMap(run => [`${run}:main`, `${run}:sub`]));
-    }).catch(() => { if (mine === generation.current) setLoaded(previous => previous === "ready" ? "ready" : "error"); });
+    }).catch(unavailable).finally(() => { if (mine === generation.current) reading.current = false; });
   }, []);
-  useEffect(() => { refresh(); }, [refresh]);
+  useEffect(() => {
+    const resume = () => refresh();
+    resume();
+    document.addEventListener("visibilitychange", resume);
+    return () => document.removeEventListener("visibilitychange", resume);
+  }, [refresh]);
+  const watching = tiles.some(tile => tile.local && tile.endedAt === null);
+  useEffect(() => {
+    if (!watching) return;
+    const timer = setInterval(() => refresh(true), 5_000);
+    return () => clearInterval(timer);
+  }, [watching, refresh]);
   useLiveRoom("agents-live", event => {
     if (event === "lost" || event === "retrying") { setLost(true); return; }
     if (event === "change" || event === "reload") { setLost(false); refresh(); }
@@ -1016,7 +1048,7 @@ export function LiveGrid() {
   }, []);
   // Stable order: a tile keeps its place; a new one joins at the end; one that left goes only while nobody is looking.
   const settle = useCallback((hold: boolean) => setShown(previous => {
-    const kept = previous.flatMap(old => { const now = tiles.find(tile => tile.runId === old.runId); return now !== undefined ? [now] : hold ? [old] : []; });
+    const kept = previous.flatMap(old => { const now = tiles.find(tile => tile.runId === old.runId); return now !== undefined ? [now] : hold ? [withoutUsage(old)] : []; });
     return [...kept, ...tiles.filter(tile => !previous.some(old => old.runId === tile.runId)).sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt))];
   }), [tiles]);
   useEffect(() => { settle(pointerIn.current || focusIn.current); }, [settle]);
@@ -1110,7 +1142,7 @@ export function LiveGrid() {
           type="button"
           data-open-shared-browser=""
           onClick={() => setBrowserOpen(true)}
-          className="inline-flex h-7 items-center gap-1.5 rounded-md !border !border-[var(--so-input-line)] !bg-[var(--so-raised)] px-2.5 text-[12px] font-medium text-foreground transition-colors hover:!border-[var(--so-field-line)] hover:!bg-[var(--so-soft)]"
+          className="inline-flex h-7 items-center gap-1.5 rounded-md !border !border-[var(--tr-input-line)] !bg-[var(--tr-surface-raised)] px-2.5 text-[12px] font-medium text-foreground transition-colors hover:!border-[var(--tr-field-line)] hover:!bg-[var(--tr-surface-field)]"
         >
           Shared browser
         </button>

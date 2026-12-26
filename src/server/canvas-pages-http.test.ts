@@ -7,12 +7,12 @@ import { afterEach, describe, expect, test } from "vitest";
 import { declareNewInstallSolo } from "../install-mode.js";
 import { addApprover } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
-import { openStore, type Store } from "../store.js";
+import { openStore, recordCiChecks, type Store } from "../store.js";
 
 const GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
 const T0 = new Date("2026-10-27T12:00:00.000Z");
 
-type World = { root: string; repo: string; other: string; store: Store; cookie: string; csrf: string;
+type World = { root: string; repo: string; other: string; store: Store; port: number; token: string; cookie: string; csrf: string;
   send: (path: string, headers?: Record<string, string>, method?: string, body?: string) => Promise<{ status: number; body: string; headers: IncomingHttpHeaders }>;
   close: () => Promise<void> };
 
@@ -55,7 +55,7 @@ async function openWorld(): Promise<World> {
   const home = await send("/projects", { cookie });
   const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(home.body)?.[1] ?? "";
   if (!csrf) throw new Error("no csrf");
-  return { root, repo, other, store, cookie, csrf, send,
+  return { root, repo, other, store, port, token: op.token, cookie, csrf, send,
     async close() {
       if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
       store.close();
@@ -66,6 +66,49 @@ async function openWorld(): Promise<World> {
 describe("Pages HTTP API", () => {
   const worlds: World[] = [];
   afterEach(async () => { while (worlds.length > 0) await worlds.pop()!.close(); });
+
+  test.each(["/api/pages", "/api/canvas/pages", "/engine/canvas/pages"])("large edits and bounded requests at %s", async base => {
+    const w = await openWorld(); worlds.push(w);
+    const send = (path: string, fields: object) => w.send(base + path,
+      { cookie: w.cookie, "x-csrf-token": w.csrf, "content-type": "application/json" }, "POST",
+      JSON.stringify({ repo: w.repo, rationale: "Write notes", ...fields }));
+    const body = 'é"\n'.repeat(65_400);
+    const made = await send("", { slug: "notes", body });
+    expect(made.status, made.body.slice(0, 120)).toBe(201);
+    const saved = await send("/notes", { expectedDigest: JSON.parse(made.body).page.digest, body: body + "End" });
+    expect(saved.status).toBe(200);
+    const expectedDigest = JSON.parse(saved.body).page.digest;
+    for (const size of [256 * 1024, 256 * 1024 + 1, 2 * 1024 * 1024]) {
+      const refused = await send("/notes", { expectedDigest, body: "x".repeat(size) });
+      expect(refused.status).toBe(413);
+      expect(JSON.parse(refused.body)).toMatchObject({ ok: false, message: expect.stringMatching(/256 KB/) });
+    }
+    for (const action of ["link", "attach"]) {
+      const refused = await send("/notes/" + action, { padding: "x".repeat(64 * 1024), target: "other", taskId: "one" });
+      expect(refused.status).toBe(413);
+    }
+    const read = await w.send(base + "/notes?repo=" + encodeURIComponent(w.repo), { cookie: w.cookie });
+    expect(JSON.parse(read.body).page).toMatchObject({ digest: expectedDigest, body: body + "End" });
+    const address = base + "/notes?project=" + JSON.parse(read.body).project.id + "&digest=" + expectedDigest + "&history=";
+    const history = await w.send(address + "list", { cookie: w.cookie });
+    expect(JSON.parse(history.body)).toEqual({ state: "list", entries: [], limited: false });
+    expect((await w.send(address + "list&base=head", { cookie: w.cookie })).status).toBe(400);
+  });
+
+  test.each(["/login", `/join/${"a".repeat(32)}`])("only Pages read past their limit; %s cuts an oversized request off at 64 KB", async path => {
+    const w = await openWorld(); worlds.push(w);
+    // Promises 2 MB, sends a little over the limit, then waits. Nothing but the server can end this request.
+    let answered: unknown;
+    const ended = await new Promise<string>(resolve => {
+      const req = httpRequest({ host: "127.0.0.1", port: w.port, path, method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded", "content-length": String(2 * 1024 * 1024) } }, res => { answered = [res.statusCode, res.headers.connection]; res.resume(); });
+      req.on("error", () => { /* A cut connection is the expected end. */ });
+      req.on("close", () => resolve("closed"));
+      req.write("x".repeat(96 * 1024));
+    });
+    expect(ended).toBe("closed");
+    expect(answered).toEqual([413, "close"]);
+  });
 
   test("anonymous callers are refused; a signed-in approver creates, reads, links, resolves embeds and backlinks", async () => {
     const w = await openWorld(); worlds.push(w);
@@ -148,12 +191,12 @@ describe("Pages HTTP API", () => {
       const byThread = JSON.parse((await w.send(base + q + "&thread=" + thread, { cookie: w.cookie })).body);
       expect(byThread.pages.map((p: { slug: string }) => p.slug), base).toEqual(["ux"]);
       const byTask = JSON.parse((await w.send(base + q + "&task=t-3", { cookie: w.cookie })).body);
-      expect(byTask.pages.map((p: { slug: string }) => p.slug), base).toEqual(["other", "ux"]);
+      expect(byTask.pages.map((p: { slug: string }) => p.slug), base).toEqual(["ux", "other"]);
       const read = JSON.parse((await w.send(base + "/ux" + q, { cookie: w.cookie })).body);
       expect(read.options, base).toEqual([{ key: "A", title: "Drawer" }, { key: "B", title: "Sheet" }, { key: "C", title: "Focus" }]);
       expect(read.returns, base).toEqual([
         { kind: "thread", id: thread, href: "/direct-chats/" + thread, title: "Canvas thread", visible: true },
-        { kind: "task", id: "t-3", href: "/tasks/t-3", title: "Drawer task", visible: true },
+        { kind: "task", id: "t-3", href: "/t/t-3", title: "Drawer task", visible: true },
       ]);
     }
     expect((await w.send("/api/canvas/pages" + q + "&thread=zz", { cookie: w.cookie })).status).toBe(400);
@@ -167,5 +210,35 @@ describe("Pages HTTP API", () => {
 
     const canvas = await w.send("/canvas", { cookie: w.cookie });
     expect([200, 302, 303]).toContain(canvas.status);
+  });
+
+  test("an account limited to one project gets no other project's CI and no work without a project", async () => {
+    const w = await openWorld(); worlds.push(w);
+    const pat = addApprover(w.store, "pat", T0, { name: "alex", token: w.token });
+    if (!pat.ok) throw new Error("addApprover failed");
+    expect(w.store.setAccountProjects("pat", [w.repo], "alex", T0)).toEqual({ ok: true });
+    for (const [n, id, repo] of [[1, "mine", w.repo], [2, "theirs", w.other], [3, "loose", null]] as const) {
+      w.store.createTask({ id, title: id }, T0);
+      const ref = w.store.lookupRef(id)?.id ?? Number(w.store.handle.prepare("INSERT INTO task_ref(external_id) VALUES(?)").run(id).lastInsertRowid);
+      w.store.handle.prepare("UPDATE task_ref SET repo = ? WHERE id = ?").run(repo, ref);
+      const run = Number(w.store.handle.prepare("INSERT INTO run(task_ref, lease_id, runner, branch, worktree, started_at) VALUES(?, ?, 'r', ?, ?, 't')").run(ref, id, id, id).lastInsertRowid);
+      w.store.createPublicationIntent({ run, taskRef: ref, githubRepo: "acme/mono", remote: "origin", base: "main", head: id, headSha: "sha" + n, bodyHash: "h", draft: false }, T0);
+      w.store.handle.prepare("UPDATE publication SET pr_number = ? WHERE run = ?").run(n, run);
+      recordCiChecks(w.store, "acme/mono", n, "sha" + n, [{ name: "unit", workflow: null, state: "passed", startedAt: null, completedAt: null, url: null }], T0);
+    }
+    const login = await w.send("/login", { "content-type": "application/x-www-form-urlencoded" }, "POST", new URLSearchParams({ name: "pat", token: pat.token }).toString());
+    const cookie = login.headers["set-cookie"]!.map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
+    const read = async (as: string, base: string, source: string, field: string) => {
+      const got = await w.send(base + "/data?repo=" + encodeURIComponent(w.repo) + "&source=" + source, { cookie: as });
+      expect(got.status, got.body).toBe(200);
+      return JSON.parse(got.body).rows.map((row: Record<string, unknown>) => String(row[field])).sort((a: string, b: string) => a.localeCompare(b));
+    };
+    for (const base of ["/api/pages", "/api/canvas/pages", "/engine/canvas/pages"]) {
+      expect(await read(cookie, base, "pr_ci_budgets", "pr"), base).toEqual(["1"]);
+      expect(await read(cookie, base, "tasks_runs", "task"), base).toEqual(["mine"]);
+      // An unrestricted account still sees only this project on its Page.
+      expect(await read(w.cookie, base, "pr_ci_budgets", "pr"), base).toEqual(["1"]);
+      expect(await read(w.cookie, base, "tasks_runs", "task"), base).toEqual(["mine"]);
+    }
   });
 });

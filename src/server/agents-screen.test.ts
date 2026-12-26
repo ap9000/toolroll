@@ -14,11 +14,13 @@
  * - the installation's models change through Settings → Models' own write: a solo local owner may; a team install's
  *   local sign-in and a valid token may not.
  */
-import { execFileSync } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { once } from "node:events";
+import { statusWorker } from "../status-executor.js";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import WebSocket from "ws";
 import { MAX_LIVE_TERMINALS, TerminalHost, type Pty, type TerminalViewer } from "../live-terminal.js";
@@ -27,6 +29,40 @@ import { mintApiToken } from "../api-tokens.js";
 import { hashPassword } from "../scope.js";
 import { setOwnerMode } from "../owner-mode.js";
 import { openLocalWorld, LOCAL_WORLD_SETUP_MS, type LocalWorld } from "../../test/local-owner-world.js";
+
+vi.mock("node:child_process", async original => {
+  const cp = await original<typeof import("node:child_process")>();
+  return { ...cp, fork(file: URL, args: string[], options: import("node:child_process").ForkOptions) {
+    if (!String(file).endsWith("status-worker-child.ts")) return cp.fork(file, args, options);
+    if (loaded) {
+      const child = loaded;
+      loaded = undefined;
+      return child;
+    }
+    if (!preparing) return cp.fork(file, args, options);
+    return cp.fork(new URL("../../test/fixtures/ready-agent-pty.mjs", import.meta.url), args, { ...options, execArgv: [] });
+  } };
+});
+let preparing = false;
+let loaded: ChildProcess | undefined;
+// Each pane owns a fresh worker. Warming the compiler in a different process still charged
+// every module import to the three seconds for checking the command and starting the pane.
+async function withWorker<T>(request: () => Promise<T>): Promise<T> {
+  let child: ChildProcess;
+  preparing = true;
+  try { child = statusWorker(); } finally { preparing = false; }
+  const closed = once(child, "close");
+  try {
+    const [message] = await Promise.race([once(child, "message"), closed]);
+    expect(message).toBe("ready");
+    loaded = child;
+    return await request();
+  } finally {
+    if (loaded === child) loaded = undefined;
+    if (child.connected) child.kill("SIGKILL");
+    await closed;
+  }
+}
 
 type Spawned = { file: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv; exit: (code: number) => void; emit: (text: string) => void };
 const spawned: Spawned[] = [];
@@ -53,9 +89,6 @@ function interpreter(dir: string, name: string): string {
 }
 
 beforeAll(async () => {
-  // Compile the worker's TypeScript once, outside the sign-in's 3 s deadline: an installed Toolroll runs it compiled.
-  const modules = ["../status-worker-child.ts", "../agent-pty.ts"].map(one => `import ${JSON.stringify(new URL(one, import.meta.url).href)};`).join("");
-  execFileSync(process.execPath, ["--import", import.meta.resolve("tsx"), "--input-type=module", "-e", modules], { stdio: "pipe", timeout: 30_000 });
   bins = realpathSync(mkdtempSync(join(tmpdir(), "so-agent-bins-")));
   trusted = join(bins, "trusted"); writable = join(bins, "shared"); launcher = join(bins, "launcher"); hijacked = join(bins, "hijacked");
   for (const dir of [trusted, launcher, hijacked]) mkdirSync(dir, { mode: 0o755 });
@@ -111,7 +144,8 @@ const post = (path_: string, who: Session, form: Record<string, string>, more: R
     ...(who.key === null ? {} : { "x-toolroll-key": who.key, "x-toolroll-act": "in-place", "x-toolroll-client": "terminal" }), ...more },
   new URLSearchParams({ csrf: who.csrf, ...form }).toString());
 const start = async (kind: "sign-in" | "install", form: Record<string, string>, who?: Session, more: Record<string, string> = {}) => {
-  const answer = await post(`/term/agent/${kind}`, who ?? await workbench(), { password: "", ...form }, more);
+  const session = who ?? await workbench();
+  const answer = await withWorker(() => post(`/term/agent/${kind}`, session, { password: "", ...form }, more));
   let body: unknown;
   try { body = termStartedSchema.parse(JSON.parse(answer.body)); } catch { body = answer.body; }
   return { status: answer.status, body };
@@ -292,7 +326,8 @@ test("a sign-in pane keeps nothing: no replay, one page once, nothing held after
 
 test("when the sign-in ends, this computer's agents are looked for again", async () => {
   path = trusted;
-  expect((await start("sign-in", { agent: "claude" })).status).toBe(200);
+  const answer = await start("sign-in", { agent: "claude" });
+  expect(answer.status, JSON.stringify(answer.body)).toBe(200);
   const before = probes;
   spawned[0]!.exit(0);
   await expect.poll(() => probes, { timeout: 10_000 }).toBeGreaterThan(before);
@@ -421,8 +456,8 @@ test("a full browser session starts no agent pane in Secure mode; the Fast owner
     expect((await fetch(`${base}/session/forget-password`, { method: "POST", headers: { cookie, origin: base },
       body: new URLSearchParams({ csrf, return: "/term" }), redirect: "manual" })).status).toBe(303);
     setOwnerMode(store, "fast", "alex", new Date());
-    const fast = await fetch(`${base}/term/agent/sign-in`, { method: "POST", headers: { cookie, origin: base, accept: "application/json" },
-      body: new URLSearchParams({ csrf, agent: "codex", password: "" }), redirect: "manual" });
+    const fast = await withWorker(() => fetch(`${base}/term/agent/sign-in`, { method: "POST", headers: { cookie, origin: base, accept: "application/json" },
+      body: new URLSearchParams({ csrf, agent: "codex", password: "" }), redirect: "manual" }));
     expect({ status: fast.status, body: await fast.json() }).toEqual({ status: 200, body: { ok: true, id: expect.stringMatching(/^[0-9a-f]{32}$/) } });
     expect(spawned).toHaveLength(1);
     expect(spawned[0]!.file).toBe(realpathSync("/bin/sh"));

@@ -1,13 +1,18 @@
+import { createHash } from "node:crypto";
+import { readReleaseFiles } from "./release-files.js";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { journalFile, readJournal, REQUIRED_PR_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW, RELEASE_TAG_CHECKS, runRelease, type CheckRun, type GateState, type HomebrewState, type ReleaseAdapters } from "./release.js";
+import { gateTaskId, journalFile, readJournal, REQUIRED_PR_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW, RELEASE_TAG_CHECKS, runRelease, type CheckRun, type GateState, type HomebrewState, type ReleaseAdapters } from "./release.js";
 import type { MainProof } from "./release-main.js";
 import { DatabaseSync } from "node:sqlite";
 import { purposeCheckMode, readReleaseCheckPurpose } from "./contracts/release-terms.js";
 import { liveSchemaProblem } from "./release-cli.js";
-import { githubJson, mainReads, type Exec } from "./release-adapters.js";
+import { recordReleaseCi } from "./release-approval.js";
+import { releaseCiOf } from "./release-refusal.js";
+import { githubJson, mainReads, prepareRelease, releaseAdapters, type Exec } from "./release-adapters.js";
+import { world as branchWorld } from "../test/release-world.js";
 import { openStore, SCHEMA_VERSION } from "./store.js";
 import { bumpVersion, changelogWith, firstParentAfter, harnessChanges, mainJournalFile, sameRelease } from "./release-main.js";
 
@@ -122,6 +127,187 @@ describe("toolroll release <version>: a release from main", () => {
     expect(s.said.join("\n")).toMatch(/\.github\/workflows\/ci\.yml.*--full --new/);
   });
 
+  test("a matching task filed elsewhere stops the gate and the suggested restart uses an unused id", async () => {
+    const dir = stateDir(), { s, adapters } = world();
+    const id = gateTaskId("0.9.119", M);
+    s.gateId = id;
+    s.gate = { ...NOT_FILED, exists: true, candidate: M, scopeDigest: "scope-1" };
+    const gate = adapters.toolroll.gate.bind(adapters.toolroll);
+    adapters.toolroll.gate = task => gate(task === id + "-2" ? id : task);
+    adapters.release!.supersede = async () => { throw new Error("must not set aside someone else's task"); };
+    const stopped = await runRelease(options(dir), adapters);
+    expect(stopped).toMatchObject({ ok: false, step: "gate", resume: "toolroll release 0.9.119 --repo /rv --new" });
+    expect(s.calls).toEqual(["prove"]);
+    expect(await runRelease(options(dir, { fresh: true }), adapters)).toMatchObject({ ok: true });
+    expect(s.gateId).toBe(id + "-3");
+  });
+
+  test.each(["filed", "approved"] as const)("starting over on the same commit puts its own %s task away before asking again", async at => {
+    const dir = stateDir(), { s, adapters } = world();
+    const id = gateTaskId("0.9.119", M);
+    const put: string[] = [];
+    adapters.release!.supersede = async input => { expect(s.filed).toHaveLength(1); put.push(input.taskId); return { state: "done", steps: ["approval revoked"] }; };
+    const file = adapters.toolroll.fileGate.bind(adapters.toolroll);
+    if (at === "filed") adapters.toolroll.fileGate = async input => { await file(input); throw new Error("lost answer"); };
+    else s.firstParent = [{ ok: true, after: [] }, { ok: false, why: "GitHub is down" }];
+    expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: false });
+    expect(s.gateId).toBe(id);
+    adapters.toolroll.fileGate = file;
+    const gate = adapters.toolroll.gate.bind(adapters.toolroll);
+    adapters.toolroll.gate = async task => task === id + "-2" && s.gateId === id ? { ...NOT_FILED } : gate(task);
+    s.firstParent = [{ ok: true, after: [] }];
+    await runRelease(options(dir, { fresh: true }), adapters);
+    expect(put).toEqual([id]);
+    expect(s.gateId).toBe(id + "-2");
+  });
+
+  test("a deploy that upgrades the database is still followed by the approval check, read by the deployed build", async () => {
+    const dir = stateDir(), { s, adapters } = world();
+    const gate = adapters.toolroll.gate.bind(adapters.toolroll), deploy = adapters.toolroll.deploy.bind(adapters.toolroll);
+    let upgraded = false;
+    adapters.toolroll.deploy = async (...args) => { const result = await deploy(...args); upgraded = true; return result; };
+    const readers: (string | undefined)[] = [];
+    adapters.toolroll.gate = async (id, bin) => {
+      if (upgraded) { readers.push(bin); if (bin === undefined) throw new Error("this build can't open the upgraded database"); }
+      return gate(id);
+    };
+    expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: true });
+    expect(s.calls).toContain("switchLinks");
+    const bin = join(readJournal(mainJournalFile(dir, "0.9.119"))!.deploy!.runtime, "bin.js");
+    expect(readers).toEqual([bin, bin]);
+  });
+
+  test("the deployed build named for a read is the one that runs", async () => {
+    const ran: string[][] = [];
+    const run: Exec = async (file, args) => { ran.push([file, ...args]); return { code: 0, stdout: JSON.stringify({ ok: true, scope: {} }), stderr: "" }; };
+    await releaseAdapters({ checkout: "/rv", run }).toolroll.gate("release-1", "/runtime/dist/bin.js");
+    expect(ran).toEqual([[process.execPath, "/runtime/dist/bin.js", "task", "show", "release-1", "--json"]]);
+  });
+
+  test("a stop after a collision never makes a restart touch the task or choose its id", async () => {
+    const dir = stateDir(), { s, adapters } = world();
+    const id = gateTaskId("0.9.119", M);
+    s.gateId = id;
+    s.gate = { ...NOT_FILED, exists: true, candidate: M, scopeDigest: "scope-1" };
+    adapters.release!.supersede = async () => { throw new Error("must not set aside someone else's task"); };
+    const gate = adapters.toolroll.gate.bind(adapters.toolroll);
+    adapters.toolroll.gate = async task => task === id ? { ...NOT_FILED, exists: true, candidate: M, scopeDigest: "scope-1" } : gate(task);
+    expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: false, reason: "conflict" });
+    s.firstParent = [{ ok: false, why: "GitHub is down" }];
+    expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: false, reason: "drift" });
+    s.firstParent = [{ ok: true, after: [] }];
+    expect(await runRelease(options(dir, { fresh: true }), adapters)).toMatchObject({ ok: true });
+    expect(s.gateId).toBe(id + "-2");
+  });
+
+  test("a collision at task add cannot become a lost answer on resume", async () => {
+    const dir = stateDir(), { s, adapters } = world();
+    const run: Exec = async () => {
+      s.gateId = gateTaskId("0.9.119", M);
+      s.gate = { ...NOT_FILED, exists: true, candidate: M, scopeDigest: "scope-1" };
+      return { code: 1, stdout: JSON.stringify({ ok: false, reason: "exists" }), stderr: "" };
+    };
+    const { toolroll } = releaseAdapters({ checkout: "/rv", run });
+    adapters.toolroll.fileGate = toolroll.fileGate.bind(toolroll);
+    for (const attempt of ["start", "resume"]) {
+      expect(await runRelease(options(dir), adapters), attempt).toMatchObject({ ok: false, step: "gate", reason: "conflict" });
+    }
+    expect(s.calls).toEqual(["prove", "prove"]);
+  });
+
+  test("a lost filing answer resumes the same task and records its proof before approval", async () => {
+    const dir = stateDir(), { s, adapters } = world();
+    const file = adapters.toolroll.fileGate.bind(adapters.toolroll);
+    adapters.toolroll.fileGate = async input => { await file(input); throw new Error("lost answer"); };
+    expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: false, step: "gate" });
+    expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: true });
+    expect(s.filed).toHaveLength(1);
+    expect(s.proved[0]).toBe(`${s.gateId}@3`);
+  });
+
+  test("discloses the local iPhone build once before approval, even when GitHub checks are read again", async () => {
+    const { s, adapters } = world();
+    s.headChecks.push({ ...s.headChecks[0]!, name: "App build (Simulator, unsigned)", id: 301, suite: 2,
+      workflowPath: ".github/workflows/ios.yml", conclusion: "skipped" });
+    expect(await runRelease(options(stateDir()), adapters)).toMatchObject({ ok: true });
+    const notices = s.said.filter(line => line.includes("GitHub skipped the iPhone build"));
+    expect(notices).toEqual([expect.stringMatching(/on this Mac before the push/)]);
+    expect(s.said.indexOf(notices[0]!)).toBeLessThan(s.said.findIndex(line => line.includes("needs your approval")));
+  });
+
+  test.each([true, false])("earlier failures reach the approval card before the request (whole history %s)", async complete => {
+    const dir = stateDir(), { s, adapters } = world();
+    const job = { ...s.headChecks[0]!, name: "macos shard 3/5", id: 301 };
+    s.headChecks.push({ ...job, conclusion: "failure" }, { ...job, id: 302 });
+    adapters.github.complete = async (_, sha) => complete && sha === HEAD;
+    const seen: unknown[] = [];
+    adapters.release!.ready = {
+      ci: async input => { seen.push(input); }, asked: async () => { seen.push("asked"); },
+      verified: async () => {}, stopped: async () => {},
+    };
+    expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: true });
+    const words = "macos shard 3/5 failed once, then passed on a re-run";
+    expect(seen).toEqual([expect.objectContaining({ candidate: M, state: "passed", history: expect.stringContaining(words) }), "asked"]);
+    expect(readJournal(mainJournalFile(dir, "0.9.119"))?.main).toMatchObject({ failures: [{ id: 301, name: job.name }], complete });
+    expect(s.said.join("\n")).toContain(words);
+    expect(s.said.join("\n").includes("history is incomplete")).toBe(!complete);
+  });
+
+  test("many failed jobs survive in the journal and the summary round-trips through the action ledger", async () => {
+    const dir = stateDir(), { s, adapters } = world();
+    for (let i = 0; i < 100; i++) {
+      const job = { ...s.headChecks[0]!, name: i === 0 ? 'macOS "build"' : `shard ${i} ${'"'.repeat(100)}`, id: 301 + i * 2 };
+      s.headChecks.push({ ...job, conclusion: "failure" }, { ...job, id: job.id + 1 });
+    }
+    const store = openStore(":memory:");
+    try {
+      const taskId = gateTaskId("0.9.119", M);
+      store.createTask({ id: taskId, title: "Verify release" }, new Date(T0));
+      adapters.release!.ready = {
+        ci: async input => { recordReleaseCi(store, { ...input, now: new Date(T0) }); },
+        asked: async () => {}, verified: async () => {}, stopped: async () => {},
+      };
+      expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: true });
+      const main = readJournal(mainJournalFile(dir, "0.9.119"))!.main!;
+      expect(main.failures).toHaveLength(100);
+      expect(main.history).toContain('macOS "build" failed once, then passed on a re-run. 99 more failed attempts.');
+      expect(releaseCiOf(store, taskId, M)).toMatchObject({ state: "passed", history: main.history, failed: [], runs: [] });
+    } finally { store.close(); }
+  });
+
+  test.each(["link", "tag"] as const)("lost standing before %s stops publication, even after deployment", async step => {
+    for (const change of ["inactive", "scope", "proof", "signer"]) {
+      const dir = stateDir(), { s, adapters } = world();
+      const invalidate = () => {
+        if (change === "inactive") s.gate.approval!.active = false;
+        if (change === "scope") s.gate.scopeDigest = "changed";
+        if (change === "proof") s.gate.approval!.person = { ok: false, why: "no proof" };
+        if (change === "signer") s.gate.approval!.by = "other";
+      };
+      const links = adapters.toolroll.cliLinks.bind(adapters.toolroll), prove = adapters.github.main!.prove.bind(adapters.github.main!);
+      adapters.toolroll.cliLinks = async () => { if (step === "link") invalidate(); return links(); };
+      adapters.github.main!.prove = async (...args) => {
+        const result = await prove(...args);
+        if (step === "tag" && s.calls.includes("switchLinks")) invalidate();
+        return result;
+      };
+      expect(await runRelease(options(dir), adapters), change).toMatchObject({ ok: false, step, message: expect.stringContaining("this Mac") });
+      expect(s.calls.includes("switchLinks")).toBe(step === "tag");
+      expect(s.tags.size).toBe(0);
+      expect(s.calls).not.toContain("propose");
+    }
+  });
+
+  test("a lost tag answer can finish publication after the approver leaves", async () => {
+    const dir = stateDir(), { s, adapters } = world();
+    const tag = adapters.github.createTag.bind(adapters.github);
+    adapters.github.createTag = async (...args) => { await tag(...args); throw new Error("interrupted"); };
+    expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: false, step: "tag" });
+    s.gate.approval!.active = false;
+    expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: true });
+    expect(s.calls.filter(call => call === "createTag")).toHaveLength(1);
+  });
+
   test("commits appended to main after the release commit change nothing: they go in the next release", async () => {
     const { s, adapters } = world();
     s.firstParent = [{ ok: true, after: [] }, { ok: true, after: [LATER] }];
@@ -174,7 +360,7 @@ describe("toolroll release <version>: a release from main", () => {
   test("resuming an interrupted deploy proves the release commit again before recovering it", async () => {
     const dir = stateDir();
     const { s, adapters } = world();
-    const deploy = adapters.toolroll.deploy;
+    const deploy = adapters.toolroll.deploy.bind(adapters.toolroll);
     let lost = true;
     adapters.toolroll.deploy = async input => { if (lost) { lost = false; s.calls.push("deploy-lost"); throw new Error("the coordinator was killed during the deploy"); } return deploy(input); };
     expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: false, step: "deploy" });
@@ -324,13 +510,200 @@ describe("GitHub as a release from main reads it (release-adapters.ts mainReads)
   const pr = (number: number, fields: Record<string, unknown>, own = true) => ({ number, state: "closed", merged_at: null, merge_commit_sha: null,
     base: { ref: "main", repo: { full_name: REPO } }, head: { ref: "release-0.9.119", sha: HEAD, repo: { full_name: own ? REPO : "someone/toolroll" } }, ...fields });
 
-  test("the release pull request: this repository's own branch into main, the newest merged one; a fork's never counts", async () => {
-    const pulls = `repos/${REPO}/pulls?state=all&head=${encodeURIComponent("ap9000:release-0.9.119")}&per_page=100`;
-    const reads = mainReads(ghWith({ [pulls]: [pr(9, { merged_at: "2026-11-25T10:00:00Z", merge_commit_sha: OTHER }, false), pr(520, { merged_at: "2026-11-25T09:00:00Z", merge_commit_sha: M })] }), "/usr/bin/gh");
+  test("the Mac skips need a version-only diff on the tested head before filing, deployment and tagging", async () => {
+    const root = `repos/${REPO}`, oldTree = "8".repeat(40);
+    const manifest = (version: string) => ({ version, scripts: { test: "vitest" }, dependencies: { x: "1" } });
+    const lock = (version: string) => ({ version, packages: { "": { version }, "node_modules/x": { version: "1" } } });
+    const fixture = () => {
+      const answers: Record<string, unknown> = {};
+      const entry = (path: string, value: unknown) => {
+        const bytes = Buffer.from(typeof value === "string" ? value : JSON.stringify(value));
+        const sha = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+        answers[`${root}/git/blobs/${sha}`] = { sha, size: bytes.length, encoding: "base64", content: bytes.toString("base64") };
+        return { path, type: "blob", mode: "100644", sha };
+      };
+      const files = (version: string) => [entry("package.json", manifest(version)), entry("package-lock.json", lock(version)), entry("CHANGELOG.md", version)];
+      const before = files("1.0.0"), after = files("1.0.1");
+      const pull = { ...pr(PROOF.pr, { merge_commit_sha: M }), merged: true, base: { sha: LATER, ref: "main", repo: { full_name: REPO } } };
+      const squash = { sha: M, parents: [{ sha: PARENT }] };
+      const compare = { base_commit: { sha: PARENT }, merge_base_commit: { sha: PARENT } };
+      const listing = { sha: TREE, truncated: false, tree: after };
+      Object.assign(answers, {
+        [`${root}/pulls/${PROOF.pr}`]: pull,
+        [`${root}/git/commits/${M}`]: squash,
+        [`${root}/compare/${PARENT}...${HEAD}?per_page=1`]: compare,
+        [`${root}/git/commits/${PARENT}`]: { sha: PARENT, tree: { sha: oldTree } },
+        [`${root}/git/commits/${HEAD}`]: { sha: HEAD, tree: { sha: TREE } },
+        [`${root}/git/trees/${oldTree}`]: { sha: oldTree, truncated: false, tree: before },
+        [`${root}/git/trees/${TREE}`]: listing,
+      });
+      const page = "per_page=100&page=1";
+      const repository = { full_name: REPO };
+      const run = { id: 80, head_sha: PARENT, head_branch: "main", event: "push", path: ".github/workflows/main-push.yml",
+        repository, head_repository: repository, status: "completed", run_attempt: 1 };
+      const mac = "node 24 · macos-latest";
+      const job = { id: 81, run_id: run.id, head_sha: PARENT, name: "main · full CI / " + mac, status: "completed", conclusion: "success" };
+      const baseRuns = `${root}/actions/runs?head_sha=${PARENT}&${page}`;
+      const jobs = { total_count: 1, jobs: [job] };
+      answers[baseRuns] = { total_count: 1, workflow_runs: [run] };
+      answers[`${root}/actions/runs/80/attempts/1/jobs?${page}`] = jobs;
+      const throughPull = () => {
+        delete answers[baseRuns];
+        const branch = "earlier", number = 519, head = { sha: OTHER, ref: branch, repo: repository };
+        const earlier = pr(number, { head, merged_at: "2026-11-24T10:00:00Z", merge_commit_sha: PARENT });
+        answers[`${root}/git/commits/${PARENT}`] = { sha: PARENT, tree: { sha: oldTree }, parents: [{ sha: LATER }] };
+        answers[`${root}/git/commits/${OTHER}`] = { sha: OTHER, tree: { sha: oldTree } };
+        answers[`${root}/commits/${PARENT}/pulls?${page}`] = [earlier];
+        answers[`${root}/compare/${OTHER}...${PARENT}`] = { base_commit: head, ahead_by: 1, merge_base_commit: { sha: LATER }, commits: [{ sha: PARENT }] };
+        answers[`${root}/pulls?state=all&head=ap9000%3Aearlier&${page}`] = [earlier];
+        answers[`${root}/issues/${number}/timeline?${page}`] = [];
+        answers[`${root}/actions/runs?head_sha=${OTHER}&${page}`] = { total_count: 1, workflow_runs: [
+          { ...run, head_sha: OTHER, head_branch: branch, event: "pull_request", path: ".github/workflows/ci.yml", pull_requests: [] },
+        ] };
+        Object.assign(job, { name: mac, head_sha: OTHER, completed_at: "2026-11-24T09:00:00Z" });
+      };
+      const { s, adapters } = world();
+      s.firstParent = [{ ok: true, after: [LATER] }];
+      for (const check of s.headChecks) check.workflow = 1;
+      s.headChecks.push(...["engine · darwin-arm64", "node ${{ matrix.node }} · macos shard ${{ matrix.shard }}/5"]
+        .map((name, i): CheckRun => ({ id: 70 + i, name, app: "github-actions", suite: 1, workflow: 1, workflowPath: ".github/workflows/ci.yml", status: "completed", conclusion: "skipped" })));
+      const reads: string[] = [];
+      const api = githubJson(ghWith(answers, reads), "/usr/bin/gh");
+      adapters.github.releaseFiles = (...args) => readReleaseFiles(api, ...args);
+      return { s, adapters, answers, before, after, entry, listing, squash, pull, compare, api, reads, baseRuns, job, jobs, throughPull };
+    };
+    const good = fixture();
+    expect(await runRelease(options(stateDir()), good.adapters)).toMatchObject({ ok: true });
+    expect(good.s.tags.get("v0.9.119")).toBe(M);
+    const dynamic = fixture();
+    dynamic.s.headChecks.find(check => check.id === 71)!.name = "node ${{ matrix.node }} · macos shard ${{ matrix.shard }}/${{ matrix.total }}";
+    expect(await runRelease(options(stateDir()), dynamic.adapters)).toMatchObject({ ok: true });
+    expect(dynamic.s.tags.get("v0.9.119")).toBe(M);
+    const rerun = fixture();
+    rerun.s.headChecks.push(...rerun.s.headChecks.filter(run => run.conclusion === "skipped")
+      .map(run => ({ ...run, id: run.id! + 10, conclusion: "success" })));
+    expect(await runRelease(options(stateDir()), rerun.adapters)).toMatchObject({ ok: true });
+    expect(rerun.reads).toEqual([]);
+
+    const open = fixture();
+    open.throughPull();
+    Object.assign(open.pull, { state: "open", merged: false, merge_commit_sha: null });
+    open.pull.base.sha = PARENT;
+    expect(await readReleaseFiles(open.api, REPO, PROOF.pr, HEAD, null)).toEqual({ only: true, base: PARENT, head: HEAD, pr: PROOF.pr });
+    open.pull.base.sha = LATER;
+    open.answers[`${root}/compare/${LATER}...${HEAD}?per_page=1`] = { ...open.compare, base_commit: { sha: LATER } };
+    expect(await readReleaseFiles(open.api, REPO, PROOF.pr, HEAD, null)).toMatchObject({ only: false });
+
+    const refusals: Record<string, (f: ReturnType<typeof fixture>) => void> = {
+      "no Mac proof": f => { delete f.answers[f.baseRuns]; },
+      "skipped Mac check": f => { f.throughPull(); f.job.conclusion = "skipped"; },
+      "failed Mac check": f => { f.job.conclusion = "failure"; },
+      "missing Mac check": f => { f.jobs.total_count = 0; f.jobs.jobs = []; },
+      "two parents": f => { f.squash.parents.push({ sha: OTHER }); },
+      "fork": f => { f.pull.head.repo.full_name = "someone/toolroll"; },
+      "non-main base": f => { f.pull.base.ref = "other"; },
+      "tampered blob": f => {
+        const blob = f.answers[`${root}/git/blobs/${f.after[0]!.sha}`] as { content: string };
+        blob.content = Buffer.from(JSON.stringify(manifest("1.0.2"))).toString("base64");
+      },
+      "unknown base": f => { f.squash.parents = []; },
+      "wrong merge base": f => { f.compare.merge_base_commit.sha = OTHER; },
+      "wrong PR head": f => { f.pull.head.sha = OTHER; },
+      "missing head": f => { delete f.answers[`${root}/git/commits/${HEAD}`]; },
+      "missing base": f => { delete f.answers[`${root}/git/commits/${PARENT}`]; },
+      "truncated diff": f => { f.listing.truncated = true; },
+      "missing blob": f => { delete f.answers[`${root}/git/blobs/${f.before[1]!.sha}`]; },
+      "invalid JSON": f => { f.after[0] = f.entry("package.json", "{"); },
+      "duplicate key": f => { f.after[0] = f.entry("package.json", JSON.stringify(manifest("1.0.1")).replace("{", '{"scripts":{},')); },
+      "formatting alone": f => { f.listing.tree = [f.entry("package.json", JSON.stringify(manifest("1.0.0"), null, 2)), ...f.before.slice(1)]; },
+      "script": f => { f.after[0] = f.entry("package.json", { ...manifest("1.0.1"), scripts: { test: "other" } }); },
+      "dependency": f => { f.after[0] = f.entry("package.json", { ...manifest("1.0.1"), dependencies: { x: "2" } }); },
+      "invalid root version": f => { const changed = lock("1.0.1"); f.after[1] = f.entry("package-lock.json", { ...changed, packages: { ...changed.packages, "": { version: {} } } }); },
+      "locked dependency": f => { const changed = lock("1.0.1"); changed.packages["node_modules/x"].version = "2"; f.after[1] = f.entry("package-lock.json", changed); },
+      "addition": f => { f.before.pop(); },
+      "deletion": f => { f.after.pop(); },
+      "rename": f => { f.after[2]!.path = "notes.md"; },
+      "mode": f => { f.after[0]!.mode = "100755"; },
+      "symlink": f => { f.after[2]!.mode = "120000"; },
+      "extra code": f => { f.before.push(f.entry("index.js", "a")); f.after.push(f.entry("index.js", "b")); },
+      "empty": f => { f.listing.tree = f.before; },
+      "changelog only": f => { f.listing.tree = [...f.before.slice(0, 2), f.after[2]!]; },
+      "docs only": f => { f.before[2]!.path = f.after[2]!.path = "README.md"; f.listing.tree = [...f.before.slice(0, 2), f.after[2]!]; },
+      "web only": f => { f.before[2]!.path = f.after[2]!.path = "src"; f.before[2]!.type = f.after[2]!.type = "tree"; f.listing.tree = [...f.before.slice(0, 2), f.after[2]!]; },
+      "read throws": f => { f.adapters.github.releaseFiles = async () => { throw new Error("unavailable"); }; },
+    };
+    for (const [name, spoil] of Object.entries(refusals)) {
+      const f = fixture();
+      spoil(f);
+      const result = await runRelease(options(stateDir()), f.adapters);
+      expect(result, name).toMatchObject({ ok: false, reason: "ci-failed", message: expect.stringMatching(/skipped: a release needs it run on this exact commit\)\. .+/) });
+      if (name.includes("Mac")) expect(result, name).toMatchObject({ message: expect.stringContaining("Run the Mac jobs. fffffff hasn't passed node 24 · macos-latest") });
+      expect(f.s.filed, name).toHaveLength(0);
+    }
+    for (const step of ["deploy", "tag"]) {
+      const f = fixture();
+      const prove = f.adapters.github.main!.prove.bind(f.adapters.github.main);
+      f.adapters.github.main!.prove = async (...args) => {
+        if (f.s.calls.includes(step === "deploy" ? "complete" : "switchLinks")) f.listing.truncated = true;
+        return prove(...args);
+      };
+      expect(await runRelease(options(stateDir()), f.adapters)).toMatchObject({ ok: false, reason: "ci-failed", step });
+      expect(f.s.tags.size).toBe(0);
+    }
+  });
+
+  const history = `repos/${REPO}/pulls?state=all&head=${encodeURIComponent(REPO.split("/")[0] + ":" + PROOF.branch)}&per_page=100`;
+  const used = /release-0\.9\.119 already had a pull request.*next version number/i;
+
+  test.each(["closed", "open"])("prepare refuses an already used branch (%s) before writing anything", async state => {
+    const calls: string[] = [];
+    const run = ghWith({ [history]: [pr(519, { state })] }, calls);
+    const answer = await prepareRelease(run, "/usr/bin/gh", { repo: REPO, version: "0.9.119", notes: null, date: "2026-11-25" });
+    expect(answer).toMatchObject({ ok: false, why: expect.stringMatching(used) });
+    expect(calls).toEqual([history]);
+  });
+
+  test.each(["open", "merged", "closed"])("release preflight stops on a used branch before recommending a merge or filing (%s)", async state => {
+    const { s, adapters } = world();
+    const rows = [pr(519, {})];
+    if (state !== "closed") rows.push(pr(520, state === "open" ? { state } : { merged_at: "2026-11-25T09:00:00Z", merge_commit_sha: M }));
+    adapters.github.main = mainReads(ghWith({ [history]: rows }), "/usr/bin/gh");
+    expect(await runRelease(options(stateDir()), adapters)).toMatchObject({ ok: false, reason: "version", message: expect.stringMatching(used) });
+    expect(s.calls).toEqual([]);
+  });
+
+  test("a branch release also stops before acting on the second pull request", async () => {
+    const { adapters } = world();
+    adapters.github.main = mainReads(ghWith({ [history]: [pr(519, {}), pr(520, { state: "open" })] }), "/usr/bin/gh");
+    adapters.repo.remoteHead = async () => HEAD;
+    adapters.github.pullRequest = async () => ({ number: 520, state: "open", head: HEAD, base: "main", mergeCommit: null });
+    expect(await runRelease({ branch: PROOF.branch, checkout: "/rv", stateDir: stateDir() }, adapters))
+      .toMatchObject({ ok: false, step: "preflight", reason: "version", message: expect.stringMatching(used) });
+  });
+
+  test("a branch release rechecks the branch history before merging", async () => {
+    const { s, adapters } = branchWorld();
+    const rows = [pr(s.pr.number, { state: "open" })];
+    adapters.github.main = mainReads(ghWith({ [history]: rows }), "/usr/bin/gh");
+    const { toolroll } = adapters;
+    adapters.toolroll = { ...toolroll, deploy: async input => {
+      rows.push(pr(521, {}));
+      return toolroll.deploy(input);
+    } };
+    expect(await runRelease({ branch: PROOF.branch, checkout: "/rv", stateDir: stateDir() }, adapters))
+      .toMatchObject({ ok: false, step: "merge", reason: "version", message: expect.stringMatching(used) });
+    expect(s.calls).not.toContain("merge");
+  });
+
+  test("the release pull request: this repository's sole branch PR into main, ignoring forks", async () => {
+    const reads = mainReads(ghWith({ [history]: [pr(9, { merged_at: "2026-11-25T10:00:00Z", merge_commit_sha: OTHER }, false), pr(520, { merged_at: "2026-11-25T09:00:00Z", merge_commit_sha: M })] }), "/usr/bin/gh");
     expect(await reads.pull(REPO, "0.9.119")).toEqual({ kind: "merged", pr: 520, sha: M });
-    const open = mainReads(ghWith({ [pulls]: [pr(521, { state: "open" })] }), "/usr/bin/gh");
+    const open = mainReads(ghWith({ [history]: [pr(521, { state: "open" })] }), "/usr/bin/gh");
     expect(await open.pull(REPO, "0.9.119")).toEqual({ kind: "open", pr: 521, head: HEAD });
-    expect(await mainReads(ghWith({ [pulls]: [] }), "/usr/bin/gh").pull(REPO, "0.9.119")).toEqual({ kind: "none" });
+    expect(await mainReads(ghWith({ [history]: [] }), "/usr/bin/gh").pull(REPO, "0.9.119")).toEqual({ kind: "none" });
+    for (const rows of [[pr(522, { state: "open", base: { ref: "other", repo: { full_name: REPO } } })], Array(100).fill(pr(9, {}, false))]) {
+      expect(await mainReads(ghWith({ [history]: rows }), "/usr/bin/gh").pull(REPO, "0.9.119")).toEqual({ kind: "used" });
+    }
   });
 
   test("first-parent membership from main's head as GitHub has it; a commit only a second parent reaches, or none, isn't on main", async () => {

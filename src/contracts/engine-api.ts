@@ -23,6 +23,7 @@
  *                                    or lines of that file around its hunks with ?run=&file=&from=&count= (resultDiffContext)
  *   POST /login/once                 a local-owner one-time link redeemed for a terminal client (linkRedemption)
  *   GET  /engine/hello               the handshake: this build and the contract's digest (hello)
+ *   GET  /engine/whats-new[?before=0.9.202]  user-facing updates by version, newest first (whatsNew)
  *   GET  /engine/agents              the coding agents on this computer and who the first task goes to (agents)
  *   GET  /engine/models              the installation's planner, builder and reviewer and what each may be (models)
  *   GET  /engine/automations         the flows the caller can see, as the web /flows list groups them (automations)
@@ -38,6 +39,7 @@
 
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { versionPattern, type NoteText, type WhatsNew } from "../whats-new.js";
 import { chatCardSchema } from "./chat-card.js";
 import { parseContract, type ContractIssue } from "./contract.js";
 import { PROVIDER_ID_VALUES } from "./provider.js";
@@ -249,6 +251,7 @@ export const WORK_WORD_TONES = ["", "needs", "ask", "live", "done", "failed"] as
  * row it is sent, whatever its group, tone or token (the token is open: dozens of status words each have their own),
  * by these closed enums and the rank. */
 const workRowSchema = z.object({
+  fileOverlap: z.string().optional(),
   id: z.string(), title: z.string(), href: z.string(), project: z.string().nullable(), age: z.string(),
   status: z.object({ label: z.string(), tone: z.enum(WORK_STATUS_TONES), token: z.string() }),
   word: z.object({ word: z.string(), tone: z.enum(WORK_WORD_TONES) }),
@@ -316,7 +319,7 @@ export const stepCardSchema = z.object({
    * Approval step, and a client leaves those cards out. */
   inChain: z.boolean(),
   /** The agent behind the step's latest run, when one ran. */
-  agent: z.object({ provider: z.string(), model: z.string().nullable() }).nullable(),
+  agent: z.object({ provider: z.string(), model: z.string().nullable(), modelChange: z.string().optional() }).nullable(),
   startedAt: iso.nullable(),
   /** When the step's newest run started (startedAt is its first run's): what "this build has run for" counts from. */
   latestStartedAt: iso.nullable(),
@@ -354,6 +357,7 @@ export const stepCardSchema = z.object({
 /** `GET /t/<task>/steps`: the task page's stepper rows (workspace-ui.ts stepRowsOf over the same road) with who ran
  * each step, when, and what it cost; `cards` is null when the task has no road (cancelled, or no status yet). */
 export const stepCardsSchema = z.object({
+  fileOverlap: z.string().optional(),
   version,
   task: z.object({ id: z.string(), root: z.string(), title: z.string(), state: z.string(), project: z.string().nullable() }),
   chain: z.enum(["plan-first", "just-code"]),
@@ -606,6 +610,7 @@ export const agentsReadSchema = z.object({
 export const modelsReadSchema = z.object({
   version,
   canChange: z.boolean(),
+  reviewSuggestion: z.object({ provider: z.string(), model: z.string(), words: z.string(), action: z.string() }).optional(),
   digest: z.string(),
   problem: z.string().nullable(),
   roles: z.array(z.object({
@@ -666,6 +671,8 @@ const leadCardPrimarySchema = z.discriminatedUnion("kind", [
 /** One card attached to a Lead reply: either a Toolroll data card (`data: true`, with `card` carrying the validated
  * `ChatCard` blocks) or an actionable proposal (`data: false`, plain-text `lines`, confirmable via POST /chat/proposal/<id>/confirm). */
 export const leadChatCardSchema = z.object({
+  workflow: z.boolean().optional(),
+  taskHeadline: z.string().optional(),
   id: z.number().int(),
   kind: z.string(),
   label: z.string(),
@@ -701,7 +708,11 @@ const leadWorkSchema = z.object({
   fold: z.string().optional(),
 });
 
+const pageRefSchema = z.strictObject({ id: z.int().positive(), latest: z.boolean(), options: z.boolean(), revision: z.int() });
+export type LeadPageRef = z.infer<typeof pageRefSchema>;
+
 const leadMessageSchema = z.object({
+  pageRefs: z.array(pageRefSchema).optional(),
   updateTitle: z.string().optional(),
   earlierUpdate: z.boolean().optional(),
   automatic: z.boolean().optional(),
@@ -865,6 +876,11 @@ export const directChatTimelineItemSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("tool"), id: z.string() }),
 ]);
 export const directChatTurnSchema = z.object({
+  secretCard: z.object({
+    id: hex32, name: z.string(), label: z.string(), why: z.string().optional(), chat: z.string(), href: z.string(),
+    localSaved: z.boolean().optional(), replaceAt: z.string().nullable().optional(),
+    result: z.string().nullable(), local: z.string().nullable(), github: z.string().nullable(), replace: z.boolean().nullable(), reuse: z.string().nullable(),
+  }).optional(),
   id: hex32,
   seq: z.number().int(),
   userPrompt: z.string(),
@@ -872,6 +888,7 @@ export const directChatTurnSchema = z.object({
   status: z.enum(["running", "completed", "stopped", "failed", "interrupted"]),
   assistantText: z.string(),
   errorText: z.string().nullable(),
+  failedPatch: z.string().optional(),
   createdAt: iso,
   finishedAt: iso.nullable(),
   usage: directChatUsageSchema.nullable(),
@@ -917,6 +934,20 @@ export const directChatsListSchema = z.object({
   models: z.array(directChatModelOptionSchema),
   threads: z.array(directChatSummarySchema),
 });
+export const providerCommandCapabilitySchema = z.object({
+  name: z.string(),
+  description: z.string(),
+  argsHint: z.string().nullable().optional(),
+  opensInTerminal: z.boolean().optional(),
+});
+export const providerCapabilitiesSchema = z.object({
+  provider: z.string(),
+  source: z.enum(["live", "cached", "default"]),
+  commands: z.array(providerCommandCapabilitySchema).optional(),
+  models: z.array(z.object({ id: z.string(), label: z.string(), efforts: z.array(z.string()).optional(), defaultEffort: z.string().nullable().optional() })).optional(),
+  skills: z.array(providerCommandCapabilitySchema).optional(),
+  discoveredAt: z.string().nullable().optional(),
+});
 export const directChatSlashCommandSchema = z.object({
   name: z.string(),
   usage: z.string(),
@@ -925,6 +956,20 @@ export const directChatSlashCommandSchema = z.object({
   opensInTerminal: z.boolean().optional(),
   argsHint: z.string().nullable().optional(),
 });
+export const directChatStepsSchema = z.object({
+  steps: z.array(z.object({
+    id: z.number().int(), summary: z.string(), scopeLabel: z.string().nullable(),
+    outcome: z.string(), by: z.string().nullable(), at: z.string(),
+  })),
+  next: z.number().int().nullable(),
+});
+
+export const directChatGuardrailsSchema = z.object({
+  state: z.enum(["off","on","paused"]), governed: z.boolean(), scopes: z.array(z.object({ id:z.string(),label:z.string() })),
+  line:z.string(),note:z.string().nullable(),canPause:z.boolean(),canResume:z.boolean(),autoCount:z.number().int(),
+  pending:z.array(z.object({ id:z.number().int(),digest:z.string(),title:z.string(),reason:z.string(),detail:z.string(),hidden:z.boolean(),askedAt:z.string() })),
+});
+
 export const directChatDetailSchema = z.object({
   version,
   room: z.string(),
@@ -944,6 +989,8 @@ export const directChatDetailSchema = z.object({
   sessionView: sessionViewSchema.optional(),
   queuedFollowUp: directChatQueuedFollowUpSchema.nullable().optional(),
   slashCommands: z.array(directChatSlashCommandSchema).optional(),
+  providerCapabilities: providerCapabilitiesSchema.optional(),
+  guardrails: directChatGuardrailsSchema.nullish(),
 });
 export const directChatShipPreviewSchema = z.object({
   version,
@@ -992,6 +1039,7 @@ export const directChatStartedSchema = z.discriminatedUnion("ok", [
       message: z.string(),
       opensInTerminal: z.boolean().optional(),
       terminalUrl: z.string().optional(),
+      reviewPath: z.string().optional(),
     }).optional(),
   }),
   z.object({ ok: z.literal(false), error: z.string(), code: z.string().optional() }),
@@ -1068,6 +1116,9 @@ export const taskResultSchema = z.object({
   report: taskResultReportSchema.nullable(),
   handoff: taskResultHandoffSchema.nullable(),
   screenshots: z.array(taskResultScreenshotSchema),
+  revision: z.string().nullable().optional(),
+  proof: z.array(z.object({ label: z.string(), result: z.string(), artifact: z.number().int().nullable() })).optional(),
+  unavailableScreens: z.number().int().optional(),
 });
 
 // ---- Local-owner link redemption ------------------------------------------------------------------------------------
@@ -1712,7 +1763,7 @@ const threadBlockSchema = z.discriminatedUnion("kind", [
 const threadAttachmentSchema = z.strictObject({ id: z.string(), filename: z.string(), mime: z.string(), bytes: z.number().int().nonnegative() });
 const threadItemSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("message"), key: z.string(), sender: threadSenderSchema, text: z.string(), at: iso, origin: z.string(), pending: z.literal(true).optional(),
-    blocks: z.array(threadBlockSchema), cards: z.array(leadChatCardSchema), attachments: z.array(threadAttachmentSchema) }),
+    pageRefs: z.array(pageRefSchema).optional(), blocks: z.array(threadBlockSchema), cards: z.array(leadChatCardSchema), attachments: z.array(threadAttachmentSchema) }),
   z.strictObject({ kind: z.literal("aside"), key: z.string(), sender: threadSenderSchema, text: z.string(), at: iso, replyTo: z.string().nullable() }),
   z.strictObject({ kind: z.literal("pin"), key: z.string(), pinKind: z.enum(["status", "digest"]), sender: threadSenderSchema, text: z.string(), at: iso, editedAt: iso, revision: z.number().int().positive() }),
   z.strictObject({ kind: z.literal("decision"), key: z.string(), anchorId: z.number().int(), decisionKind: z.enum(["decision", "proposal", "lead_ask", "acp_request"]), refId: z.string(), underMessageKey: z.string().nullable(),
@@ -1934,6 +1985,20 @@ export const engineRefusalSchema = z.object({ error: z.string() });
 export const helloSchema = z.object({ version, toolroll: z.string(), contract: z.string().regex(/^[0-9a-f]{64}$/), responses: z.array(z.string()),
   mode: z.enum(["solo", "team"]), defaultChain: z.enum(["just-code", "plan-first"]) });
 
+/** The same typed text as /whats-new, including emphasis containing code. */
+const noteText: z.ZodType<NoteText> = z.array(z.union([
+  z.string(), z.strictObject({ code: z.string() }), z.strictObject({ strong: z.lazy(() => noteText) }),
+]));
+const notes = z.array(z.strictObject({ title: noteText.nullable(), sentence: noteText }));
+const updateVersion = z.string().regex(versionPattern);
+export const whatsNewSchema = z.strictObject({
+  versions: z.array(z.strictObject({
+    version: updateVersion, date: z.iso.date(),
+    actions: notes, additions: notes, improvements: notes,
+  })),
+  before: updateVersion.nullable(), earlier: updateVersion.nullable(), currentYear: z.number().int(),
+}) satisfies z.ZodType<WhatsNew>;
+
 export const ENGINE_RESPONSES = {
   liveSessionWindow: { route: "GET /agents/live/<kind>/<id>", schema: liveSessionWindowSchema },
   liveThreads: { route: "GET /agents/live/threads", schema: liveThreadsSchema },
@@ -1947,6 +2012,7 @@ export const ENGINE_RESPONSES = {
   linkRedemption: { route: "POST /login/once", schema: linkRedemptionSchema },
   refusal: { route: "every engine route's refusal", schema: engineRefusalSchema },
   hello: { route: "GET /engine/hello", schema: helloSchema },
+  whatsNew: { route: "GET /engine/whats-new", schema: whatsNewSchema },
   agents: { route: "GET /engine/agents", schema: agentsReadSchema },
   models: { route: "GET /engine/models", schema: modelsReadSchema },
   leadChat: { route: "GET /engine/chat", schema: leadChatSchema },
@@ -1955,9 +2021,10 @@ export const ENGINE_RESPONSES = {
   termState: { route: "GET /term/state", schema: termStateSchema },
   termStarted: { route: "POST /term/start, /term/agent/sign-in, /term/agent/install", schema: termStartedSchema },
   directChatsList: { route: "GET /engine/direct-chats", schema: directChatsListSchema },
+  directChatSteps: { route: "GET /engine/direct-chats/<id>/steps", schema: directChatStepsSchema },
   directChatDetail: { route: "GET /engine/direct-chats/<id>", schema: directChatDetailSchema },
   directChatStarted: { route: "POST /engine/direct-chats, /engine/direct-chats/<id>/messages", schema: directChatStartedSchema },
-  directChatMutated: { route: "POST /engine/direct-chats/<id>/{stop,model,delete,apply-main-edits,ship-cancel}", schema: directChatMutatedSchema },
+  directChatMutated: { route: "POST /engine/direct-chats/<id>/{stop,model,delete,apply-main-edits,ship-cancel,steps/<step>,turbo}", schema: directChatMutatedSchema },
   directChatShipPreview: { route: "POST /engine/direct-chats/<id>/ship-preview", schema: directChatShipPreviewSchema },
   directChatShipped: { route: "POST /engine/direct-chats/<id>/ship", schema: directChatShippedSchema },
   directChatAttached: { route: "POST /engine/direct-chats/<id>/attachments", schema: directChatAttachedSchema },

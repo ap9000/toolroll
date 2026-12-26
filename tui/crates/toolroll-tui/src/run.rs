@@ -223,33 +223,64 @@ async fn open_terminal(
 }
 
 impl Loop {
-    fn spawn_live(&self, rooms: Vec<String>) -> JoinHandle<()> {
+    fn spawn_live(&self, rooms: Vec<String>) -> Option<JoinHandle<()>> {
         let client = self.client.clone();
+        if client
+            .remote_info()
+            .is_some_and(|r| !r.capabilities.live_stream)
+        {
+            return None;
+        }
+        let workspace = rooms == ["workspace"];
         let tx = self.tx.clone();
-        tokio::spawn(async move {
-            // Reopened when it ends (a `reload`, a restart), a second apart; a session that ended says so once.
+        Some(tokio::spawn(async move {
+            let mut delay = 1;
             loop {
                 let (stx, mut srx) = mpsc::unbounded_channel();
-                let c2 = client.clone();
-                let rooms2 = rooms.clone();
-                let stream = tokio::spawn(async move { c2.live(&rooms2, stx).await });
-                while let Some(signal) = srx.recv().await {
-                    let ended = signal == LiveSignal::Ended;
-                    // The app hears the end too: until the next stream says hello, it reads on its timers again.
-                    if tx.send(Msg::Signal(signal)).is_err() {
-                        return;
+                let mut up = false;
+                // Join in this task so changing rooms cancels the HTTP read too.
+                let forward = async {
+                    while let Some(signal) = srx.recv().await {
+                        if signal == LiveSignal::Up {
+                            if up {
+                                continue;
+                            }
+                            up = true;
+                            if delay > 1 {
+                                let refresh = if workspace {
+                                    LiveSignal::Change("workspace".into())
+                                } else {
+                                    LiveSignal::Reload
+                                };
+                                let _ = tx.send(Msg::Signal(refresh));
+                            }
+                        }
+                        // A healthy workspace says nothing about the selected run's connection.
+                        if workspace
+                            && !matches!(signal, LiveSignal::Change(_) | LiveSignal::Gone(_))
+                        {
+                            continue;
+                        }
+                        if tx.send(Msg::Signal(signal)).is_err() {
+                            break;
+                        }
                     }
-                    if ended {
-                        break;
-                    }
-                }
-                if let Ok(Err(ApiError::SessionEnded)) = stream.await {
+                };
+                let (result, ()) = tokio::join!(client.live(&rooms, stx), forward);
+                if result == Err(ApiError::SessionEnded) {
                     let _ = tx.send(Msg::Work(Err(ApiError::SessionEnded)));
                     return;
                 }
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                if tx.is_closed() {
+                    return;
+                }
+                if up {
+                    delay = 1;
+                }
+                tokio::time::sleep(Duration::from_secs(delay)).await;
+                delay = (delay * 2).min(16);
             }
-        })
+        }))
     }
 
     fn effect(
@@ -497,9 +528,6 @@ impl Loop {
                 let _ = tx.send(Msg::Acted(client.act(&path, &pairs, &done).await));
             })),
             Effect::Watch(rooms) => {
-                if remote.as_ref().is_some_and(|r| !r.capabilities.live_stream) {
-                    return None;
-                }
                 if rooms != self.watching {
                     if let Some(h) = self.watch.take() {
                         h.abort();
@@ -507,7 +535,7 @@ impl Loop {
                     // A new stream (or none): timed reads stand in until it says hello.
                     app.live_up = false;
                     if !rooms.is_empty() {
-                        self.watch = Some(self.spawn_live(rooms.clone()));
+                        self.watch = self.spawn_live(rooms.clone());
                     }
                     self.watching = rooms;
                 }
@@ -1279,7 +1307,13 @@ async fn event_loop(
                     dirty = true;
                 }
                 let now = now_secs();
-                if now != app.now { app.now = now; dirty = true; }
+                if now != app.now {
+                    if workspace.is_none() && now % 4 == 0 {
+                        pending.extend(app.update(Msg::Signal(LiveSignal::Change("workspace".into()))));
+                    }
+                    app.now = now;
+                    dirty = true;
+                }
                 pending.extend(app.update(Msg::Tick));
             }
             Some(msg) = rx.recv() => {
@@ -1332,7 +1366,9 @@ async fn event_loop(
     keep_place(&app, true);
     keep_view(&app, true);
     keep_layout(&app, true);
-    workspace.abort();
+    if let Some(workspace) = workspace {
+        workspace.abort();
+    }
     if let Some(h) = lp.watch.take() {
         h.abort();
     }

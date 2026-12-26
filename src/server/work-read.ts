@@ -71,6 +71,14 @@ export function otherAsks(store: Store, now: Date, job: Pick<Common, "access" | 
     flows: flowAsks(store, asks.flows, { name, approver: true }, project),
     setup: steps === null ? [] : setupAsks(withBuilderStep(steps, builderReadyFor(store, firstRunBuilderRepo(store, project, visible, managed), now)), true),
     projects: blocked ?? [],
+    turbo: store.handle.prepare(`SELECT s.id,s.repo,s.thread_id,s.created_at FROM turbo_step s
+      JOIN direct_chat_thread t ON t.id=s.thread_id AND t.repo=s.repo AND t.archived_at IS NULL
+      WHERE s.state='pending' AND t.owner=? AND (? IS NULL OR s.repo=?) AND s.repo IN (SELECT value FROM json_each(?))
+      ORDER BY s.id LIMIT 50`).all(name,project,project,JSON.stringify(asks.flows)).flatMap(r => {
+      const repo = String(r["repo"]), href = "/direct-chats/" + String(r["thread_id"]);
+      if (!visible(repo) || !store.accountCanAccess(name,repo)) return [];
+      return [{ id:"turbo:" + String(r["id"]),repo,title:"Allow this step?",line:"Claude Direct Chat",href,at:String(r["created_at"]),action:{ label:"Open chat",href } }];
+    }),
     harnessProblems: harnessProblemAsks(store, project, true, repo => store.accountCanAccess(name, repo), store.accountOf(name)?.projects === null, now),
   };
 }

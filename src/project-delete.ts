@@ -100,6 +100,7 @@ const SETTINGS: [table: string, column: string][] = [
   ["fallback_setting", "repo"],
   // Its Flexible terms (flexible.ts), live and ended: a project added again at the same path starts Secure.
   ["flexible_terms", "repo"],
+  ["turbo_project", "repo"],
 ];
 
 /** The project's Models rows, counted with its settings and deleted by forgetProjectModels only. */
@@ -360,6 +361,8 @@ function deleteRows(store: Store, repo: string, d: Doomed, now: Date): number {
   del("chat_focus", IN("task"), K);
   del("team_task_owner", IN("task_ref"), T);
   del("team_mate_session", IN("thread"), H);
+  del("installation_fact", "key IN (SELECT 'page-revision:' || id FROM lead_turn_page_ref WHERE repo = ?)", repo);
+  del("lead_turn_page_ref", "repo = ?", repo);
   del("lead_turn_evidence", `${IN("turn")} OR ${IN("run")} OR ${IN("task_ref")} OR ${IN("artifact")}`, U, R, T, A);
   del("chat_turn", IN("mate_turn"), U);
   del("lead_ask", IN("turn"), U);
@@ -453,10 +456,12 @@ function deleteRows(store: Store, repo: string, d: Doomed, now: Date): number {
   del("flow", IN("id"), F);
 
   // Library children cascade from the item, including the search documents whose delete trigger updates FTS.
+  del("turbo_step", "repo = ?", repo);
   del("library_item", "repo = ?", repo);
   del("installation_fact", "key = ?", projectLeadKey(repo));
   // Settings, knowledge and the project itself.
   del("operating_mode_event", "mode IN (SELECT id FROM operating_mode WHERE repo = ?)", repo);
+  del("installation_fact", "key IN (SELECT 'page-decision:' || source_ref FROM project_decision WHERE repo = ?)", repo);
   del("decision_change", "decision IN (SELECT id FROM project_decision WHERE repo = ?)", repo);
   // Its learning-loops rows (v149), by repo; a check's results, a note's tallies and a merge of its decisions go with
   // the rows they hang off (the deleted runs, notes and decisions), below.

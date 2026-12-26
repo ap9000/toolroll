@@ -13,7 +13,7 @@ import { readSchemaVersion, refArchived, stopFactOf, type Store, type ProofVerdi
 import { approvalOf, liveReleaseOf, localWorkEligible, machineActing } from "./scope.js";
 import { LOCAL_OWNER_LAPSED, currentLocalOwner, localActNow, localOwnerInFlight, localOwnerRefusal, localOwnerStandsNow } from "./local-owner.js";
 import { openWorkDecisionOf, taskWorkSummaryOf, workDecisionAction, type WorkAction, type WorkSummaryAccess } from "./work-summary.js";
-import { evidenceRoot, readVerifiedArtifact, readVerifiedReport, verifyArtifact } from "./evidence.js";
+import { evidenceRoot, readDisplayArtifact, readVerifiedReport, verifyArtifact } from "./evidence.js";
 import { commitObserved, moveSweepCursor, sweepIfMoved } from "./sweep-gate.js";
 import { verificationEvidence } from "./verification-evidence.js";
 import { reproveApprover, verifyApproverStanding, type VerifiedApprover } from "./principal.js";
@@ -26,7 +26,7 @@ import { FOLLOW_UP_LOG, FOLLOW_UP_RECEIPT, followUpChecksOf, withFollowUps } fro
 import { buildReviewOf, findingWords, type BuildReviewView } from "./review-switch.js";
 import { candidateReviewStanding, UNCONFIRMED_PREFIX } from "./findings.js";
 import { reviewAgentName } from "./agentconfig.js";
-import { NEEDS, WAITS, processNeedOf, questionWhileReviewingWords, resultHoldUpSentence, type NeedKey, type WaitKey } from "./needs-you.js";
+import { NEEDS, WAITS, reviewSentence, processNeedOf, questionWhileReviewingWords, resultHoldUpSentence, type NeedKey, type WaitKey } from "./needs-you.js";
 import { assignmentStageOf, checkBackingOf, completionBlockersOf, receiptChecksOf, requirementWordOf, reviewStandingBlockers, type ChecksBatch, type CompletionBlocker } from "./task-status.js";
 import { releaseCoverageOf, type ReleaseCoverage, type ReleaseMemo } from "./release-coverage.js";
 import { leadClaimOf, type LeadClaim } from "./lead-voice.js";
@@ -66,6 +66,7 @@ export type AssignmentReceipt = {
   caveats: string[]; agentReport: string | null; evidence: "recorded";
 };
 export type AssignmentSnapshot = {
+  checking?: true;
   version: 1; rootId: string; activeTaskId: string; repo: string | null; title: string;
   state: "working" | "checking" | "needs-decision" | "stalled" | "ready-to-check" | "complete" | "cancelled";
   detail: string; primaryAction: WorkAction | null; attention: string[];
@@ -387,7 +388,7 @@ function readAssignment(store: Store, taskId: string, now: Date, access: Assignm
   }
   else if (reviewing && result !== null) {
     state = "checking";
-    detail = WAITS.review({ reviewer });
+    detail = reviewSentence(reviewer);
     primaryAction = { code: "inspect-run", label: "Open result", target: { taskId: current.id, runId: result.id, decisionId: null }, access: "read", retry: "read-again" };
   }
   else if (ready && receipt !== null) {
@@ -520,13 +521,14 @@ function readAssignment(store: Store, taskId: string, now: Date, access: Assignm
     artifacts.filter(artifact => artifact.kind === kind).at(-1) ?? null)].filter((one): one is Artifact => one !== null);
   const savedContext = { goal: scope?.goal ?? null, outOfScope: scope?.outOfScope ?? null,
     excerpts: selected.map(artifact => {
-      const read = root === undefined ? null : readVerifiedArtifact(root, artifact);
+      const read = root === undefined ? null : readDisplayArtifact(root, artifact);
       const text = read?.ok ? read.content.toString("utf8") : null;
       return { artifactId: artifact.id, runId: artifact.run, kind: artifact.kind, sha256: artifact.sha256,
         text: text?.slice(0, 8000) ?? null, shortened: artifact.truncated || (text?.length ?? 0) > 8000,
         problem: read?.ok ? artifact.captureStatus === "failed" ? "The original capture failed." : null : "Saved bytes are unavailable or changed." };
     }) };
   return { version: 1, rootId: family.root.id, activeTaskId: current.id, repo: current.repo, title: family.root.title,
+    ...(state === "working" && unfinished?.id === work.liveRunId && unfinished?.phase === "verifying-proof" ? { checking: true as const } : {}),
     state, detail, primaryAction, attention: [...new Set(attention)], attempts, owner, receipt, savedContext, completion, handoff,
     publication: publication === null ? null : { state: publication.state, prUrl: publication.prUrl, remoteState: publication.remoteState },
     review, deployment: { status: "not-recorded" }, readiness, ...(need === null ? {} : { need }), ...(lead === null ? {} : { lead }), ...(earlierActive.length === 0 ? {} : { earlierActive: earlierActive.length, earlierRunning }) };

@@ -14,7 +14,10 @@ import type { BrowserThreadExtra } from "../browser-workspace.js";
 import { admitThread, readTimeline, type AdmissionFacts, type TimelineItem } from "../chat-v2/timeline.js";
 import { comparePositions, encodeCursor, parseMessageKey, parseThreadKey, type TimelinePosition } from "../chat-v2/keys.js";
 import { checkEngineResponse, type ChatThread, type ChatThreadItem } from "../contracts/engine-api.js";
+import { cardInReach } from "../chat-card.js";
 import { projectLeadCard } from "../engine-chat.js";
+import { projectReplyPages } from "../lead-pages.js";
+import { replyTaskStatus, taskHeadlines } from "../lead-reply-status.js";
 import { leadNameOf } from "../lead-identity.js";
 import { projectAccessAllows, type ProjectAccess } from "../project-access.js";
 import type { LeadMessage, LeadProposal, Store } from "../store.js";
@@ -57,7 +60,9 @@ function proposalProjectOf(store: Store, proposal: LeadProposal): string | null 
 
 /** The items as the wire sends them: lead messages gain the console's blocks, the lead's cards and their files. A card
  * is one of the lead's offered proposals (never a drafting one) for the very turn of the message, within `access`. */
-function enrichItems(store: Store, items: readonly TimelineItem[], leadThreads: readonly number[], access: ProjectAccess, visible: (repo: string | null) => boolean): ChatThreadItem[] {
+function enrichItems(runtime: ServerRuntime, person: string, items: readonly TimelineItem[], leadThreads: readonly number[], access: ProjectAccess, visible: (repo: string | null) => boolean): ChatThreadItem[] {
+  const { store } = runtime;
+  const refs = new Map<number, LeadMessage["pageRefs"]>();
   const ids = items.flatMap(one => one.kind === "message" && one.key.startsWith("lm:") ? [Number(one.key.slice(3))] : []);
   const blocksOf = new Map<number, ChatThreadItem extends { kind: "message"; blocks: infer B } ? B : never>();
   const attachmentsOf = new Map<number, { id: string; filename: string; mime: string; bytes: number }[]>();
@@ -67,6 +72,9 @@ function enrichItems(store: Store, items: readonly TimelineItem[], leadThreads: 
     const rows = store.handle.prepare(`SELECT id, thread, turn, role, text, activity, created_at, pending FROM lead_message WHERE id IN (${marks}) ORDER BY id`).all(...ids) as Row[];
     const messages: LeadMessage[] = rows.map(row => ({ id: Number(row["id"]), thread: Number(row["thread"]), turn: row["turn"] === null ? null : Number(row["turn"]), role: text(row["role"]) === "assistant" ? "assistant" : "operator",
       text: text(row["text"]), activity: row["activity"] === null ? null : text(row["activity"]), createdAt: text(row["created_at"]), ...(Number(row["pending"]) === 1 ? { pending: true as const } : {}) }));
+    const repos = runtime.managedRepos().filter(repo => visible(repo) && projectAccessAllows(access, repo));
+    projectReplyPages(store, person, repos, messages);
+    for (const message of messages) if (message.pageRefs) refs.set(message.id, message.pageRefs);
     // The same renderer as the page: paragraphs and code for the lead, a steer comment or paragraph for a person.
     for (const rendered of leadBrowserMessages({ messages, proposals: [], decisions: new Map(), pending: null, ask: null, staleAsk: null, asks: new Map(), queue: new Map() }, null)) {
       blocksOf.set(rendered.id, rendered.blocks.filter(block => block.kind === "paragraph" || block.kind === "list" || block.kind === "code" || block.kind === "steer") as never);
@@ -78,9 +86,10 @@ function enrichItems(store: Store, items: readonly TimelineItem[], leadThreads: 
     }
     const turns = new Set(messages.flatMap(one => one.role === "assistant" && one.turn !== null ? [one.turn] : []));
     const proposals: LeadProposal[] = leadThreads.flatMap(thread => store.listLeadProposals(thread, ["pending", "confirming", "confirmed", "refused", "dismissed", "expired"]))
-      .filter(one => turns.has(one.turn))
+      .filter(one => turns.has(one.turn) && cardInReach(one, repos))
       .filter(one => { const repo = proposalProjectOf(store, one); return repo === null ? access === null : visible(repo) && projectAccessAllows(access, repo); });
     if (proposals.length > 0) {
+      taskHeadlines(proposals, replyTaskStatus(store, repos, runtime.clock(), runtime.evidenceRoot));
       const decisions = decisionsFor(store, proposals);
       const byTurn = new Map<number, LeadProposal[]>();
       for (const one of proposals) byTurn.set(one.turn, [...(byTurn.get(one.turn) ?? []), one]);
@@ -95,7 +104,7 @@ function enrichItems(store: Store, items: readonly TimelineItem[], leadThreads: 
     if (item.kind !== "message") return wireExtraOf(item);
     const id = item.key.startsWith("lm:") ? Number(item.key.slice(3)) : null;
     const blocks = id === null ? null : blocksOf.get(id) ?? null;
-    return { ...item, blocks: blocks ?? [{ kind: "paragraph", lines: [[{ kind: "text", text: item.text }]] }], cards: id === null ? [] : cardsOf.get(id) ?? [], attachments: id === null ? [] : attachmentsOf.get(id) ?? [] };
+    return { ...item, ...(id !== null && refs.has(id) ? { pageRefs: refs.get(id)! } : {}), blocks: blocks ?? [{ kind: "paragraph", lines: [[{ kind: "text", text: item.text }]] }], cards: id === null ? [] : cardsOf.get(id) ?? [], attachments: id === null ? [] : attachmentsOf.get(id) ?? [] };
   });
 }
 
@@ -305,9 +314,9 @@ export function createChatThreadHandlers(runtime: ServerRuntime) {
     const access = admission.access;
     const body: ChatThread = {
       version: 1, thread: read.window.thread, threads: [...read.window.threads], role: read.window.role, leadName: admission.leadName || leadNameOf(store, viewer.name),
-      items: enrichItems(store, read.window.items, admission.threads.flatMap(one => one.leadThread === null ? [] : [one.leadThread]), access, runtime.visible),
+      items: enrichItems(runtime, viewer.name, read.window.items, admission.threads.flatMap(one => one.leadThread === null ? [] : [one.leadThread]), access, runtime.visible),
       older: read.window.older, newer: read.window.newer,
-      readMark: readMarkOf(store, read.window.threads[0] ?? key, viewer.name),
+      readMark: readMarkOf(store, read.window.threads.at(-1) ?? key, viewer.name),
     };
     const reqFacts = requestContext.getStore();
     respond(ctx.response, 200, "application/json", JSON.stringify(checkEngineResponse("chatThread", body)),
@@ -328,15 +337,19 @@ export function createChatThreadHandlers(runtime: ServerRuntime) {
     const facts = factsOf(ctx);
     const admission = admitThread(store, viewer, parseThreadKey(key)!, facts);
     if (admission === null) return refusal(ctx, 404, "thread");
-    const storageKey = admission.threads[0]?.key ?? key;
+    // Scoped aliases include closed threads, oldest first. The open thread owns the live read mark.
+    const storageKey = admission.threads.at(-1)?.key ?? key;
     const now = ctx.now.toISOString();
-    store.transact(() => {
+    const marked = store.transact(() => {
       // Checked and written together: admitted above, re-proved here, and a mark only ever moves forward.
-      if (admitThread(store, viewer, parseThreadKey(key)!, facts) === null) return;
+      const current = admitThread(store, viewer, parseThreadKey(key)!, facts);
+      if (current === null || (current.threads.at(-1)?.key ?? key) !== storageKey) return false;
       store.handle.prepare(`INSERT INTO thread_read (thread_key, account, last_read_key, last_read_at, updated_at) VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(thread_key, account) DO UPDATE SET last_read_key = excluded.last_read_key, last_read_at = excluded.last_read_at, updated_at = excluded.updated_at
         WHERE excluded.last_read_at >= thread_read.last_read_at`).run(storageKey, viewer.name, itemKey, at, now);
+      return true;
     });
+    if (!marked) return refusal(ctx, 404, "thread");
     respond(ctx.response, 200, "application/json", JSON.stringify({ ok: true, readMark: readMarkOf(store, storageKey, viewer.name) }));
   }
 

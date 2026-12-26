@@ -226,7 +226,13 @@ func scrollFollowStatePreservesBottomIntentOnGrowthAndDisengagesOnScrollUp() {
     #expect(follow.followingBottom == true)
     #expect(follow.observe(ChatScrollMetrics(contentOffsetY: 1740, contentHeight: 2340, viewportHeight: 600), userScrolling: false) == .none)
 
-    // 5. Keyboard viewport shrink (600 -> 300) keeps followingBottom true without fighting KeepsEndInView.
+    #expect(follow.needsEndAnchor(from: 600, to: 300))
+    #expect(!follow.needsEndAnchor(from: 300, to: 300))
+    #expect(!follow.needsEndAnchor(from: 300, to: 600))
+    // 5. A fractional keyboard resize rounds to a one-point step as the offset settles.
+    #expect(follow.observe(ChatScrollMetrics(contentOffsetY: 1740, contentHeight: 2340, viewportHeight: 480), userScrolling: false) == .none)
+    #expect(follow.observe(ChatScrollMetrics(contentOffsetY: 1736, contentHeight: 2340, viewportHeight: 479), userScrolling: false) == .none)
+    #expect(!follow.showsJumpButton)
     #expect(follow.observe(ChatScrollMetrics(contentOffsetY: 1740, contentHeight: 2340, viewportHeight: 300), userScrolling: false) == .none)
     #expect(follow.followingBottom == true)
     #expect(follow.observe(ChatScrollMetrics(contentOffsetY: 1740, contentHeight: 2340, viewportHeight: 600), userScrolling: false) == .none)
@@ -238,6 +244,7 @@ func scrollFollowStatePreservesBottomIntentOnGrowthAndDisengagesOnScrollUp() {
         _ = follow.observe(ChatScrollMetrics(contentOffsetY: offset, contentHeight: 2340, viewportHeight: 600), userScrolling: false)
     }
     #expect(follow.followingBottom == false)
+    #expect(!follow.needsEndAnchor(from: 600, to: 300))
     // Subsequent streaming growth must NOT pull the user back down; instead it marks newReply.
     #expect(follow.observe(ChatScrollMetrics(contentOffsetY: offset, contentHeight: 2500, viewportHeight: 600), userScrolling: false) == .none)
     #expect(follow.noteReplyUpdate(userScrolling: false) == false)
@@ -397,4 +404,11 @@ func jumpButtonShowsOnlyWhenEndOffScreen() {
     #expect(follow.followingBottom)
     #expect(!follow.newReply)
     #expect(!follow.showsJumpButton)
+}
+
+@Test("A Page heading starts its own paragraph; chat keeps its lines as written")
+func pageHeadingSpacing() {
+    let source = "Refund the card.\n## Next steps\nCall the bank."
+    #expect(ChatMarkdown.blocks(source, page: true) == [.prose("Refund the card.\n\n**Next steps**\nCall the bank.")])
+    #expect(ChatMarkdown.blocks(source) == [.prose("Refund the card.\n**Next steps**\nCall the bank.")])
 }

@@ -33,7 +33,7 @@ const DIRECT_CHAT_LINK = /^\/direct-chats\/[a-f0-9]{32}$/;
 export const LINK_SHAPES: readonly RegExp[] = [/^\/next$/, /^\/review$/, /^\/system$/, /^\/routines$/, /^\/routines\/[0-9]{1,15}$/, /^\/d\/[0-9]{1,15}$/, /^\/r\/[0-9]{1,15}$/, RELEASE_LINK,
   /^\/$/, /^\/tasks\?view=ready$/, /^\/tasks\?view=board$/, /^\/n\/[1-9][0-9]{0,14}$/, /^\/spend\?month=[0-9]{4}-(0[1-9]|1[0-2])$/, DIRECT_CHAT_LINK];
 /** The fixed words a Direct Chat's own ping says, by notification kind: never the chat's title, prompt or reply. */
-const DIRECT_CHAT_WORDS: Readonly<Record<string, string>> = { "direct-chat-finished": "a Direct Chat finished", "direct-chat-failed": "a Direct Chat failed" };
+const DIRECT_CHAT_WORDS: Readonly<Record<string, string>> = { "direct-chat-step": "a Direct Chat needs your permission", "direct-chat-finished": "a Direct Chat finished", "direct-chat-failed": "a Direct Chat failed" };
 const CLASS_FALLBACK: Record<PushClass, string> = {
   decision: "/",
   pick: "/",

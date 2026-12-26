@@ -6,26 +6,30 @@
  * that page's own admission decides what this person may see, never Work's list. It leads with the state, the outcome,
  * the caveat and the one act. Acts in the panel keep the approval rules (plan criteria 1-6): the terms on screen are
  * pinned, read again before the press and compared (anything moved posts nothing and says so), the post carries exactly
- * those terms with no password field, a press whose selection moved on reports against its own task, and an act that
- * asks for a password or SSO is a link that loads the task page as its own document.
+ * those terms, and a press whose selection moved on reports against its own task. Only a sensitive document asks for a password.
  */
+import { FileOverlap } from "./file-overlap.js";
+import { ResultProof } from "../result-proof.js";
 import { useQuestionKeys } from "../shortcuts.js";
 import { createContext, Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import type { BrowserHomeAsk, BrowserHomeRow, BrowserTaskRow, BrowserTaskView, BrowserWorkspace, BrowserWorkView } from "../../browser-workspace.js";
 import { statusStateOf } from "../../design/kit.js";
 import { showListBadgeFor, updateWebAppBadge, useNotificationPreferences } from "../notifications.js";
-import { KButton, KChip, KField, KTextarea, KCount, KDisclose, KEmpty, KGroup, KLinkButton, KLinkSeg, KNotice, KPageHeader, KRadios, KRow, RowStatusGlyph, pressedByPerson, useKMenu } from "../ui/kit/index.js";
+import { KButton, KChip, KField, KFilter, KOverlay, KTextarea, KCount, KDisclose, KEmpty, KGroup, KLinkButton, KLinkSeg, KNotice, KPageHeader, KRadios, KRow, RowStatusGlyph, pressedByPerson, useKMenu } from "../ui/kit/index.js";
 import { FormToken, PostForm } from "../ui/index.js";
 import { WORKSPACE_NUDGE } from "../live-task.js";
 import { matchesTeamFilter, presenceSummary, useWorkspacePresence, type TeamFilter } from "../presence.js";
+import { applyBatch, type BatchItem } from "../work-batch.js";
 import { keyed } from "../mutation-key.js";
 import { ACT_TIMEOUT_MS, mintedNonce, mintRead, postInPlace, REDRAW_HOLD_MS, selectionRead, sentence, snapshotOf, taskViewOf } from "../act.js";
+import type { DirectChatsList } from "../../contracts/engine-api.js";
 import type { DecideDeckActApi } from "./decide-deck.js";
 import type { MoveTaskRef } from "./move-to-roadmap-dialog.js";
 import { answerOf, CardFacts, cardIdentity, CardPictures, CardTitle, factsOf, kindOf, WorkCards, type Item } from "./work-cards.js";
 import { VOCABULARY } from "../../design/vocabulary.js";
 import { HomeComposer } from "./home-composer.js";
 import { HomeApproval, SELECTION_SETTLE_MS } from "./home-approval.js";
+import { draftSession } from "../workspace-client.js";
 import { AgentReport } from "./agent-report.js";
 import { ShellOverlay, useNeeds } from "../shell.js";
 import { RestoreAct, TaskBoard, ToolsMenu, usageSummary } from "./tasks-view.js";
@@ -33,6 +37,9 @@ import { TaskVitals, WithCode } from "./task-facts.js";
 import { keepNeedsOrder, NeedsOrderSelect, ORDER_WORDS, withNeedsOrder, workNeedGroups, type NeedsOrder } from "../needs-order.js";
 import { ON_SERVER, renderMatches, searchOf, useBrowserState, usePagePath } from "../render-env.js";
 
+const snoozeKey = (item: Item) => JSON.stringify([cardIdentity(item), item.title, item.chip, item.detail, item.home?.line, item.home?.plan, item.task?.status]);
+const batchEligible = (row: BrowserTaskRow | null | undefined) =>
+  row?.tidy?.label === "Archive" && row.need?.ask && !row.need.blocker && !row.problem && row.movable;
 const nudge = () => window.dispatchEvent(new CustomEvent(WORKSPACE_NUDGE));
 const matches = (query: string): boolean => renderMatches(query);
 /** One column: a row is a link to the task's own page. */
@@ -147,39 +154,59 @@ function AgentQuoteBlock({ quote, inline = false }: { quote: NonNullable<Browser
   );
 }
 
-type Answers = Record<string, { choice: string; busy: boolean; error: string | null }>;
+type Answers = Record<string, { note?: string; choice: string; busy: boolean; error: string | null }>;
 const QuestionState = createContext<[Answers, Dispatch<SetStateAction<Answers>>] | null>(null);
 
 /** An agent's question, answered in place: the options as radio cards, Answer is one click (the same act as its page). */
-function Question({ item, onDone }: { item: Item; onDone: (id: string, words: string) => void }) {
+function Question({ item, onDone, onSettled }: { item: Item; onSettled: (title: string, words: string) => void; onDone: (id: string, words: string) => void }) {
   const row = item.home!;
   const question = row.question!;
   const csrf = useContext(FormToken);
   const [answers, setAnswers] = useContext(QuestionState)!;
-  const key = JSON.stringify([csrf, row.id, question]);
-  const { choice, busy, error } = answers[key] ?? { choice: "", busy: false, error: null };
+  const key = JSON.stringify([draftSession(csrf), row.id, question]);
+  const { choice, busy, error, note = "" } = answers[key] ?? { choice: "", busy: false, error: null };
+  const [confirmed, confirm] = useState("");
+  const irreversible = question.options.some(one => one.id === choice && "reversible" in one && one.reversible !== true);
   const update = (choice: string, busy = false, error: string | null = null) =>
-    setAnswers(previous => ({ ...previous, [key]: { choice, busy, error } }));
+    setAnswers(previous => ({ ...previous, [key]: { choice, busy, error, note } }));
+  const select = (id: string) => { confirm(""); update(id); };
+  const mounted = useRef(true);
+  useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const refused = (words: string) => {
+    update(choice, false, words);
+    if (!mounted.current) onSettled(row.title, words);
+  };
+  const sending = useRef(false);
   const answer = async () => {
-    if (busy || !question.options.some(one => one.id === choice)) return;
+    if (busy || sending.current || !question.options.some(one => one.id === choice) || (irreversible && confirmed !== choice)) return;
+    sending.current = true;
     update(choice, true);
     try {
-      const response = await fetch(`/d/${question.id}/answer`, { method: "POST", credentials: "same-origin", headers: keyed({}), body: new URLSearchParams({ csrf, choice }), signal: AbortSignal.timeout(15_000) });
+      const body = new URLSearchParams({ csrf, choice });
+      if (note.trim()) body.set("note", note);
+      if (irreversible) body.set("confirm", "yes");
+      const response = await fetch(`/d/${question.id}/answer`, { method: "POST", credentials: "same-origin", redirect: "manual",
+        headers: keyed({ "x-toolroll-act": "in-place", accept: "application/json" }), body, signal: AbortSignal.timeout(ACT_TIMEOUT_MS) });
+      if (response.redirected || response.type === "opaqueredirect") throw Error();
       if (!response.ok) {
         const said = await refusalWords(response);
-        update(choice, false, said ? `${sentence(`Couldn’t answer: ${said}`)} Nothing changed.` : "Couldn’t answer. Nothing changed.");
+        refused(said ? `${sentence(`Couldn’t answer: ${said}`)} Nothing changed.` : "Couldn’t answer. Nothing changed.");
         return;
       }
-      update("");
+      if (response.status !== 200) throw Error();
+      if (response.headers.get("content-type")?.includes("application/json")) {
+        if ((await response.json()).outcome !== "done") throw Error();
+      } else if (await response.text() !== "") throw Error();
+      setAnswers(previous => { const next = { ...previous }; delete next[key]; return next; });
       onDone(row.id, "Answered.");
     } catch {
-      update(choice, false, "Couldn’t confirm the answer. Check the question before trying again.");
-    }
+      refused("Couldn’t confirm the answer. Check the question before trying again.");
+    } finally { sending.current = false; }
   };
   const group = useQuestionKeys(index => {
     const option = question.options[index];
     if (!option || busy) return false;
-    update(option.id);
+    select(option.id);
     return true;
   }, () => { if (choice) void answer(); }, () => {
     const toggle = group.current?.closest(".so-card-deck")?.querySelector<HTMLButtonElement>("[data-minimise]");
@@ -188,14 +215,21 @@ function Question({ item, onDone }: { item: Item; onDone: (id: string, words: st
   });
   return <>
     <CardTitle item={item} title={question.text} />
-    {question.recap && <p className="so-open-x">{answerOf(question.recap)}</p>}
+    {question.recap && question.recap !== question.text && <p className="so-open-x">{question.recap}</p>}
     <div ref={group} tabIndex={-1}>
-    <KRadios name={`answer-${question.id}`} legend="Choose one" current={choice} onChange={value => { if (!busy) update(value); }}
-      items={question.options.map((one, index) => ({ value: one.id, label: `${index + 1}. ${one.label}`, text: one.consequence, ...(one.recommended ? { tag: <KChip word="Recommended" dot={false} /> } : {}) }))} />
+    <KRadios name={`answer-${question.id}`} legend="Choose one" current={choice} onChange={value => { if (!busy) select(value); }}
+      items={question.options.map((one, index) => ({ value: one.id, label: `${index + 1}. ${one.label}${one.recommended ? " (Recommended)" : ""}`, text: one.consequence }))} />
     </div>
+    <KTextarea aria-label="Add a note" placeholder="Add a note…" rows={2} value={note} disabled={busy}
+      onChange={event => {
+        const value = event.currentTarget.value;
+        setAnswers(previous => ({ ...previous, [key]: { choice, busy, error: null, note: value } }));
+      }} />
+    {irreversible && <label className="k-label" style={{ display: "flex", alignItems: "center", minHeight: 44 }}><input type="checkbox" checked={confirmed === choice} disabled={busy}
+      onChange={event => confirm(event.currentTarget.checked ? choice : "")} /> I understand this can’t be undone.</label>}
     <CardFacts item={item} />
     <div className="k-acts">
-      <KButton variant="primary" label="Save & next" disabled={!choice || busy} busy={busy ? "Sending…" : false} onClick={() => { void answer(); }} />
+      <KButton variant="primary" label="Save & next" disabled={!choice || busy || (irreversible && confirmed !== choice)} busy={busy ? "Sending…" : false} onClick={() => { void answer(); }} />
       <KLinkButton variant="ghost" label="Open the question" href={`/d/${question.id}`} />
     </div>
     {error && <KNotice>{error}</KNotice>}
@@ -208,6 +242,7 @@ const OWN_PAGE: ReadonlySet<BrowserHomeAsk> = new Set(["release", "flow", "setup
  * only opens a page says where it goes (Review plan, Open result), never an act that hasn't happened. */
 const { groups, verbs } = VOCABULARY;
 const ASK_CHIP: Readonly<Record<BrowserHomeAsk, string>> = { release: "Release", approve: "Plan ready", answer: "Question", flow: "Flow", wrong: "Failed", review: "Review needed", setup: "Setup", other: groups.you };
+const FILTER_LABEL: Record<BrowserHomeAsk, string> = { release: "Releases", approve: "Plans", answer: "Questions", flow: "Flows", wrong: "Failures", review: "Results", setup: "Setup", other: "Other" };
 const ASK_ACT: Readonly<Record<BrowserHomeAsk, string>> = { release: "Review", approve: verbs.reviewPlan, answer: "Answer", flow: "Open", wrong: "Open", review: verbs.openResult, setup: "Open", other: "Open" };
 
 type Section = { key: string; label: string; count: number; items: Item[] };
@@ -240,13 +275,16 @@ function stillListed(sections: Section[], item: Item) {
 
 /** The sections this view shows: All leads with Needs you, then the rest; Needs you is its groups; any other view is
  * the list's own rows. */
-function sectionsOf(view: BrowserWorkView, gone: ReadonlySet<string>): Section[] {
+function sectionsOf(view: BrowserWorkView, gone: ReadonlySet<string>, titles: ReadonlyMap<string, string>): Section[] {
   const current = view.list.tabs.find(tab => tab.active)?.key ?? "all";
   // Every group lists every row it holds, in the person's order (no cap: the list's own pages hold later tasks).
   const needs: Section[] = workNeedGroups(view).map(group => {
     const all = group.rows;
-    const items = all.filter(row => !gone.has(row.id)).map(row =>
-      homeItem(!row.project && view.project ? { ...row, project: view.projectName } : row, row.task));
+    const items = all.filter(row => !gone.has(row.id)).map(row => {
+      const project = !row.project && view.project ? view.projectName : row.project;
+      const line = row.id.startsWith("turbo:") ? titles.get(row.href) || row.line : row.line;
+      return homeItem({ ...row, project, line }, row.task);
+    });
     return { key: group.key, label: group.label, count: Math.max(0, group.count - (all.length - items.length)), items };
   }).filter(section => section.items.length > 0 || section.count > 0);
   if (current === "needs-you") return needs;
@@ -274,7 +312,7 @@ function keepSelection(id: string | null): void {
 }
 
 /** What happened to an act whose selection had moved on: said once above the list, against its own task. */
-type Said = { title: string; words: string } | null;
+type Said = { title: string; words: string; version?: string } | null;
 
 const DECIDE_ACT: DecideDeckActApi = { ACT_TIMEOUT_MS, mintedNonce, mintRead, postInPlace, selectionRead, sentence, snapshotOf, taskViewOf };
 
@@ -293,6 +331,10 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
   const csrf = useContext(FormToken);
   const [drafts] = useState(() => new Map<string, string>());
   const questions = useState<Answers>({});
+  const [query, search] = useState("");
+  // A late approval can reload after the person has already typed on another card.
+  const typed = useRef({ answers: questions[0], query });
+  typed.current = { answers: questions[0], query };
   const phone = useMedia("(max-width: 760px)");
   const oneColumn = useMedia(WORK_ONE_COLUMN);
   const menu = useKMenu();
@@ -301,7 +343,20 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
   const [gone, setGone] = useState<ReadonlySet<string>>(() => new Set());
   const [departing, setDeparting] = useState<Item | null>(null);
   const [said, setSaid] = useState<Said>(null);
+  useLayoutEffect(() => {
+    const { homeApproval, ...state } = window.history.state ?? {};
+    if (!homeApproval) return;
+    window.history.replaceState(state, "");
+    if (homeApproval.session !== draftSession(csrf)) return;
+    setSaid(homeApproval.receipt);
+    search(homeApproval.query ?? "");
+    questions[1](homeApproval.notes ?? {});
+    for (const [key, note] of homeApproval.drafts ?? []) drafts.set(key, note);
+  }, []);
   const [dismissErrors, setDismissErrors] = useState<Record<number, string>>({});
+  const [ask, filter] = useState<BrowserHomeAsk | null>(null);
+  const [snoozed, snooze] = useState(new Set<string>());
+  const [batch, setBatch] = useState<{ items: Item[]; kind: BatchItem["kind"]; trigger: HTMLElement } | null>(null);
   const [selecting, setSelecting] = useState(false);
   const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set());
   const [moveOpen, setMoveOpen] = useState<{ tasks: MoveTaskRef[]; trigger: HTMLElement | null } | null>(null);
@@ -314,8 +369,8 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
   }> | null>(null);
   const presence = useWorkspacePresence();
   const [teamFilter, setTeamFilter] = useState<TeamFilter>("everyone");
-  useEffect(() => { setGone(new Set()); setPicked(new Set()); }, [view]);
-  const movableById = new Map(view.list.rows.filter(r => r.movable === true && !gone.has(r.id)).map(r => [r.id, r.title]));
+  useEffect(() => { setGone(new Set()); }, [view]);
+  const movableById = new Map(view.list.rows.filter(r => r.movable === true && !r.need?.blocker && !gone.has(r.id)).map(r => [r.id, r.title]));
   const togglePick = (id: string) => {
     setPicked(prev => {
       const next = new Set(prev);
@@ -334,10 +389,22 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
       void import("./move-to-roadmap-dialog.js").then(mod => { setMoveDialog(() => mod.MoveToRoadmapDialog); });
     }
   };
-  const rawSections = useMemo(() => sectionsOf(view, gone), [view, gone]);
+  // Home projects a generic line for step requests. Resolve all visible titles in one bounded list read.
+  const [titles, setTitles] = useState(new Map<string, string>());
+  const requests = view.needs.flatMap(group => group.rows.filter(row => row.id.startsWith("turbo:")).map(row => row.id)).join();
+  useEffect(() => {
+    if (!requests) return;
+    const controller = new AbortController();
+    fetch("/engine/direct-chats", { cache: "no-store", headers: { accept: "application/json" }, signal: controller.signal }).then(async response => {
+      const list = response.ok ? await response.json() as DirectChatsList : { threads: [] };
+      if (!controller.signal.aborted) setTitles(new Map(list.threads.map(t => ["/direct-chats/" + t.id, t.title])));
+    }).catch(() => { /* The server's Claude Direct Chat label and link still work. */ });
+    return () => controller.abort();
+  }, [requests]);
+  const rawSections = useMemo(() => sectionsOf(view, gone, titles), [view, gone, titles]);
   const latestSections = useRef(rawSections);
   useLayoutEffect(() => { latestSections.current = rawSections; }, [rawSections]);
-  const sections = teamFilter === "everyone" || presence === null || presence.seeded === true
+  const byTeam = teamFilter === "everyone" || presence === null || presence.seeded === true
     ? rawSections
     : rawSections
         .map(section => {
@@ -345,12 +412,26 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
           return { ...section, items: filtered, count: filtered.length };
         })
         .filter(section => section.items.length > 0);
+  const triage = view.list.tabs.some(tab => tab.active && tab.key === "needs-you") && view.list.layout === "list" && !view.deck;
+  const needle = triage ? query.trim().toLowerCase() : "";
+  const asks = new Set(byTeam.flatMap(section => section.items.flatMap(item => item.home?.ask ?? [])));
+  const blockers: Item[] = [];
+  const sections = byTeam.flatMap(section => {
+    const visible = section.items.filter(item => {
+      if (triage && ((snoozed.size > 0 && snoozed.has(snoozeKey(item))) || (ask && item.home?.ask !== ask))) return false;
+      if (needle && ![item.id, item.title, item.detail, item.meta, item.home?.line].join(" ").toLowerCase().includes(needle)) return false;
+      if (item.home?.blocker) { blockers.push(item); return false; }
+      return true;
+    });
+    return visible.length ? [{ ...section, items: visible, count: needle || (triage && ask) ? visible.length : section.count - section.items.length + visible.length }] : [];
+  });
   const items = sections.flatMap(section => section.items);
   // The task a link named (?task=), as the page's own address says it: the server's render and the browser's agree.
   const named = searchOf(usePagePath()).get("task");
   const cards = sections.filter(section => view.needs.some(group => group.key === section.key));
   const rest = sections.filter(section => !cards.includes(section));
   const leaving = departing && stillListed(rawSections, departing) ? departing.id : null;
+  const leavingDecision = leaving && (departing?.home?.ask === "approve" || departing?.home?.ask === "answer");
   const waiting = cards.flatMap(section => section.items).filter(item => item.id !== leaving);
   const [selected, setSelected] = useState<string | null>(named ?? waiting[0]?.id ?? null);
   // The latest choice, for a late answer: it must not move the person off a row they picked meanwhile.
@@ -385,20 +466,37 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
     const top = stage.current?.getBoundingClientRect().top;
     if (top != null && list.current && top < list.current.getBoundingClientRect().top) stage.current?.scrollIntoView?.({ block: "start" });
   };
-  const done = (id: string, words: string) => {
+  const done = (id: string, words: string, version?: string) => {
     const at = items.findIndex(one => one.id === id);
     const remaining = items.filter(one => one.id !== id);
     const next = remaining[at]?.home ? remaining[at] : remaining.find(one => one.home) ?? remaining[at] ?? null;
-    setSaid({ title: items[at]?.title ?? id, words });
+    const receipt = { title: items[at]?.title ?? id, words, ...(version ? { version } : {}) };
+    setSaid(receipt);
     // A late reply can belong to a previous question or run on this very same task.
     const handled = items[at];
-    if (handled && !stillListed(latestSections.current, handled)) { nudge(); return; }
-    setDeparting(handled ?? null);
-    if (selectedNow.current === id || selectedNow.current === null || shownId === id && selectedNow.current === selected) {
+    const reload = workspace?.sensitive && handled?.home?.ask === "approve";
+    const replaced = handled && !stillListed(latestSections.current, handled);
+    if (replaced && !reload) { nudge(); return; }
+    if (!replaced && (selectedNow.current === id || selectedNow.current === null || shownId === id && selectedNow.current === selected)) {
       setSelected(next?.id ?? null);
       keepSelection(next?.id ?? null);
       if (drawer) setOpen(false);
     }
+    // Carry the receipt and unsent text only. Never restore a choice, confirmation or password.
+    if (reload) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("confirm");
+      url.searchParams.delete("planVersion");
+      const notes: Answers = {};
+      for (const [key, { note }] of Object.entries(typed.current.answers)) {
+        if (note) notes[key] = { note, choice: "", busy: false, error: null };
+      }
+      const homeApproval = { session: draftSession(csrf), receipt, drafts, notes, query: typed.current.query };
+      window.history.replaceState({ ...window.history.state, homeApproval }, "", url);
+      window.location.reload();
+      return;
+    }
+    setDeparting(handled ?? null);
     // Work re-reads only once the row has gone: a read that landed first would clear `gone` and the row would then stay
     // hidden even where the task still waits on the person for something else.
     window.setTimeout(() => {
@@ -456,6 +554,35 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
   const home = !board && !deckOn && (current === "all" || current === "needs-you");
   const activeFilter = board ? "" : deckOn ? "deck" : current;
   const filters = segments.filter(one => one.key !== "needs-you" && one.key !== "all");
+  const chosen = items.filter(item => picked.has(item.id));
+  const kind = chosen[0]?.home?.ask;
+  const together = home && chosen.length > 0 && chosen.length === picked.size && kind && chosen.every(item =>
+    item.home?.ask === kind && item.task?.chip === chosen[0]?.task?.chip && batchEligible(item.task));
+  const batchButton = (act: BatchItem["kind"], label: string, key: string) =>
+    <KButton sm label={label} aria-keyshortcuts={key} onClick={event => setBatch({ kind: act, items: chosen, trigger: event.currentTarget })} />;
+  const changeFilter = () => setPicked(new Set());
+  useEffect(changeFilter, [view.project, current]);
+  // Live updates arrive while someone is ticking: the ticks stay, less any task no longer on screen, which an act must
+  // never reach.
+  useEffect(() => {
+    const here = new Set(items.filter(item => movableById.has(item.id)).map(item => item.id));
+    setPicked(prev => [...prev].every(id => here.has(id)) ? prev : new Set([...prev].filter(id => here.has(id))));
+  });
+  useEffect(() => {
+    if (!triage && !selecting) return;
+    const keyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.repeat || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey ||
+          document.querySelector('[aria-modal=true]:not([hidden]),dialog[open]') ||
+          (event.target instanceof Element && event.target.closest('input:not([type=checkbox]),textarea,select,[contenteditable],[role=textbox],.xterm,[role=menu]'))) return;
+      const target = event.key === "/" ? list.current?.querySelector<HTMLInputElement>('input[type=search]')
+        : ["a", "r", "e"].includes(event.key) ? list.current?.querySelector<HTMLButtonElement>(`[aria-keyshortcuts="${event.key}"]`) : null;
+      if (!target) return;
+      event.preventDefault();
+      if (event.key === "/") target.focus(); else target.click();
+    };
+    document.addEventListener("keydown", keyDown);
+    return () => document.removeEventListener("keydown", keyDown);
+  }, [triage, selecting]);
   const tools = <div className="so-work-tools">
     <KLinkSeg label="Show" current={activeFilter} items={oneColumn ? baseSegments.slice(0, 2) : segments} />
     {oneColumn && filters.length > 0 && <KButton variant="ghost" lead="chevron" label={filters.find(one => one.key === activeFilter)?.label ?? "Status"}
@@ -487,6 +614,10 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
           if (canPick) {
             if (target.closest("a")) event.preventDefault();
             togglePick(item.id);
+            return;
+          }
+          if (item.id.startsWith("turbo:")) {
+            if (!target.closest("a")) event.currentTarget.querySelector<HTMLAnchorElement>(".k-row-t")?.click();
             return;
           }
           if ((oneColumn && !item.home) || event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
@@ -525,10 +656,10 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
     ) : <>
     {presence !== null && presence.accounts.length > 1 && !board && (
       <div className="so-work-team-filter" role="group" aria-label="Team filter" data-team-filter={teamFilter}
-        style={{ display: "flex", gap: "6px", alignItems: "center", padding: "0 0 8px", flexWrap: "wrap" }}>
+        style={{ display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" }}>
         {([["everyone", "Everyone"], ["mine", "Assigned to me"], ["team", "Waiting on team"], ["unassigned", "Unassigned"]] as const).map(([key, label]) => (
           <KButton key={key} sm variant={teamFilter === key ? "tinted" : "ghost"} label={label}
-            aria-pressed={teamFilter === key} onClick={() => setTeamFilter(key)} />
+            aria-pressed={teamFilter === key} onClick={() => { setTeamFilter(key); changeFilter(); }} />
         ))}
       </div>
     )}
@@ -542,11 +673,38 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
         }}>
           {/* The sidebar and the Needs you filter already name the page and its count, as on Mac and iPhone. */}
           {home && <h1 className="so-sr-only">Work</h1>}
-          {said && <p className="so-home-approved" role="status" data-work-said><span className="so-work-said-t">{said.title}</span> {said.words}</p>}
+          {said && <div className={leavingDecision ? "so-work-cards" : "so-home-approved"} role="status">
+            <div className={leavingDecision ? "so-work-slide" : undefined} data-work-said><span className="so-work-said-t">{said.title}</span> {said.words}</div>
+            {!leavingDecision && said.version && <details className="k-note"><summary>Approval version {said.version.slice(0, 12)}</summary>
+              <code style={{ overflowWrap: "anywhere" }}>{said.version}</code></details>}
+          </div>}
+          {triage && (view.needsCount > 5 || query || ask || snoozed.size > 0) && <div className="so-work-filters">
+            <KFilter label="Search this page" value={query} onChange={value => { search(value); changeFilter(); }} />
+            {(asks.size > 1 || ask) && [null, ...new Set([...asks, ...(ask ? [ask] : [])])].map(key =>
+              <KButton sm key={key ?? "all"} variant={ask === key ? "tinted" : "ghost"} aria-pressed={ask === key}
+                label={key ? FILTER_LABEL[key] : "All"} onClick={() => { filter(key); changeFilter(); }} />)}
+            {snoozed.size > 0 && <KButton sm label="Show snoozed" onClick={() => snooze(new Set())} />}
+          </div>}
+          {blockers.map(item => {
+            const row = item.home!, blocker = row.blocker!;
+            return <section className="so-work-blocker" key={item.id}>
+              <strong>{blocker.reason}{row.project && ` · ${row.project}`}</strong>
+              {row.action && <KLinkButton sm label={row.action.label} href={row.action.href} />}
+              <KDisclose summary={`${blocker.count} tasks waiting`}>
+                {blocker.tasks.map(id => <a className="k-link" key={id} href={`/t/${encodeURIComponent(id)}`}>{id}</a>)}
+                {blocker.tasks.length < blocker.count && <a className="k-link" href={view.list.tabs.find(tab => tab.key === "queued")?.href}>More queued tasks</a>}
+              </KDisclose>
+            </section>;
+          })}
           {selecting && !board && (
             <div className="so-work-select-bar" role="region" aria-label="Bulk actions" data-work-select-bar="">
               <span className="k-note">{picked.size} selected</span>
               <span className="k-grow" />
+              {together && kind === "review" && batchButton("accept", "Accept", "a")}
+              {together && kind === "wrong" && batchButton("retry", "Retry", "r")}
+              {together && batchButton("archive", "Archive", "e")}
+              {triage && chosen.length > 0 && <KButton sm variant="ghost" label="Snooze" title="Hide until you leave this page"
+                onClick={() => { snooze(new Set([...snoozed, ...chosen.map(snoozeKey)])); select.act(); }} />}
               <KButton sm label="Move to Roadmap" disabled={picked.size === 0} data-work-bulk-move=""
                 onClick={event => openMoveDialog(event.currentTarget)} />
               <KButton sm variant="ghost" label="Clear" onClick={() => { setPicked(new Set()); setSelecting(false); }} />
@@ -554,13 +712,15 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
           )}
           {view.empty ? <KEmpty title={view.empty.title} />
             : board ? <TaskBoard view={view.list} match={() => true} />
+            : sections.length === 0 && blockers.length > 0 ? null
+            : sections.length === 0 && triage && (needle || ask || snoozed.size) ? <KEmpty title={needle || ask ? "No matches on this page." : "All visible tasks snoozed."} />
             : sections.length === 0 ? <KEmpty title={current === "needs-you" ? "Nothing needs you." : view.list.empty?.text ?? "Nothing here."}
               {...(view.list.empty?.action && current !== "needs-you" ? { action: <KLinkButton sm label={view.list.empty.action.label} href={view.list.empty.action.href} /> } : {})} />
             : <>
               {cards.length > 0 && <div className="so-work-stage" ref={stage}>
                 {active && !selecting && <WorkCards items={waiting} active={active} narrow={oneColumn} choose={pickCard} collapsed={collapsed} collapse={collapse}>
                   {shown === active || oneColumn || drawer
-                    ? <WorkPanel key={active.id} item={active} onDone={done} onSettled={settled} onClose={null} />
+                    ? <WorkPanel key={cardIdentity(active)} item={active} secure={workspace?.sensitive === true} onDone={done} onSettled={settled} onClose={null} />
                     : <><CardTitle item={active} /><KButton label="Show card" onClick={() => pickCard(active.id)} /></>}
                 </WorkCards>}
                 {(!oneColumn || selecting) && <div className="so-card-index">{cards.map(sectionView)}</div>}
@@ -573,11 +733,18 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
             {view.list.pages.first && <a href={view.list.pages.first}>First page</a>}{view.list.pages.first && view.list.pages.next && " · "}{view.list.pages.next && <a href={view.list.pages.next} rel="next">Next page</a>}
           </p>}
         </div>
-        <HomeComposer key={JSON.stringify([csrf, view.project])} view={view} user={workspace?.user ?? ""} />
+        <HomeComposer key={JSON.stringify([csrf, view.project])} view={view} user={workspace?.user ?? ""} phone={phone} />
       </div>
       {panel && !oneColumn && !drawer && <section className="so-tri-open so-work-panel" aria-label="Selected task" aria-live="polite" data-work-panel>{panel}</section>}
     </div>
     {drawer && open && panel !== null && <WorkDrawer onClose={() => setOpen(false)}>{panel}</WorkDrawer>}
+    {batch && <BatchReview {...batch} onClose={() => setBatch(null)} onFinish={({ done, stopped, error }) => {
+      setBatch(null); setPicked(new Set()); setSelecting(false);
+      if (batch.kind !== "retry") setGone(prev => new Set([...prev, ...done]));
+      const past = { accept: "accepted", retry: "retried", archive: "archived" }[batch.kind];
+      setSaid({ title: `${done.length} ${past}.`, words: stopped ? `Stopped at ${stopped}. ${error}` : "" });
+      nudge();
+    }} />}
     {moveOpen !== null && MoveDialog !== null && (
       <MoveDialog
         tasks={moveOpen.tasks}
@@ -644,7 +811,8 @@ const WorkRowBody = memo(function WorkRowBody({ item, section, project, presence
       ? <RestoreAct tidy={item.task.tidy} />
       : dismiss ?? (item.home ? undefined : navigate ? item.act
         : <KLinkButton sm label={item.act} href={action?.href ?? item.href} />)}
-    message={error || quote ? <>
+    message={error || quote || item.task?.fileOverlap ? <>
+      <FileOverlap line={item.task?.fileOverlap} />
       {error && <KNotice>{error}</KNotice>}
       {quote && <AgentQuoteBlock quote={quote} inline />}
     </> : undefined} />
@@ -704,7 +872,7 @@ function HarnessProblemPanel({
 /** The selected item: what it is, and the one act that resolves it. A plan waiting for approval is read and approved here
  * (home-approval.tsx); a question is answered here; a release, a flow card or a setup step opens its own page; anything
  * else is the task as its own page reads it. */
-function WorkPanel({ item, onDone, onSettled, onClose }: { item: Item; onDone: (id: string, words: string) => void; onSettled: (title: string, words: string) => void; onClose: (() => void) | null }) {
+function WorkPanel({ item, onDone, onSettled, onClose, secure }: { item: Item; secure?: boolean; onDone: (id: string, words: string, version?: string) => void; onSettled: (title: string, words: string) => void; onClose: (() => void) | null }) {
   const row = item.home;
   const close = onClose === null ? null : <KButton variant="ghost" sm iconOnly="x" label="Close" onClick={onClose} />;
   const kicker = (full: boolean, href = item.act === verbs.openResult ? row?.action?.href ?? item.href : item.href) => <div className="so-open-k"><span>{row ? kindOf(item) : item.meta}</span><span className="k-grow" />
@@ -730,17 +898,17 @@ function WorkPanel({ item, onDone, onSettled, onClose }: { item: Item; onDone: (
       </div>
     </>;
   }
-  if (row !== null && OWN_PAGE.has(row.ask ?? "other")) return <>
+  if (row !== null && (row.id.startsWith("turbo:") || OWN_PAGE.has(row.ask ?? "other"))) return <>
     {kicker(false)}
     <CardTitle item={item} />
-    {row.line && <p className="so-open-x"><WithCode text={answerOf(row.line)} /></p>}
+    {row.line && <p className="so-open-x">{row.id.startsWith("turbo:") ? row.line : <WithCode text={answerOf(row.line)} />}</p>}
     <CardFacts item={item} />
     {row.action && <div className="k-acts"><KLinkButton label={row.action.label} href={row.action.href} /></div>}
   </>;
-  if (row?.question) return <>{kicker(false)}<p className="so-open-of"><a className="k-link" href={row.href} data-work-open>{row.title}</a></p><Question key={row.question.id} item={item} onDone={onDone} /></>;
-  if (row?.ask === "approve") return <HomeApproval row={row}
+  if (row?.question) return <>{kicker(false)}<p className="so-open-of"><a className="k-link" href={row.href} data-work-open>{row.title}</a></p><Question key={row.question.id} onSettled={onSettled} item={item} onDone={onDone} /></>;
+  if (row?.ask === "approve") return <HomeApproval row={row} secure={secure === true}
     header={full => <>{kicker(full)}<CardTitle item={item} /></>}
-    preview={answerOf(item.detail) || answerOf(row.plan?.summary)} facts={<CardFacts item={item} />} onApproved={id => onDone(id, "Approved.")} onChanged={nudge} onSettled={(one, words) => onSettled(one.title, words)} />;
+    preview={answerOf(item.detail) || answerOf(row.plan?.summary)} facts={<CardFacts item={item} />} onDone={onDone} onChanged={nudge} onSettled={(one, words) => onSettled(one.title, words)} />;
   return <TaskPanel item={item} kicker={kicker} onDone={onDone} onSettled={onSettled} />;
 }
 
@@ -788,6 +956,15 @@ function TaskPanel({ item, kicker, onDone, onSettled }: { item: Item; kicker: (f
     <div className="k-acts"><KButton label="Retry" onClick={() => void again()} />
       <KLinkButton label="Open the task" href={item.href} data-full-load="" /></div></>;
   const view = taskViewOf(read.workspace)!;
+  // The list omits choices that need confirmation. Read those only for the selected decision.
+  if (item.home?.ask === "answer" && item.home.confirmDecision !== undefined && !view.historical) {
+    const block = view.lead?.find(one => one.key === "questions");
+    const card = block?.key === "questions" && block.cards.find(one => item.home?.confirmDecision === one.id);
+    if (card && !card.degraded && card.taskId === view.id && card.options.length && card.options.every(one => typeof one.reversible === "boolean")) {
+      const question = { id: card.id, text: card.question, recap: card.recap, options: card.options };
+      return <>{kicker(true)}<Question key={card.id} onSettled={onSettled} item={{ ...item, home: { ...item.home, question } }} onDone={onDone} /></>;
+    }
+  }
   const state = stateOf(view);
   const result = view.result?.current === true && view.historical == null ? view.result.selected : null;
   const outcome = answerOf(result?.panel?.outcome) || answerOf(result?.panel?.summary?.agentAccount?.conclusion)
@@ -830,6 +1007,7 @@ function TaskPanel({ item, kicker, onDone, onSettled }: { item: Item; kicker: (f
   return <div className="so-work-task" data-work-task={view.id}>
     {kicker(!result || resultSnapshotOf(read.workspace) !== null, changes ?? href)}
     <CardTitle item={item} title={view.title} status={status} facts={facts} />
+    <FileOverlap line={view.activity?.now?.fileOverlap} />
     {!item.home && state && <p className="so-open-chip" data-work-state><KChip word={state.headline} tone={toneOf(view)} /><span><WithCode text={state.sentence} /></span></p>}
     {!item.home && <TaskVitals details={view.details} extra={vitalsExtra} className="so-work-vitals" dataAttr="data-work-vitals" />}
     {outcome && (item.home || result) && <p className="so-open-x" data-work-outcome>{outcome}</p>}
@@ -842,6 +1020,7 @@ function TaskPanel({ item, kicker, onDone, onSettled }: { item: Item; kicker: (f
     {/* What the agent says about its own work, and what a person said (one-workspace S5): before the act. */}
     {result !== null && <AgentReport report={result.agentReport} said={result.youSaid} selfCheck={result.selfCheck} />}
     {item.home && <CardFacts item={item} view={view} status={status} facts={facts} />}
+    {run != null && result && <ResultProof key={run} task={result.taskId} run={run} />}
     {act !== null && <div className="so-work-act-dock" data-work-act-dock="">{act}</div>}
     {!item.home && view.plan?.lead && <section className="so-work-sec" aria-label="Plan"><h3 className="so-work-sec-h">Plan</h3><p className="so-open-x">{view.plan.lead}</p></section>}
     {!item.home && view.progress?.steps && view.progress.steps.length > 0 && <ol className="so-work-steps" aria-label="Steps">{view.progress.steps.map((step, at) =>
@@ -937,6 +1116,109 @@ async function postAct(action: string, body: URLSearchParams): Promise<ActAnswer
   return { kind: "answer", outcome, words };
 }
 
+const batchLabel = { accept: "Accept", retry: "Retry", archive: "Archive" };
+
+async function batchItem(item: Item, kind: BatchItem["kind"]): Promise<BatchItem | null> {
+  const { id, task: row } = item, tidy = row?.tidy;
+  if (!row || !tidy || pendingAct(id) || tidy.action !== `/t/${encodeURIComponent(id)}/archive`) return null;
+  const workspace = await selectionRead(row.href);
+  const view = taskViewOf(workspace);
+  if (!view?.archiveVersion || view.historical || view.version || view.archived || view.movedToRoadmap ||
+      (view.moveToRoadmap?.taskId ?? view.id) !== id) return null;
+  const task = view.id;
+  const base = { id, title: view.title, kind, revision: view.archiveVersion };
+  const headline = view.status?.status.headline ?? view.statusCard?.statusCard?.label;
+  if (kind === "archive") return { ...base, task, action: tidy.action, fields: { version: view.archiveVersion }, summary: headline ?? "" };
+  if (workspace?.sensitive) return null;
+  if (kind === "retry") {
+    const retry = view.retry, pins = retry?.pins;
+    if (!pins || !retry || view.recheckStopped || view.rebuild || view.status?.status.headline !== "Failed" ||
+        !/^[a-f0-9]{32}$/.test(pins.digest) || !/^[1-9][0-9]{0,14}$/.test(String(pins.run)) || retry.action !== `/t/${encodeURIComponent(task)}/requeue`) return null;
+    const context = (retry.note ?? view.failure?.suggestion ?? "").trim();
+    return { ...base, task, action: retry.action, fields: { run: String(pins.run), digest: pins.digest, context },
+      summary: view.failure?.line ?? view.status?.status.sentence ?? "Build failed." };
+  }
+  const result = resultSnapshotOf(workspace);
+  if (!result?.accept || result.notesWaiting || caveatsOf(view).length || view.result?.selected.checks?.problem ||
+      String(result.run) !== searchOf(item.home?.action?.href ?? "").get("run")) return null;
+  const fields: Record<string, string> = { run: String(result.run), receipt: result.accept.receipt };
+  if (result.accept.withAcceptance) fields.accept = "1";
+  const panel = view.result?.selected.panel;
+  const summary = [panel?.outcome || panel?.summary?.agentAccount?.conclusion || view.status?.status.sentence, view.result?.selected.checks?.detail || headline].filter(Boolean).join(" ");
+  return { ...base, task, action: result.accept.action, fields, summary, revision: JSON.stringify([view.archiveVersion, result.revision, result.accept.label, result.sendBack && { ...result.sendBack, request: null }]) };
+}
+
+function BatchReview({ items, kind, trigger, onClose, onFinish }: {
+  items: Item[]; kind: BatchItem["kind"]; trigger: HTMLElement; onClose: () => void;
+  onFinish: (result: Awaited<ReturnType<typeof applyBatch>>) => void;
+}) {
+  const csrf = useContext(FormToken);
+  const [preview, show] = useState<(BatchItem | null)[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const active = useRef(true);
+  const pressing = useRef(false);
+  useEffect(() => {
+    let current = true;
+    active.current = true;
+    void (async () => {
+      const rows = [];
+      for (const item of items) {
+        if (!current) return;
+        rows.push(await batchItem(item, kind));
+      }
+      if (current) show(rows);
+    })();
+    return () => { current = false; active.current = false; };
+  }, [items, kind]);
+  const [armed, arm] = useState(kind !== "accept");
+  useEffect(() => {
+    if (!preview || kind !== "accept") return;
+    const timer = window.setTimeout(() => arm(true), REDRAW_HOLD_MS);
+    return () => window.clearTimeout(timer);
+  }, [preview, kind]);
+  const allowed = preview?.filter((one): one is BatchItem => one !== null) ?? [];
+  const confirm = async () => {
+    if (!armed || pressing.current || allowed.length !== items.length) return;
+    pressing.current = true;
+    setBusy(true);
+    const latest = (await selectionRead(window.location.pathname + window.location.search))?.view;
+    const result = await applyBatch(allowed, async one => {
+      const item = items.find(row => row.id === one.id)!;
+      const row = latest?.kind === "work" ? latest.list.rows.find(row => row.id === one.id) : null;
+      if (!active.current || !row || !batchEligible(row) || row.tidy?.action !== item.task?.tidy?.action ||
+          row.need?.ask !== item.home?.ask || row.chip !== item.task?.chip || row.need?.action?.href !== item.home?.action?.href) return null;
+      return batchItem(item, kind);
+    }, async one => {
+      if (!active.current) return "Review closed.";
+      if (pendingAct(one.id)) return "Check the task before trying again.";
+      const identity: PendingAct = { task: one.id, run: Number(one.fields["run"]), action: one.action,
+        act: "accept", fields: Object.entries(one.fields), state: "in-flight" };
+      if (kind === "accept") setPendingAct(one.id, identity);
+      const reply = await postAct(one.action, new URLSearchParams({ ...one.fields, csrf }));
+      if (kind === "accept") setPendingAct(one.id, reply.kind === "lost" ? { ...identity, state: "unconfirmed" } : null);
+      if (reply.kind !== "answer") return "Couldn’t confirm the change. Open the task to check.";
+      return reply.outcome === "done" ? null : reply.words;
+    });
+    onFinish(result);
+  };
+  return <KOverlay kind="sheet" title={`Review before you ${kind}`} trigger={trigger} onClose={onClose}>
+    <div className="so-work-batch">
+      {preview === null ? <p role="status">Checking tasks…</p> : <>
+        <ul>{items.map((item, index) => {
+          const one = preview[index];
+          return <li key={item.id}><a className="k-link" href={kind === "accept" ? item.home?.action?.href ?? item.href : item.href}>{one?.title ?? item.title}</a>
+            {one && <><div>{one.task}{one.fields["run"] && ` · Build #${one.fields["run"]}`}</div>{one.summary}
+              {one.fields["context"] && <p>Sent with retry · {one.fields["context"]}</p>}</>}
+            {!one && <KNotice>Open this task to review it separately.</KNotice>}
+          </li>;
+        })}</ul>
+        {allowed.length === items.length && <KButton variant="primary" label={`${batchLabel[kind]} ${items.length} task${items.length === 1 ? "" : "s"}`}
+          disabled={busy || !armed} busy={busy ? "Working…" : false} onClick={() => void confirm()} />}
+      </>}
+    </div>
+  </KOverlay>;
+}
+
 /**
  * Accept and Send back for the selected task's current result, in place. The snapshot on screen is pinned; a press reads
  * the task again and compares task, run, result and routes (anything moved posts nothing and draws the new terms, held
@@ -955,7 +1237,7 @@ function ResultDecision({ item, href, workspace, again, onDone, onSettled }: { i
   const [said, setSaid] = useState<{ tone: "refused" | "words"; text: string } | null>(null);
   const [changed, setChanged] = useState(false);
   const drafts = useContext(FeedbackDrafts);
-  const draftKey = JSON.stringify([csrf, workspace.user, snapshot?.taskId, snapshot?.run, snapshot?.revision, snapshot?.sendBack?.source]);
+  const draftKey = JSON.stringify([draftSession(csrf), workspace.user, snapshot?.taskId, snapshot?.run, snapshot?.revision, snapshot?.sendBack?.source]);
   const [note, setNote] = useState(() => drafts?.get(draftKey) ?? "");
   useLayoutEffect(() => setNote(drafts?.get(draftKey) ?? ""), [draftKey, drafts]);
   // A press still on its way, or whose answer was lost: kept for this task outside the panel (pendingActs), so leaving and

@@ -78,7 +78,7 @@ export function linkToFollow(event: MouseEvent): URL | null {
 /** Leaving this page now would lose something the browser would have asked about (a settings section changed and not
  * saved asks through beforeunload, which an in-place change never fires). */
 function leavingAsks(): boolean {
-  return document.querySelector("form[data-k-gate][data-dirty]") !== null;
+  return document.querySelector("form[data-k-gate][data-dirty], [data-page-dirty]") !== null;
 }
 
 /** The history state key on every entry an in-place change made or left. */
@@ -403,6 +403,28 @@ function record(url: URL, mode: "push" | "pop"): void {
     shownEntry = next;
   } else shownEntry = entryOf(window.history.state);
   shownAt = here();
+}
+
+/** A transient pane over this very page. Its entry shares the address, so Back leaves the page mounted. */
+export function pushPane(onBack: () => void, resume = false) {
+  if (host !== null && here() !== shownAt) return null;
+  cancelSave();
+  if (!resume) record(new URL(window.location.href), "push");
+  const entry = shownEntry;
+  const stop = () => window.removeEventListener("popstate", pop);
+  const pop = () => {
+    if (entryOf(window.history.state) === entry) return;
+    stop();
+    onBack();
+  };
+  window.addEventListener("popstate", pop);
+  let closing = false;
+  return { stop, close() {
+    if (!closing && entryOf(window.history.state) === entry) {
+      closing = true;
+      window.history.back();
+    }
+  } };
 }
 
 /** After the swap: focus to the page content, the title said politely, and the top of the page, or where it was left. */

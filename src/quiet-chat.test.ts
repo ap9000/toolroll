@@ -89,7 +89,7 @@ describe("quiet chat on Telegram", () => {
     await pass(script);
     const { lease, run } = attempt(ref);
     await pass(script);
-    for (const phase of ["validating-handoff", "capturing-evidence", "committing"] as const) {
+    for (const phase of ["validating-handoff", "capturing-evidence", "committing", "verifying-proof"] as const) {
       now = at(serial++ * 1_000 + 5_000);
       store.setRunPhase(run, phase, now);
       await pass(script);

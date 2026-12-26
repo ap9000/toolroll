@@ -188,6 +188,9 @@ describe("Companion Gate 1 reads: agents.live, run.diff, run.window.read & run.w
       model: "sonnet",
     });
     expect(res.tiles.some(t => t.runId === hiddenRun)).toBe(false);
+    // No saved process for these runs. The phone can ask for usage without
+    // gaining another project or getting invented zeros.
+    expect(await reads.agentsLive!(beaPrincipal, { usage: true })).toEqual(res);
   });
 
   test("run.diff returns live worktree diff, file hunks, sealed fallback, and denies hidden runs", async () => {
@@ -203,6 +206,22 @@ describe("Companion Gate 1 reads: agents.live, run.diff, run.window.read & run.w
     expect(sealed.files.map(f => f.path)).toEqual(["a.ts"]);
 
     await expect(reads.runDiff!(beaPrincipal, { run: hiddenRun })).rejects.toMatchObject({ code: "not_found" });
+
+    // The only key marker follows the live display limit but is still in git's output.
+    const fence = "-".repeat(5);
+    writeFileSync(join(worktreeA, "src/item.ts"), "shortTail==\n" + "ordinary line\n".repeat(36_000) + fence + "END PRIVATE KEY" + fence + "\n");
+    clockAt += 4_000;
+    const hidden = await reads.runDiff!(beaPrincipal, { run: visibleRun, file: 0 });
+    expect(JSON.stringify(hidden).includes("shortTail")).toBe(false);
+    expect(hidden).toMatchObject({ file: { hunks: [] } });
+
+    // An untracked file larger than the read budget cannot be checked as a whole.
+    writeFileSync(join(worktreeA, "src/item.ts"), "export const x = 2;\n");
+    writeFileSync(join(worktreeA, "notes"), "shortTail==\n" + "ordinary line\n".repeat(5000) + "Private-MAC: hidden\n");
+    clockAt += 4_000;
+    expect(await reads.runDiff!(beaPrincipal, { run: visibleRun })).toMatchObject({
+      patchTruncated: true, totals: { filesTruncated: true }, files: [{ path: "src/item.ts" }],
+    });
   });
 
   test.each([true, false])("the phone's live output shows commands only when the run was started with Show commands on (%s)", async shown => {
@@ -407,7 +426,7 @@ describe("Companion task.pause & task.resume + daemon dispatch", () => {
       report: "# Drift\n\nThe footer sums raw rows.",
       followUps: [{ title: "Round the footer", goal: "Sum rounded rows." }],
       items: [{ title: "The footer sums raw rows", why: "Totals drift by a cent.", url: "https://shop.example.com/cart", image: null }],
-      images: [],
+      images: [{ file: "cart.png", caption: "Cart total", url: "https://shop.example.com/cart", artifact: 99, sha256: "a".repeat(64) }],
     };
     storeEvidence(store, evidenceRoot, scoutRun, "report", "report.json", Buffer.from(JSON.stringify(report), "utf8"), "scout report (validated)", T0);
     store.finishRun(scoutRun, { outcome: "built", reason: "report-delivered", committed: false, now: T0 });
@@ -419,10 +438,12 @@ describe("Companion task.pause & task.resume + daemon dispatch", () => {
       deliverable: "report",
       run: scoutRun,
       summary: "Two rounding sites disagree.",
+      unavailableScreens: 1,
       report: {
         ok: true,
         title: "Where the drift lives",
         document: "# Drift\n\nThe footer sums raw rows.",
+        shots: [{ file: "cart.png", artifactUrl: null, problem: expect.any(String) }],
         truncated: false,
       },
       screenshots: [],

@@ -1,3 +1,4 @@
+import { closeServer } from "../test/test-world.js";
 import { serverRequest } from "../test/server-request.js";
 import { pluginGithub, pluginSkill } from "../test/plugin-fixtures.js";
 import * as localSkillSync from "./skill-local-sync.js";
@@ -240,7 +241,7 @@ describe("shared chat action lifecycle", () => {
       const receipt = await serverRequest(outcomeServer, `/chat/action/${id}`, { cookie });
       expect(receipt.status).toBe(200);
       expect(receipt.body).toContain(`/settings/skills?repo=${encodeURIComponent(repo)}`);
-    } finally { outcomeServer.close(); }
+    } finally { await closeServer(outcomeServer); }
     expect(conversationSkills(store, repo, who.name).bundles[0]).toMatchObject({ name: "notes", version: "1.0.0" });
     expect(confirm(id)).toMatchObject({ ok: false });
     expect(listSkillBundles(store)).toHaveLength(1);

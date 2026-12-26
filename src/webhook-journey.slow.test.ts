@@ -15,7 +15,7 @@ import { openStore, type Store } from "./store.js";
 import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { advanceFlows } from "./flow-engine.js";
-import { GALLERY, useGalleryTemplate } from "./flow-gallery.js";
+import { GALLERY, previewGallery, useGalleryTemplate } from "./flow-gallery.js";
 import { addFlowTriggerTo } from "./flow-triggers.js";
 import { signUnattended } from "./flow-unattended.js";
 import { flowHook } from "./server/remote-hooks.js";
@@ -43,7 +43,9 @@ test("from the gallery to a task waiting for a person, over HTTP; and no refusal
   const alex = addApprover(store, "alex", T0);
   if (!alex.ok) throw new Error("bootstrap");
   for (const phase of ["build", "plan", "review"] as const) store.setPhaseConfig("installation", phase, "claude", "sonnet", "alex", T0);
-  const used = useGalleryTemplate(store, GALLERY.find(one => one.id === "webhook-to-build")!, repo, {}, { by: "alex", now: T0, dir: base });
+  const template = GALLERY.find(one => one.id === "webhook-to-build")!;
+  const previewed = previewGallery(store, template, repo, {}, "alex").digest;
+  const used = useGalleryTemplate(store, template, repo, {}, { previewed, by: "alex", now: T0, dir: base });
   if (!used.ok) throw new Error(used.said);
   const trigger = store.flowTriggers(used.flow).find(one => one.kind === "webhook")!;
   // The flow also runs on its own for its schedule: that grant never covers a webhook's card.
@@ -123,7 +125,9 @@ test("from the gallery to a task waiting for a person, over HTTP; and no refusal
 test("Vercel over HTTP, set up and scoped through the console's routes: only the project's failed deployments add cards", async () => {
   const alex = addApprover(store, "alex", T0);
   if (!alex.ok) throw new Error("bootstrap");
-  const used = useGalleryTemplate(store, GALLERY.find(one => one.id === "failed-deploy")!, repo, {}, { by: "alex", now: T0, dir: base });
+  const template = GALLERY.find(one => one.id === "failed-deploy")!;
+  const previewed = previewGallery(store, template, repo, {}, "alex").digest;
+  const used = useGalleryTemplate(store, template, repo, {}, { previewed, by: "alex", now: T0, dir: base });
   if (!used.ok) throw new Error(used.said);
   const trigger = store.flowTriggers(used.flow).find(one => one.kind === "webhook")!;
   const consoleUrl = await listen(createDecisionServer({ store, evidenceRoot: join(base, "evidence"), clock: () => new Date(), repos: [repo], configDir: base }));

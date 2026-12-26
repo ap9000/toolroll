@@ -55,7 +55,7 @@ function AddPasskey({ suggested }: { suggested: string }): React.ReactElement {
     }
   };
   return (
-    <form className="k-sform" data-add-passkey="" onSubmit={event => { void submit(event); }}>
+    <form className="k-sform" data-add-passkey="" method="post" onSubmit={event => { void submit(event); }}>
       <KFormRow label="Name" hint="So you can tell it apart later."><KInput name="label" aria-label="Name" maxLength={NAME_MAX} required defaultValue={suggested} autoComplete="off" /></KFormRow>
       <KFormRow label="Toolroll password" hint="A passkey is a new way in, so this always asks."><KInput name="password" type="password" aria-label="Toolroll password" required autoComplete="current-password" /></KFormRow>
       <div className="k-ssave">

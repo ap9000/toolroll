@@ -8,6 +8,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { greenBuild, greenWorld, NOW as buildTime } from "../test/green-result-world.js";
 import { openStore, type Store } from "./store.js";
 import { addApprover, propose } from "./scope.js";
 import { shownTermsDigest } from "./chat-terms.js";
@@ -310,6 +311,23 @@ describe("approval", () => {
 });
 
 describe("the status beside the request", () => {
+  test("a revoked check command withdraws Ready from a filed request", () => {
+    const world = greenWorld("intake-check-", repo);
+    try {
+      world.store.upsertProject(repo, "shop", buildTime);
+      greenBuild(world, "change");
+      save(`${ID}.json`, request());
+      world.store.handle.prepare("INSERT INTO youiyoux_request(repo, request, task_id, filed_at, kind) VALUES(?, ?, 'change', ?, 'change')")
+        .run(repo, ID, buildTime.toISOString());
+      const refresh = () => runYouiyouxIntake(world.store, repo, buildTime, { ...io(), evidenceRoot: world.root }, { force: true });
+      refresh();
+      expect(statusFile()).toMatchObject({ status: "ready", detail: "Ready" });
+      world.store.clearVerifyCommand(repo, world.store.getScope("change")!.approvedBy!, buildTime);
+      refresh();
+      expect(statusFile()).toMatchObject({ status: "needs-you", detail: "Needs you" });
+    } finally { world.close(); }
+  });
+
   test("written whole when filed, and again when the status changes; the request itself is never touched", () => {
     const text = JSON.stringify(request());
     save(`${ID}.json`, text);

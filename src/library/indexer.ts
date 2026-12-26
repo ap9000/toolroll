@@ -1,15 +1,18 @@
 /** Reconcile the read models outside page visits. No checkout commands or writes to native sources. */
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { homedir } from "node:os";
+import { setImmediate } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
 import { canvasReads } from "./canvas.js";
 import { canvasProjectId, savedCanvas } from "../canvas-reads.js";
 import { AttachmentFiles, attachmentRow, attachmentTextOf, chatAttachmentsRootFor } from "../companion/attachments.js";
 import { readKnowledge } from "../contracts/project-knowledge.js";
+import { MEMORY_REFERENCE, memoryReference } from "../memory-snapshot.js";
 import { readVerifiedReport } from "../evidence.js";
 import { acceptedIdentities, learningSha } from "../project-learning.js";
 import { asReadOnlyRequest } from "../read-only-request.js";
-import type { Store } from "../store.js";
+import { backgroundWrites, type Store } from "../store.js";
 import { libraryIdentity } from "./access.js";
 import { pageProjections } from "../pages.js";
 
@@ -53,6 +56,9 @@ function project(store: Store, p: Projection) {
   store.transact(() => {
     // A worker can finish reading a source after the project has been removed or re-added.
     if (p.repo !== null && !db.prepare("SELECT 1 FROM project WHERE path=? AND added_at=?").get(p.repo,p.addedAt)) return;
+    // Retention can run while the console yields between items.
+    if (p.kind === "file" && !db.prepare("SELECT 1 FROM chat_attachment WHERE id=? AND state='attached' AND kind!='page' AND message=? AND sha256=?")
+      .get(p.native, p.version, p.digest)) return;
     db.prepare(`INSERT INTO library_item(id,kind,scope,repo,project_identity,owner,audience,created_by_kind,actor_ref,title,summary,state,created_at,updated_at)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,summary=excluded.summary,
       state=excluded.state,updated_at=excluded.updated_at,actor_ref=excluded.actor_ref`).run(id,p.kind,p.repo ? "project":"general",
@@ -107,14 +113,18 @@ export function indexLibrary(store: Store, root: string, visible: (repo: string)
     if (k && learningSha(String(k["payload"])) === k["sha"]) {
       const source = String(k["identity"]);
       try {
-        if (!asReadOnlyRequest(()=>acceptedIdentities(store,repo)).has(source)) continue;
-        const read = readKnowledge(JSON.parse(String(k["payload"])));
-        if (read.ok) for (const ref of read.value.references) {
+        // Knowledge saved for another checkout is left out. The project's own memory below is still indexed.
+        const accepted = asReadOnlyRequest(()=>acceptedIdentities(store,repo)).has(source);
+        const read = accepted ? readKnowledge(JSON.parse(String(k["payload"]))) : null;
+        if (read?.ok) for (const ref of read.value.references) {
           emit({kind:"reference",repo,identity,addedAt,native:ref.id,version:String(k["revision"]),digest:String(k["sha"]),
             policy:source,creator:String(k["actor"]),title:ref.title,body:ref.content,at:String(k["at"])});
         }
       } catch { /* Unreadable knowledge is never imported. */ }
     }
+    const memory = memoryReference(store, repo);
+    if (memory) emit({kind:"reference",repo,identity,addedAt,native:MEMORY_REFERENCE,version:String(memory.revision),
+      digest:memory.digest,policy:identity,creator:null,title:`${name} — Project Memory`,body:memory.content,at:memory.at});
   }
   for (const row of db.prepare(`SELECT DISTINCT t.id,t.repo,t.external_id FROM artifact a JOIN run r ON r.id=a.run
     JOIN task_ref t ON t.id=r.task_ref WHERE r.role='scout' AND a.kind='report'`).all()) {
@@ -154,8 +164,7 @@ export function indexLibrary(store: Store, root: string, visible: (repo: string)
   }
 }
 
-/** Filesystem walks, digest checks and text extraction stay off the console's event loop. */
-/** Index workers still running, so a closing console can stop them instead of waiting (indexing is idempotent). */
+/** Keep each worker registered through its last projection so shutdown cancels both phases. */
 const runningIndexers = new Set<Worker>();
 
 /** Stops every running index worker; the next maintenance pass indexes again. */
@@ -165,26 +174,26 @@ export function stopLibraryIndexing(): Promise<void> {
   return Promise.all(stopping).then(() => undefined);
 }
 
-export function indexLibraryOffThread(store: Store, databaseFile: string, root: string, repos: string[], home = homedir()): Promise<void> {
+export async function indexLibraryOffThread(store: Store, databaseFile: string, root: string, repos: string[], home = homedir()): Promise<void> {
   const workerData = { databaseFile, root, repos, home };
   const env = { HOME: home };
   const worker = import.meta.url.endsWith(".ts")
     ? new Worker(`import('tsx/esm/api').then(tsx => { tsx.register(); return import(${JSON.stringify(new URL("./index-thread.ts", import.meta.url).href)}); });`, { eval: true, workerData, env })
     : new Worker(new URL("./index-thread.js", import.meta.url), { workerData, env });
   runningIndexers.add(worker);
-  let received: Projection[] | null = null;
+  let received: Projection[] = [];
   worker.once("message", (found: Projection[]) => { received = found; });
-  return new Promise((resolve, reject) => {
-    worker.once("error", reject);
-    worker.once("exit", code => {
-      const stopped = !runningIndexers.delete(worker);
-      if (code !== 0 || stopped) { reject(new Error(`Library indexing stopped (exit ${code})`)); return; }
-      try {
-        // The worker only read; the console's own connection writes, one small transaction per item.
-        retireLibraryFiles(store);
-        for (const one of received ?? []) project(store, one);
-        resolve();
-      } catch (error) { reject(error instanceof Error ? error : new Error(String(error))); }
-    });
-  });
+  try {
+    const [code] = await once(worker, "exit");
+    if (code !== 0 || !runningIndexers.has(worker)) throw new Error(`Library indexing stopped (exit ${code})`);
+    // A busy write rejects the pass. The next scan recomputes missing or changed items from the native sources.
+    backgroundWrites(store, () => retireLibraryFiles(store));
+    for (const one of received) {
+      await setImmediate();
+      if (!runningIndexers.has(worker)) throw new Error("Library indexing stopped");
+      backgroundWrites(store, () => project(store, one));
+    }
+  } finally {
+    runningIndexers.delete(worker);
+  }
 }

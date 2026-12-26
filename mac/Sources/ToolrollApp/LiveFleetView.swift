@@ -1,5 +1,6 @@
 import SwiftUI
 import ToolrollCore
+import struct ToolrollShared.SessionUsage
 import ToolrollSharedUI
 
 public struct FleetPeekCard: View {
@@ -29,7 +30,7 @@ public struct FleetPeekCard: View {
                 Text(modelLabel)
                     .font(.system(size: 10.5))
                     .foregroundStyle(ToolrollPalette.muted)
-                    .lineLimit(1)
+                    .lineLimit(tile?.modelChange == nil ? 1 : nil)
                     .truncationMode(.middle)
 
                 Spacer(minLength: 4)
@@ -54,6 +55,9 @@ public struct FleetPeekCard: View {
                 }
             }
 
+            if let overlap = tile?.current?.fileOverlap ?? row.fileOverlap {
+                Text(verbatim: overlap).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if let line = tile?.activityText ?? (tile == nil ? row.detail : nil) {
                 Text(verbatim: line)
                     .textSelection(.enabled)
@@ -94,7 +98,7 @@ public struct FleetPeekCard: View {
                 .font(.system(size: 10, weight: .medium))
                 .lineLimit(1)
         }
-        .foregroundStyle(highlighted ? ToolrollPalette.signal : ToolrollPalette.muted)
+        .foregroundStyle(highlighted ? ToolrollPalette.tint : ToolrollPalette.muted)
     }
 }
 
@@ -149,6 +153,11 @@ public struct LiveFleetView: View {
         displayedTiles.filter(\.isActive).count
     }
 
+    private var usageScope: String? {
+        guard !store.activeProfile.isDemo, displayedTiles.contains(where: { $0.isActive && $0.local == true && $0.runId != nil }) else { return nil }
+        return "\(store.activeProfile.origin)\u{0}\(store.activeProfile.account)"
+    }
+
     private let gridColumns = [
         GridItem(.adaptive(minimum: 320, maximum: 500), spacing: 14, alignment: .top)
     ]
@@ -185,6 +194,16 @@ public struct LiveFleetView: View {
             }
         }
         .background(ToolrollPalette.ground)
+        .watchSessionUsage(scope: usageScope) {
+            guard let client = store.client else { return [:] }
+            let fleet = try await client.fetchAgentsLive(usage: true)
+            guard store.client === client else { return [:] }
+            var readings: [Int: SessionUsage] = [:]
+            for tile in fleet.tiles where tile.isActive {
+                if let run = tile.runId { readings[run] = tile.usage }
+            }
+            return readings
+        }
         .task {
             await store.refreshLiveFleet()
         }
@@ -248,7 +267,7 @@ private struct LiveFleetCard: View {
                 Text(tile.displayAgentLabel)
                     .font(.body.weight(.semibold))
                     .foregroundStyle(ToolrollPalette.ink)
-                    .lineLimit(1)
+                    .lineLimit(tile.modelChange == nil ? 1 : nil)
                     .truncationMode(.middle)
 
                 Text(tile.role.capitalized)
@@ -307,6 +326,10 @@ private struct LiveFleetCard: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            if tile.isActive { SessionUsageLabel(run: tile.runId) }
+            if let overlap = tile.current?.fileOverlap ?? (tile.runId == nil ? store.runningRows.first(where: { $0.id == tile.taskId })?.fileOverlap : nil) {
+                Text(verbatim: overlap).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if let plan = tile.current?.plan, !plan.items.isEmpty {
                 LivePlanDisclosure(checklist: plan, provider: tile.provider, paused: isPaused, asking: tile.isNeedsYou)
             }
@@ -318,7 +341,7 @@ private struct LiveFleetCard: View {
                         Text(helpers == 1 ? "1 helper" : "\(helpers) helpers")
                             .font(.system(size: 10, weight: .semibold))
                     }
-                    .foregroundStyle(ToolrollPalette.signal)
+                    .foregroundStyle(ToolrollPalette.tint)
                 }
 
                 if let files = tile.changedFiles, files > 0 {
@@ -360,11 +383,11 @@ private struct LiveFleetCard: View {
                                 Text(isPaused ? "Resume" : "Pause")
                                     .font(.body.weight(.semibold))
                             }
-                            .foregroundStyle(isPaused ? ToolrollPalette.onSignal : ToolrollPalette.ink)
+                            .foregroundStyle(isPaused ? ToolrollPalette.onTint : ToolrollPalette.ink)
                             .padding(.horizontal, 9)
                             .frame(height: 26)
                             .background(
-                                isPaused ? ToolrollPalette.signal : ToolrollPalette.raised,
+                                isPaused ? ToolrollPalette.tint : ToolrollPalette.raised,
                                 in: Capsule()
                             )
                         }
@@ -386,10 +409,10 @@ private struct LiveFleetCard: View {
                         } label: {
                             Image(systemName: "arrow.up")
                                 .font(.system(size: 9.5, weight: .bold))
-                                .foregroundStyle(canSend ? ToolrollPalette.onSignal : ToolrollPalette.muted)
+                                .foregroundStyle(canSend ? ToolrollPalette.onTint : ToolrollPalette.muted)
                                 .frame(width: 20, height: 20)
                                 .background(
-                                    canSend ? ToolrollPalette.signal : ToolrollPalette.raised,
+                                    canSend ? ToolrollPalette.tint : ToolrollPalette.raised,
                                     in: Circle()
                                 )
                         }

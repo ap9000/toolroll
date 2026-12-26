@@ -9,6 +9,7 @@ import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtemp, rm, mkdir, writeFile, chmod } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { spawn, type ChildProcess } from "node:child_process";
+import { channel as diagnosticsChannel } from "node:diagnostics_channel";
 import { once } from "node:events";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -36,6 +37,11 @@ import { termsArgs } from "../test/approval-terms.js";
 import { freePort } from "../test/free-port.js";
 import { installUpdateGate, removeUpdateGate } from "./update-gate.js";
 import { initRepo } from "../test/git-identity.js";
+import { repoSeed } from "../test/repo-seed.js";
+
+// Both suites start from the same commit. Copy before any worktree links exist, with no background Git maintenance
+// racing the copy. Each watch still gets its own repository, refs and index.
+const copyRepo = repoSeed(cwd => initRepo(args => exec("git", ["-c", "maintenance.auto=false", ...args], { cwd }), cwd));
 
 /** A second process that takes SQLite's write lock, applies `sql` inside it (the gap a busy storm leaves), and holds it
  * until its stdin closes: then it commits. Its "locked" line is the fact the test waits on. */
@@ -111,7 +117,7 @@ describe("self-healing: the watch survives a busy storm", () => {
     repo = join(base, "repo");
     db = join(base, "queue.db");
     pool = join(base, "pool");
-    await initRepo(git, repo);
+    copyRepo(repo);
     lines = [];
   });
   afterEach(async () => {
@@ -477,7 +483,7 @@ describe("self-healing: the watch survives a busy storm", () => {
     }
   });
 
-  test("a zero-loop worker startup leaves another runner's fresh claim intact", async () => {
+  test.each(["available", "missing", "hung"])("a zero-loop worker starts with Git %s and leaves another runner's fresh claim intact", async gitState => {
     const blocked = join(base, "blocked");
     const registryPath = join(base, "repos.json");
     expect(await updateRepos(registryPath, () => [blocked])).toMatchObject({ ok: true });
@@ -497,6 +503,9 @@ describe("self-healing: the watch survives a busy storm", () => {
     expect(claimed.ok).toBe(true);
     if (!claimed.ok) { store.close(); return; }
     expect(store.setTaskState("other-fresh", "running", now)).toMatchObject({ ok: true });
+    const path = process.env["PATH"]!;
+    if (gitState === "hung") await writeFile(join(base, "git"), "#!/bin/sh\nread answer\n", { mode: 0o700 });
+    if (gitState !== "available") process.env["PATH"] = base;
     const channel = memoryChannel("worker");
     const build = buildIdentity(PACKAGE_VERSION, fileURLToPath(new URL("./operate.ts", import.meta.url)));
     const ready = new Promise<void>(done => channel.parent.onMessage(message => { if (message.type === "ready") done(); }));
@@ -519,6 +528,7 @@ describe("self-healing: the watch survives a busy storm", () => {
       });
       expect(store.getTask("other-fresh")?.state).toBe("running");
     } finally {
+      process.env["PATH"] = path;
       channel.parent.stop(false);
       await running;
       store.close();
@@ -725,7 +735,7 @@ describe("self-healing: the watch survives a busy storm", () => {
     }
   });
 
-  test("C: single-process worker latches a stop sent before engine startup finishes", async () => {
+  test.each(["immediately", "during Git"])("single-process worker latches a stop sent %s before engine startup finishes", async when => {
     const blocked = join(base, "blocked-early-stop");
     const registryPath = join(base, "repos.json");
     expect(await updateRepos(registryPath, () => [blocked])).toMatchObject({ ok: true });
@@ -743,6 +753,19 @@ describe("self-healing: the watch survives a busy storm", () => {
     channel.parent.onMessage(message => {
       if (message.type === "ready") { readyFired = true; resolveReady(); }
     });
+    const launches = diagnosticsChannel("child_process");
+    const probe = Promise.withResolvers<ChildProcess>();
+    const gitFile = join(base, "git");
+    const path = process.env["PATH"]!;
+    const observe = (message: unknown) => {
+      const child = (message as { process: ChildProcess }).process;
+      child.once("spawn", () => { if (child.spawnfile === gitFile) probe.resolve(child); });
+    };
+    if (when === "during Git") {
+      await writeFile(gitFile, "#!/bin/sh\nread answer\n", { mode: 0o700 });
+      process.env["PATH"] = base + delimiter + path;
+      launches.subscribe(observe);
+    }
     const running = runOperate("up", [], line => lines.push(line), {
       databaseFile: db, agentRunner: agent,
       upRole: {
@@ -756,13 +779,18 @@ describe("self-healing: the watch survives a busy storm", () => {
         },
       },
     });
-    // Send stop synchronously while startEngineDispatch is still awaiting, before the worker installs later handlers.
-    channel.parent.stop(false);
+    let child: ChildProcess | undefined;
     try {
+      if (when === "during Git") child = await probe.promise;
+      channel.parent.stop(false);
+      if (child) expect(child.killed).toBe(true);
       await Promise.race([running, readySeen]);
       expect(readyFired).toBe(false);
       expect(await running).toBe(EXIT.ok);
     } finally {
+      launches.unsubscribe(observe);
+      process.env["PATH"] = path;
+      child?.stdin?.end();
       channel.parent.stop(true);
       await running.catch(() => EXIT.failed);
       store.close();
@@ -1426,6 +1454,43 @@ describe("self-healing: the watch survives a busy storm", () => {
       observer.close();
     }
   });
+
+  test("a renewal already waiting for the database when the watch stops keeps the short lease, not a full one", async () => {
+    const { runnerToken, approverToken } = await setup();
+    const observer = openStore(db);
+    let stopNow = false, enteredAgent = false;
+    let storm: ReturnType<typeof lockHolder> | null = null;
+    let releaseAgent!: () => void;
+    const allowAgent = new Promise<void>(resolve => { releaseAgent = resolve; });
+    const running = watch(runnerToken, () => stopNow, {
+      agentRunner: async (file, args, options) => { enteredAgent = true; await allowAgent; return agent(file, args, options); },
+      watchHeartbeatMs: 6_000,
+    }, ["--json"]);
+    const renewedAt = () => String(observer.handle.prepare("SELECT heartbeat_at FROM watch_lease WHERE runner = ?").get("builder-1")!["heartbeat_at"]);
+    const leaseLeft = () => Date.parse(watchLeaseRow(observer, "builder-1", repo)!.expiresAt) - Date.now();
+    try {
+      await until(() => observer.liveWatchLeaseOf("builder-1", new Date()) !== null);
+      await approve("t-drain", approverToken);
+      await until(() => enteredAgent, taskProgress(observer, "t-drain"));
+      storm = lockHolder(db, "UPDATE watch_lease SET heartbeat_at = heartbeat_at WHERE runner = ?", ["builder-1"]);
+      await storm.locked;
+      // The next renewal is due within 6 s and then waits up to 3 s for this lock: stop inside that wait.
+      const due = Date.parse(renewedAt()) + 6_000;
+      await until(() => Date.now() > due + 1_000);
+      stopNow = true;
+      await until(() => Date.now() > due + 1_800);
+      await storm.release();
+      storm = null;
+      await until(() => renewedAt() >= new Date(due).toISOString());
+      expect(leaseLeft()).toBeLessThan(10_000);
+    } finally {
+      releaseAgent();
+      await storm?.release().catch(() => {});
+      stopNow = true;
+      await running.catch(() => EXIT.failed);
+      observer.close();
+    }
+  });
 });
 
 /**
@@ -1442,13 +1507,7 @@ describe("self-healing: up restarts a project loop that stopped", () => {
     base = realpathSync(await mkdtemp(join(tmpdir(), "so-up-heal-")));
     repo = join(base, "project");
     db = join(base, "orders.db");
-    await mkdir(repo, { recursive: true });
-    await exec("git", ["init", "-q", "-b", "main"], { cwd: repo });
-    await exec("git", ["config", "user.email", "test@example.com"], { cwd: repo });
-    await exec("git", ["config", "user.name", "Test"], { cwd: repo });
-    await writeFile(join(repo, "README.md"), "hello\n");
-    await exec("git", ["add", "."], { cwd: repo });
-    await exec("git", ["commit", "-qm", "first"], { cwd: repo });
+    copyRepo(repo);
     lines = [];
   });
   afterEach(async () => {
@@ -1634,18 +1693,22 @@ describe("self-healing: up restarts a project loop that stopped", () => {
         try {
           observer ??= openStore(db);
           const rows = observer.handle.prepare("SELECT repo FROM watch_lease WHERE heartbeat_at > started_at AND expires_at > ?").all(new Date().toISOString());
-          return rows.length >= repos.length;
+          return repos.every(project => rows.some(row => row["repo"] === project));
         } catch { return false; }
       });
       expect(done, lines.join("\n")).toBe(false);
       const runnerRow = observer!.handle.prepare("SELECT runner FROM watch_lease LIMIT 1").get() as { runner: string };
-      // Hold SQLite's write lock until all 7 project loops report busy on their lease heartbeat beat.
+      // Count each project once in each phase, even if one loop reports twice.
+      const allReported = (since: number, message: string) =>
+        repos.every(project => lines.slice(since).some(line => line.includes(` on ${project}: ${message}`)));
+      const beforeLock = lines.length;
       storm = lockHolder(db, "UPDATE watch_lease SET heartbeat_at = heartbeat_at WHERE runner = ?", [runnerRow.runner]);
       await storm.locked;
-      await until(() => lines.filter(line => /the database is busy, so this worker can't prove it still holds the project yet/.test(line)).length >= repos.length);
+      await until(() => allReported(beforeLock, "the database is busy, so this worker can't prove it still holds the project yet"));
+      const beforeRelease = lines.length;
       await storm.release();
       storm = null;
-      await until(() => lines.filter(line => /proved it still holds the project/.test(line)).length >= repos.length);
+      await until(() => allReported(beforeRelease, "proved it still holds the project"));
       // Reconcile runs in this process only here (`up` gives it to its housekeeper), and its time is the machine's speed.
       const blocks = lines.filter(line => /event loop blocked for /.test(line) && !/reconcile:/.test(line));
       expect(blocks, lines.join("\n")).toEqual([]);
@@ -1659,7 +1722,8 @@ describe("self-healing: up restarts a project loop that stopped", () => {
 
   test("lease proof absorbs a transient SQLite write lock (>250 ms) off-loop without dropping custody", async () => {
     const runnerToken = registerRunner(db, "builder-1", repo, new Date());
-    let stop = false;
+    let stop = false, done = false;
+    let elapsed = 0, busyAt: number | undefined;
     const running = runOperate(
       "watch",
       [
@@ -1667,8 +1731,12 @@ describe("self-healing: up restarts a project loop that stopped", () => {
         "--for", "120000", "--tick-every", "3600000", "--bridge-every", "3600000", "--reconcile-every", "3600000",
       ],
       line => lines.push(line),
-      { databaseFile: db, shouldStop: () => stop, watchHeartbeatMs: 1_200 },
-    );
+      { databaseFile: db, shouldStop: () => stop, watchHeartbeatMs: 1_200,
+        watchRenewalNow: phase => {
+          if (phase === "busy") busyAt = elapsed;
+          return elapsed;
+        } },
+    ).finally(() => { done = true; });
     let observer = null as ReturnType<typeof openStore> | null;
     let holder: ReturnType<typeof lockHolder> | null = null;
     const readHeartbeat = (store: ReturnType<typeof openStore>): string | null => {
@@ -1677,24 +1745,33 @@ describe("self-healing: up restarts a project loop that stopped", () => {
     };
     try {
       await until(() => {
+        if (done) return true;
         try {
           observer ??= openStore(db);
           return readHeartbeat(observer) !== null;
         } catch { return false; }
       });
-      const initialBeat = readHeartbeat(observer!)!;
-      const acquiredMs = Date.parse(initialBeat);
-      // Hold an external write lock across the scheduled 1.2 s beat for ~350 ms past the beat time:
-      // longer than the old 250 ms single-shot wait, well within the new multi-slice off-loop retry budget (600 ms).
+      expect(done, lines.join("\n")).toBe(false);
       holder = lockHolder(db, "UPDATE watch_lease SET heartbeat_at = heartbeat_at WHERE repo = ?", [repo]);
       await holder.locked;
-      await until(() => Date.now() - acquiredMs >= 1_550);
+      const initialBeat = readHeartbeat(observer!)!;
+      const lease = watchLeaseRow(observer!, "builder-1", repo)!;
+      // Start at a real contended renewal. Keep the writer until another probe sees
+      // 350 ms of contention, past the old 250 ms budget but inside this beat's 600 ms.
+      busyAt = undefined;
+      await until(() => busyAt === 0 || done);
+      expect(done, lines.join("\n")).toBe(false);
+      elapsed = 350;
+      await until(() => busyAt === elapsed || done || said(/can't prove it still holds/));
+      expect(busyAt, lines.join("\n")).toBe(elapsed);
       await holder.release();
       holder = null;
       await until(() => {
         const beat = readHeartbeat(observer!);
-        return beat !== null && beat !== initialBeat;
+        return done || (beat !== null && beat > initialBeat);
       });
+      expect(done, lines.join("\n")).toBe(false);
+      expect(watchLeaseRow(observer!, "builder-1", repo)).toMatchObject({ owner: lease.owner, generation: lease.generation });
       expect(lines.filter(line => /can't prove it still holds the project/.test(line)), lines.join("\n")).toEqual([]);
       expect(lines.filter(line => /event loop blocked for /.test(line)), lines.join("\n")).toEqual([]);
     } finally {

@@ -75,6 +75,8 @@ const proposalStatus = (id: number) => withStore(store => listProposals(store, r
 
 /** Each mutating memory verb, with the argv that would change memory. */
 const WRITES: Record<string, (ids: { decision: number; proposal: number }) => string[]> = {
+  on: () => ["on", "--repo", repo],
+  off: () => ["off", "--repo", repo],
   decide: () => ["decide", marker("claim"), "--why", "because", "--repo", repo],
   retire: ids => ["retire", String(ids.decision), "--reason", "no longer holds", "--repo", repo],
   apply: ids => ["apply", String(ids.proposal), "--decision", "accept", "--repo", repo],
@@ -146,11 +148,11 @@ describe("the lead never writes project memory", () => {
 
 describe("the other roads into the same writes", () => {
   test("a remote API token: every memory write is a step-up it never passes, and the writers refuse a remote run", async () => {
-    for (const verb of ["decide", "retire", "apply"]) expect(REMOTE_POLICY.get(`memory ${verb}`), verb).toBe("step-up");
+    for (const verb of ["decide", "retire", "apply", "on", "off"]) expect(REMOTE_POLICY.get(`memory ${verb}`), verb).toBe("step-up");
     expect(REMOTE_POLICY.get("memory propose")).toBe("no");
     for (const verb of ["search", "decisions", "show", "review", "status"]) expect(REMOTE_POLICY.get(`memory ${verb}`), verb).toBe("yes");
     // The command guide no longer offers the writes to agents; the reads stay theirs.
-    for (const verb of ["decide", "retire", "apply"]) expect(COMMAND_GUIDE.find(row => row.invocation === `memory ${verb}`)?.agentMayInvoke, verb).toBe(false);
+    for (const verb of ["decide", "retire", "apply", "on", "off"]) expect(COMMAND_GUIDE.find(row => row.invocation === `memory ${verb}`)?.agentMayInvoke, verb).toBe(false);
     expect(COMMAND_GUIDE.find(row => row.invocation === "memory search")?.agentMayInvoke).toBe(true);
     const minted = mintApiToken();
     const at = ids();

@@ -27,26 +27,54 @@ afterEach(() => {
 });
 
 describe("toolroll up — saved and hot projects", () => {
-  test("the saved projects folder reconnects projects when started outside a repository", async () => {
+  test("the saved projects folder reconnects projects when started outside a repository", async ({ onTestFinished }) => {
     const [p7, p8] = await freePorts(2);
     expect(await fx.up(["--project-root", fx.base], p7)).toBe(0);
     fx.lines = [];
+    const repo = realpathSync(fx.repo);
+    let ready: () => void = () => {};
+    let connected: () => void = () => {};
+    const startup = new Promise<void>(resolve => { ready = resolve; });
+    const connection = new Promise<void>(resolve => { connected = resolve; });
+    let finished = false;
     const previous = process.cwd();
-    let code: number;
+    process.chdir(fx.base);
+    const running = runOperate(
+      "up",
+      ["--port", String(p8), "--json"],
+      line => { fx.lines.push(line); ready(); },
+      {
+        databaseFile: fx.db,
+        openDatabase: file => {
+          const store = openStore(file);
+          const startEpisode = store.startWatchEpisode.bind(store);
+          store.startWatchEpisode = (episode, now) => {
+            const result = startEpisode(episode, now);
+            if (episode.repo === repo) connected();
+            return result;
+          };
+          return store;
+        },
+      },
+    ).finally(() => { finished = true; process.chdir(previous); });
+    // The startup envelope lists only what has connected by then, and a busy database puts a saved project off to its
+    // next try. So this waits for the connection itself; a short --for trial would test how quick the machine is.
+    onTestFinished(async () => {
+      if (!finished) process.emit("SIGINT");
+      await running;
+    });
+    const stoppedEarly = running.then(code => { throw new Error(`up stopped before the connection was observed (exit ${code})`); });
+    await Promise.race([Promise.all([startup, connection]), stoppedEarly]);
+    expect(finished).toBe(false);
+    expect(fx.envelope()).toMatchObject({ ok: true });
+    const store = openStore(fx.db);
     try {
-      process.chdir(fx.base);
-      code = await runOperate(
-        "up",
-        ["--port", String(p8), "--for", "900", "--json"],
-        line => fx.lines.push(line),
-        { databaseFile: fx.db },
-      );
+      expect(store.getRunner(String(fx.envelope()["runner"]))?.runner).toMatchObject({ repos: [repo], retiredAt: null });
     } finally {
-      process.chdir(previous);
+      store.close();
     }
-
-    expect(code!).toBe(0);
-    expect(fx.envelope()).toMatchObject({ ok: true, repos: [realpathSync(fx.repo)] });
+    process.emit("SIGINT");
+    expect(await running).toBe(0);
     expect(await loadProjectRegistry(join(fx.base, "repos.json"))).toMatchObject({ roots: [realpathSync(fx.base)] });
   });
 

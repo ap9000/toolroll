@@ -7,6 +7,8 @@ import { createCompanionChat } from "./chat.js";
 import { withActor } from "../actor.js";
 import { FakeCustody, cleanTempDirs, makeGitRepo, mkTempDir } from "../agent-thread/_test-kit.js";
 import { DirectChatHost, writeDirectChatLogFixture } from "../agent-thread/direct-host.js";
+import { makeTurnSpec } from "../../test/claude-chat.js";
+import { changeTurbo,recordStep } from "../turbo.js";
 import { dispatchDirectCard, settleInterruptedDirectCards } from "../direct-chat-card.js";
 import { prepareSharedAction } from "../chat-actions.js";
 import { confirmLeadProposal, dismissLeadProposal } from "../lead-doors.js";
@@ -90,6 +92,24 @@ beforeEach(() => {
   direct = connect();
 });
 afterEach(async () => { host.close(); await host.drainPendingCleanups(); store.close(); cleanTempDirs(dirs); });
+
+test("a paired owner can deny a step, pause while locked and resume only with sending access", async () => {
+  const {threadId,turnId} = makeTurnSpec({store,repo,stateRoot:mkTempDir(dirs),binary:"/fake/claude",prompt:"Review totals"});
+  changeTurbo(store,repo,"alex",now,{action:"on",selected:["read"],proved:true,version:0});
+  const first = await call("read",{threadId});
+  const step = recordStep(store,{threadId,turnId,repo,person:"alex"},"x","Bash",{command:"git push"},{clone:repo,cwd:repo,isDirectory:() => true,resolvePath:p => p},now);
+  expect(await call("read",{threadId,version:first["version"]})).toMatchObject({guardrails:{pending:[{id:step.id,digest:step.digest}]}});
+  const params = {threadId,step:step.id,digest:step.digest,decision:"deny"};
+  for (const kind of ["lead","token","model"]) await expect(direct.call({...phone,kind} as PairedDevicePrincipal,"chat.direct.step",params)).rejects.toThrow();
+  await expect(call("step",{...params,decision:"allow"})).rejects.toMatchObject({code:"passkey_step_up_required"});
+  expect(await call("read",{threadId})).toMatchObject({guardrails:{pending:[{id:step.id,digest:step.digest}]}});
+  expect(await call("step",params)).toMatchObject({ok:true});
+  expect(await call("steps",{threadId})).toMatchObject({steps:[{outcome:"denied"}]});
+  expect(await call("turbo",{threadId,action:"pause"})).toMatchObject({ok:true});
+  await expect(call("turbo",{threadId,action:"resume"})).rejects.toMatchObject({code:"passkey_step_up_required"});
+  await unlock();
+  expect(await call("turbo",{threadId,action:"resume"})).toMatchObject({ok:true});
+});
 
 test("Lead returns the complete saved proposal and a dedicated action, never a plain card tap", async () => {
   const prompt = "Review export totals.\n".repeat(130).trim();
@@ -192,6 +212,35 @@ test("ordinary session and pid instructions start and retry without revealing id
   const read = await call("read", { threadId });
   expect(read).toMatchObject({ turns: [{ prompt, retryable: true, reply: expect.stringContaining(prompt) }] });
   for (const id of ids) expect(JSON.stringify(read)).not.toContain(id.split(/[ =]/).at(-1));
+  store.handle.prepare("UPDATE direct_chat_thread SET provider='claude' WHERE id=?").run(String(threadId));
+  store.handle.prepare("UPDATE direct_chat_turn SET status='interrupted' WHERE thread_id=?").run(String(threadId));
+  expect(await call("read", { threadId })).toMatchObject({ turns: [{ retryable: false, problem: expect.stringMatching(/safely/) }] });
+});
+
+test("Direct Chat on a paired phone keeps the interrupted Claude reply after switching agents", async () => {
+  const owner = phone.accountName;
+  const made = await host.createThread({ owner, localGeneration: 1, accountGeneration: who.generation, requestId: "a".repeat(32),
+    repo, provider: "claude", modelId: "sonnet", prompt: "Check the rounding on refund totals" });
+  if (!made.ok) throw Error(made.error);
+  const threadId = made.thread.id;
+  writeDirectChatLogFixture(made.turn.logPath, [JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "Checking refunds." }] } })]);
+  custody.kill(made.turn.pid!);
+  host.reconcileRunningTurns();
+  const before = await call("read", { threadId });
+  expect(before).toMatchObject({ turns: [{ retryable: false, problem: expect.stringMatching(/safely/) }] });
+  expect(host.switchModel({ owner, threadId, provider: "codex", modelId: "gpt-6-astra" })).toMatchObject({ ok: true, queued: false });
+  const live = { state: "interrupted", problem: expect.stringMatching(/safely/) };
+  expect.soft(await call("list")).toMatchObject({ chats: [{ id: threadId, live }] });
+  expect(await call("read", { threadId, version: before["version"] })).toMatchObject({
+    chat: { live }, turns: [{ agent: "Claude", reply: "Checking refunds.", retryable: false, problem: live.problem }],
+  });
+  host.close();
+  host = new DirectChatHost(store, { stateRoot: host.stateRoot, custody });
+  direct = connect();
+  expect.soft(await call("list")).toMatchObject({ chats: [{ id: threadId, live }] });
+  expect(await call("read", { threadId })).toMatchObject({
+    chat: { live }, turns: [{ agent: "Claude", reply: "Checking refunds.", retryable: false, problem: live.problem }],
+  });
 });
 
 test("a phone cannot change a proposal, act on hidden words, or use a dismissed card", async () => {
@@ -281,6 +330,10 @@ test("a private key in a changed file never reaches the phone", async () => {
     await show(["+PuTTY-User-Key-File-2: ssh-rsa", "+Private-Lines: 2", `+${body}`, `+${short}`]),
     await show([` ${body}`, `-${short}`, ` ${dashes}END OPENSSH PRIVATE KEY${dashes}`]),
     await show([`+${body}`], ` ${dashes}BEGIN PRIVATE KEY${dashes}`),
+    await show([`+${short}`], " PuTTY-User-Key-File-2: ssh-rsa"),
+    await show([`+${short}`, `-${dashes}END PGP PRIVATE KEY BLOCK${dashes}`]),
+    await show(["[a line was hidden]", `+${short}`]),
+    await show([`+${short}`, "+" + "word ".repeat(8100), "+Private-MAC: hidden"]),
     await show([` ${body}`, `+${body}`]),
   ]) {
     expect(shown).not.toContain("MIIEowIBAAK");
@@ -295,6 +348,21 @@ test("a private key in a changed file never reaches the phone", async () => {
   expect(cut).toContain('"truncated":true');
   expect(cut).toContain("word word");
   expect(cut).not.toContain("ghp_");
+
+  const chat = host.getThread(who.name, String(threadId))!;
+  const turn = chat.turns[0]!;
+  writeFileSync(join(chat.thread.clonePath, "notes.txt"), [
+    "Round once", "/private/notes", "pid 9876", ...Array(4400).fill("pid 1"),
+  ].join("\n"));
+  writeFileSync(join(chat.thread.clonePath, "example.txt"), [short, dashes + "END OPENSSH PRIVATE KEY" + dashes].join("\n"));
+  writeFileSync(join(chat.thread.clonePath, "example.pem"), [dashes + "BEGIN PRIVATE KEY" + dashes, short, dashes + "END PRIVATE KEY" + dashes].join("\n"));
+  writeDirectChatLogFixture(turn.logPath, [JSON.stringify({ type: "turn.failed", message: "Connection lost" })]);
+  custody.kill(turn.pid!);
+  host.reconcileRunningTurns();
+  const failed = await call("read", { threadId });
+  expect(failed).toMatchObject({ turns: [{ problem: expect.any(String), failedPatch: expect.stringContaining("+Round once") }] });
+  expect(JSON.stringify(failed)).not.toMatch(/shortLastKeyLine|private\/notes|pid 9876/);
+  expect(failed).toMatchObject({ turns: [{ truncated: true, failedPatch: expect.stringMatching(/\+\[private\]\n… \(diff truncated\)$/) }] });
 });
 
 test("cached changes, ownership, project visibility, secrets, normal send and six writes a minute", async () => {
@@ -308,6 +376,8 @@ test("cached changes, ownership, project visibility, secrets, normal send and si
   for (let n = 11; n <= 15; n++) await call("send", { threadId, message: "Next", idempotencyKey: key(n) });
   expect(launches).toBe(2);
   await expect(call("send", { threadId, message: "Next", idempotencyKey: key(16) })).rejects.toMatchObject({ code: "rate_limited" });
+  await expect.soft(call("step", { threadId, step: 1, digest: "stale", decision: "deny" })).rejects.toMatchObject({ code: "rate_limited" });
+  await expect.soft(call("turbo", { threadId, action: "pause" })).rejects.toMatchObject({ code: "rate_limited" });
   await call("stop", { threadId });
   expect(custody.signaled.length).toBeGreaterThan(0);
   for (const condition of ["hidden", "other owner"]) {

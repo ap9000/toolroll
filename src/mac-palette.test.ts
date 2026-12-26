@@ -10,7 +10,7 @@ const generated = read("swift/ToolrollShared/Sources/ToolrollSharedUI/DesignToke
 const css = read("src/design/tokens.css");
 
 test.each([
-  ["ground", "surface.window"], ["paper", "surface.cell"], ["raised", "surface.raised"],
+  ["ground", "surface.window"], ["paper", "surface.cell"], ["raised", "surface.raised"], ["field", "surface.field"],
   ["ink", "text.primary"], ["muted", "text.secondary"], ["line", "separator"],
   ["live", "status.working"], ["success", "status.done"], ["danger", "status.failed"],
   ["warning", "status.needs"], ["composer", "surface.raised"],
@@ -23,7 +23,9 @@ test.each([
   const viaPalette = line.includes(`colors.${token} }`) && new RegExp(`${token}: DesignTokens\\.${token}\\b`).test(generated);
   expect(direct || viaPalette, `${name} reads DesignTokens.${token} under the System theme`).toBe(true);
   const { apple, web } = colors[role];
-  const expression = typeof apple === "string" ? `Color.${apple}` : `Color(nsColor: .${apple.mac})`;
+  const expression = typeof apple === "string" ? `Color.${apple}`
+    : typeof apple.mac === "object" ? `ToolrollColor.dynamic(light: 0x${apple.mac.light.slice(1)}, dark: 0x${apple.mac.dark.slice(1)})`
+    : `Color(nsColor: .${apple.mac})`;
   expect(generated).toContain(`public static let ${token} = ${expression}`);
   const variable = "--tr-" + role.replace(".", "-");
   const light = css.split(":root {")[1]!.split("}")[0];

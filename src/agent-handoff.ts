@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { agentChoicesFor, routeOfTask } from "./agentconfig.js";
 import { fence } from "./brief-fence.js";
 import { checkRepairsOfTask, checkRepairWords } from "./check-repair.js";
-import { readVerifiedArtifact, scanForSecrets } from "./evidence.js";
+import { readDisplayArtifact, readVerifiedArtifact, scanForSecrets } from "./evidence.js";
 import { evidencePairsOf, evidenceWords, failingFirstOf, failingFirstWords } from "./evidence-pair.js";
 import { findingLine, findingsOfTask, findingStandingWords } from "./findings.js";
 import { cleanLiveText, HIDDEN_LINE, keyBlockLine, liveSecretHit } from "./live-records.js";
@@ -1653,7 +1653,7 @@ function readTaskContextForHandoff(
       if (diffExcerpt === "") {
         const diffArtifact = artifacts.find(a => a.kind === "diff" || a.kind === "terminal-diff");
         if (diffArtifact !== undefined) {
-          const read = readVerifiedArtifact(evidenceRoot, diffArtifact);
+          const read = readDisplayArtifact(evidenceRoot, diffArtifact);
           if (read.ok) {
             const text = read.content.toString("utf8");
             diffExcerpt = text.slice(0, 8_000);

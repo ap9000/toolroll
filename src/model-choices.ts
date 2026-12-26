@@ -1,8 +1,8 @@
 /**
  * Settings → Models, the one write path (docs/plans/spend-dashboard.md, slice 3): which model each role uses at the
  * installation or one project, changed in one transaction, ledgered before → after per row (clears included), and
- * never touching sealed work. Presets (D5: "Sized by job", "Opus for everything") and "Switch to it" are changes like
- * any other: their exact diff is shown first and the apply carries its digest.
+ * never touching sealed work. "Switch to it" is a change like
+ * any other: its exact diff is shown first and the apply carries its digest.
  *
  * Model choices apply to NEW filings only. Nothing here reads or writes a scope, its approved profile or digest, a run
  * route, an approval, a mode's terms, or a routine's or standing order's pin: those were sealed at filing.
@@ -16,26 +16,25 @@ import { sessionStandsIn } from "./install-mode.js";
 import { ownerMode } from "./owner-mode.js";
 import { exactModelId, recommendRoute, routeProblems, type EarnedRule, type PhaseRoute, type RouteCandidates } from "./phase-routing.js";
 import { liveEarnedRules } from "./route-store.js";
+import { isEffortLevel, providerEffort, type EffortLevel } from "./contracts/provider.js";
 import { isProviderId, validateSpec } from "./provider.js";
 import type { Store } from "./store.js";
 
 export type SlotPhase = "plan" | "build" | "repair" | "review";
 type SlotTier = "routine" | "light" | "strong";
 export type Slot = { phase: SlotPhase; tier: SlotTier };
-export type Pair = { provider: string; model: string | null };
-/** One row to set (an exact pair) or clear (null). */
-/** A model is null only on the command line's `config set <phase> --provider p` (its harness default). */
-export type ModelChange = { slot: Slot; to: { provider: string; model: string | null } | null };
+export type Pair = { provider: string; model: string | null; effort?: EffortLevel | null };
+/** Set one choice or clear it (null). Only the CLI may name the provider's default model. */
+export type ModelChange = { slot: Slot; to: Pair | null };
 
-/** Every row the editor owns, in the order the page and the diff show them. Alternates (`--also`) and the strong
- * repair row stay CLI-only; presets clear the strong repair row so repairs follow the builder. */
+/** Legacy engine roles. Keep the paired clients’ fields stable. */
 export const SLOTS: readonly Slot[] = Object.freeze([
   { phase: "plan", tier: "routine" }, { phase: "plan", tier: "strong" },
   { phase: "build", tier: "light" }, { phase: "build", tier: "routine" }, { phase: "build", tier: "strong" },
   { phase: "repair", tier: "routine" }, { phase: "review", tier: "routine" }, { phase: "review", tier: "strong" },
 ]);
 
-/** Every row the write path accepts: the editor's, plus the strong repair row the CLI also sets. */
+/** Every row in the browser editor and the shared write path. */
 export const ALL_SLOTS: readonly Slot[] = Object.freeze([
   ...SLOTS.slice(0, 6), { phase: "repair", tier: "strong" }, ...SLOTS.slice(6),
 ] as Slot[]);
@@ -53,10 +52,10 @@ export function slotWords(slot: Slot): string {
 
 export function rowAt(store: Store, scope: string, slot: Slot): Pair | null {
   const row = slot.tier === "routine" ? store.phaseConfig(scope, slot.phase) : store.phaseTierConfig(scope, slot.phase, slot.tier);
-  return row === null ? null : { provider: row.provider, model: row.model };
+  return row === null ? null : { provider: row.provider, model: row.model, effort: row.effort };
 }
 
-const samePair = (a: Pair | null, b: Pair | null): boolean => a === null || b === null ? a === b : a.provider === b.provider && a.model === b.model;
+const samePair = (a: Pair | null, b: Pair | null): boolean => a === null || b === null ? a === b : a.provider === b.provider && a.model === b.model && (a.effort ?? null) === (b.effort ?? null);
 const sha = (value: unknown): string => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 /** Every value the editor shows for a scope: its own rows and, for a project, the installation rows it inherits, and
@@ -86,90 +85,35 @@ export function previewModelChange(store: Store, scope: string, change: readonly
     };
   });
 }
+/** Older clients send only a pair. Preserve its own effort on an unchanged row, never on a replacement. */
+function requestedPair(before: Pair | null, to: Pair | null): Pair | null {
+  if (to === null) return null;
+  const kept = before?.provider === to.provider && before.model === to.model;
+  return { provider: to.provider, model: to.model, effort: to.effort === undefined && kept ? before.effort ?? null : to.effort ?? null };
+}
+
 /** The rows this change really moves (a set to the value already there is no change). */
 function diffOf(store: Store, scope: string, change: readonly ModelChange[]): DiffRow[] {
   return ALL_SLOTS.flatMap(slot => {
     const wanted = change.find(one => slotKey(one.slot) === slotKey(slot));
     if (wanted === undefined) return [];
     const before = rowAt(store, scope, slot);
-    const after = wanted.to === null ? null : { provider: wanted.to.provider, model: wanted.to.model };
+    const after = requestedPair(before, wanted.to);
     return samePair(before, after) ? [] : [{ slot, before, after }];
   });
 }
 
-// ---- presets (owner decision D5, 2026-10-31; plan-v2 §Slice B #7) -----------
+// ---- starter routes (owner decision D5, 2026-10-31; plan-v2 §Slice B #7) -----------
 
 export const OPUS = "claude-opus-5-6";
 export const SONNET = "claude-sonnet-5-6";
 export const HAIKU = "claude-haiku-5-5";
 export const GEMINI_NEON = "gemini-4-neon";
-/** Codex's exact ids for its presets: the frontier model plans, reviews and builds large or risky work, the workhorse
+/** The Codex starter route uses these exact ids. The frontier model plans, reviews and builds large or risky work, the workhorse
  * builds routine work, the small model builds small work. */
 export const CODEX_FRONTIER = "gpt-6.3-astra";
 export const CODEX_WORKHORSE = "gpt-6-sol";
 export const CODEX_SMALL = "gpt-6-luna";
-export type PresetName = "sized" | "opus" | "team";
-export type PresetRow = { provider: string; model: string } | null;
-const claudeRow = (model: string): { provider: string; model: string } => ({ provider: "claude", model });
-export const PRESETS: Record<PresetName, { label: string; words: string; rows: Record<string, PresetRow> }> = {
-  sized: {
-    label: "Sized by job",
-    words: "Small tasks build on Haiku 5.5, routine tasks on Sonnet 5.6, large or risky tasks on Opus 5.6. Planning and review always use Opus 5.6.",
-    rows: {
-      plan: claudeRow(OPUS), "plan-strong": claudeRow(OPUS),
-      "build-light": claudeRow(HAIKU), build: claudeRow(SONNET), "build-strong": claudeRow(OPUS),
-      repair: null, "repair-strong": null,
-      review: claudeRow(OPUS), "review-strong": claudeRow(OPUS),
-    },
-  },
-  opus: {
-    label: "Opus for everything",
-    words: "Every task plans, builds and is reviewed on Opus 5.6, whatever its size.",
-    rows: {
-      plan: claudeRow(OPUS), "plan-strong": claudeRow(OPUS),
-      "build-light": claudeRow(OPUS), build: claudeRow(OPUS), "build-strong": claudeRow(OPUS),
-      repair: null, "repair-strong": null,
-      review: claudeRow(OPUS), "review-strong": claudeRow(OPUS),
-    },
-  },
-  team: {
-    label: "Team",
-    words: "Opus plans → Gemini Neon builds → Codex reviews. Claude Opus 5.6 plans, Gemini 4 Neon builds every size, repairs follow each builder, and Codex reviews.",
-    rows: {
-      plan: claudeRow(OPUS), "plan-strong": claudeRow(OPUS),
-      "build-light": { provider: "antigravity", model: GEMINI_NEON },
-      build: { provider: "antigravity", model: GEMINI_NEON },
-      "build-strong": { provider: "antigravity", model: GEMINI_NEON },
-      repair: null, "repair-strong": null,
-      review: { provider: "codex", model: CODEX_FRONTIER },
-      "review-strong": { provider: "codex", model: CODEX_FRONTIER },
-    },
-  },
-};
-export const DEFAULT_PRESET: PresetName = "sized";
-export const isPresetName = (value: string | null): value is PresetName => value === "sized" || value === "opus" || value === "team";
-
-/** A preset as a change: every slot, exact ids, never an alias. Repair rows are cleared so repairs follow the builder
- * of each size; at a project scope, if the installation has an inherited repair row on another provider, this overrides
- * that project repair row with the preset's builder so the project stays valid in one transaction. */
-export function presetChange(name: PresetName, context?: { store: Store; scope: string }): ModelChange[] {
-  const rows = PRESETS[name].rows;
-  return ALL_SLOTS.map(slot => {
-    if (slot.phase === "repair") {
-      if (context !== undefined && context.scope !== INSTALLATION_SCOPE) {
-        const inherited = rowAt(context.store, INSTALLATION_SCOPE, slot);
-        const builder = (slot.tier === "strong" ? rows["build-strong"] : rows["build"]) ?? rows["build"] ?? null;
-        if (inherited !== null && builder !== null && inherited.provider !== builder.provider) {
-          return { slot, to: { provider: builder.provider, model: builder.model } };
-        }
-      }
-      return { slot, to: null };
-    }
-    const row = rows[slotKey(slot)] ?? null;
-    return { slot, to: row === null ? null : { provider: row.provider, model: row.model } };
-  });
-}
-
 /** The routes a task filed now would get at a scope, for every size and demand that picks a tier (inheritance,
  * review following the planner, and repair following each size's builder included), or the words for why none can. */
 const ROUTE_CASES: readonly { label: string; size: "small" | "medium" | "large"; risky: boolean; strict: boolean }[] = Object.freeze([
@@ -195,42 +139,9 @@ function routesOf(candidates: RouteCandidates, rules: readonly EarnedRule[] = []
   return routes;
 }
 
-/** Which preset a scope's EFFECTIVE configuration matches (what each size would really run, inherited rows
- * included), or null ("a custom set"). */
-export function presetInUse(store: Store, scope: string): PresetName | null {
-  // The configured rows, not a project's earned rules: a rule never edits the owner's Models rows.
-  const effective = effectiveRoutes(store, scope === INSTALLATION_SCOPE ? null : scope, { rules: false });
-  if (!effective.ok) return null;
-  const legs = (label: string) => effective.routes.find(one => one.label === label)!.route.legs;
-  const leg = (label: string, phase: string) => legs(label).find(one => one.phase === phase);
-  const want = (rows: Record<string, PresetRow>, label: string, phase: "plan" | "build" | "review"): PresetRow => {
-    if (phase === "build") {
-      if (label === "small") return rows["build-light"] ?? rows["build"] ?? null;
-      if (label === "routine") return rows["build"] ?? null;
-      return rows["build-strong"] ?? rows["build"] ?? null;
-    }
-    if (label === "small" || label === "routine") return rows[phase] ?? null;
-    return rows[`${phase}-strong`] ?? rows[phase] ?? null;
-  };
-  for (const name of ["sized", "opus", "team"] as const) {
-    const rows = PRESETS[name].rows;
-    const fits = ROUTE_CASES.every(one => {
-      const build = leg(one.label, "build"), repair = leg(one.label, "repair"), plan = leg(one.label, "plan"), review = leg(one.label, "review");
-      const wb = want(rows, one.label, "build"), wp = want(rows, one.label, "plan"), wr = want(rows, one.label, "review");
-      return wb !== null && wp !== null && wr !== null
-        && build?.provider === wb.provider && build.model === wb.model
-        && repair?.provider === build.provider && repair.model === build.model
-        && plan?.provider === wp.provider && plan.model === wp.model
-        && review?.provider === wr.provider && review.model === wr.model;
-    });
-    if (fits) return name;
-  }
-  return null;
-}
-
 /** "Switch to it": every row at this scope that names `from` names `to` instead. */
 export function switchChange(store: Store, scope: string, from: string, to: string): ModelChange[] {
-  return SLOTS.flatMap(slot => {
+  return ALL_SLOTS.flatMap(slot => {
     const row = rowAt(store, scope, slot);
     return row !== null && row.provider === "claude" && row.model === from ? [{ slot, to: { provider: "claude", model: to } }] : [];
   });
@@ -241,7 +152,7 @@ const FAMILY = /^claude-(opus|sonnet|haiku|fable)-/;
 export function newerModels(store: Store, scope: string): { from: string; to: SeenModel; slots: Slot[] }[] {
   const seen = seenModels(store, "claude");
   const used = new Map<string, Slot[]>();
-  for (const slot of SLOTS) {
+  for (const slot of ALL_SLOTS) {
     const row = rowAt(store, scope, slot);
     if (row?.provider === "claude" && row.model !== null && FAMILY.test(row.model)) used.set(row.model, [...used.get(row.model) ?? [], slot]);
   }
@@ -300,11 +211,17 @@ export type ApplyResult = { ok: true; diff: DiffRow[]; unresolved: string | null
 class Refused extends Error { constructor(readonly refusal: ApplyRefusal) { super(refusal.problem); } }
 
 /** Why one row can't be written as asked, or null. */
-function rowProblem(change: ModelChange, strict: boolean): string | null {
+export function rowProblem(change: ModelChange, strict: boolean): string | null {
   const { slot, to } = change;
   if (order(slot) < 0) return "Only the builder has a small-task model.";
   if (to === null) return null;
   if (!isProviderId(to.provider)) return `${slotWords(slot)}: choose a known provider.`;
+  if (to.effort != null) {
+    if (!isEffortLevel(to.effort)) return `${slotWords(slot)}: choose an effort from the list or Automatic.`;
+    const native = providerEffort(to.effort, to.provider);
+    if (native === null) return `${slotWords(slot)}: ${to.provider} doesn't support effort. Choose Automatic.`;
+    if (native !== to.effort) return `${slotWords(slot)}: ${to.provider} doesn't support ${to.effort} effort. Choose ${native} or Automatic.`;
+  }
   const valid = validateSpec({ provider: to.provider, model: to.model });
   if (!valid.ok) return `${slotWords(slot)}: ${valid.problem}`;
   if (to.model === null && (strict || slot.tier !== "routine")) return `${slotWords(slot)}: choose an exact model.`;
@@ -316,8 +233,20 @@ function rowProblem(change: ModelChange, strict: boolean): string | null {
 
 /** Projects with rows of their own: an installation change reaches them through inheritance. */
 function projectsWithRows(store: Store): string[] {
-  return (store.handle.prepare(`SELECT scope FROM phase_config WHERE scope != ? UNION SELECT scope FROM phase_tier_config WHERE scope != ?
-    UNION SELECT scope FROM phase_tier_alternate WHERE scope != ? ORDER BY scope`).all(INSTALLATION_SCOPE, INSTALLATION_SCOPE, INSTALLATION_SCOPE) as { scope: string }[]).map(one => String(one.scope));
+  // Read bounded pages from the scope-first primary keys. Every inheriting project must still be checked.
+  const page = store.handle.prepare(`SELECT scope FROM phase_config WHERE scope > ?
+    UNION SELECT scope FROM phase_tier_config WHERE scope > ?
+    UNION SELECT scope FROM phase_tier_alternate WHERE scope > ? ORDER BY scope LIMIT 256`);
+  const projects: string[] = [];
+  let after = "";
+  for (;;) {
+    const rows = page.all(after, after, after);
+    if (rows.length === 0) return projects;
+    for (const row of rows) {
+      after = String(row["scope"]);
+      if (after !== INSTALLATION_SCOPE) projects.push(after);
+    }
+  }
 }
 
 export type ScopeCheck = { kind: "ok" } | { kind: "incomplete" | "invalid"; problem: string };
@@ -351,11 +280,14 @@ export function checkScope(store: Store, repo: string | null, options: { rules?:
   const standIn = (spec: { provider: string; model: string | null }) => isProviderId(spec.provider) ? { provider: spec.provider, model: spec.model ?? "not-chosen-yet" } : null;
   const configured = resolveRouteCandidates(store, repo, { plan: standIn(plan.spec), build: standIn(build.spec) });
   if (!configured.ok) return { kind: /has no exact model/.test(configured.problem) ? "incomplete" : "invalid", problem: configured.problem };
-  for (const route of routesOf(configured.candidates, rules)) {
+  const routes = routesOf(configured.candidates, rules);
+  const effective = effectiveRoutes(store, repo, { rules });
+  // With no routine builder, routing can promote a sized builder on a different provider from the stand-in.
+  if (build.spec.model === null && effective.ok) routes.push(...effective.routes);
+  for (const route of routes) {
     const problems = routeProblems(route.route);
     if (problems.length > 0) return { kind: "invalid", problem: `${route.label} tasks: ${problems[0]}` };
   }
-  const effective = effectiveRoutes(store, repo, { rules });
   if (!effective.ok) return { kind: /has no exact model/.test(effective.problem) ? "incomplete" : "invalid", problem: effective.problem };
   return { kind: "ok" };
 }
@@ -365,14 +297,14 @@ export function browserWords(problem: string): string {
   return said.length === 0 ? "This choice can't run." : `${said.charAt(0).toUpperCase()}${said.slice(1)}${/[.!?]$/.test(said) ? "" : "."}`;
 }
 
-const pairWords = (pair: Pair | null): string => pair === null ? "not set" : `${pair.provider} · ${pair.model ?? "its default model"}`;
+const pairWords = (pair: Pair | null): string => pair === null ? "not set" : `${pair.provider} · ${pair.model ?? "its default model"}${pair.effort == null ? "" : ` · ${pair.effort} effort`}`;
 const ACTION_OF = (slot: Slot): string => slot.tier === "routine" ? `agent for ${slot.phase} changed` : `${slot.tier} agent for ${slot.phase} changed`;
 
 /**
  * Apply one change in ONE transaction: re-prove the actor, check the target and that nothing moved since the person
  * looked, check every row, write every set and clear, check the resulting configuration (no scope it reaches, the
  * target or a project inheriting from it, may stop resolving), and ledger before → after for each row. Any refusal
- * rolls everything back: a preset that fails on its last row writes nothing.
+ * rolls everything back: a starter route that fails on its last row writes nothing.
  */
 export function applyModelChoices(store: Store, input: ApplyInput, authority: ModelAuthority, now: Date): ApplyResult {
   try {
@@ -396,7 +328,7 @@ export function applyModelChoices(store: Store, input: ApplyInput, authority: Mo
 }
 
 export function withRepairFollowing(store: Store, scope: string, change: readonly ModelChange[]): { change: ModelChange[]; followed: RepairFollow[] } {
-  const out = [...change];
+  const out = change.map(({ slot, to }) => ({ slot, to: requestedPair(rowAt(store, scope, slot), to) }));
   const followed: RepairFollow[] = [];
   const planned = (slot: Slot): Pair | null => {
     const idx = out.findIndex(one => slotKey(one.slot) === slotKey(slot));
@@ -534,10 +466,11 @@ function applyLocked(store: Store, input: ApplyInput, authority: ModelAuthority,
         const { slot, after } = row;
         if (slot.tier === "routine") {
           // setPhaseConfig keeps its own before → after entry.
-          if (after !== null) { store.setPhaseConfig(scope, slot.phase, after.provider, after.model, authority.actor, now); continue; }
+          if (after !== null) { store.setPhaseConfig(scope, slot.phase, after.provider, after.model, authority.actor, now, after.effort ?? null); continue; }
           store.clearPhaseConfig(scope, slot.phase);
         } else if (after !== null) {
-          store.setPhaseTierConfig(scope, slot.phase, slot.tier, after.provider, after.model, authority.actor, now);
+          store.setPhaseTierConfig(scope, slot.phase, slot.tier, after.provider, after.model, authority.actor, now, after.effort ?? null);
+          continue;
         } else {
           store.clearPhaseTierConfig(scope, slot.phase, slot.tier);
         }
@@ -603,11 +536,11 @@ function extraWrite(store: Store, scope: string, repo: string | null, op: ExtraW
 
 /** The agents a first choice can name ("Use this one", the lead chosen at a first start). */
 export type DefaultAgent = "claude" | "codex";
-/** Each agent's default preset: what a new installation runs on once that agent is chosen and nothing is set yet. */
-export const AGENT_PRESETS: Readonly<Record<DefaultAgent, { label: string; words: string; rows: Record<string, string | null> }>> = Object.freeze({
+/** The starter route for each agent on a new installation. */
+export const STARTER_ROUTES: Readonly<Record<DefaultAgent, { label: string; words: string; rows: Record<string, string | null> }>> = Object.freeze({
   claude: {
-    label: PRESETS[DEFAULT_PRESET].label,
-    words: PRESETS[DEFAULT_PRESET].words,
+    label: "Sized by job",
+    words: "Small tasks build on Haiku 5.5, routine tasks on Sonnet 5.6, large or risky tasks on Opus 5.6. Planning and review always use Opus 5.6.",
     rows: { plan: OPUS, "plan-strong": OPUS, "build-light": HAIKU, build: SONNET, "build-strong": OPUS, repair: null, "repair-strong": null, review: OPUS, "review-strong": OPUS },
   },
   codex: {
@@ -616,10 +549,10 @@ export const AGENT_PRESETS: Readonly<Record<DefaultAgent, { label: string; words
     rows: { plan: CODEX_FRONTIER, "plan-strong": CODEX_FRONTIER, "build-light": CODEX_SMALL, build: CODEX_WORKHORSE, "build-strong": CODEX_FRONTIER, repair: null, "repair-strong": null, review: CODEX_FRONTIER, "review-strong": CODEX_FRONTIER },
   },
 });
-/** An agent's default preset as a change: every slot, exact ids, repairs following each size's builder. */
-export function agentPresetChange(agent: DefaultAgent): ModelChange[] {
+/** Apply the starter route to every slot using exact ids. Repairs follow the builder for each size. */
+export function starterChange(agent: DefaultAgent): ModelChange[] {
   return ALL_SLOTS.map(slot => {
-    const model = AGENT_PRESETS[agent].rows[slotKey(slot)];
+    const model = STARTER_ROUTES[agent].rows[slotKey(slot)];
     return { slot, to: model === null || model === undefined ? null : { provider: agent, model } };
   });
 }
@@ -631,12 +564,12 @@ const ACP_FILL_AGENTS: ReadonlySet<string> = new Set<AcpFillAgent>(["grok", "cop
 export type AcpOfferedModels = (provider: AcpFillAgent) => readonly string[] | null;
 /**
  * A first-run agent's default routing as a change, and its words for the ledger; null when it can't be routed (an ACP
- * agent with no model offered at a passing check). Claude Code and Codex: their presets. Gemini CLI plans and builds on
+ * agent with no model offered at a passing check). Claude Code and Codex use their starter routes. Gemini CLI plans and builds on
  * Gemini 4 Neon (no review row: an unset reviewer follows the planner). An ACP agent builds only, on the first exact
  * model it offered when it passed its check; planning and review stay unset (an ACP agent builds and repairs only).
  */
 function fillChangeOf(agent: FillAgent, acpModels: AcpOfferedModels | undefined): { change: ModelChange[]; label: string } | null {
-  if (agent === "claude" || agent === "codex") return { change: agentPresetChange(agent), label: AGENT_PRESETS[agent].label };
+  if (agent === "claude" || agent === "codex") return { change: starterChange(agent), label: STARTER_ROUTES[agent].label };
   const rows: Partial<Record<string, { provider: string; model: string }>> = {};
   if (agent === "gemini") {
     for (const key of ["plan", "plan-strong", "build-light", "build", "build-strong"]) rows[key] = { provider: "gemini", model: GEMINI_NEON };
@@ -647,7 +580,7 @@ function fillChangeOf(agent: FillAgent, acpModels: AcpOfferedModels | undefined)
   }
   return { change: ALL_SLOTS.map(slot => ({ slot, to: rows[slotKey(slot)] ?? null })), label: agent === "gemini" ? "Gemini 4 Neon plans and builds" : "builds on the model it offered at its check" };
 }
-/** The chat provider a lead runs on, as the agent whose preset it brings; null for a direct API. */
+/** The agent whose starter route matches the lead's chat provider, or null for a direct API. */
 export function defaultAgentOf(provider: string): DefaultAgent | null {
   return provider === "claude-subscription" ? "claude" : provider === "codex-subscription" ? "codex" : null;
 }
@@ -666,7 +599,7 @@ export const FIRST_TASK_AGENT_FACT = "first-task-agent";
 export type DefaultRoutingResult = { filled: true; rows: number } | { filled: false; reason: "authority" | "already-set" | "invalid"; problem: string };
 
 /**
- * A new installation's first routing: the chosen agent's default preset, written only while NOTHING is set — no role
+ * Write the chosen agent's starter route only while nothing is set — no role
  * row, tier row or other-provider candidate at the installation or any project — so it never overwrites a choice.
  * Checked and written in one transaction (the caller's, when it has one: the lead's own write rides with it), each row
  * ledgered, the result checked like any apply; a refusal writes nothing.
@@ -697,20 +630,19 @@ export function fillDefaultRouting(store: Store, agent: FillAgent, actor: string
     if (fill === null) return refused("invalid", "This agent offered no model at a passing check here yet.");
     store.handle.exec("SAVEPOINT default_routing");
     try {
+      const origin = `${fill.label}, ${door.kind === "detected" ? "the default for the agent found signed in on this computer" : "the default for the agent chosen"}`;
       let rows = 0;
       for (const { slot, to } of fill.change) {
         if (to === null) continue;
-        if (slot.tier === "routine") store.setPhaseConfig(INSTALLATION_SCOPE, slot.phase, to.provider, to.model, actor, now);
-        else store.setPhaseTierConfig(INSTALLATION_SCOPE, slot.phase, slot.tier, to.provider, to.model, actor, now);
-        store.recordAction({ at: now.toISOString(), actor, repo: null, taskId: null, runId: null, action: ACTION_OF(slot), outcome: "changed", source: "policy",
-          detail: `not set → ${pairWords(to)} (${fill.label}, ${door.kind === "detected" ? "the default for the agent found signed in on this computer" : "the default for the agent chosen"})` });
+        if (slot.tier === "routine") store.setPhaseConfig(INSTALLATION_SCOPE, slot.phase, to.provider, to.model, actor, now, to.effort, origin);
+        else store.setPhaseTierConfig(INSTALLATION_SCOPE, slot.phase, slot.tier, to.provider, to.model, actor, now, to.effort, origin);
         rows++;
       }
       // Recorded once: which agent this install's first task went to, found by the sign-in check.
       if (door.kind === "detected") store.recordInstallationFact(FIRST_TASK_AGENT_FACT, agent, now);
       const checked = checkScope(store, null);
       // An ACP agent builds only, so its planner stays unchosen: incomplete (saved, like the editor saves it) is its
-      // expected result; every other preset must resolve whole. Invalid never saves.
+      // expected result; every other starter route must resolve whole. Invalid never saves.
       const acceptable = checked.kind === "ok" || (checked.kind === "incomplete" && ACP_FILL_AGENTS.has(agent));
       if (!acceptable) {
         store.handle.exec("ROLLBACK TO default_routing");
@@ -732,7 +664,7 @@ export function fillDefaultRouting(store: Store, agent: FillAgent, actor: string
 /**
  * An agent signed in after the first start (no agent then, `claude auth login` later): the background check that sees
  * it fills the default routing with exactly the first start's policy — the agent signed in with an account (Claude
- * Code first, else Codex), its default preset, the first-start door (local mode on, nothing set at the installation
+ * Code first, else Codex), its starter route, the first-start door (local mode on, nothing set at the installation
  * or any project, and models never chosen or cleared here — no models generation — all checked and written in one
  * transaction, each row ledgered), so a person's choice, clearing them included, is never overwritten or undone. It never touches the lead. Called only from the console's own sign-in check (serve.ts), never
  * from a page read.

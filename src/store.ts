@@ -57,7 +57,12 @@ import { LEAD_STOPPED_NOTICE, leadFailureText, leadTimeoutNotice } from "./lead-
 import { answeredMessagesInWork, readLeadWork } from "./lead-work-read.js";
 import { V231_LEDGER_RUN_INDEX_DDL, V190_DROPPED_INDEXES, V190_INDEXES, V190_STEPS } from "./query-index-schema.js";
 import { adoptLeadThreadSummary, leadThreadSummaryShapeProblem, V232_STEPS } from "./lead-thread-summary-schema.js";
+import { adoptLeadPages, leadPagesShapeProblem, V238_STEPS } from "./lead-pages-schema.js";
+import { adoptTurbo, turboShapeProblem, V237_STEPS } from "./turbo-schema.js";
+import { adoptPhaseEffort, phaseEffortShapeProblem, V236_STEPS } from "./phase-effort-schema.js";
+import type { EffortLevel } from "./contracts/provider.js";
 import { adoptLeadWork, leadWorkShapeProblem, V234_STEPS } from "./lead-work-schema.js";
+import { adoptGeminiMemorySessions, geminiMemorySessionsShapeProblem, V239_STEPS } from "./memory-session-schema.js";
 import { adoptWebLoginPasskeys, V233_STEPS, webLoginPasskeyShapeProblem } from "./web-login-passkey-schema.js";
 import { V177_SCHEMA, V177_OBJECTS, WORKSPACE_ID_PATTERN, RECOVERY_GENERATION_PATTERN, type WorkspaceIdentity } from "./workspace-identity-schema.js";
 import { adoptChatAttachments, adoptCompanionPushTokens, adoptPhoneVia, chatAttachmentShapeProblem, companionChatShapeProblem, companionPasskeyShapeProblem, companionPushTokensShapeProblem, companionShapeProblem, phoneViaShapeProblem, V191_STEPS, V192_STEPS, V194_STEPS } from "./companion/schema.js";
@@ -75,9 +80,10 @@ import { type ChatBinding, type ChatRoom } from "./chat-core.js";
 import { ChatMessages, TELEGRAM_HOLD_REASONS, TELEGRAM_SKIPPED_ELSEWHERE, TELEGRAM_SKIPPED_OTHER_CHAT, TELEGRAM_SKIPPED_QUIET, TELEGRAM_UNSETTLED } from "./chat-messages.js";
 import { checkProgressIdentity, isLifecycleNotification, isTelegramProgressNotification, LIFECYCLE_KEY_PREFIX, LIFECYCLE_KINDS, proposalTaskOf, readNotification, type LifecycleKind } from "./notification-rows.js";
 import { ServerTelemetry } from "./server-telemetry.js";
-import { instrumentDatabase, measureWriteWait, throughRequestReads } from "./sqlite-telemetry.js";
-import { registerNodeWalCheckpointer, tuneConnection } from "./db-tuning.js";
-import { trackWorkspaceWrites } from "./workspace-revision.js";
+import { instrumentDatabase, measureWriteWait, recordWalCommit, throughRequestReads } from "./sqlite-telemetry.js";
+import { isDatabaseBusy, registerNodeWalCheckpointer, tuneConnection } from "./db-tuning.js";
+export { isDatabaseBusy };
+import { WORKSPACE_BUMP, trackWorkspaceWrites } from "./workspace-revision.js";
 import type { DecisionOption } from "./contracts/decision.js";
 import { parseStoreColumn, readStoreColumn, readStoreStringifiedList, readStoreTextList, type StoreColumn, type SavedToolAction, type SavedToolRule } from "./contracts/store-json.js";
 import { assessmentFromSavedEvidence, verificationEvidence } from "./verification-evidence.js";
@@ -122,9 +128,12 @@ import { admitTrialRun, bumpModelsGeneration, forgetProjectRoutes, liveEarnedRul
  * nobody has designed yet is a column that will be wrong when they do.
  */
 
-import { AsyncResource } from "node:async_hooks";
+import { WalCheckpointer, type WalCheckpointOptions } from "./wal-checkpointer.js";
+export * from "./wal-checkpointer.js";
+import { RequestWriter, insertAction, MERGE_FIRING_ADMITTED, TOKEN_DUE } from "./request-writer.js";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, statSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, statSync, unlinkSync } from "node:fs";
 import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
@@ -139,7 +148,7 @@ import { hasDisguisedText, hasForbiddenControls, validateNote } from "./decision
 import { ACTIVITY_ONLY_KINDS } from "./needs-you.js";
 import { parseReviewContext, reviewContextCustodyProblem } from "./review-context.js";
 import { foldReview, manualReviewOnly, type CriterionMatrixRow, type CriterionJudgement, type CriterionJudgementWord } from "./proof.js";
-import { hashPassword, liveReleaseOf } from "./scope.js";
+import { checksOnlyRelease, hashPassword, liveReleaseOf } from "./scope.js";
 import { declareNewInstallSolo } from "./install-mode.js";
 import { currentLocalOwner, LOCAL_MODE_CONFINES, LOCAL_OWNER_LAPSED, localModeOn, localOwnerInFlight, localOwnerStandsNow, type Authority, type LocalMode } from "./local-owner.js";
 import { nightlyDebtHold } from "./nightly-github.js";
@@ -322,7 +331,8 @@ export type CheckProgress = CheckProgressSnapshot & { run: number; updatedAt: st
 const REGISTERED_AT_FILING = "again, as it was filed";
 /** A ledger entry with its seal (v103); null until the next pass seals it. */
 export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: string } | null };
-export const SCHEMA_VERSION = 234;
+export const SCHEMA_VERSION = 239;
+
 export const V230_STEPS = Object.freeze(["agent-now"] as const);
 export const V231_STEPS = Object.freeze(["ledger-run-index"] as const);
 
@@ -349,10 +359,10 @@ export const MIN_COMPAT_SCHEMA_VERSION = 190;
 const LIMIT_SAMPLE_SAME_MS = 5 * 60_000;
 const LIMIT_SAMPLE_KEEP_MS = 90 * 86_400_000;
 const LEDGER_WALK_MS = 10 * 60_000;
-export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234]);
-/** v201, v202, v204, v207, v208, v211 and v222 are claimed by other open branches (scripts/schema-claims.mjs); this build has no step for them. */
-export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS, V212_STEPS, V213_STEPS, V214_STEPS, V215_STEPS, V216_STEPS, V217_STEPS, V218_STEPS, V219_STEPS, V220_STEPS, V221_STEPS, V223_STEPS, V224_STEPS, V225_STEPS, V226_STEPS, V227_STEPS, V228_STEPS, V229_STEPS, V232_STEPS, V233_STEPS, V234_STEPS };
-export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number] | (typeof V212_STEPS)[number] | (typeof V213_STEPS)[number] | (typeof V214_STEPS)[number] | (typeof V215_STEPS)[number] | (typeof V216_STEPS)[number] | (typeof V217_STEPS)[number] | (typeof V218_STEPS)[number] | (typeof V219_STEPS)[number] | (typeof V220_STEPS)[number] | (typeof V221_STEPS)[number] | (typeof V223_STEPS)[number] | (typeof V224_STEPS)[number] | (typeof V225_STEPS)[number] | (typeof V226_STEPS)[number] | (typeof V227_STEPS)[number] | (typeof V228_STEPS)[number] | (typeof V229_STEPS)[number] | (typeof V230_STEPS)[number] | (typeof V231_STEPS)[number] | (typeof V232_STEPS)[number] | (typeof V233_STEPS)[number] | (typeof V234_STEPS)[number];
+export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239]);
+/** v201, v202, v204, v207, v208, v211, v222 and v235 are claimed by other open branches (scripts/schema-claims.mjs); this build has no step for them. */
+export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS, V212_STEPS, V213_STEPS, V214_STEPS, V215_STEPS, V216_STEPS, V217_STEPS, V218_STEPS, V219_STEPS, V220_STEPS, V221_STEPS, V223_STEPS, V224_STEPS, V225_STEPS, V226_STEPS, V227_STEPS, V228_STEPS, V229_STEPS, V232_STEPS, V233_STEPS, V234_STEPS, V236_STEPS, V237_STEPS, V238_STEPS, V239_STEPS };
+export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number] | (typeof V212_STEPS)[number] | (typeof V213_STEPS)[number] | (typeof V214_STEPS)[number] | (typeof V215_STEPS)[number] | (typeof V216_STEPS)[number] | (typeof V217_STEPS)[number] | (typeof V218_STEPS)[number] | (typeof V219_STEPS)[number] | (typeof V220_STEPS)[number] | (typeof V221_STEPS)[number] | (typeof V223_STEPS)[number] | (typeof V224_STEPS)[number] | (typeof V225_STEPS)[number] | (typeof V226_STEPS)[number] | (typeof V227_STEPS)[number] | (typeof V228_STEPS)[number] | (typeof V229_STEPS)[number] | (typeof V230_STEPS)[number] | (typeof V231_STEPS)[number] | (typeof V232_STEPS)[number] | (typeof V233_STEPS)[number] | (typeof V234_STEPS)[number] | (typeof V236_STEPS)[number] | (typeof V237_STEPS)[number] | (typeof V238_STEPS)[number] | (typeof V239_STEPS)[number];
 
 /** The tables learning-loops architecture pins (test/attacks/learning-loops-architecture.test.ts) and project delete clears. */
 export const V149_TABLES = Object.freeze(["check_result", "check_fact", "local_observation", "ci_flaky_observation", "ci_pairing_rejected", "learning_watch",
@@ -589,7 +599,9 @@ export type LeadThread = { id: number; approver: string; ceilingDigest: string; 
 /** A thread as the chat list shows it: its scope and its latest message. */
 export type LeadThreadSummary = LeadThread & { lastMessageAt: string | null; lastMessage: string | null; messages: number };
 
-export type LeadMessage = { id: number; thread: number; turn: number | null; role: "operator" | "assistant"; text: string; activity: string | null; createdAt: string;
+export type LeadMessage = {
+  pageRefs?: import("./contracts/engine-api.js").LeadPageRef[];
+  id: number; thread: number; turn: number | null; role: "operator" | "assistant"; text: string; activity: string | null; createdAt: string;
   /** v128: still waiting for its turn (a queued message); absent when admitted or never queued. */
   pending?: true;
   /** v234: the work behind this answer (lead-work.ts), as saved; absent on older messages. */
@@ -627,6 +639,7 @@ export type CoordinatorProposal = {
 };
 export type LeadProposalState = "drafting" | "pending" | "confirming" | "confirmed" | "refused" | "dismissed" | "expired";
 export type LeadProposal = {
+  taskHeadline?: string;
   id: number; thread: number; turn: number; kind: LeadProposalKind; payload: Record<string, unknown>; ceilingDigest: string; state: LeadProposalState; createdAt: string;
   resolvedAt: string | null; resolvedBy: string | null; outcome: Record<string, unknown> | null;
 };
@@ -1512,82 +1525,6 @@ export function databasePath(env: Record<string, string | undefined>, home: stri
   return namedPath(configBase(env, home), ["orders.db"]);
 }
 
-export type WalCheckpointInfo = {
-  reason: "quiet" | "frame-cap" | "age-cap" | "pressure-restart" | "pressure-truncate" | "backpressure-probe" | "close";
-  mode: "PASSIVE" | "RESTART" | "TRUNCATE";
-  busy: number;
-  log: number;
-  checkpointed: number;
-};
-
-export type WalCheckpointPressureInfo = {
-  walBytes: number;
-  log: number;
-  checkpointed: number;
-  uncheckpointed: number;
-  attempts: number;
-  cause: "uncheckpointed" | "unrecycled";
-  action: "restart" | "truncate" | "backpressure";
-};
-
-/** Raised when sustained reader pressure prevents WAL recycling past `maxWalFrames` even after bounded escalation.
- * Carries SQLite's `SQLITE_BUSY` primary code (`errcode = 5`) so existing `isDatabaseBusy` retry/skip paths handle it. */
-export class WalBackpressureError extends Error {
-  readonly code = "ERR_SQLITE_WAL_BACKPRESSURE";
-  readonly errcode = 5;
-  readonly walFrames: number;
-  readonly walBytes: number;
-  constructor(walFrames: number, walBytes: number) {
-    super(`SQLite WAL failed to recycle (${walFrames} frames, ${walBytes} bytes) under sustained reader pressure; write deferred`);
-    this.name = "WalBackpressureError";
-    this.walFrames = walFrames;
-    this.walBytes = walBytes;
-  }
-}
-
-export type WalCheckpointOptions = {
-  /** When true, Node's batched checkpointer stays off (for example when `toolroll-engine` owns WAL checkpointing)
-   * while still setting `PRAGMA wal_autocheckpoint = 0` so SQLite does not checkpoint behind the external owner. */
-  disabled?: boolean;
-  /** Quiet window after the last committed write before running PRAGMA wal_checkpoint(PASSIVE). Default: 2,000 ms. */
-  quietMs?: number;
-  /** Hard cap on actual committed WAL frames before a synchronous PASSIVE checkpoint. Default: 1,000. */
-  maxFrames?: number;
-  /** Hard cap on time since the first uncheckpointed write before a synchronous PASSIVE checkpoint. Default: 5,000 ms. */
-  maxAgeMs?: number;
-  /** Live WAL frame threshold (uncheckpointed gap or total unrecycled cycle frames) that triggers off-path pressure
-   * escalation (`RESTART`, then `TRUNCATE`). Default: `maxFrames * 4` (4,000 frames ≈ 16 MiB at default maxFrames). */
-  pressureFrames?: number;
-  /** Hard unrecycled WAL frame ceiling where repeated failed escalation engages bounded write backpressure
-   * (`WalBackpressureError`, `errcode = 5`). Default: `max(pressureFrames * 2, maxFrames * 8)` (8,000 frames ≈ 32 MiB). */
-  maxWalFrames?: number;
-  /** Upper bound (ms) on SQLite `busy_timeout` during off-path pressure escalation; always clamped to the connection's
-   * existing `busy_timeout` (never raised) and restored in `finally`. Default: 100 ms. */
-  pressureRestartBusyMs?: number;
-  /** Minimum cooldown (ms) between off-path pressure escalation attempts. Default: 5,000 ms. */
-  pressureCooldownMs?: number;
-  /** Number of failed escalation attempts before bounded backpressure engages at `maxWalFrames`. Default: 2. */
-  backpressureAfterAttempts?: number;
-  /** Monotonic millisecond clock (test seam). */
-  clock?: () => number;
-  /** Observer invoked after each checkpoint attempt (test seam). */
-  onCheckpoint?: (info: WalCheckpointInfo) => void;
-  /** Observer invoked when WAL pressure or bounded backpressure triggers. */
-  onPressure?: (info: WalCheckpointPressureInfo) => void;
-};
-
-/** Batched WAL checkpoint defaults for writable file-backed Store connections: avoid synchronous per-commit
- * autocheckpoint stalls during streaming writes while keeping actual WAL frames strictly bounded even if timers never fire. */
-export const WAL_CHECKPOINT_QUIET_MS = 2_000;
-export const WAL_CHECKPOINT_MAX_FRAMES = 1_000;
-export const WAL_CHECKPOINT_MAX_AGE_MS = 5_000;
-export const WAL_CHECKPOINT_PRESSURE_MULTIPLIER = 4;
-const WAL_CHECKPOINT_BACKPRESSURE_MULTIPLIER = 8;
-export const WAL_CHECKPOINT_PRESSURE_RESTART_BUSY_MS = 100;
-export const WAL_CHECKPOINT_PRESSURE_COOLDOWN_MS = 5_000;
-const WAL_CHECKPOINT_BACKPRESSURE_ATTEMPTS = 2;
-const WAL_CHECKPOINT_PRESSURE_BYTES_CAP = 32 * 1024 * 1024;
-
 export type OpenOptions = {
   /** Substituted in tests; production opens node:sqlite itself. */
   connect?: (file: string) => Database;
@@ -1607,6 +1544,19 @@ export const CONCURRENT_WRITER_WAIT_MS = 15_000;
 export const BRIEF_WRITER_WAIT_MS = 500;
 /** Each connection's wait while briefly() runs on it (read by Store.transact); absent: the connection's own wait. */
 const briefBudgets = new WeakMap<object, number>();
+
+// Carry only the identity of the background job's connection across awaits. Each synchronous write
+// borrows the short wait separately, so requests sharing the connection keep their normal budget.
+const backgroundWriter = new AsyncLocalStorage<Database>();
+const BACKGROUND_WRITE_MS = 25;
+export function backgroundWrites<T>(store: Store, body: () => T): T {
+  return backgroundWriter.run(store.raw(), body);
+}
+/** Work a background job starts that must be saved, such as a paid answer: it keeps the normal wait. */
+export function lastingWrites<T>(body: () => T): T {
+  return backgroundWriter.exit(body);
+}
+
 /** A connection's own wait at the lock when not CONCURRENT_WRITER_WAIT_MS (shortWriterWait). */
 const ownWaits = new WeakMap<object, number>();
 const ownWait = (db: object): number => ownWaits.get(db) ?? CONCURRENT_WRITER_WAIT_MS;
@@ -1635,10 +1585,6 @@ function waitForConcurrentWriter(db: Database, waitMs: number = CONCURRENT_WRITE
  * SQLite's busy handler before the clock is consulted — nominal ms, so
  * brief contention still queues inside SQLite without a round trip. */
 const WRITE_WAIT_SLICE_MS = 100;
-
-/** SQLITE_BUSY in its primary or any extended form (node:sqlite reports
- * the extended code as `errcode`; the low byte is the primary code). */
-export function isDatabaseBusy(error: unknown): boolean { const code = (error as { errcode?: unknown } | null)?.errcode; return typeof code === "number" && (code & 0xff) === 5; }
 
 /**
  * BEGIN IMMEDIATE with its wait charged by the monotonic clock, not by
@@ -1768,7 +1714,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   const proposalDdl = dbOne(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name='lead_proposal'")?.["sql"];
   if (typeof proposalDdl !== "string" || canonicalDdl(proposalDdl) !== canonicalDdl(LEAD_PROPOSAL_DDL("lead_proposal"))) throw new Error(`${file}: shared action history has an unknown shape; refusing to recreate it`);
   if (read === SCHEMA_VERSION) {
-    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db) ?? leadStepShapeProblem(db) ?? reviewLoopV1ShapeProblem(db) ?? roadmapShapeProblem(db) ?? storagePolicyShapeProblem(db) ?? passkeyUpdateVerbShapeProblem(db) ?? passkeyFlowVerbShapeProblem(db) ?? waitUntilLandedShapeProblem(db) ?? dispatchSkipShapeProblem(db) ?? projectReviewCheckShapeProblem(db) ?? grokCredentialShapeProblem(db) ?? moveToRoadmapShapeProblem(db) ?? planCommitteeShapeProblem(db) ?? libraryShapeProblem(db) ?? appearanceShapeProblem(db) ?? computerUseShapeProblem(db) ?? chatTimelineShapeProblem(db) ?? listPreferenceShapeProblem(db) ?? terminalShapeProblem(db) ?? agentNowShapeProblem(db) ?? ledgerRunIndexProblem(db) ?? leadThreadSummaryShapeProblem(db) ?? webLoginPasskeyShapeProblem(db) ?? leadWorkShapeProblem(db);
+    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db) ?? leadStepShapeProblem(db) ?? reviewLoopV1ShapeProblem(db) ?? roadmapShapeProblem(db) ?? storagePolicyShapeProblem(db) ?? passkeyUpdateVerbShapeProblem(db) ?? passkeyFlowVerbShapeProblem(db) ?? waitUntilLandedShapeProblem(db) ?? dispatchSkipShapeProblem(db) ?? projectReviewCheckShapeProblem(db) ?? grokCredentialShapeProblem(db) ?? moveToRoadmapShapeProblem(db) ?? planCommitteeShapeProblem(db) ?? libraryShapeProblem(db) ?? appearanceShapeProblem(db) ?? computerUseShapeProblem(db) ?? chatTimelineShapeProblem(db) ?? listPreferenceShapeProblem(db) ?? terminalShapeProblem(db) ?? agentNowShapeProblem(db) ?? ledgerRunIndexProblem(db) ?? leadThreadSummaryShapeProblem(db) ?? webLoginPasskeyShapeProblem(db) ?? leadWorkShapeProblem(db) ?? phaseEffortShapeProblem(db) ?? turboShapeProblem(db) ?? leadPagesShapeProblem(db) ?? geminiMemorySessionsShapeProblem(db);
     if (missing !== null) throw new Error(`${file}: refusing to open — ${missing}, though the schema says v${SCHEMA_VERSION}`);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     removeImportedPiSidecar(db, file);
@@ -1842,6 +1788,10 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   runStep("lead-thread-summary", adoptLeadThreadSummary, leadThreadSummaryShapeProblem);
   runStep("web-login-passkeys", adoptWebLoginPasskeys, webLoginPasskeyShapeProblem);
   runStep("lead-work", adoptLeadWork, leadWorkShapeProblem);
+  runStep("phase-effort", adoptPhaseEffort, phaseEffortShapeProblem);
+  runStep("turbo", adoptTurbo, turboShapeProblem);
+  runStep("lead-pages", adoptLeadPages, leadPagesShapeProblem);
+  runStep("gemini-memory-sessions", adoptGeminiMemorySessions, geminiMemorySessionsShapeProblem, true);
   reclaimDatabase(db, "migration");
   const expectedMarker = read < 0 ? read : -read;
   if (Number(dbRun(db, "UPDATE schema_version SET version = ? WHERE version = ?", SCHEMA_VERSION, expectedMarker).changes) !== 1) {
@@ -2207,660 +2157,9 @@ function walLeadingStatement(sql: string): string {
   return text;
 }
 
-function isWalWriteStatement(sql: string): boolean {
+export function isWalWriteStatement(sql: string): boolean {
   const body = walLeadingStatement(sql);
   return WAL_WRITE_VERB.test(body) && !WAL_TEMP_ONLY_VERB.test(body);
-}
-
-const WAL_HEADER_MAGIC_LE = 0x377f0682;
-const WAL_HEADER_MAGIC_BE = 0x377f0683;
-
-function walSaltsEqual(a: readonly [number, number] | null, b: readonly [number, number] | null): boolean {
-  return a !== null && b !== null && a[0] === b[0] && a[1] === b[1];
-}
-
-/**
- * Batched WAL checkpointer for one writable file-backed Store connection.
- *
- * SQLite's default synchronous `wal_autocheckpoint` (1,000 pages) runs a full checkpoint inside whichever COMMIT
- * crosses page 1,000 — stalling streaming writes on the Node event loop. Store disables `wal_autocheckpoint` on
- * writable WAL connections and delegates checkpointing here (unless an external owner such as `toolroll-engine` owns
- * checkpointing, in which case this checkpointer stays completely off):
- * - While writes are active, a quiet-window timer (~2 s) debounces `PRAGMA wal_checkpoint(PASSIVE)` until streaming pauses.
- * - Hard cap 1 (frames): checks ACTUAL live WAL frames by reading only `-wal`'s 32-byte header `(salt1, salt2)` and
- *   the 24-byte frame header at the target frame index (SQLite never holds POSIX `fcntl` locks on `-wal`, only on the
- *   main database and `-shm`). Committed progress tracks SQLite's reported `(log, checkpointed)` exclusively, while
- *   stale rolled-back spilled frames are suppressed separately by their exact 24-byte header snapshot so rolled-back
- *   spills never inflate committed frame accounting or suppress genuine thresholds.
- * - Cycle identity (salts) is captured before AND after every checkpoint: if another writer resets the WAL in between,
- *   the stale watermark is dropped immediately so the new cycle starts cleanly from frame 0.
- * - Hard cap 2 (age): sustained streaming writes that keep resetting the quiet timer still checkpoint at 5 s.
- * - Bounded pressure response & recycle detection: detects BOTH uncheckpointed gaps AND failure to recycle the WAL
- *   (total live frames / WAL size across checkpoints in an unrecycled cycle, e.g. under alternating overlapping
- *   readers). Blocking escalation (`RESTART`, then `TRUNCATE`) runs off latency-sensitive request/commit execution
- *   with `busy_timeout` clamped to `min(existingTimeout, pressureRestartBusyMs)` (never raised) and restored in
- *   `finally`. If repeated escalation still fails and live frames reach `maxWalFrames`, bounded write backpressure
- *   (`WalBackpressureError`, `errcode = 5`) defers further writes after a zero-wait recovery probe until readers drain.
- * - `close()` cancels any pending timers and runs a final `PRAGMA wal_checkpoint(PASSIVE)` if writes occurred.
- * - Runs on the raw underlying Database (below `instrumentDatabase` and `trackWorkspaceWrites`) and inside an
- *   `AsyncResource` captured at Store creation, so background checkpoints never invalidate `work-reads.ts` caches or
- *   leak into request SQL tallies.
- */
-/** SQLite's wal_checkpoint answers log = checkpointed = -1 when it couldn't run (another connection holds the lock). */
-function walCountsUnknown(res: { log: number; checkpointed: number }): boolean {
-  return !Number.isFinite(res.log) || !Number.isFinite(res.checkpointed) || res.log < 0 || res.checkpointed < 0;
-}
-
-class WalCheckpointer {
-  private readonly db: Database;
-  private readonly native: Database & { isTransaction?: unknown; isOpen?: unknown };
-  private readonly walPath: string;
-  private readonly frameBytes: number;
-  private readonly quietMs: number;
-  private readonly maxFrames: number;
-  private readonly maxAgeMs: number;
-  private readonly pressureFrames: number;
-  private readonly pressureBytes: number;
-  private readonly maxWalFrames: number;
-  private readonly pressureRestartBusyMs: number;
-  private readonly pressureCooldownMs: number;
-  private readonly backpressureAfterAttempts: number;
-  private readonly clock: () => number;
-  private readonly onCheckpoint?: WalCheckpointOptions["onCheckpoint"];
-  private readonly onPressure?: WalCheckpointOptions["onPressure"];
-  private readonly asyncScope = new AsyncResource("store-wal-checkpoint");
-  private readonly hdrBuf = Buffer.allocUnsafe(32);
-  private readonly frameHdrBuf = Buffer.allocUnsafe(24);
-  private checkpointStmt: Statement | null = null;
-  private restartStmt: Statement | null = null;
-  private truncateStmt: Statement | null = null;
-  private timer: ReturnType<typeof setTimeout> | null = null;
-  private pressureTimer: ReturnType<typeof setTimeout> | null = null;
-  private dirty = false;
-  private firstDirtyAt: number | null = null;
-  private lastCheckpointSalt: readonly [number, number] | null = null;
-  private checkpointedFrames = 0;
-  private lastCommittedLog = 0;
-  private suppressedProbe: { targetFrame: number; salt: readonly [number, number]; header24: Buffer } | null = null;
-  private unrecycledCheckpoints = 0;
-  private restartedPendingWrap = false;
-  private lastPressureAt: number | null = null;
-  private pressureAttempts = 0;
-  private backpressureActive = false;
-  private disabled = false;
-  private closed = false;
-
-  constructor(db: Database, dbFile: string, pageSize: number, options: WalCheckpointOptions = {}) {
-    this.db = db;
-    this.native = db as Database & { isTransaction?: unknown; isOpen?: unknown };
-    this.walPath = `${dbFile}-wal`;
-    this.frameBytes = Math.max(512, pageSize) + 24;
-    this.quietMs = Math.max(1, options.quietMs ?? WAL_CHECKPOINT_QUIET_MS);
-    this.maxFrames = Math.max(1, Math.floor(options.maxFrames ?? WAL_CHECKPOINT_MAX_FRAMES));
-    this.maxAgeMs = Math.max(1, options.maxAgeMs ?? WAL_CHECKPOINT_MAX_AGE_MS);
-    this.pressureFrames = Math.max(
-      this.maxFrames,
-      Math.floor(options.pressureFrames ?? this.maxFrames * WAL_CHECKPOINT_PRESSURE_MULTIPLIER),
-    );
-    this.pressureBytes = Math.min(this.pressureFrames * this.frameBytes, WAL_CHECKPOINT_PRESSURE_BYTES_CAP);
-    this.maxWalFrames = Math.max(
-      this.pressureFrames,
-      Math.floor(options.maxWalFrames ?? Math.max(this.pressureFrames * 2, this.maxFrames * WAL_CHECKPOINT_BACKPRESSURE_MULTIPLIER)),
-    );
-    this.pressureRestartBusyMs = Math.max(0, Math.floor(options.pressureRestartBusyMs ?? WAL_CHECKPOINT_PRESSURE_RESTART_BUSY_MS));
-    this.pressureCooldownMs = Math.max(0, options.pressureCooldownMs ?? WAL_CHECKPOINT_PRESSURE_COOLDOWN_MS);
-    this.backpressureAfterAttempts = Math.max(1, Math.floor(options.backpressureAfterAttempts ?? WAL_CHECKPOINT_BACKPRESSURE_ATTEMPTS));
-    this.clock = options.clock ?? (() => performance.now());
-    this.onCheckpoint = options.onCheckpoint;
-    this.onPressure = options.onPressure;
-    this.disabled = options.disabled === true;
-  }
-
-  markInitialDirty(): void {
-    if (this.disabled || this.closed) return;
-    this.dirty = true;
-    this.firstDirtyAt = this.clock();
-    this.armQuietTimer();
-  }
-
-  isEnabled(): boolean {
-    return !this.disabled && !this.closed;
-  }
-
-  setDisabled(disabled: boolean): void {
-    this.disabled = disabled;
-    if (disabled) {
-      if (this.timer !== null) { clearTimeout(this.timer); this.timer = null; }
-      this.dirty = false;
-      this.firstDirtyAt = null;
-    }
-    this.resetCycleTracking();
-  }
-
-  private walBytes(): number {
-    try { return statSync(this.walPath).size; } catch { return 0; }
-  }
-
-  private resetCycleTracking(): void {
-    this.lastCheckpointSalt = null;
-    this.checkpointedFrames = 0;
-    this.lastCommittedLog = 0;
-    this.suppressedProbe = null;
-    this.unrecycledCheckpoints = 0;
-    this.restartedPendingWrap = false;
-    this.lastPressureAt = null;
-    this.pressureAttempts = 0;
-    this.backpressureActive = false;
-    if (this.pressureTimer !== null) { clearTimeout(this.pressureTimer); this.pressureTimer = null; }
-  }
-
-  private clearStatements(): void {
-    this.checkpointStmt = null;
-    this.restartStmt = null;
-    this.truncateStmt = null;
-  }
-
-  /** Read `(salt1, salt2)` from `-wal`'s 32-byte header. Never opens `-shm` (POSIX fcntl lock safety). */
-  private readWalSalt(): readonly [number, number] | null {
-    let fd: number;
-    try { fd = openSync(this.walPath, "r"); } catch { return null; }
-    try {
-      if (readSync(fd, this.hdrBuf, 0, 32, 0) < 32) return null;
-      const magic = this.hdrBuf.readUInt32BE(0);
-      if (magic !== WAL_HEADER_MAGIC_LE && magic !== WAL_HEADER_MAGIC_BE) return null;
-      return [this.hdrBuf.readUInt32BE(16), this.hdrBuf.readUInt32BE(20)];
-    } catch {
-      return null;
-    } finally {
-      try { closeSync(fd); } catch { /* closing */ }
-    }
-  }
-
-  /**
-   * Check whether actual live frames in the current WAL cycle have reached the next frame cap (or pressure threshold).
-   * Fast-exits with a single `statSync` whenever `-wal` is physically smaller than `maxFrames`. On larger or
-   * preallocated/reused WAL files, reads the 32-byte WAL header plus the 24-byte frame header at `targetFrame - 1`
-   * to verify its `(salt1, salt2)` belongs to the current WAL cycle and does not match an already-identified stale
-   * rolled-back frame header.
-   */
-  private probeFrameCap(now: number): { hit: boolean; targetFrame: number; header24: Buffer | null } {
-    const statBytes = this.walBytes();
-    if (statBytes < 32) {
-      this.resetCycleTracking();
-      return { hit: false, targetFrame: this.maxFrames, header24: null };
-    }
-    if (statBytes < 32 + this.maxFrames * this.frameBytes && !this.backpressureActive) {
-      return { hit: false, targetFrame: this.maxFrames, header24: null };
-    }
-    let fd: number;
-    try { fd = openSync(this.walPath, "r"); } catch { return { hit: false, targetFrame: this.maxFrames, header24: null }; }
-    try {
-      const size = fstatSync(fd).size;
-      if (size < 32) {
-        this.resetCycleTracking();
-        return { hit: false, targetFrame: this.maxFrames, header24: null };
-      }
-      if (readSync(fd, this.hdrBuf, 0, 32, 0) < 32) return { hit: false, targetFrame: this.maxFrames, header24: null };
-      const magic = this.hdrBuf.readUInt32BE(0);
-      if (magic !== WAL_HEADER_MAGIC_LE && magic !== WAL_HEADER_MAGIC_BE) return { hit: false, targetFrame: this.maxFrames, header24: null };
-      const hdrPageSize = this.hdrBuf.readUInt32BE(8);
-      const fBytes = (hdrPageSize >= 512 && hdrPageSize <= 65536 ? hdrPageSize : this.frameBytes - 24) + 24;
-      const salt1 = this.hdrBuf.readUInt32BE(16);
-      const salt2 = this.hdrBuf.readUInt32BE(20);
-      const salt: readonly [number, number] = [salt1, salt2];
-      if (this.lastCheckpointSalt !== null && !walSaltsEqual(this.lastCheckpointSalt, salt)) {
-        // SQLite reset the WAL to frame 1 with fresh salts: clear previous cycle's watermark immediately.
-        this.resetCycleTracking();
-      }
-      const base = Math.max(this.checkpointedFrames, this.lastCommittedLog);
-      let targetFrame = base + this.maxFrames;
-      const canEscalate = this.lastPressureAt === null || now - this.lastPressureAt >= this.pressureCooldownMs;
-      if (canEscalate && !this.restartedPendingWrap) {
-        if (this.lastCommittedLog > this.checkpointedFrames) {
-          const gapTarget = Math.max(this.lastCommittedLog + 1, this.checkpointedFrames + this.pressureFrames);
-          if (gapTarget < targetFrame) targetFrame = gapTarget;
-        }
-        if (this.lastCommittedLog > 0 && this.lastCommittedLog < this.pressureFrames) {
-          if (this.pressureFrames < targetFrame) targetFrame = this.pressureFrames;
-        }
-      }
-      // False-positive retry suppression stays separate from committed frame accounting: if an earlier probe hit a
-      // rolled-back frame at `suppressedProbe.targetFrame` (above SQLite's committed log), keep watching THAT frame
-      // until genuine commits overwrite its 24-byte header (changing its cumulative checksum).
-      if (
-        this.suppressedProbe !== null
-        && walSaltsEqual(this.suppressedProbe.salt, salt)
-        && this.suppressedProbe.targetFrame > base
-        && this.suppressedProbe.targetFrame < targetFrame
-      ) {
-        targetFrame = this.suppressedProbe.targetFrame;
-      }
-      if (size < 32 + targetFrame * fBytes) return { hit: false, targetFrame, header24: null };
-      const frameOffset = 32 + (targetFrame - 1) * fBytes;
-      if (readSync(fd, this.frameHdrBuf, 0, 24, frameOffset) < 24) return { hit: false, targetFrame, header24: null };
-      const saltMatches = this.frameHdrBuf.readUInt32BE(8) === salt1 && this.frameHdrBuf.readUInt32BE(12) === salt2;
-      if (!saltMatches) return { hit: false, targetFrame, header24: null };
-      if (
-        this.suppressedProbe !== null
-        && this.suppressedProbe.targetFrame === targetFrame
-        && walSaltsEqual(this.suppressedProbe.salt, salt)
-        && this.frameHdrBuf.equals(this.suppressedProbe.header24)
-      ) {
-        return { hit: false, targetFrame, header24: null };
-      }
-      return { hit: true, targetFrame, header24: Buffer.from(this.frameHdrBuf) };
-    } catch {
-      return { hit: false, targetFrame: this.maxFrames, header24: null };
-    } finally {
-      try { closeSync(fd); } catch { /* closing */ }
-    }
-  }
-
-  private handleClosed(): boolean {
-    if (this.native.isOpen !== false) return false;
-    this.closed = true;
-    this.dirty = false;
-    this.clearStatements();
-    if (this.timer !== null) { clearTimeout(this.timer); this.timer = null; }
-    if (this.pressureTimer !== null) { clearTimeout(this.pressureTimer); this.pressureTimer = null; }
-    return true;
-  }
-
-  /**
-   * Bounded write backpressure gate: only active after repeated escalation failed (or a non-yielding write burst
-   * blew past `maxWalFrames` while a reader blocked zero-wait truncation). Always runs a fast salt check and a
-   * zero-wait (`busy_timeout = 0`) TRUNCATE probe first so writes unblock immediately once readers drain.
-   */
-  assertWriteAllowed(): void {
-    if (this.disabled || this.closed || !this.backpressureActive) return;
-    if (this.handleClosed()) return;
-    const saltBefore = this.readWalSalt();
-    if (saltBefore === null || (this.lastCheckpointSalt !== null && !walSaltsEqual(this.lastCheckpointSalt, saltBefore))) {
-      this.resetCycleTracking();
-      return;
-    }
-    if (this.native.isTransaction !== true && this.tryZeroWaitTruncate(saltBefore)) {
-      return;
-    }
-    throw new WalBackpressureError(this.lastCommittedLog, this.walBytes());
-  }
-
-  onCommit(): void {
-    if (this.disabled || this.closed || this.handleClosed()) return;
-    const now = this.clock();
-    if (!this.dirty) {
-      this.dirty = true;
-      this.firstDirtyAt = now;
-    }
-
-    // Hard cap 1 (actual WAL frames): triggers right after the commit that fills frame `targetFrame` in the current
-    // WAL cycle, whether the WAL is growing fresh or reusing a preallocated file.
-    const probe = this.probeFrameCap(now);
-    if (probe.hit) {
-      this.checkpointNow("frame-cap", probe.targetFrame, probe.header24);
-      return;
-    }
-
-    // Hard cap 2 (age): sustained streaming writes that keep resetting the quiet timer still checkpoint at maxAgeMs.
-    if (this.firstDirtyAt !== null && now - this.firstDirtyAt >= this.maxAgeMs) {
-      this.checkpointNow("age-cap");
-      return;
-    }
-
-    this.armQuietTimer();
-  }
-
-  private armQuietTimer(): void {
-    if (this.disabled || this.closed || this.handleClosed()) return;
-    if (this.timer !== null) clearTimeout(this.timer);
-    this.timer = setTimeout(() => {
-      this.timer = null;
-      this.asyncScope.runInAsyncScope(() => {
-        if (this.disabled || this.closed || !this.dirty || this.handleClosed()) return;
-        if (this.native.isTransaction === true) { this.armQuietTimer(); return; }
-        this.checkpointNow("quiet");
-      });
-    }, this.quietMs);
-    this.timer.unref?.();
-  }
-
-  /**
-   * Schedule blocking pressure escalation (`RESTART`, then `TRUNCATE`) onto its own off-request-path timer turn so
-   * latency-sensitive commits/HTTP requests never wait inside SQLite's busy handler.
-   */
-  private schedulePressureEscalation(cause: WalCheckpointPressureInfo["cause"], delayMs = 0): void {
-    if (this.disabled || this.closed || this.handleClosed() || this.pressureTimer !== null) return;
-    this.pressureTimer = setTimeout(() => {
-      this.pressureTimer = null;
-      this.asyncScope.runInAsyncScope(() => {
-        this.runPressureEscalation(cause);
-      });
-    }, delayMs);
-    this.pressureTimer.unref?.();
-  }
-
-  /** Run a `RESTART` or `TRUNCATE` checkpoint with `busy_timeout` clamped to `min(current, maxBusyMs)` (never raised). */
-  private runBoundedCheckpoint(
-    mode: "RESTART" | "TRUNCATE",
-    reason: "pressure-restart" | "pressure-truncate" | "backpressure-probe",
-    maxBusyMs: number,
-  ): { busy: number; log: number; checkpointed: number } | null {
-    let prevBusyTimeout: number | null = null;
-    let changedTimeout = false;
-    try {
-      const btRow = this.db.prepare("PRAGMA busy_timeout").get() as Record<string, unknown> | undefined;
-      const rawTimeout = btRow?.["timeout"] ?? btRow?.["busy_timeout"];
-      const parsed = rawTimeout === undefined ? Number.NaN : Number(rawTimeout);
-      if (Number.isFinite(parsed) && parsed >= 0) prevBusyTimeout = Math.trunc(parsed);
-      if (prevBusyTimeout === null) return null;
-      const targetBusyMs = Math.min(prevBusyTimeout, maxBusyMs);
-      if (targetBusyMs < prevBusyTimeout) {
-        this.db.exec(`PRAGMA busy_timeout = ${targetBusyMs}`);
-        changedTimeout = true;
-      }
-      const stmt = mode === "TRUNCATE"
-        ? (this.truncateStmt ??= this.db.prepare("PRAGMA wal_checkpoint(TRUNCATE)"))
-        : (this.restartStmt ??= this.db.prepare("PRAGMA wal_checkpoint(RESTART)"));
-      const row = stmt.get() as Record<string, unknown> | undefined;
-      const rBusy = Number(row?.["busy"] ?? 0);
-      const rLog = Number(row?.["log"] ?? this.lastCommittedLog);
-      const rCheckpointed = Number(row?.["checkpointed"] ?? this.checkpointedFrames);
-      this.onCheckpoint?.({ reason, mode, busy: rBusy, log: rLog, checkpointed: rCheckpointed });
-      return { busy: rBusy, log: rLog, checkpointed: rCheckpointed };
-    } catch (error) {
-      if (this.handleClosed() || /not open|closed/i.test(error instanceof Error ? error.message : String(error))) {
-        this.closed = true;
-        this.dirty = false;
-        this.clearStatements();
-      }
-      return null;
-    } finally {
-      if (changedTimeout && prevBusyTimeout !== null && !this.closed) {
-        try { this.db.exec(`PRAGMA busy_timeout = ${prevBusyTimeout}`); } catch { /* closing */ }
-      }
-    }
-  }
-
-  /** Zero-wait (`busy_timeout = 0`) TRUNCATE probe: never blocks, immediately reclaims the WAL once readers leave. */
-  private tryZeroWaitTruncate(saltBefore: readonly [number, number]): boolean {
-    const res = this.runBoundedCheckpoint("TRUNCATE", "backpressure-probe", 0);
-    if (res === null) return false;
-    const saltAfter = this.readWalSalt();
-    if (saltAfter === null || res.busy === 0) {
-      this.resetCycleTracking();
-      this.dirty = false;
-      this.firstDirtyAt = null;
-      return true;
-    }
-    if (!walSaltsEqual(saltBefore, saltAfter)) {
-      this.resetCycleTracking();
-      this.lastCheckpointSalt = saltAfter;
-      return true;
-    }
-    this.lastCheckpointSalt = saltAfter;
-    // Another connection holds the checkpoint lock: SQLite reports log = checkpointed = -1. That is unknown, never
-    // "small": keep the pressure state and the last committed position (#649).
-    if (walCountsUnknown(res)) return false;
-    this.checkpointedFrames = Math.max(0, res.checkpointed);
-    this.lastCommittedLog = Math.max(0, res.log);
-    const uncheckpointed = Math.max(0, res.log - res.checkpointed);
-    if (res.log < this.maxWalFrames && uncheckpointed < this.maxWalFrames) {
-      this.backpressureActive = false;
-      return true;
-    }
-    return false;
-  }
-
-  /**
-   * Off-request-path bounded pressure escalation: first tries `RESTART` to drain overlapping readers and let the next
-   * write wrap cleanly to frame 1; repeated escalation upgrades to `TRUNCATE`; if repeated escalation fails at or
-   * past `maxWalFrames`, engages bounded write backpressure (`WalBackpressureError`).
-   */
-  private runPressureEscalation(cause: WalCheckpointPressureInfo["cause"]): void {
-    if (this.disabled || this.closed || this.handleClosed()) return;
-    if (this.native.isTransaction === true) {
-      this.schedulePressureEscalation(cause, 10);
-      return;
-    }
-    const now = this.clock();
-    if (this.lastPressureAt !== null && now - this.lastPressureAt < this.pressureCooldownMs) return;
-
-    const saltBefore = this.readWalSalt();
-    if (saltBefore === null) {
-      this.resetCycleTracking();
-      this.dirty = false;
-      this.firstDirtyAt = null;
-      return;
-    }
-    if (this.lastCheckpointSalt !== null && !walSaltsEqual(this.lastCheckpointSalt, saltBefore)) {
-      this.resetCycleTracking();
-      this.lastCheckpointSalt = saltBefore;
-      return;
-    }
-
-    this.pressureAttempts++;
-    this.lastPressureAt = now;
-    const mode: "RESTART" | "TRUNCATE" = this.pressureAttempts >= 2 ? "TRUNCATE" : "RESTART";
-    const reason = mode === "TRUNCATE" ? "pressure-truncate" : "pressure-restart";
-    const action: WalCheckpointPressureInfo["action"] = mode === "TRUNCATE" ? "truncate" : "restart";
-    this.onPressure?.({
-      walBytes: this.walBytes(),
-      log: this.lastCommittedLog,
-      checkpointed: this.checkpointedFrames,
-      uncheckpointed: Math.max(0, this.lastCommittedLog - this.checkpointedFrames),
-      attempts: this.pressureAttempts,
-      cause,
-      action,
-    });
-
-    const escalated = this.runBoundedCheckpoint(mode, reason, this.pressureRestartBusyMs);
-    if (escalated === null) return;
-
-    const saltAfter = this.readWalSalt();
-    if (saltAfter === null || (mode === "TRUNCATE" && escalated.busy === 0)) {
-      this.resetCycleTracking();
-      this.dirty = false;
-      this.firstDirtyAt = null;
-      return;
-    }
-    if (!walSaltsEqual(saltBefore, saltAfter)) {
-      // Another connection cycled the WAL during escalation: discard old watermarks.
-      this.resetCycleTracking();
-      this.lastCheckpointSalt = saltAfter;
-      this.dirty = false;
-      this.firstDirtyAt = null;
-      return;
-    }
-
-    this.lastCheckpointSalt = saltAfter;
-    if (walCountsUnknown(escalated)) {
-      // Contended (log = checkpointed = -1): an attempt that told nothing. Keep watermarks and pressure; try again.
-      this.dirty = true;
-      if (this.firstDirtyAt === null) this.firstDirtyAt = now;
-      this.armQuietTimer();
-      return;
-    }
-    this.checkpointedFrames = Math.max(0, escalated.checkpointed);
-    this.lastCommittedLog = Math.max(0, escalated.log);
-
-    if (escalated.busy === 0 && escalated.checkpointed >= escalated.log) {
-      // RESTART succeeded: all WAL readers drained; the next write will wrap to frame 1 with fresh salts.
-      this.restartedPendingWrap = true;
-      this.pressureAttempts = 0;
-      this.lastPressureAt = null;
-      this.backpressureActive = false;
-      this.dirty = false;
-      this.firstDirtyAt = null;
-      return;
-    }
-
-    const uncheckpointed = Math.max(0, escalated.log - escalated.checkpointed);
-    if (
-      !this.backpressureActive
-      && this.pressureAttempts >= this.backpressureAfterAttempts
-      && (escalated.log >= this.maxWalFrames || uncheckpointed >= this.maxWalFrames)
-    ) {
-      this.backpressureActive = true;
-      this.onPressure?.({
-        walBytes: this.walBytes(),
-        log: escalated.log,
-        checkpointed: escalated.checkpointed,
-        uncheckpointed,
-        attempts: this.pressureAttempts,
-        cause,
-        action: "backpressure",
-      });
-    }
-    this.dirty = true;
-    if (this.firstDirtyAt === null) this.firstDirtyAt = now;
-    this.armQuietTimer();
-  }
-
-  private checkpointNow(
-    reason: "quiet" | "frame-cap" | "age-cap" | "close",
-    attemptedTarget = 0,
-    attemptedHeader24: Buffer | null = null,
-  ): void {
-    if (this.timer !== null) { clearTimeout(this.timer); this.timer = null; }
-    if (this.disabled) return;
-    if (this.closed && reason !== "close") return;
-    if (this.handleClosed()) return;
-    if (this.native.isTransaction === true && reason !== "close") { this.armQuietTimer(); return; }
-    const now = this.clock();
-    const prevSalt = this.lastCheckpointSalt;
-    const prevLog = this.lastCommittedLog;
-    const saltBefore = this.readWalSalt();
-    let busy = 0, log = 0, checkpointed = 0;
-    try {
-      const stmt = (this.checkpointStmt ??= this.db.prepare("PRAGMA wal_checkpoint(PASSIVE)"));
-      const row = stmt.get() as Record<string, unknown> | undefined;
-      busy = Number(row?.["busy"] ?? 0);
-      log = Number(row?.["log"] ?? 0);
-      checkpointed = Number(row?.["checkpointed"] ?? 0);
-    } catch (error) {
-      if (this.handleClosed() || /not open|closed/i.test(error instanceof Error ? error.message : String(error))) {
-        this.closed = true;
-        this.dirty = false;
-        this.clearStatements();
-        return;
-      }
-      if (reason !== "close") {
-        this.firstDirtyAt = now;
-        this.armQuietTimer();
-      }
-      return;
-    }
-    this.onCheckpoint?.({ reason, mode: "PASSIVE", busy, log, checkpointed });
-
-    const saltAfter = this.readWalSalt();
-    if (saltAfter === null) {
-      this.resetCycleTracking();
-      this.dirty = false;
-      this.firstDirtyAt = null;
-      return;
-    }
-    if (!walSaltsEqual(saltBefore, saltAfter)) {
-      // Another writer reset or started a new WAL cycle between `saltBefore` and `saltAfter`: drop the old cycle's
-      // watermark so the new cycle starts cleanly from frame 0.
-      this.resetCycleTracking();
-      this.lastCheckpointSalt = saltAfter;
-      this.dirty = false;
-      this.firstDirtyAt = null;
-      return;
-    }
-
-    if (prevSalt !== null && !walSaltsEqual(prevSalt, saltAfter)) {
-      this.resetCycleTracking();
-    } else if (this.restartedPendingWrap && log > prevLog) {
-      // Another reader prevented wrap after an earlier RESTART and the same cycle grew further.
-      this.restartedPendingWrap = false;
-    }
-
-    this.lastCheckpointSalt = saltAfter;
-    if (walCountsUnknown({ log, checkpointed })) {
-      // Contended (log = checkpointed = -1): no committed position, so nothing is suppressed, no watermark moves and
-      // no pressure clears; the WAL is still dirty and is checked again (#649).
-      if (reason !== "close") {
-        this.dirty = true;
-        if (this.firstDirtyAt === null) this.firstDirtyAt = now;
-        this.armQuietTimer();
-      }
-      return;
-    }
-    this.checkpointedFrames = Math.max(0, checkpointed);
-    this.lastCommittedLog = Math.max(0, log);
-    if (log > 0) this.unrecycledCheckpoints++;
-
-    if (attemptedTarget > 0 && log < attemptedTarget && attemptedHeader24 !== null) {
-      // Rolled-back / uncommitted frames carried the current salt past SQLite's committed log: keep committed progress
-      // strictly from SQLite and suppress only this exact stale frame header.
-      this.suppressedProbe = { targetFrame: attemptedTarget, salt: saltAfter, header24: attemptedHeader24 };
-    } else if (
-      this.suppressedProbe !== null
-      && (log >= this.suppressedProbe.targetFrame || !walSaltsEqual(this.suppressedProbe.salt, saltAfter))
-    ) {
-      this.suppressedProbe = null;
-    }
-
-    const hasGap = busy > 0 || checkpointed < log;
-    const uncheckpointed = Math.max(0, log - checkpointed);
-    const walBytes = this.walBytes();
-    const gapPressure = hasGap && uncheckpointed >= this.pressureFrames;
-    const recyclePressure = !this.restartedPendingWrap && (
-      log >= this.pressureFrames
-      || (walBytes >= this.pressureBytes && log >= this.maxFrames && this.unrecycledCheckpoints >= 2)
-    );
-    const underPressure = reason !== "close" && !this.disabled && (gapPressure || recyclePressure);
-    const cause: WalCheckpointPressureInfo["cause"] = gapPressure ? "uncheckpointed" : "unrecycled";
-
-    if (underPressure) {
-      const cooldownReady = this.lastPressureAt === null || now - this.lastPressureAt >= this.pressureCooldownMs;
-      if (reason === "quiet") {
-        if (cooldownReady) {
-          this.runPressureEscalation(cause);
-          return;
-        }
-      } else {
-        // Keep blocking RESTART/TRUNCATE off the synchronous commit/request path.
-        if (cooldownReady) this.schedulePressureEscalation(cause);
-        // Non-yielding synchronous burst guard: if writes blow straight past `maxWalFrames` without yielding to timers
-        // (or after repeated failed escalations), probe with zero wait and engage bounded backpressure if still pinned.
-        if (!this.backpressureActive && (log >= this.maxWalFrames || uncheckpointed >= this.maxWalFrames)) {
-          if (this.tryZeroWaitTruncate(saltAfter)) return;
-          this.backpressureActive = true;
-          this.onPressure?.({
-            walBytes: this.walBytes(),
-            log: this.lastCommittedLog,
-            checkpointed: this.checkpointedFrames,
-            uncheckpointed: Math.max(0, this.lastCommittedLog - this.checkpointedFrames),
-            attempts: this.pressureAttempts,
-            cause,
-            action: "backpressure",
-          });
-        }
-      }
-    }
-
-    const fullyCheckpointed = busy === 0 && checkpointed >= log;
-    if ((fullyCheckpointed && !recyclePressure) || reason === "close") {
-      this.dirty = false;
-      this.firstDirtyAt = null;
-    } else if (!this.disabled && !this.closed) {
-      // Either a concurrent reader pinned backfill or the WAL failed to recycle: keep the quiet timer armed.
-      this.dirty = true;
-      this.firstDirtyAt = now;
-      this.armQuietTimer();
-    }
-  }
-
-  close(): void {
-    if (this.closed) return;
-    this.closed = true;
-    if (this.timer !== null) { clearTimeout(this.timer); this.timer = null; }
-    if (this.pressureTimer !== null) { clearTimeout(this.pressureTimer); this.pressureTimer = null; }
-    if (!this.disabled && this.dirty) this.checkpointNow("close");
-    this.clearStatements();
-  }
 }
 
 function walPassThrough<T extends object>(native: T, methods: T): T {
@@ -2876,7 +2175,7 @@ function walPassThrough<T extends object>(native: T, methods: T): T {
 }
 
 /** Observe committed main-database writes on a raw connection with zero extra SQL statements on reads or writes. */
-function trackWalWrites(db: Database, checkpointer: WalCheckpointer): Database {
+function trackWalWrites(db: Database, checkpointer: Pick<WalCheckpointer, "onCommit" | "assertWriteAllowed">): Database {
   const native = db as Database & { isTransaction?: unknown };
   const inTransaction = (): boolean => native.isTransaction === true;
   let txnDirty = false;
@@ -2987,6 +2286,9 @@ export class Store {
   workerShutdown?: { handoff: boolean; hardAt?: number };
   readonly telemetry: ServerTelemetry;
   private readonly db: Database;
+  requestWriter: RequestWriter | null = null;
+  private readonly walOptions: WalCheckpointOptions;
+  private readonly walDatabase: Database;
   private readonly walCheckpointer: WalCheckpointer | null;
   private readonly cachedDatabaseFile: string | null;
   readonly openedFileIdentity: string | null;
@@ -3029,10 +2331,24 @@ export class Store {
     this.walCheckpointer = checkpointer;
     // Outside in: telemetry (with the connection's statement cache), then the workspace revision (one bump per
     // committed meaningful write), then WAL write tracking (batched PASSIVE checkpointing), then SQLite.
-    const walTracked = checkpointer === null ? db : trackWalWrites(db, checkpointer);
-    this.db = instrumentDatabase(trackWorkspaceWrites(walTracked), this.telemetry, { cacheStatements: true });
+    this.walOptions = options.walCheckpoint ?? {};
+    const walTracked = checkpointer === null ? db : trackWalWrites(db, {
+      onCommit: () => {
+        if (this.requestWriter?.running) { recordWalCommit(); this.requestWriter.committed(); }
+        else checkpointer.onCommit();
+      },
+      assertWriteAllowed: () => this.assertWriteAllowed(),
+    });
+    this.walDatabase = walTracked;
+    this.db = instrumentDatabase(trackWorkspaceWrites(walTracked), this.telemetry, {
+      cacheStatements: true,
+      standaloneWrite: body => backgroundWriter.getStore() === this.db ? briefly(this, body, BACKGROUND_WRITE_MS) : body(),
+    });
     if (checkpointer !== null) {
-      const toggle = (disabled: boolean) => checkpointer.setDisabled(disabled);
+      const toggle = (disabled: boolean) => {
+        if (this.requestWriter?.running) this.requestWriter.setDisabled(disabled);
+        else checkpointer.setDisabled(disabled);
+      };
       registerNodeWalCheckpointer(this.db, toggle);
       registerNodeWalCheckpointer(db, toggle);
     }
@@ -3049,8 +2365,22 @@ export class Store {
   /** Exposed so `claim.ts` can run its compare-and-swap in one transaction. */
   get handle(): Database { return this.db; }
 
+  private assertWriteAllowed(): void {
+    if (this.requestWriter?.running) this.requestWriter.assertWriteAllowed();
+    else this.walCheckpointer?.assertWriteAllowed();
+  }
+
+  attachRequestWriter(options: { busyTimeoutMs?: number; setTimer?: (run: () => void, ms: number) => NodeJS.Timeout } = {}): RequestWriter | null {
+    if (this.cachedDatabaseFile === null || this.walCheckpointer === null) return null;
+    return this.requestWriter ??= new RequestWriter(this.walDatabase, this.cachedDatabaseFile, this.openedFileIdentity,
+      this.walCheckpointer, this.walOptions, Math.min(WRITE_WAIT_SLICE_MS, ownWait(this.db), options.busyTimeoutMs ?? CONCURRENT_WRITER_WAIT_MS), WORKSPACE_BUMP, options.setTimer);
+  }
+
   /** Whether Node's batched WAL checkpointer is currently active on this Store. */
-  walCheckpointerActive(): boolean { return this.walCheckpointer?.isEnabled() === true; }
+  walCheckpointerActive(): boolean { return this.requestWriter?.checkpointing === true || this.localCheckpointerActive(); }
+
+  /** Child connections leave checkpoints to the engine or the console writer. */
+  localCheckpointerActive(): boolean { return this.walCheckpointer?.isEnabled() === true; }
 
   /** The database's own file (null in memory): where the agent fence begins. */
   databaseFile(): string | null { return this.cachedDatabaseFile; }
@@ -3068,13 +2398,35 @@ export class Store {
     return this.cachedDatabaseFile === null || this.openedFileIdentity !== null && this.fileIdentity() === this.openedFileIdentity;
   }
 
+  // A reply need not wait for its usage report, but a short-lived caller can close
+  // this connection before the next turn. Run each pending report once while it is open.
+  private readonly pendingTelemetry = new Map<NodeJS.Immediate, () => void>();
+  deferTelemetry(write: () => void): void {
+    if (this.closed) return;
+    const pending = setImmediate(() => {
+      this.pendingTelemetry.delete(pending);
+      write();
+    });
+    this.pendingTelemetry.set(pending, write);
+  }
+
   private closed = false;
   get isClosed(): boolean { return this.closed; }
   close(): void {
     if (this.closed) return;
-    this.closed = true;
-    this.walCheckpointer?.close();
-    this.db.close();
+    const reports = [...this.pendingTelemetry];
+    this.pendingTelemetry.clear();
+    for (const [pending, write] of reports) {
+      clearImmediate(pending);
+      try { write(); } catch (error) { console.error("Could not save a usage report", error); }
+    }
+    try { this.requestWriter?.stop(); }
+    catch (error) { console.error("Could not save pending requests", error); }
+    finally {
+      this.closed = true;
+      try { this.walCheckpointer?.close(); }
+      finally { this.db.close(); }
+    }
   }
 
   /** The digest of the sealing key Toolroll made for its tool secrets; null before it made one (or in an older database). */
@@ -3627,11 +2979,12 @@ export class Store {
    */
   transact<T>(body: () => T): T {
     if (this.transacting) return body();
-    this.walCheckpointer?.assertWriteAllowed();
+    this.assertWriteAllowed();
     // briefly(): a timer-driven write gives up after its short budget, and the connection keeps that wait inside.
     const budget = briefBudgets.get(this.db) ?? ownWait(this.db);
-    beginWriteWithin(this.db, budget, budget);
+    beginWriteWithin(this.db, backgroundWriter.getStore() === this.db ? Math.min(budget, BACKGROUND_WRITE_MS) : budget, budget);
     this.transacting = true;
+    let deferred: Map<string, () => void> | undefined;
     let result: T;
     try {
       // Easy-start C1, the write-time re-check: a local owner's chain writes only while it still stands (local mode on
@@ -3640,15 +2993,26 @@ export class Store {
       if (local !== null && localOwnerInFlight(local) && !localOwnerStandsNow(this, local)) throw new Error(LOCAL_OWNER_LAPSED);
       result = body();
       this.db.exec("COMMIT");
+      deferred = this.deferredReads;
     } catch (error) {
       this.db.exec("ROLLBACK");
       throw error;
     } finally {
+      this.deferredReads = undefined;
       this.transacting = false;
     }
     // Only after the outer COMMIT: a rolled-back or nested body tells no one.
+    if (deferred) for (const read of deferred.values()) { try { read(); } catch { /* Best effort after commit. */ } }
     for (const listener of this.commitListeners) { try { listener(); } catch { /* a listener never fails the write */ } }
     return result;
+  }
+
+  private deferredReads: Map<string, () => void> | undefined;
+
+  /** Coalesce a projection within this outer transaction only. Drop it on rollback. */
+  afterCommit(key: string, read: () => void): void {
+    if (this.transacting) (this.deferredReads ??= new Map()).set(key, read);
+    else read();
   }
 
   private readonly commitListeners = new Set<() => void>();
@@ -3671,6 +3035,8 @@ export class Store {
   // Recovery eligibility uses a savepoint for a consistent read; settlement nests
   // its exact recheck/write here so an outer failure still rolls back both records.
   savepoint<T>(body: () => T): T {
+    // Once the savepoint is open, a full WAL can no longer be cleared before the first write.
+    if (!this.transacting) this.walCheckpointer?.clearIfBlocked();
     const name = `sp_${this.savepointCounter++}`;
     this.db.exec(`SAVEPOINT ${name}`);
     try {
@@ -5526,10 +4892,7 @@ export class Store {
   recordProjectDeleted(by: string, repo: string, held: string, how: string, now: Date): number { this.recordPolicy(by, repo, "project deleted", held, how, now, "deleted"); return this.ledgerHeadId(); }
 
   recordAction(entry: Omit<LedgerEntry, "id" | "detail"> & { detail?: string | null }): number {
-    if (entry.source === "computer") throw Error("Computer events require a complete cu.v1 record");
-    if (entry.action === MERGE_FIRING_ADMITTED) throw new Error("Merge firing admission is written only by the firing transaction");
-    const detail = entry.detail == null ? null : entry.detail.replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 300);
-    return this.insertId("INSERT INTO action_ledger(at,actor,repo,task_id,run_id,action,outcome,source,detail) VALUES (?,?,?,?,?,?,?,?,?)", entry.at, entry.actor, entry.repo, entry.taskId, entry.runId, entry.action, entry.outcome, entry.source, detail);
+    return insertAction(this.db, entry);
   }
 
   serviceCursor(key: string): number {
@@ -5725,7 +5088,11 @@ export class Store {
 
   /** Kept at most once a minute: a busy script doesn't write on every request. */
   touchApiToken(id: string, now: Date): void {
-    this.runSql("UPDATE credential SET last_used_at = ? WHERE id = ? AND kind = 'person' AND (last_used_at IS NULL OR last_used_at < ?)", now.toISOString(), id, new Date(now.getTime() - 60_000).toISOString());
+    const cutoff = new Date(now.getTime() - 60_000).toISOString();
+    // Another process can touch it after this read. The update checks again.
+    if (this.getOne(`SELECT 1 FROM credential WHERE ${TOKEN_DUE}`, id, cutoff) === undefined) return;
+    if (this.requestWriter) this.requestWriter.enqueue({ kind: "touch", at: now.toISOString(), id, cutoff });
+    else this.runSql(`UPDATE credential SET last_used_at = ? WHERE ${TOKEN_DUE}`, now.toISOString(), id, cutoff);
   }
 
   revokeApiToken(id: string, by: string, now: Date, why = "revoked"): boolean {
@@ -7824,6 +7191,25 @@ export class Store {
                          run.role = 'reviewer'))`, row => ({ ...readTask(row), repo: optStr(row["repo"]), refId: Number(row["ref_id"]) }), BUILT_IN, includeUnplaced ? 1 : 0, admitted === null ? 1 : 0, ...(admitted ?? []), ...(taskIds === undefined ? [] : [JSON.stringify(taskIds)]), now.toISOString());
   }
 
+  /** One snapshot for the Lead's project totals and computer loads, before pagination.
+   * Only a current, live claim can attribute a running task to a computer. An older version still running
+   * counts its family as running, once, as taskFamilyCounts does. */
+  projectActivity(repos: readonly string[], now: Date) {
+    const projection = this.taskFamilyProjection(repos, false);
+    return this.mapAll(`${projection.sql}
+      , picked AS (SELECT o.repo, o.state, o.ref_id, c.runner,
+        ROW_NUMBER() OVER (PARTITION BY o.root_ref ORDER BY c.runner IS NOT NULL DESC, o.version_rank) AS pick FROM ordered o
+      LEFT JOIN claim c ON o.state = 'running' AND c.task_ref = o.ref_id AND c.released_at IS NULL AND c.expires_at > ?
+        AND c.lease_generation = (SELECT MAX(newest.lease_generation) FROM claim newest WHERE newest.task_ref = o.ref_id))
+      SELECT repo, state, runner, COUNT(*) AS n FROM picked
+      WHERE pick = 1 AND state IN ('running','queued','failed')
+        AND NOT EXISTS (SELECT 1 FROM task_archive WHERE task_ref = picked.ref_id)
+      GROUP BY repo, state, runner`, row => ({
+        repo: String(row["repo"]), state: row["state"] as "running" | "queued" | "failed",
+        runner: optStr(row["runner"]), count: Number(row["n"]),
+      }), ...projection.params, now.toISOString());
+  }
+
   /** Aggregate families in SQL. A live older sibling counts the family once
    * as live, even if its newest execution is queued or already finished. */
   taskFamilyCounts(admitted: readonly string[] | null, includeUnplaced: boolean, now: Date, liveTasks: readonly string[]) {
@@ -8690,29 +8076,29 @@ export class Store {
   }
 
   /** One phase's configured agent at one scope, or null. */
-  phaseConfig(scope: string, phase: string): { provider: string; model: string | null; updatedAt: string; updatedBy: string } | null {
-    return decodeRow(resultRowsOf(this)?.phases.get(scope)?.filter(row => row["phase"] === phase), () => this.getOne("SELECT * FROM phase_config WHERE scope = ? AND phase = ?", scope, phase), (row) => ({ provider: String(row["provider"]), model: optStr(row["model"]), updatedAt: String(row["updated_at"]), updatedBy: String(row["updated_by"]) }));
+  phaseConfig(scope: string, phase: string): { provider: string; model: string | null; effort: EffortLevel | null; updatedAt: string; updatedBy: string } | null {
+    return decodeRow(resultRowsOf(this)?.phases.get(scope)?.filter(row => row["phase"] === phase), () => this.getOne("SELECT * FROM phase_config WHERE scope = ? AND phase = ?", scope, phase), (row) => ({ provider: String(row["provider"]), model: optStr(row["model"]), effort: optStr(row["effort"]) as EffortLevel | null, updatedAt: String(row["updated_at"]), updatedBy: String(row["updated_by"]) }));
   }
 
-  listPhaseConfig(scope: string): { phase: string; provider: string; model: string | null; updatedAt: string; updatedBy: string }[] {
+  listPhaseConfig(scope: string): { phase: string; provider: string; model: string | null; effort: EffortLevel | null; updatedAt: string; updatedBy: string }[] {
     return this.mapAll("SELECT * FROM phase_config WHERE scope = ? ORDER BY phase", row => ({
                                                                                               phase: String(row["phase"]), provider: String(row["provider"]),
-                                                                                              model: optStr(row["model"]), updatedAt: String(row["updated_at"]),
+                                                                                              model: optStr(row["model"]), effort: optStr(row["effort"]) as EffortLevel | null, updatedAt: String(row["updated_at"]),
                                                                                               updatedBy: String(row["updated_by"]),
                                                                                             }), scope);
   }
 
   /** Write one complete pair. Audited: who changed spend routing, and when. */
-  setPhaseConfig(scope: string, phase: string, provider: string, model: string | null, by: string, now: Date): void {
+  setPhaseConfig(scope: string, phase: string, provider: string, model: string | null, by: string, now: Date, effort: EffortLevel | null = null, origin?: string): void {
     // Results routing (v148): a changed row moves its (scope, phase) generation in the same transaction, which pauses
     // any rule that depended on it (route-store.ts bumpModelsGeneration).
     this.transact(() => {
       const was = this.phaseConfig(scope, phase);
-      const words = (agent: { provider: string; model: string | null } | null) => agent === null ? "not set" : `${agent.provider} · ${agent.model ?? "its default model"}`;
-      this.recordPolicy(by, scope === "installation" ? null : scope, `agent for ${phase} changed`, words(was), words({ provider, model }), now);
-      this.runSql(`INSERT INTO phase_config (scope, phase, provider, model, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (scope, phase) DO UPDATE SET provider = excluded.provider, model =
-                    excluded.model, updated_at = excluded.updated_at, updated_by = excluded.updated_by`, scope, phase, provider, model, now.toISOString(), by);
-      if (was === null || was.provider !== provider || was.model !== model) bumpModelsGeneration(this, scope, phase, now);
+      const showEffort = was?.effort != null || effort !== null;
+      this.recordPolicy(by, scope === "installation" ? null : scope, `agent for ${phase} changed`, phaseWords(was, showEffort), phaseWords({ provider, model, effort }, showEffort, origin), now);
+      this.runSql(`INSERT INTO phase_config (scope, phase, provider, model, effort, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (scope, phase) DO UPDATE SET provider = excluded.provider, model =
+                    excluded.model, effort = excluded.effort, updated_at = excluded.updated_at, updated_by = excluded.updated_by`, scope, phase, provider, model, effort, now.toISOString(), by);
+      if (was === null || was.provider !== provider || was.model !== model || was.effort !== effort) bumpModelsGeneration(this, scope, phase, now);
     });
   }
 
@@ -8729,28 +8115,30 @@ export class Store {
   /** The operator's named STRONG candidate for a phase at a scope, or null.
    * Read by the routing policy only — a phase_config row stays the routine
    * tier, so every pre-v47 resolution is untouched. */
-  phaseTierConfig(scope: string, phase: string, tier: "light" | "strong"): { provider: string; model: string | null; updatedAt: string; updatedBy: string } | null {
-    return decodeRow(resultRowsOf(this)?.tiers.get(scope)?.filter(row => row["phase"] === phase && row["tier"] === tier), () => this.getOne("SELECT * FROM phase_tier_config WHERE scope = ? AND phase = ? AND tier = ?", scope, phase, tier), (row) => ({ provider: String(row["provider"]), model: optStr(row["model"]), updatedAt: String(row["updated_at"]), updatedBy: String(row["updated_by"]) }));
+  phaseTierConfig(scope: string, phase: string, tier: "light" | "strong"): { provider: string; model: string | null; effort: EffortLevel | null; updatedAt: string; updatedBy: string } | null {
+    return decodeRow(resultRowsOf(this)?.tiers.get(scope)?.filter(row => row["phase"] === phase && row["tier"] === tier), () => this.getOne("SELECT * FROM phase_tier_config WHERE scope = ? AND phase = ? AND tier = ?", scope, phase, tier), (row) => ({ provider: String(row["provider"]), model: optStr(row["model"]), effort: optStr(row["effort"]) as EffortLevel | null, updatedAt: String(row["updated_at"]), updatedBy: String(row["updated_by"]) }));
   }
 
-  listPhaseTierConfig(scope: string): { phase: string; tier: "light" | "strong"; provider: string; model: string | null; updatedAt: string; updatedBy: string }[] {
+  listPhaseTierConfig(scope: string): { phase: string; tier: "light" | "strong"; provider: string; model: string | null; effort: EffortLevel | null; updatedAt: string; updatedBy: string }[] {
     return this.mapAll("SELECT * FROM phase_tier_config WHERE scope = ? ORDER BY phase, tier", row => ({
                                                                                                          phase: String(row["phase"]),
                                                                                                          tier: row["tier"] === "light" ? ("light" as const) : ("strong" as const),
-                                                                                                         provider: String(row["provider"]), model: optStr(row["model"]),
+                                                                                                         provider: String(row["provider"]), model: optStr(row["model"]), effort: optStr(row["effort"]) as EffortLevel | null,
                                                                                                          updatedAt: String(row["updated_at"]),
                                                                                                          updatedBy: String(row["updated_by"]),
                                                                                                        }), scope);
   }
 
-  setPhaseTierConfig(scope: string, phase: string, tier: "light" | "strong", provider: string, model: string | null, by: string, now: Date): void {
+  setPhaseTierConfig(scope: string, phase: string, tier: "light" | "strong", provider: string, model: string | null, by: string, now: Date, effort: EffortLevel | null = null, origin?: string): void {
     // A small change makes no plan and repairs resume the builder: only the build phase has a light agent.
     if (tier === "light" && phase !== "build") throw new Error(`a light agent is for the build phase only, not ${phase}`);
     this.transact(() => {
       const was = this.phaseTierConfig(scope, phase, tier);
-      this.runSql(`INSERT INTO phase_tier_config (scope, phase, tier, provider, model, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (scope, phase, tier) DO UPDATE SET provider =
-                    excluded.provider, model = excluded.model, updated_at = excluded.updated_at, updated_by = excluded.updated_by`, scope, phase, tier, provider, model, now.toISOString(), by);
-      if (was === null || was.provider !== provider || was.model !== model) bumpModelsGeneration(this, scope, phase, now);
+      const showEffort = was?.effort != null || effort !== null;
+      this.recordPolicy(by, scope === "installation" ? null : scope, `${tier} agent for ${phase} changed`, phaseWords(was, showEffort), phaseWords({ provider, model, effort }, showEffort, origin), now);
+      this.runSql(`INSERT INTO phase_tier_config (scope, phase, tier, provider, model, effort, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (scope, phase, tier) DO UPDATE SET provider =
+                    excluded.provider, model = excluded.model, effort = excluded.effort, updated_at = excluded.updated_at, updated_by = excluded.updated_by`, scope, phase, tier, provider, model, effort, now.toISOString(), by);
+      if (was === null || was.provider !== provider || was.model !== model || was.effort !== effort) bumpModelsGeneration(this, scope, phase, now);
     });
   }
 
@@ -10154,6 +9542,8 @@ export class Store {
     // THE REPAIR PARENT (atomic authority closure): exactly one live
     // same-task builder attempt, mended under its own runner and lease.
     if (road.road === "repair") {
+      // A machine-only claim cannot authorise an agent, even to correct a malformed handoff.
+      if (checksOnlyRelease(scope, ref.repo)) refuse("This release check runs no agent. A repair needs its own task.");
       if (parent === null) refuse("a repair turn mends exactly one live builder attempt — none was named");
       if (parent.role !== "builder") refuse(`run #${parent.id} is a ${parent.role} run — a repair turn mends a builder attempt`);
       if (parent.outcome !== null) refuse(`run #${parent.id} ended as ${parent.outcome} — a repair turn mends a live attempt only`);
@@ -10591,6 +9981,10 @@ export class Store {
     this.recordRunProcessExits(id, result.now);
     // An ended attempt's open questions close unanswered: a reply would reach no one.
     closeRunQuestions(this, id, result.now);
+    if (prior?.["role"] === "builder") {
+      try { this.runSql("DELETE FROM housekeeping_cursor WHERE key IN (?, ?)", `lane-files:${id}`, `lane-overlap:${id}`); }
+      catch { /* Display cache only. Reads already exclude ended runs. */ }
+    }
     // Use the existing reconciliation proof now, while exits are fresh. In
     // particular, a returned --candidate check need not await the next scan.
     this.settleUnspawnedWitnesses(result.now, id);
@@ -14099,6 +13493,9 @@ export class Store {
         this.discardLeadTurnEvidence(id);
         if (outcome.message !== undefined) {
           this.appendLeadMessage({ thread: Number(before["thread"]), turn: id, role: "assistant", text: outcome.message.text, activity: outcome.message.activity, work: outcome.message.work ?? null }, now);
+        } else if (!outcome.handoff && outcome.failureReason !== "revoked" && this.getOne("SELECT 1 FROM lead_turn_page_ref WHERE turn=?", id)) {
+          const text = outcome.failureMessage ?? leadFailureText(outcome.failureReason ?? null, outcome.failureDetail ?? null);
+          this.appendLeadMessage({ thread: Number(before["thread"]), turn: id, role: "assistant", text, activity: null }, now);
         }
       }
       if (outcome.handoff !== true) {
@@ -18754,7 +18151,10 @@ export function storeMachine(db: Database): ThisMachine {
 
 /** Load this machine's recorded names for the checks that hold no store; a store that can't read them loads none. */
 export function rememberStoredHostAliases(db: Database): void {
-  try { storeMachine(db); } catch { /* none recorded, or no table to read: only the live names count */ }
+  try {
+    // An empty alias table has nothing to match. Leave the host probes to the first real machine check.
+    if (db.prepare("SELECT 1 FROM machine_host_alias LIMIT 1").get() !== undefined) storeMachine(db);
+  } catch { /* none recorded, or no table to read: only the live names count */ }
 }
 
 /** Record the names this machine is known by right now beside its own id, read here at this moment (never a name a
@@ -19352,7 +18752,6 @@ function mergeObservationWriteStamp(store: Store): string | null {
   return typeof changes === "number" && Number.isSafeInteger(changes) && changes >= 0 && typeof schema === "number" && Number.isSafeInteger(schema) && schema >= 0 ? JSON.stringify([changes, schema]) : null;
 }
 
-const MERGE_FIRING_ADMITTED = "merge firing admitted";
 type MergeAdmission = { v: 1; i: number; g: number; p: number; r: number; u: number; j: number; s: string };
 type MergeAdmissionScope = MergeAdmission & { repo: string; taskId: string; head: string; grantHash: string };
 /** Actual persisted grant scope; null grant ID means LIVE at firing, or discover explicit capsule at observation. */
@@ -19542,6 +18941,10 @@ function repoAdmissionSql(repo: string | null, admitted: string[] | null = null,
     params.push(...admitted);
   }
   return { sql: parts.join(" AND "), params };
+}
+
+function phaseWords(agent: { provider: string; model: string | null; effort: EffortLevel | null } | null, showEffort: boolean, origin?: string): string {
+  return agent === null ? "not set" : `${agent.provider} · ${agent.model ?? "its default model"}${showEffort ? ` · ${agent.effort ?? "automatic"} effort` : ""}${origin ? ` (${origin})` : ""}`;
 }
 
 function optStr(v: unknown): string | null { return v == null ? null : String(v); }

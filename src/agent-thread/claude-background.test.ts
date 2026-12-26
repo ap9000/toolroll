@@ -4,14 +4,15 @@
  * direct-host.ts multi-result accumulation, progress text, interrupting background-only work,
  * and cumulative budget accounting.
  */
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
+import { makeFakeClaude, makeTurnSpec } from "../../test/claude-chat.js";
 import { fakePid } from "../../test/fake-pid.js";
-import { openStore, type Store } from "../store.js";
+import { openStore } from "../store.js";
 import { cleanTempDirs, makeGitRepo, mkTempDir } from "./_test-kit.js";
 import { directChatCapArgs } from "./chat-spend.js";
-import { runChatTurn, type ChatTurnSpec } from "./chat-turn.js";
+import { runChatTurn } from "./chat-turn.js";
 import type { CustodyIO, ProcRow } from "./custody.js";
 import { DirectChatHost } from "./direct-host.js";
 import { buildProviderCommand } from "./providers.js";
@@ -26,6 +27,7 @@ class ManualCustody implements CustodyIO {
   readonly rows = new Map<number, ProcRow>();
   readonly signaled: Array<{ pid: number; sig: NodeJS.Signals }> = [];
   autoKillOnSigterm = false;
+  onSigterm?: () => void;
   add(pid: number, start = `s-${pid}`): void {
     this.rows.set(pid, { pid, ppid: 1, pgid: pid, uid: 501, start, zombie: false });
   }
@@ -43,74 +45,13 @@ class ManualCustody implements CustodyIO {
       if (!row) out.set(t.pid, "gone");
       else if (row.start !== t.start) out.set(t.pid, "changed");
       else {
+        if (sig === "SIGTERM") this.onSigterm?.();
         if (sig === "SIGKILL" || (sig === "SIGTERM" && this.autoKillOnSigterm)) this.rows.delete(t.pid);
         out.set(t.pid, "sent");
       }
     }
     return out;
   }
-}
-
-/** Creates an executable fake `claude` script backed by node for runChatTurn tests. */
-function makeFakeClaude(dir: string, jsBody: string): string {
-  const script = join(dir, "fake-claude.mjs");
-  const bin = join(dir, "claude");
-  writeFileSync(script, jsBody, { mode: 0o755 });
-  writeFileSync(bin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(script)} "$@"\n`, { mode: 0o755 });
-  chmodSync(bin, 0o755);
-  return bin;
-}
-
-function makeTurnSpec(input: {
-  store: Store;
-  stateRoot: string;
-  repo: string;
-  binary: string;
-  prompt: string;
-  sessionId?: string | null;
-  capMicrousd?: number | null;
-}): { specPath: string; turnId: string; threadId: string } {
-  const threadId = hex("a"), turnId = hex("b");
-  const turnDir = join(input.stateRoot, "direct-chat", "turns", threadId);
-  mkdirSync(turnDir, { recursive: true });
-  const specPath = join(turnDir, `${turnId}.chat.json`);
-  const ownedPath = join(turnDir, `${turnId}.owned.json`);
-  const logPath = join(turnDir, `${turnId}.jsonl`);
-  const stderrPath = join(turnDir, `${turnId}.stderr`);
-  const stamp = T0.toISOString();
-  input.store.handle.prepare(`INSERT INTO direct_chat_thread (id, owner, local_generation, account_generation, create_request_id, title, repo, clone_path, git_dir, config_sha256, diff_cache_json, is_legacy, branch, base_sha, provider, model_id, effort, provider_session_id, main_dirty_files, archived_at, created_at, updated_at)
-    VALUES (?, 'alex', 1, 1, ?, 'BG test', ?, ?, NULL, NULL, NULL, 0, 'toolroll/chat-1', '0', 'claude', 'opus', '', ?, NULL, NULL, ?, ?)`).run(threadId, hex("c"), input.repo, input.repo, input.sessionId ?? null, stamp, stamp);
-  input.store.handle.prepare(`INSERT INTO direct_chat_turn (id, thread_id, seq, request_id, user_prompt, switched_from_provider, log_path, stderr_path, byte_offset, pid, start_identity, pgid, boot_id, status, stop_requested_at, assistant_text, error_text, created_at, finished_at)
-    VALUES (?, ?, 1, ?, ?, NULL, ?, ?, 0, ?, ?, ?, 'boot-1', 'running', NULL, '', NULL, ?, NULL)`).run(turnId, threadId, hex("c"), input.prompt, logPath, stderrPath, process.pid, "s-test", process.pid, stamp);
-  input.store.handle.prepare("INSERT INTO direct_chat_custody (turn_id) VALUES (?)").run(turnId);
-  const owned = { temp: "", skills: null };
-  const spec: ChatTurnSpec = {
-    version: 1,
-    provider: "claude",
-    binary: input.binary,
-    model: "opus",
-    effort: null,
-    prompt: input.prompt,
-    sessionId: input.sessionId ?? null,
-    capMicrousd: input.capMicrousd ?? null,
-    cwd: input.repo,
-    env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
-    secretEnv: [],
-    fence: null,
-    network: null,
-    socketRoots: [],
-    temp: null,
-    home: null,
-    tools: { turnId, threadId, person: "alex", repo: input.repo },
-    untrusted: [input.repo],
-    databaseFile: input.store.databaseFile()!,
-    stateRoot: input.stateRoot,
-    owned,
-    notice: null,
-  };
-  writeFileSync(ownedPath, JSON.stringify(owned), { mode: 0o600 });
-  writeFileSync(specPath, JSON.stringify(spec), { mode: 0o600 });
-  return { specPath, turnId, threadId };
 }
 
 describe("Claude background work (item 5)", () => {
@@ -128,7 +69,8 @@ describe("Claude background work (item 5)", () => {
       toolArgv: ["--mcp-config", "/tmp/tools.json"],
       stdinPrompt: true,
     });
-    expect(argv).toContain("--input-format");
+    expect(argv).toEqual(["-p","--input-format","stream-json","--output-format","stream-json","--verbose","--include-partial-messages",
+      "--permission-mode","auto","--model","opus","--effort","high","--resume","sess-123","--mcp-config","/tmp/tools.json"]);
     expect(argv[argv.indexOf("--input-format") + 1]).toBe("stream-json");
     expect(argv).toContain("--output-format");
     expect(argv).toContain("--resume");
@@ -346,7 +288,7 @@ describe("Claude background work (item 5)", () => {
     }
   });
 
-  test("sending a message while ONLY background work is pending ends turn 1 as completed (not stopped) and starts turn 2 noting ended jobs", async () => {
+  test.each(["silent", "late usage", "shutdown error", "unbilled round"])("a new message ends background work and keeps any usage flushed during shutdown (%s)", async ending => {
     const root = tempDir("dc-bg-interrupt-"), repo = makeGitRepo(root), store = openStore(join(root, "state.db"));
     const at = T0.toISOString();
     store.handle.prepare("INSERT INTO model_seen (source, id, name, input_usd, output_usd, context, tools, released_at, first_seen_at, last_seen_at) VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?, ?)").run("claude", "claude-sonnet-5-5", "Claude Sonnet 5.5", 3, 15, at, at, at);
@@ -378,9 +320,14 @@ describe("Claude background work (item 5)", () => {
         JSON.stringify({ type: "system", subtype: "init", session_id: "sess-bg-1" }),
         JSON.stringify({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "bg-7", task_type: "bash", description: "Long webpack build" }] }),
         JSON.stringify({ type: "result", is_error: false, result: "Build started in background.", total_cost_usd: 0.05, usage: { input_tokens: 90, output_tokens: 30 } }),
+        ...(ending === "unbilled round" ? [JSON.stringify({ type: "result", is_error: false })] : []),
       ].join("\n") + "\n");
       host.drainRunningTurnLogs();
 
+      if (ending === "late usage" || ending === "shutdown error") custody.onSigterm = () => appendFileSync(spawned[0]!.logPath, [
+        ...(ending === "late usage" ? [JSON.stringify({ type: "assistant", message: { usage: { output_tokens: 200_000 } } })] : []),
+        JSON.stringify({ type: "result", is_error: true, result: "Interrupted" }),
+      ].join("\n") + "\n");
       // Person sends a new message while ONLY background work is pending (even with queueIfRunning: true!).
       const t2 = await host.sendMessage({ owner: "alex", threadId: t1.thread.id, requestId: hex("3"), prompt: "Actually switch to Vite", queueIfRunning: true });
       expect(t2.ok).toBe(true);
@@ -388,12 +335,13 @@ describe("Claude background work (item 5)", () => {
 
       const state = host.getThread("alex", t1.thread.id)!;
       expect(state.turns).toHaveLength(2);
-      // Turn 1 ended as COMPLETED (not stopped!), Answer 1 kept, Result 1's spend settled cleanly at $0.05!
+      // Keep the answer, including any extra cost incurred while stopping.
       expect(state.turns[0]?.status).toBe("completed");
       expect(state.turns[0]?.stopRequestedAt).toBeNull();
       expect(state.turns[0]?.assistantText).toBe("Build started in background.");
       expect(store.handle.prepare("SELECT state, settled_microusd FROM direct_chat_spend WHERE turn_id = ?").get(t1.turn.id))
-        .toEqual({ state: "settled", settled_microusd: 50_000 });
+        .toEqual(ending === "unbilled round" ? { state: "unknown", settled_microusd: null }
+          : { state: "settled", settled_microusd: ending === "late usage" ? 3_050_000 : 50_000 });
 
       // Turn 2 started immediately with one added line naming the ended background job.
       expect(state.turns[1]?.userPrompt).toBe("Actually switch to Vite");

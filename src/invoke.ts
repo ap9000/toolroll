@@ -19,6 +19,7 @@ import { logEvent } from "./computer-use/retention.js";
  */
 
 import { askLimits } from "./provider-limits.js";
+import { geminiLaunch, keepGeminiChat, prepareGeminiHome, pruneGeminiHomes, seedGeminiSignIn, type GeminiHome } from "./gemini-home.js";
 import { tempEnv } from "./temp-env.js";
 import { takeEvalDispatch } from "./eval-gate.js";
 import { leadTokenEnvNames, TELEGRAM_TOKEN_ENVS, withoutLeadTokenEnv } from "./names.js";
@@ -44,13 +45,14 @@ import type { RunOptions } from "./exec.js";
 import { confirmLegacyHandoff, launchWitnessedRunHost, legacyRunHostCustodyCallbacks, runHostCustodyCallbacks, witnessedRunner } from "./process-custody.js";
 import { runPiStreamJsonl } from "./pi-build.js";
 import {
-  createRunHostDir, hostExitToExecResult, isCredentialEnvName, RUN_HOST_PROTOCOL_VERSION,
+  createRunHostDir, hostExitToExecResult, isCredentialEnvName, runHostsRoot, RUN_HOST_PROTOCOL_VERSION,
   discardAbortedHostPointer, spawnRunHost, superviseRunHost, tailLegacyRunHost, writeRunAdoptionContext, writeRunHostRecord,
   type RunAdoptionContext, type RunHostNetworkSpec, type RunHostRecord, type RunHostSpec, type RunHostTransport,
 } from "./run-host.js";
-import { activeEngineClient, OwnEngine, registerRunHostLaunch } from "./engine-launch.js";
+import { activeEngineClient, OwnEngine, registerRunHostLaunch, type EngineChannel } from "./engine-launch.js";
 import { processStart, type ProcessProbe } from "./runner-process.js";
-import { stopWords, underStopWatch } from "./task-control.js";
+import { sleep } from "./sleep.js";
+import { stopRequestedFor, stopWords, underStopWatch } from "./task-control.js";
 import { childDatabaseEnv, isolatedChildDatabase, removeChildDatabase as removeAgentDatabase } from "./child-database.js";
 import { checkoutResourceEnv, readVerifiedCheckoutResources, trustedCheckoutDbDir } from "./checkout-resources.js";
 import { RunSignInError, noToolsArgs, prepareRunTools, relayToolAddresses, type ToolContainment, type ToolLaunchArgs } from "./project-tools.js";
@@ -861,7 +863,15 @@ export async function invokeAgent(
     removeAgentDatabase(isolatedDb.dir);
     return { kind: "refused", reason: "containment", providerVersion: attested?.version ?? null, diagnostic: launchTools.refused };
   }
-  const tools = launchTools;
+  let tools = launchTools;
+  if (spec.provider === "gemini" && tools !== null) {
+    try { tools = geminiLaunch(tools); }
+    catch {
+      tools.cleanup();
+      removeAgentDatabase(isolatedDb.dir);
+      return { kind: "refused", reason: "containment", providerVersion: attested?.version ?? null, diagnostic: "Gemini couldn't create a private folder for this run." };
+    }
+  }
   const codexHarness = spec.provider === "codex" || spec.provider === "openrouter";
   // Codex in its own permission profile (no OS fence here): its harness runs outside the command sandbox, its commands
   // offline. On a Mac it runs inside the OS fence instead, its own sandbox off, like every other agent (codex-os-fence.md).
@@ -928,9 +938,9 @@ export async function invokeAgent(
   const checkoutResources = workspace === null || invocation.phase === "review" ? null : readVerifiedCheckoutResources(workspace);
   const checkoutDbDir = readOnlyWorkspace || checkoutResources === null ? null : trustedCheckoutDbDir(checkoutResources);
   const extraWritable = [...new Set([...(launchExtraWritable ?? []).map(p => realpathSync(p)), ...(checkoutDbDir === null ? [] : [checkoutDbDir])])];
-  const fenceOf = invocation.phase === "review"
+  const fenceOf: Awaited<ReturnType<typeof runFence>> = invocation.phase === "review"
     ? (launchReview === undefined
-      ? { fence: [], fileTools: [], grants: NO_GRANTS, gitPaths: [], cache: undefined, problem: undefined }
+      ? { fence: [], fileTools: [], grants: NO_GRANTS, gitPaths: [] }
       : await reviewFence(store, spec.provider, options.keyHome, codexProfile ? null : ownTools, launchReview, options.evidenceRoot ?? null))
     : await runFence(store, runId, spec.provider, options.keyHome, codexProfile ? null : ownTools, launchWrites ?? WRITES_DEFAULT, launchSandbox ?? LEGACY_SANDBOX, options.skills ?? null, options.evidenceRoot ?? null, readOnlyWorkspace, extraWritable, !!tools?.computerUse);
   // A skill file that changed since Toolroll wrote it is not granted; the run says so, and the agent works without it.
@@ -1227,6 +1237,7 @@ export async function invokeAgent(
   let hostMayRun = false;
   // A detached run host was given this launch's Codex and Pi folders and keeps their sessions itself.
   let hostOwnsFolders = false;
+  let geminiHome: GeminiHome | null = null;
   let hostEgressCounts: NonNullable<import("./egress.js").RunNetworkRecord["counts"]> | null = null;
   try {
     if (fence.length > 0 && workspace !== null && (codexProfile || launchOptions.fence !== undefined)) {
@@ -1270,6 +1281,19 @@ export async function invokeAgent(
         envCode: env.code,
         envStderr: env.stderr.trim().slice(0, 500),
       };
+    }
+    if (spec.provider === "gemini") {
+      try {
+        if (!ownTools || childOmitEnv.includes("GEMINI_CLI_HOME") || childOmitEnv.includes("GEMINI_DIR")) throw Error("Missing private folder");
+        const root = databaseFileForHost === null ? null : runHostsRoot(dirname(databaseFileForHost));
+        if (root !== null) await pruneGeminiHomes(store, root, clock());
+        geminiHome = prepareGeminiHome(store, root, runId, ownTools, requestedResumeSessionId ?? startSessionId ?? null, requestedResumeSessionId !== null);
+        const denied = fenceOf.geminiSeedDenies ?? fence;
+        seedGeminiSignIn(ownTools, keyHome ?? homedir(), authMode === "subscription", [...denied, ...(grants.readDenyOnly ?? [])]);
+        Object.assign(childEnv, { GEMINI_CLI_HOME: ownTools, GEMINI_DIR: join(ownTools, ".gemini") });
+      } catch {
+        return { kind: "refused", reason: "containment", providerVersion: attested?.version ?? null, diagnostic: "Gemini couldn't prepare its private folder. Check access to your Gemini sign-in and settings, then retry." };
+      }
     }
     // The stamp precedes the spawn, so a crash between the two leaves a run
     // that claims spend which never happened — the honest direction. A spawn
@@ -1455,6 +1479,7 @@ export async function invokeAgent(
           },
         }),
         ownedPaths,
+        ...(geminiHome === null ? {} : { geminiHome }),
         codexSessions: codexHome !== null && codexKeptSessions !== null ? { dir: codexHome.dir, keepTo: codexKeptSessions } : null,
         piRenewal: piRenewalHost === null ? null : { provider: piRenewalHost.provider, copiedEnv: PI_RENEWAL_ENV, dir: piRenewalHost.dir, personHome: keyHome ?? homedir() },
         piSessions: piHome !== null && piKeptSessions !== null ? { dir: piHome.dir, keepTo: piKeptSessions } : null,
@@ -1542,30 +1567,11 @@ export async function invokeAgent(
               throw Error(`Could not record durable launch for run #${runId}: ${registered.error ?? `status ${registered.status}`}`);
             }
             store.transact(() => writeRunHostRecord(stateDir, hostRecord));
-            {
-              const armed = await runEngine.request<{ runs?: unknown }>("POST", "/v1/supervise/reconcile", null, 10_000);
-              if (armed.status !== 200) {
-                throw Error(`Could not arm supervision for run #${runId}: status ${armed.status}`);
-              }
-              const runs = Array.isArray(armed.body?.runs) ? armed.body.runs : null;
-              const supervised = runs?.find((entry): entry is Record<string, unknown> =>
-                entry !== null && typeof entry === "object" && (entry as Record<string, unknown>)["runId"] === runId,
-              );
-              const startedOk = typeof supervised?.["started"] === "string" && supervised["started"] === spawned.started;
-              const digestOk = typeof supervised?.["specDigest"] === "string" && supervised["specDigest"] === spawned.specDigest;
-              if (
-                supervised === undefined
-                || supervised["status"] !== "alive"
-                || supervised["pid"] !== spawned.pid
-                || !startedOk
-                || !digestOk
-              ) {
-                const detail = supervised === undefined
-                  ? "run absent from supervised set"
-                  : `status=${String(supervised["status"])}, pid=${String(supervised["pid"])}`;
-                throw Error(`Could not confirm supervision for run #${runId} (pid ${spawned.pid}): ${detail}`);
-              }
-            }
+            await confirmRunHost(runEngine, hostRecord, {
+              clock,
+              stopping: () => store.workerShutdown !== undefined || launchShouldHandoff?.() === true
+                || stopRequestedFor(store, runId, launchShouldStop) || store.getRun(runId)?.outcome !== null,
+            });
             runOptions.onSpawn?.(spawned.pid);
           },
           () => { if (hostRecord) discardAbortedHostPointer(stateDir, store, hostRecord); },
@@ -1644,7 +1650,12 @@ export async function invokeAgent(
       removeAgentDatabase(isolatedDb.dir);
       // A run host handed over owns the launch folder (ownedPaths) and removes the settings file with it.
       removeLaunchSettings(settingsFile);
+      if (geminiHome?.keepTo && !hostOwnsFolders) {
+        try { if (store.openRunProcessCount(runId, clock()) === 0) keepGeminiChat(geminiHome); }
+        catch { /* No proof of exit. Discard the chat and still remove the private sign-in. */ }
+      }
       tools?.cleanup();
+      if (geminiHome?.marker) rmSync(geminiHome.marker, { force: true });
       // The task keeps this launch's sessions (a repair resumes them), copied out by Toolroll before the home goes.
       // Only once every process of the run is proven gone (the run's process witnesses, process-custody.ts): nothing of
       // it can then rewrite the home while Toolroll copies its sessions out.
@@ -2070,7 +2081,7 @@ async function reviewFence(
 /** The paths this run's agent may not reach: the state folder around the live database (but not its own worktree),
  * ~/.toolroll (or its older name), its task boundary and other launches' private folders; what the fence gives back
  * (FenceGrants); and what only Claude's file tools refuse. */
-async function runFence(store: Store, runId: number, provider: AgentSpec["provider"] | "command", keyHome: string | undefined, ownTools: string | null, writes: WritesMode = WRITES_DEFAULT, sandbox: LaunchSandbox = LEGACY_SANDBOX, skills: LaunchSkills | null = null, customEvidenceRoot: string | null = null, readOnlyWorkspace = false, extraWritable: readonly string[] = [], privateSession = false): Promise<{ fence: string[]; fileTools: string[]; grants: FenceGrants; gitPaths?: string[]; cache?: string; problem?: string; storageRefused?: true; skillsProblem?: string }> {
+async function runFence(store: Store, runId: number, provider: AgentSpec["provider"] | "command", keyHome: string | undefined, ownTools: string | null, writes: WritesMode = WRITES_DEFAULT, sandbox: LaunchSandbox = LEGACY_SANDBOX, skills: LaunchSkills | null = null, customEvidenceRoot: string | null = null, readOnlyWorkspace = false, extraWritable: readonly string[] = [], privateSession = false): Promise<{ fence: string[]; fileTools: string[]; grants: FenceGrants; gitPaths?: string[]; cache?: string; problem?: string; storageRefused?: true; skillsProblem?: string; geminiSeedDenies?: string[] }> {
   let skillsProblem: { skillsProblem?: string } = {};
   try {
     // A plane always has a database file; an in-memory store (a test) has nothing to fence.
@@ -2126,14 +2137,25 @@ async function runFence(store: Store, runId: number, provider: AgentSpec["provid
     // The shared install is granted only as the plane linked it: this checkout's project and stamped setup.
     // Every plane checkout pool is denied around this one: the plane's own beside the database, and the one this
     // checkout was recorded in (a --pool elsewhere), so another project's worktree, present at launch, is out of reach. Native wrappers also cover later creations.
+    const readDeny = [...new Set([...sandbox.readDeny, ...(row === null ? [] : store.projectSandbox(row.repo).readDeny)])].map(one => readDenyPath(one, cacheHome));
     const launch = fenceFor(provider === "command" ? "command" : "build", { databaseFile, worktree, ...home, boundary, binding, runFolders: folders, poolRoots, storage,
       evidenceRoot: evidenceDeny,
       extra: [...allowed?.deny ?? [], ...granted.deny], linked: linkedFor(store, worktree), writes: allowed === null ? null : { writes: allowed.writes, readOnly: allowed.readOnly }, policy: sandbox.policy, provider,
       // This launch's code map file: exactly that file, read-only, inside the denied state folder. Commands don't get it.
       ...(provider === "command" ? {} : { exactFile: deliveredFile(store, runId), exactFiles: granted.files, exactDigests: granted.digests, exactFolders: granted.folders }),
       // The sealed read denies, and whatever the project lists now too (adding a deny only narrows).
-      readDeny: [...new Set([...sandbox.readDeny, ...(row === null ? [] : store.projectSandbox(row.repo).readDeny)])].map(one => readDenyPath(one, keyHome ?? homedir())), machLookup: sandbox.machLookup });
+      readDeny, machLookup: sandbox.machLookup });
+    // Only Toolroll seeds the private copy. Preserve explicit denies even when they coincide with the
+    // automatic home deny, including an alias of that folder. The child's fence stays intact.
+    let geminiSeedDenies: string[] | undefined;
+    if (provider === "gemini") {
+      const source = join(realpathSync(cacheHome), ".gemini");
+      const explicit = [...readDeny, ...granted.deny, ...(evidenceDeny === null ? [] : [evidenceDeny])];
+      geminiSeedDenies = [...launch.fence.filter(path => path !== source), ...storage.denies, ...explicit,
+        ...explicit.filter(path => existsSync(path)).map(path => realpathSync(path))];
+    }
     return {
+      ...(geminiSeedDenies === undefined ? {} : { geminiSeedDenies }),
       fence: launch.fence,
       fileTools: boundary?.fileTools ?? [],
       grants: launch.fenceGrants,
@@ -2237,7 +2259,9 @@ export function fencedCommands(store: Store, runId: number, writes: WritesMode, 
  * database writable. Where nothing can confine them, they run only when an instance operator allowed unconfined agents.
  */
 export function fencedCheckoutCommands(store: Store, repo: string, checkout: string, inner: Runner, available: () => boolean = () => macosFenceAvailable() || linuxFenceAvailable(),
-  access: CheckAccess = CHECK_ACCESS_DEFAULT, network?: NetworkProfile, sandbox: LaunchSandbox = LEGACY_SANDBOX, stampRuns: readonly number[] = [], customEvidenceRoot: string | null = null, beforeLaunch?: () => void): Runner {
+  access: CheckAccess = CHECK_ACCESS_DEFAULT, network?: NetworkProfile, sandbox: LaunchSandbox = LEGACY_SANDBOX, stampRuns: readonly number[] = [], customEvidenceRoot: string | null = null, beforeLaunch?: () => void,
+  /** Tests only: where an approved host's request goes (egress.ts); the hosts allowed are still `network`'s alone. */
+  upstream: EgressUpstream = {}): Runner {
   if (inner !== runCommand) return beforeLaunch === undefined ? inner : (file, args, options) => { beforeLaunch(); return inner(file, args, options); };
   return async (file, args, options) => {
     beforeLaunch?.();
@@ -2297,7 +2321,7 @@ export function fencedCheckoutCommands(store: Store, repo: string, checkout: str
       // With sign-ins, under the network its caller proved for it (the narrowest of its results' sealed check networks and
       // the project's current one): none given, nothing runs.
       const signIns = access !== "sign-ins" ? null : network === undefined ? { problem: "A check with sign-ins has no network sealed for it, so nothing ran." }
-        : await signInsLaunch(temp, checkout, network);
+        : await signInsLaunch(temp, checkout, network, process.platform, undefined, upstream);
       if (signIns !== null && "problem" in signIns) return { code: 1, stdout: "", stderr: `${signIns.problem}\n`, timedOut: false, notFound: false };
       try {
         // Each sign-in file looked at again right before the launch: one no longer itself isn't granted.
@@ -2800,8 +2824,11 @@ export function keychainSignIns(platform: NodeJS.Platform = process.platform, re
   return env;
 }
 
+/** Tests only: how a check's proxy finds and reaches an approved host. It can't approve one. */
+type EgressUpstream = Pick<Parameters<typeof startEgressProxy>[0], "lookup" | "connect">;
+
 export async function signInsLaunch(temp: string, checkout: string, policy: NetworkProfile, platform: NodeJS.Platform = process.platform,
-  keychain: () => Record<string, string> = () => keychainSignIns(platform)): Promise<{ grants: SignInGrants; network: NetworkFence; env: Record<string, string>; close(): Promise<void> } | { problem: string }> {
+  keychain: () => Record<string, string> = () => keychainSignIns(platform), upstream: EgressUpstream = {}): Promise<{ grants: SignInGrants; network: NetworkFence; env: Record<string, string>; close(): Promise<void> } | { problem: string }> {
   if (!signInsAvailable(platform)) return { problem: "Sign-ins can't be shared with checks here, so nothing ran." };
   const home = homedir();
   const grants = signInGrants(home, checkout, platform);
@@ -2812,7 +2839,7 @@ export async function signInsLaunch(temp: string, checkout: string, policy: Netw
     if (policy.mode === "open") return { grants, network: { mode: "open" }, env, close };
     // Exactly the project's network: the services the sign-ins are for are reached only if the operator allowed their
     // hosts (check-access.ts signInHostsMissing says which are missing; never added here).
-    egress = await startEgressProxy({ hosts: policy.hosts });
+    egress = await startEgressProxy({ ...upstream, hosts: policy.hosts });
     const network: NetworkFence = { mode: "allowlist", proxyPort: egress.port, brokerPorts: [], loopback: policy.loopback, socketRoots: [temp, realpathSync(checkout)], token: egress.secret };
     return { grants, network, env: { ...env, ...proxyEnv(egress, policy.loopback) }, close };
   } catch (error) {
@@ -3071,4 +3098,57 @@ export function hostStopControls(store: Store, runId: number, handoff?: () => bo
       return store.workerShutdown?.hardAt === undefined ? fallback : "Toolroll is stopping";
     },
   };
+}
+
+/** Reconcile only. The host stays behind its gate, with one registration and one witness. */
+export async function confirmRunHost(
+  engine: EngineChannel,
+  host: Pick<RunHostRecord, "runId" | "pid" | "started" | "specDigest">,
+  { clock, stopping, wait = sleep }: { clock: () => Date; stopping: () => boolean; wait?: (ms: number) => Promise<void> },
+): Promise<void> {
+  const { runId, pid, started, specDigest } = host;
+  const failure = (detail: string) => Error(`Could not confirm supervision for run #${runId} (pid ${pid}): ${detail}`);
+  const forRun = (rows: unknown): Record<string, unknown> | undefined => Array.isArray(rows)
+    ? rows.find(row => row?.runId === runId) : undefined;
+  const checkStop = () => {
+    if (stopping()) throw failure("launch stopped before the agent started");
+  };
+  // Include IPC in the budget. A frozen or adjusted wall clock cannot extend the gate.
+  const budgetMs = 10_000, pauseMs = 100;
+  const deadline = clock().getTime() + budgetMs;
+  const monotonicDeadline = performance.now() + budgetMs;
+  const left = () => Math.ceil(Math.min(deadline - clock().getTime(), monotonicDeadline - performance.now()));
+  type Reconcile = { runs?: unknown; failed?: unknown; error?: string };
+  let last = failure("run absent from supervised set");
+  for (let attempt = 0; attempt * pauseMs < budgetMs; attempt++) {
+    checkStop();
+    const remaining = left();
+    if (remaining <= 0) break;
+    const response = await engine.request<Reconcile>(
+      "POST", "/v1/supervise/reconcile", { runId }, remaining,
+    ).catch((error: unknown): { status: number; body: Reconcile } => ({
+      status: 503, body: { error: error instanceof Error ? error.message : String(error) },
+    }));
+    checkStop();
+    if (response.status === 200) {
+      const run = forRun(response.body?.runs);
+      const failed = forRun(response.body?.failed);
+      // A run the engine couldn't read may still be listed as its earlier, ended host: ask again before comparing.
+      if (failed) {
+        last = failure(String(failed.reason));
+        if (failed.transient === false) throw last;
+      } else if (run && (run.status !== "alive" || run.pid !== pid
+        || typeof run.started !== "string" || run.started !== started
+        || typeof run.specDigest !== "string" || run.specDigest !== specDigest)) {
+        throw failure(`host identity or status mismatch (status=${String(run.status)}, pid=${String(run.pid)})`);
+      } else if (run) return;
+      else last = failure("run absent from supervised set");
+    } else {
+      last = Error(`Could not arm supervision for run #${runId}: ${response.body?.error ?? `status ${response.status}`}`);
+      if (response.status < 500 || response.body?.error === "supervisor has handed off") throw last;
+    }
+    if (left() <= pauseMs) break;
+    await wait(pauseMs);
+  }
+  throw last;
 }

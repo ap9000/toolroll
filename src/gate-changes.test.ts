@@ -114,7 +114,7 @@ describe("the rules", () => {
     const gates = parseGateList(readFileSync(join(ROOT, "scripts", "gate-files.json"), "utf8"));
     expect(gates).not.toBeNull();
     for (const gate of gates!) if (!gate.path.includes("*")) expect(existsSync(join(ROOT, gate.path)), gate.path).toBe(true);
-    expect(gates!.filter(one => !one.report).map(one => one.path)).toEqual(expect.arrayContaining(["scripts/gate-files.json", "scripts/gate-changes.mjs", ".github/workflows/**", "src/release.ts"]));
+    expect(gates!.filter(one => !one.report).map(one => one.path)).toEqual(expect.arrayContaining(["scripts/gate-files.json", "scripts/gate-changes.mjs", ".github/workflows/**", "src/release.ts", "src/release-files.ts"]));
   });
 
   test.each([

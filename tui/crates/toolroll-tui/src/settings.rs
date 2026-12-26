@@ -30,7 +30,8 @@
 //!
 //! [colors]                    # any role: paper, ink, muted, line, selection, selection-ink,
 //! running = "#5aa9ff"         # needs-you, running, passed, failed, ground, raised, fill,
-//!                             # running-soft, passed-soft, failed-soft
+//!                             # needs-you-fill, on-needs, needs-you-soft, running-soft, passed-soft,
+//!                             # failed-soft, chat-bubble, chat-bubble-ink
 //!
 //! [keys]                      # keys.rs: a preset, then any action's keys
 //! preset = "default"          # default | vim | emacs
@@ -1103,8 +1104,9 @@ pub fn parse(text: &str) -> (Settings, Vec<String>) {
                     v.shown()
                 )),
                 (None, _) => warnings.push(format!(
-                    "Line {n}: there's no colour called {}, so it was ignored (paper, ink, muted, line, selection, selection-ink, needs-you, running, passed, failed, ground, raised, fill, running-soft, passed-soft, failed-soft).",
-                    fit(&clean(role), 24)
+                    "Line {n}: there's no colour called {}, so it was ignored ({}).",
+                    fit(&clean(role), 24),
+                    Role::ALL.map(Role::key).join(", ")
                 )),
             },
             _ => {
@@ -1618,6 +1620,7 @@ impl Prefs {
 
     /// A console preference is scoped to this connection. Never copy it into another account's file.
     pub fn apply_account_theme(&mut self, id: &str) {
+        let id = if id == "signal" { "system" } else { id };
         let Some(choice) = crate::theme::THEMES.iter().find(|item| item.id == id) else {
             return;
         };
@@ -2195,6 +2198,8 @@ running = "#5aa9ff"
                         && s.style.bg.is_none()));
                 }
             }
+            prefs.apply_account_theme("signal");
+            assert_eq!(prefs.theme.name, ThemeName::Terminal);
         }
     }
 
@@ -2292,7 +2297,7 @@ running = "#5aa9ff"
             "Line 3: bell can be true or false, not \"yes\"; using true.".into(),
             "Line 4: \"mood\" isn't a column (agent, step, age, cost or project), so it was left out.".into(),
             "Line 6: running needs a colour like \"#1a2b3c\", not \"blue\"; the theme's own is used.".into(),
-            "Line 7: there's no colour called teal, so it was ignored (paper, ink, muted, line, selection, selection-ink, needs-you, running, passed, failed, ground, raised, fill, running-soft, passed-soft, failed-soft).".into(),
+            "Line 7: there's no colour called teal, so it was ignored (paper, ink, muted, line, selection, selection-ink, needs-you, running, passed, failed, ground, raised, fill, needs-you-fill, on-needs, needs-you-soft, running-soft, passed-soft, failed-soft, chat-bubble, chat-bubble-ink).".into(),
         ]);
     }
 

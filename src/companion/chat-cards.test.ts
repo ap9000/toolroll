@@ -3,6 +3,7 @@
  * `chat.proposal.confirm` through the shared door as this iPhone's own tap, approval cards only settled by an exact
  * passkey proof, `chat.proposal.dismiss`, and every adversarial road refused with nothing written.
  */
+import { flowFromSteps } from "../flows.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { acquire, finalize } from "../claim.js";
 import { prepareSharedAction, type ChatAction } from "../chat-actions.js";
@@ -152,6 +153,32 @@ describe("what a card's button does on the iPhone (derived on the Mac)", () => {
     expect(saveTrayDraft(store, limited, "alex", `ask:${turn}`, { option: 0 }, T0)).toMatchObject({ ok: false, status: 404 });
   });
 
+  test("a phone gets only reachable information cards, with complete rows inside its byte budget", () => {
+    const chat = harness(), phone = pairPhone("dev-view");
+    const row = Array(6).fill("界".repeat(80)) as string[];
+    const table = { kind: "table", heading: "Builders", origin: "records", columns: row.map(() => ({ label: "Builder", numeric: false })), rows: [row], more: 3 };
+    const view = { version: 1, title: "Builders", asOf: T0.toISOString(), repos: [REPO], blocks: [table],
+      buttons: [{ label: "Open task", path: "/t/t-1" }], actions: [{ proposal: 1, label: "Start" }] };
+    const post = (changes: Record<string, unknown>) => card("control", { control: "card", card: { ...view, ...changes }, plain: "Saved words" });
+    const fits = post({}), large = post({ blocks: [{ ...table, rows: Array(20).fill(row) }] });
+    const hidden = post({ repos: [REPO, "/private"], title: "Private" });
+    const legacy = post({ version: 2 });
+    const cards = cardsOf(chat, phone) as (Shown & { card?: typeof view })[];
+    expect(cards.some(one => one.id === hidden)).toBe(false);
+    expect(JSON.stringify(cards)).not.toContain(REPO);
+    const small = cards.find(one => one.id === fits)!;
+    expect(small).toMatchObject({ task: null, card: { blocks: [table], buttons: view.buttons } });
+    expect(small.canConfirm).toBeUndefined();
+    expect(cards.find(one => one.id === legacy)?.lines).toEqual(["Saved words"]);
+    const big = cards.find(one => one.id === large)!;
+    expect(Buffer.byteLength(JSON.stringify(big))).toBeLessThanOrEqual(24 * 1024);
+    const kept = big.card!.blocks[0]!;
+    expect(kept.rows.length).toBeGreaterThan(0);
+    expect(kept.rows.length).toBeLessThan(20);
+    expect(kept.rows).toEqual(Array(kept.rows.length).fill(row));
+    expect(kept.more).toBe(23 - kept.rows.length);
+  });
+
   test("the Lead's question reaches the phone with its choices, and closes once its owner answers", () => {
     const chat = harness(), phone = pairPhone("dev-ask");
     const turn = store.getLeadProposal(card("control", { control: "task", task: "t-1", taskTitle: "Old title" }))!.turn;
@@ -226,6 +253,32 @@ describe("what a card's button does on the iPhone (derived on the Mac)", () => {
 });
 
 describe("chat.proposal.confirm and dismiss", () => {
+  test("a workflow draft links to a full review and cannot use chat’s one-tap confirmation", () => {
+    const chat = harness(), phone = pairPhone("dev-workflow");
+    const id = action("flow_create", { repo: REPO, name: "Returns", definition: flowFromSteps([{ kind: "inbox", title: "Check the receipt" }]) });
+    const card = cardsOf(chat, phone).find(one => one.id === id);
+    expect(card).toMatchObject({ workflow: true, lines: [], state: "pending", kind: "action" });
+    expect(card?.canConfirm).not.toBe(true);
+    expect(codeOf(() => chat.chatCardConfirm(phone, { card: id, idempotencyKey: KEY(56) }))).toBe("not_confirmable");
+    expect(store.getLeadProposal(id)?.state).toBe("pending");
+  });
+
+  test("a workflow stays visible while the Lead replies and becomes read-only in history", () => {
+    const chat = harness(), phone = pairPhone("dev-waiting");
+    const id = action("flow_create", { repo: REPO, name: "Returns", definition: flowFromSteps([{ kind: "inbox", title: "Check the receipt" }]) });
+    const turn = store.openLeadTurn({ principal: who, approver: who.name, session, thread, credentialKey: "cards", reservedMicrousd: 0, dailyTurns: 100, weeklyCeilingMicrousd: 10_000_000, deadlineMs: 60_000 }, T0);
+    if (!turn.ok) throw Error(turn.reason);
+    const started = store.startLeadTurn(turn.id, T0);
+    if (!started.ok) throw Error("start");
+    expect.soft(cardsOf(chat, phone).find(one => one.id === id)).toMatchObject({ workflow: true });
+    store.finalizeLeadTurn(turn.id, started.generation, { state: "answered", settledMicrousd: 0, tokensIn: 0, tokensOut: 0 }, T0);
+    store.handle.prepare("UPDATE lead_thread SET closed_at=? WHERE id=?").run(T0.toISOString(), thread);
+    const past = chat.chatRead(phone, { thread: { kind: "past", id: thread } }) as { messages: { cards: Shown[] }[] };
+    const old = past.messages.flatMap(m => m.cards).find(one => one.id === id);
+    expect(old).toMatchObject({ note: expect.stringMatching(/read.only/i) });
+    expect(old).not.toHaveProperty("workflow");
+  });
+
   test("an unchanged card survives a new project, but cannot act after its target leaves", () => {
     const repos = ["/repo/new", REPO], chat = harness(repos), phone = pairPhone("dev-a");
     const archive = action("task_archive", { task: "t-1" });

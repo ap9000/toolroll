@@ -1,6 +1,6 @@
 /**
- * A result's changed files beyond the first come as their names until opened (server/render-results.ts reviewDiffHtml
- * `lazy`): opening one reads its lines from the run (`/r/<run>?fragment=diff-file&path=…`) and puts them in place.
+ * Changed files come as names until opened, except the first on a direct Changes link.
+ * Opening one reads its lines from the run (`/r/<run>?fragment=diff-file&path=…`) and puts them in place.
  * A link to a line in a file not read yet (`#diff-file-<id>-L<n>`) opens that file, reads it, then shows the line.
  * The page script string has the same behaviour (result-review.ts LAZY_DIFF_SCRIPT); one test table holds both.
  *
@@ -8,6 +8,24 @@
  * however it arrived. The address read is the one the server drew, and only a run's own fragment is followed. A file
  * already read, or being read, is never read twice.
  */
+import { useState } from "react";
+
+/** Raw patches use the run's verified download, rendered as text only. */
+export function useLazyPatch(href: string, initial: string | null) {
+  const [text, setText] = useState(initial);
+  const [status, setStatus] = useState<"idle" | "loading" | "error">("idle");
+  const toggle = async (open: boolean) => {
+    if (!open || text !== null || status === "loading") return;
+    setStatus("loading");
+    try {
+      const response = await fetch(href, { credentials: "same-origin", redirect: "error", cache: "no-store" });
+      if (!response.ok) throw new Error(String(response.status));
+      setText(await response.text());
+    } catch { setStatus("error"); }
+  };
+  return { toggle, text, message: status === "idle" ? null : status === "loading" ? "Loading patch…" : "Couldn’t load the patch. Close and reopen to retry." };
+}
+
 const FRAGMENT = /^\/r\/[0-9]{1,15}\?fragment=diff-file&path=[^#]*$/;
 
 function loadLazyDiff(file: HTMLDetailsElement, fetcher: typeof fetch = (input, init) => fetch(input, init)): Promise<void> {

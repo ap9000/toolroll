@@ -46,6 +46,10 @@ export const SURFACE_SCHEMA_VERSION = 1;
 const jsonFlag: CommandFlag = { name: "json", takesValue: false, meaning: "answer with one machine envelope on stdout" };
 const keyFlag: CommandFlag = { name: "key", takesValue: true, meaning: "idempotency key — retry with the same key to get the first answer back" };
 const dbFlag: CommandFlag = { name: "db", takesValue: true, meaning: "path to the database file (defaults to the installation's)" };
+const readerFlags: CommandFlag[] = [
+  { name: "as", takesValue: true, meaning: "local account name" },
+  { name: "token", takesValue: true, meaning: "local credential" },
+];
 const repoFlag: CommandFlag = { name: "repo", takesValue: true, meaning: "which repository (repeatable where a command watches several)" };
 
 const operator = (invocation: string, synopsis: string): GuideRow => ({
@@ -269,6 +273,13 @@ const GUIDE_ROWS: readonly GuideRow[] = [
     positionals: [{ name: "id", required: true, meaning: "the task" }], flags: [jsonFlag, dbFlag], notableReasons: ["unknown-task"] },
   { invocation: "check-progress", synopsis: "current or final approved check progress", audience: "agent", agentMayInvoke: true, mutation: "none",
     positionals: [{ name: "run", required: true, meaning: "the build run" }], flags: [jsonFlag, dbFlag], notableReasons: ["unknown-run", "no-progress"] },
+  { invocation: "read", synopsis: "print a task, run, chat thread or Page", audience: "agent", agentMayInvoke: true, mutation: "none",
+    positionals: [{ name: "thing", required: true, meaning: "task:id, run:number, thread:key or page:slug" }, { name: "id", required: false, meaning: "ID when the kind is a separate word" }],
+    flags: [jsonFlag, dbFlag, ...readerFlags, repoFlag, { name: "cursor", takesValue: true, meaning: "earlier messages from nextCursor" }] },
+  { invocation: "wait", synopsis: "wait for a task, run, thread or release to reach a state", audience: "agent", agentMayInvoke: true, mutation: "none",
+    positionals: [{ name: "thing", required: false, meaning: "kind or kind:id when --for names only the state" }, { name: "id", required: false, meaning: "ID after a separate kind" }],
+    flags: [jsonFlag, dbFlag, ...readerFlags, { name: "for", takesValue: true, meaning: "kind:id:state, for example task:labels:ready" },
+      { name: "timeout", takesValue: true, meaning: "seconds to wait, zero checks once, timeout exits 2" }], notableReasons: ["timeout", "failed"] },
   { invocation: "task wait", synopsis: "wait for the current attempt to finish or need a person", audience: "agent", agentMayInvoke: true, mutation: "none",
     positionals: [{ name: "id", required: true, meaning: "the task" }], flags: [jsonFlag, dbFlag,
       { name: "timeout", takesValue: true, meaning: "stop waiting after this many seconds" }], notableReasons: ["unknown-task", "timeout", "failed", "needs-person"] },
@@ -659,7 +670,7 @@ const REMOTE_STEP_UP: readonly string[] = [
   // Putting tasks away, restoring them, and moving them to the Roadmap: a person's act, in the console or on the server's machine.
   "task archive", "task restore", "task tidy", "task move-to-roadmap", "task land", "knowledge apply",
   // Changing project memory: a person's own password, never a token (the lead only proposes it in chat).
-  "memory decide", "memory retire", "memory apply", "memory tidy", "memory restore", "memory unmerge",
+  "memory decide", "memory retire", "memory apply", "memory tidy", "memory restore", "memory unmerge", "memory on", "memory off",
   "flows card approve", "flows card send-back", "flows script approve", "flows unattended",
   "roadmap config", "roadmap split",
   "approver list", "approver add", "people list", "people invite", "people projects", "people revoke",
@@ -670,7 +681,7 @@ const REMOTE_STEP_UP: readonly string[] = [
 ];
 const REMOTE_YES: readonly string[] = [
   "status", "needs", "integrations", "ready", "gaps", "grants", "sync", "audit",
-  "task add", "task ask", "task checks", "task ship", "task ready", "task add-tests", "task list", "task show", "check-progress", "task wait", "task complete", "task revise",
+  "read", "wait", "task add", "task ask", "task checks", "task ship", "task ready", "task add-tests", "task list", "task show", "check-progress", "task wait", "task complete", "task revise",
   "task state", "task block", "task unblock", "task next", "task steer", "task pause", "task continue", "task assign", "task scope", "task plan", "task hold", "task unhold", "task require",
   "task requeue", "task review", "task repair", "task route", "task reopen", "task stop", "task resume",
   "task log", "task send", "task handoff", "task attach",
@@ -709,6 +720,7 @@ const LOCAL_ALLOW: Readonly<Record<string, LocalOwnerAct>> = {
   "plugin list": "read", "plugin validate": "read", "plugin install": "skill-library", "plugin update": "skill-library",
   "plugin rollback": "skill-library", "plugin remove": "skill-library",
   // Reads.
+  read: "read", wait: "read",
   pulls: "read", graph: "read", repos: "read", map: "read", "map area": "read", "map file": "read", "map search": "read", status: "read", ready: "read", gaps: "read", contract: "read", "skills list": "read", "skills get": "read",
   "flaky list": "read", "flaky show": "read", card: "read", "memory review": "read", "memory status": "read", "memory decisions": "read", "memory show": "read",
   // Learning loops (D3): a lesson note or a clean-up, decided by a person at the laptop (the writers check the act).

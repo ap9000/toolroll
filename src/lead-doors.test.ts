@@ -14,7 +14,9 @@ import { acquire } from "./claim.js";
 import { chatTaskStamp } from "./chat-task-actions.js";
 import * as taskControls from "./task-control.js";
 import { routeDigestOf } from "./phase-routing.js";
-import { leadProposalCardData } from "./server/chat-projection.js";
+import { mintSharedActionReview, prepareSharedAction } from "./chat-actions.js";
+import { flowFromSteps } from "./flows.js";
+import { teamProposalCardData, leadProposalCardData } from "./server/chat-projection.js";
 import { bareLegacy } from "../test/route-fixture.js";
 
 const T0 = new Date("2026-09-02T12:00:00.000Z");
@@ -177,7 +179,7 @@ describe("the lead's confirm doors (mate arc, ruling 7; slice-2 review)", () => 
     expect(confirmLeadProposal(store, who, id, clock(), { authority: "full", via: "telegram" })).toMatchObject({ ok: true });
   });
 
-  const teamProposal = () => {
+  const teamProposal = (action?: ReturnType<typeof prepareSharedAction>) => {
     store.setChatConfig({ provider: 'claude-subscription', model: 'default', dailyTurns: 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, 'alex', clock());
     const domain = new TeamLeads(store, () => [REPO]);
     const lead = domain.execute(who, { operation: 'create-lead', args: { name: 'Launch lead', projects: [REPO] } }, clock());
@@ -194,10 +196,26 @@ describe("the lead's confirm doors (mate arc, ruling 7; slice-2 review)", () => 
     };
     const turn = open(), started = store.startLeadTurn(turn, clock());
     if (!started.ok) throw Error('start');
-    const proposal = store.draftLeadProposal({ thread: conversation.threadId, turn, kind: 'hold', payload: { task: 'a', reason: 'Wait for the audit.', sawHold: null }, ceilingDigest: who.ceilingDigest }, clock());
+    const proposal = store.draftLeadProposal({ thread: conversation.threadId, turn, kind: action ? 'action' : 'hold', payload: action ? { ...action } : { task: 'a', reason: 'Wait for the audit.', sawHold: null }, ceilingDigest: who.ceilingDigest }, clock());
     store.finalizeLeadTurn(turn, started.generation, { state: 'answered', settledMicrousd: 0, tokensIn: 0, tokensOut: 0 }, clock());
-    return { domain, conversation, proposal, open };
+    return { domain, conversation, proposal, open, snapshot: created.snapshot! };
   };
+
+  test("a shared workflow keeps the team review link and cannot open a personal review", () => {
+    const script = { repo: REPO, name: "check", about: "", body: "echo ok", timeoutMinutes: 1, digest: "a".repeat(64), by: who.name, held: "imported" };
+    store.saveFlowScript(script, clock());
+    const payload = prepareSharedAction(store, who, "flow_create", { repo: REPO, name: "Returns", definition: flowFromSteps([{ title: "Verify", kind: "check", script: script.name }]) }, undefined, clock());
+    const { proposal, snapshot } = teamProposal(payload);
+    const card = teamProposalCardData(store, who, store.getLeadProposal(proposal)!, snapshot, null, clock(), () => subscriptionTeamChatProvider(store));
+    expect(card.primary).toMatchObject({ kind: "link", href: `/chat/action/${proposal}` });
+    expect(card.workflow).not.toBe(true);
+    const confirm = (nonce: string) => confirmLeadProposal(store, who, proposal, clock(), { authority: "full", via: "web", person: true, confirm: true, actionReview: { nonce, password: "" } });
+    const old = mintSharedActionReview(store, who, proposal, "", clock());
+    expect(store.approveFlowScript(REPO, script.name, { version: 1, digest: script.digest })).toBe("approved");
+    expect(confirm(old.nonce).ok).toBe(false);
+    expect(store.listFlows([REPO])).toHaveLength(0);
+    expect(confirm(mintSharedActionReview(store, who, proposal, "", clock()).nonce).ok).toBe(true);
+  });
 
   test('changed team provider terms refuse every confirmation surface without changing the proposal or action', () => {
     const { proposal, conversation } = teamProposal();

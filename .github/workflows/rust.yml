@@ -64,10 +64,11 @@ jobs:
             ~/.cargo/git/db
           key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tui/Cargo.lock') }}
           restore-keys: cargo-registry-${{ runner.os }}-${{ runner.arch }}-
-      # Build output, for this pull-request-only check (never the published binaries' build): keyed on the toolchain,
-      # the lock file and the target, so a stale build only costs a recompile.
-      - name: Cargo build output (pull-request checks only)
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      # Restore main's build output even when the PR changes Rust sources. Saving
+      # multi-GB copies on PRs evicts the cache other branches can actually read.
+      - name: Cargo build output (checks only)
+        id: target
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: tui/target
           key: cargo-target-checks-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tui/rust-toolchain.toml', 'tui/Cargo.lock') }}-${{ hashFiles('tui/**/*.rs') }}
@@ -82,6 +83,12 @@ jobs:
       - name: Tests
         working-directory: tui
         run: cargo test --locked --workspace
+      - name: Save Cargo build output for pull requests
+        if: ${{ github.ref == 'refs/heads/main' && steps.target.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: tui/target
+          key: ${{ steps.target.outputs.cache-primary-key }}
 
   # The same steps on macOS, as its own job so a release-* pull request can leave it out: a job's `if:` can't read a
   # matrix. It runs every night, by hand, and on every other pull request that touches these paths.

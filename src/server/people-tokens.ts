@@ -671,6 +671,7 @@ export function createPeopleHandlers(runtime: ServerRuntime, passkeyAddress: (re
     try {
       body = readForm(await form(request), CONSOLE_FORMS.join);
     } catch {
+      response.setHeader("Connection", "close"); // The rest is never read, so the connection can't be used again.
       return respond(response, 413, "text/plain; charset=utf-8", "body too large");
     }
     for (const field of ["name", "password"] as const) {

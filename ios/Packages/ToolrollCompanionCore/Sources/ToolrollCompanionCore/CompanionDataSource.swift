@@ -1,5 +1,10 @@
 import Foundation
+import struct ToolrollShared.WorkflowList
+import struct ToolrollShared.WorkflowInput
+import struct ToolrollShared.WorkflowReview
+import struct ToolrollShared.WorkflowResult
 import struct ToolrollShared.AppearancePreference
+import struct ToolrollShared.WhatsNew
 
 /// Where the app's Work, task, diff and live data come from. Demo and live share the Engine API shapes,
 /// so every screen has one decode path and one rendering path.
@@ -34,6 +39,7 @@ public protocol CompanionDataSource: Sendable {
 
     // MARK: Multi-Agent Live Fleet & In-Flight Inspection (`agents.live`, `run.diff`, `task.pause` / `task.resume`)
     func agentsLive() async throws -> LiveFleetResponse
+    func agentsLiveWithUsage() async throws -> LiveFleetResponse
     func liveRunDiff(runId: Int) async throws -> LiveRunDiff
     func liveRunDiffFile(runId: Int, file: Int) async throws -> LiveRunDiffFile
     /// Pauses the running build `run` of `task` (`{task, run, idempotencyKey}`, companion/work.ts task.pause).
@@ -146,6 +152,8 @@ public protocol CompanionDataSource: Sendable {
     func declineTask(_ request: TaskDeclineRequest) async throws -> TaskDeclineResult
     /// `chat.card.confirm`: this iPhone's tap on a lead card the Mac allows from a phone.
     func directList() async throws -> [DirectChatSummary]
+    func directTurbo(_ id: String, action: TurboAction) async throws
+    func directSteps(_ id: String, before: Int?) async throws -> DirectChatStepsResponse
     func directRead(_ id: String, version: String?) async throws -> DirectRead
     func directDiff(_ id: String) async throws -> DirectDiff
     func directStart(card: Int, stamp: String, key: String) async throws -> String
@@ -213,6 +221,11 @@ public protocol CompanionDataSource: Sendable {
     /// `release.approve`: the card digest and the live passkey bound to that release.
     func approveRelease(task: String, cardDigest: String, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion) async throws -> TaskApproveResponse
 
+    func workflowList(project: String?, offset: Int) async throws -> WorkflowList
+    func workflowPreview(_ input: WorkflowInput) async throws -> WorkflowReview
+    func workflowChallenge(_ input: WorkflowInput, review: WorkflowReview) async throws -> ApprovalChallengeResponse
+    func workflowConfirm(_ input: WorkflowInput, review: WorkflowReview, challenge: String, assertion: WebAuthnAssertion) async throws -> WorkflowResult
+
     // MARK: Workflow decisions (flow.card.*, CompanionFlow.swift)
     /// `flow.card.read`: a workflow card as it waits on this person, with the digest a decision binds.
     func flowCard(flow: Int, card: Int) async throws -> FlowCardRead
@@ -247,6 +260,8 @@ public protocol CompanionDataSource: Sendable {
     func roadmapDep(_ request: CompanionRoadmapDepRequest) async throws -> RoadmapMutatedResponse
     func roadmapComment(_ request: CompanionRoadmapCommentRequest) async throws -> RoadmapMutatedResponse
 
+    func whatsNew(before: String?) async throws -> WhatsNew
+
     // MARK: Toolroll updates (`update.v1`, CompanionUpdate.swift, operators only, exact attempt binding)
     func agentSettings(project: String, check: Bool) async throws -> AgentSettings
     func modelChallenge(_ change: ModelChange) async throws -> ApprovalChallengeResponse
@@ -261,6 +276,10 @@ public protocol CompanionDataSource: Sendable {
 
 /// A source that predates them (a test double, an older Mac's shape) says so.
 public extension CompanionDataSource {
+    func whatsNew(before: String?) async throws -> WhatsNew {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Release notes are available on GitHub.")
+    }
+
     func approveTask(
         task: String,
         digest: String,
@@ -301,6 +320,8 @@ public extension CompanionDataSource {
     func watchRun(run: Int, cursor: String?, file: LiveStreamFile?) async throws -> AsyncThrowingStream<LiveRecord, Error> {
         try await watchRun(run: run, cursor: cursor)
     }
+
+    func agentsLiveWithUsage() async throws -> LiveFleetResponse { try await agentsLive() }
 
     func agentsLive() async throws -> LiveFleetResponse {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac for live fleet status.")
@@ -584,6 +605,10 @@ public struct LiveCompanionSource: CompanionDataSource {
     public func workspaceEvents(rooms: [String]) async throws -> AsyncThrowingStream<LiveRoomEvent, Error> {
         let raw = try await client.watch(method: "workspace.events", params: RoomsParams(rooms: rooms))
         return LiveRoomEvent.decodeStream(raw)
+    }
+
+    public func agentsLiveWithUsage() async throws -> LiveFleetResponse {
+        try await client.call("agents.live", params: ["usage": true])
     }
 
     public func agentsLive() async throws -> LiveFleetResponse {
@@ -1155,6 +1180,10 @@ public struct LiveCompanionSource: CompanionDataSource {
         }
     }
 
+    public func whatsNew(before: String?) async throws -> WhatsNew {
+        try await client.call("whats-new", params: before.map { ["before": $0] } ?? [:])
+    }
+
     public func updateStatus() async throws -> UpdateStatus {
         try await client.call(UpdateFeature.statusMethod, params: EmptyParams())
     }
@@ -1307,12 +1336,12 @@ public struct DemoCompanionSource: CompanionDataSource {
         case .archived: rows = all.rows
         case .completed: rows = all.rows.filter { $0.rank == 3 }
         }
-        // The demo's one workflow decision waits beside its tasks, as a Mac sends it to an approver's iPhone.
+        let asks = [CompanionDemoFlow.need] + (await DemoDirectChatBook.shared.turbo.needs)
         let needs = all.needs.map { group in
-            group.key == .decide ? NeedGroup(key: group.key, label: group.label, count: group.count + 1, rows: [CompanionDemoFlow.need] + group.rows) : group
+            group.key == .decide ? NeedGroup(key: group.key, label: group.label, count: group.count + asks.count, rows: asks + group.rows) : group
         }
         return WorkRows(
-            version: all.version, project: all.project, projectName: all.projectName, needsCount: all.needsCount + 1,
+            version: all.version, project: all.project, projectName: all.projectName, needsCount: all.needsCount + asks.count,
             groups: nil, rows: rows, needs: needs, next: nil, room: all.room
         )
     }
@@ -1657,7 +1686,7 @@ public struct DemoCompanionSource: CompanionDataSource {
         try await DemoDirectChatBook.shared.send(id, message: message)
     }
 
-    public func directStop(_ id: String) async throws {}
+    public func directStop(_ id: String) async throws { await DemoDirectChatBook.shared.stopTurbo(id) }
 
     public func directTerminalClose(_ id: String) async throws -> DirectTerminalCloseResult {
         try await DemoDirectChatBook.shared.closeTerminal(id)

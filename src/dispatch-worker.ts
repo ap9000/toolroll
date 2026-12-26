@@ -21,7 +21,7 @@ import type { BranchDeletionResult } from "./housekeeper.js";
 import { branchTasks, type LandedBranchDeletion } from "./landed-cleanup.js";
 import { withoutLeadTokenEnv } from "./names.js";
 import { bridgeEngineToPort, type EngineChannel } from "./engine-launch.js";
-import type { Store } from "./store.js";
+import { isDatabaseBusy, type Store } from "./store.js";
 
 export type DispatchWorkerSetup = {
   databaseFile: string;
@@ -52,7 +52,7 @@ export type ToDispatchWorker =
   | { type: "hard-stop" };
 
 export type FromDispatchWorker =
-  | { type: "dispatched"; id: string; code: number; lines: string[] }
+  | { type: "dispatched"; id: string; code: number; lines: string[]; busy?: boolean }
   | { type: "branch-deleted"; id: string; result: BranchDeletionResult }
   | { type: "review-done"; id: string; finished: string[]; logs: string[]; error?: string; busy?: boolean }
   | { type: "reviews-drained"; id: string }
@@ -75,9 +75,14 @@ type PopResponse = {
   updatePaused: boolean;
 };
 
+/** `busy`: the start met another process's write lock, so nothing about the task was decided. */
+type DispatchResult = { code: number; lines: string[]; busy?: boolean };
+/** How soon a start that met a busy database is tried again. A refused one waits the engine's longer pause. */
+const BUSY_RETRY_MS = 1_000;
+
 export type DispatchWorkerHandle = {
   dispatch: (req: { taskRef: number; repo: string; flags: [string, string | true][] }) => {
-    done: Promise<{ code: number; lines: string[] }>;
+    done: Promise<DispatchResult>;
     stop: () => void;
     setPaused: (paused: boolean) => void;
   };
@@ -116,7 +121,7 @@ export function startDispatchWorker(
     admissionState,
   } satisfies DispatchWorkerStart;
 
-  const dispatches = new Map<string, (res: { code: number; lines: string[] }) => void>();
+  const dispatches = new Map<string, (res: DispatchResult) => void>();
   const deletions = new Map<string, (res: BranchDeletionResult) => void>();
   const reviews = new Map<string, (res: { finished: string[]; logs: string[]; error?: string; busy?: boolean }) => void>();
   const reviewDrains = new Map<string, () => void>();
@@ -174,7 +179,7 @@ export function startDispatchWorker(
     workers[lane] = spawned;
     spawned.on("message", (msg: FromDispatchWorker) => {
       if (msg.type === "log") { onLog?.(msg.line); return; }
-      if (msg.type === "dispatched") { dispatches.get(msg.id)?.({ code: msg.code, lines: msg.lines }); dispatches.delete(msg.id); return; }
+      if (msg.type === "dispatched") { dispatches.get(msg.id)?.({ code: msg.code, lines: msg.lines, ...(msg.busy === undefined ? {} : { busy: msg.busy }) }); dispatches.delete(msg.id); return; }
       if (msg.type === "branch-deleted") { deletions.get(msg.id)?.(msg.result); deletions.delete(msg.id); return; }
       if (msg.type === "review-done") {
         reviews.get(msg.id)?.({
@@ -245,7 +250,7 @@ export function startDispatchWorker(
       const pauseSlot = freePauseSlots.pop() ?? 0;
       if (pauseSlot > 0) Atomics.store(admissionView, pauseSlot, 0);
       let stoppedLocally = false;
-      const done = new Promise<{ code: number; lines: string[] }>(resolve => {
+      const done = new Promise<DispatchResult>(resolve => {
         dispatches.set(id, res => {
           if (pauseSlot > 0) {
             Atomics.store(admissionView, pauseSlot, 0);
@@ -586,7 +591,7 @@ export class DispatchCoordinator {
     }
     const flags = hooks.getFlags();
     const runPromise = (async () => {
-      let result: { code: number; lines: string[] };
+      let result: DispatchResult;
       let activeEntry: { repo: string; setPaused: (paused: boolean) => void; stop: () => void } | null = null;
       try {
         if (this.worker !== null) {
@@ -602,7 +607,7 @@ export class DispatchCoordinator {
           result = { code: 1, lines: [] };
         }
       } catch (err) {
-        result = { code: 1, lines: [JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) })] };
+        result = { code: 1, lines: [JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) })], busy: isDatabaseBusy(err) };
       } finally {
         if (activeEntry !== null) {
           this.activeDispatches.delete(activeEntry);
@@ -619,7 +624,7 @@ export class DispatchCoordinator {
           runner: this.runner,
           taskRef: cand.taskRef,
           outcome: parsed.outcome,
-          ...(parsed.reason === undefined ? {} : { reason: parsed.reason }),
+          ...(result.busy === true ? { reason: "busy", retryAfterMs: BUSY_RETRY_MS } : parsed.reason === undefined ? {} : { reason: parsed.reason }),
         }, 5_000);
       } catch { /* pending TTL expires cleanly if engine disconnected */ }
 

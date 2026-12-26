@@ -131,7 +131,7 @@ pub(crate) fn draw_top(f: &mut Frame, app: &mut App, area: Rect) {
             true,
         ));
     }
-    // What is set aside, shown quietly as neutral pills so solid ink stays reserved for "Needs you" (One Signal Rule).
+    // Keep mode flags neutral so the yellow Needs you count stands out.
     let narrow = f.area().width < NARROW_WIDTH;
     let mut marks_on: Vec<Span<'static>> = vec![];
     let mut mark = |m: &str| {
@@ -369,11 +369,12 @@ pub(crate) fn draw_list(f: &mut Frame, app: &mut App, area: Rect) {
                 .iter()
                 .filter(|i| i.section == item.section)
                 .count();
-            // "Needs you 2": the label, then its count (the needs-you count solid).
+            let needs = item.section == Section::NeedsYou;
+            let label_style = if needs { needs_you() } else { ink() };
             lines.push((
                 Line::from(vec![
-                    Span::styled(item.section.label().to_string(), ink()),
-                    sheet::count(count, item.section == Section::NeedsYou),
+                    Span::styled(item.section.label().to_string(), label_style),
+                    sheet::count(count, needs),
                 ]),
                 None,
             ));
@@ -552,6 +553,11 @@ pub(super) fn card_lines(
             dim(),
         )),
     ];
+    if let Some(line) = &item.file_overlap {
+        for piece in wrap(line, w.saturating_sub(2).max(10)) {
+            out.push(Line::from(Span::styled(format!("  {piece}"), dim())));
+        }
+    }
     // Waiting to try again: why, and when, wrapped whole under the card.
     if let Some(wait) = &item.waiting {
         for piece in wrap(&waiting_words(wait, app.now), w.saturating_sub(2).max(10)) {

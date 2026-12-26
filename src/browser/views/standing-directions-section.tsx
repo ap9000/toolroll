@@ -17,7 +17,7 @@ export type BrowserStandingDirection = {
 const MAX_CHARS = 500;
 
 /**
- * Standing directions Settings section (Signal palette only, never the warning colour).
+ * Standing directions Settings section (never the warning colour).
  * Users can view, add, toggle, and delete global or project-scoped plain-English rules
  * backed by GET/POST /api/directions and PATCH/DELETE /api/directions/:id.
  */

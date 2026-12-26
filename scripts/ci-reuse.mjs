@@ -12,7 +12,10 @@
  *     --event <event> --base-ref <branch> --base <sha> --head <sha> \
  *     --repo <owner/name> --root <checkout> --check <exact check name> --workflow <workflow file>
  *
- * Reuse is permitted ONLY when ALL of the following hold (fail closed on any ambiguity, error or missing proof):
+ * For release files, ci-scope.mjs checks the diff separately. `verify-mac-base` checks that main's tip
+ * is the merge base and passed the Mac check. Both scope and the required join run it.
+ *
+ * Full reuse is permitted ONLY when ALL of the following hold (fail closed on any ambiguity, error or missing proof):
  * 1. Event is `pull_request` targeting `main`.
  * 2. Hash-verified Git reads through `deploy-git.mjs` (isolated view, no repo/system/global config, no filters or
  *    textconv, no replace objects, no lazy fetch; every commit, tree and changed blob hashed against its id) prove:
@@ -29,7 +32,7 @@
  *    - via `main-push.yml` (newest completed `push` run on `head_branch === "main"`, `head_sha === base`, with
  *      exactly one job `main · full CI / <check>` concluding `success`, race-checked on latest attempt).
  *
- * Every required job in ci.yml runs `verify` independently for its own exact check name and concludes `success`
+ * For full reuse, each required job in ci.yml runs `verify` for its own check name and concludes `success`
  * (never `skipped`), so `release-verify.mjs`, `main-push.yml`, `publish.yml`, `toolroll release` and subsequent reuse
  * PRs work inductively without weakening any release check.
  */
@@ -153,6 +156,8 @@ export function diffTreesEligibility(baseEntries, headEntries, readBlobs) {
   return { ok: true, kind, changed };
 }
 
+const containsBase = (repo, base, head, env) => readGit(repo, ["merge-base", base, head], env).trim() === base;
+
 /**
  * Hash-verified diff eligibility between `base` and `head` in `root`, read exclusively through `deploy-git.mjs`
  * (isolated view, no repo/system/global config, no filters, no replace objects, SHA-verified commits/trees/blobs).
@@ -167,8 +172,7 @@ export function verifiedDiffEligible(root, base, head, env = { PATH: process.env
   if (base === head) return { ok: false, why: "base and head are the same commit" };
   try {
     const repo = ["-C", root];
-    const from = readGit(repo, ["merge-base", base, head], env).trim();
-    if (from !== base) return { ok: false, why: "head isn't descended from base (merge base differs from base)" };
+    if (!containsBase(repo, base, head, env)) return { ok: false, why: "head isn't descended from base (merge base differs from base)" };
     const baseEntries = treeOf(repo, base, env);
     const headEntries = treeOf(repo, head, env);
     return diffTreesEligibility(baseEntries, headEntries, ids => objectsOf(repo, ids, env));
@@ -268,8 +272,8 @@ const flag = (args, name) => {
 
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [command, ...args] = process.argv.slice(2);
-  if (command !== "decide" && command !== "verify") {
-    process.stderr.write("usage: ci-reuse.mjs decide|verify --event <event> --base-ref <ref> --base <sha> --head <sha> --repo <owner/name> --root <checkout> [--checks <JSON> | --check <name> --workflow <file>]\n");
+  if (command !== "decide" && command !== "verify" && command !== "verify-mac-base") {
+    process.stderr.write("usage: ci-reuse.mjs decide|verify|verify-mac-base --event <event> --base-ref <ref> --base <sha> --head <sha> --repo <owner/name> --root <checkout> [--checks <JSON> | --check <name> --workflow <file>]\n");
     process.exit(2);
   }
   const event = flag(args, "event") ?? "";
@@ -278,6 +282,21 @@ if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(
   const head = flag(args, "head") ?? "";
   const repo = flag(args, "repo") ?? "";
   const root = flag(args, "root") ?? ".";
+
+  if (command === "verify-mac-base") {
+    try {
+      if (event !== "pull_request" || baseRef !== "main" || !SHA.test(base) || !SHA.test(head)
+        || !containsBase(["-C", root], base, head, { PATH: process.env.PATH ?? "/usr/bin:/bin" })) {
+        throw new Error("The pull request must include the current main commit.");
+      }
+      const proof = await proveBaseChecks({ repo, base, required: { "node 24 · macos-latest": CI_WORKFLOW } });
+      if (!proof.ok) throw new Error(proof.why);
+      process.exit(0);
+    } catch (error) {
+      writeSafeNote(`Could not verify the Mac check on the base commit. ${String(error?.message ?? error)}`);
+      process.exit(1);
+    }
+  }
 
   if (command === "decide") {
     const required = parseRequired(flag(args, "checks") ?? "");

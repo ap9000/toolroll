@@ -16,7 +16,7 @@ import { createHash } from "node:crypto";
 import { COMPLETION_ACTION } from "./result-completion.js";
 import { parseBoardConfig } from "./roadmap-reads.js";
 import { formatRoadmapItemId, type RoadmapColumnRole, type RoadmapColumnSummary } from "./roadmap-types.js";
-import type { Store } from "./store.js";
+import { briefly, CONTROL_WRITER_WAIT_MS, type Store } from "./store.js";
 import { completionStands, taskWorkSummaryOf } from "./work-summary.js";
 
 const DEFAULT_MAX_BATCH = 50;
@@ -300,7 +300,7 @@ export async function reconcileRoadmapSync(
     const idNum = Number(candidates[idx]!.id);
     result.checked += 1;
     lastCheckedId = idNum;
-    const outcome = reconcileRoadmapItemSyncSync(store, idNum, options.now, syncBoards);
+    const outcome = briefly(store, () => reconcileRoadmapItemSyncSync(store, idNum, options.now, syncBoards), CONTROL_WRITER_WAIT_MS);
     if (outcome.moved) result.moved += 1;
     if (outcome.paused) result.paused += 1;
     if ((idx + 1) % 10 === 0) await yieldTurn();
@@ -308,7 +308,7 @@ export async function reconcileRoadmapSync(
 
   const nextCursor = lastCheckedId ?? 0;
   if (nextCursor !== cursor) {
-    store.setServiceCursor(cursorKey, nextCursor, options.now);
+    briefly(store, () => store.setServiceCursor(cursorKey, nextCursor, options.now), CONTROL_WRITER_WAIT_MS);
   }
 
   return result;

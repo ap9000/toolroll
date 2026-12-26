@@ -204,7 +204,9 @@ public actor ToolrollClient {
         } catch { throw ToolrollClientError.unreachable(error.localizedDescription) }
     }
 
-    func send<T: Decodable>(_ request: URLRequest, as type: T.Type, allowRedirects: Bool = true, fields: [(String, String)] = []) async throws -> T {
+    func send<T: Decodable>(_ request: URLRequest, as type: T.Type, allowRedirects: Bool = true,
+                            conflictError: (@Sendable (String?, String) -> any Error)? = nil, preserveForbidden: Bool = false,
+                            fields: [(String, String)] = []) async throws -> T {
         let base = try Self.normalizedOrigin(transport.origin)
         let delegate: any URLSessionTaskDelegate = allowRedirects
             ? SameOriginRedirectSessionDelegate(expectedOrigin: base, requireLoopback: transport.isLocalSession)
@@ -218,13 +220,16 @@ public actor ToolrollClient {
         }
         if http.statusCode == 401 { throw ToolrollClientError.unauthenticated }
         if !(200...299).contains(http.statusCode) {
+            if http.statusCode == 409, type == WorkflowReview.self,
+               let issue = try? decoder.decode(WorkflowFieldError.self, from: data) { throw issue }
             let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             let msg = (obj?["words"] as? String)
                 ?? (obj?["message"] as? String)
                 ?? (obj?["error"] as? String)
                 ?? (obj?["said"] as? String)
                 ?? ""
-            if http.statusCode == 403 || http.statusCode == 409 {
+            if http.statusCode == 409, let conflictError { throw conflictError(obj?["error"] as? String, msg) }
+            if (http.statusCode == 403 && !preserveForbidden) || http.statusCode == 409 {
                 throw ToolrollClientError.refused(msg.isEmpty ? "Action refused (\(http.statusCode))." : msg)
             }
             throw ToolrollClientError.httpStatus(http.statusCode, msg)
@@ -412,7 +417,7 @@ public actor ToolrollClient {
         return permissionDatabase == database ? status : nil
     }
 
-    static func installPath(_ path: String) -> String {
+    public static func installPath(_ path: String) -> String {
         URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
     }
 
@@ -431,10 +436,13 @@ public actor ToolrollClient {
         sessionRenewed = handler
     }
 
-    private func renewingStaleSession<T>(_ op: () async throws -> T) async throws -> T {
+    private func renewingStaleSession<T>(renewOnStatus: Int? = nil, _ op: () async throws -> T) async throws -> T {
         do {
             return try await op()
-        } catch where Self.isStaleSession(error) {
+        } catch {
+            if !Self.isStaleSession(error) {
+                guard case ToolrollClientError.httpStatus(let status, _) = error, status == renewOnStatus else { throw error }
+            }
             guard await reconnectLocalSession() else { throw error }
             return try await op()
         }
@@ -469,7 +477,9 @@ public actor ToolrollClient {
         )
 
         let base = try Self.normalizedOrigin(transport.origin)
-        let delegate = SameOriginRedirectSessionDelegate(expectedOrigin: base, requireLoopback: transport.isLocalSession)
+        let taskNote = path.hasSuffix("/steer") && fields.count == 1 && fields.first?.0 == "note"
+        let delegate: any URLSessionTaskDelegate = taskNote ? NoRedirectSessionDelegate.shared :
+            SameOriginRedirectSessionDelegate(expectedOrigin: base, requireLoopback: transport.isLocalSession)
         let (data, response) = try await formResponse(req, fields: [("csrf", s.csrf)] + fields, delegate: delegate)
         guard let http = response as? HTTPURLResponse else {
             throw ToolrollClientError.unreachable("No HTTP response")
@@ -509,7 +519,8 @@ public actor ToolrollClient {
             let target = location.flatMap { URL(string: $0, relativeTo: http.url) } ?? http.url
             let task = Self.filedTaskId(landedAt: http.url, location: location)
             let sent = target.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: true) }?.queryItems?.first { $0.name == "sent" }?.value
-            let confirmed = path == "/tasks/add" ? task != nil :
+            let confirmed = taskNote ? http.statusCode == 303 && location == String(path.dropLast("/steer".count)) :
+                path == "/tasks/add" ? task != nil :
                 task.map { "/t/\($0)/steer" } == path && sent != nil && sent == fields.first { $0.0 == "key" }?.1
             guard confirmed, (200...399).contains(http.statusCode) else {
                 throw ToolrollClientError.refused("Toolroll didn’t confirm delivery. Check before retrying.")
@@ -1019,6 +1030,29 @@ public actor ToolrollClient {
         }
     }
 
+    public func fetchWhatsNew(before: String?) async throws -> WhatsNew? {
+        struct Hello: Decodable { let responses: [String]? }
+        do {
+            return try await renewingStaleSession(renewOnStatus: 303) {
+                if before == nil {
+                    let hello = try await send(makeRequest(path: "/engine/hello"), as: Hello.self,
+                                               allowRedirects: false, preserveForbidden: true)
+                    guard hello.responses?.contains("whatsNew") == true else { return nil }
+                }
+                var url = URLComponents()
+                url.path = "/engine/whats-new"
+                if let before { url.queryItems = [URLQueryItem(name: "before", value: before)] }
+                return try await send(makeRequest(path: url.string ?? url.path), as: WhatsNew.self,
+                                      allowRedirects: false, preserveForbidden: true)
+            }
+        } catch ToolrollClientError.httpStatus(403, _), ToolrollClientError.httpStatus(404, _) {
+            return nil
+        } catch ToolrollClientError.httpStatus(303, _) {
+            if !transport.isLocalSession { return nil }
+            throw ToolrollClientError.unauthenticated
+        }
+    }
+
     public func fetchAgents(project: String? = nil) async throws -> AgentsReadResponse {
         var url = URLComponents()
         url.path = "/engine/agents"
@@ -1127,7 +1161,11 @@ public actor ToolrollClient {
     }
 
     public func fetchModels() async throws -> ModelsReadResponse {
-        try await send(try makeRequest(path: "/engine/models"), as: ModelsReadResponse.self)
+        try await send(try makeRequest(path: "/engine/models?reviewSuggestion=1"), as: ModelsReadResponse.self)
+    }
+
+    public func dismissReviewSuggestion() async throws {
+        _ = try await sendFormAct(path: "/settings/models/not-now", fields: [("id", "review-default")], defaultDone: "Suggestion dismissed.")
     }
 
     public func updateModels(digest: String, fields: [String: String], password: String = "") async throws -> String {
@@ -1185,8 +1223,8 @@ public actor ToolrollClient {
         return try await send(try makeRequest(path: path), as: ResultDiffFileResponse.self)
     }
 
-    public func fetchAgentsLive() async throws -> LiveFleetResponse {
-        return try await send(try makeRequest(path: "/agents/live"), as: LiveFleetResponse.self)
+    public func fetchAgentsLive(usage: Bool = false) async throws -> LiveFleetResponse {
+        return try await send(try makeRequest(path: usage ? "/agents/live?usage=1" : "/agents/live"), as: LiveFleetResponse.self)
     }
 
     public func saveRunComment(runId: Int, note: String, path filePath: String = "", line: Int? = nil) async throws -> String {
@@ -1290,6 +1328,7 @@ public actor ToolrollClient {
     public struct ProjectSettingsSnapshot: Sendable, Equatable {
         public let repoPath: String
         public let projectName: String
+        public let turbo: TurboSettings?
         public let liveCommandsShown: Bool
         public let liveViewNonce: String?
         public let networkOpen: Bool
@@ -1310,10 +1349,12 @@ public actor ToolrollClient {
             networkHosts: String,
             concurrency: Int,
             suggestedSetupCommand: String,
+            turbo: TurboSettings? = nil,
             networkRequests: [AgentNetworkRequestTerms] = []
         ) {
             self.repoPath = repoPath
             self.projectName = projectName
+            self.turbo = turbo
             self.liveCommandsShown = liveCommandsShown
             self.liveViewNonce = liveViewNonce
             self.networkOpen = networkOpen
@@ -1658,18 +1699,49 @@ public actor ToolrollClient {
     }
 
     public func fetchProjectSettings(repo: String) async throws -> ProjectSettingsSnapshot {
-        let encoded = repo.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? repo
-        let req = try makeRequest(path: "/settings/project?repo=\(encoded)", method: "GET", accept: "text/html")
-        let (data, resp) = try await session.data(for: req)
+        let req = try makeRequest(path: "/settings/project?" + Self.formEncoded([("repo", repo)]), method: "GET", accept: "text/html")
+        let (data, resp) = try await session.data(for: req, delegate: NoRedirectSessionDelegate.shared)
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard status >= 200 && status < 300 else {
             throw ToolrollClientError.refused("Could not load project settings (HTTP \(status)).")
         }
         let html = String(data: data, encoding: .utf8) ?? ""
-        return Self.parseProjectSettingsHTML(html, repo: repo)
+        return Self.parseProjectSettingsHTML(html, repo: repo, nativeTurbo: canEditTurboHere)
     }
 
-    public static func parseProjectSettingsHTML(_ html: String, repo: String) -> ProjectSettingsSnapshot {
+    private var canEditTurboHere: Bool { canConfirmWorkflow }
+
+    public func workflowList(project: String?, offset: Int) async throws -> WorkflowList {
+        let query = Self.formEncoded([("offset", String(offset))] + (project.map { [("project", $0)] } ?? []))
+        return try await send(try makeRequest(path: "/engine/workflows?" + query), as: WorkflowList.self, allowRedirects: false)
+    }
+
+    public func workflowReview(_ input: WorkflowInput) async throws -> WorkflowReview {
+        try await workflowPost(input, nil, WorkflowReview.self)
+    }
+
+    public func workflowConfirm(_ input: WorkflowInput, review: WorkflowReview) async throws -> WorkflowResult {
+        try await workflowPost(input, review, WorkflowResult.self)
+    }
+
+    private func workflowPost<T: Decodable>(_ input: WorkflowInput, _ review: WorkflowReview?, _ type: T.Type) async throws -> T {
+        guard canConfirmWorkflow, case .localSession(let session) = transport else {
+            throw ToolrollClientError.fullSignInNeeded("Sign in locally to use workflows.")
+        }
+        var fields = [("csrf", session.csrf), ("step", review == nil ? "preview" : "confirm"),
+                      ("workflow", String(decoding: try JSONEncoder().encode(input), as: UTF8.self))]
+        if let review { fields += [("nonce", review.nonce), ("digest", review.digest)] }
+        let request = try makeRequest(path: "/engine/workflows", method: "POST",
+                                      body: Data(Self.formEncoded(fields).utf8), contentType: "application/x-www-form-urlencoded")
+        return try await send(request, as: type, allowRedirects: false, fields: fields)
+    }
+
+    public var canConfirmWorkflow: Bool {
+        guard case .localSession(let local) = transport else { return false }
+        return local.authMethod != .localOwnerProver
+    }
+
+    public static func parseProjectSettingsHTML(_ html: String, repo: String, nativeTurbo: Bool = true) -> ProjectSettingsSnapshot {
         let liveCommandsShown = html.contains(#"data-live-view-setting="commands""#)
 
         // Extract single-use nonce scoped to the live-view form
@@ -1739,6 +1811,7 @@ public actor ToolrollClient {
             networkHosts: networkHosts,
             concurrency: concurrency,
             suggestedSetupCommand: suggested,
+            turbo: nativeTurbo ? TurboSettings.parse(html, repo: repo) : nil,
             networkRequests: AgentNetworkRequestTerms.parse(projectSettingsHTML: html)
         )
     }
@@ -2000,21 +2073,20 @@ public actor ToolrollClient {
 
     public func approveTask(taskId: String, digest: String, nonce: String, password: String = "") async throws -> String {
         let enc = taskId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? taskId
-        return try await sendFormAct(
-            path: "/t/\(enc)/approve",
-            fields: [
-                ("digest", digest),
-                ("nonce", nonce),
-                ("token", password),
-            ],
-            defaultDone: "Approved. Build queued next."
-        )
+        do {
+            return try await sendFormAct(path: "/t/\(enc)/approve",
+                fields: [("digest", digest), ("nonce", nonce), ("token", password)],
+                defaultDone: "Approved. Build queued next.")
+        } catch let error as ToolrollClientError where password.hasPrefix(SavedLogin.prefix)
+                && error.localizedDescription.localizedCaseInsensitiveContains("stale") {
+            throw ToolrollClientError.passwordRequired("Confirm again to approve this plan.")
+        }
     }
 
     public func acceptResult(taskId: String, runId: Int, receipt: String) async throws -> String {
         let enc = taskId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? taskId
         if !transport.isLocalSession {
-            return try await runRemoteCli(argv: ["task", "complete", taskId], defaultDone: "Accepted. Task complete.")
+            return try await runRemoteCli(argv: ["task", "complete", taskId, "--digest", receipt], defaultDone: "Accepted. Task complete.")
         }
         return try await sendFormAct(
             path: "/t/\(enc)/complete",
@@ -2044,8 +2116,9 @@ public actor ToolrollClient {
         )
     }
 
-    public func answerQuestion(questionId: Int, optionId: String, note: String = "") async throws -> String {
-        var fields = [("choice", optionId), ("confirm", "yes"), ("return", "next")]
+    public func answerQuestion(questionId: Int, optionId: String, note: String = "", confirmed: Bool = true) async throws -> String {
+        var fields = [("choice", optionId), ("return", "next")]
+        if confirmed { fields.insert(("confirm", "yes"), at: 1) }
         let note = note.trimmingCharacters(in: .whitespacesAndNewlines)
         if !note.isEmpty { fields.append(("note", note)) }
         return try await sendFormAct(
@@ -2296,8 +2369,11 @@ public actor ToolrollClient {
     }
 
     public func steerTask(taskId: String, note: String, liveRun: Int? = nil, key: String = DirectChatDateParser.makeHex32RequestId()) async throws -> String {
-        if transport.isLocalSession, let runId = liveRun {
+        if transport.isLocalSession {
             let enc = taskId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? taskId
+            guard let runId = liveRun else {
+                return try await sendFormAct(path: "/t/\(enc)/steer", fields: [("note", note)], defaultDone: "Note saved.")
+            }
             return try await sendFormAct(
                 path: "/t/\(enc)/steer",
                 fields: [
@@ -2786,33 +2862,32 @@ public actor ToolrollClient {
         }
     }
 
+    private func liveBytes(rooms: [String]) async throws -> URLSession.AsyncBytes {
+        var comps = URLComponents()
+        comps.queryItems = rooms.map { URLQueryItem(name: "room", value: $0) }
+        let query = comps.percentEncodedQuery.map { "?\($0)" } ?? ""
+        return try await renewingStaleSession(renewOnStatus: 401) {
+            try Task.checkCancellation()
+            var request = try makeRequest(path: "/live\(query)", accept: "text/event-stream")
+            request.timeoutInterval = LiveStreamPolicy.tickTimeout
+            request.setValue("1", forHTTPHeaderField: "x-toolroll-live")
+            let (bytes, response) = try await session.bytes(for: request, delegate: NoRedirectSessionDelegate.shared)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard status == 200 else {
+                bytes.task.cancel()
+                throw ToolrollClientError.httpStatus(status, "")
+            }
+            return bytes
+        }
+    }
+
     public func streamLive(rooms: [String]) async -> AsyncStream<LiveSignal> {
         await renewAfterRestart()
-        let reqResult = Result { () throws -> URLRequest in
-            var comps = URLComponents()
-            comps.queryItems = rooms.map { URLQueryItem(name: "room", value: $0) }
-            let query = comps.percentEncodedQuery.map { "?\($0)" } ?? ""
-            var r = try makeRequest(path: "/live\(query)", accept: "text/event-stream")
-            r.timeoutInterval = 3600
-            // Named frames: a `hello` first and a `tick` every 15 s, so a dead stream is told from a quiet one.
-            r.setValue("1", forHTTPHeaderField: "x-toolroll-live")
-            return r
-        }
-        let urlSession = self.session
         return AsyncStream { continuation in
             let task = Task {
-                guard case .success(let request) = reqResult else {
-                    continuation.yield(.ended)
-                    continuation.finish()
-                    return
-                }
                 do {
-                    let (bytes, response) = try await urlSession.bytes(for: request)
-                    guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-                        continuation.yield(.ended)
-                        continuation.finish()
-                        return
-                    }
+                    let bytes = try await self.liveBytes(rooms: rooms)
+                    defer { bytes.task.cancel() }
                     var eventName = ""
                     var dataLines: [String] = []
                     var lineBytes: [UInt8] = []

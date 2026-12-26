@@ -18,6 +18,7 @@
  * real mail server (the email inbox check is skipped without it); python3
  * for the Python script. Spends a few subscription turns and real builds.
  */
+import { secretAgent, secretJourney } from "./secret-card-journey.mjs";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, request as httpRequest } from "node:http";
@@ -39,19 +40,19 @@ const savedLoginOf = state => existsSync(join(state, ".toolroll-secrets", "up-lo
  * many of its scripted ones another group runs too (checked at the end of every run). Every journey that isn't
  * real-model is scripted: it tests Toolroll's own behaviour with the model scripted. */
 const GROUPS = {
-  watch: { journeys: 6, about: "Follow the current step and plan on a running build" },
-  console: { journeys: 18, about: "Sign-in and its hardening, passkeys, sessions and tokens, approval rules and audit, monitoring, spend, the command line, putting old tasks away, projects and their network, knowledge, skills, tools, models, old routine links, every theme in light and dark" },
-  pages: { journeys: 11, about: "Every main page on desktop and phone, settings, search, pages changing in place, a task with a question opened and answered in place and its result reviewed in place, identity provider, the demo and its scripted lead, the release approval sheet, a running release check, signing out" },
+  watch: { journeys: 7, about: "Follow the current step and plan on a running build" },
+  console: { journeys: 21, about: "Sign-in and its hardening, passkeys, sessions and tokens, approval rules and audit, monitoring, spend, the command line, putting old tasks away, projects and their network, knowledge, skills, tools, models, old routine links, every theme in light and dark" },
+  pages: { journeys: 13, about: "What’s new, every main page on desktop and phone, settings, search, pages changing in place, a task with a question opened and answered in place and its result reviewed in place, identity provider, the demo and its scripted lead, the release approval sheet, a running release check, signing out" },
   task: { journeys: 5, about: "A task from an idea to an accepted result, then sent back twice; the same by keyboard alone" },
   builds: { journeys: 1, real: 1, about: "A build that asks a question" },
   stop: { journeys: 1, about: "A build stopped and resumed" },
-  lead: { journeys: 7, real: 3, shared: 1, about: "The lead chat: questions, tasks and flows from plain words; the reply shown live as it is written; Frame-1 bottom scroll and SSR extras; mid-answer join, reload order, Stop keeping work, and non-overlapping New reply" },
+  lead: { journeys: 8, real: 3, shared: 1, about: "The lead chat: questions, tasks and flows from plain words; the reply shown live as it is written; Frame-1 bottom scroll and SSR extras; mid-answer join, reload order, Stop keeping work, and non-overlapping New reply" },
   maya: { journeys: 6, real: 1, shared: 1, about: "Subagents (Maya), which the lead then changes and asks for help; messages that wait for the lead; the chat box above a phone's keyboard" },
   rosa: { journeys: 4, real: 1, shared: 1, about: "A subagent that acts with a real tool: its rules, routine, week and undo" },
   memory: { journeys: 2, shared: 1, about: "A subagent that acts with a real tool: its memory, and the looser rule it suggests" },
   mail: { journeys: 2, about: "A real mail server: the email inbox and follow-ups (needs Docker)" },
   flows: { journeys: 5, about: "Code steps and schedules in flows, the live canvas, starter kits and one-click connections" },
-  "direct-chat": { journeys: 3, about: "The Direct Chat pickers on a laptop install, on desktop and phone, light and dark: every chat agent once with plain marks and fixes, one Gemini, long model names, an unready pick, a chat started and a refused model; sending a message with steps and markdown, stopping a working turn and continuing; one Claude session as Chat and Terminal" },
+  "direct-chat": { journeys: 6, about: "Secret card, Turbo mode, the Direct Chat pickers on a laptop install, on desktop and phone, light and dark: every chat agent once with plain marks and fixes, one Gemini, long model names, an unready pick, a chat started and a refused model; sending a message with steps and markdown, stopping a working turn and continuing; one Claude session as Chat and Terminal" },
   "easy-start": { journeys: 4, about: "A laptop install with no password: the welcome, a sample project and a starter approved with no password to Complete; a refused act, Set a password and on; a restart and Reconnect; a revision, long words and a failed build, on desktop and phone" },
   onboarding: { journeys: 4, about: "From an empty home folder: toolroll up opens Chat signed in with the lead on, a first task filed and followed to Ready, no agent shows the command and turns on by itself, the wrong-host page" },
   update: { journeys: 1, about: "Update with live run adoption: updates a scratch install while two builds run (same pids, 0 strikes, CLI and API agree), then a failed health check restores the previous version, which closes out both builds" },
@@ -228,6 +229,14 @@ if (page !== null) {
             return null;
           }
         }
+        // The load that won was going where the journey was: going again would only have the journey interrupt itself.
+        if (to === absolute) {
+          await page.waitForURL(to, { waitUntil: until, timeout: options.timeout ?? 30_000 });
+          if (await arrived(absolute)) {
+            console.log(`  (another load of ${url.replace(/^https?:\/\/[^/]+/, "")} arrived first)`);
+            return null;
+          }
+        }
         if (attempt >= 3 || (to === null && !timedOut && !/ERR_ABORTED/.test(message))) throw error;
         console.log(`  (the page's own load ${to === null ? (timedOut ? "held up" : "dropped") : `of ${to.replace(/^https?:\/\/[^/]+/, "")} won over`} the journey's; going to ${url.replace(/^https?:\/\/[^/]+/, "")} again)`);
         if (to !== null) await page.waitForURL(to, { waitUntil: "load", timeout: 15_000 }).catch(() => {});
@@ -270,6 +279,13 @@ const post = async (path, form, on = page) => {
   const answer = await on.request.post(`${base}${path}`, { form: { csrf: await csrfOf(on), ...form }, headers: await keyedHeaders(on, { accept: "application/json", origin: base }), maxRedirects: 0 });
   return { status: answer.status(), body: await answer.text() };
 };
+async function remoteCli(token, argv, expectedExit) {
+  const response = await fetch(`${base}/api/cli`, { method: "POST", redirect: "manual",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ argv: [...argv, "--json"] }) });
+  const reply = await response.json();
+  if (reply.exitCode !== expectedExit) throw new Error(`Remote ${argv[0]} exited with ${reply.exitCode}, expected ${expectedExit}.`);
+  return JSON.parse(reply.stdout);
+}
 /** A flow drawn from steps the way the canvas saves one. */
 async function newFlow(name, stages, start) {
   // Flows → New → a template's page: name it, then create what it previews.
@@ -286,25 +302,25 @@ async function newFlow(name, stages, start) {
 const zone = (x, y = 0) => ({ x, y, w: 260, h: 300, color: "blue" });
 const none = { instructions: null, planning: null, approver: null, message: null, close: null, script: null, sort: null };
 async function addCard(title, details) {
-  // New card is the flow's primary until cards wait on you (then Review is); otherwise it is in the More menu.
-  // The primary can turn from New card into Review between looking and pressing (a subagent's card starts waiting on
-  // you, live): whatever opened then is closed and New card is asked for again. Each press is bounded: the button found
-  // as New card can be Review by the press (an unbounded click then waits out its whole 30 s: Journeys run 45835641996),
-  // and a menu opened while New card still holds as the primary has no New card of its own.
+  // New run is the flow's primary until cards wait on you (then Review is); otherwise it is in the More menu.
+  // The primary can turn from New run into Review between looking and pressing (a subagent's card starts waiting on
+  // you, live): whatever opened then is closed and New run is asked for again. Each press is bounded: the button found
+  // as New run can be Review by the press (an unbounded click then waits out its whole 30 s: Journeys run 45835641996),
+  // and a menu opened while New run still holds as the primary has no New run of its own.
   const titleField = page.locator('[data-view="flow-drawer"] input[aria-label="Title"]');
   const press = one => one.click({ timeout: 5_000 }).then(() => true, () => false);
   for (let attempt = 1; ; attempt += 1) {
     const primary = page.locator('[data-flow-new-card]:visible');
     const pressed = await primary.count() > 0 ? await press(primary.first())
-      : await press(page.locator("[data-flow-menu]:visible").first()) && await press(page.locator('.k-menu button:has-text("New card")'));
+      : await press(page.locator("[data-flow-menu]:visible").first()) && await press(page.locator('.k-menu button:has-text("New run")'));
     if (pressed && await titleField.waitFor({ timeout: 5_000 }).then(() => true, () => false)) break;
-    if (attempt === 3) throw new Error(`New card didn't open (tried ${attempt} times)`);
+    if (attempt === 3) throw new Error(`New run didn't open (tried ${attempt} times)`);
     await page.keyboard.press("Escape");
     await page.locator('[data-view="flow-drawer"]').waitFor({ state: "detached", timeout: 5_000 }).catch(() => undefined);
   }
   await titleField.fill(title);
   if (details) await page.fill('textarea[aria-label="Details"]', details);
-  await page.click('button:has-text("Add card")');
+  await page.click('button:has-text("Start run")');
   // The card is on the canvas before anything else happens: the canvas re-renders live as a subagent moves cards, and a
   // click in the middle of that re-render can miss (gate run 2059: the second of three cards in a row).
   await page.locator("[data-card]", { hasText: title }).first().waitFor({ timeout: 30_000 });
@@ -334,6 +350,273 @@ await journey("console", SCRIPTED, "A wrong password is refused, and a signed-ou
   const locked = await stranger.request.get(`${base}/flows`, { maxRedirects: 0 });
   if (locked.status() !== 303 && locked.status() !== 302 && locked.status() !== 401) throw new Error(`a signed-out visitor got ${locked.status()} for /flows`);
   await wrong.close();
+});
+
+await journey("pages", SCRIPTED, "Canvas page editing, draft recovery and concurrent changes", [], async () => {
+  const folder = w.out.includes("/evidence/") ? w.out : join("evidence", basename(w.out));
+  mkdirSync(folder, { recursive: true });
+  await watchHydration(page);
+  await page.goto(base + "/projects");
+  await untilHydrated(page);
+  const opened = await post("/projects/open", { path: repo });
+  if (opened.status !== 303) throw Error("Opening the Canvas project returned " + opened.status);
+  const { project } = await json("/engine/canvas/pages?repo=" + encodeURIComponent(repo));
+  const pane = page.locator("[data-canvas-pane]");
+  const button = name => pane.getByRole("button", { name, exact: true });
+  const body = pane.getByLabel("Markdown", { exact: true });
+  const title = pane.getByLabel("Title", { exact: true });
+  const positions = () => pane.evaluate(node => [".cv-title, .cv-top strong", "textarea[aria-label=Markdown], .cv-document p"].map(selector => {
+    const element = node.querySelector(selector);
+    const rect = element.getBoundingClientRect(), style = getComputedStyle(element);
+    return [rect.left + element.clientLeft + parseFloat(style.paddingLeft), rect.top + element.clientTop + parseFloat(style.paddingTop)];
+  }));
+  let path;
+  const created = [];
+  const { livePage } = await import("../test/page-blocks.mjs");
+  const live = livePage(w, project);
+  try {
+    for (const [width, height] of [[1280, 800], [390, 844]]) for (const colorScheme of ["light", "dark"]) {
+      await page.setViewportSize({ width, height });
+      await page.emulateMedia({ colorScheme });
+      const capture = async state => {
+        await settle(page);
+        if (await pane.evaluate(node => node.scrollWidth > node.clientWidth + 1 ||
+          [...node.querySelectorAll("button")].some(b => b.scrollWidth > b.clientWidth + 1))) throw Error("Canvas overflow");
+        await page.screenshot({ path: join(folder, ["canvas-write", state, width, colorScheme].join("-") + ".png") });
+      };
+      await live.read(page, capture);
+      await page.goto(base + "/library?kind=page&project=" + project.id);
+      await untilHydrated(page);
+      await page.getByRole("button", { name: "New page", exact: true }).click();
+      await title.waitFor();
+      await capture("empty");
+      await title.fill("Payment notes");
+      await body.fill("Offer a receipt.\n\n[[run:9999999|Prior build]] [[check:9999999|Prior checks]] " +
+        "[[file:9999999/3|Receipt.swift]] [[pr:9999999|Prior pull request]]");
+      const loseReply = async route => {
+        const answer = await route.fetch();
+        if (!answer.ok()) throw Error("First save failed");
+        await route.abort("connectionreset");
+      };
+      await page.route("**/engine/canvas/pages", loseReply, { times: 1 });
+      await button("Save").click();
+      await pane.getByText(/Couldn’t confirm the save/).waitFor();
+      await button("Save").click();
+      await button("Edit").waitFor();
+      const slug = await pane.getAttribute("data-canvas-pane");
+      if (!/^page-[0-9a-f]{32}$/.test(slug) || !realpathSync(repo).startsWith(realpathSync(w.root) + "/")) {
+        throw Error("Expected a new page in the isolated project");
+      }
+      created.push(join(repo, "docs", "pages", slug + ".md"));
+      path = "/canvas/" + slug + "?project=" + project.id;
+      await page.goto(base + path);
+      await untilHydrated(page);
+      await pane.getByText("Offer a receipt.", { exact: true }).waitFor();
+      await capture("reading");
+      for (const label of ["Prior build", "Prior checks", "Receipt.swift", "Prior pull request"]) {
+        await button(label).click();
+        await pane.getByText("This item is unavailable.", { exact: true }).waitFor();
+        await button("Back to page").click();
+        await button(label).waitFor();
+      }
+      const reading = await positions();
+      await button("Edit").click();
+      await body.waitFor();
+      const writing = await positions();
+      await button("Preview").click();
+      await pane.getByText("Offer a receipt.", { exact: true }).waitFor();
+      await capture("preview");
+      const preview = await positions();
+      await button("Write").click();
+      await title.fill("Receipts");
+      const lines = width === 1280 && colorScheme === "light" ? 2000 : 32;
+      const mine = "Email the receipt.\n\n" + "Include the order number and total.\n".repeat(lines);
+      await body.fill(mine);
+      const innerScroll = await body.evaluate(node => node.scrollHeight - node.clientHeight);
+      if ([writing, preview].some(mode => mode.some(([x,y], i) => x !== reading[i][0] || Math.abs(y - reading[i][1]) > 2)))
+        throw Error("Canvas text moved " + JSON.stringify({ reading, writing, preview, innerScroll }));
+      if (innerScroll > 1) throw Error(`Markdown scrolls internally by ${innerScroll}px`);
+      const prompts = [];
+      const leave = dialog => { prompts.push(dialog.type()); return dialog.accept(); };
+      page.on("dialog", leave);
+      try { await page.reload(); } finally { page.off("dialog", leave); }
+      if (prompts.join() !== "beforeunload") throw Error("Expected one leave prompt, got " + prompts.join());
+      await body.waitFor();
+      if (await body.inputValue() !== mine || await title.inputValue() !== "Receipts") throw Error("Lost page draft");
+      await capture("editing");
+      const savePath = "**/engine/canvas/pages/" + slug;
+      for (const [status, html, action] of [
+        [409, "Toolroll restarted", /reconnect/i],
+        [403, "Only approvers can edit", /copy your text/i],
+      ]) {
+        await page.route(savePath, route => route.fulfill({ status, contentType: "text/html", body: html }), { times: 1 });
+        await button("Save").click();
+        await pane.locator('[role="status"]').filter({ hasText: action }).waitFor();
+        if (await body.inputValue() !== mine || !await button("Copy mine").isVisible()) throw Error("Lost text on refusal");
+        await capture("refused-" + status);
+      }
+      await page.route("**/engine/canvas/pages/" + slug, route => route.abort("internetdisconnected"), { times: 1 });
+      await button("Save").click();
+      await pane.getByText(/Couldn’t confirm the save/).waitFor();
+      if (await body.inputValue() !== mine) throw Error("Lost changes after disconnect");
+      await capture("offline");
+      // Lose the reply after the write reached disk. A retry must confirm that same save.
+      await page.route(savePath, loseReply, { times: 1 });
+      await button("Save").click();
+      await pane.getByText(/Couldn’t confirm the save/).waitFor();
+      await button("Preview").click();
+      await pane.getByText(/Email the receipt/).first().waitFor();
+      await page.keyboard.press("Meta+s");
+      await button("Edit").waitFor();
+      await button("Changes").click();
+      await pane.locator(".cv-removed", { hasText: "Offer a receipt." }).waitFor();
+      await pane.locator(".cv-added", { hasText: "Receipts" }).waitFor();
+      await capture("changes");
+      await button("Edit").click();
+      await body.fill("Print the receipt.");
+      const discard = page.waitForEvent("dialog");
+      const escape = page.keyboard.press("Escape");
+      const prompt = await discard;
+      await prompt.dismiss();
+      await escape;
+      if (prompt.type() !== "confirm" || prompt.message() !== "Discard your unsaved changes?") throw Error("Missing discard prompt");
+      if (await body.inputValue() !== "Print the receipt.") throw Error("Cancel dropped the draft");
+      const file = join(repo, "docs", "pages", slug + ".md");
+      const theirs = readFileSync(file, "utf8").replace("Email the receipt.", "Send a link.").replace(/^updated_by:.*$/m, "updated_by: Assistant");
+      writeFileSync(file, theirs);
+      await button("Save").click();
+      await pane.locator(".cv-removed", { hasText: "Send a link." }).waitFor();
+      await pane.locator(".cv-added", { hasText: "Print the receipt." }).waitFor();
+      if (readFileSync(file, "utf8") !== theirs) throw Error("Overwrote concurrent edit");
+      await pane.getByRole("alert").filter({ hasText: "Assistant" }).waitFor();
+      await capture("conflict");
+      await button("Edit latest").click();
+      if (!(await body.inputValue()).includes("Send a link.")) throw Error("Missing latest revision");
+      await body.fill("Send a link or print the receipt.");
+      await button("Save").click();
+      await button("Edit").waitFor();
+    }
+    const shared = await signIn("sam");
+    try {
+      await watchHydration(shared);
+      await shared.goto(base + path);
+      await untilHydrated(shared);
+      const view = shared.locator("[data-canvas-pane]");
+      const edit = view.getByRole("button", { name: "Edit", exact: true });
+      const markdown = view.getByLabel("Markdown", { exact: true });
+      await edit.click();
+      await markdown.fill("Check the refund amount privately.");
+      const stores = () => shared.evaluate(() => [sessionStorage, localStorage].map(store =>
+        Object.keys(store).filter(key => key.startsWith("toolroll.page.")).length).join());
+      if (await stores() !== "1,0") throw Error("Expected one draft in this tab only");
+      for (const [trigger, overlay] of [["[aria-label=Account]", ".k-menu"], ["[data-rail-search]", "[role=dialog]"]]) {
+        const dismissals = [];
+        const dismiss = dialog => { dismissals.push(dialog.type()); return dialog.dismiss(); };
+        shared.on("dialog", dismiss);
+        try {
+          await shared.locator(trigger).click();
+          await shared.locator(overlay).waitFor();
+          await shared.keyboard.press("Escape");
+          if (dismissals.length) throw Error("Escape prompted to discard while an overlay was open");
+          await shared.locator(overlay).waitFor({ state: "hidden" });
+          if (await markdown.inputValue() !== "Check the refund amount privately.") throw Error("Escape lost draft");
+        } finally { shared.off("dialog", dismiss); }
+      }
+      await shared.getByRole("button", { name: "Account", exact: true }).click();
+      const prompts = [];
+      shared.on("dialog", dialog => { prompts.push(dialog.type()); return dialog.accept(); });
+      await shared.locator(".k-menu").getByRole("button", { name: "Sign out", exact: true }).click();
+      await shared.waitForURL(base + "/login");
+      if (prompts.join() !== "confirm" || await stores() !== "0,0") throw Error("Sign out must ask once and remove all page drafts");
+      await shared.fill('input[name="name"]', "alex");
+      await shared.fill('input[name="token"]', w.passwords.alex);
+      await shared.press('input[name="token"]', "Enter");
+      await shared.waitForURL(url => !url.pathname.startsWith("/login"));
+      await shared.goto(base + path);
+      await untilHydrated(shared);
+      await edit.click();
+      if (await markdown.inputValue() !== "Send a link or print the receipt.") throw Error("Another account inherited the draft");
+    } finally { await shared.context().close(); }
+    sql("UPDATE approver SET role='viewer' WHERE name='sam'");
+    const reader = await signIn("sam");
+    try {
+      await live.viewer(reader);
+      await reader.goto(base + path);
+      const view = reader.locator("[data-canvas-pane]");
+      await view.getByText("Send a link or print the receipt.").waitFor();
+      if (await view.getByRole("button", { name: "Edit", exact: true }).count()) throw Error("Reader offered Edit");
+    } finally { await reader.context().close(); }
+  } finally {
+    sql("UPDATE approver SET role='approver' WHERE name='sam'");
+    for (const file of created) rmSync(file, { force: true });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.emulateMedia({ colorScheme: "light" });
+    live.close();
+  }
+});
+
+await journey("pages", SCRIPTED, "What's new from the account menu on desktop and phone", [], async () => {
+  const { parseChangelog } = await import("../dist/whats-new.js");
+  const { versions } = parseChangelog(readFileSync(new URL("../CHANGELOG.md", import.meta.url), "utf8"));
+  const latest = versions.slice(0, 10);
+  const sameDay = latest.findIndex((v, i) => i && versions[i - 1].date === v.date);
+  const olderDate = latest.findIndex(v => v.date < versions[0].date);
+  const mixed = versions.findIndex(v => (v.additions.length || v.actions.length) && v.improvements.length);
+  const phone = await alexPhone("dark");
+  for (const on of [page, phone]) {
+    await watchHydration(on);
+    await on.goto(base);
+    await untilHydrated(on);
+    // Split two releases from the same day, and migrate a date saved by the old page.
+    const legacy = on === phone && olderDate > 0;
+    const boundary = legacy ? olderDate : Math.max(1, sameDay);
+    const visited = legacy ? versions[boundary].date : versions[boundary].version;
+    await on.evaluate(value => localStorage.setItem("toolroll.whats-new.seen", value), visited);
+    if (on === phone) await on.locator('.so-ph button[aria-label="Settings"]').click();
+    await on.getByRole("button", { name: "Account", exact: true }).click();
+    await on.locator(".k-menu").getByRole("button", { name: "What's new" }).click();
+    await on.waitForURL(base + "/whats-new");
+    await untilHydrated(on);
+    if (on === phone) await on.locator(".so-ph").getByRole("heading", { level: 1, name: "What's new" }).waitFor();
+    const cards = on.locator("main .whats-new > section");
+    if (await cards.count() !== 10) throw Error("Expected one card for each of the latest 10 versions");
+    for (const [i, v] of latest.entries()) {
+      const header = cards.nth(i).locator("header");
+      if (await header.locator("h2").innerText() !== v.version || await header.locator("time").getAttribute("datetime") !== v.date) {
+        throw Error("Wrong version or date on card " + i);
+      }
+      if (v.improvements.length && !v.additions.length && !v.actions.length) {
+        if (await cards.nth(i).locator("details").count()) throw Error("Improvements alone must stay visible");
+        await cards.nth(i).getByRole("heading", { name: "Improvements", exact: true }).waitFor();
+      }
+    }
+    const divider = on.getByText("You've seen the updates below");
+    await divider.waitFor();
+    if (await divider.evaluate(node => node.nextElementSibling?.querySelector("h2")?.textContent) !== versions[boundary].version) throw Error("Wrong last visit boundary");
+    if (await on.evaluate(() => localStorage.getItem("toolroll.whats-new.seen")) !== versions[0].version) throw Error("Latest version was not saved");
+    await on.screenshot({ path: join(w.out, `whats-new-${on === phone ? "phone" : "desktop"}.png`) });
+    const fold = cards.nth(mixed).locator("details");
+    await fold.getByText(`Improvements · ${versions[mixed].improvements.length}`, { exact: true }).waitFor();
+    if (await fold.evaluate(node => node.open)) throw Error("Improvements should start closed");
+    await fold.locator("summary").click();
+    await fold.locator("p").first().waitFor();
+    if (await on.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw Error("Updates overflow the viewport");
+    await on.screenshot({ path: join(w.out, `whats-new-${on === phone ? "phone" : "desktop"}-open.png`) });
+    await on.getByRole("link", { name: "Show earlier" }).click();
+    await on.waitForURL(base + "/whats-new?before=" + versions[9].version);
+    await cards.first().getByRole("heading", { level: 2, name: versions[10].version, exact: true }).waitFor();
+    if (await on.getByText("You've seen the updates below").count()) throw Error("The divider repeated on an earlier page");
+    await on.goBack();
+    await on.waitForURL(base + "/whats-new");
+    await divider.waitFor();
+    await on.reload();
+    await untilHydrated(on);
+    await divider.waitFor();
+    await on.goto(base + "/whats-new?before=0.0.0");
+    await on.getByText("No updates to show yet.").waitFor();
+    await on.getByRole("link", { name: "All release notes" }).waitFor();
+  }
+  await putPhoneDown();
 });
 
 await journey("pages", SCRIPTED, "Every main page opens without an error, in the one workspace look, on desktop and on a phone", [], async () => {
@@ -440,6 +723,11 @@ await journey("console", SCRIPTED, "Sessions and API tokens: a read token made i
   const headers = { authorization: `Bearer ${token}` };
   const reads = await fetch(`${base}/ledger?format=json`, { headers, redirect: "manual" });
   if (reads.status !== 200) throw new Error(`a read with the token: ${reads.status}`);
+  // The console serves only the shop. Even an all-projects token cannot inspect its parent.
+  const outside = `thread:project:${w.root}`;
+  for (const argv of [["read", outside], ["wait", "--for", outside + ":idle", "--timeout", "0"]]) {
+    if ((await remoteCli(token, argv, 1)).reason !== "not-found") throw new Error(`Remote ${argv[0]} did not hide an outside thread.`);
+  }
   const writes = await fetch(`${base}/tasks/add`, { method: "POST", headers, body: new URLSearchParams({ title: "from a read token", repo }), redirect: "manual" });
   if (writes.status !== 403) throw new Error(`a read token filed work: ${writes.status}`);
   await page.goto(`${base}/settings/sessions`);
@@ -637,6 +925,24 @@ await journey("console", SCRIPTED, "Spend: API dollars, plan usage and unknown c
   return { budget: "$500 a month" };
 });
 
+await journey("console", SCRIPTED, "Read a task and wait for its cancellation from the command line", [], async () => {
+  const id = "read-receipt-labels", title = "Clarify receipt labels";
+  cli(["task", "add", title, "--id", id, "--repo", repo, ...auth]);
+  cli(["task", "hold", id, "--reason", "Review the sample receipt first", ...auth]);
+  const text = cli(["read", "task", id, ...auth], { json: false });
+  if (!text.includes(title)) throw new Error("The task title is missing.");
+  const thread = `thread:task:${id}`;
+  const empty = cli(["read", thread, ...auth]);
+  const idle = cli(["wait", "--for", thread + ":idle", "--timeout", "0", ...auth]);
+  if (empty.items.length || empty.state !== "idle" || idle.state !== empty.state) throw new Error("The new task’s conversation should be idle.");
+  const pending = cli(["wait", "--for", `task:${id}:cancelled`, "--timeout", "0", ...auth], { ok: [2] });
+  if (pending.reason !== "timeout") throw new Error("A held task was reported as cancelled.");
+  cli(["task", "state", id, "cancelled", "--reason", "The receipt wording is already clear."]);
+  const settled = cli(["wait", "--for", `task:${id}:cancelled`, "--timeout", "0", ...auth]);
+  const saved = cli(["read", `task:${id}`, ...auth]);
+  if (settled.state !== "cancelled" || saved.task.id !== id || saved.state !== settled.state) throw new Error("The saved task and wait disagree.");
+});
+
 await journey("console", SCRIPTED, "The command line answers: the task list, the approvers, the project's check, and help", [], async () => {
   const list = cli(["task", "list"]);
   const people = cli(["approver", "list"]);
@@ -689,6 +995,63 @@ await journey("console", SCRIPTED, "Archive old tasks: Needs you → Archive old
   await phone.locator("form#put-away").waitFor({ timeout: 15_000 });
   await settle(phone);
   await phone.screenshot({ path: join(w.out, "put-away-preview-phone.png") });
+  // The same tasks can be selected and archived by hand on both screens. Search appears once the list is long.
+  const others = ["one", "two", "three", "four"].map(name => `tidy-other-${name}`);
+  for (const id of others) {
+    cli(["task", "add", `Spare note ${id.slice(11)}`, "--id", id, "--repo", repo]);
+    sql(`UPDATE task SET state = 'done', updated_at = '2026-01-05T10:00:00.000Z' WHERE id = '${id}'`);
+  }
+  for (const screen of [page, phone]) {
+    await watchHydration(screen);
+    for (const stale of [true, false]) {
+      await gotoSettled(screen, `${base}/?view=needs-you`);
+      await untilHydrated(screen);
+      const search = screen.getByRole("searchbox", { name: "Search this page" });
+      await search.fill("no such task here");
+      await screen.getByText("No matches on this page.").waitFor();
+      await search.fill("Old");
+      if (!(await screen.locator("[data-work-select-toggle]").count())) await screen.getByLabel("More task tools").click();
+      await screen.getByRole("button", { name: "Select", exact: true }).first().click();
+      if (stale) {
+        // A ticked task that a change takes out of the search is dropped: no act reaches a task that isn't on screen.
+        const title = (id, words) => { sql(`UPDATE task SET title = '${words}' WHERE id = '${id}'`); return screen.evaluate(() => window.dispatchEvent(new CustomEvent("so:workspace-nudge"))); };
+        await title("tidy-old-copy", "Notice one");
+        await title("tidy-old-banner", "Notice two");
+        await search.fill("notice");
+        for (const id of ["tidy-old-copy", "tidy-old-banner"]) await screen.locator(`[data-work-pick="${id}"]`).check();
+        await title("tidy-old-copy", "Old onboarding copy");
+        await screen.locator('[data-row="tidy-old-copy"]').waitFor({ state: "detached" });
+        await screen.locator("[data-work-select-bar]").getByText("1 selected", { exact: true }).waitFor();
+        await title("tidy-old-banner", "Old launch banner");
+        await search.fill("Old");
+      }
+      await screen.locator('[data-work-pick="tidy-old-copy"]').check();
+      // The page takes in a change between the two ticks: the first tick stays.
+      sql(`UPDATE task SET title = 'Old launch banner, renamed' WHERE id = 'tidy-old-banner'`);
+      await screen.evaluate(() => window.dispatchEvent(new CustomEvent("so:workspace-nudge")));
+      await screen.locator('[data-row="tidy-old-banner"]').getByText("Old launch banner, renamed").waitFor();
+      await screen.locator('[data-work-pick="tidy-old-banner"]').check();
+      await screen.locator("[data-work-select-bar]").getByRole("button", { name: "Archive", exact: true }).click();
+      const confirm = screen.getByRole("button", { name: "Archive 2 tasks" });
+      await confirm.waitFor();
+      if (stale) sql(`UPDATE task SET title = 'Old launch banner for ${"international subscribers ".repeat(5)}' WHERE id = 'tidy-old-banner'`);
+      if (await screen.evaluate(() => document.querySelector(".so-work-batch").scrollWidth > document.querySelector(".so-work-batch").clientWidth)) throw new Error("Archive preview overflowed");
+      await confirm.click();
+      if (stale) {
+        await screen.locator("[data-work-said]").filter({ hasText: "Stopped at" }).waitFor();
+        if (archivedNow().length) throw new Error("A changed selection was archived");
+      }
+    }
+    await screen.locator("[data-work-said]").getByText("2 archived.").waitFor();
+    sql("UPDATE task SET title = 'Old launch banner' WHERE id = 'tidy-old-banner'");
+    if (archivedNow().length !== 2) throw new Error("The selection was not archived");
+    if (await screen.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw new Error("Work overflowed");
+    for (const id of ["tidy-old-copy", "tidy-old-banner"]) {
+      await screen.goto(`${base}/?view=archived`);
+      await Promise.all([screen.waitForNavigation(), screen.locator(`[data-row="${id}"] [data-tidy-act="restore"] button`).click()]);
+    }
+  }
+  sql("UPDATE task SET state = 'cancelled' WHERE id LIKE 'tidy-other-%'");
   await putPhoneDown();
 });
 
@@ -748,12 +1111,22 @@ async function reviewFromHome(id) {
     if (streams.length > 0) throw new Error(`the password approval's page opened a live connection: ${streams.join(", ")}`);
   } finally { page.off("request", heard); }
 }
-async function approveOnPage(id) {
+async function openPlan(id) {
   await watchHydration(page);
   await page.goto(`${base}/t/${id}`);
   await untilHydrated(page);
+}
+async function approveOnPage(id, effort = null) {
+  await openPlan(id);
+  return approveLoadedPlan(id, effort);
+}
+async function approveLoadedPlan(id, effort = null) {
   const form = page.locator("form[data-task-approval]");
   await form.waitFor({ timeout: 15_000 });
+  if (effort) {
+    await form.locator(".approval-row").filter({ hasText: new RegExp(`build ${effort}\\b`, "i") }).first().waitFor();
+    await shot("models-build-approval");
+  }
   // A typed password posts the native form (a page load); a one-click approval is sent in place and the page stays.
   const navigated = page.waitForNavigation({ timeout: 30_000 }).then(() => true, () => false);
   await form.locator(".k-slots button.k-btn-primary:visible, button.k-btn-primary:visible").first().click();
@@ -785,14 +1158,22 @@ async function theCompletion(on, id, what = "the completion") {
 /** Wait for a task's build to finish with its checks passed; returns the run. */
 /** `after`: a build that ended before (a stopped one) is not the answer; wait for a later one. */
 async function builtAndChecked(id, timeoutMs = 600_000, after = 0) {
-  const run = await until(`${id} to be built`, async () => { const one = latestBuild(id); return one?.finished_at && one.id > after ? one : null; }, { timeoutMs, everyMs: 5000 });
+  const seen = () => JSON.stringify(rows(`SELECT t.state, s.approved_at, c.lease_generation, c.runner, c.released_by,
+    r.id AS run, r.outcome, r.finished_at, k.status AS check_status, k.exit_code, b.state AS review
+    FROM task t JOIN task_ref f ON f.external_id = t.id
+    LEFT JOIN task_scope s ON s.task_id = t.id
+    LEFT JOIN claim c ON c.task_ref = f.id
+    LEFT JOIN run r ON r.task_ref = f.id AND r.role = 'builder'
+    LEFT JOIN run_check k ON k.run = r.id LEFT JOIN build_review b ON b.run = r.id
+    WHERE t.id = '${id}' ORDER BY c.lease_generation DESC, r.id DESC LIMIT 1`)[0] ?? "task missing");
+  const run = await until(`${id} to be built`, async () => { const one = latestBuild(id); return one?.finished_at && one.id > after ? one : null; }, { timeoutMs, everyMs: 5000, seen });
   if (run.outcome !== "built") {
     const all = rows(`SELECT r.id, r.outcome, r.reason FROM run r JOIN task_ref t ON t.id = r.task_ref WHERE t.external_id = '${id}' AND r.role = 'builder' ORDER BY r.id`);
     throw new Error(`${id}'s build ended ${run.outcome}: ${all.map(one => `run ${one.id} ${one.outcome ?? "running"}${one.reason ? ` (${one.reason})` : ""}`).join(", ")}`);
   }
-  await until(`${id} to be done`, async () => taskState(id) === "done", { timeoutMs: 180_000, everyMs: 3000 });
+  await until(`${id} to be done`, async () => taskState(id) === "done", { timeoutMs: 180_000, everyMs: 3000, seen });
   // The automatic review settles after the task is done; a page opened before it carries no decision yet.
-  await until(`${id}'s review to settle`, async () => rows(`SELECT state FROM build_review WHERE run = ${run.id}`).every(one => one.state !== "pending"), { timeoutMs: 120_000, everyMs: 500 });
+  await until(`${id}'s review to settle`, async () => rows(`SELECT state FROM build_review WHERE run = ${run.id}`).every(one => one.state !== "pending"), { timeoutMs: 120_000, everyMs: 500, seen });
   return run;
 }
 
@@ -806,11 +1187,25 @@ function mathFiles({ negative = false, multiply = false } = {}) {
   };
 }
 
-let firstTask = null;
+let firstTask = null, buildEffort = null, buildRule = null;
 await journey("task", SCRIPTED, "File a task in the console; the planner (Claude) drafts its scope; approve it with your password", [], async () => {
   // The planner's scope comes from the title (the scripted provider's default plan); the build adds subtract. Briefs
   // carry random names (worktrees, digests), so each answer matches the exact words of its note.
-  script({ role: "builder", when: [/subtract/], unless: [/subtract\(2, 5\) is -3/, /multiply\(a, b\)/], answer: { files: mathFiles(), conclusion: "Added subtract(a, b) to src/math.js, with a test." } });
+  if (w.scripted) {
+    await watchHydration(page);
+    await page.goto(`${base}/settings/models`);
+    await untilHydrated(page);
+    const editor = page.locator("#models-agent");
+    await editor.getByRole("button", { name: "By step", exact: true }).click();
+    await editor.locator('[data-model-step="build"] button.step-effort').click();
+    const slider = page.getByRole("slider", { name: "Effort" });
+    await slider.press("End");
+    await page.getByRole("dialog").getByRole("button", { name: "Apply" }).click();
+    buildEffort = await editor.locator('[name="build-effort"]').inputValue();
+    if (buildEffort !== "max") throw Error(`Expected explicit Max effort, got ${buildEffort}`);
+    await saveModels(page, w.passwords.alex);
+  }
+  [buildRule] = script({ role: "builder", when: [/subtract/], unless: [/subtract\(2, 5\) is -3/, /multiply\(a, b\)/], answer: { files: mathFiles(), conclusion: "Added subtract(a, b) to src/math.js, with a test." } });
   await page.goto(`${base}/chat`);
   await page.click('a[href="/tasks/new"][aria-label="New task"]');
   await page.waitForSelector('form[action="/tasks/add"]');
@@ -825,13 +1220,51 @@ await journey("task", SCRIPTED, "File a task in the console; the planner (Claude
   const scope = rows(`SELECT goal FROM task_scope WHERE task_id = '${firstTask}'`)[0];
   if (!/subtract/i.test(scope.goal)) throw new Error(`the planner's goal: ${scope.goal}`);
   await reviewFromHome(firstTask);
-  await approveOnPage(firstTask);
+  await approveOnPage(firstTask, buildEffort);
   await shot("task-approved");
   return { task: firstTask, plan: planned.plan, goal: scope.goal.slice(0, 160) };
 });
 
+// Scripted journey: Requested and reported model in the run record. The builder receives an
+// effort flag, but its init reports only a model. The CLI, native step and web must agree.
+async function checkRunModel(id, runId) {
+  const run = cli(["task", "show", id]).runs.find(one => one.id === runId);
+  const change = run?.modelChange;
+  if (!change?.reason || change.requestedModel !== run.model || change.requestedEffort !== buildEffort ||
+      change.reportedModel !== "claude-scripted" || "reportedEffort" in change) throw Error("Incorrect request or provider report");
+  const steps = await json(`/t/${encodeURIComponent(id)}/steps`);
+  const build = steps.cards.find(card => card.key === "build");
+  if (build.runs[0] !== runId || build.agent.modelChange !== change.line) throw Error("Build step shows a different run or model");
+  const record = page.locator("[data-task-outcome] #run-record").first();
+  const summary = record.locator("summary");
+  const original = page.viewportSize();
+  await summary.click();
+  try {
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+      await page.setViewportSize({ width, height });
+      const agent = record.locator("dd").filter({ hasText: change.line });
+      await agent.waitFor();
+      const text = await agent.innerText();
+      if (![run.model, change.reportedModel, buildEffort, change.reason].every(part => text.includes(part))) throw Error("Incomplete model comparison");
+      if (await agent.evaluate(el => el.scrollWidth > el.clientWidth || document.documentElement.scrollWidth > innerWidth)) throw Error("Run record overflows");
+      await agent.scrollIntoViewIfNeeded();
+      await shot(`scripted-run-model-${width}`);
+    }
+  } finally {
+    if (original) await page.setViewportSize(original);
+    await summary.click();
+  }
+}
+
 await journey("task", SCRIPTED, "Claude builds it, the project's checks pass, and the result shows what changed on the task's own page; mark it complete", ["File a task in the console; the planner (Claude) drafts its scope; approve it with your password"], async () => {
   const run = await builtAndChecked(firstTask);
+  if (w.scripted) {
+    const { inspectResultProof } = await import("./result-proof-journey.mjs");
+    try { await inspectResultProof(w, await alexPhone("dark"), firstTask, run.id); }
+    finally { await putPhoneDown(); }
+    const call = w.provider.journal().find(entry => entry.role === "builder" && entry.rule === buildRule);
+    if (!call || call.provider !== "claude" || call.effort !== buildEffort) throw Error(`The scripted builder received --effort ${call?.effort ?? "(missing)"}, expected ${buildEffort}`);
+  }
   const diff = execFileSync("git", ["-C", repo, "diff", "main", `refs/heads/${rows(`SELECT branch FROM run WHERE id = ${run.id}`)[0].branch}`, "--", "src/math.js"], { encoding: "utf8" });
   if (!/subtract/.test(diff)) throw new Error(`the build's branch doesn't add subtract: ${diff.slice(0, 300)}`);
   // One task view, outcome first (one-workspace plan S1): the result leads the task's own page — its status, then the
@@ -864,6 +1297,7 @@ await journey("task", SCRIPTED, "Claude builds it, the project's checks pass, an
   });
   if (!layout.titleClear || (!layout.tabsVisible && !layout.warnings)) throw new Error(`Result header: ${JSON.stringify(layout)}`);
   if (layout.phone && (!layout.sideBySide || layout.tap < 44)) throw new Error(`Phone check fact: ${JSON.stringify(layout)}`);
+  if (w.scripted) await checkRunModel(firstTask, run.id);
   const status = (await page.locator('[data-task-outcome] [data-task-status] [data-status-detail="checks"]').first().textContent()) ?? "";
   if (!/Passed/.test(status)) throw new Error(`the task's checks say: ${status.slice(0, 200)}`);
   const checks = "passed";
@@ -973,15 +1407,20 @@ await journey("task", SCRIPTED, "Send it back asking for more than the plan allo
   return { revision: child, change: reason.replace(/\s+/g, " ").slice(0, 240), run: built.id };
 });
 
-/** Press a key with nothing focused (shortcuts sleep in text fields), counting the posts it makes. */
+/** Press a key with nothing focused (shortcuts sleep in text fields). */
 async function pressKey(key) {
+  // WorkspaceApp installs shortcuts before its later effect queues workspace-rendered, even on a slow load.
+  await untilHydrated(page);
   await page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });
+  await page.keyboard.press(key);
+}
+
+/** Keep listening until the next page is ready, including requests made during navigation. */
+async function observePosts(action) {
   const posts = [];
   const counted = request => { if (request.method() === "POST") posts.push(new URL(request.url()).pathname); };
   page.on("request", counted);
-  await page.keyboard.press(key);
-  await page.waitForTimeout(400);
-  page.off("request", counted);
+  try { await action(); } finally { page.off("request", counted); }
   return posts;
 }
 
@@ -991,39 +1430,46 @@ await journey("task", SCRIPTED, "Keyboard only: n opens New task, a sleeps on th
     "test/greet.test.js": ["import test from 'node:test';", "import assert from 'node:assert/strict';", "import { greet } from '../src/greet.js';", "", "test('greets', () => assert.equal(greet('Ada'), 'Hello, Ada'));", ""].join("\n"),
   }, conclusion: "Added greet(name) to src/greet.js, with a test." } });
   // ? lists the shortcuts from the one table; Escape closes it.
+  await watchHydration(page);
   await gotoSettled(page, `${base}/tasks`);
   await pressKey("Shift+?");
   const list = await page.locator(".kbd-help").innerText();
   if (!/Approve or Accept/.test(list) || !/Send back/.test(list) || !/Retry/.test(list)) throw new Error(`the shortcuts list says: ${list.slice(0, 300)}`);
   await page.keyboard.press("Escape");
   // A press key with no such button on the page presses nothing.
-  const nothing = [...await pressKey("a"), ...await pressKey("r"), ...await pressKey("b")];
+  const nothing = await observePosts(async () => {
+    for (const key of ["a", "r", "b"]) await pressKey(key);
+    await Promise.all([page.waitForURL(/\/tasks\/new/), pressKey("n")]);
+  });
   if (nothing.length > 0) throw new Error(`a key with no button posted: ${nothing.join(", ")}`);
-  // n: New task.
-  await Promise.all([page.waitForURL(/\/tasks\/new/), pressKey("n")]);
   await page.fill('form[action="/tasks/add"] textarea[name="title"]', "Add a greet function to src/greet.js, with a test");
   await Promise.all([page.waitForNavigation(), page.click('form[action="/tasks/add"] button.k-send')]);
   const id = /\/t\/([^/?#]+)/.exec(page.url())?.[1];
   if (!id) throw new Error(`filing didn't open the task: ${page.url()}`);
   await plannerDrafted(id, "the planner's plan", ref => ref?.plan === "drafted" && rows(`SELECT 1 FROM task_scope WHERE task_id = '${id}'`).length > 0);
+  await watchHydration(page);
   await gotoSettled(page, `${base}/t/${id}`);
   await page.locator("form[data-task-approval]").waitFor({ timeout: 15_000 });
-  // A page asking for a password carries no shortcuts (the sensitivity contract): a presses nothing here, and the
-  // password is typed at the Approve control. Keys work on every page without one.
-  const first = await pressKey("a");
+  // Wait for the approval workspace too. A shortcut must never submit the password form.
+  const first = await observePosts(async () => {
+    await pressKey("a");
+    await openPlan(id);
+  });
   if (first.length > 0) throw new Error(`a posted on a password page: ${first.join(", ")}`);
-  await approveOnPage(id);
+  await approveLoadedPlan(id);
   await builtAndChecked(id);
+  await watchHydration(page);
   await gotoSettled(page, `${base}/t/${encodeURIComponent(id)}?tab=result`);
+  await untilHydrated(page);
   await page.locator("[data-result-panel]").first().waitFor({ timeout: 20_000 });
   for (const looks of await page.locator("[data-check-item] button[data-looks-right]").all()) await looks.click();
   // a: presses the one completion (Finish task or Accept result), one request.
   await theCompletion(page, id, "before pressing a");
-  const accepted = page.waitForNavigation({ timeout: 30_000 });
-  const posts = await pressKey("a");
-  await accepted;
+  const posts = await observePosts(async () => {
+    await Promise.all([page.waitForNavigation({ timeout: 30_000 }), pressKey("a")]);
+    await until("the task to read complete", async () => (await page.locator('[data-task-status][data-work-status="assignment-complete"]').count()) > 0, { timeoutMs: 15_000, everyMs: 500 });
+  });
   if (posts.length !== 1 || posts[0] !== `/t/${id}/complete`) throw new Error(`a on the result posted: ${posts.join(", ") || "nothing"}`);
-  await until("the task to read complete", async () => (await page.locator('[data-task-status][data-work-status="assignment-complete"]').count()) > 0, { timeoutMs: 15_000, everyMs: 500 });
   return { task: id };
 });
 
@@ -1181,6 +1627,39 @@ await journey("watch", SCRIPTED, "A blocker reaches the tile, task and push prev
     } finally { store.close(); }
     if (!bodies.some(body => body.startsWith("Blocked: waiting on CI token · ")) || bodies.some(body => /Work in progress/.test(body))) throw new Error(JSON.stringify(bodies));
     return { bodies };
+  }));
+
+await journey("watch", SCRIPTED, "CPU and memory follow a running agent", [], async () =>
+  watchBuild("watch-usage", [watchPlan(2), { status: JSON.stringify({ status: "working", intent: "Checking whether the refresh timer still runs after the last viewer leaves", item: 2 }) }, watchCommand], async (run, release) => {
+    const pane = cli(["peek", String(run)]).runs[0];
+    if (pane?.runId !== run || !Number.isFinite(pane.cpuPercent) || pane.cpuPercent < 0 || !(pane.rssBytes > 0)) throw new Error("Missing peek --json usage");
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+      await page.setViewportSize({ width, height });
+      await page.emulateMedia({ colorScheme: width === 390 ? "dark" : "light", reducedMotion: "reduce" });
+      await page.goto(base + "/agents?view=live");
+      const usage = page.locator(`[data-live-tile="${run}"] [data-live-usage]`);
+      await usage.waitFor();
+      if (!/^\d+\.\d% CPU\s+\d+ MB$/.test(await usage.innerText()) ||
+          await usage.evaluate(el => el.scrollWidth > el.clientWidth + 1 || el.getBoundingClientRect().right > innerWidth)) throw new Error("Unreadable usage at " + width);
+      await shot(`watch-usage-${width}`);
+      // An older console can still supply the run without either measurement.
+      const plain = route => route.continue({ url: base + "/agents/live" });
+      const sampled = /\/agents\/live\?usage=1$/;
+      await page.route(sampled, plain);
+      try {
+        await page.reload();
+        await page.locator(`[data-live-tile="${run}"] [data-live-now]`).first().waitFor();
+        if (await usage.count()) throw new Error("Usage shown without a reading");
+      } finally { await page.unroute(sampled, plain); }
+      await page.reload();
+      await usage.waitFor();
+    }
+    release("end");
+    await until("the agent to finish", () => latestBuild("watch-usage")?.finished_at);
+    const tile = page.locator(`[data-live-tile="${run}"]:not([data-live-state="working"])`);
+    await tile.waitFor();
+    if (await tile.locator("[data-live-usage]").count() || cli(["peek", String(run)]).runs.length) throw new Error("Usage survived the run");
+    return { run };
   }));
 
 await journey("watch", SCRIPTED, "A builder command reaches the live tile", [], async () =>
@@ -1350,21 +1829,24 @@ async function watchLiveReply(on, message, settled) {
   await waitFor(box, "the chat box");
   const saved = 'article.lc-lead[data-message-id]';
   const before = await on.locator(saved).count();
+  await box.fill(message);
+  const send = on.locator('[data-workspace-composer] button[type="submit"].k-send:not(.k-stop):not([aria-disabled="true"])');
+  await waitFor(send, "Send");
   await on.evaluate(selector => {
     window.__live = [];
+    // Playwright can still be waiting for the button to settle. Count from the press, including input handling.
+    let sentAt;
+    window.addEventListener("pointerdown", event => { sentAt = event.timeStamp; }, { capture: true, once: true });
     const seen = () => {
+      if (sentAt === undefined) return;
       const reply = document.querySelector("[data-live-reply]");
       if (reply === null) return;
-      window.__live.push({ at: performance.now() - (window.__sentAt ?? 0), status: reply.querySelector("[data-live-status]")?.textContent ?? "", text: reply.querySelector("[data-live-text]")?.textContent ?? "",
+      window.__live.push({ at: performance.now() - sentAt, status: reply.querySelector("[data-live-status]")?.textContent ?? "", text: reply.querySelector("[data-live-text]")?.textContent ?? "",
         done: reply.hasAttribute("data-live-done"), rows: reply.querySelectorAll("[data-live-row]").length, last: reply.lastElementChild?.matches("[data-live-row]") === true, checks: reply.querySelectorAll('[data-role="status.done"]').length,
         acts: reply.querySelectorAll("button, form, [data-view=chat-card], input").length, saved: document.querySelectorAll(selector).length });
     };
     new MutationObserver(seen).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
   }, saved);
-  await box.fill(message);
-  const send = on.locator('[data-workspace-composer] button[type="submit"].k-send:not(.k-stop):not([aria-disabled="true"])');
-  await waitFor(send, "Send");
-  await on.evaluate(() => { window.__sentAt = performance.now(); });
   await send.click();
   await settled(before);
   return { before, samples: await on.evaluate(() => window.__live) };
@@ -1452,6 +1934,208 @@ await journey("lead", SCRIPTED, "The lead's reply shows live as it is written: o
   await waitFor(page.locator("[data-lead-failed]"), "the saved failure after a reload");
   await shot("live-reply-failed");
   return { desktop: deskFacts, phone: phoneFacts };
+});
+
+await journey("lead", SCRIPTED, "Pages in Lead replies open and return to the same card", ["Turn the lead chat on (first-run setup, with your password)"], async () => {
+  await watchHydration(page);
+  await page.goto(base + "/projects");
+  await untilHydrated(page);
+  const opened = await post("/projects/open", { path: repo });
+  if (opened.status !== 303) throw Error("Opening the Page project returned " + opened.status);
+  const slug = "checkout-pricing";
+  const fields = { repo: "r1", slug, rationale: "Document the checkout policy." };
+  script(
+    { role: "lead", when: [/^Draft the checkout policy/], answer: { steps: [
+      { text: "", calls: [{ name: "find_tools", arguments: { query: "create a page" } }] },
+      { text: "I’ll put the policy in a Page.", calls: [{ name: "page_create", arguments: {
+        ...fields, title: "Checkout pricing", body: "## Discounts\nOne per order.\n\n## Refunds\nWithin 14 days." } }] },
+      { hold: "checkout-policy", text: "The policy is ready for review.", calls: [] },
+    ] } },
+  );
+  const original = page.viewportSize();
+  const send = async prompt => {
+    const box = page.locator("#lead-message");
+    await waitFor(box, "the composer");
+    await box.fill(prompt);
+    await box.press("Enter");
+  };
+  const cards = page.locator('.lc-page[data-canvas-card="checkout-pricing"]');
+  const pane = page.locator('[data-canvas-pane="checkout-pricing"]');
+  const release = () => writeFileSync(join(w.provider.dir, "release-checkout-policy"), "");
+  try {
+    await page.goto(base + "/chat");
+    await untilHydrated(page);
+    await send("Draft the checkout policy for discounts and refunds.");
+    await waitFor(cards.filter({ hasText: "Created" }), "the created Page while the Lead is still replying");
+    if (!await page.locator("[data-live-reply]").count()) throw Error("The reply finished before its Page appeared");
+    await cards.first().click();
+    await waitFor(pane.getByText("Within 14 days.", { exact: true }), "the Page while the reply is running");
+    release();
+    await until("the saved answer replaces the live reply", async () => !await page.locator("[data-live-reply]").count()
+      && await page.getByText("The policy is ready for review.", { exact: true }).first().isVisible());
+    if (!await pane.isVisible()) throw Error("Saving the reply closed its Page");
+    await page.goBack();
+    await until("Back from the live Page focuses the saved card", async () => !await pane.count() &&
+      await cards.first().evaluate(el => el === document.activeElement));
+    const { readPage } = await import("../dist/pages.js");
+    const { pageSections } = await import("../dist/page-sections.js");
+    const readPolicy = () => {
+      const saved = readPage(repo, slug);
+      if (!saved.ok) throw Error(saved.message);
+      return saved.page;
+    };
+    script(
+      { role: "lead", when: [/^Allow two discounts/], answer: { steps: [
+        { text: "", calls: [{ name: "find_tools", arguments: { query: "page_create page_write page_read" } }] },
+        { text: "", calls: [{ name: "page_read", arguments: { repo: fields.repo, slug } }] },
+        { text: "", calls: [{ name: "page_write", arguments: { ...fields, expected_digest: readPolicy().digest,
+          title: "Checkout pricing for returning customers and international orders during the winter sale",
+          body: "## Discounts\nTwo per order.\n\n## Refunds\nWithin 30 days." } },
+          { name: "page_create", arguments: { ...fields, slug: "refund-checks", title: "Refund checks",
+            body: "Check the refund window.\n\n[[live:tasks limit=8]]" } }] },
+        { text: "Both changes are in.", calls: [] },
+      ] } },
+    );
+    await send("Allow two discounts and extend refunds to 30 days.");
+    await waitFor(page.getByText("Both changes are in.", { exact: true }).first(), "second reply");
+    const collapsed = async () => cards.evaluateAll(nodes => nodes.length === 2 && nodes[0].dataset.latest === "false" &&
+      !nodes[0].querySelector("small") && nodes[1].innerText.includes("Updated Discounts and Refunds") &&
+      nodes[0].textContent.includes("winter sale"));
+    await until("only the latest reply has the full card", collapsed);
+    await page.reload();
+    await untilHydrated(page);
+    await until("both Page links restored after reload", collapsed);
+    for (const [width, height] of [[1280, 800], [390, 844]]) for (const colorScheme of ["light", "dark"]) {
+      const reducedMotion = colorScheme === "dark" ? "reduce" : "no-preference";
+      await page.setViewportSize({ width, height });
+      await page.emulateMedia({ colorScheme, reducedMotion });
+      const card = width === 390 ? cards.first() : cards.last();
+      await card.scrollIntoViewIfNeeded();
+      await settle(page);
+      const top = await page.locator(".lc-scroll-body").first().evaluate(el => el.scrollTop);
+      if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw Error("Page card overflows chat");
+      await shot("lead-page-" + width + "-" + colorScheme);
+      await card.click();
+      await waitFor(pane.getByText("Within 30 days.", { exact: true }), "the current refund policy");
+      await settle(page);
+      if (width > 760 && !await page.locator("#lead-message").isVisible()) throw Error("The Page hid chat");
+      await shot("lead-page-open-" + width + "-" + colorScheme);
+      await page.goBack();
+      await until("Back restores the same card, scroll and focus", async () => !await pane.count() &&
+        await card.evaluate((el, before) => el === document.activeElement &&
+          Math.abs(el.closest(".lc-scroll-body").scrollTop - before) < 2, top));
+    }
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const second = page.locator('.lc-page[data-canvas-card="refund-checks"]');
+    const checks = page.locator('[data-canvas-pane="refund-checks"]');
+    const draft = pane.getByLabel("Markdown", { exact: true });
+    const words = "Keep the original receipt for refunds over $100.";
+    await second.evaluate(el => el.querySelector("small").style.lineHeight = "80px");
+    if (await second.evaluate(el => el.clientHeight < 100 || el.scrollHeight > el.clientHeight)) throw Error("Enlarged Page text was clipped");
+    await second.evaluate(el => el.querySelector("small").style.removeProperty("line-height"));
+    const { openStore } = await import("../dist/store.js");
+    const fixture = openStore(w.db);
+    const task = "refund-window";
+    try {
+      const now = new Date();
+      fixture.createTask({ id: task, title: "Check the refund window" }, now);
+      fixture.placeTask(fixture.lookupRef(task).id, repo, {}, now);
+    } finally { fixture.close(); }
+    await cards.last().click();
+    await pane.getByRole("button", { name: "Edit", exact: true }).click();
+    await draft.fill(words);
+    for (const leave of [false, true]) {
+      const dialog = page.waitForEvent("dialog");
+      const switching = second.click();
+      const prompt = await dialog;
+      if (leave) await prompt.accept();
+      else await prompt.dismiss();
+      await switching;
+      if (prompt.type() !== "confirm" || !prompt.message().includes("keep your draft")) throw Error("Missing Canvas draft prompt");
+      if (!leave && await draft.inputValue() !== words) throw Error("Cancel lost the first Page draft");
+    }
+    const row = checks.locator('a[href="/t/' + task + '"]');
+    await waitFor(row, "the second Page's live task");
+    if (await pane.count()) throw Error("Both Pages stayed open");
+    await row.click();
+    await page.waitForURL(address => address.pathname === "/t/" + task);
+    await page.locator("[data-task-page]").waitFor();
+    await page.goBack();
+    await waitFor(row, "Back from a task resumes the second Page");
+    await page.goBack();
+    await until("Back returns to the second card", async () => !await checks.count() && await second.evaluate(el => el === document.activeElement));
+    await cards.last().click();
+    await waitFor(draft, "recovered Page draft");
+    if (await draft.inputValue() !== words) throw Error("Switching Pages lost unsaved words");
+    page.once("dialog", dialog => dialog.accept());
+    await pane.getByRole("button", { name: "Cancel", exact: true }).click();
+    await pane.getByRole("button", { name: "Edit", exact: true }).waitFor();
+    await page.goBack();
+    await until("Back closes the first Page", async () => !await pane.count());
+    // Synthetic Lead. Wait for the actual read before saving a competing edit in Canvas.
+    for (const [width, height, days] of [[1280, 800, 45], [390, 844, 60]]) {
+      await page.setViewportSize({ width, height });
+      const current = readPolicy();
+      const { sectionId, sectionDigest } = pageSections(current.body)[0];
+      const prompt = "Add a delivery date under Discounts for the " + days + " day policy.";
+      const hold = "discounts-" + width;
+      const [rule] = script({ role: "lead", when: [new RegExp("^Add a delivery date under Discounts for the " + days)], answer: { steps: [
+        { text: "", calls: [{ name: "find_tools", arguments: { query: "page_read page_edit" } }] },
+        { text: "", calls: [{ name: "page_read", arguments: { repo: fields.repo, slug } }] },
+        { text: "", calls: [{ name: "find_tools", arguments: { query: "page_edit" } }] },
+        { hold, text: "", calls: [{ name: "page_edit", arguments: { ...fields, sectionId, sectionDigest,
+          expected_digest: current.digest, operation: "append", value: "Delivery on Friday." } }] },
+        { text: "I added the delivery date.", calls: [] },
+      ] } });
+      await send(prompt);
+      const human = current.body.replace(/Within \d+ days/, "Within " + days + " days");
+      try {
+        await until("Lead read the policy", () => w.provider.journal().some(e => e.rule === rule && e.step === 2));
+        await cards.last().click();
+        await pane.getByRole("button", { name: "Edit", exact: true }).click();
+        await draft.fill(human);
+        await pane.getByRole("button", { name: "Save", exact: true }).click();
+        await until("the new refund period was saved", () => readPolicy().body === human);
+        if (await pane.count()) await page.goBack();
+        await until("the Page closed", async () => !await pane.count());
+      } finally { writeFileSync(join(w.provider.dir, "release-" + hold), ""); }
+      await until("both edits survived", () => readPolicy().body === human.replace("## Refunds", "Delivery on Friday.\n## Refunds"));
+      const slot = page.locator('[data-page-slot]:has(.lc-page[data-canvas-card="checkout-pricing"])').last();
+      const undo = slot.getByRole("button", { name: "Undo", exact: true });
+      await waitFor(undo, "Undo on this reply");
+      await undo.scrollIntoViewIfNeeded();
+      if (await slot.evaluate(el => el.scrollWidth > el.clientWidth)) throw Error("Undo overflows its card");
+      const checkAction = () => slot.locator(".lc-undo").evaluate(el => {
+        const card = el.previousElementSibling.getBoundingClientRect(), action = el.getBoundingClientRect();
+        const style = getComputedStyle(el), label = document.createRange();
+        label.selectNodeContents(el);
+        const inset = parseFloat(getComputedStyle(el.previousElementSibling).paddingLeft);
+        if (Math.abs(card.right - label.getBoundingClientRect().right - inset) > 1 || action.width < 44 || action.height < 44 || Math.abs(action.top + action.height / 2 - card.top - card.height / 2) > 1 ||
+            style.borderTopWidth !== "0px" || style.backgroundColor !== "rgba(0, 0, 0, 0)" || style.boxShadow !== "none")
+          throw Error(el.textContent + " needs a centered, unboxed 44px target");
+      });
+      await checkAction();
+      await shot("lead-page-undo-" + width);
+      await undo.press("Enter");
+      await waitFor(slot.getByText("Undone", { exact: true }), "the confirmed Undo");
+      await checkAction();
+      if (readPolicy().body !== human) throw Error("Undo changed the refund period");
+      await cards.last().click();
+      await waitFor(pane.getByText("Within " + days + " days.", { exact: true }), "the saved refund period");
+      await page.goBack();
+      await until("Back after Undo", async () => !await pane.count());
+    }
+    rmSync(join(repo, "docs", "pages", "refund-checks.md"));
+    rmSync(join(repo, "docs", "pages", slug + ".md"));
+    await page.reload();
+    await untilHydrated(page);
+    await waitFor(page.getByText("This page was deleted.", { exact: true }).last(), "a deleted Page");
+    await shot("lead-page-deleted");
+  } finally {
+    release();
+    await page.emulateMedia({ colorScheme: null, reducedMotion: null });
+    if (original) await page.setViewportSize(original);
+  }
 });
 
 await journey("lead", SCRIPTED, "Chat first open: Frame-1 bottom scroll, SSR pin/aside/older with zero mount thread fetch, zero CLS through POST /read, and compressed Show earlier (desktop and phone)", ["Turn the lead chat on (first-run setup, with your password)"], async () => {
@@ -1828,6 +2512,202 @@ await journey("lead", SCRIPTED, "Chat first open: Frame-1 bottom scroll, SSR pin
       liveMessage = { threadGets: liveThreadGets.length, replyMessageId: Number(newReplyId), readMarkKey: expectedReadKey };
     } finally { await liveMsg.close(); }
 
+    // Task and project timelines have their own addresses, including for pagination and read receipts.
+    const task = "check-totals";
+    const fixture = openStore(w.db);
+    const scopes = [{ kind: "project", key: repo }, { kind: "task", key: task }];
+    try {
+      const session = fixture.activeLeadSession("alex"), now = new Date(session.mintedAt);
+      fixture.createTask({ id: task, title: "Check the receipt totals" }, now);
+      fixture.placeTask(fixture.lookupRef(task).id, repo, {}, now);
+      for (const scope of scopes) {
+        const prior = fixture.openLeadThread("alex", session.ceilingDigest, now, scope).thread.id;
+        fixture.appendLeadMessage({ thread: prior, turn: null, role: "operator", text: "Check last week’s receipts." }, now);
+        fixture.startNewLeadThread("alex", scope, now);
+        const thread = fixture.openLeadThread("alex", session.ceilingDigest, now, scope).thread.id;
+        const at = now.toISOString();
+        fixture.handle.prepare("INSERT INTO thread_pin (thread_key, pin_kind, text, revision, created_at, refreshed_at) VALUES (?, 'status', ?, 1, ?, ?)")
+          .run(`lead:${thread}`, `Checking ${scope.kind} totals`, at, at);
+        for (let i = 1; i <= 30; i++) fixture.appendLeadMessage({ thread, turn: null, role: "assistant", text: `Checked ${scope.kind} receipt #${i}.` }, now);
+      }
+      for (const [label, on] of [["desktop", page], ["phone", phone]]) {
+        for (const { kind, key } of scopes) {
+          // Give each viewport an unread message even if the other has marked the thread read.
+          const thread = fixture.liveLeadThreadFor("alex", { kind, key }).id;
+          const latest = fixture.appendLeadMessage({ thread, turn: null, role: "assistant", text: `Ready to review the ${label} totals.` }, new Date());
+          const path = `/engine/chat/thread/${encodeURIComponent(`${kind}:${key}`)}`;
+          await watchHydration(on);
+          const [receipt] = await Promise.all([
+            on.waitForResponse(res => res.request().method() === "POST" && res.url().endsWith("/read")),
+            on.goto(`${base}/chat?${kind}=${encodeURIComponent(key)}`),
+          ]);
+          await untilHydrated(on);
+          if (receipt.status() !== 200 || !receipt.url().endsWith(path + "/read")) throw new Error(`${label} ${kind} receipt: ${receipt.status()} ${receipt.url()}`);
+          const mark = fixture.handle.prepare("SELECT last_read_key FROM thread_read WHERE thread_key = ? AND account = 'alex'").get(`lead:${thread}`);
+          if (mark?.last_read_key !== `lm:${latest}`) throw new Error(`${label} ${kind} receipt missed the current conversation`);
+          // On a phone a task's address opens its sheet over the chat, so go back to the chat as a person would.
+          if (label === "phone" && kind === "task") {
+            const [ink, page] = await on.locator("a.button-link[data-primary-action]:visible").evaluate(node => [getComputedStyle(node).color, getComputedStyle(node.parentElement).color]);
+            if (ink === page) throw new Error(`Define the task has the page's text color on its button: ${ink}`);
+            await on.getByRole("button", { name: "Back to chat" }).click();
+          }
+          await waitFor(on.locator(".tv-pin", { hasText: `Checking ${kind} totals` }), `${label} ${kind} pin`);
+          await on.locator("[data-show-earlier]").click();
+          await waitFor(on.locator("article", { hasText: `Checked ${kind} receipt #1.` }), `${label} ${kind} first message`);
+          if (await on.locator("[data-show-earlier]").count()) throw new Error(`${label} ${kind} still has an earlier page`);
+        }
+        // In the task chat, a saved live reply shifts the 20-message window. With the cursor exhausted, every loaded row must remain.
+        const keys = () => on.locator("#chat-thread [data-item]").evaluateAll(nodes => nodes.map(node => node.dataset.item));
+        const before = await keys();
+        const prompt = `Summarize the receipts for ${label}`;
+        const answer = `The totals match the ${label} report.`;
+        script({ role: "lead", when: [new RegExp(prompt)], answer: { text: answer } });
+        await on.locator("[data-workspace-composer] textarea").fill(prompt);
+        await on.locator('[data-workspace-composer] button[type="submit"].k-send:not(.k-stop):not([aria-disabled="true"])').click();
+        await waitFor(on.locator("article.lc-lead[data-message-id]", { hasText: answer }), `${label} task saved reply`);
+        const after = await keys();
+        if (before.length < 31 || before.some((id, i) => after[i] !== id) || new Set(after).size !== after.length)
+          throw new Error(`${label} task history changed on reply: ${before} → ${after}`);
+        await on.goto("about:blank");
+      }
+
+      // Wake the same mounted task chat after more than a full live window, then change its
+      // conversation while the old page is in flight. The task URL stays the same throughout.
+      const scope = scopes[1];
+      for (const [label, on] of [["desktop", page], ["phone", phone]]) {
+        await on.goto(`${base}/chat?task=${task}`);
+        await untilHydrated(on);
+        if (label === "phone") await on.getByRole("button", { name: "Back to chat" }).click();
+        const earlier = on.locator("[data-show-earlier]");
+        const rows = on.locator("#chat-thread [data-item^='lm:']");
+        const keys = () => rows.evaluateAll(nodes => nodes.map(node => node.dataset.item));
+        const wake = () => on.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+        const batch = (title, length, detail = "") => {
+          const thread = fixture.liveLeadThreadFor(session.approver, scope).id;
+          return Array.from({ length }, (_, i) => {
+            const text = `${title} receipt #${i + 1} for the ${label} report.${detail}`;
+            return `lm:${fixture.appendLeadMessage({ thread, turn: null, role: "assistant", text }, new Date())}`;
+          });
+        };
+        const loaded = (await keys())[0];
+        const scroller = on.locator(".lc-scroll-body");
+        const toTop = async () => {
+          await scroller.evaluate(node => { node.scrollTop = 0; });
+          await settle(on);
+        };
+        await toTop();
+        await earlier.click();
+        await until(`${label} loaded task history`, async () => (await keys())[0] !== loaded);
+        await toTop();
+        const away = fixture.transact(() => batch("Reviewed", 185));
+        await wake();
+        await waitFor(on.locator(`[data-item="${away.at(-1)}"]`), `${label} reply after waking`);
+        if ((await keys()).join() !== away.slice(-20).join()) throw new Error(`${label} joined disconnected chat windows`);
+        // Trim off the first visible message without a scroll event to establish a new anchor.
+        away.push(...batch("Matched", 1));
+        await wake();
+        await waitFor(on.locator(`[data-item="${away.at(-1)}"]`), `${label} trimmed window`);
+        await settle(on);
+        if (await scroller.evaluate(node => node.scrollTop !== 0)) throw new Error(`${label} left the top during reset or trim`);
+        // Measure synchronous history reads only. The textarea sizes itself independently.
+        const reads = await scroller.evaluate(node => {
+          const input = document.querySelector("[data-workspace-composer] textarea");
+          const draft = input.value;
+          let count = 0;
+          const type = text => {
+            Reflect.set(HTMLTextAreaElement.prototype, "value", text, input);
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+          };
+          Object.defineProperty(node, "scrollHeight", { configurable: true, get() { count++; return Reflect.get(Element.prototype, "scrollHeight", this); } });
+          try {
+            for (let i = 0; i < 50; i++) type(input.value + "i");
+            if (input.value.length !== draft.length + 50) throw new Error("The draft lost keystrokes");
+            return count;
+          } finally {
+            delete node.scrollHeight;
+            type(draft);
+          }
+        });
+        if (reads) throw new Error(`${label} typing measured the unchanged history ${reads} times`);
+
+        // A broken response must leave the same page available. Read through the limit,
+        // jump back, and check that the live cursor still retrieves the evicted rows.
+        await on.route("**/engine/chat/thread/*?*before=*", route => route.fulfill({ status: 204 }), { times: 1 });
+        await earlier.click();
+        await waitFor(on.locator("[data-show-earlier]:enabled"), `${label} retry history`);
+        for (const count of [60, 100, 140, 180]) {
+          await toTop();
+          const first = on.locator(`[data-item="${(await keys())[0]}"]`);
+          const top = (await first.boundingBox()).y;
+          await earlier.click();
+          await waitFor(on.locator(`[data-item="${away.at(-count)}"]`), `${label} recovered receipt ${count}`);
+          await settle(on);
+          const moved = (await first.boundingBox()).y - top;
+          if (Math.abs(moved) > 2) throw new Error(`${label} Show earlier moved the reader ${moved}px at ${count}`);
+          if ((await keys()).join() !== away.slice(-count).slice(0, 160).join()) throw new Error(`${label} wrong history range at ${count}`);
+        }
+        // A full window of new, long replies makes the live page taller than the detached page.
+        const detached = await keys();
+        const form = on.locator("[data-chat-version]");
+        const version = await form.getAttribute("data-chat-version");
+        away.push(...fixture.transact(() => batch("Audited", 21, "\n\n" + Array.from({ length: 80 }, (_, i) => `- Line ${i + 1} matches the statement.`).join("\n"))));
+        await wake();
+        await until(`${label} live window changed`, async () => await form.getAttribute("data-chat-version") !== version);
+        if ((await keys()).join() !== detached.join()) throw new Error(`${label} new replies displaced earlier messages`);
+        await on.getByRole("button", { name: "Jump to latest" }).click();
+        await waitFor(on.locator(`[data-item="${away.at(-1)}"]`), `${label} back at latest receipt`);
+        await settle(on);
+        const gap = await scroller.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop);
+        if (Math.abs(gap) > 1) throw new Error(`${label} Jump to latest stopped ${gap}px short`);
+        await earlier.click();
+        await waitFor(on.locator(`[data-item="${away.at(-60)}"]`), `${label} recovered earlier page`);
+        if ((await keys()).join() !== away.slice(-60).join()) throw new Error(`${label} lost receipts after returning to latest`);
+
+        // Until this page arrives, a new conversation can already own the same task address.
+        const release = Promise.withResolvers();
+        let held = false;
+        await on.route("**/engine/chat/thread/*?*before=*", async route => {
+          const response = await route.fetch();
+          held = true;
+          await release.promise;
+          await route.fulfill({ response });
+        }, { times: 1 });
+        await earlier.click();
+        let fresh;
+        try {
+          await until(`${label} earlier page in flight`, () => held);
+          if (!fixture.startNewLeadThread(session.approver, scope, new Date()).ok) throw new Error("Task conversation still busy");
+          await wake();
+          await until(`${label} empty conversation`, async () => await rows.count() === 0 && await earlier.count() === 0);
+          fresh = fixture.transact(() => {
+            fixture.openLeadThread(session.approver, session.ceilingDigest, new Date(), scope);
+            return batch("Filed", 25);
+          });
+          await wake();
+          await waitFor(on.locator(`[data-item="${fresh.at(-1)}"]`), `${label} new task conversation`);
+        } finally {
+          const oldPage = held ? on.waitForResponse(res => res.url().includes("before=")) : Promise.resolve(null);
+          release.resolve();
+          await oldPage;
+        }
+        await settle(on);
+        if ((await keys()).join() !== fresh.slice(-20).join() || !await earlier.isEnabled())
+          throw new Error(`${label} inherited the previous conversation's page or loading state`);
+
+        await earlier.scrollIntoViewIfNeeded();
+        await settle(on);
+        const anchor = rows.first();
+        const first = await anchor.getAttribute("data-item");
+        const top = (await anchor.boundingBox()).y;
+        await earlier.click();
+        await waitFor(on.locator(`[data-item="${fresh[0]}"]`), `${label} first new receipt`);
+        await settle(on);
+        const moved = (await on.locator(`[data-item="${first}"]`).boundingBox()).y - top;
+        if (Math.abs(moved) > 2 || (await keys()).slice(-50).join() !== [...away.slice(-25), ...fresh].join())
+          throw new Error(`${label} wrong earlier cursor or reading position moved ${moved}px`);
+        await on.goto("about:blank");
+      }
+    } finally { fixture.close(); }
     return { desktop: desk, phone: small, liveMessage };
   } finally {
     const store = openStore(w.db);
@@ -2206,6 +3086,11 @@ await journey("console", SCRIPTED, "Knowledge: instructions saved for a project 
   const said = await page.locator('p[role="status"]').first().innerText().catch(() => "");
   if (!/Saved for future tasks/.test(said)) throw new Error(`saving said: ${said}`);
   if (!/Every function gets a test/.test(await page.locator("body").innerText())) throw new Error("the instructions aren't shown back");
+  // Library covers the projects a person has opened.
+  const opened = await post("/projects/open", { path: repo });
+  if (opened.status !== 303) throw new Error("opening the project returned " + opened.status);
+  try { await (await import("./project-memory-journey.mjs")).checkProjectMemory(w, await alexPhone("dark")); }
+  finally { await putPhoneDown(); }
 });
 
 await journey("console", SCRIPTED, "Passkeys: added in Settings at the console's public https address, then used to sign in from the button and from the Username field; removed, it stops working and signs its browser out", [], async () => {
@@ -2250,6 +3135,8 @@ await journey("console", SCRIPTED, "Passkeys: added in Settings at the console's
     await person.locator('a[href="/settings/passkeys"]').first().click();
     const add = person.locator("form[data-add-passkey]");
     await add.waitFor({ timeout: 15_000 });
+    // Sent before the page has loaded its script, a form without this puts the password in the address.
+    if (await add.getAttribute("method") !== "post") throw new Error("the passkey form would send its password in the address");
     // The wrong password adds nothing, and says why where it was typed.
     await add.locator('input[name="password"]').fill("not-the-password");
     await add.locator('button[type="submit"]').click();
@@ -2350,6 +3237,286 @@ createInterface({ input: process.stdin }).on("line", line => {
   if (!/echo works: 1 tool/.test(tested)) throw new Error(`testing said: ${tested}`);
 });
 
+async function saveModels(on, password, refused = false) {
+  const form = on.locator("#models-agent");
+  await form.locator('input[type="password"]').fill(password);
+  const button = form.getByRole("button", { name: "Save models" });
+  if (refused) {
+    await button.click();
+    await form.getByRole("alert").filter({ hasText: /password/i }).waitFor();
+    if (await form.locator('input[type="password"]').inputValue()) throw Error("Refused password was retained");
+    return;
+  }
+  await Promise.all([on.waitForEvent("load"), button.click()]);
+  await untilHydrated(on);
+  const query = new URL(on.url()).searchParams;
+  if (!query.has("said")) {
+    throw Error(`Unexpected model save response: ${query.get("problem") ?? query.get("said") ?? "no result"}`);
+  }
+}
+
+async function inspectModels(on, name) {
+  await settle(on);
+  const problems = await on.evaluate(() => {
+    const issues = [];
+    for (const node of document.querySelectorAll("html, .so-main-content, .models, #models-agent, .step-row, .model-picker, .model-results")) {
+      if (node.clientWidth && node.scrollWidth > node.clientWidth + 1) issues.push(`${node.className || node.tagName} overflows`);
+    }
+    if (innerWidth <= 760) {
+      for (const node of document.querySelectorAll(':is(#choice, .model-picker, [role="dialog"]) :is(button, input, select, summary, [role="slider"])')) {
+        const box = node.getBoundingClientRect();
+        if (!box.height || node.closest("[inert]")) continue;
+        if (box.width < 44 || box.height < 44 || box.left < -1 || box.right > innerWidth + 1) {
+          issues.push(`${node.getAttribute("aria-label") || node.tagName}: ${box.width} × ${box.height}`);
+        }
+      }
+    }
+    return issues;
+  });
+  if (problems.length) throw Error(`${name}: ${problems.join(", ")}`);
+  await on.screenshot({ path: join(w.out, `models-${name}.png`) });
+}
+
+// Threads requires a solo install. The ordinary console world also has Sam, so use one
+// real solo console here, with password checks on. Both catalogues come from that server.
+for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
+  await journey("console", SCRIPTED, `Models: Single and By step at ${viewport.width} in light and dark`, [], async () => {
+    const { OWNER, startFixture } = await import("./settings-journey/fixture.mjs");
+    const results = [];
+    for (const colorScheme of ["light", "dark"]) {
+      const fixture = await startFixture({ root: w.root, kind: "models" });
+      const context = await w.browser.newContext({ viewport, colorScheme });
+      const on = await context.newPage();
+      const name = `${viewport.width}-${colorScheme}`;
+      const errors = [];
+      on.on("pageerror", error => { if (!SKIPPED_FADE.test(String(error))) errors.push(error.message); });
+      on.on("console", msg => { if (msg.type() === "error" && !/Failed to load resource/.test(msg.text()) && !SKIPPED_FADE.test(msg.text())) errors.push(msg.text()); });
+      try {
+        await watchHydration(on);
+        await on.goto(`${fixture.base}/login`);
+        await on.fill('[name="name"]', OWNER.name);
+        await on.fill('[name="token"]', OWNER.password);
+        await Promise.all([on.waitForURL(url => !url.pathname.startsWith("/login")), on.press('[name="token"]', "Enter")]);
+        const url = `${fixture.base}/settings/models`;
+        const read = async path => {
+          const response = await on.request.get(fixture.base + path, { headers: { accept: "application/json" } });
+          if (!response.ok()) throw Error(`${path}: HTTP ${response.status()}`);
+          return response.json();
+        };
+        const saved = async () => (await read("/settings/models?format=workspace")).view.view;
+        const threads = (await read("/engine/direct-chats")).models;
+        const multi = threads.filter(item => item.provider === "claude" && item.efforts.length > 1);
+        if (multi.length < 2) throw Error("Threads offered fewer than two Claude models with effort");
+        const [initial, pick] = multi;
+        const editor = on.locator("#models-agent");
+        const mode = label => editor.getByRole("button", { name: label, exact: true });
+        const row = key => editor.locator(`[data-model-step="${key}"]`);
+        const model = key => row(key).locator("button.step-choice");
+        const effort = row("build").locator("button.step-effort");
+        const option = item => on.locator(`.model-option[data-provider="${item.provider}"][data-model="${item.id}"]:enabled`);
+        const dialog = on.getByRole("dialog");
+        const slider = dialog.getByRole("slider");
+        const search = dialog.getByRole("searchbox");
+        const apply = dialog.getByRole("button", { name: "Apply" });
+        const requireMode = async (label, count) => {
+          await mode(label).waitFor();
+          if (await mode(label).getAttribute("aria-pressed") !== "true" || await editor.locator("[data-model-step]").count() !== count) throw Error(`Expected ${label} with ${count} rows`);
+        };
+        let reads = 0;
+        on.on("request", req => { if (new URL(req.url()).pathname === "/settings/models/menus") reads++; });
+        const response = await on.goto(url);
+        const source = await response.text();
+        if (!source.includes('data-model-step="single"') || !source.includes("Choose a model")) throw Error("Missing empty Single row on first paint");
+        await untilHydrated(on);
+        await requireMode("Single", 1);
+        if (reads || await editor.locator('[type="submit"]').count()) throw Error("Eager menus or a clean save bar");
+        await inspectModels(on, name + "-empty");
+        await on.route("**/settings/models/menus?*", route => route.fulfill({ status: 503, body: "Unavailable" }), { times: 1 });
+        await model("single").click();
+        const retry = dialog.getByRole("button", { name: "Try again" });
+        await retry.waitFor();
+        await inspectModels(on, name + "-retry");
+        await retry.click();
+        await option(initial).click();
+        await apply.click();
+        await saveModels(on, OWNER.password);
+        await requireMode("Single", 1);
+        await inspectModels(on, name + "-single");
+        const before = await saved();
+        reads = 0;
+        await mode("By step").click();
+        await requireMode("By step", 4);
+        await inspectModels(on, name + "-steps");
+        await model("build").click();
+        await option(pick).waitFor();
+        if (viewport.width === 390 && await search.evaluate(node => node === document.activeElement)) throw Error("Opening Models raised the keyboard");
+        const shown = await dialog.locator(".model-option[data-model]:enabled").evaluateAll(nodes => nodes.map(node => ({
+          provider: node.dataset.provider === "antigravity" ? "gemini" : node.dataset.provider,
+          id: node.dataset.model, label: node.querySelector("span").textContent,
+        })));
+        const names = items => items.map(item => JSON.stringify([item.provider, item.id, item.label])).sort();
+        if (JSON.stringify(names(shown)) !== JSON.stringify(names(threads))) throw Error(`Build and Threads differ: ${JSON.stringify({ shown, threads: names(threads) })}`);
+        await inspectModels(on, name + "-models");
+        const custom = "team/" + "extended-context-".repeat(6);
+        await search.fill(custom);
+        const pi = dialog.getByRole("button", { name: "Pi", exact: true });
+        await pi.waitFor();
+        await inspectModels(on, name + "-custom");
+        await pi.click();
+        await dialog.waitFor({ state: "hidden" });
+        if ((await editor.locator('[name="build"]').inputValue()) !== `pi|${custom}`) throw Error("Exact id was lost");
+        await inspectModels(on, name + "-long");
+        await model("build").click();
+        await search.fill(pick.id);
+        await option(pick).click();
+        await slider.waitFor();
+        await settle(on);
+        const start = Number(await slider.getAttribute("aria-valuenow"));
+        const end = start === 0 ? pick.efforts.length - 1 : 0;
+        const thumb = await slider.locator(".effort-thumb").boundingBox();
+        const rail = await slider.locator(".effort-rail").boundingBox();
+        const y = thumb.y + thumb.height / 2;
+        await on.mouse.move(thumb.x + thumb.width / 2, y);
+        await on.mouse.down();
+        await on.mouse.move(rail.x + (end ? rail.width : 0), y, { steps: 8 });
+        await on.mouse.up();
+        await dialog.locator(`[role="slider"][aria-valuenow="${end}"]`).waitFor();
+        const word = await slider.getAttribute("aria-valuetext");
+        await inspectModels(on, name + "-effort");
+        await apply.click();
+        await dialog.waitFor({ state: "hidden" });
+        if (reads !== 1 || (await saved()).scope.digest !== before.scope.digest) throw Error("Apply fetched twice or saved early");
+        await inspectModels(on, name + "-draft");
+        await saveModels(on, OWNER.password);
+        await on.reload();
+        await untilHydrated(on);
+        await requireMode("By step", 4);
+        const after = await saved();
+        const build = after.steps.find(item => item.key === "build").own;
+        if (build.model !== pick.id || build.provider !== pick.provider || build.effort !== pick.efforts[end] ||
+          (await model("build").innerText()).trim() !== pick.label || (await effort.innerText()).trim() !== word) throw Error("Build did not survive reload");
+        const openEffort = async () => {
+          await effort.click();
+          await slider.waitFor();
+          if (await slider.getAttribute("aria-valuetext") !== word) throw Error("Effort did not open at the saved level");
+        };
+        await openEffort();
+        await on.keyboard.press("Escape");
+        await dialog.waitFor({ state: "hidden" });
+        await openEffort();
+        await dialog.getByRole("button", { name: "Models", exact: true }).click();
+        await search.waitFor();
+        await option(pick).click();
+        await slider.waitFor();
+        await on.keyboard.press("Escape");
+        await search.waitFor();
+        await on.keyboard.press("Escape");
+        await dialog.waitFor({ state: "hidden" });
+        await row("repair").getByRole("button", { name: "More options for Repair" }).click();
+        await dialog.getByRole("button", { name: "Large or risky tasks…" }).click();
+        await option(initial).click();
+        await apply.click();
+        await row("repair").getByText(/Large or risky:/).waitFor();
+        if (await editor.locator('[name="repair-strong"]').inputValue() !== `${initial.provider}|${initial.id}`) throw Error("Missing large repair model");
+        await mode("Single").click();
+        await mode("Cancel").click();
+        await requireMode("By step", 4);
+        await mode("Single").click();
+        await saveModels(on, "wrong-password", true);
+        if ((await saved()).scope.digest !== after.scope.digest) throw Error("A wrong password changed the models");
+        await inspectModels(on, name + "-refused");
+        await requireMode("Single", 1);
+        await saveModels(on, OWNER.password);
+        await requireMode("Single", 1);
+        const final = await saved();
+        for (const step of final.steps) {
+          if (step.sizes.length || (step.key === "repair" ? step.own !== null : step.own?.model !== pick.id || step.own?.effort !== build.effort)) throw Error(`Wrong final ${step.key}`);
+        }
+        // Start with the actual Sized by job rows. A hidden equal plan-strong must move with Plan.
+        const { starterChange, slotKey } = await import("../dist/model-choices.js");
+        const fields = Object.fromEntries(starterChange("claude").map(({ slot, to }) =>
+          [slotKey(slot), to ? `${to.provider}|${to.model}` : "clear"]));
+        const seeded = await on.request.post(url + "/agent", {
+          headers: await keyedHeaders(on, { origin: fixture.base }), maxRedirects: 0,
+          form: { ...fields, csrf: final.csrf, scope: final.scope.value, digest: final.scope.digest, password: OWNER.password },
+        });
+        if (!seeded.headers().location?.includes("said=")) throw Error("Couldn't set up Sized by job");
+        await on.goto(url);
+        await untilHydrated(on);
+        await requireMode("By step", 4);
+        await model("plan").click();
+        // The saved exact id takes its alias's place in the list: one row for the model, not two.
+        const exact = fields.build.split("|")[1];
+        await option({ ...pick, id: exact }).waitFor();
+        const listed = await dialog.locator("button[data-model]").filter({ hasText: pick.label }).evaluateAll(all => all.map(one => one.dataset.model));
+        if (listed.length !== 1 || listed[0] !== exact) throw Error(`${pick.label} is listed as ${listed.join(", ") || "nothing"}, not once as ${exact}`);
+        await option({ ...pick, id: exact }).click();
+        await slider.press("End");
+        await apply.click();
+        await inspectModels(on, name + "-sized");
+        await saveModels(on, OWNER.password);
+        const { resolveRouteCandidates } = await import("../dist/agentconfig.js");
+        const { recommendRoute, legOf } = await import("../dist/phase-routing.js");
+        const resolved = resolveRouteCandidates(fixture.store, fixture.repo);
+        if (!resolved.ok) throw Error(resolved.problem);
+        const route = recommendRoute({ qualityMode: "default", evidence: [], publication: "none", overrides: [],
+          candidates: resolved.candidates, size: { size: "large", risky: false, source: "heuristic", reason: "" } });
+        const planner = legOf(route, "plan");
+        if (planner.model !== exact || planner.effort !== pick.efforts.at(-1)) throw Error("Large tasks still use the old planner");
+        // Two signed-in agents. Merely reading the suggestion leaves the saved route alone.
+        const prior = await saved();
+        const check = await on.request.post(fixture.base + "/engine/agents/check", {
+          headers: await keyedHeaders(on, { origin: fixture.base }), form: { csrf: prior.csrf },
+        });
+        if (!check.ok()) throw Error("Could not check the fixture agents");
+        await on.goto(url);
+        await untilHydrated(on);
+        const offered = await saved();
+        if (prior.scope.digest !== offered.scope.digest || offered.reviewSuggestion?.provider !== "codex") throw Error("Expected a Codex offer without a model change");
+        const use = mode(offered.reviewSuggestion.action);
+        await use.scrollIntoViewIfNeeded();
+        await inspectModels(on, name + "-review-offer");
+        if (colorScheme === "dark") {
+          await mode("Dismiss").click();
+          await use.waitFor({ state: "hidden" });
+          await on.goto(url);
+          await untilHydrated(on);
+          if (await use.count() || (await saved()).scope.digest !== prior.scope.digest) throw Error("Dismissal failed or changed models");
+        } else {
+          if (viewport.width === 390) {
+            // Only the owner's Fast mode lets a signed-in session stand in for the password.
+            const { setOwnerMode } = await import("../dist/owner-mode.js");
+            setOwnerMode(fixture.store, "fast", OWNER.name, new Date());
+            await on.reload();
+            await untilHydrated(on);
+            await Promise.all([on.waitForEvent("load"), use.click()]);
+            await untilHydrated(on);
+          } else {
+            await use.press("Enter");
+            await saveModels(on, "wrong-password", true);
+            if ((await saved()).scope.digest !== prior.scope.digest) throw Error("A refused review choice was saved");
+            await inspectModels(on, name + "-review-refused");
+            await saveModels(on, OWNER.password);
+          }
+          const accepted = await saved();
+          const review = accepted.steps.find(step => step.key === "review");
+          if (accepted.reviewSuggestion || review.own?.provider !== "codex" || review.own.model !== offered.reviewSuggestion.model ||
+              review.slots[0].own?.provider !== "claude" || accepted.steps.find(step => step.key === "build").effective.provider !== "claude") {
+            throw Error("Only the default reviewer should have changed");
+          }
+          await inspectModels(on, name + "-review-saved");
+        }
+        if (errors.length) throw Error(errors.join("\n"));
+        results.push({ colorScheme, models: shown.length, build: pick.label, effort: word, largePlan: planner.model });
+      } finally {
+        await context.close();
+        await fixture.close();
+      }
+    }
+    return results;
+  });
+}
+
 await journey("console", SCRIPTED, "Models: Check now reads the live model lists", [], async () => {
   await page.goto(`${base}/settings/models`);
   await Promise.all([page.waitForNavigation(), page.click('form[action="/settings/models/check"] button')]);
@@ -2363,9 +3530,7 @@ await journey("console", SCRIPTED, "Models: Check now reads the live model lists
 
 // ------------------------------------------------------------------ old routine links, settings, search, signing out
 
-// Every named theme (design/themes/*.json) in light and dark repaints the window, the cards, the text and the borders,
-// not just the accent: each role's element on a real page, and its token in both the --tr and the --so layer, must read
-// differently from System in the same scheme. 0.9.183's themes changed little more than the accent on the web unnoticed.
+// Compare the painted elements and their tokens against the source palette in both schemes.
 await journey("console", SCRIPTED, "Themes: each theme repaints the window, cards, text and borders in light and dark, not just the accent", [], async () => {
   // The themes and the colors each must paint come from the generator itself (scripts/design-tokens.mjs), not a copy.
   const { loadThemes, derivedChrome } = await import("./design-tokens.mjs");
@@ -2384,17 +3549,25 @@ await journey("console", SCRIPTED, "Themes: each theme repaints the window, card
     ]);
     if (!saved.ok() || !(await saved.json()).saved) throw new Error("Appearance didn't save");
   };
-  // Each role: the derived color it must show, the element a person sees it on, and the tokens that paint it in both layers.
+  const { colors } = JSON.parse(readFileSync(new URL("../design/tokens.json", import.meta.url), "utf8"));
   const ROLES = {
-    window: { color: "surface.window", element: [".so-rail", "background-color"], tokens: ["--tr-surface-window", "--so-ground"] },
-    card: { color: "surface.cell", element: [".so-main-column", "background-color"], tokens: ["--tr-surface-cell", "--so-paper"] },
-    text: { color: "text.primary", element: [".so-workspace", "color"], tokens: ["--tr-text-primary", "--so-ink"] },
-    border: { color: "separator", element: [".k-tb", "border-bottom-color"], tokens: ["--tr-separator", "--so-line"] },
+    window: { color: "surface.window", element: [".so-rail", "background-color"] },
+    card: { color: "surface.cell", element: [".so-main-column", "background-color"] },
+    text: { color: "text.primary", element: [".so-workspace", "color"] },
+    border: { color: "separator", element: [".k-tb", "border-bottom-color"] },
   };
-  const rgb = hex => { const n = parseInt(hex.slice(1, 7), 16); return `rgb(${n >> 16}, ${(n >> 8) & 255}, ${n & 255})`; };
+  const phoneRoles = {
+    window: { color: "surface.window", element: [".k-settings", "background-color"] },
+    card: ROLES.card, text: ROLES.text, header: { color: "surface.cell", element: [".so-ph", "background-color"] },
+  };
+  const rgb = value => {
+    if (value.startsWith("rgba(")) return `rgba(${value.slice(5, -1).split(",").map(Number).join(", ")})`;
+    const n = parseInt(value.slice(1, 7), 16);
+    return `rgb(${n >> 16}, ${(n >> 8) & 255}, ${n & 255})`;
+  };
   // Settings is the same page whatever the world holds (Work and Chat change frame once there is work), freshly loaded. Every token is resolved to the
   // color it paints (a probe element resolves light-dark() for the page's scheme); an unset token resolves to nothing.
-  const sample = async () => {
+  const sample = async (targets = ROLES) => {
     await gotoSettled(page, `${base}/settings/general`);
     return page.evaluate(roles => {
       // The probe's parent has a colour no theme uses: a token that isn't a colour makes the probe inherit it, never a
@@ -2416,17 +3589,33 @@ await journey("console", SCRIPTED, "Themes: each theme repaints the window, card
         if (prop.startsWith("border-bottom") && (parseFloat(style.borderBottomWidth) === 0 || style.borderBottomStyle === "none")) return "no border drawn";
         return null;
       };
-      const read = Object.fromEntries(Object.entries(roles).map(([role, { element: [selector, prop], tokens }]) => {
+      const read = Object.fromEntries(Object.entries(roles).map(([role, { element: [selector, prop], color }]) => {
         const el = document.querySelector(selector);
         const why = el && unseen(el, prop);
         return [role, {
           element: !el ? `no ${selector}` : why ? `${why}: ${selector}` : getComputedStyle(el).getPropertyValue(prop),
-          ...Object.fromEntries(tokens.map(name => [name, resolve(name)])),
+          token: resolve("--tr-" + color.replace(".", "-")),
         }];
       }));
+      if (document.documentElement.dataset.theme === "system") {
+        for (const [role, native] of Object.entries({
+          "surface-input": "surface-field", "code-bg": "surface-field", "composer-control": "surface-raised",
+          "text-muted": "text-secondary", "text-placeholder": "text-secondary", "nav-text": "text-secondary", "nav-hover": "surface-raised",
+        })) {
+          const color = resolve("--tr-" + role);
+          if (!color.startsWith("rgb") || color !== resolve("--tr-" + native)) throw new Error(`System ${role} is ${color}, expected ${native}`);
+        }
+      }
       holder.remove();
       return { look: [document.documentElement.dataset.theme, document.documentElement.dataset.scheme], read };
-    }, ROLES);
+    }, targets);
+  };
+  const checkSystem = (mode, roles, sample) => {
+    if (sample.look.join("/") !== `system/${mode}`) throw new Error(`Settings shows ${sample.look.join("/")} after choosing System in ${mode}`);
+    for (const [role, values] of Object.entries(sample.read)) for (const [probe, value] of Object.entries(values)) {
+      const expected = rgb(colors[roles[role].color].web[mode]);
+      if (value !== expected) throw new Error(`System (${mode}): ${role} ${probe} reads ${value}, expected ${expected}`);
+    }
   };
   const failed = [], seen = {};
   for (const scheme of ["Light", "Dark"]) {
@@ -2437,9 +3626,14 @@ await journey("console", SCRIPTED, "Themes: each theme repaints the window, card
     await choose(theme("System"));
     const system = await sample();
     await shot(`theme-system-${mode}`);
-    if (system.look.join("/") !== `system/${mode}`) throw new Error(`Work shows ${system.look.join("/")} after choosing System in ${scheme}`);
-    for (const [role, values] of Object.entries(system.read)) for (const [probe, value] of Object.entries(values)) {
-      if (!value.startsWith("rgb")) throw new Error(`System (${scheme}): ${role} ${probe} reads ${value}`);
+    checkSystem(mode, ROLES, system);
+    const desktop = page.viewportSize();
+    try {
+      await page.setViewportSize({ width: 390, height: 844 });
+      checkSystem(mode, phoneRoles, await sample(phoneRoles));
+      await shot(`theme-system-phone-${mode}`);
+    } finally {
+      if (desktop) await page.setViewportSize(desktop);
     }
     for (const one of themes) {
       await page.goto(`${base}/settings/general#appearance`);
@@ -2607,17 +3801,36 @@ await journey("pages", SCRIPTED, "A task with an open question opens in place, o
   const heard = request => { if (request.method() === "POST") posts.push(new URL(request.url()).pathname); };
   page.on("request", heard);
   try {
-    // Its receipt replaces the form, and the page's next read then moves the question into the conversation, so the
-    // receipt can come and go between two polls (#648): the page itself records it the moment it is shown.
-    await page.evaluate(() => {
-      window.__toldSeen = false;
-      const look = () => { const told = document.querySelector(".so-question-told"); if (told !== null && told.getClientRects().length > 0) window.__toldSeen = true; };
-      new MutationObserver(look).observe(document.body, { childList: true, subtree: true, attributes: true });
-      look();
-    });
-    await card(page).locator("form.decide-inline button").first().click();
-    await until("the answer to be recorded", async () => rows(`SELECT state FROM decision WHERE id = ${asked.id}`)[0]?.state === "answered", { timeoutMs: 15_000, everyMs: 200, seen: () => says(page) });
-    await until("the card to say the agent has the answer", async () => page.evaluate(() => window.__toldSeen === true), { timeoutMs: 5_000, everyMs: 50, seen: () => says(page) });
+    // Let the real POST follow its redirect, but keep the response from the submit handler until the live
+    // update has removed the whole card. Other fetches, including the live read, pass straight through.
+    const gate = await page.evaluateHandle(path => {
+      const original = window.fetch;
+      const { promise, resolve } = Promise.withResolvers();
+      const hold = { landed: false, release: () => { window.fetch = original; resolve(); } };
+      window.fetch = async (input, init) => {
+        const response = await original(input, init);
+        if (init?.method === "POST" && new URL(input, location.href).pathname === path) {
+          hold.landed = true;
+          await promise;
+        }
+        return response;
+      };
+      return hold;
+    }, `/d/${asked.id}/answer`);
+    const task = page.locator(`[data-task-page="${id}"]`);
+    const told = task.locator(".so-question-told");
+    try {
+      await card(page).locator("form.decide-inline button").first().click();
+      await until("the answer to be recorded", async () => rows(`SELECT state FROM decision WHERE id = ${asked.id}`)[0]?.state === "answered", { timeoutMs: 15_000, everyMs: 200, seen: () => says(page) });
+      await until("the live update to remove the question while the answer response waits", async () =>
+        await gate.evaluate(hold => hold.landed) && await task.isVisible() && await card(page).count() === 0, { timeoutMs: 15_000, everyMs: 200, seen: () => says(page) });
+      if (await told.count() !== 0) throw new Error("The task confirmed the answer before its response arrived");
+    } finally {
+      await gate.evaluate(hold => hold.release());
+      await gate.dispose();
+    }
+    await until("the card to say the agent has the answer", async () => await told.count() === 1 && await told.isVisible()
+      && /has your answer\s+Keep the sign$/.test(await told.innerText()), { timeoutMs: 5_000, everyMs: 50, seen: () => says(page) });
     await shot("task-question-answered");
     await until("the answer form to leave the page", async () => (await card(page).locator("form.decide-inline").count()) === 0, { timeoutMs: 15_000, everyMs: 200, seen: () => says(page) });
     if (!(await same(page)) || !at(page, `/t/${id}`)) throw new Error(`answering the question loaded a page: ${page.url()}`);
@@ -2973,7 +4186,7 @@ await journey("mail", SCRIPTED, "Follow-ups: a card emails someone and waits; th
     await page.reload(); await page.waitForSelector("[data-zone]");
     // Edit flow is in the flow's More menu.
     await page.locator("[data-flow-menu]:visible").first().click();
-    await page.click('.k-menu button:has-text("Edit flow")');
+    await page.click('.k-menu button:has-text("Edit workflow")');
     await page.locator('[data-zone="wait"]').click({ position: { x: 24, y: 14 } });
     await page.waitForSelector('[data-flow-zone-panel="wait"]');
     await shot("wait-zone-settings");
@@ -3228,7 +4441,7 @@ await journey("maya", SCRIPTED, "The lead queue: messages sent while the lead an
   };
   await say("Summarise the refunds, slowly.");
   await until("the first reply to be running", async () => rows("SELECT 1 FROM mate_turn WHERE state = 'running'").length === 1, { timeoutMs: 15_000 });
-  const firstTurn = rows("SELECT id FROM mate_turn WHERE state = 'running' ORDER BY id DESC LIMIT 1")[0].id;
+  const { id: firstTurn, thread } = rows("SELECT id, thread FROM mate_turn WHERE state = 'running' ORDER BY id DESC LIMIT 1")[0];
   // The composer stays usable while the lead answers; each message is saved and waits, with Remove.
   await say("Then list the open questions.");
   await waitFor(page.locator('[data-queue-state="queued"]').first(), "the second message shown waiting", { timeoutMs: 15_000 });
@@ -3252,6 +4465,19 @@ await journey("maya", SCRIPTED, "The lead queue: messages sent while the lead an
     (await waiting.first().innerText()).includes("Check which refunds are overdue."));
   // Nothing joined before the step ended: both still wait, and the running turn is the first one alone.
   if (rows("SELECT 1 FROM lead_queue WHERE status = 'queued'").length !== 2) throw new Error("a waiting message joined before the person was done ordering");
+  const busy = cli(["wait", "--for", `thread:lead:${thread}:idle`, "--timeout", "0", ...auth], { ok: [2] });
+  if (busy.reason !== "timeout" || busy.state !== "running") throw new Error("A waiting message hid the active reply.");
+  // A remote read token sees the same personal conversation and live reply as the browser.
+  const made = await post("/settings/sessions", { action: "create-token", name: "queue-reader", access: "read", days: "30", password: w.passwords.alex });
+  const token = made.body.match(/so_([a-f0-9]{12})_[A-Za-z0-9_-]{43}/);
+  if (!token) throw new Error("Could not create a read token for the conversation.");
+  try {
+    const key = `thread:lead:${thread}`;
+    const read = await remoteCli(token[0], ["read", key], 0);
+    if (read.state !== "running" || !read.items.some(item => item.text === "Check which refunds are overdue.")) throw new Error("Remote read missed the queued message.");
+    const wait = await remoteCli(token[0], ["wait", "--for", key + ":idle", "--timeout", "0"], 2);
+    if (wait.state !== "running" || wait.reason !== "timeout") throw new Error("Remote wait missed the active reply.");
+  } finally { await post("/settings/sessions", { action: "revoke-token", token: token[1], password: w.passwords.alex }); }
   const sentId = text => rows(`SELECT id FROM lead_message WHERE role = 'operator' AND text = '${text}' ORDER BY id DESC LIMIT 1`)[0].id;
   const [overdueId, questionsId] = [sentId("Check which refunds are overdue."), sentId("Then list the open questions.")];
   writeFileSync(join(w.provider.dir, "release-" + hold), "");
@@ -3863,7 +5089,9 @@ await journey("pages", SCRIPTED, "The demo starts with flows already moving, and
     await visitor.fill('input[name="name"]', started.login.name); await visitor.fill('input[name="token"]', password);
     await Promise.all([visitor.waitForNavigation(), visitor.press('input[name="token"]', "Enter")]);
     await visitor.goto(`${started.url}/flows`);
-    const text = await visitor.locator("body").innerText();
+    await visitor.getByLabel("Project", { exact: true }).selectOption({ label: "web-console" });
+    await visitor.locator("[data-workflow-picker] [data-flow]", { hasText: "Support desk" }).waitFor();
+    const text = await visitor.locator("[data-workflow-picker]").innerText();
     await context.close();
     if (!/Customer replies/.test(text) || !/Support desk/.test(text)) throw new Error(`the demo's flows: ${text.slice(0, 300)}`);
   } finally { await stopGroups([demo.pid]); }
@@ -3884,8 +5112,8 @@ await journey("pages", SCRIPTED, "The demo lead: type a request, approve, see it
       context.setDefaultTimeout(30_000);
       const visitor = await context.newPage();
       const errors = [];
-      visitor.on("pageerror", error => errors.push(String(error)));
-      visitor.on("console", message => { if (message.type() === "error" && !/Failed to load resource/.test(message.text())) errors.push(message.text()); });
+      visitor.on("pageerror", error => { if (!SKIPPED_FADE.test(String(error))) errors.push(String(error)); });
+      visitor.on("console", message => { if (message.type() === "error" && !/Failed to load resource/.test(message.text()) && !SKIPPED_FADE.test(message.text())) errors.push(message.text()); });
       try {
         await visitor.goto(`${started.url}/login`);
         await visitor.fill('input[name="name"]', started.login.name); await visitor.fill('input[name="token"]', password);
@@ -4748,6 +5976,20 @@ async function approveFromHome(on, base, id) {
   } finally { on.off("request", heard); }
 }
 /** File a task from New task with these words; returns its id. */
+/** Settings → Project → Turbo mode, switched on with the owner's password. */
+async function turnOnTurbo(on, base, password) {
+  await on.goto(`${base}/settings/project#turbo`);
+  await untilHydrated(on);
+  const settings = on.locator("#turbo");
+  const mode = settings.getByRole("switch", { name: "Approve routine steps automatically" });
+  await mode.click();
+  const proof = on.locator("#turbo-mode-pop");
+  await proof.locator('input[type="password"]').fill(password);
+  await Promise.all([on.waitForEvent("load"), proof.locator("[data-k-sconfirm]").click()]);
+  await untilHydrated(on);
+  return { settings, mode };
+}
+
 async function fileLocally(on, base, words) {
   await on.goto(`${base}/tasks/new`);
   await waitFor(on.locator('form[action="/tasks/add"] textarea[name="title"]'), "New task", { timeoutMs: 15_000, seen: () => saysNow(on) });
@@ -4958,17 +6200,16 @@ await journey("easy-start", SCRIPTED, "A refused act offers Set a password; sett
   const install = fresh.laptop, on = install.page;
   try {
     if (laptopRows("SELECT COUNT(*) AS n FROM web_session WHERE authority = 'local-owner'")[0].n === 0) await on.goto(install.link);
-    // Flows → Try an example: making a flow is more than attended work on a task, which a local owner can't do.
+    // Workflows: making one is more than attended work on a task, which a local owner can't do.
     const flowsBefore = laptopRows("SELECT COUNT(*) AS n FROM flow")[0].n;
-    const tryExample = async () => {
-      await on.goto(`${install.base}/flows`);
-      const button = on.locator('form[action="/flows/example"] button[type="submit"]');
-      await waitFor(button, "Try an example", { timeoutMs: 15_000, seen: () => saysNow(on) });
-      return Promise.all([on.waitForNavigation(), button.click()]);
-    };
-    await tryExample();
+    await on.goto(`${install.base}/flows`);
+    await waitFor(on.locator("[data-workflow-picker] .wf-row").first(), "the workflow templates", { timeoutMs: 15_000, seen: () => saysNow(on) });
+    // The act itself, posted as the page would: refused with the same words, and nothing made.
+    const act = await on.request.post(`${install.base}/flows/example`, { form: { csrf: await csrfOf(on) }, headers: await keyedHeaders(on, { origin: install.base }), maxRedirects: 0 });
+    const words = await act.text();
+    if (act.status() !== 403 || !words.includes("Set a password to do this.")) throw new Error(`the refusal: ${act.status()} ${words.slice(0, 300)}`);
     const refused = await saysNow(on);
-    if (!refused.includes("Set a password to do this.")) throw new Error(`the refusal says: ${refused}`);
+    if (!refused.includes("Set a password to do this.")) throw new Error(`Workflows says: ${refused}`);
     if (laptopRows("SELECT COUNT(*) AS n FROM flow")[0].n !== flowsBefore) throw new Error("a refused act made a flow");
     const setLink = on.locator('a[href^="/password/set"]', { hasText: "Set a password" }).first();
     await waitFor(setLink, "Set a password", { timeoutMs: 10_000 });
@@ -4994,12 +6235,17 @@ await journey("easy-start", SCRIPTED, "A refused act offers Set a password; sett
     const sessions = laptopRows("SELECT authority FROM web_session");
     if (sessions.length !== 1 || sessions[0].authority !== "full") throw new Error(`after setting it, sessions are ${JSON.stringify(sessions)}`);
     if (laptopRows("SELECT password_set FROM approver")[0]?.password_set !== 1) throw new Error("the password wasn't recorded as set");
-    // The example flow drafts a reply to its sample card at once. The install stops a moment later, so the draft usually
-    // never starts; when it does, it is answered here, like every other model call in a scripted run.
-    script({ role: "draft", when: [/Do you ship to Canada\?/], answer: { text: "Hi Sam,\n\nYes, we ship to Toronto. Orders to Canada take about a week to arrive." } });
     // The act, again: now it goes through, as a full session with this browser's fresh key.
-    await tryExample();
-    if (!/^\/flows\/\d+/.test(new URL(on.url()).pathname)) throw new Error(`Try an example went to ${on.url()}: ${await saysNow(on)}`);
+    const picker = on.locator("[data-workflow-picker]"), search = await picker.locator(".wf-search").boundingBox();
+    // The list keeps the page's margins: it touches neither the sidebar nor the window's edge.
+    if (search === null || search.x < 208 + 16 || search.x + search.width > on.viewportSize().width - 16) throw new Error(`the list runs to the edge: ${JSON.stringify(search)}`);
+    await picker.locator(".wf-row", { hasText: "Coding workflow" }).first().click();
+    await picker.getByRole("textbox").first().fill("Shop replies");
+    await picker.getByRole("button", { name: "Review", exact: true }).click();
+    await picker.getByRole("button", { name: "Create workflow", exact: true }).click();
+    await picker.getByText("Workflow created.", { exact: true }).waitFor();
+    await Promise.all([on.waitForNavigation(), picker.getByRole("link", { name: "Open", exact: true }).click()]);
+    if (!/^\/flows\/\d+/.test(new URL(on.url()).pathname)) throw new Error(`Open went to ${on.url()}: ${await saysNow(on)}`);
     if (laptopRows("SELECT COUNT(*) AS n FROM flow")[0].n !== flowsBefore + 1) throw new Error("no flow was made after setting a password");
     await bothSizes(on, "11-act-done", "easy-start");
     return { password: "set", flow: new URL(on.url()).pathname };
@@ -5211,6 +6457,34 @@ const say = obj => process.stdout.write(JSON.stringify(obj) + "\\n");
 const usage = { input_tokens: 1800, output_tokens: 420, cache_creation_input_tokens: 0, cache_read_input_tokens: 1200 };
 const session = "sess-direct-chat-live-1";
 
+// With Turbo enabled this stand-in never executes the proposed commands.
+if (args.includes("--permission-prompt-tool")) {
+  const lines = require("node:readline").createInterface({ input: process.stdin });
+  const commands = ["npm test", "git push"];
+  let index = 0;
+  function ask(hook) {
+    const tool_use_id = "turbo_" + index, input = { command: commands[index] };
+    const request = hook
+      ? { subtype: "hook_callback", callback_id: "g1", tool_use_id, input: { cwd: process.cwd(), tool_name: "Bash", tool_input: input } }
+      : { subtype: "can_use_tool", tool_use_id, tool_name: "Bash", input };
+    say({ type: "control_request", request_id: request.subtype + index, request });
+  }
+  lines.on("line", line => {
+    const frame = JSON.parse(line);
+    if (frame.request?.subtype === "initialize") {
+      say({ type: "control_response", response: { request_id: frame.request_id, subtype: "success", response: {} } });
+    } else if (frame.type === "user") ask(true);
+    else {
+      const response = frame.response.response;
+      if (response.hookSpecificOutput?.permissionDecision === "ask") return ask(false);
+      if (++index < commands.length) return ask(true);
+      const text = response.behavior === "allow" ? "You allowed the push. This copy has no remote." : "The changes stayed in this copy.";
+      say({ type: "result", subtype: "success", is_error: false, session_id: session, result: text, usage });
+    }
+  });
+  return;
+}
+
 function readPrompt() {
   const dash = args.indexOf("--");
   if (dash >= 0 && args[dash + 1] !== undefined) return args.slice(dash + 1).join(" ");
@@ -5241,12 +6515,37 @@ function readPrompt() {
 const prompt = readPrompt();
 say({ type: "system", subtype: "init", session_id: session, cwd: process.cwd(), model: "claude-sonnet-5-5", tools: [], mcp_servers: [], permissionMode: "default" });
 
-if (prompt.includes("Run the long audit")) {
+if (prompt.includes("Check the payment connection") || process.env.PAYMENTS_KEY) {
+  (${secretAgent.toString()})(args, fs, say, session, usage, prompt).catch(() => {
+    say({ type: "result", is_error: true, result: "The payment check failed.", usage });
+  });
+} else if (prompt.includes("Draft the rounding note") || prompt.includes("Check the note without editing")) {
+  if (prompt.includes("Draft the rounding note")) {
+    const fence = "-".repeat(5);
+    fs.writeFileSync("example.txt", "shortTail==\\n" + fence + "END OPENSSH PRIVATE KEY" + fence + "\\n");
+    fs.writeFileSync("rounding.md", "Round the final price once.\\nKeep the original precision while applying each discount. Round to the nearest cent only after applying the last discount so the receipt matches the checkout total.\\n");
+  }
+  say({ type: "result", subtype: "error_during_execution", is_error: true, result: "The model connection closed.", session_id: session, usage });
+} else if (prompt.includes("Save the rounding note")) {
+  say({ type: "assistant", message: { content: [{ type: "tool_use", id: "save", name: "Edit", input: { file_path: "README.md" } }] } });
+  fs.appendFileSync("README.md", "Round totals once.\\n");
+  say({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "save" }] } });
+  say({ type: "assistant", message: { content: [{ type: "text", text: "I saved the note." }] } });
+  process.exitCode = 1;
+} else if (prompt.includes("Check the saved note")) {
+  const once = fs.readFileSync("README.md", "utf8").split("Round totals once.").length === 2;
+  const resumed = args.includes("--resume") && args[args.indexOf("--resume") + 1] === session;
+  say({ type: "result", session_id: session, is_error: !once || !resumed, result: once && resumed ? "The note appears once." : "Could not verify the original session and edit.", usage });
+} else if (prompt.includes("Run the long audit")) {
+  say({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "scan", description: "Find discount rules" }] });
+  say({ type: "result", result: "I started the scan.", total_cost_usd: 0.01, usage });
+  say({ type: "system", subtype: "background_tasks_changed", tasks: [] });
+  say({ type: "stream_event", event: { type: "message_start" } });
   const readId = "toolu_long_read";
   const bashId = "toolu_long_bash";
   say({ type: "assistant", parent_tool_use_id: null, session_id: session, message: { id: "msg_l1", role: "assistant", content: [{ type: "tool_use", id: readId, name: "Read", input: { file_path: "README.md" } }] } });
   say({ type: "user", parent_tool_use_id: null, session_id: session, message: { id: "msg_l2", role: "user", content: [{ type: "tool_result", tool_use_id: readId, content: "# Shop\\n", is_error: false }] } });
-  say({ type: "assistant", parent_tool_use_id: null, session_id: session, message: { id: "msg_l3", role: "assistant", content: [{ type: "tool_use", id: bashId, name: "Bash", input: { command: "npm run audit:full" } }] } });
+  say({ type: "assistant", parent_tool_use_id: null, session_id: session, message: { id: "msg_l3", role: "assistant", content: [{ type: "tool_use", id: bashId, name: "Bash", input: { command: "npm run audit:full" } }], usage } });
   say({ type: "stream_event", parent_tool_use_id: null, session_id: session, event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Checked README.md and started the full audit..." } } });
   const stopNow = () => process.exit(143);
   process.on("SIGTERM", stopNow);
@@ -5297,7 +6596,303 @@ if (prompt.includes("Run the long audit")) {
   chmodSync(join(bin, "claude"), 0o755);
 }
 
+await journey("direct-chat", SCRIPTED, "Secret card", [], async () => {
+  const install = await freshInstall("dc-secret", { claude: false, laptop: true, agents: liveDirectChatAgents });
+  try {
+    await secretJourney(w, install, async on => {
+      await watchHydration(on);
+      await on.goto(install.link);
+      await on.goto(`${install.base}/welcome`);
+      await waitForClaudeSignIn(on, install, "Claude Code signed in");
+      const use = on.locator('[data-agent="claude"] button', { hasText: "Use this one" });
+      if (await use.count()) await Promise.all([on.waitForNavigation(), use.click()]);
+      await Promise.all([on.waitForNavigation(), on.locator('form[action="/welcome/sample"] button').click()]);
+      await waitForSampleProject(on);
+    });
+  } finally { await install.stop(); }
+});
+
+await journey("direct-chat", SCRIPTED, "Turbo mode asks before a risky step", [], async () => {
+  const install = await freshInstall("dc-turbo", { claude: false, laptop: true, agents: liveDirectChatAgents });
+  try {
+    const context = await w.browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
+    const on = await context.newPage();
+    w.openPages.push(on);
+    on.on("pageerror", error => { if (!SKIPPED_FADE.test(String(error))) w.problems.push(`Turbo mode: ${String(error)}`); });
+    await watchHydration(on);
+    await on.goto(install.link);
+    await on.goto(`${install.base}/welcome`);
+    await waitForClaudeSignIn(on, install, "Claude Code signed in");
+    const use = on.locator('[data-agent="claude"] button', { hasText: "Use this one" });
+    if (await use.count()) await Promise.all([on.waitForNavigation(), use.click()]);
+    await Promise.all([on.waitForNavigation(), on.locator('form[action="/welcome/sample"] button').click()]);
+    await waitForSampleProject(on);
+
+    const alwaysAsks = "Deleting files or replacing whole files, sending data off this computer, installing software, and using secrets or files outside this chat.";
+    const pictures = async (name, target) => {
+      for (const colorScheme of ["light", "dark"]) {
+        await on.emulateMedia({ colorScheme });
+        for (const [width, height] of [[1280, 800], [390, 844]]) {
+          await on.setViewportSize({ width, height });
+          await settle(on);
+          await target.scrollIntoViewIfNeeded();
+          await on.evaluate(() => document.fonts.ready.then(() => undefined));
+          await settle(on);
+          const problem = await target.evaluate(el => {
+            const box = el.getBoundingClientRect();
+            if (document.documentElement.scrollWidth > innerWidth + 1 || box.left < -1 || box.right > innerWidth + 1) return "horizontal overflow";
+            const light = rgb => {
+              const channels = rgb.match(/[\d.]+/g).slice(0, 3).map(v => Number(v) / 255)
+                .map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+              return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+            };
+            for (const button of document.querySelectorAll('.dc-ask .k-btn-primary, .dc-header .k-seg > [aria-pressed="true"]')) {
+              const style = getComputedStyle(button);
+              const a = light(style.color), b = light(style.backgroundColor);
+              if (!((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) >= 4.5)) return "low contrast on " + button.innerText;
+            }
+            if (el.matches("#turbo") && getComputedStyle(el.querySelector(".turbo-scopes")).borderBottomWidth !== "0px") return "trailing scope divider";
+            const toggle = el.querySelector(".dc-activity-toggle");
+            if (toggle && getComputedStyle(toggle).borderTopColor !== getComputedStyle(document.querySelector(".dc-header")).borderBottomColor) return "activity divider";
+            if (el.matches(".dc-ask")) {
+              const composer = document.querySelector(".dc-composer").getBoundingClientRect();
+              if (box.bottom > composer.top || composer.bottom > innerHeight + 1) return "composer overlap";
+              if (el.querySelector(".dc-ask-buttons").getBoundingClientRect().bottom > box.bottom + 1) return "actions clipped";
+              if ([...el.querySelectorAll("button")].some(b => b.scrollWidth > b.clientWidth + 1 || (innerWidth === 390 && b.offsetHeight < 44))) return "button size";
+              const command = getComputedStyle(el.querySelector("pre"));
+              const reason = getComputedStyle(el.querySelector("p.dc-turbo-note"));
+              if (command.backgroundColor !== "rgba(0, 0, 0, 0)") return "opaque command";
+              if (innerWidth === 390 && (parseFloat(command.fontSize) < parseFloat(getComputedStyle(el.querySelector(".dc-ask-title")).fontSize)
+                || parseFloat(command.fontSize) <= parseFloat(reason.fontSize))) return "small command";
+              const a = light(reason.color), b = light(getComputedStyle(el).backgroundColor);
+              if (!((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) >= 4.5)) return "low contrast reason";
+            }
+          });
+          if (problem) throw Error(`${name} at ${width}: ${problem}`);
+          await on.screenshot({ path: join(w.out, `turbo-${name}-${colorScheme}-${width}.png`), animations: "disabled" });
+        }
+      }
+      await on.setViewportSize({ width: 1280, height: 800 });
+      await on.emulateMedia({ colorScheme: "light" });
+    };
+
+    // Laptop installs start passwordless. Set the synthetic owner's password before enabling Turbo.
+    const password = "a long laptop password";
+    await on.goto(`${install.base}/password/set?next=%2Fsettings%2Fproject`);
+    const set = on.locator('form[action="/password/set"]');
+    await set.locator('[name="password"]').fill(password);
+    await set.locator('[name="again"]').fill(password);
+    await Promise.all([on.waitForNavigation(), set.locator('button[type="submit"]').click()]);
+    const { settings, mode } = await turnOnTurbo(on, install.base, password);
+    if (await mode.getAttribute("aria-checked") !== "true" || await settings.getByRole("switch", { checked: true }).count() !== 5) throw Error("Turbo scopes not enabled");
+    if (await settings.getByRole("switch").count() !== 5) throw Error("Expected only Turbo mode and its four routine steps");
+    await pictures("settings", settings);
+    if (!(await settings.innerText()).includes("Always asks before " + alwaysAsks.toLowerCase())) throw Error("Missing Turbo limits in settings");
+    await settings.getByText("Other permissions", { exact: true }).click();
+    await waitFor(settings.locator("details").getByText(/Tests and builds run project code/), "project code disclosure");
+    await settings.getByText("Other permissions", { exact: true }).click();
+
+    const prompt = "Check the discount and push the fix";
+    await on.goto(`${install.base}/direct-chats`);
+    await untilHydrated(on);
+    await on.fill("#dc-new-prompt", prompt);
+    await Promise.all([on.waitForURL(/\/direct-chats\/[0-9a-f]{32}$/), on.locator("[data-direct-chat-new-composer] button[type=submit]").click()]);
+    const chat = new URL(on.url()).pathname;
+    const card = on.locator(".dc-ask");
+    const button = name => on.getByRole("button", { name, exact: true });
+    const ask = async command => {
+      await waitFor(card.locator("pre", { hasText: command }), command, { seen: () => saysNow(on) });
+      if (await card.count() !== 1 || await card.locator("pre").innerText() !== command) throw Error("Expected one exact command");
+      await waitFor(on.locator("[data-turn]").last().getByText("Needs you", { exact: true }), "Needs you");
+    };
+    const send = async text => {
+      const turns = await on.locator("[data-turn]").count();
+      await on.fill("#direct-chat-reply", text);
+      await on.locator("#direct-chat-reply").press("Enter");
+      // A reply sent as the last answer settles is queued on this page; any other reloads it.
+      await waitFor(on.locator("[data-turn]").nth(turns).getByText(text, { exact: true }), text, { seen: () => saysNow(on) });
+    };
+    // The stand-in cannot reach git push until npm test has been approved.
+    await ask("git push");
+    await pictures("ask", card);
+    await on.evaluate(async () => {
+      const response = await fetch("/settings/general?appearance=1&palette=fern-print");
+      const { css } = await response.json();
+      if (!css) throw Error("Missing Fern Print palette");
+      const style = document.createElement("style");
+      style.textContent = css;
+      document.head.append(style);
+      const root = document.documentElement;
+      const before = getComputedStyle(root).getPropertyValue("--tr-surface-window");
+      root.dataset.theme = "fern-print";
+      root.dataset.accent = "theme";
+      if (before === getComputedStyle(root).getPropertyValue("--tr-surface-window")) throw Error("Theme did not apply");
+    });
+    await pictures("synthetic-theme", card);
+    await on.goto(install.base + "/");
+    await untilHydrated(on);
+    const waiting = on.locator('[data-card^="turbo:"]');
+    await waitFor(waiting.getByText(prompt, { exact: true }), "the waiting chat title", { seen: () => saysNow(on) });
+    await pictures("needs-you", waiting);
+    await waiting.getByRole("link", { name: "Open chat" }).click();
+    await on.waitForURL(install.base + chat);
+    await ask("git push");
+    await button("Don't allow").click();
+    await waitFor(on.getByText("The changes stayed in this copy.", { exact: true }), "denied push");
+    await send("Run the tests and try the push again");
+    await ask("git push");
+    await button("Allow once").click();
+    await waitFor(on.getByText("You allowed the push. This copy has no remote.", { exact: true }), "allowed push");
+    await on.getByText("Turbo mode on", { exact: true }).click();
+    const activity = on.locator(".dc-activity-toggle");
+    await waitFor(activity, "automatic step count");
+    if (await activity.locator(".tabular-nums").innerText() !== "2 automatic" ||
+        (await activity.textContent()).trim() !== "Activity 2 automatic") throw Error("Expected two automatic approvals in Activity");
+    if (!await on.locator(".dc-turbo").getByText(alwaysAsks, { exact: true }).count()) throw Error("Missing Turbo limits in chat");
+    const projectCode = on.locator(".dc-turbo").getByText("Tests and builds run project code.", { exact: true });
+    if (!await projectCode.isVisible()) throw Error("Missing project code warning in chat");
+    await pictures("details", on.locator(".dc-turbo .dc-usage-pop"));
+    await activity.click();
+    const list = on.locator(".dc-activity");
+    await waitFor(list.getByText("Not allowed", { exact: false }), "the denied push");
+    if (await list.getByText(/^Allowed by /).count() !== 1 || await list.getByText("Ran npm test", { exact: true }).count() !== 2) throw Error(await list.innerText());
+    await pictures("activity", on.locator(".dc-turbo .dc-usage-pop"));
+    await on.locator(".dc-turbo").getByRole("button", { name: "Pause", exact: true }).click();
+    await waitFor(on.locator(".dc-turbo-line", { hasText: "Turbo mode paused" }), "paused");
+    await on.keyboard.press("Escape");
+    await send("Run the tests once more");
+    await ask("npm test");
+    await pictures("paused", card);
+    // Additional read-only display fixtures during the same wait. Never answer a substituted card.
+    const detailUrl = install.base + "/engine" + chat + "?inline=1";
+    const sample = await (await on.request.get(detailUrl)).json();
+    const original = sample.guardrails.pending[0];
+    const long = "git push origin " + "discount-".repeat(350) + "rounding";
+    const hidden = { ...original, id: 900002, title: "Requested a tool", hidden: true,
+      detail: "The input may contain a secret.", reason: "The input may contain a secret." };
+    sample.guardrails.pending = [
+      { ...original, id: 900001, title: "git push", detail: JSON.stringify({ tool: "Bash", input: { command: long } }) },
+      hidden, { ...original, id: 900003 },
+    ];
+    await on.route(detailUrl, route => route.fulfill({ json: sample }));
+    await waitFor(card.getByText("1 of 3"), "parallel requests");
+    await on.evaluate(() => { document.documentElement.style.fontSize = "125%"; });
+    await card.getByRole("button", { name: "Show all" }).click();
+    await waitFor(card.getByText(long), "the entire long command");
+    await pictures("synthetic-long", card);
+    if (!await card.locator("pre + .dc-ask-more + .dc-turbo-note + .dc-ask-buttons").count()) throw Error("Command controls separated from command");
+    const back = on.viewportSize();
+    const moreBelow = card.getByRole("button", { name: "More below" });
+    const commandBox = card.locator("pre");
+    const position = () => commandBox.evaluate(el => ({ top: el.scrollTop, height: el.clientHeight, end: el.scrollHeight }));
+    for (const viewport of [back, { width: 390, height: 844 }]) {
+      await on.setViewportSize(viewport);
+      await commandBox.evaluate(el => { el.scrollTop = 0; });
+      await waitFor(moreBelow, "more of the command");
+      let before = await position();
+      if (before.top !== 0 || before.end <= 2 * before.height) throw Error("Expected a multi-page command");
+      while (await moreBelow.isVisible()) {
+        await moreBelow.click();
+        await settle(on);
+        const after = await position();
+        const moved = after.top - before.top;
+        if (!(moved > 0 && moved < before.height)) throw Error(`More below moved ${moved}px in a ${before.height}px viewport`);
+        const focus = await moreBelow.isVisible() ? moreBelow : commandBox;
+        if (!await focus.evaluate(el => el === document.activeElement)) throw Error("Lost focus paging the command");
+        before = after;
+      }
+      if (before.top + before.height < before.end) throw Error("More below disappeared before the last line");
+      await commandBox.evaluate(el => { el.scrollTop -= 1; });
+      await settle(on);
+      if (await moreBelow.isVisible()) throw Error("More below reappeared within one pixel of the end");
+    }
+    await waitFor(moreBelow, "the end of the command", { state: "hidden" });
+    await on.setViewportSize(back);
+    await on.evaluate(() => { document.documentElement.style.removeProperty("font-size"); });
+    const path = "src/" + "checkout/discounts/".repeat(10) + "rounding.ts";
+    sample.guardrails.pending[0] = { ...original, id: 900004, detail: JSON.stringify({ tool: "Read", input: { file_path: path } }) };
+    await waitFor(card.getByText("Read " + path), "long file path");
+    await pictures("synthetic-path", card);
+    sample.guardrails.pending.shift();
+    await waitFor(card.getByText(hidden.reason), "hidden input");
+    if (await button("Allow once").count()) throw Error("Hidden input offered approval");
+    await pictures("synthetic-hidden", card);
+    const header = on.locator(".dc-turbo-line");
+    const popover = on.locator(".dc-turbo .dc-usage-pop");
+    sample.guardrails = { ...sample.guardrails, state: "on", line: "Turbo mode on", scopes: [], pending: [], canResume: false, canPause: true };
+    await waitFor(header.filter({ hasText: "Turbo mode on" }), "Turbo without routine steps");
+    await header.click();
+    await waitFor(popover.getByText("No routine steps selected."), "empty selection");
+    if (await projectCode.isVisible()) throw Error("Unexpected project code warning without checks");
+    await pictures("synthetic-no-scopes", popover);
+    for (const agent of ["Codex", "Gemini"]) {
+      const line = agent + " runs without asking";
+      sample.thread.provider = agent.toLowerCase();
+      const coverage = "Turbo mode covers Claude chats only for now.";
+      sample.guardrails = { ...sample.guardrails, governed: false, line, note: agent === "Codex" ? null : coverage };
+      await waitFor(header.filter({ hasText: line }), line);
+      await waitFor(popover.filter({ hasText: coverage }), "agent coverage");
+      if (await activity.count()) throw Error("Uncovered agent shows Turbo activity");
+      await pictures("synthetic-" + agent.toLowerCase(), popover);
+    }
+    await on.keyboard.press("Escape");
+    await on.unroute(detailUrl);
+    await ask("npm test");
+
+    const stepsUrl = install.base + "/engine" + chat + "/steps";
+    const pendingActivity = Promise.withResolvers();
+    await on.route(stepsUrl, async route => {
+      await pendingActivity.promise;
+      await route.fulfill({ status: 503, json: { error: "Activity unavailable." } });
+    });
+    await header.click();
+    await activity.click();
+    try {
+      await waitFor(list.getByRole("status"), "loading activity");
+      await pictures("synthetic-loading", popover);
+    } finally {
+      pendingActivity.resolve();
+    }
+    await waitFor(list.getByRole("button", { name: "Try again" }), "failed activity");
+    await pictures("synthetic-failure", on.locator(".dc-turbo .dc-usage-pop"));
+    await on.unroute(stepsUrl);
+    await on.route(stepsUrl, route => route.fulfill({ json: { steps: [], next: null } }));
+    await list.getByRole("button", { name: "Try again" }).click();
+    await waitFor(list.filter({ hasText: "Nothing yet." }), "empty activity");
+    await pictures("synthetic-empty", on.locator(".dc-turbo .dc-usage-pop"));
+    await on.unroute(stepsUrl);
+    await on.keyboard.press("Escape");
+    await ask("npm test");
+    const answerUrl = install.base + "/engine" + chat + "/steps/*";
+    await on.route(answerUrl, route => route.fulfill({ status: 503, json: { error: "Couldn’t save. Try again." } }));
+    await button("Don't allow").click();
+    await waitFor(card.getByRole("alert"), "answer failure");
+    await pictures("synthetic-error", card);
+    await on.unroute(answerUrl);
+
+    await button("Don't allow").click();
+    await ask("git push");
+    await button("Don't allow").click();
+    await waitFor(on.locator("[data-turn]").last().getByText("The changes stayed in this copy."), "the final denial");
+    await on.goto(`${install.base}/settings/project#turbo`);
+    await untilHydrated(on);
+    await Promise.all([on.waitForEvent("load"), settings.getByRole("button", { name: "Resume" }).click()]);
+    await untilHydrated(on);
+    if (await settings.getByText(/^Paused by /).count()) throw Error("Turbo is still paused");
+    const read = settings.getByRole("switch", { name: "Read files" });
+    await Promise.all([on.waitForEvent("load"), read.click()]);
+    await untilHydrated(on);
+    if (await read.getAttribute("aria-checked") !== "false") throw Error("Read still enabled");
+    await kitSave(on, settings.locator("#turbo-read"), { button: read, password });
+    if (await read.getAttribute("aria-checked") !== "true") throw Error("Read still disabled");
+    await context.close();
+  } finally {
+    await install.stop();
+  }
+});
+
 await journey("direct-chat", SCRIPTED, "Direct Chat live turn: sending, seeing steps, stopping and continuing", [], async () => {
+  const { sendIdleDirectChatReply, reviewThreadDiff } = await import("./direct-chat-comments.mjs");
   const install = await freshInstall("dc-live", { claude: false, laptop: true, agents: liveDirectChatAgents });
   try {
     const context = await w.browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
@@ -5351,8 +6946,7 @@ await journey("direct-chat", SCRIPTED, "Direct Chat live turn: sending, seeing s
     await on.locator('[data-direct-chat-changes-panel] button[aria-label="Close changes"]').click();
 
     // 2. Send a long-running turn with Return, see open steps and live status without reloading, then Stop it.
-    await on.fill("#direct-chat-reply", "Run the long audit");
-    await Promise.all([on.waitForNavigation({ timeout: 30_000 }), on.locator("#direct-chat-reply").press("Enter")]);
+    await sendIdleDirectChatReply(on, "Run the long audit");
     const secondTurn = on.locator("[data-turn]").nth(1);
     await waitFor(secondTurn.locator("[data-live-row]"), "the live working status row", { timeoutMs: 30_000, seen: () => saysNow(on) });
     const liveStatus = (await secondTurn.locator("[data-live-status]").innerText()).trim();
@@ -5369,25 +6963,512 @@ await journey("direct-chat", SCRIPTED, "Direct Chat live turn: sending, seeing s
     await waitFor(secondTurn.locator("[data-stopped-answer]"), "the stopped turn notice", { timeoutMs: 30_000, seen: () => saysNow(on) });
     const stoppedNotice = (await secondTurn.locator("[data-stopped-answer]").innerText()).trim();
     if (!stoppedNotice.includes("You stopped this answer.")) throw new Error(`stopped notice reads: ${stoppedNotice}`);
+    await waitFor(secondTurn.getByText(/started the full audit/), "the second reply kept after Stop");
     await until("Stop replaced by Send once stopped", async () => await stopBtn.count() === 0, { timeoutMs: 15_000, everyMs: 250 });
 
     // 3. Continue with a follow-up turn after stopping, live without reload.
-    await on.fill("#direct-chat-reply", "Continue with a short summary");
-    await Promise.all([on.waitForNavigation({ timeout: 30_000 }), on.locator("#direct-chat-reply").press("Enter")]);
+    await sendIdleDirectChatReply(on, "Continue with a short summary");
     const thirdTurn = on.locator("[data-turn]").nth(2);
     await waitFor(thirdTurn.locator("strong", { hasText: "README.md" }), "the continued turn markdown answer", { timeoutMs: 60_000, seen: () => saysNow(on) });
     const thirdWords = (await thirdTurn.innerText()).replace(/\s+/g, " ");
     if (!thirdWords.includes("Continued after stopping:")) throw new Error(`continued answer missing words: ${thirdWords}`);
 
+    // A failure keeps just its own edits, even after another failure and a reload.
+    const failed = on.locator("[data-turn]").nth(3);
+    const unchanged = on.locator("[data-turn]").nth(4);
+    for (const [message, turn] of [["Draft the rounding note", failed], ["Check the note without editing", unchanged]]) {
+      await waitFor(on.locator('.dc-send-btn[aria-label="Send"]'), "the previous turn to finish");
+      await sendIdleDirectChatReply(on, message);
+      await waitFor(turn.getByText("The model connection closed."), "the reason the reply failed", { seen: () => saysNow(on) });
+      if (turn === failed) await waitFor(failed.locator("[data-failed-patch] summary"), "this turn's changes");
+    }
+    await waitFor(on.locator('.dc-send-btn[aria-label="Send"]'), "the unchanged turn to finish");
+    // Simulate a saved turn from before key markers kept their diff signs.
+    const turnId = await failed.getAttribute("data-turn");
+    const threadId = new URL(on.url()).pathname.split("/").pop();
+    if (![threadId, turnId].every(id => /^[a-f0-9]{32}$/.test(id))) throw new Error("Missing saved turn");
+    const savedPath = join(install.state, "direct-chat", "turns", threadId, turnId + ".diff.json");
+    const saved = JSON.parse(readFileSync(savedPath, "utf8"));
+    saved.diffText += "\ndiff --git a/old.txt b/old.txt\n@@ -1 +1 @@\n[a line was hidden]\n+shortTail==\n";
+    writeFileSync(savedPath, JSON.stringify(saved));
+    await on.reload();
+    const changes = failed.locator("[data-failed-patch]");
+    await changes.locator("summary").click();
+    const patch = await changes.locator("pre").innerText();
+    if (!patch.includes("+Round the final price once.") || patch.includes("README.md")) throw new Error("The failed turn showed the wrong changes");
+    if (/shortTail|example\.txt|old\.txt|PRIVATE KEY/.test(patch)) throw new Error("The failed turn exposed a private-key file");
+    if (await unchanged.locator("[data-failed-patch]").count()) throw new Error("The unchanged failure repeated earlier edits");
+
     // Verify no horizontal overflow on desktop and phone.
     for (const [width, height] of [[1440, 900], [390, 844]]) {
       await on.setViewportSize({ width, height });
       await settle(on);
+      await changes.locator("summary").scrollIntoViewIfNeeded();
+      await on.screenshot({ path: join(w.out, `direct-chat-failed-turn-${width}.png`) });
       const overflow = await on.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       if (overflow > 1) throw new Error(`direct-chat live scrolled sideways by ${overflow}px at ${width} wide`);
     }
-    return { turns: 3, stopped: true, continued: true };
+    await reviewThreadDiff(on, w.out, settle);
+    // A lost result must survive a refresh as an interruption. Only a new message resumes the session.
+    await waitFor(on.locator('.dc-send-btn[aria-label="Send"]'), "the review's reply to finish");
+    const earlier = await on.locator("[data-turn]").count();
+    await sendIdleDirectChatReply(on, "Save the rounding note");
+    const partial = on.locator("[data-turn]").nth(earlier);
+    await waitFor(partial.getByText(/resume safely/), "the interruption after an edit");
+    await on.reload();
+    await waitFor(partial.getByText("I saved the note."), "the saved partial reply");
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+      await on.setViewportSize({ width, height });
+      await settle(on);
+      await waitFor(partial.getByText(/resume safely/), "how to continue after an interruption");
+      const overflow = await on.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      if (overflow > 1) throw new Error(`direct-chat live scrolled sideways by ${overflow}px at ${width} wide`);
+    }
+    await sendIdleDirectChatReply(on, "Check the saved note");
+    await waitFor(on.locator("[data-turn]").nth(earlier + 1).getByText("The note appears once."), "a continuation without a second edit");
+    return { stopped: true, continued: true, commentBatches: 2, failedPatch: true, interrupted: true };
   } finally {
+    await install.stop();
+  }
+});
+
+await journey("direct-chat", SCRIPTED, "Canvas: a page attached to a thread and a task opens beside it, is compared and applied, and returns to the same place", [], async () => {
+  const install = await freshInstall("canvas", { claude: false, laptop: true, agents: liveDirectChatAgents });
+  const context = await w.browser.newContext({ permissions: ["clipboard-read", "clipboard-write"] });
+  const failures = [];
+  const monitor = on => {
+    w.openPages.push(on);
+    on.on("pageerror", error => { if (!SKIPPED_FADE.test(String(error))) failures.push(String(error)); });
+    on.on("request", request => { if (request.url().includes("canvas-image.invalid")) failures.push("Remote image requested"); });
+    on.on("console", event => {
+      if (event.type() !== "error" || SKIPPED_FADE.test(event.text())) return;
+      if (event.location().url === install.base + "/engine/canvas/pages/checkout" && /Failed to load resource:.*409/.test(event.text())) return;
+      failures.push(event.text());
+    });
+  };
+  const folder = w.out.includes("/evidence/") ? w.out : join("evidence", basename(w.out));
+  mkdirSync(folder, { recursive: true });
+  const button = (where, name) => where.getByRole("button", { name, exact: true });
+  try {
+    const on = await context.newPage();
+    monitor(on);
+    await on.goto(install.link);
+    await on.goto(install.base + "/welcome");
+    await waitFor(on.locator("[data-welcome]"), "Welcome", { seen: () => saysNow(on) });
+    await waitForClaudeSignIn(on, install, "Claude Code signed in");
+    const use = on.locator('[data-agent="claude"] button', { hasText: "Use this one" });
+    if (await use.count()) await Promise.all([on.waitForNavigation(), use.click()]);
+    await Promise.all([on.waitForNavigation(), on.locator('form[action="/welcome/sample"] button').click()]);
+    await waitForSampleProject(on);
+    const task = await fileLocally(on, install.base, "Make discounts easier to compare at checkout.");
+    await on.goto(install.base + "/direct-chats");
+    const start = on.locator("[data-direct-chat-new-composer] button[type=submit]");
+    await until("Claude ready for the checkout review", () => start.isEnabled(), { timeoutMs: 30_000 });
+    const orders = Array.from({ length: 24 }, (_, i) => "Order " + (i + 1) + " — " + (i + 2) + " units at $5, 15% off.");
+    await on.fill("#dc-new-prompt", ["Check these totals before we choose the layout.", ...orders].join("\n"));
+    await Promise.all([on.waitForURL(/\/direct-chats\/[0-9a-f]{32}$/), start.click()]);
+    await waitFor(on.locator("[data-turn] h2", { hasText: "Discount check" }), "the scripted answer");
+    const chat = on.url();
+    const thread = new URL(chat).pathname.split("/").pop();
+    const project = realpathSync(freshRows(install.db, "SELECT repo FROM direct_chat_thread")[0].repo);
+    if (!project.startsWith(realpathSync(install.root) + "/")) throw new Error("Expected the isolated sample project");
+    const { openStore } = await import("../dist/store.js");
+    const { storeEvidence } = await import("../dist/evidence.js");
+    const { sealVerificationReceipt } = await import("../dist/verification-evidence.js");
+    const { citationRun } = await import("../test/page-evidence.mjs");
+    const fixture = openStore(install.db);
+    let build, failedCheck;
+    try {
+      const now = new Date(), id = "receipt-evidence";
+      fixture.createTask({ id, title: "Check receipt discounts" }, now);
+      fixture.placeTask(fixture.lookupRef(id).id, project, {}, now);
+      const root = join(install.state, "evidence");
+      build = citationRun(fixture, project, root, now, id, storeEvidence, sealVerificationReceipt, {
+        extraPatch: "diff --git a/receipt b/receipt\nnew file mode 100644\n",
+      });
+      storeEvidence(fixture, root, build, "screenshot", "discounts.png", await on.screenshot(),
+        "agent-claimed screenshot at evidence/discounts.png (validated png)", now);
+      const followup = "receipt-formatting";
+      fixture.createTask({ id: followup, title: "Check receipt formatting" }, now);
+      fixture.placeTask(fixture.lookupRef(followup).id, project, {}, now);
+      failedCheck = citationRun(fixture, project, root, now, followup, storeEvidence, sealVerificationReceipt, { exitCode: 2 });
+    } finally { fixture.close(); }
+    const path = "docs/pages/checkout.md";
+    const file = join(project, path);
+    const write = text => writeFileSync(file, text);
+    mkdirSync(dirname(file), { recursive: true });
+    const original = [
+      "---", "toolroll: page/v1", "title: Checkout layout", "genre: ab-decision", "status: active",
+      'updated_at: "2026-12-18T18:30:00Z"', 'thread_ids: ["' + thread + '"]', 'task_ids: ["' + task + '"]', "---",
+      "Keep the discount visible before payment.", "",
+      `The [[run:${build}|Build]] passed [[check:${build}|Project checks]]. See [[file:${build}/0|Cart diff]] and [[pr:${build}|Pull request]].`,
+      `[[file:${build}/1|Orders]] [[file:${build}/2|Empty file]] [[check:${failedCheck}|Later checks]]`,
+      "[[run:9999999|Older build]]", "",
+      '<script>window.canvasRan = true</script> [Details](javascript:alert(1)) ![Receipt](https://canvas-image.invalid/receipt.png)', "",
+      "## Option A: Summary", "Show one line above the total.", "",
+      "## Option B: Breakdown", "List each discount.", "", "| Item | Amount |", "| --- | ---: |", "| Shipping | $5 |", "",
+      "## C: Receipt", "Show the receipt after payment.", "", "## Why", "Customers can verify their savings.", "",
+    ].join("\n");
+    write(original);
+    const git = (...args) => execFileSync("git", ["-C", project, ...args], { env: checkedEnv(install.env), stdio: "ignore" });
+    for (const [title, line] of [["Receipt plan", "List the tax separately."], ["Checkout options", "Show tax after discounts."]]) {
+      write(original.replace("Checkout layout", title).replace("Show the receipt after payment.", line));
+      git("add", "--", path);
+      git("commit", "-qm", title, "--", path);
+      git("commit", "--allow-empty", "-qm", "Review totals");
+    }
+    write(original);
+    git("add", "--", path);
+    git("commit", "-qm", "Compare checkout layouts", "--", path);
+    const edited = original.replace("List each discount.", "Show **each saving** beside its item.");
+    const draft = "Please keep the tax calculation as it is.";
+    const expected = draft + "\nGo with option B: Breakdown (docs/pages/checkout.md).";
+    const card = on.locator('[data-canvas-card="checkout"]');
+    const pane = on.locator('[data-canvas-pane="checkout"]');
+    const opener = button(card, "Open in Canvas");
+    const screen = async (tab, name) => {
+      await settle(tab);
+      const overflow = await tab.evaluate(() => [document.documentElement, ...document.querySelectorAll("[data-canvas-pane], [data-canvas-card], .cv-body")]
+        .some(el => el.scrollWidth > el.clientWidth + 1));
+      if (overflow) throw new Error(name + " overflowed");
+      if (await tab.evaluate(() => window.canvasRan || !!document.querySelector('.cv-document :is(script,img,a[href^="javascript:"])'))) throw new Error("Unsafe page content");
+      await tab.screenshot({ path: join(folder, name + ".png") });
+    };
+    // With no password set, a page can be read and compared here but not applied: the way on is said instead.
+    for (const [width, height] of [[1280, 800], [390, 844]]) {
+      await on.setViewportSize({ width, height });
+      write(edited);
+      await on.goto(chat);
+      await waitFor(opener, "the attached Page with no password", { seen: () => saysNow(on) });
+      if (await card.getByRole("button", { name: /^Apply/ }).count()) throw new Error("Apply offered with no password");
+      await opener.click();
+      await waitFor(pane.getByRole("link", { name: "Set a password to apply" }), "the way to apply");
+      if (await pane.getByRole("button", { name: /^Apply/ }).count()) throw new Error("Apply offered with no password");
+      await screen(on, "canvas-" + width + "-no-password");
+    }
+    const password = "a long laptop password";
+    await Promise.all([on.waitForNavigation(), pane.getByRole("link", { name: "Set a password to apply" }).click()]);
+    await on.fill('form[action="/password/set"] input[name="password"]', password);
+    await on.fill('form[action="/password/set"] input[name="again"]', password);
+    await Promise.all([on.waitForNavigation(), on.locator('form[action="/password/set"] button[type="submit"]').click()]);
+    await until("back on the thread", async () => on.url() === chat, { timeoutMs: 15_000, seen: () => on.url() });
+    for (const [width, height] of [[1440, 900], [390, 844]]) for (const colorScheme of ["light", "dark"]) {
+      const reducedMotion = width === 1440 && colorScheme === "light" ? "no-preference" : "reduce";
+      const viewport = { width, height };
+      const prefix = "canvas-" + width + "-" + colorScheme + "-";
+      const capture = name => screen(on, prefix + name);
+      await on.setViewportSize(viewport);
+      await on.emulateMedia({ colorScheme, reducedMotion });
+      write(edited);
+      await on.goto(chat);
+      await waitFor(opener, "the attached Page", { seen: () => saysNow(on) });
+      const box = on.locator("#direct-chat-reply");
+      await box.fill(draft);
+      const scroll = on.locator("[data-direct-chat-scroll-body]");
+      await settle(on);
+      await scroll.evaluate(el => { el.scrollTop = el.scrollHeight - el.clientHeight - 16; });
+      await waitFor(on.locator("[data-jump-latest]"), "scrolled away from the end");
+      await capture("draft");
+      const before = await scroll.evaluate(el => el.scrollTop);
+      const open = async inPlace => {
+        // In place: tapped where it shows, as a person would (a locator click first scrolls a half-covered button into view).
+        const at = inPlace ? await opener.boundingBox() : null;
+        await (at ? on.mouse.click(at.x + 16, at.y + 6) : opener.click());
+        await waitFor(pane.getByText(/^Customers can verify their savings/), "the page and its context");
+      };
+      await open(true);
+      await capture("preview");
+      await button(pane, "C").click();
+      await waitFor(pane.getByText("Show the receipt after payment."), "option C");
+      await capture("receipt");
+      await button(pane, "B").click();
+      await waitFor(pane.getByText("each saving", { exact: true }), "option B");
+      if (await pane.getByText("Show the receipt after payment.").count()) throw new Error("Two options shown");
+      await capture("breakdown");
+      for (const [label, expectedItem] of [["Build", "Check receipt discounts"], ["Project checks", "Checks passed"],
+        ["Cart diff", "cart"], ["Pull request", "example/shop #17"], ["Orders", "orders"], ["Empty file", "receipt"],
+        ["Later checks", "Checks failed"], ["Older build", "This item is unavailable."]]) {
+        const link = button(pane, label);
+        await link.scrollIntoViewIfNeeded();
+        if (await link.evaluate(el => el.offsetHeight < 44 || el.offsetWidth < 44)) throw Error("Small evidence target");
+        const top = await pane.locator(".cv-body").evaluate(el => el.scrollTop);
+        const pointer = label === "Cart diff";
+        if (pointer) await link.click();
+        else await link.press("Enter");
+        const result = pane.locator(".cv-back");
+        await waitFor(result.getByText(expectedItem, { exact: true }), "open " + label);
+        const back = button(result, "Back to page");
+        if (!await back.evaluate((el, mouse) => {
+          const title = el.nextElementSibling, box = el.getBoundingClientRect(), other = title.getBoundingClientRect();
+          return document.activeElement === el && el.matches(":focus-visible") !== mouse && box.height >= 44 &&
+            box.right < other.left && Math.abs(box.top + box.height / 2 - other.top - other.height / 2) < 2 &&
+            title.clientWidth >= title.scrollWidth;
+        }, pointer)) throw Error("Evidence header lost focus or crowded its title");
+        if (label !== "Older build") {
+          if (await result.locator(".cv-title").evaluate(el => getComputedStyle(el, "::first-letter").textTransform !== "none")) {
+            throw Error("Evidence name was recased");
+          }
+          if (/diff --git|--- a\/|\+\+\+ b\/|index [0-9a-f]+\.\.|[a-f0-9]{40}|T\d\d:\d\d:\d\d/.test(await result.textContent())) {
+            throw Error("Raw evidence metadata");
+          }
+          if (await result.locator("details").evaluate(el => el.open)) throw Error("Commit shown before opening Details");
+        }
+        if (label === "Build") {
+          await waitFor(result.getByText("Build finished"), "the build outcome");
+          await waitFor(result.getByText(/ · 12 min$/), "local time and duration");
+          const taskLink = result.getByRole("link", { name: "Open task" });
+          if (await taskLink.getAttribute("href") !== "/t/receipt-evidence") throw Error("Wrong task");
+          await result.locator("summary").click();
+          await waitFor(result.locator("code", { hasText: /^aaaaaaa$/ }), "the short commit");
+        }
+        if (label.endsWith("checks")) {
+          await waitFor(result.locator("code", { hasText: "npm test" }), "the check command");
+          if (label === "Later checks") await waitFor(result.getByText("Exit code 2"), "the failing exit code");
+          else if (await result.getByText(/Exit code/).count()) throw Error("Passed check showed an exit code");
+        }
+        if (label === "Cart diff") {
+          await waitFor(result.locator(".cv-fold", { hasText: "@@ -1 +1 @@" }), "the hunk range");
+          await waitFor(result.locator(".cv-removed", { hasText: "old" }), "the removed line");
+          await waitFor(result.locator(".cv-added", { hasText: /\+discount/ }), "the saved diff");
+        }
+        if (label === "Empty file") await waitFor(result.getByText("No line changes to show."), "empty diff");
+        if (label === "Orders") {
+          await button(result, "Next part").click();
+          await waitFor(result.locator(".cv-added", { hasText: "last receipt" }), "last saved line");
+        }
+        if (label === "Pull request") {
+          await waitFor(result.getByText("Open", { exact: true }), "the recorded state");
+          await waitFor(button(result, "Open on GitHub"), "the recorded pull request");
+        }
+        await capture("evidence-" + label.replaceAll(" ", "-"));
+        await button(result, "Back to page").click();
+        await result.waitFor({ state: "detached" });
+        await until("focus returned to " + label, () => link.evaluate(el => el === document.activeElement));
+        if (Math.abs(await pane.locator(".cv-body").evaluate(el => el.scrollTop) - top) > 1 ||
+            await box.inputValue() !== draft || await button(pane, "B").getAttribute("aria-pressed") !== "true") {
+          throw Error("Evidence lost the reading position, option or draft");
+        }
+      }
+      await button(pane, "Changes").click();
+      await waitFor(pane.locator(".cv-added", { hasText: "beside its item" }), "the new line");
+      await waitFor(pane.locator(".cv-removed", { hasText: "List each discount." }), "the old line");
+      const compareHistory = async (tab, panel, name) => {
+        const more = button(panel, "More");
+        const top = await panel.locator(".cv-body").evaluate(el => el.scrollTop);
+        await more.click();
+        await button(tab, "History").press("Enter");
+        const history = panel.locator(".cv-back");
+        const versions = history.getByLabel("From version", { exact: true });
+        await waitFor(versions, "Page history");
+        if (await versions.locator("option").count() !== 3) throw Error("Expected exactly three committed versions");
+        await versions.selectOption({ index: 2 });
+        await waitFor(history.locator(".cv-added", { hasText: "beside its item" }), "current file");
+        if (name === "library-history" && await button(history, "Restore as draft").count()) throw Error("Read-only restore offered");
+        await history.getByLabel("Compare with", { exact: true }).selectOption({ index: 2 });
+        await waitFor(history.locator(".cv-removed", { hasText: "Receipt plan" }), "earlier title");
+        await waitFor(history.locator(".cv-added", { hasText: "Show tax after discounts." }), "unselected option");
+        if (await history.locator(".cv-pickers select").evaluateAll(nodes => nodes.some(el =>
+          el.offsetHeight < 44 || el.getBoundingClientRect().right > innerWidth))) throw Error("History controls clipped");
+        await screen(tab, prefix + name);
+        if (name === "history") {
+          await history.locator("summary").click();
+          await waitFor(history.locator("code").first(), "full commit");
+          git("commit", "--allow-empty", "-qm", "Review the receipt");
+          await versions.selectOption({ index: 0 });
+          await waitFor(history.getByText(/latest commit changed/), "outdated history");
+          await screen(tab, prefix + "moved");
+          await button(history, "Try again").click();
+          await waitFor(history.locator(".cv-added", { hasText: "beside its item" }), "fresh comparison");
+        }
+        if (width === 390 && name === "history") {
+          await versions.selectOption({ index: 2 });
+          await versions.press("Escape");
+          await waitFor(more, "the usable Canvas page after Escape from a version picker");
+          await more.click();
+          await waitFor(button(tab, "History"), "the reopened Canvas menu");
+          await tab.keyboard.press("Escape");
+        } else await button(panel, "Back to page").click();
+        await history.waitFor({ state: "detached" });
+        if (await panel.locator(".cv-body").evaluate(el => el.scrollTop) !== top) throw Error("History lost the page position");
+      };
+      await compareHistory(on, pane, "history");
+      await capture("changes");
+      if (width > 760) {
+        await button(pane, "Focus").click();
+        await waitFor(button(pane, "Exit focus"), "Focus");
+        await capture("focus");
+        await compareHistory(on, pane, "history-focus");
+        await on.keyboard.press("Escape");
+        await waitFor(button(pane, "Focus"), "the split again");
+      } else {
+        if (await pane.getAttribute("role") !== "dialog" || !await box.evaluate(el => !!el.closest("[inert]"))) throw new Error("Phone background reachable");
+      }
+      await on.goBack();
+      await pane.waitFor({ state: "detached" });
+      await capture("back");
+      const kept = { thread: on.url() === chat, draft: await box.inputValue() === draft, scroll: await scroll.evaluate(el => el.scrollTop) - before,
+        focus: await opener.evaluate(el => document.activeElement === el) };
+      if (!kept.thread || !kept.draft || kept.scroll !== 0 || !kept.focus) throw new Error("Back lost its place: " + JSON.stringify(kept));
+      await open();
+      await button(pane, "B").click();
+      await button(pane, "More").click();
+      await capture("more");
+      await on.getByRole("button", { name: /Copy link/ }).click();
+      await waitFor(pane.getByText("Link copied."), "the copied address");
+      const href = await on.evaluate(() => navigator.clipboard.readText());
+      const url = new URL(href);
+      if (url.origin !== install.base || url.pathname !== "/canvas/checkout" || !url.searchParams.get("project") ||
+          url.searchParams.get("option") !== "B" || url.searchParams.size !== 2 || decodeURIComponent(href).includes(project)) throw new Error("Wrong Canvas link");
+      await button(pane, "Changes").click();
+      await waitFor(pane.locator(".cv-added"), "the comparison before editing");
+      write(edited.replace("their savings.", "their savings before checkout."));
+      const stale = on.waitForResponse(r => r.url().endsWith("/engine/canvas/pages/checkout") && r.status() === 409);
+      await Promise.all([stale, button(pane, "Apply to thread").click()]);
+      await waitFor(pane.getByText("This page changed. Check it and apply again."), "the stale choice");
+      if (await box.inputValue() !== draft || !await pane.locator(".cv-added").count() || readFileSync(file, "utf8").includes("chosen_option")) throw new Error("Stale choice applied or comparison lost");
+      await capture("stale");
+      await button(pane, "Apply to thread").click();
+      await until("the choice appended", async () => await box.inputValue() === expected);
+      if (!readFileSync(file, "utf8").includes('chosen_option: "B"')) throw new Error("Choice not saved");
+      await card.getByText("Chose B", { exact: true }).waitFor();
+      await capture("applied");
+      await open();
+      await button(pane, "More").click();
+      await button(on, "Send image to chat").click();
+      await waitFor(on.locator("[data-composer-attachment]:not(.is-uploading)", { hasText: "checkout-B.png" }), "the attached PNG");
+      if (await box.inputValue() !== expected || await on.locator("[data-turn]").count() !== 1) throw new Error("Image changed or sent the message");
+      await capture("image");
+      write(edited);
+      const guest = await w.browser.newContext({ viewport, colorScheme, reducedMotion });
+      try {
+        const reader = await guest.newPage();
+        monitor(reader);
+        const response = await reader.goto(href);
+        if (!response || /Checkout layout|Customers can verify|beside its item/.test(await response.text())) throw new Error("Signed-out page disclosed content");
+        const back = new URL(reader.url()).searchParams.get("return");
+        if (back !== url.pathname + url.search) throw new Error("Sign-in lost the project or option");
+        await screen(reader, prefix + "sign-in");
+        const previous = openedLink(install);
+        await atLaptopTerminal(install, ["open", "--web"], prefix + "open", async () => {
+          const link = await until("a new sign-in link", async () => {
+            const now = openedLink(install);
+            return now && now !== previous ? now : null;
+          });
+          await reader.goto(link);
+        });
+        await reader.goto(new URL(back, install.base).href);
+        const library = reader.locator('[data-canvas-pane][data-library]');
+        await waitFor(library.locator('button[aria-pressed=true]', { hasText: /^B$/ }), "the shared option after sign-in");
+        await waitFor(library.getByText("each saving", { exact: true }), "the shared preview");
+        await screen(reader, prefix + "library");
+        await compareHistory(reader, library, "library-history");
+        const from = reader.url();
+        await library.getByRole("link", { name: /^Open task/ }).click();
+        await waitFor(reader.locator('[data-canvas-card="checkout"]'), "the task a Library page names");
+        if (new URL(reader.url()).pathname !== "/t/" + encodeURIComponent(task)) throw new Error("Open task left the task");
+        await reader.goto(from);
+        // The laptop's link signs in without the password, so applying asks for it first.
+        const unlock = library.getByRole("link", { name: "Sign in to apply" });
+        await waitFor(unlock, "the way to apply");
+        if (await library.getByRole("button", { name: /^Apply/ }).count()) throw new Error("Apply offered before the password");
+        await screen(reader, prefix + "library-sign-in");
+        await unlock.click();
+        await reader.locator("#login-name").fill(freshRows(install.db, "SELECT owner FROM direct_chat_thread")[0].owner);
+        await reader.locator("#login-password").fill(password);
+        await reader.keyboard.press("Enter");
+        await waitFor(library, "the same page once signed in", { seen: () => saysNow(reader) });
+        await waitFor(library.locator('button[aria-pressed=true]', { hasText: /^B$/ }), "the same option once signed in");
+        await library.getByRole("button", { name: /^Apply/ }).click();
+        await reader.getByRole("button", { name: /^Task ·/ }).click();
+        await until("the line in the task's message box", async () => (await reader.locator("#task-message").inputValue().catch(() => "")) === expected.slice(draft.length + 1));
+      } finally { await guest.close(); }
+
+      write(edited);
+      await on.goto(install.base + "/t/" + encodeURIComponent(task));
+      await waitFor(opener, "the task card", { seen: () => saysNow(on) });
+      const taskBox = on.locator("#task-message");
+      if (!await taskBox.isVisible()) await button(on, "Activity").click();
+      await taskBox.fill(draft);
+      await button(on, "Close activity").click();
+      await capture("task");
+      await open();
+      await button(pane, "B").click();
+      await button(pane, "Changes").click();
+      await waitFor(pane.locator(".cv-added"), "the task comparison");
+      await capture("task-changes");
+      await compareHistory(on, pane, "task-history");
+      await button(pane, "Apply to task").click();
+      await until("Activity with the task draft", async () => await taskBox.isVisible() && await taskBox.inputValue() === expected);
+      if (!readFileSync(file, "utf8").includes('chosen_option: "B"')) throw new Error("Task choice not saved");
+      await capture("task-applied");
+      await button(on, "Close activity").click();
+
+      const note = edited.slice(0, edited.indexOf("Keep the discount")).replace("ab-decision", "note");
+      write(note);
+      await on.reload();
+      await opener.click();
+      await waitFor(pane.getByText("Nothing written yet."), "an empty page");
+      await capture("empty");
+      await button(pane, width > 760 ? "Close" : "Done").click();
+      await pane.waitFor({ state: "detached" });
+      write(note + "## Receipt details\n\n" + orders.join("\n\n").repeat(12));
+      await opener.click();
+      await waitFor(pane.getByRole("heading", { name: "Receipt details" }), "the long document");
+      await capture("long");
+      const paper = pane.locator(".cv-body");
+      const position = await paper.evaluate(el => el.scrollTop = Math.floor(el.scrollHeight / 2));
+      await button(pane, "More").click();
+      await button(on, "History").click();
+      const history = pane.locator(".cv-back");
+      await button(history, "Next").click();
+      await waitFor(history.getByText(/^301–/), "next section of the large diff");
+      await capture("history-long");
+      await button(history, "Back to page").click();
+      await history.waitFor({ state: "detached" });
+      if (Math.abs(await paper.evaluate(el => el.scrollTop) - position) > 1) throw Error("History lost the long Page position");
+      for (const [state, words] of [["list", "No earlier version"], ["unreadable", "Couldn’t read history"]]) {
+        await on.route("**/engine/canvas/pages/checkout?*history=list", route =>
+          route.fulfill({ json: { state, entries: [], limited: false } }), { times: 1 });
+        await button(pane, "More").click();
+        await button(on, "History").click();
+        await waitFor(history.getByText(words, { exact: false }), state);
+        await capture("history-" + state);
+        if (state === "unreadable") {
+          await button(history, "Try again").click();
+          await waitFor(button(history, "Next"), "recovered history");
+        }
+        await button(history, "Back to page").click();
+        await history.waitFor({ state: "detached" });
+      }
+      await button(pane, width > 760 ? "Close" : "Done").click();
+      await pane.waitFor({ state: "detached" });
+      await on.route("**/engine/canvas/pages/checkout?*", route => route.fulfill({ status: 200, body: "unreadable" }), { times: 1 });
+      await opener.click();
+      await waitFor(pane.getByText("Couldn’t read this page.", { exact: false }).first(), "a failed read");
+      await capture("read-failed");
+      await button(pane, "Try again").click();
+      await waitFor(pane.getByRole("heading", { name: "Receipt details" }), "recovery after a failed read");
+      await (await import("../test/page-restore.mjs")).restorePageDraft({ on, pane, button, capture, file, original, git });
+      await (await import("../test/page-presentation.mjs")).presentPages({ on, file, url, button, capture, width, orders, build });
+    }
+    // Turbo mode's own line stays in the chat's header, and opens, with a Page beside it.
+    await on.setViewportSize({ width: 1280, height: 800 });
+    await watchHydration(on);
+    await turnOnTurbo(on, install.base, password);
+    await on.goto(chat);
+    await waitFor(opener, "the attached Page with Turbo mode on", { seen: () => saysNow(on) });
+    await opener.click();
+    await waitFor(pane, "the Page beside the chat");
+    await on.locator(".dc-turbo-line").click();
+    const details = on.locator(".dc-turbo .dc-usage-pop");
+    await waitFor(details, "Turbo mode's details beside the Page");
+    const [left, right] = await Promise.all([details.boundingBox(), pane.boundingBox()]);
+    if (left.x + left.width > right.x) throw new Error("Turbo mode's details are under the Page");
+    await screen(on, "canvas-1280-turbo");
+    if (failures.length) throw new Error(failures.join("\n"));
+    return { thread, task, appearances: 4 };
+  } finally {
+    await context.close();
     await install.stop();
   }
 });

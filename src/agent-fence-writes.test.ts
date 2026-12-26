@@ -5,7 +5,28 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import { spawnSync } from "node:child_process";
-import { grantFolder, linuxFenceAvailable, macosFenceAvailable, NO_GRANTS, sandboxedSpawn, srtTermsOf, type FenceGrants } from "./agent-fence.js";
+import { fenceFor, grantFolder, linuxFenceAvailable, macosFenceAvailable, NO_GRANTS, runFolders, sandboxedSpawn, srtTermsOf, taskBoundary, writeAllowlist, type FenceGrants } from "./agent-fence.js";
+
+test.each([1, 2] as const)("Gemini uses only its private home under policy %i", policy => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "so-home-")));
+  try {
+    const folder = join(home, ".gemini"), worktree = join(home, "work"), launchFolder = join(home, "launch");
+    for (const path of [folder, worktree, launchFolder]) mkdirSync(path);
+    const ctx = { provider: "gemini", home, worktree, policy, binding: null };
+    const boundary = taskBoundary(ctx);
+    const allowed = writeAllowlist({ ...ctx, launchFolder, cache: null });
+    expect.soft(allowed.writes.subpaths).toEqual([launchFolder, worktree]);
+    expect.soft(allowed.writes.prefixes).toEqual([]);
+    for (const writes of [allowed, null]) {
+      const launch = fenceFor("build", { ...ctx, boundary, databaseFile: null, writes, extra: allowed.deny, runFolders: runFolders(launchFolder), poolRoots: [] });
+      const terms = srtTermsOf(launch.fence, launch.fenceGrants);
+      expect.soft(terms.readConfig.denyOnly.includes(folder)).toBe(true);
+      expect.soft(terms.writeConfig.denyWithinAllow.includes(folder)).toBe(true);
+      expect.soft(launch.fenceGrants.writeDenies?.includes(folder)).toBe(true);
+      expect(terms.readConfig.allowWithinDeny).toContain(launchFolder);
+    }
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
 
 test("a workspace build writes its allowlist and the runtime's own paths; its fence and read-only grants are never written", () => {
   const grants: FenceGrants = { ...NO_GRANTS, readOnly: ["/work/repo/.git/objects/info"], writes: { subpaths: ["/work/task", "/work/repo/.git/objects"], prefixes: [{ path: "/work/repo/.git/packed-refs", suffix: "([.~][^/]*)?$" }] } };

@@ -95,7 +95,7 @@ export function createAgentsLiveRooms<V extends LiveViewer>(input: {
         // Browsers advance the age locally. A changed checklist still matters when the active item stays put.
         const line = tile.current?.text;
         return [tile.runId, tile.state, tile.why, tile.endedAt, line?.slice(0, line.lastIndexOf(" · ")), tile.current?.lastSignalAt,
-          tile.current?.plan, tile.subagentCount ?? 0, tile.changedFiles ?? null, filed.get(tile.runId)?.thread ?? null];
+          tile.current?.plan, tile.current?.fileOverlap, tile.subagentCount ?? 0, tile.changedFiles ?? null, filed.get(tile.runId)?.thread ?? null];
       });
       const shownMarks = marks.filter(([runId]) => kept.has(runId as number) && (!tiles.find(tile => tile.runId === runId)?.local || sees(runId as number)()));
       return createHash("sha256").update(JSON.stringify([seen, shownMarks, input.leads?.(key) ?? null])).digest("base64url");

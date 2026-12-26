@@ -20,6 +20,8 @@ import { egressFetchRefusalNote, isEgressRefusalText } from "./egress.js";
 import { privateValue } from "./outbound-privacy.js";
 import { scanForSecrets } from "./evidence.js";
 import { topLevelEvent } from "./stream-scope.js";
+import { HIDDEN_KEY_BLOCK, HIDDEN_LINE, keyBodyShaped } from "./diff-keys.js";
+export { HIDDEN_KEY_BLOCK, HIDDEN_LINE } from "./diff-keys.js";
 import { cleanTerminalLine } from "./terminal-text.js";
 
 /**
@@ -59,8 +61,6 @@ const SAY_CHUNK = 6 * 1024;
 const SAY_LINES = 400;
 
 export const HIDDEN_TARGET = "[hidden]";
-export const HIDDEN_LINE = "[a line was hidden]";
-export const HIDDEN_KEY_BLOCK = "[a key block was hidden]";
 export const OUTSIDE_PROJECT = "a file outside the project";
 export const SOME_FILE = "a file";
 
@@ -79,12 +79,6 @@ const LIVE_SECRET_SHAPES: readonly RegExp[] = [
   /\b[a-z][a-z0-9+.-]*:\/\/[^\s/@]+@/i,
   /[?&#](?:access_token|token|key|api_key|apikey|secret|sig|signature|password|pwd|auth|code)=[^&\s]+/i,
 ];
-
-/** A line that is only a long run of mixed-case base64 — a key body whose BEGIN line was elsewhere (a hash is not). */
-function keyBodyShaped(line: string): boolean {
-  const bare = line.trim();
-  return bare.length >= 24 && /^[A-Za-z0-9+/]+={0,2}$/.test(bare) && /[A-Z]/.test(bare) && /[a-z]/.test(bare) && /[0-9]/.test(bare);
-}
 
 /** Whether a line is part of a private key: its BEGIN or END line, or a run of its body. */
 export const keyBlockLine = (line: string): boolean => reduceForm(line).match(KEY_MARKERS) !== null || keyBodyShaped(line);

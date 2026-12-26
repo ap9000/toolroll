@@ -53,7 +53,7 @@ describe("status words", () => {
   test("every headline is one of the five, and only a wait on this person is Needs you", () => {
     const of = Object.fromEntries(HEADLINES.map(headline => [headline, statusOfHeadline(headline)]));
     expect(of).toEqual({
-      Queued: "queued", Planning: "running", "Needs you": "needs", Waiting: "queued", Building: "running",
+      Queued: "queued", Planning: "running", "Needs you": "needs", Waiting: "queued", Building: "running", Checking: "running", Reviewing: "running",
       "Ready": "needs", Complete: "finished", Failed: "failed", Stopped: "queued",
     });
   });

@@ -6,6 +6,7 @@
  * whose newest proof record, made after the person's approval, names exactly the approved commit, tree, pull request and
  * branch. A build can't write the ledger: it has no access to the plane's database.
  */
+import { isRecord } from "./is-record.js";
 import type { Store } from "./store.js";
 import type { Scope } from "./scope.js";
 import type { MainProof } from "./release-main.js";
@@ -44,15 +45,20 @@ export function recordMainReleaseProofFailure(store: Store, input: { taskId: str
 export function mainReleaseProofProblem(store: Store, taskId: string, scope: Pick<Scope, "releaseCheck" | "candidate" | "approvedAt"> | null, now: Date): string | null {
   const purpose = scope?.releaseCheck ?? null;
   if (scope === null || purpose === null || purpose.purpose !== "main-release") return "only a release from main deploys on the deploy check";
-  if (scope.approvedAt === null) return "the release isn't approved";
+  if (typeof scope.approvedAt !== "string") return "the release isn't approved";
   const row = store.handle.prepare("SELECT at, action, detail FROM action_ledger WHERE task_id = ? AND action IN (?, ?) ORDER BY id DESC LIMIT 1").get(taskId, MAIN_PROOF_ACTION, MAIN_PROOF_FAILED_ACTION);
   if (row === undefined) return "the release commit's proof isn't recorded: run `toolroll release` to prove it";
   if (row["action"] === MAIN_PROOF_FAILED_ACTION) return `the release commit's last proof failed (${String(row["detail"] ?? "no reason kept")})`;
-  const age = now.getTime() - Date.parse(String(row["at"]));
+  const provedAt = Date.parse(String(row["at"])), approvedAt = Date.parse(scope.approvedAt);
+  if (!Number.isFinite(provedAt)) return "the release commit's proof date can't be read";
+  if (!Number.isFinite(approvedAt)) return "the release approval date can't be read";
+  const age = now.getTime() - provedAt;
   if (!(age >= 0 && age < MAIN_PROOF_VALID_MS)) return "the release commit's proof is older than 30 minutes: run `toolroll release` to prove it again";
-  let facts: Record<string, unknown>;
-  try { facts = JSON.parse(String(row["detail"])) as Record<string, unknown>; } catch { return "the release commit's proof can't be read"; }
-  if (Date.parse(String(row["at"])) < Date.parse(scope.approvedAt)) return "the release commit wasn't proven since it was approved: run `toolroll release` to prove it";
+  const unreadable = "the release commit's proof can't be read";
+  let facts: unknown;
+  try { facts = JSON.parse(String(row["detail"])); } catch { return unreadable; }
+  if (!isRecord(facts)) return unreadable;
+  if (provedAt < approvedAt) return "the release commit wasn't proven since it was approved: run `toolroll release` to prove it";
   if (facts["sha"] !== purpose.approvedSha || facts["sha"] !== scope.candidate || facts["tree"] !== purpose.approvedTree || facts["pr"] !== purpose.pr || facts["branch"] !== purpose.branch) {
     return "the recorded proof names another release commit than the one approved";
   }

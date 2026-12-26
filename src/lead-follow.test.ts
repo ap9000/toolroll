@@ -1,3 +1,4 @@
+import { raceWrite } from "../test/writer-race.js";
 import { historyFor } from "./lead.js";
 import { displayLeadMessages, proposalsFor } from "./lead-display.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -103,6 +104,26 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
   };
   const reopen = () => { store.close(); store = openStore(join(root, "state.db")); };
   const notifications = () => store.handle.prepare("SELECT recipient FROM notification WHERE dedupe_key LIKE 'lead-update:%'").all();
+
+  test("a competing writer delays neither the stale turn sweep nor delivery after observation", async () => {
+    follow(t0);
+    cancel("one", at(1));
+    let observed = false;
+    const scan = () => runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => at(1),
+      provider: () => null, observe: async job => { observed = true; return leadObservations(store, job); } });
+    const sweep = await raceWrite(store, () => expect(scan()).rejects.toMatchObject({ errcode: 5 }));
+    const delivery = await raceWrite(store, async () => {
+      const pending = scan();
+      // A separate request on this same connection while the pass is suspended.
+      expect(store.transact(() => store.handle.prepare("PRAGMA busy_timeout").get()?.["timeout"])).toBe(400);
+      await pending;
+    }, () => observed);
+    expect.soft(sweep).toBeLessThan(250);
+    expect.soft(delivery).toBeLessThan(250);
+    expect(followEvents()).toEqual([]);
+    await pass(at(1));
+    expect(followEvents()).toEqual([["one", "cancelled"]]);
+  });
 
   describe("routine updates", () => {
     const said = () => store.listLeadMessages(thread, 20).filter(one => one.role === "assistant");
@@ -249,6 +270,21 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     await pass(at(5.2));
     expect(asked).toHaveLength(2);
     expect(JSON.parse(asked[1]!.context.split("\n")[1]!).map((item: { task: string }) => item.task)).toEqual(["next-a", "next-b"]);
+  });
+
+  test("an automatic reply keeps the normal wait for the database, so a busy moment never loses it", async () => {
+    follow(t0);
+    cancel("busy", at(1));
+    await pass(at(1));
+    let waited = 0;
+    await runLeadFollowPass({ leadReadsRoutine, store, repos: () => [repo], evidenceRoot: root, clock: () => at(3),
+      provider: () => ({ config: {} as ChatConfig, key: null }), runTurn: async input => {
+        await Promise.resolve();
+        waited = await raceWrite(store, async () => { expect(() => store.transact(() => {})).toThrow(); });
+        return runTurn(input);
+      } });
+    // raceWrite allows a normal write 400 ms; background work gives up after 25.
+    expect(waited).toBeGreaterThan(300);
   });
 
   test("a change that lands before the reply is admitted is still reported", async () => {

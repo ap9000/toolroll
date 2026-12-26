@@ -32,6 +32,7 @@ import {
   WorkspaceResult,
 } from "./result-panel-parts.js";
 export { WorkspaceResult };
+export { LineSteer } from "../line-steer.js";
 
 type Selected = NonNullable<BrowserResultView["selected"]>;
 

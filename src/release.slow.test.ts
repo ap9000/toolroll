@@ -1,9 +1,19 @@
+import * as autoApproval from "../test/auto-approve-world.js";
+import { holdApprovalForCi, liftCiHold } from "./release-auto.js";
 import { retriedInside } from "./check-failure.js";
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { openStore, recordReleaseStep, releaseProgressFor } from "./store.js";
-import { ADVISORY_PR_CHECKS, checksVerdict, gateTaskId, journalFile, ownerApproval, prChecksVerdict, PROGRESS_MS, readJournal, writeJournal, PROTECTION_MINIMUM_CHECKS, PROTECTION_REPORT_ONLY_CHECKS, REQUIRED_PR_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW, RELEASE_TAG_CHECKS, runRelease, transientNetworkError, type CheckRun, type GateState, type ReleaseAdapters, type ReleaseJournal } from "./release.js";
+import { checkAttemptOf, openStore, recordCheckAttempt, recordReleaseStep, releaseProgressFor } from "./store.js";
+import { recordRunCheckLevel } from "./check-levels.js";
+import { assignmentBrief, assignmentOf } from "./assignment.js";
+import { diagnoseTaskDispatch } from "./dispatch.js";
+import { storeEvidence } from "./evidence.js";
+import { settleReleaseChecks } from "./nightly-check.js";
+import { adjudicate } from "./proof.js";
+import { effectiveCheckFacts, sealVerificationReceipt } from "./verification-evidence.js";
+import { gateStateOf, storeReleaseAdapter } from "./release-adapters.js";
+import { ADVISORY_PR_CHECKS, checksVerdict, gateTaskId, journalFile, ownerApproval, needsReleaseFiles, prChecksVerdict, PROGRESS_MS, readJournal, writeJournal, PROTECTION_MINIMUM_CHECKS, PROTECTION_REPORT_ONLY_CHECKS, REQUIRED_PR_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW, RELEASE_TAG_CHECKS, runRelease, transientNetworkError, type CheckRun, type GateState, type ReleaseAdapters, type ReleaseJournal } from "./release.js";
 import { SHA, MERGE, TREE, OTHER, OLD, NEW, DIGEST, RECEIPT, T0, passing, tagPassing, MUTATIONS, world, stateDir, options, NEXT, TREE2, DIGEST2, releaseWorld, moveTo, type World } from "../test/release-world.js";
 
 const state = <T>(s: T): T => s;
@@ -720,10 +730,13 @@ describe("toolroll release", () => {
     expect(s.calls).not.toContain("merge");
     // Work that started after the quiet step: waited out (deploy-busy) only when the plane proves nothing changed.
     const refused = world();
-    refused.adapters.toolroll.deploy = async () => ({ ok: false, message: "Current work must finish first." });
+    const busy = async () => ({ ok: false as const, message: "Current work must finish first." });
+    refused.adapters.toolroll.deploy = busy;
     expect(await runRelease(options(stateDir()), refused.adapters)).toMatchObject({ ok: false, step: "deploy", reason: "deploy-busy", message: expect.stringContaining("Nothing was changed") });
-    refused.adapters.toolroll.deploymentIdle = async () => false;
-    expect(await runRelease(options(stateDir()), refused.adapters)).toMatchObject({ ok: false, step: "deploy", reason: "deploy", message: expect.stringContaining("Current work must finish first") });
+    const uncertain = world();
+    uncertain.adapters.toolroll.deploy = busy;
+    uncertain.adapters.toolroll.deploymentIdle = async () => false;
+    expect(await runRelease(options(stateDir()), uncertain.adapters)).toMatchObject({ ok: false, step: "deploy", reason: "deploy", message: expect.stringContaining("Current work must finish first") });
     // The runtime comes from the deployer's JSON and must be a dist folder.
     const odd = world();
     odd.adapters.toolroll.deploy = async () => ({ ok: true, runtime: "/state/staged-upgrades/browser-new/runtime" });
@@ -1344,6 +1357,43 @@ function autoWorld(options: { setting?: boolean; authorize?: string; approve?: s
 }
 
 describe("toolroll release: approve automatically when checks pass", () => {
+  test.each(["same base", "different base"])("Mac skips at the CI hold and automatic approval use the task's PR and sealed base: %s", kind => {
+    const pkg = (version: string) => JSON.stringify({ name: "fixture-app", version });
+    const f = autoApproval.open({ files: { "package.json": pkg("0.9.70") }, candidate: { "package.json": pkg("0.9.71") } });
+    const ci = autoApproval.green(f.approved);
+    const proof = { only: true as const, pr: 240, base: f.base, head: f.approved };
+    const checks = ci.runs.map(run => ({ ...run, workflow: 1 }));
+    const runs = [...checks, { ...checks[0]!, id: 2000, name: "engine · darwin-arm64", conclusion: "skipped" }];
+    const task = { taskId: f.taskId, candidate: f.approved, now: autoApproval.LATER };
+    holdApprovalForCi(f.store, task);
+    const lift = (pr: number) => liftCiHold(f.store, { ...task, ask: false, ci: { ...ci, runs, releaseFiles: { ...proof, pr } } });
+    expect(lift(241)).toMatchObject({ ok: false, why: expect.stringContaining("skipped") });
+    expect(lift(proof.pr)).toEqual({ ok: true });
+    expect(autoApproval.authorize(f).ok).toBe(true);
+    const base = kind === "same base" ? f.base : OTHER;
+    const result = autoApproval.seal(f, autoApproval.check(f), { ...ci, runs, releaseFiles: { ...proof, base } });
+    expect(result).toMatchObject(kind === "same base" ? { ok: true } : { ok: false, why: expect.stringContaining("skipped") });
+  });
+
+  test.each([false, true])("branch release rechecks a Mac skip through merge and publication (automatic %s)", async automatic => {
+    const { s, adapters } = autoWorld({ setting: automatic });
+    const checks = adapters.github.checks.bind(adapters.github);
+    adapters.github.checks = async (...args) => {
+      const runs = await checks(...args);
+      if (args[1] === SHA) {
+        for (const run of runs) run.workflow = 1;
+        runs.push({ ...runs[0]!, id: 700, name: "engine · darwin-arm64", conclusion: "skipped" });
+      }
+      return runs;
+    };
+    adapters.github.releaseFiles = async (_repo, pr, head, merge) => {
+      if (pr !== s.pr.number || head !== SHA || merge !== (s.calls.includes("merge") ? MERGE : null)) throw new Error("wrong pull request");
+      return { only: true, pr, base: s.main, head };
+    };
+    expect(await runRelease(options(stateDir()), adapters)).toMatchObject({ ok: true });
+    expect(s.tags.get("v0.9.52")).toBe(MERGE);
+  });
+
   test("no person approves: auto-check lets the check run, auto-green seals after it passed, and the owner is told", async () => {
     const dir = stateDir();
     const { s, adapters, plane } = autoWorld();
@@ -1583,6 +1633,39 @@ describe("toolroll release: approve automatically when checks pass", () => {
     }
   });
 
+  test("only the optional iPhone app skip from GitHub Actions in ios.yml passes, and never over an earlier failure", () => {
+    const app: CheckRun = { name: "App build (Simulator, unsigned)", head: SHA, app: "github-actions", workflowPath: ".github/workflows/ios.yml",
+      id: 2, workflow: 3, suite: 4, status: "completed", conclusion: "skipped" };
+    const earlier = { ...app, id: 1, conclusion: "failure" };
+    for (const options of [{}, { auto: true as const }]) {
+      const verdict = (change: Partial<CheckRun>) => prChecksVerdict([{ ...app, ...change }], SHA, [], options);
+      for (const change of [{ workflowPath: ".github/workflows/ci.yml" }, { workflowPath: ".github/workflows/release-candidate.yml" },
+        { name: app.name + " copy" }, { app: "other" }, { head: OTHER }, { conclusion: "failure" }, { conclusion: "cancelled" }, { conclusion: "stale" }]) {
+        expect(verdict(change).state, JSON.stringify(change)).toBe("failed");
+      }
+      expect(verdict({ status: "in_progress", conclusion: null }).state).toBe("pending");
+      expect(prChecksVerdict([app], SHA, [app.name], options).state).toBe("failed");
+      expect(verdict({}).state).toBe("passed");
+    }
+    // A later skip proves nothing: it never replaces an attempt on this commit that failed or didn't finish.
+    for (const options of [{}, { auto: true as const }]) {
+      for (const change of [{}, { conclusion: "cancelled" }, { status: "in_progress", conclusion: null }, { workflowPath: ".github/workflows/ios-nightly.yml", workflow: 9 }]) {
+        expect(prChecksVerdict([app, { ...earlier, ...change }], SHA, [], options).state, JSON.stringify(change)).toBe("failed");
+      }
+      for (const conclusion of ["success", "skipped"]) expect(prChecksVerdict([app, { ...earlier, conclusion }], SHA, [], options).state).toBe("passed");
+      // On a release PR the core job runs swift test alone. Its success cannot replace a failed Debug build.
+      const core = { ...app, id: 3, name: "Core tests (swift test)", conclusion: "success" };
+      for (const change of [{ conclusion: "failure" }, { status: "in_progress", conclusion: null }]) {
+        const old = { ...core, id: 1, suite: 2, ...change };
+        expect(prChecksVerdict([app, core, old], SHA, [], options).state).toBe("failed");
+      }
+      expect(prChecksVerdict([app, core], SHA, [], options).state).toBe("passed");
+      // In the release PR's own run no app was built, so a rerun that passes answers a failed swift test for a person.
+      // An automatic approval still stops at any earlier failure.
+      expect(prChecksVerdict([app, core, { ...core, id: 1, conclusion: "failure" }], SHA, [], options).state).toBe("auto" in options ? "failed" : "passed");
+    }
+  });
+
   test("test-matrix: a skipped required check never passes a release, and each name counts only from its own workflow", () => {
     const CI_YML = ".github/workflows/ci.yml", RC_YML = ".github/workflows/release-candidate.yml";
     // ci.yml's run is workflow 1 (suite 5); the release candidate workflow's pull request run is workflow 2 (suite 6).
@@ -1604,8 +1687,66 @@ describe("toolroll release: approve automatically when checks pass", () => {
       expect(prChecksVerdict([...all(), ...node22], SHA, REQUIRED_PR_CHECKS, { ...auto, workflow: REQUIRED_PR_CHECKS_WORKFLOW })).toMatchObject({ state: "passed", failures: [] });
       const first = REQUIRED_PR_CHECKS[0]!, earlier: CheckRun = { ...all().find(one => one.name === first)!, id: 50, conclusion: "skipped" };
       expect(prChecksVerdict([earlier, ...all(), ...node22], SHA, REQUIRED_PR_CHECKS, { ...auto, workflow: REQUIRED_PR_CHECKS_WORKFLOW })).toMatchObject({ state: "passed" });
-      // Only that nightly-only workflow's skips are let through: an extra job skipped in any other workflow (or a Node 22
-      // name reported by one) still refuses the release.
+      // GitHub reports the skipped matrix once, before expanding it. Put the join last.
+      const join = "node 24 · macos-latest";
+      const mac = ["engine · darwin-arm64", "node ${{ matrix.node }} · macos shard ${{ matrix.shard }}/5"]
+        .map((name, i): CheckRun => ({ id: 600 + i, name, status: "completed", conclusion: "skipped", app: "github-actions",
+          head: SHA, suite: 5, workflow: 1, workflowPath: CI_YML }));
+      const proof = { only: true as const, pr: 694, base: OTHER, head: SHA };
+      const options = { ...auto, workflow: REQUIRED_PR_CHECKS_WORKFLOW, releaseFiles: proof };
+      const candidate = [...mac, ...node22, ...all()];
+      expect(prChecksVerdict(candidate, SHA, REQUIRED_PR_CHECKS, options)).toEqual({ state: "passed", failures: [] });
+      expect(prChecksVerdict(candidate, SHA, REQUIRED_PR_CHECKS, { ...options, releaseFiles: undefined }).state).toBe("failed");
+      for (const releaseFiles of [{ ...proof, head: OTHER }, { ...proof, base: "" }, { only: false as const, why: "not version-only" }]) {
+        expect(prChecksVerdict(candidate, SHA, REQUIRED_PR_CHECKS, { ...options, releaseFiles }).state).toBe("failed");
+      }
+      const dynamic = { ...mac[1]!, name: "node ${{ matrix.node }} · macos shard ${{ matrix.shard }}/${{ matrix.total }}" };
+      const renamed = [mac[0]!, dynamic, ...node22, ...all()];
+      expect(prChecksVerdict(renamed, SHA, REQUIRED_PR_CHECKS, options).state).toBe("passed");
+      expect(prChecksVerdict(renamed, SHA, REQUIRED_PR_CHECKS, { ...options, releaseFiles: undefined }).state).toBe("failed");
+      for (const skip of [...mac, dynamic]) {
+        const withSkip = (change: Partial<CheckRun>) => prChecksVerdict([{ ...skip, ...change }, ...all()], SHA, REQUIRED_PR_CHECKS, options);
+        expect(withSkip({ workflowPath: CI_YML + "@refs/pull/694/merge" }).state).toBe("passed");
+        for (const change of [{ app: "other" }, { head: OTHER }, { workflowPath: null }, { workflowPath: RC_YML },
+          { workflowPath: ".github/workflows/else.yml" }, { workflowPath: CI_YML + "@evil.yml" }, { suite: null },
+          { name: "node 24 · macos shard 1/5" }, { name: "node 24 · macos shard 1/3" }, { name: skip.name + " extra" }, { conclusion: "failure" }]) {
+          expect(withSkip(change).state, JSON.stringify(change)).toBe("failed");
+        }
+        expect(prChecksVerdict([skip, ...all()], SHA, [...REQUIRED_PR_CHECKS, skip.name],
+          { ...options, workflow: { ...REQUIRED_PR_CHECKS_WORKFLOW, [skip.name]: CI_YML } }).state).toBe("failed");
+      }
+      const withoutJoin = all().filter(run => run.name !== join);
+      expect(prChecksVerdict([...mac, ...withoutJoin], SHA, REQUIRED_PR_CHECKS, options).state).toBe("failed");
+      expect(prChecksVerdict([...mac, ...all()], SHA, REQUIRED_PR_CHECKS.filter(name => name !== join), options).state).toBe("failed");
+      for (const workflow of [null, 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+        const runs = candidate.map(run => run.workflow === 1 ? { ...run, workflow } : run);
+        expect(prChecksVerdict(runs, SHA, REQUIRED_PR_CHECKS, options).state, String(workflow)).toBe("failed");
+      }
+      for (const change of [{ suite: 4 }, { workflow: 3 }, { conclusion: "skipped" },
+        { conclusion: "failure" }, { head: OTHER }, { app: "other" }, { workflowPath: RC_YML }]) {
+        const runs = all(name => name === join ? change : {});
+        expect(prChecksVerdict([...mac, ...runs], SHA, REQUIRED_PR_CHECKS, options).state, JSON.stringify(change)).toBe("failed");
+      }
+      // A previous success in the same suite is no help when the latest attempt hasn't finished.
+      const waiting = (runs: CheckRun[], status: string) => {
+        expect(needsReleaseFiles(runs)).toBe(false);
+        expect(prChecksVerdict(runs, SHA, REQUIRED_PR_CHECKS, { ...options, releaseFiles: undefined }))
+          .toMatchObject({ state: "pending", waiting: expect.arrayContaining([`${join} (${status})`]) });
+      };
+      waiting([...mac, ...all(name => name === join ? { status: "in_progress" } : {})], "in_progress");
+      for (const status of ["queued", "in_progress"]) {
+        const rerun = { ...all().find(run => run.name === join)!, id: 800, status, conclusion: null };
+        waiting([rerun, ...candidate], status);
+        expect(prChecksVerdict([rerun, ...candidate], SHA, REQUIRED_PR_CHECKS, options))
+          .toEqual({ state: "pending", waiting: [`${join} (${status})`] });
+      }
+      waiting([...mac, ...withoutJoin, { ...mac[0]!, name: "Linux shard", id: 802, status: "in_progress", conclusion: null }], "not started");
+      waiting([...mac, ...withoutJoin.filter(run => run.name !== "node 24 · ubuntu-latest")], "not started");
+      expect(prChecksVerdict([...mac, ...withoutJoin, { ...node22[0]!, id: 802, status: "queued", conclusion: null }], SHA, REQUIRED_PR_CHECKS, options).state).toBe("failed");
+      expect(needsReleaseFiles([{ ...mac[0]!, id: 803, conclusion: "success" }, mac[0]!, ...all()])).toBe(false);
+      expect(needsReleaseFiles([{ ...mac[0]!, suite: 4 }, ...all()])).toBe(false);
+      expect(needsReleaseFiles(candidate)).toBe(true);
+      // An extra skip in another workflow still refuses the release, even with a Node 22 name.
       expect(prChecksVerdict([...all(), { ...node22[0]!, workflowPath: CI_YML, workflow: 1, suite: 5 }], SHA, REQUIRED_PR_CHECKS, { ...auto, workflow: REQUIRED_PR_CHECKS_WORKFLOW }))
         .toMatchObject({ state: "failed", failed: [expect.stringContaining("(skipped: a release needs it run on this exact commit)")] });
       expect(prChecksVerdict([...all(), { ...node22[0]!, name: "Windows Job Object containment · c2 × 20", workflowPath: ".github/workflows/windows.yml", workflow: 9, suite: 9 }], SHA, REQUIRED_PR_CHECKS, { ...auto, workflow: REQUIRED_PR_CHECKS_WORKFLOW }))
@@ -2013,6 +2154,151 @@ describe("one-tap release approval: what the coordinator tells the plane (truste
 });
 
 describe("toolroll release: early stop on refused check dispatch", () => {
+  const firstPoll = T0 + 15_000;
+  function attempt(verdict: "passed" | "failed" | "not-run" | "partial" | "unavailable" | null = "passed", split = false) {
+    const { s, adapters } = releaseWorld();
+    const store = openStore(":memory:"), root = stateDir(), repo = "/rv";
+    const now = new Date(T0), taskId = gateTaskId("0.9.52", SHA);
+    store.createTask({ id: taskId, title: "Release" }, now);
+    const taskRef = store.lookupRef(taskId)!.id;
+    store.placeTask(taskRef, repo, {}, now);
+    store.setVerifyCommand({ repo, command: "true", timeoutMs: 60_000, approvedBy: "owner" }, now);
+    function start(leaseId: string) {
+      const run = store.startRun({ taskRef, leaseId, runner: "r", branch: "b", worktree: repo, now,
+        route: { routeDigest: "legacy", phase: "build", provider: "claude", model: null, chosen: "legacy" } });
+      store.stampRun(run, { scopeDigest: DIGEST, baseRevision: SHA });
+      recordRunCheckLevel(store, { id: run, taskId, repo }, "full", "task", now);
+      recordCheckAttempt(store, { run, mode: "full", authority: null, baseRun: null, planDigest: null, snapshotDigest: null,
+        inventoryDigest: "inventory", contextDigest: "context", nonceHash: "nonce" }, now);
+      return run;
+    }
+    const run = start("first");
+    store.recordOutcomeFacts(run, { headRevision: SHA, handoff: "Already on main." });
+    const status = verdict === "partial" ? "failed" : verdict === "unavailable" ? "not-run" : verdict;
+    const exitCode = verdict === "failed" ? 1 : 0;
+    const { result, facts } = effectiveCheckFacts(status === "not-run" ? { configured: true, ran: false, attemptFailed: true }
+      : { configured: true, ran: true, exitCode }, { coverage: verdict === "partial" ? "partial" : "full",
+        check: { attempt: "full", report: null, inventory: null }, composed: null });
+    // Relative to the 05:01:34.500 poll: recorded at :33.132, finished at :33.454, settled at :35.969.
+    const recorded = new Date(firstPoll - 1368), finished = new Date(firstPoll - 1046);
+    if (status !== null && verdict !== "unavailable") {
+      storeEvidence(store, root, run, "check-log", "check.log", Buffer.from("Checks"), "true", recorded, { captureStatus: "ok" });
+      sealVerificationReceipt(store, root, run, SHA, store.liveVerifyCommand(repo)!, result, recorded, undefined, facts!);
+    }
+    if (status !== null) store.recordRunCheck(run, { status, exitCode: result.configured && result.ran ? result.exitCode : null, suites: [] }, recorded);
+    const proof = adjudicate({ directAssessment: true, proofArtifactPresent: false, proofParse: null, handoffPresent: true,
+      terminalDiffPresent: true, terminalDiffCaptureStatus: "ok", diffStat: { captured: true, truncated: false, paths: new Set() },
+      verifyCommand: verdict === null ? { configured: false } : result, screenshots: [], approvedCriteria: [{ id: "check", statement: "Full check passes", evidence: ["check"] }] });
+    store.saveProofVerdict(run, proof.verdict, proof.reasons, recorded, proof.matrix, proof.machineVerdict);
+    // task show reads the assignment before dispatch. The finish can land between those reads.
+    const read = () => ({ task: store.getTask(taskId), runs: store.runsFor(taskRef),
+      assignment: assignmentBrief(assignmentOf(store, taskId, adapters.now(), { principal: "operator", repos: null, includeUnplaced: true }, root)) });
+    const earlier = split ? read() : null;
+    store.transact(() => {
+      store.setTaskState(taskId, "done", finished);
+      store.finishRun(run, { outcome: "no-change", now: finished });
+    });
+    const show = (snapshot = read()) => gateStateOf({ ok: true, scope: { digest: DIGEST, candidate: SHA }, ...snapshot,
+      dispatch: diagnoseTaskDispatch(store, taskId, adapters.now()) });
+    const stored = storeReleaseAdapter(() => store, () => {}, () => adapters.now());
+    Object.assign(adapters.release!, { settling: (task: string, digest: string, shown: number | null) => stored.settling!(task, digest, shown) });
+    s.onSleep.push(state => {
+      if (state.step === "approval" || state.step === "check") {
+        state.gate = { ...show(state.step === "approval" && earlier ? earlier : read()), approval: state.gate.approval };
+      }
+    });
+    return { s, adapters, store, run, taskId, show, root, start };
+  }
+
+  test.each([false, true])("waits for a passed no-change release check to settle (finish between reads: %s)", async split => {
+    const { s, adapters, store, run, show, root } = attempt("passed", split);
+    try {
+      const before = show();
+      expect(before).toMatchObject({ result: { run, check: "passed", level: "full", coverage: "full" },
+        dispatch: { code: "needs-verification", detail: expect.stringContaining("Required saved material is missing") } });
+      expect(store.runCheckFor(run)?.status).toBe("passed");
+      expect(checkAttemptOf(store, run)?.settledAt).toBeNull();
+      s.onSleep.unshift(state => {
+        if (state.step === "check") settleReleaseChecks(store, root, new Date(firstPoll + 1469));
+      });
+      const outcome = await runRelease(options(stateDir()), adapters);
+      expect(outcome).toMatchObject({ ok: true, journal: { check: { run, receipt: before.result!.receipt } } });
+      expect(checkAttemptOf(store, run)?.settledAt).toBe(new Date(firstPoll + 1469).toISOString());
+      expect(store.proofVerdictFor(run)).toMatchObject({ verdict: "short", machineVerdict: "verified" });
+      expect(show()).toEqual(before);
+      expect(s.said.filter(line => line.includes("finish saving"))).toHaveLength(1);
+    } finally { store.close(); }
+  });
+
+  test("an unsettled pass stops with the original dispatch diagnosis two minutes from first sight", async () => {
+    const { s, adapters, store, taskId, show } = attempt();
+    try {
+      // Time spent reading the gate must not push the next poll beyond the deadline.
+      s.onSleep.push(state => { if (state.step === "check" && state.now === firstPoll + 15_000) state.now += 500; });
+      const outcome = await runRelease(options(stateDir()), adapters);
+      expect(outcome).toMatchObject({ ok: false, step: "check", reason: "dispatch-blocked",
+        message: expect.stringContaining(show().dispatch!.detail + " Check it with `toolroll task show " + taskId + "`") });
+      expect(s.now - firstPoll).toBe(120_000);
+      expect(s.said.filter(line => line.includes("finish saving"))).toHaveLength(1);
+      expect(s.calls).toEqual(["fileGate"]);
+    } finally { store.close(); }
+  });
+
+  test.each(["failed", "partial", "not-run", "unavailable"] as const)("a recorded %s Full check stops immediately", async verdict => {
+    const { s, adapters, store, run, taskId } = attempt(verdict);
+    try {
+      adapters.release!.recheck = async () => ({ action: "stop", class: "deterministic", why: "unit test failed" });
+      const outcome = await runRelease(options(stateDir()), adapters);
+      expect(outcome).toMatchObject({ ok: false, reason: "check-failed", message: expect.stringContaining(verdict === "not-run" || verdict === "unavailable" ? verdict : "unit test failed") });
+      expect(checkAttemptOf(store, run)?.settledAt).toBeNull();
+      expect(await adapters.release!.settling!(taskId, DIGEST, null)).toBe(false);
+      expect(s.now).toBe(firstPoll);
+      expect(s.calls).toEqual(["fileGate"]);
+    } finally { store.close(); }
+  });
+
+  test("only an unsettled check of this scope at least as new as the shown result can wait", async () => {
+    const { s, adapters, store, run, taskId, root } = attempt(null);
+    try {
+      const settling = (task: string, digest: string, shown: number | null) => adapters.release!.settling!(task, digest, shown);
+      expect(await settling(taskId, DIGEST, run - 1)).toBe(true);
+      expect(await settling(taskId, DIGEST, run)).toBe(true);
+      expect(await settling(taskId, DIGEST, run + 1)).toBe(false);
+      expect(await settling(taskId, DIGEST2, null)).toBe(false);
+      expect(await settling("other", DIGEST, null)).toBe(false);
+      s.onSleep.unshift(state => { if (state.step === "check") settleReleaseChecks(store, root, adapters.now()); });
+      expect(await runRelease(options(stateDir()), adapters)).toMatchObject({ ok: false, reason: "check-failed" });
+      expect(await settling(taskId, DIGEST, null)).toBe(false);
+      expect(s.calls).toEqual(["fileGate"]);
+    } finally { store.close(); }
+  });
+
+  test("an older unsettled pass cannot hide a newer failed check", async () => {
+    const { s, adapters, store, taskId, run, start } = attempt();
+    try {
+      const newer = start("retry");
+      store.recordOutcomeFacts(newer, { headRevision: SHA, handoff: "Retry" });
+      store.recordRunCheck(newer, { status: "failed", exitCode: 1, suites: [] }, new Date(firstPoll));
+      store.saveProofVerdict(newer, "short", [], new Date(firstPoll));
+      store.finishRun(newer, { outcome: "built", now: new Date(firstPoll) });
+      expect(await adapters.release!.settling!(taskId, DIGEST, run)).toBe(false);
+      expect(await runRelease(options(stateDir()), adapters)).toMatchObject({ ok: false, reason: "check-failed" });
+      expect(s.now).toBe(firstPoll);
+      expect(s.calls).toEqual(["fileGate"]);
+    } finally { store.close(); }
+  });
+
+  test.each(["cancelled", "failed"] as const)("a %s task stops immediately even with an unsettled pass", async state => {
+    const { s, adapters, store, taskId, start } = attempt("passed", true);
+    try {
+      if (state === "failed") store.finishRun(start("retry"), { outcome: "failed", now: new Date(firstPoll) });
+      store.setTaskState(taskId, state, new Date(firstPoll));
+      expect(await runRelease(options(stateDir()), adapters)).toMatchObject({ ok: false, step: "check", reason: "dispatch-blocked" });
+      expect(s.now).toBe(firstPoll);
+      expect(s.calls).toEqual(["fileGate"]);
+    } finally { store.close(); }
+  });
+
   test("stops early with dispatch-blocked, actionable fix command, and waiting mark when check cannot start", async () => {
     const dir = stateDir();
     const { s, adapters } = world();

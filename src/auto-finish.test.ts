@@ -7,6 +7,9 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { assignmentOf, finishAutomatically } from "./assignment.js";
 import { AUTO_FINISH_ACTION, autoFinishApplies, autoFinishSetting, finishGreenResults, setAutoFinish } from "./auto-finish.js";
+import { register } from "./runner.js";
+import { reviewBeatPass } from "./operate.js";
+import * as assignment from "./assignment.js";
 import { setOwnerMode } from "./owner-mode.js";
 import { AUTO_FINISH_ACTOR, COMPLETION_ACTION, COMPLETION_AUTOMATIC } from "./result-completion.js";
 import { assignmentStatusFacts, taskStatusOf } from "./task-status.js";
@@ -53,6 +56,21 @@ describe("the setting", () => {
     expect(pass().finished).toEqual([]);
     expect(snapshot("t1").state).toBe("ready-to-check");
   });
+});
+
+test("a busy second completion keeps the first task in the beat report", async () => {
+  const { store, root } = world;
+  const { token } = register(store, { name: "r", host: "test", repos: [REPO], now: new Date() });
+  greenBuild(world, "t1");
+  greenBuild(world, "t2");
+  const finish = assignment.finishAutomatically;
+  const spy = vi.spyOn(assignment, "finishAutomatically").mockImplementationOnce(finish)
+    .mockImplementationOnce(() => { throw Object.assign(Error("busy"), { errcode: 5 }); });
+  const beat = () => reviewBeatPass(store, { runner: "r", token, repos: [REPO], clock: () => NOW, evidenceRoot: root }, () => {});
+  try {
+    expect(await beat()).toEqual(["t1"]);
+    expect(await beat()).toEqual(["t2"]);
+  } finally { spy.mockRestore(); }
 });
 
 test("two green results finish automatically, recorded as such, and dispatch wakes", () => {

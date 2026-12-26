@@ -5,11 +5,11 @@ import { canvasIdKey } from "./canvas.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
 
 /** Resolve only the projects currently admitted to this account. Paths stay on the Mac. */
-export function phoneProjects(runtime: DeviceRuntime, principal: PairedDevicePrincipal) {
+export function phoneProjects(runtime: DeviceRuntime, principal: PairedDevicePrincipal, only?: ReadonlySet<string>) {
   const gate = deviceActors(runtime, { sameWorkspace: true });
   gate.admit(principal);
   const key = canvasIdKey(runtime.store);
-  const projects = gate.as(principal, () => runtime.managedRepos()).filter(repo => gate.canSee(principal, repo))
+  const projects = gate.as(principal, () => runtime.managedRepos()).filter(repo => (!only || only.has(repo)) && gate.canSee(principal, repo))
     .map(repo => ({ id: canvasProjectId(repo, key), name: projectName(repo).slice(0, 200), repo }))
     .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
   // A folder can share its name with another project or with the installation picker.

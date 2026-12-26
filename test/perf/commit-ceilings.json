@@ -1,0 +1,8 @@
+{
+  "GET /tasks": { "commits": 0, "jobs": 0, "writes": 0 },
+  "GET / (warm)": { "commits": 0, "jobs": 1, "writes": 0 },
+  "GET /api/team (repeat)": { "commits": 0, "jobs": 0, "writes": 0 },
+  "POST /settings/advanced (password bearer)": { "commits": 0, "jobs": 0, "writes": 0 },
+  "POST /settings/advanced (read token)": { "commits": 0, "jobs": 0, "writes": 0 },
+  "POST /settings/advanced (browser)": { "commits": 3, "jobs": 0, "writes": 7 }
+}

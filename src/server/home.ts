@@ -61,6 +61,12 @@ export type HomeFacts = {
   leadMessage?: { text: string; at: string } | null;
 };
 
+/** A task that already asks for this setup step is the way in. */
+function remainingSetup(asks: HomeAsks, page: WorkIndexPage) {
+  return asks.setup.filter(one => one.key === "builder" ? page.builderWaits === 0 :
+    one.key !== "agent" || !page.items.some(item => item.primaryAction?.code === "sign-in" && !item.signInProvider));
+}
+
 /** "19 tasks need you", "3 tasks and 2 other things need you", "2 things need you": the heading, said once. Tasks
  * are the same total as the rail's count; `others` are the rows that aren't tasks (a held publication, a flow card, a
  * setup step). */
@@ -104,7 +110,7 @@ function rowOf(store: Store, item: WorkIndexItem, now: Date, multi: boolean, can
   const decisionId = action?.target.decisionId ?? null;
   const decision = decisionId === null ? null : store.getDecision(decisionId);
   const open = decision !== null && decision.state === "open" && decision.supersededReason === null;
-  // An irreversible option is armed behind a confirmation on its own page; Home answers only what one click may.
+  // Keep irreversible options off the one-click surface. The selected card reads the full decision.
   const question = state === "needs" && open && canAnswer && decision.options.every(option => option.reversible) ? {
     id: decision.id, text: decision.question, recap: decision.recap, agent: askingAgent(store, decision.run),
     options: decision.options.map(option => ({ id: option.id, label: option.label, consequence: option.consequence, recommended: option.id === decision.recommendation })),
@@ -119,8 +125,10 @@ function rowOf(store: Store, item: WorkIndexItem, now: Date, multi: boolean, can
   // A plan that can't take a yes never offers one: the reason, and the one act that opens it, as the task page says.
   const door = state === "needs" && action?.code === "approve-scope" ? closedDoor(action.target.taskId) : null;
   return {
+    ...(state === "needs" && open && canAnswer && question === null ? { confirmDecision: decision.id } : {}),
+    ...(item.blocker ? { blocker: item.blocker } : {}),
     id: item.rootId, title: item.title, href: taskHref(item.rootId), state, ask, ...(state === "needs" && item.ask !== null ? { group: item.ask } : {}), reason,
-    project: multi || item.repo === null ? (item.repo === null ? "Unplaced" : projectName(item.repo)) : null,
+    project: item.blocker && item.signInProvider ? null : multi || item.repo === null ? (item.repo === null ? "Unplaced" : projectName(item.repo)) : null,
     age: relativeAge(item.listedAt, now), at: item.listedAt, line: door === null ? line : door.title,
     action: door !== null ? { label: door.road === "agents" ? "Change the agents" : "Edit the plan", href: `${taskHref(action!.target.taskId)}#${door.road === "agents" ? "agents" : "scope"}` }
       : href === null || action === null ? null : { label: action.label, href }, question,
@@ -172,10 +180,11 @@ export function homeView(facts: HomeFacts): BrowserHomeView {
   const approver = facts.approver ?? facts.canAnswer;
   const asks = facts.asks ?? NO_HOME_ASKS;
   // A held publication, a flow card, a setup step, an unreadable project and a harness problem are an approver's alone (home-asks.ts reads them only for one).
+  const turbo = approver ? asks.turbo ?? [] : [];
   const held = approver ? asks.held : [], flows = approver ? asks.flows : [], blockedProjects = approver ? (asks.projects ?? []) : [], harnessProblems = approver ? (asks.harnessProblems ?? []) : [];
   // The builder step waits behind a task row that already asks for a builder: that row says it.
-  const setup = approver ? asks.setup.filter(one => one.key !== "builder" || needs.builderWaits === 0) : [];
-  const extra = [...held, ...flows, ...blockedProjects, ...harnessProblems, ...setup];
+  const setup = approver ? remainingSetup(asks, needs) : [];
+  const extra = [...turbo, ...held, ...flows, ...blockedProjects, ...harnessProblems, ...setup];
   const multi = project === null && new Set([...yours, ...live, ...queued, ...done].map(one => one.repo ?? "").concat(extra.flatMap(one => one.repo === null ? [] : [one.repo]))).size > 1;
   const row = (item: WorkIndexItem, state: BrowserHomeRow["state"]) => rowOf(store, item, now, multi, facts.canAnswer, facts.closedDoor, state, approver ? asks.release : null);
   const rows = yours.map(one => row(one, "needs"));
@@ -183,12 +192,12 @@ export function homeView(facts: HomeFacts): BrowserHomeView {
   // Each group's count is exact over every row in view, not only those listed: the work index's total for a task ask
   // (a release counted once, in its own group for an approver and as a plan for anyone else), and every other row.
   const askTotals: Record<BrowserHomeAsk, number> = {
-    release: (approver ? needs.asks.release : 0) + held.length, approve: needs.asks.approve + (approver ? 0 : needs.asks.release), answer: needs.asks.answer,
+    release: (approver ? needs.asks.release : 0) + held.length, approve: needs.asks.approve + (approver ? 0 : needs.asks.release), answer: needs.asks.answer + turbo.length,
     flow: flows.length, wrong: needs.asks.wrong + blockedProjects.length + harnessProblems.length, review: needs.asks.review, setup: setup.length, other: needs.asks.other,
   };
   const listedOf: Record<BrowserHomeAsk, BrowserHomeRow[]> = {
     release: [...rows.filter(one => one.ask === "release"), ...held.map(one => askRow(one, "release"))], approve: rows.filter(one => one.ask === "approve"),
-    answer: rows.filter(one => one.ask === "answer"), flow: flows.map(one => askRow(one, "flow")), wrong: [...rows.filter(one => one.ask === "wrong"), ...blockedProjects.map(one => askRow(one, "wrong")), ...harnessProblems.map(one => askRow(one, "wrong"))],
+    answer: [...turbo.map(one => askRow(one,"answer")), ...rows.filter(one => one.ask === "answer")], flow: flows.map(one => askRow(one, "flow")), wrong: [...rows.filter(one => one.ask === "wrong"), ...blockedProjects.map(one => askRow(one, "wrong")), ...harnessProblems.map(one => askRow(one, "wrong"))],
     review: rows.filter(one => one.ask === "review"), setup: setup.map(one => askRow(one, "setup")), other: rows.filter(one => one.ask === "other"),
   };
   const groups: BrowserHomeView["groups"] = HOME_ASK_ORDER.flatMap(key => {
@@ -241,16 +250,17 @@ export function workNeeds(facts: HomeFacts, page: WorkIndexPage, filtered: boole
   const askable = approver || facts.asksAdmitted === true;
   // The same rules as homeView: held publications, flow cards, unreadable projects and setup steps are an approver's;
   // the builder step waits behind a task row that already asks for a builder. They are no task's row: listed once, on the first page.
+  const turbo = askable && !filtered ? asks.turbo ?? [] : [];
   const held = askable && !filtered ? asks.held : [], flows = askable && !filtered ? asks.flows : [], blockedProjects = askable && !filtered ? (asks.projects ?? []) : [], harnessProblems = askable && !filtered ? (asks.harnessProblems ?? []) : [];
-  const setup = askable && !filtered ? asks.setup.filter(one => one.key !== "builder" || page.builderWaits === 0) : [];
-  const multi = project === null && new Set(yours.map(one => one.repo ?? "").concat([...held, ...flows, ...blockedProjects, ...harnessProblems, ...setup].flatMap(one => one.repo === null ? [] : [one.repo]))).size > 1;
+  const setup = askable && !filtered ? remainingSetup(asks, page) : [];
+  const multi = project === null && new Set(yours.map(one => one.repo ?? "").concat([...turbo, ...held, ...flows, ...blockedProjects, ...harnessProblems, ...setup].flatMap(one => one.repo === null ? [] : [one.repo]))).size > 1;
   const rows = [
     ...yours.map(one => rowOf(store, one, now, multi, facts.canAnswer, facts.closedDoor, "needs", approver ? asks.release : null)),
-    ...held.map(one => askRowOf(one, "release", multi, now)), ...flows.map(one => askRowOf(one, "flow", multi, now)),
+    ...turbo.map(one => askRowOf(one,"answer",multi,now)), ...held.map(one => askRowOf(one, "release", multi, now)), ...flows.map(one => askRowOf(one, "flow", multi, now)),
     ...blockedProjects.map(one => askRowOf(one, "wrong", multi, now)), ...harnessProblems.map(one => askRowOf(one, "wrong", multi, now)), ...setup.map(one => askRowOf(one, "setup", multi, now)),
   ];
   const groupOf = (row: BrowserHomeRow): WorkNeedsGroup => row.group ?? WORK_GROUP_OF_ASK[row.ask ?? "other"];
-  const extra: Record<WorkNeedsGroup, number> = { decide: held.length + flows.length, review: 0, unblock: blockedProjects.length + harnessProblems.length + setup.length };
+  const extra: Record<WorkNeedsGroup, number> = { decide: turbo.length + held.length + flows.length, review: 0, unblock: blockedProjects.length + harnessProblems.length + setup.length };
   const groups = WORK_GROUP_ORDER.flatMap(key => {
     const listed = rows.filter(row => groupOf(row) === key);
     const count = Math.max(page.groups[key] + extra[key], listed.length);
@@ -258,5 +268,5 @@ export function workNeeds(facts: HomeFacts, page: WorkIndexPage, filtered: boole
   });
   const tasks = page.totals["needs-you"];
   const any = page.totals.all > 0 || page.totals.completed > 0 || (page.totals.archived ?? 0) > 0;
-  return { groups, total: tasks + held.length + flows.length + blockedProjects.length + harnessProblems.length + setup.length, tasks, any };
+  return { groups, total: tasks + turbo.length + held.length + flows.length + blockedProjects.length + harnessProblems.length + setup.length, tasks, any };
 }

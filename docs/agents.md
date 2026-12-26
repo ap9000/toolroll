@@ -149,6 +149,40 @@ A freshly scoped task needs its person's approval first:
 
 Tell your person what `next` says and stop. Don't loop on it.
 
+## Wait for a specific state
+
+```sh
+toolroll wait --for task:retries:ready --timeout 60 --json
+toolroll wait --for run:42:finished
+toolroll wait thread lead:12 --for answered
+toolroll wait --for release:ship-fix:published
+```
+
+Use the release task ID from `release status`. Publication and final completion
+are separate steps. Use `wait --help` for all states. The wait checks immediately,
+then wakes on database changes. Omit the timeout to wait indefinitely or use
+`--timeout 0` for one check. Each observation checks access again.
+
+A match exits 0, even when you asked for a failure. A different final outcome
+or missing item exits 1. Timeout and invalid arguments exit 2 with distinct
+`timeout` and `usage` reasons. A refused sign-in exits 3. An item outside your
+access looks missing. Use `task wait` when you want to stop at an approval.
+
+## Read one item
+
+```sh
+toolroll read task:retries
+toolroll read run:42 --json
+toolroll read thread:lead:12
+toolroll read page:retry-plan --repo <path>
+```
+
+Use `--json` for one envelope. Chat accepts the same keys as the console
+(`lead:`, `team:`, `direct:`, `task:` or `project:` followed by the ID or project
+path). It shows the latest messages oldest first. Pass `--cursor` with
+`nextCursor` for the preceding messages. Reading leaves the unread mark alone.
+Sign in to read Chat and Pages. Pages use a registered project and a slug. Omit `--repo` for a single visible project.
+
 ## Read state and results
 
 ```sh

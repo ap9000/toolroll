@@ -9,7 +9,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, s
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { forDisplay, verifiedBytesForTests, looksLikeProtocolFile, parseNumstat, quarantineMailboxes, readMailbox, readVerifiedArtifact, redactSecretLines, scanForSecrets, scanPatchForSecrets, secretAlert, steerFolderName, writeEvidenceFile, validateScreenshotBytes, verifyArtifact, SCREENSHOT_BYTE_CAP } from "./evidence.js";
+import { matchesTerminalDiff, forDisplay, verifiedBytesForTests, looksLikeProtocolFile, parseNumstat, quarantineMailboxes, readMailbox, readVerifiedArtifact, redactSecretLines, scanForSecrets, scanPatchForSecrets, secretAlert, steerFolderName, writeEvidenceFile, validateScreenshotBytes, verifyArtifact, SCREENSHOT_BYTE_CAP } from "./evidence.js";
 import type { Artifact } from "./store.js";
 
 describe("reading evidence back, believing nothing", () => {
@@ -356,6 +356,24 @@ describe("the diff secret scan: only real secrets on added lines", () => {
     `@@ -${start},${body.length} +${start},${body.length} @@`,
     ...body,
   ].join("\n");
+
+  test.each([[awsReal, "[redacted: aws-access-key detected on this line]"], ["Az79".repeat(16), "+" + "Az79".repeat(16)]])(
+    "the detached checkout matches an older sealed diff and only its exact prefix for %s", (body, stored) => {
+      const raw = patchOf("a.ts", ["+" + body, "+keep();"]);
+      const old = Buffer.from(patchOf("a.ts", [stored, "+keep();"]));
+      expect(matchesTerminalDiff(raw, old, false)).toBe(true);
+      expect(matchesTerminalDiff(raw, old.subarray(0, -1), true)).toBe(true);
+      expect(matchesTerminalDiff(raw.replace("keep", "drop"), old, false)).toBe(false);
+      expect(matchesTerminalDiff(raw.replace("keep", "drop"), old.subarray(0, -1), true)).toBe(false);
+      expect(matchesTerminalDiff(raw, Buffer.alloc(0), true)).toBe(false);
+    });
+
+  test("a sealed whole-file mask from a quoted marker verifies without masking the fresh source", () => {
+    const raw = patchOf("a.ts", ['+const note = "[a key block was hidden]";', "+keep();"]);
+    const stored = patchOf("a.ts", ["+[a key block was hidden]", "+…"]).replace(/^index .*$/m, "");
+    expect(matchesTerminalDiff(raw, Buffer.from(stored), false)).toBe(true);
+    expect(matchesTerminalDiff(raw, Buffer.from(stored.replace("a.ts", "b.ts")), false)).toBe(false);
+  });
 
   test("the 2026-09-30 false alarms produce no hit", () => {
     // Most sat on removed lines of a stale-base diff; the rest were

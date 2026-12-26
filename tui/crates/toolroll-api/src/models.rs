@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "28e8e14ded21b96c51261b6323d21d6d4436b7c8353c4b3e85c4c431ec4f3d2c";
+    "e7d3dbc92bb85ae5f9509ad7f14b35b1e6f5bab9250a259e27de8e4fb9796fd4";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -19,6 +19,7 @@ pub const CONTRACT_RESPONSES: &[&str] = &[
     "directChatShipPreview",
     "directChatShipped",
     "directChatStarted",
+    "directChatSteps",
     "directChatsList",
     "hello",
     "leadChat",
@@ -50,6 +51,7 @@ pub const CONTRACT_RESPONSES: &[&str] = &[
     "taskResult",
     "termStarted",
     "termState",
+    "whatsNew",
     "workRows",
 ];
 pub const WORK_ROW_GROUPS: &[&str] = &["decide", "review", "unblock", "building", "rest"];
@@ -65,6 +67,14 @@ pub const WORK_STATUS_TONES: &[&str] = &[
 
 pub fn contract_digest() -> String {
     CONTRACT_DIGEST.to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum NotePart {
+    Plain(String),
+    Code { code: String },
+    Strong { strong: Vec<NotePart> },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -482,6 +492,8 @@ pub struct WorkRowMovedToRoadmap {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct WorkRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_overlap: Option<String>,
     pub id: String,
     pub title: String,
     pub href: String,
@@ -574,10 +586,12 @@ pub struct TaskStepModel {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Agent {
     pub provider: String,
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_change: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -837,6 +851,8 @@ pub struct StepMovedToRoadmap {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct StepCards {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_overlap: Option<String>,
     pub version: u32,
     pub task: StepTask,
     pub chain: String,
@@ -1066,6 +1082,14 @@ pub struct TaskResultScreenshot {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ResultCheckRow {
+    pub label: String,
+    pub result: String,
+    pub artifact: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct TaskResult {
     pub version: u32,
     pub task: String,
@@ -1078,6 +1102,12 @@ pub struct TaskResult {
     pub report: Option<TaskResultReport>,
     pub handoff: Option<TaskResultHandoff>,
     pub screenshots: Vec<TaskResultScreenshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<Vec<ResultCheckRow>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_screens: Option<i64>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -1115,6 +1145,32 @@ pub struct Hello {
     pub responses: Vec<String>,
     pub mode: InstallMode,
     pub default_chain: DefaultChain,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoteItem {
+    pub title: Option<Vec<NotePart>>,
+    pub sentence: Vec<NotePart>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateVersion {
+    pub version: String,
+    pub date: String,
+    pub actions: Vec<NoteItem>,
+    pub additions: Vec<NoteItem>,
+    pub improvements: Vec<NoteItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct WhatsNew {
+    pub versions: Vec<UpdateVersion>,
+    pub before: Option<String>,
+    pub earlier: Option<String>,
+    pub current_year: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1188,6 +1244,15 @@ pub struct AgentsRead {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ReviewSuggestion {
+    pub provider: String,
+    pub model: String,
+    pub words: String,
+    pub action: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ModelOption {
     pub value: String,
     pub label: String,
@@ -1225,6 +1290,8 @@ pub struct AgentPreset {
 pub struct ModelsRead {
     pub version: u32,
     pub can_change: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_suggestion: Option<ReviewSuggestion>,
     pub digest: String,
     pub problem: Option<String>,
     pub roles: Vec<ModelRole>,
@@ -1239,6 +1306,15 @@ pub struct LeadQueued {
     pub text: String,
     pub status: String,
     pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LeadPageRef {
+    pub id: i64,
+    pub latest: bool,
+    pub options: bool,
+    pub revision: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1282,6 +1358,35 @@ pub struct LeadWork {
     pub parts: Vec<LeadWorkPart>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fold: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardComputer {
+    pub name: String,
+    pub online: bool,
+    pub running: i64,
+    pub capacity: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardProject {
+    pub name: String,
+    pub running: i64,
+    pub failed: i64,
+    pub queued: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardActivity {
+    pub running: i64,
+    pub failed: i64,
+    pub queued: i64,
+    pub computers: Vec<CardComputer>,
+    pub projects: Vec<CardProject>,
+    pub idle: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1358,6 +1463,8 @@ pub struct ChatCard {
     pub title: String,
     pub as_of: String,
     pub repos: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<CardActivity>,
     pub blocks: Vec<ChatCardBlock>,
     pub buttons: Vec<ChatCardButton>,
     pub actions: Vec<ChatCardAction>,
@@ -1389,8 +1496,12 @@ pub struct LeadLink {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct LeadCard {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_headline: Option<String>,
     pub id: i64,
     pub kind: String,
     pub label: String,
@@ -1418,6 +1529,8 @@ pub struct LeadAsk {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct LeadMessage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_refs: Option<Vec<LeadPageRef>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1692,6 +1805,45 @@ pub struct DirectChatsList {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct TurboStep {
+    pub id: i64,
+    pub summary: String,
+    pub scope_label: Option<String>,
+    pub outcome: String,
+    pub by: Option<String>,
+    pub at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectChatSteps {
+    pub steps: Vec<TurboStep>,
+    pub next: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DirectChatSecretCard {
+    pub id: String,
+    pub name: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    pub chat: String,
+    pub href: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_saved: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replace_at: Option<String>,
+    pub result: Option<String>,
+    pub local: Option<String>,
+    pub github: Option<String>,
+    pub replace: Option<bool>,
+    pub reuse: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DirectChatTool {
     pub id: String,
     pub ordinal: i64,
@@ -1724,6 +1876,8 @@ pub enum DirectChatTimelineItem {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DirectChatTurn {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_card: Option<DirectChatSecretCard>,
     pub id: String,
     pub seq: i64,
     pub user_prompt: String,
@@ -1731,6 +1885,8 @@ pub struct DirectChatTurn {
     pub status: String,
     pub assistant_text: String,
     pub error_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_patch: Option<String>,
     pub created_at: String,
     pub finished_at: Option<String>,
     pub usage: Option<DirectChatUsage>,
@@ -1791,6 +1947,76 @@ pub struct DirectChatSlashCommand {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ProviderCommandCapability {
+    pub name: String,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opens_in_terminal: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ProviderModelCapability {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub efforts: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DirectChatProviderCapabilities {
+    pub provider: String,
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commands: Option<Vec<ProviderCommandCapability>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<Vec<ProviderModelCapability>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<Vec<ProviderCommandCapability>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovered_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TurboScope {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct TurboRequest {
+    pub id: i64,
+    pub digest: String,
+    pub title: String,
+    pub reason: String,
+    pub detail: String,
+    pub hidden: bool,
+    pub asked_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DirectChatGuardrails {
+    pub state: String,
+    pub governed: bool,
+    pub scopes: Vec<TurboScope>,
+    pub line: String,
+    pub note: Option<String>,
+    pub can_pause: bool,
+    pub can_resume: bool,
+    pub auto_count: i64,
+    pub pending: Vec<TurboRequest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DirectChatDetail {
     pub version: u32,
     pub room: String,
@@ -1805,6 +2031,10 @@ pub struct DirectChatDetail {
     pub queued_follow_up: Option<DirectChatQueuedFollowUp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slash_commands: Option<Vec<DirectChatSlashCommand>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_capabilities: Option<DirectChatProviderCapabilities>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guardrails: Option<DirectChatGuardrails>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1817,6 +2047,8 @@ pub struct DirectChatSlashReceipt {
     pub opens_in_terminal: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2790,6 +3022,7 @@ pub struct ThreadAttachment {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum ThreadItem {
+    #[serde(rename_all = "camelCase")]
     Message {
         key: String,
         sender: ThreadSender,
@@ -2798,6 +3031,8 @@ pub enum ThreadItem {
         origin: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pending: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        page_refs: Option<Vec<LeadPageRef>>,
         blocks: Vec<ThreadBlock>,
         cards: Vec<LeadCard>,
         attachments: Vec<ThreadAttachment>,

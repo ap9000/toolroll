@@ -9,15 +9,21 @@ import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { PersistentSessions, SESSION_COOKIE } from "./server/session.js";
 import { openStore, type Store } from "./store.js";
+import { statusWorker, type StatusAnswer } from "./status-executor.js";
+import { BACKGROUND_STATUS_TIMEOUT_MS } from "./status-probe.js";
 import { setOwnerMode } from "./owner-mode.js";
 import { loadPtySpawn, TerminalHost } from "./live-terminal.js";
 
 const calls = vi.hoisted(() => ({
   bin: "",
   workers: new Set<import("node:child_process").ChildProcess>(),
+  /** Workers started by loadWorkers, handed to the console in place of its next forks. */
+  loaded: [] as import("node:child_process").ChildProcess[],
+  loading: false,
   leaked: false,
   nativeStarts: 0,
   onAdmit: () => {},
+  onTimeout: () => {},
   local: new Int32Array(5),
   instrument(target: Record<string, unknown>, count: (index: number) => void, folder: () => string) {
     for (const [i, name] of ["accessSync", "lstatSync", "spawnSync", "statSync", "realpathSync"].entries()) {
@@ -55,17 +61,43 @@ vi.mock("node:child_process", async original => {
         }
         return access(...args);
       };
+      // Fire the command's deadline on its first output, before the console clock expires.
+      const cp = require("node:child_process"), spawn = cp.spawn;
+      cp.spawn = (...args) => {
+        const child = spawn(...args);
+        if (fs.existsSync(bin + "/early")) {
+          const schedule = globalThis.setTimeout;
+          globalThis.setTimeout = (expire, ms) => {
+            globalThis.setTimeout = schedule;
+            const timer = schedule(expire, ms);
+            child.stdout.once("data", () => { clearTimeout(timer); expire(); });
+            return timer;
+          };
+        }
+        return child;
+      };
       syncBuiltinESMExports();
+      if (${calls.loading}) {
+        // The worker listens for its job last, once everything it imports has run.
+        const on = process.on;
+        process.on = function (event, ...rest) {
+          const listening = on.call(this, event, ...rest);
+          if (event === "message") { process.on = on; process.send({ kind: "loaded" }); }
+          return listening;
+        };
+      }
     `;
     // Exercise the same built entry as an installed console. Vitest's ensure-build verifies it before
     // collection. Compiling the whole Store with tsx under load can consume the entire enqueue budget.
-    const worker = tools.fork(new URL("../dist/status-worker-child.js", file), args, { ...options,
+    const worker = (calls.loading ? undefined : calls.loaded.shift()) ?? tools.fork(new URL("../dist/status-worker-child.js", file), args, { ...options,
       execArgv: ["--import", "data:text/javascript;base64," + Buffer.from(setup).toString("base64")] });
+    if (calls.loading) return worker;
     calls.workers.add(worker);
     worker.on("message", message => {
       if (message && typeof message === "object" && "kind" in message) {
         if (message.kind === "started") calls.nativeStarts++;
         if (message.kind === "admit") calls.onAdmit();
+        if (message.kind === "result" && "answer" in message && (message.answer as StatusAnswer | null)?.value.timedOut) calls.onTimeout();
       }
       if (JSON.stringify(message).includes("private-status-output")) calls.leaked = true;
     });
@@ -103,7 +135,22 @@ function stub(name: string, script: string) {
   writeFileSync(file, script);
   chmodSync(file, 0o755);
 }
-beforeEach(() => {
+/** Load real workers before a test's checks begin. On a busy macOS runner, importing the worker's modules took most
+ * of the 3 s a check has (its command takes under 0.1 s), and a check that ends before its command starts is never
+ * asked again. These tests are about where a check runs, so the wait for a loaded worker is theirs, not the check's. */
+async function loadWorkers() {
+  let ready = 0;
+  calls.loading = true;
+  try {
+    for (let i = 0; i < 2; i++) {
+      const worker = statusWorker();
+      worker.once("message", () => { ready++; });
+      calls.loaded.push(worker);
+    }
+  } finally { calls.loading = false; }
+  await expect.poll(() => ready, { timeout: 30_000, message: "status workers loaded" }).toBe(2);
+}
+beforeEach(async () => {
   // Each resolution reads the ACL of every ancestor. Keep the stand-ins out of the deeply
   // nested macOS test root so that path depth alone cannot consume the real command deadline.
   dir = shortTempDir("status-console-");
@@ -119,6 +166,7 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","unused":"private-status-output"
   calls.leaked = false;
   calls.nativeStarts = 0;
   calls.onAdmit = () => {};
+  calls.onTimeout = () => {};
   now = Date.now();
   store = openStore(join(dir, "state", "orders.db"));
   expect(addApprover(store, "alex", new Date(now)).ok).toBe(true);
@@ -126,10 +174,12 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","unused":"private-status-output"
   store.saveWebSession({ idHash: PersistentSessions.hash("a".repeat(64)), account: "alex", csrf, role: "approver",
     generation: store.approverGeneration("alex")!, createdAt: now, lastSeen: now, project: null, projectRevision: 0,
     ssoAt: null, agent: null, address: null, authority: "full", localGeneration: null, keyEpoch: null, keyHash: null });
+  await loadWorkers();
   reset();
 });
 afterEach(async () => {
   release();
+  for (const worker of calls.loaded.splice(0)) worker.kill("SIGKILL");
   await new Promise<void>(done => server.close(() => done()));
   store.close();
   vi.unstubAllEnvs();
@@ -314,23 +364,86 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"max"}'
   offLoop("startup after timeout");
 });
 
-test("a sign-in that couldn't be read is asked again on the next background pass, not two minutes later", async () => {
-  // Busy computer: the startup check, its one retry and the first pass all run out of time; the next pass (30 s on)
-  // must ask again, or the welcome says "couldn't check" for two minutes.
+test("filing retries after the worker reaps both timed-out commands before the console timer", async () => {
+  const repo = join(dir, "shop");
+  mkdirSync(repo);
+  const early = join(calls.bin, "early");
+  writeFileSync(early, "");
+  stub("claude", `#!/bin/sh
+if [ -f '${dir}/last' ]; then
+  read -r last < '${dir}/last'
+  if kill -0 "$last" 2>/dev/null; then exit 1; fi
+fi
+echo $$ > '${dir}/last'
+echo "$*" >> '${dir}/runs'
+if [ -f '${early}' ]; then exec /usr/bin/tail -f '${dir}/runs'; fi
+echo '{"loggedIn":true,"authMethod":"claude.ai"}'
+`);
+  let timeouts = 0;
+  calls.onTimeout = () => {
+    // First result arrives early. The second crosses the deadline between group exit and result.
+    if (++timeouts === 2) vi.spyOn(Date, "now").mockReturnValueOnce(Date.now() + BACKGROUND_STATUS_TIMEOUT_MS);
+  };
+  server = createDecisionServer({ ...options(), repos: [repo], leadByDefault: true });
+  try {
+    await expect.poll(async () => (await agents()).length, { timeout: 10_000 }).toBeGreaterThan(0);
+    expect(timeouts).toBe(2);
+    expect(store.phaseConfig("installation", "build")).toBeNull();
+    rmSync(early);
+    await post("/tasks/add", { repo, title: "Fix the typo in the README" });
+    expect(store.phaseConfig("installation", "build")).toMatchObject({ provider: "claude" });
+    expect(readFileSync(join(dir, "runs"), "utf8").trim().split("\n")).toEqual(Array(3).fill("auth status --json"));
+  } finally { vi.restoreAllMocks(); }
+});
+
+test("a command that crashed is never run again because its diagnosis outlasted the deadline", async () => {
+  const repo = join(dir, "shop");
+  mkdirSync(repo);
+  // The command itself holds the folder checks that follow it, so the deadline passes after it has exited.
   stub("claude", `#!/bin/sh
 echo "$*" >> '${dir}/runs'
-if [ "$(wc -l < '${dir}/runs')" -le 3 ]; then exec /bin/sleep 30; fi
+printf 1 > '${calls.bin}/block'
+exit 126
+`);
+  const runs = () => readFileSync(join(dir, "runs"), "utf8").trim().split("\n");
+  server = createDecisionServer({ ...options(), repos: [repo], leadByDefault: true });
+  await blocked();
+  // A second attempt would stop at the same held check, before it ran the command.
+  rmSync(join(calls.bin, "waiting"));
+  await expect.poll(async () => (await agents()).length, { timeout: 10_000 }).toBeGreaterThan(0);
+  expect(existsSync(join(calls.bin, "waiting"))).toBe(false);
+  release();
+  await post("/tasks/add", { repo, title: "Fix the typo in the README" });
+  expect(runs()).toHaveLength(1);
+});
+
+test("a sign-in that couldn't be read is asked again on the next background pass, not two minutes later", async ({ onTestFinished }) => {
+  // Busy computer: the startup check, its one retry and the first pass all run out of time; the next pass (30 s on)
+  // must ask again, or the welcome says "couldn't check" for two minutes. The test says when it stops being busy:
+  // a check stopped before it writes its line would leave a count of lines one short.
+  stub("claude", `#!/bin/sh
+echo "$*" >> '${dir}/runs'
+if [ ! -f '${dir}/free' ]; then exec /bin/sleep 30; fi
 echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"max"}'
 `);
   let passes = 0;
   server = createDecisionServer({ ...options(), leadByDefault: true, backgroundChecks: true, onBackgroundPass: () => { passes += 1; } });
   await expect.poll(() => existsSync(join(dir, "runs")) ? readFileSync(join(dir, "runs"), "utf8").trim().split("\n").length : 0, { timeout: 15_000 }).toBe(2);
   await expect.poll(async () => (await agents()).find(one => one.id === "claude")?.state, { timeout: 15_000 }).toBe("unknown");
+  // Drive the real maintenance interval and its age check together. Worker timeouts and IPC stay real.
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"], shouldAdvanceTime: true });
+  onTestFinished(() => { vi.useRealTimers(); });
   server.emit("listening");
   await expect.poll(() => passes, { timeout: 15_000 }).toBe(1);
   expect((await agents()).find(one => one.id === "claude")?.state).toBe("unknown");
+  // The checks that ran out of time ended their workers, so the next pass needs loaded ones too (loadWorkers).
+  await loadWorkers();
+  rmSync(join(dir, "runs"), { force: true });
+  writeFileSync(join(dir, "free"), "");
+  await vi.advanceTimersByTimeAsync(30_000);
+  await expect.poll(() => passes, { timeout: 15_000 }).toBe(2);
   await expect.poll(async () => (await agents()).find(one => one.id === "claude")?.state, { timeout: 45_000, interval: 500 }).toBe("signed-in");
-  expect(readFileSync(join(dir, "runs"), "utf8").trim().split("\n")).toHaveLength(4);
+  expect(readFileSync(join(dir, "runs"), "utf8").trim().split("\n")).toHaveLength(1);
 }, 90_000);
 
 test("the enqueue deadline includes a blocked resolution and no late command starts", async () => {
@@ -385,6 +498,8 @@ test("Check now cannot turn a worker crash into a second launch and a signed-in 
   expect(JSON.parse((await check).body).agent).toBe(false);
   expect(existsSync(join(dir, "runs"))).toBe(false);
   expect((await agents()).find(agent => agent.id === "claude")?.state).toBe("unknown");
+  // The crash ended every worker, so recovery needs loaded ones too (loadWorkers).
+  await loadWorkers();
   expect((await post("/settings/lead/on", { agent: "claude" })).status).toBe(303);
   expect((await agents()).find(agent => agent.id === "claude")?.state).toBe("signed-in");
 });
@@ -445,13 +560,17 @@ test("an otherwise idle console waits for its status workers on close", async ()
     import { openStore } from "./dist/store.js";
     const store = openStore(":memory:");
     const status = new StatusExecutor(store, () => [], () => new Date(), process.env.HOME);
+    // Only a finished check leaves an idle worker. Its deadline is read first: move it, so starting that worker on a
+    // busy computer isn't counted. The limit below still catches a check or a close that never settles.
+    const now = Date.now;
+    Date.now = () => { Date.now = now; return now() + 60_000; };
     const answer = await status.check("claude", "claude", ["auth", "status", "--json"]);
     await status.close();
     store.close();
     console.log(answer.state);
   `;
   const { stdout } = await promisify(execFile)(process.execPath, ["--input-type=module", "-e", script], {
-    env: { PATH: calls.bin, HOME: dir, XDG_CONFIG_HOME: join(dir, "config"), TMPDIR: dir }, timeout: 10_000,
+    env: { PATH: calls.bin, HOME: dir, XDG_CONFIG_HOME: join(dir, "config"), TMPDIR: dir }, timeout: 45_000,
   });
   expect(stdout.trim()).toBe("connected");
 });

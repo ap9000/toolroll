@@ -167,7 +167,14 @@ const TIER_RANK: Record<CandidateTier, number> = { light: 0, routine: 1, strong:
 /** An exact agent: provider and model id, both required. */
 export type ExactSpec = { provider: ProviderId; model: string };
 
+/** Copy only a winning row's native effort. A substituted choice never picks it up by matching an id. */
+function candidateEffort(candidate: RouteCandidate | null) {
+  const effort = candidate === null ? null : providerEffort(candidate.effort, candidate.provider);
+  return effort === null ? {} : { effort };
+}
+
 export type RouteCandidate = ExactSpec & {
+  effort?: EffortLevel;
   /** Where the candidate was read from — provenance words, never a term. */
   source: string;
 };
@@ -511,7 +518,7 @@ export function recommendRoute(input: RouteInput): PhaseRoute {
     } else if (override !== null) {
       legs.push({ phase: "plan", provider: override.provider, model: override.model, tier: rec.tier, chosen: "override", recommended, reasons: [`overridden by ${override.by} to ${specWords(override)} (recommended ${specWords(rec.spec)})`], problem: planProblem(override) });
     } else {
-      legs.push({ phase: "plan", provider: rec.spec.provider, model: rec.spec.model, tier: rec.tier, chosen: "recommended", recommended, reasons: rec.reasons, problem: planProblem(rec.spec) });
+      legs.push({ phase: "plan", provider: rec.spec.provider, model: rec.spec.model, ...candidateEffort(rec.spec), tier: rec.tier, chosen: "recommended", recommended, reasons: rec.reasons, problem: planProblem(rec.spec) });
     }
   }
 
@@ -595,7 +602,7 @@ export function recommendRoute(input: RouteInput): PhaseRoute {
     } else if (override !== null) {
       legs.push({ phase: "repair", provider: build.provider, model, tier, chosen: "recommended", recommended, reasons: [...reasons, `the repair override to ${override.provider} cannot apply — repairs stay on the build provider (${build.provider})`], problem: `the repair override names ${override.provider} but the build runs ${build.provider} — cross-provider repair does not exist; clear or change the override` });
     } else {
-      legs.push({ phase: "repair", provider: build.provider, model, tier, chosen: "recommended", recommended, reasons: [...reasons, `same provider as the build (${build.provider}) — repairs resume the builder's session`], problem });
+      legs.push({ phase: "repair", provider: build.provider, model, ...(usedRow?.provider === build.provider ? candidateEffort(usedRow) : {}), tier, chosen: "recommended", recommended, reasons: [...reasons, `same provider as the build (${build.provider}) — repairs resume the builder's session`], problem });
     }
   }
 
@@ -610,7 +617,7 @@ export function recommendRoute(input: RouteInput): PhaseRoute {
     } else if (taskReview !== null) {
       legs.push({ phase: "review", provider: taskReview.provider, model: taskReview.model, tier: rec.tier, chosen: "override", recommended, reasons: [`chosen for this task with --reviewer (recommended ${specWords(rec.spec)})`], problem: reviewProblem(taskReview) });
     } else {
-      legs.push({ phase: "review", provider: rec.spec.provider, model: rec.spec.model, tier: rec.tier, chosen: "recommended", recommended, reasons: rec.reasons, problem: reviewProblem(rec.spec) });
+      legs.push({ phase: "review", provider: rec.spec.provider, model: rec.spec.model, ...candidateEffort(rec.spec), tier: rec.tier, chosen: "recommended", recommended, reasons: rec.reasons, problem: reviewProblem(rec.spec) });
     }
   }
 
@@ -741,7 +748,7 @@ export function selectBuildLeg(input: RouteInput, configured: { spec: RouteCandi
   const rec = withHeadroom(input, "build", configured);
   const reasons = [...rec.reasons, ...(trial === null ? [] : [trial.reason]), ...(earned === null ? [] : [earned.reason])];
   return {
-    leg: { phase: "build", provider: rec.spec.provider, model: rec.spec.model, tier: rec.tier, chosen: "recommended", recommended: { provider: rec.spec.provider, model: rec.spec.model, tier: rec.tier }, reasons, problem: null },
+    leg: { phase: "build", provider: rec.spec.provider, model: rec.spec.model, ...candidateEffort(rec.spec), tier: rec.tier, chosen: "recommended", recommended: { provider: rec.spec.provider, model: rec.spec.model, tier: rec.tier }, reasons, problem: null },
     moved: rec.moved,
   };
 }

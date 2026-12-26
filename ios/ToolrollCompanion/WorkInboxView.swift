@@ -54,6 +54,7 @@ struct WorkInboxView: View {
     @State private var filingPrompt = ""
     @State private var filingScope: String?
     @State private var focusedCard: String?
+    @State private var homeReceipt: (scope: String, task: String, title: String, version: String?, id: UUID)?
     @State private var leadFigure: (key: String, image: HomeFigure)?
     @State private var showActivity = false
     @State private var activity: [WorkRow]?
@@ -114,6 +115,11 @@ struct WorkInboxView: View {
                         .listRowBackground(Color.clear)
                     }
                     if !appState.isTerminal {
+                        if let sent = homeReceipt, sent.scope == appState.chatScope, let notice = appState.notice(for: sent.task), notice.id == sent.id {
+                            Text(verbatim: [sent.title, sent.version, notice.text].compactMap { $0 }.joined(separator: " · "))
+                                .font(.callout).fixedSize(horizontal: false, vertical: true)
+                                .listRowBackground(Color.clear)
+                        }
                         content
                         if !activeChats.isEmpty {
                             Section("Threads") {
@@ -146,9 +152,15 @@ struct WorkInboxView: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
             }
+            .runningUsage(appState, visible: appState.leadChat.tab == .work && path.isEmpty && !showActivity && (filter == .running || filter == .all))
             .softTopScrollEdge()
             .composerBar {
-                if !appState.isTerminal { homeComposer }
+                if !appState.isTerminal {
+                    VStack(alignment: .leading, spacing: 0) {
+                        PhoneWorkflowButton(app: appState)
+                        homeComposer
+                    }
+                }
             }
             .toolbar(promptFocused ? .hidden : .automatic, for: .tabBar)
             .onDisappear { promptFocused = false }
@@ -183,6 +195,7 @@ struct WorkInboxView: View {
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if !appState.isTerminal {
+                        PagesButton(app: appState)
                         Menu("More", systemImage: "ellipsis") {
                             if !appState.isOffline {
                                 Section("Status") {
@@ -399,6 +412,7 @@ struct WorkInboxView: View {
                     ProgressView()
                 }
             }
+            .runningUsage(appState, visible: showActivity)
             .navigationTitle("Activity")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -462,6 +476,9 @@ struct WorkInboxView: View {
                 VStack(alignment: .leading) {
                     Text(item.title).font(.body.weight(.medium))
                     if let project = item.project { Text(project).font(.footnote).foregroundStyle(.secondary) }
+                    if row.kind == .running, let tile = appState.liveTile(for: row.id), tile.isActive {
+                        SessionUsageLabel(run: tile.runId)
+                    }
                 }
                 Spacer(minLength: 0)
                 RowPin(appState.lists["task:" + row.id] == .pinned)
@@ -664,12 +681,15 @@ struct WorkInboxView: View {
         }
         var groups = [WorkSection](), pinned = [NeedsEntry]()
         var waitingCount = 0
+        var asking = Set<String>()
         for section in page.sections(needsOnly: filter == .needsYou, order: appState.needsOrder, unifiedDeck: true) {
             var entries = [NeedsEntry]()
             for entry in section.entries {
                 let key: String
                 switch entry {
-                case .ask(let need): key = need.listKey
+                case .ask(let need):
+                    if let thread = need.turboThread, !asking.insert(thread).inserted { continue }
+                    key = need.listKey
                 case .task: key = entry.id
                 }
                 switch lists[key] {
@@ -689,6 +709,32 @@ struct WorkInboxView: View {
         }
         if waitingCount > 1 { groups[0].reviewAll = true }
         return groups
+    }
+
+    private func turboLink(_ need: NeedRow, id: String) -> some View {
+        let chat = appState.leadChat
+        let title = chat.directList?.first { $0.id == id }?.title ?? need.line ?? "Direct Chat"
+        let count = page.value?.otherNeeds.filter { $0.turboThread == id }.count ?? 1
+        return Button {
+            chat.openThread(.direct(id), from: .work)
+        } label: {
+            HStack(spacing: 12) {
+                AgentFace(agent: "Claude", status: .asking)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(need.title).font(.body.weight(.medium))
+                    Text(title).font(.footnote).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                if count > 1 { Text("\(count) steps").font(.footnote).foregroundStyle(.secondary) }
+                Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.tertiary).accessibilityHidden(true)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Open chat")
+        .accessibilityIdentifier("work.turbo." + id)
+        .listRowBackground(ToolrollTheme.surface)
     }
 
     private func askLink(_ need: NeedRow) -> some View {
@@ -735,7 +781,12 @@ struct WorkInboxView: View {
             ForEach(entries) { entry in
                 switch entry {
                 case .task(let row): rowLink(row)
-                case .ask(let need): askLink(need)
+                case .ask(let need):
+                    if let id = need.turboThread {
+                        turboLink(need, id: id)
+                    } else {
+                        askLink(need)
+                    }
                 }
             }
         } header: {
@@ -916,7 +967,8 @@ struct WorkInboxView: View {
     }
 
     private func decisionLink(_ row: WorkRow, visible: Bool) -> some View {
-        let steps = row.homeSteps(appState.steps(row.id).value)
+        let loaded = appState.steps(row.id)
+        let steps = row.homeSteps(loaded.value)
         let diff = appState.diff(row.id).value
         let tile = appState.liveTile(for: row.id)
         let action = row.kind == .review ? "Open result" : row.kind == .decide
@@ -951,14 +1003,37 @@ struct WorkInboxView: View {
         let showFigure = visible && row.kind == .review && !appState.isOffline && appState.supportsResultEvidence
             && diff?.current != false
         let key = ResultEvidenceDisplay.loadKey(scope: scope, task: row.id, run: run, latestRun: steps?.latestRun, supported: showFigure)
-        return Button { openTask(row.id) } label: {
-            HomeDecisionLabel(title: row.title, decision: decision, action: action,
-                              metadata: row.metadata(steps: steps, diff: diff, tile: tile, offline: appState.isOffline, pr: decision.pr),
-                              tone: failed || failedTask ? .failed : .needs, ready: row.kind == .review,
-                              figure: leadFigure?.key == key ? leadFigure?.image : nil,
-                              paper: ToolrollTheme.surface,
-                              raised: ToolrollTheme.raised)
+        let inline = scope != nil && loaded.failure == nil && appState.canRunActions &&
+            InboxActions.available(appState, row: row, steps: steps)
+        return VStack(alignment: .leading, spacing: 0) {
+            Button { openTask(row.id) } label: {
+                HomeDecisionLabel(title: row.title, decision: decision, action: inline ? nil : action,
+                                  metadata: row.metadata(steps: steps, diff: diff, tile: tile, offline: appState.isOffline, pr: decision.pr),
+                                  tone: failed || failedTask ? .failed : .needs, ready: row.kind == .review,
+                                  figure: leadFigure?.key == key ? leadFigure?.image : nil,
+                                  paper: .clear,
+                                  raised: ToolrollTheme.raised)
+            }
+            .accessibilityIdentifier("work.task.\(row.id)")
+            .modifier(WorkRowPeekContextMenu(
+                appState: appState, row: row, steps: steps, liveTile: tile,
+                onOpen: { openTask(row.id) },
+                onWatchLive: { runId in watchTarget = LiveWatchTarget(taskId: row.id, run: runId, title: row.title) }
+            ))
+            if inline, let scope, let details = steps {
+                InboxActions(appState: appState, row: row, steps: details, scope: scope) { version, id in
+                    homeReceipt = (scope, row.id, row.title, version, id)
+                }
+                .disabled(!visible)
+                .id([scope, row.id, details.task.id, details.waitingTerms?.key ?? "", String(details.question?.id ?? 0)])
+                .padding([.horizontal, .bottom], 16)
+            }
+            if showFigure, let run {
+                ResultEvidenceSection(appState: appState, task: row.id, run: run, latestRun: run, onDemand: true).id(key)
+                    .padding([.horizontal, .bottom], 16)
+            }
         }
+        .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSheet))
         .task(id: visible ? deckKey([.task(row)]) : []) {
             guard visible, !appState.isOffline else { return }
             await appState.loadSteps(row.id, quiet: true)
@@ -974,18 +1049,13 @@ struct WorkInboxView: View {
                   let image = HomeFigure(data: data, caption: shot.caption) else { return }
             leadFigure = (key, image)
         }
-        .accessibilityIdentifier("work.task.\(row.id)")
-        .modifier(WorkRowPeekContextMenu(
-            appState: appState, row: row, steps: steps, liveTile: tile,
-            onOpen: { openTask(row.id) },
-            onWatchLive: { runId in watchTarget = LiveWatchTarget(taskId: row.id, run: runId, title: row.title) }
-        ))
     }
 
     private var activeChats: [DirectChatSummary] {
         guard !appState.isOffline, filter != .archived, filter != .done, appState.workProject == nil else { return [] }
+        let asking = Set(page.value?.otherNeeds.compactMap(\.turboThread) ?? [])
         return (appState.leadChat.directList ?? []).filter {
-            !$0.readOnly && (($0.live?.status == .working && filter != .needsYou) || ($0.live?.status == .stuck && filter != .running))
+            !asking.contains($0.id) && !$0.readOnly && (($0.live?.status == .working && filter != .needsYou) || ($0.live?.status == .stuck && filter != .running))
         }
     }
 
@@ -1396,6 +1466,9 @@ struct WorkRowCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 row.metadata(steps: steps, diff: diff, tile: liveTile, offline: offline)
                     .foregroundStyle(ToolrollTheme.muted)
+                if let overlap = liveTile?.fileOverlap ?? row.fileOverlap {
+                    Text(verbatim: overlap).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 if isArchived {
                     EmptyView()
                 } else if row.kind == .running && !paused && !offline && row.workStatus(steps: steps) == .live {
@@ -1803,7 +1876,7 @@ struct WorkRowPeekContextMenu: ViewModifier {
     }
 }
 
-/// Concise Layer-1 Peek preview card rendered on long-press (Signal design language, zero amber).
+/// Concise Layer-1 Peek preview card rendered on long-press.
 struct PeekSummaryPreviewCard: View {
     let row: WorkRow
     let steps: StepCards?
@@ -1812,7 +1885,7 @@ struct PeekSummaryPreviewCard: View {
     private var summary: PeekSummary {
         if let tile = liveTile { return tile.peekSummary }
         let buildCard = steps?.cards?.first(where: { $0.key == .build })
-        let agentParts: [String] = [buildCard?.agent?.provider, buildCard?.agent?.model]
+        let agentParts: [String] = [buildCard?.agent?.provider, buildCard?.agent?.modelChange ?? buildCard?.agent?.model]
             .compactMap { $0 }
             .filter { !$0.isEmpty }
         let agent = agentParts.joined(separator: " / ")
@@ -1844,6 +1917,9 @@ struct PeekSummaryPreviewCard: View {
                 .foregroundStyle(ToolrollTheme.ink)
                 .fixedSize(horizontal: false, vertical: true)
 
+            if let overlap = liveTile?.fileOverlap ?? row.fileOverlap {
+                Text(verbatim: overlap).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if let now = summary.now, !now.isEmpty {
                 Text(now)
                     .font(.subheadline)
@@ -1949,4 +2025,91 @@ private struct NavigationBarSubtitle: ViewModifier {
 extension NeedRow {
     // A later visit to the same flow is a new request.
     var listKey: String { "ask:" + id + ":" + (at ?? "") }
+}
+
+/// Only the visible task's current steps can supply a question or a plan to sign.
+private struct InboxActions: View {
+    let appState: CompanionAppState
+    let row: WorkRow
+    let steps: StepCards
+    let scope: String
+    let showNotice: (String?, UUID) -> Void
+    @State private var expanded = false
+    @State private var sending = false
+    @State private var previousNotice: UUID?
+
+    static func available(_ state: CompanionAppState, row: WorkRow, steps: StepCards?) -> Bool {
+        guard let steps, !steps.approvesRelease else { return false }
+        switch NextStep(row: row, steps: steps, diff: nil, supportsWorkV2: state.supportsWorkV2) {
+        case .answerQuestion:
+            guard row.need?.ask == .answer, let question = steps.question, !question.options.isEmpty else { return false }
+            return row.need?.question?.id == question.id || row.need?.action?.href == "/d/\(question.id)"
+        case .approvePlan:
+            guard row.need?.ask == .approve, let terms = steps.waitingTerms, !terms.key.isEmpty, !terms.rows.isEmpty else { return false }
+            return state.isDemoMode || state.passkeyStatus?.registered != false
+        default: return false
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if sending, let notice = appState.notice(for: row.id), notice.id != previousNotice, notice.kind == .confirmed {
+                Text(verbatim: notice.text).font(.callout)
+            } else if !expanded {
+                Button(steps.waitingTerms == nil ? "Answer" : "Review plan") { expanded = true }
+                    .buttonStyle(ThemeButtonStyle())
+            } else if let terms = steps.waitingTerms {
+                HomePlanTerms(version: terms.key, rows: planRows(terms),
+                              usual: terms.usual.map { .init(label: $0.label, words: $0.words) })
+                if let reason = steps.approveAlwaysAsks {
+                    Text(reason.caption).font(.footnote)
+                } else if let until = appState.approvalsUnlockedUntil(now: Date()) {
+                    UnlockedLine(until: until, appState: appState)
+                }
+                Button("Approve and build") {
+                    submit(version: "Version \(terms.key.prefix(12))") {
+                        await appState.approveAndBuild(taskId: row.id, terms: terms, note: nil)
+                    }
+                }
+                .buttonStyle(ThemeButtonStyle(busy: sending))
+            } else if let question = steps.question {
+                if row.need?.question?.text != question.text { Text(verbatim: question.text).font(.headline) }
+                HomeReply(question) { option, note in
+                    submit(version: nil) {
+                        await appState.answerDecision(taskId: row.id, decisionId: question.id, choice: option.id,
+                                                      label: option.label, note: note, confirm: !option.reversible)
+                    }
+                }
+            }
+        }
+        .disabled(sending || appState.actionInFlight)
+    }
+
+    private func planRows(_ terms: ApprovalTerms) -> [ApprovalTerm] {
+        let consent = terms.consentSurface(decision: terms.decision)
+        var rows = consent.warnings.map { ApprovalTerm(label: "", words: $0) }
+        if let revision = consent.revision { rows.append(.init(label: "Revision", words: revision)) }
+        for risk in terms.decision?.risk.notable ?? [] {
+            rows.append(.init(label: risk.label, words: risk.level.spokenWord.capitalized))
+        }
+        for row in terms.rows {
+            rows.append(.init(label: row.label, words: ([row.words] + row.lines).joined(separator: "\n")))
+        }
+        return rows
+    }
+
+    private func submit(version: String?, action: @escaping @MainActor () async -> Bool) {
+        guard !sending, !appState.actionInFlight else { return }
+        previousNotice = appState.notice(for: row.id)?.id
+        sending = true
+        Task {
+            defer { sending = false }
+            guard scope == appState.chatScope, appState.canRunActions, !appState.actionInFlight,
+                  appState.steps(row.id).value == steps, appState.steps(row.id).failure == nil else { return }
+            let sent = await action()
+            guard scope == appState.chatScope else { return }
+            if let notice = appState.notice(for: row.id), notice.id != previousNotice { showNotice(version, notice.id) }
+            if sent { expanded = false }
+        }
+    }
 }

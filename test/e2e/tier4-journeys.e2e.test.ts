@@ -52,7 +52,7 @@ describe("Tier 4 — Real-World Multi-Step Application Journeys (1–6)", () => 
     const welcomeHtml = await (await s.get("/welcome")).text();
     expect(welcomeHtml).toContain('id="standing-orders-workspace"');
     expect(welcomeHtml).not.toContain("<!--$!-->");
-    expect(welcomeHtml).not.toMatch(/#ab6400|#ffca16|#fff4d5|--so-warning/i);
+    expect(welcomeHtml).not.toMatch(/#ab6400|#ffca16|#fff4d5|--tr-warning/i);
 
     const add = await s.postForm("/tasks/add", { title: "Ship onboarding flow", repo: w.repo, "planning-policy": "choice", "plan-first": "1" });
     expect(add.status).toBe(303);

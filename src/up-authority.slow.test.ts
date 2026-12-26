@@ -6,12 +6,12 @@
  */
 
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, existsSync, statSync, readFileSync, writeFileSync, realpathSync, readdirSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, existsSync, statSync, writeFileSync, realpathSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { createServer } from "node:net";
 import { execFileSync, spawn } from "node:child_process";
-import { consoleSignInLink, easyStartInitLocalMode, runOperate, parseOperateArgs, upLinkRequest } from "./operate.js";
+import { consoleSignInLink, easyStartInitLocalMode, parseOperateArgs, upLinkRequest } from "./operate.js";
 import { enrollOwnerPassword, laptopPortOf, openStore, reportLifecycle } from "./store.js";
 import { backgroundShow } from "./laptop-background.js";
 import { hashPassword } from "./scope.js";
@@ -20,8 +20,14 @@ import { instanceRunDir, proveLiveConsole } from "./console-instance.js";
 import { packageVersion } from "./monitoring.js";
 import { shortTempDir } from "../test/short-temp.js";
 import { SOCKETS_TOO_DEEP } from "../test/inside-fence.js";
-import type { SignInOpener } from "./sign-in-page.js";
+import { repoSeed } from "../test/repo-seed.js";
+import { signInOpener } from "../test/up-harness.js";
 import { freePort, freePorts, listenedPort } from "../test/free-port.js";
+
+// A real installed runtime runs the compiled role children. Source-mode children would load tsx and
+// compile the console and worker on every start. Vitest's ensure-build checks the candidate's dist
+// before collection; keep the same installed-layout integration as up-split.slow.test.ts.
+const { runOperate } = await import(new URL("../dist/operate.js", import.meta.url).href) as typeof import("./operate.js");
 
 /** This test's own port, chosen at run time (test/free-port.ts); a test needing more asks freePorts for its own. */
 let PORT: number;
@@ -35,46 +41,10 @@ const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYST
 const git = (args: string[], cwd: string) =>
   execFileSync("git", args, { cwd, env: { ...gitEnv, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } });
 
-beforeEach(async () => {
-  PORT = await freePort();
-  base = mkdtempSync(join(tmpdir(), "so-up-"));
-  repo = join(base, "project");
-  db = join(base, "orders.db");
-  execFileSync("mkdir", ["-p", repo]);
-  git(["init", "-q"], repo);
-  writeFileSync(join(repo, "README.md"), "hello\n");
-  git(["add", "."], repo);
-  git(["commit", "-qm", "first"], repo);
-  lines = [];
-});
-afterEach(() => {
-  rmSync(base, { recursive: true, force: true });
-});
-
 const up = (extra: string[] = [], port = PORT, onOutput?: (line: string) => void) =>
   runOperate("up", ["--repo", repo, "--port", String(port), "--for", "1200", "--json", ...extra], line => { lines.push(line); onOutput?.(line); }, {
     databaseFile: db,
   });
-
-/**
- * The opener `up` hands its sign-in page to (eight k1), standing in for the platform's own: what it was started with is
- * kept, checked to carry nothing but the page's path, and the link that page carries is read from it, as a browser would.
- */
-function signInOpener(opened: string[], onLink: (link: string) => void = () => {}): SignInOpener {
-  return (command, args) => {
-    expect(command).toBe(process.platform === "darwin" ? "open" : "xdg-open");
-    expect(args).toHaveLength(1);
-    expect(args[0]).toMatch(/\/\.toolroll-run\/sign-in-[A-Za-z0-9]{6}\/open\.html$/);
-    expect(args.join(" ")).not.toMatch(/login|once|[A-Za-z0-9_-]{43}/);
-    expect(statSync(args[0]!).mode & 0o777).toBe(0o600);
-    expect(statSync(dirname(args[0]!)).mode & 0o777).toBe(0o700);
-    const link = /location\.replace\("([^"]+)"\)/.exec(readFileSync(args[0]!, "utf8"))![1]!;
-    opened.push(link);
-    onLink(link);
-    // A real program that exits at once, successfully: the opener's channel waits on its exit.
-    return spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
-  };
-}
 
 const envelope = (): Record<string, unknown> => JSON.parse(lines.join("\n")) as Record<string, unknown>;
 
@@ -97,13 +67,28 @@ describe("parser compatibility (finding 22)", () => {
     expect(parseOperateArgs(["--json=secret"])).toEqual({ error: "--json does not take a value" });
     expect(parseOperateArgs(["--unknown=secret"])).toEqual({ error: "unknown option --unknown — add --help to any queue command for the whole surface" });
   });
-
-
-
-
 });
 
 describe("start authority (easy-start C4): a laptop start, local mode's link, and the full road unchanged", () => {
+  const copyRepo = repoSeed(seed => {
+    git(["init", "-q"], seed);
+    writeFileSync(join(seed, "README.md"), "hello\n");
+    git(["add", "."], seed);
+    git(["-c", "maintenance.auto=false", "commit", "-qm", "first"], seed);
+  });
+
+  beforeEach(async () => {
+    PORT = await freePort();
+    base = mkdtempSync(join(tmpdir(), "so-up-"));
+    repo = join(base, "project");
+    db = join(base, "orders.db");
+    copyRepo(repo);
+    lines = [];
+  });
+  afterEach(() => {
+    rmSync(base, { recursive: true, force: true });
+  });
+
   /** One interactive `up`: the link it opens is spent at once (as the browser would), and the session it made is read. */
   async function interactive(extra: string[], port: number, seams: { home?: string } = {}): Promise<{ code: number; opened: string[]; sessions: { authority: string; localGeneration: number | null }[] }> {
     const opened: string[] = [];
@@ -379,8 +364,8 @@ describe("start authority (easy-start C4): a laptop start, local mode's link, an
     expect(await runOperate("status", ["--json"], () => {}, { databaseFile: file })).toBe(0);
     const home = join(base, "home");
     mkdirSync(home, { recursive: true });
-    // `serve` as a person runs it: its own process (it stops on a signal), from source.
-    const served = spawn(process.execPath, ["--import", "tsx", "src/bin.ts", "serve", "--db", file, "--port", String(p74), "--json"], {
+    // `serve` as a person runs it: its own installed CLI process (it stops on a signal).
+    const served = spawn(process.execPath, ["dist/bin.js", "serve", "--db", file, "--port", String(p74), "--json"], {
       cwd: process.cwd(), env: { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, ".config") }, stdio: ["ignore", "pipe", "pipe"],
     });
     let said = "";
@@ -491,7 +476,7 @@ describe("start authority (easy-start C4): a laptop start, local mode's link, an
     mkdirSync(home, { recursive: true });
     const children: ReturnType<typeof spawn>[] = [];
     const serveOn = async (host: string): Promise<void> => {
-      const child = spawn(process.execPath, ["--import", "tsx", "src/bin.ts", "serve", "--db", file, "--host", host, "--port", String(p85), "--json"], {
+      const child = spawn(process.execPath, ["dist/bin.js", "serve", "--db", file, "--host", host, "--port", String(p85), "--json"], {
         cwd: process.cwd(), env: { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, ".config") }, stdio: ["ignore", "pipe", "pipe"],
       });
       children.push(child);

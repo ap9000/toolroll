@@ -24,7 +24,7 @@ import { makesNoPlan, NO_READINESS, PLANNED_FIRST_REASON, projectRoute, routeFro
 import { sandboxTermsWords } from "./project-sandbox.js";
 import { qualityModeTitle, type QualityMode } from "./quality.js";
 import { termWords } from "./computer-use/term.js";
-import { approvalOf, chainTermsLines, describeApproval, liveChainFromJson, releaseAsksAgainWords, releaseCheckSentence, releaseTermsSentence, type ExecutionProfile, type Scope } from "./scope.js";
+import { approvalOf, chainTermsLines, checksOnlyRelease, describeApproval, liveChainFromJson, releaseAsksAgainWords, releaseCheckSentence, releaseTermsSentence, type ExecutionProfile, type Scope } from "./scope.js";
 import { writesWords } from "./writes-mode.js";
 import { quotaRoutingReasonForRoute } from "./model-routing.js";
 import type { RevisionLineage, Store } from "./store.js";
@@ -477,6 +477,15 @@ export function approvalSummaryOf(scope: Scope, context: SummaryContext = NO_CON
   if (profile !== null) {
     for (const setting of SETTINGS) {
       const presentFields = setting.fields.filter(key => key in profile).map(key => `profile.${key}` as BoundField);
+      if (setting.words === effortWords && route?.legs.some(leg => leg.effort !== undefined)) {
+        const parts = route.legs.flatMap(leg => {
+          const effort = leg.phase === "build" ? profile.effort : leg.phase === "repair" ? profile.repairEffort : leg.effort;
+          return effort === undefined ? [] : [`${leg.phase} ${effort}`];
+        });
+        if (profile.provider === "claude" && profile.alwaysThinking !== undefined) parts.push(`always thinking ${profile.alwaysThinking ? "on" : "off"}`);
+        decisions.push({ label: setting.label, words: parts.join(" · "), fields: [...presentFields, "route"] });
+        continue;
+      }
       if (setting.optional && presentFields.length === 0) continue;
       const row: SummaryRow = { label: setting.label, words: setting.words(profile), fields: presentFields };
       if (usualProfile !== null && valueOf(profile, setting.fields) !== valueOf(usualProfile, setting.fields)) differs.push({ ...row, words: `${row.words} (usually ${setting.words(usualProfile)})`, ...(setting.routine(profile) ? {} : { risky: true }) });
@@ -580,7 +589,7 @@ export function describeScope(scope: Scope, readiness: ReadinessLookup = NO_READ
   evidence: string | null = null, context: SummaryContext | null = null): string[] {
   const route = routeFromJson(scope.proposedRouteJson ?? null);
   // Readiness is volatile and never part of the yes: said beside the terms when an agent is reported unavailable.
-  const halted = route !== null && projectRoute(route, readiness).halted;
+  const halted = route !== null && !checksOnlyRelease(scope) && projectRoute(route, readiness).halted;
   return [
     ...summaryLines(approvalSummaryOf(scope, { ...(context ?? NO_CONTEXT), evidence })),
     ...(halted ? ["  Note         An agent here is reported unavailable: nothing runs until it is back or you change the agent."] : []),

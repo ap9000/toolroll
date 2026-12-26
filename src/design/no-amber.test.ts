@@ -31,7 +31,7 @@ const hits = (pattern: RegExp, allowed: Set<string>, skipTests: boolean): string
 
 test("only the token files and the terminal palette name the warning colour", () => {
   // The token itself, its Tailwind colour classes, and its light and dark values written out by hand.
-  const warning = /--so-warning|--color-warning|\b(?:text|bg|border|ring|outline|fill|stroke|decoration|from|to|via)-warning\b|#ab6400|#ffca16|#fff4d5/i;
+  const warning = /--tr-warning|--color-warning|\b(?:text|bg|border|ring|outline|fill|stroke|decoration|from|to|via)-warning\b|#ab6400|#ffca16|#fff4d5/i;
   expect(hits(warning, WARNING_TOKEN_HOMES, true)).toEqual([]);
 });
 
@@ -44,8 +44,8 @@ test("the Needs you status colour is token-driven and distinct from the other st
   expect(tokens.colors["status.needs"].apple).toBe("yellow");
   expect(tokens.colors["status.needs"].web.light).toMatch(/^#[0-9a-f]{6}$/i);
   expect(tokens.colors["status.needs"].web.dark).toMatch(/^#[0-9a-f]{6}$/i);
-  expect(tokens.webCompatibility.needs).toBe("var(--tr-text-primary)");
-  expect(tokens.webCompatibility["needs-soft"]).toBe("var(--so-neutral-soft)");
+  expect(tokens.webRoles.needs).toBe("var(--tr-text-primary)");
+  expect(tokens.webRoles["needs-soft"]).toBe("var(--tr-neutral-soft)");
   expect(tokens.colors.tint.web).not.toEqual(tokens.colors["status.needs"].web);
   expect(tokens.colors["status.working"].web).not.toEqual(tokens.colors["status.needs"].web);
   expect(tokens.colors["status.failed"].web).not.toEqual(tokens.colors["status.needs"].web);

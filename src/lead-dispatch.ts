@@ -66,6 +66,7 @@ export function createLeadDispatcher<Ended>(turn: LeadDispatchTurn<Ended>): Lead
   const { turn: turnId, view, clock, progress } = turn;
   const { store, who } = turn.context;
   const finished: LeadLiveTool[] = [];
+  const readPages: NonNullable<LeadToolContext["readPages"]> = new Map();
   const readDecisions = new Map<number, number>();
   const readResults = new Map<number, { step: number; snapshot: ReviewSnapshot }>();
   let reads = 0;
@@ -90,7 +91,7 @@ export function createLeadDispatcher<Ended>(turn: LeadDispatchTurn<Ended>): Lead
     progress({ kind: "tool", turn: turnId, step, id: progressId, label, words: { ...callWords(call.name, projectName), ...thing } });
     // A registered tool this request did not advertise is refused before it is read or run (the only production
     // caller of executeLeadTool): the model learns the road (find_tools, then the next step) and the reply goes on.
-    const toolContext = (): LeadToolContext => ({ ...turn.context, now: clock(), step, readDecisions, readResults });
+    const toolContext = (): LeadToolContext => ({ ...turn.context, now: clock(), step, readDecisions, readResults, readPages });
     // propose_start (docs/plans/one-step-chat.md C3), after the advertisement gate: its input is validated first (so
     // invalid input never reaches the classifier), then Toolroll prepares this call's own preview in this turn (up to
     // the classifier's budget), then the person's standing and the thread are re-proved after that wait, and only then
@@ -206,6 +207,10 @@ export function createLeadDispatcher<Ended>(turn: LeadDispatchTurn<Ended>): Lead
           }
         }
       }
+    }
+    if (call.name.startsWith("page_") && advertised.has(call.name)) {
+      const changed = await turn.recheck();
+      if (changed !== null) return { ended: changed };
     }
     const outcome = !advertised.has(call.name)
       ? { ok: false as const, message: `${call.name} isn't available in this step. Call find_tools with what you want to do; tools it finds can be called from your next step.` }

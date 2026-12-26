@@ -173,6 +173,7 @@ export const CONSOLE_FORMS = {
   kit: formContract("POST /kits/<kit>/<act>", ["repo", "password"]),
   subagents: formContract("POST /settings/lead/subagents/new, /settings/lead/subagents/<id>/<part>, /settings/lead/subagents/questions/<id>/answer", ["choice", "text", "repo", "template", "name", "soul", "op", "id", "schedule", "tool", "state", "note", "model", "dailyTurns", "manager", "password", "backupPresent", "codexBackupModel"], { prefixes: ["use.", "undo.", "field.", "over."] }),
   galleryUse: formContract("POST /flows/new/<template>", ["repo", "send-result", "name", "intent", "previewed", "password"], { dynamic: true }),
+  workflow: formContract("POST /engine/workflows", ["workflow", "digest", "nonce", "step"]),
   flows: formContract("POST /flows/new, /flows/example, /flows/import, /flows/<id>/<act>, /flows/<id>/cards/<card>/<act>, /flows/<id>/triggers/<trigger>/<act>", ["repo", "document", "url", "confirm", "previewed", "template", "name", "answers", "password", "secret", "sender", "project", "team", "trigger", "approve", "remove", "about", "body", "timeoutMinutes", "language", "file", "address", "key", "definition", "owner", "revision", "value", "title", "description", "stage", "decision", "note", "draft", "choice", "entry", "label", "watching", "days", "budget", "runs", "include", "schedules", "digest", "version"], { prefixes: ["param."] }),
   spendBudget: formContract("POST /spend/budget", ["password", "target", "action", "usd", "stop"]),
   openRouterKeyKeep: formContract("POST /settings/openrouter-key/keep", ["password", "keep"]),
@@ -183,6 +184,7 @@ export const CONSOLE_FORMS = {
   projectWrites: formContract("POST /settings/project/writes", ["repo", "writes", "password"]),
   projectCheckAccess: formContract("POST /settings/project/check-access", ["repo", "level", "confirm-open", "password"]),
   projectSandbox: formContract("POST /settings/project/sandbox", ["repo", "read-deny", "mach", "password"]),
+  projectTurbo: formContract("POST /settings/project/turbo", ["repo", "action", "version", "scope", "password"]),
   projectLeadPlans: formContract("POST /settings/project/lead-plans", ["repo", "action", "password"]),
   projectDelete: formContract("POST /settings/project/delete", ["repo", "name", "step", "password"]),
   policy: formContract("POST /settings/policy", ["password", "provider", "models", "tools", "ceiling"]),
@@ -211,9 +213,10 @@ export const CONSOLE_FORMS = {
   appearance: formContract("POST /settings/appearance", ["palette", "accent", "interface", "migrate", "quiet", "return", "scheme", "swipeDecide", "theme"]),
   models: formContract("POST /settings/models/check, /settings/models/watch, /settings/models/update", ["enabled", "tool"]),
   // The one Models editor (docs/plans/spend-dashboard.md slice 3): every role at a scope in one save, or a previewed
-  // preset or switch; the digest is what the page showed, and the change digest what the preview showed.
-  modelsChange: formContract("POST /settings/models/agent, /settings/models/apply", ["password", "scope", "digest", "change", "preset", "switch", "to", "reroute",
-    "plan", "plan-strong", "build-light", "build", "build-strong", "repair", "review", "review-strong"]),
+  // switch; the digest is what the page showed, and the change digest what the preview showed.
+  modelsChange: formContract("POST /settings/models/agent, /settings/models/apply", ["password", "scope", "digest", "change", "switch", "to", "reroute",
+    "plan", "plan-strong", "build-light", "build", "build-strong", "repair", "repair-strong", "review", "review-strong",
+    "plan-effort", "plan-strong-effort", "build-light-effort", "build-effort", "build-strong-effort", "repair-effort", "repair-strong-effort", "review-effort", "review-strong-effort"]),
   // Settings → Models → Suggested (results routing): the project, a suggestion's id or a rule's number, and the step-up
   // password for accepting, keeping and switching suggestions on.
   modelsRules: formContract("POST /settings/models/accept, /settings/models/keep, /settings/models/suggest-on, /settings/models/turn-off, /settings/models/not-now, /settings/models/suggest-off, /settings/models/try, /settings/models/stop",
@@ -349,7 +352,7 @@ export const CONSOLE_FORMS = {
   revise: formContract("POST /r/<run>/revise", ["return", "batch", "source", "approve"]),
   followUp: formContract("POST /r/<run>/checks|add-tests", ["return", "level"]),
   resolveIncident: formContract("POST /i/<id>/resolve", ["return"]),
-  taskArchive: formContract("POST /t/<task>/archive", ["reason", "return"]),
+  taskArchive: formContract("POST /t/<task>/archive", ["reason", "return", "version"]),
   taskRestore: formContract("POST /t/<task>/restore", ["return"]),
   taskMoveToRoadmap: formContract("POST /t/<task>/move-to-roadmap", ["itemId", "reason", "digest", "return"]),
   workMoveToRoadmapPreview: formContract("POST /work/move-to-roadmap/preview", ["taskIds", "itemId", "reason", "digest"]),
@@ -392,7 +395,9 @@ export const CONSOLE_FORMS = {
   taskPause: formContract("POST /t/<task>/pause", ["run", "request", "note", "mode", "return", "key"]),
   taskResume: formContract("POST /t/<task>/resume|resume-arm", ["run", "token", "nonce", "return"]),
   directChatStart: formContract("POST /engine/direct-chats", ["project", "prompt", "provider", "model", "effort", "request"]),
-  directChatSend: formContract("POST /engine/direct-chats/<id>/messages", ["prompt", "request", "queueIfRunning", "expectedPredecessor"]),
+  directChatStep: formContract("POST /engine/direct-chats/<id>/steps/<step>", ["decision", "digest"]),
+  directChatTurbo: formContract("POST /engine/direct-chats/<id>/turbo", ["action"]),
+  directChatSend: formContract("POST /engine/direct-chats/<id>/messages", ["prompt", "request", "queueIfRunning", "expectedPredecessor", "turn", "secretCard", "secretValue", "destination", "replace", "githubRepo"]),
   directChatModel: formContract("POST /engine/direct-chats/<id>/model", ["provider", "model", "effort"]),
   directChatDelete: formContract("POST /engine/direct-chats/<id>/delete", ["discard", "keepBranch"]),
   directChatAttach: formContract("POST /engine/direct-chats/<id>/attachments", ["filename", "mimeType", "dataBase64"]),

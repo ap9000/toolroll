@@ -18,7 +18,8 @@ export async function readRows(href: string, response: Response) {
     // The waiting tasks ride the list's own rows (`need`), the other asks the groups: the sheet lists both.
     const groups = workNeedGroups(read);
     return { rows: groups.flatMap(group => group.rows.map(row => ({ ...row, group: group.label,
-      href: row.action?.label === "Open result" ? row.action.href : row.href,
+      title: row.blocker ? `${row.blocker.count} tasks waiting` : row.title,
+      href: row.blocker ? href : row.action?.label === "Open result" ? row.action.href : row.href,
       word: row.task?.word ?? { word: ASK_WORD[group.key] ?? "Needs you", tone: "ask" as const } }))), more: groups.some(group => group.count > group.rows.length), order: read.list.order ?? "newest" };
   }
   const view = read;
@@ -56,7 +57,7 @@ export default function NeedsList({ needs, read, asked, onChange }: {
           <span className="so-ti-m"><KChip {...row.word} />{row.project && <span>{row.project}</span>}<span className="k-num">{row.age}</span></span>
         </a>)}
       </div>)}
-      {read.state === "ready" && read.more && <p className="so-sheet-line"><a className="k-link" href={needs.href}>See them all in Work</a></p>}
+      {read.state === "ready" && (read.more || read.rows.length > 1) && <p className="so-sheet-line"><a className="k-link" href={needs.href}>{read.more ? "See them all in Work" : "Review in Work"}</a></p>}
     </div>
   </>;
 }

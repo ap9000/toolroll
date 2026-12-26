@@ -10,23 +10,27 @@ import type { PairingQrPayload } from "../../src/companion/daemon.js";
 import { FrameType } from "../../src/companion/framing.js";
 import { generateEd25519KeyPair } from "../../src/companion/relay-auth.js";
 import { PairingPhone, PhoneSession, PhoneSocket, hostedUrlOf, type PairedPhone } from "../companion-phone.js";
+import { testPort } from "../free-port.js";
 
 export const REPO_ROOT = resolve(import.meta.dirname, "../..");
 export const BIN_PATH = join(REPO_ROOT, "dist", "bin.js");
 
-const BAD_PORTS = new Set([1719, 1720, 1723, 2049, 3659, 4045, 4180, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080]);
 const AGENT_VARS = ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "GEMINI_CLI", "CURSOR_AGENT", "OPENCODE", "GOOSE_TERMINAL", "AIDER_CHAT", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED", "CODEX_THREAD_ID", "CODEX_CI", "CODEX_MANAGED_BY_NPM", "CODEX_MANAGED_BY_BUN"];
 
+/** Handed out already in this process, and perhaps not listened on yet. */
+const handed = new Set<number>();
 export async function freePort(): Promise<number> {
   const listen = (s: Server, port: number, host: string) => new Promise<number | null>(res => {
     s.once("error", () => res(null));
     s.listen({ port, host, exclusive: true }, () => res((s.address() as { port: number }).port));
   });
   for (let i = 0; i < 64; i++) {
+    const tried = testPort();
+    if (handed.has(tried)) continue;
     const s4 = createServer();
-    const port = await listen(s4, 0, "127.0.0.1");
+    const port = await listen(s4, tried, "127.0.0.1");
     await new Promise<void>(r => (s4.listening ? s4.close(() => r()) : r()));
-    if (port !== null && !BAD_PORTS.has(port)) return port;
+    if (port !== null) { handed.add(port); return port; }
   }
   throw new Error("unable to find a free loopback port");
 }

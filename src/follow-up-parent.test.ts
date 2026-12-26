@@ -616,7 +616,7 @@ describe("a parent put away closes its unstarted follow-ups, waiting or not", ()
 });
 
 describe("a moved wait points the follow-up's goal at the replacement", () => {
-  const WORK_FINDING = { severity: "LOW" as const, file: "src/b.ts", line: 2, scenario: "The work queue drops a job." };
+  const WORK_FINDING = { severity: "MEDIUM" as const, file: "src/b.ts", line: 2, scenario: "The work queue drops a job." };
 
   test("a review follow-up's goal, title and build follow the replacement; its findings and other terms stay as they were", () => {
     const run = finishedBuild(seed("work"));
@@ -630,7 +630,7 @@ describe("a moved wait points the follow-up's goal at the replacement", () => {
     expect(moved.goal).toContain("work-2 (its latest build)");
     expect(moved.goal).not.toContain(`build #${run}`);
     expect(moved.goal.split("\n")[0]).not.toMatch(/(?<![\w-])work(?![\w-])/);
-    expect(moved.goal).toContain("- LOW src/b.ts:2 — The work queue drops a job.");
+    expect(moved.goal).toContain("- MEDIUM src/b.ts:2 — The work queue drops a job.");
     expect(moved.goal).toContain(`- MEDIUM src/a.ts:1 — ${MEDIUM.scenario}`);
     expect({ acceptance: moved.acceptance, outOfScope: moved.outOfScope, touches: moved.touches, budget: moved.budgetMicrousd })
       .toEqual({ acceptance: before.acceptance, outOfScope: before.outOfScope, touches: before.touches, budget: before.budgetMicrousd });

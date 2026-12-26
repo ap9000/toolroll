@@ -19,6 +19,9 @@ struct DemoWorkspaceTests {
         await store.loadSelectedTaskDetails(taskId: tile.taskId)
         #expect(store.stepCards?.liveRun == nil)
         #expect(overview.checklist?.items.contains { $0.status == "active" } == true)
+        await store.selectTask("t-auth-refresh")
+        await store.loadSelectedTaskDetails(taskId: tile.taskId)
+        #expect(store.stepCards?.task.id == "t-auth-refresh")
     }
 
     @Test("Demo ignores even late local results, including a folder that matches a sample project")

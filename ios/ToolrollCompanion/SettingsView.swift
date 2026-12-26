@@ -4,9 +4,10 @@ import UserNotifications
 import ToolrollSharedUI
 import struct ToolrollShared.FastApprovals
 
-private enum SettingsPage: String {
+enum SettingsPage: String {
     case general = "General", agents = "Agents & Models", lead = "Lead", projects = "Projects"
     case macs = "Macs & Pairing", approvals = "Approvals and safety", notifications = "Notifications"
+    case whatsNew = "What's new"
     case appearance = "Appearance", demo = "Demo", security = "Security & Details", about = "About"
 
     var tile: (symbol: String, tint: Color) {
@@ -21,6 +22,7 @@ private enum SettingsPage: String {
         case .appearance: (Vocabulary.Symbols.appearance, .pink)
         case .demo: (Vocabulary.Symbols.demo, .mint)
         case .security: (Vocabulary.Symbols.security, .cyan)
+        case .whatsNew: ("sparkles", .blue)
         case .about: (Vocabulary.Symbols.about, .brown)
         }
     }
@@ -50,6 +52,7 @@ struct SettingsView: View {
     @AppStorage("toolroll.fullResolution") private var fullResolution = false
     @Bindable var appState: CompanionAppState
     var terminalSetup = false
+    var initialPage: SettingsPage?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.toolrollAppearance) private var appearance
     @Environment(\.scenePhase) private var phase
@@ -70,7 +73,7 @@ struct SettingsView: View {
     private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—" }
     private var groups: [[SettingsPage]] {
         [[.general, .agents, .lead, .projects], [.macs, .approvals, .notifications], [.appearance],
-         appState.isDemoMode ? [.demo, .security] : [.security], [.about]]
+         appState.isDemoMode ? [.demo, .security] : [.security], appState.whatsNewAvailability != .unsupported ? [.whatsNew, .about] : [.about]]
     }
 
     private func value(_ page: SettingsPage) -> String? {
@@ -84,7 +87,7 @@ struct SettingsView: View {
         case .notifications: alerts
         case .appearance: appearance.model.value.palette.name
         case .about: version
-        case .demo, .security: nil
+        case .demo, .security, .whatsNew: nil
         }
     }
 
@@ -152,6 +155,10 @@ struct SettingsView: View {
             if terminalSetup {
                 destination(SettingsLink(.approvals, "Set up passkey", "enroll"))
                     .toolbar { Button("Done") { dismiss() } }
+            } else if let initialPage {
+                destination(SettingsLink(initialPage))
+                    .toolbar { closeButton }
+                    .onChange(of: appState.chatScope) { _, _ in dismiss() }
             } else { settingsHome }
         }
         .themedSheetBackground()
@@ -302,6 +309,8 @@ struct SettingsView: View {
 
     @ViewBuilder private func destination(_ link: SettingsLink) -> some View {
         switch link.page {
+        case .whatsNew:
+            PhoneWhatsNew(appState: appState)
         case .agents, .lead:
             AgentsModelsView(appState: appState, leadOnly: link.page == .lead, focus: link.anchor, modelQuery: link.modelQuery)
                 .id(appState.chatScope)
@@ -338,7 +347,7 @@ struct SettingsView: View {
                             if let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String {
                                 LabeledContent("Build", value: build)
                             }
-                        case .lead, .agents: EmptyView()
+                        case .lead, .agents, .whatsNew: EmptyView()
                         }
                     }
                     .themedRowSurface()

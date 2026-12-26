@@ -13,6 +13,186 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
         return app.descendants(matching: .any)["Message"].firstMatch
     }
 
+    func testBuildersAndProjects() {
+        for mode in ["light", "dark"] {
+            launch(["--demo", "--lead-tab", "--sample-builders", "--scheme", mode, "--lead-scroll-message", "56"])
+            let first = waitFor("Design Studio, 3 of 8 running")
+            if !first.isHittable { app.swipeDown() }
+            XCTAssertTrue(first.isHittable)
+            XCTAssertTrue(waitFor("Office Mini, 0 of 4 running").isHittable)
+            waitFor("3 running")
+            waitFor("1 failed · 4 queued")
+            waitFor("2 running, 1 queued")
+            XCTAssertFalse(element(containing: "Automatic approvals").exists)
+            XCTAssertFalse(app.staticTexts["Builders"].exists)
+            XCTAssertFalse(app.staticTexts["Projects"].exists)
+            XCTAssertFalse(element(containing: "Customer support and order history").exists)
+            XCTAssertFalse(button("Open on Mac").exists)
+            XCTAssertFalse(button("More: Builders").exists)
+            shot("lead-builders-\(mode)")
+            let expand = button("5 more")
+            if !expand.isHittable { expand.scrollIntoViewIfNeeded(in: app) }
+            XCTAssertGreaterThanOrEqual(expand.frame.height, 44)
+            expand.tap()
+            let last = waitFor("Customer support and order history")
+            last.scrollIntoViewIfNeeded(in: app)
+            XCTAssertTrue(last.isHittable)
+            expand.scrollIntoViewIfNeeded(in: app)
+            expand.tap()
+            waitGone("Customer support and order history")
+
+            launch(["--demo", "--lead-tab", "--sample-quiet", "--scheme", mode, "--lead-scroll-message", "56"])
+            waitFor("0 running")
+            waitFor("16 queued")
+            waitFor("Mac Studio, 0 of 8 running")
+            XCTAssertFalse(element(containing: "0 failed").exists)
+            shot("lead-quiet-\(mode)")
+            let more = button("8 more")
+            XCTAssertGreaterThanOrEqual(more.frame.height, 44)
+            more.tap()
+            waitFor("Inventory")
+        }
+    }
+
+    func testKeyboardKeepsLastRowVisible() {
+        for direct in [false, true] {
+            launch(["--demo", "--sample-chat-keyboard"] + (direct ? [] : ["--lead-tab"]))
+            if direct {
+                let threads = app.tabBars.buttons["Threads"].firstMatch
+                XCTAssertTrue(threads.waitForExistence(timeout: 20))
+                threads.tap()
+                waitFor("Check the discount helper").tap()
+                XCTAssertTrue(app.buttons["Open in Canvas"].firstMatch.waitForExistence(timeout: 10))
+            } else {
+                waitFor("Tidy the footer links")
+            }
+            let field = messageField()
+            let samples = app.descendants(matching: .any)["chat.keyboardSamples"].firstMatch
+            let jump = app.buttons["chat.jumpToLatest"].firstMatch
+            XCTAssertTrue(samples.waitForExistence(timeout: 10))
+            XCTAssertFalse(jump.exists)
+            field.tap()
+            let sampled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value != 'Ready'"), object: samples)
+            XCTAssertEqual(XCTWaiter().wait(for: [sampled], timeout: 10), .completed)
+            XCTAssertTrue((samples.value as? String)?.hasPrefix("Passed ") == true, "Opening samples: \(samples.value ?? "missing")")
+            XCTAssertFalse(jump.exists)
+            shot(direct ? "direct-keyboard" : "lead-keyboard")
+            app.terminate()
+        }
+    }
+
+    func testRetryPageThumbnail() {
+        launch(["--demo", "--demo-page-thumbnail-failure"])
+        let pages = app.buttons["Pages"].firstMatch
+        XCTAssertTrue(pages.waitForExistence(timeout: 20))
+        pages.tap()
+        waitFor("How should we round discounts?").tap()
+        let screens = waitFor("Screens")
+        screens.scrollIntoViewIfNeeded(in: app)
+        screens.tap()
+        let retry = waitFor("Try again")
+        retry.scrollIntoViewIfNeeded(in: app)
+        shot("synthetic-page-thumbnail-failure")
+        retry.tap()
+        waitGone("Try again")
+        waitGone("Loading image")
+        let picture = waitFor("/work")
+        picture.scrollIntoViewIfNeeded(in: app)
+        XCTAssertFalse(element(containing: "Image unavailable").exists)
+        shot("synthetic-page-thumbnail-recovered")
+        picture.tap()
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS '/work'")).firstMatch.waitForExistence(timeout: 10))
+    }
+
+    func testPagesFromHomeAndLead() {
+        for mode in ["light", "dark"] {
+            launch(["--demo", "--scheme", mode, "--demo-page-save-failure"])
+            let pages = app.buttons["Pages"].firstMatch
+            XCTAssertTrue(pages.waitForExistence(timeout: 20))
+            pages.tap()
+            waitFor("How should we round discounts?")
+            let search = app.searchFields.firstMatch
+            search.tap()
+            search.typeText("payments-api")
+            waitFor("Payment retries")
+            XCTAssertFalse(element(containing: "round discounts").exists)
+            search.buttons.firstMatch.tap()
+            search.typeText("shipping")
+            XCTAssertFalse(element(containing: "round discounts").exists)
+            XCTAssertFalse(element(containing: "Payment retries").exists)
+            shot("pages-empty-\(mode)")
+            search.buttons.firstMatch.tap()
+            waitFor("How should we round discounts?")
+            app.buttons["Close"].firstMatch.tap()
+            app.buttons["New page"].firstMatch.tap()
+            let ask = app.buttons["Ask the Lead to draft it"].firstMatch
+            XCTAssertTrue(ask.waitForExistence(timeout: 10))
+            ask.tap()
+            let field = messageField()
+            XCTAssertTrue(field.waitForExistence(timeout: 10))
+            XCTAssertTrue(app.tabBars.buttons["Lead"].isSelected)
+            waitFor("Shop")
+            XCTAssertTrue((field.value as? String)?.contains("Draft a page about") == true)
+            field.tap()
+            field.typeText("refunds")
+            pages.tap()
+            let newPage = app.buttons["New page"].firstMatch
+            XCTAssertTrue(newPage.waitForExistence(timeout: 10))
+            newPage.tap()
+            shot("page-types-\(mode)")
+            app.buttons["Note"].firstMatch.tap()
+            let title = app.descendants(matching: .any)["Title"].firstMatch
+            XCTAssertTrue(title.waitForExistence(timeout: 10))
+            title.tap()
+            let name = "Refunds for orders paid with store credit and a second payment method"
+            title.typeText(name + "\n")
+            let body = app.textViews["Markdown"].firstMatch
+            XCTAssertTrue(body.waitForExistence(timeout: 10))
+            XCTAssertTrue((body.value as? String)?.contains("## Next steps") == true)
+            let bold = app.buttons["Bold"].firstMatch
+            XCTAssertTrue(bold.waitForExistence(timeout: 10))
+            body.typeText("Refund credit first.")
+            let original = body.value as? String
+            bold.tap()
+            XCTAssertTrue((body.value as? String)?.contains("**Refund credit first.**") == true)
+            bold.tap()
+            XCTAssertEqual(body.value as? String, original)
+            body.typeText(" Then refund the card.")
+            shot("page-writing-\(mode)")
+            app.buttons["Hide keyboard"].firstMatch.tap()
+            let save = app.navigationBars.buttons["Save"].firstMatch
+            save.tap()
+            waitFor("Copy your text")
+            XCTAssertTrue((body.value as? String)?.contains("Refund credit first. Then refund the card.") == true)
+            save.tap()
+            let box = app.buttons["Follow up"].firstMatch
+            XCTAssertTrue(box.waitForExistence(timeout: 10))
+            let edit = app.navigationBars.buttons["Edit"].firstMatch
+            box.tap()
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: edit)
+            XCTAssertEqual(XCTWaiter().wait(for: [ready], timeout: 10), .completed)
+            edit.tap()
+            XCTAssertTrue(body.waitForExistence(timeout: 10))
+            XCTAssertTrue((body.value as? String)?.contains("- [x] Follow up") == true)
+            XCTAssertTrue(bold.waitForExistence(timeout: 10))
+            body.typeText("Keep the receipt.\n\n")
+            save.tap()
+            waitFor("Keep the receipt.")
+            let checked = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == 'Checked'"), object: box)
+            XCTAssertEqual(XCTWaiter().wait(for: [checked], timeout: 10), .completed)
+            app.navigationBars.buttons["Done"].firstMatch.tap()
+            waitFor(name).tap()
+            XCTAssertTrue(box.waitForExistence(timeout: 10))
+            XCTAssertEqual(box.value as? String, "Checked")
+            waitFor("Keep the receipt.")
+            shot("page-saved-\(mode)")
+            app.navigationBars.buttons["Done"].firstMatch.tap()
+            app.navigationBars.buttons["Done"].firstMatch.tap()
+            XCTAssertTrue((field.value as? String)?.contains("refunds") == true)
+            app.terminate()
+        }
+    }
+
     private func sendInComposer(_ text: String, buttonLabel: String? = nil) {
         let field = messageField()
         XCTAssertTrue(field.waitForExistence(timeout: 15), "Lead composer field missing")

@@ -260,6 +260,7 @@ export class CompanionStreamGuard {
   private highestClientStreamId = 0;
   private readonly openUnaryStreams = new Set<number>();
   private readonly openWatchStreams = new Set<number>();
+  private readonly closeSignals = new Map<number, AbortController>();
   private readonly assemblies = new Map<number, PendingRequestAssembly>();
   /** Bytes a unary response holds until it has all gone out (charged like request bytes). */
   private readonly responseBytes = new Map<number, number>();
@@ -273,6 +274,14 @@ export class CompanionStreamGuard {
   /** Whether a client stream is still open (not cancelled, ended or refused). */
   isOpen(streamId: number): boolean {
     return this.openUnaryStreams.has(streamId) || this.openWatchStreams.has(streamId);
+  }
+
+  /** Only reads that can stop early need a controller. */
+  closeSignal(streamId: number): AbortSignal {
+    if (!this.isOpen(streamId)) return AbortSignal.abort();
+    const controller = this.closeSignals.get(streamId) ?? new AbortController();
+    this.closeSignals.set(streamId, controller);
+    return controller.signal;
   }
 
   get openStreamCount(): number {
@@ -379,6 +388,8 @@ export class CompanionStreamGuard {
     }
     this.openUnaryStreams.delete(streamId);
     this.openWatchStreams.delete(streamId);
+    this.closeSignals.get(streamId)?.abort();
+    this.closeSignals.delete(streamId);
   }
 
   releaseAll(): void {
@@ -390,6 +401,8 @@ export class CompanionStreamGuard {
     this.responseBytes.clear();
     this.openUnaryStreams.clear();
     this.openWatchStreams.clear();
+    for (const controller of this.closeSignals.values()) controller.abort();
+    this.closeSignals.clear();
   }
 
   /** Process an inbound `REQ`, `REQ_CHUNK`, or `END` frame for request assembly. */

@@ -9,11 +9,12 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openStore, readSchemaVersion, SCHEMA_VERSION, type Store } from "./store.js";
+import { recordRunModelReported, openStore, readSchemaVersion, SCHEMA_VERSION, type Store } from "./store.js";
 import { BASELINE_SHAPE_SHA256, schemaShape } from "./store-baseline.js";
 import { v206Schema, V206_SHAPE_SHA256 } from "../test/schema-history.js";
 import { DatabaseSync } from "node:sqlite";
 import { runOperate } from "./operate.js";
+import { stepCardsOf } from "./engine-reads.js";
 import { resolvePhaseAgent, reviewAgentName, routeOfTask } from "./agentconfig.js";
 import { legOf, routeDigestOf } from "./phase-routing.js";
 import { eligibleModelChangeTasks } from "./route-change.js";
@@ -22,7 +23,7 @@ import { storeEvidence } from "./evidence.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
 import { createDecisionServer } from "./serve.js";
 import { register } from "./runner.js";
-import { addApprover, approve, propose } from "./scope.js";
+import { addApprover, approve, profileDigestOf, propose } from "./scope.js";
 import { approvalSummaryFor } from "./approval-summary.js";
 import { chainCustodyProblem, chainSealProblem, setFallbackChain, setPaidGrant } from "./fallback.js";
 import { authWaitOf, pauseForAuth, signInGate } from "./provider-auth.js";
@@ -150,6 +151,55 @@ describe("per-task --builder and --reviewer", () => {
     store.setPhaseConfig("installation", "build", "codex", "gpt-5.4", "alex", NOW);
     const eligible = eligibleModelChangeTasks(store, "installation", NOW, { changedSlots: [{ phase: "build", tier: "routine" }] });
     expect(eligible.find(one => one.taskId === "t-1")).toBeUndefined();
+  });
+
+  test("task show compares only the run's own request and provider report", async () => {
+    store.setPhaseConfig(repo, "build", "claude", "sonnet", "operator", NOW, "high");
+    const id = "t-model";
+    const added = await cli(["task", "add", "Check totals", "--id", id, "--repo", repo, "--goal", "Check totals", "--json"]);
+    expect(added.code, added.out).toBe(0);
+    const scope = store.getScope(id)!;
+    const reviewer = store.listApprovers()[0]!;
+    expect(approve(store, id, reviewer.name, NOW, scope.digest, approverToken).ok).toBe(true);
+    const taskRef = store.lookupRef(id)!.id;
+    const auth = store.routeAuthorityFor(taskRef, "builder");
+    if (!auth?.ok) throw Error("missing builder");
+    register(store, { name: "builder-1", host: "test", now: NOW });
+    const run = store.startRun({ taskRef, leaseId: "model", runner: "builder-1", branch: "toolroll/t-model", worktree: repo, route: auth.stamp, now: NOW });
+    store.finishRun(run, { outcome: "built", now: NOW });
+    const change = async () => {
+      const result = await cli(["task", "show", id, "--json"]);
+      expect(result.code, result.out).toBe(0);
+      return (result.json()["runs"] as { modelChange?: { line: string } }[])[0]!.modelChange;
+    };
+    expect(await change()).toBeUndefined();
+    recordRunModelReported(store, run, "sonnet", false);
+    expect(await change()).toBeUndefined();
+    const usage = (data: unknown) => store.handle.prepare("UPDATE run SET usage_json = ? WHERE id = ?").run(JSON.stringify(data), run);
+    usage({ effort: "low" });
+    expect(await change()).toMatchObject({ requestedEffort: "high", reportedEffort: "low" });
+    usage({ effort: "low", reasoning_effort: "high" });
+    expect(await change()).toBeUndefined();
+    usage({ reasoning_tokens: 400 });
+    store.setPhaseConfig(repo, "build", "claude", "opus", "operator", NOW, "low");
+    // The full name of the model asked for is no difference.
+    recordRunModelReported(store, run, "claude-sonnet-4-6", false);
+    expect(await change()).toBeUndefined();
+    recordRunModelReported(store, run, "claude-haiku-5-5", false);
+    const model = await change();
+    expect(model).toMatchObject({ requestedModel: "sonnet", requestedEffort: "high", reportedModel: "claude-haiku-5-5", reason: "recommended" });
+    expect(model).not.toHaveProperty("reportedEffort");
+    const steps = stepCardsOf({ store, family: store.taskFamilyOf(id, null, true)!, now: NOW, evidenceRoot,
+      access: { principal: "operator", repos: null, includeUnplaced: true } });
+    expect(steps.cards?.find(card => card.key === "build")?.agent?.modelChange).toBe(model!.line);
+    store.handle.prepare("UPDATE run_route SET route_digest = 'old' WHERE run = ?").run(run);
+    expect(await change()).not.toHaveProperty("requestedEffort");
+    store.stampRun(run, { profileDigest: profileDigestOf(store.getScope(id)!.approvedProfile!) });
+    expect(await change()).toMatchObject({ requestedEffort: "high" });
+    store.handle.prepare("UPDATE run_route SET route_digest = ?, chosen = 'fallback', model = 'opus' WHERE run = ?").run(auth.stamp.routeDigest, run);
+    store.handle.prepare("UPDATE run SET model = 'opus' WHERE id = ?").run(run);
+    recordRunModelReported(store, run, "opus", false);
+    expect(await change()).toMatchObject({ requestedModel: "sonnet", reportedModel: "opus", reason: "approved fallback" });
   });
 
   test("repair follows the project's normal repair choice rather than forcing routine tier or hiding cross-provider mismatch", async () => {

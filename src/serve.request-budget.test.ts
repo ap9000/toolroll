@@ -3,6 +3,7 @@
  * token shared by both routes, 429 with Retry-After, a wrong token still a failed sign-in, the budget surviving a
  * restart, and the instance operator's override in Settings → Sessions & tokens.
  */
+import { once } from "node:events";
 import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -81,6 +82,7 @@ test("one budget per token across /api/cli and /mcp: a burst gets 429 with Retry
   expect(await viaMcp.json()).toMatchObject({ jsonrpc: "2.0", error: { message: "Request limit reached (act requests per minute). Try again in 45 seconds.", data: { limit: "act-per-minute", retryAfter: 45 } } });
   expect(ran).toHaveLength(2);
   // Ledgered once for the window, with the token's name and no secret.
+  await store.requestWriter!.drain();
   expect(limitRows()).toEqual([expect.objectContaining({ actor: "alex", source: "api", outcome: "refused", detail: "token agent: act-per-minute" })]);
 
   now = T0 + 60_000;
@@ -111,6 +113,24 @@ test("a wrong token is a failed sign-in, not a charge: twenty pause the address 
   expect((await mcp(agent.token)).status).toBe(401);
   expect(ran).toEqual([]);
   expect(store.handle.prepare("SELECT COUNT(*) AS n FROM request_budget_usage").get()?.["n"]).toBe(0);
+});
+
+test.each([true, false])("close detaches the writer after a failed usage save (callback %s)", async callback => {
+  const writer = store.requestWriter!;
+  expect((await cli(token("act", "laptop").token)).status).toBe(200);
+  await writer.drain();
+  writer.stop();
+  store.handle.exec("CREATE TRIGGER fail_usage BEFORE INSERT ON request_budget_usage BEGIN SELECT RAISE(ROLLBACK, 'usage failed'); END");
+  if (callback) {
+    const problem = await new Promise<Error | undefined>(resolve => server.close(resolve));
+    expect(problem?.message).toContain("usage failed");
+  } else {
+    const closed = once(server, "close");
+    server.close();
+    await closed;
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+  expect(store.requestWriter).toBeNull();
 });
 
 test("a restart doesn't reset the budget of a client hammering the server", async () => {

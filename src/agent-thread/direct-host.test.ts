@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { HANDOFF_HOLD } from "../checkout-hold.js";
-import { unlinkSync, appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { unlinkSync, appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { fakePid } from "../../test/fake-pid.js";
@@ -14,6 +14,7 @@ import { FakeCustody, GIT_TEST_ENV as GIT_ENV, cleanTempDirs, makeGitRepo, mkTem
 import * as arts from "./artifacts.js";
 import type { CustodyIO, ProcRow } from "./custody.js";
 import { DirectChatHost, buildProviderCommand, buildSanitizedChildEnv, buildTurnPrompt, cutShortBy, directChatPostureOf, importLegacyDirectChatJson, parseDirectChatLine, writeDirectChatLogFixture } from "./direct-host.js";
+import { failedTurnPatches, saveTurnDiff } from "./turn-patch.js";
 import * as gw from "./git-workspace.js";
 import { baseStillAncestor, cancelDirectChatShip, directChatArmedPass, executeDirectChatShip, listDirectChatShips, previewDirectChatShip } from "./ship.js";
 
@@ -149,6 +150,43 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
       expect(delBlocked.ok).toBe(false); if (!delBlocked.ok) expect(delBlocked).toMatchObject({ status: 409, code: "unmerged_changes" });
       expect(host.deleteThread({ owner: "alex", threadId: s.thread.id, keepClone: true }).ok).toBe(true);
       expect(existsSync(s.thread.clonePath)).toBe(true); expect(host.getThread("alex", s.thread.id)).toBeNull();
+    } finally { host.close(); store.close(); }
+  });
+
+  test.each(["failed", "refused", "missing", "clean", "skip-worktree"])("deleting a chat checks its copy before removal (%s)", async state => {
+    const root = tempDir(), repo = makeGitRepo(root), store = openStore(join(root, "state.db")), custody = new FakeCustody();
+    const host = makeHost(store, join(root, "state"), custody, () => {
+      const pid = fakePid(120);
+      custody.add(pid, pid, "started");
+      return { pid, pgid: pid, startIdentity: "started" };
+    });
+    try {
+      const owner = "owner";
+      const made = await host.createThread({ owner, localGeneration: 1, accountGeneration: 1, requestId: "1".repeat(32), repo, provider: "claude", prompt: "Check the README" });
+      if (!made.ok) throw new Error(made.error);
+      const { id: threadId, clonePath, gitDir } = made.thread;
+      const request = { owner, threadId };
+      expect(host.stopThread(owner, threadId)).toMatchObject({ ok: true, stopping: false });
+      if (state === "missing") rmSync(clonePath, { recursive: true });
+      if (state === "missing" || state === "clean") {
+        expect(host.deleteThread(request)).toEqual({ ok: true, removedClone: state === "clean" });
+        expect(host.getThread(owner, threadId)).toBeNull();
+      } else {
+        const hidden = state === "skip-worktree";
+        const draft = join(clonePath, hidden ? "README.md" : "notes.txt");
+        if (hidden) gitOut(clonePath, "update-index", "--skip-worktree", "README.md");
+        writeFileSync(draft, "unsaved notes");
+        if (state === "failed") writeFileSync(join(gitDir!, "index"), "incomplete");
+        else if (hidden) expect(gitOut(clonePath, "status", "--porcelain")).toBe("");
+        else unlinkSync(join(clonePath, ".git"));
+        expect(gw.assertTrustedCloneGit(host.bindingOf(made.thread)!).ok).toBe(state !== "refused");
+        expect(host.deleteThread(request)).toMatchObject({ ok: false, status: 409, code: "unmerged_changes", error: expect.stringMatching(/couldn't check/i) });
+        expect(host.getThread(owner, threadId)).not.toBeNull();
+        expect(readFileSync(draft, "utf8")).toBe("unsaved notes");
+        expect(existsSync(gitDir!)).toBe(true);
+        expect(host.deleteThread({ ...request, discardChanges: true })).toEqual({ ok: true, removedClone: true });
+      }
+      expect(existsSync(clonePath)).toBe(false);
     } finally { host.close(); store.close(); }
   });
 
@@ -318,7 +356,63 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
       expect(host2.getThread("alex", c1.thread.id)?.diff.changedFiles.sort()).toEqual(["first.txt", "second.txt"]);
       const d2 = host2.readTurnDiff("alex", c1.thread.id, c2.turn.id)!;
       expect(d2.changedFiles).toEqual(["second.txt"]); expect(d2.diffText).toContain("hello from turn 2"); expect(d2.diffText).not.toContain("hello from turn 1");
+      const { owner, id: threadId, clonePath } = c1.thread;
+      const fail = async (requestId: string, edit: boolean) => {
+        const sent = await host2.sendMessage({ owner, threadId, requestId, prompt: "Check rounding" });
+        if (!sent.ok) throw new Error(sent.error);
+        if (edit) {
+          const fence = "-".repeat(5);
+          writeFileSync(join(clonePath, "example.pem"), ["hidden prefix", fence + "BEGIN PRIVATE KEY" + fence, "hidden body", fence + "END PRIVATE KEY" + fence].join("\n"));
+          writeFileSync(join(clonePath, "rounding.txt"), [
+            "Round once",
+            "x".repeat(39800) + " ghp_" + "Ab12".repeat(9), "after cut",
+          ].join("\n"));
+          writeFileSync(join(clonePath, "example.ppk"), "PuTTY-User-Key-File-2: ssh-rsa\nPrivate-Lines: 1\nhidden body\n");
+        }
+        writeDirectChatLogFixture(sent.turn.logPath, [JSON.stringify({ type: "result", is_error: true, result: "Connection lost" })]);
+        custody.kill(sent.turn.pid!);
+        host2.reconcileRunningTurns();
+      };
+      await fail("33".repeat(16), true);
+      await fail("44".repeat(16), false);
+      const turns = host2.getThread(owner, threadId)!.turns;
+      expect(turns[2]).toMatchObject({ status: "failed", errorText: "Connection lost", failedPatch: expect.stringContaining("+Round once") });
+      const patch = turns[2]!.failedPatch!;
+      expect(patch).toContain("diff truncated");
+      expect(patch).not.toMatch(/first.txt|second.txt|hidden prefix|hidden body|Ab12|after cut/);
+      expect(Buffer.byteLength(patch)).toBeLessThanOrEqual(40000);
+      expect(turns[1]).not.toHaveProperty("failedPatch");
+      expect(turns[3]).toMatchObject({ status: "failed" });
+      expect(turns[3]).not.toHaveProperty("failedPatch");
+      // Older snapshots lost the diff sign along with the key marker.
+      const quoted = "Ab3deFg9".repeat(8);
+      const cached = JSON.stringify({ dirty: true, changedFiles: ["example", "note"], diffText: [
+        "diff --git a/example b/example", "@@ -1 +1 @@", "+shortTail==", "[a line was hidden]",
+        "diff --git a/note b/note", "@@ -1 +1 @@", `+"${quoted}\\n",`, "+Round once", "",
+      ].join("\n") });
+      store.handle.prepare("UPDATE direct_chat_thread SET diff_cache_json=? WHERE id=?").run(cached, threadId);
+      const id = turns[2]!.id;
+      writeFileSync(join(root, "state2", "direct-chat", "turns", threadId, id + ".diff.json"), cached);
+      const reopened = host2.getThread(owner, threadId)!;
+      for (const text of [reopened.diff.diffText, host2.readTurnDiff(owner, threadId, id)!.diffText, reopened.turns[2]!.failedPatch]) {
+        expect(text).toContain("+Round once");
+        expect(text).not.toMatch(/shortTail|example|Ab3deFg9/);
+      }
     } finally { host2.close(); store.close(); }
+  });
+
+  test("a large file list keeps both the failed patch and the full turn inventory", () => {
+    const id = "b".repeat(32), path = join(tempDir(), id + ".diff.json");
+    const changedFiles = Array.from({ length: 4000 }, (_, i) => "reports/" + "x".repeat(64) + i);
+    const diffText = "diff --git a/note b/note\n@@ -1 +1 @@\n-old\n+Round once\n";
+    saveTurnDiff(path, { dirty: true, diffText, changedFiles }, true);
+    expect(JSON.parse(readFileSync(path, "utf8")).changedFiles).toEqual(changedFiles);
+    expect(failedTurnPatches([id], () => path).get(id)).toBe(diffText);
+    const copy = path + ".patch";
+    writeFileSync(path + ".other", readFileSync(copy));
+    unlinkSync(copy);
+    symlinkSync(path + ".other", copy);
+    expect(failedTurnPatches([id], () => path).has(id)).toBe(false);
   });
 
   test("safe APFS node_modules cloning, scan limits, dirty patch, and artifacts", async () => {

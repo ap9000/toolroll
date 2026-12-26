@@ -4,7 +4,7 @@
  * boundary or its age, one job for concurrent requests and never more than two per key however fast the revision moves.
  * The read itself is a stand-in here; fast-reads-snapshots.slow.test.ts serves real pages through a real worker.
  */
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { LAGGED_MS, MAX_KEYS, SNAPSHOT_MAX_AGE_MS, snapshotKey, WorkSnapshots, type SnapshotJob, type WorkSnapshot } from "./work-snapshots.js";
 
 const T0 = Date.parse("2026-11-02T15:00:00.000Z");
@@ -133,6 +133,27 @@ test("a job that finished after the revision moved on by more than one is not pi
   expect(pending.map(one => one.revision)).toEqual([1, 5]);
   answer(pending[1]!);
   expect(tag(await waiting)).toBe("alex:5");
+});
+
+test("a read receipt never starts a speculative Work job or advances a saved answer", async () => {
+  vi.useFakeTimers();
+  try {
+    const jobs: string[] = [];
+    const snapshots = new WorkSnapshots({ current: () => `v1:${revision}`, expiresAt: () => boundary }, () => new Date(clock),
+      async one => {
+        jobs.push(`v1:${revision}`);
+        return { revision: `v1:${revision}`, expiresAt: boundary, now: one.now, placement: "p0", keys: [], counts: [], summary: [], pages: [] };
+      }, { onlyReceipts: (from, to) => from === 1 && to === 4 });
+    opened.push(snapshots);
+    await snapshots.take(job());
+    revision = 4;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(jobs).toEqual(["v1:1"]);
+    expect((await snapshots.take(job(), true))?.revision).toBe("v1:4");
+    revision++;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(jobs).toEqual(["v1:1", "v1:4", "v1:5"]);
+  } finally { vi.useRealTimers(); }
 });
 
 test("a key asked for recently is read again on a worker when the revision moves, once per revision", async () => {

@@ -53,6 +53,7 @@ export type SettingsFieldSpec =
     }
   | {
       kind: "textarea";
+      suggestions?: readonly string[];
       id?: string;
       name: string;
       label: string;

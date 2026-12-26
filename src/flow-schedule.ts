@@ -73,9 +73,10 @@ function scheduleText(schedule: Schedule): string {
 export function describeSchedule(schedule: Schedule): string {
   if (schedule.kind !== "every") return `${schedule.kind === "daily" ? "daily" : schedule.kind === "weekdays" ? "weekdays" : `every ${WEEKDAYS[schedule.day]}`} at ${schedule.hhmm} ${schedule.timezone ?? "UTC"}`;
   const { minutes } = schedule;
-  if (minutes % (24 * 60) === 0) return `every ${minutes / (24 * 60)} day(s)`;
-  if (minutes % 60 === 0) return `every ${minutes / 60} hour(s)`;
-  return `every ${minutes} minutes`;
+  const interval = (count: number, unit: string) => count === 1 ? "every " + unit : `every ${count} ${unit}s`;
+  if (minutes % 1440 === 0) return interval(minutes / 1440, "day");
+  if (minutes % 60 === 0) return interval(minutes / 60, "hour");
+  return interval(minutes, "minute");
 }
 
 /**
@@ -228,7 +229,7 @@ export function fileStandingOrder(store: Store, input: { flowId: number; repo: s
       return { made: "skipped", note: `Skipped: ${legOf(approval.route, "build").provider} doesn't report what it spends, so the ${ceiling} weekly limit can't be kept.` };
     }
     const spend = store.standingOrderSpend(input.trigger, order.routine, new Date(now.getTime() - BUDGET_WINDOW_MS).toISOString());
-    if (spend.unmeasuredRuns > 0) return { made: "skipped", note: `Skipped: ${spend.unmeasuredRuns} run(s) in the last 7 days recorded no cost, so the ${ceiling} weekly limit can't be kept.` };
+    if (spend.unmeasuredRuns > 0) return { made: "skipped", note: `Skipped: ${spend.unmeasuredRuns} run${spend.unmeasuredRuns === 1 ? "" : "s"} in the last 7 days recorded no cost, so the ${ceiling} weekly limit can't be kept.` };
     if (spend.costUsd >= order.costCeilingUsd) return { made: "skipped", note: `Skipped: $${spend.costUsd.toFixed(2)} of the ${ceiling} weekly limit is spent.` };
   }
   let taskId = instanceId(order.stem, input.slot);

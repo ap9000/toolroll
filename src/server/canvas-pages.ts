@@ -1,3 +1,4 @@
+import { replyPageIds, replyPages, undoReplyPage } from "../lead-pages.js";
 /**
  * Canvas Phase 1, slice 1: the Pages HTTP API. Pages live in a project's docs/pages/<slug>.md; the project is `repo` (a
  * canonical path) or, by default, the only project the reader can see. Reads need a signed-in reader; writes need an
@@ -10,19 +11,24 @@
  * ?thread= or ?task= is what a thread or task view shows as its inline Page cards, and a Page read returns `returns`,
  * the threads and tasks to go back to, each with its address.
  */
+import { createHash } from "node:crypto";
 import {
   attachPage, createPage, linkPage, listPages, pageBacklinks, pageOptions, pageReturns, pageSlugProblem, readPage,
-  resolvePageDataBinding, resolvePageLinks, roadmapItemBacklinks, updatePage,
+  pageBase, pageBlocksRequest, pageFileStands, pageDraftScope, pageProjectId, pageThread, pageTask, pageView, resolvePageDataBinding, pageLinks, roadmapItemBacklinks, updatePage,
   type PageDataBinding, type PageDataSource, type PageListFilter, type PageRecord, type PageWrite,
 } from "../pages.js";
-import type { RoadmapViewerAccess } from "../roadmap-reads.js";
+import { projectRowKnown } from "../store.js";
+import { citationRequest, readCitations } from "../page-citations.js";
+import { historyReader, historyRequest, pageFolderId } from "../page-history.js";
+import type { PageFailure, PageProject, PageRights } from "../contracts/canvas-page.js";
 import type { HandlerContext } from "./handler-context.js";
 import { handlersOf } from "./handler-registry.js";
 import { jsonBodyOf, respond } from "./http.js";
 import { rereadBrowser } from "./live.js";
 import type { ServerRuntime } from "./runtime.js";
+import type { Who } from "./session.js";
 
-type Reader = { person: string; repos: string[] | null; includeUnscoped: boolean; canEdit: boolean };
+type Reader = { person: string; projects: { path: string; name: string }[]; repos: string[]; includeUnscoped: boolean } & PageRights;
 
 const PREFIXES = ["/api/canvas/pages", "/engine/canvas/pages", "/api/pages"];
 const ACTIONS = ["list", "create", "data", "roadmap-backlinks", "read", "update", "backlinks", "embeds", "link", "attach"] as const;
@@ -41,23 +47,59 @@ function tailOf(pathname: string): string[] {
 
 const strings = (value: unknown): string[] | undefined => Array.isArray(value) && value.every(one => typeof one === "string") ? value as string[] : undefined;
 
+/** Who may change a Page, for every view that shows one. A session begun without the password can't (route-table.ts), so
+ * no one is offered an act it refuses. */
+export function pageRights(account: ReturnType<ServerRuntime["store"]["accountOf"]>, who: Who): PageRights {
+  const approver = account?.role === "approver" && who.role === "approver";
+  if (who.via === "bearer") return { canEdit: approver && who.principal?.scope !== "read" };
+  return { canEdit: approver && who.authority === "full",
+    ...(approver && who.authority === "local-owner" && account.passwordSet ? { signIn: true as const } : {}) };
+}
+
 export function canvasPagesHandlers(runtime: ServerRuntime) {
   const { store } = runtime;
+  const history = historyReader();
 
-  function reader(ctx: HandlerContext): Reader | null {
+  function reader(ctx: HandlerContext, afterWait = false, selected?: Reader["projects"][number]): Reader | null {
     const { who } = ctx;
-    const admitted = store.listProjects().map(p => p.path);
-    const ceiling = runtime.admissionList();
-    if (who.via === "cookie") {
-      const current = rereadBrowser(runtime, ctx.request, who);
-      if (current === null) return null;
-      const repos = admitted.filter(repo => (ceiling === null || ceiling.includes(repo)) && store.accountCanAccess(who.name, repo));
-      return { person: who.name, repos, includeUnscoped: !runtime.restricted(), canEdit: current.role === "approver" };
-    }
     const account = store.accountOf(who.name);
-    if (who.via !== "bearer" || account === null || account.revokedAt !== null || account.generation !== who.generation) return null;
-    const repos = admitted.filter(repo => (ceiling === null || ceiling.includes(repo)) && store.accountCanAccess(who.name, repo));
-    return { person: who.name, repos, includeUnscoped: !runtime.restricted(), canEdit: account.role === "approver" && who.principal?.scope !== "read" };
+    if (!account || account.revokedAt !== null) return null;
+    if (who.via === "cookie") {
+      if (!rereadBrowser(runtime, ctx.request, who)) return null;
+    } else {
+      if (account.generation !== who.generation) return null;
+      if (afterWait) {
+        const again = runtime.identify(ctx.request, false, false, undefined, false);
+        if (again?.via !== "bearer" || again.name !== who.name || again.generation !== who.generation
+          || again.principal?.tokenId !== who.principal?.tokenId) return null;
+      }
+    }
+    const ceiling = runtime.admissionList();
+    if (selected && !projectRowKnown(store, selected.path)) return null;
+    const projects = (selected ? [selected] : store.listProjects()).filter(({ path: repo }) =>
+      (ceiling === null || ceiling.includes(repo)) && runtime.visible(repo) && store.accountCanAccess(who.name, repo));
+    return { person: who.name, projects, repos: projects.map(p => p.path), includeUnscoped: !runtime.restricted(),
+      ...pageRights(account, who) };
+  }
+
+  function locate(who: Reader, fields: Record<string, unknown>, filter: PageListFilter): { repo: string; project: PageProject } | null {
+    const candidates = new Set<unknown>();
+    if (fields.repo != null && fields.repo !== "") candidates.add(fields.repo);
+    if (filter.threadId) candidates.add(pageThread(store, filter.threadId, who.person)?.repo);
+    if (filter.taskId) {
+      const task = pageTask(store, filter.taskId);
+      if (!task || (task.repo === null && (!who.includeUnscoped || (!candidates.size && !fields.project)))) return null;
+      if (task.repo !== null) candidates.add(task.repo);
+    }
+    if (candidates.size > 1) return null;
+    const id = fields.project;
+    if (id !== undefined && (typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id))) return null;
+    for (const { path: repo, name } of who.projects) {
+      if (candidates.size && !candidates.has(repo)) continue;
+      const identity = pageProjectId(repo);
+      if (identity && (id === undefined || identity === id)) return { repo, project: { id: identity, name } };
+    }
+    return null;
   }
 
   async function handle(ctx: HandlerContext): Promise<void> {
@@ -76,29 +118,80 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
       body = raw.data;
     }
     const parts = tailOf(ctx.url.pathname);
-    const repoRaw = write ? body["repo"] : ctx.url.searchParams.get("repo") ?? undefined;
-    const visible = who.repos ?? [];
-    let project: string;
-    if (repoRaw === undefined || repoRaw === null || repoRaw === "") {
-      if (visible.length !== 1) return json(400, { ok: false, error: "repo-required", message: "Name the project as repo (a project path)." });
-      project = visible[0]!;
-    } else if (typeof repoRaw !== "string" || !visible.includes(repoRaw)) {
-      return json(404, { ok: false, error: "not-found", message: "No such project." });
-    } else project = repoRaw;
-
-    const access: RoadmapViewerAccess = { person: who.person, repos: who.repos, includeUnscoped: who.includeUnscoped, canEdit: false };
-    const detail = (page: PageRecord) => ({ options: pageOptions(page.body), returns: pageReturns(store, project, page, who.person) });
-    const view = (slug: string) => {
-      const read = readPage(project, slug);
-      if (!read.ok) return json(read.status, read);
-      return json(200, { ok: true, repo: project, page: read.page, links: resolvePageLinks(store, project, read.page, access, ctx.now),
-        backlinks: pageBacklinks(project, slug), ...detail(read.page) });
-    };
+    const fields = write ? body : Object.fromEntries(ctx.url.searchParams);
+    if (!write && fields.replies !== undefined) {
+      const ids = replyPageIds(fields.replies);
+      if (!ids || ctx.url.searchParams.size !== 1 || actionOf(ctx.route.id) !== "list") return json(400, { ok: false });
+      const principal = runtime.leadPrincipal(ctx.who, "read");
+      if (!principal) return json(403, { ok: false });
+      const cards = replyPages(store, who.person, who.repos.filter(repo => principal.repos.includes(repo)), ids, who.canEdit && !store.isDemo() ? ctx.now : undefined);
+      const current = reader(ctx, true);
+      if (!current || JSON.stringify(current.repos) !== JSON.stringify(who.repos)) return json(403, { ok: false });
+      return json(200, { cards, canEdit: current.canEdit && !store.isDemo() });
+    }
+    const live = fields.blocks !== undefined ? pageBlocksRequest(fields, parts[0]) : null;
+    if (fields.blocks !== undefined && (!live || write || actionOf(ctx.route.id) !== "read" || ctx.url.searchParams.size !== 3)) {
+      return json(400, { ok: false, error: "bad-request", message: "Check the page blocks request." });
+    }
+    const browsing = !write && !live && (fields.evidence !== undefined || fields.history !== undefined || fields.digest !== undefined);
+    if (browsing && (actionOf(ctx.route.id) !== "read" || ctx.url.searchParams.size !== 3 ||
+        typeof fields.project !== "string" || !/^[a-f0-9]{64}$/.test(fields.project) || !(historyRequest(fields) || citationRequest(fields)))) {
+      return json(400, { ok: false, error: "bad-request", message: "Check the page request." });
+    }
+    if (write && [fields.repo, fields.project, fields.thread, fields.task].filter(value => value != null).length > 1) {
+      return json(400, { ok: false, error: "bad-request", message: "Choose one project, thread or task." });
+    }
+    if (write && body.draftScope !== undefined && (typeof body.project !== "string" ||
+        typeof body.title !== "string" || typeof body.body !== "string")) {
+      return json(400, { ok: false, error: "bad-request", message: "Send the project, title and page text." });
+    }
+    const filter: PageListFilter = {};
+    if (fields.thread !== undefined) {
+      if (typeof fields.thread !== "string" || !/^[a-f0-9]{32}$/.test(fields.thread)) return json(400, { ok: false, error: "bad-thread" });
+      filter.threadId = fields.thread;
+    }
+    if (fields.task !== undefined) {
+      if (typeof fields.task !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(fields.task)) return json(400, { ok: false, error: "bad-task" });
+      filter.taskId = fields.task;
+    }
+    if ((fields.repo == null || fields.repo === "") && fields.project === undefined && !filter.threadId && !filter.taskId && who.repos.length !== 1) {
+      return json(400, { ok: false, error: "repo-required", message: "Choose a project." });
+    }
+    const missing = () => json(404, { ok: false, error: "not-found", message: "No such project." });
+    if (live && ctx.who.via !== "cookie") return missing();
+    const found = locate(who, fields, filter);
+    if (!found) return missing();
+    const project = found.repo;
+    const access = (reader: Reader): PageRights => store.isDemo() ? { canEdit: false } : reader.canEdit
+      ? { canEdit: true, draftScope: pageDraftScope(store, reader.person) }
+      : { canEdit: false, ...(reader.signIn ? { signIn: true } : {}) };
+    const rights = access(who);
+    if (write && body.draftScope !== undefined && body.draftScope !== rights.draftScope) {
+      return json(403, { ok: false, error: "session", message: "Reopen this page to check your access." });
+    }
+    const detail = (page: PageRecord) => ({ ...found, ...rights, options: pageOptions(page.body, page.frontmatter.genre),
+      returns: pageReturns(store, project, page, who.person, who.includeUnscoped) });
+    function writableProjects() {
+      const again = reader(ctx, true, { path: project, name: found!.project.name });
+      return again?.canEdit && !store.isDemo() && pageProjectId(project) === found!.project.id ? again.repos : [];
+    }
+    if (write && body.undo !== undefined) {
+      if (actionOf(ctx.route.id) !== "update" || body.project !== found.project.id ||
+          Object.keys(body).some(k => !["project", "reply", "undo", "csrf"].includes(k))) return missing();
+      const projects = () => {
+        const principal = runtime.leadPrincipal(ctx.who, "act");
+        return principal ? writableProjects().filter(repo => principal.repos.includes(repo)) : [];
+      };
+      const result = undoReplyPage(store, who.person, projects, found.project.id, parts[0]!, body.reply, body.undo, ctx.now);
+      return json(result.ok ? 200 : result.status, result);
+    }
     const writeInput = (): PageWrite | { bad: string } => {
       const threadIds = body["threadIds"], taskIds = body["taskIds"], chosen = body["chosenOption"];
       if (threadIds !== undefined && strings(threadIds) === undefined) return { bad: "threadIds must be a list of thread ids." };
       if (taskIds !== undefined && strings(taskIds) === undefined) return { bad: "taskIds must be a list of task ids." };
+      if (chosen !== undefined && ctx.who.via !== "cookie") return { bad: "Sign in to choose an option." };
       if (chosen !== undefined && chosen !== null && typeof chosen !== "string") return { bad: "chosenOption must be a letter or null." };
+      if (body.expectedDigest !== undefined && typeof body.expectedDigest !== "string") return { bad: "Read this page again before saving." };
       return {
         ...(typeof body["title"] === "string" ? { title: body["title"] } : {}),
         ...(typeof body["genre"] === "string" ? { genre: body["genre"] } : {}),
@@ -109,6 +202,8 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
         ...(taskIds !== undefined ? { taskIds: strings(taskIds)! } : {}),
         ...(chosen !== undefined ? { chosenOption: chosen as string | null } : {}),
         ...(typeof body["expectedDigest"] === "string" ? { expectedDigest: body["expectedDigest"] } : {}),
+        decision: { store, repo: project, project: found.project.id },
+        allowed: () => writableProjects().includes(project),
         actor: who.person, rationale: typeof body["rationale"] === "string" ? body["rationale"] : "", now: ctx.now,
       };
     };
@@ -117,29 +212,48 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
       return "bad" in got ? got : { input: got };
     };
 
+    // Retry only a scoped editor save. Keep digests in the existing mutation ledger, never
+    // page text or permissions. A later edit cannot be acknowledged as this one.
+    const save = (slug: unknown, input: PageWrite, creating: boolean) => {
+      const write = () => creating ? createPage(project, slug, input) : updatePage(project, slug, input);
+      const key = body.idempotencyKey;
+      if (key === undefined) return write();
+      if (!body.draftScope || typeof key !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(key) ||
+          typeof slug !== "string" || Object.keys(body).some(k =>
+            !["project", "draftScope", "idempotencyKey", "title", "body", "rationale", creating ? "slug" : "expectedDigest"].includes(k))) {
+        return { ok: false as const, status: 400, error: "bad-request", message: "Reopen the page before saving." };
+      }
+      const hash = createHash("sha256").update(JSON.stringify([found.project.id, slug, creating, input.expectedDigest,
+        input.title, input.body, input.rationale])).digest("hex");
+      const mutation = { idempotencyKey: `page-save:${rights.draftScope}:${key.toLowerCase()}`, actor: who.person, at: ctx.now };
+      const receipt = store.replay<PageFailure | { ok: true; hash: string; digest: string }>(mutation, "page-save", () => {
+        const result = write();
+        return result.ok ? { ok: true, hash, digest: result.page.digest } : result;
+      }, result => result.ok);
+      if (!receipt.ok) return receipt;
+      if (receipt.hash !== hash) return { ok: false as const, status: 409, error: "different-edit", message: "Check your changes and try again." };
+      const current = readPage(project, slug);
+      if (current.ok && current.page.digest !== receipt.digest) {
+        return { ok: false as const, status: 409, error: "stale", message: "The page changed. Read it again." };
+      }
+      return current;
+    };
+
     const action = actionOf(ctx.route.id);
     if (action === "list" || action === "create") {
-      if (!write) {
-        const filter: PageListFilter = {};
-        const thread = ctx.url.searchParams.get("thread"), task = ctx.url.searchParams.get("task");
-        if (thread !== null) {
-          if (!/^[a-f0-9]{32}$/.test(thread)) return json(400, { ok: false, error: "bad-thread", message: "thread must be a Direct Chat thread id (32 hex characters)." });
-          filter.threadId = thread;
-        }
-        if (task !== null) {
-          if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(task)) return json(400, { ok: false, error: "bad-task", message: "task must be a task id." });
-          filter.taskId = task;
-        }
-        return json(200, { ok: true, repo: project, ...listPages(project, filter) });
-      }
+      if (!write) return json(200, { ok: true, ...found, ...rights, ...listPages(project, filter) });
       const got = input();
       if ("bad" in got) return json(400, { ok: false, error: "bad-request", message: got.bad });
-      const made = createPage(project, body["slug"], got.input);
-      return made.ok ? json(201, { ok: true, repo: project, page: made.page, ...detail(made.page) }) : json(made.status, made);
+      const made = save(body["slug"], got.input, true);
+      return made.ok ? json(201, { ok: true, page: made.page, ...detail(made.page) }) : json(made.status, made);
     }
     if (action === "data") {
+      const limits = ctx.url.searchParams.getAll("limit");
+      if (limits.length && (limits.length > 1 || !/^(?:[1-9][0-9]?|100)$/.test(limits[0]!))) {
+        return json(400, { ok: false, error: "bad-limit", message: "Choose a whole number from 1 to 100." });
+      }
       const binding: PageDataBinding = { source: (ctx.url.searchParams.get("source") ?? "") as PageDataSource, project,
-        ...(ctx.url.searchParams.get("limit") ? { limit: Number(ctx.url.searchParams.get("limit")) } : {}),
+        ...(limits.length ? { limit: Number(limits[0]) } : {}),
         ...(ctx.url.searchParams.get("board") ? { filter: { board: ctx.url.searchParams.get("board")! } } : {}) };
       const result = resolvePageDataBinding(store, binding, { repos: who.repos, includeUnscoped: who.includeUnscoped, person: who.person, now: ctx.now });
       return "ok" in result ? json(result.status, result) : json(200, { ok: true, repo: project, ...result });
@@ -152,16 +266,70 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
     const slugProblem = pageSlugProblem(slug);
     if (slugProblem) return json(400, { ok: false, error: "bad-slug", message: slugProblem });
     if (action === "read" || action === "update") {
-      if (!write) return view(slug);
+      if (!write) {
+        const recheck = () => {
+          const current = reader(ctx, true, live ? { path: project, name: found.project.name } : undefined);
+          if (!current || !current.repos.includes(project) || (!live && locate(current, fields, filter)?.project.id !== found.project.id)) {
+            throw Error("Page unavailable");
+          }
+        };
+        if (live) {
+          const folder = pageFolderId(project);
+          if (!folder) return missing();
+          const { refreshPageBlocks } = await import("../page-blocks.js");
+          if (ctx.response.destroyed) return;
+          const controller = new AbortController();
+          const abort = () => controller.abort();
+          ctx.response.once("close", abort);
+          let result;
+          try { result = await refreshPageBlocks(store, project, live, ctx.now, recheck, folder, runtime.evidenceRoot, who.person, controller.signal); }
+          catch { return missing(); }
+          finally { ctx.response.off("close", abort); }
+          if (ctx.response.destroyed) return;
+          return result ? json(200, result) : missing();
+        }
+        if (browsing && (historyRequest(fields) || citationRequest(fields))) {
+          const principal = ctx.who;
+          const scope = JSON.stringify([who.person, principal.via, principal.via === "cookie" ? runtime.sessions.hashOf(principal.session) :
+            [principal.generation, principal.principal?.tokenId]]);
+          if (citationRequest(fields)) {
+            const result = readCitations(runtime, project, slug, found.project.id, scope, fields, recheck);
+            return result ? json(200, result) : missing();
+          }
+          const result = await history(project, slug, found.project.id, scope, fields, recheck);
+          try { recheck(); } catch { return missing(); }
+          return result && pageFileStands(project, slug, fields.digest) ? json(200, result) : missing();
+        }
+        let base;
+        if (ctx.url.searchParams.get("base") === "head") {
+          const before = readPage(project, slug);
+          if (!before.ok) return json(before.status, before);
+          const check = () => {
+            recheck();
+            if (!pageFileStands(project, slug, before.page.digest)) throw Error("Page changed");
+          };
+          base = await pageBase(project, slug, check);
+          try { check(); } catch { return missing(); }
+        }
+        const current = base ? reader(ctx, true) : who;
+        if (!current) return missing();
+        const checked = base ? locate(current, fields, filter) : found;
+        if (checked?.repo !== project || checked.project.id !== found.project.id) return missing();
+        const view = pageView(store, project, checked.project, slug, current, ctx.now);
+        return view.ok ? json(200, { ...view, ...access(current), base }) : json(view.status, view);
+      }
       const got = input();
       if ("bad" in got) return json(400, { ok: false, error: "bad-request", message: got.bad });
-      const saved = updatePage(project, slug, got.input);
-      return saved.ok ? json(200, { ok: true, repo: project, page: saved.page, ...detail(saved.page) }) : json(saved.status, saved);
+      if ((body.title !== undefined || body.body !== undefined) && !got.input.expectedDigest) {
+        return json(400, { ok: false, error: "digest-required", message: "Read this page before saving." });
+      }
+      const saved = save(slug, got.input, false);
+      return saved.ok ? json(200, { ok: true, page: saved.page, ...detail(saved.page) }) : json(saved.status, saved);
     }
     if (action === "backlinks") return json(200, { ok: true, repo: project, slug, backlinks: pageBacklinks(project, slug) });
     if (action === "embeds") {
       const read = readPage(project, slug);
-      return read.ok ? json(200, { ok: true, repo: project, slug, links: resolvePageLinks(store, project, read.page, access, ctx.now) }) : json(read.status, read);
+      return read.ok ? json(200, { ok: true, repo: project, slug, ...pageLinks(store, project, read.page, who, ctx.now) }) : json(read.status, read);
     }
     if (action === "link") {
       const got = input();
@@ -184,7 +352,7 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
         ...(typeof threadId === "string" ? { threadId } : {}),
         ...(typeof taskId === "string" ? { taskId } : {}),
       }, detach === true, got.input);
-      return attached.ok ? json(200, { ok: true, repo: project, page: attached.page, changed: attached.changed, ...detail(attached.page) }) : json(attached.status, attached);
+      return attached.ok ? json(200, { ok: true, page: attached.page, changed: attached.changed, ...detail(attached.page) }) : json(attached.status, attached);
     }
     return json(404, { ok: false, error: "not-found", message: "No such Pages address." });
   }

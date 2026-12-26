@@ -109,10 +109,12 @@ function advanceCard(store: Store, flow: FlowRow, definition: FlowDefinition | n
       if (result === "ok" && stage.next === null) store.updateFlowCard(card.id, { waiting: "Finished here. Move the card on when you're ready." }, now);
       return;
     }
-    if (store.moveFlowCard(card.id, { to, outcome: result, actor: "flow", ...(note === undefined ? {} : { note }), ...(task === undefined ? {} : { task }), expectEntry: card.entry }, now)) {
-      outcome.moved++;
+    // The move and its notice are one write: a database that turns busy between them would lose the notice for good.
+    if (store.transact(() => {
+      if (!store.moveFlowCard(card.id, { to, outcome: result, actor: "flow", ...(note === undefined ? {} : { note }), ...(task === undefined ? {} : { task }), expectEntry: card.entry }, now)) return false;
       if (result === "fail" && card.owner !== null) notifyPeople(store, card, [card.owner], null, { key: `failed:${card.entry}`, subject: `“${card.title}” went back to ${titleIn(definition, to)}`, body: `${note ?? "Its step didn't finish."} It's in ${titleIn(definition, to)} now.`, attention: true }, now);
-    }
+      return true;
+    })) outcome.moved++;
   };
   // A time limit (v91): once a card has sat here that long, the person it waits on hears about it, once,
   // and a Holding or "Person decides" zone can move it on.
@@ -161,14 +163,18 @@ function advanceCard(store: Store, flow: FlowRow, definition: FlowDefinition | n
       }
       const waiting = `No reply after ${words}. ${NO_REPLY_MOVE_ON}`;
       if (card.waiting !== waiting) {
-        store.updateFlowCard(card.id, { waiting }, now);
-        notifyPeople(store, card, [card.owner ?? flow.owner], null, { key: `no-reply:${card.entry}`, subject: `No reply to “${card.title}” after ${words}`, body: `It's waiting in ${stage.title}.`, attention: true }, now);
+        store.transact(() => {
+          store.updateFlowCard(card.id, { waiting }, now);
+          notifyPeople(store, card, [card.owner ?? flow.owner], null, { key: `no-reply:${card.entry}`, subject: `No reply to “${card.title}” after ${words}`, body: `It's waiting in ${stage.title}.`, attention: true }, now);
+        });
       }
       return;
     }
     case "done":
-      store.updateFlowCard(card.id, { state: "done", waiting: null }, now);
-      notifyPeople(store, card, cardFollowers(store, card), null, { key: `done:${card.entry}`, subject: `Done: “${card.title}”`, body: `“${card.title}” reached ${stage.title} in ${flow.name}.` }, now);
+      store.transact(() => {
+        store.updateFlowCard(card.id, { state: "done", waiting: null }, now);
+        notifyPeople(store, card, cardFollowers(store, card), null, { key: `done:${card.entry}`, subject: `Done: “${card.title}”`, body: `“${card.title}” reached ${stage.title} in ${flow.name}.` }, now);
+      });
       return;
     case "notify": {
       const message = fill(stage.message ?? card.title, card);

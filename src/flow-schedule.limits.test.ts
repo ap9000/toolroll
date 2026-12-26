@@ -107,7 +107,7 @@ test("a paid run that recorded no cost fails the weekly limit closed until its c
   const card = store.getFlowCard(Number(cardOf(first)["id"]))!;
   expect(moveCardInFlow(store, card, "done", "alex", at(80)).ok).toBe(true);
   paidRun(first, at(70), null);
-  expect(await fire()).toBe("Skipped: 1 run(s) in the last 7 days recorded no cost, so the $10.00 weekly limit can't be kept.");
+  expect(await fire()).toBe("Skipped: 1 run in the last 7 days recorded no cost, so the $10.00 weekly limit can't be kept.");
   // The cost lands, over the limit: now it is a plain limit skip.
   store.handle.prepare("UPDATE run SET cost_usd = 12.5 WHERE cost_usd IS NULL").run();
   expect(await fire()).toBe("Skipped: $12.50 of the $10.00 weekly limit is spent.");

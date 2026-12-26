@@ -27,7 +27,7 @@ const INT = /^(?:0|[1-9]\d{0,15})$/;
 const SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const KEY_MAX = 4200;
 
-const int = (text: string): number | null => (INT.test(text) ? Number(text) : null);
+const int = (text: string): number | null => (INT.test(text) && Number.isSafeInteger(Number(text)) ? Number(text) : null);
 
 export function parseThreadKey(text: unknown): ThreadKey | null {
   if (typeof text !== "string" || text.length > KEY_MAX) return null;

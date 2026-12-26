@@ -2,6 +2,8 @@ import AppKit
 import SwiftUI
 import ToolrollCore
 import ToolrollSharedUI
+import struct ToolrollShared.CanvasPageTable
+import struct ToolrollShared.PageCitations
 
 public struct WorkbenchArtifact: Identifiable, Equatable, Sendable {
     public let id: String
@@ -258,9 +260,12 @@ struct NativeMarkdownView: View {
     var compact: Bool = false
     var bodyFontSize: CGFloat = 13
     var blockSpacing: CGFloat?
+    var canvasPage = false
+    var renderingImage = false
+    var citations: PageCitations?
 
     private var blocks: [MarkdownBlock] {
-        MarkdownBlockParser.parse(markdown)
+        MarkdownBlockParser.parse(markdown, page: canvasPage, interactive: !renderingImage)
     }
 
     var body: some View {
@@ -302,13 +307,28 @@ struct NativeMarkdownView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                    .overlay {
+                        if !canvasPage { RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1) }
+                    }
 
                 case .codeBlock(let lang, let code):
-                    MarkdownCodeBlockView(language: lang, code: code)
+                    if renderingImage {
+                        Text(verbatim: code).font(.body.monospaced()).fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        MarkdownCodeBlockView(language: lang, code: code, canvasPage: canvasPage)
+                    }
+
+                case .pageTable(let table):
+                    CanvasPageTableView(table) { CanvasPageMarkdown.inline($0, citations: citations) }.id(table)
 
                 case .table(let headers, let rows):
-                    MarkdownTableView(headers: headers, rows: rows)
+                    if renderingImage {
+                        ForEach(Array(([headers] + rows).enumerated()), id: \.offset) { _, row in
+                            inlineText(row.joined(separator: "   |   ")).fixedSize(horizontal: false, vertical: true)
+                        }
+                    } else {
+                        MarkdownTableView(headers: headers, rows: rows, canvasPage: canvasPage, citations: citations)
+                    }
 
                 case .list(let ordered, let items):
                     VStack(alignment: .leading, spacing: compact ? 4.5 : 6) {
@@ -354,7 +374,7 @@ struct NativeMarkdownView: View {
     }
 
     private func inlineText(_ raw: String) -> Text {
-        if var attr = try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
+        if var attr = canvasPage ? CanvasPageMarkdown.inline(raw, citations: citations) : (try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) {
             for run in attr.runs {
                 if run.inlinePresentationIntent?.contains(.code) == true {
                     attr[run.range].font = .system(size: max(11.5, bodyFontSize - 1), design: .monospaced)
@@ -370,6 +390,7 @@ struct NativeMarkdownView: View {
 private struct MarkdownCodeBlockView: View {
     let language: String?
     let code: String
+    let canvasPage: Bool
     @State private var copied = false
 
     var body: some View {
@@ -412,13 +433,17 @@ private struct MarkdownCodeBlockView: View {
             }
         }
         .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+        .overlay {
+            if !canvasPage { RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1) }
+        }
     }
 }
 
 private struct MarkdownTableView: View {
     let headers: [String]
     let rows: [[String]]
+    let canvasPage: Bool
+    let citations: PageCitations?
 
     var body: some View {
         let colCount = max(headers.count, rows.map(\.count).max() ?? 0)
@@ -457,13 +482,15 @@ private struct MarkdownTableView: View {
             }
             .background(ToolrollPalette.paper)
             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+            .overlay {
+                if !canvasPage { RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1) }
+            }
         }
     }
 
     private func inlineCell(_ raw: String, bold: Bool) -> some View {
         let base: Text
-        if let attr = try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
+        if let attr = canvasPage ? CanvasPageMarkdown.inline(raw, citations: citations) : (try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) {
             base = Text(attr)
         } else {
             base = Text(raw)
@@ -481,13 +508,14 @@ private enum MarkdownBlock {
     case paragraph(String)
     case callout(String)
     case codeBlock(language: String?, code: String)
+    case pageTable(CanvasPageTable)
     case table(headers: [String], rows: [[String]])
     case list(ordered: Bool, items: [String])
     case divider
 }
 
 private enum MarkdownBlockParser {
-    static func parse(_ source: String) -> [MarkdownBlock] {
+    static func parse(_ source: String, page: Bool, interactive: Bool) -> [MarkdownBlock] {
         let lines = source.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         var blocks: [MarkdownBlock] = []
         var i = 0
@@ -501,11 +529,15 @@ private enum MarkdownBlockParser {
                 continue
             }
 
-            if trimmed.hasPrefix("```") {
-                let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+            let fence = page ? PageCitations.Fence(line) : nil
+            if page ? fence != nil : trimmed.hasPrefix("```") {
+                let lang = fence?.info ?? String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
                 i += 1
                 var codeLines: [String] = []
-                while i < lines.count && !lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                while i < lines.count {
+                    if let fence {
+                        if PageCitations.Fence(lines[i])?.closes(fence) == true { break }
+                    } else if lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") { break }
                     codeLines.append(lines[i])
                     i += 1
                 }
@@ -546,6 +578,11 @@ private enum MarkdownBlockParser {
                 continue
             }
 
+            if page, interactive, let table = CanvasPageTable.read(lines, at: i) {
+                blocks.append(.pageTable(table))
+                i += table.rows.count + 2
+                continue
+            }
             if trimmed.contains("|"), i + 1 < lines.count {
                 let nextTrim = lines[i + 1].trimmingCharacters(in: .whitespaces)
                 if nextTrim.contains("|") && nextTrim.contains("---") {
@@ -600,7 +637,8 @@ private enum MarkdownBlockParser {
             var paraLines: [String] = []
             while i < lines.count {
                 let t = lines[i].trimmingCharacters(in: .whitespaces)
-                if t.isEmpty || t.hasPrefix("#") || t.hasPrefix("```") || t.hasPrefix(">") || t.hasPrefix("- ") || t.hasPrefix("* ") || t == "---" {
+                let startsCode = page ? PageCitations.Fence(lines[i]) != nil : t.hasPrefix("```")
+                if t.isEmpty || t.hasPrefix("#") || startsCode || t.hasPrefix(">") || t.hasPrefix("- ") || t.hasPrefix("* ") || t == "---" {
                     break
                 }
                 if t.contains("|"), i + 1 < lines.count, lines[i + 1].contains("---") {

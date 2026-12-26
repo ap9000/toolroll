@@ -13,6 +13,9 @@ import { acquire, release } from "./claim.js";
 import { assignmentOf } from "./assignment.js";
 import { assignmentPresentationOf } from "./assignment-presentation.js";
 import { ASSIGNMENT_STATUS_ACTION, parseAssignmentStatusEvent } from "./assignment-status.js";
+import { diagnoseTaskDispatch } from "./dispatch.js";
+import { workIndexTask } from "./work-index.js";
+import { taskWorkSummaryOf } from "./work-summary.js";
 import {
   DISPATCH_STALLED_KIND,
   currentStallNotification,
@@ -97,7 +100,7 @@ describe("dispatch_skip recording and stalled-task alerting", () => {
     return store.refFor("built-in", id).id;
   };
 
-  const runTick = async (now: Date) => {
+  const runTick = async (now: Date, pauseAdmission = false) => {
     clockNow = now;
     store.touchRunner("builder-1", now);
     const lines: string[] = [];
@@ -108,6 +111,7 @@ describe("dispatch_skip recording and stalled-task alerting", () => {
       {
         databaseFile: dbFile,
         now: clockNow,
+        ...(pauseAdmission ? { shouldPauseAdmission: () => true } : {}),
       },
     );
     return { code, lines, envelope: JSON.parse(lines.at(-1)!) as Record<string, unknown> };
@@ -142,6 +146,31 @@ describe("dispatch_skip recording and stalled-task alerting", () => {
 
   const stallNotifications = (taskRef: number) =>
     store.listNotifications("all").filter(one => one.kind === DISPATCH_STALLED_KIND && one.taskRef === taskRef);
+
+  test("a detached project explains the refusal until a branch is checked out, even before a claim", async () => {
+    const id = "t-branch", taskRef = fileApproved(id, t0);
+    const access = { principal: "operator" as const, repos: [repo], includeUnplaced: false };
+    const status = () => workIndexTask(store, id, clockNow, access)!.status;
+    const diagnosis = () => diagnoseTaskDispatch(store, id, clockNow);
+    expect(diagnosis()?.code).toBe("ready");
+    execFileSync("git", ["-C", repo, "switch", "--detach", "-q"]);
+    const refused = await runTick(t0);
+    expect(refused.code).toBe(EXIT.refused);
+    expect(refused.lines.join(" ")).toContain("has no branch checked out");
+    expect(diagnosis()).toMatchObject({ condition: "waiting", summary: "Project isn't on a branch", detail: expect.stringContaining("Switch it to a branch") });
+    expect(status()).toMatchObject({ label: diagnosis()?.summary, detail: diagnosis()?.detail });
+    expect(taskWorkSummaryOf(store, id, clockNow, access)?.status).toMatchObject({ detail: diagnosis()?.detail, views: expect.arrayContaining(["needs-you"]) });
+    const lines: string[] = [];
+    await runOperate("task", ["show", id], line => lines.push(line), { databaseFile: dbFile, now: clockNow });
+    expect(lines.join("\n").match(/Switch it to a branch/g)).toHaveLength(1);
+    expect(dispatchSkipsFor(store, taskRef)).toMatchObject([{ reason: "project-detached" }]);
+    recordDispatchSkips(store, [{ taskRef, taskId: id, reason: "another-skip" }], t0);
+    execFileSync("git", ["-C", repo, "switch", "-q", "main"]);
+    await runTick(at(1), true);
+    expect(dispatchSkipsFor(store, taskRef).map(one => one.reason)).toEqual(["another-skip"]);
+    expect(diagnosis()?.code).toBe("ready");
+    expect(status().detail).not.toContain("branch");
+  });
 
   test("fake clock: 11 min skipped produces one notification and one lead wake, shown in task show and resolved on claim", async () => {
     const taskRef = fileApproved("t-stall", t0);

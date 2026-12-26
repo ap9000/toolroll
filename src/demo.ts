@@ -44,6 +44,7 @@ import { HANDOFF_VERSION, readHandoffArtifact, type HandoffArtifact } from "./co
 import { parseExecutionPlanDocument, milestonesOf } from "./plan.js";
 import { maybeTriggerRepair } from "./dispose.js";
 import { deflateSync } from "node:zlib";
+import { addFlowTriggerTo } from "./flow-triggers.js";
 import { FLOW_TEMPLATES } from "./flows.js";
 
 // The demo demonstrates a CONFIGURED install: routing is named once, the
@@ -777,6 +778,10 @@ function seedDemoFlows(store: Store, folder: string, now: Date): void {
     move(card, to, at(minutes - 1));
   }
   const replies = store.createFlow({ repo, name: "Customer replies", definitionJson: template("email-replies"), by: "demo" }, at(200));
+  const button = addFlowTriggerTo(store, store.getFlow(replies)!, {
+    kind: "button", label: "Review a return", questions: ["Which order?", "What happened?"],
+  }, "demo", at(199), null);
+  if (!button.ok) throw Error(button.message);
   const drafted = (title: string, description: string, draft: string, minutes: number) => {
     const card = store.addFlowCard({ flow: replies, title, description, stage: "write", by: "Contact form", byKind: "automation" }, at(minutes));
     step(card, "write", "draft", at(minutes - 1), `Drafted ${draft.split(/\s+/).length} words.`, draft, { log: `Claude (sonnet) · 4.2 s\n\n${draft}` });

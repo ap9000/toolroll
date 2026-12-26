@@ -16,6 +16,16 @@ const CANDIDATE_HEAD = "c".repeat(40);
 const NOW = new Date("2026-10-24T12:00:00.000Z");
 const CANDIDATE_REPO = "/repo/deploy-candidate";
 
+/** A person marks the exact saved result complete, including a release that needed no new commit. */
+export function completeCandidate(store: Store, id: string, repo: string, root: string, password: string, now: Date) {
+  const receipt = assignmentOf(store, id, now, { principal: "operator", repos: [repo] }, root)?.receipt;
+  const who = verifyApproverByPassword(store, "alex", password, [repo]);
+  if (receipt == null || !who.ok) throw new Error("not ready");
+  const done = checkAssignmentAsOperator(store, id, receipt.digest, who.who, now, root);
+  if (!done.ok) throw new Error(done.message);
+  return receipt;
+}
+
 /** Build one candidate in the database at `database`. `approval: "lead"` makes the record say a lead token made its
  * seal (as before the fix); the result is still checked and complete. */
 /** `repo`: the project the task is placed in — the repository whose own .git the release extracts the commit from. */
@@ -40,13 +50,7 @@ export function provableCandidate(database: string, id = "deploy-me", approval: 
     const approved = approve(store, id, "alex", NOW, scope.digest, password);
     if (!approved.ok) throw new Error(approved.reason);
     const runId = built(store, id, ref, database, head, REPO);
-    // A person marks the exact result complete.
-    const root = join(database, "..", "evidence");
-    const receipt = assignmentOf(store, id, NOW, { principal: "operator", repos: [REPO] }, root)?.receipt;
-    const who = verifyApproverByPassword(store, "alex", password, [REPO]);
-    if (receipt == null || !who.ok) throw new Error("not ready");
-    const done = checkAssignmentAsOperator(store, id, receipt.digest, who.who, NOW, root);
-    if (!done.ok) throw new Error(done.message);
+    completeCandidate(store, id, REPO, join(database, "..", "evidence"), password, NOW);
     // The unapproved twin: the record shows the lead's token made that seal (as before the fix), so no person stands
     // behind it, whatever else is in order.
     if (approval === "lead") store.recordAction({ at: NOW.toISOString(), actor: "alex", repo: REPO, taskId: id, runId: null, action: "approval proved", outcome: "lead-token",

@@ -20,7 +20,7 @@ type StatusSource = {
 };
 export type StatusJob = StatusSource & { provider: ProviderId; binary: string; args: readonly string[] };
 export type StatusAnswer = { value: ProviderConnection; failed: boolean; installed: boolean; problem: string | null };
-type Reply = { kind: "admit" } | { kind: "group"; pid: number; cwd: string } | { kind: "result"; answer: StatusAnswer | null };
+type Reply = { kind: "admit" } | { kind: "group"; pid: number; cwd: string; timedOut: boolean } | { kind: "result"; answer: StatusAnswer | null };
 
 function extraFolders(store: Store, repos: () => string[]): string[] {
   const extra = [...repos()];
@@ -74,7 +74,7 @@ export class StatusExecutor {
     return value ? this.details.get(value) : undefined;
   }
 
-  /** A startup retry must use a new worker after the old command has been reaped. */
+  /** A retry must use a new worker after the old command has been reaped. */
   async retryableTimeout(value: ProviderConnection, provider: ProviderId): Promise<boolean> {
     const exited = this.expired.get(value);
     if (!exited) return false;
@@ -126,7 +126,10 @@ export class StatusExecutor {
     } catch { /* unreadable records or worker creation failure */ }
     const checkedAt = this.clock().toISOString();
     const value: ProviderConnection = answer ? { ...answer.value, checkedAt } : { state: "unverified", mode: "subscription", checkedAt };
-    if (expired) this.expired.set(value, expired);
+    if (expired) {
+      value.timedOut = true;
+      this.expired.set(value, expired);
+    }
     this.details.set(value, { failed: answer?.failed ?? true, installed: answer?.installed ?? false, problem: answer?.problem ?? null });
     return value;
   }
@@ -138,13 +141,14 @@ export class StatusExecutor {
     worker.ref();
     worker.channel?.ref();
     return new Promise(done => {
-      let stopping = false, pid = 0, cwd = "";
+      // `timedOut` is the worker's word that the deadline ended the command, never inferred from when a reply arrived.
+      let stopping = false, pid = 0, timedOut = false, cwd = "";
       let reap: NodeJS.Timeout | undefined;
       const cancel = (expired = false) => {
         if (stopping) return;
         stopping = true;
         // A blocked ACL lookup, refusal or worker crash never authorizes a second launch.
-        done(expired && pid > 0 ? "timeout" : null);
+        done(expired && (pid > 0 || timedOut) ? "timeout" : null);
         // Give the worker time to kill the group, close pipes and remove its temporary directory.
         reap = setTimeout(() => worker.kill("SIGKILL"), 750);
         // At expiry the command owns its normal SIGTERM / SIGKILL grace. Shutdown interrupts it.
@@ -170,13 +174,12 @@ export class StatusExecutor {
       };
       const receive = (reply: Reply) => {
         if (reply.kind === "group") {
-          // The worker can reap its timed-out command before our deadline timer gets a turn.
-          if (reply.pid === 0 && Date.now() >= job.deadline) cancel(true);
-          pid = reply.pid;
-          cwd = reply.cwd;
+          ({ pid, cwd, timedOut } = reply);
         }
         else if (reply.kind === "admit") worker.send(!stopping && current());
         else if (reply.kind === "result") {
+          // The worker timer can fire first. Use the same exit barrier as a console timeout.
+          if (timedOut) cancel(true);
           if (!stopping) finish(reply.answer);
           else worker.kill("SIGKILL");
         }

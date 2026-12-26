@@ -92,6 +92,13 @@ describe("a release check the machine runs", () => {
     expect(view.status?.status.headline).toBe("Building");
     expect(view.status?.status.sentence).toBe("Running the release check · step 3 of 13 · 12 min");
     expect(JSON.stringify(view.status)).not.toMatch(/an agent/i);
+    const run = store.runsFor(store.lookupRef("release-1.2.3")!.id)[0]!;
+    store.setRunPhase(run.id, "verifying-proof", NOW);
+    try {
+      expect((await viewOf("release-1.2.3")).status?.status).toMatchObject({ headline: "Checking", sentence: view.status!.status.sentence });
+    } finally {
+      store.setRunPhase(run.id, run.phase ?? "agent-running", NOW);
+    }
   });
 
   test("no agent activity line, no notes to send, and the release's own steps instead of the generic stepper", async () => {

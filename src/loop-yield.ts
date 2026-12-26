@@ -14,6 +14,40 @@ function loopTurn(): Promise<void> {
   return new Promise(done => setImmediate(done));
 }
 
+// Start one project per turn. Pick the next caller *when the turn arrives* so a lease can
+// overtake queued work. Stopped callers needn't wait for either queue to drain.
+const projects = new Set<() => void>();
+const leases = new Set<() => void>();
+const cancellable = new Map<() => void, { shouldStop: () => boolean; reject: (error: unknown) => void }>();
+
+function giveTurn(): void {
+  for (const [done, waiter] of cancellable) {
+    try {
+      if (!waiter.shouldStop()) continue;
+      done();
+    } catch (error) { waiter.reject(error); }
+    leases.delete(done);
+    projects.delete(done);
+    cancellable.delete(done);
+  }
+  const queue = leases.size ? leases : projects;
+  const next = queue.values().next().value;
+  if (next) {
+    queue.delete(next);
+    cancellable.delete(next);
+    next();
+  }
+  if (leases.size || projects.size) setImmediate(giveTurn);
+}
+
+export function projectTurn(priority: WriterPriority = "normal", shouldStop?: () => boolean): Promise<void> {
+  return new Promise((done, reject) => {
+    if (!leases.size && !projects.size) setImmediate(giveTurn);
+    (priority === "high" ? leases : projects).add(done);
+    if (shouldStop) cancellable.set(done, { shouldStop, reject });
+  });
+}
+
 /** A step to await between units of work: a turn of the loop once `sliceMs` has gone by since the last one. */
 export function loopSlicer(sliceMs: number = LOOP_SLICE_MS): () => Promise<void> {
   let since = performance.now();
@@ -79,7 +113,7 @@ export async function withPriorityWriter<T>(store: Pick<Store, "raw">, body: () 
 export async function writerFree(
   store: Pick<Store, "raw">,
   budgetMs = 15_000,
-  options: { priority?: WriterPriority; shouldStop?: () => boolean } = {},
+  options: { priority?: WriterPriority; shouldStop?: () => boolean; perProject?: boolean } = {},
 ): Promise<boolean> {
   if (options.shouldStop?.() === true) return false;
   if (typeof store.raw !== "function") return true;
@@ -94,8 +128,11 @@ export async function writerFree(
   const high = options.priority === "high";
   const pollMs = high ? HIGH_PRIORITY_POLL_MS : WRITER_POLL_MS;
   const deadline = performance.now() + budgetMs;
+  // A shared wake or overdue timers can start every project together. Stagger even the
+  // uncontended path, before probing, so neither stale probes nor slow commits pile up.
   let waited = false;
   for (;;) {
+    if (options.perProject) await projectTurn(options.priority, options.shouldStop);
     if (options.shouldStop?.() === true || isClosed()) return false;
     // Yield to waiting high-priority lease proofs before competing for SQLite's write lock.
     if (!high && (priorityWaiters.get(db) ?? 0) > 0) {
@@ -131,11 +168,11 @@ export async function writerFree(
     if (!busy) {
       lastBusy.delete(db);
       // Give timers and I/O a turn when waking after contention so waiting passes don't stack synchronously.
-      if (waited && !high) {
-        await loopTurn();
-        // Another pass met the lock during that turn: keep waiting on this caller's own budget. Callers used to look
-        // once more themselves and let the round go, so a write of a few milliseconds read as a lock held for seconds.
-        if (lastBusy.has(db) && performance.now() < deadline) continue;
+      if (waited && !high && !options.perProject) {
+        // An external writer can take the lock during the turn without leaving a local busy mark.
+        waited = false;
+        await projectTurn();
+        continue;
       }
       return options.shouldStop?.() !== true && !isClosed();
     }
@@ -161,6 +198,6 @@ export class WriterBusy extends Error {
 
 /** writerFree, or WriterBusy once `budgetMs` has gone by with the lock still held: a pass's round is let go instead of
  * waiting it out synchronously, statement by statement, with the whole worker stopped behind it. */
-export async function awaitWriter(store: Pick<Store, "raw">, budgetMs: number = WRITER_WAIT_MS): Promise<void> {
-  if (!(await writerFree(store, budgetMs))) throw new WriterBusy();
+export async function awaitWriter(store: Pick<Store, "raw">, budgetMs: number = WRITER_WAIT_MS, options: { perProject?: boolean } = {}): Promise<void> {
+  if (!(await writerFree(store, budgetMs, options))) throw new WriterBusy();
 }

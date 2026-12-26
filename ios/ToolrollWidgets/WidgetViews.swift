@@ -4,15 +4,15 @@ import ToolrollSharedUI
 import UIKit
 import WidgetKit
 
-// Signal on the Home and Lock Screen: paper and ink, one ink accent for what waits on a person, blue only for running,
+// The Home and Lock Screen widgets: paper and ink, one ink accent for what waits on a person, blue only for running,
 // green only for a finished result. Numbers are accentable so tinted and clear Home Screens keep them legible.
 
 enum WidgetPalette {
     static let paper = ToolrollColor.dynamic(light: 0xFFFFFF, dark: 0x18181B)
     static let ink = ToolrollColor.dynamic(light: 0x111113, dark: 0xEDEDEA)
-    /// Signal accent synced via App Group from the app (defaults to Ink).
-    static var signal: Color {
-        ToolrollColor.signal(for: ToolrollAppGroup.loadSharedAccent(), fallback: ink)
+    /// The accent synced via App Group from the app (defaults to Ink).
+    static var tint: Color {
+        ToolrollColor.tint(for: ToolrollAppGroup.loadSharedAccent(), fallback: ink)
     }
     static let body = ToolrollColor.dynamic(light: 0x3B3B38, dark: 0xC9C9C4)
     static let muted = ToolrollColor.dynamic(light: 0x5F5F5B, dark: 0xA1A19B)

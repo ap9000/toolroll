@@ -102,7 +102,8 @@ const runId = 0;
 const freshWorktree = (): string => mkdtempSync(join2(tmpdir2(), "no-wt-"));
 
 /** Real git in a directory, as the tests' own fixture commands (not the builder's) run it. */
-const gitIn = (dir: string) => (...args: string[]): string => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", env: {
+// No background maintenance: templates are copied file by file, and Git's lock can vanish mid-copy.
+const gitIn = (dir: string) => (...args: string[]): string => execFileSync("git", ["-c", "maintenance.auto=false", "-C", dir, ...args], { encoding: "utf8", env: {
   ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@x", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@x",
 } }).trim();
 /** Base repositories several tests start from. Each is made with real git once, on first use, and copied into the

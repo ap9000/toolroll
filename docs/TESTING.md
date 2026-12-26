@@ -154,17 +154,22 @@ The summary reports observed concurrency and waits.
 
 ## CI
 
-The matrix is in `docs/plans/test-matrix.md`. Every pull request runs
-`.github/workflows/ci.yml`: the full suite on Ubuntu with Node 24 in six
-shards, and on macOS its macOS lane (every file that can behave differently on
-a Mac, plus a smoke set; `scripts/ci-shards.mjs` LANES) in three, joined by the
-required `node 24 · ubuntu-latest` and `node 24 · macos-latest` checks (the
-nightly runs every file on macOS too). Shards are balanced by each file's
-measured time (`test/timings.json`; refresh it with `node scripts/ci-timings.mjs
-refresh --run <ci run id> [--run <id>]...`, each file's median over the runs,
-see what each shard would take with `node
-scripts/ci-timings.mjs plan`), and a newer push to a pull request cancels the
-older run (never a `release-*` branch's). `journeys.yml` runs the scripted
+On pull requests and unproven main pushes, `.github/workflows/ci.yml` runs
+every Node 24 test file in twelve Ubuntu shards. Three Mac shards run
+`macos-pr` for host branches, capabilities, native attacks and named smoke
+tests. They use three workers per runner. Every surviving test file selected
+in either the base or the candidate runs. The join recomputes that list
+independently. The required `node 24 · ubuntu-latest` and `node 24 · macos-latest`
+checks verify exact file inventories with the base revision's policy
+(`scripts/ci-shards.mjs`). Any file with a Linux skip must also run on Mac.
+Land policy additions before switching lanes. Nightly runs every file on
+Mac in five shards per Node version (24 and 22). Only the scheduled Nightly on
+main saves shard timings, after both Node 22 suites pass. Each CI build restores
+one snapshot for all its shards. On a cache miss they use the checked-in
+`test/timings.json` and estimate any untimed files. Leave that fallback alone
+during releases. `node scripts/ci-timings.mjs plan` shows the estimates and
+`refresh --from <reports>` prints JSON without editing the checkout.
+A newer push to a pull request cancels the older run. `journeys.yml` runs the scripted
 journeys on every pull request as three required checks:
 `journeys · core (scripted)` (app-e2e's task, console, onboarding, easy-start
 and flows groups), `journeys · flows (scripted)` (flows-e2e) and
@@ -187,9 +192,9 @@ loosened to go green.
 that changes what gets packed or installed (package.json, install.sh, the bin,
 the demo; every `release-*` pull request), nightly and by hand. A `release-*`
 pull request skips the advisory macOS legs of `install-smoke.yml`, `rust.yml`
-and `tui-bundle.yml` and its package build (the tag's `publish.yml` runs that
-build), so its 5 required macOS test shards don't queue behind them (GitHub
-runs 5 macOS jobs at once); those three run in full every night on main. It
+and `tui-bundle.yml` to leave room for the Mac test shards. The workbench
+package build runs when binary inputs change. All three workflows run in
+full every night on main. The install smoke test
 packs the build, installs the tarball with `npm i -g` and with install.sh into scratch prefixes
 under a throwaway HOME, and runs `toolroll --version`, `toolroll help` and
 `toolroll demo` start to stop. Run it locally with
@@ -207,21 +212,86 @@ area lanes: Linux cgroup
 containment, the Linux fence, Windows Job Object containment and the git
 2.41/2.47 lanes. A documentation-only pull request (only Markdown under
 `docs/`, `CHANGELOG.md` or `README.md`, added or modified; see
-`scripts/ci-scope.mjs`) skips the area lanes. Node 22, the engines floor,
-runs in `release-candidate.yml` on a pull request from a `release-*` branch
-(and in the nightly); on any other pull request its jobs are skipped. Main's
-protection reads a skipped job as passing, so ordinary pull requests merge;
-`toolroll release` never accepts a skipped check, so a release needs every
-lane executed on its exact head, and main's protection must require every
-one of `REQUIRED_PR_CHECKS`. The hosted unit shards run with
+`scripts/ci-scope.mjs`) or a web-only change can skip the area lanes.
+### CI cost budget
+
+The required unit joins run `scripts/ci-budget.mjs` from their trusted base
+after the existing coverage proof. Coverage verification, native-skip
+accounting and release check names are unchanged. The report compares both
+inventories against the base's checked-in timing model, including file setup overhead.
+This fixed comparison deliberately does not depend on the nightly timing snapshot
+used for actual shard placement: the snapshot is still written only by nightly main
+and restored read-only by the build before the shared dist artifact. The budget
+lists the five largest measured per-file increases and new or untimed
+files. It distinguishes summed file time from elapsed/queued runner time.
+The failed shards upload their original attempt-named JSON when available;
+no failed or missing report can become passing evidence. The Mac join
+reports native shard execution separately from cross-platform coverage
+blocked by Linux, while keeping the existing required check fail-closed
+and retaining its deployed name.
+
+`scripts/ci-budgets.json` starts in **observe** mode with explicit projected
+longest-shard/total-worker and broad measured-file ceilings for Linux and
+the short Mac lane. These are initial calibration limits, not claims that
+a single measured run is a regression. Observe a rolling sample of at
+least 30 comparable successful and failed attempts including queue/elapsed
+times; evaluate the first-attempt pass rate and per-lane p95. Confirm
+large measured regressions against comparable base and candidate runs
+before tightening. After approval, switch to `enforce` through a
+Gate-change: an over-budget or incomplete result then fails the required
+join. Keep each ceiling under owner review and ratchet down when the
+measured budget improves; do not raise it to accommodate unrelated tests.
+The full nightly Mac lane is not subject to the short PR budget. The policy
+and checker are protected by the base's gate inventory; the candidate
+cannot rewrite this run's verdict by raising its own numbers.
+
+New/expanded tests should state the invariant, why current coverage cannot
+express it, platform need and measured cost in the PR. Never remove
+assertions, auto-retry a real product failure or move a native/security
+guard to an optional lane to meet a budget. A timing budget does not
+replace coverage. No extra hosted Mac job is required to report it. After each completed PR
+CI attempt `ci-metrics.yml` reads the Actions run and exact-attempt jobs
+from GitHub, on default-branch code with a read-only token. Its summary
+and JSON artifact report job/step time and a rolling first-pass sample;
+this observer is not a PR or release gate. The rolling sample mixes PR
+types until lane-specific baselines are calibrated. GitHub job start
+delay includes dependencies, so it is not labeled as pure runner queue.
+
+Node 22 runs nightly, so Toolroll accepts its skipped jobs on pull requests.
+Main's protection accepts skipped jobs for a merge.
+For a release, every check in `REQUIRED_PR_CHECKS` must be required by main
+and succeed on the exact head.
+
+For release files, `ci.yml` skips the Mac engine build and shards only if
+the PR's base on main is the merge base and that commit passed
+`node 24 · macos-latest`. The proof comes from the base's squash-merged PR
+or a full CI run on a push to main. If scope can't prove it, the Mac jobs
+run. If scope skips them, the required Mac join checks the diff and base
+again. A missing or failed proof then fails the join.
+
+`toolroll release` independently checks the base and the version change,
+even when CI reused results. Only the latest attempt of each job counts.
+Both optional Mac skips must come from the same run of `ci.yml` as the
+successful join. Toolroll waits for that join before reading the diff.
+Only in-place version changes in `package.json` or `package-lock.json` and optional edits to
+`CHANGELOG.md` qualify. After a squash, the parent is the base.
+
+The hosted unit shards run with
 `TOOLROLL_REQUIRE_NATIVE` (linux or darwin), so a native fence attack runs or
 fails, and the shards' verifier refuses a skip that only a native probe
 allows. A push to main (`main-push.yml`) typechecks and builds, and runs
 `ci.yml` whole only when it can't prove the merge commit is a tested pull
 request's head tree. Release tags run no tests: `publish.yml`'s release proof
-(`scripts/release-proof.mjs`) reads GitHub's record that the tagged tree
+(`scripts/release-verify.mjs`) reads GitHub's record that the tagged tree
 passed every required check on its pull request before npm publication.
-`nightly.yml` runs everything on main every night. Only the jobs listed in
+`nightly.yml` runs both Node versions on Linux and macOS, every area lane and a
+15-minute macOS release rehearsal on main. The rehearsal builds the engine inside
+the deploy fence, starts the console on a copy of a generated database and takes
+that commit through completion and both deployment gates. Deployment, CLI links,
+GitHub, npm publication and Homebrew are simulated. For projects tracking GitHub
+Nightly, a failure holds releases until a later nightly passes that lane on main.
+
+Only the jobs listed in
 `src/ci-workflow.test.ts` carry an `if:`, and that test holds the workflows
 to the check names `toolroll release` waits for.
 

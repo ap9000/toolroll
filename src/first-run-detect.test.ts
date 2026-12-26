@@ -299,7 +299,7 @@ describe("detectFirstRunAgents", () => {
       expect(checkScope(store, null)).toEqual({ kind: "ok" });
       // Never overwritten: a later detection of Claude Code changes nothing.
       expect(autoSelectFirstRunDefault(store, recommending("claude"), at, () => null)).toEqual({ selected: "claude", applied: false });
-      expect(rows(store)["build"]).toEqual({ provider: "gemini", model: GEMINI_NEON });
+      expect(rows(store)["build"]).toEqual({ provider: "gemini", model: GEMINI_NEON, effort: null });
     });
     // The console's sign-in check (serve.ts) picks Gemini CLI when it is the only one signed in, Claude Code when it is.
     const { detectedFillPick } = await import("./first-run-detect.js");
@@ -327,7 +327,7 @@ describe("detectFirstRunAgents", () => {
         const offered = (provider: string) => provider === acp ? ["offered-model-1", "offered-model-2"] : null;
         expect(autoSelectFirstRunDefault(store, recommending(acp), at, offered)).toEqual({ selected: acp, applied: true });
         const now = rows(store);
-        for (const key of ["build-light", "build", "build-strong"]) expect(now[key], `${acp} ${key}`).toEqual({ provider: acp, model: "offered-model-1" });
+        for (const key of ["build-light", "build", "build-strong"]) expect(now[key], `${acp} ${key}`).toEqual({ provider: acp, model: "offered-model-1", effort: null });
         for (const key of ["plan", "plan-strong", "review", "review-strong", "repair", "repair-strong"]) expect(now[key], `${acp} ${key}`).toBeNull();
         expect(store.installationFact(FIRST_TASK_AGENT_FACT)).toBe(acp);
       });
@@ -352,7 +352,8 @@ describe("detectFirstRunAgents", () => {
       expect(routed(store).length).toBeGreaterThan(0);
       expect(routed(store).every(one => one!.provider === "copilot" && one!.model === "copilot-model-1")).toBe(true);
       expect(store.installationFact(FIRST_TASK_AGENT_FACT)).toBe("copilot");
-      expect(ledgered(store).length).toBe(routed(store).length + 1);
+      expect(ledgered(store).length).toBe(routed(store).length);
+      expect(ledgered(store).every(one => one.detail?.includes("found signed in on this computer"))).toBe(true);
       expect(ledgered(store).some(one => /grok/i.test(`${one.action} ${one.detail}`))).toBe(false);
     };
 

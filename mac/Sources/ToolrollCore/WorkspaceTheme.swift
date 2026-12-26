@@ -79,7 +79,7 @@ public struct WorkspaceAppearanceConfig: Sendable, Equatable {
 
     public init(
         activeTheme: String = "signal",
-        accent: String = SignalAccent.defaultHex,
+        accent: String = ToolrollAccent.defaultHex,
         density: String = "comfortable",
         listSide: String = "left",
         showCosts: Bool = true,
@@ -93,7 +93,7 @@ public struct WorkspaceAppearanceConfig: Sendable, Equatable {
         colorOverrides: CustomThemePalette? = nil
     ) {
         self.activeTheme = activeTheme
-        self.accent = SignalAccent.normalHex(accent) ?? SignalAccent.defaultHex
+        self.accent = ToolrollAccent.normalHex(accent) ?? ToolrollAccent.defaultHex
         self.density = density
         self.listSide = listSide
         self.showCosts = showCosts
@@ -187,7 +187,7 @@ public enum WorkspaceThemeStore {
             if section.isEmpty {
                 switch key {
                 case "theme": cfg.activeTheme = strVal
-                case "accent": if let norm = SignalAccent.normalHex(strVal) { cfg.accent = norm }
+                case "accent": if let norm = ToolrollAccent.normalHex(strVal) { cfg.accent = norm }
                 case "density": cfg.density = strVal
                 case "list_side": cfg.listSide = strVal
                 case "show_costs": cfg.showCosts = boolVal
@@ -269,7 +269,7 @@ public enum WorkspaceThemeStore {
         }
 
         if let theme { upsertTopLevel("theme", value: "\"\(theme)\"") }
-        if let accent, let clean = SignalAccent.normalHex(accent) { upsertTopLevel("accent", value: "\"\(clean)\"") }
+        if let accent, let clean = ToolrollAccent.normalHex(accent) { upsertTopLevel("accent", value: "\"\(clean)\"") }
         if let density { upsertTopLevel("density", value: "\"\(density)\"") }
         if let listSide { upsertTopLevel("list_side", value: "\"\(listSide)\"") }
         if let showCosts { upsertTopLevel("show_costs", value: showCosts ? "true" : "false") }

@@ -49,6 +49,7 @@ import { claudeConfigDir } from "./provider-home.js";
 import { ANSWER_IN_TERMINAL_WORDS, TerminalPromptDriver } from "./session-view-pty.js";
 import { ClaudeTranscriptFollower, listPersistedSessionViews, SAFE_SESSION_ID } from "./session-view-transcript.js";
 import type { SkillsManifest } from "./skills-manifest.js";
+import { turboProject } from "./turbo.js";
 import type { Store } from "./store.js";
 
 const HEX32 = /^[0-9a-f]{32}$/;
@@ -560,9 +561,12 @@ export class SessionViewCoordinator {
       }
     }
 
-    // Build interactive Claude CLI argv: exact same permission mode, model, effort, tools, and session flag.
+    // Interactive prompts belong to Claude's terminal, outside the chat decision channel.
+    const turbo = turboProject(this.store, thread.repo).enabled;
+    const ask = [".env*", "*.pem", "*.key", "**/.ssh/**", "**/.aws/**", "**/*credential*", "**/*secret*", "**/id_rsa*", "**/id_ed25519*"]
+      .flatMap(pattern => ["Read", "Edit"].map(tool => `${tool}(${pattern.includes("/") ? pattern : "**/" + pattern})`));
     const claudeArgs: string[] = [
-      "--permission-mode", "auto",
+      "--permission-mode", ...(turbo ? ["default", "--settings", JSON.stringify({ permissions: { ask } })] : ["auto"]),
       ...(thread.modelId ? ["--model", thread.modelId] : []),
       ...(thread.effort ? ["--effort", thread.effort] : []),
       ...(resuming ? ["--resume", sessionId] : ["--session-id", sessionId]),

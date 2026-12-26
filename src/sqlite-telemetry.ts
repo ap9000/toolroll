@@ -13,6 +13,12 @@ type State = { telemetry: ServerTelemetry; measuringWait: boolean };
  * end of a transaction in which nothing at all was counted since it opened (it has nothing to take back). */
 let writes = 0;
 export const writesSoFar = (): number => writes;
+/** Main database write commits seen by this thread's WAL trackers, including an outermost RELEASE. Only databases with a
+ * WAL are tracked (never `:memory:`). A script run by one exec() counts once, and a rolled-back savepoint or a RETURNING
+ * write that matched no row still counts. */
+let commits = 0;
+export const commitsSoFar = (): number => commits;
+export function recordWalCommit(): void { commits++; }
 /** The request's saved reads (work-reads.ts registers them here when it loads): a Store method asked many times per
  * request reads through them, and a saving store is unwrapped to its own connection, without store.ts or owner-mode.ts
  * importing work-reads.ts (that would close an import cycle through workspace-revision.ts and runner.ts). */
@@ -69,7 +75,7 @@ export function measureWriteWait<T>(db: Database, body: () => T): T {
  * Native SQLite does not expose busy-handler time for autocommit writes: report their whole duration separately.
  * Runtime explicit IMMEDIATE/EXCLUSIVE transactions report acquisition and hold; startup migrations are excluded.
  */
-export function instrumentDatabase(db: Database, telemetry: ServerTelemetry, options: { cacheStatements?: boolean } = {}): Database {
+export function instrumentDatabase(db: Database, telemetry: ServerTelemetry, options: { cacheStatements?: boolean; standaloneWrite?: <T>(body: () => T) => T } = {}): Database {
   const state: State = { telemetry, measuringWait: false };
   let heldAt: number | null = null;
   const elapsed = (at: number) => (telemetry.clock() - at) / 1000;
@@ -78,7 +84,7 @@ export function instrumentDatabase(db: Database, telemetry: ServerTelemetry, opt
   const standalone = <T>(write: boolean, body: () => T): T => {
     if (!write || heldAt !== null) return body();
     const at = telemetry.clock();
-    try { return body(); } finally { telemetry.writeStatement.observe(elapsed(at)); }
+    try { return options.standaloneWrite ? options.standaloneWrite(body) : body(); } finally { telemetry.writeStatement.observe(elapsed(at)); }
   };
   const finish = () => { if (heldAt !== null) { telemetry.writeHold.observe(elapsed(heldAt)); heldAt = null; } };
   /** The write count when this connection's open transaction began (null with none open). */

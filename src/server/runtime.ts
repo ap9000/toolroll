@@ -94,7 +94,7 @@ export interface ServerRuntime {
   familyTasksInView: (project: string | null, state?: TaskState, limit?: number) => (Task & { repo: string | null; })[];
   clock: () => Date;
   taskRooms: TaskRooms;
-  identify: (request: IncomingMessage, touch?: boolean, limited?: boolean, refusedToken?: { principal?: Principal; elsewhere?: boolean; }) => Who | null;
+  identify: (request: IncomingMessage, touch?: boolean, limited?: boolean, refusedToken?: { principal?: Principal; elsewhere?: boolean; }, recordTokenUse?: boolean) => Who | null;
   liveCeiling: () => { repos: string[]; roots: readonly string[]; canon?: (path: string) => string | null };
   /** Repositories this console added from outside every projects folder (pages.ts projectsOpen, a password typed now):
    * `admit` puts one, proved and admitted by its caller, in the live ceiling now. */
@@ -123,7 +123,7 @@ export interface ServerRuntime {
   liveTurns: Map<number, LiveTurn>;
   /** A lead reply started on a thread: pages with that conversation open follow it (server/live.ts). */
   liveTurnStarted: (thread: number) => void;
-  leadConversationRows: (who: Who, principal: VerifiedApprover, focusTask: TaskChatFocus | null, now: Date, chatProject?: string | null, past?: import("../store.js").LeadThread | null, timeline?: boolean) => { messages: LeadMessage[]; proposals: LeadProposal[]; decisions: Map<number, Decision>; coordinatorProposals: CoordinatorProposal[]; pending: LeadTurn | null; recent: LeadTurn[]; ask: LeadAsk | null; staleAsk: number | null; asks: Map<number, LeadAsk>; queue: Map<number, import("../lead-queue.js").LeadQueueRow>; previous: ReplacedThread | null; failure: string | null; thread: number | null; readMark: { key: string; at: string } | null; older: string | null; extras: import("../browser-workspace.js").BrowserThreadExtra[]; };
+  leadConversationRows: (who: Who, principal: VerifiedApprover, focusTask: TaskChatFocus | null, now: Date, chatProject?: string | null, past?: import("../store.js").LeadThread | null, timeline?: boolean) => { messages: LeadMessage[]; proposals: LeadProposal[]; decisions: Map<number, Decision>; coordinatorProposals: CoordinatorProposal[]; pending: LeadTurn | null; recent: LeadTurn[]; ask: LeadAsk | null; staleAsk: number | null; asks: Map<number, LeadAsk>; queue: Map<number, import("../lead-queue.js").LeadQueueRow>; previous: ReplacedThread | null; failure: string | null; thread: number | null; threadKey: string | null; readMark: { key: string; at: string } | null; older: string | null; extras: import("../browser-workspace.js").BrowserThreadExtra[]; };
   demoLeadHere: () => DemoLead | null;
   teamBrowserReply: (reply: TeamResponse, actor: { name: string; generation: number; }) => TeamResponse;
   team: ReturnType<typeof createTeamRuntime>;

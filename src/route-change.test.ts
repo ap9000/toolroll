@@ -42,6 +42,21 @@ const changeRoute = () => store.setPhaseConfig("installation", "build", "claude"
 const stale = () => holdStaleApproval(store, { taskRef: ref, taskId: "t", message: "routing moved" }, later(2));
 
 describe("the new route", () => {
+  test("an effort-only change leaves the approval intact until re-routing requests fresh approval", () => {
+    const before = store.getScope("t")!;
+    store.setPhaseConfig("installation", "build", "claude", "sonnet", "owner", later(1), "max");
+    expect(store.getScope("t")!.approvedRouteJson).toBe(before.approvedRouteJson);
+    expect(approvalOf(store.getScope("t")).approved).toBe(true);
+    const changedSlots = [{ phase: "build", tier: "routine" }] as const;
+    expect(eligibleModelChangeTasks(store, "installation", later(2), { changedSlots })).toMatchObject([{ taskId: "t", changedPhases: ["build"] }]);
+    expect(rerouteWaitingTasks(store, "installation", later(3), { changedSlots }).moved).toHaveLength(1);
+    const next = store.getScope("t")!;
+    expect(approvalOf(next).approved).toBe(false);
+    expect(next.profile?.effort).toBe("max");
+    expect(next.digest).not.toBe(before.digest);
+    expect(routeChangeOf(store, "t")).toContain("automatic to max");
+  });
+
   test("a configuration change alone rewrites nothing: the sealed bytes stand", () => {
     const before = store.getScope("t")!.approvedRouteJson;
     changeRoute();

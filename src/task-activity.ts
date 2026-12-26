@@ -10,6 +10,7 @@
  */
 import { ACTIVITY_WORDS, nowLineOf, phaseOf, shorten, type NowCard, type NowFacts, type RunActivity } from "./activity-line.js";
 import { liveActivityKind, type LiveActivityKind } from "./live.js";
+import { fileOverlapOf } from "./file-overlap.js";
 import { isAlive } from "./runner.js";
 import { safeProgress } from "./live-records.js";
 import { wasInterrupted } from "./run-ending.js";
@@ -54,7 +55,9 @@ export function runActivityOf(store: Store, run: Pick<Run, "id" | "runner" | "st
     const note = safeProgress(recorded.snapshot.saidNote);
     if (note) activity.legacyNote = note;
   }
-  if (run.role || recorded.snapshot) activity.now = projectNow(run, recorded, activity, now, localLive);
+  const overlap = run.finishedAt ? undefined : fileOverlapOf(store, run.id).fileOverlap;
+  if (run.role || recorded.snapshot || overlap) activity.now = projectNow(run, recorded, activity, now, localLive);
+  if (activity.now && overlap) activity.now.fileOverlap = overlap;
   return activity;
 }
 

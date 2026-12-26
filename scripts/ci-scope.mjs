@@ -12,11 +12,11 @@
  *   tests and Playwright journeys running.
  * A rename, copy, deletion, type change or unmerged entry, any other file, an empty diff, or a diff that can't be read
  * whole runs every lane. The lanes it spares report as skipped, which main's protection accepts for a merge and the
- * release gate never accepts (src/release.ts prChecksVerdict): a release needs every lane executed on its exact head.
+ * release gate refuses for every required lane (src/release.ts prChecksVerdict).
  * Also prints release_files=true|false: a pull request (release-* branches included) whose diff from the merge base to
  *   the head only modifies package.json, package-lock.json or CHANGELOG.md, and package.json and package-lock.json
- *   changed only their version fields (a dependency or script edit there runs macOS). ci.yml leaves the macOS engine build and the
- *   macOS shards of such a pull request out; its required macOS join still runs and concludes success.
+ *   changed only their version fields. Before skipping the Mac build and shards, ci.yml also proves that the
+ *   PR base is the merge base and passed the Mac check. The required join repeats both checks.
  *
  * Trust: ci.yml runs the trusted base revision's copy of this file, as it does the shard verifier. Git runs with no
  * system or global config, no hooks, no external diff or text conversion.

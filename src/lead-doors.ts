@@ -1,3 +1,4 @@
+import { matchesWorkflowTap } from "./workflow-tap.js";
 import { currentDirectCard, executeSharedAction, isChatAction, sharedActionPayload, sharedActionAllowsChallenge, sharedActionNeedsReview, startFromTerminalWords, typedStartOpens, phoneSharedActionAllowed, PHONE_CARDS_LIVE, PHONE_CARDS_LATER, PHONE_NOT_CONFIRMABLE, type SharedActionOptions } from './chat-actions.js';
 import { TYPED_START_REFUSED, typedStartCard, typedStartOf } from "./typed-start.js";
 /**
@@ -107,6 +108,7 @@ export type DoorOptions = {
   deviceId?: string;
   /** Only the dedicated, unlocked Direct Chat dispatch. Never a chat.card.confirm tap. */
   directChatRequest?: string;
+  workflowTap?: SharedActionOptions["workflowTap"];
   /** A typed yes to a Start card on Telegram (one-step-chat.md C5), set only by confirmTypedStart: the one new way past
    * the "confirm this" gate, for `task_start` alone. It is not `confirm`, mints no review and changes no `via`. */
   typedStart?: { provider: string; event: string };
@@ -280,7 +282,10 @@ export function confirmLeadProposal(store: Store, who: VerifiedApprover, proposa
       if (proposal.kind === "control") return { ok: false, kind: proposal.kind, reason: "not-confirmable", said: "Open the linked control to complete this action." } as const;
       // The iPhone app (ADR 0006), before the CAS: only an allowlisted card, never with a person's flags; the card stays pending.
       if (options.via === "phone") {
-        const refusal = options.directChatRequest === undefined ? phoneDoorRefusal(proposal.kind, proposal.payload, options) : null;
+        const workflow = proposal.kind === "action" && !shared && options.authority === "full" &&
+          matchesWorkflowTap(options.workflowTap, who, proposalId, sharedActionPayload(proposal.payload), options.deviceId);
+        if (options.workflowTap && !workflow) return standingRefusal();
+        const refusal = !workflow && options.directChatRequest === undefined ? phoneDoorRefusal(proposal.kind, proposal.payload, options) : null;
         if (refusal !== null) return { ok: false, kind: proposal.kind, reason: "not-confirmable", said: refusal } as const;
         const seat = soloChatSeatRefusal(store, { provider: "phone", binding: undefined, deviceId: options.deviceId, approver: who.name });
         if (seat !== null) return { ok: false, kind: proposal.kind, reason: "standing", said: seat } as const;
@@ -310,7 +315,7 @@ export function confirmLeadProposal(store: Store, who: VerifiedApprover, proposa
         const typed = typedStartOpens(store, proposal.id, action, { via: options.via, ...(options.typedStart === undefined ? {} : { typedStart: options.typedStart }), authority: localDoor(options) ? "local-owner" : "full" });
         if (options.typedStart !== undefined && !typed) return { ok: false, kind: proposal.kind, reason: "refused", said: TYPED_START_REFUSED } as const;
         const challenged = options.via !== "web" && options.via !== "cli" && options.via !== "phone" && ((options.confirm === true && sharedActionAllowsChallenge(action, options.via)) || typed);
-        if (sharedActionNeedsReview(action) && !challenged && (options.via !== "web" || options.actionReview === undefined || options.confirm !== true)) return { ok: false, kind: proposal.kind, reason: "needs-confirm", said: "Review this action in the secure confirmation screen." } as const;
+        if (sharedActionNeedsReview(action, options.via) && !challenged && !options.workflowTap && (options.via !== "web" || options.actionReview === undefined || options.confirm !== true)) return { ok: false, kind: proposal.kind, reason: "needs-confirm", said: "Review this action in the secure confirmation screen." } as const;
       }
       // Easy-start C1, before the CAS: a local owner confirms only allowlisted kinds/operations.
       const local = localActFor(store, who, proposal, options);
@@ -327,6 +332,7 @@ export function confirmLeadProposal(store: Store, who: VerifiedApprover, proposa
         ...(options.person === undefined ? {} : { person: options.person }),
         ...(options.binding === undefined ? {} : { binding: options.binding }),
         ...(options.deviceId === undefined ? {} : { deviceId: options.deviceId }),
+        ...(options.workflowTap ? { workflowTap: options.workflowTap } : {}),
         ...(options.evidenceRoot === undefined ? {} : { root: options.evidenceRoot }),
         ...(options.actionReview === undefined ? {} : { review: options.actionReview }),
         ...(options.confirm === undefined ? {} : { confirm: options.confirm }),
@@ -342,7 +348,8 @@ export function confirmLeadProposal(store: Store, who: VerifiedApprover, proposa
         emitTeamProposalChanged(store, shared || undefined, who.name, now);
         return outcome;
       }
-      store.casLeadProposal(proposalId, "confirming", outcome.ok ? "confirmed" : "refused", who.name, { ...outcome, via: options.via }, now);
+      if (!store.casLeadProposal(proposalId, "confirming", outcome.ok ? "confirmed" : "refused", who.name, { ...outcome, via: options.via }, now))
+        throw Error("This proposal was already acted on.");
       if (outcome.ok && !shared) recordInTaskChat(store, who, proposal, outcome, options.via, now);
       if (shared) {
         if (outcome.ok && outcome.kind === "task" && outcome.taskId) new TeamLeads(store, () => store.handle.prepare("SELECT project FROM team_lead_project WHERE lead=?").all(shared["lead"]).map(row => String(row["project"]))).recordTaskOwner(outcome.taskId, String(shared["lead"]), String(shared["id"]), { name: who.name, generation: who.generation }, now);
@@ -364,7 +371,6 @@ const SAFE_INSTANT_SHARED_ACTIONS = new Set([
   "lead_identity", "lead_about_you", "task_archive", "task_restore",
   "decision_record", "decision_retire", "knowledge_instructions",
   "suggestion_not_now", "trial_stop", "mode_revoke",
-  "flow_unattended_off", "flow_browser_off", "flow_trigger_pause",
 ]);
 
 export function isSafeInstantLocalProposal(kind: ProposalKind, payload: Record<string, unknown>): boolean {

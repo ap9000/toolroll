@@ -239,6 +239,12 @@ describe("the task page's step rows (stepRowsOf)", () => {
       plan: { lead: "Add subtract next to add.", by: null, at: null, planning: false } });
     expect(rows(view)).toEqual(["plan:done:Add subtract next to add.", "approve:done:Approved by alex", "build:live+:Working now",
       "checks:todo-:The project's checks run on the result", "ready:todo-:A result for you to review"]);
+    for (const stage of ["checking", "reviewing"] as const) {
+      const reviewing = stage === "reviewing";
+      const current = facts({ journey: taskRoad({ stage }, true, reviewing, reviewing ? { checks: "passed" } : {}),
+        status: { status: { headline: reviewing ? "Reviewing" : "Checking" }, attempts: [] } });
+      expect(stepRowsOf(current)?.[3]).toMatchObject({ mark: "live", sentence: reviewing ? "Reviewing the change" : "The checks are running" });
+    }
     expect(stepRowsOf({ ...view, approved: { by: "", at: "2026-11-10T23:30:00.000Z", automatic: true, rule: "your operating mode" } })![1]!.sentence).toBe("Approved automatically");
   });
 

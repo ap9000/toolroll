@@ -30,7 +30,7 @@ const paths: Partial<Record<CommandId, string>> = {
   "theme.set": "/settings/general?section=appearance", "appearance.accent": "/settings/general?section=appearance",
   "notify.set": "/settings/alerts", "integration.status": "/settings/integrations",
   "people.invite": "/people", "people.revoke": "/people", "spend.show": "/spend", "spend.budget": "/spend",
-  "update.check": "/settings/updates", "update.apply": "/settings/updates", "help.whats-new": "/settings/updates",
+  "update.check": "/settings/updates", "update.apply": "/settings/updates", "help.whats-new": "/whats-new",
   "help.keys": "/settings?section=shortcuts",
 };
 
@@ -141,8 +141,7 @@ function catalog(runtime: ServerRuntime, ctx: HandlerContext, partition: string)
     if (!href || (web && !canOpen(href))) continue;
     if (id === "task.new" && projects.length) continue;
     if ((id === "term.open" || id === "agent.sign-in") && !runtime.terminalAvailable) continue;
-    if (id === "update.check" && !updates || id === "update.apply" && !updates?.latest?.newer ||
-        id === "help.whats-new" && !updates?.latest?.notes) continue;
+    if (id === "update.check" && !updates || id === "update.apply" && !updates?.latest?.newer) continue;
     if (id === "chat.ask" && (!web || !runtime.leadPrincipal(who))) continue;
     if ((id === "roadmap.layout" || id === "roadmap.promote") && !url.searchParams.get("context")?.startsWith("roadmap")) continue;
     destinations.push({ id, href });

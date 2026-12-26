@@ -236,7 +236,7 @@ function SettingsFieldView({ field }: { field: SettingsFieldSpec }): React.React
   if (field.kind === "color") {
     return (
       <KFormRow label={field.label} hint={field.hint ?? undefined}>
-        <input type="color" name={field.name} defaultValue={field.value} aria-label={field.ariaLabel} style={{ width: "40px", height: "36px", padding: "2px", border: "1px solid var(--so-input-line)", borderRadius: "8px", background: "var(--so-paper)", cursor: "pointer" }} />
+        <input type="color" name={field.name} defaultValue={field.value} aria-label={field.ariaLabel} style={{ width: "40px", height: "36px", padding: "2px", border: "1px solid var(--tr-input-line)", borderRadius: "8px", background: "var(--tr-surface-cell)", cursor: "pointer" }} />
       </KFormRow>
     );
   }
@@ -262,7 +262,16 @@ function SettingsFieldView({ field }: { field: SettingsFieldSpec }): React.React
     );
   }
   if (field.kind === "textarea") {
-    return (
+    return <>
+      {field.suggestions?.length ? <KActs>{field.suggestions.map((command, index) =>
+        <KButton key={command} sm label={index === 0 ? `${command} (best)` : command} onClick={event => {
+          const input = event.currentTarget.form?.elements.namedItem(field.name);
+          if (!(input instanceof HTMLTextAreaElement)) return;
+          input.value = command;
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+          input.focus();
+        }} />
+      )}</KActs> : null}
       <KFormRow label={field.label} hint={field.hint ?? undefined} variant={field.layout ?? "wide"}>
         <KTextarea
           id={field.id}
@@ -275,7 +284,7 @@ function SettingsFieldView({ field }: { field: SettingsFieldSpec }): React.React
           aria-label={field.label}
         />
       </KFormRow>
-    );
+    </>;
   }
   if (field.kind === "select") {
     return (
@@ -572,12 +581,15 @@ export function SettingsSectionForm({ form, children }: { form: SettingsFormSpec
     void postSnapshot(snapshot, proof, submitter);
   };
 
+  const saveTrigger = () => formRef.current?.querySelector<HTMLElement>("[data-k-save]") ??
+    formRef.current?.querySelector<HTMLElement>('button[role="switch"]') ?? null;
+
   const go = (snapshot: [string, string][], submitter: HTMLElement | null) => {
     setRefusal(null);
     setUnconfirmed(false);
     if (submitter instanceof HTMLButtonElement && submitter.hasAttribute("formaction")) { send(snapshot, [], submitter); return; }
     if (proofApplies(snapshot) && needsPasswordPrompt()) {
-      const trigger = submitter ?? formRef.current?.querySelector<HTMLElement>("[data-k-save]") ?? null;
+      const trigger = submitter ?? saveTrigger();
       pendingRef.current = true;
       setPopover({ kind: "proof", snapshot, submitter, trigger });
       return;
@@ -600,7 +612,7 @@ export function SettingsSectionForm({ form, children }: { form: SettingsFormSpec
         .map((one) => cleanWords(one.closest("section")?.querySelector("h2, h3")?.childNodes[0]?.textContent) || "another section");
       if (others.length > 0) {
         const unique = [...new Set(others)];
-        const trigger = submitter ?? el.querySelector<HTMLElement>("[data-k-save]") ?? null;
+        const trigger = submitter ?? saveTrigger();
         pendingRef.current = true;
         setPopover({ kind: "discard", snapshot, submitter, trigger, others: unique });
         return;
@@ -657,7 +669,7 @@ export function SettingsSectionForm({ form, children }: { form: SettingsFormSpec
           <StepUpField proof={form.proof} value={stepUpValue} onChange={setStepUpValue} optional={form.proofWhen !== undefined} askedElsewhere={jsReady} {...(formId ? { id: `${formId}-proof` } : {})} />
         </div>
         {form.note ? <KNote>{form.note}</KNote> : null}
-        <div className="k-ssave">
+        {(save || form.said || form.extraButtons?.length) ? <div className="k-ssave">
           <span className="k-ssave-said" aria-live="polite">
             {form.said ?? ""}
           </span>
@@ -681,7 +693,7 @@ export function SettingsSectionForm({ form, children }: { form: SettingsFormSpec
               label={btn.label}
             />
           ))}
-        </div>
+        </div> : null}
         <div className="k-ssave-err" id={formId ? `${formId}-err` : undefined}>
           {refusal ? (
             <p className="k-notice" role="alert">

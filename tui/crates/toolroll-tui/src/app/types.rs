@@ -290,6 +290,7 @@ pub struct Item {
     pub check: Option<String>,
     /// Complete work already on its branch: "Landed on main (abc1234)" (Work's `landed`).
     pub landed: Option<String>,
+    pub file_overlap: Option<String>,
 }
 
 impl Item {

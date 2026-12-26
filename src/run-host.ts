@@ -38,6 +38,7 @@ import { LiveInput } from "./live-input.js";
 import { withoutLeadTokenEnv } from "./names.js";
 import { carryBackPiRenewal, runPiStreamJsonl } from "./pi-build.js";
 import { keepSessions, PI_SESSION_NAME, withCodexSessionsLock } from "./provider-home.js";
+import { keepGeminiChat, type GeminiHome } from "./gemini-home.js";
 import { ensurePrivateStateFolder, processGone, processStart, realProcessProbe, type ProcessProbe } from "./runner-process.js";
 
 export const RUN_HOST_PROTOCOL_VERSION = 1 as const;
@@ -118,6 +119,7 @@ export type RunHostSpec = {
   acp?: RunHostAcpSpec;
   /** Private directories/files owned by the host and removed after the agent exits. */
   ownedPaths?: string[];
+  geminiHome?: GeminiHome;
   /** Codex sessions directory copy-back on clean exit (kept only once the agent group is gone). */
   codexSessions?: { dir: string; keepTo: string } | null;
   /** Pi renewal carry-back on clean exit (kept only once the agent group is gone). */
@@ -485,6 +487,19 @@ export function discardAbortedHostPointer(stateDir: string, store: Store, rec: R
  * Production pointer publication uses the same SQLite write boundary. */
 export function pruneClosedRunHostRecords(stateDir: string, store: Store, now: Date): number {
   const census = scanRunHosts(stateDir, { ...(store.databaseFile() ? { databaseFile: store.databaseFile()! } : {}) });
+  return pruneCensus(stateDir, store, now, census);
+}
+
+/** Startup can wait for the native census without holding up other projects' lease timers. Check
+ * the activation gate again after the wait, before the same synchronous identity checks and unlink. */
+export async function pruneStartupRunHosts(stateDir: string, store: Store, clock: () => Date, gated: () => boolean): Promise<void> {
+  if (gated()) return;
+  const args = censusArgs(stateDir, store.databaseFile() ?? undefined);
+  const census = parseCensus(await execEngineLivenessAsync<RawEngineCensus>(args));
+  if (!gated()) pruneCensus(stateDir, store, clock(), census);
+}
+
+function pruneCensus(stateDir: string, store: Store, now: Date, census: RunHostCensus): number {
   if (census.status !== "ok") return 0;
   const livePidSet = new Set(census.livePids);
   let removed = 0;
@@ -637,13 +652,14 @@ export function scanRunHosts(
   stateDir: string,
   options: { databaseFile?: string; timeoutMs?: number } = {},
 ): RunHostCensus {
-  const args = [
-    "list-run-hosts",
-    "--state-dir",
-    stateDir,
-    ...(options.databaseFile !== undefined ? ["--db", options.databaseFile] : []),
-  ];
-  const res = execEngineLivenessSync<RawEngineCensus>(args, options.timeoutMs);
+  return parseCensus(execEngineLivenessSync<RawEngineCensus>(censusArgs(stateDir, options.databaseFile), options.timeoutMs));
+}
+
+function censusArgs(stateDir: string, databaseFile?: string): string[] {
+  return ["list-run-hosts", "--state-dir", stateDir, ...(databaseFile !== undefined ? ["--db", databaseFile] : [])];
+}
+
+function parseCensus(res: RawEngineCensus | null): RunHostCensus {
   if (res === null) {
     return { status: "unknown", reason: "toolroll-engine list-run-hosts failed or timed out" };
   }
@@ -2167,10 +2183,14 @@ export async function runHostProcess(
         }
       }
       if (spec.piSessions != null) keepHostSessions(spec.piSessions, PI_SESSION_NAME);
+      if (spec.geminiHome) keepGeminiChat(spec.geminiHome);
     }
     // Remove host-owned temp folders (isolatedDb, tools privateDir, codexHome, piHome).
     for (const owned of spec.ownedPaths ?? []) {
       try { rmSync(owned, { recursive: true, force: true }); } catch { /* best effort */ }
+    }
+    if (spec.geminiHome?.marker && !existsSync(spec.geminiHome.dir)) {
+      try { rmSync(spec.geminiHome.marker, { force: true }); } catch { /* retried on startup */ }
     }
     return counts;
   };

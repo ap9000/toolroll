@@ -7,6 +7,53 @@ import { join } from "node:path";
 import { expect, test } from "vitest";
 import { linuxFenceAvailable, NO_GRANTS, sandboxedSpawn, toolrollInstall, type FenceGrants } from "./agent-fence.js";
 import { SANDBOX_LAUNCH_SPEC, type SandboxLaunchSpec } from "./sandbox-runtime.js";
+import { launchDecision } from "./sandbox-setup-retry.js";
+
+const race = (id: number) => `bwrap: Can't create file /tmp/work/so-cmd-db-${id}: Read-only file system\n`;
+const failed = (stderr: string) => ({ ran: false, stopping: false, status: 1, stderr });
+
+function retry(stderr: string, previous?: Parameters<typeof launchDecision>[1]) {
+  const next = launchDecision(failed(stderr), previous, 0);
+  if ("code" in next) throw new Error(`Expected another setup attempt, got exit ${next.code}: ${next.stderr}`);
+  return next;
+}
+
+test.each([
+  ["a file it can't create", race],
+  ["a source that went away", (id: number) => `bwrap: Can't find source path /tmp/work/so-cmd-db-${id}: No such file or directory\n`],
+  ["a destination that changed", (id: number) => `bwrap: Destination is not a file /tmp/work/so-cmd-db-${id}\n`],
+] as const)("a mount race can clear after more than three setup failures: %s", (_, message) => {
+  let previous = retry(message(1));
+  for (let i = 2; i <= 4; i++) previous = retry(message(i), previous);
+  expect(launchDecision({ ...failed(""), ran: true, status: 0 }, previous, 1_000)).toEqual({ code: 0, stderr: "" });
+});
+
+test.each([
+  ["the same mount path", () => race(1)],
+  ["a namespace denial with varying details", (i: number) => `bwrap: setting up uid map: Permission denied (${i})\n`],
+] as const)("setup stops at three and preserves the last diagnostic for %s", (_, message) => {
+  const one = retry(message(1));
+  const two = retry(message(2), one);
+  expect([one.delayMs, two.delayMs]).toEqual([50, 100]);
+  expect(launchDecision(failed(message(3)), two, 150)).toEqual({ code: 126, stderr: `toolroll sandbox: nothing was started\n${message(3)}` });
+});
+
+test("a changing mount failure cannot retry beyond the time or attempt limit", () => {
+  let previous = retry(race(1));
+  expect(launchDecision(failed(race(2)), previous, 9_950)).toMatchObject({ code: 126 });
+  expect(launchDecision(failed(race(2)), previous, 10_000)).toMatchObject({ code: 126 });
+  for (let i = 2; i < 20; i++) previous = retry(race(i), previous);
+  expect(launchDecision(failed(race(20)), previous, 8_000)).toMatchObject({ code: 126 });
+});
+
+test("only the start descriptor makes an exit the command's own, even for a zero exit or a stop", () => {
+  const previous = retry(race(1));
+  const failure = failed(race(2));
+  expect(launchDecision({ ...failure, ran: true }, previous, 50)).toEqual({ code: 1, stderr: "" });
+  expect(launchDecision({ ...failure, ran: true, status: 126 }, previous, 50)).toEqual({ code: 126, stderr: "" });
+  expect(launchDecision({ ...failure, stopping: true }, previous, 50)).toEqual({ code: 143, stderr: "" });
+  expect(launchDecision({ ...failure, status: 0 }, previous, 10_000)).toMatchObject({ code: 126 });
+});
 
 /** A launch that writes anywhere, with Toolroll's install write-denied as every real launch's is (fenceFor): a seccomp
  * helper Toolroll's user owns (this checkout's, on CI) serves it only inside those denies (sandbox-tools.ts). */

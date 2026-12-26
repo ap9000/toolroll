@@ -267,7 +267,7 @@ export function readCall(provider, argv) {
     const inline = at !== -1 && at + 1 < argv.length && !argv[at + 1].startsWith("-") ? argv[at + 1] : dashes !== -1 && dashes + 1 < argv.length ? argv[dashes + 1] : null;
     const format = value("--output-format") ?? "text";
     return {
-      provider, prompt: inline, format, input: value("--input-format") ?? "text",
+      provider, effort: value("--effort"), prompt: inline, format, input: value("--input-format") ?? "text",
       systemPromptFile: value("--system-prompt-file"),
       schema: json(value("--json-schema") ?? "null"), resume: value("--resume"), session: value("--session-id"),
       mcp: all("--mcp-config"), tools: value("--tools"), permission: value("--permission-mode"),
@@ -588,6 +588,8 @@ async function turn(dir, call, prompt, cwd, signal, leadOverride = null, session
   const kept = join(dir, "prompts", `${Date.now()}-${process.pid}-${role}.txt`);
   try { mkdirSync(dirname(kept), { recursive: true }); writeFileSync(kept, prompt); } catch { /* only for reading later */ }
   const entry = { at: new Date().toISOString(), provider: call.provider, role, turn: true, mode: "scripted", rule: rule?.id ?? (answer === null ? null : "default"), journey: rule?.journey ?? null, step: lead.step, resume: call.resume, prompt: lead.said.slice(0, 160), ...(lead.results.length === 0 ? {} : { toolResults: lead.results }) };
+  // Keep just the native effort flag for the browser proof, never the full command line.
+  if (role === "builder" && call.effort) entry.effort = call.effort;
   if (answer === null) {
     const error = `nothing scripted answers this ${role} turn: ${lead.said.replace(/\s+/g, " ").slice(0, 200)}`;
     record(dir, { ...entry, ok: false, error });

@@ -149,6 +149,7 @@ export function buildTasksView(
       href: taskHref(row.rootId),
       project: projectOf(row),
       age: relativeAge(row.listedAt, data.now),
+      ...(row.fileOverlap ? { fileOverlap: row.fileOverlap } : {}),
       ...(row.diff ? { diff: row.diff } : {}),
       ...(row.blocked ? { blocked: true } : {}),
       status: { label: row.status.label, tone: row.status.tone, token: row.status.token },
@@ -189,7 +190,7 @@ export function buildTasksView(
   const putAwayLink = data.canPutAway === true && data.view !== "archived" ? { label: "Archive old tasks", href: "/tasks/archive" } : null;
   const toolLinks = [
     ["/?view=order", "Order the queue"],
-    ["/recipes", "Recipes"],
+    ["/flows", "Workflows"],
     ...(chrome.projectScoped ? [] : [["/", "Every project"]]),
     ["/ledger", "Audit log"],
   ];

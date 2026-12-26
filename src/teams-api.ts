@@ -5,8 +5,7 @@ import { chmodSync, readFileSync, renameSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { guardTeams } from "./outbound-privacy.js";
 import { createPublicKey, randomBytes, verify as verifySignature } from "node:crypto";
-import { ChatDeliveryError, chatHash, withheldPart, type ChatIdentity } from "./chat-delivery-state.js";
-import { chatObject as object } from "./chat-delivery.js";
+import { ChatDeliveryError, chatObject as object, chatHash, withheldPart, type ChatIdentity } from "./chat-delivery-state.js";
 
 export type TeamsCredentials = ChatIdentity & { tenant: string; secret: string };
 export class TeamsError extends ChatDeliveryError {}

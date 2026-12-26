@@ -77,7 +77,7 @@ public enum TaskStatusTone: String, Codable, Sendable, Equatable {
         switch raw.lowercased() {
         case "needs", "need", "decide", "decision", "approval", "waiting-you", "needs_you", "needs-you", "ink":
             self = .needs
-        case "running", "live", "active", "working", "blue":
+        case "running", "live", "active", "working", "blue", "planning", "building", "checking", "checks-running", "reviewing", "review-pending":
             self = .running
         case "queued", "waiting", "pending", "muted":
             self = .queued
@@ -174,6 +174,14 @@ public struct NeedRow: Codable, Sendable, Equatable {
     public var project: String? = nil
     public var age: String? = nil
     public var action: NeedAction? = nil
+    public var href: String? = nil
+
+    public var turboThreadId: String? {
+        let prefix = "/direct-chats/"
+        guard id.hasPrefix("turbo:"), let path = action?.href ?? href, path.hasPrefix(prefix) else { return nil }
+        let thread = String(path.dropFirst(prefix.count))
+        return ToolrollClient.isHex32ThreadId(thread) ? thread : nil
+    }
     public var at: String? = nil
     public let state: String
     public let ask: String?
@@ -209,6 +217,7 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
     public let detail: String?
     public let problem: String?
     public let need: NeedRow?
+    public private(set) var fileOverlap: String?
     public let archived: WorkRowArchived?
     public let check: WorkCheck?
     public let movedToRoadmap: WorkRowMovedToRoadmap?
@@ -263,7 +272,7 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, href, project, age, status, word, ask, chip, group, rank, detail, problem, need, archived, check, movedToRoadmap
+        case id, title, href, project, age, status, word, ask, chip, group, rank, detail, problem, need, archived, fileOverlap, check, movedToRoadmap
     }
 
     public init(from decoder: Decoder) throws {
@@ -280,11 +289,13 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
         detail = try c.decodeIfPresent(String.self, forKey: .detail)
         problem = try c.decodeIfPresent(String.self, forKey: .problem)
         need = try? c.decodeIfPresent(NeedRow.self, forKey: .need)
+        fileOverlap = try c.decodeIfPresent(String.self, forKey: .fileOverlap)
         archived = try? c.decodeIfPresent(WorkRowArchived.self, forKey: .archived)
         check = try c.decodeIfPresent(WorkCheck.self, forKey: .check)
         movedToRoadmap = try? c.decodeIfPresent(WorkRowMovedToRoadmap.self, forKey: .movedToRoadmap)
 
-        if let sObj = try? c.decode(WireStatus.self, forKey: .status) {
+        let wire = try? c.decode(WireStatus.self, forKey: .status)
+        if let sObj = wire {
             status = TaskStatusTone(workTone: sObj.tone, token: sObj.token ?? group)
         } else if let sStr = try? c.decode(String.self, forKey: .status) {
             status = TaskStatusTone(fromWire: sStr)
@@ -297,7 +308,7 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
         } else if let wStr = try? c.decode(String.self, forKey: .word) {
             word = wStr
         } else {
-            word = ""
+            word = wire?.label ?? ""
         }
     }
 }
@@ -498,7 +509,7 @@ public struct WorkRowsResponse: Codable, Sendable, Equatable {
 
 public extension StepAgent {
     var displayLabel: String {
-        if let model, !model.isEmpty {
+        if let model = modelChange ?? model, !model.isEmpty {
             return "\(provider) · \(model)"
         }
         return provider
@@ -911,6 +922,7 @@ public struct PlanStopped: Codable, Sendable, Equatable {
 
 public struct StepCardsResponse: Codable, Sendable, Equatable {
     public let version: Int
+    public private(set) var fileOverlap: String?
     public let task: StepTaskSummary
     public let headline: String?
     public let liveRun: Int?
@@ -932,7 +944,7 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
     public let movedToRoadmap: StepMovedToRoadmap?
 
     enum CodingKeys: String, CodingKey {
-        case version, task, headline, cards, review, finish, failure, plan, retry, held, question, models, scopeDigest, agentChoices, pendingAgentChange, check, movedToRoadmap
+        case version, task, headline, cards, review, finish, fileOverlap, failure, plan, retry, held, question, models, scopeDigest, agentChoices, pendingAgentChange, check, movedToRoadmap
         case liveRun = "live_run"
         case latestRun = "latest_run"
         case planStopped = "plan_stopped"
@@ -988,6 +1000,7 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
         version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
         task = try c.decode(StepTaskSummary.self, forKey: .task)
         headline = try c.decodeIfPresent(String.self, forKey: .headline)
+        fileOverlap = try c.decodeIfPresent(String.self, forKey: .fileOverlap)
         liveRun = (try? c.decodeIfPresent(Int.self, forKey: .liveRun))
             ?? (try? alt.decodeIfPresent(Int.self, forKey: .liveRun))
         latestRun = (try? c.decodeIfPresent(Int.self, forKey: .latestRun))
@@ -1435,11 +1448,14 @@ public struct StartRemoteTerminalResponse: Codable, Sendable, Equatable {
 }
 
 public struct LeadChatCard: Codable, Sendable, Equatable, Identifiable {
+    public let workflow: Bool?
     public let id: Int
+    public let taskHeadline: String?
     public let kind: String
     public let label: String
     public let state: String
     public let data: Bool
+    public let card: ChatCard?
     public let lines: [String]
     public let said: String?
     public let note: String?
@@ -1458,13 +1474,16 @@ public struct LeadChatCard: Codable, Sendable, Equatable, Identifiable {
         note: String? = nil,
         primary: LeadCardPrimary? = nil,
         dismissable: Bool = false,
-        links: [LeadChatLink] = []
+        links: [LeadChatLink] = [], taskHeadline: String? = nil, workflow: Bool? = nil
     ) {
+        self.workflow = workflow
         self.id = id
+        self.taskHeadline = taskHeadline
         self.kind = kind
         self.label = label
         self.state = state
         self.data = data
+        self.card = nil
         self.lines = lines
         self.said = said
         self.note = note
@@ -1476,10 +1495,13 @@ public struct LeadChatCard: Codable, Sendable, Equatable, Identifiable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(Int.self, forKey: .id)
+        workflow = try? c.decodeIfPresent(Bool.self, forKey: .workflow)
+        taskHeadline = try? c.decodeIfPresent(String.self, forKey: .taskHeadline)
         kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "card"
         label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
         state = try c.decodeIfPresent(String.self, forKey: .state) ?? "pending"
         data = try c.decodeIfPresent(Bool.self, forKey: .data) ?? false
+        card = data ? try? c.decodeIfPresent(ChatCard.self, forKey: .card) : nil
         lines = (try? c.decodeIfPresent([String].self, forKey: .lines)) ?? []
         said = try? c.decodeIfPresent(String.self, forKey: .said)
         note = try? c.decodeIfPresent(String.self, forKey: .note)
@@ -1499,11 +1521,12 @@ public struct LeadMessage: Codable, Sendable, Equatable, Identifiable {
     public let at: String?
     public let activity: String?
     public let work: LeadWork?
+    public let pageRefs: [LeadPageRef]?
     public let cards: [LeadChatCard]
     public let ask: LeadChatAsk?
 
     enum CodingKeys: String, CodingKey {
-        case id, role, text, at, createdAt, activity, work, cards, ask, automatic, updateTitle, earlierUpdate
+        case pageRefs, id, role, text, at, createdAt, activity, work, cards, ask, automatic, updateTitle, earlierUpdate
     }
 
     public init(
@@ -1515,7 +1538,7 @@ public struct LeadMessage: Codable, Sendable, Equatable, Identifiable {
         work: LeadWork? = nil,
         automatic: Bool? = nil, updateTitle: String? = nil, earlierUpdate: Bool? = nil,
         cards: [LeadChatCard] = [],
-        ask: LeadChatAsk? = nil
+        ask: LeadChatAsk? = nil, pageRefs: [LeadPageRef]? = nil
     ) {
         self.id = id
         self.role = role
@@ -1526,6 +1549,7 @@ public struct LeadMessage: Codable, Sendable, Equatable, Identifiable {
         self.automatic = automatic
         self.updateTitle = updateTitle
         self.earlierUpdate = earlierUpdate
+        self.pageRefs = pageRefs
         self.cards = cards
         self.ask = ask
     }
@@ -1542,6 +1566,7 @@ public struct LeadMessage: Codable, Sendable, Equatable, Identifiable {
         updateTitle = try? c.decodeIfPresent(String.self, forKey: .updateTitle)
         earlierUpdate = try? c.decodeIfPresent(Bool.self, forKey: .earlierUpdate)
         automatic = try? c.decodeIfPresent(Bool.self, forKey: .automatic)
+        pageRefs = try? c.decodeIfPresent([LeadPageRef].self, forKey: .pageRefs)
         cards = (try? c.decodeIfPresent([LeadChatCard].self, forKey: .cards)) ?? []
         ask = try? c.decodeIfPresent(LeadChatAsk.self, forKey: .ask)
     }
@@ -1557,6 +1582,7 @@ public struct LeadMessage: Codable, Sendable, Equatable, Identifiable {
         try c.encodeIfPresent(automatic, forKey: .automatic)
         try c.encodeIfPresent(updateTitle, forKey: .updateTitle)
         try c.encodeIfPresent(earlierUpdate, forKey: .earlierUpdate)
+        try c.encodeIfPresent(pageRefs, forKey: .pageRefs)
         if !cards.isEmpty { try c.encode(cards, forKey: .cards) }
         try c.encodeIfPresent(ask, forKey: .ask)
     }
@@ -1970,6 +1996,7 @@ public struct ModelRoleSummary: Codable, Sendable, Equatable, Identifiable {
 public struct ModelsReadResponse: Codable, Sendable, Equatable {
     public let version: Int
     public let canChange: Bool
+    public let reviewSuggestion: ToolrollShared.ReviewSuggestion?
     public let digest: String
     public let problem: String?
     public let defaultAgent: String?
@@ -1990,6 +2017,7 @@ public struct ModelsReadResponse: Codable, Sendable, Equatable {
         self.digest = digest
         self.problem = problem
         self.defaultAgent = defaultAgent
+        self.reviewSuggestion = nil
         self.roles = roles
         self.presets = presets
     }
@@ -2001,6 +2029,7 @@ public struct ModelsReadResponse: Codable, Sendable, Equatable {
         digest = try c.decodeIfPresent(String.self, forKey: .digest) ?? ""
         problem = try c.decodeIfPresent(String.self, forKey: .problem)
         defaultAgent = try c.decodeIfPresent(String.self, forKey: .defaultAgent)
+        reviewSuggestion = try c.decodeIfPresent(ToolrollShared.ReviewSuggestion.self, forKey: .reviewSuggestion)
         roles = try c.decodeIfPresent([ModelRoleSummary].self, forKey: .roles) ?? []
         presets = try c.decodeIfPresent([AgentPreset].self, forKey: .presets) ?? []
     }
@@ -2262,10 +2291,12 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
     public let role: String
     public let provider: String
     public let model: String?
+    public let modelChange: String?
     public let state: String
     public let now: String?
     public let current: TaskNow?
     public let subagentCount: Int?
+    public private(set) var usage: SessionUsage?
     public let changedFiles: Int?
     public let insertions: Int?
     public let deletions: Int?
@@ -2318,7 +2349,7 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
     }
 
     public var displayAgentLabel: String {
-        if let model, !model.isEmpty {
+        if let model = modelChange ?? model, !model.isEmpty {
             if !provider.isEmpty, !model.lowercased().contains(provider.lowercased()) {
                 return "\(provider) · \(model)"
             }
@@ -2328,7 +2359,7 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case runId, id, taskId, title, project, role, provider, agent, model, state
+        case runId, id, taskId, title, project, role, provider, agent, model, modelChange, state
         case now, current, subagentCount, changedFiles, insertions, deletions
         case startedAt, endedAt, why, stuckWhy, quietSince, local, parentRun, taskHref
     }
@@ -2365,6 +2396,7 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
         self.role = role
         self.provider = provider
         self.model = model
+        self.modelChange = nil
         self.state = state
         self.now = now
         self.current = current
@@ -2396,10 +2428,12 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
         let ag = try c.decodeIfPresent(String.self, forKey: .agent)
         provider = prov ?? ag ?? ""
         model = try c.decodeIfPresent(String.self, forKey: .model)
+        modelChange = try c.decodeIfPresent(String.self, forKey: .modelChange)
         state = try c.decodeIfPresent(String.self, forKey: .state) ?? "working"
         current = try? c.decode(TaskNow.self, forKey: .current)
         now = try c.decodeIfPresent(String.self, forKey: .now)
         subagentCount = try c.decodeIfPresent(Int.self, forKey: .subagentCount)
+        usage = try? SessionUsage(from: decoder)
         changedFiles = try c.decodeIfPresent(Int.self, forKey: .changedFiles)
         insertions = try c.decodeIfPresent(Int.self, forKey: .insertions)
         deletions = try c.decodeIfPresent(Int.self, forKey: .deletions)
@@ -2416,6 +2450,7 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
+        try usage?.encode(to: encoder)
         try c.encodeIfPresent(runId, forKey: .runId)
         try c.encodeIfPresent(tileId, forKey: .id)
         try c.encode(taskId, forKey: .taskId)
@@ -2424,6 +2459,7 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
         try c.encode(role, forKey: .role)
         try c.encode(provider, forKey: .provider)
         try c.encodeIfPresent(model, forKey: .model)
+        try c.encodeIfPresent(modelChange, forKey: .modelChange)
         try c.encode(state, forKey: .state)
         try c.encodeIfPresent(current, forKey: .current)
         try c.encodeIfPresent(now, forKey: .now)
@@ -2697,6 +2733,7 @@ public struct OverviewNextStep: Codable, Sendable, Equatable, Identifiable {
 }
 
 public struct TaskNow: Codable, Sendable, Equatable {
+    public var fileOverlap: String? = nil
     public let text: String
     public let tone: String?
     public let plan: OverviewChecklist?

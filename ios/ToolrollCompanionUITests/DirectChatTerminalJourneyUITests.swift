@@ -46,6 +46,207 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
         setAppearance(.light)
     }
 
+    func testCanvasPageEditing() throws {
+        for mode in ["light", "dark"] {
+            launch(["--demo", "--scheme", mode])
+            let threads = app.tabBars.buttons["Threads"].firstMatch
+            XCTAssertTrue(threads.waitForExistence(timeout: 20))
+            threads.tap()
+            waitFor("Check the discount helper").tap()
+            let open = app.buttons["Open in Canvas"].firstMatch
+            XCTAssertTrue(open.waitForExistence(timeout: 10))
+            open.tap()
+            let edit = app.buttons["Edit"].firstMatch
+            XCTAssertTrue(edit.waitForExistence(timeout: 10))
+            edit.tap()
+            let body = app.textViews["Markdown"].firstMatch
+            XCTAssertTrue(body.waitForExistence(timeout: 10))
+            body.tap()
+            body.typeText("\n\nKeep the tax line separate.\n\n")
+            shot("canvas-edit-\(mode)")
+            app.buttons["Preview"].firstMatch.tap()
+            shot("canvas-preview-\(mode)")
+            app.navigationBars.buttons["Save"].firstMatch.tap()
+            XCTAssertTrue(edit.waitForExistence(timeout: 10))
+            app.segmentedControls.buttons["Changes"].firstMatch.tap()
+            XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Keep the tax line separate.'"))
+                .firstMatch.waitForExistence(timeout: 10))
+            shot("canvas-saved-\(mode)")
+            app.terminate()
+        }
+    }
+
+    func testLeadReplyPagesAndTasks() throws {
+        for mode in ["light", "dark"] {
+            launch(["--demo", "--scheme", mode])
+            let lead = app.tabBars.buttons["Lead"].firstMatch
+            XCTAssertTrue(lead.waitForExistence(timeout: 20))
+            lead.tap()
+            let card = app.buttons["lead.page.3"].firstMatch
+            XCTAssertTrue(card.waitForExistence(timeout: 10))
+            let position = card.frame.midY
+            shot("lead-pages-\(mode)")
+            card.tap()
+            XCTAssertTrue(app.segmentedControls.buttons["B"].firstMatch.waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["Edit"].firstMatch.exists)
+            shot("lead-page-open-\(mode)")
+            app.buttons["Done"].firstMatch.tap()
+            XCTAssertTrue(card.waitForExistence(timeout: 10))
+            XCTAssertEqual(position, card.frame.midY, accuracy: 2)
+            let undo = app.buttons["lead.undo.3"].firstMatch
+            XCTAssertTrue(undo.waitForExistence(timeout: 10))
+            undo.tap()
+            XCTAssertTrue(app.staticTexts["Undone"].firstMatch.waitForExistence(timeout: 10))
+            card.tap()
+            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Check the receipt before launch.")).firstMatch.waitForExistence(timeout: 10))
+            app.buttons["Done"].firstMatch.tap()
+            XCTAssertTrue(card.waitForExistence(timeout: 10))
+            for status in ["Done", "Stopped", "Failed", "Ready", "Needs you", "Building", "Waiting", "Planning", "Queued"] {
+                let task = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", status)).firstMatch
+                if !task.exists { app.swipeDown() }
+                XCTAssertTrue(task.waitForExistence(timeout: 10), status)
+            }
+            shot("lead-task-states-\(mode)")
+            app.terminate()
+        }
+    }
+
+    func testCanvasPagePreservesThreadAndAppendsChoice() throws {
+        for mode in ["light", "dark"] { try checkCanvasPage(mode) }
+    }
+
+    private func checkCanvasPage(_ mode: String) throws {
+        launch(["--demo", "--scheme", mode])
+        let threads = app.tabBars.buttons["Threads"].firstMatch
+        XCTAssertTrue(threads.waitForExistence(timeout: 20))
+        threads.tap()
+        waitFor("Check the discount helper").tap()
+        let open = app.buttons["Open in Canvas"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 10))
+        let composer = app.textFields["Message"].firstMatch.exists ? app.textFields["Message"].firstMatch : app.textViews.firstMatch
+        let draft = "Please check the receipt totals."
+        composer.tap()
+        composer.typeText(draft)
+        let position = open.frame.midY
+        shot("canvas-card-\(mode)")
+        open.tap()
+        let option = app.segmentedControls.buttons["B"].firstMatch
+        XCTAssertTrue(option.waitForExistence(timeout: 10))
+        option.tap()
+        shot("canvas-page-\(mode)")
+        var left: CGFloat?
+        for (label, title) in [("rounding checks", "Checks passed"), ("Build", "Round discounts at checkout"),
+                               ("Project checks", "Checks passed"), ("Checkout.swift", "cart/Checkout.swift"),
+                               ("Pull request", "example/shop #17")] {
+            let inline = label == "rounding checks"
+            let link = inline ? app.links[label].firstMatch : app.buttons[label].firstMatch
+            XCTAssertTrue(link.waitForExistence(timeout: 10))
+            // An inline link keeps the text's spacing; its target reaches past its words (the tap below is outside them).
+            if inline { XCTAssertLessThan(link.frame.height, 30) }
+            else { XCTAssertGreaterThanOrEqual(link.frame.height, 43.9) }
+            if !inline {
+                if let left { XCTAssertEqual(link.frame.minX, left, accuracy: 1) }
+                else { left = link.frame.minX }
+            }
+            let y = link.frame.midY
+            if inline { link.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).withOffset(CGVector(dx: 0, dy: 14)).tap() }
+            else { link.tap() }
+            waitFor(title)
+            switch label {
+            case "Build":
+                waitFor("Build finished")
+                waitFor("12 min")
+                waitFor("Open task")
+            case "Checkout.swift":
+                waitFor("Removed round(item)")
+                waitFor("Added round(total)")
+            case "Pull request":
+                waitFor("Merged")
+                waitFor("Open on GitHub")
+            default:
+                waitFor("swift test")
+                XCTAssertFalse(element(containing: "Exit code").exists)
+            }
+            waitFor("Details").tap()
+            waitFor("12abc34")
+            shot("canvas-evidence-\(label)-\(mode)")
+            app.navigationBars["Evidence"].buttons.firstMatch.tap()
+            XCTAssertTrue(link.waitForExistence(timeout: 10))
+            XCTAssertEqual(link.frame.midY, y, accuracy: 1)
+            XCTAssertTrue(option.isSelected)
+        }
+        let row = button("Make the refresh cookie strict")
+        XCTAssertTrue(scrollToExist(row))
+        XCTAssertTrue(scrollToExist(element(containing: "Receipt discounts")))
+        waitFor("Next up")
+        XCTAssertTrue(element(containing: "Receipt discounts").label.contains("Next up"))
+        let refresh = app.buttons["Refresh"].firstMatch
+        XCTAssertTrue(refresh.waitForExistence(timeout: 10))
+        XCTAssertGreaterThanOrEqual(refresh.frame.height, 43.9)
+        refresh.tap()
+        waitFor("Updated ")
+        shot("canvas-live-\(mode)")
+        clearOfDock(row)
+        let y = row.frame.midY
+        row.tap()
+        waitFor("Needs your approval")
+        waitFor("Make the refresh cookie strict")
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertEqual(row.frame.midY, y, accuracy: 1)
+        let changes = app.segmentedControls.buttons["Changes"].firstMatch
+        changes.tap()
+        waitFor("Added Add the discounts first")
+        app.segmentedControls.buttons["A"].firstMatch.tap()
+        waitFor("No changes since the last commit.")
+        option.tap()
+        waitFor("Added Add the discounts first")
+        shot("canvas-changes-\(mode)")
+        app.buttons["More"].firstMatch.tap()
+        app.buttons["History"].firstMatch.tap()
+        func choose(_ version: String, in name: String) {
+            let menu = app.buttons[name].firstMatch
+            XCTAssertTrue(menu.waitForExistence(timeout: 10))
+            XCTAssertGreaterThanOrEqual(menu.frame.height, 43.9)
+            menu.tap()
+            let row = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", version)).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 10))
+            row.tap()
+            let chosen = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS %@", version), object: menu)
+            XCTAssertEqual(XCTWaiter().wait(for: [chosen], timeout: 10), .completed)
+        }
+        waitFor("Removed Checkout")
+        choose("aaaa1111", in: "From version")
+        waitFor("Removed First receipt")
+        choose("bbbb2222", in: "Compare with")
+        waitFor("Added Discount totals")
+        waitFor("Added Show savings beside each item.")
+        shot("canvas-history-\(mode)")
+        app.navigationBars["History"].buttons.firstMatch.tap()
+        waitFor("Added Add the discounts first")
+        let bar = app.navigationBars["How should we round discounts?"].firstMatch
+        XCTAssertTrue(bar.exists)
+        if UIDevice.current.userInterfaceIdiom == .pad { bar.buttons["Done"].tap() }
+        else {
+            // The whole way down: a swipe inside the bar's own height can be too short to close a sheet.
+            bar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)))
+        }
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 10))
+        XCTAssertEqual(composer.value as? String, draft)
+        let samePosition = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            MainActor.assumeIsolated { abs(open.frame.midY - position) < 2 }
+        }, object: open)
+        wait(for: [samePosition], timeout: 5)
+        open.tap()
+        tap("Apply B to thread")
+        let expected = draft + "\nGo with option B: Round the total (docs/pages/discounts.md)."
+        let appended = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: composer)
+        wait(for: [appended], timeout: 10)
+        XCTAssertTrue(app.buttons["Send"].firstMatch.isEnabled)
+        shot("canvas-applied-\(mode)")
+    }
+
     func test01DirectChatTerminalSwitchOrderPendingPromptAndEnd() throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone Direct Chat ⇄ Terminal journey") }
         let device = XCUIDevice.shared

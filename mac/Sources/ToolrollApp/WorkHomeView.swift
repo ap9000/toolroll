@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import ToolrollCore
+import struct ToolrollRoadmapUI.ResultProofLine
 import enum ToolrollShared.ChatReplyWords
 import ToolrollSharedUI
 import struct ToolrollShared.HomeDecision
@@ -74,9 +75,12 @@ struct WorkHomeView: View {
     var waiting: [WorkRow] { store.waitingRows }
     var running: [WorkRow] { store.runningRows.filter { $0.rank != 0 && $0.need == nil } }
     private var queued: [WorkRow] { store.queuedRows.filter { $0.rank != 0 && $0.need == nil } }
-    private var activeChats: [AgentChatThread] { store.filteredChatThreads.filter { store.runningChatThreadIds.contains($0.id) } }
+    private var activeChats: [AgentChatThread] {
+        let waiting = Set(store.turboNeeds.compactMap(\.turboThreadId))
+        return store.filteredChatThreads.filter { store.runningChatThreadIds.contains($0.id) && !waiting.contains($0.id) }
+    }
     private var hasActiveWork: Bool { !running.isEmpty || !queued.isEmpty || !activeChats.isEmpty }
-    private var asks: [NeedRow] { store.workRowsResponse.needs.flatMap(\.rows) }
+    private var asks: [NeedRow] { store.workRowsResponse.needs.flatMap(\.rows).filter { $0.turboThreadId == nil } + store.turboNeeds }
     private var needsTotal: Int { waiting.count + asks.count }
     private enum NeedItem: Identifiable {
         case task(WorkRow), ask(NeedRow)
@@ -118,11 +122,11 @@ struct WorkHomeView: View {
                         } label: {
                             Text("Start Toolroll")
                                 .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(ToolrollPalette.onSignal)
+                                .foregroundStyle(ToolrollPalette.onTint)
                                 .padding(.horizontal, 11)
                                 .padding(.vertical, 5)
                                 .background(
-                                    RoundedRectangle(cornerRadius: DesignTokens.radiusMd).fill(ToolrollPalette.signal)
+                                    RoundedRectangle(cornerRadius: DesignTokens.radiusMd).fill(ToolrollPalette.tint)
                                 )
                         }
                         .buttonStyle(.plain)
@@ -509,8 +513,8 @@ struct WorkHomeView: View {
                 Button { submitQuickPrompt() } label: {
                     Image(systemName: "arrow.up").font(.body.bold())
                         .frame(width: 32, height: 32)
-                        .foregroundStyle(ToolrollPalette.onSignal)
-                        .background(ToolrollPalette.signal, in: Circle())
+                        .foregroundStyle(ToolrollPalette.onTint)
+                        .background(ToolrollPalette.tint, in: Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(submitLabel)
@@ -575,6 +579,7 @@ struct WorkHomeView: View {
             Button("Ask the lead") { store.preferredOrchestrationMode = "lead" }
             Button("Direct chat") { store.preferredOrchestrationMode = "chat" }
             Button("New task") { store.preferredOrchestrationMode = "task" }
+            Button(Vocabulary.Verbs.workflow) { store.isWorkflowListOpen = true }
             Button("New terminal", systemImage: "terminal") { store.openNewTerminal(project: activeProject) }
                 .disabled(!store.supportsProjectTerminals)
             Divider()
@@ -811,8 +816,18 @@ struct WorkHomeView: View {
         let key = deckKey + [current?.id ?? ""]
         return HomePager(items, selection: $focusedCard, animate: !WorkspaceThemeEngine.shared.config.reducedMotion) { item in
             switch item {
-            case .task(let row): decisionCard(row, detailsKey: key)
-            case .ask(let need): askRow(need)
+            case .task(let row): decisionCard(row, detailsKey: key, visible: item.id == current?.id)
+            case .ask(let need):
+                if let id = need.turboThreadId {
+                    Button { store.openTurboChat(id) } label: {
+                        HomeDecisionLabel(title: "Allow this step?", decision: HomeDecision(kind: .decision, summary: store.turboTitle(need)),
+                                          action: "Open chat", metadata: WorkMetadata(nil, project: need.project, age: need.age),
+                                          tone: .needs, ink: ToolrollPalette.ink, muted: ToolrollPalette.muted, paper: ToolrollPalette.paper)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    askRow(need)
+                }
             }
         }
         .task(id: key) {
@@ -859,7 +874,7 @@ struct WorkHomeView: View {
         row.group == "review" || row.need?.ask == "review"
     }
 
-    private func decisionCard(_ row: WorkRow, detailsKey: [String]) -> some View {
+    private func decisionCard(_ row: WorkRow, detailsKey: [String], visible: Bool) -> some View {
         let review = isReview(row)
         let action = row.need?.question != nil ? "Answer" : review ? Vocabulary.Verbs.openResult :
             row.need?.ask == "approve" || row.chip == "Plan ready" ? Vocabulary.Verbs.reviewPlan : "Open task"
@@ -890,17 +905,29 @@ struct WorkHomeView: View {
                                     pr: steps?.finish?.run == run ? steps?.finish?.pr : nil, failures: failures)
         let totals = run.flatMap { details?.diff?.homeChanges(task: row.id, run: $0) }
         let changes = review ? totals : store.liveTile(forTaskId: row.id)?.homeChanges(for: row)
-        return Button {
-            Task { await store.selectTask(row.id) }
-        } label: {
-            HomeDecisionLabel(title: row.title, decision: decision, action: action,
-                              metadata: WorkMetadata(changes, project: row.project, age: row.age, pr: decision.pr),
-                              tone: failed || row.status == .failed ? .failed : .needs, ready: review, figure: details?.figure,
-                              ink: ToolrollPalette.ink, muted: ToolrollPalette.muted,
-                              paper: ToolrollPalette.paper)
+        let inline = store.isLocalSession && store.client != nil && (row.need?.ask == "approve" || row.need?.ask == "answer")
+        return VStack(alignment: .leading, spacing: 0) {
+            Button {
+                Task { await store.selectTask(row.id) }
+            } label: {
+                HomeDecisionLabel(title: row.title, decision: decision, action: inline ? nil : action,
+                                  metadata: WorkMetadata(changes, project: row.project, age: row.age, pr: decision.pr),
+                                  tone: failed || row.status == .failed ? .failed : .needs, ready: review, figure: details?.figure,
+                                  ink: ToolrollPalette.ink, muted: ToolrollPalette.muted,
+                                  paper: .clear)
+            }
+            .buttonStyle(.plain)
+            .contextMenu { TaskRowMenuItems(store: store, row: row) }
+            if inline, let client = store.client {
+                HomeTaskActions(store: store, client: client, row: row, visible: visible)
+                    .id([String(describing: ObjectIdentifier(client)), row.id, row.need?.at ?? "", row.need?.action?.href ?? ""])
+            }
+            if review, let run, let client = store.client {
+                ResultProofLine(client: client, task: row.id, run: run)
+                    .padding([.horizontal, .bottom], 16)
+            }
         }
-        .buttonStyle(.plain)
-        .contextMenu { TaskRowMenuItems(store: store, row: row) }
+        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSheet))
     }
 
     private var activeRunsSection: some View {
@@ -970,6 +997,9 @@ struct WorkHomeView: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                     metadata(row).foregroundStyle(ToolrollPalette.muted)
+                    if let overlap = row.fileOverlap {
+                        Text(verbatim: overlap).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 Spacer(minLength: 10)
                 if row.check != nil {
@@ -1112,5 +1142,53 @@ struct LeadSendRecovery: View {
         default: Button("Open chat") { store.openInBrowser(path: "/chat") }
         }
         refresh
+    }
+}
+
+struct MacWorkflowSheet: View {
+    let store: WorkbenchStore
+    var project: String? = nil
+    var card: LeadChatCard? = nil
+    var close: (() -> Void)? = nil
+    @State private var signedIn: Bool?
+    @Environment(\.dismiss) private var dismiss
+
+    private func finish() {
+        if let close { close() } else { dismiss() }
+    }
+
+    var body: some View {
+        let demo = store.activeProfile.isDemo
+        Group {
+            if demo {
+                WorkflowSheet(proposal: card?.id, load: { _, _ in .example }, preview: { .example($0) },
+                              confirm: { input, _ in .example(input) }, close: close)
+            } else if signedIn == nil {
+                ProgressView().padding().task { signedIn = await store.client?.canConfirmWorkflow ?? false }
+            } else if let client = store.client, store.isLocalSession {
+                WorkflowSheet(project: store.resolvedProjectPath(for: project), proposal: card?.id,
+                              load: { try await client.workflowList(project: $0, offset: $1) },
+                              preview: { input in
+                                  do { return try await client.workflowReview(input) }
+                                  catch ToolrollClientError.refused(let message) where message.contains("hidden characters") {
+                                      throw WorkflowProblem.hiddenText
+                                  }
+                              },
+                              confirm: { try await client.workflowConfirm($0, review: $1) },
+                              signIn: signedIn == false ? { finished in
+                                  let session = store.pageSessionID
+                                  return AnyView(SignInPasswordSheet(store: store, finished: { success in
+                                      guard store.pageSessionID == session else { return }
+                                      finished(success)
+                                  }))
+                              } : nil,
+                              dismissDraft: card.map { draft in { _ = Task { await store.dismissLeadProposal(draft) } } }, close: close)
+            } else {
+                VStack {
+                    Text("Sign in on the Mac running Toolroll to use workflows.")
+                    Button("Done") { finish() }
+                }.padding()
+            }
+        }.onChange(of: store.pageSessionID) { _, _ in finish() }
     }
 }

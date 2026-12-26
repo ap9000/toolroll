@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
+import { closeServer } from "../../test/test-world.js";
 import { serverRequest } from "../../test/server-request.js";
 import { chatControlHref } from "../chat-controls.js";
 import * as storage from "../protected-storage.js";
@@ -68,7 +69,7 @@ test("app folder checks require a browser operator step-up, run once and discard
     expect(storage.appFolderCheck(store)?.targets).toEqual([competing]);
   } finally {
     vi.restoreAllMocks();
-    server.close();
+    await closeServer(server);
     vi.unstubAllEnvs();
     store.close();
     rmSync(dir, { recursive: true, force: true });

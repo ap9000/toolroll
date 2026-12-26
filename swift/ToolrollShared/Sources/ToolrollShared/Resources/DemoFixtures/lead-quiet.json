@@ -1,0 +1,43 @@
+{
+  "id": 56, "kind": "control", "label": "Builders", "state": "pending", "data": true,
+  "lines": [], "links": [], "dismissable": false,
+  "card": {
+    "version": 1, "title": "Builders", "repos": [], "asOf": "2026-12-24T15:07:12.030Z",
+    "activity": {
+      "running": 0, "failed": 0, "queued": 16,
+      "computers": [{"name":"Mac Studio","online":true,"running":0,"capacity":8}],
+      "projects": [
+        {"name":"Storefront","failed":0,"running":0,"queued":15},
+        {"name":"Release verification","failed":0,"running":0,"queued":1}
+      ],
+      "idle": ["Inventory","Shipping","Reports","Returns","Search","Catalog","Billing","Accounts"]
+    },
+    "blocks": [
+      {
+        "kind": "table", "heading": "Builders", "origin": "records", "more": 0,
+        "columns": [
+          {"label":"Builder","numeric":false}, {"label":"State","numeric":false},
+          {"label":"Capacity","numeric":true}, {"label":"Running","numeric":true}
+        ],
+        "rows": [["Mac Studio", "0 of 8 running", "8", "0"]]
+      },
+      {"kind":"divider"},
+      {
+        "kind": "table", "heading": "Projects", "origin": "records", "more": 0,
+        "columns": [
+          {"label":"Project","numeric":false}, {"label":"Running","numeric":true},
+          {"label":"Queued","numeric":true}, {"label":"Failed","numeric":true},
+          {"label":"Automatic approvals","numeric":false}
+        ],
+        "rows": [
+          ["Storefront","0","15","0","None"], ["Release verification","0","1","0","None"],
+          ["Inventory","0","0","0","None"], ["Shipping","0","0","0","None"],
+          ["Reports","0","0","0","None"], ["Returns","0","0","0","None"],
+          ["Search","0","0","0","None"], ["Catalog","0","0","0","None"],
+          ["Billing","0","0","0","None"], ["Accounts","0","0","0","None"]
+        ]
+      }
+    ],
+    "buttons": [], "actions": []
+  }
+}

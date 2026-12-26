@@ -45,18 +45,18 @@ struct AutomationsView: View {
     }
 
     private var header: some View {
-        ScreenHeader(title: "Automations", detail: countLine) {
+        ScreenHeader(title: "Workflows", detail: countLine) {
             Button { store.startAutomationWithLead() } label: {
-                Label("New automation", systemImage: "plus").font(.system(size: 12.5, weight: .medium))
+                Label("New workflow", systemImage: "plus").font(.system(size: 12.5, weight: .medium))
             }
             .buttonStyle(KitButtonStyle(.ghost, compact: true))
-            .help("Describe it to the Lead; it proposes the automation and you approve it")
+            .help("Describe a workflow to the Lead")
         }
     }
 
     private var countLine: String? {
         guard let count = store.automations?.automations.count, count > 0 else { return nil }
-        return count == 1 ? "1 automation" : "\(count) automations"
+        return count == 1 ? "1 workflow" : "\(count) workflows"
     }
 
     private var emptyState: some View {
@@ -67,7 +67,7 @@ struct AutomationsView: View {
             Text("Describe what should happen and when, like “every weekday at 9, check my-site's failing checks”.")
                 .font(.system(size: 13))
                 .foregroundStyle(ToolrollPalette.muted)
-            Button("New automation") { store.startAutomationWithLead() }
+            Button("New workflow") { store.startAutomationWithLead() }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
         }
         .padding(.top, 12)
@@ -75,7 +75,7 @@ struct AutomationsView: View {
 
     private var unavailable: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Automations aren't available from this Toolroll yet")
+            Text("Workflows aren't available from this Toolroll yet")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(ToolrollPalette.ink)
             Text("Update Toolroll on this computer to see and run them here.")

@@ -471,7 +471,7 @@ export async function deliverSlackPart(
           if (!buttons.length)
             text = "This confirmation expired. Ask for a fresh proposal.";
         } else {
-          const link = proposalLink(store, proposal, repos) ?? {
+          const link = proposalLink(store, proposal, repos, "slack") ?? {
             label: "Review action",
             path: `/chat`,
           };

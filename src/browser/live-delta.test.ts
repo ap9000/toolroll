@@ -19,6 +19,7 @@ import { isLiveDelta, type LiveDelta } from "../live-delta.js";
 import { useWorkspace } from "./app.js";
 import { LiveHub, type LiveEventName } from "./live.js";
 import { applyLiveDelta, createLiveDeltaController } from "./live-delta.js";
+import { installPrefetch, mayPrefetch, prefetch, prefetchedKeys, takePrefetched } from "./prefetch.js";
 import { useLiveTask } from "./live-task.js";
 import type { SupervisorDeps } from "./live-supervisor.js";
 
@@ -213,6 +214,7 @@ function makeChatWorkspace(pendingTurnId: number | null = 11, wsOverrides: Parti
     crewTruncated: false,
     conversation: {
       sessionId: 7,
+      threadKey: "lead:1",
       user: "alex",
       version: "v1",
       messages: [makeMessage(1, "How is the build?", "operator")],
@@ -430,10 +432,17 @@ describe("applyLiveDelta — H6 (zero browser derivation) & M2 (runId/room)", ()
     const validAside = { kind: "aside", key: "aside:1", sender: { kind: "person", name: "alex" }, text: "Hold deploy", at: "2026-10-07T12:00:00.000Z", replyTo: null };
     const validPin = { kind: "pin", key: "pin:1", pinKind: "digest", sender: { kind: "lead", leadId: "tl-1", name: "Ada" }, text: "Daily digest", at: "2026-10-07T12:00:00.000Z", editedAt: "2026-10-07T12:05:00.000Z", revision: 2 };
     const validDecision = { kind: "decision", key: "anchor:1", anchorId: 1, decisionKind: "lead_ask", refId: "9", underMessageKey: "lm:2", question: "Ship now?", options: ["Ship", "Wait"], state: "open", answeredBy: null, at: "2026-10-07T12:00:00.000Z", href: null };
-    const baseChatDelta = {
+    const baseChatDelta: Extract<LiveDelta, { kind: "chat-message" }> = {
       kind: "chat-message", sessionId: 7, threadId: 1, messages: [reply], messageIds: [1, 2],
       pendingTurnId: null, version: "v2", failure: null,
     };
+    // A landing chat names the conversation only in its key. An alias needs its current id.
+    const { threadKey, ...unidentified } = ws.conversation!;
+    expect(applyLiveDelta({ ...ws, conversation: unidentified }, baseChatDelta)).toEqual({ patched: false });
+    for (const thread of [{ threadKey: "lead:2" }, { threadKey: "task:totals", threadId: 2 }, { threadKey: null }]) {
+      const conversation = { ...ws.conversation!, ...thread };
+      expect(applyLiveDelta({ ...ws, conversation }, baseChatDelta)).toEqual({ patched: false });
+    }
     expect(isLiveDelta({ ...baseChatDelta, extras: [validAside, validPin, validDecision] })).toBe(true);
     const malformedExtras: unknown[] = [
       { kind: "decision", key: "anchor:1", at: "2026-10-07T12:00:00.000Z" },
@@ -485,6 +494,65 @@ describe("LiveHub strict cursor sequencing (M3), handover, and reconnect", () =>
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  test("a sequenced change spares only reads of other task families, including revisions", async () => {
+    const { hub, calls } = streamHub();
+    const leave = hub.subscribe("workspace", () => {});
+    const stop = installPrefetch(() => null);
+    vi.spyOn(window, "location", "get").mockReturnValue(new URL("https://example.test/") as unknown as Location);
+    const task = new URL("/t/t-run?tab=result", window.location.href);
+    const list = new URL("/projects", task);
+    const answer = () => new Response(JSON.stringify(makeTaskWorkspace()), { headers: { "content-type": "application/json" } });
+    const read = vi.spyOn(globalThis, "fetch").mockImplementation(async () => answer());
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const change = (cursor: number, delta?: unknown) => sse("change", { room: "workspace", cursor, seq: cursor, delta });
+      const other = { taskId: "other", rootId: "other" };
+      const row = { ...other, state: "running", updatedAt: "2026-10-07T12:00:00Z", repo: null, project: null };
+      const activity = { kind: "task-now", ...other, runId: 1, activity: { what: "Testing", at: row.updatedAt, worker: "online" } };
+      const stream = calls[0]!;
+      stream.write(sse("hello", { incarnation: "s1", tick: 15_000 }) + change(1));
+      await vi.advanceTimersByTimeAsync(0);
+      prefetch(task);
+      prefetch(list);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(prefetchedKeys()).toHaveLength(2);
+      stream.write(change(2, activity));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(prefetchedKeys()).toEqual(["/t/t-run?tab=result"]);
+      stream.write(change(3, { kind: "task-state", tasks: [row, { ...row, rootId: "t-run", taskId: "revision" }] }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(takePrefetched(task)).toBeNull();
+      prefetch(task);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(prefetchedKeys()).toHaveLength(1);
+      stream.write(change(4));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(takePrefetched(task)).toBeNull();
+      // A late response must not restore an invalidated read, even after a click took it.
+      for (const [cursor, rootId] of [[5, "other"], [6, "t-run"]] as const) {
+        const held = Promise.withResolvers<Response>();
+        read.mockReturnValueOnce(held.promise);
+        prefetch(task);
+        const ahead = takePrefetched(task);
+        if (!ahead || !("pending" in ahead)) throw new Error("expected a pending read");
+        stream.write(change(cursor, { kind: "task-state", tasks: [{ ...row, rootId }] }));
+        await vi.advanceTimersByTimeAsync(0);
+        held.resolve(answer());
+        expect((await ahead.pending)?.path ?? null).toBe(rootId === "other" ? "/t/t-run" : null);
+        expect(prefetchedKeys()).toEqual([]);
+      }
+      for (const event of ["gone", "lost", "reload"]) {
+        prefetch(task);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(prefetchedKeys()).toHaveLength(1);
+        window.dispatchEvent(new CustomEvent("so:live", { detail: { room: "workspace", event, data: {} } }));
+        expect(prefetchedKeys()).toEqual([]);
+      }
+      // A hover over Changes must not read the patch before the section opens.
+      expect(mayPrefetch(new URL("/t/t-run?tab=result&section=changes", task))).toBe(false);
+    } finally { stop(); leave(); }
   });
 
   test("M3: cursor 0, absent cursor, and unanchored deltas never bypass sequencing (all rewrite to resync)", async () => {

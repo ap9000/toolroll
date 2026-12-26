@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT, leadTimeoutNotice, openStore, type Store } from "./store.js";
 import { addApprover, approvalOf, approve, propose } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
+import { applyLiveDelta } from "./browser/live-delta.js";
 import { parseWorkspaceText } from "./browser/workspace-client.js";
 import { PersistentSessions } from "./server/session.js";
 import { TURN_WALL_CLOCK_MS, type LeadProviderAnswer } from "./converse.js";
@@ -2179,6 +2180,17 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     const shown = await result.json() as import("./browser-workspace.js").BrowserWorkspace;
     expect(shown.conversation?.sessionId).toBe(0);
     expect(counts()).toEqual({ sessions: 0, threads: 0, turns: 0 });
+    subscriptionAnswers.push({ text: "The totals match.", calls: [], tokensIn: 10, tokensOut: 5, reportedCostMicrousd: null });
+    expect((await sendJson(cookie, { csrf: shown.csrf, task: "a", message: "Check the totals", request: "e".repeat(32), "request-session": "0" })).status).toBe(202);
+    await settle();
+    const threadId = store.liveLeadThreadFor("alex", { kind: "task", key: "a" })!.id;
+    for (const path of ["/t/a?format=workspace", `/t/a?tab=result&run=${run}&format=workspace`]) {
+      const dock = await (await fetch(url(path), { headers: { cookie } })).json() as import("./browser-workspace.js").BrowserWorkspace;
+      const { sessionId, messages } = dock.conversation!;
+      expect(applyLiveDelta(dock, { kind: "chat-read", threadId, readMark: { key: `lm:${messages[0]!.id}`, at: messages[0]!.createdAt } })).toMatchObject({ patched: true });
+      expect(applyLiveDelta(dock, { kind: "chat-message", threadId, sessionId, messages: [], messageIds: messages.map(m => m.id), pendingTurnId: null, version: "next", failure: null }))
+        .toMatchObject({ patched: true, workspace: { conversation: { version: "next" } } });
+    }
   });
 
   test("an unrestricted membership keeps its conversation and model history across registry changes", async () => {

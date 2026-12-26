@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -22,6 +22,20 @@ import { addApprover } from "./scope.js";
 import { mintApiToken } from "./api-tokens.js";
 
 const T0 = new Date("2026-12-01T12:00:00Z");
+
+test("a damaged directions file is left as it is, never replaced by the next direction", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "directions-kept-")));
+  try {
+    const first = addStandingDirection(dir, { scope: "all", text: "Keep pull requests small." });
+    const file = standingDirectionsPath(dir)!;
+    for (const damage of [readFileSync(file, "utf8").slice(0, -20), JSON.stringify({ version: 1, directions: [first, { id: "half" }] })]) {
+      writeFileSync(file, damage);
+      expect(() => addStandingDirection(dir, { scope: "all", text: "Write tests first." })).toThrow(/Nothing was changed/);
+      expect(() => removeStandingDirection(dir, first.id)).toThrow(/Nothing was changed/);
+      expect(readFileSync(file, "utf8")).toBe(damage);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 
 describe("Standing Directions store & CRUD", () => {
   let dir: string;
@@ -316,6 +330,15 @@ describe("Standing Directions store & CRUD", () => {
       expect(patchRes.status).toBe(200);
       const patchedJson = (await patchRes.json()) as { direction: { enabled: boolean } };
       expect(patchedJson.direction.enabled).toBe(false);
+
+      // A file that can't be read refuses in words, and is left as it is.
+      const file = standingDirectionsPath(store)!, whole = readFileSync(file, "utf8");
+      writeFileSync(file, whole.slice(0, -20));
+      const refused = await fetch(`${base}/engine/directions/${createdJson.direction.id}`, { method: "DELETE", headers: { authorization: `Bearer ${actMinted.token}` } });
+      expect(refused.status).toBe(400);
+      expect(((await refused.json()) as { error: string }).error).toMatch(/Nothing was changed/);
+      expect(readFileSync(file, "utf8")).toBe(whole.slice(0, -20));
+      writeFileSync(file, whole);
 
       const delRes = await fetch(`${base}/engine/directions/${createdJson.direction.id}`, {
         method: "DELETE",

@@ -1,0 +1,7 @@
+{
+  "steps": [
+    { "id": 2, "summary": "git push", "scopeLabel": null, "outcome": "denied", "by": "alex", "at": "2026-12-20T12:02:00.000Z" },
+    { "id": 1, "summary": "Ran npm test", "scopeLabel": "Run tests and builds", "outcome": "auto", "by": null, "at": "2026-12-20T12:01:00.000Z" }
+  ],
+  "next": null
+}

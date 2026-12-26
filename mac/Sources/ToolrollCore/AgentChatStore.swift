@@ -357,6 +357,7 @@ public struct DirectChatTurnDTO: Codable, Equatable, Identifiable, Sendable {
     public let status: String
     public let assistantText: String
     public let errorText: String?
+    public let failedPatch: String?
     public let createdAt: String
     public let finishedAt: String?
     public let usage: DirectChatUsage?
@@ -371,6 +372,7 @@ public struct DirectChatTurnDTO: Codable, Equatable, Identifiable, Sendable {
         status: String,
         assistantText: String,
         errorText: String? = nil,
+        failedPatch: String? = nil,
         createdAt: String,
         finishedAt: String? = nil,
         usage: DirectChatUsage? = nil,
@@ -384,6 +386,7 @@ public struct DirectChatTurnDTO: Codable, Equatable, Identifiable, Sendable {
         self.status = status
         self.assistantText = assistantText
         self.errorText = errorText
+        self.failedPatch = failedPatch
         self.createdAt = createdAt
         self.finishedAt = finishedAt
         self.usage = usage
@@ -508,6 +511,7 @@ public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
             self.held = held
         }
     }
+    public let guardrails: DirectChatGuardrails?
     public let queuedSwitch: QueueStatus?
     public let queuedFollowUp: QueueStatus?
     public let version: Int
@@ -527,10 +531,12 @@ public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
         attachments: [DirectChatArtifact] = [],
         ships: [DirectChatShipSummary] = [],
         diff: DirectChatDiffDTO = DirectChatDiffDTO(),
+        guardrails: DirectChatGuardrails? = nil,
         queuedSwitch: QueueStatus? = nil,
         queuedFollowUp: QueueStatus? = nil,
         sessionView: SessionView? = nil
     ) {
+        self.guardrails = guardrails
         self.queuedSwitch = queuedSwitch
         self.queuedFollowUp = queuedFollowUp
         self.version = version
@@ -654,6 +660,7 @@ public enum AgentChatRole: String, Codable, Sendable {
 
 public struct AgentChatMessage: Codable, Equatable, Identifiable, Sendable {
     public fileprivate(set) var turnID: String?
+    public fileprivate(set) var failedPatch: String?
     public let id: String
     public let role: AgentChatRole
     public var text: String
@@ -723,6 +730,8 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
     public var effort: String?
     public var providerLabel: String?
     public var pickerProvider: AgentChatProvider?
+    public var guardrails: DirectChatGuardrails?
+    public var pendingStep: TurboRequest? { guardrails?.governed == true ? guardrails?.pending.first : nil }
     public var posture: DirectChatPosture
     public var running: Bool
     public var lastStatus: String?
@@ -745,6 +754,7 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
         modelId: String? = nil,
         effort: String? = nil,
         posture: DirectChatPosture? = nil,
+        guardrails: DirectChatGuardrails? = nil,
         running: Bool = false,
         lastStatus: String? = nil,
         changedFilesCount: Int = 0,
@@ -764,6 +774,7 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
         self.provider = provider
         self.modelId = modelId ?? provider.defaultModelId
         self.effort = effort
+        self.guardrails = guardrails
         self.posture = posture ?? DirectChatPosture.defaultFor(provider)
         self.running = running
         self.lastStatus = lastStatus
@@ -788,6 +799,7 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
         self.effort = summary.effort
         self.providerLabel = summary.providerLabel
         self.pickerProvider = summary.pickerProvider
+        self.guardrails = existing?.provider == summary.provider ? existing?.guardrails : nil
         self.posture = summary.posture
         self.running = summary.running
         self.lastStatus = summary.lastStatus
@@ -812,6 +824,7 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
         self.effort = detail.thread.effort
         self.providerLabel = detail.thread.providerLabel
         self.pickerProvider = detail.thread.pickerProvider
+        self.guardrails = detail.guardrails
         self.posture = detail.thread.posture
         self.running = detail.thread.running
         self.lastStatus = detail.thread.lastStatus
@@ -867,6 +880,8 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
                 }
             } else if let err = turn.errorText, !err.isEmpty {
                 displayText = err
+            } else if turn.status == "failed", turn.failedPatch != nil {
+                displayText = "The agent stopped before it could finish."
             } else {
                 displayText = ""
             }
@@ -884,6 +899,7 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
                 usage: turn.usage
             )
             assistant.turnID = turn.id
+            assistant.failedPatch = turn.failedPatch
             out.append(assistant)
         }
         return out
@@ -902,5 +918,42 @@ public enum DirectChatDateParser {
 
     public static func makeHex32RequestId() -> String {
         UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+    }
+}
+
+public enum TurboDecision: String, Sendable { case allow, deny }
+public enum TurboAction: String, Sendable { case pause, resume }
+
+public extension ToolrollClient {
+    private func turboPath(_ threadId: String) throws -> String {
+        guard transport.isLocalSession, Self.isHex32ThreadId(threadId) else {
+            throw ToolrollClientError.refused("Open this chat on the local Mac.")
+        }
+        return "/engine/direct-chats/\(threadId)"
+    }
+
+    func fetchDirectChatSteps(threadId: String, before: Int? = nil) async throws -> DirectChatStepsResponse {
+        let path = try turboPath(threadId) + "/steps" + (before.map { "?before=\($0)" } ?? "")
+        return try await send(makeRequest(path: path), as: DirectChatStepsResponse.self, allowRedirects: false)
+    }
+
+    func decideDirectChatStep(threadId: String, step: TurboRequest, decision: TurboDecision) async throws {
+        guard step.id > 0, !step.digest.isEmpty, decision == .deny || TurboStepText(step).canAllow else {
+            throw ToolrollClientError.refused("Toolroll can’t show the full input. Only Don’t allow is available.")
+        }
+        try await postTurbo(path: turboPath(threadId) + "/steps/\(step.id)",
+                            fields: [("decision", decision.rawValue), ("digest", step.digest)])
+    }
+
+    func changeDirectChatTurbo(threadId: String, action: TurboAction) async throws {
+        try await postTurbo(path: turboPath(threadId) + "/turbo", fields: [("action", action.rawValue)])
+    }
+
+    private func postTurbo(path: String, fields: [(String, String)]) async throws {
+        guard case .localSession(let local) = transport else { throw ToolrollClientError.unauthenticated }
+        let body = Self.formEncoded([("csrf", local.csrf)] + fields)
+        let request = try makeRequest(path: path, method: "POST", body: Data(body.utf8), contentType: "application/x-www-form-urlencoded")
+        let reply = try await send(request, as: DirectChatMutatedResponse.self, allowRedirects: false)
+        guard reply.ok else { throw ToolrollClientError.refused(reply.error ?? "Toolroll couldn’t confirm the change.") }
     }
 }

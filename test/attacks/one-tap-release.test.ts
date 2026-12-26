@@ -14,7 +14,7 @@ import { runInNewContext } from "node:vm";
 import { mintReleasePasskeyAssertion, releaseFixture, FIXTURE_PASSWORD, RELEASE_REFUSALS, VERSION, type ReleaseFixture } from "../release-fixture.js";
 import { createDecisionServer } from "../../src/serve.js";
 import { addApprover, personApprovalOf, propose } from "../../src/scope.js";
-import { recordReleaseCi } from "../../src/release-approval.js";
+import { recordReleaseCi, releaseApprovalCard, releaseCardLines, releaseCardView } from "../../src/release-approval.js";
 import { releaseCheckPurposeFor, releaseTermsFor } from "../../src/release-carry.js";
 import { mintApiToken } from "../../src/api-tokens.js";
 import { setLimitOverride } from "../../src/request-budget.js";
@@ -127,6 +127,22 @@ describe("the sheet and its one approval", () => {
     const fresh = sheetForm((await page(`/t/${f.taskId}/release`)).body);
     const machine = await approvePost({ ...fresh, token: FIXTURE_PASSWORD }, { authorization: `Bearer ${bearer}` });
     expect(machine.status).toBe(403);
+    expect(f.store.getScope(f.taskId)!.approvedAt).toBeNull();
+  });
+
+  test("an earlier failure is visible before consent and changing only that history invalidates the sheet", async () => {
+    const reading = { taskId: f.taskId, candidate: f.approved, state: "passed" as const, failed: [], runs: [], now: NOW };
+    const history = "macos shard 3/5 failed once, then passed on a re-run.";
+    recordReleaseCi(f.store, { ...reading, history });
+    const sheet = await page(`/t/${f.taskId}/release`);
+    expect(sheet.body).toContain(history);
+    const built = releaseApprovalCard(f.store, f.taskId);
+    if (!built.ok) throw new Error(built.why);
+    expect(releaseCardView(built.card).ci.words).toContain(history);
+    expect(releaseCardLines(built.card).join("\n")).toContain(history);
+    expect(built.card.card.short).toContain(history);
+    recordReleaseCi(f.store, { ...reading, history: "Check history is incomplete." });
+    expect((await approvePost({ ...sheetForm(sheet.body), token: FIXTURE_PASSWORD })).status).toBe(409);
     expect(f.store.getScope(f.taskId)!.approvedAt).toBeNull();
   });
 

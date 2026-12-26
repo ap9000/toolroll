@@ -95,6 +95,13 @@ impl LiveRunDiffFile {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetActivity {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_overlap: Option<String>,
+}
+
 /// A single agent entry from `GET /agents/live`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -117,10 +124,16 @@ pub struct LiveFleetTile {
     pub state: String,
     #[serde(default)]
     pub now: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<FleetActivity>,
     #[serde(default)]
     pub subagent_count: usize,
     #[serde(default)]
     pub changed_files: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rss_bytes: Option<u64>,
     #[serde(default)]
     pub insertions: Option<i64>,
     #[serde(default)]

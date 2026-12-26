@@ -4,6 +4,7 @@ import type { ResultSlot } from "./task-view.js";
 import { useBrowserState } from "../render-env.js";
 import { askDraft, keepAskDraft } from "../workspace-client.js";
 import { keyed } from "../mutation-key.js";
+import { useLazyPatch } from "../lazy-diff.js";
 import {
   KActs, KButton, KChip, KComposer, KCount, KDisclose, KDoc, KDocHeader, KDock, KEmpty, KFacts, KField,
   KGroup, KIcon, KInfoLine, KInput, KLinkButton, KLinkSeg, KNote, KNotice, KNotFound, KPageHeader,
@@ -1076,7 +1077,6 @@ export function NewTaskView({ view }: { view: BrowserNewTaskView }) {
             </div>
           </section>
         )}
-        <KNote>Work you do often? <a className="k-link" href="/recipes">Use a saved recipe</a>.</KNote>
       </KDoc>
       <KDock><KButton variant="primary" type="submit" form="nt-form" label={label} disabled={filing} busy={filing && "Filing…"} /></KDock>
     </div>
@@ -1138,6 +1138,15 @@ export function ImportTaskView({ view, filingKey }: { view: BrowserImportTaskVie
       </KDoc>
     </div>
   );
+}
+
+function RunPatch({ diff, run }: { diff: NonNullable<BrowserRunView["terminalDiff"]>; run: number }) {
+  const patch = useLazyPatch(diff.downloadHref, diff.patchText ?? null);
+  return <KDisclose summary="Diff" open={diff.patchText != null} onToggle={open => void patch.toggle(open)}>
+    {patch.text !== null ? <pre className="k-mono">{patch.text}</pre>
+      : patch.message !== null ? <KNote>{patch.message}</KNote> : <a href={`/r/${run}?record=1&tab=changes`}>Show diff</a>}
+    {diff.truncated && <KNote>Diff truncated.</KNote>}
+  </KDisclose>;
 }
 
 export function RunView({ view, csrf, result }: { view: BrowserRunView; csrf: string; result?: ResultSlot }) {
@@ -1270,12 +1279,7 @@ export function RunView({ view, csrf, result }: { view: BrowserRunView; csrf: st
                         </li>
                       ))}
                     </ul>
-                    {view.terminalDiff.patchText !== null && (
-                      <KDisclose summary="Diff">
-                        <pre className="k-mono">{view.terminalDiff.patchText}</pre>
-                        {view.terminalDiff.truncated && <KNote>Diff truncated.</KNote>}
-                      </KDisclose>
-                    )}
+                    {view.terminalDiff.patchText !== null && <RunPatch key={view.terminalDiff.downloadHref} diff={view.terminalDiff} run={view.runId} />}
                     <p><a className="k-link" href={view.terminalDiff.downloadHref} download>Download patch</a></p>
                   </>
                 )}

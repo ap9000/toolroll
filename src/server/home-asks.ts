@@ -46,6 +46,7 @@ export type HomeAsks = {
   projects?: HomeAskRow[];
   /** Open agent-reported harness problems (rm-157): one Needs-you row per distinct unresolved problem. */
   harnessProblems?: HomeAskRow[];
+  turbo?: HomeAskRow[];
 };
 
 export const NO_HOME_ASKS: HomeAsks = { release: () => null, held: [], flows: [], setup: [], projects: [], harnessProblems: [] };

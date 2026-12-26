@@ -76,7 +76,7 @@ export function googleConsent(client: GoogleMail, redirectUri: string, by: strin
 }
 
 const post = async (fetcher: typeof fetch, url: string, form: Record<string, string>) => {
-  const response = await fetcher(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body: new URLSearchParams(form), signal: AbortSignal.timeout(20_000) });
+  const response = await fetcher(url, { method: "POST", redirect: "error", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body: new URLSearchParams(form), signal: AbortSignal.timeout(20_000) });
   let body: Record<string, unknown> = {};
   try { body = await response.json() as Record<string, unknown>; } catch { /* an empty or broken answer */ }
   return { status: response.status, body };
@@ -139,7 +139,7 @@ export async function disconnectGoogle(dir: string, fetcher: typeof fetch): Prom
   let saved: GoogleMail | null;
   try { saved = readGoogleMail(dir); } catch { saved = null; }
   if (saved?.refreshToken) {
-    try { await fetcher(`${GOOGLE_REVOKE}?${new URLSearchParams({ token: saved.refreshToken })}`, { method: "POST", signal: AbortSignal.timeout(10_000) }); } catch { /* the file goes either way */ }
+    try { await fetcher(`${GOOGLE_REVOKE}?${new URLSearchParams({ token: saved.refreshToken })}`, { method: "POST", redirect: "error", signal: AbortSignal.timeout(10_000) }); } catch { /* the file goes either way */ }
   }
   if (saved !== null) cached.delete(saved.clientId);
   writeHeldSecret(dir, HELD.name, HELD.file, null);

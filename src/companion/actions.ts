@@ -25,11 +25,14 @@ import { scanForSecrets } from "../evidence.js";
 import { land, landingWords, readLanding, type LandingPlan } from "../local-landing.js";
 import { verifyApproverStanding, type VerifiedApprover } from "../principal.js";
 import { completeAndOpenPullRequest, mergeAsPerson, pullRequestOnGitHub, pullRequestViewOf } from "../pull-request-flow.js";
-import { approvalWindowCovers, approve } from "../scope.js";
+import { approvalOf, approvalWindowCovers, approve } from "../scope.js";
 import { approvalSummaryFor } from "../approval-summary.js";
 import { changeFastApprovals, fastApprovalView } from "../fast-approvals.js";
 import { approveReleaseCard, releaseApprovalCard, releaseTaskOf } from "../release-approval.js";
 import { requestContext } from "../server/request-context.js";
+import { canvasProjectId } from "../canvas-reads.js";
+import { canvasIdKey } from "./canvas.js";
+import { confirmWorkflow, onMac, previewWorkflow, workflowChallenge, workflowList, WorkflowFieldError } from "../workflow-start.js";
 import { decideFlowCard } from "../flow-engine.js";
 import { chooseFlowCard } from "../flow-send.js";
 import { flowTextHash, phoneFlowCard, phoneFlowCardWire, type PhoneFlowCard } from "./flow-card.js";
@@ -153,6 +156,9 @@ export interface CompanionActionHandlers {
   /** `release.approve`: the release card the phone read (its card digest), with a live passkey bound to that release. */
   releaseApprove: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   /** A workflow card for this approver (flow-card.ts), and acting on it with a fresh passkey tap bound to it. */
+  workflowList: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
+  workflowPreview: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
+  workflowConfirm: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   flowCardRead: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   flowCardDecide: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   flowCardChoose: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
@@ -431,7 +437,24 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
     if (read === null) throw new CompanionActionError("not_found", "No such workflow card.");
     return read;
   }
-  /** A note as task.approve checks one: no secrets, a storable note; blank is none. */
+  function workflowActor(principal: PairedDevicePrincipal) {
+    const { accountName, account } = standsApprover(principal);
+    const repos = requestContext.run({ csrf: "", returnTo: "/", actor: accountName }, () =>
+      runtime.managedRepos().filter(repo => runtime.visible(repo) && store.accountCanAccess(accountName, repo)));
+    const checked = verifyApproverStanding(store, accountName, account.generation, repos, "personal");
+    if (!checked.ok) throw new CompanionActionError("standing_revoked", "Reconnect this phone.");
+    return checked.who;
+  }
+  function workflowCall<T>(work: () => T): T {
+    try { return work(); }
+    catch (error) {
+      if (error instanceof CompanionActionError) throw error;
+      if (error instanceof WorkflowFieldError) throw new CompanionActionError("invalid_params", JSON.stringify(error.feedback));
+      if (error instanceof Error && error.message === onMac) throw new CompanionActionError("refused", onMac);
+      throw new CompanionActionError("changed", "Couldn’t verify this workflow. Review it again.");
+    }
+  }
+
   function flowNoteOf(params: Record<string, unknown>): string | null {
     const raw = params["note"];
     if (raw === undefined || raw === null) return null;
@@ -880,6 +903,9 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         if (!derived.ok) throw new CompanionActionError(derived.code, derived.message);
         windowCovers = false;
         binding = derived.binding;
+      } else if (verb === "flow" && params["action"] === "workflow") {
+        binding = workflowCall(() => workflowChallenge(store, workflowActor(principal), params, t));
+        windowCovers = false;
       } else if (verb === "flow") {
         // A workflow card as the phone read it (flow.card.read): rebuilt now, the digest it showed, and the act it allows.
         // Always a live tap: no approvals window carries a workflow decision (Codex review: no flow Fast windows yet).
@@ -984,6 +1010,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         let res: ReturnType<typeof approve>;
         try {
           res = store.transact(() => {
+            if (approvalOf(store.getScope(family.current.id)).approved) throw new CompanionActionError("refused", "This plan was already approved.");
             const approved = approve(store, family.current.id, accountName, at, planDigestSeen(store, family.current.id, sawDigest, at), "", {}, undefined, undefined, proof);
             if (approved.ok && note !== null) {
               const filed = store.fileSteerNote(family.current.id, verifiedAuthor(accountName), note, at);
@@ -1029,6 +1056,23 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       });
     },
 
+    workflowList: (principal, params) => workflowCall(() => {
+      const actor = workflowActor(principal);
+      let project = typeof params["project"] === "string" ? params["project"] : undefined;
+      if (project && !/^[a-f0-9]{64}$/.test(project)) {
+        const key = canvasIdKey(store);
+        const repo = actor.repos.find(r => canvasProjectId(r, key) === project);
+        if (!repo) throw Error("Choose an available project.");
+        project = repo;
+      }
+      return workflowList(store, actor, project, Number.isSafeInteger(params["offset"]) ? Number(params["offset"]) : 0);
+    }),
+    workflowPreview: (principal, params) => workflowCall(() => previewWorkflow(store, workflowActor(principal), params["workflow"], now(), true)),
+    workflowConfirm: (principal, params) => {
+      const proof = liveProofOf(principal, params);
+      return perform(principal, params, "workflow.confirm", { workflow: params["workflow"], digest: params["digest"], nonce: params["nonce"] },
+        () => workflowCall(() => store.transact(() => confirmWorkflow(store, workflowActor(principal), params, now(), runtime.evidenceRoot, proof))));
+    },
     flowCardRead: (principal, params) => {
       const { accountName } = standsApprover(principal);
       return phoneFlowCardWire(flowCardIn(accountName, params));

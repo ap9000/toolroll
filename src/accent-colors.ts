@@ -1,18 +1,19 @@
 /**
  * The old so-accent cookie stored a custom hex colour. Account migration keeps
  * the colour scheme and resets the accent to Auto, which follows the theme.
- * The default ink tokens are set by hand.
+ * Keep the saved Ink identifier independent of the current palette.
  *
  * Each colour keeps its hue and gives up only lightness (and, when needed,
  * chroma to stay in sRGB) until it reads: in light, its text passes 4.5:1 on
  * its own soft wash; in dark, 6:1 on the dark paper.
  */
 
+import { onAction, systemCell, systemWindow } from "./design/palettes.js";
+
 type AccentTokens = { signal: string; hover: string; on: string; soft: string; selection: string };
 
 export const DEFAULT_ACCENT = "#171717";
-const PAPER_LIGHT = "#ffffff", FRAME_LIGHT = "#efefef", PAPER_DARK = "#161616", INK_DARK = "#0a0a0a";
-
+const PAPER_LIGHT = systemCell.light, FRAME_LIGHT = systemWindow.light, PAPER_DARK = systemCell.dark, INK_DARK = onAction.dark;
 
 // --- colour arithmetic (sRGB ⇄ OKLab), enough to move lightness honestly ---
 type Rgb = [number, number, number];
@@ -69,14 +70,14 @@ function accentTokens(hex: string): { light: AccentTokens; dark: AccentTokens } 
   for (let L = L0; !readsDark(dark) && L < 0.99; L += 0.005) dark = atLightness(L, C, H);
   const [Ll] = toOklch(light), [Ld] = toOklch(dark);
   return {
-    light: { signal: light, hover: atLightness(Math.max(0.02, Ll - 0.06), C, H), on: contrast(light, "#ffffff") >= 4.5 ? "#ffffff" : INK_DARK,
+    light: { signal: light, hover: atLightness(Math.max(0.02, Ll - 0.06), C, H), on: contrast(light, onAction.light) >= 4.5 ? onAction.light : INK_DARK,
       soft: mix(light, PAPER_LIGHT, 0.12), selection: mix(light, PAPER_LIGHT, 0.24) },
-    dark: { signal: dark, hover: atLightness(Math.min(0.99, Ld + 0.06), C, H), on: contrast(dark, INK_DARK) >= 4.5 ? INK_DARK : "#ffffff",
+    dark: { signal: dark, hover: atLightness(Math.min(0.99, Ld + 0.06), C, H), on: contrast(dark, INK_DARK) >= 4.5 ? INK_DARK : onAction.light,
       soft: mix(dark, PAPER_DARK, 0.13), selection: mix(dark, PAPER_DARK, 0.32) },
   };
 }
 
-/** The person's chosen colour from their own cookie ("#rrggbb"); null is chart magenta. */
+/** The person's chosen colour from their own cookie ("#rrggbb"); null follows the theme. */
 export function pinnedAccent(cookieHeader: string | undefined): string | null {
   const value = /(?:^|;\s*)so-accent=([0-9a-f]{6})(?:;|$)/.exec(cookieHeader ?? "")?.[1];
   return value === undefined || `#${value}` === DEFAULT_ACCENT ? null : `#${value}`;
@@ -85,6 +86,6 @@ export function pinnedAccent(cookieHeader: string | undefined): string | null {
 /** The token overrides for a chosen colour, light and dark, for the page head. */
 export function accentStyle(hex: string): string {
   const { light, dark } = accentTokens(hex);
-  const block = (t: AccentTokens) => `--so-signal:${t.signal};--so-signal-hover:${t.hover};--so-on-signal:${t.on};--so-signal-soft:${t.soft};--so-accent:${t.signal};--so-accent-hover:${t.hover};--so-on-accent:${t.on};--so-accent-text:${t.signal};--so-selection:${t.selection}`;
+  const block = (t: AccentTokens) => `--tr-tint:${t.signal};--tr-tint-action:${t.signal};--tr-tint-hover:${t.hover};--tr-tint-on-action:${t.on};--tr-tint-soft:${t.soft};--tr-selection:${t.selection}`;
   return `:root{${block(light)}}@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){${block(dark)}}}:root[data-theme="dark"]{${block(dark)}}`;
 }

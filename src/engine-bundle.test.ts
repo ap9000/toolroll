@@ -4,7 +4,8 @@
  * verifies all four platform binaries alongside `toolroll-tui` before `npm pack`.
  */
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, test, vi } from "vitest";
@@ -23,6 +24,27 @@ const SHAPE = "a".repeat(64);
 const EXPECTED = { schemaVersion: 205, baselineShapeSha256: SHAPE };
 
 describe("toolroll-engine release bundle checks", () => {
+  test("--ensure can skip missing Cargo locally but must use the deploy toolchain when named", () => {
+    const root = mkdtempSync(join(tmpdir(), "engine-ensure-"));
+    const contract = join(root, "tui/crates/toolroll-engine/src");
+    mkdirSync(contract, { recursive: true });
+    writeFileSync(join(contract, "schema-contract.json"), JSON.stringify(EXPECTED));
+    mkdirSync(join(root, "scripts"));
+    for (const script of ["engine-build.mjs", "tui-build.mjs"]) copyFileSync(join(import.meta.dirname, "../scripts", script), join(root, "scripts", script));
+    const run = (extra: Record<string, string>, ...flags: string[]) => spawnSync(process.execPath, ["scripts/engine-build.mjs", "--ensure", "--profile", "ci", ...flags], {
+      cwd: root, encoding: "utf8", env: { HOME: root, PATH: root, RUSTUP_HOME: join(root, "rustup"), RUSTUP_AUTO_INSTALL: "0", CARGO_NET_OFFLINE: "true", ...extra },
+    });
+    const optional = run({});
+    expect(optional.status, optional.stderr).toBe(0);
+    expect(optional.stdout).toContain("skipping host engine build");
+    expect(run({}, "--require").status).toBe(1);
+    // A different cargo on PATH must not satisfy the pinned probe.
+    writeFileSync(join(root, "cargo"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const pinned = run({ TOOLROLL_DEPLOY_TOOLCHAIN: join(root, "missing") });
+    expect(pinned.status).toBe(1);
+    expect(pinned.stderr).toContain("REFUSED: engine-build: cargo not found");
+  });
+
   test("self-check requires exact schema version, baseline shape hash, and SQLite >= 3.54.0", () => {
     expect(engineSelfCheckProblems("darwin-arm64", `toolroll-engine 0.1.0 schema 205 shape ${SHAPE} sqlite 3.54.1\n`, EXPECTED)).toEqual([]);
     for (const bad of [

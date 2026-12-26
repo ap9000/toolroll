@@ -28,11 +28,13 @@ export interface LibraryView {
   kind: "library";
   indexState?: "starting" | "delayed";
   query: LibraryQuery;
+  draftScope?: string;
   projects: [string,string][];
   items: LibraryRow[];
   count: number;
 }
 export type LibraryDetail =
+  | ({ type: "page"; option?: string } & import("./canvas-page.js").PageRead)
   | { type: "canvas"; listing: import("../canvas-reads.js").CanvasListing; notes: import("../canvas-reads.js").CanvasPins }
   | { type: "report"; task: string; view: Extract<import("../evidence.js").ReportView, {ok:true}> }
   | { type: "file"; bytes: number; mime: string; digest: string; text: string | null }

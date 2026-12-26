@@ -4,7 +4,7 @@ import type { Store } from "./store.js";
 import { authenticateApprover } from "./scope.js";
 import { isProviderId, validateSpec } from "./provider.js";
 import { INSTALLATION_SCOPE } from "./agentconfig.js";
-import { ALL_SLOTS, applyModelChoices, DEFAULT_PRESET, presetChange, previewModelChange, rowAt } from "./model-choices.js";
+import { ALL_SLOTS, applyModelChoices, starterChange, previewModelChange, rowAt } from "./model-choices.js";
 
 
 export type SetupInputs = { provider: string; model: string; command: string; seconds: string };
@@ -35,15 +35,17 @@ export function approveSetup(store: Store, repo: string, inputs: SetupInputs, fi
       // The installation's models, through Settings → Models' one write path (an instance operator's act). The proof
       // above ran in this same transaction, so the generation read here is the one it was checked against.
       if (!store.isInstanceOperator(by)) return { ok: false as const, message: "Models for this installation aren't chosen yet. An instance operator sets them up first." };
-      const applied = applyModelChoices(store, { scope: INSTALLATION_SCOPE, change: presetChange(DEFAULT_PRESET), expected: { state: preview.models.state, change: preview.models.change }, strict: true, knownProject: () => false },
+      const applied = applyModelChoices(store, { scope: INSTALLATION_SCOPE, change: starterChange("claude"), expected: { state: preview.models.state, change: preview.models.change }, strict: true, knownProject: () => false },
         { actor: by, generation: store.accountOf(by)?.generation ?? -1, method: proved.method, live: () => true }, now);
       if (!applied.ok) return { ok: false as const, message: applied.problem };
     }
     // The project's own builder only when it differs from what it inherits: a project left on the installation's
-    // routine builder keeps following the installation's sizes and presets.
+    // routine builder keeps following the installation's sizes and effort.
     const inherited = store.phaseConfig(INSTALLATION_SCOPE, "build");
     const same = inherited !== null && inherited.provider === preview.provider && inherited.model === preview.model;
-    if (!same || store.phaseConfig(repo, "build") !== null) store.setPhaseConfig(repo, "build", preview.provider, preview.model, by, now);
+    const own = store.phaseConfig(repo, "build");
+    if (!same || own !== null) store.setPhaseConfig(repo, "build", preview.provider, preview.model, by, now,
+      own?.provider === preview.provider && own.model === preview.model ? own.effort : null);
     if (preview.command === "") store.clearWorktreeSetup(repo, by, now);
     else store.setWorktreeSetup({ repo, command: preview.command, timeoutMs: preview.seconds * 1000, approvedBy: by }, now);
     return { ok: true as const };
@@ -51,9 +53,9 @@ export function approveSetup(store: Store, repo: string, inputs: SetupInputs, fi
 }
 
 // Last in the file, so the password tripwire's function positions (password-freshness.test.ts) stay as reviewed.
-/** A new installation, nothing chosen yet: setup applies the default preset ("Sized by job") with the project's
+/** A new installation, nothing chosen yet: setup applies the starter route ("Sized by job") with the project's
  * builder, previewed here row by row, so the first task files on exact models for every size. */
 function installationModels(store: Store) {
   if (!ALL_SLOTS.every(slot => rowAt(store, INSTALLATION_SCOPE, slot) === null)) return null;
-  return previewModelChange(store, INSTALLATION_SCOPE, presetChange(DEFAULT_PRESET));
+  return previewModelChange(store, INSTALLATION_SCOPE, starterChange("claude"));
 }

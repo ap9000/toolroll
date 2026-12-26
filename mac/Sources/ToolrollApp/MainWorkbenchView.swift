@@ -44,6 +44,9 @@ public struct MainWorkbenchView: View {
             NewTaskSheet(store: store)
                 .dismissSheetOnOutsideClick()
         }
+        .sheet(isPresented: $store.isWorkflowListOpen) {
+            MacWorkflowSheet(store: store, project: store.activeProject ?? store.selectedProject ?? store.allProjects.first)
+        }
         .sheet(isPresented: $store.isNewLeadSheetOpen) {
             NewLeadSheet(store: store)
         }
@@ -226,7 +229,7 @@ public struct MainWorkbenchView: View {
                     )
                 } else if store.workspaceMode == .decide {
                     DecideDeckMacView(
-                        controller: store.decideController,
+                        controller: store.decideController, proofClient: store.client,
                         onOpenCard: { card in
                             if let itemId = card.roadmapItemId {
                                 store.openRoadmap(itemId: itemId)
@@ -434,6 +437,12 @@ public struct MainWorkbenchView: View {
             .help("Ship changes from this chat (⌘⏎)")
 
             Menu {
+                if let rules = thread.guardrails, rules.governed, rules.canPause {
+                    Button("Pause Turbo mode") {
+                        Task { await store.changeTurbo(thread.id, action: .pause) }
+                    }
+                    .disabled(store.turboSending.contains(thread.id))
+                }
                 Button("Open Terminal") { store.setChatThreadViewMode(.terminal) }
                 Button("Open Canvas for \(thread.projectName)") {
                     store.activeProject = thread.projectName

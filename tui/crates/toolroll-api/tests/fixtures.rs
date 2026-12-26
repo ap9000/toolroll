@@ -46,6 +46,7 @@ const FIXTURES: &[(&str, &str)] = &[
     ("link-redemption.json", "linkRedemption"),
     ("refusal.json", "refusal"),
     ("hello.json", "hello"),
+    ("whats-new.json", "whatsNew"),
     ("agents.json", "agents"),
     ("agents-none-signed-in.json", "agents"),
     ("models.json", "models"),
@@ -57,6 +58,7 @@ const FIXTURES: &[(&str, &str)] = &[
     ("automations-every-kind.json", "automations"),
     ("projects.json", "projects"),
     ("direct-chats-list.json", "directChatsList"),
+    ("direct-chat-steps.json", "directChatSteps"),
     ("direct-chat-detail.json", "directChatDetail"),
     ("direct-chat-started.json", "directChatStarted"),
     ("direct-chat-start-refused.json", "directChatStarted"),
@@ -111,7 +113,7 @@ fn every_fixture_is_named_and_every_response_has_a_model() {
         .collect();
     responses.sort();
     responses.dedup();
-    assert_eq!(responses.len(), 44);
+    assert_eq!(responses.len(), 46);
     let mut modelled: Vec<String> = FIXTURES.iter().map(|(_, r)| r.to_string()).collect();
     modelled.sort();
     modelled.dedup();
@@ -137,6 +139,7 @@ fn every_fixture_round_trips_exactly() {
             "linkRedemption" => drop(round_trip::<LinkRedemption>(name)),
             "refusal" => drop(round_trip::<Refusal>(name)),
             "hello" => drop(round_trip::<Hello>(name)),
+            "whatsNew" => drop(round_trip::<WhatsNew>(name)),
             "agents" => drop(round_trip::<AgentsRead>(name)),
             "models" => drop(round_trip::<ModelsRead>(name)),
             "leadChat" => drop(round_trip::<LeadChat>(name)),
@@ -145,6 +148,7 @@ fn every_fixture_round_trips_exactly() {
             "automations" => drop(round_trip::<AutomationsRead>(name)),
             "projects" => drop(round_trip::<ProjectsRead>(name)),
             "directChatsList" => drop(round_trip::<DirectChatsList>(name)),
+            "directChatSteps" => drop(round_trip::<DirectChatSteps>(name)),
             "directChatDetail" => drop(round_trip::<DirectChatDetail>(name)),
             "directChatStarted" => drop(round_trip::<DirectChatStarted>(name)),
             "directChatMutated" => drop(round_trip::<DirectChatMutated>(name)),

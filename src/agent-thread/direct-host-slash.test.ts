@@ -6,6 +6,7 @@ import { importLibrarySkill } from "../skill-library.js";
 import { addApprover } from "../scope.js";
 import { openStore } from "../store.js";
 import { FakeCustody, cleanTempDirs, makeGitRepo, mkTempDir } from "./_test-kit.js";
+import { capabilityDirectory, providerCapabilities } from "./provider-capabilities.js";
 import { DirectChatHost } from "./direct-host.js";
 
 describe("DirectChatHost universal slash commands", () => {
@@ -186,10 +187,14 @@ describe("DirectChatHost universal slash commands", () => {
         const receipt = await host.sendMessage({ owner: "alex", threadId: id, requestId: String(n + 5).repeat(32), prompt: slash, queueIfRunning: true });
         expect(receipt.ok).toBe(true);
         const first = spawned.at(-1)!;
-        writeFileSync(first.logPath, JSON.stringify({ type: "result", subtype: "success", result: "Done" }) + "\n");
+        const commands = capabilityDirectory(host.stateRoot, id);
+        expect(providerCapabilities(commands, "claude").source).toBe("default");
+        const init = JSON.stringify({ type: "system", subtype: "init", slash_commands: ["review"] });
+        writeFileSync(first.logPath, init + "\n" + JSON.stringify({ type: "result", subtype: "success", result: "Done" }) + "\n");
         custody.kill(first.pid);
         host.reconcileRunningTurns();
         await host.drainPendingCleanups();
+        expect(providerCapabilities(commands, "claude").commands).toMatchObject([{ name: "review" }]);
         const after = host.getThread("alex", id)!;
         expect(after.queuedFollowUp).toBeNull();
         expect(after.turns.map(t => t.userPrompt)).toEqual(["First", slash, "follow up please"]);

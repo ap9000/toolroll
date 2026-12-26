@@ -4,6 +4,7 @@ import { lazy, Suspense, startTransition, useCallback, useEffect, useId, useLayo
 import { flushSync } from "react-dom";
 import { StatusGlyph, type GlyphKind } from "./ui/status-glyph.js";
 import type { FormEvent } from "react";
+import { clearPageDrafts, startPageDrafts } from "./canvas/page-drafts.js";
 import { createRoot, hydrateRoot } from "react-dom/client";
 import type { BrowserCrewItem, BrowserProjectState, BrowserRailTask, BrowserWorkspace } from "../browser-workspace.js";
 import { DISPLAY_STATES, type DisplayState } from "../agent-state-words.js";
@@ -11,7 +12,7 @@ import {
   Alert, Artifact, ArtifactContent, Disclosure, FastOwnerActsContext, LocalStepUpContext, MessageContent, FormToken, Passwordless, PostForm, StepUpContext } from "./ui/index.js";
 import {
   awaitReceipt, carryDraft, editDraft, emptyDraft, isWorkspace, queuedDraft, readWorkspace, receiveDraft, rejectDraft,
-  parseWorkspaceText, restoreDraft, sameConversation, saveDraft, sendMessage, setDraftAttachments, submitDraft, WorkspaceAuthError,
+  draftSession, parseWorkspaceText, restoreDraft, sameConversation, saveDraft, sendMessage, setDraftAttachments, submitDraft, WorkspaceAuthError,
 } from "./workspace-client.js";
 import { undoKey } from "./draft-history.js";
 import type { ChatAttachment, ChatDraft, DraftScope, DraftStorage } from "./workspace-client.js";
@@ -121,6 +122,11 @@ export type AcceptHow = "refresh" | "navigate" | "confirm";
  * navigation, and nothing of `next` is rendered either way.
  */
 export function acceptWorkspace(next: BrowserWorkspace, how: AcceptHow, href: string = next.path, replace = false): boolean {
+  if (documentStart && (documentStart.csrf !== next.csrf || documentStart.user !== next.user)) {
+    clearPageDrafts();
+    loadDocument(href, replace);
+    return false;
+  }
   const startedAsThis = documentStart !== null && documentStart.sensitive && documentStart.path === next.path;
   if (next.sensitive && !startedAsThis) { loadDocument(href, replace); return false; }
   if (how !== "refresh" && (onScreen?.inPlace !== true || next.inPlace !== true)) { loadDocument(href, replace); return false; }
@@ -469,6 +475,7 @@ export function CrewRows({ workspace, items }: { workspace: BrowserWorkspace; it
           {item.project && <span className="so-work-project">{workspace.projects.find(project => project.path === item.project)?.name ?? item.project.split(/[\\/]/).filter(Boolean).pop()}</span>}
         </p>
         {item.activity !== undefined && <ActivityLine activity={item.activity} className="so-work-activity text-caption" />}
+        {item.activity?.now?.fileOverlap && <span className="so-work-activity block break-words text-caption text-muted-foreground">{item.activity.now.fileOverlap}</span>}
       </a>
       {item.detail && <details className="so-work-reason" key={item.detail}>
         <summary title={item.detail}><span>{item.detail}</span><svg aria-hidden="true" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="m4 6 4 4 4-4" /></svg></summary>
@@ -779,8 +786,8 @@ function useWindowStaysPut(epoch: number) {
 /** The views built from the revamp kit; a server page says so with `data-kit-page` on its root, or by drawing the kit's
  * own phone header (`k-ph`: pageHeader, phoneHeader, settingsShell), which the shell's phone header replaces. */
 const KIT_VIEWS = new Set([
-  "tasks", "task", "agents", "work", "search", "projects", "flow", "roadmap", "roadmap-item", "archive", "library", "library-item",
-  // SettingsBrowserView (all 22 render KSettingsShell)
+  "tasks", "task", "agents", "work", "search", "projects", "flow", "whats-new", "roadmap", "roadmap-item", "archive", "library", "library-item",
+  // SettingsBrowserView
   "settings-home", "settings-area", "settings-spend", "settings-mode", "settings-mode-confirm",
   "settings-control", "settings-models", "settings-tools", "settings-project", "settings-project-picker",
   "settings-approval", "settings-updates", "settings-knowledge", "settings-learning", "settings-lead",
@@ -1023,7 +1030,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
       </div>}
       {quoting && <Suspense fallback={null}><QuoteSelection key={epoch} reveal={() => { setPanelTab("chat"); setPhoneView("chat"); }} /></Suspense>}
       {!desk && isChat && !hasWork && !workspace.team && workspace.sharedThreadsHref &&
-        <KLinkButton variant="ghost" className="min-h-11 shrink-0 self-start" lead="chat" href={workspace.sharedThreadsHref} label="Shared threads" />}
+        <KLinkButton variant="ghost" className="min-h-11 shrink-0 self-start min-[761px]:hidden" lead="chat" href={workspace.sharedThreadsHref} label="Shared threads" />}
       <main id="workspace-main" className="so-main-content" tabIndex={-1}><ViewBoundary key={epoch} name={workspace.navigation.find(item => item.active)?.label ?? "This view"}>
         {workspace.team ? <TeamChat canConfigure={!!workspace.canConfigureLead} initial={workspace.team} user={workspace.user} csrf={workspace.csrf} onSnapshot={setTeamSnapshot} /> : workspace.conversation && !docked && taskView === null ? <LeadChat controller={controller} /> : <div className="so-page-content" data-workspace-page><DemoNotice demo={demo} />{isChat && workspace.firstRun && <DeferredPart><FirstRun firstRun={workspace.firstRun} /></DeferredPart>}{workspace.view ? <ViewHost view={workspace.view} csrf={workspace.csrf} taskChat={taskChat} taskDetails={false} workspace={workspace} onBoard={setBoard} /> : null}</div>}
       </ViewBoundary></main>
@@ -1139,6 +1146,7 @@ function start(): void {
   try {
     const initial: unknown = parseWorkspaceText(data.textContent ?? "null");
     if (!isWorkspace(initial)) throw new Error("Workspace data is incomplete");
+    startPageDrafts(draftSession(initial.csrf));
     // A sensitive page holds no live connection, from its first render (the rooms its parts ask for stay closed).
     setLiveQuiet(initial.sensitive);
     // A split view this page shows (lazy-views.tsx) is drawn in the first render: its chunks were preloaded with the page.

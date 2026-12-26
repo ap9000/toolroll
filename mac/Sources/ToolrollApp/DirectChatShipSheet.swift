@@ -179,7 +179,7 @@ public struct DirectChatShipSheet: View {
                 HStack(spacing: 6) {
                     Image(systemName: "arrow.triangle.pull")
                         .font(.system(size: 11.5))
-                        .foregroundStyle(ToolrollPalette.signal)
+                        .foregroundStyle(ToolrollPalette.tint)
                     Text("Opens PR into \(repo) (\(base))")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(ToolrollPalette.ink)

@@ -117,6 +117,7 @@ export type VerbChallengeBinding =
   /** A workflow card decided from a paired iPhone (companion/flow-card.ts): the card exactly as shown (`sawDigest`, which
    * covers its visit), the decision, and the note and any edited draft by hash. Always a live tap, never the window.
    * `title` and `flowName` are shown in the confirmation only. */
+  | { verb: "flow"; action: "workflow"; review?: string; stamp: string; operation: string; proposal: number; project: string; revision: number; sawDigest: string; title: string }
   | { verb: "flow"; action: "decide"; flowId: number; cardId: number; title: string; flowName: string; sawDigest: string; decision: "approve" | "send-back"; noteHash: string; draftHash: string }
   /** A "Person chooses" zone answered from a paired iPhone: the visit it was sent on, the option by place and words, or a
    * reply (choice null) by hash. */
@@ -230,6 +231,7 @@ function wordingForBinding(binding: VerbChallengeBinding): string {
         : `Change approvals on this iPhone (${binding.minutes} minutes)`;
     case "terminal": return (binding.action === "control" ? "Take control of " : "Start shell ") + binding.terminal;
     case "flow":
+      if (binding.action === "workflow") return binding.title;
       if (binding.action === "decide") {
         return binding.decision === "approve" ? `Approve “${binding.title}” in ${binding.flowName}` : `Send back “${binding.title}” in ${binding.flowName}`;
       }

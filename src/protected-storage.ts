@@ -1123,7 +1123,7 @@ function parseRootLines(stdout: string): ProtectedRootWalk[] {
 }
 
 async function lookInChildWithLimit(request: StorageLookRequest, limitMs: number): Promise<StorageLookResult> {
-  const ran = await spawnLook(process.execPath, [storageLookScript(), JSON.stringify(request)], limitMs);
+  const ran = await spawnLook(process.execPath, [storageLookScript(), JSON.stringify(request), String(process.pid)], limitMs);
   const parsed = readLook(ran);
   const roots = parseRootLines(ran.stdout);
   if (parsed.kind === "done") return roots.length > 0 ? { ...parsed, roots } : parsed;

@@ -332,6 +332,13 @@ const server = createDecisionServer({
     }
     const said = (text: string, calls: { id: string; name: string; args: Record<string, unknown> }[] = []) =>
       ({ ok: true as const, answer: { text, calls, tokensIn: 10, tokensOut: 10, reportedCostMicrousd: null } });
+    if (operator?.includes("Draft a returns workflow") || operator?.includes("Start a returns review")) {
+      if (last?.role !== "tool") return said("", [{ id: "find-flow", name: "find_tools", args: { query: "propose_flow" } }]);
+      if (last.name !== "find_tools") return said("Review the steps before continuing.");
+      return said("", [{ id: "propose-flow", name: "propose_flow", args: operator.includes("Draft a returns workflow")
+        ? { operation: "create", repo: "r1", name: "Review returns", steps: [{ kind: "inbox", title: "Check the receipt" }] }
+        : { operation: "add_card", flow: replyFlow, title: "Review order 83" } }]);
+    }
     if (operator === "Two columns") return said("Two columns it is.");
     if (operator?.includes("Ask me how the footer should look")) {
       if (last?.role === "tool") return said("Pick a layout below and I'll plan the rest.");

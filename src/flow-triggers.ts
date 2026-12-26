@@ -33,7 +33,7 @@ import { html, htmlString, postForm, type Html } from "./html.js";
  * and a card's work is an ordinary task under the usual approvals.
  */
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { SecretStoreError, readHeldSecret, writeHeldSecret } from "./tool-secret-store.js";
 import { join } from "node:path";
 import type { Runner } from "./backend.js";
@@ -57,7 +57,7 @@ import { envValue } from "./names.js";
 import { recordBranchCheckRun, unprovenNoticeRuns } from "./tidy.js";
 import { linearLabelNames, readFormSubmission, readGithubEvent, readGithubIssue, readGithubIssueEventList, readGithubIssueList, readGithubRun, readGithubRunList, readInboundMail, readLinearAnswer, readLinearEvent, readLinearIssue, readWebhookPayload } from "./contracts/trigger-payloads.js";
 import { isRecord } from "./is-record.js";
-import { folderAnswers } from "./folder-gate.js";
+import { githubRepoOf as githubFromRemote } from "./github-import.js";
 
 export { FLOW_TRIGGER_KINDS };
 export type { ChatApp, FlowTriggerKind, TriggerConfig, TriggerInput };
@@ -133,24 +133,24 @@ export function scheduleFromWords(text: string): string | null {
   return null;
 }
 
-/** A GitHub repository as owner/name, read from a project's origin remote when it is on GitHub. */
-export function githubRepoOf(path: string): string | null {
-  // In the console, a folder that hasn't answered a look lately is not read on its thread (folder-gate.ts).
-  if (!folderAnswers(path)) return null;
-  try {
-    const dot = join(path, ".git");
-    const config = statSync(dot).isDirectory() ? readFileSync(join(dot, "config"), "utf8") : null;
-    const url = config === null ? null : /\[remote "origin"\][^[]*?url\s*=\s*(\S+)/.exec(config)?.[1] ?? null;
-    const match = url === null ? null : /github\.com[:/]([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(url);
-    return match === null ? null : `${match[1]}/${match[2]}`;
-  } catch { return null; }
+/** Only the remote recorded on admission can supply a project's GitHub identity. */
+export function githubRepoOf(store: Store, repo: string): string | null {
+  return githubFromRemote(store.projectRemote(repo));
 }
 
 /** A trigger's settings, checked whole against the flow it starts cards in (readTriggerSettings, then the flow, its zones,
  * the project's scripts and the schedule). Throws FlowContractError, each line naming its setting. */
-export function validateTriggerConfig(raw: unknown, context: { store: Store; flow: FlowRow; definition: FlowDefinition; actor: string }): TriggerConfig {
+export function validateTriggerConfig(raw: unknown, context: { store: Store; flow: Pick<FlowRow, "id" | "repo">; definition: FlowDefinition; actor: string }): TriggerConfig {
   // Connecting a channel proves it's one the person is in: it happens in the channel, not here.
   if (isRecord(raw) && raw["kind"] === "chat") throw new FlowContractError([`kind: connect a chat channel from the channel itself: where Toolroll is in Slack, Discord, Teams or a Telegram group, send “flow ${context.flow.id}”`]);
+  // The reviewed daily start carries its time zone. Revalidate that value without consulting the viewer.
+  if (isRecord(raw) && raw["kind"] === "plane-review" && "schedule" in raw) {
+    const saved = triggerConfigSchema.safeParse(raw);
+    if (saved.success && saved.data.kind === "plane-review") {
+      const when = parseSchedule(saved.data.schedule);
+      if (when?.kind === "daily") raw = { kind: "plane-review", zone: saved.data.zone, at: when.hhmm, timeZone: when.timezone ?? "UTC" };
+    }
+  }
   const read = readTriggerSettings(raw);
   if (!read.ok) throw new FlowContractError(read.issues.map(one => one.line));
   const input = read.value;
@@ -158,7 +158,7 @@ export function validateTriggerConfig(raw: unknown, context: { store: Store; flo
   /** A setting's words, trimmed; blank is left out. */
   const said = (value: string | undefined): string | null => value === undefined || value.trim() === "" ? null : value.trim();
   const named = said(input.zone);
-  const zoneStage = named === null ? null : context.definition.stages.find(one => one.id === named || one.title.toLowerCase() === named.toLowerCase());
+  const zoneStage = named === null ? null : context.definition.stages.find(one => one.id === named) ?? context.definition.stages.find(one => one.title.toLowerCase() === named.toLowerCase());
   if (named !== null && zoneStage === undefined) refuse("zone", `this flow has no zone called ${named}`);
   const zone = zoneStage?.id ?? null;
   switch (input.kind) {
@@ -183,7 +183,7 @@ export function validateTriggerConfig(raw: unknown, context: { store: Store; flo
       return { kind: "schedule", schedule, title: said(input.title) ?? refuse("title", "required"), description: said(input.description), zone };
     }
     case "github": {
-      const repo = said(input.repo) ?? githubRepoOf(context.flow.repo);
+      const repo = said(input.repo) ?? githubRepoOf(context.store, context.flow.repo);
       if (repo === null || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) refuse("repo", "name the GitHub repository as owner/name");
       const watch = input.watch ?? "issues";
       const label = watch === "checks" ? null : said(input.label);
@@ -203,7 +203,7 @@ export function validateTriggerConfig(raw: unknown, context: { store: Store; flo
       if (flow === null || flow.state !== "active" || sourceDefinition === null || !context.store.accountCanAccess(context.actor, flow.repo)) return refuse("flow", "choose another flow in your projects");
       if (flow.id === context.flow.id) refuse("flow", "a flow can't start cards in itself; move them with a zone's next step instead");
       const when = said(input.when);
-      const stage = when === null ? sourceDefinition.stages.find(one => one.kind === "done") : sourceDefinition.stages.find(one => one.id === when || one.title.toLowerCase() === when.toLowerCase());
+      const stage = when === null ? sourceDefinition.stages.find(one => one.kind === "done") : sourceDefinition.stages.find(one => one.id === when) ?? sourceDefinition.stages.find(one => one.title.toLowerCase() === when.toLowerCase());
       if (stage === undefined) return refuse("when", `${flow.name} has no zone called ${when ?? "Done"}`);
       return { kind: "flow", flow: flow.id, when: stage.id, zone };
     }
@@ -277,13 +277,13 @@ export function describeTrigger(config: TriggerConfig, store: Store): string {
     case "flow": {
       const flow = store.getFlow(config.flow);
       const zone = flow === null ? null : flowDefinitionOf(flow)?.stages.find(one => one.id === config.when)?.title ?? null;
-      return `Cards reaching ${zone ?? "the end"} in ${flow?.name ?? "another flow"}`;
+      return `Runs reaching ${zone ?? "the end"} in ${flow?.name ?? "another workflow"}`;
     }
     case "webhook": return webhookWords(config);
-    case "chat": return `Every new message in a ${CHAT_APP_NAMES[config.app]} channel; replies in a card's thread join its discussion`;
+    case "chat": return `New messages in ${CHAT_APP_NAMES[config.app]} channel ${config.chat} (workspace ${config.installation}). Replies join the discussion.`;
     case "plane-review": {
       const schedule = parseSchedule(config.schedule);
-      return `Every day at ${schedule !== null && schedule.kind !== "every" ? schedule.hhmm : config.schedule}: reviews the last 24 hours of runs, tasks, sign-ins, chat, integrations and checks, and makes a card for each problem worth fixing`;
+      return `Every day at ${schedule !== null && schedule.kind !== "every" ? schedule.hhmm : config.schedule}: reviews the last 24 hours of runs, tasks, sign-ins, chat, integrations and checks, and makes a card for each problem worth fixing (time zone: ${schedule && schedule.kind !== "every" ? schedule.timezone ?? "UTC" : "UTC"})`;
     }
     case "email": return `Email arriving in ${config.folder === "INBOX" ? "the inbox" : config.folder}${config.sender === null ? "" : ` from ${config.sender}`}${config.subject === null ? "" : ` with “${config.subject}” in the subject`} (checked every 2 minutes)`;
   }
@@ -631,16 +631,24 @@ export function addTriggerCard(store: Store, trigger: FlowTriggerRow, item: Inco
 
 /** Press a button trigger: the first answer is the card's title, the rest its details. */
 export function pressFlowButton(store: Store, trigger: FlowTriggerRow, answers: readonly unknown[], actor: string, now: Date): FlowAct {
+  const prepared = prepareFlowButton(store, trigger, answers, actor, now);
+  return prepared.ok ? prepared.press() : prepared;
+}
+
+export function prepareFlowButton(store: Store, trigger: FlowTriggerRow, answers: readonly unknown[], actor: string, now: Date) {
   const config = triggerConfigOf(trigger);
-  if (config?.kind !== "button" || trigger.state !== "active") return { ok: false, message: "That button isn't available." };
+  if (config?.kind !== "button" || trigger.state !== "active") return { ok: false as const, message: "That button isn't available." };
   const said = config.questions.map((_question, index) => typeof answers[index] === "string" ? (answers[index] as string).trim() : "");
-  if (said[0] === "") return { ok: false, message: `Answer “${config.questions[0]}”.` };
+  if (said[0] === "") return { ok: false as const, message: `Answer “${config.questions[0]}”.` };
   const details = config.questions.slice(1).map((question, index) => said[index + 1] === "" ? null : `${question}\n${said[index + 1]}`).filter(one => one !== null).join("\n\n");
-  const result = makeCard(store, trigger, config, { key: `press:${now.toISOString()}:${randomUUID().slice(0, 8)}`, title: said[0]!, description: details === "" ? null : details, source: { kind: "button", label: config.label, url: null } }, actor, now, "person");
-  if (result.made !== "added") return { ok: false, message: result.note ?? "That didn't make a card." };
-  store.setFlowCardWatcher(result.card!, actor, true, now);
-  store.updateFlowTrigger(trigger.id, { lastAt: now.toISOString(), lastOutcome: `Pressed by ${actor}.` }, now);
-  return { ok: true, said: "Card added.", card: result.card! };
+  const press = (): FlowAct => {
+    const result = makeCard(store, trigger, config, { key: `press:${now.toISOString()}:${randomUUID().slice(0, 8)}`, title: said[0]!, description: details === "" ? null : details, source: { kind: "button", label: config.label, url: null } }, actor, now, "person");
+    if (result.made !== "added") return { ok: false, message: result.note ?? "That didn't make a card." };
+    store.setFlowCardWatcher(result.card!, actor, true, now);
+    store.updateFlowTrigger(trigger.id, { lastAt: now.toISOString(), lastOutcome: `Pressed by ${actor}.` }, now);
+    return { ok: true, said: "Card added.", card: result.card! };
+  };
+  return { ok: true as const, config, title: said[0]!, description: details, press };
 }
 
 // -------------------------------------------------- the worker's pass

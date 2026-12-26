@@ -43,6 +43,7 @@ public final class DecideDeckController: ObservableObject {
     private var inFlightExecutionTasks: [String: Task<Void, Never>] = [:]
     private var inFlightCardIds: Set<String> = []
     public var onOpenCard: (@MainActor (DecideCard) -> Void)?
+    public var requiresResultConfirmation: @MainActor () -> Bool = { true }
     public var onMutated: (@MainActor () async -> Void)?
 
     public init(defaults: UserDefaults = .standard) {
@@ -312,6 +313,10 @@ public final class DecideDeckController: ObservableObject {
         autoFlush: Bool
     ) {
         reasonBanner = nil
+        if choice.actKind == "approve-plan" || (choice.actKind == "accept-result" && requiresResultConfirmation()), let onOpenCard {
+            onOpenCard(card)
+            return
+        }
         let gen = sessionGeneration
         let windowSeconds = undoWindowSeconds
         guard let staged = holdBuffer.stage(
@@ -429,7 +434,8 @@ public final class DecideDeckController: ObservableObject {
             let result = try await boundClient.executeDecideChoice(
                 card: pending.card,
                 choice: pending.choice,
-                note: pending.note
+                note: pending.note,
+                requireConfirmation: requiresResultConfirmation()
             )
             guard sessionGeneration == expectedGeneration, self.client === boundClient, !Task.isCancelled else {
                 return

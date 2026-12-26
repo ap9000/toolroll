@@ -155,20 +155,36 @@ describe("the page", () => {
   test("a deletion that fails still ends the watch (what it reads is closed) and is tried again, a bounded number of times", async () => {
     const parent = scratch();
     const file = writeSignInPage(parent, LINK);
-    let tries = 0, ended = 0;
-    const watch = removeSignInPageWhenSpent(file, () => false, { expiresAt: later(), onEnd: () => { ended += 1; },
-      remove: path => { tries += 1; if (tries < 3) throw Object.assign(Error("permission denied"), { code: "EACCES" }); removeSignInPage(path); } });
-    watch.stop();
-    expect(ended).toBe(1);
-    await watch.gone;
-    await until(() => !existsSync(file));
-    expect(tries).toBe(3);
-    expect(existsSync(file)).toBe(false);
-    let always = 0;
-    const stuck = removeSignInPageWhenSpent(writeSignInPage(parent, LINK), () => false, { expiresAt: later(), remove: () => { always += 1; throw Error("EACCES"); } });
-    stuck.stop();
-    await new Promise(resolve => setTimeout(resolve, 1_500));
-    expect(always).toBe(4);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let tries = 0, ended = 0;
+      const watch = removeSignInPageWhenSpent(file, () => false, { expiresAt: later(), onEnd: () => { ended += 1; },
+        remove: path => { tries += 1; if (tries < 3) throw Object.assign(Error("permission denied"), { code: "EACCES" }); removeSignInPage(path); } });
+      watch.stop();
+      expect(ended).toBe(1);
+      await watch.gone;
+      expect(tries).toBe(1);
+      expect(existsSync(file)).toBe(true);
+      vi.advanceTimersByTime(250);
+      expect(tries).toBe(2);
+      vi.advanceTimersByTime(250);
+      expect(tries).toBe(3);
+      expect(existsSync(file)).toBe(false);
+      expect(ended).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
+
+      let always = 0, stuckEnded = 0;
+      const stuck = removeSignInPageWhenSpent(writeSignInPage(parent, LINK), () => false, { expiresAt: later(), onEnd: () => { stuckEnded += 1; }, remove: () => { always += 1; throw Error("EACCES"); } });
+      stuck.stop();
+      await stuck.gone;
+      expect(always).toBe(1);
+      for (const attempt of [2, 3, 4]) {
+        vi.advanceTimersByTime(250);
+        expect(always).toBe(attempt);
+      }
+      expect(stuckEnded).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
   });
 
   test("removal touches only a page file inside a page folder: never anything else, never through a link", () => {

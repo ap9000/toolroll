@@ -1,3 +1,4 @@
+import { clearPageDrafts } from "./canvas/page-drafts.js";
 /**
  * The app shell (UI revamp wave B; prototype app.js `rail`, `phoneHeader`, `dock`): the slim rail at a desk, the
  * phone header and bottom tabs. A page’s own action sits above the tabs.
@@ -185,6 +186,7 @@ export function Account({ workspace }: { workspace: BrowserWorkspace }) {
       ...(remembered !== null ? [{ label: `Forget remembered password · ${remembered.minutes} min left`, act: () => { forget.current?.requestSubmit(); } }] : []),
       ...(workspace.usage && !workspace.sensitive ? [{ label: `Plan use · ${workspace.usage.text}`, act: () => { window.location.assign(workspace.usage!.href); } }] : []),
       ...(!workspace.sensitive && workspace.projectStates !== undefined ? [{ label: chime ? "Turn the chime off" : "Chime when something needs me", act: () => { setChime(!chime); setChimeState(!chime); } }] : []),
+      { label: "What's new", act: () => window.location.assign("/whats-new") },
       { label: "Sign out", act: () => { signOut.current?.requestSubmit(); } },
     ];
     openMenu(trigger, workspace.user || "Account", items);
@@ -197,7 +199,10 @@ export function Account({ workspace }: { workspace: BrowserWorkspace }) {
     <div data-live data-sidebar-slot="chips">{remembered !== null ? <PostForm action={remembered.forget} ref={forget} hidden data-fresh-chip>
       <input type="hidden" name="return" value={workspace.path} />
     </PostForm> : workspace.passwordless ? <p className="so-acct-note">Approvals need no password</p> : null}</div>
-    <PostForm action="/logout" ref={signOut} hidden />
+    <PostForm action="/logout" ref={signOut} hidden onSubmit={event => {
+      if (document.querySelector("[data-page-dirty]") && !confirm("Sign out and discard your page drafts?")) event.preventDefault();
+      else clearPageDrafts(true);
+    }} />
   </div>;
 }
 

@@ -9,7 +9,6 @@ import { z } from "zod";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createHash } from "node:crypto";
 import type { Server } from "node:http";
 import { assertContract, roundTripLoss } from "../../test/contract-test.js";
 import { parseContract } from "./contract.js";
@@ -90,6 +89,13 @@ describe("console form contracts", () => {
   });
 });
 
+const consolePosts = ROUTES.filter(row => row.stage === "console" && row.method === "POST");
+const partCount = 8;
+const partSize = Math.ceil(consolePosts.length / partCount);
+const parts = Array.from({ length: partCount }, (_, index) => ({
+  part: index + 1, rows: consolePosts.slice(index * partSize, (index + 1) * partSize),
+}));
+
 describe("the inventory", () => {
   // The engine API's JSON bodies (a terminal client's, never a browser form) are named by its own contract.
   // The update routes' contracts are held apart from the digest until the client models are regenerated (engine-api.ts).
@@ -119,6 +125,12 @@ describe("the inventory", () => {
       || ROUTES.some(row => row.method === method && any(path).test(row.sample));
     const undeclared = named.filter(entry => !declared(entry)).map(({ method, path }) => `${method} ${path}`);
     expect(undeclared).toEqual([]);
+  });
+
+  test("every console POST goes through the shared form guard and is exercised once", () => {
+    expect(consolePosts.length).toBeGreaterThan(0);
+    expect(consolePosts.filter(row => row.callerRefusal === undefined)).toEqual(consolePosts);
+    expect(parts.flatMap(part => part.rows)).toEqual(consolePosts);
   });
 
   test("every POST row a browser form reaches is named by a contract", () => {
@@ -183,7 +195,7 @@ describe("over HTTP", () => {
     fetch(`${base}${path}`, { method: "POST", headers: { cookie, origin: base }, body, redirect: "manual" });
   const disagreements = () => written.filter(line => line.includes("disagrees with its contract"));
 
-  test("every console POST row refuses a missing, duplicated or stale CSRF field before it changes anything", async () => {
+  test.each(parts)("every console POST row refuses a missing, duplicated or stale CSRF field before it changes anything (part $part)", async ({ rows: posts }) => {
     const cookie = await signIn();
     const csrf = csrfOf(await (await get(cookie, "/tasks/new")).text());
     // The action ledger records each refused request by design (moving the workspace revision cursor); the request budget counts it.
@@ -192,19 +204,17 @@ describe("over HTTP", () => {
     // On a loaded runner a refused POST (or the GET above, finishing late) crosses that second mid-loop.
     const tables = store.handle.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all()
       .map(row => String(row["name"])).filter(name => !["action_ledger", "request_budget_usage", "ledger_chain", "ledger_head", "latency_timeline"].includes(name));
-    const snapshot = () => Object.fromEntries(tables.map(table => {
+    // Reuse the statements, comparing the exact serialized contents after each row.
+    const reads = tables.map(table => ({ table, read: store.handle.prepare(`SELECT * FROM "${table}"`) }));
+    const snapshot = () => Object.fromEntries(reads.map(({ table, read }) => {
       // A session's last visit is saved at most once a minute (session.ts): a slow runner crosses that mid-loop.
-      const rows = store.handle.prepare(`SELECT * FROM "${table}"`).all().filter(row => table !== "service_cursor" || row["key"] !== "workspace-content:v1")
+      const rows = read.all().filter(row => table !== "service_cursor" || row["key"] !== "workspace-content:v1")
         .map(row => (table === "web_session" ? { ...row, last_seen: null } : row));
-      return [table, createHash("sha256").update(JSON.stringify(rows)).digest("hex")];
+      return [table, JSON.stringify(rows)];
     }));
     const before = snapshot();
-    // Every console POST row goes through the shared form guard: none has its own caller protocol.
-    const posts = ROUTES.filter(row => row.stage === "console" && row.method === "POST");
-    const guarded = posts.filter(row => row.callerRefusal === undefined);
-    expect(guarded).toEqual(posts);
     const fields = { token: password, password, name: "alex", repo: REPO, confirm: "yes" };
-    for (const row of guarded) {
+    for (const row of posts) {
       const missing = await post(cookie, row.sample, new URLSearchParams(fields));
       const twice = await post(cookie, row.sample, new URLSearchParams([["csrf", csrf], ["csrf", csrf], ...Object.entries(fields)]));
       const stale = await post(cookie, row.sample, new URLSearchParams([["csrf", "0".repeat(64)], ...Object.entries(fields)]));

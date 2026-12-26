@@ -2,6 +2,9 @@ import SwiftUI
 import ToolrollCore
 import enum ToolrollShared.ChatReplyWords
 import ToolrollSharedUI
+import struct ToolrollShared.LeadPageRef
+import struct ToolrollShared.LeadPageBatch
+import struct ToolrollShared.LeadPage
 
 @MainActor
 @Observable
@@ -190,7 +193,7 @@ struct LeadLiveRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            ToolrollKineticLoader(height: 16, color: ToolrollPalette.signal, still: ease == nil)
+            ToolrollKineticLoader(height: 16, color: ToolrollPalette.tint, still: ease == nil)
                 .frame(width: 20)
             HStack(spacing: 8) {
                 Text(shown.words)
@@ -320,6 +323,19 @@ struct LeadTranscript: View {
     let wide: Bool
     @State private var memory = LeadThreadMemory()
     @State private var scroll = ScrollState()
+    @State private var pages = CanvasPageSession()
+    @State private var window = LeadPageWindow()
+    @State private var workflow: LeadChatCard?
+    @Namespace private var pageTransition
+    @FocusState private var pageFocus: String?
+    @FocusState private var composer: Bool
+    @Environment(\.controlActiveState) private var active
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var refs: [LeadPageRef] { store.leadChat.messages.flatMap { $0.pageRefs ?? [] } }
+    private var pageTicket: String {
+        "\(store.pageSessionID)-\(store.sseConnected)-\(active)-\(window.revision)-\(window.requested(refs))"
+    }
     @State private var viewport: CGFloat = 0
     @State private var showsJump = false
     @State private var hasNewReply = false
@@ -444,11 +460,37 @@ struct LeadTranscript: View {
             }
             .onChange(of: store.leadChat.session) { before, _ in
                 guard before != nil else { return }
+                workflow = nil
                 memory = LeadThreadMemory()
                 sentHere = false
                 scroll.follow.resume()
                 syncJumpState()
             }
+        }
+        .modifier(CanvasPageSplit(store: store, pages: pages, scope: .project(""), running: store.leadIsWorking,
+                                  namespace: pageTransition, composer: $composer, hasComposer: false, reply: true,
+                                  workflow: workflow, closeWorkflow: {
+            if let workflow { pageFocus = "workflow-\(workflow.id)" }
+            workflow = nil
+            if !store.activeProfile.isDemo { Task { await store.refreshLeadChat() } }
+        }))
+        .onChange(of: store.pageSessionID) { workflow = nil; pages.close(); window = LeadPageWindow() }
+        .onChange(of: pages.open) { _, open in
+            if !open { pageFocus = pages.opener; window.revision += 1 }
+        }
+        .task(id: pageTicket) {
+            guard !refs.isEmpty else { pages.close(); window = LeadPageWindow(); return }
+            let demo = store.activeProfile.isDemo
+            guard demo || store.client != nil else { return }
+            await LeadPageWindow.load(window.requested(refs), into: $window) { ids in
+                if demo { return LeadPageBatch(cards: LeadPage.examples.filter { ids.contains($0.id) }) }
+                guard let client = store.client else { throw CancellationError() }
+                do { return try await client.replyPages(ids) }
+                catch ToolrollClientError.unreachable { throw URLError(.notConnectedToInternet) }
+            }
+            guard !Task.isCancelled else { return }
+            pages.setReplyAccess(window.canEdit)
+            if pages.open, !window.cards.contains(where: { "reply-\($0.id)" == pages.opener && $0.slug != nil }) { pages.close() }
         }
     }
 
@@ -486,6 +528,27 @@ struct LeadTranscript: View {
         } else {
             messageRow(message, keys: keys, delivery: deliveries[message.id], takeBack: 0)
         }
+        if let refs = message.pageRefs {
+            LeadPageRows(refs, window: $window, inactive: !store.sseConnected || pages.open, undo: { page in
+                guard let client = store.client else { throw CancellationError() }
+                try await client.undoReplyPage(page)
+            }) { page in
+                let id = "reply-\(page.id)"
+                Button {
+                    workflow = nil
+                    pages.showReply(page, client: store.activeProfile.isDemo ? nil : store.client,
+                                    demo: store.activeProfile.isDemo, editable: window.canEdit)
+                } label: { LeadPageLabel(page) }
+                .buttonStyle(.plain)
+                .focused($pageFocus, equals: id)
+                .disabled(pages.writing || pages.applying)
+                .background {
+                    if !reduceMotion && !(pages.open && pages.opener == id) {
+                        Color.clear.matchedGeometryEffect(id: id, in: pageTransition)
+                    }
+                }
+            }
+        }
     }
 
     private func messageRow(_ message: LeadMessage, keys: [Int: String], delivery: LeadDeliveryStatus?, takeBack: Int) -> LeadMessageRow {
@@ -501,6 +564,21 @@ struct LeadTranscript: View {
             isTakingBack: store.isTakingBackLeadMessage,
             onTakeBack: { Task { _ = await store.takeBackLeadMessage(messageId: message.id) } },
             onSelectAskOption: { option in Task { _ = await store.sendLeadMessage(option) } },
+            workflowLabel: { card in
+                let id = "workflow-\(card.id)"
+                return AnyView(Button {
+                    pages.close()
+                    workflow = card
+                } label: { LeadPageLabel(.workflow(card.id, title: card.label)) }
+                .buttonStyle(.plain)
+                .focused($pageFocus, equals: id)
+                .disabled(pages.writing || pages.applying)
+                .background {
+                    if !reduceMotion && workflow?.id != card.id {
+                        Color.clear.matchedGeometryEffect(id: id, in: pageTransition)
+                    }
+                })
+            },
             onConfirmProposal: { card in Task { await store.confirmLeadProposal(card) } },
             onDismissProposal: { card in Task { await store.dismissLeadProposal(card) } },
             onOpenLink: { link in Task { await store.openLeadLink(link) } },

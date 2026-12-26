@@ -30,6 +30,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { fence } from "./brief-fence.js";
 import { readBoundedHttpBody } from "./broker-body.js";
+import { reviewText } from "./review-diff.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import type { ToolSpec } from "./contracts/integration-metadata.js";
 import { toolLauncherPath, type ToolLaunchArgs } from "./project-tools.js";
@@ -65,6 +66,8 @@ export type ReviewBrokerOptions = {
   head: string;
   /** Toolroll's verified, redacted full candidate diff (exposed read-only via `read_review_patch`). */
   fullPatch?: string;
+  /** Controller-verified source slices, keyed by inventory ID, never a checkout path. */
+  contextItems?: ReadonlyMap<string, string>;
   /** Additional broker-authored tools (e.g. Slice 4's `run_review_check`). */
   extraTools?: readonly ReviewBrokerToolDef[];
 };
@@ -200,7 +203,7 @@ function redactAndFence(text: string): string {
 const okText = (text: string): ReviewBrokerToolResult => ({ content: [{ type: "text", text }] });
 const errText = (text: string): ReviewBrokerToolResult => ({ content: [{ type: "text", text }], isError: true });
 
-function builtInReadTools(realRoot: string, fullPatch?: string): ReviewBrokerToolDef[] {
+export function builtInReadTools(realRoot: string, fullPatch?: string, contextItems?: ReadonlyMap<string, string>): ReviewBrokerToolDef[] {
   let totalReadBytes = 0;
 
   const readRepoFile: ReviewBrokerToolDef = {
@@ -230,7 +233,7 @@ function builtInReadTools(realRoot: string, fullPatch?: string): ReviewBrokerToo
       if (!read.ok) return errText(read.reason);
       if (read.bytes.includes(0)) return errText(`"${rel}" appears to be a binary file.`);
       totalReadBytes += read.bytes.length;
-      const allLines = read.bytes.toString("utf8").split("\n");
+      const allLines = reviewText(read.bytes.toString("utf8")).split("\n");
       const slice = allLines.slice(startLine - 1, startLine - 1 + maxLines);
       const numbered = slice.map((line, idx) => `${startLine + idx}: ${line}`).join("\n");
       const note = read.truncated || startLine - 1 + maxLines < allLines.length
@@ -341,7 +344,7 @@ function builtInReadTools(realRoot: string, fullPatch?: string): ReviewBrokerToo
           const text = read.bytes.toString("utf8");
           if (!text.includes(query)) continue;
           const relPath = relative(realRoot, child).split(sep).join("/");
-          const lines = text.split("\n");
+          const lines = reviewText(text).split("\n");
           for (let i = 0; i < lines.length && matches.length < maxMatches && outBytes < MAX_SEARCH_OUTPUT_BYTES; i++) {
             const line = lines[i]!;
             if (!line.includes(query)) continue;
@@ -365,6 +368,7 @@ function builtInReadTools(realRoot: string, fullPatch?: string): ReviewBrokerToo
       inputSchema: {
         type: "object",
         properties: {
+          ...(contextItems === undefined ? {} : { contextId: { type: "string", description: "Use index to list sealed sources or ctx-N for one item. Omit for the diff." } }),
           startLine: { type: "integer", minimum: 1, description: "1-based start line (default 1)." },
           maxLines: { type: "integer", minimum: 1, maximum: MAX_READ_LINES, description: `Maximum lines to return (default 200, max ${MAX_READ_LINES}).` },
         },
@@ -376,18 +380,24 @@ function builtInReadTools(realRoot: string, fullPatch?: string): ReviewBrokerToo
           ? args["startLine"] : 1;
         const maxLines = typeof args["maxLines"] === "number" && Number.isInteger(args["maxLines"]) && args["maxLines"] >= 1
           ? Math.min(args["maxLines"], MAX_READ_LINES) : 200;
-        if (patchLines.length === 0) {
+        const id = args["contextId"];
+        const item = typeof id === "string" ? contextItems?.get(id) : undefined;
+        if (id !== undefined && item === undefined) return errText("Unknown review context item.");
+        const lines = item === undefined ? patchLines : item.split("\n");
+        const digest = item === undefined ? patchSha256 : createHash("sha256").update(item).digest("hex");
+        if (lines.length === 0) {
           return okText(redactAndFence(`(empty diff)\n[sha256=${patchSha256}]`));
         }
         const budget = Math.min(MAX_READ_FILE_BYTES, MAX_TOTAL_READ_BYTES - totalReadBytes);
-        const slice = patchLines.slice(startLine - 1, startLine - 1 + maxLines);
+        const slice = lines.slice(startLine - 1, startLine - 1 + maxLines);
         const outLines: string[] = [];
         let bytes = 0;
         let truncated = false;
         for (let idx = 0; idx < slice.length; idx++) {
           const line = `${startLine + idx}: ${slice[idx]!}`;
           const lineBytes = Buffer.byteLength(line, "utf8") + 1;
-          if (bytes + lineBytes > budget && outLines.length > 0) {
+          if (bytes + lineBytes > budget) {
+            if (outLines.length === 0) return errText("Line exceeds the available read budget.");
             truncated = true;
             break;
           }
@@ -396,7 +406,7 @@ function builtInReadTools(realRoot: string, fullPatch?: string): ReviewBrokerToo
         }
         totalReadBytes += bytes;
         const endLine = outLines.length === 0 ? startLine - 1 : startLine + outLines.length - 1;
-        const note = `\n[showing lines ${startLine}-${endLine} of ${patchLines.length}${truncated ? " (slice truncated at 64 KiB)" : ""}; sha256=${patchSha256}]`;
+        const note = `\n[showing lines ${startLine}-${endLine} of ${lines.length}${truncated ? " (slice truncated at 64 KiB)" : ""}; sha256=${digest}]`;
         return okText(redactAndFence(`${outLines.join("\n")}${note}`));
       },
     };
@@ -415,7 +425,7 @@ export async function startReviewBroker(options: ReviewBrokerOptions): Promise<R
   if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
     throw new Error("Review broker checkout must be a real directory.");
   }
-  const allTools: ReviewBrokerToolDef[] = [...builtInReadTools(realRoot, options.fullPatch), ...(options.extraTools ?? [])];
+  const allTools: ReviewBrokerToolDef[] = [...builtInReadTools(realRoot, options.fullPatch, options.contextItems), ...(options.extraTools ?? [])];
   const byName = new Map(allTools.map(tool => [tool.name, tool]));
   const token = randomBytes(32).toString("base64url");
   const expected = Buffer.from(`Bearer ${token}`);

@@ -77,7 +77,7 @@ export function EvidenceRecordParts({ pack }: { pack: EvidencePack }) {
         <div className="h-tr h-th" role="row"><span role="columnheader">Run</span><span role="columnheader">Role</span><span role="columnheader">Agent</span><span role="columnheader">Outcome</span><span role="columnheader">Spend</span><span role="columnheader">Finished</span><span role="columnheader">Commit</span></div>
         {runs.map(run => <div key={run.id} className="h-tr" role="row">
           <span role="cell"><a className="k-mono k-link" href={`/r/${run.id}?record=1`}>#{run.id}</a></span><span role="cell">{run.role}</span>
-          <span role="cell">{run.agent}{run.model ? <> <span className="k-mono">{run.model}</span></> : null}</span><span role="cell">{run.outcome === null ? "Running" : sentenceCase(run.outcome)}</span>
+          <span role="cell">{run.agent}{run.model ? <> <span className="k-mono">{run.modelChange?.line ?? run.model}</span></> : null}</span><span role="cell">{run.outcome === null ? "Running" : sentenceCase(run.outcome)}</span>
           <span role="cell" className="k-num">{usd(run.costUsd)}</span><span role="cell">{at(run.finishedAt)}</span><span role="cell">{shortHash(run.head)}</span>
         </div>)}
       </div>}

@@ -231,7 +231,7 @@ export function TaskMultiplayerBar({
             style={{
               padding: "3px 8px",
               borderRadius: "6px",
-              border: "1px solid var(--so-line)",
+              border: "1px solid var(--tr-separator)",
               background: "transparent",
               color: "inherit",
               fontSize: "13px",
@@ -265,7 +265,7 @@ export function TaskMultiplayerBar({
             gap: "8px",
             padding: "8px 10px",
             borderRadius: "8px",
-            border: "1px solid var(--so-line)",
+            border: "1px solid var(--tr-separator)",
             fontSize: "13px",
           }}
         >

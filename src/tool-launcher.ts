@@ -31,7 +31,7 @@ function relayWeb(spec: ToolSpec, values: Record<string, string>): void {
     let id: unknown = null;
     try { id = (JSON.parse(line) as { id?: unknown }).id ?? null; } catch { return; }
     try {
-      const response = await fetch(spec.url!, { method: "POST", headers: { ...headers, ...(session === null ? {} : { "mcp-session-id": session }) }, body: line });
+      const response = await fetch(spec.url!, { method: "POST", redirect: "error", headers: { ...headers, ...(session === null ? {} : { "mcp-session-id": session }) }, body: line });
       session = response.headers.get("mcp-session-id") ?? session;
       if (response.status === 202 || response.body === null) return;
       if ((response.headers.get("content-type") ?? "").includes("text/event-stream")) {

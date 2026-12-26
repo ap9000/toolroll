@@ -21,6 +21,7 @@ import type { CompanionReadHandlers, PairedDevicePrincipal } from "./daemon.js";
 import { checkpointStates } from "./reads.js";
 import { activatePendingDevice, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
 import { budgetedStatJson, parseNumstat, storeEvidence } from "../evidence.js";
+import { boundedContext } from "./diff-parts.js";
 import { MAX_LOGICAL_UNARY_RESPONSE_BYTES } from "./framing.js";
 
 const T0 = new Date("2026-11-27T10:00:00.000Z");
@@ -160,6 +161,7 @@ describe("the phone's reads, as its account", () => {
     vi.spyOn(store, "getRun").mockImplementationOnce(id => { revokePairedDeviceRecord(store.handle, "dev_bea", new Date(), "removed"); return getRun(id); });
     expect(await refusal(() => reads.runWindowRead(principal, { run: String(visibleRun) }))).toEqual({ code: "standing_revoked", message: "This iPhone is no longer paired." });
     // And before: nothing is read at all.
+    expect(await refusal(() => reads.whatsNew!(principal, {}))).toMatchObject({ code: "standing_revoked" });
     expect(await refusal(() => reads.workRows(principal, {}))).toMatchObject({ code: "standing_revoked" });
     expect(await refusal(() => reads.deviceHello(principal))).toMatchObject({ code: "standing_revoked" });
   });
@@ -202,7 +204,7 @@ describe("the phone's reads, as its account", () => {
       env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: repo, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } }).trim();
     mkdirSync(join(repo, "src"));
     const total = (second: string) => ["export function total(items) {", second, "}", "", "export function tax(items) {", "  return sum(items) * 0.2;", "}", ""].join("\n");
-    // A text file whose every character JSON-escapes to six bytes: 100 lines of 2,000 make 1.2 MB as JSON.
+    // Control characters JSON-escape to six bytes each: sent as they are, 100 lines of 2,000 would make 1.2 MB.
     const wide = (last: string) => [...Array.from({ length: 99 }, () => "\u0001".repeat(2_000)), last, ""].join("\n");
     writeFileSync(join(repo, "src/total.ts"), total("  return sum(items);"));
     writeFileSync(join(repo, "src/wide.txt"), wide("before"));
@@ -227,13 +229,19 @@ describe("the phone's reads, as its account", () => {
     expect(shown).toEqual(JSON.parse(readFileSync(fixture, "utf8")));
     expect(context["lines"]).toEqual([{ newLine: 4, text: "" }, { newLine: 5, text: "export function tax(items) {" }, { newLine: 6, text: "  return sum(items) * 0.2;" }]);
 
-    // Lines that fill the frame: the answer is cut to whole lines that fit, from the first asked, and says the length.
+    // An answer never passes a frame: whole lines that fit, from the first asked, with the file's length.
     const big = await reads.taskDiff(principal, { task: "t-mine", run: String(visibleRun), file: fileOf("src/wide.txt"), from: 1, count: 100 }) as { lines: Array<{ newLine: number }>; lineCount: number };
     expect(Buffer.byteLength(JSON.stringify({ ok: true, result: big }), "utf8")).toBeLessThan(MAX_LOGICAL_UNARY_RESPONSE_BYTES);
     expect(big.lineCount).toBe(100);
-    expect(big.lines.length).toBeGreaterThan(0);
-    expect(big.lines.length).toBeLessThan(100);
-    expect(big.lines.map(one => one.newLine)).toEqual(Array.from({ length: big.lines.length }, (_, index) => index + 1));
+    // Control characters can disguise code, so none is sent and every line fits.
+    expect(big.lines.map(one => one.newLine)).toEqual(Array.from({ length: 100 }, (_, index) => index + 1));
+    expect(JSON.stringify(big.lines)).not.toContain("\\u0001");
+    const cut = boundedContext({ lineCount: 100, lines: Array.from({ length: 100 }, (_, index) => ({ newLine: index + 1, text: "\u0001".repeat(2_000) })) });
+    expect(Buffer.byteLength(JSON.stringify({ ok: true, result: cut }), "utf8")).toBeLessThan(MAX_LOGICAL_UNARY_RESPONSE_BYTES);
+    expect(cut.lineCount).toBe(100);
+    expect(cut.lines.length).toBeGreaterThan(0);
+    expect(cut.lines.length).toBeLessThan(100);
+    expect(cut.lines.map(one => one.newLine)).toEqual(Array.from({ length: cut.lines.length }, (_, index) => index + 1));
   });
 
   test("a result's evidence for the phone: both screenshots, the failed check's command, exit and failing line; only that run's screenshots are served", async () => {
@@ -256,6 +264,7 @@ describe("the phone's reads, as its account", () => {
       checks: { status: string; exitCode: number; command: string; failingLine: number; lines: Array<{ line: number; text: string }>; cut: boolean };
     };
     expect(result.run).toBe(visibleRun);
+    expect(result).toMatchObject({ revision: null, proof: [{ artifact: logId, result: expect.stringMatching(/unavailable/i) }], outputArtifact: logId });
     expect(result.screenshots).toEqual([
       { artifact: beforeId, caption: "evidence/before.png", path: "evidence/before.png", mime: "image/png", size: before.length },
       { artifact: afterId, caption: "evidence/after.png", path: "evidence/after.png", mime: "image/png", size: after.length },
@@ -297,6 +306,32 @@ describe("the phone's reads, as its account", () => {
     expect(await refusal(() => reads.taskResult!(principal, { task: "t-mine", run: String(hiddenRun) }))).toMatchObject({ code: "not_found" });
   });
 
+  test("a zero in an unverified log cannot make the phone report a passing check", async () => {
+    store.recordOutcomeFacts(visibleRun, { headRevision: "a".repeat(40) });
+    storeEvidence(store, evidenceRoot, visibleRun, "check-log", "check.log", Buffer.from("$ npm test\n(exit 0)"), "npm test", T0);
+    store.finishRun(visibleRun, { outcome: "built", committed: true, now: T0 });
+    const result = await reads.taskResult!(principal, { task: "t-mine", run: String(visibleRun) });
+    expect(result).toMatchObject({ proof: [{ result: expect.stringMatching(/unavailable/i) }] });
+    expect(JSON.stringify(result)).not.toMatch(/passed/i);
+  });
+
+  test("a failed check is shown by its own command and exit, not the checkout or setup logged before it", async () => {
+    const step = (label: string, command: string, exit: number, out: string) => `=== ${label} ===\n$ ${command}\n(exit ${exit})\n\n--- stdout ---\n${out}\n\n--- stderr ---\n`;
+    const log = [step("Checkout", "git worktree add --detach <fresh folder> abc", 0, ""), step("Approved project setup", "npm ci", 0, "added 9 packages"),
+      step("Quick check", "npm run quick", 2, "Error: totals are wrong")].join("\n");
+    const batch = [step("Batch of 2: t-mine, t-b · checkout", "git worktree add --detach <temporary folder> abc", 0, ""), step("Batch of 2: t-mine, t-b · merge t-mine", "git merge --no-ff abc", 1, "CONFLICT"),
+      step("t-mine on its own · full check on abc1234", "npm run full", 3, "Error: totals are wrong")].join("\n");
+    const logOf = (name: string, text: string) => storeEvidence(store, evidenceRoot, visibleRun, "check-log", name, Buffer.from(text), "check", T0, { captureStatus: "failed" });
+    store.finishRun(visibleRun, { outcome: "built", committed: true, now: T0 });
+    logOf("batch.log", batch);
+    expect(await reads.taskResult!(principal, { task: "t-mine" })).toMatchObject({ checks: { command: "npm run full", exitCode: 3 } });
+    // The batch's own output can't pose as a later check that passed.
+    logOf("forged.log", step("Batch of 2: t-mine, t-b · full check on abc1234", "npm run full", 4, step("t-mine on its own · full check on abc1234", "npm run full", 0, "ok")));
+    expect(await reads.taskResult!(principal, { task: "t-mine" })).toMatchObject({ checks: { status: "failed", exitCode: 4 } });
+    logOf("check.log", log);
+    expect(await reads.taskResult!(principal, { task: "t-mine" })).toMatchObject({ checks: { status: "failed", command: "npm run quick", exitCode: 2 } });
+  });
+
   test("a result with nothing saved sends no screenshots and no checks", async () => {
     store.finishRun(visibleRun, { outcome: "built", committed: true, now: T0 });
     expect(await reads.taskResult!(principal, { task: "t-mine" })).toMatchObject({ run: visibleRun, screenshots: [], checks: null });
@@ -312,6 +347,10 @@ describe("the phone's reads, as its account", () => {
     expect(await refusal(() => reads.workRows(principal, { order: "sideways" }))).toMatchObject({ code: "invalid_params" });
     // Oldest first reads like any other view (the Mac sorts and pages it).
     expect(JSON.stringify(await reads.workRows(principal, { view: "needs-you", order: "oldest" }))).toContain('"room":"workspace"');
+    expect(await reads.whatsNew!(principal, { before: "0.0.0" })).toMatchObject({ versions: [], before: "0.0.0", earlier: null });
+    for (const before of ["invalid", "2026-01-01", "0.9.2.1"]) {
+      expect(await refusal(() => reads.whatsNew!(principal, { before }))).toMatchObject({ code: "invalid_params" });
+    }
     const hello = await reads.deviceHello(principal) as Record<string, unknown>;
     expect(Object.keys(hello).sort()).toEqual(["account", "deviceId", "toolroll", "version", "workspaceId", "workspaceLabel"]);
     expect(hello).toMatchObject({ account: "bea", deviceId: "dev_bea", workspaceId: principal.workspaceId });

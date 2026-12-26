@@ -507,7 +507,7 @@ describe("lead_step ledger isolation (never touches or delays a reply)", () => {
     }
   });
 
-  test("records lead_step only AFTER step and reply settlement have committed", async () => {
+  test.each(["next turn", "store close"])("records lead_step only AFTER step and reply settlement have committed, on %s", async when => {
     const who = setupPrincipal();
     const session = openSession(who, credentialKeyOf("anthropic-api", directKey), 200_000_000, BASE_NOW);
     const thread = store.openLeadThread(who.name, who.ceilingDigest, BASE_NOW).thread;
@@ -548,6 +548,10 @@ describe("lead_step ledger isolation (never touches or delays a reply)", () => {
     });
     expect(out).toMatchObject({ ok: true, reply: "All clear." });
     if (!out.ok || out.replayed) throw new Error("expected answered turn");
+    if (when === "store close") {
+      store.close();
+      store = openStore(join(dir, "orders.db"));
+    }
     await new Promise<void>(resolve => setImmediate(resolve));
     // The trigger allowed the insert ONLY because settlement committed first.
     expect(listLeadSteps(store, out.turn)).toHaveLength(1);
@@ -607,14 +611,32 @@ describe("lead_step ledger isolation (never touches or delays a reply)", () => {
     const thread = store.openLeadThread(who.name, who.ceilingDigest, BASE_NOW).thread;
 
     const locker = new DatabaseSync(dbFile);
-    let locked = false;
+    let lockedAt: number | undefined;
+    const db = store.handle;
+    const exec = db.exec.bind(db), prepare = db.prepare.bind(db);
+    const timeout = () => prepare("PRAGMA busy_timeout").get()?.["timeout"];
+    const original = timeout();
+    const waits: unknown[] = [];
+    // Observe SQLite at the actual attempts. Both failures are swallowed by design.
+    const begin = vi.spyOn(db, "exec").mockImplementation(sql => {
+      if (lockedAt !== undefined && sql === "BEGIN IMMEDIATE") waits.push(timeout());
+      exec(sql);
+    });
+    const insert = vi.spyOn(db, "prepare").mockImplementation(sql => {
+      const statement = prepare(sql);
+      if (lockedAt === undefined || !/INSERT INTO lead_step\b/i.test(sql)) return statement;
+      return { ...statement, run: (...params) => {
+        waits.push(timeout());
+        return statement.run(...params);
+      } };
+    });
     const origFinalize = store.finalizeLeadTurn.bind(store);
     const spy = vi.spyOn(store, "finalizeLeadTurn").mockImplementation((...args) => {
       const result = origFinalize(...args);
-      if (result && !locked) {
+      if (result && lockedAt === undefined) {
         // Hold a real SQLite write lock right after reply settlement commits, before best-effort lead_step flush.
         locker.exec("BEGIN IMMEDIATE");
-        locked = true;
+        lockedAt = performance.now();
       }
       return result;
     });
@@ -627,7 +649,6 @@ describe("lead_step ledger isolation (never touches or delays a reply)", () => {
         output_tokens: 15,
       })) as unknown as typeof fetch;
 
-      const started = Date.now();
       const out = await runLeadTurn({
         store,
         who,
@@ -639,17 +660,25 @@ describe("lead_step ledger isolation (never touches or delays a reply)", () => {
         fetcher,
         clock: () => BASE_NOW,
       });
-      const elapsedMs = Date.now() - started;
+      const returnedAt = performance.now();
+      if (lockedAt === undefined || !out.ok || out.replayed) throw new Error("expected a new answer under lock");
       expect(out).toMatchObject({ ok: true, reply: "Fast reply under lock." });
-      // Must return immediately without hitting the 15s busy_timeout wait.
-      expect(elapsedMs).toBeLessThan(1_000);
-      expect(locked).toBe(true);
+      expect(returnedAt - lockedAt).toBeLessThan(1_000);
+      expect(waits).toEqual([0]);
+      expect(original).toBeGreaterThan(0);
+      expect(timeout()).toBe(original);
+      expect(locker.prepare("SELECT text FROM lead_message WHERE turn = ? AND role = 'assistant'").get(out.turn)?.["text"]).toBe(out.reply);
+      expect(warn).not.toHaveBeenCalled();
       await new Promise<void>(resolve => setImmediate(resolve));
-      expect(warn).toHaveBeenCalled();
+      expect(waits).toEqual([0, 0]);
+      expect(timeout()).toBe(original);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(`skipped lead_step telemetry (reply ${out.turn},`));
     } finally {
+      begin.mockRestore();
+      insert.mockRestore();
       spy.mockRestore();
       warn.mockRestore();
-      if (locked) {
+      if (lockedAt !== undefined) {
         try { locker.exec("ROLLBACK"); } catch { /* already closed */ }
       }
       locker.close();

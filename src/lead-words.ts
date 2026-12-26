@@ -108,6 +108,7 @@ const WORDS: { [N in LeadToolName]: Words } = {
   page_list: fixed("Listing pages", "Listed pages"),
   page_read: fixed("Reading a page", "Read a page"),
   page_create: fixed("Creating a page", "Created a page"),
+  page_edit: fixed("Editing a page", "Edited a page"),
   page_write: fixed("Editing a page", "Edited a page"),
   page_link: fixed("Linking pages", "Linked pages"),
   page_attach: fixed("Attaching a page", "Attached a page"),

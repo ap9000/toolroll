@@ -31,7 +31,11 @@ import { V221_ALL_ADDED_DDL } from "../src/plan-committee-schema.js";
 import { BASELINE_SCHEMA, V230_COLUMNS } from "../src/store-baseline.js";
 import { V231_LEDGER_RUN_INDEX_DDL } from "../src/query-index-schema.js";
 import { V232_ALL_ADDED_DDL, V232_LEAD_THREAD_COLUMNS } from "../src/lead-thread-summary-schema.js";
+import { V238_DDL } from "../src/lead-pages-schema.js";
+import { V237_DDL } from "../src/turbo-schema.js";
+import { V236_EFFORT_COLUMN } from "../src/phase-effort-schema.js";
 import { V234_LIVE_COLUMN, V234_WORK_COLUMN } from "../src/lead-work-schema.js";
+import { V238_MEMORY_SESSION_KIND_CHECK, V239_MEMORY_SESSION_KIND_CHECK } from "../src/memory-session-schema.js";
 import { V233_ALL_ADDED_DDL, V233_SESSION_COLUMN } from "../src/web-login-passkey-schema.js";
 import { V203_CRASH_RECOVERIES_COLUMN } from "../src/run-host-schema.js";
 import { V195_WIDENED } from "../src/acp-providers-schema.js";
@@ -64,9 +68,25 @@ function withoutAdded(schema: string, added: string): string {
 export const V224_SHAPE_SHA256 = "226a182de051580feb63fa3972dfd26133b8e5029b5452edca55125c626a3970";
 /** The v226 baseline (Chat v2 timeline), before v227 let passkey_challenges record 'flow' challenges. */
 export const V229_SHAPE_SHA256 = "75388cc954e366ac832182c18de51bb65770ca1983c3e07b32732c23604c7da2";
+export const V238_SHAPE_SHA256 = "65b7b205db074e6a46bb777318a895586c08c620012f276405875844fe93223f";
+export const v238Schema = (): string => BASELINE_SCHEMA.replace(V239_MEMORY_SESSION_KIND_CHECK, V238_MEMORY_SESSION_KIND_CHECK);
+export const V237_SHAPE_SHA256 = "6cafdea0f3846e2f9a2d2372a2042830bb6df15f36429c660504d8b93288f037";
+export const v237Schema = (): string => [...V238_DDL].reverse().reduce(withoutAdded, v238Schema());
+
+/** Before v237 added Turbo mode's settings and steps. */
+export const V236_SHAPE_SHA256 = "40a2c2f1d01b34584769f6dd855d29e381e51b759e342ee2caf5ffa732eea7c6";
+export const v236Schema = (): string => [...V237_DDL].reverse().reduce(withoutAdded, v237Schema());
+/** Before per-phase effort and the expanded Models gate triggers. */
+export const V234_SHAPE_SHA256 = "1ae4f606689ea5bcd1936769b87dd0b07e2d0978a14e85bc3270e59052d3afe5";
+export function v234Schema(): string {
+  let sql = v236Schema().replaceAll(`, ${V236_EFFORT_COLUMN}`, "");
+  for (const ddl of V206_ENGINE_DIRTY_TRIGGERS) if (ddl.includes("engine_dirty_phase_tier_config_")) sql = withoutAdded(sql, ddl);
+  return sql.replace("UPDATE OF provider, model, effort ON phase_config", "UPDATE OF provider, model ON phase_config");
+}
+
 /** The v233 baseline (0.9.204 and 0.9.205), before v234 saved the work behind a lead answer. */
 export const V233_SHAPE_SHA256 = "a5e649968605914f202aa54a304313a77368f69b3035fc23e1e076260af881d6";
-export const v233Schema = (): string => BASELINE_SCHEMA.replaceAll(`, ${V234_WORK_COLUMN});`, ");").replace(`, ${V234_LIVE_COLUMN});`, ");");
+export const v233Schema = (): string => v234Schema().replaceAll(`, ${V234_WORK_COLUMN});`, ");").replace(`, ${V234_LIVE_COLUMN});`, ");");
 /** The v232 baseline (0.9.202 and 0.9.203), before v233 added sign-in passkeys. */
 export const V232_SHAPE_SHA256 = "afc7a9b398d4207e7168981d5115754bc6ad08c2497bf8ef8f282ecb8e24e918";
 export const v232Schema = (): string => [...V233_ALL_ADDED_DDL].reverse().reduce(withoutAdded, v233Schema()).replace(`, ${V233_SESSION_COLUMN});`, ");");
@@ -190,7 +210,9 @@ export const v206Schema = (): string => {
 /** The v205 baseline, before v206 installed engine_dirty coexistence triggers. */
 export const v205Schema = (): string => {
   let out = v206Schema();
-  for (const trig of V206_ENGINE_DIRTY_TRIGGERS) out = withoutAdded(out, trig);
+  for (const trig of V206_ENGINE_DIRTY_TRIGGERS) {
+    if (!trig.includes("engine_dirty_phase_tier_config_")) out = withoutAdded(out, trig.replace("UPDATE OF provider, model, effort ON phase_config", "UPDATE OF provider, model ON phase_config"));
+  }
   return out;
 };
 

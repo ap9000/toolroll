@@ -17,6 +17,7 @@
  * sessions and revoked tokens.
  */
 
+import { MAX_PAGE_BYTES } from "../contracts/canvas-page.js";
 import type { LocalOwnerAct } from "../local-owner.js";
 import { CHANGE_DOCUMENTS } from "./settings-section-table.js";
 
@@ -237,6 +238,8 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   "term.close": "take-over",
   "term.remove": "take-over",
   "direct-chat.start": "direct-chat-start",
+  "direct-chat.step": "direct-chat-send",
+  "direct-chat.turbo": "direct-chat-send",
   "direct-chat.send": "direct-chat-send",
   "direct-chat.stop": "direct-chat-stop",
   "direct-chat.model": "direct-chat-manage",
@@ -351,6 +354,7 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   // Fast-mode local-owner admissions (plan-v2 §Slice B #2): handlers gate on fastOwnerMay(...) and refuse in secure mode.
   "settings.project-check-access": "project-check-access",
   "settings.project-sandbox": "project-sandbox",
+  "settings.project-turbo": "project-turbo",
   "settings.project-lead-plans": "project-lead-plans",
   "settings.models-apply": "change-models",
   "mode.confirm": "mode-sign",
@@ -579,6 +583,7 @@ get("pages", "home", "/", { limited: "collection", ...free });
 get("pages", "work.rows", "/work/rows", { limited: "collection", ...free });
 // The engine API's handshake: this build and the contract's digest, for any signed-in caller (it names no project).
 get("pages", "engine.hello", "/engine/hello", { limited: "unscoped", ...free });
+get("pages", "engine.whats-new", "/engine/whats-new", { project: "none", limited: "unscoped", ...free });
 // The engine API's agents read (A0b instant start): the console's last look at this computer's coding agents, for a
 // browser or terminal session (the welcome's same facts; the background checks look, this read never starts a process).
 get("pages", "engine.agents", "/engine/agents", { limited: "unscoped", callers: ["cookie"], ...free });
@@ -602,33 +607,36 @@ del("settings", "engine.directions.remove", `^\\/engine\\/directions\\/${DIR_ID}
 const PAGE_SLUG = "[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?";
 const PAGES_READ = { callers: ["cookie", "bearer"] as Caller[], project: "none" as const, limited: "unscoped" as const, ...free };
 const PAGES_ACT = { ...PAGES_READ, jsonBody: true as const, ...anyApprover("Sign in as an approver to change Pages.", "/library") };
+// Quotes, backslashes and line breaks can double the 256 KiB of Markdown in JSON.
+// Allow another 16 KiB for fields. The complete file still has to fit in 256 KiB.
+const PAGES_SAVE = { ...PAGES_ACT, bodyCap: 2 * MAX_PAGE_BYTES + 16 * 1024 };
 // The same Pages answer under Canvas (/api/canvas/pages, /engine/canvas/pages), where the Mac, iPhone and web Canvas open them.
 get("pages", "api.pages.list", "/api/pages", PAGES_READ);
-post("pages", "api.pages.create", "/api/pages", PAGES_ACT);
+post("pages", "api.pages.create", "/api/pages", PAGES_SAVE);
 get("pages", "api.pages.data", "/api/pages/data", PAGES_READ);
 get("pages", "api.pages.roadmap-backlinks", `^\\/api\\/pages\\/roadmap\\/rm-[1-9][0-9]{0,9}$`, { ...PAGES_READ, sample: "/api/pages/roadmap/rm-1" });
 get("pages", "api.pages.read", `^\\/api\\/pages\\/${PAGE_SLUG}$`, { ...PAGES_READ, sample: "/api/pages/notes" });
-post("pages", "api.pages.update", `^\\/api\\/pages\\/${PAGE_SLUG}$`, { ...PAGES_ACT, sample: "/api/pages/notes" });
+post("pages", "api.pages.update", `^\\/api\\/pages\\/${PAGE_SLUG}$`, { ...PAGES_SAVE, sample: "/api/pages/notes" });
 get("pages", "api.pages.backlinks", `^\\/api\\/pages\\/${PAGE_SLUG}\\/backlinks$`, { ...PAGES_READ, sample: "/api/pages/notes/backlinks" });
 get("pages", "api.pages.embeds", `^\\/api\\/pages\\/${PAGE_SLUG}\\/embeds$`, { ...PAGES_READ, sample: "/api/pages/notes/embeds" });
 post("pages", "api.pages.link", `^\\/api\\/pages\\/${PAGE_SLUG}\\/link$`, { ...PAGES_ACT, sample: "/api/pages/notes/link" });
 post("pages", "api.pages.attach", `^\\/api\\/pages\\/${PAGE_SLUG}\\/attach$`, { ...PAGES_ACT, sample: "/api/pages/notes/attach" });
 get("pages", "api.canvas.pages.list", "/api/canvas/pages", PAGES_READ);
-post("pages", "api.canvas.pages.create", "/api/canvas/pages", PAGES_ACT);
+post("pages", "api.canvas.pages.create", "/api/canvas/pages", PAGES_SAVE);
 get("pages", "api.canvas.pages.data", "/api/canvas/pages/data", PAGES_READ);
 get("pages", "api.canvas.pages.roadmap-backlinks", `^\\/api\\/canvas\\/pages\\/roadmap\\/rm-[1-9][0-9]{0,9}$`, { ...PAGES_READ, sample: "/api/canvas/pages/roadmap/rm-1" });
 get("pages", "api.canvas.pages.read", `^\\/api\\/canvas\\/pages\\/${PAGE_SLUG}$`, { ...PAGES_READ, sample: "/api/canvas/pages/notes" });
-post("pages", "api.canvas.pages.update", `^\\/api\\/canvas\\/pages\\/${PAGE_SLUG}$`, { ...PAGES_ACT, sample: "/api/canvas/pages/notes" });
+post("pages", "api.canvas.pages.update", `^\\/api\\/canvas\\/pages\\/${PAGE_SLUG}$`, { ...PAGES_SAVE, sample: "/api/canvas/pages/notes" });
 get("pages", "api.canvas.pages.backlinks", `^\\/api\\/canvas\\/pages\\/${PAGE_SLUG}\\/backlinks$`, { ...PAGES_READ, sample: "/api/canvas/pages/notes/backlinks" });
 get("pages", "api.canvas.pages.embeds", `^\\/api\\/canvas\\/pages\\/${PAGE_SLUG}\\/embeds$`, { ...PAGES_READ, sample: "/api/canvas/pages/notes/embeds" });
 post("pages", "api.canvas.pages.link", `^\\/api\\/canvas\\/pages\\/${PAGE_SLUG}\\/link$`, { ...PAGES_ACT, sample: "/api/canvas/pages/notes/link" });
 post("pages", "api.canvas.pages.attach", `^\\/api\\/canvas\\/pages\\/${PAGE_SLUG}\\/attach$`, { ...PAGES_ACT, sample: "/api/canvas/pages/notes/attach" });
 get("pages", "engine.canvas.pages.list", "/engine/canvas/pages", PAGES_READ);
-post("pages", "engine.canvas.pages.create", "/engine/canvas/pages", PAGES_ACT);
+post("pages", "engine.canvas.pages.create", "/engine/canvas/pages", PAGES_SAVE);
 get("pages", "engine.canvas.pages.data", "/engine/canvas/pages/data", PAGES_READ);
 get("pages", "engine.canvas.pages.roadmap-backlinks", `^\\/engine\\/canvas\\/pages\\/roadmap\\/rm-[1-9][0-9]{0,9}$`, { ...PAGES_READ, sample: "/engine/canvas/pages/roadmap/rm-1" });
 get("pages", "engine.canvas.pages.read", `^\\/engine\\/canvas\\/pages\\/${PAGE_SLUG}$`, { ...PAGES_READ, sample: "/engine/canvas/pages/notes" });
-post("pages", "engine.canvas.pages.update", `^\\/engine\\/canvas\\/pages\\/${PAGE_SLUG}$`, { ...PAGES_ACT, sample: "/engine/canvas/pages/notes" });
+post("pages", "engine.canvas.pages.update", `^\\/engine\\/canvas\\/pages\\/${PAGE_SLUG}$`, { ...PAGES_SAVE, sample: "/engine/canvas/pages/notes" });
 get("pages", "engine.canvas.pages.backlinks", `^\\/engine\\/canvas\\/pages\\/${PAGE_SLUG}\\/backlinks$`, { ...PAGES_READ, sample: "/engine/canvas/pages/notes/backlinks" });
 get("pages", "engine.canvas.pages.embeds", `^\\/engine\\/canvas\\/pages\\/${PAGE_SLUG}\\/embeds$`, { ...PAGES_READ, sample: "/engine/canvas/pages/notes/embeds" });
 post("pages", "engine.canvas.pages.link", `^\\/engine\\/canvas\\/pages\\/${PAGE_SLUG}\\/link$`, { ...PAGES_ACT, sample: "/engine/canvas/pages/notes/link" });
@@ -712,6 +720,8 @@ post("pages", "engine.browser.fill", "/engine/browser/fill", { ...SHARED_BROWSER
 post("pages", "engine.browser.close", "/engine/browser/close", { ...SHARED_BROWSER, jsonBody: true });
 // The engine API's Lead chat read: the person's central Lead conversation as structured data (no HTML), admitted as /chat is.
 // The engine API's Automations read: the flows the web /flows list shows, as data, admitted as /flows is.
+get("flows", "engine.workflows", "/engine/workflows", { limited: "collection", callers: ["cookie"], ...free });
+post("flows", "engine.workflow", "/engine/workflows", { limited: "collection", callers: ["cookie"], ...approver("Sign in to start a workflow.") });
 get("flows", "engine.automations", "/engine/automations", { limited: "resource", ...free });
 // The engine API's Projects read: the projects the person can see (as /projects lists them) and, for an approver from a
 // browser or this computer's session, the repositories the picker's own look finds that they could add. Writes nothing.
@@ -891,6 +901,7 @@ get("people", "settings.passkeys", "/settings/passkeys", { ...free, limited: "se
 get("settings", "settings.phone", "/settings/phone", { limited: "self", ...free, ...approver("An approver can pair their own phone.", "/settings") });
 // The pairing in progress, as JSON for the page's own poller: the same person, session and policy as the page.
 get("settings", "settings.phone-pairing", "^\\/settings\\/phone\\/pairings\\/[A-Za-z0-9_-]{1,128}$", { limited: "self", ...free, sample: "/settings/phone/pairings/pair_0123456789abcdef", ...approver("An approver can pair their own phone.", "/settings") });
+get("settings", "settings.whats-new", "/whats-new", { callers: ["cookie"], project: "none", limited: "unscoped", ...free });
 get("settings", "settings.page", "/settings", { limited: "unscoped", ...free });
 // The Settings groups (docs/plans/settings-revamp.md §3): one read-only page each, drawn by the overview's handler.
 // Anyone signed in may open one; the page shows only the sections this person can use, and every form's own route
@@ -937,6 +948,9 @@ post("tasks", "term.cancel-switch", "/term/cancel-switch", TERM);
 for (const one of ["sign-in", "install"]) post("tasks", `term.agent-${one}`, `/term/agent/${one}`, { ...TERM, scope: "step-up" });
 for (const one of ["close", "remove"]) post("tasks", `term.${one}`, `^\\/term\\/${TERMINAL}\\/${one}$`, { ...TERM, sample: `/term/${"a".repeat(32)}/${one}` });
 post("tasks", "direct-chat.start", "/engine/direct-chats", { ...DIRECT_CHAT, scope: "step-up" });
+get("tasks", "direct-chat.steps", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/steps$`, { ...DIRECT_CHAT, sample: `/engine/direct-chats/${"a".repeat(32)}/steps` });
+post("tasks", "direct-chat.step", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/steps\\/[1-9][0-9]{0,14}$`, { ...DIRECT_CHAT, jsonBody: true, sample: `/engine/direct-chats/${"a".repeat(32)}/steps/1` });
+post("tasks", "direct-chat.turbo", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/turbo$`, { ...DIRECT_CHAT, jsonBody: true, scope: "step-up", sample: `/engine/direct-chats/${"a".repeat(32)}/turbo` });
 post("tasks", "direct-chat.send", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/messages$`, { ...DIRECT_CHAT, scope: "step-up", sample: `/engine/direct-chats/${"a".repeat(32)}/messages` });
 post("tasks", "direct-chat.stop", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/stop$`, { ...DIRECT_CHAT, sample: `/engine/direct-chats/${"a".repeat(32)}/stop` });
 post("tasks", "direct-chat.model", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/model$`, { ...DIRECT_CHAT, sample: `/engine/direct-chats/${"a".repeat(32)}/model` });
@@ -1020,6 +1034,7 @@ post("settings", "settings.project-fallback", "/settings/project/fallback", { sc
 post("settings", "settings.project-writes", "/settings/project/writes", { scope: "step-up", callers: ["cookie"] });
 post("settings", "settings.project-check-access", "/settings/project/check-access", { scope: "step-up", callers: ["cookie"] });
 post("settings", "settings.project-sandbox", "/settings/project/sandbox", { scope: "step-up", callers: ["cookie"] });
+post("settings", "settings.project-turbo", "/settings/project/turbo", { project: "form", callers: ["cookie"], ...approver("An approver for this project changes Turbo mode.", "/settings/project") });
 post("settings", "settings.project-lead-plans", "/settings/project/lead-plans", { project: "form", callers: ["cookie"], ...approver("An approver for this project changes whether the lead approves build plans.", "/settings/project") });
 // Flexible projects (flexible.ts, slice F1): an approver of the project, from a browser. Turning it on takes a typed
 // password over exactly the terms shown (the handler proves it as a credential act); lowering and turning off are one

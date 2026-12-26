@@ -167,7 +167,7 @@ export function signInBytes(path: string): Buffer | null {
 /** One file under `root`, read only as the very file found there: opened without following a link, and proven after
  * the open to be the same file at the same place (so a folder on its way swapped for a link while it was read is
  * caught: the file opened through the link isn't the one found there again). Null when it isn't. */
-function provenFile(root: string, path: string, limit: number): Buffer | null {
+export function provenFile(root: string, path: string, limit: number): Buffer | null {
   let fd: number;
   try { fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK); } catch { return null; }
   try {

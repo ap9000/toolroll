@@ -9,7 +9,8 @@ import { refreshWarmPool } from "../src/warm-pool.js";
 import { WorktreePool, worktreePath } from "../src/worktree.js";
 
 export function gitIn(dir: string, ...args: string[]): string {
-  return execFileSync("git", ["-C", dir, ...args], {
+  // No background maintenance: its lock can vanish while a test copies the folder.
+  return execFileSync("git", ["-C", dir, "-c", "maintenance.auto=false", ...args], {
     encoding: "utf8",
     env: {
       PATH: process.env["PATH"] ?? "/usr/bin:/bin",

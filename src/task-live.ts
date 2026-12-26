@@ -18,6 +18,7 @@
  * Streams are refresh hints only: nothing here writes, and a page that can't
  * keep one open reads itself on its usual beat.
  */
+import { overlapStamp } from "./file-overlap.js";
 import { createHash } from "node:crypto";
 import type { RunActivity } from "./activity-line.js";
 import { createLiveRooms, type LiveRoomOptions, type LiveRooms, type LiveViewer } from "./live-bus.js";
@@ -67,7 +68,8 @@ export function taskFingerprintParts(store: Store, root: string, now: Date, live
       (SELECT coalesce(group_concat(r.id || ':' || coalesce(a.kind, '') || ':' || coalesce(a.at, '')), '')
          FROM run r LEFT JOIN run_activity a ON a.run = r.id WHERE r.task_ref IN (SELECT ref FROM family) AND r.outcome IS NULL) AS activity,
       (SELECT group_concat(json_array(n.run,n.attempt_key,n.state,n.state_at,n.transcript_at,n.said,n.said_note,n.said_at,n.blocked_on,n.intent_text,n.intent_item,n.intent_at,
-        n.plan_json,n.plan_at,n.step_text,n.step_at,n.stuck_at,n.tool_kind,n.tool_at,n.question_note,n.diff_files))
+        n.plan_json,n.plan_at,n.step_text,n.step_at,n.stuck_at,n.tool_kind,n.tool_at,n.question_note,n.diff_files,
+        ${overlapStamp("n.run")}))
         FROM agent_now n WHERE n.task_ref IN (SELECT ref FROM family)) AS board,
       (SELECT coalesce(group_concat(w.heartbeat_at > ?2), '') FROM run r JOIN runner w ON w.name = r.runner WHERE r.task_ref IN (SELECT ref FROM family) AND r.outcome IS NULL) AS workers,
       (SELECT coalesce(max(l.id), 0) FROM action_ledger l WHERE l.task_id IN (SELECT ext FROM family)) AS ledger

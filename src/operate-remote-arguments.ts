@@ -36,6 +36,8 @@ export const REMOTE_ARGUMENTS: ReadonlyMap<string, RemoteArguments> = new Map([
   ['task list', args('', 'state view limit cursor')],
   ['task show', args('id:task')],
   ['task wait', args('id:task', 'timeout')],
+  // The typed target (including a thread key or a Page slug) is admitted inside each observe-cli snapshot.
+  ['read', args('thing id?', 'cursor')], ['wait', args('thing? id?', 'for timeout')],
   // --checked and --reason are the terminal's local owner's own (a person's check is never an API token's): refused.
   ['task complete', args('task:task', 'digest', { run: 'run', 'pull-request': 'refused', checked: 'refused', reason: 'refused' })],
   ['task revise', args('task:task', 'feedback source key', { run: 'run' })],
@@ -80,7 +82,8 @@ export const REMOTE_ARGUMENTS: ReadonlyMap<string, RemoteArguments> = new Map([
   // Decision reads are already project-bound in project-memory.ts. Memory writes (decide, retire, apply) are a person's
   // step-up, never a token's act, so none is listed here.
   // Project-bound by flaky-cli.ts like memory reads; a row's key is compared inside the reader's own project.
-  ['card', args('source', 'task state limit flow days')],
+  // --all only keeps long-offline computers in a list already limited to the reader's own projects.
+  ['card', args('source', 'task state all limit flow days')],
   ['flaky list', args('', 'days')],
   ['flaky show', args('identity*', 'days')],
   ...['search', 'decisions', 'show', 'review', 'status'].map(action => [`memory ${action}`,

@@ -2,46 +2,52 @@
 pub fn light() -> Palette {
     Palette::of(Role::ALL.map(|role| match role {
         Role::Paper => "#ffffff",
-        Role::Ink => "#171717",
-        Role::Muted => "#666666",
-        Role::Line => "#d4d4d4",
-        Role::Selection => "#d4d4d4",
-        Role::SelectionInk => "#171717",
-        Role::NeedsYou => "#9a5a00",
-        Role::Running => "#0d74ce",
-        Role::Passed => "#218358",
-        Role::Failed => "#c4320a",
-        Role::Ground => "#efefef",
-        Role::Raised => "#f5f5f5",
-        Role::Fill => "#e8e8e8",
-        Role::RunningSoft => "#e6f4fe",
+        Role::Ink => "#1d1d1f",
+        Role::Muted => "#58585f",
+        Role::Line => "#c6c6c8",
+        Role::Selection => "#e0efff",
+        Role::SelectionInk => "#1d1d1f",
+        Role::NeedsYou => "#786600",
+        Role::Running => "#0058bd",
+        Role::Passed => "#126d2c",
+        Role::Failed => "#b72520",
+        Role::Ground => "#f2f2f7",
+        Role::Raised => "#e5e5ea",
+        Role::Fill => "#ebebf0",
+        Role::NeedsYouSoft => "#fff6d6",
+        Role::NeedsYouFill => "#eab308",
+        Role::OnNeeds => "#1d1d1f",
+        Role::RunningSoft => "#e6f2ff",
         Role::PassedSoft => "#e6f6eb",
         Role::FailedSoft => "#feebe7",
-        Role::ChatBubble => "#f5f5f5",
-        Role::ChatBubbleInk => "#171717",
+        Role::ChatBubble => "#d6e8ff",
+        Role::ChatBubbleInk => "#1d1d1f",
     }))
 }
 
 pub fn dark() -> Palette {
     Palette::of(Role::ALL.map(|role| match role {
-        Role::Paper => "#161616",
-        Role::Ink => "#ededed",
-        Role::Muted => "#a1a1a1",
-        Role::Line => "#363636",
-        Role::Selection => "#3a3a3a",
-        Role::SelectionInk => "#ededed",
+        Role::Paper => "#2c2c2e",
+        Role::Ink => "#f5f5f7",
+        Role::Muted => "#bcbcc4",
+        Role::Line => "#464649",
+        Role::Selection => "#253e58",
+        Role::SelectionInk => "#f5f5f7",
         Role::NeedsYou => "#ffd60a",
-        Role::Running => "#70b8ff",
-        Role::Passed => "#3dd68c",
-        Role::Failed => "#ff977d",
-        Role::Ground => "#0b0b0b",
-        Role::Raised => "#1c1c1c",
-        Role::Fill => "#2a2a2a",
-        Role::RunningSoft => "#232d37",
-        Role::PassedSoft => "#1b3127",
-        Role::FailedSoft => "#372824",
-        Role::ChatBubble => "#1c1c1c",
-        Role::ChatBubbleInk => "#ededed",
+        Role::Running => "#83c2ff",
+        Role::Passed => "#30d158",
+        Role::Failed => "#ff908b",
+        Role::Ground => "#1c1c1e",
+        Role::Raised => "#3a3a3c",
+        Role::Fill => "#242426",
+        Role::NeedsYouSoft => "#2d2714",
+        Role::NeedsYouFill => "#ffd60a",
+        Role::OnNeeds => "#1c1c1e",
+        Role::RunningSoft => "#293543",
+        Role::PassedSoft => "#2d4a36",
+        Role::FailedSoft => "#523130",
+        Role::ChatBubble => "#16375c",
+        Role::ChatBubbleInk => "#f5f5f7",
     }))
 }
 
@@ -60,6 +66,9 @@ pub fn high_contrast() -> Palette {
         Role::Ground => "#000000",
         Role::Raised => "#141414",
         Role::Fill => "#2e2e2e",
+        Role::NeedsYouSoft => "#000000",
+        Role::NeedsYouFill => "#ffd60a",
+        Role::OnNeeds => "#000000",
         Role::RunningSoft => "#0d2742",
         Role::PassedSoft => "#0b3220",
         Role::FailedSoft => "#3d1a12",
@@ -94,6 +103,8 @@ pub mod status {
     pub const NEEDS_YOU: super::Mark = super::Mark { word: "Needs you", sf: "questionmark", web: "status-needs", tui: "?", role: super::Role::NeedsYou, filled: true };
     pub const WAITING: super::Mark = super::Mark { word: "Waiting", sf: "clock", web: "clock", tui: "…", role: super::Role::Muted, filled: false };
     pub const BUILDING: super::Mark = super::Mark { word: "Building", sf: "ellipsis", web: "status-working", tui: "◐◓◑◒", role: super::Role::Running, filled: true };
+    pub const CHECKING: super::Mark = super::Mark { word: "Checking", sf: "ellipsis", web: "status-working", tui: "◐◓◑◒", role: super::Role::Running, filled: true };
+    pub const REVIEWING: super::Mark = super::Mark { word: "Reviewing", sf: "ellipsis", web: "status-working", tui: "◐◓◑◒", role: super::Role::Running, filled: true };
     pub const READY: super::Mark = super::Mark { word: "Ready", sf: "checkmark", web: "status-done", tui: "✓", role: super::Role::Passed, filled: true };
     pub const COMPLETE: super::Mark = super::Mark { word: "Complete", sf: "checkmark", web: "status-done", tui: "✔", role: super::Role::Passed, filled: true };
     pub const FAILED: super::Mark = super::Mark { word: "Failed", sf: "exclamationmark.triangle", web: "status-error", tui: "✗", role: super::Role::Failed, filled: true };
@@ -163,6 +174,7 @@ pub mod symbols {
     pub const NEXT_UP: &str = "text.line.first.and.arrowtriangle.forward";
 }
 pub mod verbs {
+    pub const WORKFLOW: &str = "Workflow";
     pub const REVIEW_PLAN: &str = "Review plan";
     pub const APPROVE: &str = "Approve";
     pub const SEND_BACK: &str = "Send back";
@@ -215,9 +227,9 @@ pub mod commands {
     pub const LEAD_PROVIDER: &str = "Lead runs on…";
     pub const AGENT_SIGN_IN: &str = "Sign in to…";
     pub const FLEET_SHOW: &str = "Live fleet";
-    pub const FLOW_RUN: &str = "Run flow…";
-    pub const FLOW_PAUSE: &str = "Pause flow";
-    pub const FLOW_RESUME: &str = "Resume flow";
+    pub const FLOW_RUN: &str = "Run workflow…";
+    pub const FLOW_PAUSE: &str = "Pause workflow";
+    pub const FLOW_RESUME: &str = "Resume workflow";
     pub const CHAT_STATUS: &str = "What needs me";
     pub const CHAT_NEXT: &str = "What next";
     pub const CHAT_SUMMARY: &str = "Summarise";

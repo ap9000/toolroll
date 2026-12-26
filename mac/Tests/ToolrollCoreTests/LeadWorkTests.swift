@@ -1,9 +1,48 @@
 import Foundation
 import Testing
+import enum ToolrollShared.ChatReplyWords
+import enum ToolrollShared.SharedDemoFixtures
 @testable import ToolrollCore
 
 @Suite("The work behind a Lead answer")
 struct LeadWorkTests {
+    @Test func informationCardRoundTrip() throws {
+        let view = try SharedDemoFixtures.decode("lead-builders", as: LeadChatCard.self)
+        let saved = try JSONDecoder().decode(LeadChatCard.self, from: JSONEncoder().encode(view))
+        let card = try #require(saved.card)
+        #expect(card.blocks.count == 3)
+        let counts = card.blocks.compactMap { block -> Int? in
+            if case let .table(_, _, _, rows, _) = block { return rows.count }
+            return nil
+        }
+        #expect(counts == [2, 10])
+        let activity = try #require(card.activity)
+        #expect(activity.running == 3 && activity.failed == 1 && activity.queued == 4)
+        #expect(activity.computers.first?.capacity == 8)
+        #expect(activity.projects.first?.failed == 1)
+        #expect(activity.idle.count == 5)
+        let quiet = try SharedDemoFixtures.decode("lead-quiet", as: LeadChatCard.self)
+        #expect(quiet.card?.activity?.running == 0)
+        #expect(quiet.card?.activity?.idle.count == 8)
+        let legacy = try JSONDecoder().decode(LeadChatCard.self, from: Data(#"{"id":1,"kind":"control","label":"Builders"}"#.utf8))
+        #expect(legacy.label == "Builders")
+        #expect(legacy.card == nil)
+    }
+
+    @Test("Page references and task headlines survive unreadable work and a cached reply")
+    func replyCards() throws {
+        let body = #"{"id":22,"role":"assistant","text":"Updated","work":{"v":2},"pageRefs":[{"id":9,"latest":false,"options":true,"revision":2}],"cards":[{"id":4,"kind":"control","taskHeadline":"Ready"}]}"#
+        let message = try JSONDecoder().decode(LeadMessage.self, from: Data(body.utf8))
+        let saved = try JSONDecoder().decode(LeadMessage.self, from: JSONEncoder().encode(message))
+        #expect(saved.work == nil)
+        #expect(saved.pageRefs?.first?.latest == false)
+        #expect(saved.cards.first?.taskHeadline == "Ready")
+        let legacy = #"{"id":5,"kind":"task","state":"confirmed","links":[{"label":"Open task","href":"/t/returns","task":"returns"}]}"#
+        let card = try JSONDecoder().decode(LeadChatCard.self, from: Data(legacy.utf8))
+        #expect(card.taskHeadline == nil)
+        #expect(ChatReplyWords.cardState(card.state) == "Confirmed")
+    }
+
     private func message(work: String?) throws -> LeadMessage {
         let body = #"{"id":21,"role":"assistant","text":"Two things need you."\#(work.map { #","work":\#($0)"# } ?? "")}"#
         return try JSONDecoder().decode(LeadMessage.self, from: Data(body.utf8))

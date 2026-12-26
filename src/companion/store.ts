@@ -378,7 +378,7 @@ export const IDEMPOTENCY_MAX_PER_DEVICE = 1_000;
  * that task again, never a second filing. One per task filed (rate-limited), and gone with the pairing (a restore
  * wipes the table; a removed phone can't send).
  */
-const DURABLE_IDEMPOTENCY_METHODS: readonly string[] = Object.freeze(["task.create", "task.revise", "canvas.pin.create",
+const DURABLE_IDEMPOTENCY_METHODS: readonly string[] = Object.freeze(["task.create", "task.revise", "canvas.pin.create", "canvas.page.choose",
   // Wave 2's acts and the cards' (Codex Wave 2 #5): a late replay must get its answer, never act again.
   "list.set", "task.archive", "task.restore", "task.delete",
   "decision.answer", "task.unhold", "task.requeue", "task.plan", "task.steer", "task.stop", "chat.card.confirm", "chat.card.dismiss",

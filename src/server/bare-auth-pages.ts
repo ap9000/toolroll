@@ -3,6 +3,7 @@
  * server-error pages extracted from `src/server/render-people.ts`, rendered via
  * `bareDocument` / `bareOutPage` (`src/server/bare-document.ts`).
  */
+import { systemPaint as paint } from "../design/palettes.js";
 import { attributes, html, joinHtml, postForm, type AttributeValue, type Html, type HtmlValue } from "../html.js";
 import { projectName } from "../project.js";
 import {
@@ -246,15 +247,14 @@ export function wrongHostPage(facts: { opened: string | null; served: string; co
   return html`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark"><title>Toolroll isn't set up for this address</title>
 <style>
-:root{color-scheme:light dark;--ground:#efefef;--paper:#fff;--ink:#171717;--muted:#666;--line:#e6e6e6;--soft:#f2f2f2}
-@media (prefers-color-scheme:dark){:root{--ground:#0b0b0b;--paper:#161616;--ink:#ededed;--muted:#a1a1a1;--line:#262626;--soft:#1f1f1f}}
-*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px 16px;background:var(--ground);color:var(--ink);
+:root{color-scheme:light dark}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px 16px;background:${paint.surfaceWindow};color:${paint.textPrimary};
 font:14px/1.6 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
-main{width:100%;max-width:520px;background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:28px}
-.mark{font-weight:600;letter-spacing:-.01em;color:var(--muted);margin:0 0 16px}h1{font-size:18px;line-height:1.375;margin:0 0 8px;letter-spacing:-.01em}
-p{margin:0 0 12px}code{font:12.5px/1.5 ui-monospace,"SF Mono",Menlo,Consolas,monospace;background:var(--soft);border-radius:5px;padding:1px 5px;overflow-wrap:anywhere}
-pre{margin:0 0 16px;background:var(--soft);border:1px solid var(--line);border-radius:8px;padding:12px 14px;white-space:pre-wrap;overflow-wrap:anywhere}pre code{background:none;padding:0}
-.meta{color:var(--muted);font-size:13px;margin:0}
+main{width:100%;max-width:520px;background:${paint.surfaceCell};border:1px solid ${paint.separator};border-radius:12px;padding:28px}
+.mark{font-weight:600;letter-spacing:-.01em;color:${paint.textSecondary};margin:0 0 16px}h1{font-size:18px;line-height:1.375;margin:0 0 8px;letter-spacing:-.01em}
+p{margin:0 0 12px}code{font:12.5px/1.5 ui-monospace,"SF Mono",Menlo,Consolas,monospace;background:${paint.surfaceField};border-radius:5px;padding:1px 5px;overflow-wrap:anywhere}
+pre{margin:0 0 16px;background:${paint.surfaceField};border:1px solid ${paint.separator};border-radius:8px;padding:12px 14px;white-space:pre-wrap;overflow-wrap:anywhere}pre code{background:none;padding:0}
+.meta{color:${paint.textSecondary};font-size:13px;margin:0}
 </style></head><body><main>
 <p class="mark">Toolroll</p>
 <h1>Toolroll isn't set up for this address</h1>

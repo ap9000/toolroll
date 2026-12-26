@@ -12,6 +12,7 @@ import { SettingsAreaPageView } from "./browser/views/settings-pages-view.js";
 import { buildIntegrationsSections } from "./server/settings.js";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
 import { addApprover } from "./scope.js";
@@ -241,6 +242,22 @@ test("a render never waits on an integration check: the page answers while every
     await new Promise(resolve => setTimeout(resolve, 50));
     expect(calls).toBeGreaterThan(before);
   });
+
+  test("saving a check while the database is busy never stops the rest of Toolroll", async () => {
+    writeFileSync(join(dir, "telegram-token"), `${BOT_TOKEN}\n`, { mode: 0o600 });
+    const other = new DatabaseSync(join(dir, "orders.db"));
+    other.exec("BEGIN IMMEDIATE");
+    // The other writer lets go only once this process has gone on for 200 turns after the check answered: a save that held
+    // the process while it waited would never see it let go.
+    let turns = 0;
+    const turn = () => { turns += 1; if (turns < 200) setImmediate(turn); else if (other.isOpen) other.exec("ROLLBACK"); };
+    const answered = (async () => { setImmediate(turn); return new Response(JSON.stringify({ ok: true, result: { username: "shop_alerts_bot" } })); }) as typeof fetch;
+    try {
+      const list = await checkIntegrations(io({ fetch: answered }), ["telegram"]);
+      expect(one(list, "telegram")).toMatchObject({ checked: true, state: "connected" });
+      expect(turns).toBe(200);
+    } finally { other.close(); }
+  }, 30_000);
 
   test("scrubbing removes token shapes", () => {
     expect(scrubIntegrationText(`failed with ${BOT_TOKEN} and xoxb-1234567890-abcdef and https://user:pw@host/x`)).not.toMatch(/AAAA|xoxb-1|user:pw/);
