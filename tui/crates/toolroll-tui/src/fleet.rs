@@ -225,12 +225,11 @@ pub fn synthesize_tiles(app: &App) -> Vec<LiveFleetTile> {
                 } else {
                     "working".into()
                 },
-                current: i
-                    .file_overlap
-                    .as_ref()
-                    .map(|line| toolroll_api::live_fleet::FleetActivity {
+                current: i.file_overlap.as_ref().map(|line| {
+                    toolroll_api::live_fleet::FleetActivity {
                         file_overlap: Some(line.clone()),
-                    }),
+                    }
+                }),
                 now: if i.detail.is_empty() {
                     Some(i.word.clone())
                 } else {
@@ -431,7 +430,10 @@ fn usage_line(tile: &LiveFleetTile, w: usize) -> Option<Line<'static>> {
     let (cpu, bytes) = (tile.cpu_percent?, tile.rss_bytes?);
     let mb = bytes.saturating_add(500_000) / 1_000_000;
     let text = format!("  {cpu:.1}% CPU  {mb} MB");
-    Some(crate::view::fit_line(Line::from(Span::styled(text, dim())), w))
+    Some(crate::view::fit_line(
+        Line::from(Span::styled(text, dim())),
+        w,
+    ))
 }
 
 fn format_files(tile: &LiveFleetTile) -> String {
