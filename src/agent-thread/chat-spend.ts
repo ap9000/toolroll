@@ -253,6 +253,7 @@ function previousSessionTotal(store: Store, threadId: string, session: string, t
 export type ClaudeRounds = {
   completedUsage: DirectChatUsage | null;
   billedUsage?: DirectChatUsage;
+  lastRoundBilled?: boolean;
   roundUsage: DirectChatUsage | null;
   endingForNewMessage: boolean;
   waitingOnly: boolean;
@@ -287,8 +288,9 @@ export function recordDirectChatUsage(store: Store, turnId: string, usage: Direc
   if (claude) {
     // Only a new message cancelling still-pending jobs can finish on the previous
     // bill. Once the jobs empty, another round could start before its first frame.
-    const cancelledJobs = mode === "interrupted" && bg?.endingForNewMessage && bg.waitingOnly
-      && bg.tasks.length > 0 && bg.billedUsage === bg.completedUsage;
+    // A shutdown result without new activity leaves us waiting just like a silent exit.
+    const cancelledJobs = mode !== "progress" && bg?.endingForNewMessage && bg.waitingOnly
+      && bg.tasks.length > 0 && bg.lastRoundBilled;
     reported = cancelledJobs || (mode === "final" && bg?.roundUsage?.costUsd != null) ? dollars : null;
     // Bills supersede earlier estimates. Price only tokens since the last bill.
     // A sweep without round boundaries retains the estimate saved with the log offset.

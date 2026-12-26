@@ -870,6 +870,9 @@ pub(super) fn layout_steps(
                 toolroll_api::TaskResultReport::Ok { title, summary, .. } => {
                     lines.push(Line::from(Span::styled(clean(title), ink())));
                     lines.extend(wrap(&clean(summary), w).into_iter().map(Line::raw));
+                    if let Some(count) = result.unavailable_screens {
+                        lines.push(Line::raw(format!("Screenshots unavailable ({count})")));
+                    }
                 }
                 toolroll_api::TaskResultReport::Problem { problem, .. } => {
                     lines.extend(wrap(&clean(problem), w).into_iter().map(Line::raw))

@@ -5,6 +5,30 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## 0.9.227 — 2026-12-26
+
+The Mac approves only the plan in front of you, private keys stay hidden, and the newest features get steadier.
+
+### Changed
+
+- **Faster project memory.** Searches and memory files use the newest 200 decisions and lessons, and say when older
+  ones were left out.
+
+### Fixed
+
+- **Approving on the Mac.** The Mac app approves a plan, or accepts a result, only in the version you're looking at. The
+  floating card opens the plan first, and changed work asks you to look again.
+- **Private keys in finished results.** A file holding a key is hidden in changes, downloads and the Lead's previews,
+  older results included. An automatic review that couldn't read part of a change now asks you to look.
+- **Needs you after a password.** The page updates again however an approval ends, even if you moved to another card or
+  approved on another device. What you were typing stays.
+- **Writing on a phone's Home.** A longer message gets the full width instead of a narrow column.
+- **Missing screenshots are counted.** A result says how many of its screenshots can't be shown, on every app.
+- **Screenshots in Pages.** No duplicates, and one that failed to load can be tried again.
+- **Fairer chat costs.** Stopping background work in a Claude chat no longer repeats an earlier charge.
+- **Memory files save together.** If one file can't be saved, the others go back to how they were.
+- **Waiting on an empty chat.** `toolroll wait` returns at once when a chat has nothing running.
+
 ## 0.9.226 — 2026-12-25
 
 Decide where you are: answer in Needs you, see the proof beside the result, and turn Pages into slides.

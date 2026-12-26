@@ -684,6 +684,7 @@ describe("T2 context expand: lines a hunk hides, read at the result's own commit
     env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: repoA, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } }).trim();
   // A key-shaped line, assembled here so no key-shaped text sits in this file.
   const keyLine = `const token = "${"gh" + "p_"}${"A1b2".repeat(9)}";`;
+  const splitKey = ["", "", "-".repeat(5) + "BEGIN PRIV\u200bATE KEY" + "-".repeat(5), "shortTail==", ""].join("\n");
   let run: number, head: string;
   beforeAll(() => {
     git("init", "-q", "-b", "main");
@@ -693,6 +694,8 @@ describe("T2 context expand: lines a hunk hides, read at the result's own commit
     git("add", "."); git("commit", "-q", "-m", "base");
     const base = git("rev-parse", "HEAD");
     writeFileSync(join(repoA, "src/total.ts"), lines("  return sum(items) + tax(items);"));
+    // Only the first line changes later, leaving the split marker outside the saved hunk.
+    writeFileSync(join(repoA, "src/z-split.txt"), "before\n" + splitKey);
     // A file at the head that a later result doesn't change (so its stat doesn't list it).
     writeFileSync(join(repoA, "unlisted.txt"), "not this result's file\n");
     git("add", "."); git("commit", "-q", "-m", "head");
@@ -747,6 +750,7 @@ describe("T2 context expand: lines a hunk hides, read at the result's own commit
       writeFileSync(join(repoA, "src/long.ts"), ["// long lines", `${"x".repeat(1990)} ${key}`, `${"y".repeat(1998)} ${key}`, "z".repeat(2500), ""].join("\n"));
       writeFileSync(join(repoA, "src/key.ts"), ["// key", "const pem = `", ...pem, "`;", ""].join("\n"));
       // The other key formats, assembled here: a PuTTY key, a private JWK spread over lines, an AWS secret assignment.
+      writeFileSync(join(repoA, "src/z-split.txt"), "after\n" + splitKey);
       writeFileSync(join(repoA, "src/putty.ppk"), [`${"PuTTY"}-User-Key-File-3: ssh-ed25519`, "Encryption: none", "Comment: test", "Public-Lines: 2", "AAAAC3NzaC1lZDI1NTE5", "AAAAIQ", ""].join("\n"));
       writeFileSync(join(repoA, "src/jwk.json"), ["{", '  "kty": "EC",', '  "crv": "P-256",', '  "x": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",', `  "${"d"}": "jpsQnnGQmL-YBIffH1136cLvxs4ibs8HnbFuBfmEvr0",`, '  "use": "sig"', "}", ""].join("\n"));
       writeFileSync(join(repoA, "src/aws.env"), ["# deploy", "REGION=eu-west-1", `${"aws_secret"}_access_key = ${"Qw3/".repeat(10)}`, "BUCKET=shop", ""].join("\n"));
@@ -791,7 +795,7 @@ describe("T2 context expand: lines a hunk hides, read at the result's own commit
       expect(JSON.stringify(await lines("t-more", more, file, "from=4&count=1"))).not.toContain("MIIBOg");
     });
 
-    test.each([["src/putty.ppk", "AAAAC3"], ["src/jwk.json", "jpsQnn"], ["src/aws.env", "Qw3/"], ["src/aws.json", "Jk8+"], ["src/aws_conf.py", "Lm9/"],
+    test.each([["src/z-split.txt", "shortTail"], ["src/putty.ppk", "AAAAC3"], ["src/jwk.json", "jpsQnn"], ["src/aws.env", "Qw3/"], ["src/aws.json", "Jk8+"], ["src/aws_conf.py", "Lm9/"],
       ["src/aws.yaml", "Np0+"], ["src/sts.json", "Rs1/"]])("%s (another key format) shows none of its hidden lines", async (path, secret) => {
       const file = await fileOf("t-more", more, path);
       expect(file).toBeGreaterThanOrEqual(0);

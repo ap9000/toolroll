@@ -95,6 +95,10 @@ private actor DemoPage {
     var receipts: [String: CanvasPageDetail] = [:]
     #if DEBUG
     private var failSave = ProcessInfo.processInfo.arguments.contains("--demo-page-save-failure")
+    private var failThumbnail = ProcessInfo.processInfo.arguments.contains("--demo-page-thumbnail-failure")
+    func checkThumbnail() throws {
+        if failThumbnail { failThumbnail = false; throw CanvasImageError.malformed }
+    }
     #endif
 
     init() {
@@ -239,7 +243,14 @@ struct DemoCanvasSource: CanvasDataSource {
     }
 
     func page(project: String, slug: String, head: Bool) async throws -> CanvasPageDetail {
-        try await demoPage.read(project, slug, head)
+        var detail = try await demoPage.read(project, slug, head)
+        #if DEBUG
+        if slug == "discounts", ProcessInfo.processInfo.arguments.contains("--demo-page-thumbnail-failure") {
+            detail.page.frontmatter.genre = "spec"
+            detail.canvasProject = Self.project.id
+        }
+        #endif
+        return detail
     }
 
     func pageBlocks(_ detail: CanvasPageDetail, reference: String) async throws -> PageBlocksReply {
@@ -389,6 +400,9 @@ struct DemoCanvasSource: CanvasDataSource {
     }
 
     func thumbnail(project: String, screen: String, variant: CanvasVariant, key: String?) async throws -> CanvasImageData {
+        #if DEBUG
+        if screen == "web:work" { try await demoPage.checkThumbnail() }
+        #endif
         try await Task.sleep(for: .milliseconds(60))
         return try render(screen: screen, variant: variant, scale: 1)
     }

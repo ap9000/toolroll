@@ -38,8 +38,19 @@ const UNKNOWN_SLOW_SECONDS = 20;
  */
 export const FILE_OVERHEAD_SECONDS = 1.8;
 
-/** Fall back to the checked-in estimates on a cache miss, then to the defaults for untimed files. */
-export function readTimings(file = existsSync(SNAPSHOT) ? SNAPSHOT : join(ROOT, "test", "timings.json")) {
+/** Keep the PR measurements for files missing from nightly. For overlapping files give
+ * the PR baseline and the last nightly equal weight, separately on each platform. */
+export function readTimings(file = SNAPSHOT, baseline = file === SNAPSHOT ? join(ROOT, "test", "timings.json") : undefined) {
+  const latest = readTable(file);
+  if (!baseline) return latest;
+  const checked = readTable(baseline);
+  return {
+    linux: medianTimes([checked.linux, latest.linux]),
+    darwin: medianTimes([checked.darwin, latest.darwin]),
+  };
+}
+
+function readTable(file) {
   try {
     const parsed = JSON.parse(readFileSync(file, "utf8"));
     const clean = table => Object.fromEntries(Object.entries(table ?? {}).filter(([, value]) => typeof value === "number" && Number.isFinite(value) && value >= 0));

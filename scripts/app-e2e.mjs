@@ -922,6 +922,10 @@ await journey("console", SCRIPTED, "Read a task and wait for its cancellation fr
   cli(["task", "hold", id, "--reason", "Review the sample receipt first", ...auth]);
   const text = cli(["read", "task", id, ...auth], { json: false });
   if (!text.includes(title)) throw new Error("The task title is missing.");
+  const thread = `thread:task:${id}`;
+  const empty = cli(["read", thread, ...auth]);
+  const idle = cli(["wait", "--for", thread + ":idle", "--timeout", "0", ...auth]);
+  if (empty.items.length || empty.state !== "idle" || idle.state !== empty.state) throw new Error("The new task’s conversation should be idle.");
   const pending = cli(["wait", "--for", `task:${id}:cancelled`, "--timeout", "0", ...auth], { ok: [2] });
   if (pending.reason !== "timeout") throw new Error("A held task was reported as cancelled.");
   cli(["task", "state", id, "cancelled", "--reason", "The receipt wording is already clear."]);

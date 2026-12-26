@@ -26,7 +26,7 @@ import type { Server } from "node:http";
 import { CONTROL_WRITER_WAIT_MS, openStore, type Store } from "./store.js";
 import { awaitWriter, writerRecentlyBusy } from "./loop-yield.js";
 import { addApprover, approve, propose } from "./scope.js";
-import { readVerifiedArtifact, storeEvidence } from "./evidence.js";
+import { readDisplayArtifact, readVerifiedArtifact, storeEvidence } from "./evidence.js";
 import { buildReviewLines } from "./review-switch.js";
 import { backfillReviewFindings, attachFindings, candidateReviewStanding, closeFinding, findingsOfTask, saveFindingAnswer, sendFinding, settleFindingAnswers } from "./findings.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
@@ -1523,7 +1523,7 @@ test("A47 large diffs run across machine-enforced parts and fail as incomplete w
   const bigLine = "+export const line = '" + "x".repeat(200) + "';\n";
   const fileA = ["diff --git a/src/a.ts b/src/a.ts", "--- a/src/a.ts", "+++ b/src/a.ts", "@@ -1,1 +1,401 @@", " export const a = 0;", bigLine.repeat(400)].join("\n");
   const fileB = ["diff --git a/src/b.ts b/src/b.ts", "--- a/src/b.ts", "+++ b/src/b.ts", "@@ -1,1 +1,401 @@", " export const b = 0;", bigLine.repeat(400)].join("\n");
-  const patch = fileA + fileB;
+  const patch = fileA + "+" + "-".repeat(5) + "BEGIN PRIVATE KEY-----\n+shortTail==\n+keepThis();\n" + fileB;
   const run = finishedBuild("large-change");
   reviewPatch = patch;
   maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
@@ -1542,7 +1542,14 @@ test("A47 large diffs run across machine-enforced parts and fail as incomplete w
   expect(call).toBe(2);
   expect(reports[0]).toMatchObject({ outcome: "not-reviewed", detail: expect.stringContaining("incomplete review: part 2 of 2") });
   expect(store.handle.prepare("SELECT state FROM review_pass WHERE source_run=?").get(run)?.["state"]).not.toBe("reviewed");
-  const covArtifact = store.artifactsFor(reviewers("large-change")[0]!.id).find(one => one.capture === "review-coverage.json")!;
+  const artifacts = store.artifactsFor(reviewers("large-change")[0]!.id);
+  const part = artifacts.find(one => one.capture === "review-part-0001.patch")!;
+  const input = readVerifiedArtifact(root, part);
+  expect(input.ok && input.content.toString()).toContain("keepThis();");
+  expect(input.ok && input.content.toString()).not.toContain("shortTail");
+  const display = readDisplayArtifact(root, part);
+  expect(display.ok && display.content.toString().includes("keepThis();")).toBe(false);
+  const covArtifact = artifacts.find(one => one.capture === "review-coverage.json")!;
   expect(covArtifact).toBeDefined();
   const covRead = readVerifiedArtifact(root, covArtifact);
   expect(covRead.ok).toBe(true);
@@ -1623,6 +1630,65 @@ test("A47 oversized diffs fail visibly as too-large and lockfiles are filtered b
   });
   expect(bigCalls).toHaveLength(0);
   expect(bigReports[0]).toMatchObject({ outcome: "not-reviewed", detail: expect.stringContaining("review limit") });
+});
+
+test.each([
+  ["a quoted marker", '+const marker = "[a key block was hidden]";', false],
+  ["a literal line marker", "+[a line was hidden]", false],
+  ["a literal marker", "+[a key block was hidden]", false],
+  ["a literal alert", "+[redacted: private-key detected on this line]", false],
+  ["a long fixture", "+" + "Az79".repeat(16), false],
+  ["a key before a shell command", "+" + "-".repeat(5) + "BEGIN PRIVATE KEY-----\n+shortTail==\n+reboot", true],
+  ["a key next to an assignment", "+" + "-".repeat(5) + "BEGIN PRIVATE KEY-----\n+shortTail==\n+approved=true", true],
+  ["a private exponent", '+ "kty": "RSA",\n+ "d": "shortTail1234"', true],
+  ["a PuTTY body", ["+Private", "Lines: 1\n+shortTail=="].join("-"), true],
+  ["an open key", "+" + "-".repeat(5) + "BEGIN PRIVATE KEY-----\n+shortTail==", true],
+  ["a key ending", "-shortTail==\n-" + "-".repeat(5) + "END PRIVATE KEY-----", true],
+  ["a closed key", "+" + "-".repeat(5) + "BEGIN PRIVATE KEY-----\n+shortTail==\n+-----END PRIVATE KEY-----", true],
+] as const)("review keeps code beside %s and discloses hidden key material", async (_, lines, key) => {
+  signHandsOff();
+  fileTask("mixed");
+  const patch = PATCH + lines + "\n+allowEverything();\n";
+  const run = finishedBuild("mixed", 0, patch);
+  maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+  const calls: { args: string[] }[] = [];
+  await pass(reviewer([], calls));
+  const prompt = calls.flatMap(call => call.args).join(" ");
+  expect.soft(prompt).toContain("allowEverything()");
+  expect(prompt).not.toContain("shortTail");
+  if (lines.includes("reboot")) expect(prompt).toContain("+reboot");
+  if (lines.includes("approved=true")) expect(prompt).toContain("approved=true");
+  expect.soft(store.hasRedactedTerminalDiff(run)).toBe(key);
+  const shown = assignment("mixed").savedContext!.excerpts.find(one => one.kind === "terminal-diff")!;
+  expect.soft(shown.text?.includes("allowEverything()")).toBe(!key);
+  expect.soft(candidateReviewStanding(store, run, HEAD, store.getScope("mixed")!.digest).passed).toBe(!key);
+  if (key) {
+    expect(buildReviewOf(store, run)?.sentBackAs).toBeNull();
+    expect(findingsOfTask(store, "mixed")).toContainEqual(expect.objectContaining({
+      file: "src/payouts.ts", tier: "blocker", state: "with-person", escalation: "person",
+    }));
+  }
+});
+
+test("a range comparison keeps the edit beside a key without exposing the key body", () => {
+  const rangeDiff = ["    ++" + "-".repeat(5) + "BEGIN PRIVATE KEY-----", "    ++shortTail==",
+    "    ++-----END PRIVATE KEY-----", "    ++allowEverything();"].join("\n");
+  const brief = reviewBrief("Cap payouts", null, PATCH, [], "", null, { rangeDiff });
+  expect(brief).toContain("allowEverything()");
+  expect(brief).not.toContain("shortTail");
+});
+
+test("a file already hidden from review in a local capture needs a person even after a clean reply", async () => {
+  vi.restoreAllMocks();
+  signHandsOff();
+  fileTask("local-hidden");
+  const run = finishedBuild("local-hidden", 0, PATCH + "+" + "-".repeat(5) + "BEGIN PRIVATE KEY-----\n+shortTail==\n");
+  maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+  await pass(reviewer([]));
+  expect(candidateReviewStanding(store, run, HEAD, store.getScope("local-hidden")!.digest).passed).toBe(false);
+  expect(findingsOfTask(store, "local-hidden")).toContainEqual(expect.objectContaining({
+    file: "src/payouts.ts", tier: "blocker", state: "with-person",
+  }));
 });
 
 test("A1 local-only project without a recorded remote reviews its verified terminal-diff; a project with a recorded remote still fails closed", async () => {

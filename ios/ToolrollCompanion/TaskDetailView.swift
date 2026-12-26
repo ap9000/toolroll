@@ -2947,13 +2947,14 @@ struct ResultEvidenceSection: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if onDemand { details } else { DisclosureGroup("Checks and screenshots") { details } }
-            } else if ResultEvidenceDisplay.showsChecks(evidence) || !shots.isEmpty {
+            } else if let evidence, !evidence.isEmpty {
                 VStack(alignment: .leading, spacing: 14) {
                     // What it looks like before how it was checked.
                     if !shots.isEmpty {
                         screenshots(shots)
                     }
-                    if let checks = evidence?.checks {
+                    if let count = evidence.unavailableScreens { Text("Screenshots unavailable (\(count))") }
+                    if let checks = evidence.checks {
                         ResultCheckDisclosure(checks: checks, title: failureSaid ? "Check output" : ResultEvidenceDisplay.checksTitle(checks, passedSummary: passedSummary), quiet: failureSaid)
                     }
                 }

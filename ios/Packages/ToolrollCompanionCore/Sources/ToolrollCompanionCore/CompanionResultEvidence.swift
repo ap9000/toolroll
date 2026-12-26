@@ -35,8 +35,9 @@ public struct TaskResultEvidence: Codable, Equatable, Sendable {
         return HomeDecision.leadScreenshot(screenshots, caption: \.caption)
     }
 
-    /// Nothing to show: no screenshots and no saved check.
-    public var isEmpty: Bool { screenshots.isEmpty && checks == nil }
+    public var isEmpty: Bool {
+        screenshots.isEmpty && checks == nil && (proof?.isEmpty ?? true) && (unavailableScreens ?? 0) == 0
+    }
 }
 
 /// When the phone reads a result's evidence again, and how its check shows next to the review's own "checks passed" line.

@@ -151,5 +151,15 @@
       }
     ],
     "cut": true
-  }
+  },
+  "revision": null,
+  "proof": [
+    {
+      "label": "Project check",
+      "result": "Result unavailable",
+      "artifact": 3
+    }
+  ],
+  "outputArtifact": 3,
+  "otherOutputs": {}
 }

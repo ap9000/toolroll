@@ -23,15 +23,40 @@ export async function inspectResultProof(w, phone, task, run) {
   const bytes = await w.page.screenshot();
   const store = openStore(w.db);
   const name = "synthetic-task-" + "subtraction-test-".repeat(4) + "result.png";
-  let shot, log;
+  const scout = "synthetic-cart-report";
+  let shot, log, reportRun;
   try {
     const head = store.getRun(run).headRevision;
     log = store.artifactsFor(run).find(one => one.kind === "check-log").id;
     shot = storeEvidence(store, join(w.state, "evidence"), run, "screenshot", "task.png", bytes,
       checkScreenshotCapture("evidence/checks/" + name, head, "png"), new Date(), { captureStatus: "ok" });
+    // A saved report can still be read after a referenced screenshot goes missing.
+    const now = new Date();
+    reportRun = store.transact(() => {
+      store.createTask({ id: scout, title: "Synthetic report on cart totals", deliverable: "report" }, now);
+      const taskRef = store.lookupRef(scout).id;
+      store.placeTask(taskRef, w.repo);
+      const id = store.startRun({ taskRef, role: "scout", runner: store.getRun(run).runner, leaseId: scout,
+        branch: scout, worktree: join(w.root, scout), now,
+        route: { routeDigest: "legacy", phase: "build", provider: "claude", model: null, chosen: "legacy" } });
+      store.finishRun(id, { outcome: "built", reason: "report-delivered", committed: false, now });
+      store.setTaskState(scout, "done", now);
+      return id;
+    });
+    const report = { title: "Cart totals", summary: "The tax line rounds twice.", report: "Round tax once at checkout.",
+      images: [{ file: "cart.png", caption: "Cart total", url: "https://shop.example/cart", artifact: shot, sha256: store.getArtifact(shot).sha256 }] };
+    storeEvidence(store, join(w.state, "evidence"), reportRun, "report", "report.json", Buffer.from(JSON.stringify(report)), "scout report (validated)", now);
   } finally { store.close(); }
 
   for (const [on, size] of screens) {
+    await on.goto(`${w.base}/t/${scout}?tab=activity`);
+    await untilHydrated(on);
+    const missing = on.locator(`[data-task-thread] [data-result-proof="${reportRun}"]`);
+    await missing.locator("summary").click();
+    await missing.getByText("Screenshots unavailable (1)").waitFor();
+    if (await missing.locator("a").count()) throw Error("The report linked to another run’s screenshot");
+    await missing.scrollIntoViewIfNeeded();
+    await saveShot(on, `synthetic-missing-screen-${size}`, w.out, null);
     for (const place of ["queue", "thread"]) {
       await on.goto(place === "queue" ? `${w.base}/?view=needs-you&task=${encodeURIComponent(task)}` : thread);
       await untilHydrated(on);

@@ -197,8 +197,8 @@
 @media (max-width: 360px) {
   .so-work-tools { gap: 2px; }
   .so-work-tools .k-seg > a { padding-inline: var(--tr-space-xs); }
-  .so-home-ask .k-composer.line { grid-template-columns: minmax(0, 1fr); }
-  .so-home-ask .k-composer-bar { justify-content: space-between; }
+  .so-home-ask .k-composer.line { grid-template-columns: minmax(var(--tr-target-touch), 1fr) auto; }
+  .so-home-ask .k-btn-sm { padding-inline: var(--tr-space-xs); }
 }
 
 .so-work-filters, .so-work-blocker { display: flex; align-items: center; flex-wrap: wrap; gap: var(--tr-space-xs); margin-bottom: var(--tr-space-md); }
@@ -210,6 +210,10 @@
 .so-work-blocker details a { display: block; padding-block: var(--tr-space-sm); }
 .so-work-batch li { margin-bottom: var(--tr-space-md); }
 @media (max-width: 760px) {
+  .so-home-ask .k-composer.line:has(textarea:focus, textarea:not(:placeholder-shown)) { grid-template-columns: minmax(0, 1fr); }
+  .so-home-ask .k-send-slot { margin-inline-start: auto; }
+  [data-view] .so-work .so-work-slide .so-home-do { background: transparent; }
+  .so-work-said-t { display: block; overflow-wrap: anywhere; }
   .so-work-filters .k-filter { flex-basis: 100%; height: 44px; }
   .so-work-filters input { font-size: 16px; }
   :is(.so-work-filters, .so-work-select-bar, .so-work-blocker) :is(.k-btn, summary, a) { min-height: 44px; }

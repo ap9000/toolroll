@@ -45,6 +45,7 @@ import { isVerificationReceipt } from "./verification-evidence.js";
 import { createHash } from "node:crypto";
 import { hasForbiddenControls } from "./decision.js";
 import type { ExecResult } from "./exec.js";
+import { legacyKeyLine, privateKeyIn } from "./diff-keys.js";
 import { EVIDENCE_CAPS, isBinaryAssetPath, isImagePath, readVerifiedArtifact, redactSecretLines, scanForSecrets, storeEvidence } from "./evidence.js";
 import { parseProof, type ApprovedCriterion, type CriterionJudgementWord, type ParsedProof } from "./proof.js";
 import type { Artifact, Store } from "./store.js";
@@ -317,6 +318,8 @@ function safeContextPath(path: string): boolean {
   return path.split("/").every(segment => segment.length > 0 && segment !== "." && segment !== "..");
 }
 
+const PRIVATE_KEY_GAP = "private key material hidden before storage";
+
 /** Only verified source items cross into the automatic review broker. Never
  * expose the evidence root, raw handoff, observations or previous judgements. */
 export function sealedReviewContext(store: Store, root: string, run: number, head: string) {
@@ -329,16 +332,25 @@ export function sealedReviewContext(store: Store, root: string, run: number, hea
   if (!parsed.ok) return null;
   const inventory = parsed.inventory;
   if (inventory.run !== run || inventory.head !== head || reviewContextCustodyProblem(store, root, inventory) !== null) return null;
-  const items = new Map(inventory.items.map(item => [item.id, item.content]));
+  // An earlier capture may have removed only the opening line. Keep the
+  // other verified items available and tell settlement exactly what was lost.
+  const hidden = inventory.gaps.flatMap(gap =>
+    gap.path && gap.reason === "secret-redacted" && gap.detail === `${gap.path}: ${PRIVATE_KEY_GAP}` ? [gap.path] : []);
+  const visible = inventory.items.filter(item => {
+    if (!privateKeyIn(item.content) && !(item.redacted && legacyKeyLine(item.content))) return true;
+    hidden.push(item.path);
+    return false;
+  });
+  const items = new Map(visible.map(item => [item.id, item.content]));
   items.set("index", [
-    ...inventory.items.map(item => JSON.stringify({ id: item.id, path: item.path, criteria: item.criteria,
+    ...visible.map(item => JSON.stringify({ id: item.id, path: item.path, criteria: item.criteria,
       coverage: item.patch?.coverage ?? "file", redacted: item.redacted, unchangedSinceSource: item.unchangedSinceSource })),
     ...inventory.gaps.map(gap => JSON.stringify({ gap: gap.reason, path: gap.path, criteria: gap.criteria })),
   ].join("\n"));
   // The artifact binds this run. Only the broker's index and verified source bytes
   // affect review reuse across runs with different custody records.
   const contentDigest = createHash("sha256").update(JSON.stringify([items.get("index"), inventory.items.map(item => item.sha256)])).digest("hex");
-  return { sha256: artifact.sha256, contentDigest, items };
+  return { sha256: artifact.sha256, contentDigest, items, hidden };
 }
 
 export function serializeReviewContext(inventory: ReviewContextInventory): string {
@@ -636,10 +648,9 @@ function sameEntry(a: TreeEntry | undefined, b: TreeEntry | undefined): boolean 
   return a === undefined && b === undefined || regular(a) && regular(b) && a.object === b.object && a.mode === b.mode;
 }
 
-/** The native redactor replaces an entire diff line. Quoted marker text
- * in code is not a redaction: unchanged/added/deleted lines have a prefix. */
+/** Older patches dropped the addition sign. Neither representation can support a claim. */
 function hasRedactedLine(text: string): boolean {
-  return /^\[redacted: [^\r\n]+ detected on this line\]\r?$/m.test(text);
+  return privateKeyIn(text) || /^[ +-]?\[(?:a (?:line|key block) was hidden|redacted: [^\r\n]+ detected on this line)\]\r?$/m.test(text);
 }
 
 /** Select a whole plain, same-path text diff section. Quoted paths,
@@ -1029,6 +1040,7 @@ async function deriveReviewContext(
         // valid text; a replacement introduced by decoding fails this hash.
         const blobHash = createHash("sha1").update(`blob ${entry.size}\0`).update(read.stdout, "utf8").digest("hex");
         if (blobHash !== entry.object) { gap("capture-failed", "the returned bytes do not match the named Git blob"); continue; }
+        if (privateKeyIn(read.stdout)) { gap("secret-redacted", PRIVATE_KEY_GAP); continue; }
         const hits = scanForSecrets(read.stdout);
         const content = hits.length > 0 ? redactSecretLines(read.stdout, hits) : read.stdout;
         const bytes = Buffer.byteLength(content, "utf8");

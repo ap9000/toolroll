@@ -217,7 +217,8 @@ const joinAnswerParts = (prior: string, round: string): string =>
   prior === "" ? round : round === "" ? prior : `${prior}\n\n${round}`;
 
 function finishBackgroundRound(bg: TurnBackgroundState, usage: DirectChatUsage | null) {
-  if (bg.roundUsage?.costUsd != null && usage) bg.billedUsage = usage;
+  bg.lastRoundBilled = bg.roundUsage?.costUsd != null;
+  if (bg.lastRoundBilled && usage) bg.billedUsage = usage;
   bg.completedUsage = usage ?? emptyUsage();
   bg.roundUsage = null;
   bg.waitingOnly = true;

@@ -477,7 +477,9 @@ public actor ToolrollClient {
         )
 
         let base = try Self.normalizedOrigin(transport.origin)
-        let delegate = SameOriginRedirectSessionDelegate(expectedOrigin: base, requireLoopback: transport.isLocalSession)
+        let taskNote = path.hasSuffix("/steer") && fields.count == 1 && fields.first?.0 == "note"
+        let delegate: any URLSessionTaskDelegate = taskNote ? NoRedirectSessionDelegate.shared :
+            SameOriginRedirectSessionDelegate(expectedOrigin: base, requireLoopback: transport.isLocalSession)
         let (data, response) = try await formResponse(req, fields: [("csrf", s.csrf)] + fields, delegate: delegate)
         guard let http = response as? HTTPURLResponse else {
             throw ToolrollClientError.unreachable("No HTTP response")
@@ -517,7 +519,8 @@ public actor ToolrollClient {
             let target = location.flatMap { URL(string: $0, relativeTo: http.url) } ?? http.url
             let task = Self.filedTaskId(landedAt: http.url, location: location)
             let sent = target.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: true) }?.queryItems?.first { $0.name == "sent" }?.value
-            let confirmed = path == "/tasks/add" ? task != nil :
+            let confirmed = taskNote ? http.statusCode == 303 && location == String(path.dropLast("/steer".count)) :
+                path == "/tasks/add" ? task != nil :
                 task.map { "/t/\($0)/steer" } == path && sent != nil && sent == fields.first { $0.0 == "key" }?.1
             guard confirmed, (200...399).contains(http.statusCode) else {
                 throw ToolrollClientError.refused("Toolroll didn’t confirm delivery. Check before retrying.")
@@ -2070,21 +2073,20 @@ public actor ToolrollClient {
 
     public func approveTask(taskId: String, digest: String, nonce: String, password: String = "") async throws -> String {
         let enc = taskId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? taskId
-        return try await sendFormAct(
-            path: "/t/\(enc)/approve",
-            fields: [
-                ("digest", digest),
-                ("nonce", nonce),
-                ("token", password),
-            ],
-            defaultDone: "Approved. Build queued next."
-        )
+        do {
+            return try await sendFormAct(path: "/t/\(enc)/approve",
+                fields: [("digest", digest), ("nonce", nonce), ("token", password)],
+                defaultDone: "Approved. Build queued next.")
+        } catch let error as ToolrollClientError where password.hasPrefix(SavedLogin.prefix)
+                && error.localizedDescription.localizedCaseInsensitiveContains("stale") {
+            throw ToolrollClientError.passwordRequired("Confirm again to approve this plan.")
+        }
     }
 
     public func acceptResult(taskId: String, runId: Int, receipt: String) async throws -> String {
         let enc = taskId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? taskId
         if !transport.isLocalSession {
-            return try await runRemoteCli(argv: ["task", "complete", taskId], defaultDone: "Accepted. Task complete.")
+            return try await runRemoteCli(argv: ["task", "complete", taskId, "--digest", receipt], defaultDone: "Accepted. Task complete.")
         }
         return try await sendFormAct(
             path: "/t/\(enc)/complete",
@@ -2367,8 +2369,11 @@ public actor ToolrollClient {
     }
 
     public func steerTask(taskId: String, note: String, liveRun: Int? = nil, key: String = DirectChatDateParser.makeHex32RequestId()) async throws -> String {
-        if transport.isLocalSession, let runId = liveRun {
+        if transport.isLocalSession {
             let enc = taskId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? taskId
+            guard let runId = liveRun else {
+                return try await sendFormAct(path: "/t/\(enc)/steer", fields: [("note", note)], defaultDone: "Note saved.")
+            }
             return try await sendFormAct(
                 path: "/t/\(enc)/steer",
                 fields: [

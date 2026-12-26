@@ -288,7 +288,7 @@ describe("Claude background work (item 5)", () => {
     }
   });
 
-  test.each([false, true])("a new message ends background work and keeps any usage flushed during shutdown (%s)", async lateUsage => {
+  test.each(["silent", "late usage", "shutdown error", "unbilled round"])("a new message ends background work and keeps any usage flushed during shutdown (%s)", async ending => {
     const root = tempDir("dc-bg-interrupt-"), repo = makeGitRepo(root), store = openStore(join(root, "state.db"));
     const at = T0.toISOString();
     store.handle.prepare("INSERT INTO model_seen (source, id, name, input_usd, output_usd, context, tools, released_at, first_seen_at, last_seen_at) VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?, ?)").run("claude", "claude-sonnet-5-5", "Claude Sonnet 5.5", 3, 15, at, at, at);
@@ -320,11 +320,12 @@ describe("Claude background work (item 5)", () => {
         JSON.stringify({ type: "system", subtype: "init", session_id: "sess-bg-1" }),
         JSON.stringify({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "bg-7", task_type: "bash", description: "Long webpack build" }] }),
         JSON.stringify({ type: "result", is_error: false, result: "Build started in background.", total_cost_usd: 0.05, usage: { input_tokens: 90, output_tokens: 30 } }),
+        ...(ending === "unbilled round" ? [JSON.stringify({ type: "result", is_error: false })] : []),
       ].join("\n") + "\n");
       host.drainRunningTurnLogs();
 
-      if (lateUsage) custody.onSigterm = () => appendFileSync(spawned[0]!.logPath, [
-        JSON.stringify({ type: "assistant", message: { usage: { output_tokens: 200_000 } } }),
+      if (ending === "late usage" || ending === "shutdown error") custody.onSigterm = () => appendFileSync(spawned[0]!.logPath, [
+        ...(ending === "late usage" ? [JSON.stringify({ type: "assistant", message: { usage: { output_tokens: 200_000 } } })] : []),
         JSON.stringify({ type: "result", is_error: true, result: "Interrupted" }),
       ].join("\n") + "\n");
       // Person sends a new message while ONLY background work is pending (even with queueIfRunning: true!).
@@ -339,7 +340,8 @@ describe("Claude background work (item 5)", () => {
       expect(state.turns[0]?.stopRequestedAt).toBeNull();
       expect(state.turns[0]?.assistantText).toBe("Build started in background.");
       expect(store.handle.prepare("SELECT state, settled_microusd FROM direct_chat_spend WHERE turn_id = ?").get(t1.turn.id))
-        .toEqual({ state: "settled", settled_microusd: lateUsage ? 3_050_000 : 50_000 });
+        .toEqual(ending === "unbilled round" ? { state: "unknown", settled_microusd: null }
+          : { state: "settled", settled_microusd: ending === "late usage" ? 3_050_000 : 50_000 });
 
       // Turn 2 started immediately with one added line naming the ended background job.
       expect(state.turns[1]?.userPrompt).toBe("Actually switch to Vite");

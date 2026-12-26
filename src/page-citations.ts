@@ -4,6 +4,7 @@ import { phoneDiffPart } from "./companion/diff-parts.js";
 import { pageCitations, type Citation, type EvidenceLine, type PageEvidence } from "./contracts/page-citations.js";
 import { readVerificationView } from "./contracts/verification-view.js";
 import { patchFiles, shownName, shownPatch } from "./engine-reads.js";
+import { privateKeyIn, hiddenKeyLine } from "./diff-keys.js";
 import { cleanLiveText } from "./live-records.js";
 import { pageFileStands, pageProjectId, readPage } from "./pages.js";
 import { terminalDiffView } from "./result-evidence-readers.js";
@@ -12,13 +13,9 @@ import type { ServerRuntime } from "./server/runtime.js";
 import { BUILT_IN, familyMemberSql, type Store } from "./store.js";
 import { verificationEvidence } from "./verification-evidence.js";
 
-/** Whether a saved file diff may hold a private key, in any armor, or the note its first line was already replaced with:
- * the rest of the block then has nothing left that marks it, so no line of that file is shown. A change inside a block
- * shows neither end of it, so a line that is only key text (not a row of slashes) counts too, quoted, commented or joined.
- * Read line by line with bounded patterns: a very long line costs no more than its length. */
-const KEY_MARK = /(?:BEGIN|END) [A-Z0-9 ]{0,40}PRIVATE KEY|PuTTY-User-Key-File|Private-Lines:|\[redacted: (?:putty-)?private-key detected/;
-const holdsPrivateKey = (diff: string): boolean => diff.split("\n").some(line => {
-  if (KEY_MARK.test(line)) return true;
+// Citations also withhold files with bare armor labels or body text in comments.
+const holdsPrivateKey = (diff: string): boolean => privateKeyIn(diff) || hiddenKeyLine(diff) || /^[ +-]\[a line was hidden\]\r?$/m.test(diff) || diff.split("\n").some(line => {
+  if (/(?:BEGIN|END) [A-Z0-9 ]{0,40}PRIVATE KEY/.test(line)) return true;
   const run = /[A-Za-z0-9+/]{60,}/.exec(line)?.[0];
   return run !== undefined && new Set(run).size > 4 && !/[A-Za-z0-9]/.test(line.replace(run, "").replace(/\\[rnt]/g, ""));
 });
