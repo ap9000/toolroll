@@ -36,7 +36,7 @@ public struct DirectSecretView: View {
                 question(choice)
                     .disabled(!enabled || entry.busy)
                     .padding(DesignTokens.spaceMd)
-                    .background(DesignTokens.surfaceQuestion, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd))
+                    .background(DesignTokens.surfaceWindow, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd))
             }
             if let problem = entry.problem, outcome == nil || problem == .recorded {
                 Text(verbatim: problem.rawValue).font(.callout).foregroundStyle(.secondary)
@@ -92,7 +92,7 @@ public struct DirectSecretView: View {
 
     private func question(_ choice: DirectSecretChoice) -> some View {
         VStack(alignment: .leading, spacing: DesignTokens.spaceSm) {
-            Text(verbatim: card.label).font(.body.weight(.medium))
+            Text(verbatim: card.label).font(.headline)
             Text(verbatim: card.name).font(.callout.monospaced()).foregroundStyle(.secondary)
             if let why = card.why { Text(verbatim: why).font(.callout).foregroundStyle(.secondary) }
             if choice.replacing { Text("This replaces the saved \(card.name).").font(.callout) }
@@ -117,8 +117,10 @@ public struct DirectSecretView: View {
                     .textSelection(.disabled)
                     .textFieldStyle(.plain)
                     .padding(.horizontal, DesignTokens.spaceSm)
-                    .background(DesignTokens.surfaceField, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm))
+                    .background(DesignTokens.surfaceCell, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm))
+                    #if os(iOS)
                     .opacity(phase == .active ? 1 : 0)
+                    #endif
                     .onSubmit { submit(choice) }
             }
             Picker("Destination", selection: Binding(get: { choice.id }, set: { entry.select($0) })) {
