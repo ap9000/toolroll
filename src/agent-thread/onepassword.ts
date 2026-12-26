@@ -9,6 +9,7 @@ import { spawn } from "node:child_process";
 import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import type { DirectChatSecretChoices } from "../contracts/engine-api.js";
+import { ownProgram } from "../program-folders.js";
 import { DestinationIssue, serviceAccountToken } from "./secret-destinations.js";
 
 type Choice = Extract<DirectChatSecretChoices, { ok: true }>["choices"][number];
@@ -46,10 +47,10 @@ function whyFailed(said: string, token: boolean): keyof typeof issues {
   return "failed";
 }
 
-/** `op` from the folders its installers use. A throwaway test world has only its own PATH (scripts/isolated-env.mjs). */
+/** `op` from Toolroll's own folders (program-folders.ts). A throwaway test world has only its own PATH (scripts/isolated-env.mjs). */
 export function onePasswordTool(env: NodeJS.ProcessEnv = process.env): string | null {
-  const folders = env["TOOLROLL_PATH_AS_GIVEN"] === "1" ? (env["PATH"] ?? "").split(delimiter) : ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
-  for (const folder of folders) {
+  if (env["TOOLROLL_PATH_AS_GIVEN"] !== "1") return ownProgram("op");
+  for (const folder of (env["PATH"] ?? "").split(delimiter)) {
     if (!folder.startsWith("/")) continue;
     try {
       const file = realpathSync(join(folder, "op"));
