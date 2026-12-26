@@ -1244,7 +1244,11 @@ pub fn draw_panel(f: &mut Frame, app: &mut App, item: &Item, area: Rect) {
             switch_dividers.push(switch_divider_line(from, to, w));
         }
     }
-    // The transcript: the same cards as a build's live output.
+    // The transcript: the same cards as a build's live output. It follows the newest until it is scrolled (or a match is
+    // found further back); search lights this area.
+    app.areas.content = content;
+    let back = if app.follow { 0 } else { app.scroll };
+    let mut back_drawn = 0;
     let mut lines: Vec<Line<'static>> = match app.threads.view.as_mut().filter(|v| v.id == item.id)
     {
         Some(v) if !v.transcript.main.is_empty() => {
@@ -1264,7 +1268,17 @@ pub fn draw_panel(f: &mut Frame, app: &mut App, item: &Item, area: Rect) {
             let all = &v.lines.as_ref().unwrap().3;
             let h = content.height as usize;
             let keep = h.saturating_sub(switch_dividers.len());
-            all[all.len().saturating_sub(keep)..].to_vec()
+            back_drawn = back.min(all.len().saturating_sub(keep));
+            let end = all.len() - back_drawn;
+            let mut shown = all[end.saturating_sub(keep)..end].to_vec();
+            if back_drawn > 0 && shown.len() > 1 {
+                shown.pop();
+                shown.push(Line::from(Span::styled(
+                    format!("↓ {back_drawn} newer lines · End follows"),
+                    dim(),
+                )));
+            }
+            shown
         }
         Some(v) if v.facts.is_none() => vec![Line::raw("Reading…")],
         _ if !switch_dividers.is_empty() => vec![],
@@ -1275,6 +1289,9 @@ pub fn draw_panel(f: &mut Frame, app: &mut App, item: &Item, area: Rect) {
     };
     if !switch_dividers.is_empty() {
         lines.extend(switch_dividers);
+    }
+    if !app.follow {
+        app.scroll = back_drawn;
     }
     f.render_widget(Paragraph::new(lines), content);
     if let Some(pending_text) = pending_note {

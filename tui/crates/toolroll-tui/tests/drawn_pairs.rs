@@ -337,3 +337,113 @@ fn account_themes_cover_the_entire_frame() {
         }
     }
 }
+
+/// Colour comes from the theme (the design tokens): no other source file names one. The four listed don't choose any:
+/// a program's own output (term.rs), a drawn colour written out as codes (link.rs), the terminals `view` checks a
+/// theme against (view_cli.rs), and black for a saved colour that can't be read (settings.rs).
+#[test]
+fn only_the_theme_names_a_colour() {
+    const NOT_CHOSEN: [&str; 4] = ["term.rs", "link.rs", "view_cli.rs", "settings.rs"];
+    // Named colours, ratatui's shorthands (`"x".red()`), and values made by hand.
+    let named = [
+        "Color::",
+        "Rgb(",
+        "from_u32(",
+        ".black()",
+        ".red()",
+        ".green()",
+        ".yellow()",
+        ".blue()",
+        ".magenta()",
+        ".cyan()",
+        ".gray()",
+        ".dark_gray()",
+        ".white()",
+        ".on_",
+        ".light_",
+    ];
+    fn files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut all = vec![];
+    files(&src, &mut all);
+    assert!(all.len() > 40, "{all:?}");
+    let mut found = vec![];
+    for path in all {
+        let name = path
+            .strip_prefix(&src)
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        if name.starts_with("theme") || NOT_CHOSEN.contains(&name.as_str()) {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let drawn = text.split("\n#[cfg(test)]\nmod ").next().unwrap();
+        for (i, line) in drawn.lines().enumerate() {
+            let code = line.split("//").next().unwrap();
+            if named.iter().any(|n| code.contains(n)) {
+                found.push(format!("{name}:{}: {}", i + 1, line.trim()));
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "take the colour from theme.rs instead:\n{}",
+        found.join("\n")
+    );
+}
+
+/// The Direct Chat screen, a secret being typed and a step picked: every colour is a role, in light and dark, and
+/// with colour off nothing is lost.
+#[test]
+fn a_direct_chat_draws_in_every_theme() {
+    let id = "0123456789abcdef0123456789abcdef";
+    let secret = serde_json::json!({ "id": "c".repeat(32), "name": "PAYMENTS_KEY", "label": "Payments API key",
+        "chat": "Fix navbar spacing", "href": format!("/direct-chats/{id}"), "result": null,
+        "local": "This computer", "localSaved": false, "github": null, "replace": false, "reuse": null,
+        "replaceAt": null });
+    let step = serde_json::json!({ "state": "on", "governed": true, "scopes": [], "line": "Turbo mode on",
+        "note": null, "canPause": true, "canResume": false, "autoCount": 0, "pending": [{ "id": 1,
+        "digest": "a".repeat(64), "title": "Run a command", "reason": "", "hidden": false,
+        "detail": "{\"tool\":\"Bash\",\"input\":{\"command\":\"ls\"}}", "askedAt": "2026-12-26T10:00:00.000Z" }] });
+    for (name, depth) in [
+        (ThemeName::Dark, Depth::TrueColor),
+        (ThemeName::Light, Depth::TrueColor),
+        (ThemeName::Light, Depth::Ansi256),
+        (ThemeName::Dark, Depth::Off),
+    ] {
+        for (part, k, words) in [
+            ("secretCard", "\nab", "Save securely"),
+            ("guardrails", "1", "› 1 Allow once"),
+        ] {
+            let mut chat = fake::fixture("direct-chat-detail.json");
+            if part == "secretCard" {
+                chat["turns"][0][part] = secret.clone();
+            } else {
+                chat[part] = step.clone();
+            }
+            let mut app = on("t-live");
+            app.prefs.theme = Theme::build(name, depth, None, &[]).0;
+            toolroll_tui::direct::open(&mut app, id.into());
+            app.update(Msg::DirectChat(id.into(), Ok(parse(chat))));
+            for c in k.chars() {
+                common::draw_checked(&mut app, 80, 24);
+                keys(&mut app, &c.to_string());
+            }
+            for (w, h) in SIZES {
+                let term = common::draw_checked(&mut app, w, h);
+                let shown = term.backend().to_string();
+                assert!(shown.contains(words) || h < 24, "{name:?} {w}x{h}\n{shown}");
+            }
+        }
+    }
+}

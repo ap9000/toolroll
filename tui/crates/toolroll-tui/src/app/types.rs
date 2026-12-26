@@ -534,6 +534,9 @@ pub enum Mode {
     AgentHandoff(crate::handoff::HandoffModal),
     /// Confirming a Lead proposal card (pinned lines, `seen_end` gate, and explicit arming if irreversible).
     ConfirmProposal(crate::chat::ProposalPin),
+    /// Direct Chats: the list, or one chat with what it waits for (direct.rs; its state, a value being typed included,
+    /// is in `App::direct`, never in the mode, which is cloned and printed).
+    DirectChat,
     /// Compact Live Fleet Overview modal (`L`): active agents, selection, focus/split/pause/steer/stop.
     LiveFleet,
     /// Fast `g` Goto & State-Filter popup (`goto.rs`).
@@ -1015,6 +1018,13 @@ pub enum Effect {
     },
     /// List multi-agent Direct Chat sessions (`GET /engine/direct-chats`).
     FetchDirectChats,
+    /// Read one Direct Chat (`GET /engine/direct-chats/<id>`).
+    FetchDirectChat(String),
+    /// Answer a Direct Chat's Turbo step or secret request (direct.rs Answer::path), once.
+    DirectAnswer {
+        chat: String,
+        answer: crate::direct::Answer,
+    },
     /// Start a new Direct Chat session on any ready agent (`POST /engine/direct-chats`).
     StartDirectChat {
         project: String,
@@ -1195,6 +1205,8 @@ pub enum Msg {
     AgentHandedOff(Result<AgentHandoffOutcome, ApiError>),
     /// Direct chats list (`GET /engine/direct-chats`).
     DirectChats(Result<DirectChatsList, ApiError>),
+    DirectChat(String, Result<toolroll_api::DirectChatDetail, ApiError>),
+    DirectAnswered(String, Result<ActOutcome, ApiError>),
     /// Outcome of starting a multi-agent Direct Chat session (`POST /engine/direct-chats`).
     DirectChatStarted {
         provider: String,
