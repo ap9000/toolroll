@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, appendFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -54,6 +54,14 @@ describe("macOS release signing contract", () => {
     assertIsolated(env, { root });
     const result = spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", `${fixtures}\n${step.run}`], { cwd: root, env, encoding: "utf8" });
     return { result, output };
+  }
+
+  /** Programs, not exported functions: on Linux the isolated bash starts through sh, which drops those. */
+  function standIns(programs: Record<string, string>) {
+    const folder = join(root, `stand-ins-${counter++}`);
+    mkdirSync(folder);
+    for (const [name, body] of Object.entries(programs)) writeFileSync(join(folder, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    return `export PATH="${folder}:$PATH"`;
   }
 
   it("keeps hand-published releases and unsigned dry-runs, and gates every downstream step on the secrets decision", () => {
@@ -133,9 +141,7 @@ describe("macOS release signing contract", () => {
     const { result } = runStep({ run: `
       mkdir -p Toolroll.app
       export TOOLROLL_SIGN_IDENTITY=private-marker
-      hdiutil() { touch "\${!#}"; }
-      codesign() { echo private-marker >&2; return ${outcome === "success" ? 0 : 1}; }
-      export -f hdiutil codesign
+      ${standIns({ hdiutil: 'for last; do :; done; touch "$last"', codesign: `echo private-marker >&2; exit ${outcome === "success" ? 0 : 1}` })}
       bash "${script}" --app "$PWD/Toolroll.app" --output "$PWD/test.dmg" --version 1.2.3 --require-signing
     ` }, {});
     expect(result.status).toBe(outcome === "success" ? 0 : 1);
@@ -148,12 +154,10 @@ describe("macOS release signing contract", () => {
       touch bin/x_GhosttyTerminal.bundle/Info.plist bin/x_GhosttyTerminal.bundle/terminfo/67/ghostty
       printf '#!/bin/sh\n' > bin/ToolrollApp; chmod +x bin/ToolrollApp
       export BIN="$PWD/bin" SIGNED="$PWD/signed" TOOLROLL_SIGN_IDENTITY="Developer ID Application: Example (EXAMPLE123)"
-      swift() { case "$*" in *--show-bin-path*) echo "$BIN";; esac; }
-      node() { :; }
-      ditto() { cp -R "$1" "$2"; }
-      xattr() { :; }
-      codesign() { case "$*" in *--sign*) echo "$*" >> "$SIGNED";; esac; }
-      export -f swift node ditto xattr codesign
+      ${standIns({
+        swift: 'case "$*" in *--show-bin-path*) echo "$BIN";; esac', node: ":", ditto: 'cp -R "$1" "$2"', xattr: ":",
+        codesign: 'case "$*" in *--sign*) echo "$*" >> "$SIGNED";; esac',
+      })}
       bash "${join(import.meta.dirname, "../mac/build-app.sh")}" --version 1.2.3 --output "$PWD/Signed.app"
     ` }, {});
     expect(result.status, result.stderr).toBe(0);
@@ -172,7 +176,7 @@ describe("macOS release signing contract", () => {
       expect(result.status).toBe(1);
       return result.stderr;
     };
-    const build = (more: string) => refuse(`security() { :; }\nexport -f security\n${more}\nbash "${mac}/build-dmg.sh" --notarize --version 1.2.3`);
+    const build = (more: string) => refuse(`${standIns({ security: ":" })}\n${more}\nbash "${mac}/build-dmg.sh" --notarize --version 1.2.3`);
     expect(build("")).toContain("needs a Developer ID Application identity");
     expect(build("export TOOLROLL_SIGN_IDENTITY=private-marker")).toMatch(/^error: --notarize needs the update key/);
     const publish = (more: string) => refuse(`${more}\n"${process.execPath}" "${mac}/scripts/release.mjs" v1.2.3`);
