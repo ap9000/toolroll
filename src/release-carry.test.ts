@@ -7,10 +7,11 @@ import { afterEach, describe, expect, test } from "vitest";
 import { chmodSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { builtRun, releaseFixture, RELEASE_NOW, VERSION, type ReleaseFixture } from "../test/release-fixture.js";
-import { CHECK_STAMP_VERSION, unfencedStamp, type CheckStamp } from "./check-stamp.js";
+import { CHECK_STAMP_VERSION, stampRefusal, unfencedStamp, type CheckStamp } from "./check-stamp.js";
 import { storeEvidence } from "./evidence.js";
 import { recordCheckStamp } from "./store.js";
 import { changeRefusal, effectivePolicy, preflightCarry, releaseTermsFor, setUnsandboxedCarry, stricterOf, writerScanRefusal } from "./release-carry.js";
+import { approvedReach } from "./release-authority.js";
 import type { TreeChange } from "./commit-extract.js";
 
 let fixture: ReleaseFixture | null = null;
@@ -38,12 +39,28 @@ describe("a carry leans on the check that ran (H2)", () => {
     ["no stamp", (_f: ReleaseFixture, _run: number) => {}, /wasn't recorded/],
     ["a damaged stamp", (f: ReleaseFixture, run: number) => { f.store.handle.prepare("INSERT INTO check_stamp (run_id, digest, stamp, at) VALUES (?, 'x', 'sandboxed', 'now')").run(run); }, /wasn't recorded/],
     ["an older version's stamp", (f: ReleaseFixture, run: number) => { f.store.handle.prepare("INSERT INTO check_stamp (run_id, digest, stamp, at) VALUES (?, 'x', ?, 'now')").run(run, JSON.stringify({ ...stamp, version: 0 })); }, /older Toolroll/],
-    ["a check that ran wider than approved", (f: ReleaseFixture, run: number) => recordCheckStamp(f.store, run, unfencedStamp(), RELEASE_NOW), /wider/],
-    ["one launch of two ran wider", (f: ReleaseFixture, run: number) => { recordCheckStamp(f.store, run, stamp, RELEASE_NOW); recordCheckStamp(f.store, run, unfencedStamp(), RELEASE_NOW); }, /wider/],
   ])("%s refuses, and the later commit asks again", (_name, plant, words) => {
     const f = open();
     plant(f, checked(f));
     expect(preflight(f, f.commit({ "docs/guide.md": "# More\n" }))).toMatchObject({ ok: false, reason: "rules", message: expect.stringMatching(words) });
+  });
+});
+
+describe("a check that ran wider than approved (H2)", () => {
+  test("on Windows a sandboxed approval refuses one that ran unsandboxed; under the guard the approval already said it reaches the computer", () => {
+    const ran = { state: "current", stamp: unfencedStamp() } as const;
+    expect(stampRefusal(ran, approvedReach("sandboxed", "win32"))).toMatch(/wider/);
+    expect(stampRefusal(ran, approvedReach("sign-ins", "win32"))).toMatch(/wider/);
+    for (const platform of ["darwin", "linux"] as const) expect(stampRefusal(ran, approvedReach("sandboxed", platform))).toBeNull();
+  });
+  test("the check's real stamp, through the real road: it carries with the setting on, and a stamp it can't read still refuses", () => {
+    const f = open(), run = builtRun(f.store, f.taskId, f.approved);
+    storeEvidence(f.store, join(f.dir, "evidence"), run, "check-log", "check-log.txt", Buffer.from("ok"), "check", RELEASE_NOW);
+    recordCheckStamp(f.store, run, unfencedStamp(), RELEASE_NOW);
+    const to = f.commit({ "docs/guide.md": "# More\n" });
+    expect(preflight(f, to)).toMatchObject({ ok: process.platform !== "win32" });
+    f.store.handle.prepare("INSERT INTO check_stamp (run_id, digest, stamp, at) VALUES (?, 'x', 'sandboxed', 'now')").run(run);
+    expect(preflight(f, to)).toMatchObject({ ok: false, reason: "rules" });
   });
 });
 

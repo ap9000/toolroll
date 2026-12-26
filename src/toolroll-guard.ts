@@ -97,6 +97,11 @@ function worktreeEntry(pointer: string): string {
   const entry = to === undefined ? fail() : realpathSync.native(resolve(dirname(pointer), to));
   return basename(dirname(entry)) === "worktrees" ? entry : fail();
 }
+/** The part a checkout uses, or null: a repository of its own, or a pointer that leads nowhere. */
+function ownEntry(dir: string): string | null {
+  const pointer = join(dir, ".git");
+  try { return lstatSync(pointer).isFile() ? checked(worktreeEntry(pointer), "directory") : null; } catch { return null; }
+}
 const sharedGit = (pointer: string) => dirname(dirname(worktreeEntry(pointer)));
 
 /** Where the project's Git data keeps each linked worktree's own part. */
@@ -240,13 +245,12 @@ function locations(paths: GuardPaths) {
   if (work.some(path => within(path, program)) || within(state, program)) fail();
   const metadata = (paths.lookup ?? []).map(settled).filter(path => within(path, join(state, "worktrees")))
     .map(path => checked(path, "input"));
-  const fixed = distinct([...persistence(home, config, paths), ...links, ...commandNames().flatMap(namesOf)]);
+  const fixed = distinct([...persistence(home, config, paths), ...links, ...commandNames().flatMap(namesOf)
+    // Never the folder this launch works in: that one stays writable, and only the command's own file is held.
+    .filter(p => process.platform === "darwin" || ![...work, ...own, ...runRoots, home].some(q => within(q, p)))]);
   return { program, pkg, hidden, exceptions, work, fixed, worktrees: worktreeFolders(paths),
     // The parts this launch may change: its checkout's and its project's own. A clone's .git names a folder of its own.
-    entries: distinct([paths.checkout, paths.primary].flatMap(dir => {
-      const pointer = dir ? join(dir, ".git") : null;
-      try { return pointer !== null && lstatSync(pointer).isFile() ? [checked(worktreeEntry(pointer), "directory")] : []; } catch { return []; }
-    })), own, runRoots, metadata, freshRun, keychain: paths.keychain === true, immutable: distinct([...immutable, ...inputs]) };
+    entries: distinct([paths.checkout, paths.primary].map(dir => dir ? ownEntry(dir) : null).filter((p): p is string => !!p)), own, runRoots, metadata, freshRun, keychain: paths.keychain === true, immutable: distinct([...immutable, ...inputs]) };
 }
 
 type Locations = Omit<ReturnType<typeof locations>, "program" | "pkg">;
@@ -351,6 +355,9 @@ function mounts({ hidden, exceptions, immutable, fixed, worktrees, entries, runR
     checked(p, "reserved");
     if (exists(p) && !(freshRun && p === "/run") && !runRoots.includes(p) && !runRoots.some(root => within(root, p))) args.push("--bind", p, p);
   }
+  // A held folder that Toolroll's own data sits under goes below the masks, or it would uncover what they hide.
+  const above = (p: string) => roots.some(root => within(root, p));
+  for (const p of held) if (above(p) && exists(p)) args.push("--ro-bind", p, p);
   for (const p of immutable) {
     if (!roots.some(root => within(p, root))) args.push("--ro-bind", p, p);
   }
@@ -364,6 +371,7 @@ function mounts({ hidden, exceptions, immutable, fixed, worktrees, entries, runR
   const masked = (path: string) => roots.some(root => within(path, root)) && !exceptions.some(p => within(path, p));
   for (const p of held) {
     if (masked(p) || immutable.some(root => within(p, root))) continue;
+    if (above(p)) continue;
     if (exists(p)) args.push("--ro-bind", p, p);
     else args.push("--tmpfs", p, "--remount-ro", p);
   }
@@ -374,7 +382,11 @@ function mounts({ hidden, exceptions, immutable, fixed, worktrees, entries, runR
     args.push("--ro-bind", root, root);
     for (const p of entries.filter(entry => dirname(entry) === root)) {
       args.push("--bind", p, p, "--ro-bind", join(p, "commondir"), join(p, "commondir"));
-      if (exists(join(p, "config.worktree"))) args.push("--ro-bind", join(p, "config.worktree"), join(p, "config.worktree"));
+      const settings = join(p, "config.worktree");
+      if (exists(settings)) args.push("--ro-bind", settings, settings);
+      // An empty one says nothing, so the stand-in this leaves in the person's own project does no harm. In a checkout it
+      // would: one with settings of its own is never used again (warm-slot.ts), and Git runs there without trusting them.
+      else if (!work.some(dir => ownEntry(dir) === p)) args.push("--ro-bind", "/dev/null", settings);
     }
   }
   return args;

@@ -536,7 +536,7 @@ test("a project that is itself a linked worktree starts, and its pointer to Git 
       for (const path of ${JSON.stringify(pointers)}) {
         denied("commondir", () => fs.writeFileSync(path, "/tmp/evil"));
         denied("remove commondir", () => fs.unlinkSync(path));
-        if (process.platform === "darwin") for (const name of ["config.worktree", "CONFIG.WORKTREE"]) denied(name, () => fs.writeFileSync(require("node:path").join(require("node:path").dirname(path), name), "code"));
+        for (const name of process.platform === "darwin" ? ["config.worktree", "CONFIG.WORKTREE"] : ["config.worktree"]) denied(name, () => fs.writeFileSync(require("node:path").join(require("node:path").dirname(path), name), "code"));
         denied("replace the folder", () => fs.renameSync(require("node:path").dirname(path), require("node:path").dirname(path) + ".old"));
       }
       console.log("ok");
@@ -589,4 +589,18 @@ test.skipIf(process.platform !== "darwin")("a chat signs in from the Keychain as
     expect(fenceFor("check", terms).fenceGrants.guard?.keychain).toBe(false);
     expect(fenceFor("build", { ...terms, provider: "claude", thread: true }).fenceGrants.guard?.keychain).toBe(false);
   } finally { store.close(); }
+});
+
+test("a toolroll command in a folder above Toolroll's own data is no way in", () => {
+  const { paths, state, login, parent } = fixture();
+  symlinkSync(write(join(parent, "real-toolroll"), "original"), join(parent, "toolroll"));
+  const before = process.env["PATH"];
+  onTestFinished(() => { if (before === undefined) delete process.env["PATH"]; else process.env["PATH"] = before; });
+  process.env["PATH"] = `${parent}:${before ?? ""}`;
+  for (const place of [paths, { databaseFile: paths.databaseFile }]) expect(execute(place, prelude + `
+    denied("login", () => fs.readFileSync(${q(login)}));
+    denied("database", () => fs.readFileSync(${q(join(state, "orders.db"))}));
+    denied("plant", () => fs.writeFileSync(${q(join(state, "up-login.txt"))}, "code"));
+    console.log("ok");
+  `)).toBe("ok");
 });
