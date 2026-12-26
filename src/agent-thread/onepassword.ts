@@ -12,8 +12,11 @@ import type { DirectChatSecretChoices } from "../contracts/engine-api.js";
 import { DestinationIssue, serviceAccountToken } from "./secret-destinations.js";
 
 type Choice = Extract<DirectChatSecretChoices, { ok: true }>["choices"][number];
-/** `root`: Toolroll's state folder. `signal`: the request, so a closed page stops `op`. */
-export type OnePassword = { root: string; signal?: AbortSignal | undefined; deadlineMs?: number };
+/**
+ * `root`: Toolroll's state folder. `signal`: the request, so a closed page stops `op`. `unattended`: nobody clicked, so
+ * only a service account may answer. It never opens a prompt.
+ */
+export type OnePassword = { root: string; signal?: AbortSignal | undefined; deadlineMs?: number; unattended?: boolean | undefined };
 
 // Long enough to reach a fingerprint reader.
 const DEADLINE_MS = 45_000;
@@ -22,11 +25,12 @@ const WAITING = 3;
 
 const issues = {
   missing: "1Password’s command-line tool isn’t on this computer.",
-  signIn: "1Password’s command-line tool isn’t signed in. In the 1Password app, open Settings → Developer and turn on the CLI integration.",
+  signIn: "1Password’s command-line tool isn’t signed in. In the 1Password app, open Settings → Developer and turn on “Integrate with 1Password CLI”.",
   locked: "1Password is locked or wasn’t approved in time. Approve it on this computer, then try again.",
   gone: "That item is no longer in 1Password. Choose another.",
   access: "1Password didn’t give access to that item.",
   token: "1Password didn’t accept its service account token. Save a new one in Settings → Integrations.",
+  empty: "The 1Password service account can’t read any items. Add one to its vault, or create a service account that can read another vault.",
   large: "1Password has too many items to list here. Enter the value instead.",
   busy: "1Password is already waiting for an answer. Finish that first.",
   failed: "1Password couldn’t answer. Try again.",
@@ -59,10 +63,11 @@ export function onePasswordTool(env: NodeJS.ProcessEnv = process.env): string | 
 // Named one by one, so no token or key of ours can reach it.
 const PASS = ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "OP_ACCOUNT"];
 
-function run(file: string, args: readonly string[], token: string | null, { signal, deadlineMs = DEADLINE_MS }: OnePassword): Promise<string> {
+function run(file: string, args: readonly string[], token: string | null, signal: AbortSignal | undefined, deadlineMs: number): Promise<string> {
   const env: NodeJS.ProcessEnv = { PATH: "/usr/bin:/bin" };
   for (const name of PASS) if (process.env[name] !== undefined) env[name] = process.env[name];
-  if (token) env["OP_SERVICE_ACCOUNT_TOKEN"] = token;
+  // A token already belongs to one account.
+  if (token) { delete env["OP_ACCOUNT"]; env["OP_SERVICE_ACCOUNT_TOKEN"] = token; }
   return new Promise((resolve, reject) => {
     // Without --cache=false, op starts a daemon that hangs on a prompt a background service can't show.
     const child = spawn(file, ["--cache=false", ...args], { cwd: "/", env, stdio: ["ignore", "pipe", "pipe"] });
@@ -87,21 +92,27 @@ function run(file: string, args: readonly string[], token: string | null, { sign
 // One question at a time: a person can't tell two 1Password prompts apart.
 let last: Promise<unknown> = Promise.resolve();
 let waiting = 0;
-async function op(input: OnePassword, args: readonly string[]): Promise<string> {
+type Call = (...args: string[]) => Promise<string>;
+async function op<T>(input: OnePassword, work: (call: Call, token: boolean) => Promise<T>): Promise<T> {
   const file = onePasswordTool();
   if (!file) throw issue("missing");
   if (waiting >= WAITING) throw issue("busy");
   waiting++;
   const turn = last.then(async () => {
     const token = await serviceAccountToken(input.root);
-    if (input.signal?.aborted) throw issue("failed");
-    return run(file, args, token, input);
+    if (!token && input.unattended) throw issue("locked");
+    const end = performance.now() + (input.deadlineMs ?? DEADLINE_MS);
+    return work(async (...args) => {
+      if (input.signal?.aborted) throw issue("failed");
+      return run(file, args, token, input.signal, Math.max(1, end - performance.now()));
+    }, token !== null);
   });
   last = turn.catch(() => undefined);
   try { return await turn; } finally { waiting--; }
 }
 
 const ID = "[a-z0-9]{26}", PART = "[A-Za-z0-9](?:[A-Za-z0-9 ._-]{0,62}[A-Za-z0-9._-])?";
+const VAULT = new RegExp(`^${ID}$`), ONE = new RegExp(`^${PART}$`);
 const ITEM = new RegExp(`^(${ID})/(${ID})$`);
 const FIELD = new RegExp(`^${ID}/${ID}(?:/${PART}){1,2}$`);
 export const fieldRef = (text: string | null): text is string => text !== null && FIELD.test(text);
@@ -117,9 +128,20 @@ function parsed(text: string): unknown {
 const COMMON = new Set(["api", "key", "token", "secret", "password", "access", "the", "for", "and", "to", "a", "of"]);
 /** Every item this person can open, the closest to what was asked for first. Nothing is chosen for them. */
 export async function onePasswordItems(input: OnePassword, asked: string): Promise<Choice[]> {
-  const list = parsed(await op(input, ["item", "list", "--format", "json"]));
+  const list = await op(input, async (call, token) => {
+    const listed = async (...args: string[]) => { const all = parsed(await call(...args, "--format", "json")); return Array.isArray(all) ? all : []; };
+    if (!token) return listed("item", "list");
+    // A service account has to name each vault.
+    const all: unknown[] = [];
+    for (const vault of await listed("vault", "list")) {
+      const id = String(record(vault)["id"]);
+      if (VAULT.test(id)) all.push(...await listed("item", "list", "--vault", id));
+    }
+    if (all.length === 0) throw issue("empty");
+    return all;
+  });
   const words = [...new Set(asked.toLowerCase().split(/[^\p{L}\p{N}]+/u))].filter(Boolean);
-  const scored = (Array.isArray(list) ? list : []).flatMap(entry => {
+  const scored = list.flatMap(entry => {
     const item = record(entry), vault = record(item["vault"]), id = `${String(vault["id"])}/${String(item["id"])}`;
     if (!ITEM.test(id)) return [];
     const name = shown(item["title"]) || "Untitled", title = name.toLowerCase();
@@ -133,14 +155,15 @@ export async function onePasswordItems(input: OnePassword, asked: string): Promi
 export async function onePasswordFields(input: OnePassword, item: string): Promise<Choice[]> {
   const [, vault, id] = ITEM.exec(item) ?? [];
   if (!vault || !id) throw issue("gone");
-  const { fields } = record(parsed(await op(input, ["item", "get", id, "--vault", vault, "--format", "json"])));
+  const { fields } = record(parsed(await op(input, call => call("item", "get", id, "--vault", vault, "--format", "json"))));
   const all = (Array.isArray(fields) ? fields : []).map(record).filter(field => field["purpose"] !== "NOTES" && field["type"] !== "OTP");
   const hidden = all.filter(field => field["type"] === "CONCEALED");
   const choices = (hidden.length > 0 ? hidden : all).flatMap(field => {
     const section = record(field["section"]);
-    const ref = [item, section["id"], field["id"]].filter(part => typeof part === "string").join("/");
+    // Each part alone, so an id with a slash in it can't point at another field.
+    const parts = [...(section["id"] === undefined || section["id"] === "" ? [] : [section["id"]]), field["id"]];
     const name = [shown(section["label"]), shown(field["label"]) || shown(field["id"])].filter(Boolean).join(" · ");
-    return fieldRef(ref) ? [{ id: ref, name }] : [];
+    return parts.every(part => typeof part === "string" && ONE.test(part)) ? [{ id: [item, ...parts].join("/"), name }] : [];
   });
   if (choices.length === 0) throw new DestinationIssue("That item has no field to use here. Choose another.");
   return choices;
@@ -149,5 +172,5 @@ export async function onePasswordFields(input: OnePassword, item: string): Promi
 /** The value now, read again each time so it follows a changed key. */
 export async function onePasswordValue(input: OnePassword, ref: string): Promise<string> {
   if (!fieldRef(ref)) throw issue("gone");
-  return op(input, ["read", "--no-newline", `op://${ref}`]);
+  return op(input, call => call("read", "--no-newline", `op://${ref}`));
 }

@@ -16,7 +16,8 @@ export function fakeOp(dir, { items, fields, value }) {
   const mode = one => writeFileSync(at("mode"), one);
   const give = one => writeFileSync(at("value"), one);
   execFileSync("mkfifo", [at("approval"), at("never")]);
-  writeFileSync(at("items"), JSON.stringify(items.map(one => ({ category: "API_CREDENTIAL", vault: { id: VAULT, name: "Shop" }, ...one }))));
+  const stocks = items => writeFileSync(at("items"), JSON.stringify(items.map(one => ({ category: "API_CREDENTIAL", vault: { id: VAULT, name: "Shop" }, ...one }))));
+  stocks(items);
   const holds = fields => writeFileSync(at("item"), JSON.stringify({ fields }));
   holds(fields);
   give(value);
@@ -39,7 +40,8 @@ case "$(cat "$here/mode")" in
   broken) echo 'not json'; exit 0 ;;
 esac
 case "$*" in
-  "item list --format json") cat "$here/items" ;;
+  "vault list --format json") echo '[{"id":"${VAULT}","name":"Shop"}]' ;;
+  "item list --format json" | "item list --vault ${VAULT} --format json") cat "$here/items" ;;
   "item get "*" --vault ${VAULT} --format json") cat "$here/item" ;;
   "read --no-newline op://${VAULT}/"*) cat "$here/value" ;;
   *) echo "unexpected: $*" >&2; exit 8 ;;
@@ -47,7 +49,7 @@ esac
 `);
   chmodSync(at("op"), 0o755);
   return {
-    mode, give, holds,
+    mode, give, holds, stocks,
     calls: () => existsSync(at("calls")) ? readFileSync(at("calls"), "utf8").trim().split("\n") : [],
     env: () => readFileSync(at("env"), "utf8"),
     pid: () => Number(readFileSync(at("pid"), "utf8")),

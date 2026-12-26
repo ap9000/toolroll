@@ -114,7 +114,7 @@ import { computersOf } from "./agents-computers.js";
 import { buildersFor } from "../dispatch.js";
 import { CHANGE_DOCUMENTS } from "./settings-section-table.js";
 import { retiredRedirect } from "./retired-routes.js";
-import { HANDOFF_STYLE,redirect,respond,safeReturn,sayTo,signInSpent,startedHere } from "./http.js";
+import { HANDOFF_STYLE,redirect,respond,safeReturn,sayTo,signInSpent,startedHere,whileOpen } from "./http.js";
 import { html, htmlString, joinHtml, type Html } from "../html.js";
 import { authorityOfWho,browserCaller,sessionWithinLifetime,type Who } from "./session.js";
 /** settings handlers, moved without changing their route bodies. */
@@ -672,7 +672,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     if (!options.configDir) return refuse(response, who, 403, "An installation approver sees integrations.", "/settings");
     const list = integrations.list();
     const sections = buildIntegrationsSections(list, integrations.checking, toolSecretStorage());
-    if (onePasswordTool()) sections.push(onePasswordSection(await hasServiceAccount(options.configDir).catch(() => false)));
+    const here = onePasswordTool() !== null, account = await hasServiceAccount(options.configDir).catch(() => false);
+    if (here || account) sections.push(onePasswordSection(here, account));
     return areaScreen(ctx, "Integrations", { group: "system", lead: "Which connected services work.", sections }, "settings", false);
   }
   // v104: Settings → Monitoring, where the audit stream and traces go. An instance operator's page.
@@ -1837,16 +1838,16 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
   async function onePasswordSave(ctx: HandlerContext): Promise<void> {
     const { who, response, posted } = ctx;
     if (!options.configDir || store.isDemo()) return refuse(response, who, 403, "An instance operator sets up 1Password.", "/settings/integrations");
-    const body = readForm(posted, CONSOLE_FORMS.onePassword), back = sayTo(response, "/settings/integrations");
+    const root = options.configDir, body = readForm(posted, CONSOLE_FORMS.onePassword), back = sayTo(response, "/settings/integrations");
     if (!authenticateCredential(who, body.get("password") ?? "").ok) return back("problem", "Enter your Toolroll password to change 1Password. Nothing changed.");
     try {
       if (body.get("remove") === "1") {
-        await forgetServiceAccountToken(options.configDir);
-        return back("said", "Service account removed. 1Password asks on this computer again.");
+        await forgetServiceAccountToken(root);
+        return back("said", "Service account removed. 1Password may ask for approval on this computer again.");
       }
-      await saveServiceAccountToken(options.configDir, (body.get("token") ?? "").trim());
+      await saveServiceAccountToken(root, (body.get("token") ?? "").trim());
     } catch (error) { return back("problem", error instanceof DestinationIssue ? error.message : "Couldn’t save the token on this computer. Try again."); }
-    const problem = await onePasswordItems({ root: options.configDir }, "").then(() => null, (error: unknown) => error instanceof DestinationIssue ? error.message : "1Password couldn’t answer. Try again.");
+    const problem = await whileOpen(response, signal => onePasswordItems({ root, signal }, "")).then(() => null, (error: unknown) => error instanceof DestinationIssue ? error.message : "1Password couldn’t answer. Try again.");
     return problem === null ? back("said", "Service account saved. 1Password answered.") : back("problem", `Service account saved, but it doesn’t work yet. ${problem}`);
   }
   // Settings → Integrations → Check connection: one harmless read-only check of one integration, now.
@@ -4694,10 +4695,11 @@ export function buildIntegrationsSections(list: readonly Integration[], checking
   return sections;
 }
 
-function onePasswordSection(saved: boolean): SettingsSectionBlock {
+function onePasswordSection(here: boolean, saved: boolean): SettingsSectionBlock {
   const form = { proof: "onepassword", action: "/settings/1password" };
   return { id: "integrations-1password", title: "1Password", items: [
-    { type: "note", text: saved ? "A service account answers for this computer." : "Each use asks for approval on this computer. A service account works without anyone there." },
+    { type: "note", text: !here ? "1Password’s command-line tool isn’t on this computer."
+      : saved ? "A service account answers for this computer." : "1Password may ask for approval on this computer. A service account works without anyone there." },
     { type: "form", form: saved ? { ...form, id: "onepassword-remove", hidden: { remove: "1" }, save: { label: "Remove service account", variant: "ghost" }, fields: [] }
       : { ...form, id: "onepassword-form", gate: true, save: { label: "Save token" }, fields: [{ kind: "secret", id: "onepassword-token", name: "token", label: "Service account token" }] } },
   ] };

@@ -29,7 +29,7 @@ import { projectName, rowVisible } from "../project.js";
 import { inRehearsal } from "../rehearsal.js";
 import type { HandlerContext } from "./handler-context.js";
 import { handlersOf } from "./handler-registry.js";
-import { redirect, respond } from "./http.js";
+import { redirect, respond, whileOpen } from "./http.js";
 import { rereadBrowser } from "./live.js";
 import type { ServerRuntime } from "./runtime.js";
 import { sessionWithinLifetime, type Who } from "./session.js";
@@ -346,17 +346,11 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     allowed: makeStillAllowed(ctx, a.who, "direct-chat-send", { threadId: a.threadId }),
   });
   /** `work`, told when the person's request goes away. */
-  async function whileOpen<T>(ctx: HandlerContext, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
-    const gone = new AbortController(), close = () => { if (!ctx.response.writableEnded) gone.abort(); };
-    ctx.response.once("close", close);
-    try { return await work(gone.signal); } finally { ctx.response.off("close", close); }
-  }
-
   async function choices(ctx: HandlerContext): Promise<void> {
     const a = admitJsonThread(ctx, "direct-chat-send", "directChatSecretChoices", { pattern: CHOICES_PATH });
     if (!a) return;
     if (!fromCard(ctx)) return checked(ctx, 400, "directChatSecretChoices", { ok: false, error: "Use the card in this chat." });
-    const result = await whileOpen(ctx, signal => secretChoices({ store, root: stateRoot, ...cardOf(ctx, a), signal }, ctx.posted));
+    const result = await whileOpen(ctx.response, signal => secretChoices({ store, root: stateRoot, ...cardOf(ctx, a), signal }, ctx.posted));
     return checked(ctx, result.ok ? 200 : 409, "directChatSecretChoices", result);
   }
 
@@ -365,7 +359,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     if (!a) return;
     if (["secretCard", "secretValue", "secretRef"].some(field => ctx.posted.has(field))) {
       if (!fromCard(ctx)) return checked(ctx, 400, "directChatStarted", { ok: false, error: "Use the card in this chat." });
-      const result = await whileOpen(ctx, signal => answerSecret({ store, host, ...cardOf(ctx, a), signal }, ctx.posted));
+      const result = await whileOpen(ctx.response, signal => answerSecret({ store, host, ...cardOf(ctx, a), signal }, ctx.posted));
       return result.ok ? checked(ctx, 200, "directChatStarted", { ...result, threadId: a.threadId, room: "direct-chat:" + a.threadId })
         : checked(ctx, 409, "directChatStarted", result);
     }

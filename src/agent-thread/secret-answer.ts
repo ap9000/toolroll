@@ -105,7 +105,9 @@ export function secretView(store: Store, thread: DirectChatThreadRow, turn: stri
 type Context = { store: Store; host: Pick<DirectChatHost, "sendMessage" | "stateRoot" | "notifyThreadChanged">;
   thread: DirectChatThreadRow; turn: string; clock: () => Date; allowed: () => boolean;
   /** Ends a wait for 1Password when the person's request goes away. */
-  signal?: AbortSignal };
+  signal?: AbortSignal;
+  /** Nobody clicked: a saved reference may be read only if that asks nobody. */
+  unattended?: boolean };
 
 /** The open card this person may answer now. Checked again after every wait. */
 function openCard({ store, thread, turn, clock, allowed }: Omit<Context, "host">, id: string | null, held?: string) {
@@ -149,11 +151,13 @@ export async function continueSaved(input: Context) {
   if (!row?.open || row.card.replace || row.card.held || row.card.outcome) return;
   const known = reusable(store, thread, row.card, true);
   if (!known || !answeredHere(store, thread, row.card.name, known)) return;
-  await answerSecret(input, new URLSearchParams({ secretCard: row.card.id, destination: "reuse" }));
+  // 1Password asks the person at this computer. An agent must not be able to make it ask.
+  if (known === vault && !(await hasServiceAccount(input.host.stateRoot).catch(() => false))) return;
+  await answerSecret({ ...input, unattended: true }, new URLSearchParams({ secretCard: row.card.id, destination: "reuse" }));
 }
 
 export async function answerSecret(input: Context, form: URLSearchParams) {
-  const { store, host, thread, turn, clock, allowed, signal } = input;
+  const { store, host, thread, turn, clock, allowed, signal, unattended } = input;
   const destination = form.get("destination"), id = form.get("secretCard"), typed = form.get("secretValue") ?? "", ref = form.get("secretRef");
   const requestId = randomBytes(16).toString("hex");
   const claim = process.pid + ":" + requestId;
@@ -180,7 +184,7 @@ export async function answerSecret(input: Context, form: URLSearchParams) {
     const { name } = card;
     const check = () => { store.transact(current); };
     const fromVault = async (at: string) => {
-      const found = await onePasswordValue({ root: host.stateRoot, signal }, at);
+      const found = await onePasswordValue({ root: host.stateRoot, signal, unattended }, at);
       check();
       try { checkValue(found); }
       catch { throw new DestinationIssue("That field can’t be used here. It needs one line of up to 4,000 bytes."); }

@@ -108,11 +108,21 @@ test("a prompt nobody answers ends, a closed page ends it at once, and only one 
   await expect(onePasswordItems(input, "")).rejects.toThrow(/isn’t on this computer/);
 });
 
+test("a field's own id can't lead to another field", async () => {
+  const hidden = (id: unknown, section?: unknown) => ({ id, type: "CONCEALED", label: "Key", ...(section === undefined ? {} : { section: { id: section } }) });
+  op.holds([hidden("other section/secret"), hidden("secret", "a/b"), hidden(7), hidden("secret", 7), hidden("credential", "")]);
+  expect(await onePasswordFields({ root: stateOf() }, item)).toEqual([{ id: item + "/credential", name: "Key" }]);
+});
+
 test("a service account token is sealed, reaches op alone and can be removed", async () => {
   const token = "ops_" + randomBytes(120).toString("base64url");
   for (const bad of ["", "sk-" + "a".repeat(200), "ops_short", token + "\n"]) await expect(saveServiceAccountToken(stateOf(), bad)).rejects.toThrow(/starts with ops_/);
+  await expect(onePasswordValue({ root: stateOf(), unattended: true }, ref)).rejects.toThrow(/Approve it on this computer/);
+  expect(op.calls()).toEqual([]);
+  vi.stubEnv("OP_ACCOUNT", "my.example.com");
   await saveServiceAccountToken(stateOf(), token);
-  expect(await onePasswordValue({ root: stateOf() }, ref)).toBe(value);
+  expect(await onePasswordValue({ root: stateOf(), unattended: true }, ref)).toBe(value);
+  expect(op.env()).not.toContain("OP_ACCOUNT");
   expect(op.env()).toContain("OP_SERVICE_ACCOUNT_TOKEN=" + token);
   expect(JSON.stringify(process.env)).not.toContain(token);
   for (const file of readdirSync(stateOf(), { recursive: true, encoding: "utf8" })) {
@@ -121,7 +131,13 @@ test("a service account token is sealed, reaches op alone and can be removed", a
   op.mode("bad-token");
   await expect(onePasswordValue({ root: stateOf() }, ref)).rejects.toThrow(/didn’t accept its service account/);
   op.mode("ready");
+  // It must name each vault it lists, and one that can read nothing says what to do.
+  expect((await onePasswordItems({ root: stateOf() }, "payments"))[0]!.id).toBe(item);
+  expect(op.calls().slice(-2)).toEqual(["--cache=false vault list --format json", `--cache=false item list --vault ${VAULT} --format json`]);
+  op.stocks([]);
+  await expect(onePasswordItems({ root: stateOf() }, "")).rejects.toThrow(/can’t read any items/);
   await forgetServiceAccountToken(stateOf());
+  expect(await onePasswordItems({ root: stateOf() }, "")).toEqual([]);
   await onePasswordValue({ root: stateOf() }, ref);
   expect(op.env()).not.toContain("OP_SERVICE_ACCOUNT_TOKEN");
 });
@@ -242,16 +258,19 @@ test("a chosen item is used once, kept as a reference without its name or value,
   expect((await first.view()).onePassword).toBeUndefined();
   expect(await projectReference(stateOf(), repo, name, () => {})).toBe(ref);
   for (const secret of [value, title, "add more", idOf("payments")]) expect(kept().includes(secret), secret).toBe(false);
-  // A changed key is followed, and this chat already answered for it.
+  // Asking again opens no 1Password prompt by itself, though this chat already answered for it. A click does, and follows a changed key.
   const changed = value + "2";
   op.give(changed);
-  await continueSaved((await ask()).context);
+  const again = await ask(), before = op.calls().length;
+  await continueSaved(again.context);
+  expect(op.calls()).toHaveLength(before);
+  expect(grants).toEqual([value]);
+  expect(await again.view()).toMatchObject({ result: null, reuse: "1Password" });
+  await again.answer({ destination: "reuse" });
   expect(grants).toEqual([value, changed]);
   // Locked: nothing is handed over, and the same card works once it is unlocked. Another app sends reuse-local.
   op.mode("locked");
   const locked = await ask();
-  await continueSaved(locked.context);
-  expect(await locked.view()).toMatchObject({ result: null, reuse: "1Password" });
   expect(await locked.answer({ destination: "reuse" })).toMatchObject({ ok: false, error: expect.stringContaining("locked") });
   op.mode("ready");
   await locked.answer({ destination: "reuse-local" });
@@ -262,21 +281,26 @@ test("a chosen item is used once, kept as a reference without its name or value,
     expect(await (await ask()).answer(keep)).toMatchObject({ ok: false, error: expect.stringContaining("can’t be used here") });
   }
   op.give(changed);
+  // A service account asks nobody, so this chat goes on by itself as it does for other saved copies. If the account
+  // goes away in between, nobody is asked either.
+  await saveServiceAccountToken(stateOf(), "ops_" + "a".repeat(120));
+  await continueSaved((await ask()).context);
+  expect(grants).toEqual([value, changed, changed, changed]);
   // The saved copy failed: a request to replace it never reads the same reference again by itself.
   const replace = await ask("Payments key", true);
   expect(replace.card).toMatchObject({ reuse: null, replaceAt: "1Password" });
   await continueSaved(replace.context);
   expect((await replace.answer({ destination: "reuse" })).ok).toBe(false);
-  expect(grants).toHaveLength(3);
+  expect(grants).toHaveLength(4);
   // Another chat asks the person first. Someone else's reference isn't offered at all.
   const elsewhere = await chat("e".repeat(32))();
   await continueSaved(elsewhere.context);
-  expect(grants).toHaveLength(3);
+  expect(grants).toHaveLength(4);
   expect(elsewhere.card.reuse).toBe("1Password");
   store.recordAction({ at: clock().toISOString(), actor: "someone-else", repo, taskId: null, runId: null, action: "Secret saved", outcome: "1Password", source: "access", detail: name });
   expect((await elsewhere.view()).reuse).toBeNull();
   expect((await elsewhere.answer({ destination: "reuse" })).ok).toBe(false);
-  expect(grants).toHaveLength(3);
+  expect(grants).toHaveLength(4);
 }));
 
 test.each(["run", "local", "env"])("a chosen item can still go to %s, once, and only there", destination => world(async ({ repo, chat, grants, kept }) => {
