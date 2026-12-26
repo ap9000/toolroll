@@ -346,6 +346,20 @@ describe("declarative panels file security, secret scrubbing, and tone normaliza
   });
 });
 
+test("saving or removing one panel never erases a section that couldn't be read", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "toolroll-panels-kept-")));
+  try {
+    const file = join(dir, "panels.toml");
+    const panel: PanelDefinition = { id: "builds", title: "Builds", kind: "json-file", source: join(dir, "builds.json"), refreshSeconds: 60 };
+    expect(upsertPanelDefinition(panel, { file })).toMatchObject({ ok: true });
+    const written = readFileSync(file, "utf8") + "\n[[panel]]\nid = \"mine\"\ntitel = \"A typo\"\n";
+    writeFileSync(file, written);
+    expect(upsertPanelDefinition({ ...panel, title: "New" }, { file })).toMatchObject({ ok: false });
+    expect(removePanelDefinition("builds", { file })).toMatchObject({ ok: false });
+    expect(readFileSync(file, "utf8")).toBe(written);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 describe("toolroll card CLI declarative panels", () => {
   let root: string;
   let prevPanelsFile: string | undefined;

@@ -54,6 +54,7 @@ export function saveSsoSettings(dir: string, form: { issuer: string; clientId: s
   if (!isAddress(issuer)) return { ok: false, said: "The issuer is the provider's https address, like https://acme.okta.com/oauth2/default." };
   const clientId = form.clientId.trim();
   if (clientId === "" || clientId.length > 200) return { ok: false, said: "Enter the client ID the provider gave this app." };
+  if (form.clientSecret.trim() === "" && previous?.clientSecret && previous.issuer !== issuer) return { ok: false, said: "Enter the client secret again: the issuer changed." };
   const secret = form.clientSecret.trim() === "" ? previous?.clientSecret ?? null : form.clientSecret.trim();
   const rules: GroupRule[] = [];
   for (const row of form.rules) {

@@ -566,13 +566,22 @@ async function runHandoff(
       return 0;
     }
 
+    // The reset below cleans untracked files, and a patch can't hold them.
+    const loose = (await gitRaw(worktreeRoot, ["ls-files", "--others", "--exclude-standard", "-z"])).split("\0").filter(Boolean);
+    if (loose.length > 0) {
+      write(`Nothing was changed: ${loose.length === 1 ? "a new file isn't" : `${loose.length} new files aren't`} tracked by Git and would be deleted (${loose.slice(0, 3).join(", ")}${loose.length > 3 ? ", …" : ""}).`);
+      write("Run `git add -A` to keep them in your changes, or move them away, then rebase again.");
+      return 1;
+    }
+
     // Always persist a safety backup of the developer's local patch before resetting the worktree.
     const backupPath = join(gdir, "rebase-backup.patch");
     if (hasLocalChanges) writeFileSync(backupPath, localPatch, { mode: 0o600 });
 
     const synced = await syncWorktreeToCentralBase(worktreeRoot, info);
     if (!synced.ok) {
-      write(`Rebase paused (your worktree was not modified; backup saved at ${backupPath}): ${synced.error}`);
+      write(`Rebase stopped: ${synced.error}`);
+      if (hasLocalChanges) write(`Your worktree may have been reset. Your changes are saved at: ${backupPath}`);
       return 1;
     }
 

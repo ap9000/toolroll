@@ -8145,13 +8145,17 @@ public final class WorkbenchStore {
 
     public func declineAgentRequest(_ request: AgentRequest, note: String? = nil) {
         guard let dbPath = resolvedLocalDatabasePath else { return }
-        AgentRequestStore.resolve(
+        let saved = AgentRequestStore.resolve(
             databasePath: dbPath,
             id: request.id,
             status: .declined,
             note: note ?? "Declined in Toolroll.app"
         )
         refreshAgentRequests(notifyNew: false)
+        guard saved != nil else {
+            notice = WorkbenchNotice(kind: .refusal, message: "The request couldn't be declined. Try again.")
+            return
+        }
         notice = WorkbenchNotice(kind: .info, message: "Declined request from \(request.requester).")
     }
 

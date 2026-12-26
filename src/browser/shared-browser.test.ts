@@ -180,6 +180,15 @@ describe("SharedBrowserPanel Web UI", () => {
 
     const clickReq = requests.find(r => r.url === "/api/browser/takeover" && r.body?.["kind"] === "click");
     expect(clickReq?.body).toMatchObject({ session: "br-work", kind: "click", x: 0.5, y: 0.25 });
+    // A picture half as tall as the panel sits in its middle: the same point is that picture's top edge.
+    const picture = host.querySelector<HTMLImageElement>("[data-shared-browser-frame]")!;
+    const panel = viewport.getBoundingClientRect();
+    Object.defineProperties(picture, { naturalWidth: { value: panel.width * 2, configurable: true }, naturalHeight: { value: panel.height, configurable: true } });
+    requests.length = 0;
+    await act(async () => {
+      viewport.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 300, clientY: 250 }));
+    });
+    expect(requests.find(r => r.body?.["kind"] === "click")?.body).toMatchObject({ x: 0.5, y: 0 });
 
     // Open 1Password fill popover (lists domain-matched titles only, zero secrets)
     const opTrigger = host.querySelector<HTMLButtonElement>("[data-shared-browser-1p-trigger]")!;

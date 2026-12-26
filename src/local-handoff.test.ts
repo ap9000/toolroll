@@ -221,6 +221,14 @@ test("toolroll handoff rebase cleanly rebases onto a teammate's promoted central
 
   // Bob edits b.txt (non-overlapping) and runs one-command `handoff rebase --push`.
   writeFileSync(join(bWt, "b.txt"), "b2\n");
+  // A new file Git doesn't track would be cleaned away and no patch holds it: nothing moves until Bob keeps it.
+  writeFileSync(join(bWt, "notes.md"), "mine\n");
+  const kept: string[] = [];
+  expect(await maybeRunHandoffCommand(["handoff", "rebase"], l => kept.push(l), { profileFile: bobProfile, cwd: bWt })).toBe(1);
+  expect(kept.join("\n")).toContain("notes.md");
+  expect(readFileSync(join(bWt, "notes.md"), "utf8")).toBe("mine\n");
+  expect(readFileSync(join(bWt, "a.txt"), "utf8")).toBe("a1\n");
+  rmSync(join(bWt, "notes.md"));
   const bRebase: string[] = [];
   expect(await maybeRunHandoffCommand(
     ["handoff", "rebase", "--push", "--note", "bob b2 rebased"],
