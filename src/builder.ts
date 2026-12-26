@@ -553,7 +553,8 @@ function closingQuote(text: string, from: number, quote: string, escape: number)
   for (let at = from; at < text.length && text[at] !== "\n"; at++) {
     const start = at;
     while (text[at] === "\\") at++;
-    if (text[at] === quote && at - start === escape) return at;
+    // Pairs of backslashes before a plain quote are themselves escaped, so it still closes.
+    if (text[at] === quote && (escape === 0 ? (at - start) % 2 === 0 : at - start === escape)) return at;
     if (text[at] === "\n") return -1;
   }
   return -1;
@@ -563,14 +564,15 @@ function closingQuote(text: string, from: number, quote: string, escape: number)
  * a bare NAME='abc' it could be part of the value, so a space has to follow it. */
 function endsValue(text: string, quote: number, fields: boolean): boolean {
   let after = quote + 1;
-  while (text[after] === "\\") after++;
   if (fields && /[,;&}\])]/.test(text[after] ?? "")) return true;
   while (/[,;&}\])]/.test(text[after] ?? "")) after++;
   return after >= text.length || /\s/.test(text[after]!);
 }
 
 /** Where a value ends. When its quotes don't say, the rest of the line goes with it. */
-function valueEnd(text: string, name: number, ownQuote: boolean, from: number): number {
+function valueEnd(text: string, name: number, ownQuote: boolean, fields: boolean, from: number): number {
+  // A list or an object under a credential's name holds more of them.
+  if (text[from] === "{" || (text[from] === "[" && !text.startsWith("[redacted]", from))) return lineEnd(text, from);
   // The name stands just inside a quote that was still open: "Authorization: Bearer x". The value ends where that does.
   let before = name - 1;
   const around = text[before];
@@ -585,7 +587,7 @@ function valueEnd(text: string, name: number, ownQuote: boolean, from: number): 
   const opened = text[at];
   if (opened === '"' || opened === "'") {
     const end = closingQuote(text, at + 1, opened, at - from);
-    return end >= 0 && endsValue(text, end, ownQuote) ? end + 1 : lineEnd(text, from);
+    return end >= 0 && endsValue(text, end, fields) ? end + 1 : lineEnd(text, from);
   }
   while (at < text.length && !/[\s"']/.test(text[at]!)) at++;
   // A quote further on could close something around the value or open more of it.
@@ -602,15 +604,16 @@ function blankCredentials(text: string): string {
     out += text.slice(at, value);
     at = value;
     // A scheme goes with its credential, and a value can start with another name, or look like one: what follows goes too.
-    let ownQuote = one[2] !== undefined;
+    let fields = one[2] !== undefined, digest = false;
     for (let more = true; more;) {
       more = false;
       SCHEME.lastIndex = NAMED_HERE.lastIndex = at;
-      if (SCHEME.test(text)) { at = SCHEME.lastIndex; more = true; continue; }
+      if (SCHEME.test(text)) { digest ||= /^digest/i.test(text.slice(at, at + 6)); at = SCHEME.lastIndex; more = true; continue; }
       const next = NAMED_HERE.exec(text);
-      if (next !== null) { at = NAMED_HERE.lastIndex; ownQuote = next[2] !== undefined; more = true; }
+      if (next !== null) { at = NAMED_HERE.lastIndex; fields = next[2] !== undefined; more = true; }
     }
-    at = valueEnd(text, one.index, ownQuote, at);
+    // A digest sign-in is a list of fields to the end of its line.
+    at = digest ? lineEnd(text, at) : valueEnd(text, one.index, one[2] !== undefined, fields, at);
     if (at > value) out += "[redacted]";
     NAMED.lastIndex = at;
   }
