@@ -18,6 +18,7 @@
  * real mail server (the email inbox check is skipped without it); python3
  * for the Python script. Spends a few subscription turns and real builds.
  */
+import { onePasswordJourney } from "./onepassword-journey.mjs";
 import { secretAgent, secretJourney } from "./secret-card-journey.mjs";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -6520,7 +6521,7 @@ function readPrompt() {
 const prompt = readPrompt();
 say({ type: "system", subtype: "init", session_id: session, cwd: process.cwd(), model: "claude-sonnet-5-5", tools: [], mcp_servers: [], permissionMode: "default" });
 
-if (prompt.includes("Check the payment connection") || process.env.PAYMENTS_KEY) {
+if (/Check the (payment connection|backup provider)/.test(prompt) || process.env.PAYMENTS_KEY || process.env.BACKUP_KEY) {
   (${secretAgent.toString()})(args, fs, say, session, usage, prompt).catch(() => {
     say({ type: "result", is_error: true, result: "The payment check failed.", usage });
   });
@@ -6613,7 +6614,7 @@ await journey("direct-chat", SCRIPTED, "Secret card", [], async () => {
       if (await use.count()) await Promise.all([on.waitForNavigation(), use.click()]);
       await Promise.all([on.waitForNavigation(), on.locator('form[action="/welcome/sample"] button').click()]);
       await waitForSampleProject(on);
-    });
+    }, chat => onePasswordJourney(w, install, chat));
   } finally { await install.stop(); }
 });
 

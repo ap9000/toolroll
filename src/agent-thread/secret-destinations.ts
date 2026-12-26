@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { parseEnv } from "node:util";
 import { githubRepoOf, importEnv, pinnedGh } from "../github-import.js";
 import type { Store } from "../store.js";
-import { asyncBackend, pathIn, readOwnFile, readSealedAsync, seal, secretBackend, secretFolder, serviceOf, unseal, withSecretLockAsync, writeOwnFile, writeSealedAsync } from "../tool-secret-store.js";
+import { asyncBackend, destroyOwnFile, pathIn, readOwnFile, readSealedAsync, removeValueAsync, seal, secretBackend, secretFolder, serviceOf, unseal, withSecretLockAsync, writeOwnFile, writeSealedAsync } from "../tool-secret-store.js";
 import { runHardenedMainGitAsync } from "./git-workspace.js";
 import { permittedSecret } from "./secret-request.js";
 
@@ -16,39 +16,65 @@ export function checkValue(value: string) {
   }
 }
 
-function projectItem(root: string, repo: string, name: string) {
-  if (!permittedSecret(name) || realpathSync(repo) !== repo) throw new Error();
+function keptItem(root: string, account: string) {
   const folder = secretFolder(root);
-  const account = "chat." + createHash("sha256").update(repo).digest("hex") + "." + name;
   return { folder, item: { service: serviceOf(folder), account }, path: pathIn(folder.dir, [account]) };
+}
+function projectItem(root: string, repo: string, name: string, kind = "chat") {
+  if (!permittedSecret(name) || realpathSync(repo) !== repo) throw new Error();
+  return keptItem(root, kind + "." + createHash("sha256").update(repo).digest("hex") + "." + name);
 }
 
 // A read-only hint for the card. The answer reads again under the item lock.
-export async function hasProjectSecret(root: string, repo: string, name: string) {
-  const { item, path } = projectItem(root, repo, name);
+export const hasProjectSecret = async (root: string, repo: string, name: string) => isKept(projectItem(root, repo, name));
+async function isKept({ item, path }: ReturnType<typeof keptItem>) {
   const backend = secretBackend();
   // Never decrypt a value to render a page or wait on a slow keychain prompt.
   return (backend ? await asyncBackend(backend, AbortSignal.timeout(500)).get(item) : readOwnFile(path)) !== null;
 }
 
-export async function projectSecret(root: string, repo: string, name: string, check: () => void, supply?: string, replace = false) {
-  const { folder, item, path } = projectItem(root, repo, name);
-  const { account } = item;
-  return withSecretLockAsync(folder, account, async () => {
+async function keep({ folder, item, path }: ReturnType<typeof keptItem>, check: () => void, supply?: string, replace?: boolean) {
+  return withSecretLockAsync(folder, item.account, async () => {
     const backend = secretBackend();
     const sealed = backend ? null : readOwnFile(path);
     const previous = backend ? await readSealedAsync(asyncBackend(backend), folder, item) : sealed === null ? null : unseal(sealed, item, folder);
     if (supply === undefined) return previous;
     checkValue(supply);
-    if ((previous !== null) !== replace) throw new DestinationIssue("The saved secret changed. Refresh the chat before saving.");
+    if (replace !== undefined && (previous !== null) !== replace) throw new DestinationIssue("The saved secret changed. Refresh the chat before saving.");
     check();
     if (backend) {
       const sink = asyncBackend(backend);
       // A multi-part item becomes visible only at the final head write.
       const guarded = { ...sink, set: (...args: Parameters<typeof sink.set>) => { check(); return sink.set(...args); } };
-      if (await writeSealedAsync(guarded, folder, item, supply, { create: !replace }) !== "ok") throw new Error();
+      if (await writeSealedAsync(guarded, folder, item, supply, { create: previous === null }) !== "ok") throw new Error();
     } else writeOwnFile(path, seal(supply, item, folder));
     return supply;
+  });
+}
+
+export async function projectSecret(root: string, repo: string, name: string, check: () => void, supply?: string, replace = false) {
+  return keep(projectItem(root, repo, name), check, supply, replace);
+}
+
+/** Where 1Password keeps this project's secret: ids only, never the value or a name. */
+export async function projectReference(root: string, repo: string, name: string, check: () => void, supply?: string) {
+  return keep(projectItem(root, repo, name, "chat-1password"), check, supply);
+}
+
+// A 1Password service account, for a computer nobody is sitting at. Only onepassword.ts reads it, for `op` alone.
+const serviceAccount = "1password.service-account";
+export const hasServiceAccount = async (root: string) => isKept(keptItem(root, serviceAccount));
+export const serviceAccountToken = (root: string) => keep(keptItem(root, serviceAccount), () => {});
+export async function saveServiceAccountToken(root: string, token: string) {
+  if (!/^ops_[A-Za-z0-9+/_=-]{100,3900}$/.test(token)) throw new DestinationIssue("That isn’t a 1Password service account token. It starts with ops_.");
+  await keep(keptItem(root, serviceAccount), () => {}, token);
+}
+export async function forgetServiceAccountToken(root: string) {
+  const { folder, item, path } = keptItem(root, serviceAccount);
+  await withSecretLockAsync(folder, item.account, async () => {
+    const backend = secretBackend();
+    if (backend) await removeValueAsync(asyncBackend(backend), item);
+    else destroyOwnFile(path);
   });
 }
 

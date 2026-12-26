@@ -5,7 +5,8 @@ import { untilHydrated, waitFor } from "./e2e-kit.mjs";
 
 // Embedded in the scripted CLI. It can prove receipt without printing the synthetic credential.
 export async function secretAgent(args, fs, say, session, usage, prompt) {
-  const value = process.env.PAYMENTS_KEY;
+  const name = prompt.includes("backup provider") ? "BACKUP_KEY" : "PAYMENTS_KEY";
+  const value = process.env[name];
   let result = "";
   const rotated = prompt.includes("after rotating the key");
   const replace = rotated && value?.split(".")[0].length === 32;
@@ -19,14 +20,14 @@ export async function secretAgent(args, fs, say, session, usage, prompt) {
     const response = await fetch(server.url, {
       method: "POST", headers: { ...server.headers, "content-type": "application/json" },
       body: JSON.stringify({ id: 1, jsonrpc: "2.0", method: "tools/call",
-        params: { name: "request_secret", arguments: { name: "PAYMENTS_KEY", label: "Payments API key", ...(replace ? { replace: true } : {}), ...(rotated ? { why: "Verify the new checkout connection." } : {}) } } }),
+        params: { name: "request_secret", arguments: { name, label: "Payments API key", ...(replace ? { replace: true } : {}), ...(rotated ? { why: "Verify the new checkout connection." } : {}) } } }),
     });
     if (!(await response.json()).result) throw Error();
   }
   say({ type: "result", subtype: "success", is_error: false, result, session_id: session, usage });
 }
 
-export async function secretJourney(w, install, setup) {
+export async function secretJourney(w, install, setup, next) {
   const folder = w.out.includes("/evidence/") ? w.out : join("evidence", basename(w.out));
   mkdirSync(folder, { recursive: true });
   const context = await w.browser.newContext({ deviceScaleFactor: 1 });
@@ -118,6 +119,7 @@ export async function secretJourney(w, install, setup) {
     await verified();
     await quiet();
     if (await on.locator(".dc-secret input").count()) throw Error("Asked again for a saved value");
+    await next?.({ on, start, verified, quiet });
   } finally {
     await context.close();
   }
