@@ -88,7 +88,7 @@ describe("Claude background work (item 5)", () => {
     const root = tempDir("dc-bg-turn-"), repo = makeGitRepo(root), stateRoot = join(root, "state");
     const store = openStore(join(root, "state", "orders.db"));
     const recordPath = join(root, "observed.json");
-    const fakeClaude = makeFakeClaude(tempDir(), `
+    const fakeClaude = makeFakeClaude(root, `
       import { writeFileSync } from "node:fs";
       let buf = "";
       let stdinEndedBeforeSecond = false;
@@ -154,7 +154,7 @@ describe("Claude background work (item 5)", () => {
     const root = tempDir("dc-bg-grace-"), repo = makeGitRepo(root), stateRoot = join(root, "state");
     const store = openStore(join(root, "state", "orders.db"));
     const endedPath = join(root, "ended.json");
-    const fakeClaude = makeFakeClaude(tempDir(), `
+    const fakeClaude = makeFakeClaude(root, `
       import { writeFileSync } from "node:fs";
       let seen = false;
       let emptiedAt = 0;
@@ -193,7 +193,7 @@ describe("Claude background work (item 5)", () => {
   test("chat-turn.ts never holds a Claude turn past idleMaxMs without output", async () => {
     const root = tempDir("dc-bg-idle-"), repo = makeGitRepo(root), stateRoot = join(root, "state");
     const store = openStore(join(root, "state", "orders.db"));
-    const fakeClaude = makeFakeClaude(tempDir(), `
+    const fakeClaude = makeFakeClaude(root, `
       let seen = false;
       process.stdin.setEncoding("utf8");
       process.stdin.on("data", () => {

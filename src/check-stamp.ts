@@ -80,6 +80,9 @@ export function readStamps(texts: readonly unknown[]): StampReading {
 /** Why relying on `reading` for a check that had to stay within `sealed` isn't possible, or null when it can be. */
 export function stampRefusal(reading: StampReading, sealed: CheckAccess): string | null {
   if (reading.state === "unknown") return reading.why === "old" ? "its check's record is from an older Toolroll, so how it ran can't be shown" : "how its check ran wasn't recorded";
+  // A guarded check reaches the computer at any level, which the approval said (release-authority.ts carryCovers). One
+  // that ran without the guard is judged by the level alone.
+  if (process.platform !== "win32" && reading.stamp.policyDigest !== null) return null;
   return widerThan(reading.stamp.level, sealed) ? `its check ran ${reading.stamp.level}, wider than the ${sealed} it was approved for` : null;
 }
 

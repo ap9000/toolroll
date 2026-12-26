@@ -536,6 +536,7 @@ test("a project that is itself a linked worktree starts, and its pointer to Git 
       for (const path of ${JSON.stringify(pointers)}) {
         denied("commondir", () => fs.writeFileSync(path, "/tmp/evil"));
         denied("remove commondir", () => fs.unlinkSync(path));
+        denied("link commondir", () => { fs.linkSync(path, ${q(join(parent, "second-name"))}); fs.writeFileSync(${q(join(parent, "second-name"))}, "/tmp/evil"); });
         for (const name of process.platform === "darwin" ? ["config.worktree", "CONFIG.WORKTREE"] : ["config.worktree"]) denied(name, () => fs.writeFileSync(require("node:path").join(require("node:path").dirname(path), name), "code"));
         denied("replace the folder", () => fs.renameSync(require("node:path").dirname(path), require("node:path").dirname(path) + ".old"));
       }
@@ -550,6 +551,17 @@ test("a project that is itself a linked worktree starts, and its pointer to Git 
     if (process.platform === "darwin") git("-C", ${q(main)}, "worktree", "add", "-q", ${q(join(parent, "added"))}, "-b", "added");
     console.log("ok");
   `)).toBe("ok");
+  // An earlier launch pointed the checkout at another worktree's part: it gets no say there.
+  if (process.platform === "linux") {
+    const mine = readFileSync(join(other, ".git"), "utf8");
+    write(join(other, ".git"), `gitdir: ${join(main, ".git/worktrees/linked")}\n`);
+    expect(execute({ ...paths, primary: main, checkout: other, git: join(main, ".git") }, prelude + `
+      denied("another's HEAD", () => fs.writeFileSync(${q(join(main, ".git/worktrees/linked/HEAD"))}, "code"));
+      denied("another's settings", () => fs.writeFileSync(${q(join(main, ".git/worktrees/linked/config.worktree"))}, "code"));
+      console.log("ok");
+    `)).toBe("ok");
+    write(join(other, ".git"), mine);
+  }
   write(join(linked, ".git"), "gitdir: /nowhere\n");
   expect(() => guardCommand("/usr/bin/true", [], { ...paths, primary: linked })).toThrow(GUARD_REFUSAL);
 });
@@ -601,6 +613,19 @@ test("a toolroll command in a folder above Toolroll's own data is no way in", ()
     denied("login", () => fs.readFileSync(${q(login)}));
     denied("database", () => fs.readFileSync(${q(join(state, "orders.db"))}));
     denied("plant", () => fs.writeFileSync(${q(join(state, "up-login.txt"))}, "code"));
+    console.log("ok");
+  `)).toBe("ok");
+});
+
+test("a project that is a submodule starts, and its Git settings can't be changed", () => {
+  const { paths, parent } = fixture();
+  const inner = repository(join(parent, "inner")), outer = repository(join(parent, "outer"));
+  expect(spawnSync("git", ["-C", outer, "-c", "protocol.file.allow=always", "submodule", "add", "-q", inner, "sub"]).status).toBe(0);
+  const data = join(outer, ".git/modules/sub");
+  expect(execute({ ...paths, primary: join(outer, "sub") }, prelude + `
+    denied("pointer", () => fs.writeFileSync(${q(join(outer, "sub/.git"))}, "gitdir: /tmp/x"));
+    denied("config", () => fs.appendFileSync(${q(join(data, "config"))}, "code"));
+    denied("hook", () => fs.writeFileSync(${q(join(data, "hooks/pre-commit"))}, "code"));
     console.log("ok");
   `)).toBe("ok");
 });

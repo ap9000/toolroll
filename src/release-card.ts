@@ -98,7 +98,7 @@ export const RELEASE_TERM_LABELS: Readonly<Record<string, string>> = {
   "policy.version": "Carry policy version", "policy.rules": "Carry rules", "policy.carry": "Carry later commits",
   "policy.protectProject": "Protected: the whole project", "policy.protectedPaths": "Protected paths",
   "policy.limits.lines": "Carry limit: lines", "policy.limits.files": "Carry limit: files", "policy.limits.churn": "Carry limit: churn",
-  "policy.unsandboxedCarry": "Carry when checks aren't sandboxed",
+  "policy.unsandboxedCarry": "Carry when checks aren't sandboxed", "policy.reach": "Release check reaches",
   "grant.id": "Release check grant", "grant.digest": "Release check grant digest", access: "Release check access", expiresAt: "Expires",
 };
 
@@ -202,6 +202,7 @@ export function approvalTermsOf(store: Store, scope: Scope, words: CardWords): T
       : path === "policy.protectedPaths" && terms.policy.protectProject ? `the whole project (listed: ${said(terms.policy.protectedPaths)})`
       // Absent (sealed before the setting existed) is off, said apart from a signed "no".
       : path === "policy.unsandboxedCarry" && terms.policy.unsandboxedCarry === undefined ? "no (not set when sealed)"
+      : path === "policy.reach" ? terms.policy.reach === "computer" ? "this computer and the network, never Toolroll's own data" : "only what the access below allows"
       : path === "repo" ? where(terms.repo) : said(valueAt(terms, path));
     lines.push({ key: `release.${path}`, label, value });
   }

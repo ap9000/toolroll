@@ -91,18 +91,23 @@ function checked(path: string, kind: "directory" | "file" | "input" | "reserved"
   return path;
 }
 
-/** A linked worktree's own part of its project's Git data, from its pointer. */
-function worktreeEntry(pointer: string): string {
+/** Where a `.git` file leads: a linked worktree's own part of the project's Git data, or a submodule's whole folder. */
+function pointedAt(pointer: string): string {
   const to = /^gitdir: (.+?)\n?$/.exec(readFileSync(pointer, "utf8"))?.[1];
-  const entry = to === undefined ? fail() : realpathSync.native(resolve(dirname(pointer), to));
-  return basename(dirname(entry)) === "worktrees" ? entry : fail();
+  return to === undefined ? fail() : checked(realpathSync.native(resolve(dirname(pointer), to)), "directory");
 }
-/** The part a checkout uses, or null: a repository of its own, or a pointer that leads nowhere. */
+const linked = (entry: string) => basename(dirname(entry)) === "worktrees" && exists(join(entry, "commondir"));
+const sharedGit = (pointer: string) => { const entry = pointedAt(pointer); return linked(entry) ? dirname(dirname(entry)) : entry; };
+/** The part a linked checkout may change: its own. An earlier launch could have pointed it at another's, which still names
+ * the checkout it belongs to. */
 function ownEntry(dir: string): string | null {
   const pointer = join(dir, ".git");
-  try { return lstatSync(pointer).isFile() ? checked(worktreeEntry(pointer), "directory") : null; } catch { return null; }
+  try {
+    if (!lstatSync(pointer).isFile()) return null;
+    const entry = pointedAt(pointer);
+    return linked(entry) && realpathSync.native(resolve(entry, readFileSync(join(entry, "gitdir"), "utf8").trim())) === realpathSync.native(pointer) ? entry : null;
+  } catch { return null; }
 }
-const sharedGit = (pointer: string) => dirname(dirname(worktreeEntry(pointer)));
 
 /** Where the project's Git data keeps each linked worktree's own part. */
 function worktreeFolders(paths: GuardPaths): string[] {
@@ -123,7 +128,7 @@ function persistence(home: string, config: string, paths: GuardPaths): string[] 
   if (targets.some(path => !isAbsolute(path) || path !== resolve(path) || /[\x00-\x1f\x7f]/.test(path))) fail();
   // Another name for the same file would be a way around its rule. No launch can make one.
   if (targets.some(path => { const stat = lstatSync(path, { throwIfNoEntry: false }); return stat?.isFile() && stat.nlink !== 1; })) fail();
-  return distinct([...targets, ...git.flatMap(dir => ["config", "config.worktree", "hooks", "modules", "info/attributes", "objects/info/alternates"].map(name => checked(join(dir, name), "fixed")))]);
+  return distinct([...targets, ...git.flatMap(dir => ["config", "config.worktree", "commondir", "hooks", "modules", "info/attributes", "objects/info/alternates"].map(name => checked(join(dir, name), "fixed")))]);
 }
 
 const exists = (path: string) => !!lstatSync(path, { throwIfNoEntry: false });
@@ -249,8 +254,7 @@ function locations(paths: GuardPaths) {
     // Never the folder this launch works in: that one stays writable, and only the command's own file is held.
     .filter(p => process.platform === "darwin" || ![...work, ...own, ...runRoots, home].some(q => within(q, p)))]);
   return { program, pkg, hidden, exceptions, work, fixed, worktrees: worktreeFolders(paths),
-    // The parts this launch may change: its checkout's and its project's own. A clone's .git names a folder of its own.
-    entries: distinct([paths.checkout, paths.primary].map(dir => dir ? ownEntry(dir) : null).filter((p): p is string => !!p)), own, runRoots, metadata, freshRun, keychain: paths.keychain === true, immutable: distinct([...immutable, ...inputs]) };
+    entry: paths.checkout && paths.readOnly == null ? ownEntry(paths.checkout) : null, own, runRoots, metadata, freshRun, keychain: paths.keychain === true, immutable: distinct([...immutable, ...inputs]) };
 }
 
 type Locations = Omit<ReturnType<typeof locations>, "program" | "pkg">;
@@ -302,14 +306,14 @@ function seatbelt({ hidden, exceptions, immutable, work, fixed, worktrees, own, 
   // An agent may add a worktree. It can't change or replace one, whose `commondir` says which settings and hooks Git runs.
   for (const root of worktrees) {
     const each = "^" + plain(root) + "/[^/]+";
-    rules.push('(deny file-write-data file-write-unlink (regex #"' + each + '/commondir$"))', '(deny file-write* (regex #"' + each + '/config[.]worktree$"))');
+    rules.push('(deny file-write-data file-write-unlink file-link (regex #"' + each + '/commondir$"))', '(deny file-write* (regex #"' + each + '/config[.]worktree$"))');
     rules.push('(deny file-write-unlink (regex #"' + each + '$"))', '(deny file-write-unlink file-write-create (literal ' + JSON.stringify(root) + '))');
   }
   if (!keychain) rules.push(SEATBELT_NO_KEYCHAIN);
   return rules.join("\n");
 }
 
-function mounts({ hidden, exceptions, immutable, fixed, worktrees, entries, runRoots, own, work, freshRun }: Locations): string[] {
+function mounts({ hidden, exceptions, immutable, fixed, worktrees, entry, runRoots, own, work, freshRun }: Locations): string[] {
   const args: string[] = [];
   const roots = hidden.filter(p => !hidden.some(q => q !== p && within(p, q)));
   // A mount needs something real under it. A link's target is held, and a startup file that isn't there yet can't be:
@@ -369,25 +373,21 @@ function mounts({ hidden, exceptions, immutable, fixed, worktrees, entries, runR
     args.push("--remount-ro", root);
   }
   const masked = (path: string) => roots.some(root => within(path, root)) && !exceptions.some(p => within(path, p));
+  // Every worktree's part of the project's Git data but the launch's own is read-only, in two mounts however many there are.
+  // One for each took fifteen seconds at 1,000. Before what is held, which stays shut inside the launch's own part too.
+  for (const root of worktrees) {
+    if (masked(root) || immutable.some(p => within(root, p))) continue;
+    if (above(root)) fail();
+    args.push("--ro-bind", root, root);
+    if (entry === null || dirname(entry) !== root) continue;
+    args.push("--bind", entry, entry);
+    for (const name of ["commondir", "config.worktree"]) if (exists(join(entry, name))) args.push("--ro-bind", join(entry, name), join(entry, name));
+  }
   for (const p of held) {
     if (masked(p) || immutable.some(root => within(p, root))) continue;
     if (above(p)) continue;
     if (exists(p)) args.push("--ro-bind", p, p);
     else args.push("--tmpfs", p, "--remount-ro", p);
-  }
-  // Every worktree's part of the project's Git data but the launch's own is read-only, in two mounts however many there are.
-  // One for each took fifteen seconds at 1,000.
-  for (const root of worktrees) {
-    if (masked(root) || immutable.some(p => within(root, p))) continue;
-    args.push("--ro-bind", root, root);
-    for (const p of entries.filter(entry => dirname(entry) === root)) {
-      args.push("--bind", p, p, "--ro-bind", join(p, "commondir"), join(p, "commondir"));
-      const settings = join(p, "config.worktree");
-      if (exists(settings)) args.push("--ro-bind", settings, settings);
-      // An empty one says nothing, so the stand-in this leaves in the person's own project does no harm. In a checkout it
-      // would: one with settings of its own is never used again (warm-slot.ts), and Git runs there without trusting them.
-      else if (!work.some(dir => ownEntry(dir) === p)) args.push("--ro-bind", "/dev/null", settings);
-    }
   }
   return args;
 }
@@ -465,7 +465,7 @@ export function guardAvailable(): boolean {
     const check = ["/bin/sh", "-c", "/bin/cat /dev/null && ! /bin/cat /etc/hosts"];
     const target = realpathSync.native("/etc/hosts");
     const args = binary === sandbox
-      ? ["-p", "(version 1)(allow default)" + seatbelt({ hidden: [target], exceptions: [], immutable: [], work: [], fixed: [], worktrees: [], entries: [], own: [], runRoots: [], metadata: [], freshRun: false, keychain: false }), ...check]
+      ? ["-p", "(version 1)(allow default)" + seatbelt({ hidden: [target], exceptions: [], immutable: [], work: [], fixed: [], worktrees: [], entry: null, own: [], runRoots: [], metadata: [], freshRun: false, keychain: false }), ...check]
       : [...namespace, "--tmpfs", "/etc", "--", ...check];
     return ready = spawnSync(binary, args, { env: {}, stdio: "ignore", timeout: 750 }).status === 0;
   } catch { return false; }

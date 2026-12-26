@@ -48,7 +48,7 @@ describe("the thread fence's terms", () => {
     const perms = await permsFn({ repo: world.project, worktree: wt }); expect("config" in perms).toBe(true);
     if ("config" in perms) {
       if (process.platform !== "win32") expect(perms.guard?.git).toBe(join(world.project, ".git"));
-      if (process.platform === "darwin") {
+      if (process.platform !== "win32") {
         expect(perms.config["sandbox_mode"]).toBe("danger-full-access");
         expect(perms.guard?.databaseFile).toBe(world.databaseFile);
         return;

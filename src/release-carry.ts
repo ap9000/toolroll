@@ -35,7 +35,8 @@ import { CARRY_RULES_VERSION, readReleasePolicy, releasePolicyDigest, type Relea
 import { run, type ExecResult } from "./exec.js";
 import { withoutLeadTokenEnv } from "./names.js";
 import { liveReleaseOf } from "./scope.js";
-import { UNSANDBOXED_CARRY_ACTION, approvedReach, carriesUnsandboxed, checksReachWide } from "./release-authority.js";
+import { checkAccessOf } from "./check-access.js";
+import { UNSANDBOXED_CARRY_ACTION, carriesUnsandboxed, carryCovers, checksReachWide } from "./release-authority.js";
 import {
   carryReleaseApproval, releaseAuthority, releaseCarryTo, sealAnchorArtifact, taskCheckStamp,
   type ReleaseAuthority, type ReleaseCarry, type Store,
@@ -100,7 +101,7 @@ export function effectivePolicy(store: Store, repo: string, options: { noCarry?:
   return {
     version: 1, rules: CARRY_RULES_VERSION, carry: options.noCarry !== true && !asksEveryReleaseCommit(store, repo),
     protectProject: rules.protectProject, protectedPaths: [...new Set(rules.protectedPaths)].sort(), limits: { ...CARRY_LIMITS },
-    unsandboxedCarry: carriesUnsandboxed(store, repo),
+    unsandboxedCarry: carriesUnsandboxed(store, repo), ...(process.platform === "win32" ? {} : { reach: "computer" as const }),
   };
 }
 
@@ -113,7 +114,7 @@ export function stricterOf(a: ReleasePolicy | null, b: ReleasePolicy | null): Re
     protectedPaths: [...new Set([...a.protectedPaths, ...b.protectedPaths])].sort(),
     limits: { lines: Math.min(a.limits.lines, b.limits.lines), files: Math.min(a.limits.files, b.limits.files), churn: Math.min(a.limits.churn, b.limits.churn) },
     // Carrying when checks aren't sandboxed only while both allow it: turning it on later never widens an approval.
-    unsandboxedCarry: a.unsandboxedCarry === true && b.unsandboxedCarry === true,
+    unsandboxedCarry: a.unsandboxedCarry === true && b.unsandboxedCarry === true, ...(a.reach === "computer" && b.reach === "computer" ? { reach: "computer" as const } : {}),
   };
 }
 
@@ -241,12 +242,12 @@ export function preflightCarry(store: Store, input: { authority: number; to: str
   if (policy === null) return refuse("authority", "This Toolroll doesn't know the release's carry rules; update Toolroll first.");
   if (!policy.carry) return refuse("rules", "This project asks for every release commit.");
   // Checks outside the sandbox (at the approval or now): only when the sealed setting and the current one both allow it.
-  if ((checksReachWide(a.accessDigest) || checksReachWide(store.projectCheckAccess(a.repo))) && policy.unsandboxedCarry !== true) {
+  if (!carryCovers(a.accessDigest, policy) || !carryCovers(store.projectCheckAccess(a.repo), policy)) {
     return refuse("rules", "This project's checks run outside the sandbox, and carrying release approvals then wasn't on when this release was approved, or is off now.");
   }
   // A carry leans on the check the release already had: it must be shown to have stayed within what was approved (H2).
   const ran = taskCheckStamp(store, a.repo, a.tipTask);
-  const unshown = ran === null ? null : stampRefusal(ran.reading, approvedReach(a.accessDigest));
+  const unshown = ran === null ? null : stampRefusal(ran.reading, checkAccessOf(a.accessDigest));
   if (unshown !== null) return refuse("rules", `This release's approval can't carry: ${unshown}.`);
   if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(input.to)) return refuse("ancestry", `${input.to} isn't a full commit id.`);
   if (input.to === a.tipSha) return refuse("ancestry", `${input.to.slice(0, 7)} is already the release's commit.`);

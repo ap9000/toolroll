@@ -3,7 +3,6 @@
  * approved, its carried commits and its deploy and merge operations. Kept apart from store.ts so the one live-release
  * reader (scope.ts liveReleaseOf) can read it without a module cycle; every write is in store.ts.
  */
-import { checkAccessOf, type CheckAccess } from "./check-access.js";
 import { readReleasePolicy, type ReleasePolicy, type ReleaseTerms } from "./contracts/release-terms.js";
 import type { Store } from "./store.js";
 
@@ -136,8 +135,10 @@ export function carriesUnsandboxed(store: Store, repo: string): boolean {
 /** Whether a check reaches this computer. The guard keeps only Toolroll's own data from it, so on a Mac or Linux every
  * check does, whatever level was saved. Such an approval carries to later commits only with the setting above on. */
 export const checksReachWide = (access: string, platform: NodeJS.Platform = process.platform): boolean => platform !== "win32" || access !== "sandboxed";
-/** How far a check approved at `access` was said to reach, to judge how one ran (check-stamp.ts). */
-export const approvedReach = (access: string, platform: NodeJS.Platform = process.platform): CheckAccess => platform === "win32" ? checkAccessOf(access) : "unsandboxed";
+/** Whether an approval covers later commits' checks as they run now: a sandbox still in force, or a reach it was told of
+ * and allowed. One given before the guard promised a sandbox that is gone, so its later commits ask again. */
+export const carryCovers = (access: string, policy: ReleasePolicy, platform: NodeJS.Platform = process.platform): boolean =>
+  !checksReachWide(access, platform) || policy.unsandboxedCarry === true && (platform === "win32" || access === "unsandboxed" || policy.reach === "computer");
 /** How far a check reaches, narrowest first. */
 export const CHECK_ACCESS_WIDTH: Readonly<Record<string, number>> = Object.freeze({ sandboxed: 0, "sign-ins": 1, unsandboxed: 2 });
 

@@ -16,7 +16,7 @@ test.each(["off","disable","allow","deny","changed","expired","stop","pause","in
   let now = new Date("2026-12-20T12:00:00Z");
   const controller = new AbortController();
   appendFileSync(file,"");
-  const binary = makeFakeClaude(mkTempDir(dirs),`
+  const binary = makeFakeClaude(repo,`
     import { createInterface } from "node:readline";
     import { appendFileSync } from "node:fs";
     const mode = ${JSON.stringify(scenario)};

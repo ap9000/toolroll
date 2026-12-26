@@ -78,7 +78,7 @@ describe.skipIf(NO_OS_FENCE)("Direct Chat with Codex, inside the fence", () => {
       expect(turn.status, said(turn)).toBe("completed");
       expect(turn.assistantText).toBe("Probed.");
       const probe = JSON.parse(readFileSync(join(mine.thread.clonePath, "probe.json"), "utf8")) as Record<string, unknown>;
-      expect(probe).toEqual({ streams: "ok", ownSandboxOff: process.platform === "darwin", home: join(w.stateRoot, "direct-chat", "homes", mine.thread.id, "codex"), homeSignIn: "yes", homeSession: "yes", personSignIn: "no", otherHome: "no" });
+      expect(probe).toEqual({ streams: "ok", ownSandboxOff: process.platform !== "win32", home: join(w.stateRoot, "direct-chat", "homes", mine.thread.id, "codex"), homeSignIn: "yes", homeSession: "yes", personSignIn: "no", otherHome: "no" });
       // Its session is kept in its own folder, and the next turn resumes it there.
       expect(host.getThreadRecord("alex", mine.thread.id)?.providerSessionId).toBe("thread-of-the-stand-in");
       expect(readFileSync(join(w.stateRoot, "direct-chat", "homes", mine.thread.id, "codex", "sessions", "rollout.jsonl"), "utf8")).toBe("{}\n");

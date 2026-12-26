@@ -22,6 +22,9 @@ const releasePolicySchema = versioned(1, {
   /** "Carry release approvals when checks aren't sandboxed" (a person's project setting, off by default). Absent (a
    * policy sealed before it existed): off. */
   unsandboxedCarry: z.boolean().optional(),
+  /** Sealed by an approval that said the check reaches this computer, whatever level is saved. Absent (Windows, or an
+   * approval from before the guard): the saved level was a sandbox, and no later commit runs wider under it. */
+  reach: z.literal("computer").optional(),
 });
 export type ReleasePolicy = z.infer<typeof releasePolicySchema>;
 
