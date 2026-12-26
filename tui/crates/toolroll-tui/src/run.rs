@@ -705,14 +705,12 @@ impl Loop {
             })),
             Effect::FetchDirectChats => {
                 if remote.is_none() {
-                    // The Direct Chats screen lists them all; New thread asks what the project at hand can run.
                     let project = app
                         .selected_item()
                         .and_then(|item| item.project.clone())
                         .or_else(|| {
                             (!app.project_name.is_empty()).then(|| app.project_name.clone())
-                        })
-                        .filter(|_| app.mode != crate::app::Mode::DirectChat);
+                        });
                     drop(tokio::spawn(async move {
                         let _ = tx.send(Msg::DirectChats(
                             client.direct_chats(project.as_deref()).await,
@@ -720,18 +718,21 @@ impl Loop {
                     }));
                 }
             }
-            Effect::FetchDirectChat(id) => drop(tokio::spawn(async move {
-                let result = client.direct_chat(&id).await;
-                let _ = tx.send(Msg::DirectChat(id, result));
+            Effect::ListDirectChats(gen) => drop(tokio::spawn(async move {
+                let _ = tx.send(Msg::DirectChatList(gen, client.direct_chats(None).await));
             })),
-            Effect::DirectAnswer { chat, answer } => drop(tokio::spawn(async move {
+            Effect::FetchDirectChat(ask) => drop(tokio::spawn(async move {
+                let result = client.direct_chat(&ask.chat).await;
+                let _ = tx.send(Msg::DirectChat(ask, result));
+            })),
+            Effect::DirectAnswer { ask, answer } => drop(tokio::spawn(async move {
                 let done = answer.done();
                 let result = client
-                    .act(&answer.path(&chat), &answer.fields(), &done)
+                    .act(&answer.path(&ask.chat), &answer.fields(), &done)
                     .await;
                 // The value goes with the answer, before anyone hears how it went.
                 drop(answer);
-                let _ = tx.send(Msg::DirectAnswered(chat, result));
+                let _ = tx.send(Msg::DirectAnswered(ask, result));
             })),
             Effect::StartDirectChat {
                 project,

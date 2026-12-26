@@ -705,27 +705,18 @@ impl App {
                 }
                 match result {
                     Ok(list) => {
-                        crate::direct::got_list(
-                            self,
-                            match list.problem.filter(|_| !list.available) {
-                                Some(words) => Err(words),
-                                None => Ok(list.threads),
-                            },
-                        );
                         self.threads.direct_chats_available = list.available;
                         self.threads.direct_models = list.models;
                         self.threads.refresh_agent_picker(self.agents.as_ref());
                     }
                     Err(ApiError::SessionEnded) => return self.failed(ApiError::SessionEnded),
-                    Err(_) => crate::direct::got_list(
-                        self,
-                        Err("Couldn't read your chats. Check your connection.".into()),
-                    ),
+                    Err(_) => {}
                 }
                 vec![]
             }
-            Msg::DirectChat(id, result) => crate::direct::got(self, id, result),
-            Msg::DirectAnswered(id, result) => crate::direct::answered(self, id, result),
+            Msg::DirectChat(ask, result) => crate::direct::got(self, ask, result),
+            Msg::DirectAnswered(ask, result) => crate::direct::answered(self, ask, result),
+            Msg::DirectChatList(gen, result) => crate::direct::got_list(self, gen, result),
             Msg::DirectChatStarted { provider, result } => match result {
                 Ok(toolroll_api::DirectChatStarted::Started { thread_id, .. }) => {
                     let name = toolroll_api::agent_display_name(&provider);

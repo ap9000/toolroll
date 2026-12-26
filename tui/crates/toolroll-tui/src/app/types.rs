@@ -1019,10 +1019,12 @@ pub enum Effect {
     /// List multi-agent Direct Chat sessions (`GET /engine/direct-chats`).
     FetchDirectChats,
     /// Read one Direct Chat (`GET /engine/direct-chats/<id>`).
-    FetchDirectChat(String),
+    FetchDirectChat(ChatAsk),
+    /// Read every Direct Chat for their screen, by generation (`FetchDirectChats` asks what one project can run).
+    ListDirectChats(u64),
     /// Answer a Direct Chat's Turbo step or secret request (direct.rs Answer::path), once.
     DirectAnswer {
-        chat: String,
+        ask: ChatAsk,
         answer: crate::direct::Answer,
     },
     /// Start a new Direct Chat session on any ready agent (`POST /engine/direct-chats`).
@@ -1092,6 +1094,15 @@ pub enum Effect {
 pub struct DiffAsk {
     pub task: String,
     pub run: Option<i64>,
+    pub gen: u64,
+}
+
+/// One request about a Direct Chat, a read or an answer: which chat, and the request's generation (App::direct_gen,
+/// which never starts over while the app runs). Its reply is taken only while it is the one waited for, so a late
+/// one for a chat closed and opened again changes nothing there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatAsk {
+    pub chat: String,
     pub gen: u64,
 }
 
@@ -1205,8 +1216,9 @@ pub enum Msg {
     AgentHandedOff(Result<AgentHandoffOutcome, ApiError>),
     /// Direct chats list (`GET /engine/direct-chats`).
     DirectChats(Result<DirectChatsList, ApiError>),
-    DirectChat(String, Result<toolroll_api::DirectChatDetail, ApiError>),
-    DirectAnswered(String, Result<ActOutcome, ApiError>),
+    DirectChat(ChatAsk, Result<toolroll_api::DirectChatDetail, ApiError>),
+    DirectAnswered(ChatAsk, Result<ActOutcome, ApiError>),
+    DirectChatList(u64, Result<DirectChatsList, ApiError>),
     /// Outcome of starting a multi-agent Direct Chat session (`POST /engine/direct-chats`).
     DirectChatStarted {
         provider: String,

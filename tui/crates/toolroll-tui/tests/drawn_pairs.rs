@@ -7,7 +7,7 @@ use common::{answer, key, pairs, parse};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::collections::BTreeSet;
 use toolroll_fake_engine as fake;
-use toolroll_tui::app::{App, Msg, Tab, Tone};
+use toolroll_tui::app::{App, Effect, Msg, Tab, Tone};
 use toolroll_tui::theme::{self, Depth, Paint, Role, Theme, ThemeName};
 
 const NOW: i64 = 1_794_657_852;
@@ -433,8 +433,11 @@ fn a_direct_chat_draws_in_every_theme() {
             }
             let mut app = on("t-live");
             app.prefs.theme = Theme::build(name, depth, None, &[]).0;
-            toolroll_tui::direct::open(&mut app, id.into());
-            app.update(Msg::DirectChat(id.into(), Ok(parse(chat))));
+            let fx = toolroll_tui::direct::open(&mut app, id.into());
+            let Some(Effect::FetchDirectChat(ask)) = fx.first() else {
+                panic!("{fx:?}")
+            };
+            app.update(Msg::DirectChat(ask.clone(), Ok(parse(chat))));
             for c in k.chars() {
                 common::draw_checked(&mut app, 80, 24);
                 keys(&mut app, &c.to_string());

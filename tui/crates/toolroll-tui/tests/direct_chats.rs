@@ -6,7 +6,7 @@ use crossterm::event::KeyCode;
 use serde_json::{json, Value};
 use toolroll_api::{ActOutcome, ApiError, LiveSignal};
 use toolroll_fake_engine as fake;
-use toolroll_tui::app::{App, Effect, Mode, Msg};
+use toolroll_tui::app::{App, ChatAsk, Effect, Mode, Msg};
 use toolroll_tui::direct::{Answer, LOST, VALUE_WORDS};
 
 const CHAT: &str = "0123456789abcdef0123456789abcdef";
@@ -58,16 +58,52 @@ fn opened(detail: Value) -> App {
     let mut app = app_on(work);
     screen(&mut app, 80, 24);
     let fx = app.key(code(KeyCode::Enter));
-    assert!(fx.contains(&Effect::FetchDirectChat(CHAT.into())), "{fx:?}");
+    let ask = asked(&fx);
     assert!(fx.contains(&Effect::Watch(app.rooms())));
     assert_eq!(app.rooms()[0], format!("direct-chat:{CHAT}"));
-    read(&mut app, detail);
+    reply(&mut app, ask, detail);
     app
 }
 
-fn read(app: &mut App, detail: Value) {
-    app.update(Msg::DirectChat(CHAT.into(), Ok(parse(detail))));
+/// The one read of a chat among these effects.
+fn asked(fx: &[Effect]) -> ChatAsk {
+    let mut asks = fx.iter().filter_map(|e| match e {
+        Effect::FetchDirectChat(ask) => Some(ask.clone()),
+        _ => None,
+    });
+    let ask = asks.next().unwrap_or_else(|| panic!("no read: {fx:?}"));
+    assert!(asks.next().is_none());
+    ask
+}
+
+fn sent(fx: &[Effect]) -> ChatAsk {
+    match fx {
+        [Effect::DirectAnswer { ask, .. }] => ask.clone(),
+        _ => panic!("one answer: {fx:?}"),
+    }
+}
+
+fn reply(app: &mut App, ask: ChatAsk, detail: Value) {
+    app.update(Msg::DirectChat(ask, Ok(parse(detail))));
     screen(app, 80, 24);
+}
+
+/// The engine says the chat changed, and it is read again.
+fn change(app: &mut App) -> ChatAsk {
+    let room = format!("direct-chat:{CHAT}");
+    asked(&app.update(Msg::Signal(LiveSignal::Change(room))))
+}
+
+fn read(app: &mut App, detail: Value) {
+    let ask = change(app);
+    reply(app, ask, detail);
+}
+
+/// Closed and opened again, as a person does; its new read.
+fn reopened(app: &mut App) -> ChatAsk {
+    press(app, code(KeyCode::Esc));
+    assert_eq!(app.mode, Mode::Normal);
+    asked(&press(app, code(KeyCode::Enter)))
 }
 
 fn press(app: &mut App, k: crossterm::event::KeyEvent) -> Vec<Effect> {
@@ -116,9 +152,10 @@ fn a_secret_is_typed_as_dots_sent_once_and_leaves_a_receipt() {
     insta::assert_snapshot!("secret_card_typing", shown);
     // Keys that act elsewhere are characters here.
     let fx = press(&mut app, code(KeyCode::Enter));
-    let [Effect::DirectAnswer { chat, answer }] = fx.as_slice() else {
+    let [Effect::DirectAnswer { ask, answer }] = fx.as_slice() else {
         panic!("one answer")
     };
+    let chat = &ask.chat;
     assert_eq!(chat, CHAT);
     assert_eq!(
         answer.path(chat),
@@ -138,10 +175,14 @@ fn a_secret_is_typed_as_dots_sent_once_and_leaves_a_receipt() {
     assert!(app.direct.value.is_empty() && !app.direct.value.typing);
     assert_eq!(press(&mut app, code(KeyCode::Enter)), vec![]);
     let done = answer.done();
-    let fx = app.update(Msg::DirectAnswered(CHAT.into(), Ok(ActOutcome::Done(done))));
-    assert_eq!(fx, vec![Effect::FetchDirectChat(CHAT.into())]);
+    let fx = app.update(Msg::DirectAnswered(ask.clone(), Ok(ActOutcome::Done(done))));
+    let again = asked(&fx);
     assert_eq!(status(&app), "PAYMENTS_KEY · macOS Keychain");
-    read(&mut app, asking(json!({ "result": "macOS Keychain" })));
+    reply(
+        &mut app,
+        again,
+        asking(json!({ "result": "macOS Keychain" })),
+    );
     let shown = screen(&mut app, 80, 24);
     assert!(shown.contains("PAYMENTS_KEY · macOS Keychain") && !shown.contains("Destination"));
 }
@@ -158,8 +199,9 @@ fn a_value_is_wiped_on_esc_a_lost_connection_a_changed_card_and_leaving() {
             drop(app.update(Msg::Work(Err(ApiError::Unreachable("refused".into())))))
         }),
         ("the chat can't be read", |app| {
+            let ask = change(app);
             drop(app.update(Msg::DirectChat(
-                CHAT.into(),
+                ask,
                 Err(ApiError::Unreachable("refused".into())),
             )))
         }),
@@ -308,10 +350,11 @@ fn a_step_is_allowed_only_as_it_was_read() {
     press(&mut app, key('1'));
     let fx = press(&mut app, code(KeyCode::Enter));
     let digest = "c".repeat(64);
+    let posted = sent(&fx);
     assert_eq!(
         fx,
         vec![Effect::DirectAnswer {
-            chat: CHAT.into(),
+            ask: posted.clone(),
             answer: Answer::Step {
                 id: 7,
                 digest: digest.clone(),
@@ -335,10 +378,10 @@ fn a_step_is_allowed_only_as_it_was_read() {
     assert_eq!(press(&mut app, code(KeyCode::Enter)), vec![]);
     let words = "This step changed. Open the latest request.";
     let fx = app.update(Msg::DirectAnswered(
-        CHAT.into(),
+        posted,
         Ok(ActOutcome::Refused(words.into())),
     ));
-    assert_eq!(fx, vec![Effect::FetchDirectChat(CHAT.into())]);
+    asked(&fx);
     assert!(screen(&mut app, 80, 24).contains(words));
     assert_eq!(press(&mut app, code(KeyCode::Enter)), vec![]);
 }
@@ -405,24 +448,27 @@ fn a_chat_is_found_opened_and_searched() {
         app.key(key(c));
     }
     let fx = app.key(code(KeyCode::Enter));
-    assert_eq!(fx, vec![Effect::FetchDirectChats]);
+    let [Effect::ListDirectChats(first)] = fx.as_slice() else {
+        panic!("{fx:?}")
+    };
     let mut list = fake::fixture("direct-chats-list.json");
     let mut other = list["threads"][0].clone();
     other["id"] = json!("f".repeat(32));
     other["title"] = json!("Zebra crossing");
     list["threads"].as_array_mut().unwrap().push(other);
-    app.update(Msg::DirectChats(Ok(parse(list))));
+    app.update(Msg::DirectChatList(*first, Ok(parse(list))));
     insta::assert_snapshot!("direct_chats", screen(&mut app, 80, 24));
     // `/` narrows the list; Enter keeps it, Enter opens.
     typed(&mut app, "/zeb");
     assert!(!screen(&mut app, 80, 24).contains("navbar"));
     press(&mut app, code(KeyCode::Enter));
     let fx = press(&mut app, code(KeyCode::Enter));
-    assert!(fx.contains(&Effect::FetchDirectChat("f".repeat(32))));
+    let ask = asked(&fx);
+    assert_eq!(ask.chat, "f".repeat(32));
     let mut long = chat();
     let lines: Vec<String> = (1..=60).map(|i| format!("row {i}")).collect();
     long["turns"][0]["assistantText"] = json!(lines.join("\n"));
-    app.update(Msg::DirectChat("f".repeat(32), Ok(parse(long))));
+    app.update(Msg::DirectChat(ask, Ok(parse(long))));
     screen(&mut app, 80, 24);
     // In the conversation it finds: the first match, the next, the one before, and Esc leaves.
     typed(&mut app, "/row 1");
@@ -469,5 +515,199 @@ async fn an_answer_is_posted_with_the_session_and_no_error_repeats_it() {
     let lost = client.act(&path, &answer.fields(), &answer.done()).await;
     if let Err(e) = &lost {
         assert!(!format!("{e} {e:?}").contains("Sentinel"));
+    }
+}
+
+fn ls(id: i64, digest: char) -> Value {
+    step(
+        id,
+        digest,
+        json!({ "tool": "Bash", "input": { "command": "ls" } }),
+    )
+}
+
+#[test]
+fn a_late_read_changes_nothing_in_a_chat_opened_again() {
+    // Left before its read came back, opened again, and the newer read is in: a value is being typed.
+    let mut app = opened(asking(json!({})));
+    let late = change(&mut app);
+    let ask = reopened(&mut app);
+    assert_ne!(late, ask);
+    // Early, it isn't taken for the read still on its way.
+    reply(&mut app, late.clone(), stepping(json!([ls(7, 'a')])));
+    assert!(app.direct.chat.is_none());
+    reply(&mut app, ask, asking(json!({})));
+    press(&mut app, code(KeyCode::Enter));
+    typed(&mut app, "half");
+    // Late, neither its older card nor its failure touches the one on screen.
+    reply(&mut app, late.clone(), stepping(json!([ls(7, 'a')])));
+    app.update(Msg::DirectChat(
+        late,
+        Err(ApiError::Unreachable("refused".into())),
+    ));
+    assert!(app.direct.value.typing && !app.direct.value.is_empty());
+    assert!(screen(&mut app, 80, 24).contains("••••▏"));
+    assert_eq!(app.direct.problem, None);
+}
+
+#[test]
+fn an_answer_on_its_way_holds_its_chat_until_it_is_back() {
+    let mut app = opened(stepping(json!([ls(7, 'a')])));
+    press(&mut app, key('1'));
+    let first = sent(&press(&mut app, code(KeyCode::Enter)));
+    // Closed and opened again meanwhile: nothing more can be sent there, whatever it shows.
+    let ask = reopened(&mut app);
+    reply(&mut app, ask, stepping(json!([ls(8, 'b')])));
+    assert!(screen(&mut app, 80, 24).contains("Sending"));
+    for k in [key('1'), code(KeyCode::Enter)] {
+        assert_eq!(press(&mut app, k), vec![]);
+    }
+    // A read that left before the answer was in is superseded by one that left after.
+    let before = change(&mut app);
+    let refused = Ok(ActOutcome::Refused("This step changed.".into()));
+    let after = asked(&app.update(Msg::DirectAnswered(first.clone(), refused)));
+    reply(&mut app, before, stepping(json!([ls(7, 'a')])));
+    reply(&mut app, after, stepping(json!([ls(8, 'b')])));
+    // Its reply again (or any other late one) unlocks nothing and clears no pick.
+    press(&mut app, key('1'));
+    let late = |app: &mut App| {
+        app.update(Msg::DirectAnswered(
+            first.clone(),
+            Err(ApiError::Unreachable("refused".into())),
+        ))
+    };
+    assert_eq!(late(&mut app), vec![]);
+    assert!(screen(&mut app, 80, 24).contains("› 1 Allow once"));
+    let fx = press(&mut app, code(KeyCode::Enter));
+    assert!(
+        matches!(
+            fx.as_slice(),
+            [Effect::DirectAnswer {
+                answer: Answer::Step { id: 8, .. },
+                ..
+            }]
+        ),
+        "{fx:?}"
+    );
+    late(&mut app);
+    assert!(app.direct.sending);
+    assert_eq!(app.direct.problem, None);
+}
+
+#[test]
+fn a_pick_is_never_spent_on_another_step() {
+    // A: picked. B comes in its place, by id or by digest alone: Enter answers neither, drawn or not.
+    for other in [ls(8, 'a'), ls(7, 'b')] {
+        let mut app = opened(stepping(json!([ls(7, 'a')])));
+        press(&mut app, key('1'));
+        let ask = change(&mut app);
+        app.update(Msg::DirectChat(ask, Ok(parse(stepping(json!([other]))))));
+        assert_eq!(app.key(code(KeyCode::Enter)), vec![]);
+        assert_eq!(press(&mut app, code(KeyCode::Enter)), vec![]);
+        assert_eq!(press(&mut app, code(KeyCode::Enter)), vec![]);
+    }
+}
+
+#[test]
+fn a_destination_picked_for_one_request_isnt_the_next_ones() {
+    let mut app = opened(asking(json!({})));
+    press(&mut app, code(KeyCode::Tab));
+    assert!(screen(&mut app, 80, 24).contains("GitHub repo secret"));
+    read(&mut app, asking(json!({ "id": "d".repeat(32) })));
+    let shown = screen(&mut app, 80, 24);
+    assert!(shown.contains("Destination  macOS Keychain"), "{shown}");
+}
+
+#[test]
+fn a_late_list_changes_neither_an_open_chat_nor_the_list_asked_for_since() {
+    let list = |title: &str| {
+        let mut list = fake::fixture("direct-chats-list.json");
+        list["threads"][0]["title"] = json!(title);
+        list["threads"][0]["id"] = json!(CHAT);
+        list
+    };
+    let lost = || Err(ApiError::Unreachable("refused".into()));
+    let mut app = app_on(fake::scenario_work());
+    let number = |fx: Vec<Effect>| match fx.as_slice() {
+        [Effect::ListDirectChats(n), ..] => *n,
+        _ => panic!("{fx:?}"),
+    };
+    let old = number(toolroll_tui::direct::open_list(&mut app));
+    screen(&mut app, 80, 24);
+    press(&mut app, code(KeyCode::Esc));
+    let new = number(toolroll_tui::direct::open_list(&mut app));
+    app.update(Msg::DirectChatList(old, Ok(parse(list("Old")))));
+    assert!(app.direct.list.is_none());
+    app.update(Msg::DirectChatList(new, Ok(parse(list("New")))));
+    app.update(Msg::DirectChatList(old, lost()));
+    // What New thread asks for one project isn't this screen's list.
+    app.update(Msg::DirectChats(Ok(parse(list("Of one project")))));
+    let shown = screen(&mut app, 80, 24);
+    assert!(
+        shown.contains("New") && !shown.contains("Of one"),
+        "{shown}"
+    );
+    assert_eq!(app.direct.problem, None);
+    let ask = asked(&press(&mut app, code(KeyCode::Enter)));
+    reply(&mut app, ask, chat());
+    app.update(Msg::DirectChatList(new, lost()));
+    app.update(Msg::DirectChats(lost()));
+    assert_eq!(app.direct.problem, None);
+}
+
+/// At every size, whatever the card holds: what the keys do is on screen, or the window is asked to be bigger.
+#[test]
+fn no_size_locks_a_card_without_saying_so() {
+    let words = "Installing software always asks, whatever else is allowed here. ".repeat(6);
+    let mut hidden = ls(7, 'a');
+    hidden["hidden"] = json!(true);
+    hidden["reason"] = json!(words);
+    let mut long = step(
+        7,
+        'a',
+        json!({ "tool": "Bash", "input": { "command": "echo one\necho two\necho three" } }),
+    );
+    long["reason"] = json!(words);
+    let secret =
+        json!({ "why": words, "replace": true, "replaceAt": "GitHub repo secret · acme/shop" });
+    let bigger = "Make the window bigger";
+    for h in 10..=24 {
+        for w in [46, 48, 60, 80] {
+            for (detail, no) in [
+                (stepping(json!([hidden.clone()])), '2'),
+                (stepping(json!([long.clone()])), '2'),
+                (asking(secret.clone()), 'b'),
+            ] {
+                let mut app = opened(detail);
+                screen(&mut app, w, h);
+                app.key(key('1'));
+                app.direct.problem = Some(words.clone());
+                let shown = screen(&mut app, w, h);
+                if shown.contains(bigger) {
+                    assert!(app.drawn_dialog.is_none());
+                    assert!(h < 18 || w < 48, "{w}x{h}\n{shown}");
+                    continue;
+                }
+                assert!(
+                    shown.contains("Don't allow") || shown.contains("Destination"),
+                    "{w}x{h}\n{shown}"
+                );
+                let mut fx = app.key(key(no));
+                screen(&mut app, w, h);
+                fx.extend(app.key(code(KeyCode::Enter)));
+                assert_eq!(fx.len(), 1, "{w}x{h}\n{shown}");
+            }
+        }
+    }
+    // The smallest that holds a step always can: its long text is read on there, and refused.
+    let mut app = opened(stepping(json!([long])));
+    app.direct.problem = Some(words);
+    let mut read = String::new();
+    for _ in 0..6 {
+        read.push_str(&screen(&mut app, 48, 18));
+        app.key(key('j'));
+    }
+    for line in ["echo one", "echo two", "echo three"] {
+        assert!(read.contains(line), "{read}");
     }
 }

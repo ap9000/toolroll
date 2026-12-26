@@ -9,7 +9,7 @@
 //! A secret: the value is typed into memory that never moves and is wiped when it is sent, on Esc, when the connection
 //! is lost, when the request changes, and when this screen closes (`guard`, after every event). It is drawn as dots, and
 //! prints as `<held>` wherever a state, an effect or an error is printed.
-use crate::app::{App, Effect, Item, Mode, Tone};
+use crate::app::{App, ChatAsk, Effect, Item, Mode, Tone};
 use crate::search::{highlight, matching, Search, MAX_QUERY};
 use crate::sheet;
 use crate::text::{chunks, clean, fit, width, wrap};
@@ -23,7 +23,8 @@ use ratatui::Frame;
 use std::fmt;
 use std::sync::Arc;
 use toolroll_api::{
-    ActOutcome, ApiError, DirectChatDetail, DirectChatSecretCard, DirectChatSummary, TurboRequest,
+    ActOutcome, ApiError, DirectChatDetail, DirectChatSecretCard, DirectChatSummary,
+    DirectChatsList, TurboRequest,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -199,8 +200,9 @@ pub struct Direct {
     pub chat: Option<DirectChatDetail>,
     /// Opened from the list: Esc goes back to it.
     from_list: bool,
-    /// A read is on its way; something changed since it left.
-    reading: bool,
+    /// The one read (of the list, or of the chat) whose reply is waited for: any other is late, and dropped. And
+    /// whether something changed since it left.
+    wanted: Option<u64>,
     again: bool,
     /// Lines back from the newest.
     back: usize,
@@ -299,6 +301,19 @@ pub fn chat_of(item: Option<&Item>) -> Option<String> {
     (id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())).then(|| id.to_string())
 }
 
+/// The next request's number.
+fn next(app: &mut App) -> u64 {
+    app.direct_gen += 1;
+    app.direct_gen
+}
+
+/// The number of a read whose reply is now the only one waited for.
+fn want(app: &mut App) -> u64 {
+    let gen = next(app);
+    app.direct.wanted = Some(gen);
+    gen
+}
+
 /// Another computer's console: its acts don't go through this terminal, so nor do its chats.
 fn elsewhere(app: &mut App) -> bool {
     let remote = app.remote_badge.is_some();
@@ -316,7 +331,7 @@ pub fn open_list(app: &mut App) -> Vec<Effect> {
     app.direct = Direct::default();
     app.status = None;
     app.mode = Mode::DirectChat;
-    vec![Effect::FetchDirectChats]
+    vec![Effect::ListDirectChats(want(app))]
 }
 
 /// One chat, read now and followed while it is open.
@@ -328,6 +343,8 @@ pub fn open(app: &mut App, id: String) -> Vec<Effect> {
         from_list: app.mode == Mode::DirectChat && app.direct.list.is_some(),
         list: app.direct.list.take(),
         selected: app.direct.selected,
+        // Its last answer is still on its way: nothing more is sent until that one is back.
+        sending: app.direct_answers.iter().any(|sent| sent.chat == id),
         id: Some(id),
         ..Direct::default()
     };
@@ -348,33 +365,43 @@ pub fn read(app: &mut App) -> Vec<Effect> {
     if app.mode != Mode::DirectChat {
         return vec![];
     }
-    let Some(id) = app.direct.id.clone() else {
+    let Some(chat) = app.direct.id.clone() else {
         return vec![];
     };
-    if app.direct.reading {
+    if app.direct.wanted.is_some() {
         app.direct.again = true;
         return vec![];
     }
-    app.direct.reading = true;
-    vec![Effect::FetchDirectChat(id)]
+    let gen = want(app);
+    vec![Effect::FetchDirectChat(ChatAsk { chat, gen })]
 }
 
-pub fn got(app: &mut App, id: String, result: Result<DirectChatDetail, ApiError>) -> Vec<Effect> {
-    if app.direct.id.as_ref() != Some(&id) {
+pub fn got(
+    app: &mut App,
+    asked: ChatAsk,
+    result: Result<DirectChatDetail, ApiError>,
+) -> Vec<Effect> {
+    if app.direct.wanted != Some(asked.gen) {
         return vec![];
     }
-    app.direct.reading = false;
+    app.direct.wanted = None;
     match result {
         Ok(chat) => {
             app.direct.lines = None;
             if app.direct.chat.replace(chat).is_none() {
                 app.direct.problem = None;
             }
-            let step = match app.direct.chat.as_ref().and_then(ask) {
-                Some(Ask::Step(s, _)) => Some((s.id, s.digest)),
-                _ => None,
+            let (step, card) = match app.direct.chat.as_ref().and_then(ask) {
+                Some(Ask::Step(s, _)) => (Some((s.id, s.digest)), None),
+                Some(Ask::Secret(_, c)) => (None, Some(c.id)),
+                None => (None, None),
             };
             let d = &mut app.direct;
+            // Another request: neither the value (guard) nor the destination picked was for it.
+            if card.is_some_and(|id| id != std::mem::replace(&mut d.card, id.clone())) {
+                d.value.wipe();
+                d.choice = None;
+            }
             if d.pick.as_ref().map(|p| (p.id, p.digest.clone())) != step {
                 d.pick = None;
             }
@@ -401,8 +428,13 @@ pub fn got(app: &mut App, id: String, result: Result<DirectChatDetail, ApiError>
     vec![]
 }
 
-pub fn answered(app: &mut App, id: String, result: Result<ActOutcome, ApiError>) -> Vec<Effect> {
-    let here = app.direct.id.as_ref() == Some(&id);
+pub fn answered(app: &mut App, sent: ChatAsk, result: Result<ActOutcome, ApiError>) -> Vec<Effect> {
+    // Each answer comes back once: a reply no answer waits for changes nothing.
+    let Some(at) = app.direct_answers.iter().position(|a| *a == sent) else {
+        return vec![];
+    };
+    app.direct_answers.remove(at);
+    let here = app.direct.id.as_ref() == Some(&sent.chat);
     let problem = match result {
         Ok(ActOutcome::Done(words)) => {
             app.say(Tone::Said, words);
@@ -422,6 +454,9 @@ pub fn answered(app: &mut App, id: String, result: Result<ActOutcome, ApiError>)
     app.direct.sending = false;
     app.direct.pick = None;
     app.direct.problem = problem;
+    // A read that left before the answer was in would show what was just answered: only one that leaves now counts.
+    app.direct.wanted = None;
+    app.direct.again = false;
     read(app)
 }
 
@@ -458,17 +493,24 @@ pub fn tick(app: &mut App) -> Vec<Effect> {
     read(app)
 }
 
-pub fn got_list(app: &mut App, list: Result<Vec<DirectChatSummary>, String>) {
-    if app.mode != Mode::DirectChat {
-        return;
+pub fn got_list(app: &mut App, gen: u64, result: Result<DirectChatsList, ApiError>) -> Vec<Effect> {
+    if app.direct.wanted != Some(gen) {
+        return vec![];
     }
-    match list {
-        Ok(chats) => {
-            app.direct.selected = app.direct.selected.min(chats.len().saturating_sub(1));
-            app.direct.list = Some(chats);
+    app.direct.wanted = None;
+    match result {
+        Ok(list) if list.available || list.problem.is_none() => {
+            let last = list.threads.len().saturating_sub(1);
+            app.direct.selected = app.direct.selected.min(last);
+            app.direct.list = Some(list.threads);
         }
-        Err(words) => app.direct.problem = Some(clean(&words)),
+        Ok(list) => app.direct.problem = list.problem.as_deref().map(clean),
+        Err(ApiError::SessionEnded) => return app.failed_pub(ApiError::SessionEnded),
+        Err(_) => {
+            app.direct.problem = Some("Couldn't read your chats. Check your connection.".into())
+        }
     }
+    vec![]
 }
 
 /// What is on screen to act on, for the frame that drew it (App::dialog_key). Never the value.
@@ -584,7 +626,10 @@ fn send(app: &mut App, answer: Answer) -> Vec<Effect> {
     app.direct.problem = None;
     app.direct.sending = true;
     let chat = app.direct.id.clone().unwrap_or_default();
-    vec![Effect::DirectAnswer { chat, answer }]
+    let gen = next(app);
+    let ask = ChatAsk { chat, gen };
+    app.direct_answers.push(ask.clone());
+    vec![Effect::DirectAnswer { ask, answer }]
 }
 
 fn step_key(app: &mut App, code: KeyCode, step: TurboRequest) -> Vec<Effect> {
@@ -977,8 +1022,20 @@ fn lay_out(chat: &DirectChatDetail, w: usize) -> Vec<(String, Say)> {
     out
 }
 
+/// At most `n` of these lines, the last then saying there was more.
+fn cut(mut lines: Vec<Line<'static>>, n: usize) -> Vec<Line<'static>> {
+    if lines.len() > n {
+        lines.truncate(n.saturating_sub(1));
+        if n > 0 {
+            lines.push(Line::from(Span::styled("  …", dim())));
+        }
+    }
+    lines
+}
+
 /// What the open request takes at the foot of the chat: its lines, and (for a step) which of its text's lines they
-/// show, of how many.
+/// show, of how many. In `room` rows (6 or more) what explains is cut first, never what is answered or what a value
+/// replaces; a step always fits.
 fn card_lines(
     d: &Direct,
     ask: &Ask,
@@ -1009,12 +1066,9 @@ fn card_lines(
                 .split('\n')
                 .flat_map(|l| chunks(&exact(l), w.saturating_sub(2)))
                 .collect();
-            // The engine's reason, in at most three rows: the step's own text is what must be whole.
-            let mut reason = quiet(&shown.reason);
-            if reason.len() > 3 {
-                reason.truncate(3);
-                reason.push(Line::from(Span::styled("  …", dim())));
-            }
+            // The conversation keeps four rows where there are that many. The step's own text is what must be whole.
+            let room = room.saturating_sub(4).max(6);
+            let reason = cut(quiet(&shown.reason), room.saturating_sub(4).min(4));
             let visible = room.saturating_sub(reason.len() + 3).max(1);
             // Never past what was drawn: a page skipped isn't a page read.
             let seen = if d.step_seen.0 == w { d.step_seen.1 } else { 0 };
@@ -1054,10 +1108,7 @@ fn card_lines(
         Ask::Secret(_, card) => {
             let to = destinations(card, d.choice.as_deref());
             let (key, words) = &to.choices[to.at];
-            let mut lines = vec![head(&card.label, clean(&card.name))];
-            if let Some(why) = &card.why {
-                lines.extend(quiet(why));
-            }
+            let mut lines = vec![];
             if to.replacing {
                 lines.extend(quiet(&format!("This replaces the saved {}.", card.name)));
             }
@@ -1090,6 +1141,10 @@ fn card_lines(
                 Span::styled("  Destination  ", dim()),
                 Span::raw(fit(words, w.saturating_sub(16))),
             ]));
+            let why = quiet(card.why.as_deref().unwrap_or_default());
+            let why = cut(why, room.saturating_sub(lines.len() + 1));
+            lines.splice(0..0, why);
+            lines.insert(0, head(&card.label, clean(&card.name)));
             (lines, 0..0, 0)
         }
     }
@@ -1171,6 +1226,13 @@ fn state_words(chat: &DirectChatSummary) -> &'static str {
     }
 }
 
+/// Nothing here can be acted on at this size, and it says so.
+fn too_small(f: &mut Frame, app: &mut App, inner: Rect) {
+    app.drawn_dialog = None;
+    let words = "Make the window bigger to answer here.";
+    f.render_widget(Paragraph::new(words), inner);
+}
+
 pub fn draw(f: &mut Frame, app: &mut App, area: Rect) {
     let r = Rect {
         width: area.width.saturating_sub(4).min(98),
@@ -1202,12 +1264,7 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect) {
     let w = usize::from(inner.width);
     let least = if app.direct.id.is_some() { 14 } else { 4 };
     if inner.height < least || w < 40 {
-        app.drawn_dialog = None;
-        f.render_widget(
-            Paragraph::new("Make the window bigger to answer here."),
-            inner,
-        );
-        return;
+        return too_small(f, app, inner);
     }
     let row = |y: u16, height: u16| Rect {
         y: inner.y + y,
@@ -1215,6 +1272,30 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect) {
         ..inner
     };
     let ask = app.direct.chat.as_ref().and_then(ask);
+    // Foot, up from the keys: a problem's words, the request, and the conversation in what's left.
+    let said = match (&app.direct.problem, app.direct.sending) {
+        (_, true) => vec![Line::from(Span::styled("Sending…", dim()))],
+        (Some(words), _) => wrap(words, w)
+            .into_iter()
+            .map(|l| Line::from(Span::styled(l, failed())))
+            .collect(),
+        _ => vec![],
+    };
+    let said = cut(said, 2);
+    let mut bottom = inner.height - 2;
+    if !said.is_empty() {
+        bottom -= said.len() as u16 + 1;
+    }
+    let card = ask.as_ref().map(|ask| {
+        let room = usize::from(bottom - 3);
+        (ask, card_lines(&app.direct, ask, w, room), room)
+    });
+    if card
+        .as_ref()
+        .is_some_and(|(_, (lines, ..), room)| lines.len() > *room)
+    {
+        return too_small(f, app, inner);
+    }
     f.render_widget(
         Paragraph::new(foot(&app.direct, ask.as_ref(), w)),
         row(inner.height - 1, 1),
@@ -1247,47 +1328,22 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect) {
         ]),
         row(0, 2),
     );
-    // Foot, up from the keys: a problem's words, the request, and the conversation in what's left.
-    let mut bottom = inner.height - 2;
-    let said = if d.sending {
-        Some(("Sending…".to_string(), dim()))
-    } else {
-        d.problem.clone().map(|p| (p, failed()))
-    };
-    if let Some((words, style)) = said {
-        let lines: Vec<Line> = wrap(&words, w)
-            .into_iter()
-            .take(2)
-            .map(|l| Line::from(Span::styled(l, style)))
-            .collect();
-        bottom -= lines.len() as u16;
-        f.render_widget(
-            Paragraph::new(lines.clone()),
-            row(bottom, lines.len() as u16),
-        );
-        bottom -= 1;
+    if !said.is_empty() {
+        f.render_widget(Paragraph::new(said), row(bottom + 1, 2));
     }
-    if let Some(ask) = &ask {
-        let room = usize::from(bottom.saturating_sub(7)).max(6);
-        let (lines, shown, total) = card_lines(d, ask, w, room);
-        let h = (lines.len() as u16).min(bottom - 3);
-        let drawn = usize::from(h) == lines.len();
+    if let Some((ask, (lines, shown, total), _)) = card {
+        let h = lines.len() as u16;
         bottom -= h;
         f.render_widget(Paragraph::new(lines), row(bottom, h));
         bottom -= 1;
         if let Ask::Step(step, _) = ask {
             d.step_at = shown.start;
             d.step_page = shown.len();
-            if drawn {
-                let before = if d.step_seen.0 == w { d.step_seen.1 } else { 0 };
-                d.step_seen = (w, before.max(shown.end));
-                if d.step_seen.1 >= total {
-                    d.step_read = Some((step.id, step.digest.clone()));
-                }
+            let before = if d.step_seen.0 == w { d.step_seen.1 } else { 0 };
+            d.step_seen = (w, before.max(shown.end));
+            if d.step_seen.1 >= total {
+                d.step_read = Some((step.id, step.digest.clone()));
             }
-        }
-        if !drawn {
-            app.drawn_dialog = None;
         }
     }
     let content = row(3, bottom.saturating_sub(3));
@@ -1360,4 +1416,42 @@ fn draw_list(f: &mut Frame, app: &App, area: Rect) {
         })
         .collect();
     f.render_widget(Paragraph::new(rows), area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The value's whole buffer, what was backspaced included, as it lies in memory after a wipe.
+    fn buffer(value: &mut Value) -> Vec<u8> {
+        // SAFETY: only read, and only after the test filled and `zeroize` wrote every byte of it.
+        let vec = unsafe { value.text.as_mut_vec() };
+        assert!(vec.is_empty());
+        let spare = vec.spare_capacity_mut();
+        spare
+            .iter()
+            .map(|b| unsafe { b.assume_init_read() })
+            .collect()
+    }
+
+    #[test]
+    fn a_value_never_moves_and_a_wipe_clears_what_was_backspaced_too() {
+        let mut value = Value::default();
+        let (at, room) = (value.text.as_ptr(), value.text.capacity());
+        for round in 0..3 {
+            while value.push(if round == 1 { 'é' } else { 'x' }) {}
+            assert_eq!(value.text.len(), MAX_VALUE);
+            // Taken back a character at a time: the bytes are past the end now, where only a whole wipe reaches them.
+            while value.text.len() > 10 {
+                value.text.pop();
+            }
+            value.wipe();
+            assert!(buffer(&mut value).iter().all(|b| *b == 0));
+            assert_eq!((value.text.as_ptr(), value.text.capacity()), (at, room));
+        }
+        // Sent: the same memory leaves, not a copy of it.
+        value.push('x');
+        assert_eq!(value.take().expose().as_ptr(), at);
+        assert!(value.is_empty());
+    }
 }
