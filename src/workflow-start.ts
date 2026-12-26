@@ -41,7 +41,7 @@ export type WorkflowSelection = z.infer<typeof selection>;
 export type WorkflowRow = { id: string; revision: number; name: string; summary: string; state: string; template: boolean;
   questions: string[]; defaults: string[]; detail?: string; href?: string };
 export type WorkflowReview = { title: string; project: string; lines: string[]; rows: WorkflowReviewRow[]; button: string; digest: string; nonce: string };
-export type WorkflowResult = { said: string; href?: string };
+export type WorkflowResult = { said: string; href?: string; revision?: number };
 export type WorkflowList = { projects: { id: string; name: string }[]; project: string; rows: WorkflowRow[]; offset?: number; more: boolean };
 
 function projectsFor(store: Store, who: VerifiedApprover) {

@@ -1,5 +1,5 @@
 import type { BrowserFlowStage as Step, BrowserFlowTrigger, BrowserFlowView } from "../../browser-workspace.js";
-import { reachableWithout, unreached } from "../../flow-reach.js";
+import { linksOf, reachableWithout, unreached } from "../../flow-reach.js";
 
 type StepKind = BrowserFlowView["kinds"][number];
 export type Draft = { name: string; start: string; stages: Step[]; owner: string };
@@ -7,7 +7,7 @@ export type Draft = { name: string; start: string; stages: Step[]; owner: string
 /** Incoming links follow the deleted step's normal exit, or the one place its answers lead. A choice can explicitly end a card.
  * A required answer with no remaining destination must be redirected by its author. */
 export function withoutStep(draft: Draft, removed: Step): Draft {
-  const ways = new Set((removed.options ?? removed.sort?.answers ?? removed.routes ?? []).map(row => row.to).filter(to => to && to !== "end" && to !== removed.id));
+  const ways = new Set((removed.options ? linksOf(removed.options) : removed.sort?.answers ?? removed.routes ?? []).map(row => row.to).filter(to => to && to !== removed.id));
   const next = removed.next === removed.id ? null : removed.next ?? (ways.size === 1 ? [...ways][0]! : null);
   const redirect = (id: string | null) => id === removed.id ? next : id;
   const relink = <T extends { to: string }>(row: T) => row.to === removed.id ? { ...row, to: next ?? "" } : row;
@@ -15,7 +15,7 @@ export function withoutStep(draft: Draft, removed: Step): Draft {
     ...s, next: redirect(s.next), onFail: redirect(s.onFail),
     ...(s.limit && { limit: { ...s.limit, to: redirect(s.limit.to) } }),
     ...(s.routes && { routes: s.routes.map(relink) }),
-    ...(s.options && { options: s.options.map(row => ({ ...row, to: redirect(row.to) ?? "end" })) }),
+    ...(s.options && { options: s.options.map(row => row.to === "end" ? row : { ...row, to: redirect(row.to) ?? "end" }) }),
     ...(s.sort && { sort: { ...s.sort, answers: s.sort.answers.map(relink) } }),
   }));
   return { ...draft, start: redirect(draft.start) ?? stages[0]!.id, stages };
@@ -54,17 +54,18 @@ export function unreachedWords(draft: Draft, triggers: BrowserFlowTrigger[]): st
  * choice it goes on the answer given, or else the first with nowhere to go, the first that leads to a step, or the first. */
 export function addStep(draft: Draft, kind: StepKind, id: string, after?: Step, branch?: number): Draft {
   const choices = after?.options ?? after?.sort?.answers;
+  const closes = (to: string | null | undefined) => !!after?.options && to === "end";
   if (choices && branch === undefined) {
-    const at = [choices.findIndex(row => !row.to), choices.findIndex(row => row.to !== "end")].find(i => i >= 0);
+    const at = [choices.findIndex(row => !row.to), choices.findIndex(row => !closes(row.to))].find(i => i >= 0);
     branch = at ?? 0;
   }
   const from = after?.zone ?? { x: 0, y: -360, h: 300 };
   const zone = { x: from.x, y: from.y + from.h + 60, w: 260, h: 300, color: "slate" };
   const under = () => draft.stages.find(({ zone: z }) => z.x < zone.x + zone.w && zone.x < z.x + z.w && z.y < zone.y + zone.h && zone.y < z.y + z.h);
   for (let hit = under(); hit; hit = under()) zone.y = hit.zone.y + hit.zone.h + 60;
-  const to = !after ? draft.start : !choices ? after.next : choices[branch!]!.to;
+  const to = !after ? draft.start : !choices ? after.next : choices[branch!]?.to;
   const added = withKind({ id, title: kind.label, kind: "inbox", zone, instructions: null, planning: null, approver: null, message: null, close: null,
-    script: null, sort: null, next: to && to !== "end" ? to : null, onFail: null }, kind, draft.stages);
+    script: null, sort: null, next: to && !closes(to) ? to : null, onFail: null }, kind, draft.stages);
   if (!after) return { ...draft, start: id, stages: [added, ...draft.stages] };
   const via = <T extends { to: string }>(row: T, i: number) => i === branch ? { ...row, to: id } : row;
   const before: Step = after.sort ? { ...after, sort: { ...after.sort, answers: after.sort.answers.map(via) } }

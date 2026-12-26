@@ -75,6 +75,21 @@ test("a new step is always led to, and deleting one keeps the only way on", () =
     expect(next.stages.find(s => s.id === "new")!.next).toBe(led[1]);
     expect(names(next)).not.toContain("new");
   }
+  // With no answers yet there is nothing to put it on, so it is named rather than linked.
+  for (const empty of [{ options: [] }, { sort: { question: "", answers: [], sureAt: 0.8, notes: [] } }]) {
+    const bare = draft(step("ask", "options" in empty ? "choose" : "sort", null, empty));
+    expect(names(addStep(bare, inbox, "new", bare.stages[0]))).toContain("new");
+  }
+  // "end" closes a choice's card. Anywhere else it is a step like any other.
+  const end = step("end", "inbox", "done");
+  const closes = draft(step("ask", "choose", null, options("end", "done")), end);
+  expect(names(closes)).toEqual(["end"]);
+  expect(withoutStep(closes, end).stages[0]!.options!.map(one => one.to)).toEqual(["end", "done"]);
+  const sorts = draft(step("ask", "sort", null, { sort: { question: "", answers: [{ answer: "Yes", means: "", to: "end" }, { answer: "No", means: "", to: "end" }], sureAt: 0.8, notes: [] } }), end);
+  expect(names(sorts)).toEqual([]);
+  expect(addStep(sorts, inbox, "new", sorts.stages[0]).stages.find(s => s.id === "new")!.next).toBe("end");
+  expect(names(withoutStep(sorts, sorts.stages[0]!))).toEqual([]);
+  expect(withoutStep(sorts, sorts.stages[0]!).start).toBe("end");
   // Nothing picked: never after a step no card reaches.
   const island = draft(step("start", "inbox", "done"), step("alone", "inbox", null));
   expect(names(island)).toEqual(["alone"]);

@@ -324,7 +324,7 @@ describe("c3: another project, and Send me the result", () => {
         const csrf = /"csrf":"([^"]+)"/.exec(page)?.[1] ?? /name="csrf" value="([^"]+)"/.exec(page)![1]!;
         const response = await fetch(`${base}/flows/${flow}/save`, { method: "POST", headers: { cookie, "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
           body: new URLSearchParams({ csrf, definition: JSON.stringify(definition), revision: String(store.getFlow(flow)!.revision) }) });
-        return { status: response.status, body: await response.json() as { ok: boolean; said: string } };
+        return { status: response.status, body: await response.json() as { ok: boolean; said: string; revision?: number } };
       };
       // sam may edit this flow, but can't point its build at a project they can't file in, even though its owner can.
       expect(await save("sam", sam.token, elsewhere)).toEqual({ status: 400, body: { ok: false, step: "build", path: "repo", said: "Step Build the docs: you can't file work in that project, so you can't point a build there." } });
@@ -332,7 +332,8 @@ describe("c3: another project, and Send me the result", () => {
       // Nor can alex, whose account reaches every project, until this console has that one.
       expect(await save("alex", alexToken, elsewhere)).toMatchObject({ status: 400, body: { ok: false, step: "build", path: "repo" } });
       added.push(BETA);
-      expect(await save("alex", alexToken, elsewhere)).toMatchObject({ status: 200, body: { ok: true } });
+      // The reply names the revision this save made, whatever the view beside it has moved on to.
+      expect(await save("alex", alexToken, elsewhere)).toMatchObject({ status: 200, body: { ok: true, revision: 2 } });
       expect(flowDefinitionOf(store.getFlow(flow)!)!.stages[0]).toMatchObject({ repo: BETA });
       // A {{stage.…}} a save adds must be one its zone hands on, named by its path; one the saved flow already had stays.
       const asking = (ask: string) => ({ ...here, stages: here.stages.map((one, index) => index === 0 ? { ...one, instructions: ask } : one) });
