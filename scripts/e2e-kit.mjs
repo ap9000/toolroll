@@ -147,14 +147,15 @@ export function spawnOwned(label, command, argv, options = {}) {
 }
 export const groupAlive = group => { try { process.kill(-group, 0); return true; } catch (error) { return error.code !== "ESRCH"; } };
 const signalGroup = (group, signal) => { try { process.kill(-group, signal); } catch { /* already gone */ } };
-// Recheck groups recovered from disk before each signal. A group id can be reused.
+// Check groups recovered from disk before the first signal. A group id can be reused.
 async function stop(groups, graceMs, ours) {
-  const send = (group, signal) => { if (groupAlive(group) && ours(group)) signalGroup(group, signal); };
-  for (const group of groups) send(group, "SIGTERM");
+  const signalled = groups.filter(group => groupAlive(group) && ours(group));
+  for (const group of signalled) signalGroup(group, "SIGTERM");
   for (const [signal, ms] of [["SIGKILL", graceMs], [null, 5_000]]) {
     const deadline = Date.now() + ms;
     while (groups.some(groupAlive) && Date.now() < deadline) await sleep(100);
-    if (signal !== null) for (const group of groups) send(group, signal);
+    // Still alive since the first signal, so still the group checked then, even if its leader has gone.
+    if (signal !== null) for (const group of signalled) if (groupAlive(group)) signalGroup(group, signal);
   }
   return groups.filter(groupAlive);
 }
