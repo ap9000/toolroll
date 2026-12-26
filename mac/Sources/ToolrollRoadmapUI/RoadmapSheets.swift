@@ -28,7 +28,7 @@ public struct RoadmapCreateSheet: View {
             HStack {
                 Text("New roadmap item")
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(RoadmapSignal.ink)
+                    .foregroundStyle(RoadmapColors.ink)
                 Spacer()
                 Button("Cancel") { dismiss() }
                     .buttonStyle(RoadmapButtonStyle(.ghost, compact: true))
@@ -37,7 +37,7 @@ public struct RoadmapCreateSheet: View {
             if let problem {
                 Text(problem)
                     .font(.system(size: 12))
-                    .foregroundStyle(RoadmapSignal.danger)
+                    .foregroundStyle(RoadmapColors.danger)
             }
 
             TextField("Short summary of the change or idea", text: $title)
@@ -155,7 +155,7 @@ public struct RoadmapPromoteSheet: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Turn into task")
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(RoadmapSignal.ink)
+                        .foregroundStyle(RoadmapColors.ink)
                     if let itemId = controller.promoteItemId {
                         Text("Creates a task linked to \(itemId)")
                             .font(.system(size: 11.5))
@@ -175,7 +175,7 @@ public struct RoadmapPromoteSheet: View {
                     HStack(spacing: 8) {
                         Text(err)
                             .font(.system(size: 12))
-                            .foregroundStyle(RoadmapSignal.danger)
+                            .foregroundStyle(RoadmapColors.danger)
                         Spacer()
                         if controller.promoteStale, let id = controller.promoteItemId {
                             Button("Reload preview") {
@@ -189,7 +189,7 @@ public struct RoadmapPromoteSheet: View {
                 if preview.quarantined {
                     Text("This item includes agent or external text. Toolroll will always ask for your approval before code runs.")
                         .font(.system(size: 11.5))
-                        .foregroundStyle(RoadmapSignal.ink)
+                        .foregroundStyle(RoadmapColors.ink)
                         .padding(8)
                         .background(colors.surfaceWindow, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
@@ -256,7 +256,7 @@ public struct RoadmapPromoteSheet: View {
             } else if let err = controller.promoteError {
                 Text(err)
                     .font(.system(size: 12))
-                    .foregroundStyle(RoadmapSignal.danger)
+                    .foregroundStyle(RoadmapColors.danger)
             }
         }
         .padding(18)
@@ -319,7 +319,7 @@ public struct RoadmapDisplayPopover: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Display")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(RoadmapSignal.ink)
+                .foregroundStyle(RoadmapColors.ink)
 
             Picker("Grouping", selection: Binding(
                 get: { controller.query.groupBy },
@@ -414,7 +414,7 @@ public struct RoadmapFilterPopover: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Filter")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(RoadmapSignal.ink)
+                .foregroundStyle(RoadmapColors.ink)
 
             Picker("Column", selection: Binding(
                 get: { controller.query.columns.first ?? "" },
@@ -533,7 +533,7 @@ public struct RoadmapQuickActionPopover: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(prompt.itemId.map { "\(prompt.kind.title) · \($0)" } ?? prompt.kind.title)
                 .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(RoadmapSignal.ink)
+                .foregroundStyle(RoadmapColors.ink)
 
             content
         }
@@ -744,14 +744,14 @@ public struct RoadmapShortcutsHelpPopover: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Roadmap keyboard shortcuts")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(RoadmapSignal.ink)
+                .foregroundStyle(RoadmapColors.ink)
             ScrollView {
                 VStack(spacing: 4) {
                     ForEach(RoadmapKeymap.allBindings) { binding in
                         HStack {
                             Text(binding.displayKeys)
                                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(RoadmapSignal.ink)
+                                .foregroundStyle(RoadmapColors.ink)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(colors.surfaceRaised, in: RoundedRectangle(cornerRadius: 4, style: .continuous))

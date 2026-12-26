@@ -21,7 +21,7 @@ struct TurboNeedRow: View {
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 6)
-                .background(store.selectedChatThreadId == id ? ToolrollPalette.signalSoft : .clear,
+                .background(store.selectedChatThreadId == id ? ToolrollPalette.tintSoft : .clear,
                             in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .contentShape(Rectangle())
             }

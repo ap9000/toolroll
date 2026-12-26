@@ -259,7 +259,7 @@ struct RoadmapView: View {
                     } label: {
                         Image(systemName: "plus.circle.fill")
                             .font(.title3)
-                            .foregroundStyle(appearance.signal)
+                            .foregroundStyle(appearance.tint)
                     }
                     .frame(minWidth: 44, minHeight: 44)
                     .accessibilityLabel("New roadmap item")
@@ -462,7 +462,7 @@ struct RoadmapView: View {
         let status: Text? = card.linkedTasks.first.map { task in
             Text(verbatim: (parts.isEmpty ? "" : " · ") + task.statusWord)
                 .fontWeight(.medium)
-                .foregroundStyle(task.needsYou ? appearance.signalText : ToolrollTheme.muted)
+                .foregroundStyle(task.needsYou ? appearance.tintText : ToolrollTheme.muted)
         }
         return (status.map { base + $0 } ?? base)
             .font(.caption.monospacedDigit())
@@ -521,11 +521,11 @@ struct RoadmapView: View {
                                     .font(.caption2.monospacedDigit())
                                     .opacity(0.75)
                             }
-                            .foregroundStyle(active ? appearance.onSignal : ToolrollTheme.ink)
+                            .foregroundStyle(active ? appearance.onTint : ToolrollTheme.ink)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 7)
                             .frame(minHeight: 44)
-                            .background(active ? appearance.signal : ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 10))
+                            .background(active ? appearance.tint : ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 10))
                             .accessibilityAddTraits(active ? .isSelected : [])
                         }
                         .buttonStyle(.plain)
@@ -1044,7 +1044,7 @@ struct IPadRoadmapView: View {
                     .frame(width: 300)
                     .frame(maxHeight: .infinity, alignment: .top)
                     .background(
-                        isDropTargeted ? appearance.signalSoft : ToolrollTheme.paper,
+                        isDropTargeted ? appearance.tintSoft : ToolrollTheme.paper,
                         in: RoundedRectangle(cornerRadius: 12, style: .continuous)
                     )
                     .dropDestination(for: String.self) { droppedIds, _ in

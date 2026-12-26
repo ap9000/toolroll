@@ -36,11 +36,11 @@ public struct RoadmapWorkspaceView: View {
     public var body: some View {
         VStack(spacing: 0) {
             headerBar
-            Divider().overlay(RoadmapSignal.line)
+            Divider().overlay(RoadmapColors.line)
 
             if let views = controller.viewsMeta?.views, !views.isEmpty {
                 savedViewsBar(views)
-                Divider().overlay(RoadmapSignal.line)
+                Divider().overlay(RoadmapColors.line)
             }
 
             toolbar
@@ -54,7 +54,7 @@ public struct RoadmapWorkspaceView: View {
                 inlineErrorBanner(err)
             }
 
-            Divider().overlay(RoadmapSignal.line)
+            Divider().overlay(RoadmapColors.line)
 
             ZStack(alignment: .bottom) {
                 if controller.layout == .board {
@@ -150,7 +150,7 @@ public struct RoadmapWorkspaceView: View {
         HStack(spacing: 10) {
             Text(controller.board?.board.name ?? "Roadmap")
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(RoadmapSignal.ink)
+                .foregroundStyle(RoadmapColors.ink)
 
             if let total = controller.board?.totalCount {
                 Text("\(total) \(total == 1 ? "item" : "items")")
@@ -244,7 +244,7 @@ public struct RoadmapWorkspaceView: View {
                 TextField("Search items… (/)", text: $searchDraft)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12.5))
-                    .foregroundStyle(RoadmapSignal.ink)
+                    .foregroundStyle(RoadmapColors.ink)
                     .focused($searchFocused)
                     .onSubmit {
                         var next = controller.query
@@ -313,7 +313,7 @@ public struct RoadmapWorkspaceView: View {
                     HStack(spacing: 4) {
                         Text(chip.label)
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(RoadmapSignal.ink)
+                            .foregroundStyle(RoadmapColors.ink)
                         Button {
                             Task { await controller.removeFilterChip(chip.key) }
                         } label: {
@@ -341,7 +341,7 @@ public struct RoadmapWorkspaceView: View {
         HStack(spacing: 8) {
             Text(message)
                 .font(.system(size: 11.5))
-                .foregroundStyle(RoadmapSignal.ink)
+                .foregroundStyle(RoadmapColors.ink)
             Spacer()
             if controller.undoCoordinator.canUndo {
                 Button("Undo (⌘Z)") {
@@ -368,7 +368,7 @@ public struct RoadmapWorkspaceView: View {
         HStack(spacing: 8) {
             Text(error)
                 .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(RoadmapSignal.danger)
+                .foregroundStyle(RoadmapColors.danger)
             Spacer()
             Button("Dismiss") { controller.errorBanner = nil }
                 .buttonStyle(RoadmapButtonStyle(.ghost, compact: true))
@@ -413,11 +413,11 @@ public struct RoadmapWorkspaceView: View {
                 }
                 Text(group.name)
                     .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(RoadmapSignal.ink)
+                    .foregroundStyle(RoadmapColors.ink)
                     .lineLimit(1)
                 Text(countText)
                     .font(.system(size: 11))
-                    .foregroundStyle(overWip ? RoadmapSignal.danger : muted)
+                    .foregroundStyle(overWip ? RoadmapColors.danger : muted)
                 Spacer()
                 if group.isColumn && (controller.board?.canEdit ?? false) {
                     Button {
@@ -505,7 +505,7 @@ public struct RoadmapWorkspaceView: View {
                     .padding(.top, 2)
                 Text(card.title)
                     .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(RoadmapSignal.ink)
+                    .foregroundStyle(RoadmapColors.ink)
                     .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -514,7 +514,7 @@ public struct RoadmapWorkspaceView: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(isSelected ? RoadmapSignal.selection : colors.surfaceRaised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(isSelected ? RoadmapColors.selection : colors.surfaceRaised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(isFocused ? Color.accentColor : .clear, lineWidth: 2)
@@ -633,7 +633,7 @@ public struct RoadmapWorkspaceView: View {
                             }
                             Text(group.name)
                                 .font(.headline)
-                                .foregroundStyle(RoadmapSignal.ink)
+                                .foregroundStyle(RoadmapColors.ink)
                             Text("\(group.totalCount)")
                                 .font(.system(size: 11))
                                 .foregroundStyle(muted)
@@ -670,7 +670,7 @@ public struct RoadmapWorkspaceView: View {
                 } label: {
                     Image(systemName: isSelected ? "checkmark.square.fill" : "square")
                         .font(.system(size: 13))
-                        .foregroundStyle(isSelected ? RoadmapSignal.ink : muted)
+                        .foregroundStyle(isSelected ? RoadmapColors.ink : muted)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Select \(card.id)")
@@ -688,7 +688,7 @@ public struct RoadmapWorkspaceView: View {
 
             Text(card.title)
                 .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(RoadmapSignal.ink)
+                .foregroundStyle(RoadmapColors.ink)
                 .lineLimit(1)
 
             Spacer(minLength: 8)
@@ -710,7 +710,7 @@ public struct RoadmapWorkspaceView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(isFocused ? RoadmapSignal.selection : colors.surfaceCell)
+        .background(isFocused ? RoadmapColors.selection : colors.surfaceCell)
         .contentShape(Rectangle())
         .onTapGesture {
             controller.focusedItemId = card.id
@@ -725,7 +725,7 @@ public struct RoadmapWorkspaceView: View {
         HStack(spacing: 10) {
             Text("\(controller.selectedIds.count) selected")
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(RoadmapSignal.ink)
+                .foregroundStyle(RoadmapColors.ink)
 
             Menu("Move") {
                 ForEach(controller.board?.columns ?? [], id: \.id) { col in
@@ -758,7 +758,7 @@ public struct RoadmapWorkspaceView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(colors.surfaceCell, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(RoadmapSignal.ink, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(RoadmapColors.ink, lineWidth: 1))
         .shadow(color: Color.black.opacity(0.12), radius: 8, y: 2)
     }
 
@@ -779,7 +779,7 @@ public struct RoadmapWorkspaceView: View {
             }
             Text(card.title)
                 .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(RoadmapSignal.ink)
+                .foregroundStyle(RoadmapColors.ink)
             cardMetadata(card)
             HStack {
                 Spacer()
@@ -802,7 +802,7 @@ public struct RoadmapWorkspaceView: View {
         VStack(spacing: 8) {
             Text("No roadmap items yet")
                 .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(RoadmapSignal.ink)
+                .foregroundStyle(RoadmapColors.ink)
             Text(controller.activeFilterChips.isEmpty
                  ? "Create an item to plan upcoming work across your projects."
                  : "Try clearing your filters to see all items.")

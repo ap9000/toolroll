@@ -230,18 +230,18 @@ public enum ToolrollPalette {
     public static var success: Color { pick(\.success, DesignTokens.statusDone) }
     public static var danger: Color { pick(\.danger, DesignTokens.statusFailed) }
     public static var warning: Color { pick(\.warning, DesignTokens.statusNeeds) }
-    public static var signal: Color {
+    public static var tint: Color {
         WorkspaceThemeEngine.shared.appearance.value.accentChoice == .theme ? base.tint : WorkspaceThemeEngine.shared.appearance.value.action
     }
-    public static var onSignal: Color {
+    public static var onTint: Color {
         WorkspaceThemeEngine.shared.appearance.value.accentChoice == .theme && theme != .system ? base.surfaceWindow : DesignTokens.tintOnAction
     }
-    public static var signalSoft: Color {
-        signal.opacity(0.16)
+    public static var tintSoft: Color {
+        tint.opacity(0.16)
     }
     public static var codeBg: Color { base.surfaceContent }
     public static var composer: Color { isThemed ? field : DesignTokens.surfaceRaised }
-    public static var selection: Color { pick(\.selection, WorkspaceThemeEngine.shared.appearance.value.accentChoice == .system ? DesignTokens.selection : signalSoft) }
+    public static var selection: Color { pick(\.selection, WorkspaceThemeEngine.shared.appearance.value.accentChoice == .system ? DesignTokens.selection : tintSoft) }
     public static var chatBubble: Color { pick(\.chatBubble, theme == .system ? raised : base.surfaceContent) }
     public static var chatBubbleInk: Color { pick(\.chatBubbleInk, ink) }
     public static var chatBubbleBorder: Color { .clear }
@@ -253,7 +253,7 @@ public enum ToolrollPalette {
 extension View {
     func workspaceTheme() -> some View {
         environment(\.toolrollThemeColors, ToolrollPalette.colors)
-            .environment(\.toolrollButtonAccent, ToolrollPalette.signal)
+            .environment(\.toolrollButtonAccent, ToolrollPalette.tint)
             .environment(\.toolrollThemedSurfaces, ToolrollPalette.isThemed)
             .environment(\.toolrollSecondary, ToolrollPalette.muted)
     }

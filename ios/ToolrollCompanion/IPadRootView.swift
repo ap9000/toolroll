@@ -386,11 +386,11 @@ private struct IPadSidebar: View {
                                     .opacity(selection == .roadmap ? 0.85 : 0.65)
                             }
                         }
-                        .foregroundStyle(selection == .roadmap ? appearance.onSignal : ToolrollTheme.ink)
+                        .foregroundStyle(selection == .roadmap ? appearance.onTint : ToolrollTheme.ink)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 10)
                         .background(
-                            selection == .roadmap ? appearance.signal : ToolrollTheme.surface,
+                            selection == .roadmap ? appearance.tint : ToolrollTheme.surface,
                             in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                         )
                         .overlay {
@@ -413,11 +413,11 @@ private struct IPadSidebar: View {
                                     .font(.subheadline.weight(.semibold))
                                 Spacer()
                             }
-                            .foregroundStyle(selection == .deck ? appearance.onSignal : ToolrollTheme.ink)
+                            .foregroundStyle(selection == .deck ? appearance.onTint : ToolrollTheme.ink)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 10)
                             .background(
-                                selection == .deck ? appearance.signal : ToolrollTheme.surface,
+                                selection == .deck ? appearance.tint : ToolrollTheme.surface,
                                 in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                             )
                             .overlay {

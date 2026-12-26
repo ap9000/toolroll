@@ -232,17 +232,17 @@ public struct BeforeAfterProofView: View {
                     )
 
                 Rectangle()
-                    .fill(ToolrollPalette.signal)
+                    .fill(ToolrollPalette.tint)
                     .frame(width: 2)
                     .position(x: splitX, y: geo.size.height / 2)
 
                 ZStack {
                     Circle()
-                        .fill(ToolrollPalette.signal)
+                        .fill(ToolrollPalette.tint)
                         .frame(width: 24, height: 24)
                     Image(systemName: "chevron.left.chevron.right")
                         .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(ToolrollPalette.onSignal)
+                        .foregroundStyle(ToolrollPalette.onTint)
                 }
                 .position(x: splitX, y: geo.size.height / 2)
                 .shadow(color: Color.black.opacity(0.25), radius: 4, y: 1)
@@ -570,7 +570,7 @@ public struct PinnedScreenPreviewCard: View {
                         .clipped()
 
                     Circle()
-                        .fill(ToolrollPalette.signal)
+                        .fill(ToolrollPalette.tint)
                         .frame(width: 12, height: 12)
                         .overlay(Circle().strokeBorder(ToolrollPalette.paper, lineWidth: 2))
                         .shadow(color: Color.black.opacity(0.28), radius: 3, y: 1)
@@ -603,7 +603,7 @@ public struct PinnedScreenPreviewCard: View {
                             .font(.system(size: 9, weight: .semibold))
                     }
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(ToolrollPalette.signal)
+                    .foregroundStyle(ToolrollPalette.tint)
                 }
                 .buttonStyle(.plain)
             }

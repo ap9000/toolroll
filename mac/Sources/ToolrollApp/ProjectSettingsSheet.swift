@@ -555,7 +555,7 @@ public struct ProjectSettingsSheet: View {
                 HStack(spacing: 6) {
                     Text(dir.scope == "global" ? "Global" : dir.scope)
                         .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(ToolrollPalette.signal)
+                        .foregroundStyle(ToolrollPalette.tint)
                     Text(dir.source == "lead" ? "· Saved by Lead" : "· Saved by you")
                         .font(.system(size: 10.5))
                         .foregroundStyle(ToolrollPalette.muted)

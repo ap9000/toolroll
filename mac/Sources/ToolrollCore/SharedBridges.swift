@@ -1,10 +1,10 @@
 import ToolrollShared
 
-public typealias SignalAccentPreset = ToolrollShared.SignalAccentPreset
-public typealias SignalAccentRGB = ToolrollShared.SignalAccentRGB
-public typealias SignalAccentPalette = ToolrollShared.SignalAccentPalette
-public typealias SignalAccentTokens = ToolrollShared.SignalAccentTokens
-public typealias SignalAccent = ToolrollShared.SignalAccent
+public typealias ToolrollAccentPreset = ToolrollShared.ToolrollAccentPreset
+public typealias ToolrollAccentRGB = ToolrollShared.ToolrollAccentRGB
+public typealias ToolrollAccentPalette = ToolrollShared.ToolrollAccentPalette
+public typealias ToolrollAccentTokens = ToolrollShared.ToolrollAccentTokens
+public typealias ToolrollAccent = ToolrollShared.ToolrollAccent
 
 public typealias InlineDiffComment = ToolrollShared.InlineDiffComment
 public typealias DiffScopeMode = ToolrollShared.DiffScopeMode

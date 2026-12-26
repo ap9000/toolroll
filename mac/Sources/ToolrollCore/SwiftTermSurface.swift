@@ -293,7 +293,7 @@ public final class ToolrollTerminalNSView: TerminalView {
     }
 
     private static func nsColor(_ rgb: TerminalSurfaceRGB) -> NSColor {
-        let token = SignalAccentRGB(r: rgb.r, g: rgb.g, b: rgb.b)
+        let token = ToolrollAccentRGB(r: rgb.r, g: rgb.g, b: rgb.b)
         let color = NSColor(ToolrollColor.dynamicRGB(token, token))
         return color.usingColorSpace(.sRGB) ?? color
     }

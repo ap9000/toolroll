@@ -416,15 +416,15 @@ public struct VoiceMicButton: View {
         } label: {
             Image(systemName: controller.isListening ? "mic.fill" : "mic")
                 .font(.system(size: compact ? 11.5 : 12.5, weight: .semibold))
-                .foregroundStyle(controller.isListening ? ToolrollPalette.signal : ToolrollPalette.muted)
+                .foregroundStyle(controller.isListening ? ToolrollPalette.tint : ToolrollPalette.muted)
                 .frame(width: compact ? 24 : 26, height: compact ? 24 : 26)
                 .background(
-                    controller.isListening ? ToolrollPalette.signalSoft : Color.white.opacity(0.07),
+                    controller.isListening ? ToolrollPalette.tintSoft : Color.white.opacity(0.07),
                     in: Circle()
                 )
                 .overlay(
                     Circle().strokeBorder(
-                        controller.isListening ? ToolrollPalette.signal.opacity(0.65) : Color.white.opacity(0.10),
+                        controller.isListening ? ToolrollPalette.tint.opacity(0.65) : Color.white.opacity(0.10),
                         lineWidth: 1
                     )
                 )
@@ -459,10 +459,10 @@ public struct VoiceListeningPill: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(ToolrollPalette.signalSoft, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(ToolrollPalette.tintSoft, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(ToolrollPalette.signal.opacity(0.45), lineWidth: 1)
+                    .strokeBorder(ToolrollPalette.tint.opacity(0.45), lineWidth: 1)
             )
         } else if let err = controller.errorMessage, !err.isEmpty {
             HStack(spacing: 6) {
@@ -492,7 +492,7 @@ public struct VoiceListeningPill: View {
         return HStack(spacing: 2.5) {
             ForEach(Array(heights.enumerated()), id: \.offset) { _, h in
                 Capsule()
-                    .fill(ToolrollPalette.signal)
+                    .fill(ToolrollPalette.tint)
                     .frame(width: 2.5, height: h)
             }
         }

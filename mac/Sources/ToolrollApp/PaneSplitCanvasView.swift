@@ -216,7 +216,7 @@ struct TerminalDropTarget<Content: View>: View {
         Label(title, systemImage: symbol).font(.headline)
             .padding(8).background(ToolrollPalette.paper, in: Capsule())
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(ToolrollPalette.signalSoft)
+            .background(ToolrollPalette.tintSoft)
     }
 }
 

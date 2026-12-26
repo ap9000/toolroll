@@ -50,11 +50,11 @@ final class ToolrollAppearance: @unchecked Sendable {
         }
     }
 
-    @MainActor var signal: Color { model.value.action }
-    var onSignal: Color { DesignTokens.tintOnAction }
-    @MainActor var signalText: Color { signal }
-    @MainActor var signalSoft: Color { signal.opacity(0.12) }
-    @MainActor var toggleTint: Color { model.value.accentChoice == .system ? ToolrollTheme.toggleOn : signal }
+    @MainActor var tint: Color { model.value.action }
+    var onTint: Color { DesignTokens.tintOnAction }
+    @MainActor var tintText: Color { tint }
+    @MainActor var tintSoft: Color { tint.opacity(0.12) }
+    @MainActor var toggleTint: Color { model.value.accentChoice == .system ? ToolrollTheme.toggleOn : tint }
 }
 
 extension EnvironmentValues {
@@ -191,7 +191,7 @@ private struct ThemedSheetBackground: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .tint(appearance.signalText)
+            .tint(appearance.tintText)
             .background {
                 if appearance.model.value.palette != .system {
                     Color.clear.presentationBackground(ToolrollTheme.paper)

@@ -12,7 +12,7 @@ private struct WhatsNewWindow: View {
     var body: some View {
         WhatsNewView(feed: feed, load: load)
             .foregroundStyle(ToolrollPalette.ink)
-            .tint(ToolrollPalette.signal)
+            .tint(ToolrollPalette.tint)
             .workspaceBackground()
             .workspaceTheme()
             .preferredColorScheme(WorkspaceThemeEngine.shared.preferredColorScheme)

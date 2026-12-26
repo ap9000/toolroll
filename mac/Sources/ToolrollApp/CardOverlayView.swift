@@ -780,7 +780,7 @@ struct CardOverlayView: View {
                                 jumpToCard(id: entry.id)
                             } label: {
                                 Capsule()
-                                    .fill(selected ? ToolrollPalette.signal : (entry.isDecision ? ToolrollPalette.muted.opacity(0.55) : ToolrollPalette.live.opacity(0.55)))
+                                    .fill(selected ? ToolrollPalette.tint : (entry.isDecision ? ToolrollPalette.muted.opacity(0.55) : ToolrollPalette.live.opacity(0.55)))
                                     .frame(width: selected ? 16 : 6, height: 6)
                             }
                             .buttonStyle(.plain)
@@ -863,7 +863,7 @@ struct CardOverlayView: View {
             HStack(spacing: 4) {
                 Image(systemName: explicitProject == nil ? "sparkles" : "folder")
                     .font(.system(size: 9.5))
-                    .foregroundStyle(explicitProject == nil ? ToolrollPalette.muted : ToolrollPalette.signal)
+                    .foregroundStyle(explicitProject == nil ? ToolrollPalette.muted : ToolrollPalette.tint)
                 Text(explicitProject ?? "Auto")
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
                     .foregroundStyle(ToolrollPalette.ink)
@@ -910,7 +910,7 @@ struct CardOverlayView: View {
                         HStack(alignment: .top, spacing: 6) {
                             Text(sender)
                                 .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                                .foregroundStyle(person ? ToolrollPalette.muted : ToolrollPalette.signal)
+                                .foregroundStyle(person ? ToolrollPalette.muted : ToolrollPalette.tint)
                                 .frame(width: msg.automatic == true ? 110 : 44, alignment: .leading)
                             Text(msg.text)
                                 .font(.system(size: 12.5))
@@ -968,7 +968,7 @@ struct CardOverlayView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "arrow.turn.down.right")
                         .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(ToolrollPalette.signal)
+                        .foregroundStyle(ToolrollPalette.tint)
                     Text("About: \(card.title)")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(ToolrollPalette.muted)
@@ -1065,7 +1065,7 @@ struct CardOverlayView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(
-                    isDropTargeted ? ToolrollPalette.signal : (composerFocused ? ToolrollPalette.inputLine : ToolrollPalette.line),
+                    isDropTargeted ? ToolrollPalette.tint : (composerFocused ? ToolrollPalette.inputLine : ToolrollPalette.line),
                     lineWidth: 1
                 )
         )
