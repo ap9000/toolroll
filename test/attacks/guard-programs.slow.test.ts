@@ -8,7 +8,7 @@ import { reportedVersion } from "../../src/attest.js";
 import { run } from "../../src/exec.js";
 import { startPrograms } from "../../src/program-folders.js";
 import { addShellPath } from "../../src/shell-path.js";
-import { guardAvailable, guardCommand, type GuardPaths } from "../../src/toolroll-guard.js";
+import { guardAvailable, guardCommand, ownCommand, type GuardPaths } from "../../src/toolroll-guard.js";
 import { marker, q, useScratch, write } from "./harness.js";
 
 const scratch = useScratch("programs");
@@ -173,6 +173,14 @@ test("a version manager's stand-in never runs outside the guard, and the agent b
   expect(existsSync(leak) ? readFileSync(leak, "utf8") : "").toBe("");
 });
 
+test("a program Toolroll runs in the guard for itself starts where it can read, though a service works in Toolroll's own folder", async () => {
+  const { databaseFile } = fixture();
+  await person(databaseFile);
+  const launch = ownCommand(process.execPath, ["-p", "process.cwd()"], { always: true });
+  const ran = spawnSync(launch.file, launch.args, { cwd: dirname(databaseFile), env: { ...process.env, ...launch.env }, encoding: "utf8" });
+  expect(ran.stdout.trim(), ran.stderr).toBe(realpathSync(homedir()));
+});
+
 test("a link in the middle of the way to a program can't lead Toolroll to another", async () => {
   const { databaseFile, checkout, paths, root } = fixture();
   const home = realpathSync(homedir()), leak = join(root, "leak"), bin = folder(join(home, "tools/bin")), middle = join(home, "current");
@@ -264,6 +272,10 @@ test("a browser's saved sign-ins, Toolroll's own among them, can't be read or ch
   const home = realpathSync(homedir()), base = mac ? "Library/Application Support" : ".config";
   const elsewhere = write(join(root, "firefox-profile/storage/data.sqlite"), "private");
   const beside = write(join(root, "firefox-relative/cookies.sqlite"), "private");
+  // One kept elsewhere, through a link.
+  const moved = join(home, base, mac ? "Chromium" : "chromium");
+  folder(dirname(moved)); symlinkSync(folder(join(root, "chromium")), moved);
+  onTestFinished(() => { unlinkSync(moved); });
   const names = mac
     ? ["Google/Chrome", "Chromium", "Microsoft Edge", "BraveSoftware", "Arc", "Firefox"].map(name => join(base, name)).concat("Library/Safari", "Library/Containers/com.apple.Safari", "Library/WebKit/com.apple.Safari")
     : ["google-chrome", "chromium", "microsoft-edge", "BraveSoftware"].map(name => join(base, name)).concat(".mozilla/firefox");
@@ -271,7 +283,7 @@ test("a browser's saved sign-ins, Toolroll's own among them, can't be read or ch
   write(join(home, mac ? join(base, "Firefox") : ".mozilla/firefox", "profiles.ini"), `[Profile0]\nIsRelative=0\nPath=${join(root, "firefox-profile")}\n[Profile1]\nIsRelative=1\nPath=${relative(join(home, mac ? join(base, "Firefox") : ".mozilla/firefox"), dirname(beside))}\n`);
   const other = write(join(home, base, "Other/settings"), "public");
   execute(paths, `
-    for (const file of ${JSON.stringify([...files, elsewhere, beside])}) {
+    for (const file of ${JSON.stringify([...files, elsewhere, beside, join(root, "chromium/Default/Cookies")])}) {
       denied("read " + file, () => fs.readFileSync(file));
       denied("write " + file, () => fs.appendFileSync(file, "code"));
       denied("move " + file, () => fs.renameSync(path.dirname(file), path.dirname(file) + "-old"));

@@ -40,7 +40,7 @@
   },
   "knip": {
     "exports": 151,
-    "types": 37
+    "types": 36
   },
   "tsc": {
     "unused locals and parameters in tests": 63

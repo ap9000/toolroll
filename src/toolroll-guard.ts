@@ -18,6 +18,8 @@ export const RUN_FOLDER_PREFIXES = ["so-tools-", "so-codex-", "so-net-", "so-cmd
 export type GuardPaths = {
   runFolders?: { root: string; own: string | null; also?: string[]; alsoOwn?: string[] };
   keychain?: boolean;
+  /** Where it starts, when this process may work in a folder it can't read. */
+  start?: string;
   /** A launch that needs neither the internet nor the person's files: no network, no other programs' sockets, and of the
    * home folder only what the launch names and the tools a command runs from. */
   alone?: boolean;
@@ -505,11 +507,11 @@ export function guardCommand(file: string, args: readonly string[], paths: Guard
     if (!layout.hidden.includes(layout.program)) layout.hidden.push(layout.program);
     if (!guardAvailable()) return fail();
     const prefix = binary === sandbox ? ["-p", "(version 1)\n(allow default)\n" + seatbelt(layout)]
-      : [...(paths.terminal ? [] : ["--new-session"]), ...(layout.alone ? namespace.map((word, at) => namespace[at + 1] === "/" && word === "--bind" ? "--ro-bind" : word) : namespace), ...mounts(layout), "--"];
+      : [...(paths.terminal ? [] : ["--new-session"]), ...(layout.alone ? namespace.map((word, at) => namespace[at + 1] === "/" && word === "--bind" ? "--ro-bind" : word) : namespace), ...mounts(layout), ...(paths.start === undefined ? [] : ["--chdir", paths.start]), "--"];
     // Closing a terminal hangs up its whole group. bwrap itself must not end first and take the program with it, before
     // the program has had its moment to save. Inside, the program hears the signal as usual.
     const patient = binary === bwrap && paths.terminal === true && resetsHangup();
-    const command = binary === sandbox ? ["/usr/bin/perl", ...detach, binary]
+    const command = binary === sandbox ? ["/usr/bin/perl", ...(paths.start === undefined ? detach : [...detach.slice(0, -1), 'chdir shift @ARGV or die "toolroll: no folder to start in"; ' + detach.at(-1)!, paths.start]), binary]
       : patient ? ["/bin/sh", "-c", 'trap "" HUP; exec "$@"', "terminal", binary] : [binary];
     return { file: command[0]!, args: [...command.slice(1), ...prefix, ...(patient ? RESET_HANGUP : []), file, ...args], env: {} as Record<string, string> };
   } catch { return fail(); }
@@ -540,7 +542,7 @@ export function ownCommand(file: string, args: readonly string[], options: OwnPr
   // Before there is a database, no build has run.
   if (databaseFile === null || !exists(databaseFile)) return plain(program);
   const cwd = options.cwd === undefined ? null : resolvedPath(options.cwd), inputs = (options.inputs ?? []).map(resolvedPath), folder = options.folder === undefined ? null : resolvedPath(options.folder);
-  const made = guardCommand(program, args, { databaseFile, agent: options.agent ?? agentNamed(file), personal: true, keychain: true, terminal: options.terminal === true, primary: options.primary ?? null,
+  const made = guardCommand(program, args, { databaseFile, agent: options.agent ?? agentNamed(file), personal: true, keychain: true, terminal: options.terminal === true, ...(cwd === null ? { start: homedir() } : {}), primary: options.primary ?? null,
     // Anywhere else it may write already.
     session: cwd !== null && !inputs.includes(cwd) && [tmpdir(), dirname(databaseFile)].map(resolvedPath).some(root => cwd !== root && within(cwd, root)) ? [cwd] : [],
     inputs, runFolders: { root: tmpdir(), own: folder } });

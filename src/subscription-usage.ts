@@ -193,7 +193,7 @@ function readAgyCommand(bin: string, args: string[], timeoutMs = 12_000): Promis
   return new Promise(resolve => {
     let child;
     try {
-      const launch = ownCommand(bin, args);
+      const launch = ownCommand(bin, args, { cwd: tmpdir() });
       child = spawn(launch.file, launch.args, { cwd: tmpdir(), env: { ...codingEnvironment(), ...launch.env }, shell: false, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
     } catch {
       resolve({ code: null, out: "", note: "Could not start agy" });
