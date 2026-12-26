@@ -17,7 +17,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import {
   bundledEngine,
   ENGINE_BINARY,
@@ -48,7 +48,11 @@ export function buildIsStale(root: string): boolean {
   ];
   if (buildInputs.some(input => !existsSync(join(root, input)) || statSync(join(root, input)).mtimeMs > runtimeBuiltAt)) return true;
 
-  if (readdirSync(join(root, "src")).some(name => {
+  // Every folder the runtime build compiles (tsconfig.build.json): tests run compiled modules in child processes, and
+  // those import from all of them. The browser's own bundle is checked below.
+  const sources = readdirSync(join(root, "src"), { recursive: true, encoding: "utf8" })
+    .filter(name => !name.startsWith(`browser${sep}`) && name !== join("agent-thread", "_test-kit.ts"));
+  if (sources.some(name => {
     if ((!name.endsWith(".ts") || name.endsWith(".test.ts")) && name !== "job-object-helper.ps1") return false;
     if (name.endsWith(".d.ts")) return statSync(join(root, "src", name)).mtimeMs > runtimeBuiltAt;
     const output = join(root, "dist", name.replace(/\.ts$/, ".js"));
