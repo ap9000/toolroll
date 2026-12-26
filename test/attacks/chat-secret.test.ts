@@ -4,7 +4,7 @@ import { ALL_CREDENTIAL_ENV } from "../../src/provider.js";
 import { LEAD_TOKEN_ENVS, TELEGRAM_TOKEN_ENVS } from "../../src/names.js";
 
 import { randomBytes } from "node:crypto";
-import { chmodSync, lstatSync, mkdirSync, readFileSync, readdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
 import { afterEach } from "vitest";
@@ -13,6 +13,7 @@ import { cleanTempDirs, FakeCustody, makeGitRepo, mkTempDir } from "../../src/ag
 import { DirectChatHost } from "../../src/agent-thread/direct-host.js";
 import { answerSecret, continueSaved, localItemFor, secretView } from "../../src/agent-thread/secret-answer.js";
 import { projectSecret, sendGithub, writeProjectEnv } from "../../src/agent-thread/secret-destinations.js";
+import { runTrustedCloneGit } from "../../src/agent-thread/git-workspace.js";
 import { addApprover } from "../../src/scope.js";
 import { matchRoute } from "../../src/server/route-table.js";
 import { openStore, recordDirectChatTools } from "../../src/store.js";
@@ -361,6 +362,16 @@ test("a parked chat resumes through fenced admission once, without putting a run
     symlinkSync("nowhere-" + value, join(thread.clonePath, "link"));
     expect(await settle()).toBe("");
     unlinkSync(join(thread.clonePath, "link"));
+    const inner = join(thread.clonePath, "inner"), clone = host.bindingOf(record())!;
+    mkdirSync(inner);
+    makeGitRepo(inner);
+    const nested = join(inner, readdirSync(inner)[0]!);
+    writeFileSync(join(nested, "key.txt"), value);
+    expect(await settle()).toBe("");
+    runTrustedCloneGit(clone, ["add", "inner"]);
+    expect(await settle()).toBe("");
+    runTrustedCloneGit(clone, ["rm", "-r", "-f", "-q", "--cached", "inner"]);
+    rmSync(inner, { recursive: true });
     host["setSecretsLeft"](thread.id, 2);
     host["secretScrubbers"].set(granted.id, secretScrubber(value));
     expect(host.refreshDiffCache(record()).diffText).toBe("");

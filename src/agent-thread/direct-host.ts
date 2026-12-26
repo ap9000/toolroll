@@ -2,7 +2,7 @@ import { secretScrubber } from "./secret-request.js";
 import { continueSaved } from "./secret-answer.js";
 import { withdrawSteps } from "../turbo.js";
 import { threadUsage } from "./thread-usage.js";
-import { chatPatch, failedTurnPatches, saveTurnDiff } from "./turn-patch.js";
+import { DIFF_CUT, chatPatch, failedTurnPatches, saveTurnDiff } from "./turn-patch.js";
 import { carriedByThread, carriedRequest, CLAUDE_INTERRUPTED, forgetCarriedSince, INTERRUPTED_QUEUE, recordCarriedRequest } from "./claude-recovery.js";
 /** Direct Chat Host: isolated-clone multi-provider threads, turn custody & log tailing. */
 import { HANDOFF_HOLD, quarantined } from "../checkout-hold.js";
@@ -563,7 +563,7 @@ export class DirectChatHost {
     const scrub = this.secretScrubbers.get(turnId), binding = this.bindingOf(thread);
     if (scrub === undefined || binding === null || await cloneHolds(binding, scrub.variants)) return;
     const { changedFiles, diffText, unread } = this.readDiffs(thread).live, shown = changedFiles.join("\n") + diffText;
-    if (unread === true || scrub(shown) !== shown) return;
+    if (unread === true || diffText.endsWith(DIFF_CUT) || scrub(shown) !== shown) return;
     this.setSecretsLeft(thread.id, Math.max(0, this.secretsLeft(thread.id) - 1));
     this.refreshDiffCache(thread);
     this.touchAndNotify(thread.id);

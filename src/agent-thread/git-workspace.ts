@@ -3,7 +3,7 @@
  * ref audits, and safe node_modules CoW cloning for `agent-thread`.
  */
 import { execFile, execFileSync, spawnSync } from "node:child_process";
-import { readlink } from "node:fs/promises";
+import { lstat, readdir, readlink } from "node:fs/promises";
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, opendirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, type Dirent } from "node:fs";
 import { homedir } from "node:os";
@@ -888,11 +888,15 @@ export async function cloneHolds(binding: TrustedCloneBinding, texts: readonly s
   const paths = names.split("\0").filter(path => path !== "");
   if (holds(names) || paths.some(path => path.endsWith("/"))) return true;
   for (let at = 0; at < paths.length; at += 500) {
-    const targets = await Promise.all(paths.slice(at, at + 500).map(path => readlink(join(binding.clonePath, path)).catch((e: NodeJS.ErrnoException) => {
-      if (e.code === "EINVAL" || e.code === "ENOENT") return "";
-      throw e;
-    })));
-    if (targets.some(holds)) return true;
+    const found = await Promise.all(paths.slice(at, at + 500).map(async path => {
+      const full = join(binding.clonePath, path);
+      try {
+        const file = await lstat(full);
+        // A submodule nobody checked out is an empty folder.
+        return file.isDirectory() ? (await readdir(full)).length > 0 : file.isSymbolicLink() && holds(await readlink(full));
+      } catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return false; throw e; }
+    }));
+    if (found.includes(true)) return true;
   }
   return false;
 }
