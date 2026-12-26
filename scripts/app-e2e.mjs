@@ -3556,7 +3556,7 @@ await journey("console", SCRIPTED, "Themes: each theme repaints the window, card
     border: { color: "separator", element: [".k-tb", "border-bottom-color"] },
   };
   const phoneRoles = {
-    window: { color: "surface.window", element: [".so-workspace", "background-color"] },
+    window: { color: "surface.window", element: [".k-settings", "background-color"] },
     card: ROLES.card, text: ROLES.text, header: { color: "surface.raised", element: [".so-ph", "background-color"] },
   };
   const rgb = value => {
