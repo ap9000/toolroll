@@ -539,7 +539,7 @@ function redactSecretText(text: string): string {
   return redactSecretAssignments(text).slice(0, 200);
 }
 
-const NAMED = /(?<![A-Za-z0-9_-])([A-Za-z0-9_-]+)(\\*["'])?\s*[=:]\s*/g;
+const NAMED = /(?<![A-Za-z0-9_-])([A-Za-z0-9_-]+)(\\*["'])?[ \t]*[=:][ \t]*(?:\r?\n[ \t]+)?/g;
 const NAMED_HERE = new RegExp(NAMED.source, "y");
 const CREDENTIAL = /token|secret|password|passwd|apikey|api_key|authorization|bearer|credential/i;
 const SCHEME = /(?:bearer|basic|token|digest)[ \t]+/iy;

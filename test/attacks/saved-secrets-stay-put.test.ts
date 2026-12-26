@@ -75,7 +75,7 @@ test("a saved client secret isn't sent to a new sign-in provider", () => {
   const form = { issuer: "https://one.example", clientId: "toolroll", clientSecret: "client-value-1", label: "Work", scopes: "openid", groupsClaim: "groups", passwords: "everyone", rules: [{ group: "staff", role: "viewer", projects: ["all"] }] };
   const first = saveSsoSettings(dir, form, null);
   if (!first.ok) throw new Error(first.said);
-  expect(saveSsoSettings(dir, { ...form, issuer: "https://two.example", clientSecret: "" }, first.settings)).toEqual({ ok: false, said: "Enter the client secret again: the issuer changed." });
+  expect(saveSsoSettings(dir, { ...form, issuer: "https://two.example", clientSecret: "" }, first.settings)).toEqual({ ok: false, said: "Enter the client secret again: the issuer changed. If the new one uses no secret, turn this sign-in off first." });
   expect(saveSsoSettings(dir, { ...form, label: "Office", clientSecret: "" }, first.settings)).toMatchObject({ ok: true, settings: { clientSecret: "client-value-1" } });
 });
 
@@ -106,6 +106,13 @@ test("a kept error blanks the whole sign-in header, not just its first word", ()
     [`PASSWORD=abc" four secret words" next`, "PASSWORD=[redacted]"],
     [`PASSWORD='abc',restOfSecret next`, "PASSWORD=[redacted]"],
     [`connect(password='abc 123', user='alex')`, "connect(password=[redacted], user='alex')"],
+    [`["Authorization: Bearer abc123", "X-Api-Token: def456"]`, `["Authorization: [redacted]", "X-Api-Token: [redacted]"]`],
+    [`Error("token=abc123") failed with "password: def456"`, `Error("token=[redacted]") failed with "password: [redacted]"`],
+    [String.raw`PASSWORD="abc123\\" "X-Api-Token: def456"`, "PASSWORD=[redacted]"],
+    [`token_type: bearer "access_token": "abc123"`, "token_type: [redacted]"],
+    [`token_type: bearer "Authorization": "Bearer abc123"`, "token_type: [redacted]"],
+    ["GITHUB_TOKEN=\nfatal: permission denied", "GITHUB_TOKEN=\nfatal: permission denied"],
+    ["Authorization:\n  Bearer abc123\nnext", "Authorization:\n  [redacted]\nnext"],
     [`SECRET='never closed abc123\nnext line`, "SECRET=[redacted]\nnext line"],
     ["Authorization: Bearer secret_abc123= failed", "Authorization: [redacted]"],
     ["X-Auth-Token: Bearer abc123", "X-Auth-Token: [redacted]"],

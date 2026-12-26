@@ -406,7 +406,7 @@ export async function refreshConnections(store: Store, repos: readonly string[],
       const latest = readToolSecrets(repo, tool.name, home);
       if (!latest[REFRESH] || !latest[TOKEN_URL] || !latest[CLIENT]) return null;
       try {
-        const answer = await fetcher(latest[TOKEN_URL], { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, signal: AbortSignal.any([turn.signal, AbortSignal.timeout(15_000)]),
+        const answer = await fetcher(latest[TOKEN_URL], { method: "POST", redirect: "error", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, signal: AbortSignal.any([turn.signal, AbortSignal.timeout(15_000)]),
           body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: latest[REFRESH], client_id: latest[CLIENT], ...(latest[CLIENT_SECRET] === undefined ? {} : { client_secret: latest[CLIENT_SECRET] }), ...(latest[RESOURCE] === undefined ? {} : { resource: latest[RESOURCE] }) }) });
         const body = readTokenResponse(await answer.json());
         if (body === null) return `${tool.name}: couldn't reach it to renew its sign-in`;

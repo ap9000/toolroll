@@ -139,7 +139,7 @@ export async function disconnectGoogle(dir: string, fetcher: typeof fetch): Prom
   let saved: GoogleMail | null;
   try { saved = readGoogleMail(dir); } catch { saved = null; }
   if (saved?.refreshToken) {
-    try { await fetcher(`${GOOGLE_REVOKE}?${new URLSearchParams({ token: saved.refreshToken })}`, { method: "POST", signal: AbortSignal.timeout(10_000) }); } catch { /* the file goes either way */ }
+    try { await fetcher(`${GOOGLE_REVOKE}?${new URLSearchParams({ token: saved.refreshToken })}`, { method: "POST", redirect: "error", signal: AbortSignal.timeout(10_000) }); } catch { /* the file goes either way */ }
   }
   if (saved !== null) cached.delete(saved.clientId);
   writeHeldSecret(dir, HELD.name, HELD.file, null);
