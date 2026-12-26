@@ -35,6 +35,7 @@ func allEngineAPIFixturesDecode() throws {
     _ = try decoder.decode(DirectChatShipPreview.self, from: engineFixture("direct-chat-ship-preview"))
     _ = try decoder.decode(DirectChatShippedResponse.self, from: engineFixture("direct-chat-ship-refused"))
     _ = try decoder.decode(DirectChatShippedResponse.self, from: engineFixture("direct-chat-shipped"))
+    _ = try decoder.decode(DirectChatStartedResponse.self, from: engineFixture("direct-chat-pasted-secret"))
     _ = try decoder.decode(DirectChatStartedResponse.self, from: engineFixture("direct-chat-start-refused"))
     _ = try decoder.decode(DirectChatStartedResponse.self, from: engineFixture("direct-chat-started"))
     _ = try decoder.decode(DirectChatsListResponse.self, from: engineFixture("direct-chats-list"))

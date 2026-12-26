@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "ff0bab74c4da4662d81fe8b695cc2e041b04f8de430528b5cf689b4708d51d8a";
+    "4bf54e4d723c9061dd41ce2f13c11b0975023fe996bd4bac80e08c761211fc52";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -1843,6 +1843,8 @@ pub struct DirectChatSecretCard {
     pub reuse: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub one_password: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_name: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2055,6 +2057,16 @@ pub struct DirectChatSlashReceipt {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DirectChatPastedSecret {
+    pub start: i64,
+    pub length: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub send_anyway: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum DirectChatStarted {
     #[serde(rename_all = "camelCase")]
@@ -2070,11 +2082,14 @@ pub enum DirectChatStarted {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         slash_command: Option<Box<DirectChatSlashReceipt>>,
     },
+    #[serde(rename_all = "camelCase")]
     Refused {
         ok: FalseOnly,
         error: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         code: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pasted_secret: Option<DirectChatPastedSecret>,
     },
 }
 

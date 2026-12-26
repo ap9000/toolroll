@@ -395,10 +395,10 @@ export const CONSOLE_FORMS = {
   // request id.
   taskPause: formContract("POST /t/<task>/pause", ["run", "request", "note", "mode", "return", "key"]),
   taskResume: formContract("POST /t/<task>/resume|resume-arm", ["run", "token", "nonce", "return"]),
-  directChatStart: formContract("POST /engine/direct-chats", ["project", "prompt", "provider", "model", "effort", "request"]),
+  directChatStart: formContract("POST /engine/direct-chats", ["project", "prompt", "provider", "model", "effort", "request", "askSecrets", "sendAnyway"]),
   directChatStep: formContract("POST /engine/direct-chats/<id>/steps/<step>", ["decision", "digest"]),
   directChatTurbo: formContract("POST /engine/direct-chats/<id>/turbo", ["action"]),
-  directChatSend: formContract("POST /engine/direct-chats/<id>/messages", ["prompt", "request", "queueIfRunning", "expectedPredecessor", "turn", "secretCard", "secretValue", "secretRef", "destination", "replace", "githubRepo"]),
+  directChatSend: formContract("POST /engine/direct-chats/<id>/messages", ["prompt", "request", "queueIfRunning", "expectedPredecessor", "askSecrets", "sendAnyway", "turn", "secretCard", "secretName", "secretValue", "secretRef", "destination", "replace", "githubRepo"]),
   directChatSecretChoices: formContract("POST /engine/direct-chats/<id>/secret-choices", ["turn", "secretCard", "secretRef"]),
   directChatModel: formContract("POST /engine/direct-chats/<id>/model", ["provider", "model", "effort"]),
   directChatDelete: formContract("POST /engine/direct-chats/<id>/delete", ["discard", "keepBranch"]),

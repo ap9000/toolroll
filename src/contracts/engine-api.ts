@@ -882,6 +882,8 @@ export const directChatTurnSchema = z.object({
     result: z.string().nullable(), local: z.string().nullable(), github: z.string().nullable(), replace: z.boolean().nullable(), reuse: z.string().nullable(),
     /** What to say while 1Password answers. Present only where this card can use 1Password. */
     onePassword: z.string().optional(),
+    /** The person opened it without a name. Ask for one first and send it as `secretName`. */
+    askName: z.literal(true).optional(),
   }).optional(),
   id: hex32,
   seq: z.number().int(),
@@ -1044,7 +1046,13 @@ export const directChatStartedSchema = z.discriminatedUnion("ok", [
       reviewPath: z.string().optional(),
     }).optional(),
   }),
-  z.object({ ok: z.literal(false), error: z.string(), code: z.string().optional() }),
+  z.object({
+    ok: z.literal(false), error: z.string(), code: z.string().optional(),
+    /** Only for a client that sent `askSecrets`. The message holds a key and nothing was sent or saved. `start` and
+     * `length` say where it is in `prompt`, in UTF-16 units. `name` is what to call it on a card, absent when a card
+     * can't take it. `sendAnyway` sends this exact message with this same `request`. */
+    pastedSecret: z.object({ start: z.number().int(), length: z.number().int(), name: z.string().optional(), sendAnyway: z.string() }).optional(),
+  }),
 ]);
 /** 1Password's items for one open card or, for an item's id, the fields to choose from. A field's id is
  * what the answer sends as `secretRef`. */

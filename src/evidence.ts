@@ -31,6 +31,7 @@ import {
   type BigIntStats,
 } from "node:fs";
 import { join, sep } from "node:path";
+import { isPlaceholderSecret, SECRET_PATTERNS } from "./secret-shapes.js";
 import { hideKeyFiles, keyBodyReplacement, legacyKeyLine, patchLines, previouslyMasked, privateKeyIn } from "./diff-keys.js";
 import { namedPath } from "./names.js";
 import { LIMITS } from "./decision.js";
@@ -899,33 +900,7 @@ export function storeHandoffArtifact(
   );
 }
 
-/**
- * High-confidence secret shapes ONLY (audit IV-7): a detector that cries
- * wolf trains people to approve wolves. Each pattern is a format no
- * ordinary source line matches by accident; generic "password=" shapes
- * are deliberately absent — test fixtures would drown the signal.
- */
-// A key whose alphabet has "-" may end with one (base64url): it ends at a word boundary, or where its alphabet does
-// (a plain `\b` misses "AIza…-" followed by a space, since "-" and " " are both non-word).
-export const SECRET_PATTERNS: readonly { name: string; pattern: RegExp }[] = [
-  { name: "private-key", pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----/ },
-  { name: "aws-access-key", pattern: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/ },
-  { name: "github-token", pattern: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b|github_pat_[A-Za-z0-9_]{22,}/ },
-  { name: "slack-token", pattern: /\bxox[baprs]-[A-Za-z0-9-]{10,}(?:\b|(?![\w-]))/ },
-  { name: "npm-auth-token", pattern: /_authToken\s*=\s*[^\s$][^\s]*/ },
-  { name: "openai-key", pattern: /\bsk-[A-Za-z0-9_-]{32,}(?:\b|(?![\w-]))/ },
-  // v99: the other keys a team pastes most.
-  { name: "stripe-key", pattern: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{24,}\b|\bwhsec_[A-Za-z0-9]{24,}\b/ },
-  { name: "google-api-key", pattern: /\bAIza[0-9A-Za-z_-]{35}(?:\b|(?![\w-]))/ },
-  { name: "gitlab-token", pattern: /\bglpat-[A-Za-z0-9_-]{20,}(?:\b|(?![\w-]))/ },
-  { name: "telegram-bot-token", pattern: /\b\d{8,10}:AA[A-Za-z0-9_-]{33}(?:\b|(?![\w-]))/ },
-  { name: "discord-bot-token", pattern: /\b[MN][A-Za-z\d]{23,25}\.[\w-]{6}\.[\w-]{27,}(?:\b|(?![\w-]))/ },
-  { name: "password-in-url", pattern: /\b[a-z][a-z0-9+.-]*:\/\/[^\s:@/]+:[^\s:@/]{3,}@[^\s/]/i },
-  // T2 review: a PuTTY private key's first line, and an AWS secret key assigned on its own (its 40 characters).
-  { name: "putty-private-key", pattern: /PuTTY-User-Key-File-\d+:/ },
-  // (The name may be quoted, as in JSON, a dict literal or quoted YAML; SecretAccessKey is the AWS CLI's and STS's JSON.)
-  { name: "aws-secret-key", pattern: /\b(?:aws_secret_access_key|SecretAccessKey)\b["']?\s*[=:]\s*["']?[A-Za-z0-9/+]{40}/i },
-];
+export { SECRET_PATTERNS };
 
 export type SecretHit = { name: string; line: number };
 
@@ -942,38 +917,6 @@ export function scanForSecrets(text: string): SecretHit[] {
     }
   }
   return hits;
-}
-
-/** Hosts the DNS standards reserve for examples and loopback (RFC 2606,
- * RFC 6761): a URL with a password on one of these reaches nothing real. */
-function reservedHost(host: string): boolean {
-  const name = host.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
-  if (name === "127.0.0.1" || name === "::1") return true;
-  if (/(?:^|\.)example\.(?:com|net|org)$/.test(name)) return true;
-  return /(?:^|\.)(?:example|test|invalid|localhost)$/.test(name);
-}
-
-/** Mostly one character, e.g. "sk-" and forty a's: a fixture, not a key. */
-function repeatedFiller(value: string): boolean {
-  const longest = value.split(/[^A-Za-z0-9]+/).reduce((best, part) => (part.length > best.length ? part : best), "");
-  if (longest.length < 8) return false;
-  const counts = new Map<string, number>();
-  for (const char of longest) counts.set(char, (counts.get(char) ?? 0) + 1);
-  return Math.max(...counts.values()) * 2 > longest.length;
-}
-
-/**
- * Whether one matched secret shape is a documented or reserved placeholder:
- * anything spelling EXAMPLE (AWS's own AKIAIOSFODNN7EXAMPLE), a password on
- * a reserved example host, or a value that is mostly one repeated character.
- */
-export function isPlaceholderSecret(name: string, line: string, match: RegExpExecArray): boolean {
-  if (name === "private-key") return false;
-  if (/example/i.test(match[0])) return true;
-  if (name !== "password-in-url") return repeatedFiller(match[0]);
-  const host = /^(\[[^\]\s]*\]|[^\s/:?#'"`]+)/.exec(line.slice(match.index + match[0].length - 1))?.[1] ?? "";
-  const password = /:([^\s:@/]+)@[^@]*$/.exec(match[0])?.[1] ?? "";
-  return reservedHost(host) || repeatedFiller(password);
 }
 
 /** The first secret shape on a line that is not a placeholder, if any. */

@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "ff0bab74c4da4662d81fe8b695cc2e041b04f8de430528b5cf689b4708d51d8a"
+    public static let engineContractDigest = "4bf54e4d723c9061dd41ce2f13c11b0975023fe996bd4bac80e08c761211fc52"
     public static let engineAPIVersion = 1
 }
 
@@ -3151,8 +3151,9 @@ public struct DirectChatSecretCard: Codable, Equatable, Sendable {
     public let replace: Bool?
     public let reuse: String?
     public let onePassword: String?
+    public let askName: Bool?
 
-    public init(id: String, name: String, label: String, why: String? = nil, chat: String, href: String, localSaved: Bool? = nil, replaceAt: String? = nil, result: String? = nil, local: String? = nil, github: String? = nil, replace: Bool? = nil, reuse: String? = nil, onePassword: String? = nil) {
+    public init(id: String, name: String, label: String, why: String? = nil, chat: String, href: String, localSaved: Bool? = nil, replaceAt: String? = nil, result: String? = nil, local: String? = nil, github: String? = nil, replace: Bool? = nil, reuse: String? = nil, onePassword: String? = nil, askName: Bool? = nil) {
         self.id = id
         self.name = name
         self.label = label
@@ -3167,6 +3168,7 @@ public struct DirectChatSecretCard: Codable, Equatable, Sendable {
         self.replace = replace
         self.reuse = reuse
         self.onePassword = onePassword
+        self.askName = askName
     }
 }
 
@@ -3502,6 +3504,20 @@ public struct DirectChatSlashReceipt: Codable, Equatable, Sendable {
     }
 }
 
+public struct DirectChatPastedSecret: Codable, Equatable, Sendable {
+    public let start: Int
+    public let length: Int
+    public let name: String?
+    public let sendAnyway: String
+
+    public init(start: Int, length: Int, name: String? = nil, sendAnyway: String) {
+        self.start = start
+        self.length = length
+        self.name = name
+        self.sendAnyway = sendAnyway
+    }
+}
+
 public struct DirectChatStartedResponse: Codable, Equatable, Sendable {
     public let ok: Bool
     public let threadId: String?
@@ -3512,8 +3528,9 @@ public struct DirectChatStartedResponse: Codable, Equatable, Sendable {
     public let slashCommand: DirectChatSlashReceipt?
     public let error: String?
     public let code: String?
+    public let pastedSecret: DirectChatPastedSecret?
 
-    public init(ok: Bool, threadId: String? = nil, turnId: String? = nil, room: String? = nil, queued: Bool? = nil, queuedFollowUp: DirectChatQueuedFollowUp? = nil, slashCommand: DirectChatSlashReceipt? = nil, error: String? = nil, code: String? = nil) {
+    public init(ok: Bool, threadId: String? = nil, turnId: String? = nil, room: String? = nil, queued: Bool? = nil, queuedFollowUp: DirectChatQueuedFollowUp? = nil, slashCommand: DirectChatSlashReceipt? = nil, error: String? = nil, code: String? = nil, pastedSecret: DirectChatPastedSecret? = nil) {
         self.ok = ok
         self.threadId = threadId
         self.turnId = turnId
@@ -3523,6 +3540,7 @@ public struct DirectChatStartedResponse: Codable, Equatable, Sendable {
         self.slashCommand = slashCommand
         self.error = error
         self.code = code
+        self.pastedSecret = pastedSecret
     }
 }
 

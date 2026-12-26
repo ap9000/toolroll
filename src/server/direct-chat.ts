@@ -1,4 +1,5 @@
 import { answerSecret, localItemFor, secretChoices, secretFallback, secretView } from "../agent-thread/secret-answer.js";
+import type { Refused } from "../agent-thread/secret-entry.js";
 import { changeTurbo, decideStep, guardrails, stepHistory } from "../turbo.js";
 import { CONSOLE_FORMS, readForm } from "../contracts/console-api.js";
 import { randomBytes } from "node:crypto";
@@ -321,6 +322,12 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     }));
   }
 
+  /** A signed-in person's own words. `askSecrets` says their client can show the choice about a key in them. */
+  const typedBy = (ctx: HandlerContext) => ({ asks: ctx.posted.get("askSecrets") === "1", anyway: ctx.posted.get("sendAnyway") ?? undefined });
+
+  const notStarted = (ctx: HandlerContext, { status, error, pastedSecret }: Refused): void =>
+    checked(ctx, status, "directChatStarted", { ok: false, error, ...(pastedSecret ? { pastedSecret } : {}) } satisfies DirectChatStarted);
+
   async function start(ctx: HandlerContext): Promise<void> {
     const gate = admit(ctx, "direct-chat-start");
     if (!gate.ok) return checked(ctx, gate.status, "directChatStarted", { ok: false, error: gate.error } satisfies DirectChatStarted);
@@ -330,9 +337,9 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     const repo = resolveAdmittedRepo(gate.who.name, ctx.posted.get("project") ?? "");
     if (repo === null) return checked(ctx, 404, "directChatStarted", { ok: false, error: "Choose a connected project first." } satisfies DirectChatStarted);
     const res = await host.createThread({ owner: gate.who.name, localGeneration: gate.who.authority === "local-owner" ? gate.who.session.localGeneration : null,
-      accountGeneration: gate.who.session.generation, requestId, repo, provider: providerRaw as DirectChatProvider, modelId: ctx.posted.get("model") ?? "", ...(effort !== "" ? { effort } : {}), prompt: ctx.posted.get("prompt") ?? "",
+      accountGeneration: gate.who.session.generation, requestId, repo, provider: providerRaw as DirectChatProvider, modelId: ctx.posted.get("model") ?? "", ...(effort !== "" ? { effort } : {}), prompt: ctx.posted.get("prompt") ?? "", typed: typedBy(ctx),
       stillAllowed: makeStillAllowed(ctx, gate.who, "direct-chat-start", { repo }) });
-    if (!res.ok) return checked(ctx, res.status, "directChatStarted", { ok: false, error: res.error } satisfies DirectChatStarted);
+    if (!res.ok) return notStarted(ctx, res);
     return checked(ctx, 200, "directChatStarted", { ok: true, threadId: res.thread.id, turnId: res.turn.id, room: `direct-chat:${res.thread.id}`, ...(res.slashCommand ? { slashCommand: res.slashCommand } : {}) } satisfies DirectChatStarted);
   }
 
@@ -357,7 +364,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
   async function send(ctx: HandlerContext): Promise<void> {
     const a = admitJsonThread(ctx, "direct-chat-send", "directChatStarted");
     if (!a) return;
-    if (["secretCard", "secretValue", "secretRef"].some(field => ctx.posted.has(field))) {
+    if (["secretCard", "secretName", "secretValue", "secretRef"].some(field => ctx.posted.has(field))) {
       if (!fromCard(ctx)) return checked(ctx, 400, "directChatStarted", { ok: false, error: "Use the card in this chat." });
       const result = await whileOpen(ctx.response, signal => answerSecret({ store, host, ...cardOf(ctx, a), signal }, ctx.posted));
       return result.ok ? checked(ctx, 200, "directChatStarted", { ...result, threadId: a.threadId, room: "direct-chat:" + a.threadId })
@@ -366,10 +373,10 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     const queueIfRunning = ctx.posted.get("queueIfRunning") === "1" || ctx.posted.get("queueIfRunning") === "true";
     const expected = ctx.posted.getAll("expectedPredecessor");
     if (expected.length > 1) return checked(ctx, 400, "directChatStarted", { ok: false, error: "Check the latest reply before sending your message." } satisfies DirectChatStarted);
-    const res = await host.sendMessage({ owner: a.who.name, threadId: a.threadId, requestId: ctx.posted.get("request") ?? "", prompt: ctx.posted.get("prompt") ?? "", queueIfRunning,
+    const res = await host.sendMessage({ owner: a.who.name, threadId: a.threadId, requestId: ctx.posted.get("request") ?? "", prompt: ctx.posted.get("prompt") ?? "", queueIfRunning, typed: typedBy(ctx),
       stillAllowed: makeStillAllowed(ctx, a.who, "direct-chat-send", { threadId: a.threadId }),
       ...(expected[0] === undefined ? {} : { expectedPredecessor: expected[0] }) });
-    if (!res.ok) return checked(ctx, res.status, "directChatStarted", { ok: false, error: res.error } satisfies DirectChatStarted);
+    if (!res.ok) return notStarted(ctx, res);
     if ("queued" in res && res.queued) {
       return checked(ctx, 200, "directChatStarted", {
         ok: true,
@@ -724,7 +731,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     if (!a) return;
     const prompt = ctx.posted.get("prompt") ?? "";
     if (prompt.trim() === "") return pageRefusal(ctx, 400, "Write a reply first. Nothing was sent.");
-    const res = await host.sendMessage({ owner: a.who.name, threadId: a.threadId, requestId: ctx.posted.get("request") ?? "", prompt });
+    const res = await host.sendMessage({ owner: a.who.name, threadId: a.threadId, requestId: ctx.posted.get("request") ?? "", prompt, typed: { asks: false } });
     if (!res.ok) return pageRefusal(ctx, res.status, res.error);
     return redirect(ctx.response, res.slashCommand?.reviewPath ?? `/direct-chats/${a.threadId}`);
   }

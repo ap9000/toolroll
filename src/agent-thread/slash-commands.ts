@@ -4,6 +4,7 @@
  * and the Direct Chat browser composer popover.
  */
 
+import { looksLikeValue } from "../secret-shapes.js";
 import type { DirectChatProvider, DirectChatUsage } from "./providers.js";
 
 export type DirectChatSlashCommandKind = "builtin" | "skill" | "provider" | "terminal";
@@ -80,6 +81,7 @@ const BUILTIN_COMMANDS: readonly DirectChatSlashCommand[] = [
     kind: "builtin",
     argsHint: "[low|medium|high|xhigh|max]",
   },
+  { name: "secret", usage: "/secret [name]", description: "Give the agent a key or password without putting it in the chat", kind: "builtin", argsHint: "[name]" },
   { name: "swarm", usage: "/swarm <brief> | <item> | <item>", description: "Propose 2 to 20 tasks with a shared brief", kind: "builtin", argsHint: "<brief> | <item> | <item>" },
   { name: "goal", usage: "/goal <objective>", description: "Propose a task with a plan", kind: "builtin", argsHint: "<objective>" },
   { name: "loop", usage: "/loop <schedule> | <prompt>", description: "Propose a recurring flow", kind: "builtin", argsHint: "<schedule> | <prompt>" },
@@ -126,9 +128,21 @@ export function parseDirectChatSlashCommand(input: string): ParsedDirectChatSlas
   };
 }
 
+/** `/secret [NAME]`. `extra` says something followed the name. It may be the value itself, so it is never handed on. */
+export function secretCommand(input: string): { name: string | null; extra: boolean } | null {
+  const match = /^\s*\/secret(?:$|[\s:=]+([^]*)$)/i.exec(input);
+  if (!match) return null;
+  const rest = (match[1] ?? "").trim(), word = /^[A-Z][A-Z0-9_]*(?=$|[\s:=])/.exec(rest)?.[0];
+  const name = word === undefined || looksLikeValue(word) ? null : word;
+  return { name, extra: rest !== (name ?? "") };
+}
+
 export function isTerminalOnlySlashCommand(name: string): boolean {
   return TERMINAL_COMMAND_NAMES.has(name.toLowerCase());
 }
+
+/** The agents that can be handed a secret from a card (direct-host.ts sendMessage). */
+export const hasSecretCards = (provider: DirectChatProvider): boolean => provider === "claude" || provider === "codex";
 
 /** Build the Direct Chat slash command catalog for a thread: built-ins, repo/library skills, provider commands, and CLI-only commands. */
 export function buildDirectChatSlashCatalog(input: {
@@ -145,7 +159,7 @@ export function buildDirectChatSlashCatalog(input: {
     out.push({ ...cmd, name: key });
   };
 
-  for (const cmd of BUILTIN_COMMANDS) add(cmd);
+  for (const cmd of BUILTIN_COMMANDS) if (cmd.name !== "secret" || hasSecretCards(input.provider)) add(cmd);
 
   for (const skill of input.skills ?? []) {
     const key = skill.name.trim().toLowerCase();

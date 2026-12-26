@@ -62,6 +62,7 @@ const FIXTURES: &[(&str, &str)] = &[
     ("direct-chat-detail.json", "directChatDetail"),
     ("direct-chat-started.json", "directChatStarted"),
     ("direct-chat-start-refused.json", "directChatStarted"),
+    ("direct-chat-pasted-secret.json", "directChatStarted"),
     ("direct-chat-secret-choices.json", "directChatSecretChoices"),
     ("direct-chat-mutated.json", "directChatMutated"),
     ("direct-chat-mutate-refused.json", "directChatMutated"),
