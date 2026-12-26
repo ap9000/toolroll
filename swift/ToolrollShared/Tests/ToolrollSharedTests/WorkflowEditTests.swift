@@ -300,7 +300,7 @@ struct WorkflowEditTests {
         func edit() throws -> WorkflowEdit { try JSONDecoder().decode(WorkflowEdit.self, from: JSONEncoder().encode(reply)) }
         reply["startSteps"] = .array([.object(["step": .string("triage"), "name": .string("The “Check orders” button")])])
         #expect(try edit().refusal(deleting: "triage")
-            == "The “Check orders” button starts here. Under Starts, remove it or choose another step first.")
+            == "The “Check orders” button starts here. On the web, remove it or have it start in another step first.")
         #expect(try edit().refusal(deleting: "build") == nil)
         reply["startSteps"] = nil
         #expect(try edit().refusal(deleting: "triage") == nil, "An older Toolroll still opens")
