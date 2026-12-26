@@ -165,7 +165,7 @@ export function HomeApproval({ row, secure, header, preview, facts, onApproved, 
     const after = await readAgain();
     if (after === undefined) return;
     const task = taskViewOf(after);
-    if (after === null || task === null) { setSaid({ tone: "checking", text: "Couldn’t check yet. Open the task to see where it stands." }); return; }
+    if (after === null || task === null) { finish(); setSaid({ tone: "checking", text: "Couldn’t check yet. Open the task to see where it stands." }); return; }
     if (task.approve == null && task.approved != null) { onApproved(row.id); return; }
     setSaid({ tone: "words", text: task.approve != null ? "Not approved yet: it still waits for your approval." : "It no longer waits for an approval here." });
     finish();
