@@ -287,6 +287,8 @@ test.each(["run", "local", "env"])("a chosen item can still go to %s, once, and 
   op.mode("ready");
   await Promise.all(answers);
   expect(grants).toEqual([value]);
+  // The second click never reached 1Password either.
+  expect(op.calls()).toHaveLength(1);
   expect((await ask.view()).result).toBe({ run: "This run only", local: "This computer", env: "Project .env" }[destination]);
   expect(await projectReference(stateOf(), repo, name, () => {})).toBeNull();
   expect(kept().includes(value)).toBe(destination === "env");
