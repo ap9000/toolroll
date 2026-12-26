@@ -1434,10 +1434,12 @@ mod tests {
         let home = dir.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let db_path = dir.join("orders.db");
+        // Under the 5 s a wake falls back to, and far enough ahead that a busy disk can't outlast it.
+        let now_ms = now_epoch_ms();
+        let until_ms = now_ms + 4_000;
         {
             let conn = Connection::open(&db_path).unwrap();
-            let now_ms = now_epoch_ms();
-            let hold_until = format_utc_ms(now_ms + 700);
+            let hold_until = format_utc_ms(until_ms);
             let now_s = format_utc_ms(now_ms);
             conn.execute_batch(
                 "PRAGMA journal_mode = WAL;
@@ -1483,10 +1485,13 @@ mod tests {
         let db = EngineDb::open(&db_path, 2, metrics, false).unwrap();
         let sched = Scheduler::new(db.clone(), dir.clone(), home.clone());
         sched.sync_state().await.expect("sync");
-        let hint = sched.next_wake_hint_ms();
+        let before = now_epoch_ms();
+        let hint = sched.next_wake_hint_ms() as i64;
+        let after = now_epoch_ms();
         assert!(
-            hint <= 1_000,
-            "next_wake_hint_ms must wake near the 700ms hold expiry, got {hint}ms"
+            (until_ms - after..=until_ms - before).contains(&hint),
+            "next_wake_hint_ms must wake when the hold ends, got {hint}ms for {}ms",
+            until_ms - before
         );
 
         db.shutdown();
