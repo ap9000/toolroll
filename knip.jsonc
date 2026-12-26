@@ -59,6 +59,13 @@
     "scripts/brand-icons.mjs",
     "scripts/benchmark-team.ts",
     "scripts/chat-stop-resume-journey.mjs",
+    "scripts/file-overlap-journey.mjs",
+    "scripts/needs-you-e2e.mjs",
+    "scripts/worker-preflight.mjs",
+    "scripts/worker-preflight-journey.mjs",
+    "scripts/idle-fuzz.mjs",
+    "scripts/idle-fuzz.test.mjs",
+    "src/agent-thread/slash-journey.mjs",
     "scripts/shadow-run.mjs",
     // The relay workers (wrangler.jsonc `main`) and the reference relay's Dockerfile entry.
     "relay/aasa/worker.ts",

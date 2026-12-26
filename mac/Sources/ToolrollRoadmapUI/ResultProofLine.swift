@@ -2,7 +2,6 @@ import AppKit
 import SwiftUI
 import ToolrollCore
 
-/// The same result read as the task, pinned to the run the person opened.
 public struct ResultProofLine: View {
     let client: ToolrollClient
     let task: String

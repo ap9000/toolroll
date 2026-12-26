@@ -2172,7 +2172,7 @@ export class DirectChatHost {
     for (const line of slice.subarray(0, consumed).toString("utf8").split("\n")) {
       if (line.trim() === "") continue;
       const reported = discoverFromTurnLine(line, thread.provider);
-      if (reported) discovered = { ...discovered, ...reported };
+      if (reported) discovered = Object.assign(discovered ?? {}, reported);
       for (const img of extractBase64ImagesFromLine(line, thread.provider)) { saveDirectChatArtifact(this.store, { stateRoot: this.stateRoot, threadId: thread.id, turnId: turn.id, kind: "output", filename: img.filename, bytes: img.bytes, now: this.now() }); changed = true; }
       const events = parseDirectChatLine(line, thread.provider);
       // A bare completion can follow token_count. Only a bill on the completion itself is final.

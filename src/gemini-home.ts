@@ -135,7 +135,7 @@ function transferChat(home: GeminiHome, restore: boolean): void {
     for (const name of readdirSync(chats)) {
       if (!/^session-[\dT-]+-[a-zA-Z0-9_-]+\.jsonl$/.test(name) || !name.endsWith("-" + home.session.slice(0, 8) + ".jsonl")) continue;
       const bytes = provenFile(chats, join(chats, name), 16 * 1024 * 1024);
-      if (!bytes || bytes.indexOf(10) < 0) continue;
+      if (!bytes || !bytes.includes(10)) continue;
       try {
         if (JSON.parse(bytes.subarray(0, bytes.indexOf(10)).toString("utf8"))?.sessionId !== home.session) continue;
       } catch { continue; }

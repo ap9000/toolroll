@@ -174,7 +174,7 @@ describe("Direct Chat workflow slash commands only propose approval cards", () =
     try {
       openLead(store, repo);
       const id = await chat(host, repo);
-      for (const [n, prompt] of [["6", "/swarm only brief"], ["7", "/goal"], ["8", "/loop whenever | x"], ["9", "/GOAL\n" + "sk-" + "x".repeat(36)]] as const) {
+      for (const [n, prompt] of [["6", "/swarm only brief"], ["7", "/goal"], ["8", "/loop whenever | x"], ["9", "/GOAL\nsk-" + "x".repeat(36)]] as const) {
         const res = await host.sendMessage({ owner: "owner", threadId: id, requestId: n.repeat(32), prompt });
         expect(res.ok).toBe(false);
         if (!res.ok) expect(res.status).toBe(400);

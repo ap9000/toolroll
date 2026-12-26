@@ -62,7 +62,7 @@ afterAll(() => { store?.close(); vi.useRealTimers(); });
 // Keep the real schema, enrolled device and signed release. Roll each synchronous history back
 // to that same starting point. Only the sentinel means success. fast-check prints the failing path.
 function histories<const A extends string>(actions: readonly A[], example: NoInfer<A>[], check: (steps: A[]) => void) {
-  const reset = Symbol();
+  const reset = new Error("roll back");
   const steps = fc.array(fc.constantFrom(...actions), { minLength: 18, maxLength: 32 });
   fc.assert(fc.property(steps, sequence => {
     try {

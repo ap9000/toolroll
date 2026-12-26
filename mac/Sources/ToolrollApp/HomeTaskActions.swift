@@ -3,7 +3,6 @@ import ToolrollCore
 import ToolrollSharedUI
 import struct ToolrollShared.StepQuestion
 
-/// Home has its own selection. Never borrow the inspector's current task or its approval form.
 struct HomeTaskActions: View {
     let store: WorkbenchStore
     let client: ToolrollClient
@@ -112,7 +111,6 @@ struct HomeTaskActions: View {
             let words = try await client.approveTask(taskId: card.task, digest: digest, nonce: nonce, password: password)
             return "Version \(digest.prefix(12)) · \(words)"
         }
-        // Even a refused submission may have spent its nonce. Review again before retrying.
         plan = nil
     }
 

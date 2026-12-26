@@ -410,7 +410,7 @@ describe("ci-speed item 1: timing-balanced shards", () => {
       const table = readTimings(join(scratch, name));
       for (const [platform, count] of [["linux", 12], ["darwin", 5]] as const) {
         const { plan } = planShards(all, table, count, { platform });
-        expect([...plan.keys()].sort()).toEqual(all);
+        expect(new Set(plan.keys())).toEqual(new Set(all));
         expect(new Set(plan.values())).toEqual(new Set(Array.from({ length: count }, (_, i) => i)));
         expect(planShards([...all].reverse(), table, count, { platform }).plan).toEqual(plan);
       }

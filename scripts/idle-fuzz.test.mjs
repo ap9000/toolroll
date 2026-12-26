@@ -14,7 +14,7 @@ function workspace(t) {
   return dir;
 }
 
-test("only a positive AC reading and five idle minutes admit work", () => {
+void test("only a positive AC reading and five idle minutes admit work", () => {
   const ac = "Now drawing from 'AC Power'\n -InternalBattery-0";
   const idle = '  |   "HIDIdleTime" = 300000000000\n';
   assert.equal(eligible(idle, ac), true);
@@ -26,7 +26,7 @@ test("only a positive AC reading and five idle minutes admit work", () => {
   }
 });
 
-test("idle journey: wait, run real cases, interrupt on return, replay one case", async t => {
+void test("idle journey: wait, run real cases, interrupt on return, replay one case", async t => {
   const dir = workspace(t);
   const options = { dir, seed: 1597, seconds: 10 };
   let first = true, lastIdle;
@@ -52,7 +52,7 @@ test("idle journey: wait, run real cases, interrupt on return, replay one case",
   if (firstCase) assert.deepEqual(read(`case-${saved.length}.json`), firstCase);
 });
 
-test("time and probe failures stop even before admission", async t => {
+void test("time and probe failures stop even before admission", async t => {
   const options = { dir: workspace(t), seed: 0, seconds: 0.05 };
   const result = await run(options, () => false);
   assert.equal(result.count, 0);
@@ -60,7 +60,7 @@ test("time and probe failures stop even before admission", async t => {
   await assert.rejects(run(options, () => { throw new Error("unavailable"); }), /unavailable/);
 });
 
-test("cases stay within 64 KiB across runs and never overwrite a link", t => {
+void test("cases stay within 64 KiB across runs and never overwrite a link", t => {
   const dir = workspace(t);
   assert.throws(() => saveCase(dir, { input: "é".repeat(2100) }), /budget/);
   const saved = saveCase(dir, { seed: 9, index: 2 });
