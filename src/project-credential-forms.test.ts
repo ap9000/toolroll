@@ -1,8 +1,4 @@
-/**
- * The four project settings that widen what builds and checks reach (docs/plans/passwordless.md: network, where builds
- * write, home folder, check access) are credential acts in every mode, even with legacy Passwordless on: since Fast
- * approvals (fast-owner-gates.test.ts) the owner's session no longer stands in for network, sandbox or check access.
- */
+/** Legacy Passwordless never authorizes sharing credentials. Only Windows still offers project limits. */
 import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { execFileSync } from "node:child_process";
@@ -47,6 +43,11 @@ const page = async (cookie: string, path = `/settings/project?repo=${encodeURICo
 const csrfOf = (html: string) => /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)![1]!;
 const post = async (cookie: string, path: string, fields: Record<string, string>) => {
   const answer = await fetch(`${base}${path}`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams(fields), redirect: "manual" });
+  if (retired(path)) {
+    expect(answer.status, path).toBe(410);
+    expect(await answer.text(), path).toContain("Toolroll no longer uses this setting.");
+    return "";
+  }
   return decodeURIComponent(answer.headers.get("location") ?? "");
 };
 /** The form posting to `action`, as the page renders it. */
@@ -59,6 +60,15 @@ const formOf = (html: string, action: string): string => {
 const PASSWORD_FIELD = /<input(?=[^>]*type="password")(?=[^>]*name="password")(?=[^>]*autocomplete="current-password")(?=[^>]*required)[^>]*>/i;
 const ACTS = ["/settings/project/writes", "/settings/project/sandbox", "/settings/project/check-access", "/settings/project/network"] as const;
 
+const windows = process.platform === "win32";
+const retired = (path: string) => !windows && ACTS.some(action => action === path && action !== "/settings/project/check-access");
+function checkForms(html: string) {
+  for (const action of ACTS) {
+    if (retired(action)) expect(html).not.toContain(`action="${action}"`);
+    else expect(formOf(html, action), action).toMatch(PASSWORD_FIELD);
+  }
+}
+
 async function passwordlessCookie(): Promise<{ cookie: string; csrf: string }> {
   const cookie = await signIn();
   const csrf = csrfOf(await page(cookie, "/settings/passwordless"));
@@ -67,37 +77,51 @@ async function passwordlessCookie(): Promise<{ cookie: string; csrf: string }> {
   return { cookie, csrf };
 }
 
-test("Fast and Secure mode both keep all four credential fields, even with Passwordless on", async () => {
+test("Fast and Secure mode both keep every active credential field, even with Passwordless on", async () => {
   const before = await page(await signIn());
-  for (const action of ACTS) expect(formOf(before, action), action).toMatch(PASSWORD_FIELD);
+  checkForms(before);
   const { cookie } = await passwordlessCookie();
   expect(ownerMode(store)).toBe("fast");
   const html = await page(cookie);
-  for (const action of ACTS) expect(formOf(html, action), action).toMatch(PASSWORD_FIELD);
+  checkForms(html);
   // Showing live-view commands is a credential act too since Fast approvals.
   expect(formOf(html, "/settings/project/live-view")).toMatch(PASSWORD_FIELD);
   setOwnerMode(store, "secure", "alex", NOW);
   const secure = await page(cookie);
-  for (const action of ACTS) expect(formOf(secure, action), action).toMatch(PASSWORD_FIELD);
+  checkForms(secure);
 });
 
-test("with Advanced off and live view commands not on, the live view form is gone and the four forms still ask for a password", async () => {
+test("with Advanced off and live view commands not on, the live view form is gone and the remaining forms still ask for a password", async () => {
   if (!writeAdvancedPreference(store, "alex", false, NOW)) throw new Error("advanced");
   const html = await page(await signIn());
   expect(html).not.toContain('action="/settings/project/live-view"');
-  for (const action of ACTS) expect(formOf(html, action), action).toMatch(PASSWORD_FIELD);
+  checkForms(html);
 });
 
-test.each(["secure", "fast"] as const)("with Passwordless on in %s mode, none of the four saves without a typed password", async mode => {
+test.each(["secure", "fast"] as const)("with Passwordless on in %s mode, no setting saves without a typed password", async mode => {
   const { cookie, csrf } = await passwordlessCookie();
   setOwnerMode(store, mode, "alex", NOW);
+  const level = windows ? "unsandboxed" : "sign-ins";
   const acts: Array<{ action: string; fields: Record<string, string>; refused: RegExp; saved: () => boolean }> = [
     { action: "/settings/project/writes", fields: { writes: "anywhere" }, refused: /Enter your Toolroll password to change where builds may write/, saved: () => store.projectWrites(repo) === "anywhere" },
     { action: "/settings/project/sandbox", fields: { "read-deny": "~/.ssh", mach: "" }, refused: /Enter your Toolroll password to change the project's sandbox/, saved: () => store.projectSandbox(repo).readDeny.length === 1 },
-    { action: "/settings/project/check-access", fields: { level: "unsandboxed" }, refused: /Enter your Toolroll password to change how far checks reach/, saved: () => store.projectCheckAccess(repo) === "unsandboxed" },
+    { action: "/settings/project/check-access", fields: { level, "confirm-open": "yes" }, refused: /Enter your Toolroll password to change how far checks reach/, saved: () => store.projectCheckAccess(repo) === level },
     { action: "/settings/project/network", fields: { hosts: "api.stripe.com" }, refused: /Enter your Toolroll password to change what builds may reach/, saved: () => store.projectNetwork(repo).hosts.includes("api.stripe.com") },
   ];
+  const savedLimits = () => [
+    store.handle.prepare("SELECT * FROM project_writes WHERE repo = ?").get(repo),
+    store.handle.prepare("SELECT * FROM project_sandbox WHERE repo = ?").get(repo),
+    store.handle.prepare("SELECT * FROM project_network WHERE repo = ?").get(repo),
+  ];
   for (const act of acts) {
+    if (retired(act.action)) {
+      const before = savedLimits();
+      for (const proof of [{}, { password: "wrong" }, { password }]) {
+        await post(cookie, act.action, { csrf, repo, ...act.fields, ...proof });
+        expect(savedLimits(), act.action).toEqual(before);
+      }
+      continue;
+    }
     {
       expect(await post(cookie, act.action, { csrf, repo, ...act.fields }), act.action).toMatch(act.refused);
       expect(await post(cookie, act.action, { csrf, repo, ...act.fields, password: "wrong" }), act.action).toMatch(act.refused);

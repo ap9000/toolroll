@@ -13,7 +13,7 @@ import { openStore, type Store, type SubagentRow } from "./store.js";
 import { addApprover } from "./scope.js";
 import { run as exec } from "./exec.js";
 import { runFlowSteps, type StepIo } from "./flow-steps.js";
-import { addToolTo, listProjectToolActions, projectToolsOf, readToolSecrets, setToolSecrets, validateToolSpec } from "./project-tools.js";
+import { addToolTo, listProjectToolActions, projectToolsOf, readToolSecrets, setToolSecrets, toolServerFor, validateToolSpec } from "./project-tools.js";
 import { answerSubagentQuestion } from "./subagent-work.js";
 import { grantTool, refreshGrants, revokeTool, ruleFor, setToolRules } from "./subagent-tools.js";
 import { SUBAGENT_TEMPLATES, type TurnRequest, type TurnRunner } from "./subagents.js";
@@ -22,17 +22,17 @@ import { NO_OS_FENCE } from "../test/inside-fence.js";
 const PROVED = { widening: "proved" } as const;
 const T0 = new Date("2026-09-26T09:00:00.000Z");
 const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
-let dir: string, repo: string, store: Store, flow: number, mate: SubagentRow, calls: string;
+let root: string, dir: string, repo: string, store: Store, flow: number, mate: SubagentRow, calls: string;
 
 beforeEach(async () => {
-  dir = realpathSync(mkdtempSync(join(tmpdir(), "so-subagent-tools-")));
-  repo = join(dir, "shop");
-  calls = join(dir, "calls.log");
+  root = realpathSync(mkdtempSync(join(tmpdir(), "so-subagent-tools-")));
+  dir = join(root, "state");
+  repo = join(root, "shop");
+  calls = join(root, "calls.log");
   store = openStore(join(dir, "orders.db"));
   if (!addApprover(store, "alex", T0).ok) throw new Error("bootstrap");
-  // Where no OS fence can be made (inside the plane's check, a runner without bubblewrap) an operator allows unconfined agents.
-  if (NO_OS_FENCE) store.setUnfencedAgentsAllowed(true, "alex", T0);
-  const server = join(dir, "shop-mcp.mjs");
+  if (process.platform === "win32" && NO_OS_FENCE) store.setUnfencedAgentsAllowed(true, "alex", T0);
+  const server = join(root, "shop-mcp.mjs");
   writeFileSync(server, `import { createInterface } from "node:readline";
 import { appendFileSync } from "node:fs";
 const reply = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
@@ -64,7 +64,7 @@ createInterface({ input: process.stdin }).on("line", line => {
   expect(await grantTool(store, mate, "shop", "alex", T0, { toolHome: dir })).toMatchObject({ ok: false, said: expect.stringContaining("takes your password") });
   expect(await grantTool(store, mate, "shop", "alex", T0, { toolHome: dir }, PROVED)).toEqual({ ok: true, said: expect.any(String) });
 });
-afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
 
 const blank = { answer: "", text: "", note: "", question: "", options: [], reason: "", tool: "", input: "", remember: "" };
 /** Scripted turns: each gets the prompt it was sent; tests read them afterwards. */
@@ -115,9 +115,9 @@ test("hiding a tool's short secret never brings the end of a longer one back int
   const spec = validateToolSpec({ name: "two", command: process.execPath, args: ["two.mjs"], secrets: [], about: "Two" });
   // The kept text starts inside the longer secret, wherever that is. Its spaces mean dropping one cut word is not enough.
   await Promise.all([2_001, 2_004, 2_008, 2_012].map(async after => {
-    const file = join(dir, `two-${after}.mjs`);
+    const file = join(root, `two-${after}.mjs`);
     writeFileSync(file, `process.stderr.write("aa " + process.env.LONG + "b ".repeat(1_100).slice(0, ${after}), () => process.exit(3));`);
-    const answer = await listProjectToolActions({ ...spec, args: [file] }, { SHORT: "1234", LONG: "x1234 1234 SECRET" }, { server: { fence: null } });
+    const answer = await listProjectToolActions({ ...spec, args: [file] }, { SHORT: "1234", LONG: "x1234 1234 SECRET" }, { server: toolServerFor(store, repo) });
     expect(answer).toMatchObject({ ok: false, problem: expect.stringContaining("b b") });
     expect(JSON.stringify(answer)).not.toMatch(/1234|SEC|RET/);
   }));

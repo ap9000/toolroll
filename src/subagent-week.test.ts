@@ -22,17 +22,17 @@ import { NO_OS_FENCE } from "../test/inside-fence.js";
 
 const T0 = new Date("2026-09-23T10:00:00.000Z"); // a Wednesday
 const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
-let dir: string, repo: string, store: Store, flow: number, mate: SubagentRow, calls: string;
+let root: string, dir: string, repo: string, store: Store, flow: number, mate: SubagentRow, calls: string;
 
 beforeEach(async () => {
-  dir = realpathSync(mkdtempSync(join(tmpdir(), "so-subagent-week-")));
-  repo = join(dir, "shop");
-  calls = join(dir, "calls.log");
+  root = realpathSync(mkdtempSync(join(tmpdir(), "so-subagent-week-")));
+  dir = join(root, "state");
+  repo = join(root, "shop");
+  calls = join(root, "calls.log");
   store = openStore(join(dir, "orders.db"));
   if (!addApprover(store, "alex", T0).ok) throw new Error("bootstrap");
-  // Where no OS fence can be made (inside the plane's check, a runner without bubblewrap) an operator allows unconfined agents.
-  if (NO_OS_FENCE) store.setUnfencedAgentsAllowed(true, "alex", T0);
-  const server = join(dir, "desk-mcp.mjs");
+  if (process.platform === "win32" && NO_OS_FENCE) store.setUnfencedAgentsAllowed(true, "alex", T0);
+  const server = join(root, "desk-mcp.mjs");
   writeFileSync(server, `import { createInterface } from "node:readline";
 import { appendFileSync } from "node:fs";
 const reply = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
@@ -56,7 +56,7 @@ createInterface({ input: process.stdin }).on("line", line => {
   mate = store.subagentByHandle(repo, "maya")!;
   expect(await grantTool(store, mate, "desk", "alex", T0, { toolHome: dir }, { widening: "proved" })).toMatchObject({ ok: true });
 });
-afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
 
 const blank = { answer: "", text: "", note: "", question: "", options: [], reason: "", tool: "", input: "", remember: "" };
 function turns(...answers: Record<string, unknown>[]): TurnRunner {
