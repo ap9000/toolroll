@@ -1,8 +1,8 @@
 import { useContext, useEffect, useRef, useState, type FormEvent } from "react";
 import type { ModelsMenus, ModelsView, StepChoice, StepKey, StepRow } from "../../settings-data.js";
-import { editStep, isSingle, sameAsBuild, sameSizes, singleSteps, sizeChoice, sizeName, stepFields } from "../../step-draft.js";
+import { editStep, isSingle, resolveSteps, sameAsBuild, sameSizes, singleSteps, sizeChoice, sizeName, stepFields } from "../../step-draft.js";
 import { keyed } from "../mutation-key.js";
-import { LocalStepUpContext, StepUpField } from "../ui/index.js";
+import { FastOwnerActsContext, LocalStepUpContext, Passwordless, StepUpContext, StepUpField, stepUpReady } from "../ui/index.js";
 import { KActs, KButton, KDock, KIcon, KNote, KSeg, useKMenu } from "../ui/kit/index.js";
 import { HiddenPostForm } from "../views/settings-form.js";
 
@@ -16,6 +16,9 @@ const effortName = (value: string | null) => !value ? "Auto" : value === "xhigh"
 export function ModelSteps({ view }: { view: ModelsView }) {
   const { scope, steps, canManage } = view;
   const localStepUp = useContext(LocalStepUpContext);
+  const fastActs = useContext(FastOwnerActsContext);
+  const passwordless = useContext(Passwordless);
+  const stepUp = useContext(StepUpContext);
   const modeSwitch = useRef<HTMLDivElement>(null);
   const [ready, setReady] = useState(false);
   useEffect(() => setReady(true), []);
@@ -24,6 +27,7 @@ export function ModelSteps({ view }: { view: ModelsView }) {
   const [draft, setDraft] = useState(steps);
   const [single, setSingle] = useState(() => isSingle(steps));
   const [problem, setProblem] = useState("");
+  const [dismissed, setDismissed] = useState(false);
   const [saving, setSaving] = useState(false);
   const [password, setPassword] = useState("");
   const [target, setTarget] = useState<Target | null>(null);
@@ -36,6 +40,8 @@ export function ModelSteps({ view }: { view: ModelsView }) {
   const project = scope.value !== "installation";
   const fields = stepFields(draft);
   const dirty = canManage && JSON.stringify(fields) !== JSON.stringify(stepFields(steps));
+  const offer = edit && !dirty && !dismissed ? view.reviewSuggestion : null;
+  const readyToSave = stepUpReady("models-agent", "", { fastActs, passwordless, ...(stepUp && { stepUp }), ...(localStepUp && { localStepUp }) });
   const choices = typeof list === "object" ? list : null;
 
   // Keep the draft in memory on refusal. Only the form's own fields travel to the guarded save.
@@ -47,11 +53,15 @@ export function ModelSteps({ view }: { view: ModelsView }) {
     for (const [key, value] of new FormData(event.currentTarget)) {
       if (typeof value === "string" && key !== "toolroll-key") body.append(key, value);
     }
+    await submit(body);
+  }
+  async function submit(body: URLSearchParams, dismiss = false) {
+    if (saving) return;
     setSaving(true);
     setPassword("");
     setProblem("");
     try {
-      const result = await fetch("/settings/models/agent", {
+      const result = await fetch(dismiss ? "/settings/models/not-now" : "/settings/models/agent", {
         method: "POST", body, credentials: "same-origin", headers: keyed({ accept: "text/html" }),
       });
       const url = new URL(result.url);
@@ -59,14 +69,29 @@ export function ModelSteps({ view }: { view: ModelsView }) {
       const refusal = url.searchParams.get("problem");
       if (refusal) setProblem(refusal);
       else if (result.ok && url.searchParams.has("said")) {
+        if (dismiss) {
+          setDismissed(true);
+          setSaving(false);
+          return;
+        }
         if (url.pathname === location.pathname && url.search === location.search) location.reload();
         else location.assign(url.href + "#choice");
         return;
       } else throw Error();
     } catch {
-      setProblem("Couldn’t confirm the save. Reload to check the saved models.");
+      setProblem(dismiss ? "Couldn’t dismiss the suggestion. Try again." : "Couldn’t confirm the save. Reload to check the saved models.");
     }
     setSaving(false);
+  }
+
+  function useSuggestion() {
+    if (!offer || saving) return;
+    setProblem("");
+    const { model, provider } = offer;
+    // Change just the routine row, even when a strong reviewer currently matches it.
+    setDraft(resolveSteps(steps.map(row => row.key === "review" ? { ...row, own: { model, provider, label: model, effort: null } } : row)));
+    setSingle(false);
+    if (readyToSave) void submit(new URLSearchParams({ csrf: view.csrf, scope: scope.value, digest: scope.digest, review: provider + "|" + model }));
   }
 
   function load() {
@@ -174,14 +199,22 @@ export function ModelSteps({ view }: { view: ModelsView }) {
       onSubmit={event => { void save(event); }} inert={saving} aria-busy={saving}
       hiddenFields={{ scope: scope.value, digest: scope.digest, ...fields }}>
       {card}
+      {offer && <>
+        <KNote>{offer.words}</KNote>
+        {readyToSave && view.reroutable?.fast && <KNote>Waiting tasks move to this model and need your approval again.</KNote>}
+        <KActs>
+          <KButton label={offer.action} onClick={useSuggestion} />
+          <KButton variant="ghost" label="Dismiss" onClick={() => void submit(new URLSearchParams({ csrf: view.csrf, id: "review-default" }), true)} />
+        </KActs>
+      </>}
       {dirty && <>
         {single && steps.some(row => row.sizes.length || row.slots.some(slot => slot.own)) &&
           <KNote>Single replaces the separate models for small and large or risky tasks.</KNote>}
         <KNote>{view.reroutable?.fast
           ? "Waiting tasks move to these models and need your approval again. Running and claimed tasks keep theirs."
           : "Waiting, running and claimed tasks keep the models they were filed with until you re-route them."}</KNote>
-        {problem && <div role="alert">{problem}</div>}
       </>}
+      {problem && <div role="alert">{problem}</div>}
       <div className="step-proof" hidden={!dirty && localStepUp === undefined}>
         <StepUpField proof="models-agent" id="models-agent-pw" value={password} onChange={setPassword} />
       </div>

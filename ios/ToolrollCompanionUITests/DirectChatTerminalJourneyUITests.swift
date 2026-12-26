@@ -93,6 +93,14 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
             app.buttons["Done"].firstMatch.tap()
             XCTAssertTrue(card.waitForExistence(timeout: 10))
             XCTAssertEqual(position, card.frame.midY, accuracy: 2)
+            let undo = app.buttons["lead.undo.3"].firstMatch
+            XCTAssertTrue(undo.waitForExistence(timeout: 10))
+            undo.tap()
+            XCTAssertTrue(app.staticTexts["Undone"].firstMatch.waitForExistence(timeout: 10))
+            card.tap()
+            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Check the receipt before launch.")).firstMatch.waitForExistence(timeout: 10))
+            app.buttons["Done"].firstMatch.tap()
+            XCTAssertTrue(card.waitForExistence(timeout: 10))
             for status in ["Done", "Stopped", "Failed", "Ready", "Needs you", "Building", "Waiting", "Planning", "Queued"] {
                 let task = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", status)).firstMatch
                 if !task.exists { app.swipeDown() }

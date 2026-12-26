@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import ToolrollCore
 import ToolrollSharedUI
+import struct ToolrollShared.CanvasPageTable
 import struct ToolrollShared.PageCitations
 
 public struct WorkbenchArtifact: Identifiable, Equatable, Sendable {
@@ -264,7 +265,7 @@ struct NativeMarkdownView: View {
     var citations: PageCitations?
 
     private var blocks: [MarkdownBlock] {
-        MarkdownBlockParser.parse(markdown, page: canvasPage)
+        MarkdownBlockParser.parse(markdown, page: canvasPage, interactive: !renderingImage)
     }
 
     var body: some View {
@@ -316,6 +317,9 @@ struct NativeMarkdownView: View {
                     } else {
                         MarkdownCodeBlockView(language: lang, code: code, canvasPage: canvasPage)
                     }
+
+                case .pageTable(let table):
+                    CanvasPageTableView(table) { CanvasPageMarkdown.inline($0, citations: citations) }.id(table)
 
                 case .table(let headers, let rows):
                     if renderingImage {
@@ -504,13 +508,14 @@ private enum MarkdownBlock {
     case paragraph(String)
     case callout(String)
     case codeBlock(language: String?, code: String)
+    case pageTable(CanvasPageTable)
     case table(headers: [String], rows: [[String]])
     case list(ordered: Bool, items: [String])
     case divider
 }
 
 private enum MarkdownBlockParser {
-    static func parse(_ source: String, page: Bool) -> [MarkdownBlock] {
+    static func parse(_ source: String, page: Bool, interactive: Bool) -> [MarkdownBlock] {
         let lines = source.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         var blocks: [MarkdownBlock] = []
         var i = 0
@@ -573,6 +578,11 @@ private enum MarkdownBlockParser {
                 continue
             }
 
+            if page, interactive, let table = CanvasPageTable.read(lines, at: i) {
+                blocks.append(.pageTable(table))
+                i += table.rows.count + 2
+                continue
+            }
             if trimmed.contains("|"), i + 1 < lines.count {
                 let nextTrim = lines[i + 1].trimmingCharacters(in: .whitespaces)
                 if nextTrim.contains("|") && nextTrim.contains("---") {

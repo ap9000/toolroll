@@ -1,6 +1,7 @@
 /** Paginated, permission-bound summaries of saved task facts. These reads do
  * not verify artifacts or authorize task operations; a build Toolroll can't
  * yet confirm stopped is read through the store's own read-only probe. */
+import { fileOverlapOf } from './file-overlap.js';
 import { authorityStandsSql } from "./approval-authority.js";
 import { vanishedStopSentence, type RetryStop } from "./vanished-retry.js";
 import { leadNameOf } from './lead-identity.js';
@@ -52,6 +53,7 @@ export type WorkIndexCounts = Record<WorkView, number>;
 /** A Complete row's check since acceptance, when it holds the work back (WorkIndexItem.check). */
 export type AfterCheck = 'failed' | 'stale' | 'unreadable';
 export type WorkIndexItem = {
+  fileOverlap?: string;
   /** A single shared ask, with a bounded preview of the admitted families it holds. */
   blocker?: { count: number; tasks: string[]; reason: string };
   signInProvider?: string;
@@ -915,7 +917,12 @@ function readWorkIndexPage(store: Store, now: Date, access: WorkSummaryAccess, o
     if (ref === null) return false;
     return ref.repo === null ? (access.principal === 'operator' && access.includeUnplaced === true) : access.repos.includes(ref.repo);
   };
-  return { items: page.map(row => itemOf(row, access.principal, probe, leadName, readiness, options.root !== undefined, now, reviewer, canSeeTask)), projects, totals: rows[0] === undefined ? { ...EMPTY } : counts(rows[0]),
+  const items = page.map(row => {
+    const item = itemOf(row, access.principal, probe, leadName, readiness, options.root !== undefined, now, reviewer, canSeeTask);
+    if (item.liveRunId !== null) Object.assign(item, fileOverlapOf(store, item.liveRunId));
+    return item;
+  });
+  return { items, projects, totals: rows[0] === undefined ? { ...EMPTY } : counts(rows[0]),
     groups: rows[0] === undefined ? { ...NO_GROUPS } : groupCounts(rows[0]), asks: rows[0] === undefined ? { ...NO_ASKS } : askCounts(rows[0]),
     completedSince: rows[0] === undefined ? 0 : n(rows[0], 'completed_since_count'), builderWaits: rows[0] === undefined ? 0 : n(rows[0], 'builder_wait_count'), nextCursor, limit, view };
 }

@@ -122,3 +122,44 @@ describe("a supervised role's generations (Codex review round 1, finding 5)", ()
     expect(clean.refusedWith()).toBeNull();
   });
 });
+
+test.each([true, false])("a waiting worker receives a start only if the console succeeds (ready = %s)", async ok => {
+  const { startUpRole } = await import("./operate.js");
+  const { openStore } = await import("./store.js");
+  const { shortTempDir } = await import("../test/short-temp.js");
+  const { join } = await import("node:path");
+  const { rmSync } = await import("node:fs");
+  const root = shortTempDir("up-wait-");
+  const databaseFile = join(root, "orders.db");
+  const store = openStore(databaseFile);
+  const consoleReady = Promise.withResolvers<boolean>();
+  let pid = 0, starts = 0;
+  const worker = startUpRole({
+    role: "worker", split: true, build: "other-build", shutdownMs: 1000, waitForConsole: consoleReady.promise,
+    context: { store, databaseFile, clock: () => new Date(), now: new Date(), json: false, write: () => {},
+      evidenceRoot: root, telegramTokenFile: join(root, "telegram") },
+    onSpawned: id => { pid = id; return true; },
+    // A mismatched build gives an observable reply to the start without ever starting an engine.
+    start: () => {
+      starts++;
+      return { type: "start", role: "worker", databaseFile, containment: null, build: "other-build", config: workerConfig };
+    },
+    onMessage: () => {}, onReady: () => {}, onEnded: () => {},
+  });
+  try {
+    expect(pid).toBeGreaterThan(0);
+    expect(process.kill(pid, 0)).toBe(true);
+    expect(starts).toBe(0);
+    consoleReady.resolve(ok);
+    await worker.done;
+    expect(starts).toBe(ok ? 1 : 0);
+    if (ok) expect(await worker.ready).toMatchObject({ ok: false, detail: expect.stringContaining("different build") });
+    expect(() => process.kill(pid, 0)).toThrowError(expect.objectContaining({ code: "ESRCH" }));
+  } finally {
+    consoleReady.resolve(false);
+    worker.kill();
+    await worker.done;
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

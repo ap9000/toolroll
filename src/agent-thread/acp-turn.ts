@@ -20,6 +20,7 @@ import { DEFAULT_STREAM_IDLE_TIMEOUT_MS, runAcpSession, type AcpControl, type Ex
 import { agentRefusal } from "../policy.js";
 import { acpIsWebSearch, acpWebSearchQuery, cleanLiveText, HIDDEN_TARGET, liveSecretHit } from "../live-records.js";
 import { WEB_SEARCH_TOOL_LABEL, webSearchSummary } from "./direct-progress.js";
+import { parseAcpAvailableCommands } from "./provider-capabilities.js";
 import { startToolSecrets, type ToolLaunchArgs } from "../project-tools.js";
 import { openStoreNoMigrate, openStoreReadOnly } from "../store.js";
 import { acpTurnSpecFrom, removeAcpTurnOwned, type AcpTurnSpec } from "./acp-chat.js";
@@ -78,6 +79,12 @@ export function acpTurnLines(update: Record<string, unknown>, steps: Map<string,
   if (kind === "permission") {
     const granted = update["granted"] === true, what = short(update["title"]) || short(update["kind"]) || "a step";
     return [{ kind: "tool", id: `permission-${steps.size}-${id ?? "none"}-${granted ? "yes" : "no"}`, name: "Permission", detail: granted ? `Allowed once: ${what}` : `Refused: ${what}`, status: granted ? "done" : "error" }];
+  }
+  if (kind === "available_commands_update") {
+    // Keep only display fields. Provider metadata doesn't belong in the log.
+    const commands = parseAcpAvailableCommands(update)?.commands;
+    return commands ? [{ kind: "available_commands", availableCommands: commands.map(({ name, description, argsHint }) =>
+      ({ name, description, ...(argsHint ? { input: { hint: argsHint } } : {}) })) }] : [];
   }
   if (kind === "usage_update") {
     const used = Number(update["used"]), size = Number(update["size"]);

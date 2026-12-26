@@ -390,12 +390,9 @@ const HOME_CONFIGURATION = [
   // Pi's configuration and sign-ins (~/.pi/agent): fenced from every build but Pi's own.
   ...PI_AGENT.home,
 ];
-/** What a provider's own CLI reads to sign in and keep its sessions. The OS fence around Claude and Gemini holds
- * their whole process, so those stay reachable there. Codex and Pi keep none by name: each signs in and keeps its
- * sessions in a folder of the launch's own (provider-home.ts isolatedCodexHome, pi-build.ts isolatedPiHome), never the
- * operator's — so a Pi build can't read the operator's other Pi sign-ins either. */
+/** What a provider's own CLI reads to sign in and keep its sessions. Gemini, Codex and Pi use private launch folders. */
 const PROVIDER_HOME: Record<string, readonly string[]> = {
-  claude: [".claude", ".claude.json"], gemini: [".gemini"], codex: [], openrouter: [], pi: [],
+  claude: [".claude", ".claude.json"], gemini: [], codex: [], openrouter: [], pi: [],
   // Each ACP agent keeps its own configuration and sign-in where its row says (acp-agents.ts).
   ...Object.fromEntries(ACP_PROVIDER_IDS.map(id => [id, ACP_AGENTS[id].home])),
 };
@@ -770,11 +767,6 @@ export function writeAllowlist(options: {
       else grant(folder.path);
     }
     deny.add(join(home, ".claude", "sessions"));
-  } else if (options.provider === "gemini") {
-    if (!privateOnly) {
-      for (const name of ["history", "tmp"]) grant(join(home, ".gemini", name));
-      prefixes.set("gemini", { path: join(home, ".gemini", "projects.json"), suffix: ATOMIC_NAMES });
-    }
   } else if (options.provider === "pi") {
     // A Pi build signs in and works in a folder of its launch's own (pi-build.ts isolatedPiHome, a run folder): nothing
     // of the operator's Pi folder is written (its sign-ins file resolves `!command` keys, its settings, extensions,
@@ -1597,7 +1589,9 @@ export function fenceFor(kind: FenceKind, ctx: FenceContext): LaunchFence {
   const home = ctx.home === undefined ? {} : { home: ctx.home };
   // The project's read denies join the fence by name, there or not (the runtime denies a path that isn't there yet).
   // Protected storage, resolved once for this launch, from the plane's own environment (protected-storage.ts).
-  const storage = ctx.storage?.denies ?? protectedStorageDenies(ctx.home ?? homedir());
+  const protectedPaths = ctx.storage?.denies ?? protectedStorageDenies(ctx.home ?? homedir());
+  // Gemini uses a private copy. Even policy 2 and read-back grants must leave the original unreachable.
+  const storage = ctx.provider === "gemini" ? [...protectedPaths, join(real(ctx.home ?? homedir()), ".gemini")] : protectedPaths;
   const fence = agentFence({ databaseFile: ctx.databaseFile, worktree: ctx.worktree, ...home, boundary: ctx.boundary, binding: ctx.binding, runFolders: ctx.runFolders, extra: [...ctx.extra ?? [], ...ctx.readDeny ?? []], ...(ctx.evidenceRoot === undefined ? {} : { evidenceRoot: ctx.evidenceRoot }), protectedStorage: storage });
   const found = fenceGrants({ databaseFile: ctx.databaseFile, worktree: ctx.worktree, boundary: ctx.boundary, runFolders: ctx.runFolders, linked: ctx.linked ?? null, binding: ctx.binding, ...home, poolRoots: ctx.poolRoots });
   // Toolroll's own install, the sandbox runtime's package and the Node running them, never written by anything it
@@ -1776,7 +1770,7 @@ export function protectedLinks(links: readonly string[]): string[] {
 export const HOME_PERSISTENCE: readonly string[] = ["Library/LaunchAgents", ".config/systemd/user", ".config/autostart", ".config/git", ".config/gh", ".config/pip",
   ".config/fish", ".pip", ".zshenv", ".zlogin", ".bash_login", ".ssh", ".gnupg", ".local/bin", "bin"];
 /** The sign-in folders and files at home no launch writes, but an agent its own exact sign-in files (OWN_SIGN_INS). */
-const HOME_SIGN_INS: readonly string[] = [".codex", ".claude.json", ".claude/.credentials.json"];
+const HOME_SIGN_INS: readonly string[] = [".codex", ".gemini", ".claude.json", ".claude/.credentials.json"];
 /** The exact sign-in files an agent's own launch still writes (Claude's account and credentials). Codex's harness
  * refreshes its sign-in outside the sandbox, so its commands write none. Configuration and persistence names stay
  * denied for every agent. */
@@ -1810,7 +1804,8 @@ export function homeWriteDenies(home: string, binding: WorktreeBinding | null, p
     // Pi's whole folder, for every launch: its sign-ins resolve `!command` keys, its settings, extensions, skills and
     // sessions load in the operator's next Pi. A Pi build works in a folder of its own (pi-build.ts isolatedPiHome).
     ...PI_AGENT.home])]
-    .filter(name => !own.has(name));
+    // Antigravity still uses its existing ACP data folders under .gemini (ACP_DATA).
+    .filter(name => !own.has(name) && !(provider === "antigravity" && name === ".gemini"));
   const xdg = env["XDG_CONFIG_HOME"];
   const roots = (name: string): string[] => [join(base, name), ...(name.startsWith(".config/") && xdg !== undefined && isAbsolute(xdg) ? [join(xdg, name.slice(".config/".length))] : [])];
   const paths = names.flatMap(name => roots(name).filter(path => platform !== "linux" || existsSync(path)));

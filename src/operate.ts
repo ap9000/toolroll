@@ -4,7 +4,8 @@ import { installSkillBundle, listSkillBundles, removeSkillBundle, rollbackSkillB
 import { FLEXIBLE_CANDIDATE_FIXED, FLEXIBLE_FILED_PREFIX, flexibleMergeRefusal } from "./agent-thread/guards.js";
 import { readPiConfiguredModels } from "./agent-thread/providers.js";
 import { executeTaskHandoff } from "./agent-handoff.js";
-import { CARD_HELP, configHelp, FLOWS_HELP, GROK_HELP, LEAD_HELP, MODELS_HELP } from "./cli-help.js";
+import { runObservation, type ConsoleAccess } from "./observe-cli.js";
+import { CARD_HELP, READ_HELP, WAIT_HELP, configHelp, FLOWS_HELP, GROK_HELP, LEAD_HELP, MODELS_HELP } from "./cli-help.js";
 import { checkGrokPolicy, GROK_SCOPE_SUMMARY, grokActorLabel, grokRequestedFromFlags, inspectGrokTokenFile, readGrokTokenFile, removeGrokTokenFile, writeGrokTokenFile } from "./grok.js";
 import { collectNeeds, consoleDeepLink, parseSinceTime, resolveConsoleBaseUrl, resolveNeedsProject, stateDirOfDatabase } from "./needs-cli.js";
 import { legacyLiveLogPath, liveLogPath, liveSubLogPath } from "./live.js";
@@ -25,14 +26,15 @@ import { runAcpChecks, settleAcpChecksForRunner, settleStrandedAcpCheck, settleS
 import { verifyLaunch } from "./acp-attest.js";
 import { notificationClaimHeld, claimNotifications, finalizeNotification, notificationCommandEnv, notificationDestination } from "./notification-delivery.js";
 import { adapterPolicy } from "./server/route-policy.js";
-import { UNSENT_REPLY_MS } from "./telegram.js";
 import { checkPublicCommand } from "./public-check.js";
 import { leadNameOf } from "./lead-identity.js";
 import { formatLeadCacheLines, leadCacheReport } from "./lead-cache.js";
 import { modelName, quickLeadModel } from "./lead-route.js";
 import { returnLeadPlanToOwner } from "./lead-plan-approval.js";
 import { maybeTriggerRepair } from "./dispose.js";
-import { CHECK_LEVEL_HINTS, CHECK_LEVEL_WORDS, isCheckLevel, liveQuickCommand, projectCheckLevel, quickVerifyKey, setProjectCheckLevel, setTaskCheckLevel, suggestQuickCommand } from "./check-levels.js";
+import { CHECK_LEVEL_HINTS, CHECK_LEVEL_WORDS, isCheckLevel, liveQuickCommand, projectCheckLevel, quickVerifyKey, setProjectCheckLevel, setTaskCheckLevel } from "./check-levels.js";
+import { suggestQuickChecks } from "./quick-checks.js";
+import { quickCheckLines } from "./quick-checks-cli.js";
 import { fileAddTestsTask, requestFollowUpChecks, runFollowUpCheck, runWaitingChecks, warmCheckRequests } from "./result-follow-ups.js";
 import { runBatchChecks } from "./batch-checks.js";
 import { BATCH_HINT, BATCH_WINDOW_MS, projectBatchChecks, setProjectBatchChecks } from "./batch-policy.js";
@@ -77,8 +79,6 @@ import { createConnectionChecker } from "./provider-connection.js";
 import { agentsSignedOutLines, checkIntegrations, integrationsBrokenLine, integrationsNow, renderIntegrations, type Integration, type IntegrationIo } from "./integrations.js";
 import { buildHandoff, handoffLines, loginAccount, runOnboard, type HandoffLogin, type OnboardIo } from "./agent-onboard.js";
 import { autoSelectFirstRunDefault, detectFirstRunAgents, formatFirstRunAgentsTable, type FirstRunDetection } from "./first-run-detect.js";
-import { backupFiles, backupFolderOf, backupOwner, backupNow, restoreDatabase, startBackups } from "./backup.js";
-import { startLiveBackups } from "./live-backup.js";
 import { pushLimitSink } from "./provider-limits.js";
 import { filingSizing, installFilingSizer, ownerSizer, refineFiledSizing, setTaskSizing, settleSizings, taskSizingSetting, type Sizer } from "./task-sizing.js";
 import { tierLines, tierReport } from "./tier-report.js";
@@ -104,7 +104,7 @@ import { refreshCodeMaps } from "./code-map-build.js";
 import { sweepDeliveries } from "./code-map-admission.js";
 import { CANVAS_HELP, localCanvasReader, runCanvasCommand } from "./canvas-cli.js";
 import { canvasEnrollment } from "./canvas-agent.js";
-import { oauthProjects, oauthTokenAllowed, RESOURCE_PATH } from "./mcp-oauth.js";
+import { oauthProjects, oauthTokenAllowed, RESOURCE_PATH } from "./oauth-grant.js";
 import { runMapCommand } from "./code-map-cli.js";
 import { githubNightlyRepos, readGithubNightlies, type GhRead } from "./nightly-github.js";
 import { exec as releaseExec, githubReads } from "./release-adapters.js";
@@ -112,9 +112,6 @@ import { releaseTools } from "./release-git.js";
 import type { ReleaseCheckPurpose, ReleaseTerms } from "./contracts/release-terms.js";
 import { SECRETS_FIRST, startToolSecrets, toolSecretStorage } from "./project-tools.js";
 import type { StepIo } from "./flow-steps.js";
-import {followDiscord} from "./discord.js";
-import { followTeams } from "./teams.js";
-import { followSlack } from "./slack.js";
 import { validateScopeText } from "./task-text.js";
 import { runMemoryCommand } from "./memory-cli.js";
 import { runFlakyCommand } from "./flaky-cli.js";
@@ -176,6 +173,7 @@ import { HOST_EXIT_GRACE_MS, hostStopControls, RunHostHandedOff } from "./invoke
 import { AbortedHostLaunch, confirmLegacyHandoff, legacyRunHostCustodyCallbacks, runHostCustodyCallbacks } from "./process-custody.js";
 import { hostedLeaseHeld, hostIdentityKey, isEngineOwnedHost, openRunAttempts, runOccupancyProblem } from "./host-custody.js";
 import { drainLegacyRunHostEvents, inspectRunHostAsync, pruneClosedRunHostRecords, pruneStartupRunHosts, readRunAdoptionContext, removeVerifiedRunHostRecord, runHostsRoot, superviseRunHost, tailLegacyRunHost, writeRunHostStopBound, type InspectedRunHost, type RunHostRecord } from "./run-host.js";
+import { pruneGeminiHomes } from "./gemini-home.js";
 import { realProcessProbe, type ProcessProbe } from "./runner-process.js";
 import { dur } from "./design/kit.js";
 import {
@@ -264,8 +262,7 @@ import {
 } from "./dispatch.js";
 import { clearDetachedProject, dispatchSkipsFor, newSkipLines, noteStalledDispatch, recordDetachedProject, recordDispatchSkips, type NewDispatchSkip } from "./dispatch-skip.js";
 
-import { createDecisionServer, SIGN_IN_LINK_MS, type DecisionServer } from "./serve.js";
-import { warmWorkspaceRenderer } from "./workspace-ssr.js";
+import { SIGN_IN_LINK_MS, type DecisionServer } from "./server/session.js";
 import { readTailnetNames } from "./tailnet.js";
 import {
   daemonLaunchCommand,
@@ -278,10 +275,9 @@ import {
   awaitFreshHeartbeat,
 } from "./daemon.js";
 import {
-  bridgePass,
+  UNSENT_REPLY_MS,
   clearBotToken,
   createTransport,
-  followBridge,
   hashPairingCode,
   loadBotToken,
   mintPairingCode,
@@ -293,19 +289,17 @@ import {
   TOKEN_ENV,
   telegramHookSecret,
   telegramPushUrl,
-  type FollowReport,
-  type TelegramConversationOptions,
   type TelegramTransport,
-} from "./telegram.js";
+} from "./telegram-api.js";
+import type { FollowReport, TelegramConversationOptions } from "./telegram.js";
 import { projectIdentities, type ProjectIdentities } from "./project-identity.js";
 import { lookIdentities, lookSavedRepo, type FolderLookOptions, type SavedRepoProbe } from "./folder-look.js";
 import { clearDeferredProjectBlocked, consumeDeferredProjectRetry, DEFERRED_PERMISSION_RETRY_MS, isPermissionRefusal, listDeferredProjectBlocks, recordDeferredProjectBlocked } from "./deferred-project-access.js";
 import { scanRepo } from "./capscan.js";
 import { computeGaps, describeCapability, type Gap } from "./gaps.js";
 import { ask as promptAsk, askHidden as promptHidden, confirm as promptConfirm, interactive as promptInteractive, underAgent } from "./prompt.js";
-import { runLeadCli, answerContextLines, type LeadCliSeams } from "./lead-cli.js";
+import type { LeadCliSeams } from "./lead-cli.js";
 import { liveTerminalWanted, processTerminal } from "./lead-cli-live.js";
-import { confirmCoordinatorProposal, dismissCoordinatorProposal } from "./lead-doors.js";
 import { verifyApproverByPassword as approverByPassword, verifyApproverStanding } from "./principal.js";
 import { activeRemote, REMOTE_MESSAGES, REMOTE_REFUSED_FLAGS, REMOTE_SCOPES, RemoteRefusal, remoteAllows, remoteLensOf, remoteProjectOf, remoteRowOf, remoteSecret, reproveRemote, withRemote, type Principal, type RemoteRun, type RemoteSource } from "./operate-remote.js";
 import { projectAuthority } from "./project-access.js";
@@ -369,7 +363,6 @@ import { openAddress } from "./browser-open.js";
 import { credentialDigest, proveRunnerHolderGone, processGone, processStart, readRunnerProcessRecord, runnerProcessFile, sealRunnerProcessRecord, writeRunnerProcessRecord, type RunnerProcessRecord, type RunnerProcessRole } from "./runner-process.js";
 import { stopProcessTree } from "./process-tree.js";
 import { mintCoordinator, revokeCoordinator, listCoordinators } from "./coordinator.js";
-import { serveMcp } from "./mcp.js";
 import { createInterface } from "node:readline";
 import { hashPassword } from "./scope.js";
 import { noticeDueOnce, CONTAINMENT_NOTICE_FACT, passwordResetRefusal, resetAccountPassword, runningAcpCheckForWatch, waitUntilLandedProblem, waitUntilLandedReason, watchLeaseRow } from "./store.js";
@@ -396,6 +389,7 @@ import { isDirectChatProvider, isSubscriptionChatProvider, priceOf, PRICED_MODEL
 import { clearFallbackChain, dispatchEntryOf, entryMovesOnWords, entryWords, fallbackSettingOf, outOfQuota, parseEntry, QUOTA_STALL_DETAIL, holdForQuota, outOfQuotaWords, quotaStallWords, reconcileWalks, sealedBaseAuthModeOf, setFallbackChain, setPaidGrant, type FallbackEntry } from "./fallback.js";
 import { resolvePhaseAgent, resolveScopeProfile, resolveRouteCandidates, routeOfTask, validateTaskAgentChoice, INSTALLATION_SCOPE, type TaskRoute } from "./agentconfig.js";
 import { applyModelChoices, type ApplyResult, type ExtraWrite, type ModelChange, type Slot, type SlotPhase } from "./model-choices.js";
+import { displayRuns, modelChanges } from "./run-model.js";
 import { isTaskSize, legEffort, legOf, projectRoute, readinessRefuses, routeDigestOf, routeWords, TASK_SIZES, PHASES as ROUTE_PHASES, type TaskSize, type ReadinessLookup, type ReadinessObservation, type RouteOverride, type RouteStamp } from "./phase-routing.js";
 import { routeWorkerModel } from "./model-routing.js";
 import { observeProviderReadiness, reportProviderReadinessAuthed } from "./runner.js";
@@ -428,7 +422,8 @@ import {
   type Runner as CommandRunner,
 } from "./builder.js";
 import { plan as planTask } from "./planner.js";
-import { attachTmux, elapsedWords, openInTmux, PEEK_TAIL_LINES, runPeek, snapshotLiveRuns } from "./peek-cli.js";
+import { withSessionUsage } from "./session-usage.js";
+import { attachTmux, elapsedWords, peekUsage, openInTmux, PEEK_TAIL_LINES, runPeek, snapshotLiveRuns } from "./peek-cli.js";
 import { scout as scoutTask } from "./scout.js";
 import { checksOnlyRelease, profileDigestOf } from "./scope.js";
 import { PROVIDER_KEY_ENV, clearProviderKey, keyStatus, readAuthMode, readAuthModeStrict, readProviderKey, saveProviderKey, setAuthMode, verifyProviderKey, verdictWords, type AuthMode } from "./keys.js";
@@ -455,7 +450,7 @@ import { endAfterExitProof, watchdogVerdict } from "./shutdown-proof.js";
 import { loopEndRecovery, relaunchAdmission, relaunchDelayMs, LOOP_STABLE_MS, RELAUNCH_WAIT_WORDS } from "./loop-recovery.js";
 import { beads } from "./beads.js";
 import { githubIssues } from "./issues.js";
-import { installationStatus, renderInstallationStatus, renderTaskWait, repairStaleStatuses, taskWaitSnapshot } from "./lead-status.js";
+import { installationStatus, renderInstallationStatus, repairStaleStatuses } from "./lead-status.js";
 import { latestRelease, newerRelease, notifySecurityRelease, notifyVersionLive, recordRunnerVersion, startUpdateChecks, updateLine, type ReleaseIo } from "./releases.js";
 import { installMethod } from "./install-method.js";
 import { PACKAGE_VERSION } from "./version.js";
@@ -556,6 +551,8 @@ export type OperateOptions = {
   leadSeams?: LeadCliSeams;
   /** Test seam for the short indexed wait loop. */
   waitSleep?: (milliseconds: number) => Promise<void>;
+  /** Ends a remote wait when its client leaves or the console closes. */
+  waitSignal?: AbortSignal;
   /** Injected by tests: `onboard`'s home folder, terminal and probes. */
   onboardSeams?: OnboardSeams;
   /** Injected by tests: whether `up` has a person at a terminal, and how it opens a browser. */
@@ -651,6 +648,8 @@ export const OPERATE_HELP = `toolroll — operating the queue
   toolroll task tidy --apply --digest <d> [--except <id,...>]   put away exactly that list
   toolroll task move-to-roadmap <id...> [--item rm-N] [--reason <why>] [--yes --digest <d>]
                                         move non-running tasks to the Roadmap (preview-first; a person's act)
+  toolroll read <kind>:<id> [--json]
+  toolroll wait --for <kind>:<id>:<state> [--timeout <seconds>]
   toolroll task show <id>
   toolroll task wait <id> [--timeout <seconds>]
                                         wait for this attempt to finish or need a person
@@ -1027,11 +1026,10 @@ Agents — which provider and model each phase runs on
   Pass flags still win for one pass: --provider/--model,
   --plan-provider/--plan-model, --repair-model. A task a schedule files
   under an approval moved from a routine is pinned and ignores all of them.
-  toolroll peek [<run-id>] [--tmux]  watch live agents: one pane per
-                                        open run — stage, clock, and what
-                                        the agent is saying; digits focus,
-                                        q leaves; --tmux opens a window per
-                                        run in a real tmux session
+  toolroll peek [<run-id>] [--tmux]  watch live agents, elapsed time,
+                                        local CPU and memory. Digits focus,
+                                        q leaves. --tmux opens one window
+                                        per run. --json takes one snapshot.
   toolroll brief [--repo <path>] [--local] [--since <iso>]
                                         the report: recent runs, gaps,
                                         PRs (--local skips the network and
@@ -1309,6 +1307,12 @@ export function parseOperateArgs(argv: readonly string[], ownValues: ReadonlySet
   return { positional, flags, repoList };
 }
 
+/** Commands that answer and exit. Every other one may still be running when an update replaces dist, so it loads all it
+ * may need before it starts (operate-services.ts). A new command is loaded in full until it is listed here. */
+const QUICK_COMMANDS: ReadonlySet<string> = new Set(["approver", "config", "mode", "project", "ready", "runner", "status", "task", "verify"]);
+const staysOpen = (command: string, argv: readonly string[]): boolean =>
+  !QUICK_COMMANDS.has(command) || (command === "task" && argv.some(one => ["wait", "attach", "--follow", "-f"].includes(one)));
+
 /** Route a native command and return its exit code. Its password source cannot be selected by an HTTP request. */
 export async function runOperate(
   command: string,
@@ -1316,6 +1320,7 @@ export async function runOperate(
   write: Write,
   options: OperateOptions = {},
 ): Promise<number> {
+  if (staysOpen(command, argv)) await import("./operate-services.js");
   // People's names for task commands (task-aliases.ts) are the commands they name, before any rule reads the command.
   if (command === "task") argv = withTaskAlias(["task", ...argv]).slice(1);
   // Each command gets its own remembered-login holder (Passwordless: "cli-login" is this command's, never the next one's).
@@ -1344,6 +1349,7 @@ async function runOperateLocal(
     const helpText =
       command === "task" && (positional.length === 0 || positional[0] === "add")
         ? positional[0] === "add" ? TASK_ADD_HELP : TASK_HELP
+        : command === "read" ? READ_HELP : command === "wait" ? WAIT_HELP
         : command === "canvas" ? CANVAS_HELP
         : command === "plugin"
           ? `toolroll plugin list | install <github-url|folder|name> | update [id] | rollback <id> | remove <id> | validate <folder>\nRecommended: ${RECOMMENDED_PLUGINS.map(plugin => plugin.name).join(", ")} (toolroll plugin install <name>).\nAdd --json for a machine-readable envelope.`
@@ -1612,7 +1618,7 @@ export type { Principal };
  */
 export async function runOperateAs(
   argv: string[],
-  opts: { principal: Principal; store: Store; write: (s: string) => void; files?: Record<string, string>; source?: RemoteSource; tool?: string; options?: OperateOptions; canvasRepos?: () => readonly string[] | null },
+  opts: { principal: Principal; store: Store; write: (s: string) => void; files?: Record<string, string>; source?: RemoteSource; tool?: string; options?: OperateOptions; canvasRepos?: () => readonly string[] | null; consoleAccess?: ConsoleAccess },
 ): Promise<number> {
   const { principal, store, write } = opts;
   const source: RemoteSource = opts.source === "mcp" ? "mcp" : "api";
@@ -1684,6 +1690,17 @@ export async function runOperateAs(
   // The task a `task add` filed is only known once it runs; the final history line names it.
   let filed: string | null = null;
   const run: RemoteRun = Object.freeze({ account: principal.account, scope: proved.scope, tokenName: proved.tokenName, source, secret: remoteSecret(), allows,
+    reader: () => {
+      const at = options.clock?.() ?? options.now ?? new Date();
+      if (!reproveRemote(store, principal, at).ok || !oauthTokenAllowed(store, principal.tokenId, source === "mcp" ? RESOURCE_PATH : "/api/cli", at)) return null;
+      const grant = oauthProjects(store, principal.tokenId);
+      const limitedTo = grant === null ? principal.projects : grant.filter(repo => allows(repo));
+      const enrolled = opts.consoleAccess?.managedRepos ?? (() => canvasEnrollment(store));
+      return { viewer: { name: principal.account, generation: principal.generation }, limitedTo, enrolled,
+        ...(opts.consoleAccess && { consoleRepos: opts.consoleAccess.admissionList }),
+        allows: repo => allows(repo) && (grant === null || repo !== null && grant.includes(repo))
+          && (opts.consoleAccess === undefined || opts.consoleAccess.visible(repo)) };
+    },
     lens: remoteLensOf(store, scope, allows), noteTask: (taskId: string) => { filed = taskId; }, files: Object.freeze({ ...opts.files }) });
   record("requested", project.repo, project.taskId, null);
   let code: number;
@@ -1705,13 +1722,13 @@ function remoteFile(remote: RemoteRun, path: string): string {
 }
 
 /** The short commands a lead token works for, and where whoever signs in is recorded as the actor. */
-const LEAD_COMMANDS: ReadonlySet<string> = new Set(["plugin", "task", "assignment", "status", "needs", "ready", "brief", "peek", "check-progress", "notifications", "lead"]);
+const LEAD_COMMANDS: ReadonlySet<string> = new Set(["read", "wait", "plugin", "task", "assignment", "status", "needs", "ready", "brief", "peek", "check-progress", "notifications", "lead"]);
 
 /** The injected seams (OperateOptions) every command reads as they were given. */
 const SEAMS = [
   "tempRoots", "desktopIdentity", "inferProjectFromCwd", "additionalProjectRepos", "agentRunner", "gitRunner", "telegramTransport",
   "telegramEnv", "publishExec", "dispatchAdapter", "flowTriggerIo", "flowStepIo", "flowEveryMs", "reviewEveryMs", "watchHeartbeatMs", "watchShutdownWriteMs", "loopRelaunchMs",
-  "platform", "fenceAvailable", "flowFetch", "integrationIo", "shouldStop", "shouldPauseAdmission", "leadSeams", "waitSleep", "releaseIo", "installBin",
+  "platform", "fenceAvailable", "flowFetch", "integrationIo", "shouldStop", "shouldPauseAdmission", "leadSeams", "waitSleep", "waitSignal", "releaseIo", "installBin",
   "onboardSeams", "upSeams", "laptopSeams", "easySeams", "upRole", "folderLook", "underAgent", "nodeSqlite",
 ] as const;
 type Seam = typeof SEAMS[number];
@@ -2423,6 +2440,7 @@ async function mcpCommand(
   write: Write,
   json: boolean,
 ): Promise<number> {
+  const { serveMcp } = await import("./mcp.js");
   const said = (message: string): number => {
     // Refusals precede protocol traffic. Machine callers (--json) get the
     // standard envelope on stdout — no protocol bytes have flowed yet;
@@ -4928,7 +4946,8 @@ export async function startConsole(options: {
   /** The deploy check's rehearsal (docs/plans/release-from-main.md, part C): the console answers pages and nothing
    * else starts — no loop beside it, no background check, no project folder looked at, no queue, no lead upkeep. */
   rehearsal?: boolean;
-}): Promise<{ server: ReturnType<typeof createDecisionServer>; port: number; url: string }> {
+}): Promise<{ server: DecisionServer; port: number; url: string }> {
+  const { startBackups, createDecisionServer, warmWorkspaceRenderer } = await import("./operate-services.js");
   const { context } = options;
   const rehearsal = options.rehearsal === true;
   // A git incident (teardown-git.ts) raises an attention notification in this console's outbox.
@@ -6626,19 +6645,23 @@ async function verifyCommand(
     const live = store.liveVerifyCommand(repo);
     const quick = liveQuickCommand(store, repo);
     const level = projectCheckLevel(store, repo);
-    const suggestion = quick === null ? suggestQuickCommand(repo) : null;
+    const quickSuggestions = quick === null && (activeRemote() === null || store.listProjects().some(one => one.path === repo)) ? await suggestQuickChecks(repo) : [];
+    const suggestion = quickSuggestions[0]?.command;
     if (json) {
-      write(envelopeJson({ ok: true, command: "verify show", repo, verify: live, quick, level: level.level, ...(suggestion === null ? {} : { suggestedQuick: suggestion }) }));
+      write(envelopeJson({ ok: true, command: "verify show", repo, verify: live, quick, level: level.level, ...(suggestion === undefined ? {} : { suggestedQuick: suggestion, quickSuggestions }) }));
       return EXIT.ok;
     }
     write(
       live === null
-        ? `No verification command for ${repo}. A build's proof lands "attested" at best — nothing re-runs it.`
+        ? `No full check for ${repo}.`
         : `${repo} re-runs after every commit:\n  ${live.command}\n  timeout ${Math.round(live.timeoutMs / 1000)}s · digest ${live.digest} · approved by ${live.approvedBy} at ${live.approvedAt}${live.recoverySetupDigest === null ? "" : `\n  self-healing on · approved setup ${live.recoverySetupDigest}`}`,
     );
     write(`Check level: ${CHECK_LEVEL_WORDS[level.level]}${level.setBy === null ? " (not set; projects from before levels keep the full check)" : ` · set by ${level.setBy}`}`);
     if (quick !== null) write(`Quick check:\n  ${quick.command}\n  timeout ${Math.round(quick.timeoutMs / 1000)}s · digest ${quick.digest} · approved by ${quick.approvedBy}`);
-    else if (level.level === "quick") write(`No quick command yet, so Quick runs the full check.${suggestion === null ? "" : ` Suggested from the project's scripts:\n  toolroll verify set --repo ${repo} --quick "${suggestion}"`}`);
+    else {
+      if (level.level === "quick" && live !== null) write("Quick runs the full check until you approve a quick command.");
+      quickCheckLines(repo, quickSuggestions, write);
+    }
     return EXIT.ok;
   }
 
@@ -7540,7 +7563,7 @@ type WatchLoopResult =
  * bot token is saved, or when this process's network is fenced (it says so
  * once instead of failing every send).
  */
-function startTelegramFollower(args: {
+function startTelegramFollower(followBridge: typeof import("./telegram.js").followBridge, args: {
   context: Context;
   publicUrl: string | undefined;
   signal: AbortSignal;
@@ -7636,6 +7659,7 @@ async function heartbeatRunnerWithRetry(
 }
 
 async function runWatchLoop(args: {
+  services: typeof import("./operate-services.js");
   flags: Map<string, string | true>;
   context: Context;
   runner: string;
@@ -7667,6 +7691,7 @@ async function runWatchLoop(args: {
   /** Hands the caller a reader of this loop's state, for `up`'s watchdog (self-healing, item 6). */
   health?: (read: () => WorkerLoopHealth) => void;
 }): Promise<WatchLoopResult> {
+  const { followBridge, followDiscord, followSlack, followTeams } = args.services;
   const { context, flags, runner, token, repo, progress } = args;
   const { store } = context;
   // A git incident in this worker's builds raises an attention notification in its outbox (once per store).
@@ -7972,7 +7997,7 @@ async function runWatchLoop(args: {
     // Telegram to it.
     follower = serviceBridge
       ? null
-      : startTelegramFollower({ context, publicUrl: text(flags, "public-url"), signal: followController.signal, progress, label: "watch: bridge", died: { prefix: "watch: ", next: "taps wait for the next watch" } });
+      : startTelegramFollower(followBridge, { context, publicUrl: text(flags, "public-url"), signal: followController.signal, progress, label: "watch: bridge", died: { prefix: "watch: ", next: "taps wait for the next watch" } });
 
     slackFollower = superviseChatFollower("Slack", followController.signal, progress, () => followSlack({store,dir:dirname(context.databaseFile),signal:followController.signal,
       readProjects:telegramReadProjects(context),evidenceRoot:context.evidenceRoot,
@@ -9073,6 +9098,7 @@ async function watchCommand(
   flags: Map<string, string | true>,
   context: Context,
 ): Promise<number> {
+  const services = await import("./operate-services.js");
   const { store, write, json } = context;
   delete store.workerShutdown;
   const demoFence = refuseDemo(context, "watch");
@@ -9131,6 +9157,7 @@ async function watchCommand(
       return fail(write, json, "watch", "failed", `the engine couldn't start: ${describe(error)}`, EXIT.failed);
     }
     result = await runWatchLoop({
+      services,
       flags,
       context,
       runner,
@@ -9782,6 +9809,8 @@ async function upCommand(
   const unavailableDeferred = new Set<string>();
   let consoleRole: UpRoleHandle | null = null;
   let workerRole: UpRoleHandle | null = null;
+  let allowWorkerStart: (allowed: boolean) => void = () => {};
+  let workerStartSent = false;
   // A stop that can't finish (a role that ignores its stop, a drain that hangs) still signs off: past the worker's own
   // drain bound and a margin, both roles' process trees are stopped outright, the runner is retired, and `up` ends. A
   // service's launchd window (ExitTimeOut 60 s, controller-service's 55 s) is longer than this at the default grace.
@@ -9851,7 +9880,7 @@ async function upCommand(
     // finishes draining — except when a stop arrives before the worker has even started (while awaiting consoleReady),
     // where stopping the console immediately avoids waiting out the 50 s forced-stop timer.
     consoleRole?.send({ type: "stopping" });
-    if (workerRole === null) consoleRole?.stop();
+    if (workerRole === null) { allowWorkerStart(false); consoleRole?.stop(); }
     else workerRole.stop();
   };
   const dropStopSignals = onStopSignals(stop);
@@ -9902,10 +9931,23 @@ async function upCommand(
       else if (!stopping) { fatal = detail; stop(); }
     },
   });
+  // Only overlap module loading on an ordinary first start. An update (including handoff or rollback)
+  // and a single-process host keep their console-first launch order.
+  let prewarm = false;
+  try {
+    const stateDir = dirname(context.databaseFile);
+    prewarm = split && !updateAdmissionPaused(store.raw()) && !updateActivationGated(stateDir) && readActiveUpdateJournal(stateDir) === null;
+  } catch { /* If update state can't be read, start in order. */ }
+  const waitingWorker = prewarm ? launchWorker(new Promise<boolean>(resolve => { allowWorkerStart = resolve; })) : null;
   const consoleReady = await Promise.race([
     consoleRole.ready,
     forced.then(() => ({ ok: false as const, reason: "start" as const, detail: fatal ?? `stopping took longer than ${Math.round(stopDeadlineMs / 1000)} s` })),
   ]);
+  if (waitingWorker && (!consoleReady.ok || stopping)) {
+    // No start was sent. Keep custody through the supervisor's child close, even on a forced stop.
+    allowWorkerStart(false);
+    await waitingWorker.done;
+  }
   if (!consoleReady.ok) {
     if (forceTimer !== undefined) clearTimeout(forceTimer);
     dropSignals();
@@ -9941,10 +9983,9 @@ async function upCommand(
   let removeSignInPageNow = (): void => {};
   let closed: { problem: string | null } = { problem: null };
 
-  try {
-    if (!stopping) {
-      workerRole = startUpRole({
-        role: "worker", split, context, build, onSpawned: pid => roleSpawned("worker", pid),
+  function launchWorker(waitForConsole?: Promise<boolean>): UpRoleHandle {
+    return startUpRole({
+        role: "worker", split, context, build, ...(waitForConsole && { waitForConsole }), onSpawned: pid => roleSpawned("worker", pid),
         // The worker drains its builds for the stop grace, then stops them; past that it is stopped outright.
         shutdownMs: Math.max(1, stopGraceMs) + 15_000,
         // Self-healing, item 6: a worker that stops answering is stopped and started again, unless an update or this
@@ -9958,7 +9999,7 @@ async function upCommand(
             return own !== undefined && drainOf(store, own, clock()) !== null;
           }),
         },
-        start: generation => ({
+        start: generation => (workerStartSent = true, {
           type: "start", role: "worker", databaseFile: context.databaseFile, containment: containmentFlag, build,
           config: {
             runner: runnerName, token: runnerToken, repos: generation === 1 ? [...repos] : [...currentRepos], pinnedRepos: [...pinnedRepos], projectRoots, registryPath, pool,
@@ -10023,10 +10064,22 @@ async function upCommand(
           }
         },
       });
-      const workerReady = await Promise.race([
-        workerRole.ready,
+  }
+
+  try {
+    if (!stopping) {
+      const readyOrForced = (role: UpRoleHandle) => Promise.race([
+        role.ready,
         forced.then(() => ({ ok: false as const, reason: "start" as const, detail: fatal ?? `stopping took longer than ${Math.round(stopDeadlineMs / 1000)} s` })),
       ]);
+      workerRole = waitingWorker ?? launchWorker();
+      if (waitingWorker) allowWorkerStart(true);
+      let workerReady = await readyOrForced(workerRole);
+      // One that ended while it waited was sent no start and owned nothing: start another, in order.
+      if (!workerReady.ok && waitingWorker && !workerStartSent && fatal === null && !stopping) {
+        await waitingWorker.done;
+        if (!stopping) workerReady = await readyOrForced(workerRole = launchWorker());
+      }
       if (!workerReady.ok && fatal === null && !stopping) {
         fatal = workerReady.detail;
         stop();
@@ -10260,6 +10313,7 @@ async function bridgeCommand(
   flags: Map<string, string | true>,
   context: Context,
 ): Promise<number> {
+  const { bridgePass, followBridge } = await import("./telegram.js");
   const { store, write, json, clock } = context;
   const demoFence = refuseDemo(context, "bridge");
   if (demoFence !== null) return demoFence;
@@ -10768,12 +10822,13 @@ async function peekCommand(
 
   if (!interactive) {
     const panes = snapshotLiveRuns(store, context.evidenceRoot, clock()).filter(one => runId === undefined || one.runId === runId);
-    const body = panes.map(one => ({ ...one, lines: one.lines.slice(-lines) }));
+    const changes = modelChanges(store, (await withSessionUsage(store, panes)).map(one => one.runId));
+    const body = (await withSessionUsage(store, panes)).map(one => ({ ...one, modelChange: changes.get(one.runId), lines: one.lines.slice(-lines) }));
     return succeed(write, json, "peek", { runs: body }, () =>
       body.length === 0
         ? ["No agent is working right now."]
         : body.flatMap(one => [
-            `#${one.runId} ${one.title} — ${one.runner} · ${one.role} · ${one.phase} · ${elapsedWords(one.startedAt, clock())}`,
+            `#${one.runId} ${one.title} — ${one.runner} · ${one.role} · ${one.phase} · ${elapsedWords(one.startedAt, clock())}${peekUsage(one)}`,
             ...(one.lines.length === 0 ? ["    (no transcript yet)"] : one.lines.map(line => `    ${line}`)),
             "",
           ]),
@@ -11190,52 +11245,38 @@ async function integrationsCommand(positional: readonly string[], flags: Map<str
   return succeed(context.write, context.json, command, { integrations: list, counts, secrets: { kind: secrets.kind, words: secrets.words, ...(secrets.problem === undefined ? {} : { problem: secrets.problem }) } }, () => renderIntegrations(list, secrets));
 }
 
-async function waitTask(
-  positional: readonly string[],
-  flags: Map<string, string | true>,
-  context: Context,
-): Promise<number> {
-  const command = "task wait";
-  const allowed = new Set(["db", "json", "timeout"]);
-  for (const name of flags.keys()) {
-    if (!allowed.has(name)) return fail(context.write, context.json, command, "usage", `--${name} is not a task wait option.`, EXIT.usage);
-  }
-  if (positional.length !== 1) return fail(context.write, context.json, command, "usage", "Use `toolroll task wait <id> [--timeout <seconds>]`.", EXIT.usage);
-  const givenTimeout = text(flags, "timeout");
-  const timeoutSeconds = givenTimeout === undefined ? null : Number(givenTimeout);
-  if (timeoutSeconds !== null && (!Number.isFinite(timeoutSeconds) || timeoutSeconds < 0)) return fail(context.write, context.json, command, "usage", "--timeout must be zero or a positive number of seconds.", EXIT.usage);
-
-  const task = positional[0]!;
-  const startedAt = Date.now();
-  const timeoutMs = timeoutSeconds === null ? null : timeoutSeconds * 1_000;
-  const sleep = context.waitSleep ?? ((milliseconds: number) => new Promise<void>(resolve => setTimeout(resolve, milliseconds)));
-  let watchedRun: number | undefined;
-  while (true) {
-    const snapshot = taskWaitSnapshot(context.store, task, context.clock(), watchedRun);
-    if (snapshot === null) return fail(context.write, context.json, command, "unknown-task", `No task named ${task}.`, EXIT.failed, { task });
-    if (watchedRun === undefined && snapshot.outcome === "Running" && snapshot.run !== null) watchedRun = snapshot.run;
-    const data = {
-      task: snapshot.task,
-      outcome: snapshot.outcome,
-      run: snapshot.run,
-      replacedRun: snapshot.replacedRun,
-      phase: snapshot.phase,
-      check: snapshot.check,
-      next: snapshot.next,
+function observation(command: "read" | "wait" | "task wait"): Handler {
+  return (args, flags, context) => runObservation(command, args, flags, context, () => {
+    const { store, principal, leadToken } = context;
+    if (principal) return principal.reader ?? (() => null);
+    const enrolled = () => canvasEnrollment(store);
+    const actor = currentActor();
+    const local = currentLocalOwner();
+    // The original local task wait is a database read. A named caller always keeps its own limits.
+    if (command === "task wait" && !actor && !local) return () => ({ viewer: null, allows: () => true, enrolled });
+    if (actor?.grok || envValue(process.env, "COORDINATOR") || process.env["TOOLROLL_REMOTE_TOKEN"]) return () => null;
+    const credentials = credentialsFrom(flags, context);
+    const solo = credentials.name === undefined && credentials.token === undefined && !actor && !local ? soloOperatorOf(store) : null;
+    let name = actor?.account ?? local?.account ?? solo;
+    let generation = name ? store.accountOf(name)?.generation : undefined;
+    if (name === null) {
+      if (credentials.name === undefined && credentials.token === undefined && !store.accountFacts().length) {
+        return () => store.accountFacts().length ? null : { viewer: null, allows: () => true, enrolled };
+      }
+      if (!credentials.name || !credentials.token) return () => null;
+      // Use the same verified sign-in for explicit and saved credentials. Never trust the saved name alone.
+      generation = noteActingPerson(new Map([["as", credentials.name], ["token", credentials.token]]), context);
+      name = currentActor()?.account ?? null;
+    }
+    if (!name || generation === undefined) return () => null;
+    return () => {
+      const account = store.accountOf(name);
+      if (!account || account.revokedAt !== null || account.generation !== generation) return null;
+      if (solo && soloOperatorOf(store) !== name || leadToken && store.leadFor(leadToken)?.owner !== name) return null;
+      if (local && localOwnerBinding(store)?.localGeneration !== local.localGeneration) return null;
+      return { viewer: actor?.lead || solo ? null : { name, generation }, allows: repo => store.accountCanAccess(name, repo), enrolled };
     };
-    if (snapshot.terminal) {
-      const line = renderTaskWait(snapshot);
-      if (snapshot.exitCode === EXIT.ok) return succeed(context.write, context.json, command, data, () => [line]);
-      return fail(context.write, context.json, command, snapshot.reason ?? "failed", line, EXIT.failed, data);
-    }
-    const elapsed = Date.now() - startedAt;
-    if (timeoutMs !== null && elapsed >= timeoutMs) {
-      const line = renderTaskWait(snapshot, "Timed out");
-      return fail(context.write, context.json, command, "timeout", line, EXIT.usage, { ...data, outcome: "Timed out" });
-    }
-    const remaining = timeoutMs === null ? 250 : Math.max(1, Math.min(250, timeoutMs - elapsed));
-    await sleep(remaining);
-  }
+  });
 }
 
 function taskCommand(
@@ -11322,7 +11363,7 @@ function taskAction(
     case "attach":
       return attachTaskCommand(rest, flags, context);
     case "wait":
-      return waitTask(rest, flags, context);
+      return observation("task wait")(rest, flags, context);
     case "evidence":
       return taskEvidenceCommand(rest, flags, context);
     case "state":
@@ -11948,7 +11989,7 @@ function listTasks(flags: Map<string, string | true>, context: Context): number 
       const said = [...('landed' in task ? [`${task.landed.charAt(0).toLowerCase()}${task.landed.slice(1)}`] : []), ...(task.check === undefined ? [] : [AFTER[task.check]!])];
       return said.length === 0 ? '' : ` · ${said.join(' · ')}`;
     };
-    for (const task of tasks) write(task.archived === undefined ? `  ${task.id.padEnd(width)}  ${task.status.label.padEnd(16)}  ${task.title}${marks(task)}`
+    for (const task of tasks) write(task.archived === undefined ? `  ${task.id.padEnd(width)}  ${task.status.label.padEnd(16)}  ${task.title}${marks(task)}${task.fileOverlap ? `\n    ${task.fileOverlap}` : ""}`
       : `  ${task.id.padEnd(width)}  ${'Archived'.padEnd(16)}  ${task.title} — by ${task.archived.byKind === 'tidy' ? 'tidy' : task.archived.by}: ${task.archived.reason}`);
     if (page.nextCursor !== null) write(`Next page: --cursor ${page.nextCursor}`);
     return EXIT.ok;
@@ -12046,7 +12087,7 @@ function showTask(positional: readonly string[], context: Context): number {
     base,
     // Its landing history when its work is on the branch ("Landed on main (abc1234)"); null otherwise.
     landing: landedNow,
-    runs: runs.map(one => ({ ...one, route: store.runRoute(one.id) })),
+    runs: displayRuns(store, runs).map(one => ({ ...one, route: store.runRoute(one.id) })),
     deliverable: ref.deliverable,
     report: readVerifiedReport(store, context.evidenceRoot, ref.id),
     proofVerdict: proofVerdict?.verdict ?? null,
@@ -12090,6 +12131,7 @@ function showTask(positional: readonly string[], context: Context): number {
     // One status word, the one every surface says (the raw lifecycle state stays in --json as `state`).
     `${task.id}  ${moved !== null ? movedToRoadmapLabel(moved.itemId) : shared?.headline ?? detail.work?.status.label ?? task.state}${ref.deliverable === "report" ? "  (scout — delivers a report)" : ""}`,
     `  ${task.title}`,
+    ...(listed?.fileOverlap ? [`  ${listed.fileOverlap}`] : []),
     ...(moved === null ? [] : [`  roadmap: ${movedToRoadmapWords({ roadmapItemId: moved.itemId, by: moved.by, reason: moved.reason })}`]),
     // Where its work landed comes first, right under the title (the task page leads with it too).
     ...(landedNow === null ? [] : [`  landing: ${landedNow}`]),
@@ -12179,9 +12221,13 @@ function showTask(positional: readonly string[], context: Context): number {
     // Each build said as the task's attempt, with the console's id beside it ("attempt 3 (build #4)"), as the workbench,
     // the task page and the lead say it; a run that isn't a build (a plan, a review) keeps its id alone.
     ...detail.runs
-      .filter(one => one.route !== null)
+      .filter(one => one.route !== null || one.modelChange)
       .slice(0, 8)
-      .map(one => `  ${runWords(detail.runs, one.id)}  ${one.role.padEnd(8)} ${one.route!.provider}${one.route!.model === null ? "" : ` · ${one.route!.model}`}  [${one.route!.chosen}]`),
+      .map(one => {
+        const model = one.modelChange?.line ?? one.model;
+        const source = one.modelChange ? "" : `  [${one.route!.chosen}]`;
+        return `  ${runWords(detail.runs, one.id)}  ${one.role.padEnd(8)} ${one.provider}${model === null ? "" : ` · ${model}`}${source}`;
+      }),
   ]);
 }
 
@@ -12427,12 +12473,15 @@ async function stateTask(
 }
 
 /** Who acts in this command, for pings: a lead is already known; a person only by a sign-in that verifies here (never asked for). */
-function noteActingPerson(flags: Map<string, string | true>, context: Context): void {
+function noteActingPerson(flags: Map<string, string | true>, context: Context): number | undefined {
   if (currentActor() !== null) return;
   const name = text(flags, "as"), token = text(flags, "token");
   // A typed password is checked (a success names the person); the remembered login was checked when it was saved.
   if (token !== undefined) {
-    if (name !== undefined && name !== "" && token !== "") authenticateAccount(context.store, name, token);
+    if (name !== undefined && name !== "" && token !== "") {
+      const verified = authenticateAccount(context.store, name, token);
+      if (verified.ok) return verified.generation;
+    }
     return;
   }
   const remembered = readLoginFile(savedLoginFile(dirname(context.databaseFile)));
@@ -13370,6 +13419,8 @@ export const PROPOSALS_ACTIONS = ["list", "confirm", "dismiss"] as const;
  * is the `--repo` list or the enrolled registry.
  */
 async function proposalsCommand(positional: readonly string[], flags: Map<string, string | true>, context: Context): Promise<number> {
+  const { answerContextLines } = await import("./lead-cli.js");
+  const { confirmCoordinatorProposal, dismissCoordinatorProposal } = await import("./lead-doors.js");
   const { store, write, json, now } = context;
   const [action = "list", idGiven] = positional;
   if (!(PROPOSALS_ACTIONS as readonly string[]).includes(action)) return fail(write, json, "proposals", "usage", `unknown \`proposals ${action}\` — try ${PROPOSALS_ACTIONS.join(", ")}`, EXIT.usage);
@@ -13442,6 +13493,7 @@ async function proposalsCommand(positional: readonly string[], flags: Map<string
  * confirms cards through the same doors the console uses.
  */
 async function chatCommand(flags: Map<string, string | true>, context: Context): Promise<number> {
+  const { runLeadCli } = await import("./lead-cli.js");
   const { store, write, json } = context;
   if (flags.has("follow") && flags.has("no-follow")) return fail(write, json, "chat", "usage", "Choose --follow or --no-follow.", EXIT.usage);
   const credentials = await askCredentials(flags, context);
@@ -14173,6 +14225,7 @@ async function spendCommand(flags: Map<string, string | true>, context: Context)
 
 /** `backup now | list` (sprint 8): back the database up now, or list backups and how the latest ones went. */
 async function backupCommand(positional: readonly string[], flags: Map<string, string | true>, context: Context): Promise<number> {
+  const { backupFiles, backupFolderOf, backupOwner, backupNow } = await import("./backup.js");
   const [action, ...extra] = positional;
   const command = `backup ${action ?? ""}`.trim();
   for (const name of flags.keys()) if (!["db", "json"].includes(name)) return fail(context.write, context.json, command, "usage", `--${name} is not a backup option.`, EXIT.usage);
@@ -14201,6 +14254,7 @@ async function backupCommand(positional: readonly string[], flags: Map<string, s
 /** `restore <file> [--dry-run]` (sprint 8): put a backup back. Refuses while Toolroll is running; checks the
  * backup's schema version and ledger chain; keeps the current database as a copy first. */
 async function restoreCommand(file: string, positional: readonly string[], flags: Map<string, string | true>, write: Write, json: boolean, now: Date): Promise<number> {
+  const { restoreDatabase } = await import("./backup.js");
   const command = "restore";
   for (const name of flags.keys()) if (!["db", "json", "dry-run"].includes(name)) return fail(write, json, command, "usage", `--${name} is not a restore option.`, EXIT.usage);
   const [backupFile, ...extra] = positional;
@@ -15130,7 +15184,7 @@ type UpRoleHandle = {
  * - onReady fires on every readiness; `again` after a restart.
  * - onEnded: the role ended while not stopping. `restarting` (split only) when the supervisor will start it again.
  */
-function startUpRole(args: {
+export function startUpRole(args: {
   role: UpRoleName;
   split: boolean;
   context: Context;
@@ -15140,8 +15194,10 @@ function startUpRole(args: {
   onMessage: (message: RoleToParent) => void;
   onReady: (message: Extract<RoleToParent, { type: "ready" }>, again: boolean) => void;
   onEnded: (detail: string, restarting: boolean) => void;
-  /** A role child was spawned with this pid, before its start (and any credential) is sent to it. */
-  onSpawned?: (pid: number) => boolean;
+  /** Record custody on spawn and recheck it immediately before a deferred start. */
+  onSpawned: (pid: number) => boolean;
+  /** Only the first split worker may load while the console starts. False cancels it without a credential. */
+  waitForConsole?: Promise<boolean>;
   /**
    * Self-healing, item 6 (split only): restart a ready child that stopped answering for WORKER_SILENCE_MS (a blocked
    * event loop can't run its own deadline), or whose own stop overran `graceMs` + its deadline. The child's whole
@@ -15280,19 +15336,33 @@ function startUpRole(args: {
         receive(raw, () => controller.abort());
       });
       owned.on("error", () => {});
-      let recorded = false;
-      try { recorded = owned.pid !== undefined && (args.onSpawned?.(owned.pid) ?? true); } catch { /* refuse credential delivery */ }
-      if (!recorded) {
+      const record = (): boolean => {
+        try { if (owned.pid !== undefined && args.onSpawned(owned.pid)) return true; } catch { /* refuse credential delivery */ }
         fatal = "The worker process record could not be saved";
         failed = { reason: "start", detail: fatal };
         generations.refused(fatal);
         owned.kill("SIGKILL");
         controller.abort();
         resolveReady({ ok: false, ...failed });
-        return;
-      }
-      // The start, including the runner token for the worker, goes over the private channel only.
-      owned.send(args.start(generation), error => { if (error !== null && error !== undefined) owned.kill("SIGTERM"); });
+        return false;
+      };
+      if (!record()) return;
+      // Construct the message (including the runner token) only when this generation may actually start.
+      const sendStart = (): void => {
+        try { owned.send(args.start(generation), error => { if (error) owned.kill("SIGTERM"); }); }
+        catch { owned.kill("SIGTERM"); }
+      };
+      if (generation !== 1 || !args.waitForConsole) return sendStart();
+      void args.waitForConsole.then(allowed => {
+        if (controller.signal.aborted || child !== owned) return;
+        if (!allowed || !owned.connected) {
+          // This child has never received a start and owns no work to drain.
+          owned.kill("SIGKILL");
+          controller.abort();
+          return;
+        }
+        if (record()) sendStart();
+      }, () => controller.abort());
     },
     onState: state => {
       if (state.phase !== "backoff") return;
@@ -15541,6 +15611,8 @@ async function runUpConsoleRole(context: Context, config: UpConsoleConfig, port:
  * storage sweep and checkout sizing), the project registry, and the service's one Telegram follower. It opens no
  * port and mints no console secret. */
 async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: RolePort, build: string): Promise<number> {
+  const services = await import("./operate-services.js");
+  const { followBridge, startLiveBackups } = services;
   const { store, clock } = context;
   delete store.workerShutdown;
   // The control loop's connection waits at most CONTROL_WRITER_WAIT_MS at SQLite's write lock (store.ts shortWriterWait):
@@ -15839,6 +15911,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     let markReady: () => void = () => {};
     const ready = new Promise<void>(resolveReady => (markReady = resolveReady));
     const loop = runWatchLoop({
+      services,
       flags: loopFlagsFor(repo),
       ...(!drain && !activeRepos.has(repo) ? { waitingForFolder: () => !activeRepos.has(repo) } : {}),
       ...(exactRepo ? { exactRepo: true } : {}),
@@ -15967,7 +16040,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         else telegramController.signal.addEventListener("abort", done, { once: true });
       });
       while (!stopping && !telegramController.signal.aborted) {
-        const follower = startTelegramFollower({
+        const follower = startTelegramFollower(followBridge, {
           context, publicUrl: config.publicUrl ?? undefined, signal: telegramController.signal, progress, label: "telegram:",
           died: { prefix: "", next: "starting it again" }, owner: `service-${randomUUID()}`,
         });
@@ -17420,7 +17493,7 @@ export function upLaptopPortCandidates(store: Store, fromSeam?: readonly number[
 
 /** The memory verbs that change project memory (memory-cli.ts), and `propose`, which files the proposals a person then
  * applies: a person's act, never the lead's. The reads stay as they are. */
-const MEMORY_WRITE_VERBS: ReadonlySet<string> = new Set(["decide", "retire", "apply", "propose", "tidy", "restore", "unmerge"]);
+const MEMORY_WRITE_VERBS: ReadonlySet<string> = new Set(["decide", "retire", "apply", "propose", "tidy", "restore", "unmerge", "on", "off"]);
 function memoryWriteVerb(positional: readonly string[]): boolean {
   return MEMORY_WRITE_VERBS.has(positional[0] ?? "");
 }
@@ -19219,6 +19292,7 @@ export const COMMANDS: Record<DispatchedCommand, Handler> = {
   grok: grokCommand,
   plugin: pluginCommand,
   status: statusCommand,
+  read: observation("read"), wait: observation("wait"),
   needs: needsCommand,
   // `toolroll release approve` (cli.ts routes only this verb here; every other `release` form is release-cli.ts).
   release: releaseApproveCommand,
@@ -19307,8 +19381,13 @@ async function memoryCommand(positional: readonly string[], flags: Map<string, s
   if (memoryWriteVerb(positional) && (currentActor()?.lead === true || currentActor()?.grok === true)) return fail(context.write, context.json, `memory ${positional[0]}`, "unauthenticated", MEMORY_WRITE_REFUSAL, EXIT.refused);
   const acting = await askCredentials(flags, context);
   if (memoryWriteVerb(positional) && acting !== null && parseLeadToken(acting.token) !== null) return fail(context.write, context.json, `memory ${positional[0]}`, "unauthenticated", MEMORY_WRITE_REFUSAL, EXIT.refused);
+  const repos = context.store.knownRepos();
+  if (positional[0] === "on" || positional[0] === "off") {
+    const repo = text(flags, "repo");
+    if (repo && !repos.includes(repo) && context.store.handle.prepare("SELECT 1 FROM project WHERE path=?").get(repo)) repos.push(repo);
+  }
   // The laptop's local owner: only the rows LOCAL_ALLOW names reach here, and each writer checks the exact act.
-  const verified = acting === null || currentLocalOwner() !== null ? null : verifyApproverByPassword(context.store, acting.name, acting.token, context.store.knownRepos().filter(repo => context.store.accountCanAccess(acting.name, repo)));
+  const verified = acting === null || currentLocalOwner() !== null ? null : verifyApproverByPassword(context.store, acting.name, acting.token, repos.filter(repo => context.store.accountCanAccess(acting.name, repo)));
   const who = currentLocalOwner() !== null ? localReader(context) : verified !== null && verified.ok ? verified.who : null;
   return runMemoryCommand(positional, flags, { store: context.store, write: context.write, json: context.json, now: context.clock(), actor: who?.name ?? null, repos: who?.repos ?? [], configDir: dirname(context.databaseFile), ...(context.evidenceRoot === undefined ? {} : { evidenceRoot: context.evidenceRoot }) });
 }
@@ -19457,6 +19536,7 @@ async function logTaskCommand(
       runId: run.id,
       agent: run.provider,
       model: run.model,
+      modelChange: modelChanges(store, [run.id]).get(run.id),
       sub,
       live: run.outcome === null,
       lines: snap.lines,
@@ -19616,6 +19696,8 @@ async function attachTaskCommand(
   const maxLines = maxLinesRaw !== undefined && Number.isInteger(Number(maxLinesRaw)) && Number(maxLinesRaw) > 0 ? Math.min(Number(maxLinesRaw), 500) : 40;
   const snap = run === null ? { lines: [], totalLines: 0, path: null } : readTaskLogSnapshot(evidenceRoot, run, false, maxLines);
   const live = run !== null && run.outcome === null;
+  const modelChange = run && modelChanges(store, [run.id]).get(run.id);
+  const model = modelChange ? ` · ${modelChange.line}` : run?.model ? ` (${run.model})` : "";
 
   // A remote caller gets the snapshot: following would hold its request open until the run ends.
   if (json || !live || activeRemote() !== null) {
@@ -19626,20 +19708,21 @@ async function attachTaskCommand(
       runId: run?.id ?? null,
       agent: run?.provider ?? ref.agentProvider ?? null,
       model: run?.model ?? ref.agentModel ?? null,
+      ...(modelChange && { modelChange }),
       live,
       branch: run?.branch ?? null,
       worktree,
       lines: snap.lines,
     }, () => [
       `${id} (${task.state}) · ${task.title}`,
-      ...(run !== null ? [`  run      #${run.id} · ${run.provider}${run.model ? ` (${run.model})` : ""} · ${run.outcome ?? "running"}`] : ["  run      none yet"]),
+      ...(run !== null ? [`  run      #${run.id} · ${run.provider}${model} · ${run.outcome ?? "running"}`] : ["  run      none yet"]),
       ...(run?.branch ? [`  branch   ${run.branch}`] : []),
       ...(worktree ? [`  worktree ${worktree}`] : []),
       ...(snap.lines.length > 0 ? ["", ...snap.lines] : []),
     ]);
   }
 
-  write(`Attached to ${id} · run #${run.id} · ${run.provider}${run.model ? ` (${run.model})` : ""}${run.branch ? ` · ${run.branch}` : ""}`);
+  write(`Attached to ${id} · run #${run.id} · ${run.provider}${model}${run.branch ? ` · ${run.branch}` : ""}`);
   if (worktree) write(`worktree: ${worktree}`);
   const followFlags = new Map(flags);
   followFlags.set("follow", true);
@@ -19653,7 +19736,10 @@ async function attachTaskCommand(
  * keeps its own road, unchanged.
  */
 function shellActsAsLocalOwner(store: Store, command: string, positional: readonly string[], flags: Map<string, string | true>, options: OperateOptions): boolean {
-  if (machineActing() || currentActor() !== null || shellRunsUnderAgent(options)) return false;
+  if (machineActing() || currentActor() !== null) return false;
+  // A pipe cannot be the local owner. Don't walk its process tree looking for an agent.
+  if (options.underAgent === undefined && (process.env["VITEST"] !== undefined || process.stdin.isTTY !== true)) return false;
+  if (shellRunsUnderAgent(options)) return false;
   if (grokRequestedFromFlags(flags, process.env).requested) return false;
   if (envValue(process.env, "LEAD_TOKEN") !== undefined) return false;
   // Toolroll's own agent runs carry one of these: whatever runs inside one is never the person.
@@ -20102,6 +20188,7 @@ export async function adoptStartupRunsForRepo(
       }
       if (!updateActivationGated(args.stateDir) && store.getRun(runId)?.outcome !== null) {
         try { pruneClosedRunHostRecords(args.stateDir, store, args.clock()); } catch { /* next pass retries */ }
+        if (row.provider === "gemini") await pruneGeminiHomes(store, runHostsRoot(args.stateDir), args.clock());
       }
     };
 
@@ -20431,6 +20518,9 @@ export async function adoptStartupRunsForRepo(
         carried.retired++;
         if (crashed) removeVerifiedRunHostRecord(args.stateDir, crashed.record);
         else if (!updateActivationGated(args.stateDir)) pruneClosedRunHostRecords(args.stateDir, store, now);
+        if (ids.some(id => rows.get(id)?.provider === "gemini") && !updateActivationGated(args.stateDir)) {
+          await pruneGeminiHomes(store, runHostsRoot(args.stateDir), now);
+        }
       }
       return true;
     };
@@ -21245,6 +21335,7 @@ function startupSweep(store: Store, stateDir: string, clock: () => Date, settleC
       // Claimed runs that never started a process go back to the queue with no strike.
       try { settleProcesslessClaims(store, clock(), { underHold: true, graceMs: 0 }); } catch { /* best effort on startup */ }
     }
+    if (!stopped() && !updateActivationGated(stateDir)) await pruneGeminiHomes(store, runHostsRoot(stateDir), clock());
   })().finally(() => {
     // A cleanup every watch abandoned is not done: the next watch runs it.
     if (stopped()) startupSweeps.delete(store); else startupSweeps.set(store, { done });

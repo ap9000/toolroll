@@ -7,6 +7,9 @@ public struct InlineDiffComment: Sendable, Equatable, Identifiable {
     public let endLine: Int?
     public let snippet: String?
     public let text: String
+    public let old: Bool
+    public let scope: DiffScopeMode?
+    public let patch: String?
 
     public init(
         id: UUID = UUID(),
@@ -14,7 +17,10 @@ public struct InlineDiffComment: Sendable, Equatable, Identifiable {
         line: Int,
         endLine: Int? = nil,
         snippet: String? = nil,
-        text: String
+        text: String,
+        old: Bool = false,
+        scope: DiffScopeMode? = nil,
+        patch: String? = nil
     ) {
         self.id = id
         self.path = path
@@ -27,6 +33,9 @@ public struct InlineDiffComment: Sendable, Equatable, Identifiable {
         }
         self.snippet = snippet
         self.text = text
+        self.old = old
+        self.scope = scope
+        self.patch = patch
     }
 
     public var lineRangeLabel: String {
@@ -120,7 +129,11 @@ public enum DiffReviewEngine {
                 currentPath = extractPathFromDiffHeader(raw)
                 continue
             }
-            if raw.hasPrefix("+++ ") {
+            if currentHunkHeader == nil, raw.hasPrefix("--- a/") {
+                currentPath = String(raw.dropFirst(6)).trimmingCharacters(in: .whitespaces)
+                continue
+            }
+            if currentHunkHeader == nil, raw.hasPrefix("+++ ") {
                 let candidate = String(raw.dropFirst(4)).trimmingCharacters(in: .whitespaces)
                 if candidate != "/dev/null" {
                     let clean = candidate.hasPrefix("b/") ? String(candidate.dropFirst(2)) : candidate
@@ -130,7 +143,7 @@ public enum DiffReviewEngine {
                 }
                 continue
             }
-            if raw.hasPrefix("--- ") || raw.hasPrefix("index ") || raw.hasPrefix("new file mode") || raw.hasPrefix("deleted file mode") || raw.hasPrefix("similarity index") || raw.hasPrefix("rename from") || raw.hasPrefix("rename to") {
+            if currentHunkHeader == nil, raw.hasPrefix("--- ") || raw.hasPrefix("index ") || raw.hasPrefix("new file mode") || raw.hasPrefix("deleted file mode") || raw.hasPrefix("similarity index") || raw.hasPrefix("rename from") || raw.hasPrefix("rename to") {
                 continue
             }
             if raw.hasPrefix("@@ ") {
@@ -173,11 +186,17 @@ public enum DiffReviewEngine {
 
     public static func formatBatchPrompt(
         comments: [InlineDiffComment],
-        intro: String = "Please address these review comments:"
+        intro: String = "Please address these review comments:",
+        changed: (InlineDiffComment) -> Bool = { _ in false }
     ) -> String {
         guard !comments.isEmpty else { return "" }
         var sections: [String] = [intro]
         for (index, comment) in comments.enumerated() {
+            if comment.scope != nil, let quote = comment.snippet {
+                let warning = changed(comment) ? "The diff changed since this comment.\n" : ""
+                sections.append(warning + quote + comment.text)
+                continue
+            }
             var block = "\(index + 1). `\(comment.locationLabel)`"
             if let snippet = comment.snippet?.trimmingCharacters(in: .whitespacesAndNewlines), !snippet.isEmpty {
                 let clipped = snippet.count > 260 ? String(snippet.prefix(260)) + "…" : snippet

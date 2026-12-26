@@ -6,9 +6,10 @@
  * that page's own admission decides what this person may see, never Work's list. It leads with the state, the outcome,
  * the caveat and the one act. Acts in the panel keep the approval rules (plan criteria 1-6): the terms on screen are
  * pinned, read again before the press and compared (anything moved posts nothing and says so), the post carries exactly
- * those terms with no password field, a press whose selection moved on reports against its own task, and an act that
- * asks for a password or SSO is a link that loads the task page as its own document.
+ * those terms, and a press whose selection moved on reports against its own task. Only a sensitive document asks for a password.
  */
+import { FileOverlap } from "./file-overlap.js";
+import { ResultProof } from "../result-proof.js";
 import { useQuestionKeys } from "../shortcuts.js";
 import { createContext, Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import type { BrowserHomeAsk, BrowserHomeRow, BrowserTaskRow, BrowserTaskView, BrowserWorkspace, BrowserWorkView } from "../../browser-workspace.js";
@@ -152,39 +153,59 @@ function AgentQuoteBlock({ quote, inline = false }: { quote: NonNullable<Browser
   );
 }
 
-type Answers = Record<string, { choice: string; busy: boolean; error: string | null }>;
+type Answers = Record<string, { note?: string; choice: string; busy: boolean; error: string | null }>;
 const QuestionState = createContext<[Answers, Dispatch<SetStateAction<Answers>>] | null>(null);
 
 /** An agent's question, answered in place: the options as radio cards, Answer is one click (the same act as its page). */
-function Question({ item, onDone }: { item: Item; onDone: (id: string, words: string) => void }) {
+function Question({ item, onDone, onSettled }: { item: Item; onSettled: (title: string, words: string) => void; onDone: (id: string, words: string) => void }) {
   const row = item.home!;
   const question = row.question!;
   const csrf = useContext(FormToken);
   const [answers, setAnswers] = useContext(QuestionState)!;
   const key = JSON.stringify([csrf, row.id, question]);
-  const { choice, busy, error } = answers[key] ?? { choice: "", busy: false, error: null };
+  const { choice, busy, error, note = "" } = answers[key] ?? { choice: "", busy: false, error: null };
+  const [confirmed, confirm] = useState("");
+  const irreversible = question.options.some(one => one.id === choice && "reversible" in one && one.reversible !== true);
   const update = (choice: string, busy = false, error: string | null = null) =>
-    setAnswers(previous => ({ ...previous, [key]: { choice, busy, error } }));
+    setAnswers(previous => ({ ...previous, [key]: { choice, busy, error, note } }));
+  const select = (id: string) => { confirm(""); update(id); };
+  const mounted = useRef(true);
+  useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const refused = (words: string) => {
+    update(choice, false, words);
+    if (!mounted.current) onSettled(row.title, words);
+  };
+  const sending = useRef(false);
   const answer = async () => {
-    if (busy || !question.options.some(one => one.id === choice)) return;
+    if (busy || sending.current || !question.options.some(one => one.id === choice) || (irreversible && confirmed !== choice)) return;
+    sending.current = true;
     update(choice, true);
     try {
-      const response = await fetch(`/d/${question.id}/answer`, { method: "POST", credentials: "same-origin", headers: keyed({}), body: new URLSearchParams({ csrf, choice }), signal: AbortSignal.timeout(15_000) });
+      const body = new URLSearchParams({ csrf, choice });
+      if (note.trim()) body.set("note", note);
+      if (irreversible) body.set("confirm", "yes");
+      const response = await fetch(`/d/${question.id}/answer`, { method: "POST", credentials: "same-origin", redirect: "manual",
+        headers: keyed({ "x-toolroll-act": "in-place", accept: "application/json" }), body, signal: AbortSignal.timeout(ACT_TIMEOUT_MS) });
+      if (response.redirected || response.type === "opaqueredirect") throw Error();
       if (!response.ok) {
         const said = await refusalWords(response);
-        update(choice, false, said ? `${sentence(`Couldn’t answer: ${said}`)} Nothing changed.` : "Couldn’t answer. Nothing changed.");
+        refused(said ? `${sentence(`Couldn’t answer: ${said}`)} Nothing changed.` : "Couldn’t answer. Nothing changed.");
         return;
       }
-      update("");
+      if (response.status !== 200) throw Error();
+      if (response.headers.get("content-type")?.includes("application/json")) {
+        if ((await response.json()).outcome !== "done") throw Error();
+      } else if (await response.text() !== "") throw Error();
+      setAnswers(previous => { const next = { ...previous }; delete next[key]; return next; });
       onDone(row.id, "Answered.");
     } catch {
-      update(choice, false, "Couldn’t confirm the answer. Check the question before trying again.");
-    }
+      refused("Couldn’t confirm the answer. Check the question before trying again.");
+    } finally { sending.current = false; }
   };
   const group = useQuestionKeys(index => {
     const option = question.options[index];
     if (!option || busy) return false;
-    update(option.id);
+    select(option.id);
     return true;
   }, () => { if (choice) void answer(); }, () => {
     const toggle = group.current?.closest(".so-card-deck")?.querySelector<HTMLButtonElement>("[data-minimise]");
@@ -193,14 +214,21 @@ function Question({ item, onDone }: { item: Item; onDone: (id: string, words: st
   });
   return <>
     <CardTitle item={item} title={question.text} />
-    {question.recap && <p className="so-open-x">{answerOf(question.recap)}</p>}
+    {question.recap && question.recap !== question.text && <p className="so-open-x">{question.recap}</p>}
     <div ref={group} tabIndex={-1}>
-    <KRadios name={`answer-${question.id}`} legend="Choose one" current={choice} onChange={value => { if (!busy) update(value); }}
-      items={question.options.map((one, index) => ({ value: one.id, label: `${index + 1}. ${one.label}`, text: one.consequence, ...(one.recommended ? { tag: <KChip word="Recommended" dot={false} /> } : {}) }))} />
+    <KRadios name={`answer-${question.id}`} legend="Choose one" current={choice} onChange={value => { if (!busy) select(value); }}
+      items={question.options.map((one, index) => ({ value: one.id, label: `${index + 1}. ${one.label}${one.recommended ? " (Recommended)" : ""}`, text: one.consequence }))} />
     </div>
+    <KTextarea aria-label="Add a note" placeholder="Add a note…" rows={2} value={note} disabled={busy}
+      onChange={event => {
+        const value = event.currentTarget.value;
+        setAnswers(previous => ({ ...previous, [key]: { choice, busy, error: null, note: value } }));
+      }} />
+    {irreversible && <label className="k-label" style={{ display: "flex", alignItems: "center", minHeight: 44 }}><input type="checkbox" checked={confirmed === choice} disabled={busy}
+      onChange={event => confirm(event.currentTarget.checked ? choice : "")} /> I understand this can’t be undone.</label>}
     <CardFacts item={item} />
     <div className="k-acts">
-      <KButton variant="primary" label="Save & next" disabled={!choice || busy} busy={busy ? "Sending…" : false} onClick={() => { void answer(); }} />
+      <KButton variant="primary" label="Save & next" disabled={!choice || busy || (irreversible && confirmed !== choice)} busy={busy ? "Sending…" : false} onClick={() => { void answer(); }} />
       <KLinkButton variant="ghost" label="Open the question" href={`/d/${question.id}`} />
     </div>
     {error && <KNotice>{error}</KNotice>}
@@ -283,7 +311,7 @@ function keepSelection(id: string | null): void {
 }
 
 /** What happened to an act whose selection had moved on: said once above the list, against its own task. */
-type Said = { title: string; words: string } | null;
+type Said = { title: string; words: string; version?: string } | null;
 
 const DECIDE_ACT: DecideDeckActApi = { ACT_TIMEOUT_MS, mintedNonce, mintRead, postInPlace, selectionRead, sentence, snapshotOf, taskViewOf };
 
@@ -389,6 +417,7 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
   const cards = sections.filter(section => view.needs.some(group => group.key === section.key));
   const rest = sections.filter(section => !cards.includes(section));
   const leaving = departing && stillListed(rawSections, departing) ? departing.id : null;
+  const leavingDecision = leaving && (departing?.home?.ask === "approve" || departing?.home?.ask === "answer");
   const waiting = cards.flatMap(section => section.items).filter(item => item.id !== leaving);
   const [selected, setSelected] = useState<string | null>(named ?? waiting[0]?.id ?? null);
   // The latest choice, for a late answer: it must not move the person off a row they picked meanwhile.
@@ -423,11 +452,11 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
     const top = stage.current?.getBoundingClientRect().top;
     if (top != null && list.current && top < list.current.getBoundingClientRect().top) stage.current?.scrollIntoView?.({ block: "start" });
   };
-  const done = (id: string, words: string) => {
+  const done = (id: string, words: string, version?: string) => {
     const at = items.findIndex(one => one.id === id);
     const remaining = items.filter(one => one.id !== id);
     const next = remaining[at]?.home ? remaining[at] : remaining.find(one => one.home) ?? remaining[at] ?? null;
-    setSaid({ title: items[at]?.title ?? id, words });
+    setSaid({ title: items[at]?.title ?? id, words, ...(version ? { version } : {}) });
     // A late reply can belong to a previous question or run on this very same task.
     const handled = items[at];
     if (handled && !stillListed(latestSections.current, handled)) { nudge(); return; }
@@ -613,7 +642,11 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
         }}>
           {/* The sidebar and the Needs you filter already name the page and its count, as on Mac and iPhone. */}
           {home && <h1 className="so-sr-only">Work</h1>}
-          {said && <p className="so-home-approved" role="status" data-work-said><span className="so-work-said-t">{said.title}</span> {said.words}</p>}
+          {said && <div className={leavingDecision ? "so-work-cards" : "so-home-approved"} role="status">
+            <div className={leavingDecision ? "so-work-slide" : undefined} data-work-said><span className="so-work-said-t">{said.title}</span> {said.words}</div>
+            {!leavingDecision && said.version && <details className="k-note"><summary>Approval version {said.version.slice(0, 12)}</summary>
+              <code style={{ overflowWrap: "anywhere" }}>{said.version}</code></details>}
+          </div>}
           {triage && (view.needsCount > 5 || query || ask || snoozed.size > 0) && <div className="so-work-filters">
             <KFilter label="Search this page" value={query} onChange={value => { search(value); changeFilter(); }} />
             {(asks.size > 1 || ask) && [null, ...new Set([...asks, ...(ask ? [ask] : [])])].map(key =>
@@ -656,7 +689,7 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
               {cards.length > 0 && <div className="so-work-stage" ref={stage}>
                 {active && !selecting && <WorkCards items={waiting} active={active} narrow={oneColumn} choose={pickCard} collapsed={collapsed} collapse={collapse}>
                   {shown === active || oneColumn || drawer
-                    ? <WorkPanel key={active.id} item={active} onDone={done} onSettled={settled} onClose={null} />
+                    ? <WorkPanel key={cardIdentity(active)} item={active} secure={workspace?.sensitive === true} onDone={done} onSettled={settled} onClose={null} />
                     : <><CardTitle item={active} /><KButton label="Show card" onClick={() => pickCard(active.id)} /></>}
                 </WorkCards>}
                 {(!oneColumn || selecting) && <div className="so-card-index">{cards.map(sectionView)}</div>}
@@ -747,7 +780,8 @@ const WorkRowBody = memo(function WorkRowBody({ item, section, project, presence
       ? <RestoreAct tidy={item.task.tidy} />
       : dismiss ?? (item.home ? undefined : navigate ? item.act
         : <KLinkButton sm label={item.act} href={action?.href ?? item.href} />)}
-    message={error || quote ? <>
+    message={error || quote || item.task?.fileOverlap ? <>
+      <FileOverlap line={item.task?.fileOverlap} />
       {error && <KNotice>{error}</KNotice>}
       {quote && <AgentQuoteBlock quote={quote} inline />}
     </> : undefined} />
@@ -807,7 +841,7 @@ function HarnessProblemPanel({
 /** The selected item: what it is, and the one act that resolves it. A plan waiting for approval is read and approved here
  * (home-approval.tsx); a question is answered here; a release, a flow card or a setup step opens its own page; anything
  * else is the task as its own page reads it. */
-function WorkPanel({ item, onDone, onSettled, onClose }: { item: Item; onDone: (id: string, words: string) => void; onSettled: (title: string, words: string) => void; onClose: (() => void) | null }) {
+function WorkPanel({ item, onDone, onSettled, onClose, secure }: { item: Item; secure?: boolean; onDone: (id: string, words: string, version?: string) => void; onSettled: (title: string, words: string) => void; onClose: (() => void) | null }) {
   const row = item.home;
   const close = onClose === null ? null : <KButton variant="ghost" sm iconOnly="x" label="Close" onClick={onClose} />;
   const kicker = (full: boolean, href = item.act === verbs.openResult ? row?.action?.href ?? item.href : item.href) => <div className="so-open-k"><span>{row ? kindOf(item) : item.meta}</span><span className="k-grow" />
@@ -840,10 +874,10 @@ function WorkPanel({ item, onDone, onSettled, onClose }: { item: Item; onDone: (
     <CardFacts item={item} />
     {row.action && <div className="k-acts"><KLinkButton label={row.action.label} href={row.action.href} /></div>}
   </>;
-  if (row?.question) return <>{kicker(false)}<p className="so-open-of"><a className="k-link" href={row.href} data-work-open>{row.title}</a></p><Question key={row.question.id} item={item} onDone={onDone} /></>;
-  if (row?.ask === "approve") return <HomeApproval row={row}
+  if (row?.question) return <>{kicker(false)}<p className="so-open-of"><a className="k-link" href={row.href} data-work-open>{row.title}</a></p><Question key={row.question.id} onSettled={onSettled} item={item} onDone={onDone} /></>;
+  if (row?.ask === "approve") return <HomeApproval row={row} secure={secure === true}
     header={full => <>{kicker(full)}<CardTitle item={item} /></>}
-    preview={answerOf(item.detail) || answerOf(row.plan?.summary)} facts={<CardFacts item={item} />} onApproved={id => onDone(id, "Approved.")} onChanged={nudge} onSettled={(one, words) => onSettled(one.title, words)} />;
+    preview={answerOf(item.detail) || answerOf(row.plan?.summary)} facts={<CardFacts item={item} />} onApproved={(id, version) => onDone(id, "Approved.", version)} onChanged={nudge} onSettled={(one, words) => onSettled(one.title, words)} />;
   return <TaskPanel item={item} kicker={kicker} onDone={onDone} onSettled={onSettled} />;
 }
 
@@ -891,6 +925,15 @@ function TaskPanel({ item, kicker, onDone, onSettled }: { item: Item; kicker: (f
     <div className="k-acts"><KButton label="Retry" onClick={() => void again()} />
       <KLinkButton label="Open the task" href={item.href} data-full-load="" /></div></>;
   const view = taskViewOf(read.workspace)!;
+  // The list omits choices that need confirmation. Read those only for the selected decision.
+  if (item.home?.ask === "answer" && item.home.confirmDecision !== undefined && !view.historical) {
+    const block = view.lead?.find(one => one.key === "questions");
+    const card = block?.key === "questions" && block.cards.find(one => item.home?.confirmDecision === one.id);
+    if (card && !card.degraded && card.taskId === view.id && card.options.length && card.options.every(one => typeof one.reversible === "boolean")) {
+      const question = { id: card.id, text: card.question, recap: card.recap, options: card.options };
+      return <>{kicker(true)}<Question key={card.id} onSettled={onSettled} item={{ ...item, home: { ...item.home, question } }} onDone={onDone} /></>;
+    }
+  }
   const state = stateOf(view);
   const result = view.result?.current === true && view.historical == null ? view.result.selected : null;
   const outcome = answerOf(result?.panel?.outcome) || answerOf(result?.panel?.summary?.agentAccount?.conclusion)
@@ -933,6 +976,7 @@ function TaskPanel({ item, kicker, onDone, onSettled }: { item: Item; kicker: (f
   return <div className="so-work-task" data-work-task={view.id}>
     {kicker(!result || resultSnapshotOf(read.workspace) !== null, changes ?? href)}
     <CardTitle item={item} title={view.title} status={status} facts={facts} />
+    <FileOverlap line={view.activity?.now?.fileOverlap} />
     {!item.home && state && <p className="so-open-chip" data-work-state><KChip word={state.headline} tone={toneOf(view)} /><span><WithCode text={state.sentence} /></span></p>}
     {!item.home && <TaskVitals details={view.details} extra={vitalsExtra} className="so-work-vitals" dataAttr="data-work-vitals" />}
     {outcome && (item.home || result) && <p className="so-open-x" data-work-outcome>{outcome}</p>}
@@ -945,6 +989,7 @@ function TaskPanel({ item, kicker, onDone, onSettled }: { item: Item; kicker: (f
     {/* What the agent says about its own work, and what a person said (one-workspace S5): before the act. */}
     {result !== null && <AgentReport report={result.agentReport} said={result.youSaid} selfCheck={result.selfCheck} />}
     {item.home && <CardFacts item={item} view={view} status={status} facts={facts} />}
+    {run != null && result && <ResultProof key={run} task={result.taskId} run={run} />}
     {act !== null && <div className="so-work-act-dock" data-work-act-dock="">{act}</div>}
     {!item.home && view.plan?.lead && <section className="so-work-sec" aria-label="Plan"><h3 className="so-work-sec-h">Plan</h3><p className="so-open-x">{view.plan.lead}</p></section>}
     {!item.home && view.progress?.steps && view.progress.steps.length > 0 && <ol className="so-work-steps" aria-label="Steps">{view.progress.steps.map((step, at) =>

@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
 import { spawnSync } from "node:child_process";
 import { INCLUDE, inventory, laneFiles, LANES, linuxSkipsProblem, macPrFiles, NATIVE_PROBES, readReport, reportsIn, shardsProblem } from "../scripts/ci-shards.mjs";
-import { FILE_OVERHEAD_SECONDS, medianTimes, planShards } from "../scripts/ci-timings.mjs";
+import { FILE_OVERHEAD_SECONDS, medianTimes, planShards, readTimings } from "../scripts/ci-timings.mjs";
 import { assessBudget, measuredFiles, renderBudget, readBudget } from "../scripts/ci-budget.mjs";
 import { gitIn } from "../test/release-check-fixture.js";
 
@@ -382,11 +382,40 @@ describe("ci-speed item 1: timing-balanced shards", () => {
     expect(medianTimes([])).toEqual({});
   });
 
-  test("the committed timings cover this checkout's suite", () => {
-    const committed = JSON.parse(readFileSync(join(REPO, "test", "timings.json"), "utf8")) as { linux: Record<string, number> };
+  test("a refresh reports only the newest Node 22 timings without changing the checkout", () => {
+    const tree = join(scratch, "refresh");
+    for (const script of ["ci-timings", "ci-shards", "ci-scope", "deploy-git"]) {
+      cpSync(join(REPO, "scripts", script + ".mjs"), join(tree, "scripts", script + ".mjs"));
+    }
+    write(tree, "test/timings.json", "{}");
+    write(tree, "src/a.test.ts", "");
+    for (const [shard, endTime] of [["shard-22-1-a1", 1000], ["shard-22-1-a2", 2000], ["macos-shard-22-1-a1", 3000], ["shard-24-1-a1", 4000]]) {
+      write(tree, `reports/${shard}/shard-report.json`, JSON.stringify({
+        testResults: [{ name: join(tree, "src/a.test.ts"), startTime: 0, endTime }],
+      }));
+    }
+    const refresh = () => spawnSync(process.execPath, ["scripts/ci-timings.mjs", "refresh", "--from", "reports"], { cwd: tree, encoding: "utf8" });
+    const result = refresh();
+    expect(result.status, result.stderr).toBe(0);
+    expect(readFileSync(join(tree, "test/timings.json"), "utf8")).toBe("{}");
+    expect(JSON.parse(result.stdout)).toMatchObject({ linux: { "src/a.test.ts": 2 }, darwin: { "src/a.test.ts": 3 } });
+    // The coverage requirement belongs to a fresh snapshot, never to a release checkout.
+    write(tree, "src/b.test.ts", "");
+    expect(refresh().status).toBe(1);
+  });
+
+  test("old and missing timings still assign this checkout's entire suite exactly once", () => {
     const all = inventory(REPO);
-    // New files plan as typical ones until the next refresh; most of the suite must be timed.
-    expect(all.filter(file => committed.linux[file] !== undefined).length).toBeGreaterThan(all.length * 0.9);
+    write(scratch, "old.json", JSON.stringify({ linux: { "src/gone.test.ts": 9, [all[0]!]: 5 } }));
+    for (const name of ["old.json", "missing.json"]) {
+      const table = readTimings(join(scratch, name));
+      for (const [platform, count] of [["linux", 12], ["darwin", 5]] as const) {
+        const { plan } = planShards(all, table, count, { platform });
+        expect(new Set(plan.keys())).toEqual(new Set(all));
+        expect(new Set(plan.values())).toEqual(new Set(Array.from({ length: count }, (_, i) => i)));
+        expect(planShards([...all].reverse(), table, count, { platform }).plan).toEqual(plan);
+      }
+    }
   });
 });
 

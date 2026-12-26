@@ -475,6 +475,7 @@ export function CrewRows({ workspace, items }: { workspace: BrowserWorkspace; it
           {item.project && <span className="so-work-project">{workspace.projects.find(project => project.path === item.project)?.name ?? item.project.split(/[\\/]/).filter(Boolean).pop()}</span>}
         </p>
         {item.activity !== undefined && <ActivityLine activity={item.activity} className="so-work-activity text-caption" />}
+        {item.activity?.now?.fileOverlap && <span className="so-work-activity block break-words text-caption text-muted-foreground">{item.activity.now.fileOverlap}</span>}
       </a>
       {item.detail && <details className="so-work-reason" key={item.detail}>
         <summary title={item.detail}><span>{item.detail}</span><svg aria-hidden="true" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="m4 6 4 4 4-4" /></svg></summary>

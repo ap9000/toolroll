@@ -8,6 +8,7 @@ import { readVerifiedReport } from "../evidence.js";
 import { pageProjectId, pageSlugProblem, pageView, readPage } from "../pages.js";
 import type { PageProject } from "../contracts/canvas-page.js";
 import { knowledgeView } from "../project-knowledge.js";
+import { MEMORY_REFERENCE, memoryReference } from "../memory-snapshot.js";
 import { asReadOnlyRequest } from "../read-only-request.js";
 import { admitted, authorizeItem, type Item, type LibraryActor } from "./access.js";
 import { libraryRow } from "./search.js";
@@ -103,6 +104,11 @@ function detailOf(actor: LibraryActor, item: Item, root: string, now: Date, home
       break;
     }
     case "reference": {
+      if (item.native_id === MEMORY_REFERENCE && item.repo) {
+        const memory = memoryReference(store, item.repo);
+        if (memory && memory.digest === item.digest) return { type: "reference", content: memory.content, revision: memory.revision };
+        break;
+      }
       const view = asReadOnlyRequest(()=>knowledgeView(store,item.repo!,actor.name));
       const ref = view.knowledge.references.find(one=>one.id === item.native_id);
       if (ref && String(view.revision) === item.version) return {type:"reference",content:ref.content,revision:view.revision};

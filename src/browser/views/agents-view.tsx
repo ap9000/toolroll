@@ -4,6 +4,7 @@
  * where it stands with Pause and Stop, its conversation and changes, and one composer — Reply while it asks,
  * otherwise a note that steers it. The page follows the workspace and the opened agent's own room, so it updates in
  * place; forms keep what is being typed. Every act posts to the handler it always had; the server proves it again. */
+import { FileOverlap } from "./file-overlap.js";
 import { Suspense, useContext, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { AgentLaneWindow, BrowserAgentDetail, BrowserAgentRow, BrowserAgentsView, BrowserComputer, BrowserComputers, BrowserLivePeek } from "../../browser-workspace.js";
@@ -87,7 +88,7 @@ function AgentListRow({ row }: { row: BrowserAgentRow }) {
       desc={word === "Working" ? <span data-agent-state={row.label}>{activity}</span>
         : <><span data-agent-state={row.label}><KChip word={word} tone={tone} /></span>{continues ? " " : " · "}{activity}</>}
       meta={<>{row.project && <span>{row.project}</span>}{!row.quiet && <Elapsed row={row} />}{row.diff !== null && !finished && <span className="k-num" data-agent-diff>{row.diff}</span>}</>}
-      action={action} />
+      message={row.fileOverlap && <FileOverlap line={row.fileOverlap} />} action={action} />
   </div>;
 }
 
@@ -457,6 +458,7 @@ function AgentPage({ detail }: { detail: BrowserAgentDetail }) {
       {/* A refused send says so under the box that kept the words; anything else, here. */}
       {detail.said && detail.said.tone === "error" && !composes(detail) && <div data-agent-said><KNotice>{detail.said.text}</KNotice></div>}
       <div id="agents-box"><StatusBox detail={detail} /></div>
+      <FileOverlap line={detail.fileOverlap} />
       {task !== null && (showTaskState || task.action.href !== detail.taskHref) && <p className="agents-task">
         {showTaskState && <span data-agent-task={task.headline}>The task: <b>{task.headline}</b>. {task.sentence} </span>}
         <a className="k-link" href={task.action.href} data-agent-task-action>{task.action.label}</a>

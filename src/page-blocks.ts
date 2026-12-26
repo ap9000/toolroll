@@ -1,3 +1,4 @@
+import { dashboardRows, type DashboardRead } from "./page-dashboard.js";
 import { parsePageBlocks } from "./contracts/page-blocks.js";
 export { parsePageBlocks } from "./contracts/page-blocks.js";
 import { type PageBlockCapabilities, type PageBlockRow, type PageBlocks, type PageBlocksRequest } from "./contracts/canvas-page.js";
@@ -57,8 +58,8 @@ export async function readPageBlocks(store: Store, repo: string, body: string, r
   root?: string, viewer: string | null = null, current: () => boolean = () => true, signal?: AbortSignal): Promise<PageBlocks | null> {
   const { project, slug, digest, blocks: requested } = request;
   if (!pageBlocksRequest(request, slug) || requested === "capabilities") return null;
-  const parsed = parsePageBlocks(body);
-  const indexes = requested.split(",").map(Number);
+  const parsed = parsePageBlocks(body, requested.startsWith("dashboard:"));
+  const indexes = requested.replace(/^dashboard:/, "").split(",").map(Number);
   if (indexes.some(i => !parsed.blocks[i])) return null;
   const result: PageBlocks = { project, slug, digest, requested, readAt: now.toISOString(), truncated: parsed.truncated,
     blocks: indexes.map(index => {
@@ -67,12 +68,18 @@ export async function readPageBlocks(store: Store, repo: string, body: string, r
     }) };
   // Reserve all metadata first, including the longer unavailable state.
   let bytes = Buffer.byteLength(JSON.stringify({ ok: true, result })) + result.blocks.length * ("unavailable".length - "ok".length);
+  bytes += result.blocks.filter(b => b.source === "spend").length * ',"restricted":true'.length;
+  const dashboard = new Map<DashboardRead["source"], PageBlockRow[]>();
+  const placement = requested.startsWith("dashboard:") ? store.handle.prepare("SELECT value FROM service_cursor WHERE key=?") : null;
+  const before = placement?.get(WORKSPACE_PLACEMENT_KEY)?.value;
+  const spending = () => !!viewer && store.isInstanceOperator(viewer);
   let remaining = MAX_ROWS;
   const limit = Math.max(...indexes.map(i => parsed.blocks[i]!.source === "tasks" ? parsed.blocks[i]!.limit : 0));
   let tasks: Awaited<ReturnType<typeof recentTasks>> | undefined;
   const boards = new Map<string, ReturnType<typeof readPageRoadmap>>();
   for (const output of result.blocks) {
     const block = parsed.blocks[output.index]!;
+    if (block.source === "spend" && !spending()) { output.restricted = true; continue; }
     if (!remaining) { output.truncated = true; continue; }
     let rows: PageBlockRow[];
     if (block.source === "tasks") {
@@ -84,7 +91,7 @@ export async function readPageBlocks(store: Store, repo: string, body: string, r
       if (!tasks) { output.state = "unavailable"; continue; }
       rows = tasks.rows;
       output.truncated = tasks.truncated;
-    } else {
+    } else if (block.source === "roadmap") {
       if (!boards.has(block.board)) {
         boards.set(block.board, readPageRoadmap(store, { repos: [repo], includeUnscoped: false }, repo, block.board, 20));
       }
@@ -92,6 +99,20 @@ export async function readPageBlocks(store: Store, repo: string, body: string, r
       if (!board) { output.state = "unavailable"; continue; }
       rows = board.rows.map(({ id, title, columnName }) => ({ id, title, status: columnName }));
       output.truncated = board.truncated;
+    } else {
+      if (!viewer) { output.state = "unavailable"; continue; }
+      const source = block.source;
+      const input = { source, repo, viewer, now: result.readAt };
+      const reader = readExecutorOf(store);
+      try {
+        rows = dashboard.get(source) ?? (reader ? await reader.pageDashboard(input, signal) : dashboardRows(store, input));
+        dashboard.set(source, rows);
+      } catch {
+        if (signal?.aborted || !current()) return null;
+        output.state = "unavailable";
+        continue;
+      }
+      if (signal?.aborted || !current()) return null;
     }
     for (const row of rows) {
       const size = Buffer.byteLength(JSON.stringify(row)) + (output.rows.length ? 1 : 0);
@@ -99,6 +120,14 @@ export async function readPageBlocks(store: Store, repo: string, body: string, r
       bytes += size;
       remaining--;
       output.rows.push(row);
+    }
+  }
+  if (before !== placement?.get(WORKSPACE_PLACEMENT_KEY)?.value) return null;
+  // A role can change while another block is loading. Drop even a previous
+  // successful read, including its count and truncation flag.
+  for (const block of result.blocks) {
+    if (block.source === "spend" && !spending()) {
+      Object.assign(block, { restricted: true, rows: [], state: "ok", truncated: false });
     }
   }
   result.truncated ||= result.blocks.some(b => b.truncated);
@@ -119,7 +148,7 @@ export async function refreshPageBlocks(store: Store, repo: string, request: Pag
   const read = readPage(repo, slug);
   if (!read.ok || read.page.digest !== digest || !current()) return null;
   const result: PageBlocks | PageBlockCapabilities | null = request.blocks === "capabilities"
-    ? { state: "supported", sources: ["tasks", "roadmap"] }
+    ? { state: "supported", sources: ["tasks", "roadmap"], dashboard: true }
     : await readPageBlocks(store, repo, read.page.body, request, now, root, viewer, current, signal);
   return !signal?.aborted && pageFileStands(repo, slug, digest) && current() ? result : null;
 }

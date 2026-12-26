@@ -229,7 +229,7 @@ public struct MainWorkbenchView: View {
                     )
                 } else if store.workspaceMode == .decide {
                     DecideDeckMacView(
-                        controller: store.decideController,
+                        controller: store.decideController, proofClient: store.client,
                         onOpenCard: { card in
                             if let itemId = card.roadmapItemId {
                                 store.openRoadmap(itemId: itemId)

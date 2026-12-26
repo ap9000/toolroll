@@ -5,6 +5,86 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## 0.9.226 — 2026-12-25
+
+Decide where you are: answer in Needs you, see the proof beside the result, and turn Pages into slides.
+
+### New
+
+- **Decide inside Needs you.** Answer a question or approve a plan on its card, on web, Mac and iPhone.
+- **Checks and screenshots together.** Open one line in a task or decision to see what ran on that version.
+- **Pages as slides.** Present a deck Page, or export any Page to HTML or PDF, from its More menu.
+- **Live blocks in Pages.** Show pull request checks, decisions and, for operators, this month's spending.
+- **Sort and chart tables.** Choose a column heading in a Page's table to sort it, or show its numbers as a chart.
+- **Comment on several lines.** Pick lines in a chat's changes and send your comments together. You're told if the
+  code changed since.
+- **More slash commands.** Type `/` in a chat for the agent's own commands, or `/swarm`, `/goal` and `/loop` to propose
+  work you then approve.
+- **Tasks touching the same files.** Running tasks say when they change a file another one is changing.
+- **CPU and memory per agent.** See them in Agents → Live and with `toolroll peek --json`.
+- **Suggested quick checks.** Adding a project offers up to three checks to review, edit or skip.
+- **A second pair of eyes.** With two agents signed in, Settings → Models offers one to review the other's work.
+- **Wait and read from the terminal.** Use `toolroll wait --for` and `toolroll read` for tasks, runs, chats and Pages.
+- **Share project memory.** `toolroll memory on` writes a project's decisions to a file its agents read. Off until you
+  turn it on.
+
+### Changed
+
+- **Restore an old Page.** An earlier version opens as a draft, so nothing changes until you save.
+- **Picks are remembered.** Choosing A, B or C in a Page records a project decision. It starts no work.
+- **Interrupted Claude replies.** The chat keeps what was written and continues in the same session.
+- **Model and effort used.** A run says when it used a different model or effort than you asked for, and why.
+- **What a failed reply changed.** Open the changes made before the error, right in the chat.
+
+### Fixed
+
+- **Spending in Pages.** Only operators can read spending through a Page's data. Viewers could before.
+- **Library keeps its width.** A search that finds nothing no longer squeezes the page into a narrow column.
+- **One approval per version.** Two devices can no longer both approve the same plan.
+- **Gemini runs side by side.** Each works in a private folder and can't read your own Gemini sign-in files.
+- **Spending limits in Claude chats.** A reply cut short no longer counts as less than it may have used.
+- **Private keys in chat changes.** A file holding a key is now hidden whole. Before, part of the key could show.
+
+## 0.9.225 — 2026-12-25
+
+The Lead edits your Pages without losing your words, and you can undo it.
+
+### New
+
+- **Undo the Lead's edits.** Choose Undo on the Page in its reply, on web, Mac and iPhone, for 30 days.
+
+### Changed
+
+- **Edits to one section.** Ask the Lead to add or change part of a Page and the rest stays as it is, including what
+  you're writing elsewhere on it.
+- **Long Pages in chat.** The Lead can read and edit Pages too long for one reply, part by part.
+
+### Fixed
+
+- **Your newest words stay.** The Lead can no longer replace a Page you changed since it read it.
+- **Why a tool can't be reached.** Giving a subagent a tool that can't start now says what went wrong.
+
+## 0.9.224 — 2026-12-25
+
+Quicker to start, and quicker to move between tasks while builds run.
+
+### Changed
+
+- **Faster task switching.** Pages read ahead of your click survive other tasks' updates, and a diff loads when you
+  open Changes.
+- **Faster startup.** `toolroll up` is ready about a quarter sooner.
+
+### Fixed
+
+- **Sign-in checks on time.** Slow background jobs no longer hold them up.
+- **Too much text at once.** Sending more than fits is refused right away with a clear message, not left hanging.
+
+## 0.9.223 — 2026-12-25
+
+### Changed
+
+- **Quicker commands.** `toolroll task`, `status`, `config` and other quick commands start about a third sooner.
+
 ## 0.9.222 — 2026-12-25
 
 Workflows from every screen, a Lead that shows its answers, and a console that doesn't freeze.

@@ -39,6 +39,7 @@ public protocol CompanionDataSource: Sendable {
 
     // MARK: Multi-Agent Live Fleet & In-Flight Inspection (`agents.live`, `run.diff`, `task.pause` / `task.resume`)
     func agentsLive() async throws -> LiveFleetResponse
+    func agentsLiveWithUsage() async throws -> LiveFleetResponse
     func liveRunDiff(runId: Int) async throws -> LiveRunDiff
     func liveRunDiffFile(runId: Int, file: Int) async throws -> LiveRunDiffFile
     /// Pauses the running build `run` of `task` (`{task, run, idempotencyKey}`, companion/work.ts task.pause).
@@ -319,6 +320,8 @@ public extension CompanionDataSource {
     func watchRun(run: Int, cursor: String?, file: LiveStreamFile?) async throws -> AsyncThrowingStream<LiveRecord, Error> {
         try await watchRun(run: run, cursor: cursor)
     }
+
+    func agentsLiveWithUsage() async throws -> LiveFleetResponse { try await agentsLive() }
 
     func agentsLive() async throws -> LiveFleetResponse {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac for live fleet status.")
@@ -602,6 +605,10 @@ public struct LiveCompanionSource: CompanionDataSource {
     public func workspaceEvents(rooms: [String]) async throws -> AsyncThrowingStream<LiveRoomEvent, Error> {
         let raw = try await client.watch(method: "workspace.events", params: RoomsParams(rooms: rooms))
         return LiveRoomEvent.decodeStream(raw)
+    }
+
+    public func agentsLiveWithUsage() async throws -> LiveFleetResponse {
+        try await client.call("agents.live", params: ["usage": true])
     }
 
     public func agentsLive() async throws -> LiveFleetResponse {

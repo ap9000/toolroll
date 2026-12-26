@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "8e02743e9660bda63d340e036a15729a31fc57b4e5c2e734d117bef778c1b737"
+    public static let engineContractDigest = "cdba59d8fde7deb7a8d347592717608eda29f1501a3b87786adbadae5f4d6cc9"
     public static let engineAPIVersion = 1
 }
 
@@ -959,6 +959,7 @@ public struct WorkRow: Codable, Equatable, Sendable, Identifiable {
     public var threadAgent: String?
     public var threadRun: Int?
     public var familyStamp: String?
+    public let fileOverlap: String?
     public let id: String
     public let title: String
     public let href: String
@@ -979,7 +980,8 @@ public struct WorkRow: Codable, Equatable, Sendable, Identifiable {
     public let archived: WorkRowArchived?
     public let movedToRoadmap: WorkRowMovedToRoadmap?
 
-    public init(id: String, title: String, href: String, project: String? = nil, age: String, status: WorkStatus, word: WorkWord, ask: String? = nil, chip: String? = nil, group: WorkRowGroup, rank: Int, check: WorkCheck? = nil, landed: String? = nil, detail: String? = nil, problem: String? = nil, need: NeedRow? = nil, waiting: WorkWaiting? = nil, archived: WorkRowArchived? = nil, movedToRoadmap: WorkRowMovedToRoadmap? = nil) {
+    public init(fileOverlap: String? = nil, id: String, title: String, href: String, project: String? = nil, age: String, status: WorkStatus, word: WorkWord, ask: String? = nil, chip: String? = nil, group: WorkRowGroup, rank: Int, check: WorkCheck? = nil, landed: String? = nil, detail: String? = nil, problem: String? = nil, need: NeedRow? = nil, waiting: WorkWaiting? = nil, archived: WorkRowArchived? = nil, movedToRoadmap: WorkRowMovedToRoadmap? = nil) {
+        self.fileOverlap = fileOverlap
         self.id = id
         self.title = title
         self.href = href
@@ -1109,10 +1111,12 @@ public struct StepModel: Codable, Equatable, Sendable {
 public struct StepAgent: Codable, Equatable, Sendable {
     public let provider: String
     public let model: String?
+    public let modelChange: String?
 
-    public init(provider: String, model: String? = nil) {
+    public init(provider: String, model: String? = nil, modelChange: String? = nil) {
         self.provider = provider
         self.model = model
+        self.modelChange = modelChange
     }
 }
 
@@ -1510,6 +1514,7 @@ public struct StepMovedToRoadmap: Codable, Equatable, Sendable {
 }
 
 public struct StepCards: Codable, Equatable, Sendable {
+    public let fileOverlap: String?
     public let version: Int
     public let task: StepTask
     public let chain: StepChain
@@ -1545,7 +1550,8 @@ public struct StepCards: Codable, Equatable, Sendable {
     public let question: StepQuestion?
     public let steer: StepSteer?
 
-    public init(version: Int = 1, task: StepTask, chain: StepChain, headline: String? = nil, liveRun: Int? = nil, latestRun: Int? = nil, familyBuilds: [Int]? = nil, models: [StepModel]? = nil, cards: [StepCard]? = nil, review: StepReview? = nil, shell: StepShell? = nil, failure: StepFailure? = nil, waiting: StepWaiting? = nil, held: StepHeld? = nil, retry: StepRetry? = nil, planStopped: StepPlanStopped? = nil, plan: PlanAsk? = nil, planQueued: Bool? = nil, approval: StepApproval? = nil, scopeDigest: String? = nil, agentChoices: TaskAgentChoices? = nil, pendingAgentChange: PendingAgentChange? = nil, landing: StepLanding? = nil, check: WorkCheck? = nil, runChecks: RunChecksOffer? = nil, behindMain: BehindMain? = nil, findings: [StepFinding]? = nil, stopped: StepStopped? = nil, movedToRoadmap: StepMovedToRoadmap? = nil, room: String? = nil, passkey: StepPasskeyHints? = nil, finish: StepFinish? = nil, question: StepQuestion? = nil, steer: StepSteer? = nil) {
+    public init(fileOverlap: String? = nil, version: Int = 1, task: StepTask, chain: StepChain, headline: String? = nil, liveRun: Int? = nil, latestRun: Int? = nil, familyBuilds: [Int]? = nil, models: [StepModel]? = nil, cards: [StepCard]? = nil, review: StepReview? = nil, shell: StepShell? = nil, failure: StepFailure? = nil, waiting: StepWaiting? = nil, held: StepHeld? = nil, retry: StepRetry? = nil, planStopped: StepPlanStopped? = nil, plan: PlanAsk? = nil, planQueued: Bool? = nil, approval: StepApproval? = nil, scopeDigest: String? = nil, agentChoices: TaskAgentChoices? = nil, pendingAgentChange: PendingAgentChange? = nil, landing: StepLanding? = nil, check: WorkCheck? = nil, runChecks: RunChecksOffer? = nil, behindMain: BehindMain? = nil, findings: [StepFinding]? = nil, stopped: StepStopped? = nil, movedToRoadmap: StepMovedToRoadmap? = nil, room: String? = nil, passkey: StepPasskeyHints? = nil, finish: StepFinish? = nil, question: StepQuestion? = nil, steer: StepSteer? = nil) {
+        self.fileOverlap = fileOverlap
         self.version = version
         self.task = task
         self.chain = chain
@@ -1922,6 +1928,18 @@ public struct TaskResultScreenshot: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+public struct ResultCheckRow: Codable, Equatable, Sendable {
+    public let label: String
+    public let result: String
+    public let artifact: Int?
+
+    public init(label: String, result: String, artifact: Int? = nil) {
+        self.label = label
+        self.result = result
+        self.artifact = artifact
+    }
+}
+
 public struct TaskResultResponse: Codable, Equatable, Sendable {
     public let version: Int
     public let task: String
@@ -1934,8 +1952,11 @@ public struct TaskResultResponse: Codable, Equatable, Sendable {
     public let report: TaskResultReport?
     public let handoff: TaskResultHandoff?
     public let screenshots: [TaskResultScreenshot]
+    public let revision: String?
+    public let proof: [ResultCheckRow]?
+    public let unavailableScreens: Int?
 
-    public init(version: Int = 1, task: String, deliverable: String, run: Int? = nil, role: String? = nil, outcome: String? = nil, verdict: String? = nil, summary: String? = nil, report: TaskResultReport? = nil, handoff: TaskResultHandoff? = nil, screenshots: [TaskResultScreenshot] = []) {
+    public init(version: Int = 1, task: String, deliverable: String, run: Int? = nil, role: String? = nil, outcome: String? = nil, verdict: String? = nil, summary: String? = nil, report: TaskResultReport? = nil, handoff: TaskResultHandoff? = nil, screenshots: [TaskResultScreenshot] = [], revision: String? = nil, proof: [ResultCheckRow]? = nil, unavailableScreens: Int? = nil) {
         self.version = version
         self.task = task
         self.deliverable = deliverable
@@ -1947,6 +1968,9 @@ public struct TaskResultResponse: Codable, Equatable, Sendable {
         self.report = report
         self.handoff = handoff
         self.screenshots = screenshots
+        self.revision = revision
+        self.proof = proof
+        self.unavailableScreens = unavailableScreens
     }
 }
 
@@ -2179,6 +2203,20 @@ public struct AgentsReadResponse: Codable, Equatable, Sendable {
     }
 }
 
+public struct ReviewSuggestion: Codable, Equatable, Sendable {
+    public let provider: String
+    public let model: String
+    public let words: String
+    public let action: String
+
+    public init(provider: String, model: String, words: String, action: String) {
+        self.provider = provider
+        self.model = model
+        self.words = words
+        self.action = action
+    }
+}
+
 public struct ModelOption: Codable, Equatable, Sendable {
     public let value: String
     public let label: String
@@ -2237,15 +2275,17 @@ public struct AgentPreset: Codable, Equatable, Sendable, Identifiable {
 public struct ModelsReadResponse: Codable, Equatable, Sendable {
     public let version: Int
     public let canChange: Bool
+    public let reviewSuggestion: ReviewSuggestion?
     public let digest: String
     public let problem: String?
     public let roles: [ModelRoleSummary]
     public let defaultAgent: String?
     public let presets: [AgentPreset]
 
-    public init(version: Int = 1, canChange: Bool, digest: String, problem: String? = nil, roles: [ModelRoleSummary] = [], defaultAgent: String? = nil, presets: [AgentPreset] = []) {
+    public init(version: Int = 1, canChange: Bool, reviewSuggestion: ReviewSuggestion? = nil, digest: String, problem: String? = nil, roles: [ModelRoleSummary] = [], defaultAgent: String? = nil, presets: [AgentPreset] = []) {
         self.version = version
         self.canChange = canChange
+        self.reviewSuggestion = reviewSuggestion
         self.digest = digest
         self.problem = problem
         self.roles = roles
@@ -3178,6 +3218,7 @@ public struct DirectChatTurn: Codable, Equatable, Sendable, Identifiable {
     public let status: DirectChatTurnStatus
     public let assistantText: String
     public let errorText: String?
+    public let failedPatch: String?
     public let createdAt: String
     public let finishedAt: String?
     public let usage: DirectChatUsage?
@@ -3185,7 +3226,7 @@ public struct DirectChatTurn: Codable, Equatable, Sendable, Identifiable {
     public let artifacts: [DirectChatArtifact]
     public let timeline: [DirectChatTimelineItem]?
 
-    public init(id: String, seq: Int, userPrompt: String, switchedFromProvider: DirectChatProvider? = nil, status: DirectChatTurnStatus, assistantText: String, errorText: String? = nil, createdAt: String, finishedAt: String? = nil, usage: DirectChatUsage? = nil, tools: [DirectChatTool] = [], artifacts: [DirectChatArtifact] = [], timeline: [DirectChatTimelineItem]? = nil) {
+    public init(id: String, seq: Int, userPrompt: String, switchedFromProvider: DirectChatProvider? = nil, status: DirectChatTurnStatus, assistantText: String, errorText: String? = nil, failedPatch: String? = nil, createdAt: String, finishedAt: String? = nil, usage: DirectChatUsage? = nil, tools: [DirectChatTool] = [], artifacts: [DirectChatArtifact] = [], timeline: [DirectChatTimelineItem]? = nil) {
         self.id = id
         self.seq = seq
         self.userPrompt = userPrompt
@@ -3193,6 +3234,7 @@ public struct DirectChatTurn: Codable, Equatable, Sendable, Identifiable {
         self.status = status
         self.assistantText = assistantText
         self.errorText = errorText
+        self.failedPatch = failedPatch
         self.createdAt = createdAt
         self.finishedAt = finishedAt
         self.usage = usage
@@ -3276,6 +3318,52 @@ public struct DirectChatSlashCommand: Codable, Equatable, Sendable {
     }
 }
 
+public struct ProviderCommandCapability: Codable, Equatable, Sendable {
+    public let name: String
+    public let description: String
+    public let argsHint: String?
+    public let opensInTerminal: Bool?
+
+    public init(name: String, description: String, argsHint: String? = nil, opensInTerminal: Bool? = nil) {
+        self.name = name
+        self.description = description
+        self.argsHint = argsHint
+        self.opensInTerminal = opensInTerminal
+    }
+}
+
+public struct ProviderModelCapability: Codable, Equatable, Sendable {
+    public let id: String
+    public let label: String
+    public let efforts: [String]?
+    public let defaultEffort: String?
+
+    public init(id: String, label: String, efforts: [String]? = nil, defaultEffort: String? = nil) {
+        self.id = id
+        self.label = label
+        self.efforts = efforts
+        self.defaultEffort = defaultEffort
+    }
+}
+
+public struct DirectChatProviderCapabilities: Codable, Equatable, Sendable {
+    public let provider: String
+    public let source: String
+    public let commands: [ProviderCommandCapability]?
+    public let models: [ProviderModelCapability]?
+    public let skills: [ProviderCommandCapability]?
+    public let discoveredAt: String?
+
+    public init(provider: String, source: String, commands: [ProviderCommandCapability]? = nil, models: [ProviderModelCapability]? = nil, skills: [ProviderCommandCapability]? = nil, discoveredAt: String? = nil) {
+        self.provider = provider
+        self.source = source
+        self.commands = commands
+        self.models = models
+        self.skills = skills
+        self.discoveredAt = discoveredAt
+    }
+}
+
 public struct TurboScope: Codable, Equatable, Sendable, Identifiable {
     public let id: String
     public let label: String
@@ -3341,9 +3429,10 @@ public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
     public let sessionView: SessionView?
     public let queuedFollowUp: DirectChatQueuedFollowUp?
     public let slashCommands: [DirectChatSlashCommand]?
+    public let providerCapabilities: DirectChatProviderCapabilities?
     public let guardrails: DirectChatGuardrails?
 
-    public init(version: Int = 1, room: String, thread: DirectChatSummary, turns: [DirectChatTurn] = [], attachments: [DirectChatArtifact] = [], ships: [DirectChatShipSummary] = [], diff: DirectChatDiff, sessionView: SessionView? = nil, queuedFollowUp: DirectChatQueuedFollowUp? = nil, slashCommands: [DirectChatSlashCommand]? = nil, guardrails: DirectChatGuardrails? = nil) {
+    public init(version: Int = 1, room: String, thread: DirectChatSummary, turns: [DirectChatTurn] = [], attachments: [DirectChatArtifact] = [], ships: [DirectChatShipSummary] = [], diff: DirectChatDiff, sessionView: SessionView? = nil, queuedFollowUp: DirectChatQueuedFollowUp? = nil, slashCommands: [DirectChatSlashCommand]? = nil, providerCapabilities: DirectChatProviderCapabilities? = nil, guardrails: DirectChatGuardrails? = nil) {
         self.version = version
         self.room = room
         self.thread = thread
@@ -3354,6 +3443,7 @@ public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
         self.sessionView = sessionView
         self.queuedFollowUp = queuedFollowUp
         self.slashCommands = slashCommands
+        self.providerCapabilities = providerCapabilities
         self.guardrails = guardrails
     }
 }
@@ -3364,13 +3454,15 @@ public struct DirectChatSlashReceipt: Codable, Equatable, Sendable {
     public let message: String
     public let opensInTerminal: Bool?
     public let terminalUrl: String?
+    public let reviewPath: String?
 
-    public init(command: String, kind: String, message: String, opensInTerminal: Bool? = nil, terminalUrl: String? = nil) {
+    public init(command: String, kind: String, message: String, opensInTerminal: Bool? = nil, terminalUrl: String? = nil, reviewPath: String? = nil) {
         self.command = command
         self.kind = kind
         self.message = message
         self.opensInTerminal = opensInTerminal
         self.terminalUrl = terminalUrl
+        self.reviewPath = reviewPath
     }
 }
 

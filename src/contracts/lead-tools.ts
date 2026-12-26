@@ -11,6 +11,7 @@
 
 import { CANVAS_OUTPUTS } from "./canvas.js";
 import { z } from "zod";
+import { int, list, LISTED_TASK_STATES, nullable, rows, str, taskRef, text } from "./task-fields.js";
 import { CHAT_ACTIONS } from "../chat-actions.js";
 import { RESULT_IMAGES_PER_TURN_CAP } from "../chat-evidence.js";
 import { CARD_CATALOG, CARD_SOURCES, CARD_TASK_STATES } from "../card-catalog.js";
@@ -23,15 +24,16 @@ import { PERSON_ID } from "../lead-people.js";
 import { TASK_SIZES } from "../phase-routing.js";
 import { ACCEPTANCE_LIMITS } from "../scope.js";
 import { SUBAGENT_TEMPLATES } from "../subagents.js";
-import { TEXT_LIMITS, type TextLimitKey } from "../text-limits.js";
+import { TEXT_LIMITS } from "../text-limits.js";
 import { parseContract, type ContractOptions } from "./contract.js";
 import { FLOW_ALIASES } from "./flow.js";
 import { proposeFlowInputSchema } from "./flow-propose.js";
 import { HARNESS_PROBLEM_KINDS } from "./harness-problem.js";
 import { acceptanceCriterionSchema } from "./plan.js";
 
+export { int, list, LISTED_TASK_STATES, rows, str, taskRef, text } from "./task-fields.js";
+
 const enumOf = (values: readonly string[]) => z.enum(values as [string, ...string[]]);
-export const text = (key: TextLimitKey) => z.string().max(TEXT_LIMITS[key]);
 const id = z.int().min(1);
 const offset = z.int().min(0);
 const planning = z.enum(["auto", "required", "skip"]);
@@ -64,8 +66,6 @@ function overBy(limit: number, input: unknown): string {
   return `over ${count(limit)} characters (it is ${typeof input === "string" ? count(input.length) : "longer"}): shorten it and call again`;
 }
 
-/** A task as a tool names it: its id. */
-export const taskRef = z.string().min(1).max(TEXT_LIMITS.taskRef);
 /** A project as list_repos names it (r1, r2). */
 export const repoId = z.string().regex(/^r[0-9]{1,3}$/);
 /** A task's goal or what it leaves out: the length a model is told before it writes, and refused (not cut) beyond. */
@@ -90,8 +90,6 @@ const viewColors = z.strictObject({
   "selection-ink": viewHex.optional(), ground: viewHex.optional(), raised: viewHex.optional(), fill: viewHex.optional(),
   "chat-bubble": viewHex.optional(), "chat-bubble-ink": viewHex.optional(),
 } satisfies Record<(typeof VIEW_ROLES)[number], z.ZodType>);
-/** Task states a list filters by. */
-export const LISTED_TASK_STATES = ["queued", "running", "done", "failed", "cancelled"] as const;
 
 /** The shared actions the lead proposes with propose_action; flows, subagents, handoff, roadmap and workflow orchestration have their own tools. */
 const ACTION_OPERATIONS = Object.keys(CHAT_ACTIONS).filter(one => !one.startsWith("flow_") && !one.startsWith("subagent_") && !one.startsWith("direct_chat_") && !one.startsWith("roadmap_") && one !== "task_start" && one !== "task_handoff" && one !== "workflow_orchestrate");
@@ -104,6 +102,7 @@ const cardProps = z.strictObject({
 });
 const cardSpec = z.strictObject({ root: z.string().max(40), elements: z.object({}).catchall(z.strictObject({ type: enumOf(Object.keys(CARD_CATALOG.data.components)), props: cardProps, children: z.array(z.string().max(40)).max(16) })) });
 
+const pageDigest = z.string().regex(/^[0-9a-f]{64}$/);
 export const LEAD_TOOL_INPUTS = {
   get_brief: z.strictObject({ repo: repoId.optional() }),
   get_project_activity: z.strictObject({ repo: repoId, offset: offset.optional() }),
@@ -341,21 +340,26 @@ export const LEAD_TOOL_INPUTS = {
     ...handoffIntentCommon,
   }),
   page_list: z.strictObject({ repo: repoId.optional(), thread_id: z.string().regex(/^[a-f0-9]{32}$/).optional(), task_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/).optional(), }),
-  page_read: z.strictObject({ repo: repoId.optional(), slug: z.string().min(1).max(80) }),
+  page_read: z.strictObject({ repo: repoId.optional(), slug: z.string().min(1).max(80), sectionId: pageDigest.optional(), offset: offset.optional() }),
   page_create: z.strictObject({
     repo: repoId.optional(), slug: z.string().min(1).max(80), title: z.string().min(1).max(200).optional(),
-    genre: z.enum(["note", "spec", "roadmap", "user-journey", "ab-decision", "deck"]).optional(),
+    genre: z.enum(["note", "spec", "roadmap", "user-journey", "design", "ab-decision", "deck"]).optional(),
     body: z.string().max(64_000).optional(), thread_id: z.string().regex(/^[a-f0-9]{32}$/).optional(), task_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/).optional(), rationale: z.string().min(1).max(500),
+  }),
+  page_edit: z.strictObject({
+    repo: repoId.optional(), slug: z.string().min(1).max(80), expected_digest: pageDigest,
+    sectionId: pageDigest, sectionDigest: pageDigest, operation: z.enum(["append", "replace", "toggle"]),
+    value: z.string().max(64_000), rationale: z.string().min(1).max(500),
   }),
   page_write: z.strictObject({
     repo: repoId.optional(), slug: z.string().min(1).max(80), title: z.string().min(1).max(200).optional(),
-    genre: z.enum(["note", "spec", "roadmap", "user-journey", "ab-decision", "deck"]).optional(),
+    genre: z.enum(["note", "spec", "roadmap", "user-journey", "design", "ab-decision", "deck"]).optional(),
     status: z.enum(["draft", "active", "decided", "archived"]).optional(), body: z.string().max(64_000).optional(),
-    expected_digest: z.string().regex(/^[0-9a-f]{64}$/).optional(), chosen_option: z.string().regex(/^[A-Z]$/).nullable().optional(),
+    expected_digest: pageDigest, chosen_option: z.string().regex(/^[A-Z]$/).nullable().optional(),
     rationale: z.string().min(1).max(500),
   }),
-  page_link: z.strictObject({ repo: repoId.optional(), slug: z.string().min(1).max(80), target: z.string().min(1).max(80), rationale: z.string().min(1).max(500) }),
-  page_attach: z.strictObject({ repo: repoId.optional(), slug: z.string().min(1).max(80), thread_id: z.string().regex(/^[a-f0-9]{32}$/).optional(), task_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/).optional(),
+  page_link: z.strictObject({ expected_digest: pageDigest, repo: repoId.optional(), slug: z.string().min(1).max(80), target: z.string().min(1).max(80), rationale: z.string().min(1).max(500) }),
+  page_attach: z.strictObject({ expected_digest: pageDigest, repo: repoId.optional(), slug: z.string().min(1).max(80), thread_id: z.string().regex(/^[a-f0-9]{32}$/).optional(), task_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/).optional(),
     detach: z.boolean().optional(), rationale: z.string().min(1).max(500) }),
   roadmap_schema: z.strictObject({ board: z.string().max(80).optional() }),
   list_roadmap: z.strictObject({
@@ -450,22 +454,6 @@ export const LEAD_TOOL_OPTIONS: Partial<Record<LeadToolName, ContractOptions>> =
 
 // ------------------------------------------------------------- outputs
 
-// Output building blocks, shared with the CLI and gateway contracts.
-export const str = z.string();
-export const int = z.number().int();
-
-export const taskNowSchema = z.object({
-  text: str.max(140), tone: z.enum(["needs", "failed", "done", "working", "neutral"]),
-  state: z.enum(["queued", "starting", "running", "blocked", "waiting-you", "paused", "stopping", "done", "failed", "stopped"]),
-  reason: z.object({ code: str, text: str.max(120), since: str, on: str.optional() }),
-  plan: z.object({ done: int, total: int, summary: str.optional(), active: str.optional(), index: int.optional(),
-    items: z.array(z.object({ text: str.max(120), status: z.enum(["todo", "active", "done"]) })).max(12) }).nullable(),
-  helpers: z.object({ active: int.nullable() }), lastSignalAt: str, step: str.optional(), changedFiles: int.optional(),
-});
-export const list = z.array(z.unknown());
-export const nullable = <T extends z.ZodType>(schema: T) => schema.nullable();
-export const rows = <S extends z.ZodRawShape>(shape: S) => z.array(z.looseObject(shape));
-
 /** A proposal drafted as a card the operator confirms (propose_action, propose_flow, propose_subagent). */
 const cardDrafted = z.looseObject({ proposal: int, label: str, awaiting: str, executed: z.literal(false) });
 /** A proposal row drafted by one of the queue, hold, scope and answer tools. */
@@ -553,10 +541,10 @@ export const LEAD_TOOL_OUTPUTS = {
   ask_owner: z.looseObject({ asked: str, options: z.array(str), shown: str }),
   search_project_memory: z.looseObject({ hits: list, notice: str }),
   get_models: z.looseObject({ roles: rows({ role: str }), tools: list, newModels: list, change: str }),
-  list_tasks: z.looseObject({ tasks: rows({ repo: str, task: str, execution: str, title: str, state: str, ageHours: z.number(), strikes: int }), truncated: z.boolean() }),
+  list_tasks: z.looseObject({ tasks: rows({ repo: str, task: str, execution: str, title: str, state: str, fileOverlap: str.optional(), ageHours: z.number(), strikes: int }), truncated: z.boolean() }),
   tidy_preview: z.looseObject({ count: int, days: int, groups: rows({ label: str }), digest: str, apply: str }),
   get_task: z.looseObject({
-    repo: str, task: str, root: str, currentExecution: str, title: str, state: str, deliverable: str, scope: str,
+    repo: str, task: str, root: str, currentExecution: str, title: str, state: str, fileOverlap: str.optional(), deliverable: str, scope: str,
     queue: nullable(z.looseObject({ position: int, of: int, column: str })), holds: list, attempts: int, decisionsOpen: int, dependencies: list,
   }),
   get_agents: z.looseObject({ repo: str, task: str, standing: str, agents: list, choices: z.looseObject({}), approval: str, organisationPolicy: z.looseObject({}) }),
@@ -593,8 +581,9 @@ export const LEAD_TOOL_OUTPUTS = {
   handoff_task: cardDrafted,
   orchestrate_workflow: cardDrafted,
   page_list: z.looseObject({ repo: str, pages: list }),
-  page_read: z.looseObject({ page: z.looseObject({}), links: list, backlinks: list }),
+  page_read: z.looseObject({ sections: list, page: z.looseObject({}), links: list, backlinks: list }),
   page_create: z.looseObject({ page: z.looseObject({}), said: str }),
+  page_edit: z.looseObject({ page: z.looseObject({}), said: str }),
   page_write: z.looseObject({ page: z.looseObject({}), said: str }),
   page_link: z.looseObject({ page: z.looseObject({}), added: z.boolean(), said: str }),
   page_attach: z.looseObject({ page: z.looseObject({}), changed: z.boolean(), returns: list, said: str }),

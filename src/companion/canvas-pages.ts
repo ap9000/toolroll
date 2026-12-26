@@ -1,4 +1,4 @@
-import { replyPageIds, replyPages } from "../lead-pages.js";
+import { replyPageIds, replyPages, undoReplyPage } from "../lead-pages.js";
 import { ActLimits, deviceActors, deviceReceipts, idempotencyKeyOf, onlyKeys, refuse, sha256, stringOf, TASK_ID } from "../engine-service.js";
 import { libraryIdentity } from "../library/access.js";
 import { projectRowKnown } from "../store.js";
@@ -104,7 +104,7 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
         if (!ids) return refuse("invalid_params", "Check the page references.");
         const projects = () => gate.approver(phone, "Sign in again.").repos.filter(repo => gate.canSee(phone, repo));
         const before = projects();
-        const cards = replyPages(store, person, before, ids);
+        const cards = replyPages(store, person, before, ids, canEdit() ? clock() : undefined);
         gate.admit(phone);
         if (JSON.stringify(before) !== JSON.stringify(projects())) return missing();
         return { cards, canEdit: canEdit() };
@@ -127,7 +127,8 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
     if (params["blocks"] !== undefined && !live) return refuse("invalid_params", "Check the page blocks request.");
     const citing = !write && !live && params["evidence"] !== undefined;
     const browsing = !write && !live && (citing || params["history"] !== undefined || params["digest"] !== undefined);
-    onlyKeys(params, live ? ["project", "slug", "digest", "blocks"] : browsing ? ["project", "slug", citing ? "evidence" : "history", "digest"] : !write ? ["project", "slug", "base"] : editing
+    onlyKeys(params, live ? ["project", "slug", "digest", "blocks"] : browsing ? ["project", "slug", citing ? "evidence" : "history", "digest"] : !write ? ["project", "slug", "base"] : operation === "undo"
+      ? [...keys, "operation", "reply", "undo"] : editing
       ? [...keys, "operation", "title", "body", "draftScope", ...(creating ? ["genre"] : ["expectedDigest"])]
       : [...keys, "option", "expectedDigest"]);
     const id = stringOf(params, "project", true)!, slug = stringOf(params, "slug", true)!;
@@ -158,7 +159,9 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
         if (!link.visible || attachedRepo(link.kind, link.id) === repo) return link;
         return { ...link, visible: false, title: null };
       });
-      return { ok: true, project, ...rights(repo), page, options: pages.pageOptions(page.body), returns };
+      const canvasProject = ["user-journey", "design", "spec"].includes(page.frontmatter.genre)
+        ? phoneProjects(runtime, phone, new Set([repo]))[0]?.id : undefined;
+      return { ok: true, project, ...rights(repo), ...(canvasProject && { canvasProject }), page, options: pages.pageOptions(page.body, page.frontmatter.genre), returns };
     };
 
     if (!write) {
@@ -203,6 +206,23 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
     const genre = params["genre"];
     if (genre !== undefined && !pages.isPageGenre(genre)) return refuse("invalid_params", "Choose a page type.");
     const key = idempotencyKeyOf(params);
+    if (operation === "undo") {
+      const projects = () => {
+        check();
+        return gate.approver(phone, "Only approvers can change pages.").repos.filter(path => gate.canSee(phone, path));
+      };
+      if (writes.take(phone.deviceId, person, clock().getTime()) !== "ok") return refuse("rate_limited", "Wait before undoing another edit.");
+      const hash = sha256(JSON.stringify([id, slug, operation, params.reply, params.undo]));
+      const prior = receipts.replay(phone, key, method, hash);
+      if (!prior) receipts.claim(phone, key, method, hash, () => ({ pending: true }));
+      const result = undoReplyPage(store, person, projects, id, slug, params.reply, params.undo, clock());
+      if (!result.ok) return refuse(result.error === "stale" ? "stale" : "unavailable", result.message);
+      if (!prior || prior["pending"]) settleDeviceIdempotency(store.handle, phone.deviceId, key, "completed",
+        JSON.stringify({ kind: "ok", value: result }), clock());
+      mutated?.();
+      check();
+      return result;
+    }
     const expectedDigest = creating ? null : stringOf(params, "expectedDigest", true)!;
     if (!creating && !/^[a-f0-9]{64}$/.test(expectedDigest!)) return refuse("invalid_params", "Reopen the page before saving.");
     const option = editing ? null : stringOf(params, "option", true)!;
@@ -217,7 +237,7 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
       const page = read(repo, slug);
       if (prior) return prior["digest"] === page.digest ? detail(page) : stale();
       if (expectedDigest !== page.digest) return stale();
-      if (!editing && !pages.pageOptions(page.body).some(one => one.key === option)) return refuse("unknown_option", "Choose an option on this page.");
+      if (!editing && !pages.pageOptions(page.body, page.frontmatter.genre).some(one => one.key === option)) return refuse("unknown_option", "Choose an option on this page.");
     }
     const limit = writes.take(phone.deviceId, person, clock().getTime());
     if (limit !== "ok") refuse("rate_limited", "Wait before applying another choice.");
@@ -230,7 +250,7 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
     if (intent["replayed"]) return refuse("outcome_unknown", "Check this page before applying again.");
     check();
     const now = clock();
-    const input = { actor: person, now, ...change, ...(genre === undefined ? {} : { genre }) };
+    const input = { actor: person, now, decision: { store, repo, project: id }, allowed: () => { check(); return true; }, ...change, ...(genre === undefined ? {} : { genre }) };
     const saved = expectedDigest === null ? pages.createPage(repo, slug, input)
       : pages.updatePage(repo, slug, { ...input, expectedDigest });
     if (!saved.ok) {

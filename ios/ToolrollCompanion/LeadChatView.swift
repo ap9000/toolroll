@@ -1121,7 +1121,9 @@ struct LeadChatView: View {
         .id(item.id)
         .geometryGroup()
         if case .message(let message) = item, let refs = message.pageRefs {
-            LeadPageRows(refs, window: $replyPages) { page in
+            LeadPageRows(refs, window: $replyPages, inactive: appState.isOffline, undo: { page in
+                try await appState.canvasFetch { try await $0.undoReplyPage(page) }
+            }) { page in
                 PhoneReplyPage(app: appState, page: page, editable: replyPages.canEdit, refresh: { replyPages.revision += 1 })
             }
         }

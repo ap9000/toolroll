@@ -138,7 +138,7 @@ describe("the Canvas reads, as the phone's account", () => {
       idempotencyKey: "b7946e74-b07a-49b8-8664-aae0faf83f26", ...fields });
     for (const value of ["other", null, 1]) await expect(save(value)).rejects.toMatchObject({ code: "invalid_params" });
     const saved = await save("user-journey");
-    expect(saved).toMatchObject({ page: { frontmatter: { genre: "user-journey" } } });
+    expect(saved).toMatchObject({ canvasProject: idOf(mine.repo), page: { frontmatter: { genre: "user-journey" } } });
     expect(await save("user-journey")).toEqual(saved);
     await expect(save("note")).rejects.toMatchObject({ code: "idempotency_key_conflict" });
     await expect(save("deck", { operation: "update", expectedDigest: "a".repeat(64) })).rejects.toMatchObject({ code: "invalid_params" });
@@ -146,30 +146,34 @@ describe("the Canvas reads, as the phone's account", () => {
 
   test("Page summaries belong to the person and disappear after project or device revocation", async () => {
     store.upsertProject(mine.repo, "Shop", T0);
-    const { verifyApproverStanding } = await import("../principal.js");
-    const { recordReplyPage } = await import("../lead-pages.js");
-    const approver = principal.accountName, approverGeneration = store.accountOf(approver)!.generation;
-    const checked = verifyApproverStanding(store, approver, approverGeneration, [mine.repo], "personal");
-    if (!checked.ok) throw Error(checked.reason);
-    const credentialKey = "k".repeat(64);
-    const session = store.mintLeadSession({ approver, approverGeneration, credentialKey, ceilingMicrousd: 10000,
-      ceilingDigest: checked.who.ceilingDigest, termsDigest: "t".repeat(64) }, T0);
-    const thread = store.openLeadThread(approver, checked.who, T0).thread.id;
-    const turn = store.openLeadTurn({ approver, principal: checked.who, session, thread, credentialKey, reservedMicrousd: 10,
-      dailyTurns: 50, weeklyCeilingMicrousd: 10000, deadlineMs: 1000 }, T0);
-    if (!turn.ok) throw Error(turn.reason);
-    const made = createPage(mine.repo, "receipt", { actor: "Lead", rationale: "Review", now: T0, title: "Receipt totals", body: "## Discounts" });
-    if (!made.ok) throw Error(made.message);
-    recordReplyPage(store, turn.id, mine.repo, pageProjectId(mine.repo)!, null, made.page, false);
-    const params = { replies: "1" };
+    const { editedReply } = await import("../../test/page-reply.js");
+    const { reply, project, slug, body } = editedReply(store, mine.repo, principal.accountName, new Date());
+    const params = { replies: reply };
     const read = () => call("canvas.pages.list", params);
     expect(await read()).toMatchObject({ cards: [{ slug: "receipt", title: "Receipt totals" }] });
     expect(await reads.canvas!.call(ownerPhone(), "canvas.pages.list", params)).toMatchObject({ cards: [] });
     await expect(call("canvas.pages.list", { replies: Array(49).fill("1").join(",") })).rejects.toMatchObject({ code: "invalid_params" });
+    const { cards } = await read() as { cards: { undo: string }[] };
+    const undo = cards[0]!.undo;
+    const otherPhone = { ...principal, deviceId: "second-reader" };
+    savePendingDevice(store.handle, { deviceId: otherPhone.deviceId, accountName: principal.accountName,
+      deviceName: "Second phone", phoneStaticPub: Buffer.alloc(32, 7), deviceRelayPub: Buffer.alloc(32, 8),
+      devicePsk: Buffer.alloc(32, 9), recoveryGeneration: principal.recoveryGeneration,
+      accountGeneration: store.accountOf(principal.accountName)!.generation, createdAt: new Date().toISOString() });
+    expect(activatePendingDevice(store, otherPhone.deviceId, new Date())).toBe("activated");
+    const reverse = (device = principal) => reads.canvas!.call(device, "canvas.page.choose",
+      { operation: "undo", project, slug, reply, undo, idempotencyKey: undo });
+    expect(await reverse(otherPhone)).toMatchObject({ undone: true });
+    expect(await reverse()).toMatchObject({ undone: true });
+    expect(await reverse()).toMatchObject({ undone: true });
+    expect(readPage(mine.repo, slug)).toMatchObject({ page: { body } });
+    expect(await read()).toMatchObject({ cards: [{ undone: true }] });
     store.handle.prepare("DELETE FROM project WHERE path = ?").run(mine.repo);
     expect(await read()).toMatchObject({ cards: [] });
+    await expect(reverse()).rejects.toMatchObject({ code: "not_found" });
     revokePairedDeviceRecord(store.handle, principal.deviceId, T0);
     await expect(read()).rejects.toMatchObject({ code: "standing_revoked" });
+    await expect(reverse()).rejects.toMatchObject({ code: "standing_revoked" });
   });
 
   test("Phone page writes bind the draft, project, role and exact version", async () => {
@@ -232,10 +236,13 @@ describe("the Canvas reads, as the phone's account", () => {
     expect(await s.call("canvas.pages.list", { task })).toMatchObject({ ok: true, result: { project: { id: project }, pages: [{ slug }] } });
     expect(await s.call("canvas.page.read", target)).toMatchObject({ ok: true, result: { page: { digest: result.page.digest } } });
     expect(await call("canvas.page.read", target)).toMatchObject({ page: { digest: result.page.digest }, returns: [{ visible: false }, { visible: true }] });
-    const work = createPage(mine.repo, "work", { actor: "bea", rationale: "Review", now: T0, body: "[[live:tasks limit=1]]\n" + "[[roadmap:view=list]]\n".repeat(7) });
+    const work = createPage(mine.repo, "work", { actor: "bea", rationale: "Review", now: T0, body: "[[live:tasks limit=1]]\n[[live:spend period=month limit=1]]\n" + "[[roadmap:view=list]]\n".repeat(7) });
     if (!work.ok) throw Error(work.message);
     expect(await s.call("canvas.page.read", { project, slug: "work" })).toMatchObject({ ok: true, result: { truncated: true } });
     const live = { project, slug: "work", blocks: "0", digest: work.page.digest };
+    expect(await s.call("canvas.page.read", { ...live, blocks: "dashboard:1" })).toMatchObject({
+      ok: true, result: { blocks: [{ source: "spend", restricted: true, rows: [], truncated: false }] },
+    });
     const rows = await s.call("canvas.page.read", live);
     expect(rows).toMatchObject({ ok: true, result: { blocks: [{ rows: [{ id: task, title: "Layout", status: "Needs you" }] }] } });
     expect(JSON.stringify(rows)).not.toContain(mine.repo);
@@ -256,6 +263,10 @@ describe("the Canvas reads, as the phone's account", () => {
     expect(JSON.stringify(seen), "a phone gets the project's id, never its folder").not.toContain(mine.repo);
     pruneDeviceIdempotency(store.handle, new Date("2035-01-01"));
     expect(await choose()).toEqual(first);
+    const { listDecisions } = await import("../project-memory.js");
+    expect(listDecisions(store, mine.repo, principal.accountName)).toMatchObject([
+      { decidedBy: principal.accountName, claim: expect.stringContaining("Roomy") },
+    ]);
     await expect(choose({ ...input, option: "A" })).rejects.toMatchObject({ code: "idempotency_key_conflict" });
     store.handle.prepare("UPDATE approver SET role='viewer' WHERE name='bea'").run();
     await expect(choose()).rejects.toMatchObject({ code: "not_approver" });

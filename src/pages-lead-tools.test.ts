@@ -1,10 +1,18 @@
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { statSync, writeFileSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
-import { LEAD_TOOLS, type LeadToolContext } from "./lead-tools.js";
+import { createPage, readPage, updatePage } from "./pages.js";
+import { LEAD_TOOL_RESULT_CAP_BYTES } from "./converse.js";
+import { toolResultBytes, executeLeadTool, LEAD_TOOLS, type LeadToolContext } from "./lead-tools.js";
 import { openStore, type Store } from "./store.js";
 import { verifyApproverStanding } from "./principal.js";
+
+function digest(repo: string, slug: string) {
+  const current = readPage(repo, slug);
+  if (!current.ok) throw Error(current.message);
+  return current.page.digest;
+}
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -40,9 +48,15 @@ test("Lead page tools list, create, read, write and link Pages, recording the Le
   expect(made.ok, JSON.stringify(made)).toBe(true);
   expect(readFileSync(join(repo, "docs", "pages", "spec-a.md"), "utf8")).toContain('updated_by: "lead for alex"');
   expect(call("page_create", { repo: "r1", slug: "notes", body: "See [[spec-a]]\n", rationale: "notes" }).ok).toBe(true);
-  expect(call("page_attach", { repo: "r1", slug: "notes", task_id: "t-4", rationale: "task" }).ok).toBe(true);
-  expect(call("page_link", { repo: "r1", slug: "spec-a", target: "notes", rationale: "relate" })).toMatchObject({ ok: true, body: { added: true } });
-  const written = call("page_write", { repo: "r1", slug: "notes", status: "active", rationale: "reviewed" });
+  expect(call("page_attach", { repo: "r1", slug: "notes", expected_digest: digest(repo, "notes"), task_id: "t-4", rationale: "task" }).ok).toBe(true);
+  expect(call("page_link", { repo: "r1", slug: "spec-a", expected_digest: digest(repo, "spec-a"), target: "notes", rationale: "relate" })).toMatchObject({ ok: true, body: { added: true } });
+  for (const [name, extra] of [["page_write", { body: "lost" }], ["page_attach", { task_id: "t-4" }], ["page_link", { target: "spec-a" }]] as const) {
+    for (const expected_digest of [undefined, "0".repeat(64)]) {
+      expect.soft(call(name, { repo: "r1", slug: "notes", rationale: "check", ...extra, expected_digest }))
+        .toMatchObject({ ok: false, message: expect.stringMatching(/read.*again/i) });
+    }
+  }
+  const written = call("page_write", { repo: "r1", slug: "notes", expected_digest: digest(repo, "notes"), status: "active", rationale: "reviewed" });
   expect(written.ok, JSON.stringify(written)).toBe(true);
   const read = call("page_read", { repo: "r1", slug: "spec-a" });
   expect(read.ok, JSON.stringify(read)).toBe(true);
@@ -76,14 +90,14 @@ test("Lead page tools attach Pages to a Direct Chat thread and a task, list by e
   const body = "# UX\n\n## Option A: Drawer\n\n## Option B: Sheet\n\n## Option C: Focus\n";
   expect(call("page_create", { repo: "r1", slug: "ux", genre: "ab-decision", body, thread_id: thread, rationale: "plan" }).ok).toBe(true);
   expect(call("page_create", { repo: "r1", slug: "plain", rationale: "plain" }).ok).toBe(true);
-  expect(call("page_attach", { repo: "r1", slug: "ux", task_id: "t-4", rationale: "task" })).toMatchObject({ ok: true, body: { changed: true } });
-  expect(call("page_attach", { repo: "r1", slug: "ux", task_id: "t-4", rationale: "again" })).toMatchObject({ ok: true, body: { changed: false } });
-  expect(call("page_attach", { repo: "r1", slug: "ux", thread_id: "bad", rationale: "bad" })).toMatchObject({ ok: false });
+  expect(call("page_attach", { repo: "r1", slug: "ux", expected_digest: digest(repo, "ux"), task_id: "t-4", rationale: "task" })).toMatchObject({ ok: true, body: { changed: true } });
+  expect(call("page_attach", { repo: "r1", slug: "ux", expected_digest: digest(repo, "ux"), task_id: "t-4", rationale: "again" })).toMatchObject({ ok: true, body: { changed: false } });
+  expect(call("page_attach", { repo: "r1", slug: "ux", expected_digest: digest(repo, "ux"), thread_id: "bad", rationale: "bad" })).toMatchObject({ ok: false });
   const byThread = call("page_list", { repo: "r1", thread_id: thread });
   expect(byThread.ok && (byThread.body as { pages: { slug: string }[] }).pages.map(p => p.slug)).toEqual(["ux"]);
   const byTask = call("page_list", { repo: "r1", task_id: "t-4" });
   expect(byTask.ok && (byTask.body as { pages: { slug: string }[] }).pages.map(p => p.slug)).toEqual(["ux"]);
-  expect(call("page_write", { repo: "r1", slug: "ux", chosen_option: "C", rationale: "pick C" }).ok).toBe(true);
+  expect(call("page_write", { repo: "r1", slug: "ux", expected_digest: digest(repo, "ux"), chosen_option: "C", rationale: "pick C" }).ok).toBe(true);
   const read = call("page_read", { repo: "r1", slug: "ux" });
   expect(read.ok, JSON.stringify(read)).toBe(true);
   if (read.ok) {
@@ -92,7 +106,7 @@ test("Lead page tools attach Pages to a Direct Chat thread and a task, list by e
     expect(b.options.map(o => o.key)).toEqual(["A", "B", "C"]);
     expect(b.returns.map(r => [r.kind, r.id])).toEqual([["thread", thread], ["task", "t-4"]]);
   }
-  expect(call("page_attach", { repo: "r1", slug: "ux", thread_id: thread, detach: true, rationale: "detach" })).toMatchObject({ ok: true, body: { changed: true } });
+  expect(call("page_attach", { repo: "r1", slug: "ux", expected_digest: digest(repo, "ux"), thread_id: thread, detach: true, rationale: "detach" })).toMatchObject({ ok: true, body: { changed: true } });
   const none = call("page_list", { repo: "r1", thread_id: thread });
   expect(none.ok && (none.body as { pages: unknown[] }).pages).toHaveLength(0);
 });
@@ -116,9 +130,10 @@ test("committed Page references survive stop and failure, collapse across window
     if (!begun.ok) throw Error("start");
     store.appendLeadMessage({ thread, turn: turn.id, role: "operator", text: "Update pricing" }, now);
     const ctx: LeadToolContext = { store, who, thread, turn: turn.id, now, step: 1, readDecisions: new Map(), draft: () => null };
-    return { ...begun, id: turn.id, call(tool: string, fields: Record<string, unknown>) {
+    return { ...begun, ctx, id: turn.id, call(tool: string, fields: Record<string, unknown>) {
+      if (tool === "page_write") expect(executeLeadTool(ctx, "page_read", { slug: "pricing" }).ok).toBe(true);
       const entry = LEAD_TOOLS.find(t => t.name === tool)!;
-      const args = entry.read(ctx, { repo: "r1", slug: "pricing", rationale: "Review pricing", ...fields });
+      const args = entry.read(ctx, { repo: "r1", slug: "pricing", rationale: "Review pricing", ...(tool === "page_create" ? {} : { expected_digest: digest(repo, "pricing") }), ...fields });
       if (!args.ok) throw Error(JSON.stringify(args.issues));
       const result = entry.handle(ctx, args.value);
       expect(result.ok, JSON.stringify(result)).toBe(true);
@@ -158,7 +173,183 @@ test("committed Page references survive stop and failure, collapse across window
   store.failLiveLeadTurnsFor(name, "revoked", now);
   expect(replyPages(store, name, [repo], ids)).toMatchObject([{ latest: false }, { latest: true, title: "Pricing update" }]);
   expect(pageRefsFor(store, name, [repo], [next.id]).get(next.id)?.[0]?.latest).toBe(true);
+  const { prepareReplyPage, undoReplyPage } = await import("./lead-pages.js");
+  const { pageProjectId, pageHeader, parsePage } = await import("./pages.js");
+  const project = pageProjectId(repo)!, file = join(repo, "docs/pages/pricing.md");
+  const current = readPage(repo, "pricing");
+  if (!current.ok) throw Error(current.message);
+  const before = current.page, bytes = readFileSync(file, "utf8");
+  const after = parsePage("pricing", pageHeader(before) + before.body.replace("Lower", "Higher"));
+  if (!after.ok) throw Error(after.message);
+  const interrupted = start();
+  let prepared = "";
+  // Lose the writer after the durable intent, both before and after the atomic rename.
+  expect(() => updatePage(repo, "pricing", { actor: "Lead", rationale: "Change rate", now,
+    expectedDigest: before.digest, body: after.page.body, prepare(old, next) {
+      expect(readFileSync(file, "utf8")).toBe(bytes);
+      prepared = pageHeader(next) + next.body;
+      prepareReplyPage(store, interrupted.id, repo, project, old, next, false, "Lead", "Change rate", now);
+      throw Error("Interrupted before rename");
+    } })).toThrow("Interrupted before rename");
+  expect(readFileSync(file, "utf8")).toBe(bytes);
+  expect(pageRefsFor(store, name, [repo], [interrupted.id]).size).toBe(0);
+  writeFileSync(file, prepared);
+  const interruptedRef = pageRefsFor(store, name, [repo], [interrupted.id]).get(interrupted.id)![0]!.id;
+  const token = replyPages(store, name, [repo], [interruptedRef], now)[0]!.undo;
+  expect(token).toBeTruthy();
+  const undoneAt = new Date(now.getTime() + 1000);
+  const undo = (viewer = name, repos = [repo]) => undoReplyPage(store, viewer, () => repos, project, "pricing", String(interruptedRef), token, undoneAt);
+  expect(undo("someone").ok).toBe(false);
+  expect(undo(name, []).ok).toBe(false);
+  expect(undo().ok).toBe(true);
+  const restored = bytes.replace(now.toISOString(), undoneAt.toISOString()).replace('updated_by: "lead for reader"', 'updated_by: "reader"')
+    .replace('rationale: "Review pricing"', 'rationale: "Undid the Lead’s edit."');
+  expect(readFileSync(file, "utf8")).toBe(restored);
+  expect(undo().ok).toBe(true);
+  store.failLiveLeadTurnsFor(name, "stopped", now);
+  const edit = start();
+  const seen = executeLeadTool(edit.ctx, "page_read", { slug: "pricing" });
+  if (!seen.ok) throw Error(seen.message);
+  const section = (seen.body as { sections: Record<string, string>[] }).sections[0]!;
+  edit.call("page_edit", { ...section, operation: "replace", value: "Weekend only" });
+  const ref = pageRefsFor(store, name, [repo], [edit.id]).get(edit.id)![0]!.id;
+  const card = () => replyPages(store, name, [repo], [ref], now)[0]!;
+  const editToken = card().undo;
+  const revert = () => undoReplyPage(store, name, () => [repo], project, "pricing", String(ref), editToken, undoneAt);
+  const edited = readFileSync(file, "utf8");
+  writeFileSync(file, edited.replace("Weekend only", "My policy"));
+  expect(revert()).toMatchObject({ ok: false, status: 409 });
+  expect(readFileSync(file, "utf8")).toContain("My policy");
+  writeFileSync(file, edited.replace("Free", "Within 14 days").replace("Review pricing", "My refund terms"));
+  expect(revert().ok).toBe(true);
+  expect(readFileSync(file, "utf8")).toBe(restored.replace("Free", "Within 14 days"));
+  expect(card()).toMatchObject({ undone: true });
+  expect(JSON.parse(store.installationFact("page-revision:" + ref)!).undo.actor).toBe(name);
+  writeFileSync(file, bytes + "Later");
+  expect(revert().ok).toBe(true);
+  expect(readFileSync(file, "utf8")).toBe(bytes + "Later");
+  expect(replyPages(store, name, [repo], [ref], new Date("2027-02-01"))[0]?.undone).toBeUndefined();
   rmSync(join(repo, "docs/pages/pricing.md"));
   expect(replyPages(store, name, [repo], ids)[0]).toMatchObject({ deleted: true });
+  store.close();
+});
+
+function sectionTools() {
+  const store = openStore(":memory:"), repo = temp("sections"), now = new Date("2026-12-21T11:00:00Z");
+  const person = "reader";
+  store.handle.prepare("INSERT INTO approver(name,credential_hash,added_at) VALUES(?, 'unused','t')").run(person);
+  store.upsertProject(repo, "Shop", now);
+  const verified = verifyApproverStanding(store, person, store.accountOf(person)!.generation, [repo]);
+  if (!verified.ok) throw Error(verified.reason);
+  const ctx: LeadToolContext = { store, who: verified.who, now, step: 1, readDecisions: new Map(), draft: () => null };
+  const slug = "plan", call = (name: string, fields = {}) => executeLeadTool(ctx, name, { slug, ...fields });
+  expect(call("page_create", { rationale: "Start" }).ok).toBe(true);
+  const file = join(repo, "docs/pages/plan.md");
+  return { store, repo, file, person, now, slug, call };
+}
+
+test.each(["long", "escaped", "redacted"])("%s specs grant edits only to sections actually returned within the tool budget", kind => {
+  const { store, repo, file, slug, call } = sectionTools();
+  const launch = "## Launch\nCafé opens Friday.\n";
+  const notes = "## Notes\n" + (kind === "long" ? "Details. ".repeat(2000) : kind === "escaped" ? '"'.repeat(5000) : "a".repeat(18000)) + "\n";
+  const rest = kind === "long" ? Array.from({ length: 110 }, (_, i) => "## Topic " + i + "\n").join("") : "";
+  const body = launch + notes + rest;
+  const rationale = "Change dates";
+  const saved = updatePage(repo, slug, { actor: "editor", now: new Date(0), rationale, body });
+  if (!saved.ok) throw Error(saved.message);
+  const original = readFileSync(file, "utf8");
+  const expected_digest = saved.page.digest;
+  const index = call("page_read");
+  if (!index.ok) throw Error(index.message);
+  expect(toolResultBytes(JSON.stringify(index.body))).toBeLessThanOrEqual(LEAD_TOOL_RESULT_CAP_BYTES);
+  type Part = { sectionId: string; sectionDigest: string };
+  const { page, sections, nextOffset } = index.body as { page: object; sections: Part[]; nextOffset?: number };
+  expect(page).toMatchObject({ digest: expected_digest, frontmatter: { title: "plan" } });
+  expect(page).not.toHaveProperty("body");
+  expect(sections.slice(0, 2)).toMatchObject([{ bytes: Buffer.byteLength(launch) }, { bytes: Buffer.byteLength(notes) }]);
+  if (rest) {
+    expect(nextOffset).toBe(sections.length);
+    const more = call("page_read", { offset: nextOffset });
+    if (!more.ok) throw Error(more.message);
+    expect((more.body as { sections: Part[] }).sections[0]).toMatchObject({ path: ["Topic " + (sections.length - 2)] });
+  }
+  const edit = (part: Part) => call("page_edit", { ...part, expected_digest, rationale, operation: "replace", value: "Saturday" });
+  expect(edit(sections[0]!).ok).toBe(false);
+  expect(call("page_read", { sectionId: sections[1]!.sectionId })).toMatchObject({ ok: false, message: expect.stringMatching(/section.*too large/i) });
+  const part = call("page_read", { sectionId: sections[0]!.sectionId });
+  expect(part).toMatchObject({ ok: true, body: { section: launch } });
+  expect(edit(sections[1]!).ok).toBe(false);
+  expect(call("page_write", { body: "Lost", rationale, expected_digest }).ok).toBe(false);
+  expect(readFileSync(file, "utf8")).toBe(original);
+  const changed = edit(sections[0]!);
+  expect(changed.ok).toBe(true);
+  expect(toolResultBytes(JSON.stringify(changed))).toBeLessThanOrEqual(LEAD_TOOL_RESULT_CAP_BYTES);
+  expect(readPage(repo, slug)).toMatchObject({ page: { body: "## Launch\nSaturday\n" + notes + rest } });
+  const newer = call("page_read");
+  if (!newer.ok) throw Error(newer.message);
+  const [revised] = (newer.body as { sections: Part[] }).sections;
+  expect(call("page_edit", { ...revised, expected_digest: digest(repo, slug), rationale, operation: "append", value: "Sunday" }).ok).toBe(false);
+  // A save that reached the disk is never reported as too large.
+  const launched = createPage(repo, "launch-day", { actor: "editor", now: new Date(0), rationale, title: "Launch day" });
+  if (!launched.ok) throw Error(launched.message);
+  for (const [name, fields] of [["page_write", { title: "Launch plan" }], ["page_link", { target: "launch-day" }], ["page_attach", { task_id: "launch" }]] as const) {
+    const done = call(name, { ...fields, expected_digest: digest(repo, slug), rationale });
+    expect(done).toMatchObject({ ok: true, body: { page: { slug }, said: expect.any(String) } });
+    expect(toolResultBytes(JSON.stringify(done))).toBeLessThanOrEqual(LEAD_TOOL_RESULT_CAP_BYTES);
+  }
+  store.close();
+});
+
+test("a Lead can only change the section it saw, preserving raw metadata and concurrent edits", () => {
+  const { store, repo, file, person, now, slug, call } = sectionTools();
+  const raw = "---\r\nextra: 001 # keep\r\nupdated_by: 'owner' # last writer\r\ntitle: 'Plan'\r\ntoolroll: page/v1\r\n---\r\n";
+  const body = "# Plan\r\n~~~~\r\n## Launch\r\n~~~~\r\n## Launch\r\n- [ ] Ship\r\n## Notes\r\nCafé";
+  writeFileSync(file, raw + body);
+  function read() {
+    const result = call("page_read");
+    if (!result.ok) throw Error(result.message);
+    const { page, sections } = result.body as { page: { digest: string }; sections: { sectionId: string; sectionDigest: string; path: string[] }[] };
+    expect(page.digest).toBe(digest(repo, slug));
+    expect(sections.map(s => s.path)).toEqual([["Plan"], ["Plan", "Launch"], ["Plan", "Notes"]]);
+    return { expected_digest: page.digest, ...sections[1]!, rationale: "Set dates" };
+  }
+  expect(call("page_write", { body: "Blind", expected_digest: digest(repo, slug), rationale: "Update" }).ok).toBe(false);
+  const original = read();
+  const human = body.replace("Café", "Café opens Friday");
+  expect(updatePage(repo, slug, { actor: person, now, rationale: "Notes", title: "Plan", body: human, expectedDigest: original.expected_digest }).ok).toBe(true);
+  const stamp = (actor: string, reason: string) => raw.replace("'owner'", JSON.stringify(actor))
+    .replace(/---\r\n$/, `updated_at: "${now.toISOString()}"\r\nrationale: "${reason}"\r\n---\r\n`);
+  expect(readFileSync(file, "utf8")).toBe(stamp(person, "Notes") + human);
+  const inode = statSync(file).ino;
+  expect(updatePage(repo, slug, { actor: "editor", now, rationale: "No change", body: human }).ok).toBe(true);
+  expect(statSync(file).ino).toBe(inode);
+  const edit = (fields = {}) => call("page_edit", { ...original, operation: "append", value: "Friday", ...fields });
+  expect(edit()).toMatchObject({ ok: true });
+  const full = stamp("lead for reader", "Set dates") + human.replace("## Notes", "Friday\r\n## Notes");
+  expect(readFileSync(file, "utf8")).toBe(full);
+  expect(edit()).toMatchObject({ ok: false, message: expect.stringMatching(/read.*again/i) });
+  const next = read();
+  expect(next.sectionId).toBe(original.sectionId);
+  for (const competing of [full.replace("001", "002"), full.replace("# last writer", "# modified"), full.replace("Friday", "Saturday"), full + "\n## Launch\nFriday"]) {
+    writeFileSync(file, competing);
+    expect(edit(next)).toMatchObject({ ok: false });
+    expect(readFileSync(file, "utf8")).toBe(competing);
+  }
+  writeFileSync(file, full);
+  expect(edit({ ...next, operation: "toggle", value: "Shi" }).ok).toBe(false);
+  expect(edit({ ...next, operation: "toggle", value: "Ship" }).ok).toBe(true);
+  expect(readFileSync(file, "utf8")).toBe(full.replace("[ ]", "[x]"));
+  const toggled = readFileSync(file, "utf8");
+  writeFileSync(file, toggled.replace("Friday", "- [ ] Ship"));
+  expect(edit({ ...read(), operation: "toggle", value: "Ship" }).ok).toBe(false);
+  writeFileSync(file, toggled.replace("Friday", "a".repeat(64)));
+  expect(edit({ ...read(), operation: "replace", value: "Monday" }).ok).toBe(false);
+  writeFileSync(file, toggled);
+  const last = read();
+  expect(edit({ ...last, operation: "replace", value: "Monday" }).ok).toBe(true);
+  expect(readFileSync(file, "utf8")).toBe(full.replace("- [ ] Ship\r\nFriday", "Monday"));
+  store.handle.prepare("UPDATE approver SET projects_json='[]' WHERE name=?").run(person);
+  expect(call("page_read").ok).toBe(false);
+  expect(edit(last).ok).toBe(false);
   store.close();
 });

@@ -20,6 +20,10 @@ export function markBlocks(body: string, text: string, prefix: string) {
 type Result = PageBlocks["blocks"][number];
 type Snapshot = { result: Result; time: number };
 type State = { saved?: Snapshot; failed?: boolean; unsupported?: boolean };
+const empty = {
+  tasks: "No recent tasks in this project.", roadmap: "Nothing on the Roadmap yet.",
+  "pr-ci": "No pull request checks yet.", spend: "No spending recorded this month.", memory: "No active decisions yet.",
+};
 const localTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 
 function Rows({ source, state, pending, refresh }: {
@@ -27,15 +31,16 @@ function Rows({ source, state, pending, refresh }: {
 }) {
   const tasks = source === "tasks";
   const { saved, failed } = state;
+  if (saved?.result.restricted) return <p>Only operators can see spending.</p>;
   if (!saved && !failed) return <span className="k-sr" role="status" aria-label="Loading" />;
   if (!saved) return <div className="cv-refresh">
-    <span role="status">{tasks ? "These tasks can't be shown right now." : "The Roadmap can't be shown right now."}</span>
+    <span role="status">{tasks ? "These tasks can't be shown right now." : source === "roadmap" ? "The Roadmap can't be shown right now." : "Couldn’t load this list."}</span>
     <button type="button" disabled={pending} onClick={refresh}>Try again</button>
   </div>;
   const time = localTime.format(saved.time);
   const { rows, truncated } = saved.result;
   return <>
-    {!rows.length && <div>{tasks ? "No recent tasks in this project." : "Nothing on the Roadmap yet."}</div>}
+    {!rows.length && <div>{empty[source]}</div>}
     {rows.map(({ id, title, status }, i) => {
       const label = <><bdi>{title}</bdi> <bdi>{status}</bdi></>;
       return tasks ? <a className="cv-row" key={id + i} href={"/t/" + encodeURIComponent(id)}>{label}</a>
@@ -96,6 +101,7 @@ export function BlockPreview({ detail, option, marked, text, active, unavailable
     }
     const controller = new AbortController();
     const { signal } = controller;
+    const dashboard = blocks.some(b => b.source !== "tasks" && b.source !== "roadmap");
     const visible = new Set<number>();
     const read = pageReader<PageBlocks | PageBlockCapabilities>(detail, "blocks", signal, unavailable);
     const values = states.slice();
@@ -111,15 +117,18 @@ export function BlockPreview({ detail, option, marked, text, active, unavailable
       if (!indexes.length) return;
       busy = true;
       setPending(true);
+      const failedRead = (i: number) => blocks[i]!.source === "spend" ? { failed: true } : { ...values[i], failed: true };
       try {
         if (supported.current === undefined) {
           const probe = await read("capabilities");
           signal.throwIfAborted();
-          supported.current = "state" in probe && probe.state === "supported" && probe.sources?.join() === "tasks,roadmap";
+          supported.current = "state" in probe && probe.state === "supported" && probe.sources?.join() === "tasks,roadmap" &&
+            (!dashboard || probe.dashboard === true);
           if (!supported.current) throw Error("unsupported");
         }
-        const selection = indexes.filter(i => visible.has(i)).join(",");
-        if (!selection || document.hidden) return;
+        const list = indexes.filter(i => visible.has(i)).join(",");
+        if (!list || document.hidden) return;
+        const selection = dashboard ? "dashboard:" + list : list;
         const reply = await read(selection);
         signal.throwIfAborted();
         if (!("requested" in reply)) throw Error();
@@ -129,12 +138,12 @@ export function BlockPreview({ detail, option, marked, text, active, unavailable
         for (const block of result.blocks) {
           const i = block.index;
           values[i] = block.state === "ok" && (block.rows.length || !block.truncated)
-            ? { saved: { result: block, time } } : { ...values[i], failed: true };
+            ? { saved: { result: block, time } } : failedRead(i);
         }
       } catch (error) {
         if (signal.aborted) return;
         if (error instanceof Error && error.message === "unsupported") supported.current = false;
-        for (const i of indexes) values[i] = { ...values[i], failed: true };
+        for (const i of indexes) values[i] = failedRead(i);
       } finally {
         busy = false;
         if (!signal.aborted) {

@@ -27,6 +27,7 @@ class ManualCustody implements CustodyIO {
   readonly rows = new Map<number, ProcRow>();
   readonly signaled: Array<{ pid: number; sig: NodeJS.Signals }> = [];
   autoKillOnSigterm = false;
+  onSigterm?: () => void;
   add(pid: number, start = `s-${pid}`): void {
     this.rows.set(pid, { pid, ppid: 1, pgid: pid, uid: 501, start, zombie: false });
   }
@@ -44,6 +45,7 @@ class ManualCustody implements CustodyIO {
       if (!row) out.set(t.pid, "gone");
       else if (row.start !== t.start) out.set(t.pid, "changed");
       else {
+        if (sig === "SIGTERM") this.onSigterm?.();
         if (sig === "SIGKILL" || (sig === "SIGTERM" && this.autoKillOnSigterm)) this.rows.delete(t.pid);
         out.set(t.pid, "sent");
       }
@@ -286,7 +288,7 @@ describe("Claude background work (item 5)", () => {
     }
   });
 
-  test("sending a message while ONLY background work is pending ends turn 1 as completed (not stopped) and starts turn 2 noting ended jobs", async () => {
+  test.each([false, true])("a new message ends background work and keeps any usage flushed during shutdown (%s)", async lateUsage => {
     const root = tempDir("dc-bg-interrupt-"), repo = makeGitRepo(root), store = openStore(join(root, "state.db"));
     const at = T0.toISOString();
     store.handle.prepare("INSERT INTO model_seen (source, id, name, input_usd, output_usd, context, tools, released_at, first_seen_at, last_seen_at) VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?, ?)").run("claude", "claude-sonnet-5-5", "Claude Sonnet 5.5", 3, 15, at, at, at);
@@ -321,6 +323,10 @@ describe("Claude background work (item 5)", () => {
       ].join("\n") + "\n");
       host.drainRunningTurnLogs();
 
+      if (lateUsage) custody.onSigterm = () => appendFileSync(spawned[0]!.logPath, [
+        JSON.stringify({ type: "assistant", message: { usage: { output_tokens: 200_000 } } }),
+        JSON.stringify({ type: "result", is_error: true, result: "Interrupted" }),
+      ].join("\n") + "\n");
       // Person sends a new message while ONLY background work is pending (even with queueIfRunning: true!).
       const t2 = await host.sendMessage({ owner: "alex", threadId: t1.thread.id, requestId: hex("3"), prompt: "Actually switch to Vite", queueIfRunning: true });
       expect(t2.ok).toBe(true);
@@ -328,12 +334,12 @@ describe("Claude background work (item 5)", () => {
 
       const state = host.getThread("alex", t1.thread.id)!;
       expect(state.turns).toHaveLength(2);
-      // Turn 1 ended as COMPLETED (not stopped!), Answer 1 kept, Result 1's spend settled cleanly at $0.05!
+      // Keep the answer, including any extra cost incurred while stopping.
       expect(state.turns[0]?.status).toBe("completed");
       expect(state.turns[0]?.stopRequestedAt).toBeNull();
       expect(state.turns[0]?.assistantText).toBe("Build started in background.");
       expect(store.handle.prepare("SELECT state, settled_microusd FROM direct_chat_spend WHERE turn_id = ?").get(t1.turn.id))
-        .toEqual({ state: "settled", settled_microusd: 50_000 });
+        .toEqual({ state: "settled", settled_microusd: lateUsage ? 3_050_000 : 50_000 });
 
       // Turn 2 started immediately with one added line naming the ended background job.
       expect(state.turns[1]?.userPrompt).toBe("Actually switch to Vite");

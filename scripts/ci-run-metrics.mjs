@@ -43,7 +43,7 @@ export function runMetrics(run, jobs, history, { repository, runId, attempt }) {
     macExecutionSeconds: sum(rows.filter(row => row.labels.some(label => /^macos(?:-|$)/i.test(label))).map(row => row.executionSeconds)),
     jobs: rows,
     sample: { total: sample.length, greenWithoutRerun: greenWithoutRerun.length,
-      p50FirstPassSeconds: p(duration, 0.5), p90FirstPassSeconds: p(duration, 0.9) },
+      p50FirstPassSeconds: p(duration, 0.5), p95FirstPassSeconds: p(duration, 0.95) },
   };
 }
 
@@ -54,7 +54,7 @@ export function renderMetrics(m) {
     "Commit: `" + safe(m.sha) + "`. Attempt " + m.attempt + ": " + safe(m.conclusion) + ".",
     "Elapsed from first creation: " + v(m.observedRunSeconds) + " s; current attempt execution: " + v(m.attemptExecutionSeconds) + " s.",
     "Summed job execution: " + m.jobExecutionSeconds + " s; labeled Mac execution: " + m.macExecutionSeconds + " s (this attempt only).",
-    "Recent completed PR CI runs (mixed change types): " + m.sample.greenWithoutRerun + "/" + m.sample.total + " green without rerun; first-pass p50 " + v(m.sample.p50FirstPassSeconds) + " s, p90 " + v(m.sample.p90FirstPassSeconds) + " s.",
+    "Recent completed PR CI runs (mixed change types): " + m.sample.greenWithoutRerun + "/" + m.sample.total + " green without rerun; first-pass p50 " + v(m.sample.p50FirstPassSeconds) + " s, p95 " + v(m.sample.p95FirstPassSeconds) + " s.",
     "Start delay includes prerequisites and runner wait; it is not exclusively runner queue time. Job wait is reported only when GitHub supplies job creation time. Skipped jobs can have no timing. Run samples include only CI, not all other release workflows.", "",
     "| Job | Verdict | From run start (s) | Job wait (s) | Execution (s) | Slowest step |", "|---|---|---:|---:|---:|---|",
     ...m.jobs.map(row => {

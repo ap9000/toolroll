@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 import Testing
 import SwiftUI
 import ToolrollSharedUI
@@ -158,10 +159,25 @@ private final class DraftTextView: UITextView {
     #expect(CanvasPageDraftStore(directory: folder).load(owner: "one", project: "shop", slug: "p-8") == nil)
 }
 
-@Test func pageHistoryMatchesRequestedVersion() throws {
+@MainActor @Test func pageHistoryMatchesRequestedVersion() throws {
     let response = ###"{"state":"version","ref":"first","title":"Receipts","body":"## A: Short\nTotal\n## B: Long\nDetails"}"###
     let version = try JSONDecoder().decode(CanvasPageHistory.self, from: Data(response.utf8))
     #expect(throws: CanvasPageHistory.Failure.self) { try version.document(for: "other") }
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = CanvasPageDraftStore(directory: folder)
+    var detail = CanvasPageDetail(project: .init(id: "shop", name: "Shop"),
+        page: .init(slug: "receipt", path: "docs/pages/receipt.md",
+                    frontmatter: .init(title: "Now", genre: "note", status: "active"), digest: "current", body: "Latest"),
+        canEdit: true, options: [], returns: [])
+    detail.draftScope = "reader"
+    try store.stageVersion(version, ref: "first", for: detail)
+    #expect(throws: CanvasPageHistory.Failure.self) {
+        try store.stageVersion(.demo("bbbb2222"), ref: "bbbb2222", for: detail)
+    }
+    let draft = try #require(store.load(owner: "reader", project: "shop", slug: "receipt"))
+    #expect(draft.edit.title == version.title && draft.edit.body == version.body)
+    #expect(draft.edit.expectedDigest == "current")
     let before = try version.document(for: "first")
     let after = try CanvasPageHistory.demo("bbbb2222").document(for: "bbbb2222")
     let lines = CanvasPageDiff.lines(old: before.title + "\n" + before.body, new: after.title + "\n" + after.body)
@@ -169,6 +185,16 @@ private final class DraftTextView: UITextView {
     #expect(lines.contains(.removed("Total")))
     #expect(lines.contains(.removed("Details")))
     #expect(lines.contains(.added("Discount totals")))
+}
+
+@Test func pageTableKeepsMissingAmountsAndUnitsDistinct() throws {
+    let lines = ["| Method | Cost |", "| --- | ---: |", #"| Express \| next day | $10 |"#, "| Standard | |", "| Credit | -$2.50 |"]
+    let table = try #require(CanvasPageTable.read(lines, at: 0))
+    #expect(table.rows[0][0] == "Express | next day")
+    #expect(CanvasPageTable.amounts(table.rows.map { $0[1] }) == [10, nil, -2.5])
+    for cells in [["$2", "10"], ["£7", "$5"], ["12%", "12"], ["=1+1", "2"], ["12", "unknown"], ["", ""]] {
+        #expect(CanvasPageTable.amounts(cells) == nil)
+    }
 }
 
 @Test func pageCitationGrammar() throws {
@@ -182,6 +208,35 @@ private final class DraftTextView: UITextView {
     }
     #expect(PageCitations(String(repeating: "[[run:1|Build]] ", count: 500)).labels.count == 40)
     #expect(PageCitations("[[run:1|" + String(repeating: "a", count: 161) + "]]").labels.isEmpty)
+}
+
+@Test func pageExportKeepsExamplesAndPaginatesWithoutResolvingLiveRows() throws {
+    let page = CanvasPageDetail.Page(slug: "receipt", path: "receipt.md",
+        frontmatter: .init(title: "</title><script>", genre: "note", status: "draft"), digest: "saved",
+        body: "[[live:spend period=month limit=2]]\n~~~\n[[live:tasks limit=1]]\n~~~\n" +
+            String(repeating: "Receipt line\n", count: 160))
+    let copy = CanvasPageExport(page)
+    let html = String(decoding: copy.html(), as: UTF8.self)
+    #expect(!html.contains("<script>"))
+    #expect(!html.contains("live:spend"))
+    #expect(html.contains("[[live:tasks limit=1]]"))
+    #expect(html.contains("Live data is not included."))
+    let data = try copy.pdf()
+    let provider = try #require(CGDataProvider(data: data as CFData))
+    let pdf = try #require(CGPDFDocument(provider))
+    #expect(pdf.numberOfPages > 1)
+
+    var deck = page
+    deck.frontmatter.genre = "deck"
+    deck.body = "## Totals\r\n~~~\r\n## Example\r\n~~~\r\n### Details\n---\n## Savings\n" + page.body
+    let slides = CanvasPageExport(deck)
+    let exported = String(decoding: slides.html(), as: UTF8.self)
+    #expect(exported.components(separatedBy: "</section>").count == 3)
+    #expect(!exported.contains("live:spend"))
+    let slideData = try slides.pdf()
+    let slideProvider = try #require(CGDataProvider(data: slideData as CFData))
+    let presentation = try #require(CGPDFDocument(slideProvider))
+    #expect(presentation.numberOfPages == 2)
 }
 
 @Test func pageBlockGrammar() throws {

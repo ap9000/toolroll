@@ -163,12 +163,13 @@ independently. The required `node 24 · ubuntu-latest` and `node 24 · macos-lat
 checks verify exact file inventories with the base revision's policy
 (`scripts/ci-shards.mjs`). Any file with a Linux skip must also run on Mac.
 Land policy additions before switching lanes. Nightly runs every file on
-Mac in five shards per Node version (24 and 22). Shards are balanced by each file's
-measured time (`test/timings.json`; refresh it with `node scripts/ci-timings.mjs
-refresh --run <ci run id> [--run <id>]...`, each file's median over the runs,
-see what each shard would take with `node
-scripts/ci-timings.mjs plan`), and a newer push to a pull request cancels the
-older run. `journeys.yml` runs the scripted
+Mac in five shards per Node version (24 and 22). Only the scheduled Nightly on
+main saves shard timings, after both Node 22 suites pass. Each CI build restores
+one snapshot for all its shards. On a cache miss they use the checked-in
+`test/timings.json` and estimate any untimed files. Leave that fallback alone
+during releases. `node scripts/ci-timings.mjs plan` shows the estimates and
+`refresh --from <reports>` prints JSON without editing the checkout.
+A newer push to a pull request cancels the older run. `journeys.yml` runs the scripted
 journeys on every pull request as three required checks:
 `journeys · core (scripted)` (app-e2e's task, console, onboarding, easy-start
 and flows groups), `journeys · flows (scripted)` (flows-e2e) and
@@ -217,8 +218,11 @@ containment, the Linux fence, Windows Job Object containment and the git
 The required unit joins run `scripts/ci-budget.mjs` from their trusted base
 after the existing coverage proof. Coverage verification, native-skip
 accounting and release check names are unchanged. The report compares both
-inventories against the base's timing model, including file setup overhead,
-and lists the five largest measured per-file increases and new or untimed
+inventories against the base's checked-in timing model, including file setup overhead.
+This fixed comparison deliberately does not depend on the nightly timing snapshot
+used for actual shard placement: the snapshot is still written only by nightly main
+and restored read-only by the build before the shared dist artifact. The budget
+lists the five largest measured per-file increases and new or untimed
 files. It distinguishes summed file time from elapsed/queued runner time.
 The failed shards upload their original attempt-named JSON when available;
 no failed or missing report can become passing evidence. The Mac join
@@ -231,7 +235,7 @@ longest-shard/total-worker and broad measured-file ceilings for Linux and
 the short Mac lane. These are initial calibration limits, not claims that
 a single measured run is a regression. Observe a rolling sample of at
 least 30 comparable successful and failed attempts including queue/elapsed
-times; evaluate the first-attempt pass rate and per-lane p90. Confirm
+times; evaluate the first-attempt pass rate and per-lane p95. Confirm
 large measured regressions against comparable base and candidate runs
 before tightening. After approval, switch to `enforce` through a
 Gate-change: an over-budget or incomplete result then fails the required

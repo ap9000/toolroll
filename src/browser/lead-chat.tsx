@@ -2,6 +2,7 @@
  * chat look (DESIGN.md "Composer"; prototype pages/setup.js chatView). Yours: a soft bubble on the right, its
  * time and Edit below it. The lead's: plain text under its mark and name, code blocks with Copy, what it proposed as
  * slim rows, then Copy and Retry. Sending, the receipt and the queue are useWorkspace's (app.tsx), unchanged. */
+import { ResultProof } from "./result-proof.js";
 import { stopLeadTurn, useTurnEscape } from "./turn-escape.js";
 import { Fragment, useContext, useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
@@ -304,6 +305,7 @@ function CatchUpBrief({ catchUp }: { catchUp: BrowserCatchUpBrief }) {
               <a href={`/chat?task=${encodeURIComponent(one.rootId)}`}>{one.title}</a>
               {one.chipWords !== null && <span className={`lead-brief-state lead-brief-state--${one.state}`}>{one.chipWords}</span>}
               {one.detail !== null && <span className="lead-brief-detail">{one.detail}</span>}
+              {one.fileOverlap && <span className="lead-brief-detail break-words">{one.fileOverlap}</span>}
               {one.nextAction !== null && <a className="lead-brief-act button-link" href={one.nextAction.href} data-catch-up-action="">{one.nextAction.label}</a>}
             </li>)}
           </ul>
@@ -401,6 +403,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   const form = useRef<HTMLFormElement>(null);
   const busy = chat.pendingTurnId !== null;
   const leadName = workspace.leadName ?? "Toolroll";
+  const proofRun = chat.resultRunId ?? workspace.focus?.receipt?.runId;
   const context = docked ?? (chat.taskId ? "task" : chat.project ? "tasks" : "lead");
   // "/" opens quick starts for this conversation's context.
   const commands = CHAT_COMMANDS[context] ?? CHAT_COMMANDS.lead!;
@@ -655,6 +658,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
     <LeadScroll key={threadKey} readingTop={readingTop} onLatest={history?.detached ? () => setHistory(null) : undefined}
       rowKeys={threadItems.map(item => item.key).join()}
       className="so-conversation lc-scroll" contentClassName="lc-thread" turnAt={sentHere === undefined ? null : `[data-message-id="${sentHere.id}"]`}>
+      {chat.taskId && proofRun != null && !past && <ResultProof key={proofRun} task={chat.taskId} run={proofRun} />}
       {!dock && workspace.firstRun && <FirstRun firstRun={workspace.firstRun} />}
       {/* The landing's Home lives in the Work panel; other conversations keep their brief here. */}
       {!dock && workspace.catchUp != null && <CatchUpBrief catchUp={workspace.catchUp} />}

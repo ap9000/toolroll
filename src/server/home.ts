@@ -110,7 +110,7 @@ function rowOf(store: Store, item: WorkIndexItem, now: Date, multi: boolean, can
   const decisionId = action?.target.decisionId ?? null;
   const decision = decisionId === null ? null : store.getDecision(decisionId);
   const open = decision !== null && decision.state === "open" && decision.supersededReason === null;
-  // An irreversible option is armed behind a confirmation on its own page; Home answers only what one click may.
+  // Keep irreversible options off the one-click surface. The selected card reads the full decision.
   const question = state === "needs" && open && canAnswer && decision.options.every(option => option.reversible) ? {
     id: decision.id, text: decision.question, recap: decision.recap, agent: askingAgent(store, decision.run),
     options: decision.options.map(option => ({ id: option.id, label: option.label, consequence: option.consequence, recommended: option.id === decision.recommendation })),
@@ -125,6 +125,7 @@ function rowOf(store: Store, item: WorkIndexItem, now: Date, multi: boolean, can
   // A plan that can't take a yes never offers one: the reason, and the one act that opens it, as the task page says.
   const door = state === "needs" && action?.code === "approve-scope" ? closedDoor(action.target.taskId) : null;
   return {
+    ...(state === "needs" && open && canAnswer && question === null ? { confirmDecision: decision.id } : {}),
     ...(item.blocker ? { blocker: item.blocker } : {}),
     id: item.rootId, title: item.title, href: taskHref(item.rootId), state, ask, ...(state === "needs" && item.ask !== null ? { group: item.ask } : {}), reason,
     project: item.blocker && item.signInProvider ? null : multi || item.repo === null ? (item.repo === null ? "Unplaced" : projectName(item.repo)) : null,

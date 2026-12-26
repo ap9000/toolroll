@@ -113,6 +113,7 @@ type EngineDetailPayload = {
     status: "running" | "completed" | "stopped" | "failed" | "interrupted";
     assistantText: string;
     errorText: string | null;
+    failedPatch?: string;
     createdAt?: string;
     finishedAt?: string | null;
     tools?: BrowserDirectChatTool[];
@@ -183,6 +184,7 @@ function mergeEngineDetail(
       userPrompt: t.userPrompt,
       assistantText: t.assistantText,
       errorText: t.errorText,
+      ...(t.failedPatch ? { failedPatch: t.failedPatch } : {}),
       tools,
       searches,
       ...(t.timeline !== undefined ? { timeline: t.timeline } : old?.timeline !== undefined ? { timeline: old.timeline } : {}),
@@ -1086,13 +1088,32 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
   const sendBlocked = selectedUnready || switching || switchError !== null || pendingUploads.length > 0 || queuing;
   const showStopOnly = state.running && isEmpty && pendingUploads.length === 0;
 
-  async function queueFollowUp(promptToSend: string) {
+  // Comments use the same message endpoint, keeping any independent composer draft and uploads intact.
+  const commentTarget = useRef<string | null>(null);
+  commentTarget.current = sendBlocked || state.isLegacy || state.id !== view.id ? null : state.id;
+  async function queueFollowUp(promptToSend: string, commentRequest?: string): Promise<string | null> {
+    if (commentRequest) {
+      try {
+        const res = await fetch(`/engine/direct-chats/${encodeURIComponent(state.id)}`, { cache: "no-store", credentials: "same-origin" });
+        const latest = res.ok ? await res.json() as EngineDetailPayload & { thread: { id: string } } : null;
+        if (latest?.thread?.id !== state.id || !latest.diff || latest.diff.unread || typeof latest.diff.diffText !== "string")
+          return "Couldn’t check the latest changes. Try again.";
+        if (commentTarget.current !== state.id || !formRef.current?.isConnected)
+          return "Check the chat before sending comments.";
+        const next = mergeEngineDetail(state, latest);
+        if (next.diff.diffText !== state.diff.diffText || JSON.stringify(next.diff.changedFiles) !== JSON.stringify(state.diff.changedFiles)
+            || next.provider !== state.provider || next.modelId !== state.modelId) {
+          setState(prev => mergeEngineDetail(prev, latest));
+          return "The chat changed. Review your comments before sending.";
+        }
+      } catch { return "Couldn’t check the latest changes. Try again."; }
+    }
     setQueuing(true);
-    setSendError(null);
+    if (!commentRequest) setSendError(null);
     try {
       const body = new URLSearchParams({
         csrf,
-        request: makeHex32RequestId(),
+        request: commentRequest ?? makeHex32RequestId(),
         prompt: promptToSend,
         queueIfRunning: "1",
       });
@@ -1109,18 +1130,21 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
         queuedFollowUp?: { requestId?: string; prompt: string; queuedAt: string; held?: string | null; removeAction?: string | null };
       } | null;
       if (!res.ok || !data?.ok) {
-        setSendError(data?.error ?? "Couldn’t send that follow-up. Try again.");
-        return;
+        return data?.error ?? "Couldn’t send that follow-up. Try again.";
       }
-      setDraft({ text: "" });
-      try { sessionStorage.removeItem(draftKey); } catch { /* ignore */ }
-      setUploadedFiles([]);
+      if (commentRequest && prevThreadIdRef.current !== state.id) return null;
+      if (!commentRequest) {
+        setDraft({ text: "" });
+        try { sessionStorage.removeItem(draftKey); } catch { /* ignore */ }
+        setUploadedFiles([]);
+      }
       if (data.queued && data.queuedFollowUp) {
         setState(prev => ({ ...prev, queuedFollowUp: data.queuedFollowUp! }));
       }
       void refreshDetail();
+      return null;
     } catch {
-      setSendError("Could not reach the Toolroll console.");
+      return "Delivery isn’t confirmed. Check the chat before trying again.";
     } finally {
       setQueuing(false);
     }
@@ -1139,7 +1163,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
     }
     if (state.running || terminalOpen) {
       event.preventDefault();
-      void queueFollowUp(livePrompt);
+      void queueFollowUp(livePrompt).then(setSendError);
       return;
     }
     try {
@@ -1380,7 +1404,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
                 const isStoppedTurn = turn.status === "stopped" || (turn.status === "interrupted" && !turn.errorText);
                 const turnProvider = turn.provider ?? state.pickerProvider ?? state.provider;
                 const turnProviderLabel = turn.providerLabel ?? state.providerLabel;
-                const friendlyErr = turn.errorText ? (capacityProblem(turnProviderLabel, turn.errorText) ?? turn.errorText) : null;
+                const friendlyErr = turn.errorText ? (capacityProblem(turnProviderLabel, turn.errorText) ?? turn.errorText) : turn.failedPatch ? "The agent stopped before it could finish." : null;
                 const hasAgentContent = isRunningTurn
                   || turn.assistantText.trim() !== ""
                   || (turn.tools?.length ?? 0) > 0
@@ -1421,6 +1445,12 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
                         {isStoppedTurn && <p className="lc-stopped" data-stopped-answer="">{STOPPED_ANSWER}</p>}
 
                         {friendlyErr !== null && <KNotice>{friendlyErr}</KNotice>}
+                        {turn.failedPatch && (
+                          <details className="dc-diff-fold" data-failed-patch="">
+                            <summary>Changes before the error</summary>
+                            <pre className="k-mono dc-diff-pre" tabIndex={0} aria-label="Changes before the error">{turn.failedPatch}</pre>
+                          </details>
+                        )}
                       </Message>
                     )}
                     {!state.isLegacy && !state.running && !isRunningTurn && (
@@ -1744,6 +1774,8 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
         reviewAgain={state.reviewAgain}
         paths={paths}
         diffRef={diffRef}
+        blocked={sendBlocked}
+        sendComments={state.isLegacy ? null : queueFollowUp}
         onClose={() => setChangesOpen(false)}
         onJumpToFile={jumpToDiffOffset}
       />

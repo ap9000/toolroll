@@ -2,6 +2,8 @@ import { changeTurbo, decideStep, guardrails, stepHistory } from "../turbo.js";
 import { randomBytes } from "node:crypto";
 import { currentActor, withActor } from "../actor.js";
 import { directChatProviderLabel, isDirectChatProvider, type DirectChatHost, type DirectChatThreadRow } from "../agent-thread/direct-host.js";
+import { boundedPatch, DIFF_CUT } from "../agent-thread/turn-patch.js";
+import { CLAUDE_INTERRUPTED, INTERRUPTED_QUEUE } from "../agent-thread/claude-recovery.js";
 import { canvasProjectId } from "../canvas-reads.js";
 import { currentDirectCard, sharedActionPayload } from "../chat-actions.js";
 import { publicChatBody, publicChatText } from "../chat-display.js";
@@ -53,21 +55,32 @@ const budget = 500 * 1024;
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 const hex = /^[0-9a-f]{32}$/;
 const clip = (text: string, limit: number) => text.slice(0, limit).replace(/[\uD800-\uDBFF]$/, "");
-export const phoneChatText = (text: string, limit: number) => clip(publicChatBody(text)
+const scrubPhoneText = (text: string) => publicChatBody(text)
   .replace(/\bpid\s*[:=#]?\s*\d+\b/gi, "[private]")
   .replace(/\bsession(?:[_ -]?id)?\s*[:=#]\s*[\w-]+|\bsession[_ -]?id\s+[\w-]+|\bsession\s+(?:sess[-_]|thr[-_]|(?=[\w-]*\d))[\w-]+/gi, "[private]")
-  .replace(/\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b/gi, "[private]"), limit);
+  .replace(/\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b/gi, "[private]");
+export const phoneChatText = (text: string, limit: number) => clip(scrubPhoneText(text), limit);
 const summary = (t: DirectChatThreadRow) => ({
   id: t.id, title: phoneChatText(t.title, 160), agent: directChatProviderLabel(t.provider), project: phoneChatText(t.project, 160),
   changed: t.diffCache.changedFiles.length, readOnly: t.isLegacy,
 });
-const HIDDEN = "[sensitive text hidden]";
-// A private key spans lines and only its first one is recognizable, so a file holding one shows none of its text. A
-// change inside a key may not include that first line: long runs of key characters are hidden too.
-const holdsPrivateKey = (text: string) => /-----(?:BEGIN|END) [A-Z ]*PRIVATE KEY-----|PuTTY-User-Key-File-\d+:|^Private-Lines:/m.test(text);
-const keyBody = (line: string) => /^\s*["']?[A-Za-z0-9+/]{60,}={0,2}(?:\\n)?["',]*\s*$/.test(line);
+// Remove the diff sign before checking a line beginning with a path.
+function phonePatch(patch: string) {
+  let truncated = false;
+  const lines = patch.split("\n").map(line => {
+    const sign = /^[-+ ]/.test(line) ? line[0]! : "";
+    const text = line.slice(sign.length);
+    const shown = scrubPhoneText(text);
+    if (shown.length <= 2000) return sign + shown;
+    truncated = true;
+    return sign + clip(shown, 2000) + "…";
+  });
+  const failedPatch = boundedPatch(lines.join("\n"));
+  return { failedPatch, truncated: truncated || failedPatch.endsWith(DIFF_CUT) };
+}
 // Host failures can contain paths and process details. Only send a known explanation.
 function holdReason(held: string) {
+  if (held === INTERRUPTED_QUEUE) return INTERRUPTED_QUEUE;
   if (held.startsWith("You stopped")) return "You stopped the agent before this message went out.";
   if (held.startsWith("Toolroll restarted")) return "Toolroll restarted before this message went out.";
   if (held.startsWith("Your queued agent switch")) return "The agent couldn't switch models.";
@@ -167,7 +180,13 @@ export function directThreadRoom(runtime: Runtime, p: Phone, sessionViewOf?: (ow
   }) };
 }
 
-function failure(status: unknown, error: string) {
+// Before the first message to a new agent, a restart loses the pending switch.
+function replyAgent(turn: Record<string, unknown> | undefined, provider: DirectChatThreadRow["provider"]) {
+  return turn?.["status"] === "interrupted" && turn["error"] === CLAUDE_INTERRUPTED ? "Claude" : directChatProviderLabel(provider);
+}
+
+function failure(status: unknown, error: string, agent: string) {
+  if (status === "interrupted" && agent === "Claude") return CLAUDE_INTERRUPTED;
   if (status === "interrupted") return "The connection to the agent was interrupted.";
   if (status === "stopped") return /spending allowance/i.test(error) ? "The agent reached its spending limit." : null;
   if (status !== "failed") return null;
@@ -283,7 +302,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
     }
   }
 
-  function live(last: Record<string, unknown> | undefined, held?: string | null, sv?: SessionViewState, agentLabel = "Claude") {
+  function live(t: DirectChatThreadRow, last: Record<string, unknown> | undefined, held?: string | null, sv?: SessionViewState) {
     const progress = last ? host.progressOf(String(last["id"])) : undefined;
     const running = last?.["status"] === "running";
     if (sv?.pendingPrompt) {
@@ -291,7 +310,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
         state: "asking",
         startedAt: last?.["created_at"],
         signalAt: (running ? null : last?.["finished_at"]) ?? progress?.at ?? null,
-        activity: pendingPromptHeadline(sv.pendingPrompt.kind, agentLabel),
+        activity: pendingPromptHeadline(sv.pendingPrompt.kind, directChatProviderLabel(t.provider)),
         steps: undefined,
         problem: null,
       };
@@ -300,7 +319,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       state: held ? "held" : last?.["stop_requested_at"] && last["status"] === "running" ? "stopping" : last?.["status"] ?? "empty",
       startedAt: last?.["created_at"], signalAt: (running ? null : last?.["finished_at"]) ?? progress?.at ?? null,
       activity: progress?.activity, steps: running ? progress?.plan.map(step => ({ state: step.state })) : undefined,
-      problem: held ? holdReason(held) : failure(last?.["status"], String(last?.["error"] ?? "")),
+      problem: held ? holdReason(held) : failure(last?.["status"], String(last?.["error"] ?? ""), replyAgent(last, host.switchedFrom(t.id) ?? t.provider)),
     };
   }
 
@@ -315,7 +334,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       const sv = phoneSessionView(p, route, t);
       return {
         ...summary(t),
-        live: live(latest.get(t.id), host.queuedFollowUpShown(t.id, t.running)?.held, sv, directChatProviderLabel(t.provider)),
+        live: live(t, latest.get(t.id), host.queuedFollowUpShown(t.id, t.running)?.held, sv),
         ...(sv ? { sessionView: sv } : {}),
       };
     });
@@ -384,7 +403,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       substr(error_text,1,500) AS error FROM direct_chat_turn WHERE thread_id = ? ORDER BY seq DESC LIMIT 1`).get(t.id);
     const sv = phoneSessionView(p, route, t);
     const queued = host.queuedFollowUpShown(t.id) ?? pendingTerminalQueueFor(t.id, sv);
-    const now = live(last, queued?.held, sv, directChatProviderLabel(t.provider));
+    const now = live(t, last, queued?.held, sv);
     // The list needs only each step's state. Titles are the agent's own words: one plain line, without paths.
     const plan = now.steps && host.progressOf(String(last!["id"]))?.plan;
     const head = { ...summary(t), live: { ...now, steps: plan ? plan.map(step => ({ state: step.state,
@@ -428,14 +447,16 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       ...(sv ? { sessionView: sv } : {}) };
     const rows = store.handle.prepare(`SELECT id, request_id, switched_from_provider, seq, status, substr(user_prompt,1,16001) AS prompt, substr(assistant_text,1,40001) AS reply,
       substr(error_text,1,500) AS error FROM direct_chat_turn WHERE thread_id=? ORDER BY seq DESC LIMIT 41`).all(t.id);
+    const patches = host.failedPatches(t, rows.filter(r => r["status"] === "failed").map(r => String(r["id"])));
     const turns = [];
     let size = bytes(result);
     let provider = host.switchedFrom(t.id) ?? t.provider;
     for (const r of rows) {
       const prompt = String(r["prompt"]), reply = String(r["reply"]);
       const error = String(r["error"] ?? "");
-      const problem = failure(r["status"], error);
-      const agent = directChatProviderLabel(provider);
+      const agent = replyAgent(r, provider);
+      const problem = failure(r["status"], error, agent);
+      const interruptedClaude = problem === CLAUDE_INTERRUPTED;
       if (isDirectChatProvider(r["switched_from_provider"])) provider = r["switched_from_provider"];
       // Automatic dispatch gives the batch its own synthetic request id. A held batch can also
       // be sent with a new message, so only omit that id when the recorded parts explain the text.
@@ -444,9 +465,12 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       const onlyLead = parts.length > 0 && parts.every(id => prompts.has(id)) && parts.map(id => prompts.get(id)).join("\n\n") === prompt;
       const origin = originFor(onlyLead ? parts : [request, ...parts]);
       const shownPrompt = phoneChatText(prompt, 16000);
+      const patch = patches.get(String(r["id"]));
+      const shown = patch ? phonePatch(patch) : null;
       const turn = { id: Number(r["seq"]), agent, origin, receipt: t.isLegacy ? undefined : receipt({ ...r, has_reply: !!reply }), prompt: shownPrompt, reply: phoneChatText(reply, 40000), problem,
-        retryable: !!problem && r["status"] !== "stopped" && shownPrompt === prompt,
-        status: String(r["status"]).slice(0, 16), truncated: prompt.length > 16000 || reply.length > 40000 };
+        ...(shown ? { failedPatch: shown.failedPatch } : {}),
+        retryable: !!problem && !interruptedClaude && r["status"] !== "stopped" && shownPrompt === prompt,
+        status: String(r["status"]).slice(0, 16), truncated: prompt.length > 16000 || reply.length > 40000 || shown?.truncated === true };
       size += bytes(turn) + 1;
       if (size > budget || turns.length === 40) { result.earlier = true; break; }
       turns.push(turn);
@@ -458,16 +482,15 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
     const patch = t.diffCache.diffText;
     const parsed = parseReviewDiff(patch.slice(0, 40000));
     const files: Array<{ file: number; path: string; meta: string[]; hunks: ReturnType<typeof parseReviewDiff>["files"][number]["hunks"] }> = [];
-    let truncated = parsed.linesTruncated || patch.length >= 40000 || parsed.files.length < t.diffCache.changedFiles.length;
+    let truncated = parsed.linesTruncated || patch.length >= 40000 || patch.endsWith(DIFF_CUT) || parsed.files.length < t.diffCache.changedFiles.length;
     let size = 0;
     // The cut can land inside a token, which its own pattern then misses: the last, partial line isn't shown.
     if (patch.length >= 40000) parsed.files.at(-1)?.hunks.at(-1)?.lines.pop();
     for (const f of parsed.files) {
-      const hidden = holdsPrivateKey(f.hunks.flatMap(h => [h.header, ...h.lines.map(line => line.text)]).join("\n"));
       const file = { file: files.length, path: phoneChatText(f.path, 300), meta: [], hunks: f.hunks.map(h => ({
-        header: hidden ? HIDDEN : phoneChatText(h.header, 300), lines: h.lines.map(line => {
+        header: phoneChatText(h.header, 300), lines: h.lines.map(line => {
           if (line.text.length > 2000) truncated = true;
-          return { ...line, text: hidden || keyBody(line.text) ? HIDDEN : phoneChatText(line.text, 2000) };
+          return { ...line, text: phoneChatText(line.text, 2000) };
         }),
       })) };
       size += bytes(file) + 1;

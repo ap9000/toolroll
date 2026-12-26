@@ -20,6 +20,9 @@ test("v230 preserves the old board row and admits a v229 writer", () => {
       .run(randomUUID(), randomUUID().replaceAll("-", ""), new Date().toISOString());
     const insert = "INSERT INTO agent_now(task_ref,run,attempt_key,state,state_at,transcript_at) VALUES (?, ?, 'key', 'busy', 'then', 'then')";
     db.exec("PRAGMA foreign_keys=OFF");
+    // The task and run the row belongs to: a later step rebuilds a table and checks that every reference holds.
+    db.exec("INSERT INTO task_ref (id, backend, external_id) VALUES (1, 'built-in', 't-now')");
+    db.exec("INSERT INTO run (id, task_ref, lease_id, runner, branch, worktree, started_at) VALUES (1, 1, 'lease', 'worker', 'so/t-now', '/w', 'then')");
     db.prepare(insert).run(1, 1);
     db.close();
     const store = openStore(file);

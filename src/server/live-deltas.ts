@@ -16,6 +16,7 @@
  *   access predicate (`seesRepo`, `localOwner`, `admitted`) inside `server/live.ts`
  *   right before delivery. Nothing unauthorized ever leaves the server.
  */
+import { overlapStamp } from "../file-overlap.js";
 import { CHAT_PAGE_MESSAGES, prepareReplyWindow, REPLY_CARDS, REPLY_TASK_FINGERPRINT } from "../lead-reply-status.js";
 import { createHash } from "node:crypto";
 import type { RunActivity } from "../activity-line.js";
@@ -141,6 +142,7 @@ export const WATERMARK_SQL = `SELECT
       n.said, n.said_note, n.said_at, n.blocked_on,
       n.plan_json, n.plan_at, n.step_text, n.step_at,
       n.intent_text, n.intent_item, n.intent_at,
+      ${overlapStamp("r.id")},
       n.diff_files, n.tool_kind, n.tool_at, n.question_note
     ) AS sig
     FROM run r

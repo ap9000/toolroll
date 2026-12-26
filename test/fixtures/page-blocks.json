@@ -41,7 +41,11 @@
     "blocks": []
   },
   {
-    "body": "[[live:pr-ci limit=5]]\n[[live:spend period=month limit=10]]\n[[live:memory limit=6]]\n[[live:roadmap board=global view=list]]\n[[roadmap:board=global view=board]]\n[[roadmap:board=global view=list limit=3]]\n[[roadmap:board=global]]\n[[roadmap:board=../foo view=list]]\n[[roadmap:board=https://example.org view=list]]\n[[roadmap:board=global view=grid]]",
+    "body": "[[live:pr-ci limit=5]]\n[[live:spend period=month limit=10]]\n[[live:memory limit=6]]",
+    "blocks": [{"line":0,"source":"pr-ci","limit":5},{"line":1,"source":"spend","limit":10,"period":"month"},{"line":2,"source":"memory","limit":6}]
+  },
+  {
+    "body": "[[live:pr-ci limit=21]]\n[[live:spend period=year limit=1]]\n[[live:memory limit=1 repo=x]]\n[[live:roadmap board=global view=list]]\n[[roadmap:board=global view=board]]\n[[roadmap:board=global view=list limit=3]]\n[[roadmap:board=global]]\n[[roadmap:board=../foo view=list]]\n[[roadmap:board=https://example.org view=list]]\n[[roadmap:board=global view=grid]]",
     "blocks": []
   },
   {

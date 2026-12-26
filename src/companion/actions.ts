@@ -25,7 +25,7 @@ import { scanForSecrets } from "../evidence.js";
 import { land, landingWords, readLanding, type LandingPlan } from "../local-landing.js";
 import { verifyApproverStanding, type VerifiedApprover } from "../principal.js";
 import { completeAndOpenPullRequest, mergeAsPerson, pullRequestOnGitHub, pullRequestViewOf } from "../pull-request-flow.js";
-import { approvalWindowCovers, approve } from "../scope.js";
+import { approvalOf, approvalWindowCovers, approve } from "../scope.js";
 import { approvalSummaryFor } from "../approval-summary.js";
 import { changeFastApprovals, fastApprovalView } from "../fast-approvals.js";
 import { approveReleaseCard, releaseApprovalCard, releaseTaskOf } from "../release-approval.js";
@@ -1010,6 +1010,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         let res: ReturnType<typeof approve>;
         try {
           res = store.transact(() => {
+            if (approvalOf(store.getScope(family.current.id)).approved) throw new CompanionActionError("refused", "This plan was already approved.");
             const approved = approve(store, family.current.id, accountName, at, planDigestSeen(store, family.current.id, sawDigest, at), "", {}, undefined, undefined, proof);
             if (approved.ok && note !== null) {
               const filed = store.fileSteerNote(family.current.id, verifiedAuthor(accountName), note, at);

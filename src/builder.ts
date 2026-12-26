@@ -145,7 +145,7 @@ import {
   SCREENSHOT_BYTE_CAP, boundStreamHeadTail } from "./evidence.js";
 import { deliverCodeMap } from "./code-map-admission.js";
 import { attemptKeyOf, closeRunQuestions, noteOpenTool, recordAgentTurn } from "./agent-board.js";
-import { builderLog, openStatusFile, pulseAgentBoard, removeStatusFile, statusBrief, type AgentPulseState } from "./agent-pulse.js";
+import { builderLog, openStatusFile, pulseAgentBoard, startBranchWatch, removeStatusFile, statusBrief, type AgentPulseState } from "./agent-pulse.js";
 import { withAgentTurns } from "./agent-turns.js";
 import { PROOF_LIMITS, parseProof, serializeProof, adjudicate, sameDiffStatFacts, type DiffStatFacts, type ScreenshotOutcome, type VerifyCommandFacts } from "./proof.js";
 import { parseHandoffArtifact, readHandoffResult, type HandoffArtifact, type HandoffResult } from "./contracts/handoff.js";
@@ -1996,6 +1996,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   let invoked: InvokeResult;
   let spawned = false;
   agentPulse = board;
+  if (board) startBranchWatch(store, board, taskId, leased.repo, briefCheck.taskBase, baseRevision, clock());
   try {
     agentLive = true;
     const invokeBuild = (briefArg: string, resumeArg: string | null) => invokeAgent(

@@ -159,6 +159,10 @@ export async function startFixture({ kind, root, liveDb = [] }) {
   const updates = { latest: async () => ({ version: "0.0.0-fixture" }), current: "0.0.0-fixture" };
   const server = createDecisionServer({
     store, terminalHost: null, updates, evidenceRoot: paths.evidence, projectRoots: [projects], configDir: paths.config,
+    ...(kind === "models" ? { connectionHome: dir, connectionProbe: async file => ({
+      code: 0, stdout: file === "codex" ? "Logged in using ChatGPT" : JSON.stringify({ loggedIn: true, authMethod: "claude.ai" }),
+      stderr: "", timedOut: false, notFound: false,
+    }) } : {}),
     telegramTokenFile: paths.telegram, registryPath: paths.registry,
     ...(kind === "fresh"
       ? { repos: [], setupCode: SETUP_CODE, currentRepos: () => store.listProjects().map(one => one.path), admittedRepos: () => store.listProjects().map(one => one.path) }

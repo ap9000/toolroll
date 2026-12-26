@@ -13,24 +13,9 @@ import { CANVAS_INPUTS, CANVAS_OUTPUTS } from "./canvas.js";
 import { z } from "zod";
 import { envelopeSchema } from "./cli.js";
 import { catchUpOutput, CODE_MAP_VIEWS, codeMapOutput, decisionOutput, decisionsOutput, int, list, LISTED_TASK_STATES, queueColumnsOutput, recapOutput, repositoryContextOutput, rows, scopeText, str, taskRef as ref, text, touches } from "./lead-tools.js";
+import { ASSIGNMENT_INPUTS, limit, projectPath } from "./task-fields.js";
 
-const projectPath = text("projectPath").min(1);
 const gatewayRepo = text("gatewayRepo").min(1);
-const consumer = z.string().min(1).max(64).regex(/^[a-z0-9][a-z0-9-]{0,63}$/, { error: "must be a stable consumer name: lowercase letters, digits and hyphens" });
-const limit = (most: number) => z.int().min(1).max(most);
-
-/** The assignment tools, by the operation `toolroll assignment` names them. */
-export const ASSIGNMENT_INPUTS = {
-  show: z.strictObject({ ref }),
-  updates: z.strictObject({ after: z.int().min(0).optional(), limit: limit(100).optional() }),
-  claim: z.strictObject({ ref }),
-  check: z.strictObject({ ref, digest: z.string().min(64).max(64).regex(/^[a-f0-9]{64}$/, { error: "must be the exact 64-character receipt digest from assignment show" }) }),
-  brief: z.strictObject({ repo: projectPath.optional(), limit: limit(25).optional() }),
-  inbox: z.strictObject({ consumer, limit: limit(100).optional() }),
-  ack: z.strictObject({ consumer, batchId: z.string().min(32).max(32).regex(/^[a-f0-9]{32}$/, { error: "must be the exact batchId from assignment inbox" }) }),
-} as const;
-export type AssignmentOperation = keyof typeof ASSIGNMENT_INPUTS;
-export type AssignmentInput<O extends AssignmentOperation> = z.infer<(typeof ASSIGNMENT_INPUTS)[O]>;
 
 export const GATEWAY_TOOL_INPUTS = {
   get_project_context: z.strictObject({ repo: projectPath, query: text("contextQuery").min(1), mode: z.enum(["search", "impact"]).optional() }),
@@ -76,6 +61,18 @@ export const GATEWAY_TOOL_INPUTS = {
     fields: z.object({}).catchall(z.union([z.string(), z.number(), z.boolean(), z.null()])).optional(),
     dedupe_key: z.string().max(120).optional(), idempotency_key: text("idempotencyKey").min(8),
   }),
+  search_memory: z.strictObject({
+    query: text("contextQuery").min(1),
+    repo: text("gatewayRepo").optional(),
+    category: z.enum(["all", "decision", "lesson", "instruction", "reference"]).optional(),
+    limit: limit(50).optional(),
+  }),
+  list_memory_decisions: z.strictObject({
+    repo: text("gatewayRepo").optional(),
+    status: z.enum(["active", "superseded", "retired", "all"]).optional(),
+    include_history: z.boolean().optional(),
+    limit: limit(100).optional(),
+  }),
 } as const;
 
 export type GatewayToolName = keyof typeof GATEWAY_TOOL_INPUTS;
@@ -120,6 +117,15 @@ export const GATEWAY_TOOL_OUTPUTS = {
   list_roadmap: z.looseObject({ boardId: str, columns: list, totalCount: int, notice: str }),
   get_roadmap_item: z.looseObject({ item: z.looseObject({ id: str, title: str, columnId: str }), notice: str }),
   file_roadmap_item: z.looseObject({ itemId: str, itemVersion: int, columnId: str, replayed: z.boolean(), provenance: str }),
+  search_memory: z.looseObject({
+    hits: rows({ kind: str, ref: str, repo: str, title: str, snippet: str }),
+    notice: str,
+  }),
+  list_memory_decisions: z.looseObject({
+    decisions: rows({ id: int, repo: str, claim: str, why: str, status: str, decidedBy: str, decidedAt: str }),
+    superseded: list,
+    notice: str,
+  }),
 } as const satisfies Record<GatewayToolName, z.ZodType>;
 
 // ------------------------------------------------------------- a person's tools

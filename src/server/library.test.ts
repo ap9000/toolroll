@@ -160,7 +160,7 @@ test("Canvas resolves a saved Canvas first, then a visible Page or Deck even bef
       expect(opened.status, path).toBe(200);
       const read = await get("/api/pages/" + slug + "?project=" + project, viewer);
       expect(read.status).toBe(200);
-      expect(JSON.parse(opened.body).view.detail).toEqual({ type: "page", option: "B", ...JSON.parse(read.body) });
+      expect(JSON.parse(opened.body).view.detail).toEqual({ type: "page", ...(slug === "slides" ? {} : { option: "B" }), ...JSON.parse(read.body) });
     }
     // Changed since it was indexed: the file itself answers, only to who may see its project.
     const hidden = JSON.parse((await get("/engine/library/items?kind=page&q=design-review")).body).items

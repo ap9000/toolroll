@@ -1,3 +1,4 @@
+import { overlapStamp } from "./file-overlap.js";
 import { safeProgress } from "./live-records.js";
 /**
  * The Agents board's projection (one place to check on running agents): each
@@ -213,6 +214,7 @@ export function agentRowOf(store: Store, facts: AgentFacts, now: Date, root?: st
   } else line = activityLine(activity!, now.getTime()).text;
   return {
     runId: facts.runId, taskId: facts.taskId, title: facts.title, project: facts.repo === null ? null : projectName(facts.repo), href: `/agents?run=${facts.runId}`,
+    ...(activity?.now?.fileOverlap ? { fileOverlap: activity.now.fileOverlap } : {}),
     group, label, line, quiet, startedAt: facts.startedAt, endedAt: facts.finishedAt,
     diff: diffWords(facts, facts.outcome === null ? null : sealedDiffOf(store, root, facts.runId)), agent: providerName(facts.provider),
   };
@@ -232,6 +234,7 @@ export function agentRunFingerprint(store: Store, run: number): string | null {
   const row = store.handle.prepare(`SELECT r.outcome, r.finished_at, r.phase, n.state, n.state_at, n.transcript_bytes, n.live_offset, n.plan_at, n.stuck_at, n.said_at, n.diff_files, n.tool_at, n.question_note,
       (SELECT count(*) || ':' || coalesce(max(id), 0) || ':' || coalesce(sum(closed_at IS NULL), 0) FROM agent_question WHERE run = r.id) AS asks,
       (SELECT count(*) || ':' || coalesce(max(id), 0) || ':' || coalesce(sum(outcome IS NULL), 0) FROM run p WHERE p.parent_run = r.id AND p.role = 'repair') AS repairs,
+      ${overlapStamp("r.id")} AS overlap,
       (SELECT at FROM run_activity WHERE run = r.id) AS activity,
       (SELECT count(*) || ':' || coalesce(max(id), 0) FROM task_steer WHERE task_ref = r.task_ref) AS steer
     FROM run r LEFT JOIN agent_now n ON n.run = r.id AND n.attempt_key = r.attempt_key WHERE r.id = ?`).get(run);

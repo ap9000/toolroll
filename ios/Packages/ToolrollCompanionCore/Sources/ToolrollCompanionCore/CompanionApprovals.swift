@@ -497,7 +497,7 @@ public enum PlanSteps {
         let rest = start < chain.count ? Array(chain[start...]) : []
         return rest.enumerated().map { index, card in
             var parts: [String] = []
-            if let agent = card.agent { parts.append(ModelName.display(provider: agent.provider, model: agent.model)) }
+            if let agent = card.agent { parts.append(agent.modelChange ?? ModelName.display(provider: agent.provider, model: agent.model)) }
             if !card.sentence.isEmpty { parts.append(card.sentence) }
             let title = card.key == .ready || card.key == .review ? "Back to you for review" : card.label
             return PlanStep(

@@ -1,3 +1,4 @@
+import type { DashboardRead, dashboardRows } from "./page-dashboard.js";
 import { createRequire } from 'node:module';
 import { Worker } from 'node:worker_threads';
 import { availableParallelism } from 'node:os';
@@ -20,6 +21,7 @@ import type { LeadObservation, LeadObservationJob } from './lead-follow.js';
  * running the same builder in-process.
  */
 export type ReadJob =
+  | ({ kind: 'page-dashboard' } & DashboardRead)
   | { kind: 'page-task-status'; now: string; ids: string[]; repo: string; viewer: string | null; root: string }
   | { kind: 'work-index-page'; now: string; access: WorkSummaryAccess; options: WorkIndexOptions }
   | { kind: 'work-counts'; now: string; access: WorkSummaryAccess }
@@ -154,6 +156,10 @@ export class ReadExecutor {
       if (error instanceof Error && error.name === 'WorkIndexCursorError') throw new WorkIndexCursorError();
       throw error;
     }
+  }
+
+  async pageDashboard(input: DashboardRead, signal?: AbortSignal) {
+    return await this.#run({ kind: 'page-dashboard', ...input }, 'interactive', signal) as ReturnType<typeof dashboardRows>;
   }
 
   /** Share only in flight. Receipts can disappear without a change to data_version. */

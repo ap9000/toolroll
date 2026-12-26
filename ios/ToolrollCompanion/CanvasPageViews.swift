@@ -89,7 +89,7 @@ private struct PageOptions: View {
 }
 
 private let pageChanged = "This page changed. Check it and apply again."
-private let pageApplied = "Applied. Send the message when you’re ready."
+private let pageApplied = "Send the message when you’re ready."
 
 private struct CanvasPageCard: View {
     let app: CompanionAppState
@@ -208,7 +208,7 @@ private struct CanvasPageCard: View {
         .accessibilityFocused($openFocused)
         if let option {
             if chosen == option.key {
-                Label("Applied \(option.key)", systemImage: "checkmark").font(.callout)
+                Label("Chose \(option.key)", systemImage: "checkmark").font(.callout)
             } else if canEdit {
                 Button { apply() } label: {
                     Text(applyLabel).font(.callout).frame(minHeight: 44).contentShape(Rectangle())
@@ -228,7 +228,7 @@ private struct CanvasPageCard: View {
                     VStack(spacing: 8) {
                         if app.isOffline { Text("Offline").font(.footnote) }
                         if let option, chosen == option.key {
-                            Label("Applied \(option.key)", systemImage: "checkmark")
+                            Label("Chose \(option.key)", systemImage: "checkmark")
                         } else {
                             Button { apply() } label: {
                                 Text(applyLabel).frame(maxWidth: .infinity, minHeight: 44)
@@ -426,6 +426,10 @@ private struct PageDocument<Footer: View>: View {
                             PageChanges(detail: detail, option: option)
                         } else {
                             Text(verbatim: pageTitle).font(DesignTokens.typeTitle2)
+                            if detail.page.frontmatter.genre == "deck" {
+                                CanvasPresenter(page: detail.page) { PagePreview(markdown: $0) }
+                                    .id(detail.page.digest)
+                            }
                             document(detail, session: app.canvasSession)
                                 .environment(\.openURL, OpenURLAction { url in
                                     if let index = PageCitations.index(url) {
@@ -438,6 +442,7 @@ private struct PageDocument<Footer: View>: View {
                                     }
                                     return ["http", "https"].contains(url.scheme?.lowercased() ?? "") ? .systemAction : .discarded
                                 })
+                            screens(detail, session: app.canvasSession, scope: app.chatScope)
                         }
                     }
                     .frame(maxWidth: 680, alignment: .leading)
@@ -493,6 +498,13 @@ private struct PageDocument<Footer: View>: View {
                                 Text("Only people who can sign in")
                             }
                         }
+                        let copy = CanvasPageExport(detail.page)
+                        ShareLink(item: PageHTML(copy: copy), preview: SharePreview(pageTitle)) {
+                            Label("Save HTML", systemImage: "doc")
+                        }
+                        ShareLink(item: PagePDF(copy: copy), preview: SharePreview(pageTitle)) {
+                            Label("Save PDF", systemImage: "doc.richtext")
+                        }
                         let export = PageImage(title: pageTitle, markdown: shown(detail.page.body))
                         ShareLink(item: export, preview: SharePreview(pageTitle, image: Image(systemName: "doc"))) {
                             Label("Save image", systemImage: "square.and.arrow.up")
@@ -516,11 +528,20 @@ private struct PageDocument<Footer: View>: View {
         .navigationDestination(isPresented: $history) {
             if let current = detail {
                 let session = app.canvasSession
+                let writable = editable && current.canEdit == true && current.draftScope != nil && app.canRunActions &&
+                    app.canvasCacheScope != nil && !app.usesDemoData && activity == .reading
                 CanvasPageHistoryView(detail: current, read: { reference in
                     try await guardedRead(current, session: session, visible: { history }) {
                         try await $0.pageHistory(current, reference: reference)
                     }
-                }, changes: { PageChanges(detail: $0, option: nil) })
+                }, restore: writable ? { version, ref in
+                    guard history, session == app.canvasSession, detail == current, editable, app.canRunActions,
+                          activity == .reading, let scope = app.canvasCacheScope else { throw CancellationError() }
+                    try CompanionChatBookStore.standard().pageDrafts(scope: scope).stageVersion(version, ref: ref, for: current)
+                    history = false
+                    changes = false
+                    activity = .writing
+                } : nil, changes: { PageChanges(detail: $0, option: nil) })
                 .id(current.project.id + current.page.slug + current.page.digest)
             }
         }
@@ -553,6 +574,40 @@ private struct PageDocument<Footer: View>: View {
             }
         }
         .task(id: "\(reload)-\(retry)-\(changes)") { await load() }
+    }
+
+    private func screens(_ current: CanvasPageDetail, session: String, scope: String?) -> some View {
+        PageScreens(detail: current) { task in
+            guard session == app.canvasSession else { throw CancellationError() }
+            if let task {
+                guard app.supportsResultEvidence else { throw CanvasImageError.malformed }
+                let result = try await app.resultEvidence(task: task, run: nil, scope: scope)
+                guard let run = result.run else { return [] }
+                return result.screenshots.map { shot in
+                    PagePicture(shot.title) { _ in
+                        try await app.resultImage(task: task, run: run, artifact: shot.artifact, scope: scope)
+                    }
+                }
+            }
+            guard let project = current.canvasProject else { return [] }
+            let listing = try await app.canvasFetch { try await $0.listing(project: project) }
+            let gate = CanvasImageGate()
+            return listing.sections.flatMap(\.screens).flatMap { screen in
+                screen.variants.map { entry in
+                    PagePicture(screen.title + " · " + entry.variant.label) { full in
+                        await gate.enter()
+                        defer { Task { await gate.leave() } }
+                        try Task.checkCancellation()
+                        guard session == app.canvasSession else { throw CancellationError() }
+                        let image = try await app.canvasFetch { source in
+                            if full { return try await source.image(project: project, screen: screen.id, variant: entry.variant, key: entry.key) }
+                            return try await source.thumbnail(project: project, screen: screen.id, variant: entry.variant, key: entry.key)
+                        }
+                        return image.data
+                    }
+                }
+            }
+        }.id(current.page.digest).id(session)
     }
 
     @ViewBuilder private func document(_ current: CanvasPageDetail, session: String) -> some View {
@@ -725,6 +780,7 @@ private struct PageStart: Identifiable {
         Self(id: "note", title: "Note", hint: "Capture an idea and a next step.", outline: "## Idea\n\n\n## Next steps\n\n- [ ] Follow up"),
         Self(id: "spec", title: "Spec", hint: "Define what to build and how to check it.", outline: "## Goal\n\n\n## Requirements\n\n- \n\n## Acceptance checks\n\n- [ ] Verify the main flow"),
         Self(id: "roadmap", title: "Roadmap", hint: "Plan what comes next.", outline: "## Now\n\n- \n\n## Next\n\n- \n\n## Later\n\n- "),
+        Self(id: "design", title: "Design", hint: "Review a layout with saved screens.", outline: "## Goal\n\n## Layout\n"),
         Self(id: "user-journey", title: "User journey", hint: "Walk through a task from start to finish.", outline: "## Who and why\n\n\n## Steps\n\n1. \n2. \n\n## Done when\n\n"),
         Self(id: "ab-decision", title: "A/B decision", hint: "Compare two options and pick one.", outline: "## Option A\n\nBenefits and tradeoffs\n\n## Option B\n\nBenefits and tradeoffs\n\n## Why\n\n"),
         Self(id: "deck", title: "Deck", hint: "Turn an argument into slides.", outline: "## The problem\n\n\n---\n\n## The proposal\n\n\n---\n\n## Next steps\n\n")
@@ -1050,6 +1106,7 @@ private struct PageChanges: View {
 private struct PagePreview: View {
     let markdown: String
     var citations: PageCitations?
+    var renderingImage = false
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -1060,23 +1117,17 @@ private struct PagePreview: View {
                 ForEach(Array(ChatMarkdown.blocks(markdown, page: true).enumerated()), id: \.offset) { _, block in
                     switch block {
                     case .prose(let text):
-                        if let citations, !citations.labels.isEmpty {
-                            ForEach(Array(text.components(separatedBy: "\n\n").enumerated()), id: \.offset) { _, paragraph in
-                                let value = citations.links(in: Self.prose(paragraph))
-                                if let url = value.link, PageCitations.index(url) != nil {
-                                    Button { openURL(url) } label: {
-                                        Text(verbatim: String(value.characters))
-                                            .multilineTextAlignment(.leading)
-                                            .frame(minWidth: 44, minHeight: 44, alignment: .leading)
-                                            .contentShape(Rectangle())
-                                    }.buttonStyle(.plain).foregroundStyle(.tint)
-                                } else if value.runs.contains(where: { $0.link.flatMap(PageCitations.index) != nil }) {
-                                    CitedParagraph(value: value)
-                                } else {
-                                    Text(value).font(.body).lineSpacing(4)
-                                }
+                        let parts = renderingImage ? [CanvasPageTable.Part.prose(text)] : CanvasPageTable.parts(text)
+                        ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
+                            switch part {
+                            case .table(let table):
+                                CanvasPageTableView(table) { raw in
+                                    let value = Self.prose(raw)
+                                    return citations?.links(in: value) ?? value
+                                }.id(table)
+                            case .prose(let paragraph): proseBlock(paragraph)
                             }
-                        } else { Text(Self.prose(text)).font(.body).lineSpacing(4) }
+                        }
                     case .code(_, let text):
                         Text(verbatim: text).font(.callout.monospaced()).padding(12)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1087,6 +1138,26 @@ private struct PagePreview: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .textSelection(.enabled)
         }
+    }
+
+    @ViewBuilder private func proseBlock(_ text: String) -> some View {
+        if let citations, !citations.labels.isEmpty {
+            ForEach(Array(text.components(separatedBy: "\n\n").enumerated()), id: \.offset) { _, paragraph in
+                let value = citations.links(in: Self.prose(paragraph))
+                if let url = value.link, PageCitations.index(url) != nil {
+                    Button { openURL(url) } label: {
+                        Text(verbatim: String(value.characters))
+                            .multilineTextAlignment(.leading)
+                            .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain).foregroundStyle(.tint)
+                } else if value.runs.contains(where: { $0.link.flatMap(PageCitations.index) != nil }) {
+                    CitedParagraph(value: value)
+                } else {
+                    Text(value).font(.body).lineSpacing(4)
+                }
+            }
+        } else { Text(Self.prose(text)).font(.body).lineSpacing(4) }
     }
 
     private static let pageLink = try! NSRegularExpression(
@@ -1232,6 +1303,22 @@ private final class CitedTextView: UITextView {
     }
 }
 
+private struct PageHTML: Transferable {
+    let copy: CanvasPageExport
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .html) { item in item.copy.html() }
+            .suggestedFileName("Canvas.html")
+    }
+}
+
+private struct PagePDF: Transferable {
+    let copy: CanvasPageExport
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .pdf) { item in try item.copy.pdf() }
+            .suggestedFileName("Canvas.pdf")
+    }
+}
+
 private struct PageImage: Transferable {
     let title: String
     let markdown: String
@@ -1246,7 +1333,7 @@ private struct PageImage: Transferable {
         let (content, cut) = CanvasPageParts.forImage(markdown.hasPrefix(heading + "\n") ? String(markdown.dropFirst(heading.count + 1)) : markdown)
         let preview = VStack(alignment: .leading, spacing: 16) {
             Text(verbatim: title).font(.title.bold())
-            if !content.isEmpty { PagePreview(markdown: content) }
+            if !content.isEmpty { PagePreview(markdown: content, renderingImage: true) }
         }
         .padding(24)
         .frame(width: 720)

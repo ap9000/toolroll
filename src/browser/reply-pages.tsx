@@ -8,10 +8,10 @@ import { draftsEnded, pageRequest } from "./canvas/page-drafts.js";
 import type { ThreadItem } from "./thread-view.js";
 
 type Card = ReturnType<typeof replyPages>[number];
-type Batch = Pick<Awaited<ReturnType<typeof loadCanvas>>, "Cards" | "canLeavePage"> &
+type Batch = Pick<Awaited<ReturnType<typeof loadCanvas>>, "Cards" | "canLeavePage" | "UndoPage"> &
   { requested: Set<number>; cards: Card[]; canEdit: boolean };
 type Selection = { id: number; trigger: HTMLElement; resume?: boolean };
-const Pages = createContext<{ batch?: Batch | undefined; failed: boolean; refresh: () => void; open: (selection: Selection) => void } | null>(null);
+const Pages = createContext<{ batch?: Batch | undefined; writable: boolean; failed: boolean; refresh: () => void; open: (selection: Selection) => void } | null>(null);
 
 /** Only opaque slots are part of the thread. Hydrate a window together, after paint. */
 export function ReplyPageBatch({ items, offline, edit, children }: {
@@ -48,11 +48,11 @@ export function ReplyPageBatch({ items, offline, edit, children }: {
         }
         const result: { cards: Card[]; canEdit: boolean } = await response.json();
         if (!alive) return;
-        const { Cards, canLeavePage } = await loadCanvas();
+        const { Cards, canLeavePage, UndoPage } = await loadCanvas();
         if (!alive) return;
         const previous = seen.size > 0;
         for (const id of ids) seen.add(id);
-        set(old => ({ requested: new Set(seen), cards: [...(previous ? old?.cards ?? [] : []), ...result.cards], canEdit: result.canEdit, Cards, canLeavePage }));
+        set(old => ({ requested: new Set(seen), cards: [...(previous ? old?.cards ?? [] : []), ...result.cards], canEdit: result.canEdit, Cards, canLeavePage, UndoPage }));
         fail(false);
       } catch { if (alive) fail(true); return; }
       finally { request = undefined; }
@@ -127,7 +127,7 @@ export function ReplyPageBatch({ items, offline, edit, children }: {
     return <Cards key={page.id} list={list} place={{ kind: "chat", id: String(page.id), competing: false, edit,
       onOpen() {}, refresh: () => { select(undefined); refresh(); }, reply: selected.trigger, resume: !!selected.resume }} />;
   };
-  return <Pages.Provider value={{ batch, failed, refresh, open }}>{children}{reader()}</Pages.Provider>;
+  return <Pages.Provider value={{ batch, writable: writable && !selected, failed, refresh, open }}>{children}{reader()}</Pages.Provider>;
 }
 
 export function ReplyPages({ refs }: { refs: LeadPageRef[] }) {
@@ -143,7 +143,8 @@ export function ReplyPages({ refs }: { refs: LeadPageRef[] }) {
     {refs.slice(0, all ? refs.length : 3).map(ref => {
       const page = batch?.cards.find(card => card.id === ref.id);
       const minHeight = !(page?.latest ?? ref.latest) ? 44 : ref.options ? 96 : 72;
-      return <div key={ref.id} data-page-slot={ref.id} style={{ marginBlock: 8 }}>
+      const action = batch && page?.title && (page.undone || (page.undo && batch.canEdit));
+      return <div className={action ? "lc-page-actions" : undefined} key={ref.id} data-page-slot={ref.id} style={{ marginBlock: 8 }}>
         {!batch || !page || !page.title ? <div style={{ minHeight }} className="lc-page-slot">
         {page?.deleted ? "This page was deleted." : data.failed || page ? <button onClick={data.refresh}>Retry page</button>
           : batch?.requested.has(ref.id) ? "Page unavailable" : null}
@@ -157,6 +158,7 @@ export function ReplyPages({ refs }: { refs: LeadPageRef[] }) {
             {o.key} {o.title}{page.chosenOption === o.key && " ✓"}</span>)}</span>}
         </>}
       </ReplyLabel>}
+      {action && batch && page?.title && <batch.UndoPage key={page.undo ?? "done"} card={page} disabled={!data.writable} refresh={data.refresh} />}
       </div>;
     })}
     {!all && refs.length > 3 && <button className="lc-page-more" onClick={() => { show(true); if (!batch?.requested.has(refs[3]!.id)) data.refresh(); }}>{refs.length - 3} more</button>}

@@ -251,6 +251,7 @@ export const WORK_WORD_TONES = ["", "needs", "ask", "live", "done", "failed"] as
  * row it is sent, whatever its group, tone or token (the token is open: dozens of status words each have their own),
  * by these closed enums and the rank. */
 const workRowSchema = z.object({
+  fileOverlap: z.string().optional(),
   id: z.string(), title: z.string(), href: z.string(), project: z.string().nullable(), age: z.string(),
   status: z.object({ label: z.string(), tone: z.enum(WORK_STATUS_TONES), token: z.string() }),
   word: z.object({ word: z.string(), tone: z.enum(WORK_WORD_TONES) }),
@@ -318,7 +319,7 @@ export const stepCardSchema = z.object({
    * Approval step, and a client leaves those cards out. */
   inChain: z.boolean(),
   /** The agent behind the step's latest run, when one ran. */
-  agent: z.object({ provider: z.string(), model: z.string().nullable() }).nullable(),
+  agent: z.object({ provider: z.string(), model: z.string().nullable(), modelChange: z.string().optional() }).nullable(),
   startedAt: iso.nullable(),
   /** When the step's newest run started (startedAt is its first run's): what "this build has run for" counts from. */
   latestStartedAt: iso.nullable(),
@@ -356,6 +357,7 @@ export const stepCardSchema = z.object({
 /** `GET /t/<task>/steps`: the task page's stepper rows (workspace-ui.ts stepRowsOf over the same road) with who ran
  * each step, when, and what it cost; `cards` is null when the task has no road (cancelled, or no status yet). */
 export const stepCardsSchema = z.object({
+  fileOverlap: z.string().optional(),
   version,
   task: z.object({ id: z.string(), root: z.string(), title: z.string(), state: z.string(), project: z.string().nullable() }),
   chain: z.enum(["plan-first", "just-code"]),
@@ -608,6 +610,7 @@ export const agentsReadSchema = z.object({
 export const modelsReadSchema = z.object({
   version,
   canChange: z.boolean(),
+  reviewSuggestion: z.object({ provider: z.string(), model: z.string(), words: z.string(), action: z.string() }).optional(),
   digest: z.string(),
   problem: z.string().nullable(),
   roles: z.array(z.object({
@@ -880,6 +883,7 @@ export const directChatTurnSchema = z.object({
   status: z.enum(["running", "completed", "stopped", "failed", "interrupted"]),
   assistantText: z.string(),
   errorText: z.string().nullable(),
+  failedPatch: z.string().optional(),
   createdAt: iso,
   finishedAt: iso.nullable(),
   usage: directChatUsageSchema.nullable(),
@@ -925,6 +929,20 @@ export const directChatsListSchema = z.object({
   models: z.array(directChatModelOptionSchema),
   threads: z.array(directChatSummarySchema),
 });
+export const providerCommandCapabilitySchema = z.object({
+  name: z.string(),
+  description: z.string(),
+  argsHint: z.string().nullable().optional(),
+  opensInTerminal: z.boolean().optional(),
+});
+export const providerCapabilitiesSchema = z.object({
+  provider: z.string(),
+  source: z.enum(["live", "cached", "default"]),
+  commands: z.array(providerCommandCapabilitySchema).optional(),
+  models: z.array(z.object({ id: z.string(), label: z.string(), efforts: z.array(z.string()).optional(), defaultEffort: z.string().nullable().optional() })).optional(),
+  skills: z.array(providerCommandCapabilitySchema).optional(),
+  discoveredAt: z.string().nullable().optional(),
+});
 export const directChatSlashCommandSchema = z.object({
   name: z.string(),
   usage: z.string(),
@@ -966,6 +984,7 @@ export const directChatDetailSchema = z.object({
   sessionView: sessionViewSchema.optional(),
   queuedFollowUp: directChatQueuedFollowUpSchema.nullable().optional(),
   slashCommands: z.array(directChatSlashCommandSchema).optional(),
+  providerCapabilities: providerCapabilitiesSchema.optional(),
   guardrails: directChatGuardrailsSchema.nullish(),
 });
 export const directChatShipPreviewSchema = z.object({
@@ -1015,6 +1034,7 @@ export const directChatStartedSchema = z.discriminatedUnion("ok", [
       message: z.string(),
       opensInTerminal: z.boolean().optional(),
       terminalUrl: z.string().optional(),
+      reviewPath: z.string().optional(),
     }).optional(),
   }),
   z.object({ ok: z.literal(false), error: z.string(), code: z.string().optional() }),
@@ -1091,6 +1111,9 @@ export const taskResultSchema = z.object({
   report: taskResultReportSchema.nullable(),
   handoff: taskResultHandoffSchema.nullable(),
   screenshots: z.array(taskResultScreenshotSchema),
+  revision: z.string().nullable().optional(),
+  proof: z.array(z.object({ label: z.string(), result: z.string(), artifact: z.number().int().nullable() })).optional(),
+  unavailableScreens: z.number().int().optional(),
 });
 
 // ---- Local-owner link redemption ------------------------------------------------------------------------------------

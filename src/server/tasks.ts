@@ -138,6 +138,7 @@ import { taskLinkOf } from "../task-link.js";
 import { QUEUE_FRONT,type PeekAdmission,type TaskComposerPrefill } from "../task-projection.js";
 import { runEfficiencyOf } from "../run-efficiency.js";
 import { timingFor } from "../latency-timeline.js";
+import { displayRuns, type DisplayRun } from "../run-model.js";
 import { ACCEPT_ANYWAY_NEEDS_REASON,diffFileAnchor,editorFileHref,evidenceWords,parseReviewDiff,phaseWords,proofBundleView,rankReviewQueue,reasonWords,RESULT_REFUSALS,REVIEW_QUEUE_CAP,reviewCockpitDetailData,reviewCockpitViewData,reviewPriorityOf,runAgentWords,runNoun,withRefusal,type CompletedWorkRow,type RankedReviewRow,type ReviewCockpitView,type ReviewDiffFile } from "../result-projection.js";
 import { wasInterrupted } from "../run-ending.js";
 import { approvalSummaryFor } from "../approval-summary.js";
@@ -566,7 +567,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     return html`${one.oldPath !== null && one.oldPath !== "/dev/null" && one.oldPath !== one.path ? html`<p class="diff-rename meta">from ${one.oldPath}</p>` : ""}${hunks}`;
   }
 
-  function runFactsFragment(run: Run, live: boolean, route: RouteStamp | null = null): Html {
+  function runFactsFragment(run: DisplayRun, live: boolean, route: RouteStamp | null = null): Html {
     if (run.outcome !== null) {
       return html`<p class="k-note" data-region-stop>It finished. <a class="k-link" href="/r/${run.id}">Reload for the final record</a></p>`;
     }
@@ -578,7 +579,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       ["Outcome", html`<span class="k-chip k-chip-info">running</span>`],
       ["Step", run.phase !== null ? phaseWords(run.phase) : null],
       ["Reason", run.reason === null ? null : isInternalErrorReason(run.reason) ? "stopped with an internal error (below)" : reasonWords(run.reason)],
-      ["Agent", runAgentWords(route) ?? `${run.provider}${run.model === null ? "" : ` · ${run.model}`}`],
+      ["Agent", runAgentWords(route, run) ?? `${run.provider}${run.model === null ? "" : ` · ${run.model}`}`],
       ["Quality", qualityModeTitle(run.qualityMode ?? "default")],
       ["Computer", run.runner === null ? null : mono(run.runner)],
       ["Branch", run.branch === null ? null : mono(run.branch)],
@@ -635,7 +636,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       // The facts region alone — same auth and ceiling as the page; a
       // finished or no-longer-live run says so rather than growing forms
       // (finding 5; round-4 finding 15).
-      return respond(response, 200, "text/html; charset=utf-8", runFactsFragment(found, running, store.runRoute(found.id)));
+      return respond(response, 200, "text/html; charset=utf-8", runFactsFragment(displayRuns(store, [found])[0]!, running, store.runRoute(found.id)));
     }
     if (url.searchParams.get("fragment") === "peek") {
       // The live peek: cookie sessions only (v2 §3), never stored, never
@@ -751,23 +752,23 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     const publication = store.publicationForRun(found.id);
     const ciRepair = publication !== null && publication.prNumber !== null && store.hasOpenCiEpisode(publication.githubRepo, publication.prNumber)
       ? { pr: publication.prNumber } : null;
-    const result = !running && (found.outcome === "built" || found.outcome === "no-change")
-      ? { detail: resultDetailOf(found, who, now), tab: parseResultTab(url.searchParams.get("tab")), user: who.name, requestToken: randomBytes(16).toString("hex") }
-      : null;
+    const hasResult = !running && (found.outcome === "built" || found.outcome === "no-change");
     const csrf = who.via === "cookie" ? who.session.csrf : "";
     const noted = url.searchParams.get("noted") !== null;
     const taskRow = store.getTask(taskId);
     const refRow = store.lookupRef(taskId);
-    const selectedResult = result === null || taskRow === null || refRow === null ? null : (() => {
+    const selectedResult = !hasResult || taskRow === null || refRow === null ? null : (() => {
       const cRow = resultRowOf(taskRow, refRow.repo, familyOf(taskId)?.problem ?? null, found);
       const rView = reviewCockpitViewOf({ ...cRow, ciFailing: ciRepair !== null, priority: reviewPriorityOf({ ...cRow, ciFailing: ciRepair !== null }) }, who, now);
-      return reviewCockpitDetailData(rView, csrf, noted, who.via === "cookie" && who.role === "approver", result.tab, result.user, { kind: "run" });
+      return reviewCockpitDetailData(rView, csrf, noted, who.via === "cookie" && who.role === "approver", parseResultTab(url.searchParams.get("tab")), who.name, { kind: "run" });
     })();
     const view = runViewData({
-      run: found,
+      run: displayRuns(store, [found])[0]!,
       taskId,
       artifacts,
-      terminal: terminalDiffView(artifacts, evidenceRoot),
+      // The selected result owns Changes. The plain record's fallback would duplicate the entire patch.
+      terminal: selectedResult === null ? terminalDiffView(artifacts, evidenceRoot) : null,
+      showPatch: url.searchParams.get("tab") === "changes",
       notes: store.notesForRun(found.id),
       csrf,
       comments: store.liveDiffComments(found.id).filter(isRevisionFeedback),
@@ -1273,11 +1274,13 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       const status = answered.reason === "bad-option" || answered.reason === "bad-note" ? 400 : 409;
       const closed = answered.reason === "closed" ? store.getDecision(id)?.supersededReason ?? null : null;
       const why = closed !== null ? closedQuestionWords(closed) : answered.reason === "already-answered" ? "already answered — somebody got there first" : answered.reason;
+      if (answersInPlace(ctx.request)) return answerActInPlace(response, "refused", status === 409 ? why : "Check your choice and note.", status);
       if (inPlace && answered.reason !== "closed" && answered.reason !== "already-answered") {
         return decisionScreen(ctx, id, pageBack, answered.reason === "bad-option" ? "Choose one of the options" : answered.reason === "bad-note" ? `The note is too long or can't be sent (up to ${LIMITS.note} characters)` : why, status, now, { choice, note });
       }
       return refuse(response, who, status, why, requestedReturn === null ? `/d/${id}` : decisionBack);
     }
+    if (answersInPlace(ctx.request)) return answerActInPlace(response, "done", "Answered.", 200);
     return redirect(response, decisionBack);
   }
 
@@ -2623,6 +2626,8 @@ export function createTasksHandlers(runtime: ServerRuntime) {
         // re-check is spent, and the answer says so in words.
         const approved = spendingOnlyOnSuccess(() => withFreshness("approve-standard", () => { try { return store.transact(() => {
           if (formDigestNow() !== digest) return { ok: false as const, reason: "changed" as const };
+          // Two devices can hold different valid forms for the same plan.
+          if (approvalOf(store.getScope(taskId)).approved) return { ok: false as const, reason: "already-approved" as const };
           const kept = approveScope(store, taskId, who.name, now, scopeRow.digest, token, {}, undefined, undefined, passkey);
           const unsaved = kept.ok && approvalNote !== null ? fileApprovalNote(store, who, taskId, approvalNote, now) : null;
           if (unsaved !== null) throw new ApprovalNoteRefused(unsaved);
@@ -2633,6 +2638,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
         } }),
           result => !result.ok && !(result.reason === "second-approver" && !result.already));
         if (!approved.ok) {
+          if (approved.reason === "already-approved") return approvalProblem("refused", "This plan was already approved.", 409);
           if (approved.reason === "note-refused") {
             return approvalProblem("refused", `Not approved: your note couldn't be saved (${approved.problem}). Change or remove the note and approve again.`, 400);
           }
@@ -4412,10 +4418,11 @@ function codeThreadViewData(input: {
 }
 
 function runViewData(input: {
-  run: Run;
+  run: DisplayRun;
   taskId: string;
   artifacts: Artifact[];
   terminal: TerminalDiffView | null;
+  showPatch: boolean;
   notes: { id: number; author: string; note: string; createdAt: string }[];
   csrf: string;
   comments: { id: number; createdAt: string; author: string; path: string | null; line: number | null; note: string }[];
@@ -4449,7 +4456,7 @@ function runViewData(input: {
   pushFact("Outcome", outcomeWord);
   pushFact("Step", running && run.phase !== null ? phaseWords(run.phase) : null);
   pushFact("Reason", run.reason === null ? null : isInternalErrorReason(run.reason) ? "stopped with an internal error (below)" : reasonWords(run.reason));
-  pushFact("Agent", runAgentWords(input.route) ?? `${run.provider}${run.model === null ? "" : ` · ${run.model}`}`);
+  pushFact("Agent", runAgentWords(input.route, run) ?? `${run.provider}${run.model === null ? "" : ` · ${run.model}`}`);
   pushFact("Quality", qualityModeTitle(run.qualityMode ?? "default"));
   pushFact("Computer", run.runner, true);
   pushFact("Branch", run.branch, true);
@@ -4481,7 +4488,7 @@ function runViewData(input: {
           editorHref: input.editor === null ? null : editorFileHref(input.editor.worktree, f.path),
         }))
       : [],
-    patchText: td.patch !== null && "text" in td.patch ? td.patch.text : null,
+    ...(td.patch !== null && "text" in td.patch ? input.showPatch ? { patchText: td.patch.text } : {} : { patchText: null }),
     truncated: td.patch !== null && "truncated" in td.patch ? td.patch.truncated : false,
     problem: td.patch !== null && "problem" in td.patch ? td.patch.problem
       : td.stat !== null && "problem" in td.stat ? td.stat.problem : null,

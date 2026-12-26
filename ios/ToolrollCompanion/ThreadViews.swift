@@ -1,6 +1,19 @@
 import SwiftUI
 import ToolrollCompanionCore
 import ToolrollSharedUI
+import struct ToolrollShared.SessionUsage
+
+extension View {
+    @MainActor func runningUsage(_ app: CompanionAppState, visible: Bool) -> some View {
+        let scope = visible && !app.isOffline && !app.isDemoMode && app.liveFleetTiles.contains(where: { $0.isActive && $0.local == true }) ? app.chatScope : nil
+        return watchSessionUsage(scope: scope) {
+            let fleet = try await app.chatFetch(scope: scope) { try await $0.agentsLiveWithUsage() }
+            var readings: [Int: SessionUsage] = [:]
+            for tile in fleet.tiles where tile.isActive { readings[tile.runId] = tile.usage }
+            return readings
+        }
+    }
+}
 
 struct LiveThreadCard: View {
     let card: ThreadCard
@@ -38,6 +51,7 @@ private struct ThreadCardLabel: View, Equatable {
             }
             if !offline && !stale {
                 ThreadActivity(card: card)
+                SessionUsageLabel(run: card.runId)
                 if !card.steps.isEmpty {
                     HStack(spacing: 4) {
                         ForEach(card.steps.indices, id: \.self) { index in
@@ -229,6 +243,7 @@ struct ThreadsView: View {
                     if !app.isTerminal { Button("Ask Lead", systemImage: "plus") { chat.open(.lead) } }
                 }
             }
+            .runningUsage(app, visible: chat.tab == .threads && chat.threadPath.isEmpty && !isStale)
             .refreshable { await reload() }
             .task(id: "\(app.liveWorkTick)-\(chat.tab.rawValue)-\(app.refreshTick)-\(phase)-\(app.workProject?.id ?? "")-\(app.connection == .connected)") {
                 guard phase == .active, chat.tab == .threads, !app.isTerminal else { return }

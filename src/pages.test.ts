@@ -1,3 +1,7 @@
+import { readPageBlocks } from "./page-blocks.js";
+import { recordDecision } from "./project-memory.js";
+import { ReadExecutor, attachReadExecutor } from "./read-executor.js";
+import { changeSection, pageSections } from "./page-sections.js";
 import fs, { Dir, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -57,7 +61,7 @@ const personCtx = () => ({ actor: { person: "alex", agent: null }, createdVia: "
 describe("git-file Pages store", () => {
   test("creates every starter genre as docs/pages/<slug>.md with page/v1 frontmatter, reads, edits and lists", () => {
     const { repo } = world();
-    for (const genre of ["note", "spec", "roadmap", "user-journey", "ab-decision", "deck"]) {
+    for (const genre of ["note", "spec", "roadmap", "user-journey", "design", "ab-decision", "deck"]) {
       const made = createPage(repo, "g-" + genre, { ...who, genre, title: "Title " + genre });
       expect(made.ok, genre).toBe(true);
       const text = readFileSync(join(repo, "docs", "pages", "g-" + genre + ".md"), "utf8");
@@ -68,7 +72,7 @@ describe("git-file Pages store", () => {
     }
     expect(readFileSync(join(repo, "docs", "pages", "g-spec.md"), "utf8")).toContain("## Requirements");
     expect(readFileSync(join(repo, "docs", "pages", "g-roadmap.md"), "utf8")).toContain("[[roadmap:board=global view=board]]");
-    expect(listPages(repo).pages.map(p => p.slug)).toHaveLength(6);
+    expect(listPages(repo).pages.map(p => p.slug)).toHaveLength(7);
     expect(createPage(repo, "g-note", who)).toMatchObject({ ok: false, status: 409 });
     expect(createPage(repo, "bad", { ...who, genre: "novel" })).toMatchObject({ ok: false, error: "bad-genre" });
     expect(createPage(repo, "norat", { ...who, rationale: " " })).toMatchObject({ ok: false, error: "rationale-required" });
@@ -297,7 +301,7 @@ describe("live data-binding contract", () => {
     expect(resolvePageDataBinding(store, { source: "secrets" as PageDataSource }, scope)).toMatchObject({ ok: false, status: 400 });
   });
 
-  test("a reader limited to one project sees its CI, tasks and spend, never another project's or work with no project", () => {
+  test("an operator reading one project sees its CI, tasks and spend, never another project's or work with no project", async () => {
     const { base, repo, store } = world();
     const other = join(base, "other");
     store.upsertProject(other, "Other", T0);
@@ -321,6 +325,33 @@ describe("live data-binding contract", () => {
       };
       return { ci: read("pr_ci_budgets", "pr"), tasks: read("tasks_runs", "task"), spend: read("spend_tokens", "repo") };
     };
+    store.handle.prepare("UPDATE run_spend SET priced_at=?, source='estimated', microusd=1230000 WHERE run=1").run(T0.toISOString());
+    store.handle.prepare("INSERT INTO approver(name,credential_hash,added_at,projects_json) VALUES('reader','unused','t',?)").run(JSON.stringify([repo]));
+    expect(resolvePageDataBinding(store, { source: "spend_tokens", project: repo }, { person: "reader", repos: [repo], now: T0 }))
+      .toMatchObject({ ok: false, status: 403 });
+    gitIn(repo, "init", "-q", "-b", "main");
+    recordDecision(store, { repo, actor: who.actor, draft: { claim: "Use paper receipts", why: "Offline sales" } }, T0);
+    const reader = new ReadExecutor(join(base, "state.db"), 1);
+    const detach = attachReadExecutor(store, reader);
+    try {
+      const live = (viewer: string) => readPageBlocks(store, repo,
+        "[[live:pr-ci limit=5]]\n[[live:spend period=month limit=10]]\n[[live:memory limit=6]]",
+        { project: "a".repeat(64), slug: "work", digest: "b".repeat(64), blocks: "dashboard:0,1,2" }, T0, undefined, viewer);
+      const ci = { rows: [{ title: expect.stringContaining("#1"), status: expect.stringContaining("1 passed") }] };
+      const memory = { rows: [{ title: "Use paper receipts" }] };
+      expect((await live("reader"))?.blocks).toMatchObject([ci, { restricted: true, rows: [] }, memory]);
+      expect((await live(who.actor))?.blocks).toMatchObject([ci, { rows: [{ status: expect.stringContaining("$1.23") }] }, memory]);
+      store.handle.prepare("UPDATE publication SET head_sha='next' WHERE pr_number=1").run();
+      expect((await live(who.actor))?.blocks[0]?.rows).toMatchObject([{ title: expect.stringContaining("next"), status: "No checks reported" }]);
+      store.handle.prepare("UPDATE run_spend SET source='unpriced', microusd=NULL WHERE run=1").run();
+      expect((await live(who.actor))?.blocks[1]?.rows).toMatchObject([{ status: "Unmeasured" }]);
+      store.handle.prepare("UPDATE run_spend SET priced_at='2026-11-30T23:59:59.000Z' WHERE run=1").run();
+      expect((await live(who.actor))?.blocks[1]?.rows).toEqual([]);
+      const pending = live(who.actor);
+      store.handle.prepare("UPDATE approver SET projects_json=? WHERE name=?").run(JSON.stringify([repo]), who.actor);
+      expect((await pending)?.blocks[1]).toMatchObject({ restricted: true, rows: [] });
+      store.handle.prepare("UPDATE approver SET projects_json=NULL WHERE name=?").run(who.actor);
+    } finally { detach(); await reader.close(); }
     const mine = { ci: ["1"], tasks: ["mine"], spend: [repo] };
     expect(seen({})).toEqual(mine);
     expect(seen({ includeUnscoped: false }, repo)).toEqual(mine);
@@ -336,7 +367,9 @@ describe("Library indexing", () => {
   test("indexes docs/pages as page and deck kinds, searchable, and hides a page once its file goes", () => {
     const { base, repo, store } = world();
     createPage(repo, "notes", { ...who, body: "Quarterly zephyr notes\n" });
-    createPage(repo, "pitch", { ...who, genre: "deck", title: "Pitch deck" });
+    createPage(repo, "pitch", { ...who, genre: "deck", title: "Pitch deck", body: "## A: Today\n## B: Tomorrow" });
+    expect(listPages(repo).pages.find(page => page.slug === "pitch")?.options).toEqual([]);
+    expect(updatePage(repo, "pitch", { ...who, chosenOption: "B" })).toMatchObject({ ok: false, error: "unknown-option" });
     const alex = libraryActor(store, "alex", 1, () => true, "chat")!;
     indexLibrary(store, base, () => true);
     const rows = libraryList(alex, {}, T0).items;
@@ -484,4 +517,99 @@ test.each(JSON.parse(readFileSync(new URL("../test/fixtures/canvas-page-parts.js
   expect([parts.before, parts.after]).toEqual([before, after]);
   expect(parts.options.map(({ key, body }) => [key, body])).toEqual(
     Object.entries(sections).map(([key, section]) => [key, section.replace(/^.*(?:\r?\n|$)?/, "")]));
+});
+
+test("two processes saving the same digest cannot both pass the final comparison", async () => {
+  const { spawn } = await import("node:child_process");
+  const { once } = await import("node:events");
+  const { checkedEnv } = await import("../scripts/e2e-kit.mjs");
+  const { repo, store } = world();
+  store.close();
+  const made = createPage(repo, "race", { ...who, body: "original" });
+  if (!made.ok) throw Error(made.message);
+  const writer = (first: boolean) => {
+    const code = `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import { DatabaseSync } from "node:sqlite";
+      import { updatePage } from ${JSON.stringify(new URL("../dist/pages.js", import.meta.url).href)};
+      const rename = fs.renameSync, exec = DatabaseSync.prototype.exec;
+      DatabaseSync.prototype.exec = function(sql) {
+        if (!${first} && sql.includes("BEGIN EXCLUSIVE")) process.send("waiting");
+        return exec.call(this, sql);
+      };
+      fs.renameSync = (...args) => {
+        process.send("renaming");
+        if (${first}) fs.readSync(0, Buffer.alloc(1), 0, 1, null);
+        rename(...args);
+      };
+      syncBuiltinESMExports();
+      const result = updatePage(${JSON.stringify(repo)}, "race", {
+        now: new Date(0), actor: "editor", rationale: "Notes", body: "${first ? "one" : "two"}",
+        expectedDigest: "${made.page.digest}" });
+      process.exitCode = result.ok ? 0 : result.error === "stale" ? 2 : 1;
+      process.disconnect();
+    `;
+    const child = spawn(process.execPath, ["--input-type=module", "-e", code],
+      { env: checkedEnv(process.env), stdio: ["pipe", "inherit", "inherit", "ipc"] });
+    const exit = once(child, "exit");
+    return { child, exit, ready: Promise.race([once(child, "message"), exit]) };
+  };
+  const first = writer(true);
+  try {
+    expect((await first.ready)[0]).toBe("renaming");
+    const start = performance.now();
+    const busy = updatePage(repo, "race", { ...who, body: "blocked" });
+    expect(performance.now() - start).toBeLessThan(1000);
+    expect(busy).toMatchObject({ ok: false, error: "busy", message: "The page is busy. Try again." });
+    const other = writer(false);
+    await other.ready;
+    first.child.stdin!.end("1");
+    expect((await first.exit)[0]).toBe(0);
+    expect((await other.exit)[0]).toBe(2);
+    expect(readPage(repo, "race")).toMatchObject({ page: { body: "one" } });
+  } finally { first.child.stdin!.destroy(); }
+});
+
+test.each(["\r", "\u2028", "\u2029"])("a line break of any kind can't slip an option past a section edit (%j)", mark => {
+  const body = "## Plan\nShip it.\n\n## Option A: Now\nFast.\n";
+  const [plan] = pageSections(body);
+  const edit = { sectionId: plan!.sectionId, sectionDigest: plan!.sectionDigest, operation: "append" as const };
+  expect(changeSection(body, { ...edit, value: `Done.${mark}## Option B: Later\nSlow.` })).toBeNull();
+  expect(changeSection(body, { ...edit, value: `One.${mark}Two.` })).toBe("## Plan\nShip it.\n\nOne.\nTwo.\n## Option A: Now\nFast.\n");
+  // One already in the file is a section of its own, as the Page shows it.
+  expect(pageSections(`Intro${mark}## Option B: Later${mark}Slow.`).map(s => s.path)).toEqual([["Option B: Later"]]);
+});
+
+test.each([
+  ["a list at the margin", "toolroll: page/v1\ntitle: Plan # ours\nlinks:\n- notes\nteam: web\n"],
+  ["a key with no value", "toolroll: page/v1\ntitle: Plan # ours\n? rationale\nteam: web\n"],
+  ["one line", "{ toolroll: page/v1, title: Plan, team: web, rationale }\n"],
+])("a header written by hand with %s can still be edited", (_what, header) => {
+  const { repo, store } = world();
+  store.close();
+  const made = createPage(repo, "plan", { ...who, body: "One" });
+  if (!made.ok) throw Error(made.message);
+  const file = join(repo, "docs/pages/plan.md");
+  writeFileSync(file, "---\n" + header + "---\nOne\n");
+  expect(createPage(repo, "other", who).ok).toBe(true);
+  expect(linkPage(repo, "plan", "other", who)).toMatchObject({ ok: true, added: true });
+  expect(updatePage(repo, "plan", { ...who, body: "Two\n" })).toMatchObject({ ok: true, page: { body: "Two\n",
+    frontmatter: { title: "Plan", updated_by: who.actor, links: expect.arrayContaining(["other"]) } } });
+  expect(readFileSync(file, "utf8")).toMatch(/team: web/);
+});
+
+test("a save refused because the file just changed never uses up Undo", () => {
+  const { repo, store } = world();
+  store.close();
+  const made = createPage(repo, "plan", { ...who, body: "One" });
+  if (!made.ok) throw Error(made.message);
+  const file = join(repo, "docs/pages/plan.md");
+  let checks = 0, prepared = 0;
+  const saved = updatePage(repo, "plan", { ...who, body: "Two", prepare: () => { prepared++; return () => {}; },
+    // Another app saves after Toolroll read the file, just before it is replaced.
+    allowed: () => { if (++checks === 2) writeFileSync(file, readFileSync(file, "utf8") + "Theirs"); return true; } });
+  expect(saved).toMatchObject({ ok: false, error: "stale" });
+  expect(prepared).toBe(0);
+  expect(readFileSync(file, "utf8")).toContain("Theirs");
 });

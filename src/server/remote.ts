@@ -26,6 +26,7 @@ import { type Who } from "./session.js";
 import { csrfMatches } from "./csrf-mask.js";
 
 export interface RemoteRuntime {
+  consoleAccess: import("../observe-cli.js").ConsoleAccess;
   identify: (request: IncomingMessage, touch?: boolean, limited?: boolean, refusedToken?: { principal?: Principal; elsewhere?: boolean; }) => Who | null;
   store: Store;
   admitPasswordSource: (request: IncomingMessage) => Admission;
@@ -134,12 +135,15 @@ export function createRemoteHandlers(runtime: RemoteRuntime) {
     },
   });
   // Remote CLI: one live API token names the person; the shared command boundary decides everything else.
+  const waits = new AbortController();
   const cliEndpoint = (request: IncomingMessage, response: ServerResponse) => handleCliHttp(request, response, {
+    shutdown: waits.signal,
     admit: principal => requestBudget.admit(principal.tokenId, "api"),
     authenticate: tokenPrincipalOf,
     run: async () => options.cliRunner ?? ((await import("../operate.js")) as { runOperateAs?: RunOperateAs }).runOperateAs ?? null,
     modeOf: options.cliModeOf,
     canvasRepos: runtime.codingProjects,
+    consoleAccess: runtime.consoleAccess,
     store,
   });
 
@@ -231,5 +235,5 @@ export function createRemoteHandlers(runtime: RemoteRuntime) {
     "edge.connect-pair-confirm": async ({ request, response, url }) => { await devicePair.confirm(request, response, url); },
     "edge.teams": teams,
   });
-  return { registrations };
+  return { registrations, close: () => waits.abort() };
 }

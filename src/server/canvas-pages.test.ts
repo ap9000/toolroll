@@ -16,6 +16,7 @@ import { attachReadExecutor, ReadExecutor } from "../read-executor.js";
 import { createRoadmapItem } from "../roadmap.js";
 import { addApprover } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
+import { listDecisions } from "../project-memory.js";
 import { openStore } from "../store.js";
 
 test("a demo Page shows its own Ready build alongside other tasks", async () => {
@@ -109,6 +110,18 @@ test("Page selectors follow current thread ownership, project membership and wri
         expect(JSON.parse(read.body)).toMatchObject({ ...context, page: { digest: made.page.digest } });
       }
     }
+    const dashboard = createPage(w.repo, "work", { actor: "alex", rationale: "Recent work", now,
+      body: "[[live:spend period=month limit=5]]\n[[live:tasks limit=8]]\n[[roadmap:board=global view=list]]" });
+    if (!dashboard.ok) throw Error(dashboard.message);
+    const live = root + "/work?project=" + project + "&digest=" + dashboard.page.digest + "&blocks=";
+    for (const prefix of ["/api/pages", "/api/canvas/pages", root]) {
+      const data = prefix + "/data?project=" + project + "&source=spend_tokens";
+      expect.soft((await serverRequest(server, data, viewer)).status).toBe(403);
+      expect((await serverRequest(server, data, alex)).status).toBe(200);
+    }
+    const spending = async (headers = viewer) => JSON.parse((await serverRequest(server, live + "dashboard:0", headers)).body);
+    expect(await spending()).toMatchObject({ blocks: [{ source: "spend", restricted: true, rows: [], truncated: false }] });
+    expect(await spending(alex)).toMatchObject({ blocks: [{ source: "spend", state: "ok", rows: [] }] });
     const address = root + "/layout?project=" + project + "&digest=" + made.page.digest + "&history=";
     const token = mintApiToken();
     store.createApiToken({ id: token.id, account: "guest", name: "history", secretHash: token.hash, access: "read",
@@ -128,10 +141,6 @@ test("Page selectors follow current thread ownership, project membership and wri
       const data = await serverRequest(server, prefix + "/data?project=" + project + "&source=tasks_runs", alex);
       expect(JSON.parse(data.body).rows).toMatchObject([{ task: "plan" }]);
     }
-    const dashboard = createPage(w.repo, "work", { actor: "alex", rationale: "Recent work", now,
-      body: "[[live:tasks limit=8]]\n[[roadmap:board=global view=list]]" });
-    if (!dashboard.ok) throw Error(dashboard.message);
-    const live = root + "/work?project=" + project + "&digest=" + dashboard.page.digest + "&blocks=";
     for (const secret of [token.token, store.mintLeadCredential("alex", "alex", now).token]) {
       const denied = await serverRequest(server, live + "0", { authorization: "Bearer " + secret });
       expect(secret === token.token ? [404] : [303, 401, 403]).toContain(denied.status);
@@ -140,6 +149,7 @@ test("Page selectors follow current thread ownership, project membership and wri
     for (const bad of ["", "-1", "0.1", "0,0", "1,0", "6", "0,1,2,3,4,5,6", "0&blocks=0", "0&base=head", "0&history=list", "0&repo=x"]) {
       expect((await serverRequest(server, live + bad, viewer)).status, bad).toBe(400);
     }
+    // An older app still numbers Tasks and Roadmap from zero.
     const refresh = async (headers = viewer) => JSON.parse((await serverRequest(server, live + "0,1", headers)).body);
     const scans = vi.spyOn(store, "listProjects");
     const probe = await serverRequest(server, live + "capabilities", viewer);
@@ -372,11 +382,39 @@ test("Page selectors follow current thread ownership, project membership and wri
     expect(JSON.parse(saved.body)).toMatchObject({ project: { id: project }, page: { frontmatter: { chosen_option: "B", status: "decided" } } });
     const stale = await choose(alex, { task: "plan", chosenOption: "A" });
     expect([stale.status, JSON.parse(stale.body).error]).toEqual([409, "stale"]);
+    const actor = made.page.frontmatter.updated_by!;
+    const pickHistory = () => listDecisions(store, w.repo, actor, { status: "all" });
+    const picked = JSON.parse(saved.body).page.digest;
+    expect(pickHistory()).toMatchObject([{ decidedBy: actor, sourceRef: "/canvas/layout?project=" + project,
+      claim: expect.stringContaining("B"), why: expect.stringContaining(picked) }]);
+    const firstPick = pickHistory()[0]!;
+    expect(firstPick.claim).toContain("Sheet");
+    expect(firstPick.claim + firstPick.why).toContain(made.page.frontmatter.title);
+    const refused = await choose(alex, { project, expectedDigest: picked, chosenOption: "A", rationale: "bad\u0001text" });
+    expect(refused.status).toBeGreaterThanOrEqual(400);
+    expect(readPage(w.repo, "layout")).toMatchObject({ page: { digest: picked } });
+    const changed = await choose(alex, { project, expectedDigest: picked, chosenOption: "A", actor: "guest" });
+    expect(changed.status, changed.body).toBe(200);
+    expect(pickHistory()).toMatchObject([{ decidedBy: actor, supersedes: firstPick.id, status: "active", claim: expect.stringContaining("Split") },
+      { id: firstPick.id, status: "superseded" }]);
+    const { editedReply } = await import("../../test/page-reply.js");
+    const receiptEdit = editedReply(store, w.repo, made.page.frontmatter.updated_by!, now, "policy");
+    const listCards = async () => JSON.parse((await serverRequest(server, root + "?replies=" + receiptEdit.reply, alex)).body).cards;
+    const [{ undo }] = await listCards();
+    expect(undo).toBeTruthy();
+    const reverse = (headers: typeof alex) => serverRequest(server, root + "/" + receiptEdit.slug, headers, {
+      method: "POST", body: JSON.stringify({ project, reply: receiptEdit.reply, undo }),
+    });
+    expect((await reverse(viewer)).status).toBe(403);
+    expect((await reverse(alex)).status).toBe(200);
+    expect((await reverse(alex)).status).toBe(200);
+    expect(await listCards()).toMatchObject([{ undone: true }]);
+    expect(readPage(w.repo, receiptEdit.slug)).toMatchObject({ page: { body: receiptEdit.body } });
     store.recordInstallationFact("demo", "yes", now);
     expect(JSON.parse((await serverRequest(server, root + "?project=" + project, alex)).body).canEdit).toBe(false);
-    expect((await choose(alex, { project, expectedDigest: JSON.parse(saved.body).page.digest, chosenOption: "A" })).status).toBe(403);
-    expect(readPage(w.repo, "layout")).toMatchObject({ page: { digest: JSON.parse(saved.body).page.digest } });
-    const current = JSON.parse(saved.body).page.digest;
+    expect((await choose(alex, { project, expectedDigest: JSON.parse(changed.body).page.digest, chosenOption: "B" })).status).toBe(403);
+    expect(readPage(w.repo, "layout")).toMatchObject({ page: { digest: JSON.parse(changed.body).page.digest } });
+    const current = JSON.parse(changed.body).page.digest;
     const list = () => serverRequest(server, address.replace(made.page.digest, current) + "list", alex);
     // Revoke after authentication, exactly when the live task read starts.
     const prepare = db.prepare.bind(db);

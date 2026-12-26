@@ -609,7 +609,8 @@ export type BrowserRunView = {
   handoff: { conclusion: string; changes: string[]; verification: string[]; followUps: string[] } | null;
   terminalDiff: {
     files: { path: string; added: number | null; removed: number | null; editorHref: string | null }[];
-    patchText: string | null;
+    /** Absent until the diff opens, null when there's no patch. */
+    patchText?: string | null;
     truncated: boolean;
     problem: string | null;
     downloadHref: string;
@@ -1044,6 +1045,7 @@ export type BrowserDirectChatDetailView = {
     finishedAt?: string | null;
     assistantText: string;
     errorText: string | null;
+    failedPatch?: string;
     provider?: string;
     providerLabel?: string;
     switchedFromProvider?: string | null;

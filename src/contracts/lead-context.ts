@@ -18,6 +18,7 @@ const leadTaskSchema = z.strictObject({
   repo: z.string(),
   id: z.string(),
   currentExecution: z.string(),
+  fileOverlap: z.string().optional(),
   title: z.string(),
   state: z.string(),
   goal: z.string().nullable(),

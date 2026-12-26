@@ -116,7 +116,7 @@ struct CanvasPageCards: View {
                     if let date = DirectChatDateParser.parse(card.updatedAt) { Text(RelativeTime.ago(date)) }
                     if card.status == "archived" { Text("Archived") }
                     if let key = card.chosenOption {
-                        Label("Applied \(key)", systemImage: "checkmark")
+                        Label("Chose \(key)", systemImage: "checkmark")
                     }
                 }
                 .font(DesignTokens.typeCallout).foregroundStyle(.secondary)

@@ -262,7 +262,16 @@ function SettingsFieldView({ field }: { field: SettingsFieldSpec }): React.React
     );
   }
   if (field.kind === "textarea") {
-    return (
+    return <>
+      {field.suggestions?.length ? <KActs>{field.suggestions.map((command, index) =>
+        <KButton key={command} sm label={index === 0 ? `${command} (best)` : command} onClick={event => {
+          const input = event.currentTarget.form?.elements.namedItem(field.name);
+          if (!(input instanceof HTMLTextAreaElement)) return;
+          input.value = command;
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+          input.focus();
+        }} />
+      )}</KActs> : null}
       <KFormRow label={field.label} hint={field.hint ?? undefined} variant={field.layout ?? "wide"}>
         <KTextarea
           id={field.id}
@@ -275,7 +284,7 @@ function SettingsFieldView({ field }: { field: SettingsFieldSpec }): React.React
           aria-label={field.label}
         />
       </KFormRow>
-    );
+    </>;
   }
   if (field.kind === "select") {
     return (

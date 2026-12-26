@@ -19,6 +19,7 @@ import { logEvent } from "./computer-use/retention.js";
  */
 
 import { askLimits } from "./provider-limits.js";
+import { geminiLaunch, keepGeminiChat, prepareGeminiHome, pruneGeminiHomes, seedGeminiSignIn, type GeminiHome } from "./gemini-home.js";
 import { tempEnv } from "./temp-env.js";
 import { takeEvalDispatch } from "./eval-gate.js";
 import { leadTokenEnvNames, TELEGRAM_TOKEN_ENVS, withoutLeadTokenEnv } from "./names.js";
@@ -44,7 +45,7 @@ import type { RunOptions } from "./exec.js";
 import { confirmLegacyHandoff, launchWitnessedRunHost, legacyRunHostCustodyCallbacks, runHostCustodyCallbacks, witnessedRunner } from "./process-custody.js";
 import { runPiStreamJsonl } from "./pi-build.js";
 import {
-  createRunHostDir, hostExitToExecResult, isCredentialEnvName, RUN_HOST_PROTOCOL_VERSION,
+  createRunHostDir, hostExitToExecResult, isCredentialEnvName, runHostsRoot, RUN_HOST_PROTOCOL_VERSION,
   discardAbortedHostPointer, spawnRunHost, superviseRunHost, tailLegacyRunHost, writeRunAdoptionContext, writeRunHostRecord,
   type RunAdoptionContext, type RunHostNetworkSpec, type RunHostRecord, type RunHostSpec, type RunHostTransport,
 } from "./run-host.js";
@@ -862,7 +863,15 @@ export async function invokeAgent(
     removeAgentDatabase(isolatedDb.dir);
     return { kind: "refused", reason: "containment", providerVersion: attested?.version ?? null, diagnostic: launchTools.refused };
   }
-  const tools = launchTools;
+  let tools = launchTools;
+  if (spec.provider === "gemini" && tools !== null) {
+    try { tools = geminiLaunch(tools); }
+    catch {
+      tools.cleanup();
+      removeAgentDatabase(isolatedDb.dir);
+      return { kind: "refused", reason: "containment", providerVersion: attested?.version ?? null, diagnostic: "Gemini couldn't create a private folder for this run." };
+    }
+  }
   const codexHarness = spec.provider === "codex" || spec.provider === "openrouter";
   // Codex in its own permission profile (no OS fence here): its harness runs outside the command sandbox, its commands
   // offline. On a Mac it runs inside the OS fence instead, its own sandbox off, like every other agent (codex-os-fence.md).
@@ -929,9 +938,9 @@ export async function invokeAgent(
   const checkoutResources = workspace === null || invocation.phase === "review" ? null : readVerifiedCheckoutResources(workspace);
   const checkoutDbDir = readOnlyWorkspace || checkoutResources === null ? null : trustedCheckoutDbDir(checkoutResources);
   const extraWritable = [...new Set([...(launchExtraWritable ?? []).map(p => realpathSync(p)), ...(checkoutDbDir === null ? [] : [checkoutDbDir])])];
-  const fenceOf = invocation.phase === "review"
+  const fenceOf: Awaited<ReturnType<typeof runFence>> = invocation.phase === "review"
     ? (launchReview === undefined
-      ? { fence: [], fileTools: [], grants: NO_GRANTS, gitPaths: [], cache: undefined, problem: undefined }
+      ? { fence: [], fileTools: [], grants: NO_GRANTS, gitPaths: [] }
       : await reviewFence(store, spec.provider, options.keyHome, codexProfile ? null : ownTools, launchReview, options.evidenceRoot ?? null))
     : await runFence(store, runId, spec.provider, options.keyHome, codexProfile ? null : ownTools, launchWrites ?? WRITES_DEFAULT, launchSandbox ?? LEGACY_SANDBOX, options.skills ?? null, options.evidenceRoot ?? null, readOnlyWorkspace, extraWritable, !!tools?.computerUse);
   // A skill file that changed since Toolroll wrote it is not granted; the run says so, and the agent works without it.
@@ -1228,6 +1237,7 @@ export async function invokeAgent(
   let hostMayRun = false;
   // A detached run host was given this launch's Codex and Pi folders and keeps their sessions itself.
   let hostOwnsFolders = false;
+  let geminiHome: GeminiHome | null = null;
   let hostEgressCounts: NonNullable<import("./egress.js").RunNetworkRecord["counts"]> | null = null;
   try {
     if (fence.length > 0 && workspace !== null && (codexProfile || launchOptions.fence !== undefined)) {
@@ -1271,6 +1281,19 @@ export async function invokeAgent(
         envCode: env.code,
         envStderr: env.stderr.trim().slice(0, 500),
       };
+    }
+    if (spec.provider === "gemini") {
+      try {
+        if (!ownTools || childOmitEnv.includes("GEMINI_CLI_HOME") || childOmitEnv.includes("GEMINI_DIR")) throw Error("Missing private folder");
+        const root = databaseFileForHost === null ? null : runHostsRoot(dirname(databaseFileForHost));
+        if (root !== null) await pruneGeminiHomes(store, root, clock());
+        geminiHome = prepareGeminiHome(store, root, runId, ownTools, requestedResumeSessionId ?? startSessionId ?? null, requestedResumeSessionId !== null);
+        const denied = fenceOf.geminiSeedDenies ?? fence;
+        seedGeminiSignIn(ownTools, keyHome ?? homedir(), authMode === "subscription", [...denied, ...(grants.readDenyOnly ?? [])]);
+        Object.assign(childEnv, { GEMINI_CLI_HOME: ownTools, GEMINI_DIR: join(ownTools, ".gemini") });
+      } catch {
+        return { kind: "refused", reason: "containment", providerVersion: attested?.version ?? null, diagnostic: "Gemini couldn't prepare its private folder. Check access to your Gemini sign-in and settings, then retry." };
+      }
     }
     // The stamp precedes the spawn, so a crash between the two leaves a run
     // that claims spend which never happened — the honest direction. A spawn
@@ -1456,6 +1479,7 @@ export async function invokeAgent(
           },
         }),
         ownedPaths,
+        ...(geminiHome === null ? {} : { geminiHome }),
         codexSessions: codexHome !== null && codexKeptSessions !== null ? { dir: codexHome.dir, keepTo: codexKeptSessions } : null,
         piRenewal: piRenewalHost === null ? null : { provider: piRenewalHost.provider, copiedEnv: PI_RENEWAL_ENV, dir: piRenewalHost.dir, personHome: keyHome ?? homedir() },
         piSessions: piHome !== null && piKeptSessions !== null ? { dir: piHome.dir, keepTo: piKeptSessions } : null,
@@ -1626,7 +1650,12 @@ export async function invokeAgent(
       removeAgentDatabase(isolatedDb.dir);
       // A run host handed over owns the launch folder (ownedPaths) and removes the settings file with it.
       removeLaunchSettings(settingsFile);
+      if (geminiHome?.keepTo && !hostOwnsFolders) {
+        try { if (store.openRunProcessCount(runId, clock()) === 0) keepGeminiChat(geminiHome); }
+        catch { /* No proof of exit. Discard the chat and still remove the private sign-in. */ }
+      }
       tools?.cleanup();
+      if (geminiHome?.marker) rmSync(geminiHome.marker, { force: true });
       // The task keeps this launch's sessions (a repair resumes them), copied out by Toolroll before the home goes.
       // Only once every process of the run is proven gone (the run's process witnesses, process-custody.ts): nothing of
       // it can then rewrite the home while Toolroll copies its sessions out.
@@ -2052,7 +2081,7 @@ async function reviewFence(
 /** The paths this run's agent may not reach: the state folder around the live database (but not its own worktree),
  * ~/.toolroll (or its older name), its task boundary and other launches' private folders; what the fence gives back
  * (FenceGrants); and what only Claude's file tools refuse. */
-async function runFence(store: Store, runId: number, provider: AgentSpec["provider"] | "command", keyHome: string | undefined, ownTools: string | null, writes: WritesMode = WRITES_DEFAULT, sandbox: LaunchSandbox = LEGACY_SANDBOX, skills: LaunchSkills | null = null, customEvidenceRoot: string | null = null, readOnlyWorkspace = false, extraWritable: readonly string[] = [], privateSession = false): Promise<{ fence: string[]; fileTools: string[]; grants: FenceGrants; gitPaths?: string[]; cache?: string; problem?: string; storageRefused?: true; skillsProblem?: string }> {
+async function runFence(store: Store, runId: number, provider: AgentSpec["provider"] | "command", keyHome: string | undefined, ownTools: string | null, writes: WritesMode = WRITES_DEFAULT, sandbox: LaunchSandbox = LEGACY_SANDBOX, skills: LaunchSkills | null = null, customEvidenceRoot: string | null = null, readOnlyWorkspace = false, extraWritable: readonly string[] = [], privateSession = false): Promise<{ fence: string[]; fileTools: string[]; grants: FenceGrants; gitPaths?: string[]; cache?: string; problem?: string; storageRefused?: true; skillsProblem?: string; geminiSeedDenies?: string[] }> {
   let skillsProblem: { skillsProblem?: string } = {};
   try {
     // A plane always has a database file; an in-memory store (a test) has nothing to fence.
@@ -2108,14 +2137,25 @@ async function runFence(store: Store, runId: number, provider: AgentSpec["provid
     // The shared install is granted only as the plane linked it: this checkout's project and stamped setup.
     // Every plane checkout pool is denied around this one: the plane's own beside the database, and the one this
     // checkout was recorded in (a --pool elsewhere), so another project's worktree, present at launch, is out of reach. Native wrappers also cover later creations.
+    const readDeny = [...new Set([...sandbox.readDeny, ...(row === null ? [] : store.projectSandbox(row.repo).readDeny)])].map(one => readDenyPath(one, cacheHome));
     const launch = fenceFor(provider === "command" ? "command" : "build", { databaseFile, worktree, ...home, boundary, binding, runFolders: folders, poolRoots, storage,
       evidenceRoot: evidenceDeny,
       extra: [...allowed?.deny ?? [], ...granted.deny], linked: linkedFor(store, worktree), writes: allowed === null ? null : { writes: allowed.writes, readOnly: allowed.readOnly }, policy: sandbox.policy, provider,
       // This launch's code map file: exactly that file, read-only, inside the denied state folder. Commands don't get it.
       ...(provider === "command" ? {} : { exactFile: deliveredFile(store, runId), exactFiles: granted.files, exactDigests: granted.digests, exactFolders: granted.folders }),
       // The sealed read denies, and whatever the project lists now too (adding a deny only narrows).
-      readDeny: [...new Set([...sandbox.readDeny, ...(row === null ? [] : store.projectSandbox(row.repo).readDeny)])].map(one => readDenyPath(one, keyHome ?? homedir())), machLookup: sandbox.machLookup });
+      readDeny, machLookup: sandbox.machLookup });
+    // Only Toolroll seeds the private copy. Preserve explicit denies even when they coincide with the
+    // automatic home deny, including an alias of that folder. The child's fence stays intact.
+    let geminiSeedDenies: string[] | undefined;
+    if (provider === "gemini") {
+      const source = join(realpathSync(cacheHome), ".gemini");
+      const explicit = [...readDeny, ...granted.deny, ...(evidenceDeny === null ? [] : [evidenceDeny])];
+      geminiSeedDenies = [...launch.fence.filter(path => path !== source), ...storage.denies, ...explicit,
+        ...explicit.filter(path => existsSync(path)).map(path => realpathSync(path))];
+    }
     return {
+      ...(geminiSeedDenies === undefined ? {} : { geminiSeedDenies }),
       fence: launch.fence,
       fileTools: boundary?.fileTools ?? [],
       grants: launch.fenceGrants,

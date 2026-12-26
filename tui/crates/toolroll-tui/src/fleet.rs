@@ -35,6 +35,13 @@ impl FleetState {
         }
     }
 
+    fn clear_usage(&mut self) {
+        for tile in &mut self.tiles {
+            tile.cpu_percent = None;
+            tile.rss_bytes = None;
+        }
+    }
+
     pub fn current(&self) -> Option<&LiveFleetTile> {
         self.tiles.get(self.selected)
     }
@@ -50,6 +57,7 @@ pub fn open(app: &mut App) -> Vec<Effect> {
         app.fleet.tiles = synthesize_tiles(app);
     }
     app.fleet.clamp();
+    app.fleet.clear_usage();
     app.fleet.fetching = true;
     app.mode = Mode::LiveFleet;
     vec![Effect::FetchLiveFleet, Effect::Watch(app.rooms())]
@@ -155,6 +163,7 @@ pub fn on_fleet(app: &mut App, result: Result<LiveFleetResponse, ApiError>) -> V
         }
         Err(ApiError::SessionEnded) => app.failed_pub(ApiError::SessionEnded),
         Err(_) => {
+            app.fleet.clear_usage();
             if app.fleet.tiles.is_empty() {
                 app.fleet.tiles = synthesize_tiles(app);
                 app.fleet.clamp();
@@ -216,6 +225,11 @@ pub fn synthesize_tiles(app: &App) -> Vec<LiveFleetTile> {
                 } else {
                     "working".into()
                 },
+                current: i.file_overlap.as_ref().map(|line| {
+                    toolroll_api::live_fleet::FleetActivity {
+                        file_overlap: Some(line.clone()),
+                    }
+                }),
                 now: if i.detail.is_empty() {
                     Some(i.word.clone())
                 } else {
@@ -223,6 +237,8 @@ pub fn synthesize_tiles(app: &App) -> Vec<LiveFleetTile> {
                 },
                 subagent_count,
                 changed_files: 0,
+                cpu_percent: None,
+                rss_bytes: None,
                 insertions: None,
                 deletions: None,
                 started_at: None,
@@ -410,6 +426,16 @@ fn format_elapsed(tile: &LiveFleetTile, now: i64) -> String {
     crate::view::duration((end - start).max(0))
 }
 
+fn usage_line(tile: &LiveFleetTile, w: usize) -> Option<Line<'static>> {
+    let (cpu, bytes) = (tile.cpu_percent?, tile.rss_bytes?);
+    let mb = bytes.saturating_add(500_000) / 1_000_000;
+    let text = format!("  {cpu:.1}% CPU  {mb} MB");
+    Some(crate::view::fit_line(
+        Line::from(Span::styled(text, dim())),
+        w,
+    ))
+}
+
 fn format_files(tile: &LiveFleetTile) -> String {
     if tile.changed_files == 0 {
         "—".into()
@@ -508,7 +534,27 @@ fn build_tree_rows(tiles: &[LiveFleetTile]) -> Vec<VisualRow> {
 pub fn lines(app: &App, area: Rect) -> Vec<Line<'static>> {
     let w = (area.width as usize).saturating_sub(8).clamp(24, 120);
     let max_rows = (area.height as usize).saturating_sub(9).clamp(3, 18);
+    let max_rows = if app.fleet.tiles.iter().any(|t| t.cpu_percent.is_some()) {
+        max_rows / 2
+    } else {
+        max_rows
+    };
     let mut out = vec![];
+
+    let shared = |tile: &LiveFleetTile| {
+        let text = tile.current.as_ref()?.file_overlap.as_deref()?;
+        Some(Line::from(Span::styled(
+            fit(&format!("  {}", clean(text)), w),
+            dim(),
+        )))
+    };
+    let extra = app
+        .fleet
+        .tiles
+        .iter()
+        .filter_map(|tile| tile.current.as_ref()?.file_overlap.as_ref())
+        .count();
+    let max_rows = max_rows.saturating_sub(extra).max(max_rows / 2);
 
     // Column widths sized proportionally to modal width.
     let role_w: usize = if w >= 72 { 8 } else { 6 };
@@ -629,6 +675,8 @@ pub fn lines(app: &App, area: Rect) -> Vec<Line<'static>> {
                         }
                         out.push(crate::view::fit_line(Line::from(spans), w));
                     }
+                    out.extend(usage_line(tile, w));
+                    out.extend(shared(tile));
                 }
             }
         }
@@ -704,6 +752,8 @@ pub fn lines(app: &App, area: Rect) -> Vec<Line<'static>> {
                     Span::styled(elapsed, dim()),
                 ]));
             }
+            out.extend(usage_line(tile, w));
+            out.extend(shared(tile));
         }
         if app.fleet.tiles.len() > max_rows {
             out.push(Line::from(Span::styled(

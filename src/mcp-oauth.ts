@@ -25,6 +25,7 @@ import { bareInlineDocument } from "./server/bare-document.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Store } from "./store.js";
+import { RESOURCE_PATH } from "./oauth-grant.js";
 import { hashSecret, mintApiToken, type TokenAccess } from "./api-tokens.js";
 import { limitWords, type Admission } from "./request-budget.js";
 import { sourceKey } from "./source-key.js";
@@ -43,26 +44,7 @@ const MAX_BODY = 16 * 1024;
 const OAUTH_SCOPES = ["read", "act"] as const;
 const REFRESH_SHAPE = /^sor_([a-f0-9]{12})_([A-Za-z0-9_-]{43})$/;
 
-export const RESOURCE_PATH = "/mcp";
 export const resourceMetadataUrl = (origin: string): string => `${origin}/.well-known/oauth-protected-resource${RESOURCE_PATH}`;
-
-// ---- what a bearer may do -------------------------------------------------------------------------------------------
-
-/**
- * Whether an API token may sign in to this request's path now. An ordinary token: yes (its own checks are elsewhere).
- * An MCP sign-in's token: only at /mcp, only while its access secret is fresh and the account is at the generation
- * that consented.
- */
-export function oauthTokenAllowed(store: Store, tokenId: string, path: string, now: Date): boolean {
-  const grant = store.oauthGrant(tokenId);
-  if (grant === null) return store.apiTokenSecret(tokenId)?.row.purpose === "api";
-  if (path !== RESOURCE_PATH || !(Date.parse(grant.accessExpiresAt) > now.getTime())) return false;
-  const account = store.accountOf(grant.account);
-  return account !== null && account.revokedAt === null && account.generation === grant.generation;
-}
-
-/** The projects an MCP sign-in's token was granted (the person's live access still applies), or null for an ordinary token. */
-export const oauthProjects = (store: Store, tokenId: string): string[] | null => store.oauthGrant(tokenId)?.projects ?? null;
 
 // ---- the HTTP side --------------------------------------------------------------------------------------------------
 

@@ -147,6 +147,9 @@ struct TaskDetailView: View {
                             .accessibilityAddTraits(.isHeader)
                     }
 
+                    if let overlap = tile?.fileOverlap ?? steps.value?.fileOverlap {
+                        Text(verbatim: overlap).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                     if let failure = steps.failure, steps.value == nil {
                         loadFailure(failure)
                     } else if steps.value == nil {
@@ -1624,6 +1627,7 @@ struct TaskDetailView: View {
     private func stepFacts(_ card: StepCard) -> String {
         var parts: [String] = []
         if let name = ThreadCard.agentName(card.agent?.provider) { parts.append(name) }
+        if let change = card.agent?.modelChange { parts.append(change) }
         if let cost = card.costUsd { parts.append(String(format: "$%.2f", cost)) }
         if !card.runs.isEmpty { parts.append("run " + card.runs.map { "#\($0)" }.joined(separator: ", ")) }
         return parts.joined(separator: " · ")
@@ -2555,7 +2559,7 @@ private struct TaskStages: View {
     }
 }
 
-private struct UnlockedLine: View {
+struct UnlockedLine: View {
     let until: Date
     let appState: CompanionAppState
 
@@ -2902,18 +2906,48 @@ struct ResultEvidenceSection: View {
     var passedSummary: String?
     /// The failure is already said above: the output's row then only names what it opens.
     var failureSaid = false
+    var onDemand = false
     var loaded: ((TaskResultEvidence?) -> Void)?
 
     @State private var evidence: TaskResultEvidence?
     @State private var viewing: ResultScreenshot?
+    @State private var expanded = false
+    @State private var failed = false
+    @State private var retry = 0
 
     private var scope: String? { appState.chatScope }
 
     var body: some View {
-        // A real view, even with nothing to show yet: an empty Group never runs `.task`, so the evidence never loads.
+        if onDemand && appState.supportsResultEvidence {
+            DisclosureGroup("Checks and screenshots", isExpanded: $expanded) {
+                if expanded { content }
+            }
+        } else if !onDemand { content }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 0) {
             let shots = evidence?.screenshots ?? []
-            if ResultEvidenceDisplay.showsChecks(evidence) || passedSummary != nil || !shots.isEmpty {
+            if onDemand && evidence == nil && !failed {
+                ProgressView()
+            } else if failed {
+                Button("Couldn’t load evidence. Retry") { retry += 1 }
+            } else if let evidence, let rows = evidence.proof, let shown = evidence.run {
+                let details = VStack(alignment: .leading, spacing: 8) {
+                    Text("Build #\(shown)" + (evidence.revision.map { " · " + String($0.prefix(8)) } ?? "")).font(.footnote)
+                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                        let line = row.label + " — " + row.result
+                        if let artifact = row.artifact, let checks = artifact == evidence.outputArtifact ? evidence.checks : evidence.otherOutputs?[String(artifact)] {
+                            ResultCheckDisclosure(checks: checks, title: line, quiet: true)
+                        } else { Text(verbatim: line) }
+                    }
+                    if !shots.isEmpty { screenshots(shots) }
+                    if let count = evidence.unavailableScreens { Text("Screenshots unavailable (\(count))") }
+                    else if shots.isEmpty { Text("No screenshots saved") }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if onDemand { details } else { DisclosureGroup("Checks and screenshots") { details } }
+            } else if ResultEvidenceDisplay.showsChecks(evidence) || !shots.isEmpty {
                 VStack(alignment: .leading, spacing: 14) {
                     // What it looks like before how it was checked.
                     if !shots.isEmpty {
@@ -2921,21 +2955,20 @@ struct ResultEvidenceSection: View {
                     }
                     if let checks = evidence?.checks {
                         ResultCheckDisclosure(checks: checks, title: failureSaid ? "Check output" : ResultEvidenceDisplay.checksTitle(checks, passedSummary: passedSummary), quiet: failureSaid)
-                    } else if let passedSummary {
-                        PassedChecksLabel(text: passedSummary)
                     }
                 }
-            }
+            } else if onDemand { Text("No evidence saved") }
         }
-        .task(id: ResultEvidenceDisplay.loadKey(scope: scope, task: task, run: run, latestRun: latestRun, supported: appState.supportsResultEvidence)) {
+        .task(id: ResultEvidenceDisplay.loadKey(scope: scope, task: task, run: run, latestRun: latestRun, supported: appState.supportsResultEvidence) + "#\(retry)") {
             // Another result: nothing of the last one's stays on screen while this one loads.
             evidence = nil
             loaded?(nil)
             viewing = nil
             guard appState.supportsResultEvidence else { return }
-            // A failed read shows nothing extra: the result's own review stays as it is.
+            failed = false
             let read = try? await appState.resultEvidence(task: task, run: run, scope: scope)
             guard !Task.isCancelled else { return }
+            guard let read, run == nil || read.run == run else { failed = true; return }
             evidence = read
             loaded?(read)
         }
@@ -3206,6 +3239,10 @@ struct ResultCheckDisclosure: View {
     @State private var open = false
 
     var body: some View {
+        if quiet { disclosure } else { disclosure.card() }
+    }
+
+    private var disclosure: some View {
         DisclosureGroup(isExpanded: $open) {
             VStack(alignment: .leading, spacing: 10) {
                 if let command = checks.command {
@@ -3262,7 +3299,6 @@ struct ResultCheckDisclosure: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .card()
         .accessibilityHint("Shows the check's output")
     }
 }

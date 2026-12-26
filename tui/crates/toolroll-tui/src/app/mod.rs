@@ -1208,6 +1208,7 @@ pub fn items_of(rows: &WorkRows) -> Vec<Item> {
         waiting: r.waiting.clone(),
         check: r.check.clone(),
         landed: r.landed.as_deref().map(clean),
+        file_overlap: r.file_overlap.as_deref().map(clean),
     };
     for r in &rows.rows {
         let section = section_of(r);
@@ -1258,6 +1259,7 @@ pub fn items_of(rows: &WorkRows) -> Vec<Item> {
                 waiting: None,
                 check: None,
                 landed: None,
+                file_overlap: None,
             });
         }
     }

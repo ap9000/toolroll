@@ -587,6 +587,9 @@ struct LiveWatchView: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(ToolrollTheme.terminalInk)
                 .lineLimit(2)
+            if case .watching = phase, let overlap = appState.liveFleetTiles.first(where: { $0.runId == run && $0.taskId == taskId })?.fileOverlap {
+                Text(verbatim: overlap).font(.footnote).foregroundStyle(ToolrollTheme.terminalMuted)
+            }
             HStack(spacing: 6) {
                 switch phase {
                 case .connecting:

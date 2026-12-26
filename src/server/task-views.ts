@@ -1,3 +1,4 @@
+import { displayRuns } from "../run-model.js";
 import { broughtInOnBranch, keptHandoffOf, landingHistoryOf, landingOf, publishesThroughPullRequests } from "../local-landing.js";
 import type { TaskLanding } from "../task-projection.js";
 import { requestContext } from "./request-context.js";
@@ -692,7 +693,7 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
             }
             return null;
           })(),
-          runs,
+          runs: displayRuns(runtime.store, runs),
           completion,
           decisions: ref === null ? [] : runtime.store.decisionsForTask(ref.id),
           incidents: ref === null ? [] : runtime.store.incidentsForTask(ref.id),
@@ -1021,8 +1022,8 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
       presentedData.family = {
         root: { id: family.root.id, title: family.root.title, createdAt: family.root.createdAt, goal: runtime.store.getScope(family.root.id)?.goal ?? null },
         versions: family.versions.map(one => ({ id: one.id, title: one.title, state: one.state })),
-        runs: (extras.loaded?.versions ?? family.versions.map(task => ({ task, runs: runtime.store.runsFor(task.refId) })))
-          .flatMap(({ task, runs }) => (task.id === data.task.id ? data.runs : runs).map(run => ({ ...run, taskId: task.id }))),
+        runs: displayRuns(runtime.store, (extras.loaded?.versions ?? family.versions.map(task => ({ task, runs: runtime.store.runsFor(task.refId) })))
+          .flatMap(({ task, runs }) => (task.id === data.task.id ? data.runs : runs).map(run => ({ ...run, taskId: task.id })))),
       };
     }
     presentedData.failure = failureOf(presentedData.family?.runs ?? data.runs, data.assignment ?? null);
@@ -1334,7 +1335,8 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
     // hunk in the patch gets no anchor, never a dangling one.
     const patch = terminal?.patch ?? null;
     const patchOk = patch !== null && !("problem" in patch);
-    const parsedPaths = patchOk ? parseReviewDiff(patch.text).files.filter(one => one.hunks.length > 0).map(one => one.path) : [];
+    const diffIndex = patchOk ? parseReviewDiff(patch.text, "index") : null;
+    const parsedPaths = diffIndex?.files.filter(one => one.hunks.length > 0).map(one => one.path) ?? [];
     const fileAnchors = new Map(parsedPaths.map(path => [path, diffFileAnchor(path)] as const));
     const statFiles = terminal?.stat !== null && terminal?.stat !== undefined && !("problem" in terminal.stat) ? terminal.stat.files : [];
     const cited = new Set<string>();
@@ -1446,7 +1448,7 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
       taskId,
       rootId: family?.root.id ?? taskId,
       ...(family === null ? {} : { historyData: familyHistoryData(family) }),
-      run,
+      run: displayRuns(runtime.store, [run])[0]!,
       receipt,
       ...(() => {
         const value = assignmentOf(runtime.store, taskId, now, runtime.workAccess(), runtime.evidenceRoot);
@@ -1472,6 +1474,7 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
       files,
       outsideTouches: files.filter(one => one.outsideTouches).map(one => one.path),
       fileAnchors,
+      diffIndex,
       comments: runtime.store.liveDiffComments(run.id).filter(isRevisionFeedback),
       // The same check that refuses a saved note's screenshot at revision time decides when it can be removed.
       unusableImageNotes: runtime.store.liveDiffComments(run.id).filter(one => isRevisionFeedback(one) && one.image != null

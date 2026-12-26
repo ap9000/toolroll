@@ -1,3 +1,4 @@
+import { displayRuns, type RunModelChange } from "./run-model.js";
 import { structuredHandoffView, type AgentReport } from "./result-evidence-readers.js";
 import { sanitizeTranscriptLine } from "./live.js";
 /**
@@ -48,7 +49,7 @@ export type EvidencePack = {
       approvals: { digest: string; approver: string; at: string }[];
     } | null;
     runs: {
-      id: number; role: string; agent: string; model: string | null; outcome: string | null; reason: string | null;
+      id: number; role: string; agent: string; model: string | null; modelChange?: RunModelChange; outcome: string | null; reason: string | null;
       base: string | null; head: string | null; startedAt: string; finishedAt: string | null;
       tokensIn: number | null; tokensOut: number | null; costUsd: number | null;
       /** The files a build changed (renames on both sides); null when its record can't be read whole. */
@@ -88,14 +89,14 @@ export function evidencePack(store: Store, taskId: string, access: AssignmentAcc
   const versions = family.versions.map(version => {
     const scope = store.getScope(version.id);
     const history = store.scopeHistory(version.id);
-    const runs = store.runsFor(version.refId).map(run => {
+    const runs = displayRuns(store, store.runsFor(version.refId)).map(run => {
       const artifacts = store.artifactsFor(run.id);
       const diff = artifacts.find(one => one.kind === "diff");
       const proof = store.proofVerdictFor(run.id);
       const publication = store.publicationForRun(run.id);
       const builds = run.role === "builder" || run.role === "repair";
       return {
-        id: run.id, role: run.role, agent: run.provider, model: run.model, outcome: run.outcome, reason: run.reason,
+        id: run.id, role: run.role, agent: run.provider, model: run.model, ...(run.modelChange && { modelChange: run.modelChange }), outcome: run.outcome, reason: run.reason,
         base: run.baseRevision, head: run.headRevision, startedAt: run.startedAt, finishedAt: run.finishedAt,
         tokensIn: run.tokensIn, tokensOut: run.tokensOut, costUsd: run.costUsd,
         changedFiles: builds && artifacts.some(one => one.kind === "diff-stat") ? changedFilesOf(store, run.id, evidenceRoot) : builds ? null : [],
@@ -272,7 +273,7 @@ function evidencePackHtml(pack: EvidencePack): Html {
     ];
     const runs = version.runs.length === 0 ? html`<p class="meta">No agent ran.</p>` :
       html`<div class="evidence-table"><table><thead><tr><th>Run</th><th>Role</th><th>Agent</th><th>Outcome</th><th>Cost</th><th>Finished</th><th>Commit</th></tr></thead><tbody>${
-      version.runs.map(run => html`<tr><td><a href="/r/${run.id}">#${run.id}</a></td><td>${run.role}</td><td>${run.agent}${run.model ? html` · ${run.model}` : ""}</td><td>${run.outcome ?? "running"}</td><td>${usd(run.costUsd)}</td><td>${when(run.finishedAt)}</td><td>${short(run.head)}</td></tr>`)
+      version.runs.map(run => html`<tr><td><a href="/r/${run.id}">#${run.id}</a></td><td>${run.role}</td><td>${run.agent}${run.model ? html` · ${run.modelChange?.line ?? run.model}` : ""}</td><td>${run.outcome ?? "running"}</td><td>${usd(run.costUsd)}</td><td>${when(run.finishedAt)}</td><td>${short(run.head)}</td></tr>`)
       }</tbody></table></div>`;
     const reports = version.runs.filter(run => run.report !== null && Object.values(run.report).some(items => items.length > 0)).map(run => html`<div><h3>Builder report · #${run.id}</h3>${([['decisions', 'Decisions'], ['assumptions', 'Assumptions'], ['notDone', 'Not done'], ['risks', 'Risks']] as const).filter(([key]) => run.report![key].length).map(([key, label]) => html`<h4>${label}</h4><ul>${run.report![key].map(line => html`<li>${line}</li>`)}</ul>`)}</div>`);
     const changes = version.runs.filter(run => run.role === "builder" || run.role === "repair").map(run =>

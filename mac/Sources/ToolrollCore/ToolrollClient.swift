@@ -1158,7 +1158,11 @@ public actor ToolrollClient {
     }
 
     public func fetchModels() async throws -> ModelsReadResponse {
-        try await send(try makeRequest(path: "/engine/models"), as: ModelsReadResponse.self)
+        try await send(try makeRequest(path: "/engine/models?reviewSuggestion=1"), as: ModelsReadResponse.self)
+    }
+
+    public func dismissReviewSuggestion() async throws {
+        _ = try await sendFormAct(path: "/settings/models/not-now", fields: [("id", "review-default")], defaultDone: "Suggestion dismissed.")
     }
 
     public func updateModels(digest: String, fields: [String: String], password: String = "") async throws -> String {
@@ -1216,8 +1220,8 @@ public actor ToolrollClient {
         return try await send(try makeRequest(path: path), as: ResultDiffFileResponse.self)
     }
 
-    public func fetchAgentsLive() async throws -> LiveFleetResponse {
-        return try await send(try makeRequest(path: "/agents/live"), as: LiveFleetResponse.self)
+    public func fetchAgentsLive(usage: Bool = false) async throws -> LiveFleetResponse {
+        return try await send(try makeRequest(path: usage ? "/agents/live?usage=1" : "/agents/live"), as: LiveFleetResponse.self)
     }
 
     public func saveRunComment(runId: Int, note: String, path filePath: String = "", line: Int? = nil) async throws -> String {
@@ -2110,8 +2114,9 @@ public actor ToolrollClient {
         )
     }
 
-    public func answerQuestion(questionId: Int, optionId: String, note: String = "") async throws -> String {
-        var fields = [("choice", optionId), ("confirm", "yes"), ("return", "next")]
+    public func answerQuestion(questionId: Int, optionId: String, note: String = "", confirmed: Bool = true) async throws -> String {
+        var fields = [("choice", optionId), ("return", "next")]
+        if confirmed { fields.insert(("confirm", "yes"), at: 1) }
         let note = note.trimmingCharacters(in: .whitespacesAndNewlines)
         if !note.isEmpty { fields.append(("note", note)) }
         return try await sendFormAct(
