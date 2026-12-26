@@ -1,4 +1,5 @@
-import type { BrowserFlowStage as Step, BrowserFlowView } from "../../browser-workspace.js";
+import type { BrowserFlowStage as Step, BrowserFlowTrigger, BrowserFlowView } from "../../browser-workspace.js";
+import { reachableWithout, unreached } from "../../flow-reach.js";
 
 type StepKind = BrowserFlowView["kinds"][number];
 export type Draft = { name: string; start: string; stages: Step[]; owner: string };
@@ -6,7 +7,7 @@ export type Draft = { name: string; start: string; stages: Step[]; owner: string
 /** Incoming links follow the deleted step's normal exit, or the one place its answers lead. A choice can explicitly end a card.
  * A required answer with no remaining destination must be redirected by its author. */
 export function withoutStep(draft: Draft, removed: Step): Draft {
-  const ways = new Set((removed.options ?? removed.sort?.answers ?? []).map(row => row.to).filter(to => to && to !== "end" && to !== removed.id));
+  const ways = new Set((removed.options ?? removed.sort?.answers ?? removed.routes ?? []).map(row => row.to).filter(to => to && to !== "end" && to !== removed.id));
   const next = removed.next === removed.id ? null : removed.next ?? (ways.size === 1 ? [...ways][0]! : null);
   const redirect = (id: string | null) => id === removed.id ? next : id;
   const relink = <T extends { to: string }>(row: T) => row.to === removed.id ? { ...row, to: next ?? "" } : row;
@@ -37,21 +38,31 @@ export function withKind(step: Step, { kind, defaults = {} }: StepKind, stages: 
   return { ...next, next: null };
 }
 
-/** Where a step is added when none is picked: after the last one that moves on by itself. */
-export const lastStep = (order: Step[]): Step | undefined => [...order].reverse().find(s => !["done", "sort", "choose"].includes(s.kind));
+/** Where a step is added when none is picked: after the last one a card reaches that moves on by itself. */
+export function lastStep(draft: Draft, order: Step[]): Step | undefined {
+  const reached = reachableWithout(draft.stages, draft.start, () => false);
+  return [...order].reverse().find(s => reached.has(s.id) && !["done", "sort", "choose"].includes(s.kind));
+}
 
-/** Add a step after another, or first. It takes over where that step (or the chosen answer) led, and sits below it on the canvas. */
+/** The steps nothing leads to, in a sentence; empty when every step is reached. */
+export function unreachedWords(draft: Draft, triggers: BrowserFlowTrigger[]): string {
+  const lost = unreached(draft.stages, [draft.start, ...triggers.filter(t => t.state !== "removed").map(t => t.zoneId)]);
+  return lost.length ? `Nothing leads to ${new Intl.ListFormat("en", { type: "disjunction" }).format(lost.map(s => s.title || "Unnamed step"))}.` : "";
+}
+
+/** Add a step after another, or first. It takes over where that step led, and sits below it on the canvas. After a sort or a
+ * choice it goes on the answer given, or else the first with nowhere to go, the first that leads to a step, or the first. */
 export function addStep(draft: Draft, kind: StepKind, id: string, after?: Step, branch?: number): Draft {
   const choices = after?.options ?? after?.sort?.answers;
   if (choices && branch === undefined) {
-    const open = choices.findIndex(row => !row.to);
-    if (open >= 0) branch = open;
+    const at = [choices.findIndex(row => !row.to), choices.findIndex(row => row.to !== "end")].find(i => i >= 0);
+    branch = at ?? 0;
   }
   const from = after?.zone ?? { x: 0, y: -360, h: 300 };
   const zone = { x: from.x, y: from.y + from.h + 60, w: 260, h: 300, color: "slate" };
   const under = () => draft.stages.find(({ zone: z }) => z.x < zone.x + zone.w && zone.x < z.x + z.w && z.y < zone.y + zone.h && zone.y < z.y + z.h);
   for (let hit = under(); hit; hit = under()) zone.y = hit.zone.y + hit.zone.h + 60;
-  const to = !after ? draft.start : !choices ? after.next : branch === undefined ? null : choices[branch]!.to;
+  const to = !after ? draft.start : !choices ? after.next : choices[branch!]!.to;
   const added = withKind({ id, title: kind.label, kind: "inbox", zone, instructions: null, planning: null, approver: null, message: null, close: null,
     script: null, sort: null, next: to && to !== "end" ? to : null, onFail: null }, kind, draft.stages);
   if (!after) return { ...draft, start: id, stages: [added, ...draft.stages] };

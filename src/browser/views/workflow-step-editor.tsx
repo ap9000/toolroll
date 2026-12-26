@@ -3,13 +3,13 @@ import { createPortal } from "react-dom";
 import type { BrowserFlowStage as Step, BrowserFlowView } from "../../browser-workspace.js";
 import { KButton, KInput, KNotice, KSelect } from "../ui/kit/index.js";
 import { StepLibrary } from "./workflow-step-library.js";
-import { lastStep, moveStep, type Draft } from "./workflow-steps.js";
+import { lastStep, moveStep, unreachedWords, type Draft } from "./workflow-steps.js";
 
 type Kind = BrowserFlowView["kinds"][number];
 type Props = {
   view: BrowserFlowView; draft: Draft; order: Step[]; selected: Step | undefined; icons: Record<Step["kind"], ReactNode>;
   setDraft: (draft: Draft) => void; select: (id: string | null) => void;
-  add: (kind: Kind, after?: Step, branch?: number) => void; change: (kind: Kind) => void; changing: boolean; setChanging: (open: boolean) => void;
+  add: (kind: Kind, after?: Step, branch?: number) => void; change: (kind: Kind) => void; changing: HTMLElement | null; setChanging: (from: HTMLElement | null) => void;
   dirty: boolean; busy: boolean; error: string | null; discard: () => void; save: () => void; children: ReactNode;
 };
 
@@ -17,9 +17,10 @@ const FAILURE: Partial<Record<Step["kind"], string>> = { wait: "If no reply", so
 
 export default function WorkflowStepEditor({ view, draft, order, selected, icons, setDraft, select, add, change, changing, setChanging, dirty, busy, error, discard, save, children }: Props) {
   // The step library takes the sheet's place while it is open.
-  const [adding, setAdding] = useState<{ after?: Step | undefined; branch?: number } | null>(null);
-  const library = adding !== null || changing;
-  const closeLibrary = () => { setAdding(null); setChanging(false); };
+  const [adding, setAdding] = useState<{ from: HTMLElement; after?: Step | undefined; branch?: number } | null>(null);
+  /** The button that opened it. */
+  const library = adding?.from ?? changing;
+  const closeLibrary = () => { setAdding(null); setChanging(null); };
   const sheet = useRef<HTMLDialogElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const last = useRef<string | null>(null);
@@ -56,6 +57,15 @@ export default function WorkflowStepEditor({ view, draft, order, selected, icons
     }
     last.current = selected?.id ?? null;
   }, [selected?.id, error]);
+  // Focus goes into the library, and back to its button, unless another step has opened meanwhile. On a touch screen it
+  // goes to the heading: a keyboard would cover the list.
+  const opened = useRef<{ from: HTMLElement; step: string | undefined } | null>(null);
+  useLayoutEffect(() => {
+    const was = opened.current;
+    opened.current = library && { from: library, step: selected?.id };
+    if (library) sheet.current?.querySelector<HTMLElement>(window.matchMedia("(pointer: coarse)").matches ? "h2" : '[role="combobox"]')?.focus({ preventScroll: true });
+    else if (was && was.step === selected?.id) was.from.focus();
+  }, [library]);
 
   if (typeof document === "undefined") return null;
   const title = (id: string) => order.find(s => s.id === id)?.title ?? (id === "end" ? "Ignore the card" : "Choose a step");
@@ -83,7 +93,7 @@ export default function WorkflowStepEditor({ view, draft, order, selected, icons
         if (changing) change(kind); else add(kind, adding?.after, adding?.branch);
       }} />
     </div>}
-    <div ref={content} hidden={library} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-4 [overflow-wrap:anywhere]">
+    <div ref={content} hidden={library !== null} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-4 [overflow-wrap:anywhere]">
       {(error || view.editReadOnly) && <div className="mb-3"><KNotice>{error ?? view.editReadOnly}</KNotice></div>}
       {selected ? <>
         {children}
@@ -93,10 +103,10 @@ export default function WorkflowStepEditor({ view, draft, order, selected, icons
             return moved && <KButton key={offset} label={offset === -1 ? "Move up" : "Move down"} onClick={() => { setDraft(moved); select(null); }} />;
           })}
           {branches ? <details className="w-full"><summary>Add step</summary>
-            {branches.map((branch, i) => <button key={i} className="block w-full text-left whitespace-normal" onClick={() => setAdding({ after: selected, branch: i })}>
+            {branches.map((branch, i) => <button key={i} className="block w-full text-left whitespace-normal" onClick={event => setAdding({ from: event.currentTarget, after: selected, branch: i })}>
               {"answer" in branch ? branch.answer : branch.label} → {title(branch.to)}
             </button>)}</details>
-            : selected.kind !== "done" && <KButton label="Add step" lead="plus" onClick={() => setAdding({ after: selected })} />}
+            : selected.kind !== "done" && <KButton label="Add step" lead="plus" onClick={event => setAdding({ from: event.currentTarget, after: selected })} />}
         </div>
       </> : <fieldset disabled={busy || !!view.editReadOnly} className="grid min-w-0 gap-3">
         <label className="grid gap-1">Name<KInput aria-label="Workflow name" value={draft.name} maxLength={80} onChange={e => setDraft({ ...draft, name: e.target.value })} /></label>
@@ -114,7 +124,8 @@ export default function WorkflowStepEditor({ view, draft, order, selected, icons
               </span>
             </button>
           </li>)}</ol>
-          <KButton lead="plus" label="Add step" onClick={() => setAdding({ after: lastStep(order) })} />
+          <KButton lead="plus" label="Add step" onClick={event => setAdding({ from: event.currentTarget, after: lastStep(draft, order) })} />
+          <p role="status" className="k-note">{unreachedWords(draft, view.triggers)}</p>
         </section>
         <section><h3 className="font-semibold">Starts</h3>
           <div className="k-note whitespace-pre-line">{view.template?.starts ?? (starts.join("\n") || "When you start it")}</div></section>

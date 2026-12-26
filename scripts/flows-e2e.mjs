@@ -461,13 +461,24 @@ await journey("steps", SCRIPTED, "A Draft step writes a reply with Claude, and t
     await action("Add step");
     // The library: groups, a search, and what a kind still needs. Done is the end, so it isn't offered.
     const option = kind => page.locator(`[data-step-library] [data-step-kind="${kind}"]`);
+    // Focus goes into it, and Escape gives it back to the button that opened it.
+    const focused = (what, wanted) => until(what, () => page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.textContent?.trim()).then(name => name === wanted));
+    await focused("focus to reach the step library", "Search steps");
+    await page.keyboard.press("Escape");
+    await focused("focus to return to Add step", "Add step");
+    await page.keyboard.press("Enter");
     await option("email").getByText("Connect email in Settings first.").waitFor();
     if (await option("done").count()) throw Error("Done was offered as a step");
     if (await editor.evaluate(el => el.scrollWidth > innerWidth || [...el.querySelectorAll("[role=option]")].some(row => row.getBoundingClientRect().height < 44))) throw Error("The step library doesn't fit");
     await shot("workflow-library-phone");
     await editor.getByLabel("Search steps").fill("send to");
     await option("send").click();
+    await focused("focus to reach the new step", "Edit step");
     await editor.getByLabel("Step name").fill("Send the summary");
+    await editor.getByRole("button", { name: "What happens here: Send to me" }).click();
+    await focused("focus to reach the step library", "Search steps");
+    await option("send").click();
+    await focused("focus to return to the kind", "What happens here: Send to me");
     await action("Done");
     await step("post").click();
     await action("Delete step");
@@ -504,6 +515,7 @@ await journey("steps", SCRIPTED, "A Draft step writes a reply with Claude, and t
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("Enter");
     await page.locator('[data-flow-zone-panel="research"]').waitFor();
+    await focused("focus to return to Add step", "Add step");
     await page.getByRole("button", { name: "What happens here: Research" }).click();
     await option("sort").click();
     await page.getByLabel(/^Where Yes goes$/).waitFor();
@@ -511,8 +523,29 @@ await journey("steps", SCRIPTED, "A Draft step writes a reply with Claude, and t
     await page.getByRole("button", { name: "Delete step" }).click();
     await page.getByRole("button", { name: "Fit" }).click();
     await page.locator('[data-zone="send-to-me"]').click({ position: { x: 24, y: 14 } });
+    // A step nothing leads to is named, until something does.
+    const lost = page.getByText("Nothing leads to Send the summary.");
+    await page.locator('[data-zone="check"]').click({ position: { x: 24, y: 14 } });
+    await page.getByLabel("Then", { exact: true }).selectOption("done");
+    await lost.waitFor();
+    await shot("workflow-unreached-desktop");
+    await page.getByLabel("Then", { exact: true }).selectOption("send-to-me");
+    await lost.waitFor({ state: "detached" });
+    await page.locator('[data-zone="send-to-me"]').click({ position: { x: 24, y: 14 } });
     await page.getByRole("button", { name: "Delete step" }).click();
+    // What is typed while a save is on its way is kept, and saved next.
+    let arrived, release;
+    const saving = new Promise(done => { arrived = done; }), held = new Promise(done => { release = done; });
+    await page.route("**/flows/*/save", async route => { arrived(); await held; await route.continue(); }, { times: 1 });
     await page.getByRole("button", { name: "Save workflow" }).click();
+    await saving;
+    await page.getByLabel("Workflow name").fill("Replies, checked");
+    release();
+    await page.getByText("Changes made since then aren’t saved yet.").waitFor();
+    if (await page.getByLabel("Workflow name").inputValue() !== "Replies, checked") throw Error("Typing during a save was lost");
+    await page.getByRole("button", { name: "Save workflow" }).click();
+    await page.getByLabel("Workflow name").waitFor({ state: "detached" });
+    await until("the newer name to be saved too", async () => (await flowView(id)).flow.name === "Replies, checked");
     await until("deleting on desktop to relink the preceding step", async () => (await flowView(id)).stages.find(s => s.id === "check")?.next === "done");
   } finally {
     await page.emulateMedia({ colorScheme: null, reducedMotion: null });
