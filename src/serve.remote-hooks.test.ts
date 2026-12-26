@@ -6,7 +6,7 @@ import { Worker } from "node:worker_threads";
 import { setImmediate } from "node:timers/promises";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { serverRequest } from "../test/server-request.js";
-import { raceWrite } from "../test/writer-race.js";
+import { lockWaits, raceWrite } from "../test/writer-race.js";
 import { resetFlexibleSignInsForRestore } from "./agent-thread/sign-in.js";
 import { createDecisionServer, type ServeOptions } from "./serve.js";
 import { openStore, shortWriterWait } from "./store.js";
@@ -67,16 +67,12 @@ test("/healthz answers while console upkeep contends with a worker writing to SQ
   resetFlexibleSignInsForRestore(store, { now: start, carried: ["one", "two"].map(person =>
     ({ person, generation: "a".repeat(32), accountGeneration: 1 })) });
   const remaining = () => store.handle.prepare("SELECT COUNT(*) AS n FROM flexible_sign_in").get()!["n"];
-  // Start a probe at the actual write, excluding the time the worker takes to load and read.
+  // Start a probe at the actual write.
   const exec = store.handle.exec.bind(store.handle);
-  let libraryProbe: Promise<number> | undefined;
+  let libraryProbe: Promise<{ status: number }> | undefined;
   const spy = vi.spyOn(store.handle, "exec").mockImplementation(sql => {
     if (sql.startsWith("DELETE FROM library_item")) {
-      const sent = performance.now();
-      libraryProbe = setImmediate().then(probe).then(response => {
-        expect(response.status).toBe(200);
-        return performance.now() - sent;
-      });
+      libraryProbe = setImmediate().then(probe);
     }
     exec(sql);
   });
@@ -90,19 +86,22 @@ test("/healthz answers while console upkeep contends with a worker writing to SQ
     db.close();
   `, { eval: true, env: {}, workerData: { file, release } });
   const exited = once(writer, "exit");
+  const waits = lockWaits(store);
   try {
     await once(writer, "message");
-    const sent = performance.now();
     // Upkeep, the lead sweep and the background checks all fall due together.
     vi.advanceTimersByTime(1);
     expect((await setImmediate().then(probe)).status).toBe(200);
-    expect(performance.now() - sent).toBeLessThan(250);
+    // It did wait, and the console was never held behind the writer for long.
+    expect(waits.total()).toBeGreaterThan(0);
+    expect(waits.total()).toBeLessThan(250);
     await pass.promise;
     expect(remaining()).toBe(2);
     expect(store.handle.prepare("PRAGMA busy_timeout").get()?.["timeout"]).toBe(400);
-    const elapsed = await libraryProbe;
-    expect.soft(elapsed).toBeLessThan(250);
+    expect((await libraryProbe)?.status).toBe(200);
+    expect.soft(waits.total()).toBeLessThan(250);
   } finally {
+    waits.stop();
     spy.mockRestore();
     Atomics.store(release, 0, 1);
     Atomics.notify(release, 0);

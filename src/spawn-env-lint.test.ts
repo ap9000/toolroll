@@ -454,3 +454,9 @@ describe("real child processes never receive lead-token env variables", () => {
     for (const k of POISON_KEYS) expect(isLeadTokenEnvName(k)).toBe(true);
   });
 });
+
+test("only the writer's own thread imports node:sqlite as it loads", () => {
+  // Node 22 can't load such a module in a browser-like test, and Node 24 can, so only the nightly run would notice.
+  const files = readdirSync(SRC_ROOT, { recursive: true, encoding: "utf8" }).filter(name => /\.tsx?$/.test(name) && !/\.test\.tsx?$/.test(name));
+  expect(files.filter(name => /^import (?!type\b)[^;]*from "node:sqlite"/m.test(readFileSync(join(SRC_ROOT, name), "utf8")))).toEqual(["request-writer-thread.ts"]);
+});
