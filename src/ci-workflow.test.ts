@@ -634,7 +634,7 @@ describe("the CI workflows", () => {
     expect(proof.steps?.at(-1)?.env).toEqual({ GITHUB_TOKEN: "${{ github.token }}" });
     expect(runsOf(proof).some(run => run.includes(`git merge-base --is-ancestor "$GITHUB_SHA" origin/main`))).toBe(true);
     // Neither job nor any step may override failure, and the proof installs and runs nothing of the candidate's.
-    // Only binary's tag-push-only reuse step and the compile steps it skips may be conditional; upload-artifact and
+    // Only binary's trusted reuse, PR checkout and compile steps may be conditional. The uploads and
     // every step in proof, publisher and assemble remain unconditional.
     for (const job of [proof, publisher, pkg, binary, assemble]) {
       expect(job.if).toBeUndefined();
@@ -647,11 +647,25 @@ describe("the CI workflows", () => {
       for (const step of job.steps ?? []) expect(step.if).toBeUndefined();
     }
     const reuseStep = binary.steps?.find(step => step.id === "reuse");
-    expect(reuseStep?.if).toBe("${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}");
+    expect(binary.env?.["PR_REUSE"]).toBe("${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.sha == inputs.ref && github.event.pull_request.base.sha != '' }}");
+    expect(reuseStep?.if).toBe("${{ env.PR_REUSE == 'true' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) }}");
+    expect(reuseStep?.env?.["BASE_SHA"]).toBe("${{ github.event.pull_request.base.sha }}");
+    expect(reuseStep?.run).toContain('--base "$BASE_SHA"');
+    const steps = binary.steps!;
+    expect(steps.findIndex(step => step.id === "reuse")).toBe(2);
+    expect(steps[0]?.with).toEqual({
+      ref: "${{ env.PR_REUSE == 'true' && github.event.pull_request.base.sha || inputs.ref }}",
+      "fetch-depth": "${{ env.PR_REUSE == 'true' && '0' || '1' }}", "persist-credentials": false,
+    });
+    expect(steps[0]?.if).toBeUndefined();
+    expect(steps[0]?.uses).toMatch(/^actions\/checkout@/);
+    expect(steps[1]?.uses).toMatch(/^actions\/setup-node@/);
+    expect(steps[3]).toMatchObject({ id: "candidate", if: "${{ env.PR_REUSE == 'true' }}", uses: steps[0]?.uses,
+      with: { ref: "${{ inputs.ref }}", "persist-credentials": false } });
     expect(reuseStep?.env?.["GITHUB_TOKEN"]).toBe("${{ github.token }}");
     for (const step of binary.steps ?? []) {
       if (step.id === "reuse") continue;
-      if (step.if !== undefined) expect(step.if, step.name).toMatch(/^\$\{\{ steps\.reuse\.outputs\.(tui|engine)_reused != 'true'/);
+      if (step.if !== undefined && step !== steps[3]) expect(step.if, step.name).toMatch(/^\$\{\{ steps\.reuse\.outputs\.(tui|engine)_reused != 'true'/);
       if (step.uses?.startsWith("actions/upload-artifact@")) expect(step.if, step.name).toBeUndefined();
       expect(JSON.stringify(step.env ?? {})).not.toContain("github.token");
     }
@@ -664,7 +678,7 @@ describe("the CI workflows", () => {
     expect(verify.steps?.find(step => step.uses?.startsWith("actions/checkout@"))?.with).toMatchObject({ ref: "${{ env.REF }}", "persist-credentials": false });
     // The package build checks out exactly the tagged commit too: the caller hands it over as its only input.
     expect((pkg as { with?: unknown }).with).toEqual({ ref: "${{ github.sha }}" });
-    for (const job of [binary, assemble]) expect(job.steps?.find(step => step.uses?.startsWith("actions/checkout@"))?.with).toEqual({ ref: "${{ inputs.ref }}", "persist-credentials": false });
+    for (const job of [binary, assemble]) expect(job.steps?.filter(step => step.uses?.startsWith("actions/checkout@")).at(-1)?.with).toEqual({ ref: "${{ inputs.ref }}", "persist-credentials": false });
     const publishStep = publisher.steps?.find(step => /\bnpm publish\b/.test(step.run ?? ""));
     const guard = `node scripts/release-verify.mjs tag --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" --tag "$GITHUB_REF_NAME"`;
     // The live tag is checked immediately before the write, which publishes exactly the checked tarball (trusted
@@ -851,7 +865,7 @@ describe("the CI workflows", () => {
     expect(binary.steps?.some(step => step.uses?.startsWith("actions/upload-artifact@") && step.with?.["name"] === "engine-${{ matrix.platform }}" && step.with?.["path"] === "${{ runner.temp }}/engine" && step.with?.["if-no-files-found"] === "error")).toBe(true);
     const buildText = readFileSync(join(folder, "package-build.yml"), "utf8");
     expect(buildText).not.toMatch(/secrets\.|id-token/);
-    // github.token appears only once, inside the tag-push-only reuse step (never on pull_request and never in assemble).
+    // github.token appears only once, in the trusted reuse step before any PR code is checked out.
     expect(buildText.match(/github\.token/g)).toEqual(["github.token"]);
     // Rust is the exact toolchain tui/rust-toolchain.toml pins, installed by name.
     expect(readFileSync(join(import.meta.dirname, "..", "tui", "rust-toolchain.toml"), "utf8")).toMatch(/^channel = "\d+\.\d+\.\d+"$/m);

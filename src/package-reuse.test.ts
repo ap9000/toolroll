@@ -10,6 +10,7 @@ import {
   binaryJobProblem,
   classifyMainRun,
   inputFingerprint,
+  unchangedFingerprint,
   isTrustedArtifactRedirect,
   materializeAndVerify,
   mergedPrRunProblem,
@@ -135,11 +136,15 @@ describe("package-reuse input fingerprinting", () => {
     const bumpOnly = t0.map(e => (e.path === "package.json" || e.path === "CHANGELOG.md" || e.path === "src/server/pages.ts" ? { ...e, id: "ff".repeat(20) } : e));
     expect(inputFingerprint(bumpOnly, "tui")).toBe(tui0);
     expect(inputFingerprint(bumpOnly, "engine")).toBe(eng0);
+    expect(unchangedFingerprint(t0, bumpOnly, "tui")).toBe(tui0);
+    expect(unchangedFingerprint(t0, [], "engine")).toBeNull();
 
     // Changing toolroll-tui invalidates tui only, not engine.
     const tuiEdit = t0.map(e => (e.path === "tui/crates/toolroll-tui/src/app.rs" ? { ...e, id: "ee".repeat(20) } : e));
     expect(inputFingerprint(tuiEdit, "tui")).not.toBe(tui0);
     expect(inputFingerprint(tuiEdit, "engine")).toBe(eng0);
+    expect(unchangedFingerprint(t0, tuiEdit, "tui")).toBeNull();
+    expect(unchangedFingerprint(t0, tuiEdit, "engine")).toBe(eng0);
 
     // Changing toolroll-engine or lfs-allowlist invalidates engine only, not tui.
     for (const path of ["tui/crates/toolroll-engine/src/lib.rs", "src/lfs-allowlist.json", "scripts/engine-build.mjs"]) {
@@ -153,6 +158,8 @@ describe("package-reuse input fingerprinting", () => {
       const shared = t0.map(e => (e.path === path ? { ...e, id: "cc".repeat(20) } : e));
       expect(inputFingerprint(shared, "tui"), path).not.toBe(tui0);
       expect(inputFingerprint(shared, "engine"), path).not.toBe(eng0);
+      expect(unchangedFingerprint(t0, shared, "engine"), path).toBeNull();
+      expect(unchangedFingerprint(t0, shared, "tui"), path).toBeNull();
     }
 
     // Mode change also changes the fingerprint; empty tree returns null.
