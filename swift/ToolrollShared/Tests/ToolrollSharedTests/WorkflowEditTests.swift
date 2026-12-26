@@ -134,7 +134,7 @@ struct WorkflowEditTests {
     }
 
     private func engineReply() throws -> WorkflowEdit {
-        try JSONDecoder().decode(WorkflowEdit.self, from: engineFixture("workflow-edit"))
+        try JSONDecoder().decode(WorkflowEdit.self, from: engineFixture("../workflow-edit"))
     }
 
     @Test func engineReplyIsUnderstood() throws {
@@ -176,7 +176,7 @@ struct WorkflowEditTests {
     }
 
     @Test func anUnknownKindOfStepIsSavedUnchanged() throws {
-        var reply = try JSONDecoder().decode(WorkflowValue.self, from: engineFixture("workflow-edit"))
+        var reply = try JSONDecoder().decode(WorkflowValue.self, from: engineFixture("../workflow-edit"))
         let start = try #require(reply["stages.0.id"])
         let unknown = try JSONDecoder().decode(WorkflowValue.self, from: Data(#"""
         {"id":"later","title":"From a newer engine","kind":"orbit","next":null,"x":412.5,

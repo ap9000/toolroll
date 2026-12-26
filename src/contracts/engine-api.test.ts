@@ -78,29 +78,12 @@ const FIXTURES: Record<string, EngineResponseName> = {
   "chat-tray.json": "chatTray",
   "chat-thread.json": "chatThread",
 };
-// Workflows use hand-written client models for opaque steps and dotted-path patches.
-const workflowFixture = "workflow-edit.json";
 const fixture = (name: string): unknown => JSON.parse(readFileSync(new URL(name, DIR), "utf8"));
 
 describe("the engine API's fixtures", () => {
   test("every file is named, and every response has one", () => {
-    expect(readdirSync(DIR).filter(one => one.endsWith(".json")).sort()).toEqual([...Object.keys(FIXTURES), workflowFixture].sort());
+    expect(readdirSync(DIR).filter(one => one.endsWith(".json")).sort()).toEqual(Object.keys(FIXTURES).sort());
     expect([...new Set(Object.values(FIXTURES))].sort()).toEqual(Object.keys(ENGINE_RESPONSES).sort());
-  });
-
-  test("the workflow editor fixture is the phone reply for the Coding workflow", async () => {
-    const { workflowEdit, workflowProject } = await import("../workflow-edit.js");
-    const { openStore } = await import("../store.js");
-    const { addApprover } = await import("../scope.js");
-    const { verifyApproverStanding } = await import("../principal.js");
-    const store = openStore(":memory:"), now = new Date("2026-11-11T12:00:00Z"), repo = "/repos/Shop";
-    try {
-      addApprover(store, "sam", now);
-      store.upsertProject(repo, "Shop", now);
-      const actor = verifyApproverStanding(store, "sam", store.accountOf("sam")!.generation, [repo], "personal");
-      if (!actor.ok) throw Error(actor.reason);
-      expect(fixture(workflowFixture)).toEqual(workflowEdit(store, actor.who, workflowProject(repo), "t-coding", true, { dir: null, sortReady: false }));
-    } finally { store.close(); }
   });
 
   test.each(Object.entries(FIXTURES))("%s parses as %s, nothing dropped", (name, response) => {

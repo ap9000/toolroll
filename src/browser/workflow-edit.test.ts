@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vitest";
@@ -100,4 +101,16 @@ test("a new step is always led to, and deleting one keeps the only way on", () =
   // Two ways on can't both be kept: the steps left behind are the ones named.
   const split = draft(step("ask", "choose", null, options("one", "two")), step("one", "inbox", "done"), step("two", "inbox", "done"));
   expect(names(withoutStep(split, split.stages[0]!))).toEqual(["two"]);
+});
+
+test("the Coding workflow is described to the Mac and iPhone apps as in their shared example", () => {
+  const store = openStore(":memory:"), now = new Date("2026-11-11T12:00:00Z"), repo = "/repos/Shop";
+  try {
+    addApprover(store, "sam", now);
+    store.upsertProject(repo, "Shop", now);
+    const actor = verifyApproverStanding(store, "sam", store.accountOf("sam")!.generation, [repo], "personal");
+    if (!actor.ok) throw Error(actor.reason);
+    expect(JSON.parse(readFileSync("test/fixtures/workflow-edit.json", "utf8")))
+      .toEqual(workflowEdit(store, actor.who, workflowProject(repo), "t-coding", true, { dir: null, sortReady: false }));
+  } finally { store.close(); }
 });
