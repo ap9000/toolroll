@@ -314,7 +314,9 @@ function withStop(seams: CatalogSeams): CatalogSeams {
 }
 
 const defaultRunner: VersionRunner = (command, args, options) => new Promise(resolve => {
-  const launch = (command === "npm" ? npmCommand(args, { env: withoutLeadTokenEnv(options.env ?? process.env) }) : ownCommand(command, args, { env: withoutLeadTokenEnv(options.env ?? process.env) }));
+  const at = { env: withoutLeadTokenEnv(options.env ?? process.env) };
+  let launch;
+  try { launch = command === "npm" ? npmCommand(args, at) : ownCommand(command, args, at); } catch (error) { resolve({ code: 1, stdout: "", stderr: (error as Error).message }); return; }
   execFile(launch.file, launch.args, { timeout: options.timeoutMs, maxBuffer: 1_000_000, env: launch.env, ...(options.signal === undefined ? {} : { signal: options.signal }) }, (error, stdout, stderr) => {
     const code = error === null ? 0 : typeof (error as NodeJS.ErrnoException & { code?: unknown }).code === "number" ? Number((error as { code: number }).code) : 1;
     resolve({ code, stdout: String(stdout), stderr: String(stderr) });

@@ -145,7 +145,8 @@ const defaultProbe: VersionProbe = (file, args, timeoutMs) =>
     // attestation spawn cannot leak one.
     const env: Record<string, string | undefined> = withoutLeadTokenEnv({ ...process.env });
     for (const name of ALL_CREDENTIAL_ENV) delete env[name];
-    const launch = ownCommand(file, args, { env });
+    let launch;
+    try { launch = ownCommand(file, args, { env }); } catch { resolve({ code: 1, stdout: "" }); return; }
     execFile(launch.file, launch.args, { timeout: timeoutMs, encoding: "utf8", env: launch.env }, (error, stdout) => {
       resolve({ code: error === null ? 0 : 1, stdout: String(stdout ?? "") });
     });

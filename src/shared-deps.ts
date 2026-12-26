@@ -150,7 +150,8 @@ const nodeSeen = new Map<string, string | null>();
 /** The node a setup on this PATH would install with: version, platform and architecture (native modules differ). */
 export function nodeIdentity(path = personPath()): string | null {
   if (nodeSeen.has(path)) return nodeSeen.get(path)!;
-  const asked = ownCommand("node", ["-p", "process.version + ' ' + process.platform + ' ' + process.arch"], { env: { PATH: path, HOME: process.env["HOME"] ?? "" } });
+  let asked;
+  try { asked = ownCommand("node", ["-p", "process.version + ' ' + process.platform + ' ' + process.arch"], { env: { PATH: path, HOME: process.env["HOME"] ?? "" } }); } catch { return null; }
   const found = spawnSync(asked.file, asked.args, {
     encoding: "utf8", timeout: 15_000, env: asked.env, shell: process.platform === "win32",
   });
