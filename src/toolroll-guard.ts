@@ -349,6 +349,7 @@ function seatbelt({ hidden, exceptions, immutable, work, fixed, gits, own, runRo
   if (alone) {
     // Its own programs may still talk to each other through a socket file in its own folders.
     const others = '(require-all ' + ['(require-not (literal "/"))', ...distinct([...own, ...work]).map(p => '(require-not ' + subpath(p) + ')')].join(" ") + ')';
+    rules.push('(deny file-write* (require-all (require-not (subpath "/dev")) ' + others.slice("(require-all ".length) + ')');
     rules.push("(deny network-inbound (local ip))", "(deny network-bind (local ip))", "(deny network-outbound (remote ip))", '(deny network-outbound network-bind ' + others + ')');
     rules.push('(deny mach-lookup (require-all ' + QUIET_SERVICES.map(name => '(require-not (global-name ' + JSON.stringify(name) + '))').join(" ") + '))');
   }
@@ -401,7 +402,7 @@ function mounts({ hidden, exceptions, immutable, fixed, gits, inPlace, entry, ru
   const pins = distinct([...work, ...[...roots, ...immutable, ...held, ...work].flatMap(parents)]).sort((a, b) => a.length - b.length);
   for (const p of pins) {
     checked(p, "reserved");
-    if (exists(p) && !((freshRun || alone) && p === "/run") && !runRoots.includes(p) && !runRoots.some(root => within(root, p))) args.push("--bind", p, p);
+    if (exists(p) && !((freshRun || alone) && p === "/run") && !runRoots.includes(p) && !runRoots.some(root => within(root, p))) args.push(alone && !work.some(root => root === p || within(p, root)) ? "--ro-bind" : "--bind", p, p);
   }
   // A held folder that Toolroll's own data sits under goes below the masks, or it would uncover what they hide.
   const above = (p: string) => roots.some(root => within(root, p));
@@ -440,6 +441,7 @@ function mounts({ hidden, exceptions, immutable, fixed, gits, inPlace, entry, ru
     if (exists(p)) args.push("--ro-bind", p, p);
     else args.push("--tmpfs", p, "--remount-ro", p);
   }
+  if (alone) args.push("--remount-ro", "/");
   return args;
 }
 

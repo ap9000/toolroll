@@ -671,6 +671,7 @@ test("a launch that works alone reaches no network, no other program and nothing
   await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
   const port = (server.address() as { port: number }).port;
   const outside = join(shortTempDir("guard-"), "s");
+  const shared = join(dirname(outside), "left.txt"), beside = join(dirname(checkout), "beside.txt");
   await new Promise<void>(done => service.listen(outside, done));
   try {
     expect(execute({ ...paths, alone: true, checkout }, prelude + `
@@ -685,6 +686,9 @@ test("a launch that works alone reaches no network, no other program and nothing
       if (names.includes("Documents")) throw Error("listed the home folder");
       denied("a new file at home", () => fs.writeFileSync(path.join(home, "left.txt"), "x"));
       denied("a tool replaced", () => fs.writeFileSync(${q(join(tool, "helper.txt"))}, "x"));
+      denied("a file beside its folder", () => fs.writeFileSync(${q(beside)}, "x"));
+      // On Linux the shared folder is an empty one of its own: the real one is checked below.
+      try { fs.writeFileSync(${q(shared)}, "x"); if (process.platform === "darwin") throw Error("shared temporary folder written"); } catch (error) { if (!error.code) throw error; }
       denied("a package replaced", () => fs.writeFileSync(${q(packages)}, "x"));
       const asked = to => new Promise(done => { const one = net.connect(to); one.on("connect", () => done("connected")); one.on("error", error => done(error.code)); setTimeout(() => done("silent"), 3000).unref(); });
       (async () => {
@@ -697,5 +701,6 @@ test("a launch that works alone reaches no network, no other program and nothing
       })().catch(error => { console.error(error); process.exit(1); });
     `)).toBe("ok");
     expect(existsSync(join(checkout, "made.txt"))).toBe(true);
+    for (const left of [shared, beside, join(home, "left.txt")]) expect(existsSync(left), left).toBe(false);
   } finally { server.close(); service.close(); }
 });
