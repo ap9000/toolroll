@@ -453,8 +453,9 @@ jobs:
       # the join's verifier runs with the same --native policy.
       - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         run: '"$RUNNER_TEMP/candidate" run --env CI=true --env TOOLROLL_REQUIRE_NATIVE=linux --report "$RUNNER_TEMP/shard-report.json" -- npm run test:all -- --shard=${{ matrix.shard }}/12'
+      # Preserve a failing suite's diagnostic JSON; a cancelled old head must not hold the runner.
       - uses: actions/upload-artifact@v4
-        if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
+        if: ${{ !cancelled() && !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         with:
           name: shard-${{ matrix.node }}-${{ matrix.shard }}-a${{ github.run_attempt }}
           path: ${{ runner.temp }}/shard-report.json
@@ -543,6 +544,12 @@ jobs:
           verifier=.trusted-base/scripts/ci-shards.mjs
           if [ ! -f "$verifier" ]; then echo "::warning::the base revision has no shard verifier yet; using this change's own (a person approves it)"; verifier=scripts/ci-shards.mjs; fi
           node "$verifier" verify "$RUNNER_TEMP/shards" --root "$GITHUB_WORKSPACE" --base "$GITHUB_WORKSPACE/.trusted-base" --sha "$TESTED_SHA" --node ${{ matrix.node }} --shards 12 --native linux
+          budget=.trusted-base/scripts/ci-budget.mjs
+          if [ -f "$budget" ]; then
+            node "$budget" --root "$GITHUB_WORKSPACE" --base "$GITHUB_WORKSPACE/.trusted-base" --reports "$RUNNER_TEMP/shards" --platform linux --lane all --shards 12 --node ${{ matrix.node }}
+          else
+            echo "CI cost checker starts when its reviewed implementation is on main."
+          fi
 
   # Pull requests and main pushes run the platform lane. Nightly runs every file on five runners.
   macos-shard:
@@ -638,8 +645,9 @@ jobs:
           "$RUNNER_TEMP/candidate" run --env CI=true --env TOOLROLL_REQUIRE_NATIVE=darwin --env TOOLROLL_TEST_LANE="$LANE" --report "$RUNNER_TEMP/shard-report.json" -- npm run test:all -- --shard=${{ matrix.shard }}/${{ matrix.total }}
         env:
           LANE: ${{ inputs.macos_lane || 'macos-pr' }}
+      # Preserve a failing suite's diagnostic JSON; a cancelled old head must not hold the runner.
       - uses: actions/upload-artifact@v4
-        if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
+        if: ${{ !cancelled() && !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         with:
           name: macos-shard-${{ matrix.node }}-${{ matrix.shard }}-a${{ github.run_attempt }}
           path: ${{ runner.temp }}/shard-report.json
@@ -681,7 +689,14 @@ jobs:
         shell: bash
         env:
           SHARDS: ${{ needs.macos-shard.result }}
-        run: test "$SHARDS" = success || { echo "the macOS unit suite's shards ended $SHARDS" >&2; exit 1; }
+          LINUX_SHARDS: ${{ needs.test-shard.result }}
+        run: |
+          test "$SHARDS" = success || { echo "the macOS unit suite's shards ended $SHARDS" >&2; exit 1; }
+          echo "Mac shard execution passed; cross-platform coverage still needs Linux's reports." | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$LINUX_SHARDS" != success ]; then
+            echo "Mac execution passed, cross-platform coverage blocked: Linux shards ended $LINUX_SHARDS." | tee -a "$GITHUB_STEP_SUMMARY" >&2
+            exit 1
+          fi
       - uses: actions/checkout@v5
         with:
           ref: ${{ github.event.pull_request.base.sha || (github.event_name == 'workflow_dispatch' && 'main') || github.sha }}
@@ -754,6 +769,12 @@ jobs:
           if [ ! -f "$verifier" ]; then echo "::warning::the base revision has no shard verifier yet; using this change's own (a person approves it)"; verifier=scripts/ci-shards.mjs; fi
           if ! grep -q "export function linuxSkipsProblem" "$verifier"; then echo "::warning::the base revision's shard verifier has no macOS lane yet; using this change's own (a person approves it)"; verifier=scripts/ci-shards.mjs; fi
           node "$verifier" verify "$RUNNER_TEMP/shards" --root "$GITHUB_WORKSPACE" --base "$GITHUB_WORKSPACE/.trusted-base" --sha "$TESTED_SHA" --node 24 --shards "$COUNT" --native darwin --lane "$LANE" --linux-reports "$RUNNER_TEMP/linux-shards" --linux-shards 12
+          budget=.trusted-base/scripts/ci-budget.mjs
+          if [ -f "$budget" ]; then
+            node "$budget" --root "$GITHUB_WORKSPACE" --base "$GITHUB_WORKSPACE/.trusted-base" --reports "$RUNNER_TEMP/shards" --platform darwin --lane "$LANE" --shards "$COUNT" --node 24
+          else
+            echo "CI cost checker starts when its reviewed implementation is on main."
+          fi
 
   # The newest Node bundles a SQLite that can refuse what the
   # suite's Node 24 takes (0.9.105: SQLite 3.54.1, bundled from Node 22.23, 24.22 and 26.13 on, refused the Tasks list).

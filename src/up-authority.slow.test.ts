@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:net";
 import { execFileSync, spawn } from "node:child_process";
-import { consoleSignInLink, easyStartInitLocalMode, runOperate, parseOperateArgs, upLinkRequest } from "./operate.js";
+import { consoleSignInLink, easyStartInitLocalMode, parseOperateArgs, upLinkRequest } from "./operate.js";
 import { enrollOwnerPassword, laptopPortOf, openStore, reportLifecycle } from "./store.js";
 import { backgroundShow } from "./laptop-background.js";
 import { hashPassword } from "./scope.js";
@@ -22,6 +22,11 @@ import { shortTempDir } from "../test/short-temp.js";
 import { SOCKETS_TOO_DEEP } from "../test/inside-fence.js";
 import { signInOpener } from "../test/up-harness.js";
 import { freePort, freePorts, listenedPort } from "../test/free-port.js";
+
+// A real installed runtime runs the compiled role children. Source-mode children would load tsx and
+// compile the console and worker on every start. Vitest's ensure-build checks the candidate's dist
+// before collection; keep the same installed-layout integration as up-split.slow.test.ts.
+const { runOperate } = await import(new URL("../dist/operate.js", import.meta.url).href) as typeof import("./operate.js");
 
 /** This test's own port, chosen at run time (test/free-port.ts); a test needing more asks freePorts for its own. */
 let PORT: number;
@@ -355,8 +360,8 @@ describe("start authority (easy-start C4): a laptop start, local mode's link, an
     expect(await runOperate("status", ["--json"], () => {}, { databaseFile: file })).toBe(0);
     const home = join(base, "home");
     mkdirSync(home, { recursive: true });
-    // `serve` as a person runs it: its own process (it stops on a signal), from source.
-    const served = spawn(process.execPath, ["--import", "tsx", "src/bin.ts", "serve", "--db", file, "--port", String(p74), "--json"], {
+    // `serve` as a person runs it: its own installed CLI process (it stops on a signal).
+    const served = spawn(process.execPath, ["dist/bin.js", "serve", "--db", file, "--port", String(p74), "--json"], {
       cwd: process.cwd(), env: { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, ".config") }, stdio: ["ignore", "pipe", "pipe"],
     });
     let said = "";
@@ -467,7 +472,7 @@ describe("start authority (easy-start C4): a laptop start, local mode's link, an
     mkdirSync(home, { recursive: true });
     const children: ReturnType<typeof spawn>[] = [];
     const serveOn = async (host: string): Promise<void> => {
-      const child = spawn(process.execPath, ["--import", "tsx", "src/bin.ts", "serve", "--db", file, "--host", host, "--port", String(p85), "--json"], {
+      const child = spawn(process.execPath, ["dist/bin.js", "serve", "--db", file, "--host", host, "--port", String(p85), "--json"], {
         cwd: process.cwd(), env: { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, ".config") }, stdio: ["ignore", "pipe", "pipe"],
       });
       children.push(child);

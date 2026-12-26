@@ -213,6 +213,50 @@ containment, the Linux fence, Windows Job Object containment and the git
 2.41/2.47 lanes. A documentation-only pull request (only Markdown under
 `docs/`, `CHANGELOG.md` or `README.md`, added or modified; see
 `scripts/ci-scope.mjs`) or a web-only change can skip the area lanes.
+### CI cost budget
+
+The required unit joins run `scripts/ci-budget.mjs` from their trusted base
+after the existing coverage proof. Coverage verification, native-skip
+accounting and release check names are unchanged. The report compares both
+inventories against the base's checked-in timing model, including file setup overhead.
+This fixed comparison deliberately does not depend on the nightly timing snapshot
+used for actual shard placement: the snapshot is still written only by nightly main
+and restored read-only by the build before the shared dist artifact. The budget
+lists the five largest measured per-file increases and new or untimed
+files. It distinguishes summed file time from elapsed/queued runner time.
+The failed shards upload their original attempt-named JSON when available;
+no failed or missing report can become passing evidence. The Mac join
+reports native shard execution separately from cross-platform coverage
+blocked by Linux, while keeping the existing required check fail-closed
+and retaining its deployed name.
+
+`scripts/ci-budgets.json` starts in **observe** mode with explicit projected
+longest-shard/total-worker and broad measured-file ceilings for Linux and
+the short Mac lane. These are initial calibration limits, not claims that
+a single measured run is a regression. Observe a rolling sample of at
+least 30 comparable successful and failed attempts including queue/elapsed
+times; evaluate the first-attempt pass rate and per-lane p95. Confirm
+large measured regressions against comparable base and candidate runs
+before tightening. After approval, switch to `enforce` through a
+Gate-change: an over-budget or incomplete result then fails the required
+join. Keep each ceiling under owner review and ratchet down when the
+measured budget improves; do not raise it to accommodate unrelated tests.
+The full nightly Mac lane is not subject to the short PR budget. The policy
+and checker are protected by the base's gate inventory; the candidate
+cannot rewrite this run's verdict by raising its own numbers.
+
+New/expanded tests should state the invariant, why current coverage cannot
+express it, platform need and measured cost in the PR. Never remove
+assertions, auto-retry a real product failure or move a native/security
+guard to an optional lane to meet a budget. A timing budget does not
+replace coverage. No extra hosted Mac job is required to report it. After each completed PR
+CI attempt `ci-metrics.yml` reads the Actions run and exact-attempt jobs
+from GitHub, on default-branch code with a read-only token. Its summary
+and JSON artifact report job/step time and a rolling first-pass sample;
+this observer is not a PR or release gate. The rolling sample mixes PR
+types until lane-specific baselines are calibrated. GitHub job start
+delay includes dependencies, so it is not labeled as pure runner queue.
+
 Node 22 runs nightly, so Toolroll accepts its skipped jobs on pull requests.
 Main's protection accepts skipped jobs for a merge.
 For a release, every check in `REQUIRED_PR_CHECKS` must be required by main
