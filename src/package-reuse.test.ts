@@ -1,5 +1,6 @@
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32, deflateRawSync } from "node:zlib";
@@ -534,5 +535,51 @@ describe("package-reuse end-to-end tryReuseKind & materializeAndVerify", () => {
       jobName: "workbench bundle / binary · darwin-x64",
     });
     expect(classifyMainRun({ ...pushOnMain, head_branch: "feature" }, { repo: REPO, ancestors: new Set([SHA_A]), platform: "darwin-x64" }).ok).toBe(false);
+  });
+});
+
+describe("package-reuse on a pull request", () => {
+  test("compares from the checked-out main base, asks only about published builds, and otherwise builds from source", () => {
+    const dir = realpathSync(tempDir()), repo = join(dir, "repo"), calls = join(dir, "calls.txt"), hook = join(dir, "hook.mjs");
+    const env = { PATH: process.env["PATH"], HOME: dir, GIT_CONFIG_NOSYSTEM: "1", GITHUB_TOKEN: "test-only" };
+    const git = (...args: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], { env, encoding: "utf8" }).trim();
+    const put = (path: string, text: string) => { mkdirSync(join(repo, path, ".."), { recursive: true }); writeFileSync(join(repo, path), text); };
+    const commit = (path: string, text: string) => { put(path, text); git("add", "."); git("commit", "-qm", path); return git("rev-parse", "HEAD"); };
+    mkdirSync(join(repo, "scripts"), { recursive: true });
+    for (const name of ["deploy-git", "engine-build", "package-reuse", "release-verify", "tui-build"]) {
+      copyFileSync(join(import.meta.dirname, "..", "scripts", `${name}.mjs`), join(repo, "scripts", `${name}.mjs`));
+    }
+    git("init", "-q", "-b", "main");
+    put("tui/crates/toolroll-tui/src/app.rs", "// workbench");
+    const base = commit("tui/crates/toolroll-engine/src/lib.rs", "// engine");
+    git("update-ref", "refs/remotes/origin/main", base);
+    const page = commit("src/page.ts", "export {};");
+    commit("tui/crates/toolroll-tui/src/app.rs", "// changed");
+    const both = commit("tui/crates/toolroll-engine/src/lib.rs", "// changed");
+    git("checkout", "-q", "--detach", base);
+    writeFileSync(hook, `import { appendFileSync } from "node:fs";
+globalThis.fetch = async url => { appendFileSync(${JSON.stringify(calls)}, url + "\\n"); return Response.json({ workflow_runs: [] }); };`);
+
+    const run = (from: string, head: string, event = "pull_request") => {
+      rmSync(calls, { force: true });
+      const out = spawnSync(process.execPath, ["--import", hook, join(repo, "scripts", "package-reuse.mjs"), "try", "--repo", REPO, "--ref", head,
+        "--base", from, "--event", event, "--platform", "linux-x64", ...["tui-bin", "tui-reports", "engine-bin", "engine-reports"].flatMap(name => [`--${name}`, join(dir, name)])], { env, encoding: "utf8" });
+      expect(out.status, out.stderr).toBe(0);
+      expect(out.stdout).toBe("tui_reused=false\nengine_reused=false\n");
+      return { said: out.stderr, asked: existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n") : [] };
+    };
+
+    const unchanged = run(base, page);
+    expect(unchanged.said).toContain("no trusted reusable tui binary matched");
+    expect(unchanged.asked).toHaveLength(1);
+    expect(unchanged.asked[0]).toContain("/actions/workflows/publish.yml/runs");
+    // Each of these must stop before GitHub is asked for anything.
+    expect(run(base, both).asked).toEqual([]);
+    expect(run("main", page)).toMatchObject({ said: expect.stringContaining("ineligible"), asked: [] });
+    expect(run(base, page, "schedule")).toMatchObject({ said: expect.stringContaining("ineligible"), asked: [] });
+    git("checkout", "-q", "--detach", page);
+    expect(run(base, page)).toMatchObject({ said: expect.stringContaining("checkout does not match the PR base"), asked: [] });
+    // A checkout that matches but was never on main is refused too.
+    expect(run(page, page).asked).toEqual([]);
   });
 });

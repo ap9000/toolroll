@@ -204,16 +204,19 @@ jobs:
       - name: Build, sign and self-check host engine binary
         if: ${{ steps.engine-cached.outputs.ok != 'true' }}
         shell: bash
+        env:
+          LOCK_CHECKED: ${{ steps.engine-cache.outputs.cache-hit }}
         run: |
           # A cache hit already checked SwiftPM, even if the engine failed verification.
           # On a miss resolve the lock beside Cargo. Both must pass before upload.
           node scripts/engine-build.mjs --bundle-host dist/engine --profile ci & engine=$!
-          lock=0
-          if [ "${{ steps.engine-cache.outputs.cache-hit }}" != "true" ]; then
+          lock=0 built=0
+          if [ "$LOCK_CHECKED" != "true" ]; then
             swift package --package-path mac --force-resolved-versions show-dependencies --format json > /dev/null || lock=$?
           fi
-          wait "$engine"
-          exit "$lock"
+          wait "$engine" || built=$?
+          echo "engine build exit $built, package lock exit $lock"
+          [ "$built" = 0 ] && [ "$lock" = 0 ]
       - uses: actions/upload-artifact@v4
         with:
           name: engine-24-darwin-arm64-a${{ github.run_attempt }}
