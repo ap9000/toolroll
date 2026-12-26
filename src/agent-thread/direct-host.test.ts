@@ -384,6 +384,20 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
       expect(turns[1]).not.toHaveProperty("failedPatch");
       expect(turns[3]).toMatchObject({ status: "failed" });
       expect(turns[3]).not.toHaveProperty("failedPatch");
+      // Older snapshots lost the diff sign along with the key marker.
+      const quoted = "Ab3deFg9".repeat(8);
+      const cached = JSON.stringify({ dirty: true, changedFiles: ["example", "note"], diffText: [
+        "diff --git a/example b/example", "@@ -1 +1 @@", "+shortTail==", "[a line was hidden]",
+        "diff --git a/note b/note", "@@ -1 +1 @@", `+"${quoted}\\n",`, "+Round once", "",
+      ].join("\n") });
+      store.handle.prepare("UPDATE direct_chat_thread SET diff_cache_json=? WHERE id=?").run(cached, threadId);
+      const id = turns[2]!.id;
+      writeFileSync(join(root, "state2", "direct-chat", "turns", threadId, id + ".diff.json"), cached);
+      const reopened = host2.getThread(owner, threadId)!;
+      for (const text of [reopened.diff.diffText, host2.readTurnDiff(owner, threadId, id)!.diffText, reopened.turns[2]!.failedPatch]) {
+        expect(text).toContain("+Round once");
+        expect(text).not.toMatch(/shortTail|example|Ab3deFg9/);
+      }
     } finally { host2.close(); store.close(); }
   });
 

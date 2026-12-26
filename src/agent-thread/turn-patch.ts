@@ -1,7 +1,7 @@
 import { lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { redactLivePatch } from "../engine-reads.js";
 import { EVIDENCE_CAPS } from "../evidence.js";
-import { capLive, cleanLiveText, HIDDEN_KEY_BLOCK, HIDDEN_LINE } from "../live-records.js";
+import { capLive } from "../live-records.js";
 import type { DirectChatDiffSummary } from "./providers.js";
 
 const MAX_DIFF_BYTES = 40_000;
@@ -14,22 +14,8 @@ export function boundedPatch(text: string): string {
   return prefix.slice(0, prefix.lastIndexOf("\n") + 1) + DIFF_CUT;
 }
 
-// Either end can be the only marker in a partial diff. PuTTY has no END line.
-const KEY_MARK = /(?:-----|---- )(?:BEGIN|END)[ \t][A-Z0-9 \t]*PRIVATE[ \t]KEY|PuTTY-User-Key-File|Private-(?:Lines|MAC):|\[redacted: (?:putty-)?private-key detected/i;
-const CONTROLS = /[\x00-\x08\x0b-\x1f\x7f-\x9f\p{Cf}]/u;
-export const holdsPrivateKey = (text: string) => KEY_MARK.test(text) || text.includes(HIDDEN_KEY_BLOCK);
-
-/** Check complete sections before either the display limit or hunk cleanup can remove the only marker. */
-export function hideKeyFiles(raw: string): string {
-  if (!holdsPrivateKey(raw) && !CONTROLS.test(raw)) return raw;
-  return raw.split(/(?<=\n)(?=diff --git )/).map(file => {
-    const hidden = holdsPrivateKey(file) || (CONTROLS.test(file) && file.split("\n").some(line => CONTROLS.test(line) && holdsPrivateKey(cleanLiveText(line))));
-    return hidden ? "diff --git a/[key hidden] b/[key hidden]\n" : file;
-  }).join("");
-}
-
 export function chatPatch(raw: string): string {
-  return boundedPatch(redactLivePatch(boundedPatch(hideKeyFiles(raw))));
+  return boundedPatch(redactLivePatch(raw, boundedPatch));
 }
 
 export function saveTurnDiff(path: string, diff: DirectChatDiffSummary, failed: boolean): void {
@@ -59,8 +45,6 @@ export function failedTurnPatches(ids: string[], pathOf: (id: string) => string)
       remaining -= file.size;
       const saved = JSON.parse(readFileSync(path, "utf8"));
       if (saved?.dirty !== true || typeof saved.diffText !== "string" || !saved.diffText.startsWith("diff --git ")) continue;
-      // Old captures replaced entire lines, including the +/- and key boundaries. Their bodies aren't safe to infer.
-      if (saved.diffText.split("\n").includes(HIDDEN_LINE)) continue;
       patches.set(id, chatPatch(saved.diffText));
     } catch { /* A missing or damaged snapshot leaves the failure reason alone. */ }
   }

@@ -68,7 +68,7 @@ import { hasDisguisedText, hasForbiddenControls } from "./decision.js";
 import { readVerifiedArtifact, readVerifiedReport, redactSecretLines, scanForSecrets } from "./evidence.js";
 import { listDirectChatSubscriptionModels, normalizeDirectChatEffort } from "./agent-thread/providers.js";
 import { directChatTargetOf } from "./agent-thread/gemini-chat.js";
-import { DIRECT_CHAT_PROVIDERS, defaultModelForProvider, directChatProviderLabel, isDirectChatProvider } from "./agent-thread/direct-host.js";
+import { DIRECT_CHAT_PROVIDERS, defaultModelForProvider, diffCacheOf, directChatProviderLabel, isDirectChatProvider } from "./agent-thread/direct-host.js";
 import { directChatLaunchSource } from "./agent-thread/chat-spend.js";
 import { directChatShipReadiness } from "./agent-thread/ship.js";
 import { limitsView, usageChipOf } from "./settings-data.js";
@@ -2745,10 +2745,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
         if (live.ok) { ({ changedFiles, diffText, dirty } = live.diff); running = live.running; }
       }
       if (changedFiles.length === 0 && diffText === "") {
-        const cached = parseJsonRecord(row["diff_cache_json"]);
-        if (Array.isArray(cached?.["changedFiles"])) changedFiles = cached["changedFiles"].filter((f): f is string => typeof f === "string");
-        if (typeof cached?.["diffText"] === "string") diffText = cached["diffText"];
-        if (typeof cached?.["dirty"] === "boolean") dirty = cached["dirty"];
+        ({ changedFiles, diffText, dirty } = diffCacheOf(row["diff_cache_json"]));
       }
       const readiness = directChatShipReadiness(ctx.store, repo);
       const isLegacy = Number(row["is_legacy"] ?? 0) === 1, archived = row["archived_at"] !== null && row["archived_at"] !== undefined;
@@ -2759,7 +2756,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
           chat: chatId, title: String(row["title"] ?? ""), repo: `r${ctx.who.repos.indexOf(repo) + 1}`, branch: String(row["branch"] ?? ""),
           provider: String(row["provider"] ?? "claude"), model: String(row["model_id"] ?? ""), running,
           changedFiles, changedFileCount: changedFiles.length, dirty,
-          patch: truncated ? `${diffText.slice(0, maxPatch)}\n…(truncated)` : diffText, patchTruncated: truncated,
+          patch: truncated ? `${diffText.slice(0, diffText.lastIndexOf("\n", maxPatch) + 1)}…(truncated)` : diffText, patchTruncated: truncated,
           canShip: !running && !isLegacy && !archived && changedFiles.length > 0,
           canAutoMerge: readiness.canAutoMerge, autoMergeReason: readiness.autoMergeReason,
           checkCommand: readiness.checkCommand, githubRepo: readiness.githubRepo, recommendedMode: readiness.recommendedMode,

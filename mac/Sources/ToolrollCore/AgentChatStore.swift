@@ -880,6 +880,8 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
                 }
             } else if let err = turn.errorText, !err.isEmpty {
                 displayText = err
+            } else if turn.status == "failed", turn.failedPatch != nil {
+                displayText = "The agent stopped before it could finish."
             } else {
                 displayText = ""
             }

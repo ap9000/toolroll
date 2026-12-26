@@ -6919,12 +6919,20 @@ await journey("direct-chat", SCRIPTED, "Direct Chat live turn: sending, seeing s
       if (turn === failed) await waitFor(failed.locator("[data-failed-patch] summary"), "this turn's changes");
     }
     await waitFor(on.locator('.dc-send-btn[aria-label="Send"]'), "the unchanged turn to finish");
+    // Simulate a saved turn from before key markers kept their diff signs.
+    const turnId = await failed.getAttribute("data-turn");
+    const threadId = new URL(on.url()).pathname.split("/").pop();
+    if (![threadId, turnId].every(id => /^[a-f0-9]{32}$/.test(id))) throw new Error("Missing saved turn");
+    const savedPath = join(install.state, "direct-chat", "turns", threadId, turnId + ".diff.json");
+    const saved = JSON.parse(readFileSync(savedPath, "utf8"));
+    saved.diffText += "\ndiff --git a/old.txt b/old.txt\n@@ -1 +1 @@\n[a line was hidden]\n+shortTail==\n";
+    writeFileSync(savedPath, JSON.stringify(saved));
     await on.reload();
     const changes = failed.locator("[data-failed-patch]");
     await changes.locator("summary").click();
     const patch = await changes.locator("pre").innerText();
     if (!patch.includes("+Round the final price once.") || patch.includes("README.md")) throw new Error("The failed turn showed the wrong changes");
-    if (/shortTail|example\.txt|PRIVATE KEY/.test(patch)) throw new Error("The failed turn exposed a private-key file");
+    if (/shortTail|example\.txt|old\.txt|PRIVATE KEY/.test(patch)) throw new Error("The failed turn exposed a private-key file");
     if (await unchanged.locator("[data-failed-patch]").count()) throw new Error("The unchanged failure repeated earlier edits");
 
     // Verify no horizontal overflow on desktop and phone.

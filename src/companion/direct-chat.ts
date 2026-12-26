@@ -2,7 +2,7 @@ import { changeTurbo, decideStep, guardrails, stepHistory } from "../turbo.js";
 import { randomBytes } from "node:crypto";
 import { currentActor, withActor } from "../actor.js";
 import { directChatProviderLabel, isDirectChatProvider, type DirectChatHost, type DirectChatThreadRow } from "../agent-thread/direct-host.js";
-import { boundedPatch, DIFF_CUT, holdsPrivateKey } from "../agent-thread/turn-patch.js";
+import { boundedPatch, DIFF_CUT } from "../agent-thread/turn-patch.js";
 import { CLAUDE_INTERRUPTED, INTERRUPTED_QUEUE } from "../agent-thread/claude-recovery.js";
 import { canvasProjectId } from "../canvas-reads.js";
 import { currentDirectCard, sharedActionPayload } from "../chat-actions.js";
@@ -64,16 +64,13 @@ const summary = (t: DirectChatThreadRow) => ({
   id: t.id, title: phoneChatText(t.title, 160), agent: directChatProviderLabel(t.provider), project: phoneChatText(t.project, 160),
   changed: t.diffCache.changedFiles.length, readOnly: t.isLegacy,
 });
-const HIDDEN = "[sensitive text hidden]";
-// A change entirely inside a key may include neither marker.
-const keyBody = (line: string) => /^\s*["']?[A-Za-z0-9+/]{60,}={0,2}(?:\\n)?["',]*\s*$/.test(line);
-// Remove the diff sign before checking a line beginning with a path or key body.
+// Remove the diff sign before checking a line beginning with a path.
 function phonePatch(patch: string) {
   let truncated = false;
   const lines = patch.split("\n").map(line => {
     const sign = /^[-+ ]/.test(line) ? line[0]! : "";
     const text = line.slice(sign.length);
-    const shown = keyBody(text) ? HIDDEN : scrubPhoneText(text);
+    const shown = scrubPhoneText(text);
     if (shown.length <= 2000) return sign + shown;
     truncated = true;
     return sign + clip(shown, 2000) + "…";
@@ -485,11 +482,10 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
     // The cut can land inside a token, which its own pattern then misses: the last, partial line isn't shown.
     if (patch.length >= 40000) parsed.files.at(-1)?.hunks.at(-1)?.lines.pop();
     for (const f of parsed.files) {
-      const hidden = holdsPrivateKey(f.hunks.flatMap(h => [h.header, ...h.lines.map(line => line.text)]).join("\n"));
       const file = { file: files.length, path: phoneChatText(f.path, 300), meta: [], hunks: f.hunks.map(h => ({
-        header: hidden ? HIDDEN : phoneChatText(h.header, 300), lines: h.lines.map(line => {
+        header: phoneChatText(h.header, 300), lines: h.lines.map(line => {
           if (line.text.length > 2000) truncated = true;
-          return { ...line, text: hidden || keyBody(line.text) ? HIDDEN : phoneChatText(line.text, 2000) };
+          return { ...line, text: phoneChatText(line.text, 2000) };
         }),
       })) };
       size += bytes(file) + 1;

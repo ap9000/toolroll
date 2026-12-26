@@ -568,5 +568,12 @@ describe("Lead instant solo actions and Direct Chat tools", () => {
     if (confirmed.ok) {
       expect(confirmed.href).toBe(`/direct-chats/${chatId}/ship`);
     }
+    const archived = { ...diffCache, diffText: "diff --git a/k b/k\n@@ -1 +1 @@\n+shortTail==\n[a line was hidden]\n" +
+      diffCache.diffText + "+partial " + "word ".repeat(50) };
+    store.handle.prepare("UPDATE direct_chat_thread SET archived_at=?, diff_cache_json=? WHERE id=?")
+      .run(T0.toISOString(), JSON.stringify(archived), chatId);
+    const saved = executeLeadTool(ctx, "get_direct_chat_diff", { chat: chatId, max_patch_chars: 200 });
+    expect(saved).toMatchObject({ ok: true, body: { patch: expect.stringContaining("Hero"), patchTruncated: true, canShip: false } });
+    expect(JSON.stringify(saved)).not.toMatch(/shortTail|partial/);
   });
 });

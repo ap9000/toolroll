@@ -1,6 +1,6 @@
 import { withdrawSteps } from "../turbo.js";
 import { threadUsage } from "./thread-usage.js";
-import { chatPatch, failedTurnPatches, hideKeyFiles, saveTurnDiff } from "./turn-patch.js";
+import { chatPatch, failedTurnPatches, saveTurnDiff } from "./turn-patch.js";
 import { carriedByThread, carriedRequest, CLAUDE_INTERRUPTED, forgetCarriedSince, INTERRUPTED_QUEUE, recordCarriedRequest } from "./claude-recovery.js";
 /** Direct Chat Host: isolated-clone multi-provider threads, turn custody & log tailing. */
 import { HANDOFF_HOLD, quarantined } from "../checkout-hold.js";
@@ -199,9 +199,9 @@ async function defaultPrepareCloneAsync(input: { stateRoot: string; repo: string
   await cloneSafeNodeModulesAsync({ repo: input.repo, clonePath: input.clonePath });
   return { baseSha: cloned.baseSha, gitDir: cloned.gitDir, configSha256: cloned.configSha256, mainDirtyFiles: cloned.mainDirtyFiles.map(sanitizeLine) };
 }
-function diffCacheOf(raw: unknown): DirectChatDiffSummary {
+export function diffCacheOf(raw: unknown): DirectChatDiffSummary {
   if (typeof raw !== "string" || raw === "") return { changedFiles: [], diffText: "", dirty: false };
-  try { const p = JSON.parse(raw) as Partial<DirectChatDiffSummary>; return { changedFiles: Array.isArray(p.changedFiles) ? p.changedFiles.filter((x): x is string => typeof x === "string") : [], diffText: typeof p.diffText === "string" ? hideKeyFiles(p.diffText) : "", dirty: p.dirty === true, ...(p.unread === true ? { unread: true } : {}) }; }
+  try { const p = JSON.parse(raw) as Partial<DirectChatDiffSummary>; return { changedFiles: Array.isArray(p.changedFiles) ? p.changedFiles.filter((x): x is string => typeof x === "string") : [], diffText: typeof p.diffText === "string" ? chatPatch(p.diffText) : "", dirty: p.dirty === true, ...(p.unread === true ? { unread: true } : {}) }; }
   catch { return { changedFiles: [], diffText: "", dirty: false }; }
 }
 const formatCloneDiff = (files: readonly string[], diffRaw: string, dirty: boolean): DirectChatDiffSummary =>

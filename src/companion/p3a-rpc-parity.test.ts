@@ -206,6 +206,22 @@ describe("Companion Gate 1 reads: agents.live, run.diff, run.window.read & run.w
     expect(sealed.files.map(f => f.path)).toEqual(["a.ts"]);
 
     await expect(reads.runDiff!(beaPrincipal, { run: hiddenRun })).rejects.toMatchObject({ code: "not_found" });
+
+    // The only key marker follows the live display limit but is still in git's output.
+    const fence = "-".repeat(5);
+    writeFileSync(join(worktreeA, "src/item.ts"), "shortTail==\n" + "ordinary line\n".repeat(36_000) + fence + "END PRIVATE KEY" + fence + "\n");
+    clockAt += 4_000;
+    const hidden = await reads.runDiff!(beaPrincipal, { run: visibleRun, file: 0 });
+    expect(JSON.stringify(hidden).includes("shortTail")).toBe(false);
+    expect(hidden).toMatchObject({ file: { hunks: [] } });
+
+    // An untracked file larger than the read budget cannot be checked as a whole.
+    writeFileSync(join(worktreeA, "src/item.ts"), "export const x = 2;\n");
+    writeFileSync(join(worktreeA, "notes"), "shortTail==\n" + "ordinary line\n".repeat(5000) + "Private-MAC: hidden\n");
+    clockAt += 4_000;
+    expect(await reads.runDiff!(beaPrincipal, { run: visibleRun })).toMatchObject({
+      patchTruncated: true, totals: { filesTruncated: true }, files: [{ path: "src/item.ts" }],
+    });
   });
 
   test.each([true, false])("the phone's live output shows commands only when the run was started with Show commands on (%s)", async shown => {

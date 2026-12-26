@@ -325,6 +325,8 @@ test("a private key in a changed file never reaches the phone", async () => {
     await show([`+${body}`], ` ${dashes}BEGIN PRIVATE KEY${dashes}`),
     await show([`+${short}`], " PuTTY-User-Key-File-2: ssh-rsa"),
     await show([`+${short}`, `-${dashes}END PGP PRIVATE KEY BLOCK${dashes}`]),
+    await show(["[a line was hidden]", `+${short}`]),
+    await show([`+${short}`, "+" + "word ".repeat(8100), "+Private-MAC: hidden"]),
     await show([` ${body}`, `+${body}`]),
   ]) {
     expect(shown).not.toContain("MIIEowIBAAK");
