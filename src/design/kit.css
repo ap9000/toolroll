@@ -40,7 +40,7 @@
 .k-btn:active:not(:disabled):not([aria-disabled="true"]) { transform: scale(0.97); }
 .k-btn.k-btn-primary { background: var(--tr-tint-action); color: var(--tr-tint-on-action); }
 .k-btn.k-btn-primary.busy { background: var(--tr-tint-hover); }
-.k-btn.k-btn-tinted { background: var(--tr-surface-raised); }
+.k-btn.k-btn-tinted { background: var(--k-tinted, var(--tr-surface-raised)); }
 .k-btn.k-btn-ghost { color: var(--tr-text-muted); }
 /* An irreversible act: vermilion words on paper, never a filled red button. */
 .k-btn.k-btn-danger { color: var(--tr-text-failed); }
@@ -67,7 +67,7 @@
 .k-count.ink { color: var(--tr-text-primary); font-weight: 600; }
 
 /* ---------- Segmented filter and tabs ---------- */
-.k-seg { display: inline-flex; padding: 2px; gap: 2px; border-radius: 9px; background: var(--tr-surface-raised); }
+.k-seg { display: inline-flex; padding: 2px; gap: 2px; border-radius: 9px; background: light-dark(var(--tr-surface-raised), var(--tr-surface-field)); }
 .k-seg > a, .k-seg > button { display: inline-flex; align-items: center; gap: 6px; height: 26px; min-height: 0; margin: 0; padding: 0 9px; border: 0; border-radius: 7px; background: transparent; color: var(--tr-text-secondary); font: var(--tr-type-headline); font-size: 12.5px; white-space: nowrap; text-decoration: none; cursor: pointer; box-shadow: none; }
 .k-seg > [aria-current], .k-seg > [aria-pressed="true"], .k-seg > [aria-selected="true"] { background: var(--tr-seg-thumb, var(--tr-surface-cell)); color: var(--tr-text-primary); box-shadow: none; }
 .k-seg .k-count { color: inherit; line-height: 1; }

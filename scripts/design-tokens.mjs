@@ -50,7 +50,8 @@ function mixHex(a, b, t) {
 }
 // Derive grouped surface ramp (window, cell, raised, field) from each named palette's content & selection tones.
 // Light mode mirrors iOS grouped separation (tinted window, crisp near-white cards, recessed fields/raised fills).
-// Dark mode lifts cards, fields, and raised fills progressively along the palette hue while keeping AA text contrast.
+// Dark mode recesses fields below cards and lifts raised fills above them along the palette hue, as System dark does, so a
+// chosen segment (raised) stands apart from its track (field).
 export function derivedSurfaces(colors, mode) {
   const content = colors["surface.content"];
   const selection = colors["terminal.selection"];
@@ -58,7 +59,7 @@ export function derivedSurfaces(colors, mode) {
     return {
       "surface.window": content,
       "surface.cell": mixHex(content, selection, 0.50),
-      "surface.field": mixHex(content, selection, 0.64),
+      "surface.field": mixHex(content, selection, 0.28),
       "surface.raised": mixHex(content, selection, 0.78),
     };
   }
@@ -132,6 +133,15 @@ function checkTheme(name, mode, colors) {
       const once = composite(fill, key === "surface.content" ? colors[key] : surfaces[key]), twice = composite(fill, once);
       for (const [where, bg] of [["composer", once], ["stacked composer", twice], ["focused composer", mixHex(twice, chrome["text.primary"], 0.03)]]) {
         requireAA(`${name} ${mode} placeholder on a ${where} over ${key}`, chrome["text.placeholder"], bg);
+      }
+    }
+    // Words in a status or navigation color, on every surface and on that status's own soft fill.
+    const at = role => { const value = tokens.namedWebRoles[role] ?? tokens.webRoles[role]; return value[mode === "dark" ? 1 : 0].replace(/^rgb\((\S+) (\S+) (\S+) \/ (\S+)\)$/, "rgba($1,$2,$3,$4)"); };
+    for (const [role, soft] of [["nav-text", "composer-control"], ["nav-text", "nav-hover"], ["warning", "warning-soft"], ["live", "info-soft"], ["success", "success-soft"], ["danger", "danger-soft"]]) {
+      for (const key of [...derivedSurfaceKeys, "surface.content"]) {
+        const bg = key === "surface.content" ? colors[key] : surfaces[key];
+        requireAA(`${name} ${mode} ${role} on ${key}`, at(role), bg);
+        requireAA(`${name} ${mode} ${role} on ${soft} over ${key}`, at(role), at(soft).startsWith("#") ? at(soft) : composite(at(soft), bg));
       }
     }
     // A border you can see: the separator stands apart from every surface it can be drawn on (1.3:1 or more).

@@ -47,6 +47,7 @@ final class ToolrollAppearance: @unchecked Sendable {
         if model.value.saved {
             UserDefaults.standard.removeObject(forKey: "appearance.theme.v1")
             UserDefaults.standard.removeObject(forKey: "appearance.accentHex.v1")
+            ToolrollAppGroup.sharedDefaults?.removeObject(forKey: ToolrollAppGroup.accentStorageKey)
         }
     }
 

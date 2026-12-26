@@ -3558,7 +3558,7 @@ await journey("console", SCRIPTED, "Themes: each theme repaints the window, card
   };
   const phoneRoles = {
     window: { color: "surface.window", element: [".k-settings", "background-color"] },
-    card: ROLES.card, text: ROLES.text, header: { color: "surface.raised", element: [".so-ph", "background-color"] },
+    card: ROLES.card, text: ROLES.text, header: { color: "surface.cell", element: [".so-ph", "background-color"] },
   };
   const rgb = value => {
     if (value.startsWith("rgba(")) return `rgba(${value.slice(5, -1).split(",").map(Number).join(", ")})`;

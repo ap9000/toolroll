@@ -202,13 +202,13 @@ test.each(["local", "run", "decline", "env", "github"])("one answer, no value in
       const stored = () => destination === "local" ? projectSecret(stateRoot, repo, variable, () => {}) : parseEnv(readFileSync(join(repo, ".env"), "utf8"))[variable];
       const view = async () => secretView(store, thread, recovery.turn, now, await localItemFor(store, thread, recovery.turn, now, stateRoot)).secretCard!;
       let seq = 1;
-      const again = async (replace: boolean) => {
+      const again = async (replace: boolean, ignored = true) => {
         recovery.turn = randomBytes(16).toString("hex");
         store.handle.prepare(`INSERT INTO direct_chat_turn (id,thread_id,seq,user_prompt,log_path,stderr_path,byte_offset,status,created_at)
           VALUES (?,?,?,'Test','out','err',0,'running',?)`).run(recovery.turn,threadId,++seq,at);
         const next = { ...scope, turnId: recovery.turn };
         recordDirectChatTools(store, next, '{"tools":[]}', now);
-        parkSecret(store, next, { name: variable, label: "Backup key", replace }, now, undefined, true);
+        parkSecret(store, next, { name: variable, label: "Backup key", replace }, now, undefined, ignored);
         store.handle.prepare("UPDATE direct_chat_turn SET status='completed',finished_at=? WHERE id=?").run(at, recovery.turn);
         store.handle.prepare("INSERT INTO direct_chat_custody (turn_id,settled_at) VALUES (?,?)").run(recovery.turn, at);
         return view();
@@ -257,6 +257,31 @@ test.each(["local", "run", "decline", "env", "github"])("one answer, no value in
         expect((await again(false)).reuse).toBe(recovered.reuse);
         await continueSaved(recovery);
         expect(grants).toHaveLength(actor === owner ? 4 : 3);
+      }
+      // The saved copy is gone, or its .env is no longer ignored: the card offers every place that still works.
+      if (destination === "local") {
+        const kept = readdirSync(stateRoot, { recursive: true, encoding: "utf8" }).filter(file => file.includes("chat.") && file.includes(variable));
+        expect(kept).toHaveLength(1);
+        rmSync(join(stateRoot, kept[0]!));
+        const gone = await again(false);
+        expect(gone.reuse).toBeNull();
+        await answerSecret(recovery, new URLSearchParams({ secretCard: gone.id, destination: "run", secretValue: fresh }));
+        expect(grants.at(-1)).toBe(fresh);
+      } else {
+        const shown = await again(false, false);
+        expect([shown.reuse, shown.replaceAt, shown.replace]).toEqual([null, null, null]);
+        await continueSaved(recovery);
+        expect(grants).toHaveLength(4);
+        // It stopped being ignored while the card was already waiting.
+        const waiting = await again(false), ignore = readFileSync(join(repo, ".gitignore"), "utf8");
+        expect(waiting.reuse).toBe("Project .env");
+        writeFileSync(join(repo, ".gitignore"), "");
+        const live = await view();
+        expect([live.reuse, live.replaceAt, live.replace]).toEqual([null, null, null]);
+        await answerSecret(recovery, new URLSearchParams({ secretCard: waiting.id, destination: "run", secretValue: fresh }));
+        expect(grants).toHaveLength(5);
+        expect(grants.at(-1)).toBe(fresh);
+        writeFileSync(join(repo, ".gitignore"), ignore);
       }
       await again(true);
       const previous = recovery.turn;

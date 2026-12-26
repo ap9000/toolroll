@@ -101,9 +101,14 @@ export function envReplacement(repo: string, name: string) {
   try { return snapshot(repo, name).at !== undefined; } catch { return null; }
 }
 
+/** Whether Git ignores .env right now. A check that can't run counts as no. */
+export async function envIgnored(repo: string) {
+  try { await runHardenedMainGitAsync(["check-ignore", "-q", "--", ".env"], repo); return true; }
+  catch { return false; }
+}
+
 export async function savedEnv(repo: string, name: string) {
-  try { await runHardenedMainGitAsync(["check-ignore", "-q", "--", ".env"], repo); }
-  catch { throw unsafe(); }
+  if (!(await envIgnored(repo))) throw unsafe();
   return parseEnv(snapshot(repo, name).text)[name];
 }
 
@@ -130,8 +135,7 @@ export async function writeProjectEnv(repo: string, name: string, value: string,
     return info ? [info.dev, info.ino, info.size, info.ctimeMs].join("/") : "";
   }).join(",");
   const original = gitState();
-  try { await runHardenedMainGitAsync(["check-ignore", "-q", "--", ".env"], repo); }
-  catch { throw unsafe(); }
+  if (!(await envIgnored(repo))) throw unsafe();
   const tmp = join(repo, ".env." + randomBytes(16).toString("hex"));
   const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   const staged = fstatSync(fd);

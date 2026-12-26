@@ -4,7 +4,7 @@ import ToolrollSharedUI
 
 public enum RoadmapColors {
     public static let ink = DesignTokens.textPrimary
-    public static let inverseInk = DesignTokens.tintOnAction
+    public static let inverseInk = DesignTokens.surfaceContent
     public static let line = DesignTokens.separator
     public static let inputLine = DesignTokens.separator
     public static let selection = DesignTokens.selection
