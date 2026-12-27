@@ -10,6 +10,8 @@
  */
 import { createHash } from "node:crypto";
 import { scanForSecrets } from "./evidence.js";
+import { flowDefinitionOf } from "./flow-engine.js";
+import { triggerConfigOf } from "./flow-triggers.js";
 import { SCRIPT_LANGUAGES, SCRIPT_NAME, type ScriptLanguage } from "./flows.js";
 import type { Store } from "./store.js";
 
@@ -40,6 +42,11 @@ export function validateScript(input: { name?: unknown; about?: unknown; body?: 
 export const scriptDigest = (draft: Pick<ScriptDraft, "body" | "timeoutMinutes"> & Partial<Pick<ScriptDraft, "language" | "file">>) =>
   createHash("sha256").update((draft.language ?? "shell") === "shell" && (draft.file ?? null) === null ? `${draft.body}\0${draft.timeoutMinutes}` : `${draft.body}\0${draft.timeoutMinutes}\0${draft.language}\0${draft.file ?? ""}`).digest("hex").slice(0, 32);
 
+/** Whether a step or a schedule in the project gives this script a saved secret. */
+export const scriptIsGiven = (store: Store, repo: string, name: string): boolean => store.listFlows([repo]).some(flow =>
+  flowDefinitionOf(flow)?.stages.some(one => one.kind === "check" && one.script === name && (one.secrets ?? []).length > 0) === true
+  || store.flowTriggers(flow.id).map(triggerConfigOf).some(one => one?.kind === "schedule" && one.script === name && (one.secrets ?? []).length > 0));
+
 export type ScriptSaved = { ok: true; said: string; version: number } | { ok: false; message: string };
 
 /** Save a script (a new version when it exists). */
@@ -48,7 +55,9 @@ export function saveScript(store: Store, repo: string, input: Parameters<typeof 
   try { draft = validateScript(input); } catch (error) { return { ok: false, message: error instanceof Error ? error.message : "That script isn't valid." }; }
   const current = store.flowScript(repo, draft.name);
   if (current !== null && current.digest === scriptDigest(draft) && current.about === draft.about) return { ok: true, said: "No changes to save.", version: current.version };
-  const version = store.saveFlowScript({ repo, ...draft, digest: scriptDigest(draft), by: actor }, now);
-  return { ok: true, said: current === null ? `Saved the ${draft.name} script. Any flow in this project can run it.` : `Saved version ${version} of ${draft.name}. Every flow that runs it uses this version from now on.`, version };
+  // Other words about the same script don't approve it.
+  const held = current?.digest === scriptDigest(draft) ? current.held : null;
+  const version = store.saveFlowScript({ repo, ...draft, digest: scriptDigest(draft), by: actor, held }, now);
+  return { ok: true, said: held !== null ? `Saved version ${version} of ${draft.name}. It still waits for a person to approve it.` : current === null ? `Saved the ${draft.name} script. Any flow in this project can run it.` : `Saved version ${version} of ${draft.name}. Every flow that runs it uses this version from now on.`, version };
 }
 

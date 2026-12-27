@@ -123,6 +123,11 @@ test("hiding a tool's short secret never brings the end of a longer one back int
   }));
 });
 
+test("a tool that stops listening once it has started is a problem said, not an error nobody catches", async () => {
+  const spec = validateToolSpec({ name: "deaf", command: "/bin/sh", args: ["-c", "exec 0<&-; echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}'; sleep 0.3; exit 4"], secrets: [], about: "Deaf" });
+  expect(await listProjectToolActions(spec, {}, { server: { fence: null } })).toMatchObject({ ok: false, problem: expect.stringContaining("(exit 4)") });
+});
+
 test("reading is free and the rest asks first, until its manager says otherwise; a limit holds in code", () => {
   const grant = store.subagentGrant(mate.id, "shop")!;
   expect(grant.rules).toEqual({ lookup_order: { use: "free" }, refund_order: { use: "ask" }, delete_customer: { use: "ask" } });

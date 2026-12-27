@@ -140,4 +140,40 @@ extension AccountSwitchTests {
         connect(store, as: account)
         #expect(store.pendingTerminalStart == nil)
     }
+
+    @Test("Once a password is set somewhere else, no button still asks to set one", arguments: ["Home", "task", "banner"])
+    func passwordSetElsewhere(place: String) async throws {
+        func card(_ problem: String) -> [String: Any] {
+            ["version": 1, "task": "tax", "key": "k", "digest": "d", "nonce": "n", "terms": [["label": "Goal", "words": "Round"]], "problem": problem]
+        }
+        func session(passwordSet: Bool) -> LocalSessionCredentials {
+            LocalSessionCredentials(origin: "http://127.0.0.1:9", account: "alice", cookieHeader: "tr_s=alice", csrf: "c", key: "k", epoch: "e",
+                                    databasePath: install, passwordSet: passwordSet, authMethod: .passwordSignIn)
+        }
+        let path = "/t/tax/approval", store = opened([path: card("Set a password to approve this.")])
+        store.adoptRenewedSession(session(passwordSet: false))
+        store.workRowsResponse = try JSONDecoder().decode(WorkRowsResponse.self, from: Data(#"{"rows":[{"id":"tax","title":"Tax","status":"needs","need":{"ask":"approve"}}]}"#.utf8))
+        let row = try #require(store.workRowsResponse.rows.first), client = try #require(store.client)
+        let screen = place == "Home" ? Screen(HomeTaskActions(store: store, client: client, row: row, visible: true)) : nil
+        defer { screen?.close() }
+        switch place {
+        case "Home":
+            #expect(screen?.press("Review plan") == true)
+            try await until("the plan") { screen?.press("Set password") == true }
+            store.isSetPasswordOpen = false
+        case "task":
+            store.selectedTaskId = "tax"
+            await store.reviewSelectedPlan(task: "tax")
+            #expect(store.approvalCard?.problem == "Set a password to approve this.")
+        default:
+            #expect(store.showPasswordNudge)
+        }
+        AccountEngine.with { $0.replies[path] = card("Enter your password to approve.") }
+        store.adoptRenewedSession(session(passwordSet: true))
+        switch place {
+        case "Home": try await until("Approve") { screen?.press("Approve and build") == true }
+        case "task": try await until("the plan again") { store.approvalCard?.problem == "Enter your password to approve." }
+        default: #expect(!store.showPasswordNudge)
+        }
+    }
 }

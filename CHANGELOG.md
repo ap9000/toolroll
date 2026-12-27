@@ -19,6 +19,11 @@ the older format.
 - **Say the next step.** On the web, Mac and iPhone, say what should happen next in a workflow. Claude makes the
   block, and you see it filled in from a real request. Nothing is sent, and nothing changes until you press Keep.
 
+### Changed
+
+- **Saved secrets need your yes.** An API token can't change a workflow that uses a saved secret. Make the change in
+  Workflows. Runs stay as they were.
+
 ### Fixed
 
 - **Model changes survive a restart.** One waiting for a Direct Chat reply is kept, or you’re asked to choose again.
@@ -32,6 +37,10 @@ the older format.
 - **Switching accounts.** Switching accounts in the Mac app closes open confirmations.
 - **Words stay with their account.** In the Mac app, what you type stays with the account you typed it in.
 - **New chats that can’t start.** The Mac’s New work box keeps your words and says why.
+- **Tools that stop at the start.** A project tool that closes while Toolroll writes to it no longer stops Toolroll.
+- **Unsent text on the Mac.** New work and the Lead tab keep it when you quit. It’s deleted after a week.
+- **Signing in again on the Mac.** Unsent text is hidden until you sign in again, and none of it is lost.
+- **A password set elsewhere.** The Mac app stops asking you to set one, and offers Approve and build instead.
 - **Quotes in a request.** Where an app or web step sends JSON as text inside a setting, quotes in a request can no
   longer change the settings around it.
 - **Closed terminals on Linux.** A terminal you closed can be removed again when Toolroll's own programs started

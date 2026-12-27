@@ -104,9 +104,10 @@ async function serveBrowser(launch: BrowserLaunch, options: BrowserOptions, dead
     detached: process.platform !== "win32",
   });
   let stderr = "";
-  let stopped: string | null = null;
+  let stopped: string | null = null, ended = false;
   child.on("error", error => { stopped ??= `the browser tool could not run (${error.message})`; });
-  child.on("exit", (code, sig) => { stopped ??= `the browser tool stopped (${sig ?? `exit ${code}`})${lastLine(stderr) === "" ? "" : `: ${lastLine(stderr)}`}`; });
+  child.on("exit", (code, sig) => { ended = true; stopped ??= `the browser tool stopped (${sig ?? `exit ${code}`})`; });
+  const closed = new Promise<void>(done => child.once("close", () => done()));
   child.stderr.on("data", chunk => { stderr = (stderr + String(chunk)).slice(-4_000); });
   const close = async (): Promise<void> => {
     if (child.exitCode === null && child.signalCode === null) {
@@ -120,7 +121,9 @@ async function serveBrowser(launch: BrowserLaunch, options: BrowserOptions, dead
   // First runs download the pinned tool; it listens once it is ready.
   while (stopped === null && Date.now() < deadline && !(await answers(port))) await sleep(250);
   if (stopped !== null || Date.now() >= deadline) {
-    const reason = stopped ?? late;
+    // What it said last can arrive just after its exit. A process it left behind may hold the pipe open: a second is enough.
+    if (ended) await Promise.race([closed, sleep(1_000)]);
+    const said = ended ? lastLine(stderr) : "", reason = (stopped ?? late) + (said === "" ? "" : `: ${said}`);
     await close();
     return { ok: false, reason };
   }
