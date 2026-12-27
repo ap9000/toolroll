@@ -74,6 +74,28 @@ test("when both moved the same step the order is one person's, and nothing goes 
   expect(said(merged)).toEqual(["You both changed the order, and the two don’t go together, so it is yours. Their way on from “x” and “r” isn’t in it."]);
 });
 
+test("a step both moved is in one place, also where its own way on stayed the same", () => {
+  const base = flow(step("pick", "sort", null, { sort: sort(["Refund", "refund"], ["Swap", "swap"], ["Tell", "tell"]) }),
+    step("refund", "notify", "mail"), step("mail", "notify", "done"), step("swap", "notify", "done"), step("tell", "notify", "done"), step("done", "done", null));
+  const after = (id: string) => ({ after: id, link: "next", label: "" }), moved = (to: string) => moveStep(base, "mail", after("refund"), after(to))!;
+  const merged = merge(base, moved("swap"), moved("tell"));
+  expect(["refund", "swap", "tell", "mail"].map(id => find(merged.draft, id)!.next)).toEqual(["done", "mail", "done", "done"]);
+  expect(said(merged)).toEqual(["You both changed the order, and the two don’t go together, so it is yours. Their way on from “tell” isn’t in it."]);
+  // Each putting a step of their own before the same end is no such thing.
+  const before = (id: string, name: string) => addStep(base, { kind: "notify", label: name, about: "" }, name, find(base, id), "next");
+  const both = merge(base, before("swap", "mine"), before("tell", "theirs"));
+  expect([both.both, both.notes, find(both.draft, "swap")!.next, find(both.draft, "tell")!.next]).toEqual([[], [], "mine", "theirs"]);
+});
+
+test("a round that no longer waits for a person is not made without a word", () => {
+  const base = flow(step("sort", "sort", null, { sort: sort(["Yes", "s1"], ["No", "s1"]) }), step("s1", "notify", "s2"), step("s2", "notify", "ask"), step("ask", "approval", null, { onFail: "sort" }));
+  const mine = { ...change(change(base, "s1", { next: "ask" }), "s2", { next: "sort" }), start: "s2" };
+  const theirs = change(change(base, "sort", { sort: sort(["Yes", "s2"], ["No", "s1"]) }), "s1", { next: "s2" });
+  const merged = merge(base, mine, theirs);
+  expect(find(merged.draft, "sort")!.sort!.answers.map(one => one.to)).toEqual(["s1", "s1"]);
+  expect(said(merged)).toEqual(["You both changed the order, and the two don’t go together, so it is yours. Their way on from “sort” isn’t in it."]);
+});
+
 // ---- Any two edits ----
 
 const KINDS: Step["kind"][] = ["notify", "draft", "report", "approval", "sort", "choose"];
@@ -104,9 +126,12 @@ function edited(from: Draft, moves: Move[], who: string): Draft {
     }
   }, from);
 }
-const reaches = (draft: Draft, from: string, to: string): boolean => {
+/** A person takes a request this way, so a round through it isn't one that goes on by itself. */
+const byPerson = (kind: Step["kind"], path: string) => ["inbox", "approval", "choose"].includes(kind) && path !== "limit.to";
+const reaches = (draft: Draft, from: string, to: string, alone = false): boolean => {
   const seen = new Set<string>(), left = [from];
   for (let id = left.pop(); id !== undefined; id = left.pop()) for (const path of linksOf(find(draft, id)!)) {
+    if (alone && byPerson(find(draft, id)!.kind, path)) continue;
     const on = targetOf(find(draft, id)!, path);
     if (on === to) return true;
     if (on && find(draft, on) && !seen.has(on)) { seen.add(on); left.push(on); }
@@ -129,6 +154,8 @@ test("whatever two people do, each way on is one person's or named, nothing goes
         const to = targetOf(s, path);
         if (to) expect(find(draft, to), `${s.id} ${path} leads to a step that is gone`).toBeDefined();
         if (!sides.some(from => targetOf(from, path) === to)) expect(named(s.id), `${s.id} ${path} leads somewhere new, unsaid`).toBe(true);
+        if (to && !byPerson(s.kind, path) && (to === s.id || reaches(draft, to, s.id, true))) expect([mine, theirs].some(from => find(from, s.id) && find(from, to) && (to === s.id || reaches(from, s.id, to, true)) && reaches(from, to, s.id, true)),
+          `${s.id} ${path} goes round anew without a person`).toBe(true);
         if (to && reaches(draft, to, s.id)) expect([mine, theirs].some(from => find(from, s.id) && find(from, to) && (to === s.id || reaches(from, s.id, to)) && reaches(from, to, s.id)), `${s.id} ${path} goes round anew`).toBe(true);
       }
       // A change of either is in it, or named.
@@ -137,6 +164,10 @@ test("whatever two people do, each way on is one person's or named, nothing goes
         const read = (step: Step) => path === "message" || path === "title" ? step[path] : targetOf(step, path);
         if (read(from) !== read(was) && read(s) !== read(from)) expect(named(s.id), `${s.id} ${path} was changed, and that is gone unsaid`).toBe(true);
       }
+      // Neither led to it from more places than before, so together they don't either, but for a step that is named.
+      const places = (from: Draft) => [...from.start === s.id ? [null] : [], ...from.stages.flatMap(one => linksOf(one).filter(path => targetOf(one, path) === s.id).map(() => one.id))];
+      if (was && sides.length === 2 && places(draft).length > places(base).length && [mine, theirs].every(from => places(from).length <= places(base).length))
+        expect(told.includes("so it is yours") || told.includes(`now starts at “${s.title}”`) || places(draft).some(id => id && named(id)), `${s.id} is in two places unsaid`).toBe(true);
       if (was && sides.length < 2) expect(told, `${s.id} is back unsaid`).toMatch(new RegExp(`(You|They) deleted “${was.title}”`));
     }
     for (const from of [mine, theirs]) for (const s of from.stages) if (!find(base, s.id)) expect(find(draft, s.id), `${s.id} was added and is gone`).toBeDefined();
