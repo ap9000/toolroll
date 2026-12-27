@@ -10,6 +10,7 @@ import class ToolrollShared.CanvasPageDraftStore
 import enum ToolrollShared.ChatImageLimits
 import class ToolrollShared.ChatSecrets
 import struct ToolrollShared.ForYouFolds
+import struct ToolrollShared.LeadPage
 import struct ToolrollShared.NotificationChannelSettings
 import struct ToolrollShared.NotificationStatePreferences
 import struct ToolrollShared.PastedSecret
@@ -319,7 +320,7 @@ public final class WorkbenchStore {
     public private(set) var standingDirections: [ToolrollClient.StandingDirectionDTO] = []
     public var isSharedBrowserSheetOpen: Bool = false { didSet { sharedBrowserSender = isSharedBrowserSheetOpen ? sender : nil } }
     @ObservationIgnored private var sharedBrowserSender: Sender?
-    public private(set) var sharedBrowserState: ToolrollClient.SharedBrowserStateDTO? = nil
+    public internal(set) var sharedBrowserState: ToolrollClient.SharedBrowserStateDTO? = nil
     public private(set) var sharedBrowserFrameData: Data? = nil
     public private(set) var sharedBrowserCredentials: ToolrollClient.SharedBrowserCredentialsDTO? = nil
     public private(set) var sharedBrowserBusy: Bool = false
@@ -2766,7 +2767,7 @@ public final class WorkbenchStore {
             } else {
                 runningChatThreadIds.remove(threadId)
                 if let targetMode = waitingToOpenChatTerminal.removeValue(forKey: threadId) {
-                    Task { await self.openDirectChatTerminal(threadId: threadId, targetMode: targetMode) }
+                    Task { [sender] in await self.openDirectChatTerminal(threadId: threadId, targetMode: targetMode, from: sender) }
                 }
                 if let queued, queued == chatReplyDrafts[threadId]?.queueID,
                    let sent = chatReplyDrafts[threadId]?.turnEnded(
@@ -6859,7 +6860,8 @@ public final class WorkbenchStore {
         detachHiddenTerminals()
     }
 
-    public func openDirectChatTerminal(threadId: String, targetMode: ChatThreadViewMode = .terminal) async {
+    func openDirectChatTerminal(threadId: String, targetMode: ChatThreadViewMode = .terminal, from sender: Sender) async {
+        guard still(sender) != nil else { return }
         let mode: ChatThreadViewMode = targetMode == .chat ? .terminal : targetMode
         if let sv = sessionView(for: threadId), !sv.offersTerminal {
             return
@@ -6973,7 +6975,7 @@ public final class WorkbenchStore {
                     Task { await self.reattachTerminal(id: openId, makeActive: true) }
                 }
             } else {
-                Task { await self.openDirectChatTerminal(threadId: id, targetMode: mode) }
+                Task { [sender] in await self.openDirectChatTerminal(threadId: id, targetMode: mode, from: sender) }
             }
             return
         }
@@ -8049,7 +8051,13 @@ public final class WorkbenchStore {
         }
     }
 
+    func undoReplyPage(_ page: LeadPage, from sender: Sender) async throws {
+        guard let client = still(sender)?.client else { throw CancellationError() }
+        try await client.undoReplyPage(page)
+    }
+
     private var sharedBrowserClient: ToolrollClient? { sharedBrowserSender.flatMap(still)?.client }
+    private func sharedBrowserClient(for sender: Sender) -> ToolrollClient? { still(sender) == nil ? nil : sharedBrowserClient }
 
     public func refreshSharedBrowser(silent: Bool = false) async {
         guard !activeProfile.isDemo, let client = sharedBrowserClient else { return }
@@ -8074,9 +8082,9 @@ public final class WorkbenchStore {
         }
     }
 
-    public func openSharedBrowser(profile: String, url: String) async {
+    func openSharedBrowser(profile: String, url: String, from sender: Sender) async {
         let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let client = sharedBrowserClient else { return }
+        guard !trimmed.isEmpty, let client = sharedBrowserClient(for: sender) else { return }
         let chats = chats
         sharedBrowserBusy = true
         sharedBrowserError = nil
@@ -8092,8 +8100,8 @@ public final class WorkbenchStore {
         }
     }
 
-    public func toggleSharedBrowserTakeover() async {
-        guard let client = sharedBrowserClient, let active = sharedBrowserState?.activeSession else { return }
+    func toggleSharedBrowserTakeover(from sender: Sender) async {
+        guard let client = sharedBrowserClient(for: sender), let active = sharedBrowserState?.activeSession else { return }
         let chats = chats
         let nextTakeover = !active.takeover
         sharedBrowserBusy = true
@@ -8121,7 +8129,7 @@ public final class WorkbenchStore {
         }
     }
 
-    public func sendSharedBrowserInput(
+    func sendSharedBrowserInput(
         kind: String,
         x: Double? = nil,
         y: Double? = nil,
@@ -8129,9 +8137,10 @@ public final class WorkbenchStore {
         text: String? = nil,
         secure: Bool = false,
         key: String? = nil,
-        url: String? = nil
+        url: String? = nil,
+        from sender: Sender
     ) async {
-        guard let client = sharedBrowserClient, let active = sharedBrowserState?.activeSession else { return }
+        guard let client = sharedBrowserClient(for: sender), let active = sharedBrowserState?.activeSession else { return }
         let chats = chats
         guard active.takeover else {
             sharedBrowserError = "Take over the browser first before interacting."
@@ -8173,8 +8182,8 @@ public final class WorkbenchStore {
         }
     }
 
-    public func fillSharedBrowserCredential(itemId: String, itemTitle: String, field: String) async {
-        guard let client = sharedBrowserClient, let active = sharedBrowserState?.activeSession else { return }
+    func fillSharedBrowserCredential(itemId: String, itemTitle: String, field: String, from sender: Sender) async {
+        guard let client = sharedBrowserClient(for: sender), let active = sharedBrowserState?.activeSession else { return }
         let chats = chats
         sharedBrowserBusy = true
         sharedBrowserError = nil
@@ -8190,8 +8199,8 @@ public final class WorkbenchStore {
         }
     }
 
-    public func closeSharedBrowserSession() async {
-        guard let client = sharedBrowserClient, let active = sharedBrowserState?.activeSession else { return }
+    func closeSharedBrowserSession(from sender: Sender) async {
+        guard let client = sharedBrowserClient(for: sender), let active = sharedBrowserState?.activeSession else { return }
         let chats = chats
         sharedBrowserBusy = true
         sharedBrowserError = nil
