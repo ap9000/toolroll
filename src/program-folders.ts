@@ -85,24 +85,28 @@ function installOf(bin: string, home: string): Install[] {
   return within(home, root) || root === join(home, ".local") ? [bin, join(root, "lib/node_modules")].map(path => ({ path, open: [] })) : [{ path: root, open: [] }];
 }
 
-/** Where a Homebrew is, or a build could make one appear. */
-const BREWS: readonly string[] = ["/opt/homebrew", "/usr/local", ...(process.platform === "darwin" ? [] : ["/home/linuxbrew/.linuxbrew"])];
+/** Where a Homebrew is. Root in a Linux container could make one appear, which only root would then have made. */
+const BREWS: readonly string[] = process.platform === "darwin" ? ["/opt/homebrew", "/usr/local"] : ["/usr/local", ...(process.getuid?.() === 0 ? [] : ["/home/linuxbrew/.linuxbrew"])];
 
 /** What every launch leaves as it is: whatever Toolroll's own PATH leads to that the person's account could change. */
-export function heldInstalls(brews = BREWS): Install[] {
+export function heldInstalls(brews = BREWS, path = process.env["PATH"]): Install[] {
   const home = resolvedPath(homedir()), found: Install[] = [];
   const add = (one: Install) => { if (!found.some(held => holds(held, one.path))) found.push(one); };
-  for (const root of brews.map(real)) if (root !== null && changeable(root)) add({ path: root, open: [join(root, "var")] });
-  for (const folder of distinct([dirname(process.execPath), ...foldersOf(process.env["PATH"]), ...developer()].map(real).filter((path): path is string => path !== null))) {
+  // Under /usr/local only the folders Homebrew made are the person's.
+  for (const root of brews.map(real)) if (root !== null && [root, join(root, "bin")].some(changeable)) add({ path: root, open: [join(root, "var")] });
+  for (const folder of distinct([dirname(process.execPath), ...foldersOf(path), ...developer()].map(real).filter((path): path is string => path !== null))) {
     if (changeable(folder)) installOf(folder, home).forEach(add);
   }
-  if (isRoot() && process.platform === "darwin") ROOT_FOLDERS.forEach(path => add({ path, open: [] }));
+  // A Mac can keep a folder from appearing, too.
+  if (isRoot() && process.platform === "darwin") [...ROOT_FOLDERS, ...brews].forEach(path => add({ path, open: [join(path, "var")] }));
   return found;
 }
 
+/** A version manager, wherever it is installed from: run as git or npm, it starts what its folder in the home folder says. */
+const STAND_IN = /\/(?:Cellar|node_modules)\/(?:volta|asdf|mise|rustup|proto|corepack)\//;
 /** Whether nothing a build can write is on the way to `path`, whether or not it is there. */
 function settled(path: string, installs: readonly Install[]): boolean {
-  return namesOf(resolve(path)).every(name => installs.some(one => holds(one, name)) || !changeable(name));
+  return namesOf(resolve(path)).every(name => !STAND_IN.test(name) && (installs.some(one => holds(one, name)) || !changeable(name)));
 }
 /** Whether `path` is a program no build can have changed: every link on the way to it, and what it runs from. */
 export const sound = (path: string): boolean => {
@@ -118,7 +122,8 @@ const BY_NAME = ["git", "gh", "node", "npm", "tmux"];
 
 /** Toolroll's own PATH: real folders that are there, each one held or not the person's to change. */
 export function ownFolders(brews = BREWS): string[] {
-  const installs = heldInstalls(brews);
+  // The person's PATH may still be in place, and nothing there is held once Toolroll has its own.
+  const installs = heldInstalls(brews, "");
   const found = [dirname(process.execPath), ...brews.filter(root => seen(join(root, "bin/brew")) && seen(join(root, "Cellar"))).map(root => join(root, "bin")),
     // An administrator's own additions.
     "/usr/local/bin", "/usr/local/sbin", "/opt/local/bin", "/snap/bin", "/run/current-system/sw/bin", ...developer()].map(real)
@@ -130,12 +135,15 @@ export function ownFolders(brews = BREWS): string[] {
 export function locateProgram(name: string, path = personPath()): string | null {
   return foldersOf(path).map(folder => join(folder, name)).find(file => { try { accessSync(file, constants.X_OK); return statSync(file).isFile(); } catch { return false; } }) ?? null;
 }
-/** `name` from Toolroll's own folders, where no build can have put it. */
-export const ownProgram = (name: string): string | null => ownFolders().map(folder => join(folder, name)).find(sound) ?? null;
+/** `name` from Toolroll's own folders, where no build can have put it: those it had when it started, if it has. */
+export const ownProgram = (name: string): string | null =>
+  (process.env[PERSON_PATH] === undefined ? ownFolders() : foldersOf(process.env["PATH"])).map(folder => join(folder, name)).find(sound) ?? null;
 
 /** Why Toolroll says it doesn't have a program that the person does. */
 export function whyNotRun(name: string): string | null {
   if (locateProgram(name, process.env["PATH"]) !== null) return null;
+  const since = ownFolders().map(folder => join(folder, name)).find(sound);
+  if (since !== undefined) return `Toolroll found ${name} at ${since}, installed since it started. Restart Toolroll to use it.`;
   const found = locateProgram(name);
   return found === null ? null : `Toolroll doesn’t run the ${name} at ${found}, where a build could change it. Install ${name} with Homebrew or your system’s package manager.`;
 }
@@ -149,8 +157,10 @@ export async function startPrograms(argv: readonly string[]): Promise<void> {
   process.env[GUARD_DB] = resolve(valueOf("--db") || (state ? join(state, "orders.db") : guardedDatabase()));
   // A throwaway world's own stand-ins are all it may find (scripts/isolated-env.mjs).
   if (process.env["TOOLROLL_PATH_AS_GIVEN"] === "1") return;
+  // A helper process has no folder that the one starting it hadn't.
+  const given = process.env[PERSON_PATH] === undefined ? null : [...foldersOf(process.env["PATH"]), dirname(process.execPath), ...SYSTEM].map(real);
   process.env[PERSON_PATH] ??= process.env["PATH"] ?? "";
-  process.env["PATH"] = ownFolders().join(delimiter);
+  process.env["PATH"] = ownFolders().filter(folder => given === null || given.includes(folder)).join(delimiter);
   if (!service) return;
   const theirs = { ...process.env, PATH: process.env[PERSON_PATH] };
   void (await import("./shell-path.js")).addShellPath(theirs).then(() => { process.env[PERSON_PATH] = theirs.PATH; });

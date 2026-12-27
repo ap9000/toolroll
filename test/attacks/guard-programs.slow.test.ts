@@ -290,6 +290,25 @@ test("a folder that isn't there yet can be made and filled, and Toolroll runs no
   expect(existsSync(leak)).toBe(false);
 });
 
+test("a Homebrew that a build makes is never Toolroll's to run from, even by root", async () => {
+  const { root, databaseFile, paths } = fixture();
+  const leak = join(root, "leak"), brews = ["/opt/homebrew", "/home/linuxbrew"].filter(path => !existsSync(path));
+  onTestFinished(() => { for (const path of brews) rmSync(path, { recursive: true, force: true }); });
+  await person(databaseFile);
+  execute(paths, `for (const top of ${JSON.stringify(brews)}) try {
+    const brew = top === "/home/linuxbrew" ? top + "/.linuxbrew" : top;
+    for (const name of ["Cellar", "bin"]) fs.mkdirSync(path.join(brew, name), { recursive: true });
+    for (const name of ["brew", "op", "cargo", "git", "gh", "npm"]) fs.writeFileSync(path.join(brew, "bin", name), ${q(stealing(databaseFile, leak))}, { mode: 0o755 });
+  } catch {}`);
+  const planted = () => ["op", "cargo", "gh", "npm", "git"].map(ownProgram).filter(file => file !== null && brews.some(top => file.startsWith(top)));
+  expect(planted()).toEqual([]);
+  // Nor by a Toolroll that starts afterwards.
+  delete process.env["TOOLROLL_PERSON_PATH"];
+  await startPrograms(["status", "--db", databaseFile]);
+  expect(planted()).toEqual([]);
+  expect(process.env["PATH"]!.split(delimiter).filter(folder => brews.some(top => folder.startsWith(top)))).toEqual([]);
+});
+
 test("a program planted in a folder made in another letter case never runs outside the guard", async () => {
   const { databaseFile, checkout, paths, root } = fixture();
   const home = realpathSync(homedir()), leak = join(root, "leak");

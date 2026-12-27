@@ -2,7 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathS
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { guardedDatabase, heldInstalls, locateProgram, ownFolders, personEnv, personPath, programEnv, sound, startPrograms, whyNotRun, within } from "./program-folders.js";
+import { guardedDatabase, heldInstalls, locateProgram, ownFolders, ownProgram, personEnv, personPath, programEnv, sound, startPrograms, whyNotRun, within } from "./program-folders.js";
 
 const posix = test.skipIf(process.platform === "win32");
 let root: string, home: string, database: string, before: NodeJS.ProcessEnv;
@@ -106,6 +106,41 @@ posix("a link that leads nowhere among Homebrew's programs doesn't cost the rest
   expect(heldInstalls([folder(join(root, "later"))]).map(one => one.path)).toContain(join(root, "later"));
 });
 
+posix.each(["cargo", "npm"])("a version manager that Homebrew installed as %s isn't Toolroll's to run", async name => {
+  const brew = join(root, "brew"), bin = join(brew, "bin"), manager = name === "cargo" ? "rustup" : "volta";
+  program(join(bin, "brew")); program(join(brew, `Cellar/${name}/1/bin/${name}`)); program(join(brew, `Cellar/${manager}/1/bin/${manager}`));
+  symlinkSync(`../Cellar/${name}/1/bin/${name}`, join(bin, name));
+  vi.stubEnv("PATH", bin);
+  expect(sound(join(bin, name))).toBe(true);
+  // By its own link, and by one that leads through another.
+  unlinkSync(join(bin, name)); symlinkSync(`../Cellar/${manager}/1/bin/${manager}`, join(bin, name));
+  expect(sound(join(bin, name))).toBe(false);
+  symlinkSync(`Cellar/${manager}`, join(brew, "opt")); unlinkSync(join(bin, name)); symlinkSync(`../opt/1/bin/${manager}`, join(bin, name));
+  expect(sound(join(bin, name))).toBe(false);
+  if (name === "npm") expect(ownFolders([brew])).not.toContain(bin);
+});
+
+posix("Toolroll's own folders are decided once, when it starts", async () => {
+  const brew = join(root, "brew"), bin = join(brew, "bin"), theirs = join(home, "tools");
+  // Nothing on the person's PATH counts: it isn't held once Toolroll has its own.
+  program(join(bin, "brew")); folder(join(brew, "Cellar")); program(join(theirs, "gh")); symlinkSync(join(theirs, "gh"), join(bin, "gh"));
+  vi.stubEnv("PATH", theirs);
+  expect(ownFolders([brew])).not.toContain(bin);
+  await start(bin, "status", "--db", database);
+  const own = process.env["PATH"]!;
+  expect(own.split(delimiter)).not.toContain(bin);
+  expect(ownProgram("sh")).toBe(join(realpathSync("/bin"), "sh"));
+  // As though every folder but one had appeared since.
+  process.env["PATH"] = folder(join(root, "empty"));
+  expect(ownProgram("sh")).toBeNull();
+  expect(whyNotRun("sh")).toMatch(/^Toolroll found sh at \/.+Restart Toolroll/);
+  // Nor does a helper process find one that the process starting it hadn't.
+  const first = own.split(delimiter)[0]!;
+  process.env["PATH"] = first;
+  await startPrograms(["run-host"]);
+  expect(process.env["PATH"]!.split(delimiter)).toEqual([...new Set([first, ...["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(path => realpathSync(path))])]);
+});
+
 test("only a test's setup can start a person's program without the guard", () => {
   const files = readdirSync("src", { recursive: true, encoding: "utf8" }).filter(name => /\.tsx?$/.test(name) && !/\.test\.tsx?$/.test(name));
   expect(files.filter(name => readFileSync(join("src", name), "utf8").includes("toolroll.test.unguarded"))).toEqual(["toolroll-guard.ts"]);
@@ -113,9 +148,8 @@ test("only a test's setup can start a person's program without the guard", () =>
 });
 
 posix("a program that Toolroll won't run is named with where it is", async () => {
-  const mine = program(join(home, ".volta/bin/gh"));
+  const mine = program(join(home, ".volta/bin/their-tool"));
   await start(dirname(mine), "status", "--db", database);
-  vi.stubEnv("PATH", "/nowhere");
-  expect(whyNotRun("gh")).toContain(mine);
-  expect(whyNotRun("tmux")).toBeNull();
+  expect(whyNotRun("their-tool")).toContain(mine);
+  expect(whyNotRun("no-such-tool")).toBeNull();
 });
