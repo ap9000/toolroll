@@ -19,8 +19,11 @@ import { canonicalProject, projectName } from "./project.js";
 import { createWorkflowPreview, findRecipe, launchWorkflow, resolveRecipe, starterRecipes } from "./recipes.js";
 import type { Store } from "./store.js";
 import { withWorkflowTap, type WorkflowBinding, type WorkflowTap } from "./workflow-tap.js";
+import { editSelection, phoneReviewFits, prepareWorkflowEdit } from "./workflow-edit.js";
+import { unsafeOnPhone } from "./workflow-secrets.js";
 
 export { onMac };
+export type { WorkflowEdit } from "./workflow-edit.js";
 
 /** Only fixed guidance and the answer index cross the error boundary. Never echo an answer. */
 export class WorkflowFieldError extends Error {
@@ -29,8 +32,8 @@ export class WorkflowFieldError extends Error {
 }
 
 const hash = (data: unknown) => sha256(canonicalJson(data)).toString("hex");
-const unsafe = (words: string) => hasDisguisedText(words) || scanForSecrets(words).length > 0 || /\{\{\s*secret\s*\.|\b(?:authorization|cookie|api[-_]key|password|access_token)\b\s*["']?\s*[:=]/i.test(words);
 const selection = z.union([
+  editSelection,
   z.strictObject({ proposal: z.int().positive() }),
   z.strictObject({ project: z.string(), id: z.string(), revision: z.int().positive(), answers: z.array(z.string().max(4000)).max(8) }),
 ]);
@@ -38,7 +41,7 @@ export type WorkflowSelection = z.infer<typeof selection>;
 export type WorkflowRow = { id: string; revision: number; name: string; summary: string; state: string; template: boolean;
   questions: string[]; defaults: string[]; detail?: string; href?: string };
 export type WorkflowReview = { title: string; project: string; lines: string[]; rows: WorkflowReviewRow[]; button: string; digest: string; nonce: string };
-export type WorkflowResult = { said: string; href?: string };
+export type WorkflowResult = { said: string; href?: string; revision?: number };
 export type WorkflowList = { projects: { id: string; name: string }[]; project: string; rows: WorkflowRow[]; offset?: number; more: boolean };
 
 function projectsFor(store: Store, who: VerifiedApprover) {
@@ -104,7 +107,7 @@ export function workflowList(store: Store, who: VerifiedApprover, project?: stri
         summary: item.trigger ? "Starts with labelled issues" : manualStart, state: "Template", questions: ["Workflow name"], defaults: [name] });
     }
   }
-  return { projects, project: hash(repo), rows: rows.filter(row => !unsafe(JSON.stringify(row))), offset: offset + pageSize, more: saved.length > pageSize };
+  return { projects, project: hash(repo), rows: rows.filter(row => !unsafeOnPhone(row)), offset: offset + pageSize, more: saved.length > pageSize };
 }
 
 type Draft = { repo: string; operation: string; revision: number; title: string; lines: string[]; button: string; exact: unknown;
@@ -126,6 +129,7 @@ function build(store: Store, who: VerifiedApprover, target: WorkflowSelection, n
     return { repo: action.repo, operation: action.operation, revision: Number(action.state["revision"]), stamp: action.stamp,
       title, button, proposal: target.proposal, lines, exact: { action, steps: exact } };
   }
+  if ("edit" in target) return prepareWorkflowEdit(store, who, target, now, phone, rows);
   const repo = repos.find(r => hash(r) === target.project);
   if (!repo) throw Error("Choose an available project.");
   const { id, revision } = target;
@@ -228,13 +232,12 @@ function build(store: Store, who: VerifiedApprover, target: WorkflowSelection, n
 
 function review(store: Store, who: VerifiedApprover, raw: unknown, now: Date, phone: boolean, rows?: WorkflowReviewRow[]) {
   const target = selection.parse(raw);
-  if (phone && "answers" in target && target.answers.some(unsafe)) throw Error(onMac);
+  if (phone && "answers" in target && target.answers.some(unsafeOnPhone)) throw Error(onMac);
   const draft = build(store, who, target, now, phone, rows);
   const { repo, title, lines, button, operation, revision, proposal = 0, stamp = "", exact } = draft;
   const display = { title: proposal ? title : flowReviewLabel(title), project: projectName(repo), lines, button };
-  const words = JSON.stringify({ display, exact });
   if (!proposal) checkWorkflowText([title, display.project, ...lines], phone);
-  if (phone && (unsafe(words) || lines.length > 40 || Buffer.byteLength(JSON.stringify(display)) > 22 * 1024)) throw Error(onMac);
+  if (phone && (unsafeOnPhone({ display, exact }) || !phoneReviewFits(display))) throw Error(onMac);
   const digest = hash({ target, operation, revision, repo, exact, display, actor: who.name, generation: who.generation, ceiling: who.ceilingDigest });
   const binding: WorkflowBinding = { verb: "flow", action: "workflow", stamp, operation, revision, proposal, project: hash(repo), sawDigest: digest, title: button + " · " + display.title };
   return { draft, binding, display: { ...display, digest } };
@@ -251,7 +254,7 @@ function explainRefusal(raw: unknown, phone: boolean, error: unknown): never {
       if (value.length > 4000) throw new WorkflowFieldError(i, !i && /^[1-9]\d*$/.test(raw.id) ? titleHint : "Keep this answer under 4,000 characters.");
       if ((!i || input) && !answer) throw new WorkflowFieldError(i, "Answer this question.");
       if (hasDisguisedText(phone ? value : answer)) throw new WorkflowFieldError(i, "Remove hidden characters from this answer.");
-      if (phone ? unsafe(answer) : scanForSecrets(answer).length > 0) throw new WorkflowFieldError(i, "Remove the secret from this answer.");
+      if (phone ? unsafeOnPhone(answer) : scanForSecrets(answer).length > 0) throw new WorkflowFieldError(i, "Remove the secret from this answer.");
       if (input && answer.length > 500) throw new WorkflowFieldError(i, "Keep this answer under 500 characters.");
       if (input && /\{\{|\}\}/.test(answer)) throw new WorkflowFieldError(i, "Remove input placeholders from this answer.");
     }
@@ -277,7 +280,10 @@ export function previewWorkflow(store: Store, who: VerifiedApprover, target: unk
 export function workflowChallenge(store: Store, who: VerifiedApprover, params: Record<string, unknown>, now: Date) {
   const { binding } = review(store, who, params["workflow"], now, true);
   if (binding.sawDigest !== params["digest"] || typeof params["nonce"] !== "string" || store.isDemo()) throw Error(changed);
-  return { ...binding, review: hash(params["nonce"]) };
+  const nonce = hash(params["nonce"]);
+  if (!store.handle.prepare("SELECT 1 FROM ceremony_nonce WHERE hash=? AND approver=? AND subject='workflow-phone' AND subject_id=? AND digest=? AND consumed_at IS NULL AND expires_at >= ?")
+    .get(nonce, who.name, binding.proposal, binding.sawDigest, now.toISOString())) throw Error(changed);
+  return { ...binding, review: nonce };
 }
 
 export function confirmWorkflow(store: Store, who: VerifiedApprover, params: Record<string, unknown>, now: Date, root: string, proof?: PasskeyAssertionProof): WorkflowResult {

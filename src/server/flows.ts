@@ -21,11 +21,11 @@ import type {
 import { resolveAgentAuthority } from "../agentconfig.js";
 import { confirmWorkflow, previewWorkflow, workflowList, WorkflowFieldError } from "../workflow-start.js";
 import { checkResponse, CONSOLE_FORMS, readForm } from "../contracts/console-api.js";
-import { stageReferenceProblems } from "../contracts/stage-output.js";
+import { EditProblem, saveCanvas, saveWorkflowEdit, workflowEdit, workflowProject } from "../workflow-edit.js";
 import { LIMITS } from "../decision.js";
 import { run as execRun } from "../exec.js";
 import { setFlowSecret } from "../flow-actions.js";
-import { addCardToFlow, advanceFlows, cancelFlowCard, crossProjectProblem, decideFlowCard, flowDefinitionOf, moveCardInFlow } from "../flow-engine.js";
+import { addCardToFlow, advanceFlows, cancelFlowCard, decideFlowCard, flowDefinitionOf, moveCardInFlow } from "../flow-engine.js";
 import { starterOf, startersFor } from "../flow-starters.js";
 import { BLANK, GALLERY, GALLERY_GROUPS, galleryAdmitsAnyone, galleryDefaults, galleryDiagram, galleryTemplateOf, galleryToolsOf, OUTDATED_COMMANDS, previewGallery, SEND_RESULT, sendsAlready, useGalleryTemplate, type GalleryAnswers, type GalleryPreview, type GalleryTemplate, type GalleryTool } from "../flow-gallery.js";
 import { flowInsights } from "../flow-insights.js";
@@ -39,7 +39,7 @@ import { flowView } from "../flow-view-data.js";
 import { automationFacts, automationsOf, type AutomationGroup } from "../flow-view-data.js";
 import { checkEngineResponse, ENGINE_API_VERSION } from "../contracts/engine-api.js";
 import { localActNow, localOwnerRefusal, type LocalOwnerAct } from "../local-owner.js";
-import { choiceTargets, FLOW_TEMPLATES, FlowContractError, validateFlowDefinition, withZoneNames, type FlowDefinition, type FlowStage } from "../flows.js";
+import { choiceTargets, FLOW_TEMPLATES, type FlowDefinition, type FlowStage } from "../flows.js";
 import { revokeFlowBrowser, signFlowBrowser } from "../flow-browser.js";
 import { prepareUnattendedCandidates, parseUnattendedAsk, revokeUnattended, signUnattended, untilWords } from "../flow-unattended.js";
 import { keyStatus } from "../keys.js";
@@ -71,6 +71,10 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
   const { identities, store, clock, sendScreen, chromeFor, consoleProjects, options, visible, liveCeiling, providerHome, toolHome, restricted, evidenceRoot, authenticateApprover, authenticateCredential, projectOf, unscopedMode, ceiling, authorizeMutation } = runtime;
 
   // ---- reads ---------------------------------------------------------------
+
+  const stepSetup = () => ({ dir: options.configDir ?? null, sortReady: keyStatus("openrouter", providerHome).set });
+  /** Known when the page opens, never after the work: only a full sign-in can save. */
+  const editorAccess = (who: Who) => who.via === "cookie" && who.authority === "full" ? {} : { editReadOnly: "Sign in fully to save changes." };
 
   /** A gallery template's page (Flows → New → Use this): its questions, the preview of these answers, and Create. */
   function sendGalleryUse(response: ServerResponse, who: Who, template: NonNullable<ReturnType<typeof galleryTemplateOf>>, projects: readonly string[], repo: string, given: GalleryAnswers | null, name: string, notice: string | null, said: string | null = null): void {
@@ -116,6 +120,26 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
     const projects = consoleProjects();
     const approver = who.via === "cookie" && who.role === "approver";
     const canUse = approver && projects.length > 0;
+    // Open a picker template without creating a workflow or joining a live room.
+    const id = url.searchParams.get("edit");
+    if (id !== null) {
+      const person = who.via === "cookie" && runtime.leadPrincipal(who);
+      const projectId = url.searchParams.get("project");
+      const path = projects.find(p => workflowProject(p) === projectId);
+      if (!person || !path || !id.startsWith("t-")) return refuse(response, who, 404, "Choose a template in one of your projects.", "/flows");
+      let edit;
+      try { edit = workflowEdit(store, person, workflowProject(path), id, false, stepSetup()); }
+      catch { return refuse(response, who, 404, "Choose a template in one of your projects.", "/flows"); }
+      const now = clock(), at = now.toISOString();
+      const view = flowView(store, { id: 0, name: edit.name, owner: edit.owner, repo: path, state: "active", revision: edit.revision,
+        createdBy: person.name, updatedBy: person.name, createdAt: at, updatedAt: at,
+        definitionJson: JSON.stringify({ version: 1, start: edit.start, stages: edit.stages }) }, { name: person.name, approver: false }, null,
+        { dir: options.configDir ?? null, repos: projects, sortReady: keyStatus("openrouter", providerHome).set, toolHome, now });
+      view.workflowProject = edit.project;
+      view.template = { id, starts: edit.starts };
+      if (who.authority !== "full" || edit.readOnly) view.editReadOnly = edit.readOnly ?? "Sign in fully to save changes.";
+      return sendScreen(response, 200, { title: edit.name, body: html``, chrome: chromeFor(path, "flows"), workspace: { view } });
+    }
     // The chosen project, else the one being looked at, else the first: its tools are what each row says is connected.
     const asked = url.searchParams.get("repo");
     const repo = asked !== null && projects.includes(asked) ? asked : project !== null && projects.includes(project) ? project : projects[0] ?? null;
@@ -192,7 +216,14 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
     const person = who.via === "cookie" && runtime.leadPrincipal(who);
     if (!person) return sendJson(response, 403, { said: "Sign in to use workflows." });
     try {
-      return sendJson(response, 200, { ...workflowList(store, person, url.searchParams.get("project") ?? undefined, Number(url.searchParams.get("offset"))), canAct: who.authority === "full" });
+      if (url.pathname === "/engine/workflows/edit") {
+        const edit = workflowEdit(store, person, url.searchParams.get("project") ?? "", url.searchParams.get("id") ?? "", false, stepSetup());
+        if (who.authority !== "full") edit.readOnly = "Sign in fully to save changes.";
+        return sendJson(response, 200, edit);
+      }
+      const list = workflowList(store, person, url.searchParams.get("project") ?? undefined, Number(url.searchParams.get("offset")));
+      for (const row of list.rows) if (row.id.startsWith("t-")) row.href = "/flows/new?edit=" + encodeURIComponent(row.id) + "&project=" + list.project;
+      return sendJson(response, 200, { ...list, canAct: who.authority === "full" });
     } catch {
       return sendJson(response, 409, { said: "Couldn’t load workflows. Check the project and try again." });
     }
@@ -205,8 +236,15 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
     try {
       if (who.authority !== "full") return sendJson(response, 403, { said: "Sign in fully to use workflows." });
       const body = readForm(posted, CONSOLE_FORMS.workflow);
-      for (const key of ["workflow", "digest", "nonce", "step"] as const) if (body.getAll(key).length > 1) throw Error("Choose one workflow.");
+      for (const key of ["workflow", "digest", "nonce", "step", "act", "project", "id", "revision", "edit"] as const) if (body.getAll(key).length > 1) throw Error("Choose one workflow.");
       const workflow: unknown = JSON.parse(body.get("workflow") ?? "null");
+      if (body.has("act") && body.has("step")) throw Error("Choose one workflow action.");
+      if (body.get("act") === "save" || body.get("step") === "save") {
+        if (body.has("workflow") && (body.has("edit") || body.has("project") || body.has("id") || body.has("revision"))) throw Error("Choose one workflow.");
+        const selection = body.has("workflow") ? workflow : { project: body.get("project"), id: body.get("id"),
+          revision: Number(body.get("revision")), edit: JSON.parse(body.get("edit") ?? "null") };
+        return sendJson(response, 200, saveWorkflowEdit(store, person, selection, clock()));
+      }
       const done = store.transact(() => {
         if (body.get("step") === "preview") return previewWorkflow(store, person, workflow, clock(), false);
         if (body.get("step") !== "confirm") throw Error("Review the workflow first.");
@@ -214,7 +252,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
       });
       return sendJson(response, 200, done);
     } catch (error) {
-      if (error instanceof WorkflowFieldError) return sendJson(response, 409, error.feedback);
+      if (error instanceof WorkflowFieldError || error instanceof EditProblem) return sendJson(response, 409, error.feedback);
       return sendJson(response, 409, { said: error instanceof Error && error.name === "Error" ? error.message : "Couldn’t open this workflow. Review it again." });
     }
   }
@@ -267,6 +305,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
     const view = flowView(store, flow, { name: who.name, approver: who.via === "cookie" && who.role === "approver" }, Number.isSafeInteger(selected) && selected > 0 ? selected : null,
       { dir: options.configDir ?? null, repos: consoleProjects(), startTrigger: Number.isSafeInteger(start) && start > 0 ? start : null,
         sortReady: keyStatus("openrouter", providerHome).set, toolHome, now: clock() });
+    if (view.canEdit) Object.assign(view, editorAccess(who));
     if (url.searchParams.get("format") === "json") return respond(response, 200, "application/json; charset=utf-8", JSON.stringify(checkResponse("flowView", view)));
     return sendScreen(response, 200, { title: flow.name, body: html``, chrome: chromeFor(flow.repo, "flows"), workspace: { view } });
   }
@@ -690,7 +729,10 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
     if (flow === null) { answer(404, { ok: false, said: "No such flow in your projects." }); return null; }
     const definition = flowDefinitionOf(flow);
     const dir = options.configDir ?? null;
-    const viewNow = () => flowView(store, store.getFlow(flow.id) ?? flow, { name: who.name, approver: true }, null, { dir, repos: projects, sortReady: keyStatus("openrouter", providerHome).set, toolHome, now });
+    const viewNow = () => ({
+      ...flowView(store, store.getFlow(flow.id) ?? flow, { name: who.name, approver: true }, null, { dir, repos: projects, sortReady: keyStatus("openrouter", providerHome).set, toolHome, now }),
+      ...editorAccess(who),
+    });
     const settle = (said: string, extra: Record<string, unknown> = {}) => {
       // Move what can move right away (a message, a decision's next zone); workers file and run the tasks.
       try { advanceFlows(store, flow.repo, now, { evidenceRoot }); } catch { /* the next worker pass retries */ }
@@ -775,27 +817,18 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
       return signed.ok ? settle(`Browser allowed. ${signed.grant.zones.length === 1 ? "Its script" : "Its scripts"} can start Chromium now.`) : answer(409, { ok: false, said: signed.message });
     }
     if (action === "browser-off") {
-      return revokeFlowBrowser(store, flow.id, who.name, now) ? settle("Browser turned off. Its browser zones wait until someone allows it again.") : answer(409, { ok: false, said: "Browser use wasn't allowed for this flow." });
+      return revokeFlowBrowser(store, flow.id, who.name, now) ? settle("Browser turned off. Its browser steps wait until someone allows it again.") : answer(409, { ok: false, said: "Browser use wasn't allowed for this flow." });
     }
     if (action === "save") {
-      let saved, drawn: unknown;
-      try {
-        drawn = JSON.parse(body.get("definition") ?? "null"); saved = validateFlowDefinition(drawn);
-        // A {{stage.…}} this save adds must be one its zone hands on; ones the saved flow had stay.
-        const references = stageReferenceProblems(saved, flowDefinitionOf(flow));
-        if (references.length > 0) throw new FlowContractError(references.map(one => one.line));
+      const person = who.via === "cookie" && runtime.leadPrincipal(who);
+      if (!person || who.authority !== "full") return answer(403, { ok: false, said: "Sign in fully to save changes." });
+      let revision: number;
+      try { ({ revision } = saveCanvas(store, person, flow, body.sent, now)); }
+      catch (error) {
+        if (error instanceof EditProblem) return answer(error.path === "revision" ? 409 : 400, { ok: false, ...error.feedback });
+        return answer(400, { ok: false, said: "This workflow couldn’t be saved. Check the steps and try again." });
       }
-      catch (error) { return answer(400, { ok: false, said: error instanceof SyntaxError ? "That flow couldn't be read." : error instanceof FlowContractError ? withZoneNames(error.lines, drawn) : error instanceof Error ? error.message : "That flow isn't valid." }); }
-      const name = (body.get("name") ?? flow.name).replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 80) || flow.name;
-      // The owner (v86) is whom "the owner decides" zones ask: someone who can approve on this project.
-      const owner = (body.get("owner") ?? "").trim();
-      if (owner !== "" && owner !== flow.owner && !(store.listApprovers().some(one => one.name === owner) && store.accountCanAccess(owner, flow.repo))) return answer(400, { ok: false, said: `${owner} can't approve on this project, so they can't own this flow.` });
-      // A build zone in another project files work there as the flow's owner: only in one they may file in.
-      const elsewhere = crossProjectProblem(store, saved, { repo: flow.repo, owner: owner || flow.owner }, who.name);
-      if (elsewhere !== null) return answer(400, { ok: false, said: elsewhere });
-      if (!store.saveFlow(flow.id, { name, definitionJson: JSON.stringify(saved), sawRevision: Number(body.get("revision")), by: who.name }, now)) return answer(409, { ok: false, said: "Someone else changed this flow. Reload to see their changes, then make yours again." });
-      if (owner !== "" && owner !== flow.owner) store.setFlowOwner(flow.id, owner, now);
-      return settle("Saved.");
+      return settle("Saved.", { revision });
     }
     if (action === "secrets") {
       // A web request's secret: written here, used only in its headers, never shown back.
@@ -820,7 +853,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
     const target = store.getFlowCard(Number(pathPart(url, 4)));
     if (target === null || target.flow !== flow.id) return answer(404, { ok: false, said: "That card isn't in this flow." });
     if (verb === "move") {
-      if (!definition.stages.some(one => one.id === body.get("stage"))) return answer(400, { ok: false, said: "Choose a zone in this flow." });
+      if (!definition.stages.some(one => one.id === body.get("stage"))) return answer(400, { ok: false, said: "Choose a step in this workflow." });
       const moved = moveCardInFlow(store, target, body.get("stage") ?? "", who.name, now);
       return !moved.ok ? answer(409, { ok: false, said: moved.message }) : moved.said === "Already there." ? answer(200, { ok: true, said: moved.said }) : settle(moved.said);
     }

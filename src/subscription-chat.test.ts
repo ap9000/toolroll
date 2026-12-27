@@ -733,7 +733,7 @@ test("agy 1.5.23 streams a real answer and the child starts with no API key", as
     expect(options?.beforeSpawn?.(["GOOGLE_API_KEY"])).toBe(false);
     expect(options?.beforeSpawn?.()).toBe(false);
     expect(witnessed).toBe(0);
-    return run(process.execPath, ["-e", `if(Object.keys(process.env).some(n => /API_KEY|GOOGLE_|GEMINI_/.test(n))) process.exit(1); process.stdout.write(${JSON.stringify(fixture)})`], options);
+    return run(process.execPath, ["-e", `if(Object.keys(process.env).some(n => /API_KEY|GOOGLE_|GEMINI_/.test(n))) process.exit(1); process.stdin.resume().on("end", () => process.stdout.write(${JSON.stringify(fixture)}))`], options);
   }, () => "/opt/agy");
   expect(witnessed).toBe(1);
   expect(seen.length).toBeGreaterThan(2);
