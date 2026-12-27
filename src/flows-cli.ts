@@ -12,12 +12,12 @@ import { resolve } from 'node:path';
 import { envelopeJson } from './envelope.js';
 import { addCardToFlow, advanceFlows, crossProjectProblem, decideFlowCard, flowDefinitionOf } from './flow-engine.js';
 import { chooseFlowCard } from './flow-send.js';
-import { saveScript } from './flow-scripts.js';
+import { saveScript, scriptDigest, scriptIsGiven, validateScript } from './flow-scripts.js';
 import { exportFlow, fetchFlowFile, FLOW_FILE_MAX_BYTES, FlowFileError, importFlow, parseFlowFile, planFlowImport, type FetchLike } from './flow-share.js';
 import { describeStandingOrder } from './flow-schedule.js';
 import { STARTER_FLOWS, starterFlowOf, starterOf, startersFor, starterTerms, switchOnStarter } from './flow-starters.js';
 import { addFlowTriggerTo, checkFlowTriggerNow, describeTrigger, removeFlowTrigger, setFlowTriggerOn, triggerConfigOf, validateTriggerConfig, type TriggerIo, rawTakesDeliveries } from './flow-triggers.js';
-import { deciderOf, FLOW_KIND_WORDS, FLOW_TEMPLATES, flowDigest, flowFromSteps, flowTerms, stepsFor, type FlowDefinition, type FlowStage } from './flows.js';
+import { deciderOf, FLOW_KIND_WORDS, FLOW_TEMPLATES, flowDigest, flowFromSteps, flowTerms, givesMore, stepsFor, type FlowDefinition, type FlowStage } from './flows.js';
 import { prepareUnattendedCandidates, activeUnattendedGrant, parseUnattendedAsk, revokeUnattended, signUnattended, unattendedViewOf, unattendedWords, untilWords, UNATTENDED_MAX_RUNS } from './flow-unattended.js';
 import { browserApprovalDigest, browserTerms, browserTermsOf, browserViewOf, revokeFlowBrowser, signFlowBrowser } from './flow-browser.js';
 import { MODE_MAX_DAYS } from './modes.js';
@@ -179,6 +179,10 @@ export async function runFlowsCommand(positional: readonly string[], flags: Flag
     return proved.ok && personProof(proved.method) ? proved.method : null;
   };
   const widening = (project: string): { widening?: 'proved' } => personMethod(project) === null ? {} : { widening: 'proved' };
+  // Nobody approves what a machine credential does here, so it gives a script or an address nothing a person didn't give it,
+  // and lets no script run that waits for a person.
+  const ungiven = (project: string) => refuse(project, 'person-required', 'Only a person gives a script or a web address a saved secret. Open Workflows in Toolroll and make this change there, or leave the secret out. Nothing was changed.');
+  const waiting = (project: string) => refuse(project, 'person-required', 'This script waits for a person. Open Workflows in Toolroll and approve it on the Scripts panel. Nothing was changed.');
   const settle = (project: string) => { try { advanceFlows(store, project, context.clock(), { evidenceRoot: context.evidenceRoot }); } catch { /* the next worker pass retries */ } };
   const preview = (project: string | null, title: string, terms: string[], extra: Record<string, unknown>) =>
     ok({ applied: false, repo: project, title, terms, ...extra }, [title, ...terms.map(one => `  ${one.replace(/\n/g, '\n     ')}`), '', 'Nothing has changed. Add --yes to make this change.']);
@@ -225,6 +229,7 @@ export async function runFlowsCommand(positional: readonly string[], flags: Flag
     if (flowName === '') return fail('usage', 'Name the flow with --name.', EXIT.usage);
     const elsewhere = crossProjectProblem(store, definition, { repo: project, owner: who });
     if (elsewhere !== null) return refuse(project, 'invalid-steps', elsewhere);
+    if (givesMore(definition, null) && personMethod(project) === null) return ungiven(project);
     const terms = flowTerms(definition, null);
     if (template?.trigger !== undefined) {
       const draft: FlowRow = { id: 0, repo: project, name: flowName, definitionJson: JSON.stringify(definition), revision: 1, state: 'active', createdBy: who, createdAt: now.toISOString(), updatedBy: who, updatedAt: now.toISOString(), owner: who };
@@ -259,7 +264,18 @@ export async function runFlowsCommand(positional: readonly string[], flags: Flag
     if (bodyFile !== null) {
       try { body = readInput(bodyFile); } catch { return refuse(project, 'unreadable', 'The --body file couldn\'t be read.'); }
     }
-    const saved = saveScript(store, project, { name: text('name'), about: text('about') ?? undefined, body, file: text('file') ?? undefined, language: text('language') ?? undefined, timeoutMinutes: text('timeout-minutes') ?? undefined }, who, now);
+    const script = { name: text('name'), about: text('about') ?? undefined, body, file: text('file') ?? undefined, language: text('language') ?? undefined, timeoutMinutes: text('timeout-minutes') ?? undefined };
+    const saved = store.transact(() => {
+      if (personMethod(project) === null) {
+        let draft: ReturnType<typeof validateScript>;
+        try { draft = validateScript(script); } catch { return saveScript(store, project, script, who, now); }
+        const current = store.flowScript(project, draft.name);
+        if (current !== null && current.held !== null) return waiting;
+        if (current?.digest !== scriptDigest(draft) && scriptIsGiven(store, project, draft.name)) return ungiven;
+      }
+      return saveScript(store, project, script, who, now);
+    });
+    if (typeof saved === 'function') return saved(project);
     if (!saved.ok) return refuse(project, 'invalid-script', saved.message);
     record(project, 'accepted', `script ${String(text('name')).trim().toLowerCase()} v${saved.version}`);
     settle(project);
@@ -293,6 +309,7 @@ export async function runFlowsCommand(positional: readonly string[], flags: Flag
       if (!(error instanceof FlowFileError)) throw error;
       return refuse(project, 'invalid-file', error.message);
     }
+    if ((givesMore(plan.definition, null) || plan.triggers.some(one => one['secrets'] !== undefined)) && personMethod(project) === null) return ungiven(project);
     if (!flags.has('yes')) return preview(project, plan.title, plan.terms, { name: plan.name, definition: plan.definition, parameters: plan.values });
     let made: ReturnType<typeof importFlow>;
     try { made = importFlow(store, plan, who, now, context.configDir); }
@@ -309,6 +326,7 @@ export async function runFlowsCommand(positional: readonly string[], flags: Flag
     const script = store.flowScript(project, name.trim().toLowerCase());
     if (script === null) return refuse(project, 'unknown-script', `There's no script called ${name} in ${projectName(project)}.`);
     if (script.held === null) return ok({ applied: false, repo: project, said: `${script.name} already runs.` }, [`${script.name} already runs.`]);
+    if (personMethod(project) === null) return waiting(project);
     // Bound to the version just read: a script swapped under the same name meanwhile is refused, never approved unseen.
     if (store.approveFlowScript(project, script.name, { version: script.version, digest: script.digest }) !== 'approved') return refuse(project, 'changed', `${script.name} changed while this ran. Read it again (toolroll flows show), then approve it. Nothing was approved.`);
     record(project, 'accepted', `script ${script.name} v${script.version} approved`);
@@ -400,6 +418,7 @@ export async function runFlowsCommand(positional: readonly string[], flags: Flag
     if (!redrawn && name === flow.name) return fail('no-change', 'That\'s the flow as it is now.');
     const elsewhere = crossProjectProblem(store, next, flow, who);
     if (elsewhere !== null) return refuse(flow.repo, 'invalid-steps', elsewhere);
+    if (givesMore(next, definition) && personMethod(flow.repo) === null) return ungiven(flow.repo);
     if (!flags.has('yes')) return preview(flow.repo, `Change the ${flow.name} flow`, [...(name === flow.name ? [] : [`Renames it to ${name}.`]), ...(redrawn ? flowTerms(next, definition) : [])], { flowId: flow.id, revision: flow.revision, definition: next });
     if (!store.saveFlow(flow.id, { name, definitionJson: JSON.stringify(next), sawRevision: flow.revision, by: who }, now)) return refuse(flow.repo, 'stale', 'Someone else changed this flow. Look again, then make yours.');
     record(flow.repo, 'accepted', `flow #${flow.id}`);
@@ -456,6 +475,7 @@ export async function runFlowsCommand(positional: readonly string[], flags: Flag
     let config: ReturnType<typeof validateTriggerConfig>;
     try { config = validateTriggerConfig(input.value, { store, flow, definition, actor: who }); }
     catch (error) { return refuse(flow.repo, 'invalid-trigger', error instanceof Error ? error.message : 'That trigger isn\'t valid.'); }
+    if (config.kind === 'schedule' && (config.secrets ?? []).length > 0 && personMethod(flow.repo) === null) return ungiven(flow.repo);
     const words = describeTrigger(config, store);
     if (!flags.has('yes')) {
       const zone = definition.stages.find(one => one.id === (config.zone ?? definition.start))?.title ?? 'the first zone';

@@ -18,6 +18,11 @@ the older format.
 - **Say the next step.** On Mac and iPhone, type or dictate what should happen next in a workflow. Claude makes the
   block, and you see it filled in from a real request. Nothing is sent, and nothing changes until you press Keep.
 
+### Changed
+
+- **Saved secrets need your yes.** A workflow step that gets a saved secret for a new address or script needs a person:
+  open Workflows and make the change there. Workflows you already have run as before.
+
 ### Fixed
 
 - **Model changes survive a restart.** One waiting for a Direct Chat reply is kept, or you’re asked to choose again.

@@ -887,6 +887,18 @@ const REVIEW_JOBS: Record<FlowStageKind, string> = {
   done: "Ends the run",
 };
 
+/** Where a web request goes, read by the parser that opens it. One it can't read is only the same as itself. */
+const originOf = (url: string): string => { try { return new URL(url).origin; } catch { return url; } };
+
+/** Whether `next` gives a script or an address a saved secret that `before` didn't give that same script or address. */
+export function givesMore(next: FlowDefinition, before: FlowDefinition | null): boolean {
+  const gifts = (drawing: FlowDefinition | null) => (drawing?.stages ?? []).flatMap(one =>
+    one.kind === "check" ? (one.secrets ?? []).map(name => `${one.script} ${name}`)
+      : one.kind === "request" && one.request ? Object.values(one.request.headers).flatMap(text => [...text.matchAll(HEADER_FILLS)].flatMap(found => found[3] === undefined ? [] : [`${originOf(one.request!.url)} ${found[3]}`])) : []);
+  const had = new Set(gifts(before));
+  return gifts(next).some(one => !had.has(one));
+}
+
 /** What confirming a new or changed flow means, in the canvas's words: each step's job and path, what changed, and that the usual approvals still apply. */
 export function flowTerms(definition: FlowDefinition, previous: FlowDefinition | null, exact = false,
   collectStep?: (label: string, text: string, routes: FlowReviewRoute[], after: string) => void): string[] {
