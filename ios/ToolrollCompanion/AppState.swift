@@ -1717,7 +1717,7 @@ final class CompanionAppState {
             var c = cache
             c.inbox[view] = Loadable(value: InboxMerge.refreshed(current: c.inbox[view]?.value, firstPage: page), phase: .loaded)
             if !isDemoMode && !isDebugFrozen { c.inboxUpdatedAt[view] = Date() }
-            c.needsCount = page.needsCount
+            c.needsCount = page.askingCount
             for row in page.rows { c.rows[row.id] = row }
             cache = c
             noteSuccess()
@@ -1766,7 +1766,7 @@ final class CompanionAppState {
             }
             c.inbox[view] = Loadable(value: merged, phase: .loaded)
             if !isDemoMode && !isDebugFrozen && c.inboxUpdatedAt[view] == nil { c.inboxUpdatedAt[view] = Date() }
-            c.needsCount = next.needsCount
+            c.needsCount = next.askingCount
             for row in next.rows { c.rows[row.id] = row }
             cache = c
             noteSuccess()
@@ -3142,8 +3142,12 @@ final class CompanionAppState {
         let rawRows = inbox(.needsYou).value?.rows
             ?? inbox(.all).value?.rows
             ?? Array(cache.rows.values)
-        let waitingRows = rawRows.filter { $0.kind.isNeedsYou && !demoDoneTasks.contains($0.id) }
-        return NeedsEntry.sorted(tasks: waitingRows, asks: [], order: needsOrder).compactMap { entry in
+        // Linked tasks first, once each, as For you leads with them.
+        let grouped = inbox(.needsYou).value?.groups
+        let held = Set(grouped?.grouped ?? [])
+        let first = (grouped?.groups ?? []).map(\.id)
+        let waitingRows = rawRows.filter { $0.kind.isNeedsYou && !held.contains($0.id) && !demoDoneTasks.contains($0.id) }
+        return first + NeedsEntry.sorted(tasks: waitingRows, asks: [], order: needsOrder).compactMap { entry in
             if case .task(let row) = entry { return row.id }
             return nil
         }
@@ -4036,9 +4040,9 @@ final class CompanionAppState {
                 snapshot = CompanionSnapshot(machineId: current.record.machineId, deviceId: current.record.deviceId, savedAt: Date(), workspaceLabel: current.displayLabel)
             }
             guard var snapshot else { return }
-            snapshot.inbox[WorkView.needsYou.rawValue] = InboxPage(rows: n.rows, otherNeeds: n.needs.flatMap(\.rows), next: n.next)
+            snapshot.inbox[WorkView.needsYou.rawValue] = InboxPage(firstPage: n)
             snapshot.inbox[WorkView.running.rawValue] = InboxPage(rows: r.rows, otherNeeds: [], next: r.next)
-            snapshot.needsCount = n.needsCount
+            snapshot.needsCount = n.askingCount
             snapshot.savedAt = Date()
             snapshot.workspaceLabel = current.displayLabel
             // On screen meanwhile: its own reads take over the snapshot.

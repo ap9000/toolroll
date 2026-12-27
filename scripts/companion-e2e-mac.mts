@@ -347,6 +347,16 @@ const server = createDecisionServer({
         ? { operation: "create", repo: "r1", name: "Review returns", steps: [{ kind: "inbox", title: "Check the receipt" }] }
         : { operation: "add_card", flow: replyFlow, title: "Review order 83" } }]);
     }
+    if (operator?.includes("Plan the shop")) {
+      if (last?.role !== "tool") {
+        (await import("../ios/scripts/for-you-journey.js")).linkShopTasks(store, name, password, repo);
+        return said("", [{ id: "find-card", name: "find_tools", args: { query: "show a card" } }]);
+      }
+      if (last.name !== "find_tools") return said("Here is the shop’s work.");
+      return said("", [{ id: "shop-card", name: "show_card", args: { spec: { root: "card", elements: {
+        card: { type: "Card", props: {}, children: ["builders", "projects"] },
+        builders: { type: "Table", props: { source: "builders" }, children: [] }, projects: { type: "Table", props: { source: "projects" }, children: [] } } } } }]);
+    }
     if (operator === "Two columns") return said("Two columns it is.");
     if (operator?.includes("Ask me how the footer should look")) {
       if (last?.role === "tool") return said("Pick a layout below and I'll plan the rest.");

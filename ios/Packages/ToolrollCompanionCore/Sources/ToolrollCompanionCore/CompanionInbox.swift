@@ -11,19 +11,42 @@ public struct InboxPage: Equatable, Sendable, Codable {
     public var moreFailure: String?
     /// The ids page 1 brought, so a refresh knows which rows it speaks for.
     public var firstPageIds: [String]
+    /// Linked tasks as one item, as page 1 brought them: no later page carries them, or repeats a task they hold.
+    public var forYou: ForYou?
 
-    public init(rows: [WorkRow], otherNeeds: [NeedRow], next: String?, moreFailure: String? = nil, firstPageIds: [String]? = nil) {
+    public init(rows: [WorkRow], otherNeeds: [NeedRow], next: String?, moreFailure: String? = nil, firstPageIds: [String]? = nil, forYou: ForYou? = nil) {
         self.rows = rows
         self.otherNeeds = otherNeeds
         self.next = next
         self.moreFailure = moreFailure
         self.firstPageIds = firstPageIds ?? rows.map(\.id)
+        self.forYou = forYou
+    }
+
+    public init(firstPage: WorkRows) {
+        self.init(rows: firstPage.rows, otherNeeds: firstPage.needs.flatMap(\.rows), next: firstPage.next, forYou: firstPage.forYou)
+    }
+
+    /// The groups to draw, or nil for the plain list (an older Mac, nothing linked, or a view that doesn't group).
+    public var groups: ForYou? { forYou.flatMap { $0.groups.isEmpty ? nil : $0 } }
+
+    /// The rows no group shows.
+    public var otherRows: [WorkRow] {
+        guard let groups else { return rows }
+        let grouped = Set(groups.grouped)
+        return rows.filter { !grouped.contains($0.id) }
+    }
+
+    /// The rows waiting on the person in the order the list shows them: each group's first task, then the rest.
+    public var waitingRows: [WorkRow] {
+        let heads = (groups?.groups ?? []).compactMap { group in rows.first { $0.id == group.id } }
+        return heads + otherRows.filter { $0.rank == 0 }
     }
 
     /// More than page 1 is on screen.
     public var hasLoadedMore: Bool { rows.count > firstPageIds.count }
 
-    private enum CodingKeys: String, CodingKey { case rows, otherNeeds, next, firstPageIds }
+    private enum CodingKeys: String, CodingKey { case rows, otherNeeds, next, firstPageIds, forYou }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -31,6 +54,7 @@ public struct InboxPage: Equatable, Sendable, Codable {
         otherNeeds = try c.decode([NeedRow].self, forKey: .otherNeeds)
         next = try c.decodeIfPresent(String.self, forKey: .next)
         firstPageIds = try c.decodeIfPresent([String].self, forKey: .firstPageIds) ?? rows.map(\.id)
+        forYou = try? c.decodeIfPresent(ForYou.self, forKey: .forYou)
         moreFailure = nil
     }
 
@@ -40,6 +64,7 @@ public struct InboxPage: Equatable, Sendable, Codable {
         try c.encode(otherNeeds, forKey: .otherNeeds)
         try c.encodeIfPresent(next, forKey: .next)
         try c.encode(firstPageIds, forKey: .firstPageIds)
+        try c.encodeIfPresent(forYou, forKey: .forYou)
     }
 }
 
@@ -49,7 +74,7 @@ public enum InboxMerge {
     /// what page 1 spoke for: fresh page-1 rows first, then the loaded tail (minus anything page 1 now carries), and the
     /// tail's cursor is kept, so the list never snaps back under the person's finger.
     public static func refreshed(current: InboxPage?, firstPage: WorkRows) -> InboxPage {
-        let fresh = InboxPage(rows: firstPage.rows, otherNeeds: firstPage.needs.flatMap(\.rows), next: firstPage.next)
+        let fresh = InboxPage(firstPage: firstPage)
         guard let current, current.hasLoadedMore else { return fresh }
         let freshIds = Set(firstPage.rows.map(\.id))
         let oldFirst = Set(current.firstPageIds)
@@ -61,7 +86,8 @@ public enum InboxMerge {
             otherNeeds: fresh.otherNeeds,
             next: current.next,
             moreFailure: current.moreFailure,
-            firstPageIds: firstPage.rows.map(\.id)
+            firstPageIds: firstPage.rows.map(\.id),
+            forYou: fresh.forYou
         )
     }
 
@@ -214,13 +240,18 @@ public enum RowKind: Equatable, Sendable {
         case .running:
             if let label = row?.status.label, ["Planning", "Checking", "Reviewing"].contains(label) { return label }
             return "Running"
-        case .queued: return row?.waiting != nil ? "Retrying" : "Queued"
+        case .queued: return row?.waiting != nil ? "Retrying" : row?.waitsFor != nil ? row?.status.label ?? "Waiting" : "Queued"
         case .ready: return "Ready"
         case .done: return "Done"
         case .failed: return "Failed"
         case .stopped(let label): return label
         }
     }
+}
+
+public extension WorkRows {
+    /// What needs the person, linked tasks counted once: the figure every badge shows.
+    var askingCount: Int { forYou?.count ?? needsCount }
 }
 
 public extension WorkRow {
@@ -277,6 +308,7 @@ public extension WorkRow {
         case nil: break
         }
         if word.tone == .failed || status.tone == .problem { return problem ?? status.label }
+        if let waitsFor { return waitsFor.words }
         let action = kind.word(for: self)
         let fact: String?
         switch kind {
@@ -338,6 +370,7 @@ public struct InboxSection: Identifiable, Sendable {
 public extension InboxPage {
     /// Keep the Mac's page order outside the waiting groups. Needs you lists only what waits on the person.
     func sections(needsOnly: Bool, order: NeedsOrder, unifiedDeck: Bool = false) -> [InboxSection] {
+        let rows = otherRows
         let waiting = rows.filter { $0.kind.isNeedsYou }
         var groups = [InboxSection.Kind: [NeedsEntry]]()
         for entry in NeedsEntry.sorted(tasks: waiting, asks: otherNeeds, order: order) {

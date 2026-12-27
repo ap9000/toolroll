@@ -350,6 +350,7 @@ private struct IPadSidebar: View {
     let pairAgain: () -> Void
     let remove: () -> Void
     let watchLive: (String, Int, String) -> Void
+    @State private var folds = ForYouFolds()
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.toolrollAppearance) private var appearance
 
@@ -600,7 +601,7 @@ private struct IPadSidebar: View {
     @ViewBuilder
     private var filterPicker: some View {
         Picker("Show", selection: $filter) {
-            ForEach(WorkFilter.allCases.filter { $0 != .archived }) { item in
+            ForEach(WorkFilter.allCases.filter { $0 != .archived && ($0 != .queued || filter == .queued) }) { item in
                 Text(label(item)).tag(item)
             }
         }
@@ -625,9 +626,11 @@ private struct IPadSidebar: View {
     @ViewBuilder
     private var rows: some View {
         if let value = page.value {
-            let shown = filter == .needsYou ? value.rows.filter { $0.kind.isNeedsYou } : value.rows
+            let groups = filter == .needsYou || filter == .all ? value.groups : nil
+            let ungrouped = groups == nil ? value.rows : value.otherRows
+            let shown = filter == .needsYou ? ungrouped.filter { $0.kind.isNeedsYou } : ungrouped
             let running = filter == .needsYou ? (appState.inbox(.running).value?.rows ?? []).filter { $0.kind == .running } : []
-            if shown.isEmpty && value.otherNeeds.isEmpty && running.isEmpty {
+            if groups == nil && shown.isEmpty && value.otherNeeds.isEmpty && running.isEmpty {
                 if let failure = page.failure, !appState.isOffline {
                     message("Couldn't load your work", failure, retry: true)
                 } else if page.phase == .loaded {
@@ -639,6 +642,7 @@ private struct IPadSidebar: View {
                 if appState.isOffline, let saved = appState.lastUpdated {
                     SectionLabel("Saved · \(saved.formatted(date: .omitted, time: .shortened))").padding(.horizontal, 4).padding(.top, 4)
                 }
+                if let groups { upFirst(groups, others: shown.filter { $0.kind.isNeedsYou }.count + value.otherNeeds.count) }
                 if filter == .needsYou {
                     ForEach(NeedsEntry.sorted(tasks: shown, asks: value.otherNeeds, order: appState.needsOrder)) { entry in
                         switch entry {
@@ -668,22 +672,53 @@ private struct IPadSidebar: View {
         }
     }
 
+    /// Linked tasks as one item each (ForYouView.swift), then the name of the rest.
+    @ViewBuilder
+    private func upFirst(_ forYou: ForYou, others: Int) -> some View {
+        let lead = forYou.groups.first?.id
+        SectionLabel(forYou.labels.first).padding(.horizontal, 4).padding(.top, 4)
+        ForEach(forYou.groups, id: \.id) { group in
+            ForYouCard(group, lead: group.id == lead, folds: $folds, act: { openTask(group.id) }) { link in
+                switch link {
+                case .task(let id): openTask(id)
+                case .queued: filter = .queued
+                }
+            }
+            .overlay {
+                if selection == .task(group.id) {
+                    RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous).strokeBorder(ToolrollTheme.ink, lineWidth: 1.5)
+                }
+            }
+        }
+        .onChange(of: forYou.groups, initial: true) { _, groups in folds.keep(groups) }
+        let count = forYou.others(apart: 0, shown: others)
+        if count > 0 { SectionLabel("\(forYou.labels.other) \(count)").padding(.horizontal, 4).padding(.top, 10) }
+    }
+
+    private func openTask(_ id: String) {
+        selection = .task(id)
+        chat.tab = .work
+    }
+
     private func taskRow(_ row: WorkRow, diff: ResultDiff?) -> some View {
         let selected = selection == .task(row.id)
         let steps = appState.steps(row.id).value
         let tile = appState.liveTile(for: row.id)
-        return Button {
-            selection = .task(row.id)
-            chat.tab = .work
-        } label: {
-            WorkRowCard(row: row, steps: steps, diff: diff, liveTile: tile, offline: appState.isOffline, notificationPreferences: appState.notificationPreferences)
-                .overlay {
-                    if selected {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(ToolrollTheme.ink, lineWidth: 1.5)
-                    }
+        return Group {
+            if let waits = row.waitsFor {
+                WaitingRow(row: row, waits: waits, steps: steps, tile: tile, offline: appState.isOffline, open: openTask)
+            } else {
+                Button { openTask(row.id) } label: {
+                    WorkRowCard(row: row, steps: steps, diff: diff, liveTile: tile, offline: appState.isOffline, notificationPreferences: appState.notificationPreferences)
                 }
+                .buttonStyle(.plain)
+            }
         }
-        .buttonStyle(.plain)
+        .overlay {
+            if selected {
+                RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(ToolrollTheme.ink, lineWidth: 1.5)
+            }
+        }
         .hoverEffect(.lift)
         .opacity(appState.isOffline ? 0.72 : 1)
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -692,10 +727,7 @@ private struct IPadSidebar: View {
             row: row,
             steps: steps,
             liveTile: tile,
-            onOpen: {
-                selection = .task(row.id)
-                chat.tab = .work
-            },
+            onOpen: { openTask(row.id) },
             onWatchLive: { runId in
                 watchLive(row.id, runId, row.title)
             },
@@ -708,6 +740,7 @@ private struct IPadSidebar: View {
         case .needsYou: return "Nothing waiting on you"
         case .all: return "No tasks yet"
         case .running: return "Nothing running"
+        case .queued: return "Nothing queued"
         case .archived: return "Nothing archived"
         case .done: return "Nothing finished yet"
         }
