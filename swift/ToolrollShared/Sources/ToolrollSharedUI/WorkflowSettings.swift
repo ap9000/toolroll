@@ -355,10 +355,13 @@ struct WorkflowSetting: View {
     private func menu<Choice: Hashable>(_ label: String, selection: Binding<Choice>,
                                         _ choices: [(value: Choice, label: String)]) -> some View {
         WorkflowLine(label: label) {
-            WorkflowMenu(label: label, selection: selection, choices: choices)
-                #if os(macOS)
-                .fixedSize()
-                #endif
+            let menu = WorkflowMenu(label: label, selection: selection, choices: choices)
+            #if os(macOS)
+            // A choice wider than the panel is cut short rather than pushing the panel wider.
+            ViewThatFits(in: .horizontal) { menu.fixedSize(); menu }
+            #else
+            menu
+            #endif
         }
     }
 

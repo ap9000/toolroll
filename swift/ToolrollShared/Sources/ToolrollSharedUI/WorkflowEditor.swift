@@ -503,7 +503,13 @@ struct WorkflowEditor: View {
                                 // How to write a fill-in is for someone who opens Details.
                                 ForEach(codes, id: \.self) { note($0) }
                             }
-                        } label: { Text("Details") }
+                        } label: {
+                            Text("Details")
+                                #if os(macOS)
+                                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                                .onTapGesture { showDetails.toggle() }
+                                #endif
+                        }
                         .accessibilityIdentifier("workflow.details")
                     }
                 }
@@ -568,7 +574,7 @@ struct WorkflowEditor: View {
         return WorkflowLine(label: label) {
             Button { replacing = true } label: {
                 HStack(spacing: 4) {
-                    Text(verbatim: kind.label)
+                    Text(verbatim: kind.name)
                     Image(systemName: "chevron.up.chevron.down").imageScale(.small).accessibilityHidden(true)
                 }
                 .contentShape(Rectangle())
@@ -577,7 +583,7 @@ struct WorkflowEditor: View {
             .workflowAction()
             #endif
             .accessibilityLabel(Text(verbatim: label))
-            .accessibilityValue(Text(verbatim: kind.label))
+            .accessibilityValue(Text(verbatim: kind.name))
             .accessibilityIdentifier("workflow.kind")
             .workflowLibrary(isPresented: $replacing) {
                 WorkflowStepLibrary(source: source, close: { replacing = false }) { kind, _ in
