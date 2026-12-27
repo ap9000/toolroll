@@ -2,6 +2,13 @@ import ToolrollShared
 import AppKit
 import GhosttyTerminal
 
+extension NSEvent {
+    var commandKey: String {
+        let printed = charactersIgnoringModifiers ?? ""
+        return ["=", "+", "-", "0"].contains(printed) ? printed : characters?.lowercased() ?? ""
+    }
+}
+
 @MainActor
 func confirmTerminalLink(_ link: String, in window: NSWindow?, open: @escaping (URL) -> Void) {
     guard let window, window.isKeyWindow, window.attachedSheet == nil,
@@ -217,7 +224,7 @@ final class GhosttyInputView: AppTerminalView, NSUserInterfaceValidations {
         let onlyCommand = flags == [.command]
         let commandShift = flags == [.command, .shift]
         guard onlyCommand || commandShift else { return false }
-        let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        let key = event.commandKey
         if (onlyCommand || commandShift) && (key == "=" || key == "+") {
             performBindingAction("increase_font_size:1")
             return true

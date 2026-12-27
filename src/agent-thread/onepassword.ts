@@ -24,6 +24,7 @@ const DEADLINE_MS = 45_000;
 const OUTPUT = 4 * 1024 * 1024;
 const WAITING = 3;
 
+export const TOO_MANY_ITEMS = "1Password has too many items to list here. Enter the value instead.";
 const issues = {
   missing: "1Password’s command-line tool isn’t on this computer.",
   signIn: "1Password’s command-line tool isn’t signed in. In the 1Password app, open Settings → Developer and turn on “Integrate with 1Password CLI”.",
@@ -32,7 +33,7 @@ const issues = {
   access: "1Password didn’t give access to that item.",
   token: "1Password didn’t accept its service account token. Save a new one in Settings → Integrations.",
   empty: "The 1Password service account can’t read any items. Add one to its vault, or create a service account that can read another vault.",
-  large: "1Password has too many items to list here. Enter the value instead.",
+  large: TOO_MANY_ITEMS,
   busy: "1Password is already waiting for an answer. Finish that first.",
   failed: "1Password couldn’t answer. Try again.",
 };
@@ -99,17 +100,32 @@ async function op<T>(input: OnePassword, work: (call: Call, token: boolean) => P
   if (!file) throw issue("missing");
   if (waiting >= WAITING) throw issue("busy");
   waiting++;
+  const limit = input.deadlineMs ?? DEADLINE_MS, end = performance.now() + limit;
+  // A call that was cancelled or ran out of time in line answers at once, and its turn then does nothing.
+  let leave = () => {}, timer: NodeJS.Timeout | undefined;
+  const left = new Promise<never>((_, reject) => {
+    leave = () => reject(issue("failed"));
+    timer = setTimeout(() => reject(issue("busy")), limit);
+    if (input.signal?.aborted) leave();
+    input.signal?.addEventListener("abort", leave, { once: true });
+  });
   const turn = last.then(async () => {
+    clearTimeout(timer);
+    if (input.signal?.aborted) throw issue("failed");
+    if (performance.now() >= end) throw issue("busy");
     const token = await serviceAccountToken(input.root);
     if (!token && input.unattended) throw issue("locked");
-    const end = performance.now() + (input.deadlineMs ?? DEADLINE_MS);
     return work(async (...args) => {
       if (input.signal?.aborted) throw issue("failed");
       return run(file, args, token, input.signal, Math.max(1, end - performance.now()));
     }, token !== null);
   });
   last = turn.catch(() => undefined);
-  try { return await turn; } finally { waiting--; }
+  try { return await Promise.race([turn, left]); } finally {
+    waiting--;
+    clearTimeout(timer);
+    input.signal?.removeEventListener("abort", leave);
+  }
 }
 
 const ID = "[a-z0-9]{26}", PART = "[A-Za-z0-9](?:[A-Za-z0-9 ._-]{0,62}[A-Za-z0-9._-])?";
@@ -156,22 +172,36 @@ export async function onePasswordItems(input: OnePassword, asked: string): Promi
 export async function onePasswordFields(input: OnePassword, item: string): Promise<Choice[]> {
   const [, vault, id] = ITEM.exec(item) ?? [];
   if (!vault || !id) throw issue("gone");
-  const { fields } = record(parsed(await op(input, call => call("item", "get", id, "--vault", vault, "--format", "json"))));
+  const choices = offered(item, await op(input, call => call("item", "get", id, "--vault", vault, "--format", "json")));
+  if (choices.length === 0) throw new DestinationIssue("That item has no field to use here. Choose another.");
+  return choices;
+}
+
+function offered(item: string, answer: string): Choice[] {
+  const { fields } = record(parsed(answer));
   const all = (Array.isArray(fields) ? fields : []).map(record).filter(field => field["purpose"] !== "NOTES" && field["type"] !== "OTP");
   const hidden = all.filter(field => field["type"] === "CONCEALED");
-  const choices = (hidden.length > 0 ? hidden : all).flatMap(field => {
+  return (hidden.length > 0 ? hidden : all).flatMap(field => {
     const section = record(field["section"]);
     // Each part alone, so an id with a slash in it can't point at another field.
     const parts = [...(section["id"] === undefined || section["id"] === "" ? [] : [section["id"]]), field["id"]];
     const name = [shown(section["label"]), shown(field["label"]) || shown(field["id"])].filter(Boolean).join(" · ");
     return parts.every(part => typeof part === "string" && ONE.test(part)) ? [{ id: [item, ...parts].join("/"), name }] : [];
   });
-  if (choices.length === 0) throw new DestinationIssue("That item has no field to use here. Choose another.");
-  return choices;
 }
 
-/** The value now, read again each time so it follows a changed key. */
-export async function onePasswordValue(input: OnePassword, ref: string): Promise<string> {
+/**
+ * The value now, read again each time so it follows a changed key. `chosen`: just picked, so it must be a field that the
+ * item offers now. Nobody can name a note, a one-time code or an unlisted field instead.
+ */
+export async function onePasswordValue(input: OnePassword, ref: string, chosen = false): Promise<string> {
   if (!fieldRef(ref)) throw issue("gone");
-  return op(input, call => call("read", "--no-newline", `op://${ref}`));
+  return op(input, async call => {
+    if (chosen) {
+      const [vault, id] = ref.split("/") as [string, string];
+      const now = await call("item", "get", id, "--vault", vault, "--format", "json");
+      if (!offered(vault + "/" + id, now).some(one => one.id === ref)) throw issue("gone");
+    }
+    return call("read", "--no-newline", `op://${ref}`);
+  });
 }

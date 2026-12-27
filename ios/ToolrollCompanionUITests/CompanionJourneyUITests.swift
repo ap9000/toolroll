@@ -871,6 +871,77 @@ final class CompanionJourneyUITests: JourneyCase {
         workflowShots("synthetic-secret-receipt")
     }
 
+    /// 1Password's own words and names reach the phone, its value never does. The Mac's stand-in answers in this order:
+    /// signed out, waiting, the items, an item that is gone, its fields, the items and fields again, waiting, locked, the value.
+    func testOnePasswordItem() throws {
+        startExportChat()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        sendDirectJourney("How is the export check going? Check payments too, with 1Password.")
+        waitFor("Codex finished")
+        app.tabBars.buttons["Threads"].tap()
+        let field = app.secureTextFields["Payments key"], use = button("Use 1Password")
+        XCTAssertTrue(field.waitForExistence(timeout: 20))
+        XCTAssertTrue(use.wait(for: \.isEnabled, toEqual: true, timeout: 20))
+        use.tap()
+        waitFor("In the 1Password app on your Mac, open Settings", timeout: 30)
+        workflowShots("onepassword-not-set-up")
+
+        use.tap()
+        waitFor("Approve in 1Password on your Mac")
+        workflowShots("onepassword-waiting")
+        tap("Cancel")
+        XCTAssertTrue(use.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        use.tap()
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Payments provider'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 30))
+        workflowShots("onepassword-list")
+        let search = app.searchFields["Search 1Password"]
+        search.tap()
+        search.typeText("pay")
+        waitGone("Accounting")
+        workflowShots("onepassword-search")
+
+        row.tap()
+        waitFor("That item is no longer in 1Password.")
+        workflowShots("onepassword-item-gone")
+        row.tap()
+        waitFor("Live key")
+        workflowShots("onepassword-fields")
+        // The app switcher shows none of it, and leaving closes the list.
+        let screen = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.999))
+            .press(forDuration: 0.05, thenDragTo: screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)), withVelocity: .slow, thenHoldForDuration: 1.5)
+        shot("onepassword-app-switcher")
+        app.activate()
+        waitFor("Live key")
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10) || app.state == .runningBackgroundSuspended)
+        app.activate()
+        XCTAssertTrue(use.wait(for: \.isEnabled, toEqual: true, timeout: 30))
+        waitGone("Payments provider")
+        use.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 30))
+        row.tap()
+        waitFor("Live key")
+        tap("Live key")
+        waitFor("Payments provider \u{00B7} Live key")
+        workflowShots("onepassword-chosen")
+        tap("Continue")
+        waitFor("Approve in 1Password on your Mac")
+        workflowShots("onepassword-answer-waiting")
+        tap("Cancel")
+        let go = button("Continue")
+        XCTAssertTrue(go.wait(for: \.isEnabled, toEqual: true, timeout: 30))
+        go.tap()
+        waitFor("1Password is locked or wasn")
+        workflowShots("onepassword-failed")
+        go.tap()
+        waitFor("PAYMENTS_KEY \u{00B7} 1Password", timeout: 30)
+        waitFor("Checking refunds now.")
+        XCTAssertFalse(element(containing: "Payments provider").exists)
+        workflowShots("onepassword-receipt")
+    }
+
     /// A card this person opens themselves: named here, and with a key that was in a message.
     func testDirectSecretEntry() throws {
         // TEST_RUNNER_E2E_LARGEST=1 takes the same pictures at the largest text.

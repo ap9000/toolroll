@@ -5,11 +5,12 @@ import ToolrollShared
 
 /// What the loop said, in order (the events loop runs off the main actor).
 private actor Seen {
+    let changes = Changes()
     var refreshes: [LiveRefreshTarget] = []
     var states: [Bool] = []
     var opens = 0
-    func refresh(_ target: LiveRefreshTarget) { refreshes.append(target) }
-    func state(_ up: Bool) { states.append(up) }
+    func refresh(_ target: LiveRefreshTarget) { refreshes.append(target); changes.note() }
+    func state(_ up: Bool) { states.append(up); changes.note() }
     func opened() -> Int { opens += 1; return opens }
 }
 
@@ -48,43 +49,52 @@ func taggedLiveRecords() {
     #expect(TaggedLiveRecord.decode(Data(#"{"k":"nonsense-kind"}"#.utf8)) == nil)
 }
 
-@Test("a pushed change is read again within 2 s with no poll and no timer; the join's own changes read nothing on the first stream")
+@Test("a pushed change is read again with no poll and no timer; the join's own changes read nothing on the first stream", .timeLimit(.minutes(1)))
 func pushedChangeReadsAgain() async throws {
-    let seen = Seen()
+    let seen = Seen(), clock = ManualClock() // Never moved: nothing below can come from a timer.
     let (stream, push) = AsyncThrowingStream<LiveRoomEvent, Error>.makeStream()
     let loop = LiveEventsLoop(rooms: ["workspace", "task:t-1"], open: { rooms in
         #expect(rooms == ["workspace", "task:t-1"])
         _ = await seen.opened()
         return stream
-    }, tickTimeout: .seconds(600), onState: { await seen.state($0) }, onRefresh: { await seen.refresh($0) })
+    }, now: { clock.instant }, sleep: { try await clock.sleep($0) }, onState: { await seen.state($0) }, onRefresh: { await seen.refresh($0) })
     let running = Task { await loop.run() }
     defer { running.cancel() }
-    try await waitUntil("the stream is up", timeout: .seconds(2)) { await seen.states == [true] }
+    try await seen.changes.until("the stream is up") { await seen.states == [true] }
     push.yield(.change(room: "workspace"))
     push.yield(.change(room: "task:t-1"))
     push.yield(.tick)
     // A write on the Mac: the task's room changes again.
     push.yield(.change(room: "task:t-1"))
-    try await waitUntil("the task is read again", timeout: .seconds(2)) { await seen.refreshes == [.task("t-1")] }
+    try await seen.changes.until("the task is read again") { await seen.refreshes == [.task("t-1")] }
     push.yield(.change(room: "workspace"))
-    try await waitUntil("the work list is read again", timeout: .seconds(2)) { await seen.refreshes == [.task("t-1"), .work] }
+    try await seen.changes.until("the work list is read again") { await seen.refreshes == [.task("t-1"), .work] }
     #expect(await seen.opens == 1)
 }
 
-@Test("a stream that goes quiet past the tick timeout is opened again, and that stream's join reads what changed meanwhile")
+@Test("a stream that goes quiet past the tick timeout is opened again, and that stream's join reads what changed meanwhile", .timeLimit(.minutes(1)))
 func quietStreamReopens() async throws {
-    let seen = Seen()
+    let seen = Seen(), clock = ManualClock()
     let second = AsyncThrowingStream<LiveRoomEvent, Error>.makeStream()
     let loop = LiveEventsLoop(rooms: ["workspace"], open: { _ in
         if await seen.opened() == 1 { return AsyncThrowingStream { _ in } } // silent: never ticks
         return second.stream
-    }, tickTimeout: .milliseconds(150), delay: { _ in .milliseconds(10) },
+    }, tickTimeout: .seconds(45), delay: { _ in .seconds(1) }, now: { clock.instant }, sleep: { try await clock.sleep($0) },
        onState: { await seen.state($0) }, onRefresh: { await seen.refresh($0) })
     let running = Task { await loop.run() }
     defer { running.cancel() }
-    try await waitUntil("opened again", timeout: .seconds(2)) { await seen.opens == 2 }
+    try await clock.slept.until("the first look at the quiet stream") { clock.deadlines == [.seconds(15)] }
+    clock.advance(by: .seconds(45))
+    try await clock.slept.until("45 s is not past the limit yet") { clock.deadlines == [.seconds(60)] }
+    #expect(await seen.states == [true])
+    clock.advance(by: .seconds(15))
+    try await clock.slept.until("the wait before opening again") { clock.deadlines == [.seconds(61)] }
+    #expect(await seen.opens == 1)
+    clock.advance(by: .seconds(1))
+    try await seen.changes.until("opened again") { await seen.states == [true, false, true] }
+    #expect(await seen.opens == 2)
     second.continuation.yield(.change(room: "workspace"))
-    try await waitUntil("the work list is read after the reconnect", timeout: .seconds(2)) { await seen.refreshes == [.work] }
+    try await seen.changes.until("the work list is read after the reconnect") { await seen.refreshes == [.work] }
     #expect(await seen.states == [true, false, true])
 }
 
@@ -102,8 +112,9 @@ func unsupportedStops() async {
 
 /// The rooms each open asked for, in order.
 private actor Asked {
+    let changes = Changes()
     var sets: [[String]] = []
-    func ask(_ rooms: [String]) -> Int { sets.append(rooms); return sets.count }
+    func ask(_ rooms: [String]) -> Int { sets.append(rooms); changes.note(); return sets.count }
 }
 
 @Test("running runs join as agent rooms after the workspace, task and chat, deduplicated and capped at six rooms and four runs")
@@ -116,7 +127,7 @@ func liveRoomsCap() {
     #expect(LiveEventsPolicy.essential(full) == ["workspace", "chat"])
 }
 
-@Test("a room the Mac says is gone is left out when the stream opens again; the workspace keeps streaming meanwhile")
+@Test("a room the Mac says is gone is left out when the stream opens again; the workspace keeps streaming meanwhile", .timeLimit(.minutes(1)))
 func goneRoomDroppedOnReopen() async throws {
     let seen = Seen(), asked = Asked()
     let first = AsyncThrowingStream<LiveRoomEvent, Error>.makeStream()
@@ -127,18 +138,18 @@ func goneRoomDroppedOnReopen() async throws {
        onState: { await seen.state($0) }, onRefresh: { await seen.refresh($0) })
     let running = Task { await loop.run() }
     defer { running.cancel() }
-    try await waitUntil("the stream is up", timeout: .seconds(2)) { await seen.states == [true] }
+    try await seen.changes.until("the stream is up") { await seen.states == [true] }
     first.continuation.yield(.gone(room: "task:t-deleted"))
     first.continuation.yield(.change(room: "workspace"))
     first.continuation.yield(.change(room: "workspace"))
     // The task screen reads again (and shows the task is gone); the workspace still arrives.
-    try await waitUntil("gone task read, then the work list", timeout: .seconds(2)) { await seen.refreshes == [.task("t-deleted"), .work] }
+    try await seen.changes.until("gone task read, then the work list") { await seen.refreshes == [.task("t-deleted"), .work] }
     first.continuation.finish()
-    try await waitUntil("opened again", timeout: .seconds(2)) { await asked.sets.count == 2 }
+    try await asked.changes.until("opened again") { await asked.sets.count == 2 }
     #expect(await asked.sets[1] == ["workspace", "agent:9"])
 }
 
-@Test("Losing threads restores polling while workspace stays up, then the next stream rejoins threads")
+@Test("Losing threads restores polling while workspace stays up, then the next stream rejoins threads", .timeLimit(.minutes(1)))
 func threadsRejoin() async throws {
     let seen = Seen(), asked = Asked()
     let first = AsyncThrowingStream<LiveRoomEvent, Error>.makeStream()
@@ -154,19 +165,19 @@ func threadsRejoin() async throws {
     first.continuation.yield(.gone(room: "threads"))
     first.continuation.yield(.change(room: "threads")) // A late frame cannot rejoin a dropped room.
     first.continuation.yield(.change(room: "workspace"))
-    try await waitUntil("workspace still pushes", timeout: .seconds(2)) { await seen.refreshes.last == .work }
+    try await seen.changes.until("workspace still pushes") { await seen.refreshes.last == .work }
     #expect(await seen.states == [true])
     #expect(await seen.refreshes == [.threads(pushed: true), .threads(pushed: false), .work])
     first.continuation.finish()
     second.continuation.yield(.change(room: "workspace"))
-    try await waitUntil("workspace rejoined", timeout: .seconds(2)) { await seen.refreshes.count == 4 }
+    try await seen.changes.until("workspace rejoined") { await seen.refreshes.count == 4 }
     #expect(await asked.sets == [rooms, rooms])
     #expect(await seen.refreshes.last == .work)
     second.continuation.yield(.change(room: "threads"))
-    try await waitUntil("threads push again", timeout: .seconds(2)) { await seen.refreshes.last == .threads(pushed: true) }
+    try await seen.changes.until("threads push again") { await seen.refreshes.last == .threads(pushed: true) }
 }
 
-@Test("an older Mac that refuses the whole set as not_found is asked again for only the workspace and chat")
+@Test("an older Mac that refuses the whole set as not_found is asked again for only the workspace and chat", .timeLimit(.minutes(1)))
 func notFoundFallsBack() async throws {
     let seen = Seen(), asked = Asked()
     let (stream, _) = AsyncThrowingStream<LiveRoomEvent, Error>.makeStream()
@@ -177,6 +188,6 @@ func notFoundFallsBack() async throws {
        onState: { await seen.state($0) }, onRefresh: { await seen.refresh($0) })
     let running = Task { await loop.run() }
     defer { running.cancel() }
-    try await waitUntil("the stream is up", timeout: .seconds(2)) { await seen.states == [false, true] }
+    try await seen.changes.until("the stream is up") { await seen.states == [false, true] }
     #expect(await asked.sets == [["workspace", "task:t-deleted", "chat", "agent:3"], ["workspace", "chat"]])
 }

@@ -200,7 +200,7 @@ export class PairingPhone {
 
 /** A paired phone's session: message 1 and 2, then one RPC at a time, chunks reassembled with credit, like the app. */
 export class PhoneSession {
-  private nextStream = 1;
+  nextStream = 1;
   constructor(readonly wire: PhoneWire, readonly session: NoiseTransportSession, readonly msg2: Buffer, readonly msg1: Buffer) {}
 
   /** The device token a phone mints for the hosted relay. */

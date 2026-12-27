@@ -1301,7 +1301,11 @@ public struct AgentChatView: View {
                         DirectSecretView(card: card, turn: turn, session: store.pageSessionID, read: store.settledReads[thread.id],
                                          enabled: store.isLocalSession && client != nil &&
                                          paneFocused != false && store.chatMode(for: thread.id) != .terminal, opened: opened,
-                                         refresh: { await store.reloadTurbo(threadId: thread.id) }) { take in
+                                         refresh: { await store.reloadTurbo(threadId: thread.id) },
+                                         choices: { item in
+                            guard let client, store.client === client, store.isLocalSession else { throw DirectSecretFailure.changed }
+                            return try await client.directSecretChoices(threadId: thread.id, turn: turn, secretCard: card.id, item: item?.id)
+                        }) { take in
                             guard let client, store.client === client, store.isLocalSession,
                                   let last = store.chatThreads.first(where: { $0.id == thread.id })?.messages.last,
                                   last.turnID == turn, last.secretCard == card

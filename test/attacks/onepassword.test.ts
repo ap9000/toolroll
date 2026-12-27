@@ -19,6 +19,8 @@ let root: string, op: ReturnType<typeof fakeOp>, value: string;
 const name = "PAYMENTS_KEY", title = "Payments provider", stateOf = () => join(root, "state");
 const item = `${VAULT}/${idOf("payments")}`, ref = `${item}/add more/credential`;
 const clock = () => new Date("2026-11-01T12:00:00Z");
+/** What op is asked for an item just chosen: whether it offers this field, then its value. */
+const CHOSEN = [`--cache=false item get ${idOf("payments")} --vault ${VAULT} --format json`, `--cache=false read --no-newline op://${ref}`];
 
 beforeEach(() => {
   root = mkTempDir(dirs);
@@ -152,7 +154,8 @@ async function open() {
   writeFileSync(join(repo, ".gitignore"), ".env\n");
   const store = openStore(join(stateOf(), "state.db"));
   const host = new DirectChatHost(store, { stateRoot: stateOf(), now: clock });
-  expect(addApprover(store, owner, clock()).ok).toBe(true);
+  const added = addApprover(store, owner, clock());
+  if (!added.ok) throw Error(added.reason);
   store.upsertProject(repo, "Payments", clock());
   const grants: (string | undefined)[] = [], prompts: string[] = [];
   const sendMessage = async (input: Sent) => {
@@ -193,7 +196,7 @@ async function open() {
     const files = readdirSync(root, { recursive: true, encoding: "utf8" }).filter(file => !/^bin|\.git\//.test(file) && lstatSync(join(root, file)).isFile());
     return JSON.stringify([rows, prompts], (_key, v) => typeof v === "bigint" ? String(v) : v) + files.map(file => file + readFileSync(join(root, file), "latin1")).join("");
   };
-  return { repo, owner, store, host, grants, chat, kept };
+  return { repo, owner, token: added.token, store, host, grants, chat, kept };
 }
 const keep = { secretRef: ref, destination: "1password" };
 
@@ -210,7 +213,7 @@ test("only the person with this open card can list or use 1Password, checked aga
   for (const form of [{ destination: "1password" }, { ...keep, secretRef: item }, { ...keep, secretRef: title }, { ...keep, secretValue: "x" },
     { ...keep, destination: "reuse" }, { ...keep, destination: "decline" }, { ...keep, destination: "elsewhere" }]) expect((await answer(form)).ok).toBe(false);
   // The last one had a real reference, so op was asked before the destination was refused.
-  expect(op.calls().slice(1)).toEqual([`--cache=false read --no-newline op://${ref}`]);
+  expect(op.calls().slice(1)).toEqual(CHOSEN);
   const set = (sql: string, ...values: string[]) => { store.handle.prepare(sql).run(...values); };
   // Each of these happens while 1Password is waiting for the person.
   const at = clock().toISOString();
@@ -226,6 +229,7 @@ test("only the person with this open card can list or use 1Password, checked aga
       await vi.waitFor(() => expect(op.calls()).toHaveLength(before + 1));
       change();
       await op.approve();
+      op.mode("ready");
       const result = await waiting;
       expect(result.ok).toBe(false);
       expect(JSON.stringify(result)).not.toContain(title);
@@ -238,6 +242,71 @@ test("only the person with this open card can list or use 1Password, checked aga
   expect(await projectSecret(stateOf(), context.thread.repo, name, () => {})).toBeNull();
   expect(card.result).toBeNull();
   expect(store.handle.prepare("SELECT json_extract(tools_json,'$.secret.held') AS held FROM direct_chat_tool_delivery WHERE turn_id=?").get(turn)?.["held"]).toBeNull();
+}));
+
+test("only the owner of this installation can list its 1Password or use a new item from it", () => world(async ({ store, chat, repo, grants, owner, token }) => {
+  const { card, list, answer, view } = await chat("a".repeat(32))();
+  expect(card.onePassword).toBeTruthy();
+  expect(addApprover(store, "sam", clock(), { name: owner, token }).ok).toBe(true);
+  const { onePassword } = await view();
+  expect(onePassword).toBeUndefined();
+  for (const result of [await list(), await list({ secretRef: item }), await answer(keep), await answer({ ...keep, destination: "run" })])
+    expect(result).toEqual({ ok: false, error: "Only the owner of this Toolroll can choose from its 1Password." });
+  expect(op.calls()).toEqual([]);
+  // Someone joins while 1Password waits.
+  store.handle.prepare("UPDATE approver SET revoked_at=? WHERE name='sam'").run(clock().toISOString());
+  for (const ask of [() => list(), () => answer(keep)]) {
+    op.mode("slow");
+    const waiting = ask();
+    await op.approve();
+    store.handle.prepare("UPDATE approver SET revoked_at=NULL WHERE name='sam'").run();
+    op.mode("ready");
+    expect(await waiting).toMatchObject({ ok: false, error: expect.stringContaining("Only the owner") });
+    store.handle.prepare("UPDATE approver SET revoked_at=? WHERE name='sam'").run(clock().toISOString());
+  }
+  expect(grants).toEqual([]);
+  // What a person saved before stays theirs to use.
+  await answer(keep);
+  store.handle.prepare("UPDATE approver SET revoked_at=NULL WHERE name='sam'").run();
+  const again = await chat("b".repeat(32))();
+  expect(again.card).toMatchObject({ reuse: "1Password" });
+  await again.answer({ destination: "reuse" });
+  expect(grants).toEqual([value, value]);
+  expect(await projectReference(stateOf(), repo, name, () => {})).toBe(ref);
+}));
+
+test("only a field that the list offers can be used, checked as it is read", () => world(async ({ chat, grants }) => {
+  const { answer } = await chat("a".repeat(32))();
+  op.holds([{ id: "username", type: "STRING", purpose: "USERNAME", label: "username" }, { id: "code", type: "OTP", label: "code" }, { id: "notesPlain", type: "STRING", purpose: "NOTES", label: "notes" },
+    { id: "credential", type: "CONCEALED", label: "credential", section: { id: "add more" } }]);
+  for (const field of ["notesPlain", "code", "username", "credential", "unlisted"])
+    expect(await answer({ ...keep, secretRef: item + "/" + field, destination: "run" }), field).toMatchObject({ ok: false, error: expect.stringContaining("no longer in 1Password") });
+  expect(op.calls().filter(one => one.includes("read"))).toEqual([]);
+  expect(grants).toEqual([]);
+  await answer({ ...keep, destination: "run" });
+  expect(grants).toEqual([value]);
+}));
+
+test("a call leaves the line as soon as it is cancelled, and its wait there counts towards its limit", () => world(async ({ chat }) => {
+  const { answer, view } = await chat("a".repeat(32))(), gone = new AbortController(), first = new AbortController();
+  op.mode("hang");
+  const open = onePasswordItems({ root: stateOf(), signal: first.signal }, "").catch(() => "ended");
+  await vi.waitFor(() => expect(op.calls()).toHaveLength(1));
+  const queued = answer(keep, { signal: gone.signal } as never);
+  expect((await view()).result).toBe("Waiting for 1Password…");
+  gone.abort();
+  expect((await queued).ok).toBe(false);
+  expect((await view()).result).toBeNull();
+  const started = performance.now();
+  await expect(onePasswordItems({ root: stateOf(), deadlineMs: 200 }, "")).rejects.toThrow(/already waiting/);
+  expect(performance.now() - started).toBeLessThan(5_000);
+  // Both left while the first was still open, and neither ever reached 1Password.
+  expect(() => process.kill(op.pid(), 0)).not.toThrow();
+  op.mode("ready");
+  first.abort();
+  expect(await open).toBe("ended");
+  expect(await onePasswordValue({ root: stateOf() }, ref)).toBe(value);
+  expect(op.calls()).toHaveLength(2);
 }));
 
 test("a chosen item is used once, kept as a reference without its name or value, and read again each time", () => world(async ({ store, repo, chat, grants, kept }) => {
@@ -312,7 +381,7 @@ test.each(["run", "local", "env"])("a chosen item can still go to %s, once, and 
   await Promise.all(answers);
   expect(grants).toEqual([value]);
   // The second click never reached 1Password either.
-  expect(op.calls()).toHaveLength(1);
+  expect(op.calls()).toEqual(CHOSEN);
   expect((await ask.view()).result).toBe({ run: "This run only", local: "This computer", env: "Project .env" }[destination]);
   expect(await projectReference(stateOf(), repo, name, () => {})).toBeNull();
   expect(kept().includes(value)).toBe(destination === "env");
