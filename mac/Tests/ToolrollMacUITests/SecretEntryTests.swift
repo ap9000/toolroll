@@ -433,6 +433,27 @@ struct SecretEntryTests {
         draft.cutKey(leaving: "Use STRIPE_KEY")
         draft.text = "Use STRIPE_KEY now"
         #expect(saved().contains("Use STRIPE_KEY now"))
+        let other = madeUpKey(), half = String(key.prefix(30)), tail = ["ssw", "ord", "9xyz"].joined()
+        draft.cutKey(leaving: "")
+        draft.text = "Use " + key
+        draft.text = "Use " + half
+        draft.text = "Use " + half + " and " + other
+        draft.cutKey(leaving: "Use " + half + " and STRIPE_KEY")
+        for words in ["Use " + half + " and STRIPE_KEY", "Use " + half + " and STRIPE_KEY now"] {
+            draft.text = words
+            #expect(!saved().contains(key.prefix(12)), "Part of the first key is still there")
+        }
+        draft.text = "Use STRIPE_KEY now"
+        #expect(saved().contains("Use STRIPE_KEY now") && !saved().contains(key.prefix(12)))
+        draft.cutKey(leaving: "")
+        draft.text = "Read https://shop:pa)" + tail + "@db.internal/x on port 4561"
+        draft.cutKey(leaving: "Read )" + tail + "@db.internal/x on port 4561")
+        draft.text += " now"
+        #expect(!saved().contains(tail))
+        draft.cutKey(leaving: "")
+        draft.text = "Use STRIPE_KEY=" + key + " on port 4561, then read https://toolroll.dev"
+        draft.cutKey(leaving: "Use STRIPE_KEY on port 4561, then read https://toolroll.dev")
+        #expect(saved().contains("on port 4561"), "Words that only stood near the key are saved")
         let older = #"{"text":"Use \#(key)","undo":["First","\#(key)"],"redo":[],"saved":\#(Date().timeIntervalSinceReferenceDate)}"#
         UserDefaults.standard.set(Data(older.utf8), forKey: name)
         var next = ComposerDraft()

@@ -36,7 +36,7 @@ test("a key is found exactly where it sits, whatever is around it", () => {
     [cut("gh", "p_") + letters(36), "REPO_TOKEN"], [cut("github", "_pat_") + letters(40), "REPO_TOKEN"], [cut("AK", "IA", "Q3EGRZ7TWYDL2MNB"), "AWS_ACCESS_KEY_ID"],
     [cut("xox", "b-", "7391") + letters(24), "SLACK_TOKEN"], [cut("sk", "-proj-") + letters(48), "AI_API_KEY"], [cut("AI", "za") + letters(35), "API_KEY"],
     [cut("glpat", "-") + letters(20), "GITLAB_TOKEN"], ["postgres://shop:" + letters(12) + "@db.internal:5432/orders?ssl=1", "DATABASE_URL"],
-    ["https://deploy:" + letters(12) + "@builds.internal/x", "SERVICE_URL"], [pem("RSA PRIVATE KEY"), "PRIVATE_KEY"], [pem("OPENSSH PRIVATE KEY"), "PRIVATE_KEY"],
+    ["https://deploy:" + letters(12) + "@builds.internal/x", "SERVICE_URL"], ...[")", "]", ",", "'", ">"].map((mark): [string, string] => ["https://deploy:pa" + mark + letters(9) + "@builds.internal/x", "SERVICE_URL"]), [pem("RSA PRIVATE KEY"), "PRIVATE_KEY"], [pem("OPENSSH PRIVATE KEY"), "PRIVATE_KEY"],
   ];
   for (const [key, name] of keys) for (const [before, after] of [["", ""], ["Use ", " to list customers.\nThen stop."], ["{\"key\": \"", "\"}"], ["one\ntwo `", "` three"]] as const) {
     const spot = findSecret(before + key + after)!;

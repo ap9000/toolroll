@@ -90,7 +90,7 @@ public struct ComposerDraft: Sendable {
         text = rest
         history.undo = []
         history.redo = []
-        forgetKeys()
+        if !keys.mark(text) { forgetKeys() }
         persistHistory()
     }
 

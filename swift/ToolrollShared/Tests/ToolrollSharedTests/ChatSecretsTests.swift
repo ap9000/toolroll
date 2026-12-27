@@ -143,17 +143,17 @@ func partsOfAKey() {
     held.note("Check the totals")
     #expect(held.isEmpty)
     let left: [(String, [String])] = [
-        ("Use \(key) to list customers", [String(key.prefix(14)), String(key.suffix(8)), "x" + key.dropFirst(5).prefix(12) + "y"]),
+        ("Use STRIPE_KEY=\(key) to list customers on port 4561", [String(key.prefix(14)), String(key.suffix(8)), "x" + key.dropFirst(5).prefix(12) + "y"]),
         (["-----BEGIN ", "PRIVATE KEY-----\n"].joined() + body, [String(body.suffix(20)), String(body.prefix(9))]),
         ("/secret STRIPE_KEY " + word, [word, "Use " + word]),
-        ("https://shop:\(word)pass@db.internal/x", [word + "pass"]),
+        ("https://shop:pa)\(word)pass@db.internal/x", [word + "pass"]),
     ]
     for (text, parts) in left {
         held = HeldKeys()
         held.note(text)
         #expect(held.mark(text))
         for part in parts { #expect(held.mark(part), "\(text.prefix(12)) \(part.count)") }
-        #expect(!held.mark("Check the footer") && !held.mark("Use STRIPE_KEY to list customers"))
+        #expect(!held.mark("Check the footer on port 4561, then read https://toolroll.dev") && !held.mark("Use STRIPE_KEY to list customers"))
         #expect(!String(reflecting: held).contains(key.prefix(8)) && !"\(held)".contains(word))
     }
 }
