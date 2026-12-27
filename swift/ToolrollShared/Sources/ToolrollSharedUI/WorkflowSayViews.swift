@@ -253,7 +253,12 @@ struct WorkflowSayCard: View {
                     .accessibilityElement(children: .combine)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            #if os(iOS)
+            .padding(.bottom, 8)
+            #else
+            .padding(.top, 6)
+            #endif
         } label: {
             Text("How it is saved").font(DesignTokens.typeFootnote)
                 #if os(iOS)

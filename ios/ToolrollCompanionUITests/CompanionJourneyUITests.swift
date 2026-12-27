@@ -741,9 +741,13 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("Nothing was sent.")
         XCTAssertEqual(blockOrder(), before, "nothing is in the workflow yet")
         workflowShots("say-result")
-        app.descendants(matching: .any)["workflow.say.saved"].firstMatch.tap()
+        let saved = app.descendants(matching: .any)["workflow.say.saved"].firstMatch
+        saved.tap()
         waitFor("Say in one line what the request is about, and who asks.")
         workflowShots("say-saved")
+        // Open, it moves the buttons under the box.
+        saved.tap()
+        XCTAssertTrue(element(containing: "What Claude should write").waitForNonExistence(timeout: 10))
         tap("workflow.say.change")
         workflowField("workflow.say").typeText("Shorter")
         tap("workflow.say.send")
