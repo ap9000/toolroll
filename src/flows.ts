@@ -440,6 +440,26 @@ export function fillJson(value: unknown, fill: (text: string) => unknown): unkno
   return value;
 }
 
+/** The object or list a text is when it reads as JSON, else null: what is sent as text may be read again by who gets it.
+ * Trimmed first, as they may do: JSON itself knows fewer kinds of space. */
+export function jsonText(text: string): object | null {
+  const all = text.trim();
+  if (!/^[[{]/.test(all)) return null;
+  try { return JSON.parse(all) as object; } catch { return null; }
+}
+const withinJson = (text: string): number => {
+  const read = jsonText(text);
+  let deepest = 0;
+  if (read !== null) fillJson(read, one => { if (one.includes("{{")) deepest = Math.max(deepest, withinJson(one)); });
+  return read === null ? 0 : 1 + deepest;
+};
+/** How a value is written where this text is filled in. In JSON that is itself text it is escaped, once for each level, so
+ * it can't end the quotes it stands in. That changes only quotes, backslashes and control characters. */
+export function filledAs(text: string): (value: string) => string {
+  const deep = text.includes("{{") ? withinJson(text) : 0;
+  return value => { for (let level = 0; level < deep; level++) value = JSON.stringify(value).slice(1, -1); return value; };
+}
+
 /** Fill a zone's text from the card: title, description, the latest note and earlier zones' reports. */
 export function fillFlowText(template: string, card: FlowFillCard, encode: (value: string) => string = value => value): string {
   return template.replace(FILLED, (_match, key: string, stage: string | undefined) => encode(fillOne(key, stage, card))).trim();
@@ -673,7 +693,8 @@ export function flowFromSteps(input: unknown, previous: FlowDefinition | null = 
         : kind === "draft" ? step.instructions?.trim() || old?.instructions || DRAFT_DEFAULT
         : kind === "task" || kind === "report"
         ? step.instructions?.trim() || (old?.instructions && old.instructions !== defaultInstructions(kind, previous!.stages.slice(0, previous!.stages.indexOf(old))) ? old.instructions : defaultInstructions(kind, earlier))
-        : null,
+        // What a person said when they made it (workflow-try.ts).
+        : old?.instructions ?? null,
       planning: kind === "task" ? step.planning ?? old?.planning ?? "auto" : null,
       approver,
       ...(toOwner ? { toOwner: true as const } : {}),
@@ -982,7 +1003,7 @@ export function flowTerms(definition: FlowDefinition, previous: FlowDefinition |
       if (stage.secrets?.length) lines.push("Uses saved secrets · " + stage.secrets.join(", "));
       for (const one of stage.routes ?? []) lines.push(route(one.answer, to(one.to)));
     }
-    if (stage.instructions && !["task", "report", "draft", "subagent"].includes(stage.kind)) lines.push("Instructions: " + plain(stage.instructions, "quoted"));
+    if (stage.instructions && !["task", "report", "draft", "subagent"].includes(stage.kind)) lines.push("In your words: " + plain(stage.instructions, "quoted"));
     if (stage.message && stage.kind !== "notify" && stage.kind !== "update") lines.push("Message: " + plain(stage.message, "quoted"));
     if (stage.limit !== undefined) lines.push(`After ${durationWords(stage.limit.minutes)} there: reminds ${stage.kind === "approval" ? "whoever decides" : "the card's owner"}${stage.limit.to === null ? "." : `, and moves it to ${to(stage.limit.to)}`}`);
     // Answer routes form one group. Keep them typed until the legacy text is assembled.

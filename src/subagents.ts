@@ -245,7 +245,7 @@ export function readTurn(value: unknown, context: Pick<TurnContext, "kind" | "ca
   return { ok: true, value: answer };
 }
 
-export type TurnRequest = { model: string; prompt: string; timeoutMs: number };
+export type TurnRequest = { model: string; prompt: string; timeoutMs: number; signal?: AbortSignal };
 /** v97: what the turn cost, as the CLI estimates it (a Claude plan covers it; the figure is at API prices), and its tokens. */
 type TurnCost = { costUsd?: number; tokensIn?: number; tokensOut?: number };
 export type TurnReply = ({ ok: true; value: unknown; ms: number } & TurnCost) | ({ ok: false; said: string; backupReason?: "usage-limit" | "unavailable" } & TurnCost);
@@ -254,15 +254,15 @@ export type TurnRunner = (request: TurnRequest) => Promise<TurnReply>;
 export const TURN_TIMEOUT_MS = 180_000;
 
 /** The production runner: Claude through this computer's sign-in, answering in the turn schema (TURN_MODEL_SCHEMA), with no tools, no MCP servers and no repository. */
-export function claudeTurnRunner(runner: CommandRunner = run): TurnRunner {
+export function claudeTurnRunner(runner: CommandRunner = run, schema = TURN_MODEL_SCHEMA): TurnRunner {
   return request =>
     inScratchDir("standing-orders-subagent-", async dir => {
       // An eval world makes no provider call it can't cap and record (eval-gate.ts).
       if (inEvalWorld()) return { ok: false, said: "Subagents don't run in an eval world." };
       const started = Date.now();
       const result = await runner("claude", [
-        "-p", "--output-format", "json", "--json-schema", JSON.stringify(TURN_MODEL_SCHEMA), ...CLAUDE_NO_TOOLS_ARGS, ...claudeModelArgs(request.model),
-      ], { cwd: dir, stdin: request.prompt, timeoutMs: request.timeoutMs, maxBuffer: 512 * 1024, env: { ...CLAUDE_ONE_SHOT_CACHE_ENV }, omitEnv: ALL_CREDENTIAL_ENV, processGroup: true });
+        "-p", "--output-format", "json", "--json-schema", JSON.stringify(schema), ...CLAUDE_NO_TOOLS_ARGS, ...claudeModelArgs(request.model),
+      ], { cwd: dir, stdin: request.prompt, timeoutMs: request.timeoutMs, maxBuffer: 512 * 1024, env: { ...CLAUDE_ONE_SHOT_CACHE_ENV }, omitEnv: ALL_CREDENTIAL_ENV, processGroup: true, ...(request.signal ? { signal: request.signal } : {}) });
       if (result.notFound) return { ok: false, said: "Claude isn't installed on this computer.", backupReason: "unavailable" };
       if (result.timedOut) return { ok: false, said: "Claude took too long to decide." };
       const body = claudeJsonBody(result.stdout, 512 * 1024);

@@ -334,6 +334,12 @@ public extension CompanionDataSource {
     func workflowList(project: String?, offset: Int) async throws -> WorkflowList {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Open this workflow on your Mac.")
     }
+    func workflowSay(_ ask: WorkflowAsk) async throws -> WorkflowSaid {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Open this workflow on your Mac.")
+    }
+    func workflowSay(_ read: WorkflowAskRead) async throws -> WorkflowSaid {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Open this workflow on your Mac.")
+    }
     func workflowPreview(_ input: WorkflowInput) async throws -> WorkflowReview {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Open this workflow on your Mac.")
     }
@@ -352,6 +358,8 @@ extension LiveCompanionSource {
     public func workflowOpen(project: String, id: String) async throws -> WorkflowEdit {
         try await client.call("workflow.open", params: ["project": project, "id": id])
     }
+    public func workflowSay(_ ask: WorkflowAsk) async throws -> WorkflowSaid { try await client.call("workflow.say", params: ["say": ask]) }
+    public func workflowSay(_ read: WorkflowAskRead) async throws -> WorkflowSaid { try await client.call("workflow.say", params: ["say": read]) }
     public func workflowPreview(_ input: WorkflowInput) async throws -> WorkflowReview {
         do { return try await client.call("workflow.preview", params: WorkflowParams(workflow: input)) }
         catch let error as CompanionRPCError where error.code == "invalid_params" {

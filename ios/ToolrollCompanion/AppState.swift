@@ -10,6 +10,9 @@ import struct ToolrollShared.WorkflowEditError
 import struct ToolrollShared.WorkflowInput
 import struct ToolrollShared.WorkflowReview
 import struct ToolrollShared.WorkflowResult
+import struct ToolrollShared.WorkflowSaid
+import struct ToolrollShared.WorkflowAskRead
+import struct ToolrollShared.WorkflowAsk
 import enum ToolrollSharedUI.WorkflowProblem
 import struct ToolrollShared.WhatsNew
 import UIKit
@@ -1615,6 +1618,19 @@ final class CompanionAppState {
     func workflowOpen(_ project: String, _ id: String) async throws -> WorkflowEdit {
         guard editsWorkflows else { throw WorkflowProblem.unavailable }
         do { return try await fetch { try await $0.workflowOpen(project: project, id: id) } }
+        catch let error as CompanionRPCError { throw workflowError(error) }
+    }
+
+    /// The Mac turns words into a step. Nothing is said in the demo, which would answer the same to anything.
+    var saysWorkflows: Bool { !usesDemoData && macFeatures?.contains("workflows.say.v1") == true }
+
+    func workflowSay(_ ask: WorkflowAsk) async throws -> WorkflowSaid {
+        do { return try await fetch { try await $0.workflowSay(ask) } }
+        catch let error as CompanionRPCError { throw workflowError(error) }
+    }
+
+    func workflowSay(_ read: WorkflowAskRead) async throws -> WorkflowSaid {
+        do { return try await fetch { try await $0.workflowSay(read) } }
         catch let error as CompanionRPCError { throw workflowError(error) }
     }
 

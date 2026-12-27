@@ -41,6 +41,7 @@ public final class VoiceDictationController {
     }
 
     private weak var store: WorkbenchStore?
+    private var box: (id: UUID, text: Binding<String>)?
     private var localFlagsMonitor: Any?
     private var globalFlagsMonitor: Any?
     private var localKeyDownMonitor: Any?
@@ -76,6 +77,17 @@ public final class VoiceDictationController {
     public func bind(store: WorkbenchStore) {
         self.store = store
         installMonitorsIfNeeded()
+    }
+
+    func write(into text: Binding<String>, as id: UUID) {
+        stopListening()
+        box = (id, text)
+    }
+
+    func leave(_ id: UUID) {
+        guard box?.id == id else { return }
+        stopListening()
+        box = nil
     }
 
     public func teardown() {
@@ -317,7 +329,7 @@ public final class VoiceDictationController {
         recognitionRequest = request
         audioEngine = engine
         isListening = true
-        store?.composerFocusTick += 1
+        if box == nil { store?.composerFocusTick += 1 }
 
         inputNode.removeTap(onBus: 0)
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat, block: Self.tapHandler(request: request, owner: self, token: token))
@@ -336,7 +348,7 @@ public final class VoiceDictationController {
 
     func beginDraft() {
         chats = store?.chats
-        draftPrefix = chats?.home.text ?? ""
+        draftPrefix = box?.text.wrappedValue ?? chats?.home.text ?? ""
     }
 
     func accountChanged(in store: WorkbenchStore) {
@@ -346,14 +358,10 @@ public final class VoiceDictationController {
     }
 
     func applyTranscriptToDraft(_ transcript: String) {
-        guard let chats else { return }
         let trimmedPrefix = draftPrefix.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmedPrefix.isEmpty {
-            chats.home.text = transcript
-        } else {
-            let needsSpace = !draftPrefix.hasSuffix(" ") && !draftPrefix.hasSuffix("\n")
-            chats.home.text = draftPrefix + (needsSpace ? " " : "") + transcript
-        }
+        let needsSpace = !draftPrefix.hasSuffix(" ") && !draftPrefix.hasSuffix("\n")
+        let text = trimmedPrefix.isEmpty ? transcript : draftPrefix + (needsSpace ? " " : "") + transcript
+        if let box { box.text.wrappedValue = text } else { chats?.home.text = text }
     }
 
     private nonisolated static func authorizationHandler(_ continuation: CheckedContinuation<Bool, Never>) -> @Sendable (SFSpeechRecognizerAuthorizationStatus) -> Void {
@@ -445,6 +453,17 @@ public struct VoiceMicButton: View {
         .buttonStyle(.plain)
         .help(controller.isListening ? "Stop voice dictation (Esc)" : "Dictate on-device (hold or tap Right ⌥)")
         .accessibilityLabel(controller.isListening ? "Stop voice dictation" : "Start voice dictation")
+    }
+}
+
+struct VoiceBoxButton: View {
+    @Binding var text: String
+    @State private var id = UUID()
+
+    var body: some View {
+        VoiceMicButton(compact: false)
+            .onAppear { VoiceDictationController.shared.write(into: $text, as: id) }
+            .onDisappear { VoiceDictationController.shared.leave(id) }
     }
 }
 

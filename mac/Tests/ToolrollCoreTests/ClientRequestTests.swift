@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import ToolrollShared
 @testable import ToolrollCore
 
 private let filingKey = String(repeating: "a", count: 32)
@@ -22,6 +23,33 @@ struct ClientRequestTests {
         expectFormAct(requests[1], path: "/settings/fast-approvals", fields: [
             ("on", "1"), ("digest", "preview"), ("password", "test-only"), ("quiet", "1")
         ])
+    }
+
+    @Test("A said workflow step is asked, read and refused in the engine's own words")
+    func sayAWorkflowStep() async throws {
+        let server = StubServer { _, index in
+            switch index {
+            case 0: .json(200, #"{"id":"abc","state":"working"}"#)
+            case 1: .json(200, #"{"id":"abc","state":"question","said":"Which channel?","options":["shop"]}"#)
+            default: .json(409, #"{"path":"revision","said":"Someone else saved this workflow."}"#)
+            }
+        }
+        let (local, _) = client(server)
+        let edit = try WorkflowEdit.example("returns")
+        let ask = WorkflowAsk(workflow: .init(edit, draft: edit.draft), said: "Tell the team", spot: edit.spots(in: edit.draft)[0])
+        #expect(try await local.workflowSay(ask).answer == .working)
+        #expect(try await local.workflowSay(WorkflowAskRead(id: "abc")).answer == .question("Which channel?", options: ["shop"]))
+        let issue = await #expect(throws: WorkflowEditError.self) { _ = try await local.workflowSay(WorkflowAskRead(id: "abc", stop: true)) }
+        #expect(issue?.path == "revision" && issue?.said == "Someone else saved this workflow.")
+        let requests = server.requests
+        try #require(requests.count == 3)
+        for request in requests {
+            #expect(request.method == "POST" && request.path == "/engine/workflows")
+            #expect(request.form["act"] == "say")
+        }
+        let sent = try JSONDecoder().decode(WorkflowValue.self, from: Data((requests[0].form["workflow"] ?? "").utf8))
+        #expect(sent["said"] == .string("Tell the team") && sent["after"] == .null && sent["workflow.id"] == .string("returns"))
+        #expect(requests[2].form["workflow"]?.contains(#""stop":true"#) == true)
     }
 
     @Test("Remote appearance reads and saves through the bound console")

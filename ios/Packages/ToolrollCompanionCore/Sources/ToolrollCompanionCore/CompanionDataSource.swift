@@ -4,6 +4,9 @@ import struct ToolrollShared.WorkflowEdit
 import struct ToolrollShared.WorkflowInput
 import struct ToolrollShared.WorkflowReview
 import struct ToolrollShared.WorkflowResult
+import struct ToolrollShared.WorkflowAsk
+import struct ToolrollShared.WorkflowAskRead
+import struct ToolrollShared.WorkflowSaid
 import struct ToolrollShared.AppearancePreference
 import struct ToolrollShared.WhatsNew
 
@@ -224,6 +227,8 @@ public protocol CompanionDataSource: Sendable {
 
     func workflowList(project: String?, offset: Int) async throws -> WorkflowList
     func workflowOpen(project: String, id: String) async throws -> WorkflowEdit
+    func workflowSay(_ ask: WorkflowAsk) async throws -> WorkflowSaid
+    func workflowSay(_ read: WorkflowAskRead) async throws -> WorkflowSaid
     func workflowPreview(_ input: WorkflowInput) async throws -> WorkflowReview
     func workflowChallenge(_ input: WorkflowInput, review: WorkflowReview) async throws -> ApprovalChallengeResponse
     func workflowConfirm(_ input: WorkflowInput, review: WorkflowReview, challenge: String, assertion: WebAuthnAssertion) async throws -> WorkflowResult
