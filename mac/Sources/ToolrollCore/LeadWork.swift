@@ -282,7 +282,7 @@ public struct LeadScrollFollow: Equatable, Sendable {
     }
 
     public mutating func noteUserSend() -> Bool {
-        guard following else { return false }
+        guard following || !endOffScreen else { return false }
         resume()
         return true
     }

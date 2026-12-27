@@ -191,6 +191,16 @@ struct LeadWorkTests {
         #expect(follow.following && !follow.newReply && !follow.showsJumpButton)
     }
 
+    @Test("A message sent a nudge above the end comes into view: there is no arrow to tap there")
+    func sendingFromJustAboveTheEnd() {
+        var follow = LeadScrollFollow()
+        _ = follow.observe(top: 600, height: 1000, viewport: 400)
+        _ = follow.observe(top: 588, height: 1000, viewport: 400)
+        #expect(!follow.following && !follow.showsJumpButton)
+        let sent = follow.noteUserSend()
+        #expect(sent && follow.following)
+    }
+
     @Test("Joined .message parts decode in saved and live work and omit duplicate operator and pending rows")
     func joinedPartsAndWaitingLayout() throws {
         let live = try turn(#""text":"","startedAt":1700000000000,"done":false,"work":{"v":1,"now":"Searching GitHub","parts":[{"kind":"say","id":"s1","text":"Checking notes."},{"kind":"message","id":"m11","message":11,"text":"Check GitHub commits too"},{"kind":"work","id":"w1","summary":"Read 1 task","calls":[{"id":"c1","label":"Read task","state":"succeeded"}]}]}"#)
