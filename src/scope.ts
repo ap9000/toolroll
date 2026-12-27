@@ -56,7 +56,7 @@ import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypt
 import { networkFromValue, type NetworkProfile } from "./egress.js";
 import { isWritesMode, type WritesMode } from "./writes-mode.js";
 import { isCheckAccess, type CheckAccess } from "./check-access.js";
-import { MAX_MACH_LOOKUP, MAX_READ_DENY, validMachLookup, validReadDeny } from "./project-sandbox.js";
+import { MAX_MACH_LOOKUP, MAX_READ_DENY, validMachLookup, validReadDeny } from "./legacy-access.js";
 import { z } from "zod";
 import { type EvidenceKind } from "./contracts/acceptance-terms.js";
 import { parseContract } from "./contracts/contract.js";
@@ -197,7 +197,7 @@ export type ClaudeProfile = {
   checkAccess?: Exclude<CheckAccess, "sandboxed">;
   /** The fence policy it was sealed under (agent-fence.ts FencePolicy): 2 from 0.9.70 (the home folder read as in
    * Anthropic's sandbox runtime, less `readDeny`); absent on approvals sealed before, which keep v1's home denies. */
-  fencePolicy?: 2;
+  fencePolicy?: 2 | 3;
   /** What its builds and checks may not read (project-sandbox.ts), sealed when the project lists any. */
   readDeny?: string[];
   /** macOS services its builds may also reach (project-sandbox.ts), sealed when the project lists any. */
@@ -229,7 +229,7 @@ export type CodexShapedProfile = {
   checkAccess?: Exclude<CheckAccess, "sandboxed">;
   /** The fence policy it was sealed under (agent-fence.ts FencePolicy): 2 from 0.9.70 (the home folder read as in
    * Anthropic's sandbox runtime, less `readDeny`); absent on approvals sealed before, which keep v1's home denies. */
-  fencePolicy?: 2;
+  fencePolicy?: 2 | 3;
   /** What its builds and checks may not read (project-sandbox.ts), sealed when the project lists any. */
   readDeny?: string[];
   /** macOS services its builds may also reach (project-sandbox.ts), sealed when the project lists any. */
@@ -263,7 +263,7 @@ export type GeminiProfile = {
   checkAccess?: Exclude<CheckAccess, "sandboxed">;
   /** The fence policy it was sealed under (agent-fence.ts FencePolicy): 2 from 0.9.70 (the home folder read as in
    * Anthropic's sandbox runtime, less `readDeny`); absent on approvals sealed before, which keep v1's home denies. */
-  fencePolicy?: 2;
+  fencePolicy?: 2 | 3;
   /** What its builds and checks may not read (project-sandbox.ts), sealed when the project lists any. */
   readDeny?: string[];
   /** macOS services its builds may also reach (project-sandbox.ts), sealed when the project lists any. */
@@ -298,7 +298,7 @@ export type AcpProfile = {
   checkAccess?: Exclude<CheckAccess, "sandboxed">;
   /** The fence policy it was sealed under (agent-fence.ts FencePolicy): 2 from 0.9.70 (the home folder read as in
    * Anthropic's sandbox runtime, less `readDeny`); absent on approvals sealed before, which keep v1's home denies. */
-  fencePolicy?: 2;
+  fencePolicy?: 2 | 3;
   /** What its builds and checks may not read (project-sandbox.ts), sealed when the project lists any. */
   readDeny?: string[];
   /** macOS services its builds may also reach (project-sandbox.ts), sealed when the project lists any. */
@@ -329,7 +329,7 @@ export type PiProfile = {
   /** How far its checks reach beyond the check fence (check-access.ts), sealed when wider than sandboxed; absent: sandboxed. */
   checkAccess?: Exclude<CheckAccess, "sandboxed">;
   /** The fence policy it was sealed under (agent-fence.ts FencePolicy). */
-  fencePolicy?: 2;
+  fencePolicy?: 2 | 3;
   /** What its builds and checks may not read (project-sandbox.ts), sealed when the project lists any. */
   readDeny?: string[];
   /** macOS services its builds may also reach (project-sandbox.ts), sealed when the project lists any. */
@@ -583,7 +583,7 @@ export function profileFromJson(json: string | null): ExecutionProfile | null {
   // Sandbox parity (v133): the policy version is exactly 2 when present; the lists, when present, are non-empty, sorted,
   // distinct and valid (project-sandbox.ts), as only this code writes them.
   const policy = p["fencePolicy"];
-  if (policy !== undefined && policy !== 2) return null;
+  if (policy !== undefined && policy !== 2 && policy !== 3) return null;
   const sealedList = (key: string, valid: (one: string) => boolean, max: number): string[] | undefined | null => {
     const list = p[key];
     if (list === undefined) return undefined;
@@ -593,6 +593,8 @@ export function profileFromJson(json: string | null): ExecutionProfile | null {
   const readDeny = sealedList("readDeny", validReadDeny, MAX_READ_DENY);
   const machLookup = sealedList("machLookup", validMachLookup, MAX_MACH_LOOKUP);
   if (readDeny === null || machLookup === null) return null;
+  if (policy === 3 && (network?.mode !== "open" || network.loopback !== "any" || network.hosts.length ||
+      writes !== "anywhere" || readDeny !== undefined || machLookup !== undefined)) return null;
   const effort = p["effort"];
   if (effort !== undefined && !isEffortLevel(effort)) return null;
   const repairEffort = p["repairEffort"];
@@ -600,7 +602,7 @@ export function profileFromJson(json: string | null): ExecutionProfile | null {
   const alwaysThinking = p["alwaysThinking"];
   if (alwaysThinking !== undefined && (p["provider"] !== "claude" || typeof alwaysThinking !== "boolean")) return null;
   const withNetwork = { ...(network === undefined ? {} : { network }), ...(writes === undefined ? {} : { writes }), ...(checkAccess === undefined ? {} : { checkAccess }),
-    ...(policy === undefined ? {} : { fencePolicy: 2 as const }), ...(readDeny === undefined ? {} : { readDeny }), ...(machLookup === undefined ? {} : { machLookup }),
+    ...(policy === undefined ? {} : { fencePolicy: policy as 2 | 3 }), ...(readDeny === undefined ? {} : { readDeny }), ...(machLookup === undefined ? {} : { machLookup }),
     ...(effort === undefined ? {} : { effort }), ...(repairEffort === undefined ? {} : { repairEffort }),
     ...(alwaysThinking === undefined ? {} : { alwaysThinking }) };
   // Claude, Codex-shaped and Gemini profiles differ only in their permission word and whether turns are bounded.
@@ -1699,6 +1701,8 @@ export function approve(
       return { ok: false as const, reason: "unrouted" as const };
     }
 
+    if (store.refreshLaunchDraft(taskId, sawDigest)) return { ok: false as const, reason: "changed" as const };
+
     // SEPARATION OF DUTIES (v102): the project's rules, asked first so the
     // answer is words, not a silent refusal from the seal. Protected work
     // keeps each person's yes to these exact bytes and seals on the second.
@@ -1969,7 +1973,7 @@ export function scopeAuthorityOf(scope: Scope, env: ScopeAuthorityEnv = {}): Sco
 /** The approval sheet's release lines (release-once.md): the release in one sentence, then what asks again. */
 export function releaseTermsSentence(terms: ReleaseTerms): string {
   if (!terms.policy.carry) return `Release ${terms.packageVersion} from pull request #${terms.pr} at ${terms.approvedSha.slice(0, 7)}. Every later commit asks for your approval again.`;
-  const outside = terms.access === "sandboxed" ? "" : " This project's checks don't run in the sandbox: those later test-only commits will run outside the sandbox without being shown to you first.";
+  const outside = !checksReachWide(terms.access) ? "" : " This project's checks don't run in the sandbox: those later test-only commits will run outside the sandbox without being shown to you first.";
   return `Release ${terms.packageVersion} from pull request #${terms.pr} at ${terms.approvedSha.slice(0, 7)}. Later commits on this pull request that only change tests, docs or the changelog ship without asking you again, until it merges or for 3 days. You'll see each one in the release summary.${outside}`;
 }
 /** The approval sheet's line for a release check purpose (pipeline-speed.md, P0): a release that can't carry. */
@@ -1985,7 +1989,7 @@ export function releaseAsksAgainWords(terms: ReleaseTerms): string[] {
     `when it deletes, renames or changes the mode of a file, adds a binary, a symlink or a submodule; when it changes the production build;`,
     `when more than ${p.limits.lines} lines or ${p.limits.files} files change after this approval, or ${p.limits.churn} lines of churn;`,
     ...(p.protectProject ? ["when it changes anything: this project is protected;"] : p.protectedPaths.length === 0 ? [] : [`when it changes a protected path: ${p.protectedPaths.join(", ")};`]),
-    `and always once the deploy starts. Repository ${terms.repo}, branch ${terms.branch} into ${terms.base}, check grant ${terms.grant.id}, ${terms.access === "sandboxed" ? "checks in the sandbox" : `checks outside the sandbox (${terms.access}), carried because the project allows it`}, until ${terms.expiresAt}.`,
+    `and always once the deploy starts. Repository ${terms.repo}, branch ${terms.branch} into ${terms.base}, check grant ${terms.grant.id}, ${!checksReachWide(terms.access) ? "checks in the sandbox" : `checks outside the sandbox${terms.access === "sandboxed" ? "" : ` (${terms.access})`}, carried because the project allows it`}, until ${terms.expiresAt}.`,
   ];
 }
 
@@ -2007,7 +2011,7 @@ import { permissionPlainWords } from "./chat-terms.js";
 import { limitRecognised } from "./exhaustion.js";
 import { SUBSCRIPTION_CAPABLE } from "./keys.js";
 import { releaseCheckPurposeDigest, releaseTermsDigest, type ReleaseCheckPurpose, type ReleaseTerms } from "./contracts/release-terms.js";
-import { CHECK_ACCESS_WIDTH, autoEvidenceOf, belongsToRelease, carriesUnsandboxed, newestReleaseGeneration, releaseAuthorityOfTask, releaseAutoApproves, releaseSealProblem, releaseStateAt, type AutoEvidence, type ReleaseAuthority, type ReleaseCarry } from "./release-authority.js";
+import { CHECK_ACCESS_WIDTH, autoEvidenceOf, belongsToRelease, carriesUnsandboxed, carryCovers, checksReachWide, newestReleaseGeneration, releaseAuthorityOfTask, releaseAutoApproves, releaseSealProblem, releaseStateAt, type AutoEvidence, type ReleaseAuthority, type ReleaseCarry } from "./release-authority.js";
 
 /** Whether the command running now is a machine's: the lead (its token), Grok Bot (its token), or a remote API run. Trusted context only. */
 export const machineActing = (): boolean => currentActor()?.lead === true || currentActor()?.grok === true || activeRemote() !== null;
@@ -2148,7 +2152,7 @@ export function liveReleaseOf(store: Store, taskId: string, action: ReleaseActio
   const access = store.projectCheckAccess(a.repo);
   const sealedWidth = CHECK_ACCESS_WIDTH[a.accessDigest], nowWidth = CHECK_ACCESS_WIDTH[access];
   if (sealedWidth === undefined || nowWidth === undefined || nowWidth > sealedWidth) return refuse(a.accessDigest === "sandboxed" ? "the project's checks no longer run in the sandbox" : "the project's checks reach further than when the release was approved");
-  if (carry !== null && (a.accessDigest !== "sandboxed" || access !== "sandboxed") && (a.policy?.unsandboxedCarry !== true || !carriesUnsandboxed(store, a.repo))) {
+  if (carry !== null && a.policy !== null && (checksReachWide(a.accessDigest) || checksReachWide(access)) && (!carryCovers(a.accessDigest, a.policy) || !carriesUnsandboxed(store, a.repo))) {
     return refuse("carrying release approvals when checks aren't sandboxed is off");
   }
   if (a.policy === null) return refuse("this Toolroll doesn't know the release's carry rules; update Toolroll first");

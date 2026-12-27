@@ -11,7 +11,6 @@ import { join } from "node:path";
 import { protectTree, trustFaults, trustRepair, trustRepairLines } from "./trust-repair.js";
 import { agentTrustWords } from "./agent-detect.js";
 import { hasUnsafeText, shownText } from "./shown-text.js";
-import { checkSeccompHelper, seccompHelperRepair } from "./sandbox-tools.js";
 import { rootOwnedBinary, trustedBinary } from "./trusted-path.js";
 import { outsideTempDir } from "../test/short-temp.js";
 
@@ -110,17 +109,6 @@ describe("trust repair: exact canonical paths, by kind, with commands that make 
     expect(unsafe.notes.join(" ")).toContain("control or invisible character");
   });
 
-  test("the seccomp helper in a group-writable install: the refusal stands, the repair names it, and after it the unchanged check passes", () => {
-    const { dirs, file } = tree(["pkg", "vendor", "seccomp", "x64"], 0o775, 0o775);
-    const trust = { root: [0], codeOwner: me, acl: null, seccomp: file };
-    expect(checkSeccompHelper(file, { all: [] }, trust).ok).toBe(false);
-    // Toolroll's own package folder (here the stand-in "pkg") gets the recursive command.
-    const repair = seccompHelperRepair(trust, dirs[0]!)!;
-    expect(repair.commands).toEqual([`chmod -R go-w '${dirs[0]}'`]);
-    run(repair.commands);
-    expect(checkSeccompHelper(file, { all: [] }, trust).ok).toBe(true);
-    expect(seccompHelperRepair(trust, dirs[0]!)).toBeNull();
-  });
 });
 
 describe("a name can't forge a line of what is shown", () => {

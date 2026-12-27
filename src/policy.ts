@@ -163,7 +163,7 @@ function profileAt(profile: ExecutionProfile, level: PermissionLevel): Execution
 function levelWords(profile: ExecutionProfile): string {
   if (profile.provider === "claude") return profile.permissionArgv === "bypassPermissions" ? "full access" : profile.permissionArgv === "auto" ? "auto" : "accept edits";
   if (profile.provider === "gemini") return profile.approvalArgv === "yolo" ? "full access" : "auto edit";
-  if (fullAccessProfile(profile)) return "full access inside the OS fence";
+  if (fullAccessProfile(profile)) return profile.fencePolicy === 3 ? "full access" : "full access inside the OS fence";
   return profile.sandboxMode === "danger-full-access" ? "full access" : "the workspace sandbox";
 }
 

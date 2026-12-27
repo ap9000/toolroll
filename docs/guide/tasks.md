@@ -257,7 +257,7 @@ put away (`tidy_preview`) but can't do it.
 ```sh
 toolroll peek            # one pane per live run: stage, clock, what the agent is saying
 toolroll peek 42         # follow one run until it finishes
-toolroll peek --tmux     # a real tmux session, one window per run
+toolroll peek --tmux     # a tmux session on a server of its own, one window per run
 ```
 
 The panes tail each run's live transcript, the same file the console's

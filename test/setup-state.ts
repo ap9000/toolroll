@@ -139,6 +139,9 @@ Object.assign(process.env, kept, {
   ...(realClaudeLink === null ? {} : { TOOLROLL_TEST_REAL_CLAUDE: realClaudeLink }),
 });
 }
+// What Toolroll starts for itself runs unguarded here: most tests run where no guard can start (inside a build, or with no
+// bubblewrap). The native tests in test/attacks turn it back on.
+(globalThis as Record<symbol, unknown>)[Symbol.for("toolroll.test.unguarded")] = true;
 // Fail closed: a test file never runs with the person's own home as its HOME (os.homedir(), and so every default rooted
 // in it: ~/.toolroll, ~/.claude, the build caches, follows HOME), nor with a PATH folder of theirs.
 if (personHomes.includes(real(process.env["HOME"]!))) throw new Error(`test/setup-state.ts: a test's HOME must be its own throwaway folder, not ${process.env["HOME"]}`);

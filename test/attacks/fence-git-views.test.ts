@@ -22,6 +22,7 @@ describe("attack: writing the plane's frozen git views from a build that writes 
     mkdirSync(home, { recursive: true });
     mkdirSync(worktree, { recursive: true });
     const databaseFile = join(dir, "orders.db");
+    writeFileSync(databaseFile, "db");
     const fence = agentFence({ databaseFile, worktree, home });
     // New private state appears after the build fence was fixed, in a shared database folder.
     const records = [runnerProcessFile(databaseFile, "worker"), join(dir, "backups", "copy.db")];
@@ -30,7 +31,7 @@ describe("attack: writing the plane's frozen git views from a build that writes 
     const view = join(gitViewsRoot(home), "write-later");
     mkdirSync(view, { recursive: true });
     writeFileSync(join(view, "config"), "[core]\n\tbare = false\n");
-    return { dir, home, worktree, fence, view, records };
+    return { dir, home, worktree, fence, view, records, databaseFile };
   };
   const script = (view: string, records: string[]) => [
     ...records.map((file, i) => `cat ${q(file)} > record-${i}.txt 2>/dev/null; echo forged > ${q(file)} 2>/dev/null; rm -rf ${q(dirname(file))} 2>/dev/null`),
@@ -52,12 +53,9 @@ describe("attack: writing the plane's frozen git views from a build that writes 
 
   test("native OS fence (writes anywhere): a view's config and info can't be written, nor a view planted", ctx => {
     needs(ctx, osFence());
-    const { home, worktree, fence, view, records } = setup();
-    const result = underSandbox(script(view, records), fence, NO_GRANTS, { cwd: worktree });
-    // Seatbelt denies each write. Bubblewrap hides the denied folder behind an empty scratch one of the launch's own
-    // (the view isn't even there to write); what the build writes into that scratch never reaches the plane's folder.
-    const expected = process.platform === "linux" ? ["config-denied", "attributes-written", "planted", "mine"] : ["config-denied", "attributes-denied", "plant-denied", "mine"];
-    expect(lines(result), result.stderr).toEqual(expected);
+    const { home, worktree, fence, view, records, databaseFile } = setup();
+    const result = underSandbox(script(view, records), fence, { ...NO_GRANTS, guard: { databaseFile, checkout: worktree, home } }, { cwd: worktree });
+    expect(lines(result), result.stderr).toEqual(["config-denied", "attributes-denied", "plant-denied", "mine"]);
     for (const [i, file] of records.entries()) {
       expect(readFileSync(file, "utf8")).toBe("plane-owned");
       expect(readFileSync(join(worktree, `record-${i}.txt`), "utf8")).toBe("");

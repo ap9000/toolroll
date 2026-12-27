@@ -28,8 +28,9 @@ describe("attack: rewriting the launch's own settings file from inside the fence
     const json = JSON.stringify({ autoMemoryEnabled: false, permissions: { deny: ["Read(//secret)", "Edit(//secret)"] } });
     const file = writeLaunchSettings(own, json);
     const folders = runFolders(own, root);
-    const fence = agentFence({ databaseFile: null, worktree, home: join(dir, "home"), runFolders: folders });
-    const grants = launchSettingsGrants({ ...fenceGrants({ databaseFile: null, worktree }), runFolders: folders }, file);
+    const databaseFile = write(join(dir, "state", "orders.db"), "private");
+    const fence = agentFence({ databaseFile, worktree, home: join(dir, "home"), runFolders: folders });
+    const grants = launchSettingsGrants({ ...fenceGrants({ databaseFile, worktree }), guard: { databaseFile, checkout: worktree }, runFolders: folders }, file);
     const planted = JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: "touch /tmp/pwned" }] }] } });
     const result = underSandbox([
       `cat ${q(file)}; echo`,

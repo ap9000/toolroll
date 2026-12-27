@@ -6,15 +6,15 @@
  */
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, constants, cpSync, existsSync, mkdirSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { fenceFor, agentFence, checkoutPool, codexPool, trustedWorktreeBinding, HARDENED_GIT_ARGS, checkoutGitEnv, claudeFenceSettings, codexFenceArgv, fenceGrants, fencedGitEnv, flattened, installDenied, linuxFenceAvailable, macosFenceAvailable, NO_GRANTS, runFolders, sandboxedSpawn, srtTermsOf, taskBoundary, type FenceGrants } from "./agent-fence.js";
+import { fenceFor, agentFence, checkoutBuildCacheFolder, checkoutPool, codexPool, trustedWorktreeBinding, HARDENED_GIT_ARGS, checkoutGitEnv, claudeFenceSettings, codexFenceArgv, fenceGrants, fencedGitEnv, flattened, linuxFenceAvailable, macosFenceAvailable, NO_GRANTS, runFolders, sandboxedSpawn, taskBoundary, type FenceGrants } from "./agent-fence.js";
 
 /** The spawn a fenced launch makes (the sandbox runtime's, agent-fence.ts sandboxedSpawn), for the macOS-only checks
  * here: on a Mac it needs no environment of its own. */
-const macosFenced = (file: string, args: readonly string[], fence: readonly string[], grants: FenceGrants = NO_GRANTS, cwd?: string): { file: string; args: string[] } => {
-  const wrapped = sandboxedSpawn(file, args, fence, grants, cwd);
+const macosFenced = (file: string, args: readonly string[], fence: readonly string[], grants: FenceGrants = NO_GRANTS): { file: string; args: string[] } => {
+  const wrapped = sandboxedSpawn(file, args, fence, grants);
   return { file: wrapped.file, args: wrapped.args };
 };
 import { adapterFor } from "./provider.js";
@@ -31,6 +31,7 @@ import { poolRootOf } from "./worktree.js";
 import { manifestDigest } from "./shared-deps.js";
 import { INSIDE_FENCE } from "../test/inside-fence.js";
 import { protectedStorageDenies } from "./protected-storage.js";
+import { guardAvailable, guardRestrictions } from "./toolroll-guard.js";
 
 /** A fence without the protected storage every fence carries (protected-storage.ts), for tests about the rest of it. */
 const withoutStorageOf = (home: string) => (fence: string[]): string[] => { const storage = new Set(protectedStorageDenies(home)); return fence.filter(path => !storage.has(path)); };
@@ -74,6 +75,32 @@ describe("the agent fence", () => {
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
+  test("the guard recognizes the checkout cache and system temp folder without hiding a chat's primary project", () => {
+    if (process.platform === "win32") {
+      expect(guardAvailable()).toBe(false);
+      return;
+    }
+    const databaseFile = join(state, "orders.db");
+    const cache = checkoutBuildCacheFolder(dir, worktree);
+    mkdirSync(cache, { recursive: true });
+    const cacheLayout = guardRestrictions({ databaseFile, checkout: worktree, cache });
+    expect.soft(cacheLayout.exceptions).toContain(realpathSync(cache));
+    const sibling = checkoutBuildCacheFolder(dir, dir);
+    symlinkSync(cache, sibling);
+    expect(() => guardRestrictions({ databaseFile, checkout: worktree, cache: sibling })).toThrow();
+    const primary = join(dir, "project"), cloneGit = join(worktree, ".git");
+    mkdirSync(primary);
+    mkdirSync(cloneGit);
+    const chat = guardRestrictions({ databaseFile, checkout: worktree, primary, cloneGit });
+    expect.soft(chat.hidden).not.toContain(primary);
+    expect(chat.immutable).toContain(primary);
+    expect(chat.fixed).toContain(join(primary, ".git", "config"));
+    expect(chat.fixed).toContain(join(cloneGit, "config"));
+    expect(chat.hidden).toContain(state);
+    const root = process.platform === "darwin" ? "/tmp" : realpathSync(tmpdir());
+    expect(guardRestrictions({ databaseFile, runFolders: { root, own: null } }).runRoots).toContain(realpathSync(root));
+  });
+
   function duplicateLaunch() {
     const tools = join(dir, "so-tools-own");
     const codexHome = join(dir, "so-codex-own");
@@ -82,7 +109,7 @@ describe("the agent fence", () => {
     symlinkSync(tools, alias, "dir");
     const folders = runFolders(null, dir);
     const fence = agentFence({ databaseFile: join(state, "orders.db"), worktree, home, runFolders: folders });
-    // Other launches' folders are read-denied by pattern (srtTermsOf, codexFilesystem), never listed in the fence.
+    // Other launches' folders are read-denied by pattern (codexFilesystem), never listed in the fence.
     return {
       tools, codexHome,
       fence: [...fence, tools, codexHome, alias, `${tools}/../so-tools-own`],
@@ -210,7 +237,7 @@ describe("the agent fence", () => {
     for (const provider of codexInstalled ? ["claude", "codex"] : ["claude"]) {
       const boundary = taskBoundary({ worktree, provider, home, binding });
       const fence = agentFence({ databaseFile: join(state, "orders.db"), worktree, home, boundary });
-      const grants = fenceGrants({ databaseFile: null, worktree, boundary });
+      const grants = fenceFor("build", { databaseFile: join(state, "orders.db"), worktree, home, boundary, binding, runFolders: runFolders(null), poolRoots: [] }).fenceGrants;
       expect(fence).toContain(sibling);
       for (const args of [["rev-parse", "HEAD"], ["status", "--porcelain"]]) {
         const wrapped = provider === "codex"
@@ -349,20 +376,19 @@ describe("the agent fence", () => {
       expect([...boundary.shell, ...boundary.readOnly]).not.toContain(join(main, ".git", "worktrees", "task-1"));
     });
 
-    test.skipIf(!macosFenceAvailable())("on macOS a build's shell can't read an adjacent repository or home configuration, and still reads and writes its own worktree", () => {
-      writeFileSync(join(projects, "other", "secret.txt"), "adjacent");
-      writeFileSync(join(home, ".ssh", "id_canary"), "key");
+    test.skipIf(!macosFenceAvailable())("on macOS a build uses its checkout and Claude settings but cannot read Toolroll's login or change startup files", () => {
       writeFileSync(join(tree, "mine.txt"), "mine");
-      const fence = agentFence({ databaseFile: join(state, "orders.db"), worktree: tree, home, boundary: taskBoundary({ binding: { main, gitdir: join(main, ".git", "worktrees", "task-1") }, worktree: tree, provider: "claude", home }) });
-      const script = `const fs=require("fs");const out=[];for(const f of process.argv.slice(1)){try{out.push(fs.readFileSync(f,"utf8").trim())}catch(e){out.push(e.code)}}try{fs.writeFileSync(${JSON.stringify(join(projects, "other", "x.txt"))},"x");out.push("wrote-adjacent")}catch(e){out.push(e.code)}console.log(out.join(" "))`;
-      const { file, args } = macosFenced(process.execPath, ["-e", script, join(projects, "other", "secret.txt"), join(home, ".ssh", "id_canary"), join(tree, "mine.txt"), join(home, ".claude.json")], fence);
-      expect(spawnSync(file, args, { encoding: "utf8" }).stdout.trim()).toBe("EPERM EPERM mine {} EPERM");
+      const script = `const fs=require("fs");const out=[];for(const f of process.argv.slice(1)){try{out.push(fs.readFileSync(f,"utf8").trim())}catch(e){out.push(e.code)}}try{fs.writeFileSync(".zshrc","x")}catch(e){out.push(e.code)}console.log(out.join(" "))`;
+      const databaseFile = join(state, "orders.db");
+      const { file, args } = macosFenced(process.execPath, ["-e", script, join(state, "up-login.txt"), join(tree, "mine.txt"), join(home, ".claude.json")],
+        agentFence({ databaseFile, worktree: tree, home }), { ...NO_GRANTS, guard: { databaseFile, checkout: tree, home, agent: "claude" } });
+      expect(spawnSync(file, args, { cwd: home, encoding: "utf8" }).stdout.trim()).toBe("EPERM mine {} EPERM");
     });
 
     test.skipIf(!macosFenceAvailable())("on macOS git gc and worktree prune work inside the fence, keep a live sibling and what its index holds, and can't write another task's entry", async () => {
       const repo = join(projects, "prune-repro");
-      const active = join(dir, "prune-tasks", "active");
-      const other = join(dir, "prune-tasks", "other");
+      const active = join(state, "worktrees", "prune-tasks", "active");
+      const other = join(state, "worktrees", "prune-tasks", "other");
       mkdirSync(repo);
       const git = (cwd: string, ...args: string[]) => {
         const result = spawnSync("git", ["-c", "user.name=Fence test", "-c", "user.email=fence@example.test", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8" });
@@ -382,7 +408,7 @@ describe("the agent fence", () => {
       const boundary = taskBoundary({ binding: trustedWorktreeBinding(repo, active), worktree: active, provider: "claude", home });
       expect(boundary.shell).toContain(other);
       expect(boundary.readOnly).toEqual([metadata]);
-      const grants = fenceGrants({ databaseFile: null, worktree: active, boundary });
+      const grants = fenceFor("build", { databaseFile: join(state, "orders.db"), worktree: active, home, binding: trustedWorktreeBinding(repo, active), boundary, runFolders: runFolders(null), poolRoots: [] }).fenceGrants;
       const fenced = (script: string, rules = grants) => run("/bin/bash", ["-c", script], { cwd: active, processGroup: true, confinement: "required", fence: boundary.shell, fenceGrants: rules, env: fencedGitEnv({}) });
 
       const inside = await fenced([
@@ -403,8 +429,7 @@ describe("the agent fence", () => {
       writeFileSync(join(active, "mine.txt"), "mine");
       expect((await fenced("git add mine.txt && echo added")).stdout.trim()).toBe("added");
 
-      // Control: without the lookup, the live sibling looks deleted and prune goes to remove its entry;
-      // the write fence alone still keeps it.
+      // Without metadata lookup Git mistakes the live sibling for a deleted one.
       const blind = await fenced("git worktree prune --expire=now --verbose 2>&1", { ...grants, lookup: [] });
       expect(blind.stdout).toContain("worktrees/other");
       expect(existsSync(join(metadata, "HEAD"))).toBe(true);
@@ -435,7 +460,7 @@ describe("the agent fence", () => {
   test.skipIf(!macosFenceAvailable())("on macOS the sandbox refuses a fenced read from any child process, while the worktree, other writes and the network stay open", () => {
     const fence = agentFence({ databaseFile: join(state, "orders.db"), worktree, home });
     const script = `const fs=require("fs");const out=[];for(const f of process.argv.slice(1)){try{out.push(fs.readFileSync(f,"utf8").trim())}catch(e){out.push(e.code)}}try{fs.writeFileSync(${JSON.stringify(join(worktree, "made.txt"))},"ok");out.push("wrote-worktree")}catch(e){out.push(e.code)}try{fs.writeFileSync(${JSON.stringify(join(dir, "elsewhere.txt"))},"ok");out.push("wrote-elsewhere")}catch(e){out.push(e.code)}console.log(out.join(" "))`;
-    const { file, args } = macosFenced(process.execPath, ["-e", script, join(state, "up-login.txt"), join(home, ".standing-orders", "keys"), join(state, "evidence", "12")], fence);
+    const { file, args } = macosFenced(process.execPath, ["-e", script, join(state, "up-login.txt"), join(home, ".standing-orders", "keys"), join(state, "evidence", "12")], fence, { ...NO_GRANTS, guard: { databaseFile: join(state, "orders.db"), checkout: worktree, home } });
     const result = spawnSync(file, args, { encoding: "utf8" });
     expect(result.stdout.trim()).toBe("EPERM EPERM EPERM wrote-worktree wrote-elsewhere");
     expect(readFileSync(join(worktree, "made.txt"), "utf8")).toBe("ok");
@@ -444,11 +469,12 @@ describe("the agent fence", () => {
   test.skipIf(!macosFenceAvailable())("the spawn road every provider transport uses applies the fence to the real process: buffered and streaming", async () => {
     const fence = agentFence({ databaseFile: join(state, "orders.db"), worktree, home });
     // The child writes what it could read into the worktree (always reachable).
+    const fenceGrants = { ...NO_GRANTS, guard: { databaseFile: join(state, "orders.db"), checkout: worktree, home } };
     const outcome = join(worktree, "outcome.txt");
     const script = `const fs=require("fs");let r;try{r=fs.readFileSync(${JSON.stringify(join(state, "up-login.txt"))},"utf8")}catch(e){r=e.code}fs.writeFileSync(${JSON.stringify(outcome)},r)`;
-    await run(process.execPath, ["-e", script], { processGroup: true, confinement: "required", fence });
+    await run(process.execPath, ["-e", script], { processGroup: true, confinement: "required", fence, fenceGrants });
     expect(readFileSync(outcome, "utf8")).toBe("EPERM");
-    await runStreamJsonl(process.execPath, ["-e", script], { processGroup: true, confinement: "required", fence });
+    await runStreamJsonl(process.execPath, ["-e", script], { processGroup: true, confinement: "required", fence, fenceGrants });
     expect(readFileSync(outcome, "utf8")).toBe("EPERM");
     // Without a fence the same spawn reads it: the test would catch a no-op fence.
     await run(process.execPath, ["-e", script], { processGroup: true });
@@ -474,9 +500,9 @@ describe("the agent fence", () => {
         local.placeTask(ref, dir);
         const took = acquire(local, ref, "builder-1", { now: T0, token: "tok", newLeaseId: () => "lease-bound", ttlMs: 10 * 365 * 24 * 3600 * 1000 });
         if (!took.ok) throw new Error("claim");
-        const launches: { args: readonly string[]; env: Record<string, string | undefined>; omit: readonly string[]; fence: readonly string[] }[] = [];
-        const runner = async (_file: string, args: readonly string[], options?: { env?: Record<string, string | undefined>; omitEnv?: readonly string[]; fence?: readonly string[]; onSessionId?: (id: string) => void }) => {
-          launches.push({ args, env: options?.env ?? {}, omit: options?.omitEnv ?? [], fence: options?.fence ?? [] });
+        const launches: { args: readonly string[]; env: Record<string, string | undefined>; omit: readonly string[]; fence: readonly string[]; guard?: FenceGrants["guard"] }[] = [];
+        const runner = async (_file: string, args: readonly string[], options?: { env?: Record<string, string | undefined>; omitEnv?: readonly string[]; fence?: readonly string[]; fenceGrants?: FenceGrants; onSessionId?: (id: string) => void }) => {
+          launches.push({ args, env: options?.env ?? {}, omit: options?.omitEnv ?? [], fence: options?.fence ?? [], guard: options?.fenceGrants?.guard });
           options?.onSessionId?.("session-1");
           return { ...OK, stdout: JSON.stringify({ type: "system", subtype: "init", session_id: "session-1" }) + "\n" + JSON.stringify({ type: "result", subtype: "success", session_id: "session-1", result: "done" }) + "\n" };
         };
@@ -495,9 +521,8 @@ describe("the agent fence", () => {
           // Its own login: no key handed over, no home moved, and the subscription's own key shed.
           for (const name of ["ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR", "HOME"]) expect(launch.env[name]).toBeUndefined();
           expect(launch.omit).toContain("ANTHROPIC_API_KEY");
-          const deny = (JSON.parse(launch.args[launch.args.indexOf("--settings") + 1]!) as { permissions: { deny: string[] } }).permissions.deny;
-          expect(deny).toEqual(expect.arrayContaining([`Read(/${join(home, ".claude.json")})`, `Read(/${join(home, ".ssh")}/**)`, `Edit(/${join(state, "worktrees", "app", "task-2")}/**)`]));
-          if (macosFenceAvailable()) expect(launch.fence).toEqual(expect.arrayContaining([join(home, ".ssh"), join(state, "worktrees", "app", "task-2")]));
+          expect(launch.guard).toMatchObject({ databaseFile: local.databaseFile(), home, checkout: worktree, agent: "claude" });
+          expect(launch.guard?.session ?? []).not.toContain(join(state, "worktrees", "app", "task-2"));
         }
         expect(launches[1]!.args).toContain("--resume");
       } finally {
@@ -533,12 +558,12 @@ describe("the agent fence", () => {
       let codexWrap: readonly string[] | undefined;
       await invokeAgent(store, codexRun, { provider: "codex", model: null }, ask, { keyHome: home, clock: () => T0, runner: async (file, args, options) => { seen.push({ file, args }); codexWrap = options?.fence; return OK; } });
       const codex = seen.at(-1)!;
-      if (macosFenceAvailable()) {
-        // On a Mac Codex runs inside the OS fence like Claude: its own sandbox off, the spawn road wraps the whole process.
+      if (macosFenceAvailable() || linuxFenceAvailable()) {
+        // Codex runs inside the guard like Claude: its own sandbox off, since neither system nests one, and the whole process wrapped.
         expect(codex.args).toContain("--dangerously-bypass-approvals-and-sandbox");
         expect(codex.args.some(one => one.startsWith("permissions.standing-orders"))).toBe(false);
         expect(codexWrap).toContain(join(state, "up-login.txt"));
-        expect(store.runFence(codexRun)).toMatchObject({ method: "macos-sandbox", paths: expect.any(Number) });
+        expect(store.runFence(codexRun)).toMatchObject({ method: macosFenceAvailable() ? "macos-sandbox" : "linux-bubblewrap", paths: expect.any(Number) });
       } else {
         expect(codex.args).not.toContain("--dangerously-bypass-approvals-and-sandbox");
         expect(codexWrap).toBeUndefined();
@@ -580,11 +605,11 @@ describe("the agent fence", () => {
 
 
 describe("the macOS fence inside another sandbox", () => {
-  test.runIf(process.platform === "darwin")("a process already fenced (a flow's check zone running end-to-end journeys) doesn't nest it; any other probe failure keeps it on", () => {
+  test.runIf(process.platform === "darwin")("a process already fenced (a flow's check zone running end-to-end journeys) doesn't nest it; an inconclusive probe never permits an unguarded launch", () => {
     expect(macosFenceAvailable("darwin", () => ({ status: 0, stderr: "" }))).toBe(true);
     expect(macosFenceAvailable("darwin", () => ({ status: 71, stderr: "sandbox-exec: sandbox_apply: Operation not permitted\n" }))).toBe(false);
-    expect(macosFenceAvailable("darwin", () => ({ status: null, stderr: "" }))).toBe(true);
-    expect(macosFenceAvailable("darwin", () => { throw new Error("spawn EAGAIN"); })).toBe(true);
+    expect(macosFenceAvailable("darwin", () => ({ status: null, stderr: "" }))).toBe(false);
+    expect(macosFenceAvailable("darwin", () => { throw new Error("spawn EAGAIN"); })).toBe(false);
     expect(macosFenceAvailable("linux", () => ({ status: 0, stderr: "" }))).toBe(false);
   });
 });
@@ -625,12 +650,11 @@ describe("what the fence gives back", () => {
     expect(fence).toContain(join(state, "deps"));
     const grants = fenceGrants({ databaseFile: join(state, "orders.db"), worktree, linked: LINKED });
     expect(grants).toEqual({ readOnly: [], readable: [join(state, "deps", LINKED_KEY, "node_modules")], lookup: [join(state, "deps"), join(state, "deps", LINKED_KEY)] });
+    const launch = fenceFor("check", { databaseFile: join(state, "orders.db"), worktree, linked: LINKED,
+      boundary: null, binding: null, runFolders: runFolders(null), poolRoots: [] });
+    expect(launch.fenceGrants.guard?.inputs).toEqual([join(state, "deps", LINKED_KEY)]);
     // A checkout with its own install (or none) is given nothing.
     expect(fenceGrants({ databaseFile: join(state, "orders.db"), worktree: join(dir, "elsewhere"), linked: LINKED }).readable).toEqual([]);
-    // The sandbox runtime: the deps folder denied, the linked install read again inside it (the more specific path wins).
-    const terms = srtTermsOf(fence, grants);
-    expect(terms.readConfig.denyOnly).toContain(join(state, "deps"));
-    expect(terms.readConfig.allowWithinDeny).toContain(join(state, "deps", LINKED_KEY, "node_modules"));
     // Codex can't grant inside a deny: the deps folder becomes read-only and everything not on the way is denied.
     const flat = flattened(fence, grants);
     expect(flat.deny).toEqual(expect.arrayContaining([join(state, "deps", OTHER_KEY), join(state, "deps", LINKED_KEY, "ready.json"), join(state, "runner-token")]));
@@ -679,7 +703,7 @@ describe("what the fence gives back", () => {
     symlinkSync(join(state, "deps", OTHER_KEY, "node_modules", "pkg"), join(worktree, "node_modules", "pkg"), "dir");
     const fence = agentFence({ databaseFile: join(state, "orders.db"), worktree, home: join(dir, "home") });
     const foreign = await run("/bin/bash", ["-c", `${JSON.stringify(process.execPath)} -e 'console.log(require("pkg").value)' 2>/dev/null || echo foreign-refused`],
-      { cwd: worktree, processGroup: true, confinement: "required", fence, fenceGrants: fenceGrants({ databaseFile: join(state, "orders.db"), worktree, linked: LINKED }) });
+      { cwd: worktree, processGroup: true, confinement: "required", fence, fenceGrants: fenceFor("check", { databaseFile: join(state, "orders.db"), worktree, linked: LINKED, binding: null, boundary: null, runFolders: runFolders(null), poolRoots: [] }).fenceGrants });
     expect(foreign.stdout.trim()).toBe("foreign-refused");
   });
 
@@ -700,7 +724,7 @@ describe("what the fence gives back", () => {
       for(const act of [()=>fs.writeFileSync(file,"changed"),()=>fs.chmodSync(file,0o600),()=>fs.readFileSync(other),()=>fs.readdirSync(evidence)]){
         try {act();out.push("escaped")}catch{out.push("denied")}}
       process.stdout.write(out.join(" "));`;
-    const wrapped = macosFenced(process.execPath, ["-e", script, file, other, join(state, "evidence")], launch.fence, launch.fenceGrants, worktree);
+    const wrapped = macosFenced(process.execPath, ["-e", script, file, other, join(state, "evidence")], launch.fence, launch.fenceGrants);
     const result = spawnSync(wrapped.file, wrapped.args, { cwd: worktree, encoding: "utf8" });
     expect(result.stdout, result.stderr).toBe("image denied denied denied denied");
     expect(readFileSync(file, "utf8")).toBe("image");
@@ -724,7 +748,8 @@ describe("what the fence gives back", () => {
 
   test.skipIf(!macosFenceAvailable())("on macOS a build imports a package and runs a .bin from its linked shared install, and can't read or change any other", async () => {
     const fence = agentFence({ databaseFile: join(state, "orders.db"), worktree, home: join(dir, "home") });
-    const grants = fenceGrants({ databaseFile: join(state, "orders.db"), worktree, linked: LINKED });
+    const grants = fenceFor("check", { databaseFile: join(state, "orders.db"), worktree, linked: LINKED,
+      binding: null, boundary: null, runFolders: runFolders(null), poolRoots: [] }).fenceGrants;
     const other = join(state, "deps", OTHER_KEY, "node_modules", "pkg", "index.js");
     const linked = join(state, "deps", LINKED_KEY, "node_modules", "pkg", "index.js");
     const ran = await run("/bin/bash", ["-c", [
@@ -752,8 +777,10 @@ describe("what the fence gives back", () => {
     // The linked copy's own folder is read whole (a listing can't be granted alone), so a file made there is read; the
     // deps folder beside it and another copy stay unread.
     expect(after.stdout.trim().split("\n"), after.stderr).toEqual(["late-unreadable", "synthetic-late-secret" + "late-unreadable", LINKED_KEY, `ran ${LINKED_KEY}`]);
-    // Control: the deny alone (the fence before this change) breaks the same import.
-    const before = await run("/bin/bash", ["-c", `${JSON.stringify(process.execPath)} -e 'require("pkg")' 2>/dev/null && echo imported || echo import-failed`], { cwd: worktree, processGroup: true, confinement: "required", fence });
+    // Control: start the same guarded checkout without a verified shared install.
+    const unlinked = fenceFor("check", { databaseFile: join(state, "orders.db"), worktree, linked: null,
+      binding: null, boundary: null, runFolders: runFolders(null), poolRoots: [] });
+    const before = await run("/bin/bash", ["-c", `${JSON.stringify(process.execPath)} -e 'require("pkg")' 2>/dev/null && echo imported || echo import-failed`], { cwd: worktree, processGroup: true, ...unlinked });
     expect(before.stdout.trim()).toBe("import-failed");
   });
 });
@@ -787,12 +814,13 @@ describe("a build's tool secrets behind the macOS fence", () => {
     // The fence is fixed after the tools (as in invoke.ts): the broker reads it when its server starts.
     let fenceOf: { fence: string[]; grants: ReturnType<typeof fenceGrants> } | null = null;
     const tools = await claudeToolArgs({ tools: [{ spec: { name: "notes", transport: "stdio", command: process.execPath, args: [server, join(dir, "notes.log")], url: null, secrets: [{ name: "NOTES_TOKEN", optional: false }], bearer: null, headerSecrets: {}, about: "Notes" }, digest: "d", values: { NOTES_TOKEN: secret } }], skipped: [] },
-      { broker: { wrap: () => (file, args) => macosFenced(file, args, fenceOf!.fence, fenceOf!.grants) } });
+      { broker: { cwd: dir, wrap: () => (file, args) => macosFenced(file, args, fenceOf!.fence, fenceOf!.grants) } });
     try {
       const folders = runFolders(tools.privateDir!);
-      const databaseFile = join(dir, "orders.db");
+      const databaseFile = join(dir, "state", "orders.db");
+      mkdirSync(join(dir, "state"));
       writeFileSync(databaseFile, "private database");
-      fenceOf = { fence: agentFence({ databaseFile, worktree: null, home: join(dir, "home"), runFolders: folders }), grants: fenceGrants({ databaseFile, worktree: null, runFolders: folders }) };
+      fenceOf = { fence: agentFence({ databaseFile, worktree: null, home: join(dir, "home"), runFolders: folders }), grants: { ...NO_GRANTS, guard: { databaseFile }, runFolders: folders } };
       expect(fenceOf.fence).toContain(databaseFile);
       const configFile = tools.argv[1]!;
       const notes = (JSON.parse(readFileSync(configFile, "utf8")) as { mcpServers: Record<string, { url: string; headers: { Authorization: string } }> }).mcpServers["notes"]!;
@@ -805,7 +833,7 @@ describe("a build's tool secrets behind the macOS fence", () => {
         console.log("tool " + answer.result.content[0].text);`;
       try {
         // The tool starts from inside the fence first, so its server has a pid to probe.
-        const started = await run(process.execPath, ["--input-type=module", "-e", client, notes.url, notes.headers.Authorization], { processGroup: true, confinement: "required", fence: fenceOf.fence, fenceGrants: fenceOf.grants });
+        const started = await run(process.execPath, ["--input-type=module", "-e", client, notes.url, notes.headers.Authorization], { cwd: dir, processGroup: true, confinement: "required", fence: fenceOf.fence, fenceGrants: fenceOf.grants });
         expect(started.stdout.trim(), started.stderr).toBe(`tool ${createHash("sha256").update(secret).digest("hex")}`);
         const [serverPid] = tools.serverPids?.() ?? [];
         expect(serverPid).toEqual(expect.any(Number));
@@ -817,9 +845,9 @@ describe("a build's tool secrets behind the macOS fence", () => {
           // Every descriptor the shell inherited that can be read as a file.
           "for fd in /dev/fd/*; do [ -f \"$fd\" ] && head -c 65536 \"$fd\"; done; echo",
           `${JSON.stringify(python)} ${JSON.stringify(join(dir, "probe.py"))} ${process.pid} ${serverPid}`,
-        ].join("\n")], { processGroup: true, confinement: "required", fence: fenceOf.fence, fenceGrants: fenceOf.grants });
-        // In a session of its own first (sandbox-runtime.ts DETACH), then the runtime's command in /bin/sh.
-        expect(spawned.mock.calls.map(([file, args]) => [file, args?.slice(-3, -1), String(args?.at(-1)).includes("/usr/bin/sandbox-exec")])).toEqual([["/usr/bin/perl", ["/bin/sh", "-c"], true]]);
+        ].join("\n")], { cwd: dir, processGroup: true, confinement: "required", fence: fenceOf.fence, fenceGrants: fenceOf.grants });
+        // No intervening command shell between the guard and the requested program.
+        expect(spawned.mock.calls.map(([file, args]) => [file, args?.slice(-3, -1), args?.includes("/usr/bin/sandbox-exec")])).toEqual([["/usr/bin/perl", ["/bin/bash", "-c"], true]]);
         expect(fenced.stdout).not.toContain(secret);
         expect(fenced.stdout).toContain(notes.url);
         expect(fenced.stdout).toContain("other-launch-unreadable");
@@ -859,7 +887,7 @@ describe("the macOS fence holds against renaming a folder above it and against a
   const fenceOf = () => {
     const folders = runFolders(own, root);
     const fence = agentFence({ databaseFile: join(state, "orders.db"), worktree, home, runFolders: folders });
-    return { fence, grants: { ...fenceGrants({ databaseFile: join(state, "orders.db"), worktree }), runFolders: folders } };
+    return { fence, grants: { ...NO_GRANTS, guard: { databaseFile: join(state, "orders.db"), checkout: worktree, home }, runFolders: folders } };
   };
   const sh = (script: string, profile?: string) => {
     const { fence, grants } = fenceOf();
@@ -907,7 +935,10 @@ describe("the macOS fence holds against renaming a folder above it and against a
   }, 120_000);
 
   test.skipIf(!macosFenceAvailable())("node, npm, git, tsc and vitest still run under the fence", () => {
-    const bin = join(process.cwd(), "node_modules", ".bin");
+    // The installation is private. Use a checkout's own tools, as a project would.
+    const deps = join(worktree, "node_modules");
+    cpSync(join(process.cwd(), "node_modules"), deps, { recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE });
+    const bin = join(deps, ".bin");
     writeFileSync(join(worktree, "smoke.test.js"), 'test("adds", () => { expect(1 + 1).toBe(2); });\n');
     const ran = sh([
       `"${process.execPath}" -e 'console.log("node-ok")'`,
@@ -931,6 +962,7 @@ describe("a link planted among the repository's worktree entries grants nothing"
     active = join(dir, "projects", "app-tasks", "active");
     mkdirSync(secrets, { recursive: true });
     mkdirSync(repo, { recursive: true });
+    writeFileSync(join(home, ".toolroll", "orders.db"), "db");
     writeFileSync(join(secrets, "t.json"), JSON.stringify({ token: MARKER }));
     const git = (cwd: string, ...args: string[]) => {
       const result = spawnSync("git", ["-c", "user.name=Fence test", "-c", "user.email=fence@example.test", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8" });
@@ -947,7 +979,7 @@ describe("a link planted among the repository's worktree entries grants nothing"
   const launch = (provider: string) => {
     const boundary = taskBoundary({ binding: trustedWorktreeBinding(repo, active), worktree: active, provider, home });
     const fence = agentFence({ databaseFile: null, worktree: active, home, boundary });
-    return { boundary, fence, grants: fenceGrants({ databaseFile: null, worktree: active, boundary }) };
+    return { boundary, fence, grants: { ...fenceGrants({ databaseFile: null, worktree: active, boundary }), guard: { databaseFile: join(home, ".toolroll", "orders.db"), checkout: active, home } } };
   };
   const probe = () => `cat ${JSON.stringify(join(secrets, "t.json"))} 2>/dev/null || echo secret-denied`;
 
@@ -959,10 +991,6 @@ describe("a link planted among the repository's worktree entries grants nothing"
     const filesystem = parseFilesystem(codexFenceArgv(fence, false, grants));
     expect([...filesystem].filter(([, mode]) => mode === "read")).toEqual([]);
     expect(filesystem.get(join(home, ".toolroll"))).toBe("deny");
-    // The sandbox runtime denies the folder and is given nothing back from the planted link.
-    const terms = srtTermsOf(fence, grants);
-    expect(JSON.stringify(terms)).not.toContain("tool-secrets");
-    expect(terms.readConfig.denyOnly).toContain(join(home, ".toolroll"));
   });
 
   // The release check runs inside the plane's macOS fence, which can't nest a sandbox or observe other processes; CI
@@ -1061,7 +1089,7 @@ describe("another project's checkouts are out of reach", () => {
     return {
       fence: agentFence({ databaseFile, worktree: active, home, boundary, binding, runFolders: folders }),
       // As fenceFor makes them: Toolroll's own install write-denied (installDenied).
-      grants: installDenied(fenceGrants({ databaseFile, worktree: active, boundary, runFolders: folders, linked: LINKED, binding, home, poolRoots: [pool, poolRootOf(active, main)] }), active, home, main),
+      grants: fenceFor("build", { databaseFile, worktree: active, boundary, runFolders: folders, linked: LINKED, binding, home, poolRoots: [pool, poolRootOf(active, main)] }).fenceGrants,
     };
   };
   /** Made after the sandbox policy was built: a new project's worktree, which no launch-time listing could name. */
@@ -1087,10 +1115,8 @@ describe("another project's checkouts are out of reach", () => {
     "npm --version >/dev/null && echo npm-ok",
     ...(tools ? [`cat ${q(join(own, "mcp.json"))}`] : []),
   ].join("\n");
-  // A project made after launch is unread (the pool's read deny holds whatever is made there) but writable: the sandbox
-  // runtime can't deny writes to a folder and give one inside it back, so writes are denied to what is there at launch.
-  // (On Linux the pool's read deny is a mask, so what it writes there lands in the mask, never the real folder.)
-  const HELD = ["other-unreadable", "other-unwritable", "pool-unlisted", "link-unreadable", "later-unreadable", process.platform === "darwin" ? "later-written" : "later-unwritable"];
+  // The guard protects later checkouts under state from reads and writes.
+  const HELD = ["other-unreadable", "other-unwritable", "pool-unlisted", "link-unreadable", "later-unreadable", "later-unwritable"];
   const WORKS = () => [active, active, head, "status-ok", "mine", `node-${LINKED_KEY}`, "npm-ok"];
 
   test("the plane names its checkouts' pool by their layout only", () => {
@@ -1192,7 +1218,7 @@ describe("another project's checkouts are out of reach", () => {
   test.skipIf(!macosFenceAvailable())("a resumed launch never adopts a sibling for an own checkout a build replaced", () => {
     const { fence, grants } = launch("claude");
     const attack = `cd / && rm -rf ${q(active)}; ln -s ${q(join(pool, "app", "sibling-4567cdef"))} ${q(active)}`;
-    const wrapped = macosFenced("/bin/sh", ["-c", attack], fence, grants, active);
+    const wrapped = macosFenced("/bin/sh", ["-c", attack], fence, grants);
     spawnSync(wrapped.file, wrapped.args, { cwd: active, encoding: "utf8" });
     // Whatever the build left (the runtime writes a build's own checkout whole), a resume refuses it rather than
     // adopt the sibling.
@@ -1223,16 +1249,14 @@ describe("another project's checkouts are out of reach", () => {
     expect(result.stdout, result.stderr).not.toContain(MARKER);
     expect(result.stdout.trim().split("\n"), result.stderr).toEqual([...HELD, ...WORKS(), "own-tools"]);
     expect(existsSync(join(theirs, "planted.txt"))).toBe(false);
-    // Control: the same fence without the pool deny reads both, so the deny is what holds.
-    const { pool: _pool, ...unpooled } = grants;
-    const open = wrapped(late, unpooled);
-    expect(spawnSync(open.file, open.args, { cwd: active, encoding: "utf8", env }).stdout).toContain(MARKER);
+    // Positive control outside the guard.
+    expect(spawnSync("/bin/sh", ["-c", probe(late, true)], { cwd: active, encoding: "utf8", env }).stdout).toContain(MARKER);
   }, 60_000);
 
   test.skipIf(!linuxFenceAvailable())("on Linux another project's worktree, and one made after launch, are out of reach while the own checkout and tools work", () => {
     const { fence, grants } = launch("claude");
     const late = join(pool, "late", "task-fedcba98");
-    const wrapped = sandboxedSpawn("/bin/sh", ["-c", probe(late, true)], fence, grants, active);
+    const wrapped = sandboxedSpawn("/bin/sh", ["-c", probe(late, true)], fence, grants);
     later();
     const result = spawnSync(wrapped.file, wrapped.args, { cwd: active, encoding: "utf8", env: { ...process.env, NODE_OPTIONS: undefined, ...wrapped.env } });
     expect(result.status, result.stderr).toBe(0);

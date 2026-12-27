@@ -12,6 +12,7 @@ import { createDecisionServer } from "./serve.js";
 
 let dir: string, repo: string, store: Store, server: Server, base: string;
 const tokens: Record<string, string> = {};
+const windows = process.platform === "win32";
 const NOW = new Date();
 
 beforeEach(async () => {
@@ -31,7 +32,7 @@ beforeEach(async () => {
   if (!made.ok) throw new Error(made.reason);
   await serveAs("darwin");
 });
-/** The console as it runs on `platform` (a Mac unless a test says Linux, where sign-ins aren't available yet). */
+/** The console as it runs on `platform`. */
 async function serveAs(platform: NodeJS.Platform, fenceAvailable: () => boolean = () => true): Promise<void> {
   if (server !== undefined && server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
   server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repo, platform, fenceAvailable });
@@ -55,6 +56,15 @@ const save = async (cookie: string, fields: Record<string, string>) => {
 test("the section says the level and shows each wider level's warning before anyone chooses it", async () => {
   const html = await page(await signIn("alex"));
   expect(html, html.slice(-3000)).toContain(`id="check-access"`);
+  if (!windows) {
+    expect(html).toContain('id="check-access-h">Extra sign-ins for project checks<span class="k-ssec-state"> · Off</span>');
+    expect(html).toContain("Checks can use this computer and the network, so they can read sign-in files in your home folder even when this is off. Turning it on also hands them your model and GitHub sign-ins directly.");
+    expect(html).toContain('name="level" value="sign-ins"');
+    expect(html).toContain("I understand checks could send my sign-ins to any website.");
+    expect(html).not.toContain('value="unsandboxed"');
+    expect(html).not.toContain("Flow script steps always run sandboxed.");
+    return;
+  }
   expect(html).toContain('id="check-access-h">Check access<span class="k-ssec-state"> · Sandboxed</span>');
   expect(html).toMatch(/<input type="radio" name="level" value="sign-ins"[^>]*\/><span><b>Sandboxed, with model and GitHub sign-ins<\/b>/);
   expect(html).toContain('data-check-access-warning="sign-ins"');
@@ -64,10 +74,20 @@ test("the section says the level and shows each wider level's warning before any
 
 test("an instance operator widens it with a password typed now; a wrong one changes nothing", async () => {
   const alex = await signIn("alex");
-  expect((await save(alex, { level: "unsandboxed", password: "wrong" })).said).toMatch(/Enter your Toolroll password/);
+  if (!windows) {
+    for (const password of ["wrong", tokens["alex"]!]) {
+      expect(await save(alex, { level: "unsandboxed", password })).toEqual({
+        status: 303, said: `/settings/project?repo=${repo}&problem=Toolroll no longer uses this setting.#check-access`,
+      });
+      expect(store.projectCheckAccess(repo)).toBe("sandboxed");
+      expect(store.projectCheckAccessChange(repo)).toBeNull();
+    }
+  }
+  const level = windows ? "unsandboxed" : "sign-ins";
+  expect((await save(alex, { level, "confirm-open": "yes", password: "wrong" })).said).toMatch(/Enter your Toolroll password/);
   expect(store.projectCheckAccess(repo)).toBe("sandboxed");
-  expect((await save(alex, { level: "unsandboxed", password: tokens["alex"]! })).said).toMatch(/Saved/);
-  expect(store.projectCheckAccess(repo)).toBe("unsandboxed");
+  expect((await save(alex, { level, "confirm-open": "yes", password: tokens["alex"]! })).said).toMatch(/Saved/);
+  expect(store.projectCheckAccess(repo)).toBe(level);
 });
 
 test("an approver limited to this project can't change it here (the settings area needs instance access): nothing changes", async () => {
@@ -95,38 +115,56 @@ test("widening takes a password typed now on both roads: an identity-provider re
   expect(store.setProjectCheckAccess(repo, "unsandboxed", "sam", NOW, { may: "widen" })).toBeNull();
 });
 
-test("on a machine that can't sandbox checks at all, the section says so before anyone chooses", async () => {
+test("only Windows shows the warning about running without a sandbox", async () => {
   const { ProjectSettingsPageView } = await import("./browser/views/settings-pages-view.js");
   expect(typeof ProjectSettingsPageView).toBe("function");
   // The words the section shows when no OS sandbox exists (rendered in the page; the flag comes from serve.ts).
-  const ui = (await import("node:fs")).readFileSync("src/browser/views/settings-pages-view.tsx", "utf8");
+  const ui = (await import("node:fs")).readFileSync("src/browser/views/windows-project-access.tsx", "utf8");
   expect(ui).toContain("This machine can't sandbox checks, so they run without a sandbox whatever is chosen here.");
   expect((await import("node:fs")).readFileSync("src/serve.ts", "utf8")).toMatch(/unconfinedHere: !\(options\.fenceAvailable\?\.\(\) \?\? fenceHere\) && store\.unfencedAgentsAllowed\(\)/);
   // Asked once as the console starts, never by a page (docs/plans/get-side-effects.md).
   expect((await import("node:fs")).readFileSync("src/serve.ts", "utf8")).toMatch(/const fenceHere = options\.fenceAvailable === undefined \? macosFenceAvailable\(\) \|\| linuxFenceAvailable\(\) : false;/);
 });
 
-test("on every platform an instance operator saves sign-ins with a password typed now, and the page says it and the hosts still missing", async () => {
+test("an operator confirms open access before sharing sign-ins and the page shows the saved state", async () => {
   for (const platform of ["darwin", "linux"] as const) {
     await serveAs(platform);
     const alex = await signIn("alex");
-    expect((await save(alex, { level: "sign-ins", password: tokens["alex"]! })).said).toMatch(/Saved/);
+    if (windows) store.setProjectNetwork(repo, { mode: "allowlist", hosts: [], loopback: "proxy-only" }, "alex", NOW);
+    const fields = { level: "sign-ins", password: tokens["alex"]! };
+    if (!windows) {
+      expect((await save(alex, fields)).said).toContain("This project's network is open: confirm that its checks could send your sign-ins to any host. Nothing changed.");
+      expect(store.projectCheckAccess(repo)).toBe("sandboxed");
+    }
+    expect((await save(alex, { ...fields, "confirm-open": "yes" })).said).toMatch(/Saved/);
     expect(store.projectCheckAccess(repo)).toBe("sign-ins");
     const html = await page(alex);
-    expect(html).toContain('id="check-access-h">Check access<span class="k-ssec-state"> · Sandboxed, with model and GitHub sign-ins</span>');
-    expect(html).toContain("data-sign-in-hosts");
+    if (windows) {
+      expect(html).toContain('id="check-access-h">Check access<span class="k-ssec-state"> · Sandboxed, with model and GitHub sign-ins</span>');
+      expect(html).toContain("data-sign-in-hosts");
+    } else {
+      expect(html).toContain('id="check-access-h">Extra sign-ins for project checks<span class="k-ssec-state"> · On</span>');
+      expect(html).not.toContain("data-sign-in-hosts");
+      expect(html).not.toContain('name="confirm-open"');
+    }
     store.setProjectCheckAccess(repo, "sandboxed", "alex", NOW, { may: "narrow" });
   }
 });
 
-test("with no OS sandbox here and unconfined running allowed, the page says Not sandboxed first: never that it runs sandboxed", async () => {
+test("when protection is unavailable the old unconfined option only changes the Windows page", async () => {
   store.setProjectCheckAccess(repo, "sign-ins", "alex", NOW, { may: "widen" });
   store.setUnfencedAgentsAllowed(true, "alex", NOW);
   await serveAs("linux", () => false);
   const html = await page(await signIn("alex"));
-  expect(html).toContain('id="check-access-h">Check access<span class="k-ssec-state"> · Not sandboxed</span>');
-  expect(html).toContain('<p class="k-note" data-saved-level="">Saved as Sandboxed, with model and GitHub sign-ins.</p>');
-  expect(html).toContain("data-unconfined-here");
+  if (windows) {
+    expect(html).toContain('id="check-access-h">Check access<span class="k-ssec-state"> · Not sandboxed</span>');
+    expect(html).toContain('<p class="k-note" data-saved-level="">Saved as Sandboxed, with model and GitHub sign-ins.</p>');
+    expect(html).toContain("data-unconfined-here");
+  } else {
+    expect(html).toContain('id="check-access-h">Extra sign-ins for project checks<span class="k-ssec-state"> · On</span>');
+    expect(html).not.toContain("data-unconfined-here");
+    expect(html).not.toContain("data-saved-level");
+  }
   expect(html).not.toContain("data-sign-ins-unavailable");
   expect(html).not.toMatch(/checks run sandboxed/);
 });

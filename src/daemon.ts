@@ -43,6 +43,7 @@ import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import type { ExecResult, RunOptions } from "./exec.js";
+import { personPath } from "./program-folders.js";
 import { isAlive } from "./runner.js";
 import type { Store } from "./store.js";
 import { envTwins, withoutLeadTokenEnv } from "./names.js";
@@ -225,7 +226,7 @@ export function planDaemon(args: {
 }): DaemonPlan | { error: string } {
   const { platform, bin, binArgs, runner, repo, configDir, watchFlags } = args;
   const home = args.home ?? homedir();
-  const pathEnv = args.pathEnv ?? process.env["PATH"] ?? "";
+  const pathEnv = args.pathEnv ?? personPath();
   if (platform !== "darwin" && platform !== "linux" && platform !== "win32") {
     return {
       error: `no supervisor template for ${platform} — run \`toolroll watch\` under your own service manager`,
@@ -375,7 +376,7 @@ export function planDesktopService(args: {
       label: args.label,
       command: [args.node, args.helper, "serve", "--state", args.stateDir],
       workingDirectory: args.stateDir,
-      pathEnv: args.pathEnv ?? process.env["PATH"] ?? "",
+      pathEnv: args.pathEnv ?? personPath(),
       logPath,
       associatedBundleId: args.associatedBundleId ?? "com.standing-orders.desktop",
       ...(args.environment === undefined ? {} : { environment: args.environment }),

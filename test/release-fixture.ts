@@ -17,7 +17,8 @@ import { acquire } from "../src/claim.js";
 import { disposeBuildOutcome } from "../src/dispose.js";
 import { register } from "../src/runner.js";
 import { addApprover, approve, propose, type ApproveResult } from "../src/scope.js";
-import { releaseCheckPurposeFor, releaseTermsFor, carriedTaskId } from "../src/release-carry.js";
+import type { ReleaseTerms } from "../src/contracts/release-terms.js";
+import { releaseCheckPurposeFor, releaseTermsFor, carriedTaskId, setUnsandboxedCarry } from "../src/release-carry.js";
 
 const fixturePasskeys = new WeakMap<Store, { deviceId: string; credentialId: string; userHandle: string; privateKey: ReturnType<typeof generateKeyPairSync>["privateKey"]; signCount: number }>();
 
@@ -113,6 +114,21 @@ scan("src/browser");
 writeFileSync("dist/app.css", [...classes].sort().map(c => "." + c + " {}").join("\\n") + "\\n");
 `;
 
+/** Let this project's release approvals carry. Under the guard on a Mac or Linux, that takes the setting. */
+export function letApprovalsCarry(store: Store, repo: string): void {
+  if (process.platform !== "win32" && store.projectCheckAccess(repo) === "sandboxed") setUnsandboxedCarry(store, repo, true, "alex", RELEASE_NOW);
+}
+
+/** Terms as an approval sealed them while the setting was off: on a Mac or Linux, one made before the guard. */
+const sealedOff = (terms: ReleaseTerms, off: boolean): ReleaseTerms => off ? { ...terms, policy: { ...terms.policy, unsandboxedCarry: false } } : terms;
+
+/** Terms as Toolroll sealed them before the guard: they say nothing of what a check reaches. */
+const beforeGuard = (terms: ReleaseTerms, before: boolean): ReleaseTerms => {
+  if (!before) return terms;
+  const { reach: _none, ...policy } = terms.policy;
+  return { ...terms, policy };
+};
+
 export type ReleaseFixture = {
   dir: string; repo: string; store: Store; password: string; databaseFile: string;
   git(...args: string[]): string;
@@ -130,7 +146,7 @@ export const FIXTURE_REMOTE = "https://example.invalid/r.git";
 /** alex's password in every release fixture: fixed, so a run never depends on what a random draw looks like. */
 export const FIXTURE_PASSWORD = "fixture-password-alex-8Kq2";
 
-export function releaseFixture(options: { files?: Record<string, string>; protectedPaths?: string[]; build?: string; beforeApproval?: (store: Store, repo: string) => void;
+export function releaseFixture(options: { files?: Record<string, string>; protectedPaths?: string[]; build?: string; beforeApproval?: (store: Store, repo: string) => void; sealedOff?: boolean; beforeGuard?: boolean;
   /** Leave the release task filed and unapproved (an automatic approval's starting point). */
   approve?: boolean;
   /** A commit on top of the base, released as the candidate. */
@@ -193,10 +209,11 @@ export function releaseFixture(options: { files?: Record<string, string>; protec
   store.createTask({ id: taskId, title: `Release ${VERSION}` }, RELEASE_NOW);
   store.placeTask(store.refFor("built-in", taskId).id, repo, {}, RELEASE_NOW);
   if (options.termsless === true && store.setProjectCheckAccess(repo, "unsandboxed", "alex", RELEASE_NOW, { may: "widen" }) === null) throw new Error("check access");
+  letApprovalsCarry(store, repo);
   const terms = releaseTermsFor(store, { repo, version: VERSION, branch: "release-0.9.71", pr: 240, candidate: approved, now: RELEASE_NOW });
   const purpose = options.termsless === true ? releaseCheckPurposeFor(store, { repo, version: VERSION, branch: "release-0.9.71", pr: 240, candidate: approved }) : null;
   if (options.termsless === true ? terms.ok || purpose === null || !purpose.ok : !terms.ok) throw new Error(terms.ok ? "terms were made for a termsless release" : terms.why);
-  const sealed = purpose !== null && purpose.ok ? { releaseCheck: purpose.purpose } : { releaseTerms: (terms as Extract<typeof terms, { ok: true }>).terms };
+  const sealed = purpose !== null && purpose.ok ? { releaseCheck: purpose.purpose } : { releaseTerms: beforeGuard(sealedOff((terms as Extract<typeof terms, { ok: true }>).terms, options.sealedOff === true), options.beforeGuard === true) };
   const scope = propose(store, { taskId, goal: `Verify ${VERSION}`, candidate: approved, acceptance: [{ id: "c1", statement: "The release check passes", how: null, evidence: ["check"] }], ...sealed, now: RELEASE_NOW });
   if (options.approve !== false) {
     const yes = approveReleaseWithPasskey(store, taskId, "alex", RELEASE_NOW, scope.digest);

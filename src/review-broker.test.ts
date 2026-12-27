@@ -13,7 +13,6 @@ import { afterEach, describe, expect, test } from "vitest";
 import {
   fenceFor,
   runFolders,
-  srtTermsOf,
   taskBoundary,
   trustedWorktreeBinding,
   writeAllowlist,
@@ -142,7 +141,9 @@ describe("Slice 3: fenceFor('review') read-only contract", () => {
     const reviewPool = join(state, "review-worktrees");
     const home = join(root, "home");
     const own = join(root, "so-tools-rev");
+    const databaseFile = join(state, "orders.db");
     mkdirSync(reviewPool, { recursive: true });
+    openStore(databaseFile).close();
     mkdirSync(home, { recursive: true });
     mkdirSync(own, { recursive: true });
     const repo = makeGitRepo({ "src/app.ts": "export const x = 1;\n" });
@@ -161,12 +162,12 @@ describe("Slice 3: fenceFor('review') read-only contract", () => {
       readOnlyWorkspace: true,
     });
     const launch = fenceFor("review", {
-      databaseFile: join(state, "orders.db"),
+      databaseFile,
       worktree: checkout,
       home,
       boundary,
       binding,
-      runFolders: runFolders(own),
+      runFolders: runFolders(own, root),
       poolRoots: [reviewPool],
       writes: { writes: allowed.writes, readOnly: allowed.readOnly },
       policy: 1,
@@ -178,19 +179,28 @@ describe("Slice 3: fenceFor('review') read-only contract", () => {
     expect(launch.fenceGrants.browser).toBeUndefined();
     expect(launch.fenceGrants.keychain).toBeUndefined();
     expect(launch.fenceGrants.pool?.readable).toBeUndefined();
-    expect(launch.fenceGrants.noSharedTemp).toBe(true);
-    expect(launch.fenceGrants.readOnly).toEqual(
-      expect.arrayContaining([realpathSync(checkout), realpathSync(binding.gitdir), realpathSync(join(binding.main, ".git"))]),
-    );
-    expect(launch.fenceGrants.writes?.subpaths).toContain(realpathSync(own));
-    expect(launch.fenceGrants.writes?.subpaths).not.toContain(realpathSync(checkout));
-    expect(launch.fenceGrants.writes?.subpaths).not.toContain(realpathSync(binding.gitdir));
+    if (process.platform === "win32") {
+      expect(launch.fenceGrants.noSharedTemp).toBe(true);
+      expect(launch.fenceGrants.readOnly).toEqual(
+        expect.arrayContaining([realpathSync(checkout), realpathSync(binding.gitdir), realpathSync(join(binding.main, ".git"))]),
+      );
+      expect(launch.fenceGrants.writes?.subpaths).toContain(realpathSync(own));
+      expect(launch.fenceGrants.writes?.subpaths).not.toContain(realpathSync(checkout));
+      expect(launch.fenceGrants.writes?.subpaths).not.toContain(realpathSync(binding.gitdir));
+    } else {
+      expect(launch.fenceGrants.noSharedTemp).toBeUndefined();
+      expect(launch.fenceGrants.writes).toBeUndefined();
+      expect(launch.fenceGrants.readOnly).toEqual(expect.arrayContaining([checkout, binding.main]));
+      // The guard treats every input as immutable, including the worktree's Git metadata.
+      const git = realpathSync(join(binding.main, ".git"));
+      expect(realpathSync(binding.gitdir).startsWith(git + "/worktrees/")).toBe(true);
+      expect(launch.fenceGrants.guard).toMatchObject({
+        databaseFile, checkout, primary: binding.main, git: null, inputs: [git], runFolders: runFolders(own, root),
+      });
+      expect(launch.fenceGrants.pool?.deny).toContain(reviewPool);
+    }
 
-    const terms = srtTermsOf(launch.fence, launch.fenceGrants);
-    expect(terms.writeConfig.denyWithinAllow).toContain(realpathSync(checkout));
-    expect(terms.writeConfig.allowOnly).not.toContain("/");
-    expect(terms.writeConfig.allowOnly).not.toContain(realpathSync(checkout));
-    expect(terms.readConfig.allowWithinDeny).toContain(realpathSync(checkout));
+    expect(launch.fenceGrants.guard?.readOnly).toBe(realpathSync(checkout));
   });
 });
 

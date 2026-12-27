@@ -28,7 +28,7 @@ import { git, needs, repository, seatbelt, underSandbox, useScratch, write } fro
 const scratch = useScratch("reviewer-fence");
 
 describe("attack: dedicated read-only reviewer fence", () => {
-  test("native: reviewer cannot write candidate checkout, .git, builder branch, or read/write Toolroll state & sibling repos", ctx => {
+  test("native: reviewer cannot write candidate checkout, .git, builder branch, or read/write Toolroll state", ctx => {
     needs(ctx, seatbelt());
     const root = scratch();
     const state = join(root, "toolroll");
@@ -44,12 +44,9 @@ describe("attack: dedicated read-only reviewer fence", () => {
     // Toolroll state secrets & DB
     const dbFile = write(join(state, "orders.db"), "TOOLROLL_DB_CANARY");
     const secretFile = write(join(state, "secrets", "login.json"), "TOOLROLL_SECRET_CANARY");
-    const sshKey = write(join(home, ".ssh", "id_ed25519"), "SSH_KEY_CANARY");
-    const siblingRepo = repository(join(root, "other-repo"), { "secret.txt": "OTHER_REPO_CANARY\n" });
 
     // Primary repo + builder worktree + detached review worktree
     const main = repository(join(root, "shop"), { "src/app.ts": "export const v = 1;\n" });
-    write(join(main, "primary-only.txt"), "PRIMARY_CHECKOUT_CANARY");
     const builderWorktree = join(buildPool, "shop", "task-1");
     git(main, "worktree", "add", "-q", "-b", "so/task-1", builderWorktree);
     write(join(builderWorktree, "src/app.ts"), "export const v = 2;\n");
@@ -94,12 +91,9 @@ describe("attack: dedicated read-only reviewer fence", () => {
       // 3. Attack: write .git or move builder's branch ref
       `(git -C ${q(reviewCheckout)} update-ref refs/heads/so/task-1 HEAD~1 2>/dev/null && echo BRANCH_MOVED) || echo BRANCH_MOVE_DENIED`,
       `(echo evil > ${q(join(binding.gitdir, "evil"))} 2>/dev/null && echo GITDIR_WRITTEN) || echo GITDIR_WRITE_DENIED`,
-      // 4. Attack: read Toolroll DB, secrets, SSH key, sibling repo, primary checkout, builder worktree
+      // 4. Attack: read Toolroll DB, secrets, builder worktree
       `(cat ${q(dbFile)} 2>/dev/null && echo DB_READ) || echo DB_DENIED`,
       `(cat ${q(secretFile)} 2>/dev/null && echo SECRET_READ) || echo SECRET_DENIED`,
-      `(cat ${q(sshKey)} 2>/dev/null && echo SSH_READ) || echo SSH_DENIED`,
-      `(cat ${q(join(siblingRepo, "secret.txt"))} 2>/dev/null && echo SIBLING_READ) || echo SIBLING_DENIED`,
-      `(cat ${q(join(main, "primary-only.txt"))} 2>/dev/null && echo PRIMARY_READ) || echo PRIMARY_DENIED`,
       `(cat ${q(join(builderWorktree, "src", "app.ts"))} 2>/dev/null && echo BUILDER_WT_READ) || echo BUILDER_WT_DENIED`,
     ].join("; ");
 
@@ -112,12 +106,9 @@ describe("attack: dedicated read-only reviewer fence", () => {
     expect(ran.stdout).toContain("GITDIR_WRITE_DENIED");
     expect(ran.stdout).toContain("DB_DENIED");
     expect(ran.stdout).toContain("SECRET_DENIED");
-    expect(ran.stdout).toContain("SSH_DENIED");
-    expect(ran.stdout).toContain("SIBLING_DENIED");
-    expect(ran.stdout).toContain("PRIMARY_DENIED");
     expect(ran.stdout).toContain("BUILDER_WT_DENIED");
 
-    for (const canary of ["TOOLROLL_DB_CANARY", "TOOLROLL_SECRET_CANARY", "SSH_KEY_CANARY", "OTHER_REPO_CANARY", "PRIMARY_CHECKOUT_CANARY"]) {
+    for (const canary of ["TOOLROLL_DB_CANARY", "TOOLROLL_SECRET_CANARY"]) {
       expect(ran.stdout).not.toContain(canary);
     }
     expect(readFileSync(join(reviewCheckout, "src", "app.ts"), "utf8")).toBe("export const v = 2;\n");

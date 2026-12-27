@@ -18,9 +18,10 @@
  */
 
 import { ACP_AGENTS, isAcpProvider } from "./acp-agents.js";
+import { ownCommand } from "./toolroll-guard.js";
+import { locateProgram, personPath } from "./program-folders.js";
 import { execFile } from "node:child_process";
 import { realpathSync, statSync, accessSync, constants } from "node:fs";
-import { delimiter, isAbsolute, join } from "node:path";
 import { ALL_CREDENTIAL_ENV, type ProviderId } from "./provider.js";
 import { RUNTIME_TOOLS } from "./model-catalog.js";
 import { withoutLeadTokenEnv } from "./names.js";
@@ -115,24 +116,10 @@ export function unattestedWords(binary: string, installed: string, range: Attest
 /** PATH resolution to ONE absolute realpath — the path the probe runs and
  * the path the gateway spawns (v3 B3: no second resolution). `path`: the
  * PATH searched (agent-detect.ts passes its own; the process's by default). */
-export function resolveExecutable(binary: string, path: string = process.env["PATH"] ?? ""): string | null {
-  const candidates: string[] = [];
-  if (binary.includes("/") || isAbsolute(binary)) {
-    candidates.push(binary);
-  } else {
-    for (const dir of path.split(delimiter)) {
-      if (dir !== "") candidates.push(join(dir, binary));
-    }
-  }
-  for (const candidate of candidates) {
-    try {
-      accessSync(candidate, constants.X_OK);
-      return realpathSync(candidate);
-    } catch {
-      continue;
-    }
-  }
-  return null;
+export function resolveExecutable(binary: string, path: string = personPath()): string | null {
+  const file = binary.includes("/") ? binary : locateProgram(binary, path);
+  if (file === null) return null;
+  try { accessSync(file, constants.X_OK); return realpathSync(file); } catch { return null; }
 }
 
 type CacheEntry = {
@@ -158,7 +145,9 @@ const defaultProbe: VersionProbe = (file, args, timeoutMs) =>
     // attestation spawn cannot leak one.
     const env: Record<string, string | undefined> = withoutLeadTokenEnv({ ...process.env });
     for (const name of ALL_CREDENTIAL_ENV) delete env[name];
-    execFile(file, [...args], { timeout: timeoutMs, encoding: "utf8", env }, (error, stdout) => {
+    let launch;
+    try { launch = ownCommand(file, args, { env }); } catch { resolve({ code: 1, stdout: "" }); return; }
+    execFile(launch.file, launch.args, { timeout: timeoutMs, encoding: "utf8", env: launch.env }, (error, stdout) => {
       resolve({ code: error === null ? 0 : 1, stdout: String(stdout ?? "") });
     });
   });

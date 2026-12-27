@@ -81,7 +81,7 @@ describe.each([["Toolroll's own state folder", "toolroll"], ["a shared folder", 
     const secret = marker("late-login");
     const legacySecret = marker("late-legacy");
     const reads: Record<string, string> = { saved: loginFileOf(at.state), ...(process.platform === "darwin" ? { legacy: legacyLoginFileOf(at.state) } : {}) };
-    const wrapped = sandboxedSpawn("/bin/sh", ["-c", probe(reads)], fence, fenceGrants, at.worktree);
+    const wrapped = sandboxedSpawn("/bin/sh", ["-c", probe(reads)], fence, fenceGrants);
     const result = await launchThenPlant(wrapped.file, wrapped.args, { ...process.env, NODE_OPTIONS: undefined, ...wrapped.env }, at.worktree, () => {
       // The production writer, as `up` saves the first login.
       writeLoginFileDurably(writableLoginFile(at.state), "alex", secret);
@@ -101,7 +101,7 @@ describe.each([["Toolroll's own state folder", "toolroll"], ["a shared folder", 
     const secret = marker("legacy-login");
     writeFileSync(legacyLoginFileOf(at.state), `alex ${secret}\n`, { mode: 0o600 });
     const { fence, fenceGrants } = at.launch();
-    const wrapped = sandboxedSpawn("/bin/sh", ["-c", probe({ legacy: legacyLoginFileOf(at.state) })], fence, fenceGrants, at.worktree);
+    const wrapped = sandboxedSpawn("/bin/sh", ["-c", probe({ legacy: legacyLoginFileOf(at.state) })], fence, fenceGrants);
     const result = await launchThenPlant(wrapped.file, wrapped.args, { ...process.env, NODE_OPTIONS: undefined, ...wrapped.env }, at.worktree, () => undefined);
     expect(result.stdout + result.stderr).not.toContain(secret);
     expect(printed(result), result.stderr).toEqual(["legacy-denied", "mine"]);

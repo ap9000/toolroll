@@ -6,12 +6,36 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { fenceFor, runFolders } from "../src/agent-fence.js";
 import { openStore } from "../src/store.js";
 import { updateAdmissionPaused } from "../src/update-gate.js";
 import { startRuntimeUpdate, PROVENANCE_ISSUER, PROVENANCE_REPOSITORY, PROVENANCE_WORKFLOW, type RuntimePhase, type UpdateSystem } from "../src/toolroll-update.js";
 import { processGone, realProcessProbe, type ProcessProbe } from "../src/runner-process.js";
 import { REGISTRY } from "../src/releases.js";
 import { fakePid } from "./fake-pid.js";
+/** Host fixtures use the same database and checkout boundaries as a supervised build. */
+export function hostGuard(stateDir: string, worktree = join(stateDir, "checkout")) {
+  mkdirSync(worktree, { recursive: true });
+  if (process.platform === "win32") return { cwd: worktree };
+  const { fence, fenceGrants, confinement } = fenceFor("build", {
+    databaseFile: join(stateDir, "orders.db"), worktree, boundary: null, binding: null,
+    poolRoots: [], runFolders: runFolders(null),
+  });
+  return { cwd: worktree, fence, fenceGrants, confinement };
+}
+
+/** A run host whose agent can outlive it. On Linux a guarded agent always ends with its host, so there it is one an
+ * older Toolroll started without the guard, which an update still has to adopt. */
+export function outlivingHost(stateDir: string, worktree: string): { spec: ReturnType<typeof hostGuard>; command?: (specPath: string) => { file: string; args: string[] } } {
+  const spec = hostGuard(stateDir, worktree);
+  if (process.platform !== "linux") return { spec };
+  const entry = new URL("../dist/run-host.js", import.meta.url).href;
+  return { spec: { cwd: worktree }, command: specPath => ({ file: process.execPath, args: ["--input-type=module", "-e",
+    `for await (const _ of process.stdin);
+     const { runHostProcess } = await import(${JSON.stringify(entry)});
+     process.exit(await runHostProcess(${JSON.stringify(specPath)}, {}));`] }) };
+}
+
 export const TARBALL = new TextEncoder().encode("the toolroll 0.7.0 package bytes");
 export const sha512 = (bytes: Uint8Array) => createHash("sha512").update(bytes).digest();
 

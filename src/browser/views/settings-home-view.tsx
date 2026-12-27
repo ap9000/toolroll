@@ -870,7 +870,7 @@ function AlertsGroupView({ facts, flags }: { facts: SettingsFacts; flags: Record
 
 function ProjectsGroupView({ facts, flags }: { facts: SettingsFacts; flags: Record<string, boolean> }): React.ReactElement {
   return (
-    <KSettingsShell group="projects" title="Projects" lead="Each project has its own network, writes, checks, pull requests and tools." flags={flags}>
+    <KSettingsShell group="projects" title="Projects" lead="Manage checks, pull requests and tools for each project." flags={flags}>
       <SettingsAnswer said={facts.said} problem={facts.problem} />
       {facts.projectsFolder && facts.projectsFolder.folders.length > 0 ? (
         <KSettingsSection

@@ -3,11 +3,11 @@
  * by typing, in a session of its own, its parents gone, still running when the terminal is closed. The real program that
  * hides its folder is Toolroll's engine.
  */
-import { spawn } from "node:child_process";
+import { spawn as run } from "node:child_process";
 import { existsSync, readFileSync, readlinkSync } from "node:fs";
 import { join } from "node:path";
 import { resolveEngineBinary } from "../src/engine-launch.js";
-import { loadPtySpawn, readProcessTable, TerminalHost } from "../src/live-terminal.js";
+import { loadPtySpawn, readProcessTable, TerminalHost, type PtySpawn } from "../src/live-terminal.js";
 
 export const waitUntil = async (check: () => boolean): Promise<void> => {
   const end = Date.now() + 20_000;
@@ -26,7 +26,9 @@ export type OrphanFacts = { folder: string; adopter: number; cleanup: string | n
 
 export async function hiddenOrphan(dir: string, repo: string): Promise<OrphanFacts> {
   let hide = false;
-  const host = new TerminalHost({ spawn: loadPtySpawn()!, worktreeRoot: join(dir, "orphan"), closeGraceMs: 300, programs: { shell: { file: "/bin/sh", args: [] } },
+  // A real terminal without the guard, which ends such a daemon with the terminal by itself.
+  const spawn: PtySpawn = (...start) => loadPtySpawn()!(...start);
+  const host = new TerminalHost({ spawn, worktreeRoot: join(dir, "orphan"), closeGraceMs: 300, programs: { shell: { file: "/bin/sh", args: [] } },
     env: () => ({ PATH: process.env["PATH"] ?? "", HOME: dir }),
     // Unreadable while the daemon still has its parents: noted by then, it would be the terminal's known process, and ended with it.
     processes: () => hide ? null : readProcessTable() });
@@ -61,7 +63,7 @@ export async function hiddenOrphan(dir: string, repo: string): Promise<OrphanFac
 /** The same with this console under a process that adopts orphans and is older than the terminal, as `systemd --user` is. */
 export async function hiddenOrphanUnderSubreaper(dir: string, repo: string): Promise<{ subreaper: number; facts: OrphanFacts }> {
   const script = `import { hiddenOrphan } from ${JSON.stringify(import.meta.url)}; process.stdout.write("facts " + JSON.stringify(await hiddenOrphan(...process.argv.slice(-2))) + "\\n");`;
-  const child = spawn("python3", ["-c", "import ctypes, subprocess, sys\nassert ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0\nsys.exit(subprocess.call(sys.argv[1:], start_new_session=True))",
+  const child = run("python3", ["-c", "import ctypes, subprocess, sys\nassert ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0\nsys.exit(subprocess.call(sys.argv[1:], start_new_session=True))",
     process.execPath, "--import", import.meta.resolve("tsx"), "--input-type=module", "-e", script, dir, repo], { detached: true, stdio: ["ignore", "pipe", "inherit"] });
   let out = "";
   child.stdout.on("data", (data: Buffer) => { out += data.toString(); });

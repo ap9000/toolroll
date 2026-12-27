@@ -24,17 +24,20 @@ const calls = vi.hoisted(() => ({
   nativeStarts: 0,
   onAdmit: () => {},
   onTimeout: () => {},
+  /** The commands' groups as the console hears of them, and whether one started while another still ran. */
+  groups: [] as number[],
+  overlapped: false,
   local: new Int32Array(5),
   instrument(target: Record<string, unknown>, count: (index: number) => void, folder: () => string) {
     for (const [i, name] of ["accessSync", "lstatSync", "spawnSync", "statSync", "realpathSync"].entries()) {
       const original = target[name];
       if (typeof original !== "function") continue;
-      target[name] = (...args: unknown[]) => {
+      target[name] = Object.assign((...args: unknown[]) => {
         const bin = folder();
         const path = name === "spawnSync" && args[0] === "/bin/ls" ? (args[1] as string[]).at(-1) : args[0];
         if (bin && (path === bin || path === bin + "/claude" || path === bin + "/codex")) count(i);
         return Reflect.apply(original, target, args);
-      };
+      }, original);
     }
     return target;
   },
@@ -54,10 +57,10 @@ vi.mock("node:child_process", async original => {
       const access = fs.accessSync;
       let checks = 0;
       fs.accessSync = (...args) => {
-        if (args[0] === bin + "/claude" && fs.existsSync(bin + "/block") && ++checks === Number(fs.readFileSync(bin + "/block", "utf8"))) {
-          fs.writeFileSync(bin + "/waiting", "");
+        if (args[0] === bin + "/claude" && fs.existsSync(bin + "-block") && ++checks === Number(fs.readFileSync(bin + "-block", "utf8"))) {
+          fs.writeFileSync(bin + "-waiting", "");
           const flag = new Int32Array(new SharedArrayBuffer(4));
-          while (fs.existsSync(bin + "/block")) Atomics.wait(flag, 0, 0, 5);
+          while (fs.existsSync(bin + "-block")) Atomics.wait(flag, 0, 0, 5);
         }
         return access(...args);
       };
@@ -96,6 +99,10 @@ vi.mock("node:child_process", async original => {
     worker.on("message", message => {
       if (message && typeof message === "object" && "kind" in message) {
         if (message.kind === "started") calls.nativeStarts++;
+        if (message.kind === "group" && "pid" in message && Number(message.pid) > 1) {
+          calls.overlapped ||= calls.groups.some(group => { try { process.kill(-group, 0); return true; } catch { return false; } });
+          calls.groups.push(Number(message.pid));
+        }
         if (message.kind === "admit") calls.onAdmit();
         if (message.kind === "result" && "answer" in message && (message.answer as StatusAnswer | null)?.value.timedOut) calls.onTimeout();
       }
@@ -164,6 +171,7 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","unused":"private-status-output"
   stub("codex", "#!/bin/sh -e\nexit 0\n");
   vi.stubEnv("PATH", calls.bin + ":" + process.env.PATH);
   calls.leaked = false;
+  calls.groups = []; calls.overlapped = false;
   calls.nativeStarts = 0;
   calls.onAdmit = () => {};
   calls.onTimeout = () => {};
@@ -256,13 +264,13 @@ test("maintenance cannot lift a new pause using a cached answer from before the 
 });
 
 function block(resolution = 1) {
-  writeFileSync(join(calls.bin, "block"), String(resolution));
+  writeFileSync(calls.bin + "-block", String(resolution));
 }
 function release() {
-  rmSync(join(calls.bin, "block"), { force: true });
+  rmSync(calls.bin + "-block", { force: true });
 }
 async function blocked() {
-  await expect.poll(() => existsSync(join(calls.bin, "waiting")), { timeout: 5_000 }).toBe(true);
+  await expect.poll(() => existsSync(calls.bin + "-waiting"), { timeout: 5_000 }).toBe(true);
 }
 
 test("a saved session ended while the terminal resolves prevents launch", async () => {
@@ -281,7 +289,7 @@ test("a saved session ended while the terminal resolves prevents launch", async 
 
 test("a real agent PTY starts on the worker, carries input and output, and exits", async () => {
   stub("claude", '#!/bin/sh\nif [ "$2" = login ]; then read word; echo "answered-$word"; else exit 1; fi\n');
-  const host = new TerminalHost({ spawn: loadPtySpawn()!, worktreeRoot: join(dir, "live"), processes: () => new Map() });
+  const host = new TerminalHost({ spawn: loadPtySpawn()!, databaseFile: store.databaseFile()!, worktreeRoot: join(dir, "live"), processes: () => new Map() });
   server = createDecisionServer({ ...options(), terminalHost: host });
   const reply = await post("/term/agent/sign-in", { agent: "claude" });
   expect(reply.status, reply.body).toBe(200);
@@ -370,11 +378,6 @@ test("filing retries after the worker reaps both timed-out commands before the c
   const early = join(calls.bin, "early");
   writeFileSync(early, "");
   stub("claude", `#!/bin/sh
-if [ -f '${dir}/last' ]; then
-  read -r last < '${dir}/last'
-  if kill -0 "$last" 2>/dev/null; then exit 1; fi
-fi
-echo $$ > '${dir}/last'
 echo "$*" >> '${dir}/runs'
 if [ -f '${early}' ]; then exec /usr/bin/tail -f '${dir}/runs'; fi
 echo '{"loggedIn":true,"authMethod":"claude.ai"}'
@@ -388,6 +391,8 @@ echo '{"loggedIn":true,"authMethod":"claude.ai"}'
   try {
     await expect.poll(async () => (await agents()).length, { timeout: 10_000 }).toBeGreaterThan(0);
     expect(timeouts).toBe(2);
+    expect(calls.groups).toHaveLength(2);
+    expect(calls.overlapped).toBe(false);
     expect(store.phaseConfig("installation", "build")).toBeNull();
     rmSync(early);
     await post("/tasks/add", { repo, title: "Fix the typo in the README" });
@@ -402,16 +407,16 @@ test("a command that crashed is never run again because its diagnosis outlasted 
   // The command itself holds the folder checks that follow it, so the deadline passes after it has exited.
   stub("claude", `#!/bin/sh
 echo "$*" >> '${dir}/runs'
-printf 1 > '${calls.bin}/block'
+printf 1 > '${calls.bin}-block'
 exit 126
 `);
   const runs = () => readFileSync(join(dir, "runs"), "utf8").trim().split("\n");
   server = createDecisionServer({ ...options(), repos: [repo], leadByDefault: true });
   await blocked();
   // A second attempt would stop at the same held check, before it ran the command.
-  rmSync(join(calls.bin, "waiting"));
+  rmSync(calls.bin + "-waiting");
   await expect.poll(async () => (await agents()).length, { timeout: 10_000 }).toBeGreaterThan(0);
-  expect(existsSync(join(calls.bin, "waiting"))).toBe(false);
+  expect(existsSync(calls.bin + "-waiting")).toBe(false);
   release();
   await post("/tasks/add", { repo, title: "Fix the typo in the README" });
   expect(runs()).toHaveLength(1);
@@ -478,6 +483,9 @@ wait $!
     const pids = [Number(leader), Number(child)];
     expect(pids.every(pid => Number.isSafeInteger(pid) && pid > 1)).toBe(true);
     await expect.poll(() => pids.filter(alive), { timeout: 3_000 }).toEqual([]);
+    // Inside the guard on Linux those numbers are its own: the group as this computer knows it is gone too.
+    expect(calls.groups).toHaveLength(1);
+    await expect.poll(() => alive(-calls.groups[0]!), { timeout: 3_000 }).toBe(false);
     await expect.poll(() => existsSync(cwd!)).toBe(false);
     if (end === "timeout") expect(existsSync(join(dir, "term"))).toBe(true);
   });

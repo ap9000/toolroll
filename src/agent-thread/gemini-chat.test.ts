@@ -114,7 +114,10 @@ describe("one Gemini in Direct Chat", () => {
     try {
       w.checkGemini();
       w.store.setProjectNetwork(w.repo, { mode: "allowlist", hosts: [], loopback: "proxy-only" }, "test", T0);
-      expect(geminiChatAllowed(w.store, w.repo, "darwin")).toBe(false);
+      // A saved list still tests the old provider contract. Current native launches use open access.
+      const restricted = { projectNetwork: () => ({ mode: "allowlist" as const, hosts: [], loopback: "proxy-only" as const }) };
+      expect(geminiChatAllowed(restricted, w.repo, "darwin")).toBe(false);
+      expect(geminiChatAllowed(w.store, w.repo, "darwin")).toBe(process.platform !== "win32");
       expect(geminiChatAllowed(w.store, null, "darwin")).toBe(true);
       expect(geminiChatAllowed(w.store, w.repo, "linux")).toBe(true);
       expect(directChatTargetOf(w.store, "gemini", "", null, false)).toEqual({ ok: true, provider: "gemini", modelId: "gemini-4-neon-high" });
@@ -126,7 +129,7 @@ describe("one Gemini in Direct Chat", () => {
     } finally { w.host.close(); w.store.close(); }
   });
 
-  test("a new Gemini chat runs on agy -p until Gemini is checked here, then inside Toolroll's sandbox; the models follow", async () => {
+  test("a new Gemini chat runs on agy -p until Gemini is checked here, then uses the checked agent; the models follow", async () => {
     const w = world();
     try {
       // Not checked: agy's own list under Gemini, nothing under antigravity; the chat is `gemini` on agy's default.
@@ -176,8 +179,10 @@ describe("one Gemini in Direct Chat", () => {
         expect([directChatProviderLabel(id), directChatPickerProvider(id)]).toEqual(["Gemini", "gemini"]);
         expect(directChatPostureOf(id).detail).not.toMatch(/ACP/);
       }
-      expect(directChatPostureOf("antigravity").detail).toContain("inside Toolroll's sandbox");
-      expect(directChatPostureOf("gemini").detail).toContain("not Toolroll's");
+      expect(directChatPostureOf("antigravity").detail).toContain(process.platform === "win32" ? "copy of the project" : "can use this computer and the network");
+      expect(directChatPostureOf("gemini")).toMatchObject(process.platform === "win32"
+        ? { sandboxed: false, detail: expect.stringContaining("CLI’s own sandbox") }
+        : { sandboxed: true, detail: expect.stringContaining("can use this computer and the network") });
       // Every other agent sits under its own id.
       expect(directChatPickerProvider("claude")).toBe("claude");
     } finally { w.host.close(); w.store.close(); }

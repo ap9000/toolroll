@@ -51,6 +51,8 @@ async function sqliteHasFts5(): Promise<boolean> {
     process.emitWarning = original;
   }
 }
+// ws loads these two itself when they are anywhere Node looks, the home folder included, where a build could put them.
+process.env["WS_NO_BUFFER_UTIL"] = process.env["WS_NO_UTF_8_VALIDATE"] = "1";
 // --version and the top-level usage answer here, before the CLI and its command families load.
 const argv = process.argv.slice(2);
 // Bare `toolroll` at a person's terminal: say so at once, before the CLI, the console and the screen take their seconds
@@ -70,8 +72,6 @@ if (quick !== null) {
     process.stderr.write(`Toolroll needs a Node whose SQLite has full-text search (FTS5); this Node (${versions.node}, SQLite ${versions.sqlite ?? "unknown"}) doesn't.\n${HOW}`);
     process.exit(2);
   }
-  // A worker or console started by the system finds the programs the person's terminal does (shell-path.ts).
-  if (["watch", "serve", "up"].includes(argv[0] ?? "up")) void (await import("./shell-path.js")).addShellPath();
   const { runCliProcess } = await import("./cli.js");
   await runCliProcess(argv);
 }

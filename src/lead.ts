@@ -42,6 +42,7 @@ import { readLeadWork, type LeadWorkPart } from "./lead-work-read.js";
 import { groupedCalls, type LeadLiveTool, type LeadProgress } from "./lead-progress.js";
 import { createHash } from "node:crypto";
 import type { ChatConfig, DirectChatProviderId, LeadProposalKind, LeadSession, LeadThread, LeadTurnEvidence, Store, SubscriptionChatProviderId } from "./store.js";
+import { writerFree } from "./loop-yield.js";
 import { briefly, LEAD_FOLLOW_MESSAGE, LEAD_JOIN_SENT_PREFIX, leadAskAwaitsAnswer, leadQuickAnswersOn, leadTimeoutNotice, resolveChatDailyTurns, setLeadTurnRoute } from "./store.js";
 import type { LeadFailureDetail } from "./lead-latency-schema.js";
 import { leadReplyPlan, quickAdvertises, quickLeadModel, quickStepEscalates, routeWords } from "./lead-route.js";
@@ -1322,7 +1323,11 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   let pendingSubDataDelta: string | null = null;
   let pendingSubJoinedMessages: string[] = [];
   while (steps < maxSteps) {
-    const blocked = guard(await revalidated());
+    const standing = await revalidated();
+    // Another process writing to the database is waited out here, off this loop: a write that fails once the turn has
+    // started leaves it standing until its deadline.
+    await writerFree(store);
+    const blocked = guard(standing);
     if (blocked !== null) return blocked;
     now = clock();
     const remainingMs = TURN_WALL_CLOCK_MS - (now.getTime() - turnStartedAt);
@@ -1602,6 +1607,8 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
         pendingSubJoinedMessages = [];
       }
     }
+    // The answer is paid for: the same wait before it is saved.
+    await writerFree(store);
     now = clock();
     const finishStep = (outcome: Parameters<Store["finalizeChatTurn"]>[2]): boolean => store.finalizeChatTurn(step.id, stepStarted.generation, outcome, now);
     const malformed = (reportedCostUsd?: number | null) => store.transact(() => {

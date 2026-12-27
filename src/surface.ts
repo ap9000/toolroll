@@ -533,7 +533,7 @@ const GUIDE_ROWS: readonly GuideRow[] = [
   operator("runner bind", "replace which repositories a worker may build in"),
   operator("runner capacity", "set how many tasks a worker runs at once; running work carries on, the new number applies at the next claim"),
   operator("project checks", "show or set a project's batch checks (--batch on|off, off by default): results that finish within 10 minutes share one full check on a temporary batch commit; nothing is merged into a real branch"),
-  operator("project check-access", "show or set how far a project's checks reach: sandboxed (the default), with model and GitHub sign-ins, or not sandboxed; an instance operator widens it with a password typed now"),
+  operator("project check-access", process.platform !== "win32" ? "choose whether project checks can use model and GitHub sign-ins on this computer and the network" : "show or set how far a project's checks reach: sandboxed (the default), with model and GitHub sign-ins, or not sandboxed; an instance operator widens it with a password typed now"),
   operator("project concurrency", "set how many of a project's tasks build at once (default 2, never past the worker's capacity); running work carries on"),
   operator("project fallback", "show or set a project's fallback agents for when an agent runs out of its plan; turning on paid fallback takes your password"),
   operator("coordinator mint", "mint the MCP filing credential — repo-bound, rate-limited, token shown once"),

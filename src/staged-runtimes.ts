@@ -13,6 +13,7 @@ import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { isDeployed } from "./deploy-phase.js";
+import { personPath } from "./program-folders.js";
 import { withoutLeadTokenEnv } from "./names.js";
 import { quarantine, quarantineEntries, claimQuarantine, releaseQuarantine, restoreQuarantine, deleteQuarantineSync, type Quarantine } from "./sweep-quarantine.js";
 import { processCensus, type ProcessRow } from "./run-closeout.js";
@@ -100,7 +101,7 @@ function linkFolders(home: string): string[] {
  * `standing-orders`) command on PATH, in the usual link folders or under nvm (a link counts by its target), this
  * process, and `extra`.
  */
-export function runtimesInUse(extra: readonly string[] = [], home = homedir(), path = process.env["PATH"] ?? "", stateDir?: string): string[] {
+export function runtimesInUse(extra: readonly string[] = [], home = homedir(), path = personPath(), stateDir?: string): string[] {
   const found = [...extra];
   const agents = join(home, "Library", "LaunchAgents");
   try {

@@ -61,18 +61,17 @@ const probe = (worktree: string, outside: string) => [
 ].join("\n");
 
 describe.skipIf(!FENCED)("a build's setup and check commands", () => {
-  test("workspace: no state, nothing outside its workspace; checkout, temp and caches work", async () => {
+  test("state is protected, checkout, temp and caches work", async () => {
     const { runId, worktree } = await build();
-    const outside = join(dir, "outside.txt");
+    const outside = join(state, "outside.txt");
     const result = await fencedCommands(store, runId, "workspace", run)("/bin/sh", ["-c", probe(worktree, outside)], { cwd: worktree });
     expect(result.stdout.trim().split("\n"), result.stderr).toEqual(["state-refused", "outside-refused", "worktree-ok", "temp-ok", "cache-ok"]);
     expect(existsSync(outside)).toBe(false);
     expect(readFileSync(join(worktree, "made.txt"), "utf8")).toBe("y\n");
-    // Stamped at the launch, from the grants it took: writes as allowed, the fence's digest, never "everywhere".
+    // The recorded check discloses machine access and keeps its guard digest.
     const stamped = runCheckStamp(store, runId);
-    expect(stamped).toMatchObject({ state: "current", stamp: { level: "sandboxed", policyDigest: expect.stringMatching(/^[0-9a-f]{32}$/) } });
-    expect(stamped.state === "current" && stamped.stamp.writable).toEqual(expect.arrayContaining([realpathSync(worktree)]));
-    expect(stamped.state === "current" && stamped.stamp.writable).not.toContain("*");
+    expect(stamped).toMatchObject({ state: "current", stamp: { level: "unsandboxed", policyDigest: expect.stringMatching(/^[0-9a-f]{32}$/) } });
+    expect(stamped.state === "current" && stamped.stamp.writable).toEqual(["*"]);
   });
 
   test("anywhere: still no state; its writes go where they always did", async () => {
@@ -98,7 +97,7 @@ describe.skipIf(!FENCED)("a build's setup and check commands", () => {
     await build();
     const checkout = join(dir, "check-checkout");
     execFileSync("git", ["-C", repo, "worktree", "add", "-q", "--detach", checkout, "main"]);
-    const outside = join(dir, "outside.txt");
+    const outside = join(state, "outside.txt");
     const result = await fencedCheckoutCommands(store, repo, realpathSync(checkout), run)("/bin/sh", ["-c", probe(realpathSync(checkout), outside)], { cwd: checkout });
     expect(result.stdout.trim().split("\n"), result.stderr).toEqual(["state-refused", "outside-refused", "worktree-ok", "temp-ok", "cache-ok"]);
   });
@@ -126,21 +125,22 @@ describe.skipIf(!FENCED)("a project's checks in a checkout that links the shared
       // A bundler finds node_modules by listing the copy's folder (esbuild did, in the 0.9.68 release check).
       `ls ${JSON.stringify(join(state, "deps", KEY))}`,
       `cat ${JSON.stringify(join(state, "deps", KEY, "ready.json"))} >/dev/null 2>&1 || echo note-refused`,
+      `touch ${JSON.stringify(join(state, "deps", KEY, "changed"))} 2>/dev/null || echo copy-read-only`,
       `ls ${JSON.stringify(join(state, "deps", OTHER))} >/dev/null 2>&1 || echo other-list-refused`,
     ].join("\n")], { cwd: worktree });
     // The copy's own folder is read whole (the sandbox runtime can't grant a listing alone): its ready note too.
-    expect(result.stdout.trim().split("\n"), result.stderr).toEqual([KEY, "other-refused", "node_modules", "ready.json", "other-list-refused"]);
+    expect(result.stdout.trim().split("\n"), result.stderr).toEqual([KEY, "other-refused", "node_modules", "ready.json", "copy-read-only", "other-list-refused"]);
   });
 });
 
 describe("commands where nothing can confine them", () => {
-  test("don't run unless an instance operator allowed unconfined agents", async () => {
+  test("stay stopped even if an operator once allowed unconfined agents", async () => {
     const { runId, worktree } = await build();
     const nowhere = () => false;
     const refused = await fencedCommands(store, runId, "workspace", run, nowhere)("/bin/sh", ["-c", "echo ran"], { cwd: worktree });
     expect(refused).toMatchObject({ code: 1, stdout: "" });
-    expect(refused.stderr).toMatch(/can't confine the build's commands/);
+    expect(refused.stderr).toBe("Protection for Toolroll’s files is unavailable, so nothing started.\n");
     store.setUnfencedAgentsAllowed(true, "alex", T0);
-    expect((await fencedCommands(store, runId, "workspace", run, nowhere)("/bin/sh", ["-c", "echo ran"], { cwd: worktree })).stdout.trim()).toBe("ran");
+    expect(await fencedCommands(store, runId, "workspace", run, nowhere)("/bin/sh", ["-c", "echo ran"], { cwd: worktree })).toMatchObject({ code: 1, stdout: "", stderr: refused.stderr });
   });
 });

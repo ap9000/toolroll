@@ -117,7 +117,7 @@ export function claudeSizer(runner: CommandRunner = run, model = SIZING_CLAUDE_M
       ].join("\n");
       const result = await runner("claude", [
         "-p", "--output-format", "json", "--json-schema", JSON.stringify(SIZING_MODEL_SCHEMA), ...CLAUDE_NO_TOOLS_ARGS, "--model", model, "--effort", "low",
-      ], { cwd: dir, stdin: prompt, timeoutMs: budgetMs, maxBuffer: 256 * 1024, env: { ...CLAUDE_ONE_SHOT_CACHE_ENV }, omitEnv: ALL_CREDENTIAL_ENV, processGroup: true, owner, beforeSpawn: () => !signal.aborted });
+      ], { cwd: dir, stdin: prompt, timeoutMs: budgetMs, maxBuffer: 256 * 1024, env: { ...CLAUDE_ONE_SHOT_CACHE_ENV }, omitEnv: ALL_CREDENTIAL_ENV, processGroup: true, own: {}, owner, beforeSpawn: () => !signal.aborted });
       if (signal.aborted || result.notFound || result.timedOut || result.code !== 0) return null;
       const body = claudeJsonBody(result.stdout, 256 * 1024);
       if (body === null || body["is_error"] === true || body["subtype"] !== "success") return null;

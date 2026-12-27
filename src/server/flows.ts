@@ -1,3 +1,4 @@
+import { renewFlowAccess } from "../flow-access.js";
 import { handlersOf } from './handler-registry.js';
 /** flows handlers, moved without changing their route bodies. */
 import { createHash } from "node:crypto";
@@ -792,7 +793,8 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
       return saved.ok ? settle("Linear key saved on this computer.") : answer(400, { ok: false, said: saved.message });
     }
     if (action === "archive") { store.archiveFlow(flow.id, who.name, now); return redirect(response, "/flows"); }
-    if (action === "unattended") {
+    const renewAccess = action === "unattended" && body.get("confirm") === "computer-access";
+    if (action === "unattended" && !renewAccess) {
       // The owner's password signs exactly the terms the panel showed; a flow saved meanwhile is refused (sawRevision).
       if (!authenticateApprover(who, body.get("password") ?? "").ok) return answer(403, { ok: false, said: "That password isn't right. Nothing was signed." });
       const asked = parseUnattendedAsk({ days: body.get("days"), budget: body.get("budget"), runs: body.get("runs"), include: body.get("include") });
@@ -803,12 +805,18 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
     if (action === "unattended-off") {
       return revokeUnattended(store, flow.id, who.name, now) ? settle("It no longer runs on its own. New cards wait for you.") : answer(409, { ok: false, said: "It wasn't running on its own." });
     }
-    if (action === "browser") {
+    if (action === "browser" || renewAccess) {
       // A person's own step-up (a lead's or remote run's token never gets here: route table), then signFlowBrowser
       // re-reads the flow, its zones and scripts in its one write and refuses unless they are the digest the panel showed.
       // Browser use reaches the web from the flow: a credential act (network reach), a password typed now.
       const proved = authenticateCredential(who, body.get("password") ?? "", flow.repo);
       if (!proved.ok) return answer(403, { ok: false, said: "That password isn't right. Nothing was approved." });
+      if (renewAccess) {
+        if (who.via !== "cookie" || who.authority !== "full") return answer(403, { ok: false, said: "Sign in as the workflow owner to approve access." });
+        const renewed = renewFlowAccess(store, flow.id, { signer: who.name, generation: who.session.generation, proof: proved.method, digest: body.get("digest") ?? "" }, now);
+        return renewed ? settle("Access approved. Review any browser or unattended approvals separately.")
+          : answer(409, { ok: false, said: "The workflow or your access changed. Reload and review it again." });
+      }
       const signed = signFlowBrowser(store, { flow: flow.id, signer: who.name, proof: proved.method, sawDigest: body.get("digest") ?? "", console: { generation: who.via === "cookie" ? who.session.generation : -1 } }, now);
       return signed.ok ? settle(`Browser allowed. ${signed.grant.zones.length === 1 ? "Its script" : "Its scripts"} can start Chromium now.`) : answer(409, { ok: false, said: signed.message });
     }

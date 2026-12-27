@@ -212,12 +212,11 @@ describe("B1: dedicated reviewer outer OS fence on invokeAgent launch path", () 
         // Checkout and primary repo must be held read-only in the outer OS fence grants.
         expect(capturedSpawn!.options?.fenceGrants?.readOnly).toContain(realpathSync(fx.checkout));
         expect(capturedSpawn!.options?.fenceGrants?.readOnly).toContain(realpathSync(fx.repo));
-        // Broker config on Linux bubblewrap must be relayed to 127.0.0.1:1080 and network allowlist pinned.
-        expect(capturedSpawn!.options?.fenceGrants?.network).toMatchObject({
-          mode: "allowlist",
-          brokerPorts: [broker.port],
+        expect(capturedSpawn!.options?.fenceGrants?.guard).toMatchObject({
+          readOnly: realpathSync(fx.checkout), primary: realpathSync(fx.repo), databaseFile: fx.store.databaseFile(),
         });
-        expect(capturedSpawn!.cfgText).toContain("http://127.0.0.1:1080/");
+        expect(capturedSpawn!.options?.fenceGrants?.network).toEqual({ mode: "open" });
+        expect(capturedSpawn!.cfgText).toContain(broker.url);
         if (provider === "codex" || provider === "openrouter") {
           expect(capturedSpawn!.codexHomeReal).toBeTruthy();
           expect(capturedSpawn!.options?.fenceGrants?.runFolders?.alsoOwn).toContain(capturedSpawn!.codexHomeReal);

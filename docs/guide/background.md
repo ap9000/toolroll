@@ -60,6 +60,4 @@ M4 is the product. M0 is what makes anyone install it long enough to reach M4.
 
 ## Credits
 
-Every sandbox Toolroll runs is [Anthropic's sandbox-runtime](https://github.com/anthropics/sandbox-runtime) (Apache-2.0), used as a dependency; see [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md).
-
 The workflow this formalizes comes from [Jason Ku's agentic engineering session](https://youtu.be/Ukju3maxbEQ) and his [`agents-md-snippets`](https://github.com/jasonku09/agents-md-snippets), plus Kun Chen's `treehouse`, `no-mistakes`, `gnhf`, `tasks-axi`, and `axi`. The design was reviewed adversarially by Codex; the appendix in `docs/architecture.md` lists every claim that review falsified, because the corrections are more useful than a clean spec would have been.

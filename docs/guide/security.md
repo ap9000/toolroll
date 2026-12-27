@@ -14,13 +14,13 @@ owner and no password. The browser on this computer and the terminal screen
 act as that owner. This is **local mode**.
 
 **Who it protects you from.** Programs you run yourself, as your own user and
-outside Toolroll's fence, are you: they can already read your files and use
+outside Toolroll, are you: they can already read your files and use
 your browser, so Toolroll doesn't pretend to stop them. Its checks for "a
 coding agent is running this" or "this is a terminal" keep you from mistakes;
 they are not walls. Agents Toolroll starts are a different matter: while
 local mode is on, every agent, check, setup command and flow script runs
-inside the fence, whatever was saved before, and anything that would run
-outside it is refused.
+with the guard below, whatever was saved before, and anything that would run
+without it is refused.
 
 **What the owner can do without a password:** file tasks and chat with the
 lead, approve a plan, answer an agent's question, stop, pause or resume a
@@ -67,104 +67,105 @@ type it to reconnect.
   anything.
 - On these installs, making changes in the browser needs JavaScript.
 
-## Agents can't read Toolroll's secrets
+## How Toolroll protects its files
 
-Agents run as your own user, so without a fence they could read your saved
-login, keys or the database and approve their own work. The fence closes that
-at the operating system.
+On Mac and Linux, a guard blocks direct access to Toolroll’s database,
+saved logins and service files, including from a live project terminal.
+If that protection is unavailable, the launch stops. On Linux,
+[check the required tools](linux.md). The guard cannot stop another
+service that already has access from acting on a command it accepts.
 
-Every fenced launch (a build's agent, its setup and check commands, a saved
-result's checks, a flow's setup and script, a project tool's server) runs inside
-[Anthropic's sandbox-runtime](https://github.com/anthropics/sandbox-runtime)
-(`@anthropic-ai/sandbox-runtime`, pinned in `package.json`): the same sandbox
-Claude Code uses. Its own code writes the macOS Seatbelt profile and the Linux
-bubblewrap and seccomp command for each launch; Toolroll only hands it a short
-config. `toolroll doctor` and **Settings → Project → Home folder** name the
-engine and its version. On a Mac, Codex and OpenRouter builds run inside the
-same sandbox (Codex's own sandbox off), with the same network rules and local
-services as every other agent; on Linux they use Codex's own sandbox, given the
-same rules.
+**Windows** keeps its previous behavior. There is no Toolroll file guard.
+Terminals run with your account’s access. Codex and OpenRouter builds
+keep Codex’s own rules. Where supported, an operator can still allow
+unconfined work outside local mode. Dedicated reviews require OS protection.
 
-Each run records how it was fenced. Where the runtime can't run (Windows; Linux
-without bubblewrap, socat or ripgrep, or with unprivileged user namespaces off),
-a build doesn't start, unless an instance operator runs
-`toolroll config unconfined-agents allow`; install the missing tools instead
-([Linux](linux.md)).
+## What an agent can reach
 
-## Builds reach only their approved hosts
+Every launch (a build's agent, its setup and check commands, a flow's setup and
+script, a project tool's server) runs with your account's access, minus
+Toolroll's own files:
 
-Each approved scope seals what its build may reach: the agent's provider, the
-package registries the project uses, and hosts an approver adds:
-
-    toolroll project network --repo ~/code/shop --allow api.stripe.com
-
-Every connection goes through the run's own proxy, which admits only those
-hosts; the sandbox refuses everything else, name lookups included. On a Mac a
-build reaches no local service but its own proxy and tools; if a project's tests
-start a local server, `--local any` lets its builds reach every local service on
-that Mac. `--open` lifts the rule for a project. New scopes use the setting;
-approved ones keep the network they were approved with. A result's **Network**
-row shows what the build connected to and what was refused.
-
-## Builds write only their workspace
-
-Each approved scope also seals where its build may write. By default a build
-writes only its checkout and commit data, the project's package caches, its temp
-folder and its agent's session files; your shell profile, login items, agent
-settings and the repository's Git config and hooks stay read-only to it. Its
-setup and check commands run in the same fence. A project whose tools must write
-elsewhere in your home folder can choose otherwise:
-
-    toolroll project writes --repo ~/code/shop anywhere
-
-or **Settings → Project → Where builds write**. New scopes use the setting;
-approved ones keep what they were approved with.
-
-### What an agent can reach
-
-What Toolroll adds to the runtime's config, and nothing else:
-
-- **Toolroll's own folders** are denied to read and write: the state folder
-  beside the database (your remembered login, kept in the owner-only
-  `.toolroll-secrets` folder that every launch denies whole, even when the
-  login is first saved after the launch started; runner and
-  coordinator tokens, chat bot tokens, the database and its backups, other runs'
-  evidence) except the checkout pool, and `~/.toolroll` (stored provider keys and
-  project tool secrets); other launches' private folders are unread.
-- **The build's own checkout** is writable; **other tasks' checkouts** are read,
-  never written (those there when it starts).
-- **Your home folder** is readable, as in the runtime. A project hides more with
-  **Settings → Project → Home folder**, or
-  `toolroll project sandbox --repo <p> --read-deny "~/.ssh,~/.aws"`; each
-  approved scope seals that list.
-- **The network**: open, or only through the run's own proxy (above).
-
-The runtime's limits are accepted as they are: rules are fixed when a launch
-starts; on Linux a deny for a path that isn't there yet is the runtime's to
-handle; concurrent builds share the system temp folder; another process's
-arguments and environment can be read on macOS; and a folder or checkout made
-after a build starts is writable to it unless something above denies it.
-
-| | Auto | Full access |
+| | Reads | Changes |
 |---|---|---|
-| **Claude, Gemini, ACP agents; Codex and OpenRouter on a Mac** | Anthropic's sandbox-runtime (Seatbelt on macOS; bubblewrap and its seccomp filter on Linux, which also needs socat and ripgrep): reads your home folder except the folders the project lists, never Toolroll's folders; other tasks' work read, never written; writes only the checkout, its Git data, the project's caches, the run's temp folder and the agent's own session files (anywhere outside the fence, under a project set to write anywhere), never the runtime's protected names in the checkout (Git hooks and config, shell profiles, `.mcp.json`, editor settings); no Apple Events. Neither (Windows, or a Linux missing one of those): the build doesn't start, unless an instance operator allows unconfined agents | same |
-| **Codex / OpenRouter** (Linux) | Codex's own sandbox, given the same fence: reads your home folder except the folders the project lists, never Toolroll's folders; other tasks' work read, never written; writes only the checkout, its Git data and the project's caches (anywhere outside the fence, under a project set to write anywhere); no network | the same reads and writes, with the fence; its commands reach the network only when the project's network is open |
+| **Toolroll's database, backups, sign-ins, tokens and evidence** | No | No |
+| **Other tasks' checkouts and chats** | No | No |
+| **Profiles of Chrome, Chromium, Edge, Brave, Arc, Firefox and Safari** | No | No |
+| **Its own checkout** | Yes | Yes |
+| **Shell startup files, login items, `~/.local/bin`, agent settings, the project's Git settings and hooks** | Yes | No |
+| **Programs Toolroll runs itself**: Homebrew, the Node running Toolroll and, on a Mac, Chrome, Brave, Chromium and Edge in Applications | Yes | No |
+| **The rest of your home folder and other projects** | Yes | Yes |
+| **The internet and local services** | Yes | Yes |
+
+**Global installs don't work inside a build**, as before: `npm install -g`,
+`brew install` and anything else that writes into those folders is refused.
+Installing into the project works: `npm ci`, a Python virtual environment, a
+Cargo build.
+
+**Toolroll finds its own programs in a short list of folders**, whatever your
+PATH says: the system's, Homebrew's and those of the Node that runs it. It runs
+`git`, `gh`, `ps` and others outside the guard, with access to its database, so
+a build must not be able to put its own in their place. Everything else runs
+inside the guard with your whole PATH, so it finds every tool you have.
+
+- **Agents always run inside the guard**, wherever they were installed, even
+  when Toolroll only asks for a version or sign-in. A build can write what they
+  load. A sign-in window prints the address to open instead of opening your
+  browser.
+- Claude Code from its own installer can't be updated from Settings. Run
+  `claude update` in a terminal.
+- `toolroll peek --tmux` uses a tmux server of its own, without your tmux
+  settings, and prints how to attach to it.
+- `gh`, `tmux`, `op` and `tailscale` have to come from Homebrew or your
+  system's package manager. Toolroll says so when it finds one elsewhere. After
+  you install Homebrew itself, restart Toolroll.
+- When Toolroll reaches a remote over ssh, your ssh settings apply, but it
+  doesn't share connections (`ControlMaster`) or save a new host's key. Connect
+  to a new host once in a terminal.
+
+**Browser profiles are shut** because one that is signed in to Toolroll can act
+as you there. A build can still start a browser with a profile of its own.
+
+So approve only work you would run yourself. On Mac and Linux, the older
+project settings for hidden folders, workspace-only writes and allowed hosts no
+longer apply. A plan approved with one of those limits asks to be approved
+again. It never starts with wider access.
+
+**Three things run alone**, with no network and nothing from your home folder
+but the tools they need: the test grader, a reviewer's approved checks and the
+build that proves a release. On Linux:
+
+- They can't make or use a Unix socket at all, not even between their own
+  programs. A test that needs one fails there. On a Mac they can, inside their
+  own folders.
+- They don't see drives under `/media` and `/mnt`, unless your PATH names a
+  folder there, or a network folder that isn't mounted yet when they start.
+- If someone mounts a disk elsewhere, such as under `/srv`, while one runs, it
+  can reach that disk with your account's rights. It can't cause that itself.
 
 Toolroll's own Git on a build's checkout runs hardened (no hooks, fsmonitor,
 submodules or signing), reads none of your global Git config but its plain
 values (identity, line endings, a standard git-lfs install), and refuses a
-checkout whose config includes a file or names a command; a project's tool
-servers can't read the checkout and never run a file the build wrote.
+checkout whose config includes a file or names a command.
 
-Two limits to know: in **API-key mode** an agent's own provider key is in its
-environment, so its shell can read it (subscription mode, the default, puts
-no key there); and a project's own tool secrets reach that project's tools.
-They stay in a per-run broker outside the fence: the agent gets only its
-address and a token that stops working when the run ends. A tool server's own
-environment (its secrets among it) is readable to a build on macOS through the
-process list, a limit of the sandbox runtime's baseline. Reviews and the lead
-chat run with no tools and are confined to their own files. See
-[SECURITY.md](../../SECURITY.md).
+**Limits to know:**
+
+- In **API-key mode** an agent's own provider key is in its environment, so its
+  shell can read it. Subscription mode, the default, puts no key there.
+- A project's tool secrets stay in a per-run broker. The agent gets only its
+  address and a token that stops working when the run ends. On a Mac, a build
+  can read a tool server's environment through the process list.
+- On Linux, a build can add a startup or agent settings file that wasn't there
+  when it started. Nor can Linux close a browser profile that is first made
+  while a build runs.
+- On Linux, a settings file in the home folder that is replaced while an agent
+  works is no longer closed to that agent. The same goes for the project's
+  `.git/config` when an agent works in the project's own folder. Toolroll's own
+  files stay closed.
+
+Each run records how it was guarded. For research, Canvas and browser control,
+Toolroll starts Chrome separately with Chrome's sandbox enabled. See
+[Security](../SECURITY.md).
 
 ### How build sessions are protected
 
@@ -172,15 +173,15 @@ A build runs as your own user, so Toolroll keeps the secrets it holds (tool
 keys and sign-ins, the Linear key, a Google mail connection, flow webhook
 secrets) away from it in layers:
 
-- **The fence.** The operating system denies the build Toolroll's own
-  folders, your home configuration and other projects (the table above).
+- **The guard.** The operating system denies the build Toolroll's own
+  folders (the table above).
 - **The broker.** A run's tools are served by a broker in Toolroll's own
-  process, outside the fence. The agent gets only the broker's local address
+  process, outside the guard. The agent gets only the broker's local address
   and a key for that run, which stops working when the run ends. Another
   run's key opens nothing.
 - **The keychain.** At rest, secrets are in the macOS Keychain (through
   `security`, with the value on its input) or the Linux Secret Service (the
-  system's `secret-tool`, value on its input). A fenced build can still ask
+  system's `secret-tool`, value on its input). A build can still ask
   the keychain for an item, so each is sealed with a key in `tool-secrets`
   beside Toolroll's database. Toolroll makes that folder when it starts,
   before any build, and records which key it made; a folder, key or link put
@@ -190,7 +191,7 @@ secrets) away from it in layers:
   Where there is no keychain, or the keyring doesn't answer, secrets stay in
   owner-only files, and Settings and `toolroll integrations` say so.
 - **Short-lived tokens.** A service connected by signing in gives each run
-  a fresh access token of its own, made outside the fence when the run starts
+  a fresh access token of its own, made outside the guard when the run starts
   and limited to read access for research steps where the service allows.
   The refresh token never leaves Toolroll, and one renewal runs at a time
   across Toolroll's processes. If a renewed sign-in can't be saved, the run
@@ -199,7 +200,7 @@ secrets) away from it in layers:
   way to revoke it. Keys you paste in stay in the broker. Settings → Tools
   shows which each tool uses.
 
-What remains: any program of yours running outside the fence (not started by
+What remains: any program of yours running outside the guard (not started by
 a build) can read what you can, including Toolroll's folder and the keychain.
 Toolroll protects your secrets from its builds, not from other software you
 run.
@@ -210,11 +211,8 @@ run.
 tasks. **Auto** lets routine repository commands and edits proceed while the
 provider may stop on a risky permission request. **Full access** runs Claude
 with `--dangerously-skip-permissions`, Codex (and its OpenRouter transport) with
-its own sandbox off inside the macOS sandbox (on Linux, its own sandbox widened
-to write anywhere with network on), and Gemini with
-`--approval-mode yolo`, so permission prompts cannot pause work while you are
-away. A Full access agent can change files anywhere on your computer outside
-the fence. Use Full access only for repositories and setup commands you trust.
+its own sandbox off, and Gemini with `--approval-mode yolo`, so permission
+prompts cannot pause work while you are away. Toolroll's guard stays on. Use Full access only for repositories and setup commands you trust.
 
 Every new-task and task-scope form has the same two-choice control. A task's
 choice is durable through planning rewrites and is sealed into the approved

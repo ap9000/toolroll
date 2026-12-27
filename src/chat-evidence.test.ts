@@ -177,7 +177,10 @@ describe("shared result image selection", () => {
     const request = { snapshot: read.snapshot, operation: "revise" as const, note: "Keep the phone button on one line.", path: null, line: null, notes: [], approveNow: true };
     const facts = { actor: "alex", local: true, allowlisted: true, live: () => true, passwordAt: () => null,
       ssoReauthAt: () => null, ssoNow: () => null, floor: () => 0, stamp: () => {}, consumeSsoNow: () => () => {} };
-    if (condition === "changed-terms") store.setProjectWrites(repos.a, "anywhere", "alex", T0);
+    if (condition === "changed-terms") {
+      if (process.platform === "win32") store.setProjectWrites(repos.a, "anywhere", "alex", T0);
+      else expect(store.setProjectCheckAccess(repos.a, "sign-ins", "alex", T0, { may: "widen" })?.after).toBe("sign-ins");
+    }
     if (condition.startsWith("planned")) {
       const route = store.routeAuthorityFor(ref, "planner");
       if (!route?.ok) throw Error("plan route");

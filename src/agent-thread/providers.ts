@@ -1,3 +1,5 @@
+import { COMPUTER_ACCESS } from "../launch-access.js";
+import { personEnv } from "../program-folders.js";
 /**
  * Agent provider definitions, stream parsers, subscription model catalog,
  * child environment sanitization, turn launcher, and Codex transport for `agent-thread`.
@@ -11,6 +13,7 @@ import { TextDecoder } from "node:util";
 import { directPlan, sanitizeBackgroundDescription, WEB_SEARCH_TOOL_LABEL, webSearchSummary, type DirectStep } from "./direct-progress.js";
 import type { DirectChatTimelineItem } from "./direct-timeline.js";
 import { ACP_AGENTS, ACP_PROVIDER_IDS, isAcpProvider, type AcpProviderId } from "../acp-agents.js";
+import { guardCommand, GUARD_REFUSAL, type GuardPaths } from "../toolroll-guard.js";
 import { plainAgentEnv } from "../agent-fence.js";
 import { resolveExecutable } from "../attest.js";
 import { currentBootId } from "../boot-identity.js";
@@ -42,7 +45,7 @@ import { relayUrlInside, type FlexibleRelay, type FlexibleRelayEndpoint } from "
 export type FlexibleAgentRefusal = { ok: false; reason: "not-available" | "codex-unsupported" | "invalid-request" | "level-pending" | "not-owner" | "not-lower" | "thread-unknown" | "stale-generation"; message: string };
 const AGENT_WORDS = Object.freeze({
   "not-available": FLEXIBLE_UNAVAILABLE,
-  "codex-unsupported": "Codex's own sandbox can't keep a Flexible thread away from threads and files made after it starts, so Codex and OpenRouter threads can't run yet. Nothing was started.",
+  "codex-unsupported": "Codex can’t protect other threads’ files during a Flexible session, so Codex and OpenRouter threads can't run yet. Nothing was started.",
   "invalid-request": "That request isn't one Toolroll can read. Nothing was started.",
   "level-pending": "This thread's agent is still running with other settings. Stop it, and the next turn starts with the new ones.",
   "not-owner": "Only the person who started this thread can change its level. Nothing changed.",
@@ -65,7 +68,7 @@ export function flexibleAgentLaunch(provider: FlexibleAgentProvider, level: Flex
 }
 
 type FlexibleTurnSeams = FlexibleThreadSpawnSeams & { exitSettled?: (launch: string, settled: SettleResult | FlexibleThreadRefusal | null) => void };
-export type FlexibleTurnStartInput = { turn: string; holder: string; clock?: FlexibleClock; network: { proxyPort: number; token: string; proxyEnv: Record<string, string>; close: () => void | Promise<void> }; relay: FlexibleRelay; storage: ProtectedStorage; proven?: FlexibleProvenMatrix; platform?: NodeJS.Platform; seams?: FlexibleTurnSeams };
+export type FlexibleTurnStartInput = { turn: string; holder: string; clock?: FlexibleClock; network: { proxyPort?: number; token?: string; proxyEnv: Record<string, string>; close: () => void | Promise<void> }; relay: FlexibleRelay; storage: ProtectedStorage; proven?: FlexibleProvenMatrix; platform?: NodeJS.Platform; seams?: FlexibleTurnSeams };
 export type FlexibleTurnStarted = { ok: true; launched: "started"; launchId: string; pid: number; child: ChildProcess; stopWatching: () => void; skillsPrompt?: string };
 
 function stillMayStart(store: Store, turnId: string, holder: string): string | null {
@@ -94,7 +97,7 @@ async function startLocked(store: Store, input: FlexibleTurnStartInput): Promise
   if (turn.holder !== input.holder) return { ok: false, reason: "held-elsewhere", message: "Another Toolroll process holds this turn, so this one didn't touch it." };
   const withdraw = <R extends { message: string }>(r: R): R => { withdrawFlexibleTurn(store, { turn: turn.id, holder: input.holder, detail: r.message, ...clocked }); return r; };
   const allowed = threadLevelAllowed(store.orgPolicy(), turn.provider, turn.level, input.proven ?? FLEXIBLE_PROVEN); if (!allowed.ok) return withdraw(allowed);
-  const network = { proxyPort: input.network.proxyPort, token: input.network.token, relayPort: input.relay.port };
+  const network = { relayPort: input.relay.port };
   const fenced = flexibleThreadFence(store, { id: turn.thread, network, storage: input.storage }); if (!fenced.ok) return withdraw(fenced);
   const running = unsettledLaunch(store, turn.thread);
   if (running !== null) {
@@ -102,7 +105,7 @@ async function startLocked(store: Store, input: FlexibleTurnStartInput): Promise
     if ("reason" in stopped) return withdraw(stopped);
     if (!stopped.ok) return withdraw(refuse("level-pending", `This thread's earlier agent couldn't be stopped (${stopped.why}), so no new one started.`));
   }
-  const configHome = join(fenced.paths.cache, "provider", turn.id), platform = input.platform ?? process.platform, relayInside = relayUrlInside(input.relay.port, platform);
+  const configHome = join(fenced.paths.cache, "provider", turn.id), platform = input.platform ?? process.platform, relayInside = relayUrlInside(input.relay.port);
   const agent = flexibleAgentLaunch(turn.provider, turn.level, { model: turn.model, relay: { url: relayInside, token: "0".repeat(57) }, configHome });
   if (!agent.ok) return withdraw(agent);
   const begun = beginFlexibleTurn(store, { turn: turn.id, holder: input.holder, ...clocked }); if (!begun.ok) return begun;
@@ -420,20 +423,23 @@ export const isAcpChatProvider = (p: DirectChatProvider): p is AcpProviderId => 
  */
 export const directChatHistoryOf = (p: DirectChatProvider): "resume" | "replay" => isAcpProvider(p) ? "replay" : "resume";
 export type DirectChatPosture = { summary: string; detail: string; sandboxed: boolean };
-export const directChatPostureOf = (p: DirectChatProvider): DirectChatPosture => isAcpProvider(p)
-  ? { summary: "Runs commands without asking", detail: `Runs ${ACP_AGENTS[p].name} inside Toolroll's sandbox in this chat's isolated clone; each permission it asks for is allowed once.`, sandboxed: true }
-  // Each runs inside Toolroll's sandbox (chat-turn.ts, fence.ts directChatCliFence), with its sign-in and sessions in the
-  // chat's own folder for Codex and Pi (chat-home.ts).
+const providerPosture = (p: DirectChatProvider): DirectChatPosture => isAcpProvider(p)
+  ? { summary: "Runs commands without asking", detail: `Runs ${ACP_AGENTS[p].name} in this chat’s copy of the project; each permission it asks for is allowed once.`, sandboxed: true }
+  : process.platform === "win32" && (p === "codex" || p === "claude")
+  ? { summary: "Runs commands without asking", detail: "On Windows, Toolroll can’t keep this agent away from your files or sign-ins.", sandboxed: false }
   : p === "claude"
-  ? { summary: "Runs commands without asking", detail: "Uses Claude auto mode inside Toolroll's sandbox, in this chat's isolated clone.", sandboxed: true }
-  : p === "codex" ? { summary: "Runs commands without asking", detail: "Runs Codex inside Toolroll's sandbox, in this chat's isolated clone, with a Codex folder of this chat's own.", sandboxed: true }
+  ? { summary: "Runs commands without asking", detail: "Uses Claude auto mode in this chat’s copy of the project.", sandboxed: true }
+  : p === "codex" ? { summary: "Runs commands without asking", detail: "Runs Codex in this chat’s copy of the project, with a Codex folder of this chat's own.", sandboxed: true }
   // The disclosed limit builders share (provider.ts openRouterCodexArgs): Codex holds the OpenRouter key in its own
   // environment, and its commands can read it.
-  : p === "openrouter" ? { summary: "Runs commands without asking", detail: "Runs Codex on your OpenRouter key inside Toolroll's sandbox, in this chat's isolated clone. Commands Codex runs can read that key.", sandboxed: true }
-  : p === "pi" ? { summary: "Runs commands without asking", detail: "Runs Pi inside Toolroll's sandbox, in this chat's isolated clone, signed in with a copy of the one sign-in its model uses.", sandboxed: true }
-  // Gemini outside Toolroll's sandbox: the Antigravity CLI's own (macOS can't nest one sandbox in another), no project
-  // tools (chat-tools.ts). A Gemini chat inside Toolroll's sandbox is `antigravity` above (gemini-chat.ts).
-  : { summary: "Runs commands without asking", detail: "Runs Gemini in the Antigravity CLI's own sandbox, not Toolroll's, in this chat's isolated clone, without project tools. Check Gemini once to run its new chats inside Toolroll's sandbox with them.", sandboxed: false };
+  : p === "openrouter" ? { summary: "Runs commands without asking", detail: "Runs Codex on your OpenRouter key in this chat’s copy of the project. Commands Codex runs can read that key.", sandboxed: true }
+  : p === "pi" ? { summary: "Runs commands without asking", detail: "Runs Pi in this chat’s copy of the project, signed in with a copy of the one sign-in its model uses.", sandboxed: true }
+  : process.platform === "win32" ? { summary: "Runs commands without asking", detail: "Gemini uses the Antigravity CLI’s own sandbox without project tools.", sandboxed: false }
+  : { summary: "Runs commands without asking", detail: "Gemini runs without project tools.", sandboxed: true };
+export function directChatPostureOf(p: DirectChatProvider): DirectChatPosture {
+  const posture = providerPosture(p);
+  return process.platform === "win32" ? posture : { ...posture, detail: `${COMPUTER_ACCESS} ${posture.detail}` };
+}
 /** An ACP agent has no default of Toolroll's: its model is one its check recorded (acp-chat.ts acpChatDefaultModel); an
  * OpenRouter chat's is one from OpenRouter's catalogue (openrouter-chat.ts). */
 export const defaultModelForProvider = (p: DirectChatProvider): string => isAcpProvider(p) || p === "openrouter" ? "" : p === "claude" ? "claude-opus-5-6" : p === "codex" ? "gpt-6.3-astra" : p === "pi" ? "default" : "gemini-4-neon-high";
@@ -803,14 +809,14 @@ export function buildProviderCommand(input: { store?: Store; provider: DirectCha
   // OpenRouter is Codex with the builders' own OpenRouter settings (provider.ts openRouterCodexArgs), before the tools so
   // their shell_environment_policy stays the last word, as in a build. Its key rides the environment, never this line.
   if (provider === "codex" || provider === "openrouter") {
-    const sandbox = input.fenced === true ? ["--dangerously-bypass-approvals-and-sandbox"] : sessionId ? ["-c", 'sandbox_mode="workspace-write"', "-c", 'approval_policy="never"'] : ["--sandbox", "workspace-write", "-c", 'approval_policy="never"'];
+    const sandbox = input.fenced === true && process.platform !== "win32" ? ["--dangerously-bypass-approvals-and-sandbox"] : sessionId ? ["-c", 'sandbox_mode="workspace-write"', "-c", 'approval_policy="never"'] : ["--sandbox", "workspace-write", "-c", 'approval_policy="never"'];
     return ["exec", ...(sessionId ? ["resume", sessionId] : []), ...sandbox, "--json", "--skip-git-repo-check", ...(modelId ? ["-m", modelId] : []), ...(effort ? ["-c", `model_reasoning_effort="${effort}"`] : []), ...(provider === "codex" ? ["-c", 'web_search="live"'] : openRouterCodexArgs()), ...tools, "--", prompt];
   }
   if (provider === "pi") {
     return ["--mode", "json", ...PI_CHAT_ISOLATION_ARGV, ...tools, "-p", prompt, ...(modelId && modelId !== "default" ? ["--model", modelId] : []), ...(effort ? ["--thinking", effort] : []), ...(sessionId ? ["--session", sessionId] : [])];
   }
   const effModel = modelId ? resolveAgyModelForEffort(modelId, effort, input.store) : "";
-  return ["-p", prompt.startsWith("-") ? ` ${prompt}` : prompt, "--output-format", "stream-json", "--mode", "auto", "--sandbox", ...(effModel ? ["--model", effModel] : []), ...(effort ? ["--effort", effort] : []), ...(sessionId ? ["--conversation", sessionId] : [])];
+  return ["-p", prompt.startsWith("-") ? ` ${prompt}` : prompt, "--output-format", "stream-json", "--mode", "auto", ...input.fenced === true && process.platform !== "win32" ? [] : ["--sandbox"], ...(effModel ? ["--model", effModel] : []), ...(effort ? ["--effort", effort] : []), ...(sessionId ? ["--conversation", sessionId] : [])];
 }
 /** What a Pi chat turns off, as a Pi build does (pi-build.ts PI_BUILD_ISOLATION_ARGV) less `--no-session`, since a chat
  * resumes its session: a repository's own Pi extensions, MCP servers, approvals, skills and prompt templates never load,
@@ -845,11 +851,11 @@ const isReqId = (v: unknown): v is number | string => typeof v === "string" || (
 const INVOKING_CODEX_ENV = new Set(["CODEX_INTERNAL_ORIGINATOR_OVERRIDE", "CODEX_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SHELL", "CODEX_CI", "CODEX_VERSION", "CODEX_SAGE_BACKFILL_TRACKER_TAB_REUSE"]);
 export function codingEnvironment(): NodeJS.ProcessEnv {
   const env = { ...process.env };
-  for (const k of Object.keys(env)) if (isOwnEnv(k) || isProtectedEnvName(k) || k.startsWith("CODEX_APP_TOOLS_") || INVOKING_CODEX_ENV.has(k) || k === "NODE_OPTIONS" || k === "NODE_PATH") delete env[k];
+  for (const k of Object.keys(env)) if (isOwnEnv(k) || isProtectedEnvName(k) || /^(?:LD_|DYLD_)/.test(k) || k.startsWith("CODEX_APP_TOOLS_") || INVOKING_CODEX_ENV.has(k) || k === "NODE_OPTIONS" || k === "NODE_PATH") delete env[k];
   return env;
 }
 
-export function createCodexCodingProvider(options: { cwd?: string; command?: string; args?: string[] } = {}): CodingProvider {
+export function createCodexCodingProvider(options: { guard?: GuardPaths; cwd?: string; command?: string; args?: string[] } = {}): CodingProvider {
   let child: ChildProcess | null = null, container: Container | null = null, initialization: Promise<void> | null = null, shutdown: Promise<void> | null = null;
   let disconnected: CodingProviderDisconnectedError | null = null, closing = false, exited = false, resolveExit: (() => void) | null = null, ancestryUnknown = false, nextId = 0, frameParts: Buffer[] = [], frameBytes = 0;
   const didExit = new Promise<void>(r => { resolveExit = r; }), listeners = new Set<(e: CodingProviderEvent) => void>();
@@ -908,10 +914,13 @@ export function createCodexCodingProvider(options: { cwd?: string; command?: str
   }
   async function start(): Promise<void> {
     if (closing || disconnected !== null) throw disconnected ?? new CodingProviderDisconnectedError("This Codex connection is closed.");
+    const file = options.command ?? "codex", argv = options.args ?? ["app-server", "--listen", "stdio://"];
+    if (process.platform !== "win32" && !options.guard) throw new CodingProviderRequestError(-32000, GUARD_REFUSAL);
+    const { file: command, args } = options.guard ? guardCommand(file, argv, options.guard) : { file, args: argv };
     const made = createContainer(currentContainment(), "coding-session"); if ("refused" in made) throw new CodingProviderRequestError(-32000, made.refused);
-    container = made.container; const command = options.command ?? "codex", args = options.args ?? ["app-server", "--listen", "stdio://"];
+    container = made.container;
     let launch: ReturnType<Container["launch"]> | undefined;
-    try { launch = container?.launch(command, args); child = spawn(launch?.file ?? command, launch?.args ?? args, { ...(options.cwd === undefined ? {} : { cwd: options.cwd }), env: codingEnvironment(), shell: false, windowsHide: true, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe", ...(launch?.extraStdio ?? [])] }); }
+    try { launch = container?.launch(command, args); child = spawn(launch?.file ?? command, launch?.args ?? args, { ...(options.cwd === undefined ? {} : { cwd: options.cwd }), env: personEnv(codingEnvironment()), shell: false, windowsHide: true, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe", ...(launch?.extraStdio ?? [])] }); }
     catch { container?.release(); container = null; throw new CodingProviderRequestError(-32000, "Codex could not start. Check that the Codex CLI is installed and the project directory exists."); }
     const changed = () => emit({ kind: "custody", custody: custody() });
     if (container === null) {

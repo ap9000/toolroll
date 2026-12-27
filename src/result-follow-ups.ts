@@ -30,7 +30,7 @@ import { verifyCommandAt } from "./store.js";
 import { refArchived } from "./task-archive.js";
 import { belongsToRelease } from "./release-authority.js";
 import type { ExecResult } from "./exec.js";
-import { run as execRun } from "./exec.js";
+import { neverRan, run as execRun } from "./exec.js";
 import { hardenedGit } from "./teardown-git.js";
 import { approvedCommandShell, SETUP_ENV_DENYLIST, setupEnvAllowlistFor } from "./builder.js";
 import { runWithIsolatedDatabase } from "./child-database.js";
@@ -363,7 +363,7 @@ export async function runFollowUpCheck(store: Store, root: string, request: numb
   const ranAt: CheckAccess[] = [];
   const bound = (text: string) => { const hits = scanForSecrets(text); return boundStreamHeadTail(hits.length > 0 ? redactSecretLines(text, hits) : text, 24 * 1024); };
   const note = (label: string, command: string, result: ExecResult) =>
-    log.push(`=== ${label} ===\n$ ${command}\n(exit ${result.code}${result.notFound ? ", could not start" : ""}${result.timedOut ? ", timed out" : ""})\n\n--- stdout ---\n${bound(result.stdout)}\n\n--- stderr ---\n${bound(result.stderr)}`);
+    log.push(`=== ${label} ===\n$ ${command}\n(exit ${result.code}${neverRan(result) ? ", could not start" : ""}${result.timedOut ? ", timed out" : ""})\n\n--- stdout ---\n${bound(result.stdout)}\n\n--- stderr ---\n${bound(result.stderr)}`);
   let result: { ran: true; exitCode: number } | { ran: false; failure: string };
   let heldControl: RecoveryHeldCheck | null = null, checkoutCreated = false;
   try {
@@ -398,11 +398,11 @@ export async function runFollowUpCheck(store: Store, root: string, request: numb
           note(`${CHECK_LEVEL_WORDS[target.level]} check`, live.command, ran);
           proveLaunch();
           // Its screenshots, while its checkout is still here: reviewer evidence of exactly this commit (check-screenshots.ts).
-          if (!ran.timedOut && !ran.notFound) {
+          if (!ran.timedOut && !neverRan(ran)) {
             const kept = keepCheckScreenshots(store, root, runId, checkout, target.head, now());
             if (kept.length > 0) log.push(`=== Screenshots ===\n${kept.join("\n")}`);
           }
-          result = ran.timedOut ? { ran: false, failure: "The check ran out of time." } : ran.notFound ? { ran: false, failure: "The check couldn't start." } : { ran: true, exitCode: ran.code };
+          result = ran.timedOut ? { ran: false, failure: "The check ran out of time." } : neverRan(ran) ? { ran: false, failure: "The check couldn't start." } : { ran: true, exitCode: ran.code };
         }
       } else result ??= { ran: false, failure: "The project's setup failed, so the check didn't run." };
     }
@@ -517,6 +517,7 @@ export function fullCheckGate(store: Store, runId: number, now: Date): FullCheck
     }
     // No row is a check pending or never requested, never a pass (security review).
     if (own === undefined) return { state: "not-requested", message: "The full check hasn't run on this commit yet. Merge once it passes, or merge anyway." };
+    if (own["status"] === "not-run") return { state: "not-run", message: "The full check couldn't run on this commit. Run it again, or merge anyway." };
     return { state: "failed", message: "The full check didn't pass on this commit. Fix it, or merge anyway." };
   }
   if (!batched && store.liveVerifyCommand(repo) === null) return { state: "clear" };

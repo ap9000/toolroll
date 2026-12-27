@@ -5,6 +5,27 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## Unreleased
+
+### Changed
+
+- **Agents work with fewer limits.** On Mac and Linux, builds can use your files, tools and the internet as you can.
+  Toolroll's own data, sign-ins and settings stay closed to them. The security guide says what is open.
+
+### Fixed
+
+- **Time to save on Linux.** When a terminal closes or a chat's agent is stopped, the programs in it get a moment to
+  save before they are ended, as on a Mac.
+- **Removing a closed terminal.** A terminal you closed can be removed even when the next one was opened right away, or
+  the computer was too busy for a moment to list its programs. If it has to stay, the message says why.
+- **Telegram replies on a busy computer.** A message no longer waits minutes for its answer because the database was
+  in use for a moment, and a reply isn't sent twice for that reason.
+
+### Action needed
+
+- **Some approvals ask again.** Plans, workflows and releases approved with the old file or network limits stop and
+  ask before they go on. Approve each one again.
+
 ## 0.9.253 — 2026-12-27
 
 Build workflows from blocks on the web, Mac and iPhone, and say the next step in your own words.

@@ -16,7 +16,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fenceFor, runFolders, srtTermsOf } from "./agent-fence.js";
+import { fenceFor, runFolders } from "./agent-fence.js";
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { openStore, type Store } from "./store.js";
@@ -282,13 +282,9 @@ describe("managed project skills", () => {
     if (!checked.ok) throw Error(checked.problem);
     const named = [json[0].skillFile, join(dirname(json[0].skillFile), "references", "style.md")];
     expect(checked.files.sort()).toEqual(named.sort());
-    const launch = fenceFor("build", { databaseFile: null, worktree: null, boundary: null, binding: null, runFolders: runFolders(null), poolRoots: [], home: root, extra: [join(root, "evidence")], exactFiles: checked.files });
-    const terms = srtTermsOf(launch.fence, launch.fenceGrants);
-    expect(terms.readConfig.denyOnly).toContain(join(root, "evidence"));
-    for (const path of named) expect(terms.readConfig.allowWithinDeny).toContain(path);
-    expect(terms.readConfig.allowWithinDeny).not.toContain(manifest!.directory);
-    expect(terms.readConfig.allowWithinDeny).not.toContain(dirname(json[0].skillFile));
-    expect(terms.writeConfig.denyWithinAllow).toEqual(expect.arrayContaining(named));
+    const launch = fenceFor("build", { databaseFile: join(root, "orders.db"), worktree: null, boundary: null, binding: null, runFolders: runFolders(null), poolRoots: [], home: root, evidenceRoot: join(root, "evidence"), exactFiles: checked.files });
+    expect(launch.fenceGrants.guard?.inputs).toEqual(checked.files);
+    expect(launch.fenceGrants.guard?.evidenceRoot).toEqual(join(root, "evidence"));
     expect(brief).toContain("read them with a shell command");
     expect(
       readFileSync(

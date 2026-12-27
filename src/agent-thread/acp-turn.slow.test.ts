@@ -61,7 +61,7 @@ describe.skipIf(NO_OS_FENCE)("Direct Chat with an ACP agent, inside the fence", 
   afterEach(() => cleanTempDirs(dirs));
 
   function world(): { root: string; repo: string; store: Store; stateRoot: string; host: () => DirectChatHost } {
-    const root = mkTempDir(dirs, "dc-acp-e2e-"), repo = makeGitRepo(root), store = openStore(join(root, "state.db")), stateRoot = join(root, "state");
+    const root = mkTempDir(dirs, "dc-acp-e2e-"), repo = makeGitRepo(root), store = openStore(join(root, "state", "orders.db")), stateRoot = join(root, "state");
     register(store, { name: "laptop", host: hostname(), capacity: 1, repos: [repo], now: T0, newToken: () => "tok-laptop" });
     mkdirSync(join(root, "agent"));
     const agent = join(root, "agent", "fake-acp");
@@ -218,7 +218,7 @@ describe.skipIf(NO_OS_FENCE)("Direct Chat with an ACP agent, inside the fence", 
     } finally { next.close(); w.store.close(); }
   }, 120_000);
 
-  test("inside the real sandbox: an ACP chat's clone is its own; the database, another chat, the project and the open network are not", async () => {
+  test("ACP can use the computer and network while the database, other chats and Git settings stay protected", async () => {
     const w = world(), host = w.host();
     try {
       const mine = await host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: "1".repeat(32), repo: w.repo, provider: "opencode", modelId: "fake/model", prompt: "Write done.txt." });
@@ -230,13 +230,11 @@ describe.skipIf(NO_OS_FENCE)("Direct Chat with an ACP agent, inside the fence", 
       if (!("plan" in made)) throw new Error(made.problem);
       const { launch, temp } = made.plan;
       dirs.push(temp);
-      // As the turn runs it: a proxy port the agent may use, its tool broker's port and launch folder, and nothing else of
-      // the network — another local service stays out of reach.
       const tools = await deliverTools("opencode", { tools: [{ spec: { name: "linear", transport: "http", command: null, args: [], url: "https://linear.example.test/mcp", secrets: [], bearer: null, headerSecrets: {}, about: "Linear" }, digest: "d", values: {} }], skipped: [] });
       const service = createServer((_q, a) => { a.end("other"); });
       await new Promise<void>(done => service.listen(0, "127.0.0.1", () => done()));
       const otherPort = (service.address() as { port: number }).port;
-      const grants = { ...launch.fenceGrants, network: { mode: "allowlist" as const, proxyPort: 9, brokerPorts: [], loopback: "proxy-only" as const, socketRoots: made.plan.socketRoots, token: "t" } };
+      const grants = launch.fenceGrants;
       let reach: string[];
       try {
         const fenced = withChatTools(grants, tools);
@@ -249,19 +247,18 @@ describe.skipIf(NO_OS_FENCE)("Direct Chat with an ACP agent, inside the fence", 
           `curl -s -m 5 --noproxy '*' http://127.0.0.1:${otherPort}/ >/dev/null 2>&1 && echo other-local-reached || echo other-local-refused`,
         ].join("\n"), launch.fence, fenced, mine.thread.clonePath, temp);
       } finally { tools.cleanup(); service.close(); }
-      expect(reach).toEqual(["launch-file-read", "broker-401", "other-local-refused"]);
+      expect(reach).toEqual(["launch-file-read", "broker-401", "other-local-reached"]);
       const seen = inTurnSandbox([
         `cat README.md`,
         `touch made-by-chat.txt && echo clone-written`,
         `touch "${temp}/scratch" && echo temp-written`,
-        `cat "${join(w.root, "state.db")}" >/dev/null 2>&1 || echo database-refused`,
+        `cat "${join(w.stateRoot, "orders.db")}" >/dev/null 2>&1 || echo database-refused`,
         `cat "${join(other.thread.clonePath, "other-secret.txt")}" 2>/dev/null || echo other-chat-refused`,
         `cat "${join(w.repo, "README.md")}" 2>/dev/null || echo project-refused`,
-        `touch "${join(w.root, "outside.txt")}" 2>/dev/null || echo outside-write-refused`,
+        `touch "${join(w.root, "outside.txt")}" 2>/dev/null && echo outside-written`,
         `printf x >> "${join(mine.thread.gitDir!, "config")}" 2>/dev/null || echo git-config-write-refused`,
-        `curl -s -m 5 --noproxy '*' https://1.1.1.1/ >/dev/null 2>&1 || echo direct-network-refused`,
       ].join("\n"), launch.fence, grants, mine.thread.clonePath, temp);
-      expect(seen).toEqual(["# Payments", "Line one", "clone-written", "temp-written", "database-refused", "other-chat-refused", "project-refused", "outside-write-refused", "git-config-write-refused", "direct-network-refused"]);
+      expect(seen).toEqual(["# Payments", "Line one", "clone-written", "temp-written", "database-refused", "other-chat-refused", "# Payments", "Line one", "outside-written", "git-config-write-refused"]);
     } finally { host.close(); w.store.close(); }
   }, 180_000);
 });

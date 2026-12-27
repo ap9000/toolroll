@@ -31,13 +31,13 @@ import { judge, parseGateList } from "./gate-changes.mjs";
 export const SECURITY_CRITICAL = [
   "src/agent-fence.ts", "src/tool-broker.ts", "src/provider-home.ts", "src/invoke.ts", "src/project-tools.ts",
   "src/landed-cleanup.ts", "src/worktree.ts", "src/checkout-cleanup.ts", "src/flow-unattended.ts", "src/teardown-git.ts",
-  "src/sandbox-runtime.ts", "src/login-secrets.ts",
+  "src/toolroll-guard.ts", "src/launch-access.ts", "src/login-secrets.ts",
 ];
 export const ATTACK_SUITE = ["vitest", "run", "--config", "test/attacks/vitest.config.ts"];
 export { RUST_FILES };
 export const WEB_BUNDLE_FILES = [/^src\/browser\//, /^scripts\/browser-build\.mjs$/, /^test\/perf\/(?:wire|speed)-ceilings\.json$/];
 export const LINUX_FENCE_FILES = [
-  /^src\/(?:agent-fence|brief-fence|containment|container-state|fenced-|project-sandbox|sandbox-|process-identity|spawn-env)/,
+  /^src\/(?:agent-fence|brief-fence|containment|container-state|fenced-|project-sandbox|sandbox-|toolroll-guard|launch-access|process-identity|spawn-env)/,
   /^test\/attacks\//,
   /^scripts\/container-smoke\.sh$/,
 ];

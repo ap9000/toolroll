@@ -32,7 +32,7 @@ A few rules still apply:
 
 ## CLI updates
 
-The page compares `claude --version`, `codex --version` and `gemini --version` with the npm registry. If a CLI is behind and was installed with its native installer (`claude update`) or with `npm -g`, you'll see an **Update** button. It runs only when no task, chat turn or session is in progress, then reads the version again. Anything already running keeps the version it started with.
+The page compares `claude --version`, `codex --version` and `gemini --version` with the npm registry. If a CLI is behind and was installed with `npm -g`, you'll see an **Update** button. For Claude Code from its own installer, run `claude update` in a terminal. It runs only when no task, chat turn or session is in progress, then reads the version again. Anything already running keeps the version it started with.
 
 ## Automatic checks and notices
 

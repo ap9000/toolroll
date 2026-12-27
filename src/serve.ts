@@ -678,14 +678,16 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     canCapture: who.via === "cookie" && who.role === "approver" && !store.isDemo() && !options.rehearsal && store.accountCanAccess(who.name, repo),
     repo, name: projectName(repo), holdings: projectHoldings(store, repo), running: projectRunning(store, repo, clock()),
     canDelete: who.via === "cookie" && store.isInstanceOperator(who.name),
+    ...(process.platform === "win32" ? { windowsAccess: true } : {}),
     builds: projectBuildsOf(repo, who),
     access: projectAccessOf(repo),
-    network: { setting: store.projectNetwork(repo), canChange: who.via === "cookie" && who.role === "approver" && !store.isDemo() && store.accountCanAccess(who.name, repo), requests: pendingNetworkRequests(store, repo) },
+    network: { setting: store.projectNetwork(repo), canChange: process.platform === "win32" && who.via === "cookie" && who.role === "approver" && !store.isDemo() && store.accountCanAccess(who.name, repo), requests: process.platform === "win32" ? pendingNetworkRequests(store, repo) : [] },
     fallback: { setting: fallbackSettingOf(store, repo), canChange: who.via === "cookie" && who.role === "approver" && !store.isDemo() && store.accountCanAccess(who.name, repo) },
-    writes: { setting: store.projectWrites(repo), canChange: who.via === "cookie" && who.role === "approver" && !store.isDemo() && store.accountCanAccess(who.name, repo) },
-    sandbox: { setting: store.projectSandbox(repo), canChange: who.via === "cookie" && who.role === "approver" && !store.isDemo() && store.accountCanAccess(who.name, repo) },
+    writes: { setting: store.projectWrites(repo), canChange: process.platform === "win32" && who.via === "cookie" && who.role === "approver" && !store.isDemo() && store.accountCanAccess(who.name, repo) },
+    sandbox: { setting: store.projectSandbox(repo), canChange: process.platform === "win32" && who.via === "cookie" && who.role === "approver" && !store.isDemo() && store.accountCanAccess(who.name, repo) },
     checkAccess: {
-      setting: store.projectCheckAccess(repo), changed: store.projectCheckAccessChange(repo),
+      setting: process.platform === "win32" ? store.projectCheckAccess(repo) : "unsandboxed", changed: store.projectCheckAccessChange(repo),
+      ...(process.platform === "win32" ? {} : { shareSignIns: store.projectCheckAccess(repo) === "sign-ins" }),
       canNarrow: who.via === "cookie" && who.role === "approver" && !store.isDemo() && store.accountCanAccess(who.name, repo),
       canWiden: who.via === "cookie" && !store.isDemo() && store.isInstanceOperator(who.name),
       unconfinedHere: !(options.fenceAvailable?.() ?? fenceHere) && store.unfencedAgentsAllowed(),
@@ -727,7 +729,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   const codexServers = async (repo: string): Promise<unknown[] | null> => {
     try {
       const listed = await (options.codexToolList ?? (async (cwd: string) => {
-        const result = await execRun("codex", ["mcp", "list", "--json"], { cwd, timeoutMs: 10_000, omitEnv: ALL_CREDENTIAL_ENV });
+        const result = await execRun("codex", ["mcp", "list", "--json"], { cwd, timeoutMs: 10_000, omitEnv: ALL_CREDENTIAL_ENV, own: {} });
         return result.code === 0 ? result.stdout : null;
       }))(repo);
       const parsed = listed === null ? null : JSON.parse(listed) as unknown;

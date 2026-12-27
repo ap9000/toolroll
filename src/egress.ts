@@ -314,12 +314,12 @@ export function unaccountedHosts(network: NetworkProfile, provider: string): str
   return network.hosts.filter(one => !known.has(one));
 }
 
-/** Where Codex runs in its own command sandbox (no OS fence: off a Mac), it can't route through Toolroll's egress proxy
+/** Where Codex runs in its own command sandbox (Windows, which has no guard), it can't route through Toolroll's egress proxy
  * (agent-fence.ts codexNetworkOn): its shell commands reach the network only with Full access and an open network. */
 export function codexCommandsOffline(profile: { provider: string; sandboxMode?: string; network?: NetworkProfile | null }, platform: NodeJS.Platform = process.platform): boolean {
   if (profile.provider !== "codex" && profile.provider !== "openrouter") return false;
-  // On a Mac Codex runs inside the OS fence with the run's proxy, like every other agent (codex-os-fence.md).
-  if (platform === "darwin") return false;
+  // On a Mac and on Linux the guard wraps Codex, like every other agent (codex-os-fence.md).
+  if (platform !== "win32") return false;
   return !(profile.sandboxMode === "danger-full-access" && profile.network?.mode === "open");
 }
 
@@ -385,17 +385,6 @@ export type EgressProxy = {
   counts: () => EgressCounts;
   close: () => Promise<void>;
 };
-
-/** Every proxy setting a program might read, both cases, so none falls back to a direct connection the OS refuses. */
-export function proxyEnv(proxy: EgressProxy, loopback: LoopbackMode): Record<string, string> {
-  const local = loopback === "proxy-only" ? "" : "localhost,127.0.0.1,::1";
-  return {
-    HTTPS_PROXY: proxy.url, https_proxy: proxy.url, HTTP_PROXY: proxy.url, http_proxy: proxy.url, ALL_PROXY: proxy.url, all_proxy: proxy.url,
-    NO_PROXY: local, no_proxy: local,
-    // Node's own fetch reads the proxy variables only when told to (Node 24 and later; earlier versions ignore it).
-    NODE_USE_ENV_PROXY: "1",
-  };
-}
 
 /**
  * Plain-English refusal returned by the egress proxy (HTTP and HTTPS CONNECT 403) so an agent attempting to fetch an

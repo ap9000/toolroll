@@ -1,7 +1,8 @@
+import { APPROVE_AGAIN, promisedLimit } from "../launch-access.js";
 /**
  * `toolroll internal acp-turn --spec <file>`: one Direct Chat turn with an ACP agent, as its own detached process
  * (docs/every-agent-plan.md step 3). The host (direct-host.ts) admits the agent, makes the turn's fence and writes the
- * spec; this process owns everything the turn holds from then on — its network proxy, its temp and skills folders, and
+ * spec; this process owns everything the turn holds from then on — its temp and skills folders, and
  * its project tools (their broker, launch folder and sign-ins, prepared here: chat-tools.ts) — so the host can restart
  * under it, and it removes them when it ends.
  *
@@ -15,7 +16,6 @@ import { readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { ACP_AGENTS } from "../acp-agents.js";
 import { verifyLaunch } from "../acp-attest.js";
 import { acpParse } from "../acp-client.js";
-import { proxyEnv, startEgressProxy, type EgressProxy } from "../egress.js";
 import { DEFAULT_STREAM_IDLE_TIMEOUT_MS, runAcpSession, type AcpControl, type ExecResult } from "../exec.js";
 import { agentRefusal } from "../policy.js";
 import { acpIsWebSearch, acpWebSearchQuery, cleanLiveText, HIDDEN_TARGET, liveSecretHit } from "../live-records.js";
@@ -25,6 +25,7 @@ import { startToolSecrets, type ToolLaunchArgs } from "../project-tools.js";
 import { openStoreNoMigrate, openStoreReadOnly } from "../store.js";
 import { acpTurnSpecFrom, removeAcpTurnOwned, type AcpTurnSpec } from "./acp-chat.js";
 import { chatContainment, chatTurnTools } from "./chat-tools.js";
+import { GUARD_REFUSAL } from "../toolroll-guard.js";
 import { withChatTools } from "./fence.js";
 import { defaultCustodyIO, lookupProcessSpawn } from "./custody.js";
 import type { DirectChatProvider } from "./providers.js";
@@ -134,7 +135,7 @@ export function acpTurnFailure(
   const code = env.terminal?.code;
   if (code !== undefined && Object.hasOwn(ended, code)) return ended[code]!;
   if (env.terminal !== null) return `${agent.name} answered with an error${why === "" ? "" : `: ${why}`}.`;
-  if (result.code === 126) return `The chat's sandbox couldn't start ${agent.name}${result.stderr.trim() === "" ? "" : `: ${short(result.stderr, 240)}`}.`;
+  if (result.code === 126) return `Toolroll couldn’t start ${agent.name}${result.stderr.trim() === "" ? "" : `: ${short(result.stderr, 240)}`}.`;
   const tail = short(result.stderr.trim().split("\n").slice(-2).join(" "), 240);
   return `${agent.name} ended before it answered${tail === "" ? "" : `: ${tail}`}.`;
 }
@@ -200,7 +201,7 @@ export async function runAcpTurn(
     finally { opened.store.close(); }
   }
   const stateRoot = turn.stateRoot;
-  let proxy: EgressProxy | null = null, stopping = false, control: AcpControl | null = null, tools: ToolLaunchArgs | null = null;
+  let stopping = false, control: AcpControl | null = null, tools: ToolLaunchArgs | null = null;
   const ownedPath = `${specPath.replace(/\.acp\.json$/, "")}.owned.json`;
   const onStop = () => {
     if (stopping) return;
@@ -212,7 +213,6 @@ export async function runAcpTurn(
     process.removeListener("SIGINT", onStop);
     // Its tools first: the broker closes and the turn's own sign-ins are revoked before anything else goes.
     try { tools?.cleanup(); } catch {}
-    try { await proxy?.close(); } catch {}
     removeAcpTurnOwned(turn.owned, stateRoot);
     // The ownership note goes last: once it is gone, nothing of this turn is left for the host to remove.
     try { rmSync(ownedPath, { force: true }); } catch {}
@@ -221,9 +221,11 @@ export async function runAcpTurn(
   };
   process.on("SIGTERM", onStop);
   process.on("SIGINT", onStop);
+  if (turn.network && promisedLimit(turn.network) || turn.fence && promisedLimit({ grants: turn.fence.fenceGrants })) {
+    return end({ kind: "failed", message: APPROVE_AGAIN }, 1);
+  }
+  if (turn.fence.fenceGrants.guard?.databaseFile !== turn.databaseFile) return end({ kind: "failed", message: GUARD_REFUSAL }, 1);
   if (turn.notice !== null) out({ kind: "notice", text: turn.notice });
-  try { proxy = await startEgressProxy(turn.network.open ? { hosts: [], open: true } : { hosts: turn.network.hosts }); }
-  catch { return end({ kind: "failed", message: "The chat's network proxy couldn't be started, so nothing was started." }, 1); }
   if (stopping) return end(null, 0);
   const prepared = await turnToolsOf(turn, turn.provider, true);
   if (prepared !== null && "refused" in prepared) return end({ kind: "failed", message: prepared.refused }, 1);
@@ -232,7 +234,7 @@ export async function runAcpTurn(
   if (tools?.privateDir !== undefined) {
     try { writeFileSync(ownedPath, JSON.stringify({ ...turn.owned, tools: tools.privateDir }), { mode: 0o600 }); } catch {}
   }
-  const fenceGrants = withChatTools({ ...turn.fence.fenceGrants, network: { mode: "allowlist" as const, proxyPort: proxy.port, brokerPorts: [], loopback: turn.network.loopback, socketRoots: turn.socketRoots, token: proxy.secret } }, tools);
+  const fenceGrants = withChatTools(turn.fence.fenceGrants, tools);
   const steps = new Map<string, { name: string; detail: string }>();
   if (stopping) return end(null, 0);
   // The check, once more, after the last await and right before the agent starts (the spawn below is synchronous): still
@@ -252,8 +254,7 @@ export async function runAcpTurn(
   const result = await runAcpSession(turn.launch.file, [...turn.launch.prefix, ...turn.argv], {
     cwd: turn.cwd,
     idleTimeoutMs,
-    // Exactly the turn's environment: nothing of this process's own, and its proxy in every spelling.
-    envAllowlist: [], env: { ...turn.env, ...proxyEnv(proxy, turn.network.loopback) },
+    envAllowlist: [], env: { ...turn.env },
     fence: turn.fence.fence, fenceGrants, confinement: "required", processGroup: true,
     onSpawn: pid => {
       if (turn.tools === null) throw new Error("the agent has no process record");

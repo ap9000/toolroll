@@ -835,6 +835,71 @@ describe("the phase route is a signed term (v47): the digest binds it, the seal 
     expect(proveApprovedProfile(store.getScope("t-tamper"), { provider: "claude", model: "opus", maxTurns: undefined, timeoutMs: undefined, skipPermissions: false })).toMatchObject({ ok: false });
   });
 
+  test.each([
+    ["first attempt", "password", "claim"], ["retry", "password", "launch"],
+    ["repair", "auto-green", "launch"], ["revision", "carried", "claim"],
+    ["check only", "auto-check", "launch"], ["plan", "password", "plan"],
+    ["workflow step", "grant", "claim"], ["unattended", "grant", "launch"],
+    ["hands-off mode", "mode", "claim"], ["standing approval", "schedule", "claim"],
+    ["standing grant", "grant", "launch"], ["lead approval", "lead-for-owner", "claim"],
+    ["paired chat", "chat", "launch"],
+  ] as const)("%s checks the sealed limits once, independently of who approved", (_, basis, stage) => {
+    const { ref, scope } = file("t-access");
+    expect(store.sealScopeApproval(scope.taskId, "alex", T0)).toBe(true);
+    const previous = { ...scope.profile!, fencePolicy: 2 as const, writes: "workspace" as const };
+    const digest = digestOf(scope, previous, store.approvedRouteOf(scope.taskId));
+    const json = canonicalProfileJson(previous);
+    store.raw().prepare("UPDATE task_scope SET profile_json=?, approved_profile_json=?, digest=?, approved_digest=?, approval_basis=? WHERE task_id=?")
+      .run(json, json, digest, digest, basis, scope.taskId);
+    const check = () => store.renewLaunchAccess(ref, T0, stage);
+    if (process.platform === "win32") { expect(check()).toBeNull(); return; }
+    expect(check()).toContain("Approve it again");
+    expect(store.getScope(scope.taskId)?.approvedAt).toBeNull();
+    expect(check()).toContain("Approve it again");
+    expect(store.raw().prepare("SELECT id FROM action_ledger WHERE task_id=? AND action='approval withdrawn'").all(scope.taskId)).toHaveLength(1);
+  });
+
+  test("a refused approval refreshes a stale draft outside the vote savepoint", () => {
+    const { scope } = file("t-draft");
+    const previous = { ...scope.profile!, fencePolicy: 2 as const, writes: "workspace" as const };
+    const digest = digestOf(scope, previous, routeFromJson(scope.proposedRouteJson!));
+    store.raw().prepare("UPDATE task_scope SET profile_json=?, digest=? WHERE task_id=?").run(canonicalProfileJson(previous), digest, scope.taskId);
+    const attempt = approve(store, scope.taskId, "alex", T0, digest, "tok-alex");
+    if (process.platform === "win32") { expect(attempt.ok).toBe(true); return; }
+    expect(attempt.ok).toBe(false);
+    const draft = store.getScope(scope.taskId)!;
+    expect(draft.digest).not.toBe(digest);
+    expect(draft.approvedAt).toBeNull();
+    expect(store.sealScopeApproval(scope.taskId, "mode standard", T0, {}, { kind: "mode", modeDigest: "d" })).toBe(false);
+    expect(approve(store, scope.taskId, "alex", T0, draft.digest, "tok-alex").ok).toBe(true);
+  });
+
+  test("a claim withdraws an old default write limit once and keeps the plan for approval", () => {
+    const { ref, scope } = file("t-limit");
+    register(store, { name: "r", host: "h", repos: [REPO], now: T0, newToken: () => "tok-r" });
+    expect(store.sealScopeApproval("t-limit", "alex", T0)).toBe(true);
+    const previous = { ...scope.profile!, fencePolicy: 2 as const, writes: "workspace" as const };
+    const digest = digestOf(scope, previous, store.approvedRouteOf("t-limit"));
+    const json = canonicalProfileJson(previous);
+    store.raw().prepare("UPDATE task_scope SET profile_json=?, approved_profile_json=?, digest=?, approved_digest=? WHERE task_id='t-limit'").run(json, json, digest, digest);
+    expect(store.sealedRouteOf("t-limit").ok).toBe(true);
+    const take = () => acquire(store, ref, "r", { token: "tok-r", now: T0 });
+    if (process.platform === "win32") {
+      expect(take().ok).toBe(true);
+    } else {
+      expect(take()).toMatchObject({ ok: false, message: "Toolroll no longer limits what this task can reach. Approve it again." });
+      expect(take()).toMatchObject({ ok: false, message: "Toolroll no longer limits what this task can reach. Approve it again." });
+      expect(store.renewLaunchAccess(ref, T0, "plan")).toContain("Approve it again");
+      expect(store.renewLaunchAccess(ref, T0)).toContain("Approve it again");
+      expect(store.sealScopeApproval("t-limit", "mode standard", T0, {}, { kind: "mode", modeDigest: "d" })).toBe(false);
+      const draft = store.getScope("t-limit")!;
+      expect(draft).toMatchObject({ goal: scope.goal, approvedAt: null, proposedRouteJson: scope.proposedRouteJson });
+      expect(approve(store, "t-limit", "alex", T0, digest, "tok-alex").ok).toBe(false);
+      expect(approve(store, "t-limit", "alex", T0, draft.digest, "tok-alex").ok).toBe(true);
+      expect(take().ok).toBe(true);
+    }
+  });
+
   test("route edits are refused under a live claim", () => {
     const { ref } = file("t-live");
     register(store, { name: "r", host: "h", repos: [REPO], now: T0, newToken: () => "tok-r" });

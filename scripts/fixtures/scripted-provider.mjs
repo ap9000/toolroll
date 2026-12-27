@@ -59,7 +59,7 @@
 import { spawn } from "node:child_process";
 import { constants as osConstants } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
-import { accessSync, appendFileSync, chmodSync, constants, existsSync, mkdirSync, openSync, closeSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, appendFileSync, chmodSync, constants, copyFileSync, existsSync, mkdirSync, openSync, closeSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { homedir } from "node:os";
 import { createInterface } from "node:readline";
@@ -158,7 +158,7 @@ function startupReplies(provider) {
   return replies;
 }
 
-/** A `claude` or `codex` on the PATH that runs this file with the given settings baked in: nothing depends on the
+/** A `claude` or `codex` on the PATH that runs a copy of this file (agents can't read Toolroll's own folder) with the given settings baked in: nothing depends on the
  * environment a caller passes on (a fresh install's own PATH and home, the agents' fence). */
 function shim(bin, provider, settings) {
   const file = join(bin, provider);
@@ -167,7 +167,9 @@ function shim(bin, provider, settings) {
 ${[...startupReplies(provider)].map(([arg, reply]) => `  ${shellWord(arg)}) printf '%s\\n' ${shellWord(reply)}; exit $? ;;`).join("\n")}
 esac
 `;
-  writeFileSync(file, `#!/bin/sh\n${probes}${env} exec ${shellWord(process.execPath)} ${shellWord(SELF)} ${provider} "$@"\n`);
+  const agent = join(realpathSync(bin), "scripted-provider.mjs");
+  if (agent !== SELF) copyFileSync(SELF, agent);
+  writeFileSync(file, `#!/bin/sh\n${probes}${env} exec ${shellWord(process.execPath)} ${shellWord(agent)} ${provider} "$@"\n`);
   chmodSync(file, 0o755);
   return file;
 }
@@ -242,10 +244,10 @@ export function turnsOf(entries) {
 
 export const ROLES = ["lead", "subagent", "draft", "step", "sizing", "reviewer", "memory", "scout", "planner", "builder", "thread", "chat"];
 const DONE_FILE = /write ONE file named exactly (STANDING-ORDERS-DONE-[0-9a-f]{16}\.json)/;
-const PLAN_FILE = /`(STANDING-ORDERS-PLAN-[0-9a-f]{16}\.json)`/;
+const PLAN_FILE = /`((?:\/[^`\s]*\/)?STANDING-ORDERS-PLAN-[0-9a-f]{16}\.json)`/;
 /** A planner's correction turn (planner.ts plannerRepairBrief) names its files bare: "Rewrite <file> and remove <file>". */
 const PLAN_REPAIR = /^Your previous structured planner output failed validation\./m;
-const ANY_PLAN_FILE = /(STANDING-ORDERS-PLAN-[0-9a-f]{16}\.json)/, ANY_PARK_FILE = /(STANDING-ORDERS-PARK-[0-9a-f]{16}\.json)/;
+const ANY_PLAN_FILE = /((?:\/\S*\/)?STANDING-ORDERS-PLAN-[0-9a-f]{16}\.json)/, ANY_PARK_FILE = /((?:\/\S*\/)?STANDING-ORDERS-PARK-[0-9a-f]{16}\.json)/;
 const PARK_FILE = /(STANDING-ORDERS-PARK-[0-9a-f]{16}\.json)/;
 
 /** What every world answers when no journey scripted the turn: the turns a world makes in the background. */
@@ -504,14 +506,14 @@ async function perform(role, answer, context) {
     case "scout": return { value: answer.decision ? { kind: "question", decision: decision(answer.decision) } : { kind: "report", report: answer.report ?? DEFAULTS.scout.report }, mcp };
     case "planner": {
       const repair = PLAN_REPAIR.test(prompt);
-      const park = (repair ? ANY_PARK_FILE : /`(STANDING-ORDERS-PARK-[0-9a-f]{16}\.json)`/).exec(prompt)?.[1], plan = (repair ? ANY_PLAN_FILE : PLAN_FILE).exec(prompt)?.[1];
+      const park = (repair ? ANY_PARK_FILE : /`((?:\/[^`\s]*\/)?STANDING-ORDERS-PARK-[0-9a-f]{16}\.json)`/).exec(prompt)?.[1], plan = (repair ? ANY_PLAN_FILE : PLAN_FILE).exec(prompt)?.[1];
       if (answer.question !== undefined) {
         if (park === undefined) throw new Error("the planner's brief names no question file");
-        writeWhole(join(cwd, park), JSON.stringify(decision(answer.question), null, 2));
+        writeWhole(resolve(cwd, park), JSON.stringify(decision(answer.question), null, 2));
         return { text: "I asked the operator.", mcp };
       }
       if (plan === undefined) throw new Error("the planner's brief names no plan file");
-      writeWhole(join(cwd, plan), JSON.stringify(planFor(prompt, answer.plan ?? {}), null, 2));
+      writeWhole(resolve(cwd, plan), JSON.stringify(planFor(prompt, answer.plan ?? {}), null, 2));
       return { text: "The plan is written.", mcp };
     }
     case "builder": {

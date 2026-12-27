@@ -1,12 +1,5 @@
-/**
- * A project's sandbox settings (docs/plans/sandbox-parity.md C9), an approver's, each sealed into new scopes:
- *
- * - `readDeny`: what its builds and checks may not read (Anthropic's sandbox runtime `denyRead`). Under fence policy v2
- *   the home folder is readable as in the sandbox runtime; this is how a project hides `~/.ssh` and the like again.
- *   Narrowing only: it applies to running launches' next start too (flows, coding sessions read it live).
- * - `machLookup`: macOS services its builds may also reach (the sandbox runtime `allowMachLookup`), for toolchains the
- *   deny-default baseline breaks (Go's TLS, Playwright). Widening: sealed, and only a person's password yes seals it.
- */
+/** Decode historical approval terms and settings still used by Windows. */
+import { COMPUTER_ACCESS } from "./launch-access.js";
 import { isAbsolute, normalize } from "node:path";
 
 export type ProjectSandbox = { readDeny: string[]; machLookup: string[] };
@@ -71,7 +64,8 @@ export const readDenyPath = (one: string, home: string): string => one.startsWit
 
 /** What an approval's sandbox terms say, one line each, for every surface that asks for a yes (approval-summary.ts describeScope,
  * the console's scope view): the fence policy and its read denies always, the macOS services when there are any. */
-export function sandboxTermsWords(profile: { fencePolicy?: 2; readDeny?: readonly string[]; machLookup?: readonly string[] }): { reads: string; mach: string | null } {
+export function sandboxTermsWords(profile: { fencePolicy?: 2 | 3; readDeny?: readonly string[]; machLookup?: readonly string[] }): { reads: string; mach: string | null } {
+  if (profile.fencePolicy === 3) return { reads: COMPUTER_ACCESS, mach: null };
   const reads = profile.fencePolicy === 2
     ? `your home folder, as in Anthropic's sandbox runtime${(profile.readDeny ?? []).length === 0 ? "" : `, except ${(profile.readDeny ?? []).join(", ")}`}; never Toolroll's own folders; other tasks' work read, never written`
     : "not your home folder's credentials and agent settings (approved before home reads opened)";

@@ -5,7 +5,7 @@
   },
   "oxlint": {
     "eslint(no-unneeded-ternary)": 1,
-    "eslint(no-unused-vars)": 187,
+    "eslint(no-unused-vars)": 185,
     "eslint(no-useless-computed-key)": 2,
     "eslint(no-useless-concat)": 10,
     "eslint(no-useless-escape)": 6,
@@ -40,10 +40,9 @@
   },
   "knip": {
     "exports": 151,
-    "types": 37
+    "types": 36
   },
   "tsc": {
-    "type errors in attack tests": 32,
     "unused locals and parameters in tests": 63
   }
 }

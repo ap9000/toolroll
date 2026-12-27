@@ -20,6 +20,8 @@ import { createHash } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { checkAccessWords } from "./check-access.js";
+import { checksReachWide } from "./release-authority.js";
+import { USE_TOOLROLL_GUARD, checkLaunchWords } from "./launch-access.js";
 import { ranWords } from "./check-stamp.js";
 import { CHECK_LEVEL_WORDS, effectiveCheckLevel } from "./check-levels.js";
 import { verifiedRange } from "./commit-extract.js";
@@ -96,7 +98,7 @@ export const RELEASE_TERM_LABELS: Readonly<Record<string, string>> = {
   "policy.version": "Carry policy version", "policy.rules": "Carry rules", "policy.carry": "Carry later commits",
   "policy.protectProject": "Protected: the whole project", "policy.protectedPaths": "Protected paths",
   "policy.limits.lines": "Carry limit: lines", "policy.limits.files": "Carry limit: files", "policy.limits.churn": "Carry limit: churn",
-  "policy.unsandboxedCarry": "Carry when checks aren't sandboxed",
+  "policy.unsandboxedCarry": "Carry when checks aren't sandboxed", "policy.reach": "Release check reaches",
   "grant.id": "Release check grant", "grant.digest": "Release check grant digest", access: "Release check access", expiresAt: "Expires",
 };
 
@@ -118,8 +120,9 @@ export function releaseSealOf(scope: Pick<Scope, "releaseTerms" | "releaseCheck"
   return null;
 }
 
-/** What an unsandboxed (or sign-ins) release check means, said before anyone approves it. Null in the sandbox. */
+/** What an unsandboxed (or sign-ins) release check means, said before anyone approves it. Null in the Windows sandbox. */
 export function releaseAccessWords(access: ReleaseTerms["access"]): string | null {
+  if (process.platform !== "win32") return `The release check runs this commit's code with access to this computer and the network${access === "sign-ins" ? ", and your sign-ins" : ""}. It can't reach Toolroll's own data.`;
   if (access === "unsandboxed") return "The release check runs this commit's code with full access to this computer.";
   if (access === "sign-ins") return "The release check runs this commit's code with your sign-ins on this computer.";
   return null;
@@ -163,7 +166,7 @@ export function approvalTermsOf(store: Store, scope: Scope, words: CardWords): T
     agents: profile === null ? NONE : `${profile.provider} · ${text(profile.model)}`,
     permission: said(words.profile(profile)),
     checks: CHECK_LEVEL_WORDS[effectiveCheckLevel(store, repo, scope.taskId).level],
-    checkAccess: checkAccessWords(profile?.checkAccess ?? "sandboxed"),
+    checkAccess: (USE_TOOLROLL_GUARD ? checkLaunchWords : checkAccessWords)(profile?.checkAccess ?? "sandboxed"),
     budgetMicrousd: scope.budgetMicrousd === null ? NONE : money(scope.budgetMicrousd),
     candidate: said(scope.candidate),
   };
@@ -199,6 +202,7 @@ export function approvalTermsOf(store: Store, scope: Scope, words: CardWords): T
       : path === "policy.protectedPaths" && terms.policy.protectProject ? `the whole project (listed: ${said(terms.policy.protectedPaths)})`
       // Absent (sealed before the setting existed) is off, said apart from a signed "no".
       : path === "policy.unsandboxedCarry" && terms.policy.unsandboxedCarry === undefined ? "no (not set when sealed)"
+      : path === "policy.reach" ? terms.policy.reach === "computer" ? "this computer and the network, never Toolroll's own data" : "only what the access below allows"
       : path === "repo" ? where(terms.repo) : said(valueAt(terms, path));
     lines.push({ key: `release.${path}`, label, value });
   }
@@ -455,7 +459,7 @@ export function releaseCardOf(store: Store, scope: Scope, formDigest: string, wo
     // A check that already ran for this task, from its stamp (H2): never read as sandboxed when it can't be shown.
     ...lastCheckWords(store, identity?.repo ?? null, scope.taskId),
     // Option A's disclosure, on the card as on the approval sheet: never approved from chat without it.
-    ...(terms !== null && terms.policy.carry && terms.access !== "sandboxed" ? ["This project's checks don't run in the sandbox: later test-only commits will run outside the sandbox without being shown to you first."] : []),
+    ...(terms !== null && terms.policy.carry && checksReachWide(terms.access) ? ["Later test-only commits will run with the same access without being shown to you first."] : []),
     ...(history === undefined ? [] : [history]),
     // Filed while CI runs (Alex, 2026-10-29): a person may approve now, and is told plainly what still waits.
     ...(releaseCiRunningOf(store, scope.taskId) === null ? [] : [RELEASE_CI_RUNNING_WORDS]),

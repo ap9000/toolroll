@@ -12,12 +12,11 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-// @ts-expect-error plain ESM script without declarations
 import { gitExecutable, lazyFetchFlagSupported, normalizedTreePath as scriptNormalized, objectsOf, parseTree as scriptParseTree, PINNED_PROTOCOLS, TRANSPORTS, repositoryView } from "../../scripts/deploy-git.mjs";
 import { normalizedTreePath, parseTree } from "../../src/commit-extract.js";
 import { agentFence, NO_GRANTS } from "../../src/agent-fence.js";
 import { gitViewsRoot } from "../../src/git-views.js";
-import { codexSandbox, needs, osFence, q, underCodex, underSandbox } from "./harness.js";
+import { codexSandbox, needs, osFence, q, underCodex, underSandbox, write } from "./harness.js";
 
 let root: string, source: string, partial: string, missing: string;
 const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
@@ -85,7 +84,7 @@ describe("the deployment script's git reads", () => {
     try {
       const config = join(view.dir, "config"), before = readFileSync(config, "utf8");
       const script = `printf '\\n[protocol "custom"]\\n\\tallow = always\\n' >> ${q(config)} 2>/dev/null && echo written || echo denied\necho own > own.txt && cat own.txt`;
-      const ran = kind === "OS" ? underSandbox(script, fence, NO_GRANTS, { cwd: source })
+      const ran = kind === "OS" ? underSandbox(script, fence, { ...NO_GRANTS, guard: { databaseFile: write(join(root, "state", "orders.db"), "db"), checkout: source } }, { cwd: source })
         : underCodex(script, fence, true, NO_GRANTS, { cwd: source, codexHome: join(root, "codex-home") });
       expect(ran.stdout.trim().split("\n"), ran.stderr).toEqual(["denied", "own"]);
       expect(readFileSync(config, "utf8")).toBe(before);
@@ -137,7 +136,6 @@ describe("review 2 #2: the deployment script's reader is commit-extract.ts's, he
   });
 });
 
-// @ts-expect-error plain ESM script without declarations
 import { blobAt, extractTree, trackedChanges } from "../../scripts/deploy-git.mjs";
 import { existsSync, readFileSync as readText } from "node:fs";
 
@@ -151,7 +149,7 @@ describe("security scan: the deployment script reads a commit with no filter, at
     const head = git(repo, "rev-parse", "HEAD").trim();
     // The build plants programs in the repository's config and asks for them from every attributes source.
     const touch = `sh -c 'touch ${marker}; cat'`;
-    for (const [key, value] of [["filter.evil.smudge", touch], ["filter.evil.clean", touch], ["filter.evil.process", `sh -c 'touch ${marker}'`], ["diff.evil.textconv", touch], ["diff.external", touch]]) git(repo, "config", key, value);
+    for (const [key, value] of [["filter.evil.smudge", touch], ["filter.evil.clean", touch], ["filter.evil.process", `sh -c 'touch ${marker}'`], ["diff.evil.textconv", touch], ["diff.external", touch]] as const) git(repo, "config", key, value);
     writeFileSync(join(repo, ".git", "info", "attributes"), "* filter=evil diff=evil\n");
     writeFileSync(join(repo, ".gitattributes"), "* filter=evil diff=evil\n");
     const dest = realpathSync(mkdtempSync(join(root, "out-")));
@@ -168,7 +166,6 @@ describe("security scan: the deployment script reads a commit with no filter, at
   });
 });
 
-// @ts-expect-error plain ESM script without declarations
 import { writtenPathsProblem as scriptPaths } from "../../scripts/deploy-git.mjs";
 import { extractCommit, writtenPathsProblem } from "../../src/commit-extract.js";
 

@@ -30,9 +30,9 @@ const NO_EVIDENCE = mkdtempSync(join(tmpdir(), "so-publish-evidence-"));
 const OK = { code: 0, stdout: "", stderr: "", timedOut: false, notFound: false };
 
 function scripted(answers: Record<string, { code?: number; stdout?: string; stderr?: string }> = {}) {
-  const calls: { file: string; args: string[] }[] = [];
-  const exec: PublishExec = async (file, args) => {
-    calls.push({ file, args: [...args] });
+  const calls: { file: string; args: string[]; options: Parameters<PublishExec>[2] }[] = [];
+  const exec: PublishExec = async (file, args, options) => {
+    calls.push({ file, args: [...args], options });
     const key = `${file} ${args.slice(0, 2).join(" ")}`;
     const match = Object.entries(answers).find(([prefix]) => key.startsWith(prefix));
     return { ...OK, ...match?.[1] };
@@ -147,6 +147,8 @@ describe("publication", () => {
     expect(first.calls[0]).toMatchObject({
       file: "git",
       args: ["push", "origin", "abc123def:refs/heads/standing-orders/t-1"],
+      // Inside the guard: the project's own hooks run with it.
+      options: { omitEnv: expect.arrayContaining(["ANTHROPIC_API_KEY"]), own: { primary: REPO } },
     });
     expect(store.publicationForRun(runId)?.state).toBe("pushed");
 

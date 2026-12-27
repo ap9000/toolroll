@@ -5,7 +5,7 @@
  * nothing else — fenced from other launches, removed after the run, its
  * sessions kept for the task, fresh and resumed alike.
  */
-import { macosFenceAvailable } from "./agent-fence.js";
+import { linuxFenceAvailable, macosFenceAvailable } from "./agent-fence.js";
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -175,8 +175,8 @@ describe("what a build keeps of the provider's own home", () => {
       for (const launch of seen) {
         expect(launch.contents).toEqual(["auth.json", "sessions"]);
         expect(existsSync(launch.home)).toBe(false);
-        if (macosFenceAvailable()) {
-          // On a Mac its whole process runs inside the OS fence (its own sandbox off), where this home is the launch's own.
+        if (macosFenceAvailable() || linuxFenceAvailable()) {
+          // Its whole process runs inside the guard (its own sandbox off), where this home is the launch's own.
           expect(launch.args).toContain("--dangerously-bypass-approvals-and-sandbox");
         } else {
           // Elsewhere Codex's own profile denies its commands the home its harness reads.

@@ -1,9 +1,9 @@
-/** The sign-ins grants and how the sandbox runtime is given them (agent-fence.ts signInGrants, srtTermsOf). */
+/** The sign-ins grants and how the sandbox runtime is given them (agent-fence.ts signInGrants). */
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { claudeProjectFolder, NO_GRANTS, signInGrants, srtTermsOf } from "./agent-fence.js";
+import { claudeProjectFolder, signInGrants } from "./agent-fence.js";
 
 let dir: string, home: string, checkout: string;
 beforeEach(() => {
@@ -51,22 +51,8 @@ test("only a name that is itself is granted: never a link, a hard link to someth
   expect(grants.read).toContain(join(home, ".claude.json"));
 });
 
-test("the sandbox runtime is given the files by exact path inside the home denies; nothing without the grant", () => {
-  const grants = signInGrants(home, checkout, "darwin");
-  const terms = srtTermsOf([join(home, ".claude"), join(home, ".config", "gh"), join(home, ".ssh")], { ...NO_GRANTS, signIns: grants });
-  expect(terms.readConfig.denyOnly).toEqual(expect.arrayContaining([join(home, ".claude"), join(home, ".ssh")]));
-  expect(terms.readConfig.allowWithinDeny).toEqual(expect.arrayContaining([join(home, ".claude.json"), join(home, ".config", "gh", "hosts.yml")]));
-  expect(JSON.stringify(terms)).not.toContain(join(home, ".ssh", "id"));
-  // Its gh needs certificate checking (trustd) on a Mac.
-  expect(terms.allowMachLookup).toContain("com.apple.trustd.agent");
-  expect(srtTermsOf([join(home, ".claude")], NO_GRANTS).readConfig.allowWithinDeny).not.toContain(join(home, ".claude.json"));
-  // Under a write allowlist, its Codex folders and its transcript session files are written.
-  const listed = srtTermsOf([], { ...NO_GRANTS, signIns: grants, writes: { subpaths: [checkout], prefixes: [] } });
-  expect(listed.writeConfig.allowOnly).toEqual(expect.arrayContaining([...grants.writes, join(claudeProjectFolder(home, checkout).path, "*.jsonl")]));
-});
-
 test("the home configuration is denied by name under policy v1, there or not: a build started while ~/.codex is absent can't read or make it", async () => {
-  const { fenceGrants, taskBoundary } = await import("./agent-fence.js");
+  const { taskBoundary } = await import("./agent-fence.js");
   rmSync(join(home, ".codex"), { recursive: true });
   const boundary = taskBoundary({ worktree: checkout, provider: "command", home });
   expect(boundary.homeNames).toContain(join(home, ".codex"));
@@ -75,9 +61,6 @@ test("the home configuration is denied by name under policy v1, there or not: a 
   const claude = taskBoundary({ worktree: checkout, provider: "claude", home });
   expect(claude.homeNames).not.toContain(join(home, ".claude"));
   expect(claude.homeNames).toContain(join(home, ".codex"));
-  const terms = srtTermsOf([], fenceGrants({ databaseFile: null, worktree: checkout, boundary }));
-  expect(terms.readConfig.denyOnly).toContain(join(home, ".codex"));
-  expect(terms.writeConfig.denyWithinAllow).toContain(join(home, ".codex"));
   // Policy v2: the home folder is read, as in the sandbox runtime.
   expect(taskBoundary({ worktree: checkout, provider: "command", home, policy: 2 }).homeNames).toEqual([]);
 });

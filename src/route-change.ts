@@ -207,6 +207,7 @@ export function routeLegacyPlans(store: Store, now: Date): number {
  * for the same Approve. An approval never widens or narrows by itself; a running task keeps the network it started with.
  */
 export function proposeNetworkChanges(store: Store, repo: string, now: Date): number {
+  if (process.platform !== "win32") return 0;
   const rows = store.handle.prepare(`SELECT r.id AS ref, r.external_id AS task FROM task_scope s JOIN task_ref r ON r.external_id = s.task_id AND r.backend = ?
     JOIN task t ON t.id = r.external_id WHERE r.repo = ? AND t.state IN ('queued', 'failed') AND s.approved_digest = s.digest`).all(BUILT_IN, repo);
   if (rows.length === 0) return 0;
@@ -511,7 +512,7 @@ export function migrateFastModeNetworks(
   now = new Date(),
 ): FastNetworkMigrationReport {
   return store.transact(() => {
-    if (ownerMode(store, now) !== "fast") {
+    if (process.platform !== "win32" || ownerMode(store, now) !== "fast") {
       return { ran: false, migrated: [], rescopedApproved: 0, rescopedUnapproved: 0 };
     }
     const already = store.handle.prepare(

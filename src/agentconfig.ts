@@ -23,7 +23,7 @@
 import { PROJECT_NETWORK_DEFAULT, repositoryEcosystems, resolveNetwork } from "./egress.js";
 import { WRITES_DEFAULT } from "./writes-mode.js";
 import { checkAccessHere, type CheckAccess } from "./check-access.js";
-import { PROJECT_SANDBOX_DEFAULT } from "./project-sandbox.js";
+import { PROJECT_SANDBOX_DEFAULT } from "./legacy-access.js";
 import { defaultEffortFor, isProviderId, providerEffort, validateSpec, type AgentSpec, type EffortLevel, type Phase, type ProviderId } from "./provider.js";
 import type { Store, TaskRef } from "./store.js";
 import { ACP_LIMITS, CLAUDE_LIMITS, CODEX_SHAPED_LIMITS, GEMINI_LIMITS, PI_LIMITS, type ExecutionProfile, type UnattendedPermissionMode } from "./scope.js";
@@ -275,15 +275,14 @@ export function resolveScopeProfile(
           };
   // What the build may reach (egress.ts): resolved now, from the project's setting, the provider's own hosts and the
   // registries the repository's own HEAD names, and sealed with the rest of the profile.
-  const network = resolveNetwork(provider, repo === null ? PROJECT_NETWORK_DEFAULT : store.projectNetwork(repo), repo === null || options.walk === false ? [] : repositoryEcosystems(repo), model);
+  const network = platform === "win32" ? resolveNetwork(provider, repo === null ? PROJECT_NETWORK_DEFAULT : store.projectNetwork(repo), repo === null || options.walk === false ? [] : repositoryEcosystems(repo), model) : { version: 1 as const, mode: "open" as const, hosts: [], loopback: "any" as const };
   // Where the build may write (writes-mode.ts): the project's setting, sealed likewise.
-  const writes = repo === null ? WRITES_DEFAULT : store.projectWrites(repo);
+  const writes = platform !== "win32" ? "anywhere" : repo === null ? WRITES_DEFAULT : store.projectWrites(repo);
   // How far its checks reach (check-access.ts): the project's setting as checks can get it (sign-ins, off for now,
   // seal as sandboxed: an approval never claims what its checks won't get), sealed only when wider than sandboxed.
   const checkAccess: CheckAccess = repo === null ? "sandboxed" : checkAccessHere(store.projectCheckAccess(repo), platform);
-  // The fence policy (sandbox parity, docs/plans/sandbox-parity.md §1.5): every new scope is v2; and the project's
-  // sandbox settings (project-sandbox.ts), sealed when it lists any.
-  const sandbox = repo === null ? PROJECT_SANDBOX_DEFAULT : store.projectSandbox(repo);
+  // Only Windows still uses the older profile shape.
+  const sandbox = platform !== "win32" || repo === null ? PROJECT_SANDBOX_DEFAULT : store.projectSandbox(repo);
   // Sealed native reasoning/thinking effort: reproducible across replays and bound into the profile digest.
   const sealedEffort = providerEffort(flags.effort ?? build.effort ?? defaultEffortFor("build", "routine"), provider);
   const sealedRepairEffort = providerEffort(flags.repairEffort ?? configuredRepairEffort ?? defaultEffortFor("repair", "routine"), provider);
@@ -292,7 +291,7 @@ export function resolveScopeProfile(
     ...(sealedRepairEffort === null ? {} : { repairEffort: sealedRepairEffort }),
     ...(provider === "claude" && flags.alwaysThinking !== undefined ? { alwaysThinking: flags.alwaysThinking } : {}),
   };
-  return { ok: true, profile: { ...profile, ...withEffort, network, writes, ...(checkAccess === "sandboxed" ? {} : { checkAccess }), fencePolicy: 2,
+  return { ok: true, profile: { ...profile, ...withEffort, network, writes, ...(checkAccess === "sandboxed" ? {} : { checkAccess }), fencePolicy: platform === "win32" ? 2 : 3,
     ...(sandbox.readDeny.length === 0 ? {} : { readDeny: [...sandbox.readDeny] }), ...(sandbox.machLookup.length === 0 ? {} : { machLookup: [...sandbox.machLookup] }) }, provenance: { resolvedFrom: build.source, repairFrom } };
 }
 

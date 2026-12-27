@@ -100,7 +100,7 @@ describe.skipIf(ptySpawn === null || process.platform === "win32")("SessionViewC
     const terminalHost = extra && "terminalHost" in extra
       ? extra.terminalHost ?? null
       : new TerminalHost({
-          spawn: ptySpawn!,
+          spawn: ptySpawn!, databaseFile: store.databaseFile()!,
           worktreeRoot: join(stateRoot, "live-worktrees"),
           closeGraceMs: 400,
           env: () => ({ PATH: process.env["PATH"] ?? "", HOME: homeDir, CLAUDE_CONFIG_DIR: claudeDir }),

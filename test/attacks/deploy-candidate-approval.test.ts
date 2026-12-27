@@ -15,7 +15,6 @@ import { noteCiRunning } from "../../src/release-ci-hold.js";
 import { liftCiHold } from "../../src/release-auto.js";
 import { REQUIRED_PR_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW } from "../../src/release.js";
 import { deploymentGate } from "../../src/deploy-gate.js";
-// @ts-expect-error plain ESM script without declarations
 import { deploymentCandidate } from "../../scripts/deploy-candidate.mjs";
 import { useScratch } from "./harness.js";
 

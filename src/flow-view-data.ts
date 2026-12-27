@@ -1,3 +1,4 @@
+import { flowAccess } from "./flow-access.js";
 /**
  * Pure non-HTML flow list, automation, and wait projections shared by the engine API,
  * Home asks, and the console flows renderer.
@@ -300,8 +301,10 @@ export function flowView(store: Store, flow: FlowRow, viewer: { name: string; ap
       ...(config?.kind === "schedule" && config.order !== undefined ? { order: describeStandingOrder(config.order, flow.repo, config.schedule) } : {}),
     };
   });
+  const renewal = viewer.approver && viewer.name === flow.owner ? flowAccess(store, flow) : undefined;
   return {
     kind: "flow", workflowProject: workflowProject(flow.repo),
+    ...(renewal ? { renewal } : {}),
     flow: { id: flow.id, name: flow.name, project: projectName(flow.repo), revision: flow.revision, href: `/flows/${flow.id}`, owner: flow.owner },
     chatHref: `/chat?draft=${encodeURIComponent(`In the ${flow.name} flow, `)}`,
     triggers,

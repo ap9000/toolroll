@@ -15,6 +15,7 @@ import { openLocalWorld, LOCAL_WORLD_SETUP_MS, type LocalWorld } from "../local-
 import { tgit } from "../flexible-thread-world.js";
 import { prepareFlexibleThread } from "../../src/agent-thread/git-workspace.js";
 import { fullCheckGate } from "../../src/result-follow-ups.js";
+import { readVerifiedArtifact } from "../../src/evidence.js";
 import { isVerificationReceipt, verificationEvidence } from "../../src/verification-evidence.js";
 import { flexibleShipsOf, mergeArmedFlexible } from "../../src/agent-thread/ship.js";
 import { enableFlexible, proposedFlexibleTerms } from "../../src/agent-thread/guards.js";
@@ -123,7 +124,12 @@ async function dispatchedAndChecked(taskId: string, head: string): Promise<void>
   const evidence = verificationEvidence(world.store, root, runId);
   const receipts = artifacts.filter(isVerificationReceipt);
   const detail = JSON.stringify({ runId, gate, check, receipts: receipts.length,
-    problem: evidence.ok ? null : evidence.problem });
+    problem: evidence.ok ? null : evidence.problem })
+    // What the check itself said, when it didn't pass.
+    + (gate.state === "clear" ? "" : artifacts.filter(one => one.kind === "check-log").map(one => {
+      const read = readVerifiedArtifact(root, one);
+      return "\n" + (read.ok ? read.content.toString("utf8") : read.problem);
+    }).join(""));
   expect(gate, detail).toEqual({ state: "clear" });
   expect(check, detail).toMatchObject({ status: "passed", exitCode: 0 });
   expect(receipts, detail).toHaveLength(1);

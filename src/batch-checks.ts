@@ -29,7 +29,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Store, VerifyCommand } from "./store.js";
 import type { ExecResult } from "./exec.js";
-import { run as execRun } from "./exec.js";
+import { neverRan, run as execRun } from "./exec.js";
 import { hardenedGit } from "./teardown-git.js";
 import { approvedCommandShell, SETUP_ENV_DENYLIST, setupEnvAllowlistFor } from "./builder.js";
 import { runWithIsolatedDatabase } from "./child-database.js";
@@ -143,7 +143,7 @@ async function checkCohort(store: Store, root: string, repo: string, cohort: Mem
   const attempts = new Map<number, Attempt[]>(members.map(one => [one.request, []]));
   const bound = (text: string) => { const hits = scanForSecrets(text); return boundStreamHeadTail(hits.length > 0 ? redactSecretLines(text, hits) : text, 12 * 1024); };
   const section = (label: string, shown: string, result: ExecResult) =>
-    `=== ${label} ===\n$ ${shown}\n(exit ${result.code}${result.notFound ? ", could not start" : ""}${result.timedOut ? ", timed out" : ""})\n\n--- stdout ---\n${bound(result.stdout)}\n\n--- stderr ---\n${bound(result.stderr)}`;
+    `=== ${label} ===\n$ ${shown}\n(exit ${result.code}${neverRan(result) ? ", could not start" : ""}${result.timedOut ? ", timed out" : ""})\n\n--- stdout ---\n${bound(result.stdout)}\n\n--- stderr ---\n${bound(result.stderr)}`;
   // How each command actually ran (check-access.ts), per result: only the commands it was part of count for its receipt.
   const ranAtOf = new Map<number, CheckAccess[]>();
   const note = (set: Member[], text: string) => { for (const one of set) { logs.get(one.request)!.push(text); observed.get(one.request)!.push(text); } };
@@ -212,12 +212,12 @@ async function checkCohort(store: Store, root: string, repo: string, cohort: Mem
       proveSet(set);
       // Its screenshots, while its checkout is still here (check-screenshots.ts): only for a single result, whose commit is
       // the one tested; a merge of several results belongs to none of them.
-      if (set.length === 1 && !ran.timedOut && !ran.notFound) {
+      if (set.length === 1 && !ran.timedOut && !neverRan(ran)) {
         const kept = keepCheckScreenshots(store, root, set[0]!.runId, checkout, tested, (deps.now ?? (() => new Date()))());
         if (kept.length > 0) note(set, `=== Screenshots ===\n${kept.join("\n")}`);
       }
       return { conflict: false, tested, setupFailed: false,
-        outcome: ran.timedOut ? { ran: false, failure: "The check ran out of time." } : ran.notFound ? { ran: false, failure: "The check couldn't start." } : { ran: true, exitCode: ran.code } };
+        outcome: ran.timedOut ? { ran: false, failure: "The check ran out of time." } : neverRan(ran) ? { ran: false, failure: "The check couldn't start." } : { ran: true, exitCode: ran.code } };
     } finally {
       await cleanupTemporaryCheckout(checkout, folder, checkoutCreated ? () =>
         cleanupGit("git", ["-C", repo, "worktree", "remove", "--force", checkout], { timeoutMs: 120_000 }) : undefined);

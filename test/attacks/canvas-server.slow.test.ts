@@ -20,7 +20,7 @@ async function bind(server: Server, port = 0) {
   return address.port;
 }
 
-test("only the approved server answers, has no other loopback or project writes and stops even on failure", async ctx => {
+test("only the approved server answers, opens no Toolroll file, changes nothing in the project and stops even on failure", async ctx => {
   needs(ctx, seatbelt());
   const w = canvasWorld();
   const store = openStore(join(w.home, "orders.db"));
@@ -36,14 +36,11 @@ test("only the approved server answers, has no other loopback or project writes 
     writeFileSync(join(w.repo, "server.cjs"), `
       const fs = require("node:fs");
       const http = require("node:http");
-      const net = require("node:net");
       try { fs.writeFileSync("changed", "unexpected"); } catch {}
       if (process.env.TOOLROLL_LEAD_TOKEN || process.env.CANVAS_TEST_PARENT) process.exit(2);
-      const other = net.connect(${consolePort}, "127.0.0.1");
-      other.once("error", () => {
-        http.createServer((req, res) => res.end(req.url + " " + process.env.PORT))
-          .listen(Number(process.env.PORT), "127.0.0.1");
-      });
+      try { fs.readFileSync(${JSON.stringify(join(w.home, "orders.db"))}); process.exit(3); } catch {}
+      http.createServer((req, res) => res.end(req.url + " " + process.env.PORT))
+        .listen(Number(process.env.PORT), "127.0.0.1");
     `);
     approveServer(w.home, w.repo, { port, command: "node server.cjs", script: "" });
     const target = captureTarget(w.home, w.repo, consolePort);

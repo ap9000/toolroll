@@ -9,7 +9,7 @@ import { addApprover, hashPassword } from "../scope.js";
 import { openStore, type Store } from "../store.js";
 import { createSignInSecret } from "../tool-secret-store.js";
 import type { CustodyIO, ProcRow, ProcessWitness, SignalResult } from "./custody.js";
-import { admitFlexibleTurn, beginFlexibleTurn, flexibleDigestOf, flexibleTermsJson, setFlexibleSetting, type FlexibleClock, type FlexibleLevel, type FlexibleTerms } from "./guards.js";
+import { FLEXIBLE_TERMS_VERSION, flexibleNetworkOf, admitFlexibleTurn, beginFlexibleTurn, flexibleDigestOf, flexibleTermsJson, setFlexibleSetting, type FlexibleClock, type FlexibleLevel, type FlexibleTerms } from "./guards.js";
 
 export const GIT_TEST_ENV: NodeJS.ProcessEnv = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
 
@@ -121,7 +121,7 @@ export type FlexWorld = {
 };
 export function plantTerms(store: Store, repo: string, by: string, now: Date, over: Partial<Omit<FlexibleTerms, "caps">> & { caps?: Partial<FlexibleTerms["caps"]> } = {}): { terms: FlexibleTerms; digest: string } {
   const { caps, ...rest } = over;
-  const terms: FlexibleTerms = { version: 1, repo, signer: by, signerGeneration: store.accountOf(by)!.generation, starters: "approvers-with-access", passwordFreeUpTo: "full", max: "full", default: "full", network: "confined", caps: { liveThreads: 3, turnsPerDayProject: 300, turnsPerDayPerson: 150, measuredMicrousdPerDay: null, ...caps }, ...rest };
+  const terms: FlexibleTerms = { version: FLEXIBLE_TERMS_VERSION, repo, signer: by, signerGeneration: store.accountOf(by)!.generation, starters: "approvers-with-access", passwordFreeUpTo: "full", max: "full", default: "full", network: flexibleNetworkOf(store, repo), caps: { liveThreads: 3, turnsPerDayProject: 300, turnsPerDayPerson: 150, measuredMicrousdPerDay: null, ...caps }, ...rest };
   const json = flexibleTermsJson(terms), digest = flexibleDigestOf(terms), at = now.toISOString();
   store.handle.prepare("INSERT INTO flexible_terms (repo, terms_json, digest, signed_terms_json, signed_digest, signed_by, signed_at, proof, changed_by, changed_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'password-now', ?, ?)").run(repo, json, digest, json, digest, by, at, by, at);
   return { terms, digest };

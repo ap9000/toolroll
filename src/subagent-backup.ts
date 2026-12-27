@@ -44,7 +44,7 @@ export async function subagentAttemptWithBackup(store: Store, mate: SubagentRow,
   // A live plan proof, using the same credential-free environment as the model call. Unknown/key billing refuses.
   let signedIn = false;
   try {
-    const status = await runner("codex", ["login", "status"], { timeoutMs: Math.min(15_000, remaining()), maxBuffer: 65_536, omitEnv: ALL_CREDENTIAL_ENV, processGroup: true });
+    const status = await runner("codex", ["login", "status"], { timeoutMs: Math.min(15_000, remaining()), maxBuffer: 65_536, omitEnv: ALL_CREDENTIAL_ENV, processGroup: true, own: {} });
     const said = `${status.stdout}\n${status.stderr}`;
     signedIn = status.code === 0 && !status.timedOut && !status.notFound && /^Logged in using ChatGPT\s*$/m.test(said) && !/api key|bedrock/i.test(said);
   } catch { /* no proof: no backup */ }

@@ -1117,9 +1117,13 @@ describe("HandoffBrief v2 safety and durability guarantees (blockers 8, 9, 13, 1
     });
     expect(allowed.writes.subpaths).not.toContain(realpathSync(wtDir));
     expect(allowed.readOnly).toContain(realpathSync(wtDir));
+    const dbFile = join(dir, "state", "orders.db");
+    mkdirSync(join(dir, "state"));
     if (process.platform === "darwin" && macosFenceAvailable()) {
+      openStore(dbFile).close();
       const launch = fenceFor("build", {
-        databaseFile: join(dir, "orders.db"),
+        databaseFile: dbFile,
+        readOnlyCheckout: true,
         worktree: wtDir,
         home: dir,
         boundary: null,
@@ -1131,14 +1135,13 @@ describe("HandoffBrief v2 safety and durability guarantees (blockers 8, 9, 13, 1
       const probe = join(wtDir, "should-not-write.txt");
       const out = join(handoffDir, "probe.txt");
       const script = `const fs=require("fs");let err="NONE";try{fs.writeFileSync(${JSON.stringify(probe)},"x")}catch(e){err=e.code}const r=fs.readFileSync(${JSON.stringify(join(wtDir, "app.ts"))},"utf8");fs.writeFileSync(${JSON.stringify(out)},err+"|"+r.trim());`;
-      const wrapped = sandboxedSpawn(process.execPath, ["-e", script], launch.fence, launch.fenceGrants, wtDir);
+      const wrapped = sandboxedSpawn(process.execPath, ["-e", script], launch.fence, launch.fenceGrants);
       execFileSync(wrapped.file, wrapped.args, { cwd: wtDir, env: { ...process.env, ...wrapped.env }, stdio: "ignore" });
       expect(existsSync(probe)).toBe(false);
       expect(readFileSync(out, "utf8")).toMatch(/^EPERM\|export const version = 1;/);
     }
 
     // 2. End-to-end build() on an existing BRANCH task approved with bypassPermissions + writes:anywhere, handed off as mode: "investigate".
-    const dbFile = join(dir, "orders.db");
     const store = allowWhereUnfenced(openStore(dbFile));
     try {
       const now = new Date("2026-12-02T12:20:00.000Z");
@@ -1165,6 +1168,7 @@ describe("HandoffBrief v2 safety and durability guarantees (blockers 8, 9, 13, 1
           repairTimeoutSeconds: 60,
           repairModel: "inherit",
           writes: "anywhere",
+          ...(process.platform === "win32" ? {} : { fencePolicy: 3 as const, network: { version: 1 as const, mode: "open" as const, hosts: [], loopback: "any" as const } }),
         },
         now,
       });
@@ -1663,6 +1667,7 @@ describe("HandoffBrief v2 safety and durability guarantees (blockers 8, 9, 13, 1
           repairTimeoutSeconds: 60,
           repairModel: "inherit",
           writes: "anywhere",
+          ...(process.platform === "win32" ? {} : { fencePolicy: 3 as const, network: { version: 1 as const, mode: "open" as const, hosts: [], loopback: "any" as const } }),
         },
         now,
       });

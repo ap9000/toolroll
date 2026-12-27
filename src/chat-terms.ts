@@ -6,8 +6,9 @@
  */
 import { createHash } from "node:crypto";
 import { fullAccessProfile } from "./acp-agents.js";
+import { COMPUTER_ACCESS, checkLaunchWords } from "./launch-access.js";
 import { checkAccessWords } from "./check-access.js";
-import { sandboxTermsWords } from "./project-sandbox.js";
+import { sandboxTermsWords } from "./legacy-access.js";
 import { chainTermsLines, type Scope } from "./scope.js";
 
 /** What a plan's yes allows an agent to do, in a few plain words (the approval sheet's "You're allowing"). */
@@ -20,6 +21,7 @@ export function permissionPlainWords(profile: Scope["profile"] | null | undefine
       : "file edits only; commands are refused";
   }
   if (profile.provider === "gemini") return profile.approvalArgv === "yolo" ? full : "file edits only; other tools are refused";
+  if (profile.fencePolicy === 3) return fullAccessProfile(profile) || profile.sandboxMode === "danger-full-access" ? full : "file edits and commands";
   if (fullAccessProfile(profile)) return "full access inside the OS fence, nothing asks first";
   return profile.sandboxMode === "danger-full-access" ? full : "file edits and commands inside the project only";
 }
@@ -44,6 +46,7 @@ export function scopeTermsText(scope: ShownScope): string {
     ...(scope.acceptance.length === 0 ? ["You decide when you review the result."] : scope.acceptance.map(one => `• ${one.statement} (${one.evidence.join(", ")})`)),
     "",
     ...(scope.computerUse == null ? [] : [`Computer use: ${termWords(scope.computerUse)}`]),
+    ...(scope.profile?.fencePolicy === 3 ? [COMPUTER_ACCESS, ...(scope.profile.checkAccess ? [checkLaunchWords(scope.profile.checkAccess)] : [])] : []),
     `Starting allows: ${allows.join(" · ")}`,
     ...((chain) => chain.length === 0 ? [] : ["", "Fallback agents:", ...chain])(chainTermsLines(scope)),
   ].join("\n");
@@ -66,7 +69,7 @@ export function cardShowsScope(scope: ShownScope, terms: string): boolean {
   const profile = scope.profile;
   if (profile === null || profile === undefined) return true;
   const access = profile.checkAccess, mach = sandboxTermsWords(profile).mach;
-  return (access === undefined || terms.includes(checkAccessWords(access))) && (mach === null || terms.includes(mach));
+  return (access === undefined || terms.includes(profile.fencePolicy === 3 ? checkLaunchWords(access) : checkAccessWords(access))) && (mach === null || terms.includes(mach));
 }
 
 /** Whether a scope lets its agent do anything, nothing asking first. */

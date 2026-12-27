@@ -132,6 +132,13 @@ export function carriesUnsandboxed(store: Store, repo: string): boolean {
   const row = store.handle.prepare("SELECT outcome FROM action_ledger WHERE repo = ? AND action = ? ORDER BY id DESC LIMIT 1").get(repo, UNSANDBOXED_CARRY_ACTION);
   return row !== undefined && row["outcome"] === "on";
 }
+/** Whether a check reaches this computer. The guard keeps only Toolroll's own data from it, so on a Mac or Linux every
+ * check does, whatever level was saved. Such an approval carries to later commits only with the setting above on. */
+export const checksReachWide = (access: string, platform: NodeJS.Platform = process.platform): boolean => platform !== "win32" || access !== "sandboxed";
+/** Whether an approval covers later commits' checks as they run now: a sandbox still in force, or a reach it was told of
+ * and allowed. One given before the guard promised a sandbox that is gone, so its later commits ask again. */
+export const carryCovers = (access: string, policy: ReleasePolicy, platform: NodeJS.Platform = process.platform): boolean =>
+  !checksReachWide(access, platform) || policy.unsandboxedCarry === true && (platform === "win32" || access === "unsandboxed" || policy.reach === "computer");
 /** How far a check reaches, narrowest first. */
 export const CHECK_ACCESS_WIDTH: Readonly<Record<string, number>> = Object.freeze({ sandboxed: 0, "sign-ins": 1, unsandboxed: 2 });
 

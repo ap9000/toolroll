@@ -130,6 +130,9 @@ export const LANES = {
       "src/e2e-scripts.slow.test.ts", // recover a detached console after abrupt exit
       "src/orphan-sweep.test.ts", // locate live working directories and signal detached sleepers
       "src/run-closeout.test.ts", // lsof identifies processes in a checkout
+      "src/launch-settings.test.ts", // the private launch file on a Mac file system
+      "src/protected-storage.test.ts", // browser and app folders resolved on a Mac file system
+      "src/server/direct-chat-http.test.ts", // Direct Chat routes where a Mac serves them
       "src/run-host.test.ts", // native start identity during host adoption
       "src/protected-storage-spawn.test.ts", // inherited output pipe after timeout
       "src/subscription-chat.test.ts", // abort a shell and its descendants

@@ -17,10 +17,9 @@
  *    surfaces "Answer this in the terminal" whenever the terminal awaits one.
  */
 import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { linuxFenceAvailable, macosFenceAvailable } from "./agent-fence.js";
 import { directChatCredentialHolds, directChatCredentialOf, type DirectChatCredential, type PlanLoginProof } from "./agent-thread/chat-credential.js";
 import { chatContainment, chatTurnTools } from "./agent-thread/chat-tools.js";
@@ -56,18 +55,6 @@ import type { Store } from "./store.js";
 const HEX32 = /^[0-9a-f]{32}$/;
 const WAITING_FOR_TURN_WORDS = "Waiting for the current reply to finish before opening the terminal.";
 const DEFAULT_POLL_MS = 50;
-
-/** Resolve the compiled in-sandbox PTY bridge helper (same pattern as sandboxLaunchHelper). */
-function ptyBridgeHelper(): string {
-  const beside = fileURLToPath(new URL("./session-view-pty-bridge.js", import.meta.url));
-  return existsSync(beside) ? beside : fileURLToPath(new URL("../dist/session-view-pty-bridge.js", import.meta.url));
-}
-
-function writeResizeFile(sizeFile: string, cols: number, rows: number): void {
-  const tmp = `${sizeFile}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify({ cols, rows }), { mode: 0o600 });
-  renameSync(tmp, sizeFile);
-}
 
 export type SessionViewOwner = {
   name: string;
@@ -567,48 +554,14 @@ export class SessionViewCoordinator {
     ];
 
     // Wrap interactive Claude through the chat's real OS fence (`confined`).
-    // On macOS Seatbelt, `SEATBELT_PTY` grants `file-ioctl` (`setRawMode` / `tcsetattr`) only on a
-    // pseudo-terminal created INSIDE the sandbox (`com.apple.sandbox.pty`), so we put the outer
-    // PTY in raw pass-through mode before `exec`ing `sandbox-exec` and run `session-view-pty-bridge`
-    // inside the unmodified Seatbelt fence to allocate Claude's own inner PTY.
-    const initialCols = input.size?.cols ?? 100;
-    const initialRows = input.size?.rows ?? 30;
-    const useMacBridge = this.wrapCommandFn === null && process.platform === "darwin";
-    const sizeFile = useMacBridge ? join(fence.temp, "pty-size.json") : null;
-    if (sizeFile !== null) {
-      try { writeResizeFile(sizeFile, initialCols, initialRows); } catch { /* best effort */ }
-    }
     let wrapped: { file: string; args: string[]; env: Record<string, string> };
     try {
       if (this.wrapCommandFn !== null) {
         wrapped = this.wrapCommandFn(binary, claudeArgs, fence, managed.realClone);
-      } else if (useMacBridge) {
-        const helper = ptyBridgeHelper();
-        if (!existsSync(helper)) {
-          await cleanupResources(fence);
-          return { ok: false, status: 409, error: "Toolroll's sandbox terminal bridge isn't built yet, so nothing was started." };
-        }
-        const fenced = confined(process.execPath, [helper, binary, ...claudeArgs], {
-          fence: fence.launch.fence,
-          fenceGrants: fence.launch.fenceGrants,
-          confinement: "required",
-          cwd: managed.realClone,
-          temp: fence.temp,
-        });
-        wrapped = {
-          file: "/bin/sh",
-          args: ["-c", '/bin/stty raw -echo 2>/dev/null; exec "$@"', "toolroll-pty-raw", fenced.file, ...fenced.args],
-          env: {
-            ...fenced.env,
-            TOOLROLL_PTY_COLS: String(initialCols),
-            TOOLROLL_PTY_ROWS: String(initialRows),
-            ...(sizeFile === null ? {} : { TOOLROLL_PTY_SIZE_FILE: sizeFile }),
-          },
-        };
       } else {
         wrapped = confined(binary, claudeArgs, {
           fence: fence.launch.fence,
-          fenceGrants: fence.launch.fenceGrants,
+          fenceGrants: fence.launch.fenceGrants.guard ? { ...fence.launch.fenceGrants, guard: { ...fence.launch.fenceGrants.guard, terminal: true } } : fence.launch.fenceGrants,
           confinement: "required",
           cwd: managed.realClone,
           temp: fence.temp,
@@ -721,11 +674,6 @@ export class SessionViewCoordinator {
           driver.onPtyOutput(chunk);
         },
         onHumanInput: data => driver.interceptHumanInput(data),
-        ...(sizeFile === null ? {} : {
-          onResize: (cols: number, rows: number) => {
-            try { writeResizeFile(sizeFile, cols, rows); } catch { /* best effort */ }
-          },
-        }),
         onEnded: () => {
           if (entryRef === null || entryRef.ended) return;
           entryRef.ended = true;

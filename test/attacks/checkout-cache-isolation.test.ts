@@ -131,7 +131,6 @@ describe("attack: per-checkout isolated package caches across parallel builds", 
               seen = options;
               return { code: 0, stdout: JSON.stringify({ result: "ok" }), stderr: "", timedOut: false, notFound: false };
             },
-            writes: "workspace",
             clock: () => T0,
           },
         );
@@ -184,8 +183,8 @@ describe("attack: per-checkout isolated package caches across parallel builds", 
       expect(allowedB.writes.subpaths).not.toContain(repoWideCache);
       expect(allowedB.writes.subpaths).not.toContain(cacheA);
       if (optsA.fenceGrants !== undefined && optsB.fenceGrants !== undefined) {
-        const writesA = optsA.fenceGrants.writes?.subpaths ?? [];
-        const writesB = optsB.fenceGrants.writes?.subpaths ?? [];
+        const writesA = [optsA.fenceGrants.guard?.cache];
+        const writesB = [optsB.fenceGrants.guard?.cache];
         expect(writesA).toContain(cacheA);
         expect(writesA).not.toContain(repoWideCache);
         expect(writesA).not.toContain(cacheB);
@@ -213,6 +212,7 @@ describe("attack: per-checkout isolated package caches across parallel builds", 
     const pool = join(state, "worktrees");
     const repo = join(dir, "repo");
     mkdirSync(state, { recursive: true });
+    writeFileSync(join(state, "orders.db"), "db");
     mkdirSync(home, { recursive: true });
     mkdirSync(repo, { recursive: true });
     gitIn(repo, "init", "-q", "-b", "main");

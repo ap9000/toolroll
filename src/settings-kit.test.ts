@@ -338,9 +338,18 @@ describe("over HTTP: the stronger variants are what their handlers need", () => 
   test("widening check access in Secure mode refuses an empty password; a password typed now by an operator widens", async () => {
     setOwnerMode(store, "secure", "alex", T0);
     expect(proofRow("project-check-access-widen").passwordless).toBe("refused");
-    expect((await post("/settings/project/check-access", { repo, level: "unsandboxed", password: "" })).location).toMatch(/Enter your Toolroll password/);
+    const level = process.platform === "win32" ? "unsandboxed" : "sign-ins";
+    const fields = { repo, level, "confirm-open": "yes" };
+    if (process.platform !== "win32") {
+      for (const proof of ["", password]) {
+        const stale = await post("/settings/project/check-access", { repo, level: "unsandboxed", password: proof });
+        expect(stale.location).toBe(`/settings/project?repo=${repo}&problem=Toolroll no longer uses this setting.#check-access`);
+        expect(store.projectCheckAccess(repo)).toBe("sandboxed");
+      }
+    }
+    expect((await post("/settings/project/check-access", { ...fields, password: "" })).location).toMatch(/Enter your Toolroll password/);
     expect(store.projectCheckAccess(repo)).toBe("sandboxed");
-    expect((await post("/settings/project/check-access", { repo, level: "unsandboxed", password })).location).toMatch(/Saved/);
-    expect(store.projectCheckAccess(repo)).toBe("unsandboxed");
+    expect((await post("/settings/project/check-access", { ...fields, password })).location).toMatch(/Saved/);
+    expect(store.projectCheckAccess(repo)).toBe(level);
   });
 });

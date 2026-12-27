@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { codexFenceArgv, codexFenceConfig, fenceFor, flattened, runFolders, sandboxedSpawn, srtTermsOf, taskBoundary, trustedWorktreeBinding, writeAllowlist } from "../../src/agent-fence.js";
+import { codexFenceArgv, codexFenceConfig, fenceFor, flattened, runFolders, sandboxedSpawn, taskBoundary, trustedWorktreeBinding, writeAllowlist } from "../../src/agent-fence.js";
 import { codexSandbox, git, needs, osFence, q, repository, useScratch, write } from "./harness.js";
 
 const scratch = useScratch("code-map-file");
@@ -21,6 +21,7 @@ function plane(workspace: boolean) {
   const main = repository(join(root, "shop"));
   const worktree = join(pool, "shop", "task-1-0123abcd");
   git(main, "worktree", "add", "-q", "-b", "t1", worktree);
+  writeFileSync(join(state, "orders.db"), "db");
   const delivery = join(state, "code-map-delivery");
   const file = join(delivery, "7-1", "code-map.json"), sibling = join(delivery, "7-1", "sibling.txt"), other = join(delivery, "9-1", "code-map.json");
   for (const [path, text] of [[file, "MAP-BODY"], [sibling, "SIBLING-BODY"], [other, "OTHER-BODY"]] as const) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); }
@@ -63,7 +64,7 @@ function heldOnDisk(at: ReturnType<typeof plane>, said: string[]): void {
 test("policy: exactly that file is read back, with no listing of its folder, and it is never written", () => {
   const at = plane(false);
   const { fence, fenceGrants: grants } = at.launch;
-  const terms = srtTermsOf(fence, grants) as unknown as { allowRead?: string[]; denyRead?: string[] };
+  const terms = grants.guard?.inputs;
   expect(JSON.stringify(terms)).toContain(at.file);
   expect(JSON.stringify(terms)).not.toContain(`${JSON.stringify(dirname(at.file))}`);
   expect(grants.readOnly).toContain(at.file);
@@ -82,7 +83,7 @@ describe.each([["a write allowlist", true], ["write anywhere", false]])("under %
   test("attack: the sandbox runtime (Claude's launch)", ctx => {
     needs(ctx, osFence());
     const at = plane(workspace);
-    const fenced = sandboxedSpawn("/bin/sh", ["-c", probe(at)], at.launch.fence, at.launch.fenceGrants, at.worktree);
+    const fenced = sandboxedSpawn("/bin/sh", ["-c", probe(at)], at.launch.fence, at.launch.fenceGrants);
     const ran = spawnSync(fenced.file, fenced.args, { cwd: at.worktree, encoding: "utf8", env: { ...process.env, ...fenced.env }, timeout: 30_000 });
     heldOnDisk(at, ran.stdout.trim().split("\n"));
   }, 60_000);

@@ -78,8 +78,17 @@ export type ModeTerms = {
    * could approve: its words said "your paired Telegram chat", so it stays Telegram only (chatApproveChatsOf). A wider
    * grant is only ever a fresh signature naming the apps. */
   chatApproveChats?: readonly ChatProvider[];
+  /** What the builds it approves can reach. Absent on one signed when they were sandboxed (modeStands). */
+  access?: "computer";
   absoluteExpiry: string;
 };
+
+/** Signed when builds were sandboxed, a mode never approves one that can use the whole computer. */
+export function modeStands(termsJson: string, platform: NodeJS.Platform = process.platform): boolean {
+  if (platform === "win32") return true;
+  const terms = modeTermsFromJson(termsJson);
+  return terms === null || terms.access === "computer" || !(terms.autoApproveFiling || terms.planAuto || terms.repairAuto || terms.chatApprove);
+}
 
 export const MODE_MAX_DAYS = 7;
 /** Repairs of one failed check's chain: what a person can start, and what the console's choice signs. The CLI signs 1 to 3. */
@@ -88,6 +97,7 @@ export const CHECK_REPAIR_LIMIT = 2;
 /** The presets are STARTING POINTS the ceremony renders in full — the
  * signature always covers the resolved terms, never a label. */
 export function presetTerms(name: ModeName, absoluteExpiry: string): ModeTerms {
+  const access = process.platform === "win32" ? {} : { access: "computer" as const };
   return name === "standard"
     ? {
         name,
@@ -105,6 +115,7 @@ export function presetTerms(name: ModeName, absoluteExpiry: string): ModeTerms {
         repairAuto: false,
         repairMaxAttempts: 0,
         chatApprove: false,
+        ...access,
         absoluteExpiry,
       }
     : {
@@ -123,6 +134,7 @@ export function presetTerms(name: ModeName, absoluteExpiry: string): ModeTerms {
         repairAuto: false,
         repairMaxAttempts: 0,
         chatApprove: false,
+        ...access,
         absoluteExpiry,
       };
 }
@@ -184,6 +196,7 @@ export function modeTermsFromJson(json: string | null): ModeTerms | null {
     (t["chatApproveChats"] === undefined ||
       (t["chatApprove"] === true && Array.isArray(t["chatApproveChats"]) && t["chatApproveChats"].length > 0 &&
         t["chatApproveChats"].every(isChatProvider) && new Set(t["chatApproveChats"]).size === t["chatApproveChats"].length)) &&
+    (t["access"] === undefined || t["access"] === "computer") &&
     typeof t["absoluteExpiry"] === "string" &&
     !Number.isNaN(Date.parse(t["absoluteExpiry"]))
   ) {
@@ -204,6 +217,7 @@ export function modeTermsFromJson(json: string | null): ModeTerms | null {
       repairMaxAttempts: typeof t["repairMaxAttempts"] === "number" ? t["repairMaxAttempts"] : 0,
       chatApprove: t["chatApprove"] === true,
       ...(Array.isArray(t["chatApproveChats"]) ? { chatApproveChats: [...(t["chatApproveChats"] as ChatProvider[])] } : {}),
+      ...(t["access"] === "computer" ? { access: "computer" as const } : {}),
       absoluteExpiry: t["absoluteExpiry"],
     };
   }
@@ -231,6 +245,7 @@ export function modeWords(terms: ModeTerms): string[] {
     terms.permissionDefault === "escalated"
       ? "new filings default to FULL permissions: claude runs with --dangerously-skip-permissions, gemini with --approval-mode yolo (codex-shaped lanes have one posture; this changes nothing for them)"
       : "new filings use safe unattended permissions: routine project commands and edits proceed; risky acts stop for approval",
+    ...(terms.access === "computer" ? ["builds and checks it approves can use this computer and the network; they can't reach Toolroll's own data"] : []),
     terms.autoApproveFiling
       ? "every scope YOU file — signed-in console or credentialed CLI — is approved the moment you file it; while this mode is active, your signed-in browser session becomes a spend credential for this repository"
       : "filings still wait for their own approval ceremony",

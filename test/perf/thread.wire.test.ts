@@ -19,7 +19,7 @@ import { threadWorld, type ThreadWorld } from "../flexible-thread-world.js";
 import { fakePid } from "../fake-pid.js";
 import { addApprover } from "../../src/scope.js";
 import { createDecisionServer, type DecisionServer } from "../../src/serve.js";
-import { admitFlexibleTurn, beginFlexibleTurn, flexibleDigestOf, flexibleTermsJson, setFlexibleSetting, type FlexibleTerms } from "../../src/agent-thread/guards.js";
+import { admitFlexibleTurn, beginFlexibleTurn, FLEXIBLE_TERMS_VERSION, flexibleDigestOf, flexibleNetworkOf, flexibleTermsJson, setFlexibleSetting, type FlexibleTerms } from "../../src/agent-thread/guards.js";
 import { attachFlexibleAgent, startFlexibleThreadSession, type FlexibleSessions } from "../../src/agent-thread/session.js";
 
 vi.mock("../../src/agent-thread/guards.js", async original => ({ ...await original<typeof import("../../src/agent-thread/guards.js")>(), flexibleAvailable: () => true }));
@@ -61,8 +61,8 @@ beforeAll(async () => {
   const store = world.store;
   const pat = addApprover(store, "pat", new Date());
   if (!pat.ok) throw new Error("pat");
-  const terms: FlexibleTerms = { version: 1, repo: world.project, signer: "pat", signerGeneration: store.accountOf("pat")!.generation, starters: "approvers-with-access", passwordFreeUpTo: "full",
-    max: "full", default: "full", network: "confined", caps: { liveThreads: 3, turnsPerDayProject: 300, turnsPerDayPerson: 150, measuredMicrousdPerDay: null } };
+  const terms: FlexibleTerms = { version: FLEXIBLE_TERMS_VERSION, repo: world.project, signer: "pat", signerGeneration: store.accountOf("pat")!.generation, starters: "approvers-with-access", passwordFreeUpTo: "full",
+    max: "full", default: "full", network: flexibleNetworkOf(store, world.project), caps: { liveThreads: 3, turnsPerDayProject: 300, turnsPerDayPerson: 150, measuredMicrousdPerDay: null } };
   const digest = flexibleDigestOf(terms), at = new Date().toISOString();
   setFlexibleSetting(store, true, "pat", new Date(at));
   store.handle.prepare(`INSERT INTO flexible_terms (repo, terms_json, digest, signed_terms_json, signed_digest, signed_by, signed_at, proof, changed_by, changed_at)

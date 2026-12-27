@@ -108,7 +108,7 @@ export function trustedBinary(path: string, uid: number | undefined, acl: AclRea
  * world-writable (no sticky pass: a sticky /tmp still lets anyone add a name there), with no ACL that lets anyone change
  * one. `owners`: who counts as root, [0] everywhere but a test standing its own uid in for root. The real path, or why not.
  */
-export function rootOwnedFolders(folder: string, acl: AclReader | null = platformAcl(), owners: readonly number[] = [0], who = "root"): { ok: true; real: string } | { ok: false; why: string } {
+function rootOwnedFolders(folder: string, acl: AclReader | null = platformAcl(), owners: readonly number[] = [0], who = "root"): { ok: true; real: string } | { ok: false; why: string } {
   let real: string;
   try { real = realpathSync(folder); } catch (error) { return { ok: false, why: `${folder} isn't there (${(error as NodeJS.ErrnoException).code ?? "unreadable"})` }; }
   try {

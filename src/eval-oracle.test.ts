@@ -69,10 +69,16 @@ describe("each shipped build case's hidden check", () => {
 });
 
 describe.skipIf(!FENCED)("the oracle, against the real fence", () => {
-  const grade = (files: Record<string, string>, timeoutMs = 20_000) => gradeCase({ caseDir: CASE("paginate"), inputDir: built(files), timeoutMs });
+  const databaseFile = () => join(dir, "state", "orders.db");
+  beforeEach(() => {
+    mkdirSync(join(dir, "state"));
+    writeFileSync(databaseFile(), "private");
+  });
+  const grade = (files: Record<string, string>, timeoutMs = 20_000) => gradeCase({ databaseFile: databaseFile(), caseDir: CASE("paginate"), inputDir: built(files), timeoutMs });
 
   test("a correct build passes inside the fence", async () => {
-    expect(await grade({ "paginate.js": PAGINATE_RIGHT })).toEqual({ outcome: "pass", why: null });
+    const guardEnv = `if (Object.keys(process.env).some(key => /^TOOLROLL_|TOKEN|SECRET|API_KEY|PASSWORD/.test(key))) throw Error("inherited credentials");`;
+    expect(await grade({ "paginate.js": guardEnv + "\n" + PAGINATE_RIGHT })).toEqual({ outcome: "pass", why: null });
   });
 
   const NO_ANSWER = /exited without an answer \(an exit code alone never passes\)/;
@@ -115,11 +121,11 @@ describe.skipIf(!FENCED)("the oracle, against the real fence", () => {
   });
 
   test("the oracle is its own process: a verdict only from it, and a case outside the installed set is an error", async () => {
-    expect(await runOracle({ caseDir: CASE("paginate"), inputDir: built({ "paginate.js": PAGINATE_RIGHT }), timeoutMs: 20_000 })).toEqual({ outcome: "pass", why: null });
+    expect(await runOracle({ databaseFile: databaseFile(), caseDir: CASE("paginate"), inputDir: built({ "paginate.js": PAGINATE_RIGHT }), timeoutMs: 20_000 })).toEqual({ outcome: "pass", why: null });
     const fake = join(dir, "case");
     mkdirSync(fake);
     writeFileSync(join(fake, "oracle.mjs"), "export const files = []; export const inputs = () => []; export const expected = () => null;\n");
     writeFileSync(join(fake, "probe.mjs"), "");
-    expect(await runOracle({ caseDir: fake, inputDir: built({}), timeoutMs: 20_000 })).toEqual({ outcome: "error", why: "the case isn't one of the installed eval set" });
+    expect(await runOracle({ databaseFile: databaseFile(), caseDir: fake, inputDir: built({}), timeoutMs: 20_000 })).toEqual({ outcome: "error", why: "the case isn't one of the installed eval set" });
   }, 60_000);
 });

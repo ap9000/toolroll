@@ -7,6 +7,7 @@
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { type FirstTaskSuggestion } from "./first-run.js";
+import { programEnv } from "./program-folders.js";
 
 /** How long one project's recovery may take before it is stopped (the next pass tries again). */
 const LEARNING_LOOK_MS = 60_000;
@@ -24,7 +25,7 @@ function ownChild(name: string, input: unknown, deadlineMs: number): Promise<{ o
   return new Promise(resolveOutcome => {
     const source = import.meta.url.endsWith(".ts");
     const entry = fileURLToPath(new URL(source ? `./${name}.ts` : `./${name}.js`, import.meta.url));
-    const env: NodeJS.ProcessEnv = { ELECTRON_RUN_AS_NODE: "1" };
+    const env: NodeJS.ProcessEnv = { ...programEnv(), ELECTRON_RUN_AS_NODE: "1" };
     for (const one of CHILD_ENV) if (process.env[one] !== undefined) env[one] = process.env[one];
     const child = spawn(process.execPath, [...(source ? ["--import", import.meta.resolve("tsx")] : []), entry, JSON.stringify(input)], {
       stdio: ["ignore", "pipe", "ignore"], env, killSignal: "SIGKILL",

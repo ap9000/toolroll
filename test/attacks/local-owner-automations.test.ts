@@ -23,7 +23,7 @@ const now = () => new Date();
 beforeEach(async () => {
   world = await openLocalWorld({
     // A schedule's script never spawns here: each run prints one new item.
-    flowTriggerIo: { shell: async () => { printed += 1; return { code: 0, stdout: JSON.stringify([{ key: `item-${printed}`, title: `Bump dependency ${printed}` }]), stderr: "" }; } },
+    flowTriggerIo: { shell: async () => { printed += 1; return { code: 0, timedOut: false, notFound: false, stdout: JSON.stringify([{ key: `item-${printed}`, title: `Bump dependency ${printed}` }]), stderr: "" }; } },
   });
   if (NO_OS_FENCE) world.store.setUnfencedAgentsAllowed(true, "alex", now());
   ({ cookie, csrf } = await world.localSession());

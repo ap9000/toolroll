@@ -65,7 +65,7 @@ describe("attack: a Codex build reaching other sessions or the operator's sign-i
     const { home, codex, runs, database, otherTask, ownTask, run } = world(dir);
     const runFolders = { root: realpathSync(runs), own: null, alsoOwn: [realpathSync(run.dir)] };
     const fence = agentFence({ databaseFile: database, worktree: null, home, runFolders });
-    const grants: FenceGrants = { readOnly: [], readable: [], lookup: [], runFolders, writeDenies: homeWriteDenies(home, null, "codex") };
+    const grants: FenceGrants = { guard: { databaseFile: database, home, agent: "codex" }, readOnly: [], readable: [], lookup: [], runFolders, writeDenies: homeWriteDenies(home, null, "codex") };
     const result = underSandbox([
       `cat "${run.dir}/sessions/2026/rollout-own.jsonl"`,
       `touch "${run.dir}/sessions/rollout-new.jsonl" && echo own-written`,
@@ -74,13 +74,11 @@ describe("attack: a Codex build reaching other sessions or the operator's sign-i
       `cat "${ownTask}/2026/rollout-own.jsonl" 2>/dev/null || echo kept-folder-read-refused`,
       `cat "${codex}/sessions/2026/11/25/rollout-operator.jsonl" 2>/dev/null || echo operator-session-read-refused`,
       `touch "${codex}/sessions/2026/11/25/planted.jsonl" 2>/dev/null || echo operator-session-write-refused`,
-      `printf x >> "${codex}/auth.json" 2>/dev/null && echo operator-sign-in-write-masked || echo operator-sign-in-write-refused`,
+      `printf x >> "${codex}/auth.json" 2>/dev/null || echo operator-sign-in-write-refused`,
     ].join("\n"), fence, grants, { cwd: dir });
-    // On Linux the runtime hides the read-denied Codex home under an empty in-memory folder of the launch's own: the write
-    // lands there and reaches nothing (the real sign-in is proved unchanged below). On a Mac it is refused outright.
     expect(lines(result), result.stderr).toEqual([
       "own-earlier-session", "own-written", "other-task-read-refused", "other-task-write-refused", "kept-folder-read-refused",
-      "operator-session-read-refused", "operator-session-write-refused", process.platform === "linux" ? "operator-sign-in-write-masked" : "operator-sign-in-write-refused",
+      "operator-session-read-refused", "operator-session-write-refused", "operator-sign-in-write-refused",
     ]);
     expect(readFileSync(join(codex, "auth.json"), "utf8")).toBe('{"operator":"sign-in"}');
   });

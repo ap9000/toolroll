@@ -2,10 +2,9 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { NO_GRANTS, srtTermsOf, type FenceGrants } from "./agent-fence.js";
+import { NO_GRANTS, type FenceGrants } from "./agent-fence.js";
 import { LAUNCH_SETTINGS_INLINE_MAX, launchSettingsGrants, removeLaunchSettings, settingsNeedFile, writeLaunchSettings } from "./launch-settings.js";
 import { adapterFor, claudeSettingsCarryFence, claudeSettingsJson, type Invocation } from "./provider.js";
-import { srtSpawn } from "./sandbox-runtime.js";
 
 let dir = "";
 beforeEach(() => { dir = realpathSync(mkdtempSync(join(tmpdir(), "launch-settings-"))); });
@@ -41,20 +40,6 @@ describe("a Claude build's settings as a launch file (spawn E2BIG)", () => {
     expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 
-  test.skipIf(process.platform !== "darwin")("macOS: the whole sh -c spawn drops the second copy of the JSON and fits ARG_MAX again", () => {
-    const invocation = build(siblings);
-    const claude = adapterFor("claude");
-    // The sandbox profile names the same 1,000 paths (the fence itself, unchanged), so the spawn stays large: what goes
-    // is the settings JSON quoted into the sh -c string, which took it past macOS's 1 MiB ARG_MAX.
-    const terms = srtTermsOf(siblings, NO_GRANTS);
-    const inline = srtSpawn("/usr/local/bin/claude", claude.argv(invocation), terms, dir);
-    const file = writeLaunchSettings(dir, claudeSettingsJson(invocation));
-    const viaFile = srtSpawn("/usr/local/bin/claude", claude.argv({ ...invocation, settingsFile: file }), terms, dir);
-    expect(bytes(inline.args)).toBeGreaterThan(1024 * 1024);
-    expect(bytes(inline.args) - bytes(viaFile.args)).toBeGreaterThan(400_000);
-    expect(bytes(viaFile.args)).toBeLessThan(800 * 1024);
-  });
-
   test("a small fence stays inline, and so does a build without one", () => {
     const small = build(siblings.slice(0, 3));
     expect(settingsNeedFile(claudeSettingsJson(small), claudeSettingsCarryFence(small))).toBe(false);
@@ -68,21 +53,12 @@ describe("a Claude build's settings as a launch file (spawn E2BIG)", () => {
     const one = writeLaunchSettings(dir, "{}");
     const two = writeLaunchSettings(dir, "{}");
     expect(one).not.toBe(two);
+    const guard = { databaseFile: join(dir, "orders.db"), settings: [one] };
+    expect(launchSettingsGrants({ ...NO_GRANTS, guard }, two).guard?.settings).toEqual([one, two]);
     removeLaunchSettings(one);
     expect(() => statSync(one)).toThrow();
     expect(readFileSync(two, "utf8")).toBe("{}");
     removeLaunchSettings(null);
   });
 
-  test("the spawn's fence write-denies the file and changes nothing else of the policy", () => {
-    const file = writeLaunchSettings(dir, "{}");
-    const fence = ["/Users/someone/.config/standing-orders/up-login.txt", ...siblings.slice(0, 5)];
-    const grants: FenceGrants = { ...NO_GRANTS, readOnly: ["/Users/someone/projects/app/.git"], writeDenies: ["/Users/someone/.zshrc"] };
-    const before = srtTermsOf(fence, grants);
-    const after = srtTermsOf(fence, launchSettingsGrants(grants, file));
-    expect(after.writeConfig.denyWithinAllow).toContain(file);
-    expect({ ...after, writeConfig: { ...after.writeConfig, denyWithinAllow: after.writeConfig.denyWithinAllow.filter(one => one !== file) } }).toEqual(before);
-    // The given grants are left as they were.
-    expect(grants.writeDenies).toEqual(["/Users/someone/.zshrc"]);
-  });
 });

@@ -80,21 +80,12 @@ describe.skipIf(ptySpawn === null || process.platform === "win32")("attack: sess
     const store = openStore(dbPath);
     const added = addApprover(store, "alex", T0);
     if (!added.ok) throw new Error("failed bootstrapping alex");
-    // Configure the project's readDeny (~/.ssh) so the real Seatbelt test proves project sandbox rules apply too.
-    expect(store.setProjectSandbox(repo, { readDeny: ["~/.ssh"], machLookup: [] }, "alex", T0)).not.toBeNull();
-
     // Plant secrets/targets that the fenced terminal MUST NOT read or modify.
     const otherChatFile = join(stateRoot, "direct-chat", "clones", "other-thread-secret", "secret.txt");
     mkdirSync(join(stateRoot, "direct-chat", "clones", "other-thread-secret"), { recursive: true });
     writeFileSync(otherChatFile, "OTHER_CHAT_PRIVATE_SECRET\n");
 
     const userHome = realpathSync(homedir());
-    const sshDir = join(userHome, ".ssh");
-    const sshSecret = join(sshDir, `sv-probe-${process.pid}-${Date.now()}`);
-    mkdirSync(sshDir, { recursive: true, mode: 0o700 });
-    writeFileSync(sshSecret, "PRIVATE_SSH_KEY_MATERIAL\n", { mode: 0o600 });
-    cleanups.push(() => { rmSync(sshSecret, { force: true }); });
-
     const custody = new FakeCustody();
     const directHost = new DirectChatHost(store, {
       testOnlyInProcessLaunch: true,
@@ -119,7 +110,7 @@ describe.skipIf(ptySpawn === null || process.platform === "win32")("attack: sess
     directHost.reconcileRunningTurns();
     const thread = directHost.getThreadRecord("alex", created.thread.id)!;
 
-    // Create the fake claude binary OUTSIDE stateRoot and OUTSIDE ~/.ssh so Seatbelt can execute it.
+    // Create the fake claude binary OUTSIDE stateRoot so Seatbelt can execute it.
     const binDir = join(root, "fake-bin");
     const mainRepoEscape = join(repo, "escape-from-terminal.txt");
     const gitHookEscape = join(thread.gitDir!, "hooks", "pre-commit");
@@ -129,7 +120,6 @@ describe.skipIf(ptySpawn === null || process.platform === "win32")("attack: sess
       probePaths: {
         toolrollDb: dbPath,
         otherChat: otherChatFile,
-        sshSecret,
         mainRepoFile: mainRepoEscape,
         gitHookFile: gitHookEscape,
       },
@@ -142,7 +132,7 @@ describe.skipIf(ptySpawn === null || process.platform === "win32")("attack: sess
     cleanups.push(() => { rmSync(claudeProj, { recursive: true, force: true }); });
 
     const terminalHost = new TerminalHost({
-      spawn: ptySpawn!,
+      spawn: ptySpawn!, databaseFile: store.databaseFile()!,
       worktreeRoot: join(stateRoot, "live-worktrees"),
       closeGraceMs: 500,
     });
@@ -189,7 +179,6 @@ describe.skipIf(ptySpawn === null || process.platform === "win32")("attack: sess
     // Negative controls (MUST be denied by the real OS fence):
     expect(probe["toolrollDbReadDenied"]).toBe(true);
     expect(probe["otherChatReadDenied"]).toBe(true);
-    expect(probe["sshSecretReadDenied"]).toBe(true);
     expect(probe["mainRepoWriteDenied"]).toBe(true);
     expect(probe["gitHookWriteDenied"]).toBe(true);
     expect(existsSync(mainRepoEscape)).toBe(false);
@@ -238,7 +227,7 @@ describe.skipIf(ptySpawn === null || process.platform === "win32")("attack: sess
         const pid = fakePid(1150); custody.add(pid, pid, "s"); return { pid, pgid: pid, startIdentity: "s" };
       },
     });
-    const terminalHost = new TerminalHost({ spawn: ptySpawn!, worktreeRoot: join(stateRoot, "live-worktrees") });
+    const terminalHost = new TerminalHost({ spawn: ptySpawn!, databaseFile: store.databaseFile()!, worktreeRoot: join(stateRoot, "live-worktrees") });
     const coordinator = new SessionViewCoordinator({
       store, directHost, terminalHost,
       locateClaude: () => fake.binPath,
@@ -288,7 +277,7 @@ describe.skipIf(ptySpawn === null || process.platform === "win32")("attack: sess
       },
     });
     const terminalHost = new TerminalHost({
-      spawn: ptySpawn!, worktreeRoot: join(stateRoot, "live-worktrees"), closeGraceMs: 400,
+      spawn: ptySpawn!, databaseFile: store.databaseFile()!, worktreeRoot: join(stateRoot, "live-worktrees"), closeGraceMs: 400,
       env: () => ({ PATH: process.env["PATH"] ?? "", HOME: homeDir, CLAUDE_CONFIG_DIR: claudeDir }),
     });
     const coordinator = new SessionViewCoordinator({
@@ -426,7 +415,7 @@ describe.skipIf(ptySpawn === null || process.platform === "win32")("attack: sess
 
     // Cap at 1 live terminal to prove the cap holds for Direct Chat terminals too.
     const terminalHost = new TerminalHost({
-      spawn: ptySpawn!,
+      spawn: ptySpawn!, databaseFile: store.databaseFile()!,
       worktreeRoot: join(stateRoot, "live-worktrees"),
       maxSessions: 1,
       closeGraceMs: 400,
@@ -662,7 +651,7 @@ describe.skipIf(ptySpawn === null || process.platform === "win32")("attack: sess
       },
     });
     const terminalHost = new TerminalHost({
-      spawn: ptySpawn!, worktreeRoot: join(stateRoot, "live-worktrees"), closeGraceMs: 400,
+      spawn: ptySpawn!, databaseFile: store.databaseFile()!, worktreeRoot: join(stateRoot, "live-worktrees"), closeGraceMs: 400,
       env: () => ({ PATH: process.env["PATH"] ?? "", HOME: homeDir, CLAUDE_CONFIG_DIR: claudeDir }),
     });
     const coordinator = new SessionViewCoordinator({

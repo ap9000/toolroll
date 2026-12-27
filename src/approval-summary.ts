@@ -17,11 +17,12 @@ import { createHash } from "node:crypto";
 import { resolveScopeProfile } from "./agentconfig.js";
 import { isProtectedWork, type ApprovalRules } from "./approval-policy.js";
 import { permissionPlainWords, scopeFullAccess } from "./chat-terms.js";
+import { COMPUTER_ACCESS, checkLaunchWords } from "./launch-access.js";
 import { checkAccessWords } from "./check-access.js";
 import { codexCommandsOffline, networkWords, unaccountedHosts } from "./egress.js";
 import { agentModelName } from "./model-names.js";
 import { makesNoPlan, NO_READINESS, PLANNED_FIRST_REASON, projectRoute, routeFromJson, sizeWords, type PhaseRoute, type ReadinessLookup } from "./phase-routing.js";
-import { sandboxTermsWords } from "./project-sandbox.js";
+import { sandboxTermsWords } from "./legacy-access.js";
 import { qualityModeTitle, type QualityMode } from "./quality.js";
 import { termWords } from "./computer-use/term.js";
 import { approvalOf, chainTermsLines, checksOnlyRelease, describeApproval, liveChainFromJson, releaseAsksAgainWords, releaseCheckSentence, releaseTermsSentence, type ExecutionProfile, type Scope } from "./scope.js";
@@ -329,10 +330,10 @@ type AccessGroup = { name: string; fields: readonly string[]; words: (profile: E
 const ACCESS_GROUPS: readonly AccessGroup[] = [
   { name: "network", fields: ["network"], words: profile => lowerFirst(networkWords(profile.network ?? null, profile.provider, { commandsOffline: codexCommandsOffline(profile) }).replace(/^Network: /, "")) },
   { name: "tools", fields: PERMISSION_KEYS, words: profile => permissionPlainWords(profile) ?? "not known" },
-  { name: "writes", fields: ["writes"], words: profile => writesWords(profile.writes) },
+  { name: "writes", fields: ["writes"], words: profile => profile.fencePolicy === 3 ? "anywhere except Toolroll’s own data" : writesWords(profile.writes) },
   { name: "reads", fields: ["fencePolicy", "readDeny"], words: profile => sandboxTermsWords(profile).reads },
-  { name: "project checks", fields: ["checkAccess"], words: profile => checkAccessWords(profile.checkAccess ?? "sandboxed") },
-  { name: "macOS services", fields: ["machLookup"], words: profile => sandboxTermsWords(profile).mach ?? "none beyond the sandbox's" },
+  { name: "project checks", fields: ["checkAccess"], words: profile => profile.fencePolicy === 3 ? checkLaunchWords(profile.checkAccess ?? "sandboxed") : checkAccessWords(profile.checkAccess ?? "sandboxed") },
+  { name: "macOS services", fields: ["machLookup"], words: profile => profile.fencePolicy === 3 ? "no project restrictions" : sandboxTermsWords(profile).mach ?? "none beyond the sandbox's" },
   { name: "time limit", fields: ["maxTurns", "timeoutSeconds", "timeoutKind", "idleTimeoutSeconds"], words: limitWords },
   { name: "fixes", fields: ["repairModel", "repairMaxTurns", "repairTimeoutSeconds", "repairIdleTimeoutSeconds"], words: fixWords },
   { name: "effort", fields: ["effort", "repairEffort", "alwaysThinking"], words: effortWords },
@@ -439,7 +440,9 @@ export function approvalSummaryOf(scope: Scope, context: SummaryContext = NO_CON
   const tools = permissionPlainWords(profile);
   const usualTools = usualProfile === null ? null : permissionPlainWords(usualProfile);
   decisions.push({ label: "Files", words: scope.touches.length === 0 ? "any file in the project" : `only ${scope.touches.join(", ")}`, fields: ["touches"] });
-  if (profile !== null) {
+  if (profile?.fencePolicy === 3) {
+    decisions.push({ label: "Access", words: COMPUTER_ACCESS, fields: ["profile.network", "profile.writes", "profile.fencePolicy"], risky: true });
+  } else if (profile !== null) {
     const network = profile.network ?? null;
     const wide = network !== null && (network.mode === "open" || network.loopback === "any" || unaccountedHosts(network, profile.provider).length > 0);
     decisions.push({ label: "Network", words: lowerFirst(networkWords(network, profile.provider, { commandsOffline: codexCommandsOffline(profile) }).replace(/^Network: /, "")), fields: ["profile.network"], ...(wide ? { risky: true } : {}) });
@@ -476,6 +479,7 @@ export function approvalSummaryOf(scope: Scope, context: SummaryContext = NO_CON
 
   if (profile !== null) {
     for (const setting of SETTINGS) {
+      if (profile.fencePolicy === 3 && (setting.label === "Writes" || setting.label === "Reads")) continue;
       const presentFields = setting.fields.filter(key => key in profile).map(key => `profile.${key}` as BoundField);
       if (setting.words === effortWords && route?.legs.some(leg => leg.effort !== undefined)) {
         const parts = route.legs.flatMap(leg => {
@@ -493,7 +497,9 @@ export function approvalSummaryOf(scope: Scope, context: SummaryContext = NO_CON
       else usual.push(row);
     }
     // Checks past the sandbox and extra services are risks, said in the open (chat-terms.ts cardShowsScope reads these words).
-    if (profile.checkAccess !== undefined) warnings.push({ words: `Project checks: ${checkAccessWords(profile.checkAccess)}.`, fields: ["profile.checkAccess"] });
+    if (profile.fencePolicy === 3) {
+      if (profile.checkAccess !== undefined) warnings.push({ words: checkLaunchWords(profile.checkAccess), fields: ["profile.checkAccess"] });
+    } else if (profile.checkAccess !== undefined) warnings.push({ words: `Project checks: ${checkAccessWords(profile.checkAccess)}.`, fields: ["profile.checkAccess"] });
     else usual.push({ label: "Project checks", words: checkAccessWords("sandboxed"), fields: [] });
     const mach = sandboxTermsWords(profile).mach;
     if (mach !== null) warnings.push({ words: `It ${mach}.`, fields: ["profile.machLookup"] });

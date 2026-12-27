@@ -15,7 +15,7 @@ import type { FallbackSetting } from "./fallback.js";
 import { describeCapability, type Gap } from "./gaps.js";
 import type { ModelOption, RuntimeState, SeenModel, WatchState } from "./model-catalog.js";
 import type { ProjectHoldings } from "./project-delete.js";
-import type { ProjectSandbox } from "./project-sandbox.js";
+import type { ProjectSandbox } from "./legacy-access.js";
 import type { FoundTool, ProjectTool, ToolSpec } from "./project-tools.js";
 import { projectName } from "./project.js";
 import { windowLabel } from "./provider-limits.js";
@@ -488,6 +488,7 @@ export type ToolsView = {
 // ---- Project settings ---------------------------------------------------------------------------------------------
 
 export type ProjectSettingsView = {
+  windowsAccess?: boolean;
   canvasHref?: string | null;
   canCapture?: boolean;
   remoteUrl?: string | null;
@@ -506,6 +507,7 @@ export type ProjectSettingsView = {
   sandbox?: { setting: ProjectSandbox; canChange: boolean };
   checkAccess?: {
     setting: CheckAccess;
+    shareSignIns?: boolean;
     changed: { by: string; at: string } | null;
     canNarrow: boolean;
     canWiden: boolean;

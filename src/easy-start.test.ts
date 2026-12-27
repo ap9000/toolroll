@@ -5,7 +5,7 @@
  * ask-once about the background, and what quitting does to the `up` it owns. And the gate in cli.ts: without a
  * terminal, with --json or under a coding agent, nothing here runs and bare `toolroll` behaves exactly as before.
  */
-import { linuxSandboxInstallLine } from "./sandbox-runtime.js";
+import { installLine as linuxSandboxInstallLine } from "./linux-packages.js";
 import { describe, expect, test, vi } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -463,7 +463,7 @@ describe("l1: a Linux computer missing the sandbox's programs (stranger test, Ub
         const { seams, calls, lines, inits } = scripted({ proofs: [NONE], local: [local], missing: ["socat", "ripgrep"] });
         expect(await runEasyStart("start", args, seams), local).toBe(3);
         expect(lines).toEqual([
-          "Toolroll needs socat and ripgrep to run agents in a sandbox on this computer.",
+          "Toolroll needs socat and ripgrep to keep its own files private on this computer.",
           `Install them, then run toolroll again: ${linuxSandboxInstallLine(["socat", "ripgrep"])}`,
         ]);
         expect(inits).toEqual([]);
@@ -534,7 +534,7 @@ describe("l1: a Linux computer missing the sandbox's programs (stranger test, Ub
     seams.sandbox = async () => ({ missing: [], problem, repair: ["Fix it with:", "  chmod go-w '/home/someone/.npm-global'"] });
     expect(await runEasyStart("start", bare, seams)).toBe(3);
     expect(lines).toEqual([`Agents can't run in a sandbox here: ${problem}.`, "Fix it with:", "  chmod go-w '/home/someone/.npm-global'", "Then run toolroll again.",
-      "To start now with a password instead, run `toolroll up`. Agents then run only once the sandbox works, or if an instance operator lets them run without OS confinement (`toolroll config unconfined-agents allow`)."]);
+      "To start now with a password instead, run `toolroll up`. Agents then run only once the sandbox works."]);
     expect(inits).toEqual([]);
     expect(calls).toEqual([]);
   });

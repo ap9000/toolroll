@@ -372,7 +372,7 @@ describe("isolated searchWeb searcher selection, flags, isolation, timeout, and 
     }
   });
 
-  test("runs ONE isolated Claude searcher with exact proven flags, empty private dir, proxy env, fence, and usage row", async () => {
+  test("runs ONE guarded Claude searcher with exact proven flags, empty private dir, proxy env, fence, and usage row", async () => {
     const calls: { command: string; args: readonly string[]; opts: Parameters<CommandRunner>[2] }[] = [];
     let observedScratchDir = "";
 
@@ -403,7 +403,7 @@ describe("isolated searchWeb searcher selection, flags, isolation, timeout, and 
     }
     expect(call.opts?.processGroup).toBe(true);
     expect(call.opts?.confinement).toBe("required");
-    expect(call.opts?.fenceGrants?.network).toMatchObject({ loopback: "proxy-only" });
+    expect(call.opts?.fenceGrants?.network).toEqual({ mode: "open" });
     expect(call.opts?.fence).toContain(fakeHome);
     expect(call.opts?.fence).toContain(join(dir, "my-repo"));
     expect(call.opts?.env?.["HTTPS_PROXY"]).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
@@ -771,7 +771,7 @@ describe("isolated searchWeb searcher selection, flags, isolation, timeout, and 
     expect(row).toEqual({ state: "failed", failure_reason: "timeout", kind: "web-search" });
   });
 
-  test("buildWebSearcherFence grants no sign-in file or keychain, and denies home, repos, and DB", () => {
+  test("buildWebSearcherFence grants no sign-in file or keychain, and guards the database", () => {
     const claudeJson = join(fakeHome, ".claude.json");
     writeFileSync(claudeJson, '{"oauthAccount":{}}', { mode: 0o600 });
     const scratchDir = mkdtempSync(join(tmpdir(), "so-fence-spec-"));
@@ -790,9 +790,9 @@ describe("isolated searchWeb searcher selection, flags, isolation, timeout, and 
       expect(JSON.stringify(spec.fenceGrants)).not.toContain(realpathSync(claudeJson));
       expect(spec.fenceGrants.keychain).toBeUndefined();
       expect(spec.fenceGrants.readable).not.toContain(fakeHome);
-      expect(spec.fenceGrants.privateWritesOnly).toBe(true);
-      expect(spec.fenceGrants.noSharedTemp).toBe(true);
-      expect(spec.fenceGrants.network).toMatchObject({ mode: "allowlist", proxyPort: 45123, loopback: "proxy-only" });
+      expect(spec.fenceGrants.guard).toEqual({ databaseFile: store.databaseFile() });
+      expect(spec.fenceGrants.runFolders?.own).toBe(realpathSync(scratchDir));
+      expect(spec.fenceGrants.network).toEqual({ mode: "open" });
     } finally {
       rmSync(scratchDir, { recursive: true, force: true });
     }

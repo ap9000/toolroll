@@ -1,12 +1,9 @@
-/**
- * Inline check environment harness: runs the real fenced ACP conformance suite (`src/acp-check.slow.test.ts`) through
- * `launchInlineCheck` (the exact helper `builder.ts runVerification` uses) with `checkAccess: "unsandboxed"`, local
- * mode off, and the real `run` command runner. Proves that the inline check's isolated TMPDIR doesn't cause inner
- * fenced launches to deny their own temp root (and that every slow test runs and passes, with none skipped).
- */
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+/** Inline verification uses a recorded linked checkout and its own temporary folder.
+ * The guard hides Toolroll's installation, including its test runner. */
+import { boundCheckout } from "../test/bound-checkout.js";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, delimiter, dirname, join, resolve } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { linuxFenceAvailable, macosFenceAvailable } from "./agent-fence.js";
 import { launchInlineCheck, SETUP_ENV_DENYLIST, setupEnvAllowlistFor } from "./builder.js";
@@ -16,7 +13,7 @@ import type { ExecutionProfile } from "./scope.js";
 import { openStore, type Store } from "./store.js";
 
 const FENCED = macosFenceAvailable() || linuxFenceAvailable();
-const REPO_ROOT = resolve(import.meta.dirname, "..");
+let checkout: string;
 
 const UNSANDBOXED_PROFILE: ExecutionProfile = {
   provider: "claude",
@@ -28,15 +25,9 @@ const UNSANDBOXED_PROFILE: ExecutionProfile = {
   repairTimeoutSeconds: 300,
   repairModel: "inherit",
   checkAccess: "unsandboxed",
-  writes: "workspace",
-};
-
-type VitestJsonReport = {
-  success: boolean;
-  numTotalTests: number;
-  numPassedTests: number;
-  numFailedTests: number;
-  numPendingTests: number;
+  fencePolicy: 3,
+  writes: "anywhere",
+  network: { version: 1, mode: "open", hosts: [], loopback: "any" },
 };
 
 let dir: string;
@@ -45,17 +36,19 @@ let runId: number;
 
 beforeEach(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), "so-inline-check-")));
-  store = openStore(join(dir, "state.db"));
+  store = openStore(join(dir, "state", "orders.db"));
+  const repo = join(dir, "repo");
+  checkout = boundCheckout(store, repo, join(dir, "state", "worktrees", "repo", "inline-00000001"));
   const now = new Date();
   store.createTask({ id: "inline-check-env", title: "Inline check env harness" }, now);
   const ref = store.refFor("built-in", "inline-check-env").id;
-  store.placeTask(ref, REPO_ROOT);
+  store.placeTask(ref, repo);
   runId = store.startRun({
     taskRef: ref,
     leaseId: "lease-inline-check-env",
     runner: "local",
-    branch: "main",
-    worktree: REPO_ROOT,
+    branch: "task",
+    worktree: checkout,
     route: { routeDigest: "legacy", phase: "build", provider: "claude", model: "claude-sonnet-4-6", chosen: "legacy" },
     now,
   });
@@ -79,7 +72,7 @@ test("launchInlineCheck stamps unsandboxed access and passes the inline verifica
     },
     file: process.execPath,
     args: ["-v"],
-    cwd: REPO_ROOT,
+    cwd: checkout,
     timeoutMs: 30_000,
     taskBase: "HEAD",
   });
@@ -96,53 +89,53 @@ describe.skipIf(!FENCED)("inline check environment (real fence)", () => {
   test("an unsandboxed inline check's TMPDIR sits in a so-cmd- launch folder, which every other launch's fence denies", async () => {
     const result = await launchInlineCheck({
       store, runId, profile: UNSANDBOXED_PROFILE, runner: run,
-      file: "/bin/sh", args: ["-c", "printf %s \"$TMPDIR\""], cwd: REPO_ROOT, timeoutMs: 30_000, taskBase: "HEAD",
+      file: "/bin/sh", args: ["-c", "printf %s \"$TMPDIR\""], cwd: checkout, timeoutMs: 30_000, taskBase: "HEAD",
     });
     expect(result.code, result.stderr).toBe(0);
     expect(basename(result.stdout)).toBe("tmp");
     expect(basename(dirname(result.stdout))).toMatch(/^so-cmd-/);
   });
 
-  test("src/acp-check.slow.test.ts passes with zero skipped tests through the real inline-check launch", async () => {
+  test("a self-contained project suite can use its own temp folder through the guarded inline launch with no skipped tests", async () => {
     expect(localModeOn(store)).toBe(false);
-    const jsonFile = join(dir, "vitest-report.json");
-    // Put system /bin and /usr/bin first so the nested Vitest worker's approvedTools wraps /bin/bash directly rather
-    // than chaining through this outer worker's wrapper script if this file itself was launched under an older check.
-    const cleanPath = `/bin${delimiter}/usr/bin${delimiter}${process.env["PATH"] ?? ""}`;
+    // A nested ACP suite requires a second Seatbelt profile, which macOS cannot apply.
+    // Exercise the child test process and its real filesystem access without importing Toolroll.
+    const file = join(checkout, "inline.test.mjs");
+    writeFileSync(file, `
+      import { test } from "node:test";
+      import assert from "node:assert/strict";
+      import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+      import { tmpdir } from "node:os";
+      import { basename, dirname, join } from "node:path";
+      const env = process.env;
+      test("task base", () => assert.equal(env.TOOLROLL_TASK_BASE, "HEAD"));
+      test("recorded checkout", () => assert.equal(process.cwd(), ${JSON.stringify(checkout)}));
+      test("checkout writes", () => writeFileSync("result", "ok"));
+      test("private launch", () => assert.match(basename(dirname(tmpdir())), /^so-cmd-/));
+      test("temp folder", () => assert.equal(basename(tmpdir()), "tmp"));
+      test("TMP", () => assert.equal(env.TMP, tmpdir()));
+      test("TEMP", () => assert.equal(env.TEMP, tmpdir()));
+      test("shell temp prefix", () => assert.equal(env.TMPPREFIX, join(tmpdir(), "zsh")));
+      test("child temp files", () => {
+        const path = join(mkdtempSync(join(tmpdir(), "inner-")), "input");
+        writeFileSync(path, "ok");
+        assert.equal(readFileSync(path, "utf8"), "ok");
+      });
+      test("child database", () => assert.match(basename(dirname(env.TOOLROLL_DB)), /^toolroll-check-/));
+      test("legacy database name", () => assert.equal(env.STANDING_ORDERS_DB, env.TOOLROLL_DB));
+      test("supervisor database stays private", () => assert.throws(() => readFileSync(${JSON.stringify(store.databaseFile())})));
+    `);
     const result = await launchInlineCheck({
-      store,
-      runId,
-      profile: UNSANDBOXED_PROFILE,
-      runner: run,
-      file: process.execPath,
-      args: [
-        join(REPO_ROOT, "node_modules", "vitest", "vitest.mjs"),
-        "run",
-        "src/acp-check.slow.test.ts",
-        "--reporter=json",
-        "--outputFile",
-        jsonFile,
-      ],
-      cwd: REPO_ROOT,
-      timeoutMs: 300_000,
-      taskBase: "HEAD",
-      env: { PATH: cleanPath },
+      store, runId, profile: UNSANDBOXED_PROFILE, runner: run,
+      file: process.execPath, args: ["--test", "--test-reporter=tap", file],
+      cwd: checkout, timeoutMs: 300_000, taskBase: "HEAD",
     });
-    // The nested run's own failures (names and first lines), read from its JSON report: the tail of its output alone
-    // is only the "report written" line.
-    let failures = "";
-    try {
-      const nested = JSON.parse(readFileSync(jsonFile, "utf8")) as { testResults?: { assertionResults?: { fullName?: string; status?: string; failureMessages?: string[] }[] }[] };
-      failures = (nested.testResults ?? []).flatMap(file => file.assertionResults ?? []).filter(one => one.status === "failed")
-        .map(one => `${one.fullName ?? "?"}: ${(one.failureMessages ?? []).join(" | ").slice(0, 1500)}`).join("\n");
-    } catch { /* no report */ }
-    const detail = `exit=${result.code}\nfailed:\n${failures}\nstdout:\n${result.stdout.slice(-2000)}\nstderr:\n${result.stderr.slice(-2000)}`;
+    const detail = `${result.stdout}\n${result.stderr}`;
     expect(result.code, detail).toBe(0);
-    const report = JSON.parse(readFileSync(jsonFile, "utf8")) as VitestJsonReport;
-    expect(report.success, JSON.stringify(report)).toBe(true);
-    expect(report.numTotalTests, JSON.stringify(report)).toBeGreaterThanOrEqual(11);
-    expect(report.numFailedTests, JSON.stringify(report)).toBe(0);
-    expect(report.numPendingTests, JSON.stringify(report)).toBe(0);
-    expect(report.numPassedTests, JSON.stringify(report)).toBe(report.numTotalTests);
+    expect(result.stdout).toMatch(/^# tests 12$/m);
+    expect(result.stdout).toMatch(/^# pass 12$/m);
+    for (const key of ["fail", "cancelled", "skipped", "todo"]) {
+      expect(result.stdout).toMatch(new RegExp(`^# ${key} 0$`, "m"));
+    }
   }, 360_000);
 });

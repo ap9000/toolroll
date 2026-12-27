@@ -213,7 +213,7 @@ function configuredCredential(agent: "claude" | "codex", input: { env: NodeJS.Pr
   if (!mode.ok) return { ok: false, problem: `Toolroll can't tell how ${name} chats would be paid for: ${mode.problem}. Nothing was started.` };
   const config = agent === "claude" ? claudeConfigProblem(input.env, home, input.cwd, mode.source === "subscription") : codexConfigProblem(input.env, home, input.cwd, mode.source === "subscription");
   if (mode.source === "api-key") {
-    if (!KEY_CHAT_AGENTS.has(agent)) return { ok: false, problem: `${name} is set to its API key in Settings → Agents, and Direct Chat doesn't hand that key to ${name} yet: its chats don't run inside Toolroll's sandbox, where a key would be safe. Switch ${name} to its plan, or chat with OpenRouter. Nothing was started.` };
+    if (!KEY_CHAT_AGENTS.has(agent)) return { ok: false, problem: `${name} is set to its API key in Settings → Agents, and Direct Chat doesn't hand that key to ${name} yet. Switch ${name} to its plan, or chat with OpenRouter. Nothing was started.` };
     if (config !== null) return { ok: false, problem: `${name} is set to its API key in Settings → Agents, but ${config}, so it could bill another account. Remove those settings, then send the message again. Nothing was started.` };
     const envName = PROVIDER_KEY_ENV[agent];
     const key = readProviderKey(agent, home) ?? (process.env[envName]?.trim() || null);

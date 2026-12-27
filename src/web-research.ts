@@ -1,15 +1,13 @@
 /**
- * Isolated web search (`search_web`) and public HTTPS page reading (`read_web_page`) for the Lead.
+ * Guarded web search (`search_web`) and public HTTPS page reading (`read_web_page`) for the Lead.
  *
  * Security invariants:
  * - Questions and URLs are secret-checked BEFORE anything leaves this machine.
- * - `search_web` launches ONE isolated searcher (Claude first, then Codex; Gemini/agy is left out because
+ * - `search_web` launches ONE guarded searcher (Claude first, then Codex; Gemini/agy is left out because
  *   agy cannot have its other tools removed per run and depends on its host loopback helper daemon, so it
  *   cannot be proven confined to an empty folder with no host files readable).
- * - The searcher gets an empty private working folder, an OS fence denying the home folder, project repos,
- *   and Toolroll state, a 60-second ceiling, an output cap, whole-process-group teardown, credentials handled
- *   as in `subscription-chat.ts` (ALL_CREDENTIAL_ENV omitted; isolated CODEX_HOME copy for Codex), and
- *   network restricted to `startScoutProxy` (public internet addresses only).
+ * - The searcher gets a private working folder, Toolroll's guard, a 60-second ceiling, an output cap and
+ *   process-group teardown. The proxy checks addresses for requests sent through it. Direct networking is open.
  * - `read_web_page` fetches public `https://` URLs through `scout-net.ts` (`isPublicAddress` + `connectFirst`),
  *   re-checking every redirect hop, rejecting credentials/cookies/binary payloads, enforcing byte and time caps,
  *   redacting secrets, and fencing every line as untrusted data, never instructions.
@@ -24,6 +22,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { PassThrough, type Readable } from "node:stream";
 import { connect as tlsConnect } from "node:tls";
 import { createGunzip, createInflate } from "node:zlib";
+import { GUARD_REFUSAL } from "./toolroll-guard.js";
 import { agentFence, installDenied, NO_GRANTS, runFolders, type FenceGrants } from "./agent-fence.js";
 import { resolveExecutable } from "./attest.js";
 import { fence, fenceLines } from "./brief-fence.js";
@@ -68,7 +67,7 @@ export const EXCLUDED_WEB_SEARCHERS = Object.freeze({
   gemini: "agy cannot have its other tools removed per run and talks to a host loopback daemon outside the empty folder",
 } as const);
 
-/** Proven Claude flags for isolated web search (WebSearch and WebFetch only, no hooks, no MCP, no slash commands, no saved session). */
+/** Proven Claude flags for guarded web search (WebSearch and WebFetch only, no hooks, no MCP, no slash commands, no saved session). */
 export const CLAUDE_WEB_SEARCH_ARGS: readonly string[] = Object.freeze([
   "--setting-sources", "",
   "--settings", '{"disableAllHooks":true}',
@@ -81,7 +80,7 @@ export const CLAUDE_WEB_SEARCH_ARGS: readonly string[] = Object.freeze([
   "--permission-mode", "dontAsk",
 ]);
 
-/** Proven Codex flags for isolated web search: LEAD_NATIVE_TOOLS_OFF.codex with live web search and read-only ephemeral isolation. */
+/** Proven Codex flags for guarded web search: LEAD_NATIVE_TOOLS_OFF.codex with live web search and read-only ephemeral isolation. */
 export const CODEX_WEB_SEARCH_ARGS: readonly string[] = Object.freeze([
   "exec", "--json",
   "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check",
@@ -739,7 +738,7 @@ export async function readWebPage(rawUrl: string, options: FetchPublicHttpsOptio
   };
 }
 
-// ------------------------------------------------------------------ isolated web searcher
+// ------------------------------------------------------------------ guarded web searcher
 
 export type WebSearcherFence = {
   fence: string[];
@@ -747,12 +746,7 @@ export type WebSearcherFence = {
   confinement: "required";
 };
 
-/**
- * Build an OS fence for the isolated web searcher: denies Toolroll's state/database, the user's home folder, and
- * admitted project repos; grants only the empty private scratch folder (plus Codex's isolated CODEX_HOME copy), the
- * searcher's own program, and network restricted to the public-web proxy port. No sign-in file and no keychain: Claude
- * gets its current access token in its environment (invoke.ts claudeAccessToken), Codex its own copy.
- */
+/** Protect Toolroll and other launches. HTTP clients that honor the proxy get public address checks. */
 export function buildWebSearcherFence(options: {
   provider: WebSearcherId;
   databaseFile: string | null;
@@ -765,7 +759,7 @@ export function buildWebSearcherFence(options: {
 }): WebSearcherFence {
   const home = real(options.home ?? homedir());
   const scratchReal = real(options.scratchDir);
-  const codexReal = options.codexHomeDir ? real(options.codexHomeDir) : null;
+
   const baseFence = agentFence({ databaseFile: options.databaseFile, worktree: null, home });
   const denySet = new Set<string>([...baseFence, home, options.home ?? homedir()]);
   if (options.databaseFile !== null && options.databaseFile !== "" && options.databaseFile !== ":memory:") {
@@ -791,24 +785,15 @@ export function buildWebSearcherFence(options: {
   if (nodeReal !== null && inside(nodeReal, home)) exactFiles.push(nodeReal);
 
   const ownFolders = runFolders(scratchReal, dirname(scratchReal));
-  const writeRoots = [scratchReal, ...(codexReal === null ? [] : [codexReal])];
 
   const baseGrants: FenceGrants = {
     ...NO_GRANTS,
+    ...(options.databaseFile ? { guard: { databaseFile: options.databaseFile, ...(options.provider === "codex" ? { agent: "codex" } : {}) } } : {}),
     readable: [...exactFiles, ...(program === null ? [] : [program])],
     exactFiles: [...exactFiles],
     exactRegular: [...exactFiles],
     runFolders: ownFolders,
-    writes: { subpaths: writeRoots, prefixes: [] },
-    privateWritesOnly: true,
-    noSharedTemp: true,
-    network: {
-      mode: "allowlist",
-      proxyPort: options.proxyPort,
-      brokerPorts: [],
-      loopback: "proxy-only",
-      socketRoots: [scratchReal],
-    },
+    network: { mode: "open" },
   };
 
   return {
@@ -1237,7 +1222,7 @@ async function readClaudeTokenBounded(
   }
 }
 
-/** Run ONE isolated web searcher (Claude, then Codex) behind the public-web proxy and OS fence, within 60 seconds. */
+/** Run ONE guarded web searcher (Claude, then Codex) behind the public-web proxy and OS fence, within 60 seconds. */
 export async function searchWeb(store: Store, input: WebSearchInput, deps: WebSearchDeps = {}): Promise<WebSearchResult> {
   const checked = validateSearchQuestion(input.question);
   if (!checked.ok) return checked;
@@ -1248,6 +1233,8 @@ export async function searchWeb(store: Store, input: WebSearchInput, deps: WebSe
     return { ok: false, message: "Web search was stopped." };
   }
 
+  const databaseFile = store.databaseFile();
+  if (!databaseFile || databaseFile === ":memory:") return { ok: false, message: GUARD_REFUSAL };
   const locate = deps.locate ?? resolveExecutable;
   const runner = deps.runner ?? run;
   const clock = deps.clock ?? (() => new Date());
@@ -1315,7 +1302,7 @@ export async function searchWeb(store: Store, input: WebSearchInput, deps: WebSe
         claudeToken = looked.token;
       }
 
-      const scratchDir = mkdtempSync(join(tmpdir(), "toolroll-web-search-"));
+      const scratchDir = mkdtempSync(join(tmpdir(), "so-cmd-web-search-"));
       let codexHome: CodexHome | null = null;
       const owner = `web-search:${randomUUID()}`;
       const stopChild = (): void => { terminateOwnedProcesses(owner); };
@@ -1330,7 +1317,7 @@ export async function searchWeb(store: Store, input: WebSearchInput, deps: WebSe
         const binaryPath = locate(provider);
         const fenceSpec = buildWebSearcherFence({
           provider,
-          databaseFile: store.databaseFile(),
+          databaseFile,
           scratchDir,
           codexHomeDir: codexHome?.dir ?? null,
           proxyPort: portOf(proxy.url),

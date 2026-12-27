@@ -21,7 +21,6 @@ import { verificationEvidence } from "../../src/verification-evidence.js";
 import { assignmentOf } from "../../src/assignment.js";
 import * as installedScope from "../../src/scope.js";
 import { presetTerms, modeTermsJson, modeDigestOf } from "../../src/modes.js";
-// @ts-expect-error plain ESM script without declarations
 import { deploymentCandidate } from "../../scripts/deploy-candidate.mjs";
 
 let fixture: ReleaseFixture | null = null;

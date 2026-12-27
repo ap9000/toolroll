@@ -5,6 +5,7 @@
  */
 import { flowFromSteps } from "../flows.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { computerAccess } from "../../test/approval-terms.js";
 import { acquire, finalize } from "../claim.js";
 import { prepareSharedAction, type ChatAction } from "../chat-actions.js";
 import { setTaskCheckLevel } from "../check-levels.js";
@@ -230,7 +231,7 @@ describe("what a card's button does on the iPhone (derived on the Mac)", () => {
     expect(words(stop)).not.toMatch(/t-1|#7/);
     expect(shown.get(stop)?.lines.join(" ")).toContain("t-1 · Run #7");
     expect(shown.get(approve)?.act?.digest).toBe(store.getScope("t-1")!.digest);
-    for (const value of ["Keep cents.", "Invoices", "src/footer.ts", "Checks off", "$2.00", "Network", "Tools", "Agent"]) expect(words(approve)).toContain(value);
+    for (const value of ["Keep cents.", "Invoices", "src/footer.ts", "Checks off", "$2.00", process.platform === "win32" ? "Network" : `Access · ${computerAccess}`, "Tools", "Agent"]) expect(words(approve)).toContain(value);
   });
 
   test("a reply in progress holds an approval card's action back, and the card still opens its task on the phone", () => {

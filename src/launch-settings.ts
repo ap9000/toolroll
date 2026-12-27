@@ -43,7 +43,7 @@ export function writeLaunchSettings(dir: string, json: string): string {
 
 /** The spawn's fence with the launch file write-denied: everything else exactly as given. */
 export function launchSettingsGrants(grants: FenceGrants, file: string): FenceGrants {
-  return { ...grants, writeDenies: [...grants.writeDenies ?? [], file] };
+  return { ...grants, ...(grants.guard ? { guard: { ...grants.guard, settings: [...grants.guard.settings ?? [], file] } } : {}), writeDenies: [...grants.writeDenies ?? [], file] };
 }
 
 /** Removes the launch file (its folder's own cleanup removes it too). */

@@ -125,7 +125,7 @@ describe.each([
       "c.on('error', () => { console.log('sock-denied'); });",
     ].join("\n");
 
-    const wrapped = sandboxedSpawn(process.execPath, ["-e", nodeProbe], fence, fenceGrants, at.worktree);
+    const wrapped = sandboxedSpawn(process.execPath, ["-e", nodeProbe], fence, fenceGrants);
     const ran = spawnSync(wrapped.file, [...wrapped.args], {
       cwd: at.worktree,
       env: { ...process.env, NODE_OPTIONS: undefined, ...wrapped.env },

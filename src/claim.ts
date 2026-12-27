@@ -281,20 +281,6 @@ function acquireLocked(
       if (mirrorWhy !== null && mirrorWhy !== "not-a-mirror") {
         return { ok: false as const, reason: "external" as const, detail: mirrorWhy };
       }
-      // THE MODE BELT on the one primitive every claim road shares (Codex
-      // people round 2, finding 2): a mode-sealed approval whose signature
-      // no longer stands — revoked, expired by clock, or a dead signer —
-      // does not dispatch, CLI claim included. Live claims already taken
-      // are untouched; this fences only NEW takes.
-      if (!store.modeApprovalLive(taskRef, now)) {
-        // A lead approval the current settings no longer cover goes back to the owner; this refusal commits with it.
-        returnLeadPlanToOwner(store, taskRef, now);
-        return {
-          ok: false as const,
-          reason: "mode-ended" as const,
-          message: "the approval it was sealed with no longer stands (an ended mode or flow grant, or an approval that wasn't a person's) — a person approves it again",
-        };
-      }
       // A LEAD SWEEP'S LIMIT, inside this write transaction so two runners can't both take the last slot: at most
       // max_parallel of its families hold a live claim (claimed-but-not-started counts; a revision counts as its child).
       const sweep = placedRef === null ? null : store.sweepOfTask(placedRef.externalId);
@@ -324,6 +310,22 @@ function acquireLocked(
         }
       }
 
+      const renewal = store.renewLaunchAccess(taskRef, now, "claim");
+      if (renewal) return { ok: false as const, reason: "mode-ended" as const, message: renewal };
+      // THE MODE BELT on the one primitive every claim road shares (Codex
+      // people round 2, finding 2): a mode-sealed approval whose signature
+      // no longer stands — revoked, expired by clock, or a dead signer —
+      // does not dispatch, CLI claim included. Live claims already taken
+      // are untouched; this fences only NEW takes.
+      if (!store.modeApprovalLive(taskRef, now)) {
+        // A lead approval the current settings no longer cover goes back to the owner; this refusal commits with it.
+        returnLeadPlanToOwner(store, taskRef, now);
+        return {
+          ok: false as const,
+          reason: "mode-ended" as const,
+          message: "the approval it was sealed with no longer stands (an ended mode or flow grant, or an approval that wasn't a person's) — a person approves it again",
+        };
+      }
       const generation = existing === undefined ? 1 : Number(existing["lease_generation"]) + 1;
       const claim: Claim = {
         taskRef,
