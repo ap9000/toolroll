@@ -12,7 +12,18 @@ export async function secretEntryJourney(w, install, { on, start, verified }) {
   const card = on.locator(".dc-secret"), field = card.locator("input[type=password]"), composer = on.locator("#direct-chat-reply"), line = on.locator(".dc-pasted");
   const button = (at, name) => at.getByRole("button", { name, exact: true });
   const hidden = [], posts = [];
-  on.on("request", one => posts.push(one.url() + "\n" + (one.postData() ?? "")));
+  // One whose body can't be read proves nothing about a key, so it counts as a problem of its own.
+  const unread = [];
+  on.on("request", one => {
+    const body = one.postData();
+    if (body === null && one.method() !== "GET" && Number(one.headers()["content-length"] ?? 1) > 0) unread.push(one.method() + " " + new URL(one.url()).pathname);
+    posts.push(one.url() + "\n" + (body ?? ""));
+  });
+  // On from before the first request to the last. While it turns interception on, a busy page can send a request the
+  // browser never holds back, and Playwright never reports that one: a key in it would go unseen.
+  const reads = /\/engine\/direct-chats\/[0-9a-f]{32}\?inline=1/;
+  let offline = false;
+  await on.route(reads, route => offline ? route.abort("internetdisconnected") : route.continue());
   // A key may be in the message being written, its field, and the one request that carries it. Never elsewhere on the page, in its storage or an address.
   const nowhere = async where => {
     const page = await on.evaluate(() => {
@@ -192,10 +203,12 @@ export async function secretEntryJourney(w, install, { on, start, verified }) {
   /** What a person wrote survives a card that can't load, a tab that keeps nothing, and a page that isn't ready. */
   async function withTrouble() {
     await on.setViewportSize({ width: 390, height: 844 });
-    const reads = /\/engine\/direct-chats\/[0-9a-f]{32}\?inline=1/, late = () => waitFor(on.getByText("Couldn’t show the card."), "why the card isn't here");
+    const late = () => waitFor(on.getByText("Couldn’t show the card."), "why the card isn't here");
     const problems = [];
-    const attempt = async (what, steps) => { try { await steps(); } catch (error) { problems.push(what + ": " + error.message.split("\n")[0]); } finally { await on.unroute(reads); } };
+    const attempt = async (what, steps) => { try { await steps(); } catch (error) { problems.push(what + ": " + error.message.split("\n")[0]); } finally { offline = false; } };
     const cards = () => posts.filter(one => /prompt=%2Fsecret/.test(one)).length;
+    // The names of what each request carried, never what it was.
+    const asked = () => " (sent: " + (posts.filter(one => !one.endsWith("\n")).map(one => new URL(one.split("\n")[0]).pathname.replace(/[0-9a-f]{32}/, "…") + " " + [...new URLSearchParams(one.slice(one.indexOf("\n") + 1)).keys()].join("+")).join(", ") || "nothing") + "; unread: " + (unread.join(", ") || "none") + ")";
     const newChat = async text => {
       await on.goto(install.base + "/direct-chats");
       await untilHydrated(on);
@@ -212,15 +225,16 @@ export async function secretEntryJourney(w, install, { on, start, verified }) {
       posts.length = 0;
       await send(text);
       await waitFor(line.locator("button:focus"), "the choice");
-      await on.route(reads, route => route.abort("internetdisconnected"));
+      offline = true;
       await on.keyboard.press("Enter");
       await late();
       if (await composer.inputValue() !== text) throw Error("The message left before its card was on screen");
       await picture(line, "8-late");
-      await on.unroute(reads);
+      offline = false;
       if (await line.isVisible()) await button(line, "Save it safely").click();
       await waitFor(card.locator("input[type=password]:focus"), "the card, once it loads");
-      if (await field.inputValue() !== safe || await composer.inputValue() !== "Use STRIPE_KEY to list customers" || cards() !== 1) throw Error("The key, the message or a second card");
+      if (await field.inputValue() !== safe || await composer.inputValue() !== "Use STRIPE_KEY to list customers" ) throw Error("The key or the message");
+      if (cards() !== 1) throw Error("Expected one card, not " + cards() + asked());
       await button(card, "Not now").click();
       await receipt("STRIPE_KEY · Declined");
     });
@@ -229,15 +243,15 @@ export async function secretEntryJourney(w, install, { on, start, verified }) {
       hidden.push(safe);
       posts.length = 0;
       await newChat(text);
-      await on.route(reads, route => route.abort("internetdisconnected"));
+      offline = true;
       await on.keyboard.press("Enter");
       await late();
       if (await on.locator("#dc-new-prompt").inputValue() !== text) throw Error("The message left before its card was on screen");
-      await on.unroute(reads);
+      offline = false;
       await button(line, "Save it safely").click();
       await waitFor(card.locator("input[type=password]:focus"), "the card, once it loads");
       if (await field.inputValue() !== safe) throw Error("The key is gone");
-      if (cards() !== 1) throw Error("Expected one card, not " + cards());
+      if (cards() !== 1) throw Error("Expected one card, not " + cards() + asked());
       await on.evaluate(() => { Storage.prototype.setItem = () => { throw new DOMException("full", "QuotaExceededError"); }; });
       await button(card, "Not now").click();
       await waitFor(on.getByText("This browser can’t keep the rest"), "why the message is still here");
@@ -373,6 +387,7 @@ export async function secretEntryJourney(w, install, { on, start, verified }) {
       await on.unroute(/\/assets\/.*\.js/);
       if (ready) throw Error("A new chat can start before the page can ask");
     });
+    if (unread.length > 0) problems.push("Requests whose body couldn't be read, so nothing proves they carried no key: " + unread.join(", "));
     if (problems.length) throw Error(problems.join("; "));
   }
 }

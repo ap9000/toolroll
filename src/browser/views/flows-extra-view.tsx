@@ -710,7 +710,7 @@ export function SubagentDetailView({ view }: { view: BrowserSubagentDetailView }
       <section className="card">
         <h2>Works on</h2>
         {view.zones.length === 0 ? (
-          <p className="meta">Not on any zone yet. In a workflow, choose {mate.name} under “Who decides” on a “Person decides” zone, or add a “Subagent handles it” zone.</p>
+          <p className="meta">Not on any zone yet. In a workflow, choose {mate.name} under “Who decides” on an “Ask someone” step, or add a “Hand to a subagent” step.</p>
         ) : (
           <ul>{view.zones.map((z, i) => <li key={i}><a href={`/flows/${z.flowId}`}>{z.flowName}</a> · {z.kind === "decides" ? "decides" : "handles"} {z.title}</li>)}</ul>
         )}

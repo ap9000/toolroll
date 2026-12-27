@@ -1,7 +1,7 @@
 import type { BrowserFlowStage as Step, BrowserFlowTrigger, BrowserFlowView } from "../../browser-workspace.js";
 import { linksOf, reachableWithout, unreached } from "../../flow-reach.js";
 
-type StepKind = BrowserFlowView["kinds"][number];
+export type StepKind = BrowserFlowView["kinds"][number];
 export type Draft = { name: string; start: string; stages: Step[]; owner: string };
 
 /** Incoming links follow the deleted step's normal exit, or the one place its answers lead. A choice can explicitly end a card.
@@ -59,7 +59,7 @@ const covers = (a: Box, b: Box) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b
 
 /** Room in the drawing for a step the size of `after`, beside it and towards `to`. Where another step is in the way, that one
  * and every step beyond it move along together, so the drawing keeps its shape and nothing covers anything. */
-function makeRoom(stages: Step[], kind: Step["kind"], after: Step | undefined, to: Step | undefined): { zone: Step["zone"]; stages: Step[] } {
+export function makeRoom(stages: Step[], kind: Step["kind"], after: Step | undefined, to: Step | undefined): { zone: Step["zone"]; stages: Step[] } {
   const near = after ?? to;
   if (!near) return { zone: { x: 0, y: 0, w: 260, h: 300, color: "slate" }, stages };
   const other = after && to?.zone;
@@ -103,25 +103,6 @@ export function startSpots(stages: Step[], boxes: { id: string; height: number }
   return placed;
 }
 
-/** Add a step after another, or first. It takes over where that step led, and sits between them on the canvas. After a sort or a
- * choice it goes on the answer given, or else the first with nowhere to go, the first that leads to a step, or the first. */
-export function addStep(draft: Draft, kind: StepKind, id: string, after?: Step, branch?: number): Draft {
-  const choices = after?.options ?? after?.sort?.answers;
-  const closes = (to: string | null | undefined) => !!after?.options && to === "end";
-  if (choices && branch === undefined) {
-    const at = [choices.findIndex(row => !row.to), choices.findIndex(row => !closes(row.to))].find(i => i >= 0);
-    branch = at ?? 0;
-  }
-  const to = !after ? draft.start : !choices ? after.next : choices[branch!]?.to;
-  const { zone, stages } = makeRoom(draft.stages, kind.kind, after, draft.stages.find(s => s.id === to && s !== after));
-  const added = withKind({ id, title: kind.label, kind: "inbox", zone, instructions: null, planning: null, approver: null, message: null, close: null,
-    script: null, sort: null, next: to && !closes(to) ? to : null, onFail: null }, kind, draft.stages);
-  if (!after) return { ...draft, start: id, stages: [added, ...stages] };
-  const via = <T extends { to: string }>(row: T, i: number) => i === branch ? { ...row, to: id } : row;
-  return { ...draft, stages: stages.flatMap(s => s.id !== after.id ? [s] : [s.sort ? { ...s, sort: { ...s.sort, answers: s.sort.answers.map(via) } }
-    : s.options ? { ...s, options: s.options.map(via) } : { ...s, next: id }, added]) };
-}
-
 /** The same step again, settings and all, right after the one it was made from and leading where that one led. A sort or a
  * choice keeps its own answers, so nothing leads to its copy until someone points an answer there. */
 export function copyStep(draft: Draft, step: Step, id: string): Draft {
@@ -129,20 +110,4 @@ export function copyStep(draft: Draft, step: Step, id: string): Draft {
   const { zone, stages } = makeRoom(draft.stages, step.kind, step, draft.stages.find(s => on && s.id === step.next && s !== step));
   const copy: Step = { ...structuredClone(step), id, title: step.title.slice(0, 55).replace(/[\uD800-\uDBFF]$/, "") + " copy", zone: { ...zone, color: step.zone.color } };
   return { ...draft, stages: stages.flatMap(s => s.id !== step.id ? [s] : [on ? { ...s, next: id } : s, copy]) };
-}
-
-/** Swap adjacent steps only on a single, unambiguous path. Failure routes stay with their
- * step. The two trade places on the canvas, so the drawing still reads in order. */
-export function moveStep(draft: Draft, order: Step[], step: Step, offset: -1 | 1): Draft | null {
-  const at = order.indexOf(step);
-  const other = order[at + offset];
-  if (!other || order.some((s, i) => s.sort || s.options || s.routes?.length || s.next !== (order[i + 1]?.id ?? null))
-    || other.kind === "done" || step.kind === "done") return null;
-  const moved = [...order];
-  moved[at] = other;
-  moved[at + offset] = step;
-  return { ...draft, start: moved[0]!.id, stages: moved.map((s, i) => {
-    const place = s === step ? other.zone : s === other ? step.zone : s.zone;
-    return { ...s, zone: { ...place, color: s.zone.color }, next: moved[i + 1]?.id ?? null };
-  }) };
 }

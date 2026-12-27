@@ -7,7 +7,10 @@
  * it now stands, and every open page hears the moment it changes (v88),
  * with the faces of whoever else has it open. */
 import { startsThere } from "../../flow-reach.js";
-import { addStep, copyStep, lastStep, moveStep, startSpots, unreachedWords, withKind, withoutStep, type Draft } from "./workflow-steps.js";
+import { copyStep, lastStep, startSpots, unreachedWords, withKind, withoutStep, type Draft } from "./workflow-steps.js";
+import type { Words } from "./workflow-block-edits.js";
+import type { MergeNote } from "./workflow-merge.js";
+import type { Spot } from "../../workflow-chain.js";
 import { SteerControls, SteerNote } from "./steer-composer.js";
 import { ChatCardView } from "../ui/chat-card-view.js";
 import { roomName, useLiveRoom } from "../live.js";
@@ -66,7 +69,7 @@ const TRIGGER_ICONS: Record<string, ReactNode> = {
 };
 
 type Reveal = { path: string; address: string | null; secret: string | null };
-type Said = { step?: string; href?: string; revision?: number; ok: boolean; said: string; view?: BrowserFlowView; reveal?: Reveal };
+type Said = { step?: string; path?: string; href?: string; revision?: number; ok: boolean; said: string; view?: BrowserFlowView; reveal?: Reveal };
 
 /** The page was opened to allow browser use (`?browser=1`, the link a waiting card and chat give). */
 const browserAsked = () => { try { return new URLSearchParams(window.location.search).get("browser") === "1"; } catch { return false; } };
@@ -77,7 +80,7 @@ async function send(path: string, fields: Record<string, string>, csrf: string):
     const response = await fetch(path, { method: "POST", body, credentials: "same-origin", headers: keyed({ accept: "application/json" }), signal: AbortSignal.timeout(20_000) });
     const data = await response.json() as Said;
     if (path === "/engine/workflows" && response.ok && data.href && /^\/flows\/[1-9]\d*$/.test(data.href)) return { ...data, ok: true };
-    return { ...(data.step ? { step: data.step } : {}), ...(data.revision ? { revision: data.revision } : {}), ok: data.ok === true, said: typeof data.said === "string" ? data.said : response.ok ? "Done." : "That didn't go through.", ...(data.view === undefined ? {} : { view: data.view }), ...(data.reveal === undefined ? {} : { reveal: data.reveal }) };
+    return { ...(data.step ? { step: data.step } : {}), ...(data.path ? { path: data.path } : {}), ...(data.revision ? { revision: data.revision } : {}), ok: data.ok === true, said: typeof data.said === "string" ? data.said : response.ok ? "Done." : "That didn't go through.", ...(data.view === undefined ? {} : { view: data.view }), ...(data.reveal === undefined ? {} : { reveal: data.reveal }) };
   } catch {
     return { ok: false, said: "That didn't go through. Check your connection and try again." };
   }
@@ -777,7 +780,7 @@ export function ZonePanel({ children, phone = false, stage, stages, view, csrf, 
       <button type="button" className={cn(SELECT, "fl-kind flex items-center gap-2 text-left")} aria-label={`What happens here: ${kind?.label ?? stage.kind}`} aria-haspopup="dialog" data-step-kind-button=""
         onClick={event => pickKind(event.currentTarget)}>{KIND_ICONS[stage.kind]}<span className="truncate">{kind?.label ?? stage.kind}</span></button>
     </Field>
-    {stage.kind === "draft" && <Field label="What Claude should write" hint="Claude reads the card and what earlier steps said. Put a “Person decides” step next to read and edit it first.">
+    {stage.kind === "draft" && <Field label="What Claude should write" hint="Claude reads the card and what earlier steps said. Put an “Ask someone” step next to read and edit it first.">
       <Textarea rows={5} value={stage.instructions ?? ""} maxLength={8000} onChange={event => update({ instructions: event.target.value })} aria-label="What Claude should write" />
     </Field>}
     {(stage.kind === "task" || stage.kind === "report") && <Field label="What the agent should do" hint={"Fill-ins: {{card.title}}, {{card.description}}, {{note}} (the latest send-back note), {{stage.<step id>}} (an earlier step's report. A research step adds .items and .report)."}>
@@ -809,7 +812,7 @@ export function ZonePanel({ children, phone = false, stage, stages, view, csrf, 
       <Field label="Comment on the issue" hint={"Fill-ins: {{card.title}}, {{note}}, {{stage.<step id>}}."}><Textarea rows={3} value={stage.message ?? ""} maxLength={1000} onChange={event => update({ message: event.target.value })} aria-label="Comment on the issue" /></Field>
       <label className="flex items-center gap-2 text-body"><input type="checkbox" className="size-4 accent-primary" checked={stage.close !== false} onChange={event => update({ close: event.target.checked })} />Close the issue too (Linear: move it to done)</label>
     </>}
-    {stage.kind === "pull-request" && <Field label="When checks pass" hint="Merging needs a “Person decides” step before this one, and a person's approval of the card since it was built.">
+    {stage.kind === "pull-request" && <Field label="When checks pass" hint="Merging needs an “Ask someone” step before this one, and a person's approval of the card since it was built.">
       <select className={select} aria-label="When checks pass" value={stage.merge ?? ""} onChange={event => update({ merge: event.target.value === "" ? undefined : event.target.value as "squash" | "merge" | "rebase" })}>
         <option value="">Move on; a person merges</option><option value="squash">Merge (squash)</option><option value="merge">Merge (merge commit)</option><option value="rebase">Merge (rebase)</option>
       </select>
@@ -1625,6 +1628,12 @@ function usePhone(): boolean {
 
 const WorkflowStepEditor = lazy(() => import("./workflow-step-editor.js"));
 const StepLibraryPopover = lazy(() => import("./workflow-step-library.js"));
+const loadBlocks = () => import("./workflow-blocks.js");
+type Blocks = Awaited<ReturnType<typeof loadBlocks>>;
+type Base = Draft & { revision: number };
+/** Fails when it takes too long, so a page never waits for good. */
+const inTime = <T,>(asked: Promise<T>): Promise<T> => Promise.race([asked, new Promise<never>((_, fail) => { window.setTimeout(() => fail(Error("Too slow")), 20_000); })]);
+const drawingOf = ({ name, start, stages, owner }: Draft): Draft => ({ name, start, stages, owner });
 const ZOOM = { min: 0.4, max: 2.5 } as const;
 const PHONE_ZONE_WIDTH = 300;
 
@@ -1986,8 +1995,15 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
   const [expanded, setExpanded] = useState(false);
   const expandFrom = useRef<HTMLElement | null>(null);
   const [editing, setEditing] = useState(!!initial.template);
-  const [draft, setDraft] = useState<Draft | null>(() => initial.template
-    ? { name: initial.flow.name, owner: initial.flow.owner, start: initial.start, stages: initial.stages } : null);
+  const baseOf = (from: BrowserFlowView): Base => ({ name: from.flow.name, owner: from.flow.owner, start: from.start, stages: from.stages, revision: from.flow.revision });
+  /** What was saved when the changes in `draft` were made to it. */
+  const [base, setBase] = useState<Base>(() => baseOf(initial));
+  const [draft, setDraft] = useState<Draft | null>(() => initial.template ? drawingOf(base) : null);
+  // The editor: its code, and what the engine says of these blocks. Both are read when editing starts.
+  const [blocks, setBlocks] = useState<Blocks | null>(null);
+  const [words, setWords] = useState<Words | null>(null);
+  const [noWords, setNoWords] = useState("");
+  const [mode, setMode] = useState<"blocks" | "drawing">("blocks");
   const leaving = useRef(false);
   const [zone, setZone] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -2035,9 +2051,8 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
   const live = view.triggers.filter(one => one.state !== "removed");
   const stages = draft?.stages ?? view.stages;
   const start = draft?.start ?? view.start;
-  const dirty = draft !== null && JSON.stringify({ name: draft.name, start: draft.start, stages: draft.stages, owner: draft.owner }) !== JSON.stringify({ name: view.flow.name, start: view.start, stages: view.stages, owner: view.flow.owner });
-  const baseRevision = useRef(view.flow.revision);
-  const startEditing = () => { baseRevision.current = view.flow.revision; setOutcome(null); setDraft({ name: view.flow.name, start: view.start, stages: view.stages, owner: view.flow.owner }); setEditing(true); setZone(null); close(); setTab("steps"); };
+  const dirty = draft !== null && JSON.stringify(drawingOf(draft)) !== JSON.stringify(drawingOf(base));
+  const startEditing = () => { const from = baseOf(view); setBase(from); setOutcome(null); setDraft(drawingOf(from)); setEditing(true); setZone(null); close(); setTab("steps"); };
   // "Edit" in the list of workflows opens on the steps. Only once: a reload shows the workflow.
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -2046,7 +2061,7 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
     window.history.replaceState(window.history.state, "", url);
     if (view.canEdit && !view.editReadOnly && !view.template) startEditing();
   }, []);
-  const stopEditing = () => { setDraft(null); setEditing(false); setZone(null); };
+  const stopEditing = () => { setUnseen([]); setDraft(null); setEditing(false); setZone(null); };
   const discard = () => {
     if (saving || dirty && !window.confirm("Discard changes?")) return;
     if (view.template) { leaving.current = true; window.location.assign("/flows"); return; }
@@ -2060,18 +2075,81 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
   }, [dirty]);
   const typed = useRef(draft);
   typed.current = draft;
-  const save = async () => {
-    if (draft === null || saving) return;
+  /** What the engine says of the workflow as it is saved now. */
+  const readWords = async (): Promise<Words | null> => {
+    setNoWords("");
+    try {
+      const asked = new URLSearchParams({ project: view.workflowProject ?? "", id: view.template?.id ?? String(view.flow.id) });
+      const [kit, response] = await inTime(Promise.all([loadBlocks(), fetch(`/engine/workflows/edit?${asked}`, { credentials: "same-origin", headers: { accept: "application/json" }, signal: AbortSignal.timeout(20_000) })]));
+      await kit.ensureStyles();
+      setBlocks(kit);
+      const data = await response.json() as Words & { said?: string };
+      if (response.ok) { setWords(data); return data; }
+      setNoWords(data.said ?? "The steps couldn’t be opened.");
+    } catch { setNoWords("The steps couldn’t be opened. Check your connection."); }
+    return null;
+  };
+  /** What putting two people's changes together did, and what they both changed. Asked about before it is saved. */
+  const [unseen, setUnseen] = useState<MergeNote[]>([]);
+  /** Someone saved meanwhile: my changes are made to their version. Says so, and where we both changed the same thing. */
+  const rebase = (from: Base, latest: Words, kit: Blocks) => {
+    const mine = typed.current!, { draft: merged, both, notes } = kit.mergeDrafts(latest, from, mine, latest as unknown as Base);
+    setBase({ ...drawingOf(latest as unknown as Base), revision: latest.revision });
+    setDraft(merged);
+    const told = [...both.length ? [{ said: `You both changed ${new Intl.ListFormat("en").format(both.map(one => `“${one}”`))}, and yours is kept.`, holds: () => true }] : [], ...notes];
+    setUnseen(before => [...before, ...told]);
+    if (JSON.stringify(drawingOf(mine)) !== JSON.stringify(drawingOf(from))) {
+      const words = told.map(one => one.said + " ").join(""), left = JSON.stringify(drawingOf(merged)) !== JSON.stringify(drawingOf(latest as unknown as Base));
+      setOutcome({ ok: false, said: left ? `Someone else changed this workflow, so it isn’t saved yet. Their changes and yours are both here now. ${words}Look it over, then save.`
+        : `Someone else changed this workflow. ${words}Nothing of yours is left to save.` });
+    }
+  };
+  // Read again when what starts it changes: the blocks say what does.
+  const startsNow = live.map(one => `${one.id} ${one.state} ${one.words} ${one.zoneId}`).join();
+  useEffect(() => {
+    if (!editing) return;
+    let left = false;
+    void readWords().then(async latest => { if (!left && latest && typed.current && !view.template && latest.revision !== base.revision) rebase(base, latest, await loadBlocks()); });
+    return () => { left = true; };
+  }, [editing, startsNow]);
+  const editor = useMemo(() => blocks && words && draft ? blocks.blockEditor(words, draft) : null, [blocks, words, draft]);
+  /** Asked before a workflow with something wrong is saved. It goes once anything changes. */
+  const [asked, setAsked] = useState<{ about: Draft; said: string } | null>(null);
+  useEffect(() => { if (asked) document.querySelector<HTMLElement>(".fl-ask")?.focus(); }, [asked]);
+  const save = async (anyway = false) => {
+    if (typed.current === null || saving) return;
+    if (!anyway) {
+      let warning = editor?.outline.warning;
+      if (!editor) {
+        // The check comes with the blocks. Nothing is saved before it has run.
+        setSaving(true);
+        const read = await readWords(), kit = read && await loadBlocks();
+        setSaving(false);
+        warning = kit ? kit.blockEditor(read, typed.current).outline.warning : "The steps couldn’t be checked, so nobody knows whether something in them is missing.";
+      }
+      const about = typed.current, said = [...new Set([...unseen.filter(one => one.holds(about)).map(one => one.said), ...warning ? [warning] : []])];
+      if (said.length) { setOutcome(null); setAsked({ about, said: said.join("\n\n") }); return; }
+    }
+    const draft = typed.current;
+    setAsked(null);
     setSaving(true);
     const result = view.template && view.workflowProject ? await send("/engine/workflows", { act: "save", workflow: JSON.stringify({
-      project: view.workflowProject, id: view.template.id, revision: baseRevision.current, edit: draft,
-    }) }, csrf) : await send(`${view.flow.href}/save`, { name: draft.name, owner: draft.owner, revision: String(baseRevision.current), definition: JSON.stringify({ version: 1, start: draft.start, stages: draft.stages }) }, csrf);
+      project: view.workflowProject, id: view.template.id, revision: base.revision, edit: draft,
+    }) }, csrf) : await send(`${view.flow.href}/save`, { name: draft.name, owner: draft.owner, revision: String(base.revision), definition: JSON.stringify({ version: 1, start: draft.start, stages: draft.stages }) }, csrf);
+    if (result.ok) setUnseen([]);
     if (result.ok && result.href) { leaving.current = true; window.location.replace(result.href); return; }
+    if (!result.ok && result.path === "revision" && !view.template) {
+      const latest = await readWords();
+      if (latest) rebase(base, latest, await loadBlocks());
+      else setOutcome({ ok: false, said: "Someone else changed this workflow, so it isn’t saved. Your changes are still here. Try again to add them to theirs." });
+      setSaving(false);
+      return;
+    }
     setSaving(false);
     // What was typed while it was on its way stays open, on top of what this save made. The view may already show
     // someone else's newer save: the next one is then refused, not laid over theirs.
     if (result.ok && JSON.stringify(typed.current) !== JSON.stringify(draft)) {
-      if (result.revision) baseRevision.current = result.revision;
+      setBase({ ...draft, revision: result.revision ?? base.revision });
       apply({ ...result, said: "Saved. Changes made since then aren’t saved yet." });
       return;
     }
@@ -2081,11 +2159,21 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
   };
   const flowApi = useRef<{ show: (zone: Omit<BrowserFlowStage["zone"], "color">) => void } | null>(null);
   // The step library: for a new step, or for what the selected one does.
-  const [library, setLibrary] = useState<{ from: HTMLElement; change: boolean } | null>(null);
-  const add = (kind: BrowserFlowView["kinds"][number], after?: BrowserFlowStage, branch?: number) => {
-    if (draft === null) return;
-    const id = slug(kind.label, new Set(draft.stages.map(one => one.id)));
-    setDraft(addStep(draft, kind, id, after, branch)); setZone(id); setOutcome(null);
+  const [library, setLibrary] = useState<{ from: HTMLElement; change: boolean; spot?: Spot } | null>(null);
+  /** The words in a sentence being changed, and their button. */
+  const [word, setWord] = useState<{ step: string; path: string; from: HTMLElement } | null>(null);
+  const drawing = mode === "drawing" && !phone && !view.template;
+  const add = (kind: BrowserFlowView["kinds"][number], spot?: Spot) => {
+    if (draft === null || !blocks) return;
+    const id = slug(kind.label, new Set(draft.stages.map(one => one.id))), chosen = draft.stages.find(s => s.id === zone && s.kind !== "done");
+    const place = spot ?? editor?.placeFor(kind, chosen?.id ?? null);
+    const next = drawing ? blocks.addStep(draft, kind, id, chosen ?? lastStep(draft, order)) : place && editor!.add(kind, id, place);
+    if (!next) { setOutcome({ ok: false, said: `Every way through already ends, so there is nowhere to add “${kind.label}”.` }); return; }
+    setDraft(next); setZone(id); setOutcome(null);
+  };
+  const moveBlock = (step: BrowserFlowStage, to: Spot | -1 | 1) => {
+    const moved = typeof to === "number" ? editor?.nudge(step, to) : editor?.move(step, to);
+    if (moved) { setDraft(moved); setOutcome(null); }
   };
   const order = flowOrder(stages, start);
   const copy = (step: BrowserFlowStage) => {
@@ -2110,7 +2198,7 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
     }
     const after = gone.reduce(withoutStep, draft);
     setDraft(after); setZone(null); setOutcome(null);
-    setDeleted({ before: draft, after, ids, said: gone.length === 1 ? `Deleted ${gone[0]!.title || "the step"}.` : `Deleted ${gone.length} steps.` });
+    setDeleted({ before: draft, after, ids, said: [gone.length === 1 ? `Deleted ${gone[0]!.title ? `“${gone[0]!.title}”` : "the step"}.` : `Deleted ${gone.length} steps.`, ...editor?.deleted(gone.map(one => one.id), after) ?? []].join(" ") });
   };
   const undo = () => {
     if (deleted === null) return;
@@ -2163,10 +2251,11 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
         <label className="fl-owner"><span className="k-note">Owner</span>
           <KSelect sm value={draft.owner} onChange={event => setDraft({ ...draft, owner: event.target.value })} aria-label="Workflow owner"
             items={[...new Set([draft.owner, ...view.approvers])].map(name => [name, name === view.me ? `${name} (you)` : name] as const)} /></label>
+        <KSeg label="Edit as" current={mode} onChange={key => { setMode(key as "blocks" | "drawing"); setOutcome(null); }} items={[{ key: "blocks", label: "Blocks" }, { key: "drawing", label: "Drawing" }]} />
         <span className="k-grow" />
         <KButton variant="ghost" sm lead="bolt" label="Starts" data-open-triggers onClick={event => open({ triggers: null }, event.currentTarget)} />
         <KButton variant="ghost" sm lead="code" label="Scripts" onClick={event => open({ scripts: true }, event.currentTarget)} />
-        <KButton sm lead="plus" label="Add step" aria-haspopup="dialog" onClick={event => setLibrary({ from: event.currentTarget, change: false })} />
+        <KButton sm lead="plus" label="Add step" aria-haspopup="dialog" disabled={drawing ? !blocks : !editor} onClick={event => setLibrary({ from: event.currentTarget, change: false })} />
         <KButton variant="ghost" sm label="Discard" disabled={saving} onClick={discard} />
         <KButton variant="primary" sm label="Save workflow" busy={saving ? "Saving…" : false} disabled={!dirty} onClick={() => void save()} />
       </div>
@@ -2228,42 +2317,55 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
     update={change => { setOutcome(null); updateStage(selected.id, change); }}
     pickKind={from => setLibrary({ from, change: true })}
     remove={() => remove([selected.id])} makeStart={() => setDraft({ ...draft, start: selected.id })} onClose={() => setZone(null)}>
-    {([-1, 1] as const).map(offset => {
-      const moved = moveStep(draft, order, selected, offset);
-      return moved && <KButton key={offset} sm={!phone} label={offset === -1 ? "Move up" : "Move down"} data-move-step="" onClick={() => {
-        setDraft(moved); setOutcome(null);
-        // A phone goes back to the list, to show where it went. Beside the canvas, at either end the other way is what's left.
-        if (phone || view.template) setZone(null);
-        else requestAnimationFrame(() => { if (document.activeElement === document.body) document.querySelector<HTMLElement>("[data-move-step]")?.focus(); });
-      }} />;
-    })}
+    {([-1, 1] as const).map(by => editor?.nudge(selected, by) && <KButton key={by} sm={!phone} label={by === -1 ? "Move up" : "Move down"} data-move-step="" onClick={() => {
+      moveBlock(selected, by);
+      // A phone goes back to the list, to show where it went. Beside the canvas, at either end the other way is what's left.
+      if (phone || view.template) setZone(null);
+      else requestAnimationFrame(() => { if (document.activeElement === document.body) document.querySelector<HTMLElement>("[data-move-step]")?.focus(); });
+    }} />)}
     {selected.kind !== "done" && <KButton sm={!phone} label="Copy step" onClick={() => copy(selected)} />}
   </ZonePanel>;
   const change = (kind: BrowserFlowView["kinds"][number]) => {
-    if (selected && kind.kind !== selected.kind) { setOutcome(null); updateStage(selected.id, withKind(selected, kind, stages)); }
+    if (!selected || kind.kind === selected.kind) return;
+    setOutcome(null); updateStage(selected.id, { ...withKind(selected, kind, stages), ...editor && !editor.isNamed(selected) && { title: kind.label } });
   };
+  /** What the library offers: the blocks that fit. The drawing takes any. */
+  const offered = (spot?: Spot, changing = false): BrowserFlowView => drawing || !editor ? view
+    : { ...view, kinds: changing && selected ? editor.kindsFor(selected) : editor.kindsAt(spot) };
+  const chain = (open: { add: (spot: Spot, from: HTMLElement) => void; word: (step: BrowserFlowStage, path: string, from: HTMLElement) => void }) => blocks && editor
+    ? <blocks.default editor={editor} icons={KIND_ICONS} selected={zone} disabled={saving || !!view.editReadOnly} select={setZone} move={moveBlock} remove={id => remove([id])} {...open} />
+    : noWords ? <div className="grid justify-items-start gap-2"><KNotice>{noWords}</KNotice><KButton label="Try again" onClick={() => void readWords()} /></div> : <p role="status">Opening steps…</p>;
+  const setting = (step: string, path: string) => { const found = blocks && editor?.find(step); return found && blocks.wordField(editor!, found, path)
+    ? { label: blocks.wordField(editor!, found, path)!.label, body: <blocks.WordSetting editor={editor!} step={found} path={path} change={next => { setOutcome(null); updateStage(step, next); }} /> } : null; };
+  const question = asked !== null && asked.about === draft && <div className="fl-ask" role="group" aria-label="Save it like this?" tabIndex={-1}>
+    <b>Save it like this?</b>{asked.said.split("\n\n").map(line => <p key={line}>{line}</p>)}
+    <div className="flex gap-2"><KButton sm={!phone} label="Save anyway" onClick={() => void save(true)} /><KButton variant="ghost" sm={!phone} label="Keep editing" onClick={() => setAsked(null)} /></div></div>;
   if ((phone || view.template) && editing && draft) return <Suspense fallback={<p role="status">Opening steps…</p>}>
-    <WorkflowStepEditor view={view} draft={draft} selected={selected} icons={KIND_ICONS} order={order}
+    <WorkflowStepEditor view={view} draft={draft} selected={selected} icons={KIND_ICONS} chain={chain} setting={setting} offered={offered}
+      spots={editor?.outline.spots.filter(spot => spot.after === zone) ?? []}
       setDraft={setDraft} select={id => { setZone(id); setOutcome(null); }} add={add} change={change}
       changing={library?.change ? library.from : null} setChanging={from => setLibrary(from && { from, change: true })} dirty={dirty} busy={saving}
-      error={outcome && !outcome.ok ? outcome.said : null} note={said?.ok ? <Outcome outcome={said} /> : null} discard={discard} save={() => void save()}>{panel}</WorkflowStepEditor>
+      error={outcome && !outcome.ok ? outcome.said : null} note={question || (said?.ok ? <Outcome outcome={said} /> : null)} discard={discard} save={() => void save()}>{panel}</WorkflowStepEditor>
   </Suspense>;
 
   const canvas = <FlowCanvas view={view} stages={stages} start={start} owner={draft?.owner ?? view.flow.owner} editing={editing} vertical={phone} expanded={expanded}
     mineOnly={mineOnly} selectedCard={openCard} lookers={lookers} onCard={onCard} onDrop={(card, to) => void move(card, to)} onTriggers={onTriggers} onPress={onPress}
     zone={zone} onZone={setZone} onRemove={remove} setDraft={setDraftFn} name={view.flow.name} covered={overlay !== null} onExpand={from => { expandFrom.current = from; setExpanded(true); }} onCollapse={collapse} />;
+  const opened = word && setting(word.step, word.path);
   const hasOthers = view.cards.some(card => card.state === "active" && !card.mine);
   const steps = <>
     {phone && <div className="fl-viewsw"><KSeg label="Layout" current={layout} onChange={key => { setLayout(key as "list" | "canvas"); setExpanded(false); }} items={[{ key: "list", label: "List" }, { key: "canvas", label: "Canvas" }]} /></div>}
     {!phone && !editing && hasOthers && <div className="fl-filter"><KSeg label="Which cards" current={mineOnly ? "mine" : "all"} onChange={key => setMineOnly(key === "mine")} items={[{ key: "all", label: "All cards" }, { key: "mine", label: "Mine" }]} /></div>}
     <div className={cn("fl-stage", editing && zone !== null && "with-aside")}>
-      {phone && layout === "list" ? phoneList : <ReactFlowProvider><CanvasApi api={flowApi} />{canvas}</ReactFlowProvider>}
+      {editing && !drawing ? chain({ add: (spot, from) => setLibrary({ from, change: false, spot }), word: (step, path, from) => { if (setting(step.id, path)) setWord({ step: step.id, path, from }); else setZone(step.id); } })
+        : phone && layout === "list" ? phoneList : <ReactFlowProvider><CanvasApi api={flowApi} />{canvas}</ReactFlowProvider>}
       {panel && <aside className="fl-aside" data-flow-drawer>{panel}</aside>}
-      {editing && library && <Suspense fallback={null}><StepLibraryPopover title={library.change ? "What happens here" : "Add step"} trigger={library.from} view={view} icons={KIND_ICONS}
+      {editing && library && <Suspense fallback={null}><StepLibraryPopover title={library.change ? "What happens here" : "Add step"} trigger={library.from} view={offered(library.spot, library.change)} icons={KIND_ICONS}
         current={library.change ? selected?.kind : undefined} onClose={() => setLibrary(null)}
-        pick={kind => { setLibrary(null); if (library.change) change(kind); else add(kind, selected && selected.kind !== "done" ? selected : draft ? lastStep(draft, order) : undefined); }} /></Suspense>}
+        pick={kind => { setLibrary(null); if (library.change) change(kind); else add(kind, library.spot); }} /></Suspense>}
+      {word && opened && <KOverlay kind="popover" title={opened.label} trigger={word.from} onClose={() => setWord(null)}><div data-view="flow-drawer">{opened.body}</div></KOverlay>}
     </div>
-    {editing && draft && <p role="status" className="fl-hint k-note">{unreachedWords(draft, view.triggers)}</p>}
+    {editing && drawing && draft && <p role="status" className="fl-hint k-note">{unreachedWords(draft, view.triggers)}</p>}
     {!editing && recentRuns}
   </>;
   const runs = <div className="fl-runs">
@@ -2288,7 +2390,7 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
     {header}
     {phone && !editing && <div className="fl-phonebar">{tabs}{moreButton()}</div>}
     {!editing && head}
-    {editing && said !== null && <div className="fl-said"><Outcome outcome={said} /></div>}
+    {editing && (question || said !== null) && <div className="fl-said">{question || <Outcome outcome={said} />}</div>}
     {!editing && <BrowserFrame view={view} csrf={csrf} apply={apply} phone={phone} {...browserTerms} />}
     <div className="fl-body">{tab === "runs" && !editing ? runs : steps}</div>
     {phone && !editing && primary !== null && !(browserBlocked && view.canEdit) && <KDock>{primaryButton(false)}</KDock>}
