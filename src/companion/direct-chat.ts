@@ -30,6 +30,8 @@ import { noSecrets, WORK_LIMITS } from "./work.js";
 export const SECRET_FEATURE = "chat.direct.secret.v1";
 /** `/secret`, and asking about a key in a message (`askSecrets`). */
 export const SECRET_ENTRY_FEATURE = "chat.direct.secret.entry.v1";
+/** Looking through 1Password changes nothing, so it leaves the write limits to the answer. */
+const LOOK_LIMITS = { device: { perMinute: 30, perHour: 300 }, account: { perMinute: 60, perHour: 600 } } as const;
 /** `secretRef`, and choosing it with `chat.direct.secret.choices`. */
 export const SECRET_ONEPASSWORD_FEATURE = "chat.direct.secret.onepassword.v1";
 export const DIRECT_ROUTES = new Set([
@@ -217,7 +219,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
 }) {
   const { store, clock } = runtime;
   const { admit, canSee, visibleRepos } = directAccess(runtime);
-  const limits = new ActLimits(WORK_LIMITS);
+  const limits = new ActLimits(WORK_LIMITS), looks = new ActLimits(LOOK_LIMITS);
   const inFlight = new Map<string, Promise<Record<string, unknown>>>();
   const pendingTerminalReviews = new Map<string, PendingDirectTerminalReview>();
   const terminalQueued = new Map<string, { requestId: string; prompt: string; queuedAt: string }>();
@@ -296,8 +298,8 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
     }
     return { requestId: queued.requestId, requestIds: [queued.requestId], prompt: queued.prompt, queuedAt: queued.queuedAt, held: null as string | null };
   }
-  function take(p: Phone) {
-    if (limits.take(p.deviceId, p.accountName, clock().getTime()) !== "ok") refuse("rate_limited", "Wait a moment, then try again.");
+  function take(p: Phone, from = limits) {
+    if (from.take(p.deviceId, p.accountName, clock().getTime()) !== "ok") refuse("rate_limited", "Too many requests. Wait a minute.");
   }
   function unlocked(p: Phone, repo: string) {
     if (!verifyPasskeyLease(store, { accountName: p.accountName, repo, proof: { kind: "lease", deviceId: p.deviceId }, now: clock() }).ok)
@@ -743,8 +745,8 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
         unlocked(p, target.repo);
       };
       check();
-      take(p);
       const listing = method === "chat.direct.secret.choices";
+      take(p, listing ? looks : limits);
       const fields = listing ? ["turn", "secretCard", "secretRef"] : ["turn", "secretCard", "secretName", "destination", "secretValue", "secretRef", "replace", "githubRepo"];
       if (Object.keys(params).some(k => k !== "threadId" && !fields.includes(k))) refuse("invalid_params", "Use the card in this chat.");
       const form = new URLSearchParams();

@@ -261,6 +261,15 @@ test("a phone chooses in 1Password for its own open card, sees names and never a
   settle();
   await send("/secret PAYMENTS_KEY");
   const turn = await last(), card = { threadId, turn: turn.turnId, secretCard: turn.secretCard!["id"] }, ref = item + "/credential";
+  // Looking through the list never uses up the answer.
+  for (let look = 0; look < 12; look++) expect(await call("secret.choices", card)).toMatchObject({ ok: true });
+  let looks = 12;
+  while ((await call("secret.choices", card))["ok"]) expect(++looks).toBeLessThan(100);
+  expect(await call("secret.choices", card)).toEqual({ code: "rate_limited", message: "Too many requests. Wait a minute." });
+  expect(await call("secret", { ...card, destination: "nowhere", secretValue: "x" })).toMatchObject({ ok: false });
+  nextMinute();
+  await unlock();
+  const before = op.calls().length;
   expect(turn.secretCard).toMatchObject({ onePassword: "Approve in 1Password on this computer" });
   const list = (more = {}, connected?: null) => call("secret.choices", { ...card, ...more }, connected);
 
@@ -270,9 +279,7 @@ test("a phone chooses in 1Password for its own open card, sees names and never a
   expect(await list({}, null)).toMatchObject({ code: "not_found" });
   for (const more of [{ secretValue: value }, { destination: "run" }, { secretName: "OTHER" }]) expect(await list(more), JSON.stringify(more)).toMatchObject({ code: "invalid_params" });
   for (const more of [{ secretCard: "0".repeat(32) }, { turn: "0".repeat(32) }]) expect(await list(more)).toMatchObject({ ok: false });
-  expect(op.calls()).toEqual([]);
-  nextMinute();
-  await unlock();
+  expect(op.calls()).toHaveLength(before);
 
   expect(await list()).toEqual({ ok: true, choices: [{ id: item, name: title, vault: "Shop" }, { id: `${VAULT}/${idOf("archive")}`, name: "Archive", vault: "Shop" }] });
   expect(await list({ secretRef: item })).toEqual({ ok: true, choices: [{ id: ref, name: "API key" }] });
