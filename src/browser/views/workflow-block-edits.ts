@@ -55,13 +55,13 @@ export function blockEditor(words: Words, draft: Draft) {
   const add = (kind: StepKind, id: string, spot: Spot): Draft | null => {
     const after = find(spot.after);
     let next = addStep(draft, kind, id, after, spot.link);
-    // An email starts out as the draft's words, but only where there are any.
-    if (kind.kind === "email" && problemsOf(words, next).some(one => one.step === id && one.what === "empty" && one.why !== "perhaps"))
+    // An email starts out as the draft's words, but only where they are always there.
+    if (kind.kind === "email" && problemsOf(words, next).some(one => one.step === id && one.what === "empty"))
       next = { ...next, stages: next.stages.map(s => s.id === id ? set(s, "email.body", "") : s) };
     return newProblems(words, outline.problems, next, { added: id, beside: [spot.after, after ? targetOf(after, spot.link) : draft.start] }).length ? null : next;
   };
   /** A block with ways of its own stays where they part. */
-  const canMove = (step: Step) => !words.readOnly && !step.options && !step.sort && !step.routes?.length && !!words.kinds.find(k => k.kind === step.kind)?.fields.some(f => f.path === "next");
+  const canMove = (step: Step) => !step.options && !step.sort && !step.routes?.length && !!words.kinds.find(k => k.kind === step.kind)?.fields.some(f => f.path === "next");
   const move = (step: Step, spot: Spot): Draft | null => {
     const moved = canMove(step) ? moveStep(draft, step.id, outline.places.get(step.id), spot) : null;
     return moved && !newProblems(words, outline.problems, moved).length ? moved : null;
@@ -107,39 +107,4 @@ export function blockEditor(words: Words, draft: Draft) {
       return said;
     },
   };
-}
-
-// ---- Two people at once ----
-
-type Saved = Omit<Draft, "stages"> & { stages: readonly Step[] };
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-/** My changes since `base`, made to `theirs`. Setting by setting: what only one of us changed is that one's, and where we
- * both did, mine is kept and the step is named. A step one of us deleted and the other changed is kept. */
-export function mergeDrafts(base: Saved, mine: Saved, theirs: Saved): { draft: Draft; both: string[] } {
-  const both = new Set<string>();
-  const pick = <T,>(was: T, my: T, their: T, name: string): T => {
-    if (same(my, was) || same(my, their)) return their;
-    if (!same(their, was)) both.add(name);
-    return my;
-  };
-  const byId = (draft: Saved, id: string) => draft.stages.find(s => s.id === id);
-  const ids = [...new Set([...theirs.stages, ...mine.stages].map(s => s.id))];
-  const stages = ids.flatMap((id): Step[] => {
-    const was = byId(base, id), my = byId(mine, id), their = byId(theirs, id);
-    if (!my || !their) {
-      const left = my ?? their!;
-      if (was && same(left, was)) return [];
-      if (was) both.add(left.title);
-      return [left];
-    }
-    if (!was || my.kind !== their.kind) return [pick(was, my, their, my.title)!];
-    const keys = [...new Set([...Object.keys(their), ...Object.keys(my)])] as (keyof Step)[];
-    // Where a step sits in the drawing isn't worth naming.
-    return [Object.fromEntries(keys.map(key => [key, key === "zone" && !same(my.zone, was.zone) ? my.zone : pick(was[key], my[key], their[key], my.title)])) as Step];
-  });
-  const has = (id: string | null) => stages.some(s => s.id === id);
-  const mended = stages.map(step => waysOf(step).reduce((now, path) => { const to = targetOf(now, path); return to && !has(to) ? set(now, path, path.startsWith("options.") ? "end" : /\.\d+\./.test(path) ? "" : null) : now; }, step));
-  const start = pick(base.start, mine.start, theirs.start, "the first step");
-  const name = pick(base.name, mine.name, theirs.name, "the name"), owner = pick(base.owner, mine.owner, theirs.owner, "the owner");
-  return { both: [...both], draft: { name, owner, start: has(start) ? start : stages[0]!.id, stages: mended } };
 }

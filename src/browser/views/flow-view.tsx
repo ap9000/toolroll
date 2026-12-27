@@ -9,6 +9,7 @@
 import { startsThere } from "../../flow-reach.js";
 import { copyStep, lastStep, startSpots, unreachedWords, withKind, withoutStep, type Draft } from "./workflow-steps.js";
 import type { Words } from "./workflow-block-edits.js";
+import type { MergeNote } from "./workflow-merge.js";
 import type { Spot } from "../../workflow-chain.js";
 import { SteerControls, SteerNote } from "./steer-composer.js";
 import { ChatCardView } from "../ui/chat-card-view.js";
@@ -1630,6 +1631,8 @@ const StepLibraryPopover = lazy(() => import("./workflow-step-library.js"));
 const loadBlocks = () => import("./workflow-blocks.js");
 type Blocks = Awaited<ReturnType<typeof loadBlocks>>;
 type Base = Draft & { revision: number };
+/** Fails when it takes too long, so a page never waits for good. */
+const inTime = <T,>(asked: Promise<T>): Promise<T> => Promise.race([asked, new Promise<never>((_, fail) => { window.setTimeout(() => fail(Error("Too slow")), 20_000); })]);
 const drawingOf = ({ name, start, stages, owner }: Draft): Draft => ({ name, start, stages, owner });
 const ZOOM = { min: 0.4, max: 2.5 } as const;
 const PHONE_ZONE_WIDTH = 300;
@@ -2058,7 +2061,7 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
     window.history.replaceState(window.history.state, "", url);
     if (view.canEdit && !view.editReadOnly && !view.template) startEditing();
   }, []);
-  const stopEditing = () => { setDraft(null); setEditing(false); setZone(null); };
+  const stopEditing = () => { setUnseen([]); setDraft(null); setEditing(false); setZone(null); };
   const discard = () => {
     if (saving || dirty && !window.confirm("Discard changes?")) return;
     if (view.template) { leaving.current = true; window.location.assign("/flows"); return; }
@@ -2077,7 +2080,7 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
     setNoWords("");
     try {
       const asked = new URLSearchParams({ project: view.workflowProject ?? "", id: view.template?.id ?? String(view.flow.id) });
-      const [kit, response] = await Promise.all([loadBlocks(), fetch(`/engine/workflows/edit?${asked}`, { credentials: "same-origin", headers: { accept: "application/json" } })]);
+      const [kit, response] = await inTime(Promise.all([loadBlocks(), fetch(`/engine/workflows/edit?${asked}`, { credentials: "same-origin", headers: { accept: "application/json" }, signal: AbortSignal.timeout(20_000) })]));
       await kit.ensureStyles();
       setBlocks(kit);
       const data = await response.json() as Words & { said?: string };
@@ -2086,13 +2089,20 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
     } catch { setNoWords("The steps couldn’t be opened. Check your connection."); }
     return null;
   };
+  /** What putting two people's changes together did that neither asked for. Asked about before it is saved. */
+  const [unseen, setUnseen] = useState<MergeNote[]>([]);
   /** Someone saved meanwhile: my changes are made to their version. Says so, and where we both changed the same thing. */
   const rebase = (from: Base, latest: Words, kit: Blocks) => {
-    const mine = typed.current!, { draft: merged, both } = kit.mergeDrafts(from, mine, latest as unknown as Base);
+    const mine = typed.current!, { draft: merged, both, notes } = kit.mergeDrafts(latest, from, mine, latest as unknown as Base);
     setBase({ ...drawingOf(latest as unknown as Base), revision: latest.revision });
     setDraft(merged);
-    if (JSON.stringify(drawingOf(mine)) !== JSON.stringify(drawingOf(from))) setOutcome({ ok: false, said: `Someone else changed this workflow, so it isn’t saved yet. Their changes and yours are both here now. ${
-      both.length ? `You both changed ${new Intl.ListFormat("en").format(both.map(one => `“${one}”`))}, and yours is kept. ` : ""}Look it over, then save.` });
+    setUnseen(before => [...before, ...notes]);
+    if (JSON.stringify(drawingOf(mine)) !== JSON.stringify(drawingOf(from))) {
+      const told = notes.map(one => one.said + " ").join(""), left = JSON.stringify(drawingOf(merged)) !== JSON.stringify(drawingOf(latest as unknown as Base));
+      setOutcome({ ok: false, said: left ? `Someone else changed this workflow, so it isn’t saved yet. Their changes and yours are both here now. ${
+        both.length ? `You both changed ${new Intl.ListFormat("en").format(both.map(one => `“${one}”`))}, and yours is kept. ` : ""}${told}Look it over, then save.`
+        : `Someone else changed this workflow. ${told}Nothing of yours is left to save.` });
+    }
   };
   // Read again when what starts it changes: the blocks say what does.
   const startsNow = live.map(one => `${one.id} ${one.state} ${one.words} ${one.zoneId}`).join();
@@ -2107,13 +2117,26 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
   const [asked, setAsked] = useState<{ about: Draft; said: string } | null>(null);
   useEffect(() => { if (asked) document.querySelector<HTMLElement>(".fl-ask")?.focus(); }, [asked]);
   const save = async (anyway = false) => {
-    if (draft === null || saving) return;
-    if (!anyway && editor?.outline.warning) { setOutcome(null); setAsked({ about: draft, said: editor.outline.warning }); return; }
+    if (typed.current === null || saving) return;
+    if (!anyway) {
+      let warning = editor?.outline.warning;
+      if (!editor) {
+        // The check comes with the blocks. Nothing is saved before it has run.
+        setSaving(true);
+        const read = await readWords(), kit = read && await loadBlocks();
+        setSaving(false);
+        warning = kit ? kit.blockEditor(read, typed.current).outline.warning : "The steps couldn’t be checked, so nobody knows whether something in them is missing.";
+      }
+      const about = typed.current, said = [...unseen.filter(one => one.holds(about)).map(one => one.said), ...warning ? [warning] : []];
+      if (said.length) { setOutcome(null); setAsked({ about, said: said.join("\n\n") }); return; }
+    }
+    const draft = typed.current;
     setAsked(null);
     setSaving(true);
     const result = view.template && view.workflowProject ? await send("/engine/workflows", { act: "save", workflow: JSON.stringify({
       project: view.workflowProject, id: view.template.id, revision: base.revision, edit: draft,
     }) }, csrf) : await send(`${view.flow.href}/save`, { name: draft.name, owner: draft.owner, revision: String(base.revision), definition: JSON.stringify({ version: 1, start: draft.start, stages: draft.stages }) }, csrf);
+    if (result.ok) setUnseen([]);
     if (result.ok && result.href) { leaving.current = true; window.location.replace(result.href); return; }
     if (!result.ok && result.path === "revision" && !view.template) {
       const latest = await readWords();

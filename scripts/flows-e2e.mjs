@@ -623,7 +623,7 @@ await journey("steps", SCRIPTED, "A workflow is edited as blocks: words changed 
     at("ask", "Good to send?", "approval", 300, 0, "kind", { toOwner: true, onFail: "write" }),
     at("kind", "Which kind?", "choose", 600, 0, null, { options: [{ label: "Refund", to: "tell" }, { label: "Exchange", to: "swap" }] }),
     at("tell", "Tell the shop team", "notify", 900, 0, "done", { message: "Refund: {{stage.write}}" }), at("swap", "Send a new one", "notify", 900, 280, null, { message: "Swap it" }), at("done", "Done", "done", 1200, 0, null)];
-  const { id, save } = await drawn("Late orders", stages);
+  const { id, save, post } = await drawn("Late orders", stages);
   const follower = await drawn("Refund desk", [at("in", "In", "inbox", 0, 0, null)]);
   await follower.post("triggers", { trigger: JSON.stringify({ kind: "flow", flow: id, when: "ask", zone: null }) });
   const original = page.viewportSize(), button = name => page.getByRole("button", { name, exact: true });
@@ -724,6 +724,52 @@ await journey("steps", SCRIPTED, "A workflow is edited as blocks: words changed 
     await button("Save workflow").waitFor({ state: "detached" });
     const kept = await saved(), of = key => kept.find(one => one.id === key);
     if (of("tell").message !== "Refund it today" || of("swap").message !== "Send a new one: {{stage.write}}" || of("kind").options[1].to !== "wait" || of("wait").next !== "swap") throw Error("Not both were saved: " + JSON.stringify(kept.map(one => [one.id, one.next, one.message])));
+
+    // I send “Refund” to a step someone else deletes meanwhile. Where it leads now is said, and asked again before it is saved.
+    await page.goto(`${base}/flows/${id}?edit=1`);
+    await press("kind");
+    await page.getByLabel("Button 1 goes to").selectOption("swap");
+    await page.getByLabel("Step name").fill("What kind?");
+    await save((await saved()).filter(one => one.id !== "swap").map(one => one.id === "wait" ? { ...one, next: null, onFail: null } : one));
+    await button("Save workflow").click();
+    await button("Save anyway").click(); // “Tell the shop team” is left with nothing leading to it.
+    const lost = "“Refund” on “What kind?” led to “Send a new one”, which they deleted. It now goes to “Tell the shop team”.";
+    await page.getByText(lost).waitFor();
+    await button("Save workflow").click();
+    await asks.getByText(lost).waitFor();
+    await pictures("lost-desktop");
+    if ((await saved()).find(one => one.id === "kind").options[0].to !== "tell") throw Error("It was saved before it was seen");
+    await button("Save anyway").click();
+    await button("Save workflow").waitFor({ state: "detached" });
+    // While the steps can't be checked, saving asks first.
+    await page.route("**/engine/workflows/edit?*", route => route.fulfill({ status: 409, json: { said: "Couldn’t load workflows." } }));
+    await page.goto(`${base}/flows/${id}?edit=1`);
+    await button("Try again").waitFor();
+    await button("Drawing").click();
+    await page.getByLabel("Workflow name").fill("Late parcels");
+    await button("Save workflow").click();
+    await asks.getByText("The steps couldn’t be checked").waitFor();
+    if ((await flowView(id)).flow.name !== "Late orders") throw Error("It was saved unchecked");
+    await page.unroute("**/engine/workflows/edit?*");
+    // Another script is told what the step gives it, and that can be taken away there.
+    for (const name of ["restock", "report"]) await post("scripts", { name, about: name, body: "echo ok", timeoutMinutes: "2", language: "shell" });
+    await save([...(await saved()).map(one => one.id === "wait" ? { ...one, next: "swap" } : one), at("run", "Run it", "check", 900, 560, null, { script: "restock", runIn: "folder", secrets: ["CRM_KEY"], browser: true }), at("swap", "Send a new one", "notify", 900, 280, "run", { message: "Swap it" })]);
+    page.once("dialog", dialog => void dialog.accept());
+    await page.goto(`${base}/flows/${id}?edit=1`);
+    await word("run", "script").click();
+    await page.locator(".wb-setting").getByLabel("Script", { exact: true }).selectOption("report");
+    await page.getByText("It gets CRM_KEY.").waitFor();
+    await page.getByText("It may start a browser.").waitFor();
+    await pictures("script-desktop");
+    await button("Take the secrets away").click();
+    await button("Take the browser away").click();
+    await page.getByText("It gets CRM_KEY.").waitFor({ state: "detached" });
+    await page.keyboard.press("Escape");
+    await button("Save workflow").click();
+    await button("Save workflow").waitFor({ state: "detached" });
+    const run = (await saved()).find(one => one.id === "run");
+    if (run.script !== "report" || run.secrets?.length || run.browser) throw Error("The script still gets what was taken away: " + JSON.stringify(run));
+    await save(kept);
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${base}/flows/${id}?edit=1`);

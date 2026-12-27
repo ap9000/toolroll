@@ -8,7 +8,8 @@ import { createLazyStyleLoader } from "../lazy-style.js";
 import { KButton, KIcon, KInput, KSelect, KSwitchInput, KTextarea } from "../ui/kit/index.js";
 import { cn } from "../ui/index.js";
 import type { BlockEditor } from "./workflow-block-edits.js";
-export { addStep, blockEditor, mergeDrafts } from "./workflow-block-edits.js";
+export { addStep, blockEditor } from "./workflow-block-edits.js";
+export { mergeDrafts } from "./workflow-merge.js";
 
 declare const __SO_WORKFLOW_BLOCKS_CSS__: string | undefined;
 export const ensureStyles = createLazyStyleLoader(() => typeof __SO_WORKFLOW_BLOCKS_CSS__ === "string" ? __SO_WORKFLOW_BLOCKS_CSS__ : "", 3000);
@@ -154,6 +155,11 @@ export function WordSetting({ editor, step, path, change }: { editor: BlockEdito
   };
   return <div className="wb-setting">
     {control()}
+    {/* What the step gives its script stays when another is chosen, so it is said where that is done. */}
+    {path === "script" && <div role="status">
+      {!!step.secrets?.length && <p className="wb-gets"><span>It gets {new Intl.ListFormat("en").format(step.secrets)}.</span><KButton variant="ghost" sm label="Take away" aria-label="Take the secrets away" onClick={() => change(set(step, "secrets", undefined))} /></p>}
+      {step.browser && <p className="wb-gets"><span>It may start a browser.</span><KButton variant="ghost" sm label="Take away" aria-label="Take the browser away" onClick={() => change(set(step, "browser", undefined))} /></p>}
+    </div>}
     {field.hint && !isFilled(path) && <p className="k-note">{field.hint}</p>}
     {isFilled(path) && <>
       <KSelect sm wide aria-label="Insert" value="" items={[["", "Insert…"], ...fillInsAt(editor.words, step.id, editor.draft).map(one => [one.raw, one.words] as const)]} onChange={event => { if (event.target.value) insert(event.target.value); }} />

@@ -40,6 +40,7 @@
 [data-blocks][data-blocks] .k-btn { justify-self: start; }
 .wb-setting { display: grid; gap: var(--tr-space-sm); padding: 0 var(--tr-space-md) var(--tr-space-md); min-width: 0; }
 .wb-setting .wb-length { display: grid; grid-template-columns: 1fr 1fr; gap: var(--tr-space-sm); }
+.wb-setting .wb-gets { display: flex; align-items: center; justify-content: space-between; gap: var(--tr-space-sm); margin: 0; overflow-wrap: anywhere; }
 .wb-setting .k-note { margin: 0; overflow-wrap: anywhere; }
 @media (max-width: 760px) {
   [data-blocks][data-blocks].wb { font-size: 16px; }
