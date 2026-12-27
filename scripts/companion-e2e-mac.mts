@@ -281,6 +281,8 @@ const { fakePid } = await import("../test/fake-pid.js");
 const custody = new FakeCustody();
 let directTurns = 0;
 let finishExport: (() => void) | undefined;
+// The next turn opens a chat for the export check: each journey that starts one gets the same script.
+let startsExport = false;
 const directPrompt = "Check the export totals.\nCompare the footer with the rows above it.\nKeep the currency format.\nCheck refunds too.\nExplain any rounding differences.";
 const server = createDecisionServer({
   directChatSeams: {
@@ -289,14 +291,16 @@ const server = createDecisionServer({
     chatTurnCommand: () => ({ file: join(dir, "scripted-turn"), args: [] }),
     spawnTurn: ({ logPath }) => {
       const pid = fakePid(++directTurns);
+      const opens = startsExport;
+      startsExport = false;
       custody.add(pid);
       const line = (text: string) => JSON.stringify({ type: "item.completed", item: { type: "agent_message", id: "answer", text } }) + "\n";
       const plan = JSON.stringify({ type: "item.updated", item: { type: "todo_list", items: [
         { text: "Check rows", completed: true }, { text: "Compare totals", completed: false },
       ] } }) + "\n";
-      writeFileSync(logPath, directTurns === 1 ? plan + line("I checked the rows.") : line("Checking refunds now."), { mode: 0o600 });
+      writeFileSync(logPath, opens ? plan + line("I checked the rows.") : line("Checking refunds now."), { mode: 0o600 });
       // Advance the synthetic agent only after the journey is back in Lead, independent of simulator speed.
-      if (directTurns === 1) {
+      if (opens) {
         finishExport = () => {
           if (!custody.rows.has(pid)) return;
           appendFileSync(logPath, line("I checked the rows. The footer matches to the cent.") + '{"type":"turn.completed"}\n');
@@ -328,6 +332,7 @@ const server = createDecisionServer({
         if (typeof chat !== "string") throw Error("The export thread is missing");
         return { ok: true, answer: { text: "", calls: [{ id: "refund-chat", name: "propose_direct_chat", args: { operation: "reply", chat, prompt: "Can you check refunds separately?" } }], tokensIn: 10, tokensOut: 10, reportedCostMicrousd: null } };
       }
+      startsExport = true;
       return { ok: true, answer: { text: "", calls: [{ id: "export-chat", name: "propose_direct_chat", args: { operation: "start", repo: "r1", provider: "codex", prompt: directPrompt } }], tokensIn: 10, tokensOut: 10, reportedCostMicrousd: null } };
     }
     const said = (text: string, calls: { id: string; name: string; args: Record<string, unknown> }[] = []) =>

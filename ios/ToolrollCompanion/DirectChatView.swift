@@ -68,7 +68,7 @@ struct DirectChatView: View {
     @State private var scrollThrottler = ChatScrollThrottler()
     @State private var userScrolling = false
     @State private var prewarmTask: Task<Void, Never>?
-    /// Bumped when your message has gone: the chat scrolls to it, whatever was read meanwhile.
+    /// Bumped when your message has gone: the chat scrolls to it, unless you are reading further up.
     @State private var sentTick = 0
     @State private var changes = false
     @State private var visible = false
@@ -585,7 +585,9 @@ struct DirectChatView: View {
         let rows = rowItems(for: value)
         return ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 18) {
+                // Not lazy: the Mac sends at most 40 turns, and a lazy list guesses the height of rows it hasn't drawn. At the
+                // largest text a row at the edge was drawn, dropped for its real height and drawn again without end: a frozen app.
+                VStack(alignment: .leading, spacing: 18) {
                     if value.earlier { Text("Earlier messages are on your Mac.").font(.footnote) }
                     if value.turns.isEmpty { Text("No messages yet.").foregroundStyle(ToolrollTheme.muted) }
                     ForEach(rows) { entry in

@@ -565,6 +565,12 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("1 file changed")
         back.tap()
         waitFor("Codex is finished")
+        // A message sent while you read further up leaves you there, so go back to the end first.
+        app.swipeDown()
+        let latest = app.buttons["chat.jumpToLatest"]
+        XCTAssertTrue(latest.waitForExistence(timeout: 10), "the arrow shows once you scroll up")
+        latest.tap()
+        XCTAssertTrue(latest.waitForNonExistence(timeout: 10))
         send("Ask Codex about refunds in that chat.")
         XCTAssertTrue(app.staticTexts["Ask Codex about refunds in that chat."].firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 10),
                       "Your own message comes into view when you send it")
@@ -580,6 +586,8 @@ final class CompanionJourneyUITests: JourneyCase {
         receipt.tap()
         waitFor("Checking refunds now.")
         send("Include the last two weeks.", action: "Queue message")
+        XCTAssertTrue(app.staticTexts["Include the last two weeks."].firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 10),
+                      "Your own message comes into view in a Direct Chat too")
         waitFor("Sent to Codex")
         tap("Stop")
         waitFor("Stopped")
@@ -625,6 +633,43 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("Message")
         waitGone("1 file changed")
         waitFor("Choose the webhook retry policy")
+    }
+
+    /// A Direct Chat at the largest text size, scrolled both ways while its turn runs and once it is finished: the app still answers.
+    func test11eDirectChatScrollsAtTheLargestText() throws {
+        launchLocked(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        openLeadTab()
+        func send(_ text: String) {
+            let composer = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
+            XCTAssertTrue(composer.waitForExistence(timeout: 20))
+            composer.tap()
+            composer.typeText(text)
+            tap("Send")
+        }
+        func scrollBothWays() {
+            for _ in 0..<3 {
+                for _ in 0..<2 { app.swipeUp() }
+                for _ in 0..<3 { app.swipeDown() }
+                app.swipeUp()
+            }
+            // A frozen app never opens this.
+            tap("Chat options")
+            XCTAssertTrue(button("Copy iPhone link").waitForExistence(timeout: 10), "the app still answers after scrolling")
+            tap("Copy iPhone link")
+        }
+        send("Ask Codex to check exports.")
+        reveal("Start a chat with Codex", timeout: 45)
+        tap("Start chat")
+        waitFor("I checked the rows.", timeout: 30)
+        scrollBothWays()
+        shot("50-direct-largest-running")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        send("How is the export check going?")
+        // Threads kept this chat open.
+        app.tabBars.buttons["Threads"].tap()
+        waitFor("matches to the cent")
+        scrollBothWays()
+        shot("51-direct-largest-finished")
     }
 
     func openSettings() {
