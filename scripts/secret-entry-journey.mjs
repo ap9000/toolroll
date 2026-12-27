@@ -264,11 +264,11 @@ export async function secretEntryJourney(w, install, { on, start, verified }) {
       await on.setInputFiles("[data-direct-chat-file-input]", { name, mimeType: "text/plain", buffer: Buffer.from("Plan A\n") });
       await waitFor(on.locator(".dc-composer[data-has-files]"), "the attached file");
     };
-    const fromLines = async (save, before = () => undefined) => {
+    const fromLines = async (save, before) => {
       const safe = key();
       hidden.push(safe);
       await composer.fill(lines(safe));
-      await before();
+      if (before) await before();
       posts.length = 0;
       await on.locator(".dc-send-btn").click();
       await waitFor(line.locator("button:focus").getByText("Save it safely"), "the safe choice");
@@ -305,8 +305,9 @@ export async function secretEntryJourney(w, install, { on, start, verified }) {
       await start("Review the discount rules");
       await settled();
       await on.evaluate(() => {
-        const get = FormData.prototype.get;
-        FormData.prototype.get = function (name) { const value = get.call(this, name); return typeof value === "string" ? value.replace(/\r?\n/g, "\r\n") : value; };
+        window.FormData = class extends FormData {
+          get(name) { const value = super.get(name); return typeof value === "string" ? value.replace(/\r?\n/g, "\r\n") : value; }
+        };
       });
       if (!/%0D%0A/i.test(await fromLines(false))) throw Error("The message wasn't sent with CR LF");
       await on.reload();
