@@ -686,6 +686,8 @@ final class CompanionJourneyUITests: JourneyCase {
         tap("Send")
         waitFor("Codex is finished")
         shot("47b-lead-finished")
+        // Your message went to the top, so scroll up to the card. Under the title bar it counts as hittable, but the bar takes the tap.
+        for _ in 0..<3 where entry.frame.minY < app.navigationBars.firstMatch.frame.maxY { app.swipeDown(velocity: .slow) }
         entry.tap()
         waitFor("matches to the cent")
         XCTAssertFalse(element(containing: "Compare totals").exists, "A finished turn has no active plan")
@@ -702,10 +704,9 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("1 file changed")
         back.tap()
         waitFor("Codex is finished")
-        // A message sent while you read further up leaves you there, so go back to the end first.
-        app.swipeDown()
+        // You scrolled up to the card, and a message sent from there leaves you there: go back to the end first.
         let latest = app.buttons["chat.jumpToLatest"]
-        XCTAssertTrue(latest.waitForExistence(timeout: 10), "the arrow shows once you scroll up")
+        XCTAssertTrue(latest.waitForExistence(timeout: 10), "the arrow is still there when you come back")
         latest.tap()
         XCTAssertTrue(latest.waitForNonExistence(timeout: 10))
         sendDirectJourney("Ask Codex about refunds in that chat.")
