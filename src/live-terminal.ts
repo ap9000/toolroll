@@ -1448,8 +1448,9 @@ export class TerminalHost {
     const leaderGone = () => session.pty === null;
     noteLeader(session);
     // The process list as last read. One that fails now and then is read again (a busy computer can take longer than its
-    // limit); a clean end always rests on one that was read after everything of the terminal's was gone.
-    let readable = true, misses = 0;
+    // limit), and always before a signal that ends a process: its children are only known while it is there. A close that
+    // had to end one without that is uncertain, whatever is read later (`unseen`).
+    let readable = true, misses = 0, unseen = false;
     // Processes on its terminal after it ended that were never noted: never signalled, and kept here unless they are
     // proven someone else's (its device is given to the next terminal opened anywhere).
     const ambiguous = new Set<number>();
@@ -1464,28 +1465,38 @@ export class TerminalHost {
       for (const [pid, started] of found) session.known.set(pid, started);
       return found;
     };
+    const listed = async () => {
+      let found = members();
+      while (!readable && misses < UNREADABLE_LIMIT) { await pause(100); found = members(); }
+      return found;
+    };
     // Each signal goes only to the process it was meant for: the table is read again right before, and a pid whose
     // start time is no longer the one recorded (gone, or a pid used again) is skipped, and the close is uncertain. The
     // leader's group only while it runs: its pid is our unreaped child until the pty reports its exit, and, where the
-    // table reads, still the leader that started. A table that can't be read signals the leader alone (the close is
-    // uncertain then anyway).
-    const signal = (found: ReadonlyMap<number, string>, name: "SIGHUP" | "SIGSTOP" | "SIGKILL") => {
+    // table reads, still the leader that started. A table that can't be read signals nothing and says so (false), or the
+    // leader alone when it must end `anyway` (the close is uncertain then).
+    const signal = (found: ReadonlyMap<number, string>, name: "SIGHUP" | "SIGSTOP" | "SIGKILL", anyway = false): boolean => {
       // It is being closed: typed bytes it never read are let go first, so none is written after its terminal closes.
       try { session.pty?.dropInput?.(); } catch { /* nothing queued */ }
       const table = this.processes();
-      if (table === null) readable = false;
+      if (table === null) {
+        readable = false;
+        misses += 1;
+        if (!anyway) return false;
+      }
       const leaderStarted = session.known.get(session.leader);
       if (!leaderGone() && (table === null || (leaderStarted !== undefined && table.get(session.leader)?.started === leaderStarted))) {
         try { process.kill(-session.leader, name); } catch { /* gone */ }
         try { session.pty?.kill(name); } catch { /* gone */ }
       }
-      if (table === null) return;
+      if (table === null) return true;
       for (const [pid, started] of found) {
         const now = table.get(pid);
         if (now === undefined) continue;
         if (now.started !== started) { ambiguous.add(pid); continue; }
         try { process.kill(pid, name); } catch { /* gone */ }
       }
+      return true;
     };
     let cleanup: "clean" | "uncertain" = "uncertain";
     try {
@@ -1496,27 +1507,30 @@ export class TerminalHost {
         cleanup = leaderGone() ? "clean" : "uncertain";
         return;
       }
-      signal(members(), "SIGHUP");
+      // The first try is made at once, before anything else runs.
+      let own = members();
+      while (!(readable && signal(own, "SIGHUP"))) {
+        if (misses >= UNREADABLE_LIMIT) { unseen = true; signal(own, "SIGHUP", true); break; }
+        await pause(100);
+        own = members();
+      }
       for (const deadline = Date.now() + grace; Date.now() < deadline;) {
         await pause(100);
-        if (leaderGone() && members().size === 0 && readable) { cleanup = "clean"; return; }
+        if (leaderGone() && members().size === 0 && readable && !unseen) { cleanup = "clean"; return; }
       }
       for (let round = 0; round < 20; round += 1) {
-        let found = members();
-        if (!readable) {
-          if (misses >= UNREADABLE_LIMIT) return;
-          await pause(100);
-          continue;
-        }
+        let found = await listed();
+        if (!readable || unseen) return;
         if (found.size === 0 && leaderGone()) { cleanup = "clean"; return; }
         // Stopped first, then read again until nothing new appears: a stopped process can't fork, so a child one started
         // just before it stopped is still its descendant here and is killed with it. Killed while running, a parent can
         // fork between the read and the kill, and its child goes to launchd unnoted.
         for (let settle = 0; settle < 5; settle += 1) {
-          signal(found, "SIGSTOP");
-          const again = members();
-          if (!readable) break;
-          const grew = [...again.keys()].some(pid => !found.has(pid));
+          const stopped = signal(found, "SIGSTOP");
+          // They stay stopped until the list is read again.
+          const again = await listed();
+          if (!readable) return;
+          const grew = !stopped || [...again.keys()].some(pid => !found.has(pid));
           found = again;
           if (!grew) break;
         }
@@ -1525,7 +1539,7 @@ export class TerminalHost {
       }
     } finally {
       // However the sweep ended, the terminal's own program ends: it is this process's child, whatever the table says.
-      if (process.platform !== "win32" && !leaderGone()) signal(new Map(), "SIGKILL");
+      if (process.platform !== "win32" && !leaderGone()) signal(new Map(), "SIGKILL", true);
       // The leader's exit is waited for, but never without bound.
       await Promise.race([session.exited, pause(1_000)]);
       // Proven members gone is not enough to free the worktree: nothing of this user may still be working in it.
@@ -1539,8 +1553,8 @@ export class TerminalHost {
           for (const pid of residents ?? []) { const row = table!.get(pid); if (row !== undefined) session.residentsSeen.set(pid, row.started); }
         }
       }
-      session.cleanup = readable && leaderGone() && ambiguous.size === 0 ? cleanup : "uncertain";
-      session.unsure = ambiguous.size > 0 ? [...ambiguous] : !leaderGone() ? "its program hasn't ended" : !readable ? "the list of running programs couldn't be read" : [];
+      session.cleanup = readable && !unseen && leaderGone() && ambiguous.size === 0 ? cleanup : "uncertain";
+      session.unsure = ambiguous.size > 0 ? [...ambiguous] : !leaderGone() ? "its program hasn't ended" : !readable || unseen ? "the list of running programs couldn't be read" : [];
       if (session.endedAt === null) session.endedAt = this.clock().toISOString();
       if (session.cleanupExtra !== undefined) {
         const extra = session.cleanupExtra;

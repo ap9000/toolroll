@@ -336,7 +336,7 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
   });
 
   // A real process stands in for "someone else's": the injected table says what the sweep sees of it. Never signalled.
-  type Inner = { sessions: Map<string, { id: string; leader: number; tty: string | null }> };
+  type Inner = { sessions: Map<string, { id: string; leader: number; tty: string | null; known: Map<number, string> }> };
   const bystander = () => spawnChild("/bin/sleep", ["30"], { stdio: "ignore" });
   const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
@@ -477,6 +477,29 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
       expect(existsSync(started.worktree)).toBe(false);
     }
   });
+
+  test.each([["the first two reads", 2, "clean"], ["every read until its program had to be ended", 6, "uncertain"]] as const)(
+    "a program's own children are listed before it is ended, though %s fail", async (_, count, cleanup) => {
+      // The child leaves the terminal and its session: only its parent, while it is there, shows whose it is.
+      const child = `require("node:child_process").spawn("/bin/sleep", ["60"], { detached: true, stdio: "ignore", cwd: "/" }); require("node:fs").writeFileSync("ready", ""); setInterval(() => {}, 1000)`;
+      let failures = 0;
+      let pid = 0;
+      const host2 = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, `children-${count}`), closeGraceMs: 200, programs: { shell: { file: process.execPath, args: ["-e", child] } },
+        env: () => ({ PATH: "" }), processes: () => failures > 0 && failures-- > 0 ? null : readProcessTable() });
+      try {
+        const started = await host2.start(ALEX, repo, "shell");
+        await until(() => existsSync(join(started.worktree, "ready")), 10_000);
+        const inner = [...(host2 as unknown as Inner).sessions.values()][0]!;
+        const family = [...readProcessTable()!];
+        const under = (one: number): number[] => family.filter(([, row]) => row.ppid === one).flatMap(([at]) => [at, ...under(at)]);
+        pid = under(inner.leader).find(one => execFileSync("ps", ["-o", "command=", "-p", String(one)], { encoding: "utf8" }).includes("/bin/sleep"))!;
+        inner.known.clear();
+        failures = count;
+        await host2.close(started.id);
+        expect(host2.get(started.id)).toMatchObject({ cleanup });
+        expect(alive(pid)).toBe(cleanup === "uncertain");
+      } finally { if (pid > 0 && alive(pid)) process.kill(pid, "SIGKILL"); await host2.stop(); }
+    });
 
   test("typing into a program that doesn't read stops at the cap (round 2, finding 5); what it never read is let go at close, never written to a closed terminal", async () => {
     const deaf = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, "deaf"), closeGraceMs: 200, programs: { shell: { file: "/bin/sleep", args: ["30"] } }, env: () => ({ PATH: "" }) });
