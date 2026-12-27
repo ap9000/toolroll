@@ -102,9 +102,9 @@ func accountChangeForgetsWork() async throws {
     defer { try? FileManager.default.removeItem(at: root) }
     let store = WorkbenchStore(profileStore: ProfileStore(fileURL: root.appendingPathComponent("profiles")),
                                pageDraftDirectory: root.appendingPathComponent("drafts"))
-    func join(_ account: String) async {
+    func join(_ account: String, install: String = "orders.db") async {
         await store.adoptConnectedLocalSession(.init(origin: "http://127.0.0.1:\(QueueConsole.port)", account: account, cookieHeader: "session=\(account)",
-            csrf: "csrf", key: "key", epoch: "epoch", databasePath: root.appendingPathComponent("orders.db").path), silent: true)
+            csrf: "csrf", key: "key", epoch: "epoch", databasePath: root.appendingPathComponent(install).path), silent: true)
     }
     func fill() throws {
         store.workRowsResponse = try JSONDecoder().decode(WorkRowsResponse.self, from: Data(linked.utf8))
@@ -135,8 +135,20 @@ func accountChangeForgetsWork() async throws {
     #expect(cleared() && !store.workRowsResponse.rows.isEmpty)
 
     try fill()
+    await join("two", install: "other/orders.db")
+    #expect(cleared() && store.workRowsResponse.rows.isEmpty)
+
+    try fill()
     await store.savePairedProfile(ConnectionProfile(name: "pair", origin: "http://127.0.0.1:\(QueueConsole.port)", account: "three", token: "t", label: "Pair", isDemo: false))
     #expect(store.activeProfile.account == "three" && cleared() && store.workRowsResponse.rows.isEmpty)
+    let known = ConnectionProfile(name: "known", origin: "http://127.0.0.1:\(QueueConsole.port)", account: "three", token: "t", workspaceId: "w1", label: "Known", isDemo: false)
+    for (id, kept) in [("w1", false), ("w1", true), ("w2", false)] {
+        try fill()
+        var next = known
+        next.workspaceId = id
+        await store.savePairedProfile(next)
+        #expect(cleared() && store.workRowsResponse.rows.isEmpty == !kept)
+    }
 
     try fill()
     await store.switchProfile(name: "demo")

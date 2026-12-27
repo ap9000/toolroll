@@ -371,7 +371,7 @@ public final class WorkbenchStore {
     var forYouFolds = ForYouFolds()
     var isQueueOpen = false
     private(set) var openingTaskId: String?
-    @ObservationIgnored private var rowsAccount: String?
+    @ObservationIgnored private var rowsIdentity: WorkspaceIdentity?
     public private(set) var archivedRows: [WorkRow] = []
     public var isArchivedExpanded: Bool = false
     public var bulkSelection: Set<String> = []
@@ -809,7 +809,10 @@ public final class WorkbenchStore {
     private let profileStore: ProfileStore
     private let preferences: UserDefaults
     private let pageDraftDirectory: URL
-    private var pageDraftIdentity: (account: String, install: String, origin: String)?
+    private struct WorkspaceIdentity: Equatable {
+        let account: String, install: String, origin: String
+    }
+    private var pageDraftIdentity: WorkspaceIdentity?
     private(set) var pageDrafts: CanvasPageDraftStore?
     private(set) var pageSessionID = UUID()
     @ObservationIgnored var pageReturnPosition: (key: String, offset: CGFloat)?
@@ -832,7 +835,7 @@ public final class WorkbenchStore {
                 turboSending.removeAll()
                 detailVersions.removeAll()
                 resetPageDrafts(session: client == nil ? nil : activeProfile.token)
-                forgetRowsOfAnotherAccount()
+                forgetRowsOfAnotherWorkspace()
                 computerUse.reset()
                 cancelQueuedReplies()
             }
@@ -4472,10 +4475,10 @@ public final class WorkbenchStore {
         }
         let name = String(creds.cookieHeader[..<eq])
         let value = String(creds.cookieHeader[creds.cookieHeader.index(after: eq)...])
-        let install = ToolrollClient.installPath(creds.databasePath)
-        if pageDrafts == nil || pageDraftIdentity?.account != creds.account || pageDraftIdentity?.install != install || pageDraftIdentity?.origin != creds.origin {
+        let identity = WorkspaceIdentity(account: creds.account, install: ToolrollClient.installPath(creds.databasePath), origin: creds.origin)
+        if pageDrafts == nil || pageDraftIdentity != identity {
             resetPageDrafts(session: value)
-            pageDraftIdentity = (creds.account, install, creds.origin)
+            pageDraftIdentity = identity
         }
         localSessionCookie = (name, value, creds.origin)
     }
@@ -4533,14 +4536,15 @@ public final class WorkbenchStore {
         restartSSE()
     }
 
-    private func forgetRowsOfAnotherAccount() {
-        guard client != nil else {
-            rowsAccount = nil
-            return
-        }
-        let account = "\(activeProfile.origin) \(activeProfile.account)"
-        guard account != rowsAccount else { return }
-        rowsAccount = account
+    private var workspaceIdentity: WorkspaceIdentity? {
+        guard client != nil, let known = isLocalSession ? localDatabasePath : activeProfile.workspaceId, !known.isEmpty else { return nil }
+        return WorkspaceIdentity(account: activeProfile.account, install: isLocalSession ? ToolrollClient.installPath(known) : known, origin: activeProfile.origin)
+    }
+
+    private func forgetRowsOfAnotherWorkspace() {
+        let identity = workspaceIdentity
+        defer { rowsIdentity = identity }
+        guard client != nil, identity == nil || identity != rowsIdentity else { return }
         workRowsResponse = WorkRowsResponse()
         archivedRows = []
     }
