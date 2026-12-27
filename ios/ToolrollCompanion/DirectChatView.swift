@@ -648,7 +648,10 @@ struct DirectChatView: View {
                                     let opened = secrets.entry(for: turnID)
                                     DirectSecretView(card: card, turn: turnID, session: app.connectionGeneration, read: confirmedRead,
                                                      enabled: canAct(on: value) && !showingTerminal &&
-                                                     app.macFeatures?.contains(DirectChat.secretFeature) == true, opened: opened, refresh: recheckSecret) { take in
+                                                     app.macFeatures?.contains(DirectChat.secretFeature) == true, opened: opened, refresh: recheckSecret,
+                                                     choices: app.macFeatures?.contains(DirectChat.onePasswordFeature) != true ? nil : { @MainActor item in
+                                        try await listOnePassword(turn, item: item)
+                                    }) { take in
                                         try await answerSecret(turn, take: take)
                                     }
                                     // An update can bring the card before the answer that says it was opened here.
@@ -797,6 +800,23 @@ struct DirectChatView: View {
     }
 
     private func answerSecret(_ turn: DirectTurn, take: @MainActor () throws -> [String: String]) async throws {
+        try await withSecret(turn) { source in
+            let box = box
+            box.busy = true
+            defer { box.busy = false }
+            try await source.directSecret(id, fields: take())
+        }
+    }
+
+    /// 1Password's names are as private as the answer, so the Mac wants the same passkey for them.
+    private func listOnePassword(_ turn: DirectTurn, item: DirectChatSecretChoice?) async throws -> [DirectChatSecretChoice] {
+        guard let stable = turn.turnId, let card = turn.secretCard else { throw DirectSecretFailure.changed }
+        var found: [DirectChatSecretChoice] = []
+        try await withSecret(turn, answers: false) { found = try await $0.directSecretChoices(id, turn: stable, secretCard: card.id, item: item?.id) }
+        return found
+    }
+
+    private func withSecret(_ turn: DirectTurn, answers: Bool = true, _ send: @MainActor (LiveCompanionSource) async throws -> Void) async throws {
         let mac = app.sessionTicket()
         guard let session = app.currentSession(mac), let ticket = chat.ticket(), let grant = authority.grant,
               !app.isDemoMode, app.macFeatures?.contains(DirectChat.secretFeature) == true else { throw DirectSecretFailure.changed }
@@ -829,11 +849,8 @@ struct DirectChatView: View {
                 try await app.unlockApprovalsNow(ticket: mac, session: session)
                 guard !session.lockOwed else { throw DirectSecretFailure.unlock }
             }, validate: validate, send: {
-                asksAgain = true
-                let box = box
-                box.busy = true
-                defer { box.busy = false }
-                try await session.source.directSecret(id, fields: take())
+                asksAgain = answers
+                try await send(session.source)
             }, forgetWindow: { app.forgetApprovalsWindow(session, ticket: mac) },
                relock: { app.closeAskedWindow(session, ticket: mac) })
         } catch DirectSecretFailure.changed {

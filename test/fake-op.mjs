@@ -9,11 +9,12 @@ export const idOf = name => name.padEnd(26, name[0]);
 
 /**
  * A stand-in for 1Password's `op` in `dir`, never the real one. It answers only the exact commands Toolroll sends, keeps
- * what it was called with, and `mode` picks how it fails. A "slow" call waits until `approve()`.
+ * what it was called with, and `mode` picks how it fails: one mode for each call to come, the last for all after it.
+ * A "slow" call waits until `approve()`.
  */
 export function fakeOp(dir, { items, fields, value }) {
   const at = name => join(dir, name);
-  const mode = one => writeFileSync(at("mode"), one);
+  const mode = (...ones) => writeFileSync(at("mode"), ones.join("\n") + "\n");
   const give = one => writeFileSync(at("value"), one);
   execFileSync("mkfifo", [at("approval"), at("never")]);
   const stocks = items => writeFileSync(at("items"), JSON.stringify(items.map(one => ({ category: "API_CREDENTIAL", vault: { id: VAULT, name: "Shop" }, ...one }))));
@@ -28,7 +29,9 @@ printf '%s\\n' "$*" >> "$here/calls"
 /usr/bin/env > "$here/env"
 [ "$1" = "--cache=false" ] || exit 9
 shift
-case "$(cat "$here/mode")" in
+mode="$(head -n 1 "$here/mode")"
+if [ "$(wc -l < "$here/mode")" -gt 1 ]; then tail -n +2 "$here/mode" > "$here/next" && mv "$here/next" "$here/mode"; fi
+case "$mode" in
   hang) echo $$ > "$here/pid"; exec cat "$here/never" ;;
   slow) cat "$here/approval" > /dev/null ;;
   huge) exec head -c 5000000 /dev/zero ;;

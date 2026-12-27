@@ -148,6 +148,10 @@ A secret card can use 1Password on this computer. Toolroll keeps a sealed
 reference by its ids and reads the value again at each use. Item names go only
 to the person answering the card. An agent asking again never opens a 1Password
 prompt. A service account token goes only to `op`.
+The Mac and iPhone apps show the same names and send back ids. They keep names
+only in memory. A paired phone needs its passkey and an open card for the list
+too. Cancelling, or losing the phone, stops `op`. A service account token is
+entered on the Mac.
 
 A person can open the same card with `/secret` in a Direct Chat. Only their own
 signed-in message can. Anything typed after the name is dropped. A Direct Chat

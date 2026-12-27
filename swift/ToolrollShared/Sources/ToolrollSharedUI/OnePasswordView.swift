@@ -51,6 +51,7 @@ struct OnePasswordView: View {
                 }
                 .modifier(Search(on: !list.busy && list.item == nil, text: $list.search))
                 .opacity(phase == .active ? 1 : 0)
+                .background(colors.surfaceWindow)
         }
         .presentationDetents([.large])
         #endif
@@ -86,21 +87,23 @@ struct OnePasswordView: View {
 
     @ViewBuilder private func rows(_ matching: [DirectChatSecretChoice]) -> some View {
         #if os(macOS)
-        problem
-        List(matching, id: \.id, selection: $highlighted) { row($0) }
-            .listStyle(.plain).scrollContentBackground(.hidden)
-            .focused($focus, equals: .list)
-            .onKeyPress(.return) {
-                guard let one = matching.first(where: { $0.id == highlighted }) else { return .ignored }
-                list.choose(one)
-                return .handled
-            }
+        VStack(alignment: .leading, spacing: DesignTokens.spaceMd) {
+            problem
+            List(matching, id: \.id, selection: $highlighted) { row($0) }
+                .listStyle(.plain).scrollContentBackground(.hidden)
+                .focused($focus, equals: .list)
+                .onKeyPress(.return) {
+                    guard let one = matching.first(where: { $0.id == highlighted }) else { return .ignored }
+                    list.choose(one)
+                    return .handled
+                }
+        }
         #else
         List {
             problem
             ForEach(matching, id: \.id) { row($0) }
         }
-        .listStyle(.plain)
+        .listStyle(.plain).scrollContentBackground(.hidden)
         #endif
     }
 

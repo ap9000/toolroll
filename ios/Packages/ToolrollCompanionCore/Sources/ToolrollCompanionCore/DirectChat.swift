@@ -223,6 +223,9 @@ public enum DirectChat {
     /// `/secret`, and a Mac that asks about a key in a message instead of refusing it.
     public static let secretEntryFeature = "chat.direct.secret.entry.v1"
 
+    /// A Mac that lists 1Password's items for the phone and takes one in place of a value.
+    public static let onePasswordFeature = "chat.direct.secret.onepassword.v1"
+
     /// How a message goes to a Mac that can ask about a key in it.
     public struct Asking: Sendable {
         /// The Mac's own yes for exactly this message, once the person chose "Send anyway".
@@ -615,7 +618,7 @@ extension LiveCompanionSource {
         var params = fields
         params["threadId"] = id
         do {
-            let answer: DirectChatStartedResponse = try await client.call("chat.direct.secret", params: params)
+            let answer: DirectChatStartedResponse = try await client.call("chat.direct.secret", params: params, timeout: .seconds(DirectSecretEntry.patience))
             guard answer.ok, answer.turnId != nil else { throw DirectSecretFailure(answer.error) }
         } catch let failure as DirectSecretFailure {
             throw failure
@@ -624,6 +627,22 @@ extension LiveCompanionSource {
         } catch {
             throw DirectSecretFailure.unavailable
         }
+    }
+
+    /// Without an item, the items. With one, its fields. Names only.
+    public func directSecretChoices(_ id: String, turn: String, secretCard: String, item: String?) async throws -> [DirectChatSecretChoice] {
+        var params = ["threadId": id, "turn": turn, "secretCard": secretCard]
+        params["secretRef"] = item
+        let reply: DirectChatSecretChoicesResponse
+        do {
+            reply = try await client.call("chat.direct.secret.choices", params: params, timeout: .seconds(DirectSecretEntry.patience))
+        } catch let error as CompanionRPCError where error.code == "passkey_step_up_required" {
+            throw DirectSecretFailure.unlock
+        } catch {
+            throw DirectSecretFailure.noAnswer
+        }
+        guard reply.ok, let choices = reply.choices else { throw DirectSecretFailure(reply.error) }
+        return choices
     }
 
     public func directStop(_ id: String) async throws {
