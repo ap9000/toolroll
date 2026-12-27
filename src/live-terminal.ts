@@ -1424,8 +1424,9 @@ export class TerminalHost {
    * terminal as its controlling terminal while the program runs, and every one noted while it ran, by pid and start
    * time (membersOf). Each signal goes only to a process still that pid and start time; a process on the terminal after
    * the program ended that was never noted, or a pid now someone else's, is never signalled and leaves the close
-   * uncertain. A process that detached itself from the terminal AND its parents before it was noted is not seen — the
-   * same as any terminal. Resolves when the sweep is done; never waits without bound.
+   * uncertain, unless the first is proven to be another terminal's (fromElsewhere). A process that detached itself from
+   * the terminal AND its parents before it was noted is not seen — the same as any terminal. Resolves when the sweep is
+   * done; never waits without bound.
    */
   close(id: string, by: "owner" | "console" = "owner"): Promise<void> {
     const session = this.sessions.get(id);
@@ -1443,12 +1444,16 @@ export class TerminalHost {
     const leaderGone = () => session.pty === null;
     noteLeader(session);
     let readable = true;
-    // Processes on its terminal after it ended that were never noted: maybe someone else's, never signalled.
+    // Processes on its terminal after it ended that were never noted: never signalled, and kept here unless they are
+    // proven someone else's (its device is given to the next terminal opened anywhere).
     const ambiguous = new Set<number>();
     const members = (): Map<number, string> => {
       const table = this.processes();
       if (table === null) { readable = false; return new Map(); }
-      const found = membersOf(table, session, ambiguous);
+      const onDevice = new Set<number>();
+      const found = membersOf(table, session, onDevice);
+      const others = new Set([...this.sessions.values()].filter(one => one !== session && one.pty !== null).map(one => one.leader));
+      for (const pid of onDevice) if (!fromElsewhere(pid, table, session, others) && !hasEnded(pid)) ambiguous.add(pid);
       for (const [pid, started] of found) session.known.set(pid, started);
       return found;
     };
@@ -1661,7 +1666,7 @@ export function readProcessTable(): ProcessTable | null {
  * the leader while it runs, everything whose controlling terminal is its terminal while it runs, and every descendant
  * of those. Never this console itself. Once the program has ended its terminal's name is no one's proof: the device
  * may already be someone else's, so a process on it that wasn't noted is not a member; it goes in `ambiguous` (when
- * given), and the close that meets one says it is uncertain rather than signal it.
+ * given), and the close that meets one never signals it, and says it is uncertain unless it is proven someone else's.
  */
 export function membersOf(table: ProcessTable, session: { leader: number; tty: string | null; known: ReadonlyMap<number, string>; exitedAt: number | null }, ambiguous?: Set<number>): Map<number, string> {
   const found = new Map<number, string>();
@@ -1787,6 +1792,32 @@ function provenElsewhere(pid: number, table: ProcessTable, terminal: number | un
     if (parent === null || parent === "gone" || !(parent.started <= one.started)) return false;
     one = parent;
   }
+}
+
+/**
+ * Whether a process on an ended terminal's device is proven to come from elsewhere: another terminal's, given the device
+ * after it. When it started proves nothing: `ps` tells whole seconds, and a server left by the ended terminal can open a
+ * new one later. Its parents do. `others` are the programs of this console's other running terminals, its own children.
+ * macOS gives an orphan to launchd alone, so a parent that is there is the one that started it: a line of them up to this
+ * console, or to a process clearly from before the terminal, holds nothing of the terminal's. A line that ends at launchd
+ * first, at a parent that isn't listed or at one younger than its child (a pid used again) proves nothing. Linux gives
+ * orphans to others too, and has provenElsewhere.
+ */
+function fromElsewhere(pid: number, table: ProcessTable, session: Session, others: ReadonlySet<number>): boolean {
+  const started = (row: { started: string }) => Date.parse(row.started);
+  for (let at = pid, row = table.get(at); row !== undefined;) {
+    if (others.has(at) && row.ppid === process.pid) return true;
+    // As in worktreeResidents: only a start clearly before the terminal's counts.
+    if (process.platform === "darwin" && (at === process.pid || started(row) < session.startedMs - 5_000)) return true;
+    const parent = row.ppid > 1 ? table.get(row.ppid) : undefined;
+    if (parent === undefined || !(started(parent) <= started(row))) break;
+    at = row.ppid;
+    row = parent;
+  }
+  if (process.platform !== "linux") return false;
+  // The kernel and the list must agree on its parent: it may have been orphaned in between.
+  const kin = kinOf(pid);
+  return kin !== null && kin !== "gone" && kin.parent === table.get(pid)?.ppid && provenElsewhere(pid, table, session.startedTicks);
 }
 
 /**
