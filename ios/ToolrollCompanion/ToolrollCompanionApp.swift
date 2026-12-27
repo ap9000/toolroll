@@ -1,5 +1,7 @@
 import SwiftUI
 import ToolrollCompanionCore
+import struct ToolrollShared.SkillStepSession
+import struct ToolrollShared.WorkflowEdit
 import ToolrollSharedUI
 
 @main
@@ -78,7 +80,27 @@ private struct RootView: View {
                 TurnOnApprovalsView(appState: appState).readableColumn()
             } else {
                 #if DEBUG && targetEnvironment(simulator)
-                if let benchTarget = DebugTerminalBench.targetID {
+                if let route = appState.debugScreen, route.hasPrefix("skill:") {
+                    let screen = String(route.dropFirst("skill:".count))
+                    Group {
+                        switch screen {
+                        case "preset":
+                            NewTaskView(appState: appState, prompt: "Offline Thread Sync", initialPresetId: "new-feature") { _ in }
+                        case "editor":
+                            WorkflowPresetEditorView(source: WorkflowEdit.newFeatureExample(), initialSelectedStepId: "grill-me", close: {})
+                        case "mock-abc":
+                            SkillThreadWorkspaceView(
+                                upstreamLabel: "Step 2 of 6 · Grill Me · Locked",
+                                upstreamSummary: "Locked Requirements Brief (b84f19c2e0a173d4): Read & queue replies offline on Mac and iPhone, compact collapsible pill on iPhone, Touch ID / Face ID gate at Launch.",
+                                session: .mockABCExample(),
+                                onClose: {}
+                            )
+                        default:
+                            SkillThreadWorkspaceView(session: .grillMeExample(), onClose: {})
+                        }
+                    }
+                    .modifier(PhoneAppearance(app: appState))
+                } else if let benchTarget = DebugTerminalBench.targetID {
                     DebugTerminalBenchView(appState: appState, terminalID: benchTarget)
                 } else {
                     Group {

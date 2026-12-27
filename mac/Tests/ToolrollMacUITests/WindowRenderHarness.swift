@@ -8,6 +8,8 @@ import struct ToolrollShared.CanvasPageDetail
 import struct ToolrollShared.CanvasPageHistory
 import struct ToolrollShared.PageEvidence
 import struct ToolrollShared.PageEvidenceReply
+import struct ToolrollShared.SkillStepSession
+import struct ToolrollShared.WorkflowEdit
 import struct ToolrollShared.AppearancePreference
 import struct ToolrollShared.DirectChatGuardrails
 import struct ToolrollShared.TurboRequest
@@ -99,6 +101,30 @@ func renderWindowsForReview() async throws {
         ("settings-appearance", CGSize(width: 640, height: 720), { AnyView(AppearanceSettings(store: $0)) }, { _ in }),
         ("settings-agents-form", CGSize(width: 640, height: 720), { s in AnyView(WorkspaceForm { SetupSections(store: s) }) }, { _ in }),
         ("sheet-newtask", CGSize(width: 620, height: 560), { AnyView(NewTaskSheet(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
+        ("skill-preset-picker", CGSize(width: 560, height: 580), { AnyView(NewTaskSheet(store: $0, initialPresetId: "new-feature").background(ToolrollPalette.ground)) }, { _ in }),
+        ("skill-workflow-editor", CGSize(width: 960, height: 680), { _ in
+            AnyView(WorkflowPresetEditorView(source: WorkflowEdit.newFeatureExample(), initialSelectedStepId: "grill-me")
+                .workspaceTheme())
+        }, { _ in }),
+        ("skill-grill-me-thread", CGSize(width: 1280, height: 820), { _ in
+            AnyView(SkillThreadWorkspaceView(session: .grillMeExample(), showInspector: true)
+                .workspaceTheme())
+        }, { _ in }),
+        ("skill-mock-abc-handoff", CGSize(width: 1280, height: 820), { _ in
+            AnyView(SkillThreadWorkspaceView(
+                upstreamSummary: "Locked Requirements Brief (b84f19c2e0a173d4): Read & queue replies offline on Mac and iPhone, compact collapsible pill on iPhone, Touch ID / Face ID gate at Launch.",
+                session: .mockABCExample(),
+                showInspector: true
+            ).workspaceTheme())
+        }, { _ in }),
+        ("skill-review-launch", CGSize(width: 920, height: 960), { _ in
+            AnyView(SkillThreadWorkspaceView(
+                upstreamLabel: "Step 4 of 6 · Build · Done",
+                upstreamSummary: "Build finished on branch feat/offline-thread-sync with 14 files changed and all unit checks passing.",
+                session: .reviewAndLaunchExample(),
+                showInspector: false
+            ).workspaceTheme())
+        }, { _ in }),
         ("sheet-pair", CGSize(width: 560, height: 560), { AnyView(PairWorkspaceSheet(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("sheet-fork", CGSize(width: 560, height: 520), { AnyView(ForkTaskSheet(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("flow-decision", CGSize(width: 520, height: 470), { s in
