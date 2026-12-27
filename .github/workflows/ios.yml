@@ -42,13 +42,16 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: "24.22"
-      # Until the base revision has the rule (the change that introduces it), everything runs.
+      # Everything runs for a pull request into another branch: GitHub keeps its checks when it is pointed at main later,
+      # and what lies between the two was never looked at. So it does until the base has the rule.
       - name: What this change needs
         id: decide
         shell: bash
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.base_ref }}
         run: |
+          if [ "$BASE_REF" != main ]; then echo "not a pull request into main; running everything"; printf '%s\n' tests=run app=run >> "$GITHUB_OUTPUT"; exit 0; fi
           script=.trusted-base/scripts/ci-swift-scope.mjs
           if [ ! -f "$script" ]; then echo "::warning::the base revision has no Swift rule yet; running everything"; printf '%s\n' tests=run app=run >> "$GITHUB_OUTPUT"; exit 0; fi
           node "$script" decide --base "$BASE" --head "$TESTED_SHA" --root . | tee -a "$GITHUB_OUTPUT"

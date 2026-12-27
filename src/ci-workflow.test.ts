@@ -1378,10 +1378,20 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
     expect(runsOf(scope).join("\n")).not.toMatch(/npm|\$\{\{/);
     const scratch = mkdtempSync(join(tmpdir(), "scope-bootstrap-"));
     try {
-      const output = join(scratch, "output");
-      const result = spawnSync("bash", ["-e", "-o", "pipefail", "-c", decide.run!], { cwd: scratch, encoding: "utf8", env: { PATH: process.env["PATH"], GITHUB_OUTPUT: output, BASE: "a".repeat(40), TESTED_SHA: "b".repeat(40) } as unknown as NodeJS.ProcessEnv });
-      expect(result.status, result.stderr).toBe(0);
-      expect(readFileSync(output, "utf8")).toBe("tests=run\napp=run\n");
+      const decided = (BASE_REF: string) => {
+        const output = join(scratch, "output");
+        rmSync(output, { force: true });
+        const result = spawnSync("bash", ["-e", "-o", "pipefail", "-c", decide.run!], { cwd: scratch, encoding: "utf8", env: { PATH: process.env["PATH"], GITHUB_OUTPUT: output, BASE_REF, BASE: "a".repeat(40), TESTED_SHA: "b".repeat(40) } as unknown as NodeJS.ProcessEnv });
+        expect(result.status, result.stderr).toBe(0);
+        return readFileSync(output, "utf8");
+      };
+      expect(decided("main")).toBe("tests=run\napp=run\n");
+      // With a rule that spares everything: not on a pull request into another branch, whose checks outlive a new base.
+      mkdirSync(join(scratch, ".trusted-base/scripts"), { recursive: true });
+      writeFileSync(join(scratch, ".trusted-base/scripts/ci-swift-scope.mjs"), "console.log('tests=skip\\napp=skip');\n");
+      expect(decided("main")).toBe("tests=skip\napp=skip\n");
+      for (const other of ["lane/first-of-two", ""]) expect(decided(other)).toBe("tests=run\napp=run\n");
+      expect(decide.env).toMatchObject({ BASE_REF: "${{ github.base_ref }}" });
     } finally { rmSync(scratch, { recursive: true, force: true }); }
   });
 
