@@ -102,6 +102,7 @@ public struct MainWorkbenchView: View {
         .sheet(item: $store.pendingTerminalStart) { pending in
             StepUpConfirmationSheet(
                 store: store,
+                pressed: pending.pressed,
                 title: pending.directChatThreadId != nil
                     ? "Open Claude Code terminal"
                     : (pending.agentSetupKind == nil
