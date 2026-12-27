@@ -36,6 +36,8 @@ const MAX_KEPT_TERMINALS = 16;
 export const MAX_VIEWERS = 4;
 /** After SIGHUP, the terminal's processes have this long before SIGKILL. */
 export const CLOSE_GRACE_MS = 2_000;
+/** How many failed reads of the process list a close puts up with before it ends uncertain. */
+const UNREADABLE_LIMIT = 5;
 /** Typed input not yet read by the program, per terminal: past this, more is refused until it reads. */
 export const MAX_PENDING_INPUT = 1024 * 1024;
 /** How often a running terminal's processes are noted, so ones that outlive their parent are still known. */
@@ -353,6 +355,8 @@ type Session = TerminalSummary & {
   /** The sweep proved its own processes gone, and only someone else's work in the worktree kept it from "clean". */
   residentsOnly: boolean;
   residentsSeen: Map<number, string>;
+  /** After an uncertain end, why: processes that may be its own, or what couldn't be told. */
+  unsure?: readonly number[] | string;
   cols: number;
   rows: number;
   /** What a page that attaches later is shown (ScreenMirror). */
@@ -1443,13 +1447,16 @@ export class TerminalHost {
     const pause = sleep;
     const leaderGone = () => session.pty === null;
     noteLeader(session);
-    let readable = true;
+    // The process list as last read. One that fails now and then is read again (a busy computer can take longer than its
+    // limit); a clean end always rests on one that was read after everything of the terminal's was gone.
+    let readable = true, misses = 0;
     // Processes on its terminal after it ended that were never noted: never signalled, and kept here unless they are
     // proven someone else's (its device is given to the next terminal opened anywhere).
     const ambiguous = new Set<number>();
     const members = (): Map<number, string> => {
       const table = this.processes();
-      if (table === null) { readable = false; return new Map(); }
+      readable = table !== null;
+      if (table === null) { misses += 1; return new Map(); }
       const onDevice = new Set<number>();
       const found = membersOf(table, session, onDevice);
       const others = new Set([...this.sessions.values()].filter(one => one !== session && one.pty !== null).map(one => one.leader));
@@ -1496,7 +1503,11 @@ export class TerminalHost {
       }
       for (let round = 0; round < 20; round += 1) {
         let found = members();
-        if (!readable) return;
+        if (!readable) {
+          if (misses >= UNREADABLE_LIMIT) return;
+          await pause(100);
+          continue;
+        }
         if (found.size === 0 && leaderGone()) { cleanup = "clean"; return; }
         // Stopped first, then read again until nothing new appears: a stopped process can't fork, so a child one started
         // just before it stopped is still its descendant here and is killed with it. Killed while running, a parent can
@@ -1504,7 +1515,7 @@ export class TerminalHost {
         for (let settle = 0; settle < 5; settle += 1) {
           signal(found, "SIGSTOP");
           const again = members();
-          if (!readable) return;
+          if (!readable) break;
           const grew = [...again.keys()].some(pid => !found.has(pid));
           found = again;
           if (!grew) break;
@@ -1519,8 +1530,8 @@ export class TerminalHost {
       await Promise.race([session.exited, pause(1_000)]);
       // Proven members gone is not enough to free the worktree: nothing of this user may still be working in it.
       if (cleanup === "clean") {
-        const table = this.processes();
-        const residents = table === null ? null : (this.options.residents ?? worktreeResidents)(table, session.worktreeReal, session.startedMs, session.startedTicks);
+        const { table, residents } = await this.residentsOf(session);
+        if (residents === null) readable = false;
         if (residents === null || residents.size > 0) {
           cleanup = "uncertain";
           session.residentsOnly = residents !== null;
@@ -1529,6 +1540,7 @@ export class TerminalHost {
         }
       }
       session.cleanup = readable && leaderGone() && ambiguous.size === 0 ? cleanup : "uncertain";
+      session.unsure = ambiguous.size > 0 ? [...ambiguous] : !leaderGone() ? "its program hasn't ended" : !readable ? "the list of running programs couldn't be read" : [];
       if (session.endedAt === null) session.endedAt = this.clock().toISOString();
       if (session.cleanupExtra !== undefined) {
         const extra = session.cleanupExtra;
@@ -1540,19 +1552,29 @@ export class TerminalHost {
     }
   }
 
+  /** Who works in its worktree, and the table that was read from; looked up once more when it can't be told. */
+  private async residentsOf(session: Session): Promise<{ table: ProcessTable | null; residents: Set<number> | null }> {
+    for (let last = false; ; last = true) {
+      const table = this.processes();
+      const residents = table === null ? null : (this.options.residents ?? worktreeResidents)(table, session.worktreeReal, session.startedMs, session.startedTicks);
+      if (residents !== null || last) return { table, residents };
+      await sleep(100);
+    }
+  }
+
   /** Drop an ended session and its worktree (the branch stays: the work is there). Only after a clean sweep. */
   async remove(id: string): Promise<void> {
     const session = this.sessions.get(id);
     if (session === undefined) return;
     if (session.pty !== null) throw new TerminalError("Close the terminal before removing it.");
     if (session.closing !== null) await session.closing;
-    const busyWith = (pids: readonly number[] = []) => new TerminalError(`Something may still be running in this terminal's worktree${pids.length === 0 ? "" : ` (process ${pids.slice(0, 5).join(", ")})`}, so the worktree stays. Stop it (or leave the folder), then remove the worktree with \`git worktree remove\`.`);
+    const busyWith = (why: Session["unsure"] = []) => new TerminalError(`Something may still be running in this terminal's worktree${why.length === 0 ? "" : ` (${typeof why === "string" ? why : `process ${why.slice(0, 5).join(", ")}`})`}, so the worktree stays. Stop it (or leave the folder), then remove the worktree with \`git worktree remove\`.`);
     // Uncertain only because someone else was working in the worktree: it may go once they have left (checked below).
-    if (session.cleanup !== "clean" && !session.residentsOnly) throw busyWith();
+    if (session.cleanup !== "clean" && !session.residentsOnly) throw busyWith(session.unsure);
     // Checked again now: a shell or server may have moved into the worktree since the sweep.
-    const table = this.processes();
-    const residents = table === null ? null : (this.options.residents ?? worktreeResidents)(table, session.worktreeReal, session.startedMs, session.startedTicks);
-    if (residents === null || residents.size > 0) throw busyWith([...residents ?? []]);
+    const { table, residents } = await this.residentsOf(session);
+    if (residents === null) throw busyWith("the list of running programs couldn't be read");
+    if (residents.size > 0) throw busyWith([...residents]);
     // Each process seen working in it when the sweep ended must have exited (the same pid with the same start time is
     // the same process, wherever it now works).
     const remaining = [...session.residentsSeen].filter(([pid, started]) => table!.get(pid)?.started === started && !hasEnded(pid)).map(([pid]) => pid);

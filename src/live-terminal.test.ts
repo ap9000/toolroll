@@ -459,8 +459,23 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
     readable = false;
     expect(await blind.stop()).toEqual({ clean: false });
     expect(blind.get(started.id)).toMatchObject({ cleanup: "uncertain" });
-    await expect(blind.remove(started.id)).rejects.toThrow(/may still be running/);
+    await expect(blind.remove(started.id)).rejects.toThrow(/may still be running .*\(the list of running programs couldn't be read\)/);
     expect(existsSync(started.worktree)).toBe(true);
+  });
+
+  test("a process table that can't be read for a moment is read again: the close is clean, and a program that ignores it still ends", async () => {
+    for (const program of ["read x", "trap '' HUP; while :; do sleep 0.05; done"]) {
+      let failures = 0;
+      const host2 = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, `moment-${program.length}`), closeGraceMs: 200, programs: { shell: { file: "/bin/sh", args: ["-c", program] } },
+        env: () => ({ PATH: process.env["PATH"] ?? "" }), processes: () => failures > 0 && (failures -= 1) % 2 === 0 ? null : readProcessTable() });
+      const started = await host2.start(ALEX, repo, "shell");
+      failures = 6;
+      await host2.close(started.id);
+      expect(failures).toBeLessThan(6);
+      expect(host2.get(started.id)).toMatchObject({ cleanup: "clean" });
+      await host2.remove(started.id);
+      expect(existsSync(started.worktree)).toBe(false);
+    }
   });
 
   test("typing into a program that doesn't read stops at the cap (round 2, finding 5); what it never read is let go at close, never written to a closed terminal", async () => {
