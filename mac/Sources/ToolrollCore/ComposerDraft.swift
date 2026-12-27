@@ -61,6 +61,7 @@ public struct ComposerDraft: Sendable {
     private var aside: String?
     private var waiting = false
     public private(set) var shared: String?
+    private var sharedHeld = false
     private var typed = Date()
     private var moving = false
     private var stepping = false
@@ -90,6 +91,7 @@ public struct ComposerDraft: Sendable {
 
     public mutating func hold() {
         heldKey = !text.isEmpty
+        sharedHeld = true
         undo = undo.map { Step(text: $0.text, heldKey: true) }
         redo = redo.map { Step(text: $0.text, heldKey: true) }
         persistHistory()
@@ -100,7 +102,7 @@ public struct ComposerDraft: Sendable {
         guard let historyKey else { return }
         let behind = earlier.filter { !$0.heldKey }.map(\.text)
         let kept = heldKey ? Saved(earlier: behind, saved: typed)
-            : Saved(text: text, undo: undo.filter { !$0.heldKey }.map(\.text), redo: redo.filter { !$0.heldKey }.map(\.text), earlier: behind, saved: typed, shared: shared)
+            : Saved(text: text, undo: undo.filter { !$0.heldKey }.map(\.text), redo: redo.filter { !$0.heldKey }.map(\.text), earlier: behind, saved: typed, shared: sharedHeld ? nil : shared)
         if ([kept.text] + kept.undo + kept.redo + behind).contains(where: { !$0.isEmpty }), let data = try? JSONEncoder().encode(kept) {
             UserDefaults.standard.set(data, forKey: historyKey)
         } else {
@@ -180,7 +182,7 @@ public struct ComposerDraft: Sendable {
 
     public mutating func share(_ words: String) {
         write(words, held: false)
-        shared = words.isEmpty ? nil : words
+        (shared, sharedHeld) = (words.isEmpty ? nil : words, heldKey)
         persistHistory()
     }
 

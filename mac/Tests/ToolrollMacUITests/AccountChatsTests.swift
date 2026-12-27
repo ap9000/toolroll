@@ -336,7 +336,7 @@ struct AccountChatsTests {
     }
 
     @Test("No write to disk ever holds a value, not even for a moment, however two drafts come together",
-          arguments: ["signed in again", "added", "added to", "dictated", "saved by an older version", "undone"])
+          arguments: ["signed in again", "added", "added to", "dictated", "saved by an older version", "undone", "put in both"])
     func everyWrite(way: String) async throws {
         defer { forget() }
         let value = "hunter2" + UUID().uuidString.prefix(8), command = "/secret STRIPE_KEY " + value, home = homeKey("alice")
@@ -383,6 +383,12 @@ struct AccountChatsTests {
             draft.setAside()
             draft.rejoin(ComposerDraft(text: "Round it"))
             #expect(draft.text == value + "\n\nRound it" && draft.heldKey)
+        case "put in both":
+            draft = ComposerDraft()
+            draft.wait(for: home)
+            draft.share(command)
+            draft.text = ""
+            #expect(draft.shared == command)
         case "undone":
             draft.setAside()
             draft.rejoin(ComposerDraft(text: command))
