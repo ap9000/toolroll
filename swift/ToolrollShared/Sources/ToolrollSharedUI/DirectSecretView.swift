@@ -323,8 +323,10 @@ public struct DirectSecretView: View {
     }
 
     @ViewBuilder private var waitParts: some View {
-        ProgressView().controlSize(.small)
-        Text(verbatim: waitWords).font(.callout).foregroundStyle(.secondary)
+        HStack {
+            ProgressView().controlSize(.small)
+            Text(verbatim: waitWords).font(.callout).foregroundStyle(.secondary)
+        }
         Button("Cancel") { entry.stop() }.buttonStyle(ThemeButtonStyle(.secondary, plain: true, expand: false))
     }
 

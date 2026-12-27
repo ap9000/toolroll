@@ -53,6 +53,8 @@ struct OnePasswordView: View {
                 .opacity(phase == .active ? 1 : 0)
                 .background(colors.surfaceWindow)
         }
+        // A search field added to a bar already on screen can land at the other end of the sheet.
+        .id(list.busy || list.item != nil)
         .presentationDetents([.large])
         #endif
     }
@@ -100,8 +102,11 @@ struct OnePasswordView: View {
         }
         #else
         List {
-            problem
-            ForEach(matching, id: \.id) { row($0) }
+            Group {
+                problem
+                ForEach(matching, id: \.id) { row($0) }
+            }
+            .listRowBackground(Color.clear)
         }
         .listStyle(.plain).scrollContentBackground(.hidden)
         #endif

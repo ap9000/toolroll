@@ -797,6 +797,8 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("That item is no longer in 1Password.")
         workflowShots("onepassword-item-gone")
         row.tap()
+        waitFor("Live key")
+        workflowShots("onepassword-fields")
         tap("Live key")
         waitFor("Payments provider \u{00B7} Live key")
         workflowShots("onepassword-chosen")
