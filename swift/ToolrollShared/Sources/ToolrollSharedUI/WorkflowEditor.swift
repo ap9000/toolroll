@@ -259,12 +259,6 @@ struct WorkflowEditor: View {
                         WorkflowChain(edit: source, draft: draft, outline: outline, selected: selected, selectsStart: Self.onMacApp,
                                       words: WorkflowWords(open: $word) { AnyView(wordPopover($0)) }, actions: actions,
                                       width: min(max(space.size.width - 32, 120), 760))
-                        #if os(iOS)
-                        // Where the chain ends in Done, a new block goes before it.
-                        if editable, outline.main.end != .open, let spot = source.spot(after: selected, in: draft) {
-                            WorkflowAddRow(spot: spot, actions: actions, main: true)
-                        }
-                        #endif
                     }
                     .padding(.horizontal, 16).padding(.top, Self.onMacApp ? 4 : 12).padding(.bottom, 40)
                     .frame(maxWidth: .infinity)
@@ -300,7 +294,8 @@ struct WorkflowEditor: View {
                 return true
             case .step(let id): return move(id, to: spot)
             }
-        }, menu: { AnyView(menu($0, outline)) }, adding: $adding, library: { AnyView(library(at: $0)) })
+        }, menu: { AnyView(menu($0, outline)) }, adding: $adding, library: { AnyView(library(at: $0)) },
+           next: Self.onMacApp ? nil : source.spot(after: selected, in: draft))
     }
 
     private func open(_ id: String?) {

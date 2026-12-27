@@ -18,6 +18,8 @@ struct WorkflowChainActions {
     let menu: (WorkflowValue) -> AnyView
     @Binding var adding: WorkflowEdit.Spot?
     let library: (WorkflowEdit.Spot) -> AnyView
+    /// The iPhone has no tray, so a main chain that ends in Finish still offers a place: after the block last opened.
+    var next: WorkflowEdit.Spot?
 }
 
 /// The workflow as blocks that lock together. Both apps draw it here.
@@ -151,6 +153,9 @@ struct WorkflowChain: View {
                 }
             }
             end
+            if main, chain.end != .open, scene.actions.editable, let spot = scene.actions.next {
+                WorkflowAddRow(spot: spot, actions: scene.actions, main: true)
+            }
         }
 
         private func block(_ step: WorkflowValue, _ link: WorkflowOutline.Link, joined: Bool, last: Bool) -> some View {
