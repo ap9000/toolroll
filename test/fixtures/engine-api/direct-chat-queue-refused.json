@@ -1,0 +1,42 @@
+{
+  "ok": false,
+  "error": "The waiting messages changed. Check them and try again.",
+  "code": "stale",
+  "queue": {
+    "revision": "5a3c9e0b7d1f4286a5c3e9b07d1f4286",
+    "standard": "next",
+    "now": "none",
+    "items": [
+      {
+        "id": "1f4b8c2e6a9d4f3b8e7c5a2d9b6f1e40",
+        "text": "Then check the refunds",
+        "from": "person",
+        "queuedAt": "2026-12-27T10:02:00.000Z",
+        "state": "held",
+        "canEdit": true,
+        "canChange": true
+      },
+      {
+        "id": "2a5c9d3f7b0e4a4c9f8d6b3e0c7a2f51",
+        "text": "Add a test for each",
+        "from": "lead",
+        "queuedAt": "2026-12-27T10:03:00.000Z",
+        "state": "held",
+        "canEdit": false,
+        "canChange": true
+      }
+    ],
+    "held": {
+      "code": "stopped",
+      "words": "You stopped the agent before your queued message went out. It goes out with your next message."
+    },
+    "resumesAt": null,
+    "switch": {
+      "provider": "codex",
+      "modelId": "gpt-6-astra",
+      "effort": null,
+      "held": null
+    },
+    "unread": null
+  }
+}

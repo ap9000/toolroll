@@ -400,6 +400,8 @@ export const CONSOLE_FORMS = {
   directChatTurbo: formContract("POST /engine/direct-chats/<id>/turbo", ["action"]),
   directChatSend: formContract("POST /engine/direct-chats/<id>/messages", ["prompt", "request", "queueIfRunning", "expectedPredecessor", "askSecrets", "sendAnyway", "turn", "secretCard", "secretName", "secretValue", "secretRef", "destination", "replace", "githubRepo"]),
   directChatSecretChoices: formContract("POST /engine/direct-chats/<id>/secret-choices", ["turn", "secretCard", "secretRef"]),
+  // `act`: move (order: every waiting id, comma-separated), edit (id, text), remove (id) or dismiss. now, standard and resume are named, and refused until they work.
+  directChatQueue: formContract("POST /engine/direct-chats/<id>/queue", ["act", "revision", "id", "text", "order", "standard", "askSecrets", "sendAnyway"]),
   directChatModel: formContract("POST /engine/direct-chats/<id>/model", ["provider", "model", "effort"]),
   directChatDelete: formContract("POST /engine/direct-chats/<id>/delete", ["discard", "keepBranch"]),
   directChatAttach: formContract("POST /engine/direct-chats/<id>/attachments", ["filename", "mimeType", "dataBase64"]),

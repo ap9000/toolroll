@@ -32,6 +32,7 @@ import {
   type DirectChatThreadRow,
   type DirectChatTurnRow,
 } from "./agent-thread/direct-host.js";
+import { followUp } from "./agent-thread/chat-queue.js";
 import { directChatFence, type DirectChatFenceFn, type DirectChatTurnFence } from "./agent-thread/fence.js";
 import { assertManagedClonePath, assertTrustedCloneGit, cloneCommitIdentity } from "./agent-thread/git-workspace.js";
 import { predecessorUnchangedByLaterTurns } from "./agent-thread/slash-commands.js";
@@ -209,15 +210,7 @@ export class SessionViewCoordinator {
     if (entry === undefined || entry.ended) return null;
     const queued = entry.driver.queuedMessages().filter(item => item.turnId === null);
     if (queued.length === 0) return null;
-    const first = queued[0]!;
-    return {
-      owner: entry.owner.name,
-      requestId: first.requestId,
-      requestIds: queued.map(item => item.requestId),
-      prompt: queued.map(item => item.prompt).join("\n\n"),
-      queuedAt: first.queuedAt,
-      held: null,
-    };
+    return followUp({ owner: entry.owner.name, parts: queued.map(({ requestId, prompt, queuedAt }) => ({ requestId, prompt, queuedAt })), held: null });
   }
 
   /**
@@ -933,12 +926,7 @@ export class SessionViewCoordinator {
       return {
         ok: true,
         queued: true,
-        queuedFollowUp: {
-          owner: input.owner,
-          requestId: alreadyQueued.requestId,
-          prompt: alreadyQueued.prompt,
-          queuedAt: alreadyQueued.queuedAt,
-        },
+        queuedFollowUp: followUp({ owner: input.owner, parts: [{ requestId: alreadyQueued.requestId, prompt: alreadyQueued.prompt, queuedAt: alreadyQueued.queuedAt }], held: null }),
       };
     }
 
@@ -969,7 +957,7 @@ export class SessionViewCoordinator {
       return {
         ok: true,
         queued: true,
-        queuedFollowUp: { owner: input.owner, requestId: input.requestId, prompt: trimmed, queuedAt },
+        queuedFollowUp: followUp({ owner: input.owner, parts: [{ requestId: input.requestId, prompt: trimmed, queuedAt }], held: null }),
       };
     }
 

@@ -1029,6 +1029,8 @@ export type BrowserDirectChatDetailView = {
   queuedSwitch?: { provider: string; pickerProvider?: string; providerLabel: string; modelId: string; effort: string | null; held?: string | null } | null;
   queuedFollowUp?: { requestId?: string; prompt: string; queuedAt: string; held?: string | null; removeAction?: string | null } | null;
   sessionView?: BrowserSessionViewState | null;
+  /** The request ids this chat already has, however they arrived. */
+  arrived?: string[];
   running: boolean;
   isLegacy: boolean;
   turns: {

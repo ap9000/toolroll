@@ -20,6 +20,9 @@ the older format.
 
 ### Fixed
 
+- **Model changes survive a restart.** One waiting for a Direct Chat reply is kept, or you’re asked to choose again.
+- **Unreadable waiting messages.** A Direct Chat says when a message waiting in it couldn’t be read or sent.
+- **No message sent twice.** Sending again in a Direct Chat after a lost connection no longer repeats the message.
 - **First start on a busy disk.** Starting Toolroll no longer says a project's builder stopped because the
   database is locked.
 - **Undo in Mac message boxes.** Command-Z works every time. After some launches it did nothing.
