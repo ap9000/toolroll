@@ -6,12 +6,12 @@ import type { WorkflowEdit } from "./workflow-edit.js";
 
 /** The kinds of block and the starts, as the engine describes them. */
 export type ChainWords = Pick<WorkflowEdit, "kinds" | "begins" | "startSteps" | "starts">;
-export type ChainKind = ChainWords["kinds"][number];
-export type ChainField = ChainKind["fields"][number];
+type ChainKind = ChainWords["kinds"][number];
+type ChainField = ChainKind["fields"][number];
 export type ChainStep = { id: string; title: string; kind: string };
 export type ChainDraft = { start: string; stages: readonly ChainStep[] };
 
-export const get = (value: unknown, path: string): unknown =>
+const get = (value: unknown, path: string): unknown =>
   path.split(".").reduce<unknown>((at, key) => at !== null && typeof at === "object" ? (at as Record<string, unknown>)[key] : undefined, value) ?? null;
 /** The same value with one setting changed. */
 export function set<T>(value: T, path: string, to: unknown): T {
@@ -53,16 +53,16 @@ const visible = (step: ChainStep, field: ChainField) => !field.when || field.whe
 
 const LISTS = ["options", "routes", "sort.answers"];
 type Branch = { path: string; answer: string };
-export const branchesOf = (step: ChainStep): Branch[] => LISTS.flatMap(list => {
+const branchesOf = (step: ChainStep): Branch[] => LISTS.flatMap(list => {
   const rows = get(step, list);
   return Array.isArray(rows) ? rows.map((row, i) => ({ path: `${list}.${i}.to`, answer: text(row, "answer") || text(row, "label") })) : [];
 });
 /** The step a way on names, if it names one. A choice's "end" closes the request, whatever a step may be called. */
-export function targetOf(step: ChainStep, path: string): string | null {
+function targetOf(step: ChainStep, path: string): string | null {
   const id = text(step, path);
   return id && (id !== "end" || !path.startsWith("options.")) ? id : null;
 }
-export const linksOf = (step: ChainStep) => ["next", ...branchesOf(step).map(one => one.path), "onFail", "limit.to"];
+const linksOf = (step: ChainStep) => ["next", ...branchesOf(step).map(one => one.path), "onFail", "limit.to"];
 
 const kindOf = (words: ChainWords, step: ChainStep) => words.kinds.find(one => one.kind === step.kind);
 const goesOn = (kind: ChainKind | undefined, step: ChainStep) => kind ? kind.fields.some(one => one.path === "next") : branchesOf(step).length === 0;
@@ -90,8 +90,6 @@ function waysOn(words: ChainWords, step: ChainStep): { on: On[]; ends: boolean }
   }
   return { on, ends };
 }
-/** Whether a request goes on from both in just the same way. */
-export const leadsAlike = (words: ChainWords, a: ChainStep, b: ChainStep) => JSON.stringify(waysOn(words, a)) === JSON.stringify(waysOn(words, b));
 
 type Links = { to: number; way: On }[][];
 function reach(from: number[], on: Links, follow: (at: number, way: On) => boolean = () => true): Set<number> {
@@ -132,7 +130,7 @@ function pathsOf(words: ChainWords, { start, stages }: ChainDraft) {
   return { place, ways, on, starts, reached: reach(starts, on), after: (made: number) => reach(on[made]!.filter(one => one.way.made).map(one => one.to), on) };
 }
 
-export function problemsOf(words: ChainWords, draft: ChainDraft): Problem[] {
+function problemsOf(words: ChainWords, draft: ChainDraft): Problem[] {
   const { stages } = draft, { place, ways, on, starts, reached, after } = pathsOf(words, draft), found: Problem[] = [];
   // A way to a step that is gone leads nowhere.
   const ends = new Set(ways.flatMap((one, i) => one.ends || one.on.some(to => to.usual && !place.has(to.to)) ? [i] : []));
@@ -222,13 +220,13 @@ function problemWords(words: ChainWords, one: Problem, draft: ChainDraft): strin
 // ---- The chain --------------------------------------------------------------------------------------------------
 
 /** A place a block can go: after a step, on one of its ways. After nothing is the start. */
-export type Spot = { after: string | null; link: string; label: string };
-export const spotId = (spot: Spot) => (spot.after ?? "") + "/" + spot.link;
+type Spot = { after: string | null; link: string; label: string };
+const spotId = (spot: Spot) => (spot.after ?? "") + "/" + spot.link;
 /** `open`: something can still be added here. */
-export type End = { is: "open" | "finished" | "closed" } | { is: "joins" | "back"; to: string };
+type End = { is: "open" | "finished" | "closed" } | { is: "joins" | "back"; to: string };
 export type Chain = { id: string; label: string | null; starts: boolean; spot: Spot | null; links: Link[]; end: End };
 /** One block. `spot` is right after it: a block that parts into `ways` has none. `asides` are said in words on it. */
-export type Link = { id: string; begins: string[]; spot: Spot | null; asides: { path: string; label: string; to: string; back: boolean }[]; ways: Chain[] };
+type Link = { id: string; begins: string[]; spot: Spot | null; asides: { path: string; label: string; to: string; back: boolean }[]; ways: Chain[] };
 /** `main`, then where steps go when they fail or run late (`detours`), then what nothing leads to or another start does (`loose`). */
 export type Outline = { main: Chain; detours: Chain[]; loose: Chain[]; order: string[]; spots: Spot[]; places: Map<string, Spot>; problems: Problem[]; notes: Map<string, string[]>; warning: string };
 
@@ -314,7 +312,7 @@ export function outlineOf(words: ChainWords, draft: ChainDraft): Outline {
 // ---- What a block says ------------------------------------------------------------------------------------------
 
 const nameOf = (words: ChainWords, step: ChainStep) => { const kind = kindOf(words, step); return kind?.block?.name ?? kind?.label ?? step.title; };
-export const isNamed = (words: ChainWords, step: ChainStep) => { const kind = kindOf(words, step); return !["", kind?.label, kind?.block?.name].includes(step.title); };
+const isNamed = (words: ChainWords, step: ChainStep) => { const kind = kindOf(words, step); return !["", kind?.label, kind?.block?.name].includes(step.title); };
 const beginWords = (one: NonNullable<ChainWords["begins"]>[number]) => one.say + (one.paused ? " (paused)" : "");
 /** What starts it at the first step. Any other start is named where it comes in. */
 export function firstBegins(words: ChainWords, draft: ChainDraft): string[] {
@@ -350,7 +348,7 @@ function ownWords(words: ChainWords, own: string, path: string, draft: ChainDraf
   return opening ? [{ text: opening }, { text: said.slice(opening.length), path }] : [{ text: said, path }];
 }
 
-export function lengthWords(minutes: unknown): string {
+function lengthWords(minutes: unknown): string {
   if (typeof minutes !== "number" || minutes <= 0) return "";
   const [size, unit] = minutes % 1440 === 0 ? [1440, "day"] : minutes % 60 === 0 ? [60, "hour"] : [1, "minute"];
   return `${minutes / size} ${unit}${minutes === size ? "" : "s"}`;
@@ -372,18 +370,18 @@ function settingWords(words: ChainWords, path: string, step: ChainStep, draft: C
       const names = (Array.isArray(now) ? now : []).map(row => text(row, "label") || text(row, "answer")).filter(Boolean);
       return names.length > 4 ? listed([...names.slice(0, 3), `${names.length - 3} more`]) : listed(names, "or");
     }
-    default: return /^https?:\/\/([^/?#]*)/.exec(said)?.[1] ?? spoken(plainText(words, path === "instructions" ? said.split(/[\r\n]+/).find(Boolean) ?? "" : said, draft));
+    case "text": case "longText": case "percent": case "toggle": case "limit": case undefined: default: return /^https?:\/\/([^/?#]*)/.exec(said)?.[1] ?? spoken(plainText(words, path === "instructions" ? said.split(/[\r\n]+/).find(Boolean) ?? "" : said, draft));
   }
 }
-export const chosenIs = (option: { set: Record<string, unknown> }, step: ChainStep) => Object.entries(option.set).every(([path, value]) => (get(step, path) || null) === (value || null));
+const chosenIs = (option: { set: Record<string, unknown> }, step: ChainStep) => Object.entries(option.set).every(([path, value]) => (get(step, path) || null) === (value || null));
 
 // ---- Fill-ins ---------------------------------------------------------------------------------------------------
 
 const FILL_IN = /\{\{\s*(card\.(?:title|description|email|source)|note|stage\.[a-z0-9-]+(?:\.(?:items|report))?)\s*\}\}/g;
-export type Piece = { raw: string; words: string | null };
+type Piece = { raw: string; words: string | null };
 /** The text and its fill-ins, in order. Joined again they are the same. Anything else in braces stays text, a fill-in of a
  * step that is gone too, so it can be seen and put right. */
-export function piecesOf(words: ChainWords, said: string, draft: ChainDraft): Piece[] {
+function piecesOf(words: ChainWords, said: string, draft: ChainDraft): Piece[] {
   const pieces: Piece[] = [];
   let from = 0;
   for (const match of said.matchAll(FILL_IN)) {
@@ -446,7 +444,7 @@ function inOrder(draft: ChainDraft): ChainStep[] {
 }
 
 /** Text with each fill-in said as what it stands for, on one line, cut to what a block has room for. */
-export function plainText(words: ChainWords, raw: string, draft: ChainDraft, room = 80): string {
+function plainText(words: ChainWords, raw: string, draft: ChainDraft, room = 80): string {
   let said = "", afterFillIn = false, newLine = false;
   const add = (part: string, fillIn = false) => {
     const first = part.trimStart()[0];
@@ -464,7 +462,7 @@ export function plainText(words: ChainWords, raw: string, draft: ChainDraft, roo
     // What Toolroll doesn't fill in goes out as it is written, so it reads that way too.
     else piece.raw.replace(SOURCE, "what an earlier step made").replace(/\{\{\s*param\.[^}]*\}\}/g, "a detail").split(/\r\n|\r|\n/).forEach((line, i) => { if (i > 0) newLine = true; add(line); });
   }
-  const line = said.split(/\s+/).filter(Boolean).join(" "), letters = [...line];
+  const line = said.split(/\s+/).filter(Boolean).join(" "), letters = Array.from(new Intl.Segmenter("en").segment(line), one => one.segment);
   if (letters.length <= room) return line;
   const cut = letters.slice(0, room).join("");
   return cut.slice(0, cut.includes(" ") ? cut.lastIndexOf(" ") : undefined).replace(/^\p{P}+|\p{P}+$/gu, "") + "…";

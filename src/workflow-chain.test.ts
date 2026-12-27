@@ -1,7 +1,7 @@
 /** The chain rules the web and the engine read, held to the two tables the Mac and iPhone apps are held to. */
 import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
-import { consequenceOf, fillInsAt, outlineOf, sentenceOf, set, WAYS, type Chain, type ChainDraft, type ChainStep, type ChainWords } from "./workflow-chain.js";
+import { consequenceOf, fillInsAt, firstBegins, isFilled, outlineOf, sentenceOf, set, WAYS, type Chain, type ChainDraft, type ChainStep, type ChainWords } from "./workflow-chain.js";
 import type { WorkflowEdit } from "./workflow-edit.js";
 
 const read = <T>(name: string) => JSON.parse(readFileSync(new URL(`../test/fixtures/${name}.json`, import.meta.url), "utf8")) as T;
@@ -37,4 +37,13 @@ test.each(table.workflows)("$name", ({ start, stages, begins, outline, notes, wa
     expect(consequenceOf(said, draft, now), JSON.stringify(edit)).toBe(edit.said ?? "");
   }
   for (const [step, there] of Object.entries(fillIns)) expect(fillInsAt(said, step, draft).map(one => one.words), step).toEqual(there);
+});
+
+test("what begins it is said first, and a paused start says so", () => {
+  const draft = { start: words.start, stages: words.stages }, say = (begins: NonNullable<ChainWords["begins"]>, more: Partial<ChainWords> = {}) => firstBegins({ ...words, begins, ...more }, draft);
+  const one = { say: "Every day at 9:00", symbol: "", gives: "Request" };
+  expect(say([one, { ...one, say: "Every hour", step: "elsewhere" }])).toEqual(["Every day at 9:00"]);
+  expect(say([{ ...one, step: words.start, paused: true }])[0]).toMatch(/9:00.*paused|paused.*9:00/i);
+  expect(say([], { starts: "When you start it", startSteps: [] })).toEqual(["When you start it"]);
+  expect(["message", "email.body", "title", "next"].map(isFilled)).toEqual([true, true, false, false]);
 });
