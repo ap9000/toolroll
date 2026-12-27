@@ -500,16 +500,17 @@ struct WorkflowInsertMenu: View {
                 })
             }
         } label: {
-            Label("Insert", systemImage: "plus").labelStyle(.titleAndIcon).font(DesignTokens.typeFootnote)
+            Label("Insert", systemImage: "plus").labelStyle(.titleAndIcon).font(DesignTokens.typeFootnote).foregroundStyle(.tint)
                 #if os(iOS)
                 .frame(minWidth: DesignTokens.targetTouch, minHeight: DesignTokens.targetTouch, alignment: .trailing)
-                .contentShape(Rectangle())
                 #endif
+                .contentShape(Rectangle())
         }
         #if os(macOS)
-        .menuStyle(.button).menuIndicator(.hidden).tint(.accentColor)
-        #endif
+        .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain).tint(.accentColor)
+        #else
         .buttonStyle(.borderless)
+        #endif
         .fixedSize()
         .opacity(enabled ? 1 : 0)
         .accessibilityHidden(!enabled)

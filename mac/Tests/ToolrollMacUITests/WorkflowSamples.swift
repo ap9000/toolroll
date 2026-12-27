@@ -31,7 +31,7 @@ enum WorkflowSamples {
         {"id":"ask","kind":"choose","title":"Chase these customers?","next":null,"onFail":null,"options":[{"label":"Yes","to":"mail"},{"label":"No","to":"post"}]},
         {"id":"mail","kind":"email","title":"Send email","email":{"to":"{{card.email}}","subject":"Your order","body":"{{stage.sum}}"},"next":"wait","onFail":null},
         {"id":"wait","kind":"wait","title":"Wait","wait":{"for":"reply","minutes":2880},"next":null,"onFail":null},
-        {"id":"post","kind":"notify","title":"Send a message","message":"{{stage.sum}}","next":null,"onFail":null}]}
+        {"id":"post","kind":"notify","title":"Send a message","message":"{{card.title}}\n{{stage.sum}}\n\nWho can take these?","next":null,"onFail":null}]}
         """#,
         "answers": #"""
         {"name":"Shop inbox","start":"sort","starts":"Email arriving in the inbox","begins":[{"say":"When an email arrives","symbol":"envelope.fill","gives":"Email"}],"stages":[

@@ -14,7 +14,8 @@ import { workflowEdit, workflowProject } from "../workflow-edit.js";
 import { unreached } from "../flow-reach.js";
 import { STEP_GROUPS } from "../workflow-kinds.js";
 import { startBlock } from "../workflow-blocks.js";
-import type { TriggerConfig } from "../contracts/flow.js";
+import type { FlowStageKind, TriggerConfig } from "../contracts/flow.js";
+import { STAGE_HANDOFFS, stageFieldsOf } from "../contracts/stage-output.js";
 import { ZonePanel } from "./views/flow-view.js";
 import { matchingSteps } from "./views/workflow-step-library.js";
 import { addStep, copyStep, lastStep, moveStep, startSpots, withoutStep, type Draft } from "./views/workflow-steps.js";
@@ -281,6 +282,16 @@ test("each start is one plain sentence, and a paused one says so", () => {
   expect(said({ kind: "chat", app: "slack" })).toBe("When someone writes in Slack");
   expect(said({ kind: "github", watch: "issues", repo: "shop/app", label: "bug" })).toBe("When an issue labeled bug opens in shop/app");
   expect(said({ kind: "linear", label: null, team: "Shop", state: "Ready" })).toBe("When a Linear issue in Shop moves to Ready");
+});
+
+test("the apps are told what each block hands on, and no hint shows a fill-in as it is saved", () => {
+  const kinds = (JSON.parse(readFileSync("test/fixtures/workflow-edit.json", "utf8")) as { kinds: { kind: FlowStageKind; block: { hands?: string[] }; fields: { hint?: string; advanced?: boolean }[] }[] }).kinds;
+  expect(kinds.length).toBe(Object.keys(STAGE_HANDOFFS).length);
+  for (const { kind, block, fields } of kinds) {
+    expect(block.hands, kind).toEqual(STAGE_HANDOFFS[kind] === null ? undefined : stageFieldsOf(kind));
+    for (const { hint } of fields) expect(hint ?? "", kind).not.toMatch(/[{}]|[Ff]ill-in/);
+  }
+  expect(kinds.flatMap(kind => kind.fields).filter(field => field.hint?.includes("Insert adds")).every(field => field.advanced)).toBe(true);
 });
 
 test("a workflow that only fits the phone without the blocks' own words can still be edited there", () => {
