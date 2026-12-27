@@ -2075,9 +2075,9 @@ public final class WorkbenchStore {
         workRowsResponse.rows.filter { $0.isWaiting && matchesSearch($0) }
     }
 
-    private func rowsInOrder(_ client: ToolrollClient) async -> WorkRowsResponse? {
+    func rowsInOrder(_ client: ToolrollClient) async -> WorkRowsResponse? {
         let order = needsOrder
-        guard let rows = try? await client.fetchWorkRows(order: order), order == needsOrder else { return nil }
+        guard let rows = try? await client.fetchWorkRows(order: order), self.client === client, order == needsOrder else { return nil }
         return rows
     }
 

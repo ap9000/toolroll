@@ -87,7 +87,9 @@ private final class QueueConsole: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didLoad: Data(reply.utf8))
             client?.urlProtocolDidFinishLoading(self)
         }
-        guard url.query?.contains("view=queued") == true else { return send(404) }
+        guard url.query?.contains("view=queued") == true else {
+            return send(url.path == "/work/rows" && request.value(forHTTPHeaderField: "Cookie") == "session=late" ? 200 : 404)
+        }
         Self.lock.withLock { Self.held = { send(200) } }
         Self.asked.continuation.yield()
     }
@@ -129,6 +131,11 @@ func accountChangeForgetsWork() async throws {
     QueueConsole.answer()
     await loading.value
     #expect(queue.rows.isEmpty)
+
+    let earlier = ToolrollClient(localSession: .init(origin: "http://127.0.0.1:\(QueueConsole.port)", account: "late", cookieHeader: "session=late",
+        csrf: "csrf", key: "key", epoch: "epoch", databasePath: root.path))
+    #expect(try await earlier.fetchWorkRows().rows.map(\.id) == ["secret"])
+    #expect(await store.rowsInOrder(earlier) == nil)
 
     try fill()
     await join("two")

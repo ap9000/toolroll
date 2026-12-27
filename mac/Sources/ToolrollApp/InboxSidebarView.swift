@@ -891,6 +891,10 @@ private struct SidebarHoverPeekTaskRow: View {
     }
 }
 
+extension NeedRow {
+    var words: String { [title, line, ask, reason].compactMap { $0 }.first { !$0.isEmpty } ?? "Waiting on you" }
+}
+
 struct NeedAskRow: View {
     let need: NeedRow
     let open: () -> Void
@@ -898,7 +902,7 @@ struct NeedAskRow: View {
     var body: some View {
         Button(action: open) {
             VStack(alignment: .leading, spacing: 2.5) {
-                Text(verbatim: [need.title, need.line, need.ask, need.reason].compactMap { $0 }.first { !$0.isEmpty } ?? "Waiting on you")
+                Text(verbatim: need.words)
                     .font(.body).foregroundStyle(ToolrollPalette.ink).lineLimit(2)
                 WorkMetadata(nil, project: need.project, age: need.age, monochrome: true).foregroundStyle(ToolrollPalette.muted)
             }

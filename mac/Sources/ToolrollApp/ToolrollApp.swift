@@ -641,7 +641,15 @@ private struct ToolrollMenuBarContent: View {
                     Task { await store.selectTask(row.id) }
                 }
             }
-            if !store.waitingEverywhere.isEmpty || !store.turboNeeds.isEmpty {
+            if store.workRowsResponse.forYou != nil {
+                ForEach(store.otherAsks.prefix(5), id: \.id) { ask in
+                    Button(ask.words) {
+                        showMain()
+                        store.openWorkHome()
+                    }
+                }
+            }
+            if !store.waitingEverywhere.isEmpty || !store.turboNeeds.isEmpty || store.workRowsResponse.forYou != nil && !store.otherAsks.isEmpty {
                 Divider()
             }
             Button("Toggle Floating Overlay (\(CardOverlayController.shared.settings.shortcut.displayLabel))") {
