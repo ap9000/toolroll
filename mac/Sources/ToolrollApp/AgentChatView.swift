@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import ToolrollCore
 import ToolrollSharedUI
+import enum ToolrollShared.DirectSecretFailure
 
 private struct DirectChatGallerySelection: Identifiable, Equatable {
     let id = UUID()
@@ -279,7 +280,7 @@ public struct AgentChatView: View {
                                   namespace: pageTransition, composer: $replyFocused,
                                   minWidth: store.chatMode(for: thread.id) == .split ? 621 : 380))
         .onAppear {
-            if store.chatMode(for: thread.id) == .chat && paneFocused != false {
+            if store.chatMode(for: thread.id) == .chat && paneFocused != false && thread.messages.last?.secretCard == nil {
                 replyFocused = true
             }
             if !thread.id.hasPrefix("pending-") {
@@ -310,7 +311,7 @@ public struct AgentChatView: View {
                         if !thread.attachments.isEmpty {
                             threadAttachmentsStrip
                         }
-                        ForEach(thread.messages) { msg in
+                        ForEach(thread.messages.filter { $0.role != .user || !$0.text.isEmpty || $0.switchedFromProvider != nil }) { msg in
                             messageRow(msg)
                                 .id(msg.id)
                         }
@@ -341,6 +342,9 @@ public struct AgentChatView: View {
                 }
                 .onChange(of: thread.messages.last?.text.count) { _, _ in
                     proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+                }
+                .onChange(of: thread.messages.last?.secretCard?.id) { _, next in
+                    if next != nil && atEnd { proxy.scrollTo("chat-bottom-anchor", anchor: .bottom) }
                 }
             }
 
@@ -1281,7 +1285,7 @@ public struct AgentChatView: View {
                                     }
                                 }
                         }
-                    } else if !msg.isStreaming && !msg.isError {
+                    } else if msg.secretCard == nil && !msg.isStreaming && !msg.isError {
                         Text(msg.status == "stopped"
                              ? "Stopped."
                              : (msg.tools.isEmpty ? "Response was interrupted before finishing." : "Completed steps with no final text reply."))
@@ -1289,6 +1293,25 @@ public struct AgentChatView: View {
                             .foregroundStyle(ToolrollPalette.muted)
                     }
 
+                    if let card = msg.secretCard, let turn = msg.turnID {
+                        let client = store.client
+                        DirectSecretView(card: card, turn: turn, session: store.pageSessionID, read: store.settledReads[thread.id],
+                                         enabled: store.isLocalSession && client != nil &&
+                                         paneFocused != false && store.chatMode(for: thread.id) != .terminal,
+                                         refresh: { await store.reloadTurbo(threadId: thread.id) }) { take in
+                            guard let client, store.client === client, store.isLocalSession,
+                                  let last = store.chatThreads.first(where: { $0.id == thread.id })?.messages.last,
+                                  last.turnID == turn, last.secretCard == card
+                            else { throw DirectSecretFailure.changed }
+                            defer {
+                                if store.client === client {
+                                    Task { await store.reloadTurbo(threadId: thread.id) }
+                                }
+                            }
+                            try await client.answerDirectSecret(threadId: thread.id, fields: take())
+                        }
+                        .id(card.id)
+                    }
                     if let patch = msg.failedPatch {
                         DisclosureGroup("Changes before the error") {
                             ScrollView([.horizontal, .vertical]) {

@@ -11,7 +11,7 @@
 import { mkdirSync, realpathSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 
 function refuse(why: string): never {
@@ -37,7 +37,7 @@ syncBuiltinESMExports();
 
 const { execFileSync } = await import("node:child_process");
 const { randomBytes } = await import("node:crypto");
-const { writeFileSync, appendFileSync } = await import("node:fs");
+const { writeFileSync, appendFileSync, mkdtempSync } = await import("node:fs");
 const { acquire, finalize, release } = await import("../src/claim.js");
 const { prepareSharedAction } = await import("../src/chat-actions.js");
 type ChatAction = import("../src/chat-actions.js").ChatAction;
@@ -280,23 +280,30 @@ const { FakeCustody } = await import("../src/agent-thread/_test-kit.js");
 const { fakePid } = await import("../test/fake-pid.js");
 const custody = new FakeCustody();
 let directTurns = 0;
+const directChats = new Set<string>();
 let finishExport: (() => void) | undefined;
 const directPrompt = "Check the export totals.\nCompare the footer with the rows above it.\nKeep the currency format.\nCheck refunds too.\nExplain any rounding differences.";
 const server = createDecisionServer({
   directChatSeams: {
     stateRoot: join(dir, "direct-state"), custody, bootId: () => custody.bootId(),
-    locateBinary: () => join(dir, "scripted-codex"), cliFence: async () => ({ unfenced: true }),
+    locateBinary: () => join(dir, "scripted-codex"),
+    // The stand-in runs nothing. A plan is what lets a turn be given an answered secret, as a real agent's sandbox does.
+    cliFence: async () => ({ plan: { launch: { kind: "build", fence: [], fenceGrants: { readable: [], readOnly: [], lookup: [] }, confinement: "required" },
+      temp: mkdtempSync(join(dir, "turn-")), policy: { version: 1, mode: "allowlist", hosts: [], loopback: "proxy-only" }, socketRoots: [] } }),
     chatTurnCommand: () => ({ file: join(dir, "scripted-turn"), args: [] }),
     spawnTurn: ({ logPath }) => {
       const pid = fakePid(++directTurns);
+      // Each chat's turns share a folder. A chat's first turn plays the export check.
+      const chat = dirname(logPath), first = !directChats.has(chat);
+      directChats.add(chat);
       custody.add(pid);
       const line = (text: string) => JSON.stringify({ type: "item.completed", item: { type: "agent_message", id: "answer", text } }) + "\n";
       const plan = JSON.stringify({ type: "item.updated", item: { type: "todo_list", items: [
         { text: "Check rows", completed: true }, { text: "Compare totals", completed: false },
       ] } }) + "\n";
-      writeFileSync(logPath, directTurns === 1 ? plan + line("I checked the rows.") : line("Checking refunds now."), { mode: 0o600 });
+      writeFileSync(logPath, first ? plan + line("I checked the rows.") : line("Checking refunds now."), { mode: 0o600 });
       // Advance the synthetic agent only after the journey is back in Lead, independent of simulator speed.
-      if (directTurns === 1) {
+      if (first) {
         finishExport = () => {
           if (!custody.rows.has(pid)) return;
           appendFileSync(logPath, line("I checked the rows. The footer matches to the cent.") + '{"type":"turn.completed"}\n');
@@ -314,6 +321,7 @@ const server = createDecisionServer({
     const last = request.history[request.history.length - 1];
     const operator = request.history.filter(one => one.role === "operator").at(-1)?.text;
     if (operator?.includes("How is the export check going?")) {
+      if (operator.includes("Check payments too.")) (await import("../ios/scripts/direct-secret-journey.js")).requestPaymentsKey(store, name, repo);
       finishExport?.();
       finishExport = undefined;
       return { ok: true, answer: { text: "Here’s the latest.", calls: [], tokensIn: 10, tokensOut: 10, reportedCostMicrousd: null } };

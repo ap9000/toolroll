@@ -1,4 +1,4 @@
-import { secretFallback } from "../agent-thread/secret-answer.js";
+import { answerSecret, localItemFor, secretFallback, secretView } from "../agent-thread/secret-answer.js";
 import { changeTurbo, decideStep, guardrails, stepHistory } from "../turbo.js";
 import { randomBytes } from "node:crypto";
 import { currentActor, withActor } from "../actor.js";
@@ -25,12 +25,14 @@ import { digest, TerminalRefusal, type TerminalAccess } from "./terminal-access.
 import { buildActionChallenge, PASSKEY_RP_ID, type WebAuthnAssertionPayload } from "./webauthn.js";
 import { noSecrets, WORK_LIMITS } from "./work.js";
 
+export const SECRET_FEATURE = "chat.direct.secret.v1";
 export const DIRECT_ROUTES = new Set([
   "chat.direct.list",
   "chat.direct.read",
   "chat.direct.diff",
   "chat.direct.start",
   "chat.direct.send",
+  "chat.direct.secret",
   "chat.direct.steps", "chat.direct.step", "chat.direct.turbo",
   "chat.direct.stop",
   "chat.direct.terminal.challenge",
@@ -169,6 +171,8 @@ export function directThreadRoom(runtime: Runtime, p: Phone, sessionViewOf?: (ow
         (SELECT MAX(id) FROM turbo_step WHERE thread_id=th.id) AS last_step,
         (SELECT COUNT(*) FROM turbo_step WHERE thread_id=th.id AND state='pending') AS pending_steps,
         t.status, t.byte_offset, t.stop_requested_at,
+        (SELECT json_array(json_extract(tools_json,'$.secret.outcome'), json_type(tools_json,'$.secret.held'))
+          FROM direct_chat_tool_delivery WHERE turn_id=t.id) AS secret_state,
         c.settled_at FROM direct_chat_thread th LEFT JOIN direct_chat_turn t ON t.id =
         (SELECT id FROM direct_chat_turn WHERE thread_id=th.id ORDER BY seq DESC LIMIT 1)
         LEFT JOIN direct_chat_custody c ON c.turn_id=t.id WHERE th.owner=? AND th.archived_at IS NULL ORDER BY th.id`).all(p.accountName);
@@ -399,9 +403,24 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
   // A proposal can settle after its turn is saved. Reuse only the last version, and only
   // when both the in-memory inputs and the database are unchanged. Never cache chat text.
   let previous: { key: string; tag: string } | undefined;
-  function read(p: Phone, route: string | null, t: DirectChatThreadRow, version: string | null) {
-    const last = store.handle.prepare(`SELECT id, status, byte_offset, created_at, stop_requested_at, finished_at,
+  async function read(p: Phone, route: string | null, t: DirectChatThreadRow, version: string | null, connected?: () => boolean) {
+    const latest = () => store.handle.prepare(`SELECT id, status, byte_offset, created_at, stop_requested_at, finished_at,
       substr(error_text,1,500) AS error FROM direct_chat_turn WHERE thread_id = ? ORDER BY seq DESC LIMIT 1`).get(t.id);
+    let last = latest();
+    const inline = connected !== undefined && !t.isLegacy;
+    const finished = () => inline && last?.["status"] === "completed" ? String(last["id"]) : undefined;
+    let turnId = finished();
+    let item: Awaited<ReturnType<typeof localItemFor>> | undefined;
+    // A turn can finish during the check. Its card needs its own answer, never the earlier turn's.
+    for (let checked: string | undefined; turnId && turnId !== checked && connected; turnId = finished()) {
+      checked = turnId;
+      item = await localItemFor(store, t, turnId, clock(), host.stateRoot);
+      admit(p);
+      const current = thread(p, t.id);
+      if (!connected() || current.repo !== t.repo) return unavailable();
+      t = current;
+      last = latest();
+    }
     const sv = phoneSessionView(p, route, t);
     const queued = host.queuedFollowUpShown(t.id) ?? pendingTerminalQueueFor(t.id, sv);
     const now = live(t, last, queued?.held, sv);
@@ -417,7 +436,12 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
     }
     const running = host.isTurnRunning(t.id) || (queued !== null && !queued.held);
     const rails = guardrails(store, t, directChatProviderLabel(t.provider));
-    const inputs = [rails, head, t.updatedAt, last, running, queued, [...carried], host.switchedFrom(t.id), sv ?? null];
+    const cardFor = (id: string) => {
+      const card = secretView(store, t, id, clock(), id === turnId ? item : undefined).secretCard;
+      return card && { ...card, chat: head.title };
+    };
+    const latestCard = turnId ? cardFor(turnId) : undefined;
+    const inputs = [inline, latestCard, rails, head, t.updatedAt, last, running, queued, [...carried], host.switchedFrom(t.id), sv ?? null];
     const db = store.handle;
     const revision = countsWritesOf(db) ? dataVersionThisTurn(db, true) : null;
     const key = revision === null ? null : sha256(JSON.stringify([t.owner, inputs, revision, writesSoFar()]));
@@ -453,7 +477,10 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
     let size = bytes(result);
     let provider = host.switchedFrom(t.id) ?? t.provider;
     for (const r of rows) {
-      const prompt = String(r["prompt"]), reply = [String(r["reply"]), secretFallback(store, t, String(r["id"]), clock())].filter(Boolean).join("\n\n");
+      const id = String(r["id"]);
+      const secretCard = inline ? (id === turnId ? latestCard : cardFor(id)) : undefined;
+      const prompt = String(r["prompt"]), reply = inline ? String(r["reply"])
+        : [String(r["reply"]), secretFallback(store, t, id, clock())].filter(Boolean).join("\n\n");
       const error = String(r["error"] ?? "");
       const agent = replyAgent(r, provider);
       const problem = failure(r["status"], error, agent);
@@ -469,8 +496,9 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       const patch = patches.get(String(r["id"]));
       const shown = patch ? phonePatch(patch) : null;
       const turn = { id: Number(r["seq"]), agent, origin, receipt: t.isLegacy ? undefined : receipt({ ...r, has_reply: !!reply }), prompt: shownPrompt, reply: phoneChatText(reply, 40000), problem,
+        ...(secretCard ? { turnId: id, secretCard } : {}),
         ...(shown ? { failedPatch: shown.failedPatch } : {}),
-        retryable: !!problem && !interruptedClaude && r["status"] !== "stopped" && shownPrompt === prompt,
+        retryable: !!problem && !interruptedClaude && r["status"] !== "stopped" && prompt !== "" && shownPrompt === prompt,
         status: String(r["status"]).slice(0, 16), truncated: prompt.length > 16000 || reply.length > 40000 || shown?.truncated === true };
       size += bytes(turn) + 1;
       if (size > budget || turns.length === 40) { result.earlier = true; break; }
@@ -657,7 +685,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
     return { ok: true, closed: closed.closed, ...(sv ? { sessionView: sv } : {}) };
   }
 
-  async function call(p: Phone, method: string, params: Record<string, unknown>, route: string | null = null): Promise<Record<string, unknown>> {
+  async function call(p: Phone, method: string, params: Record<string, unknown>, route: string | null = null, connected?: () => boolean): Promise<Record<string, unknown>> {
     const who = admit(p);
     if (!DIRECT_ROUTES.has(method)) return unavailable();
     if (method === "chat.direct.list") {
@@ -699,9 +727,32 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       onMutated();
       return result;
     }
+    if (target && method === "chat.direct.secret") {
+      const reachable = () => {
+        admit(p);
+        if (!connected?.() || target.isLegacy || thread(p, id).repo !== target.repo) unavailable();
+      };
+      const check = () => {
+        reachable();
+        unlocked(p, target.repo);
+      };
+      check();
+      take(p);
+      const fields = ["turn", "secretCard", "destination", "secretValue", "replace", "githubRepo"];
+      if (Object.keys(params).some(k => k !== "threadId" && !fields.includes(k))) refuse("invalid_params", "Use the card in this chat.");
+      const form = new URLSearchParams();
+      for (const field of fields) if (field in params) form.set(field, stringOf(params, field, true)!);
+      const result = await answerSecret({ store, host, thread: target, turn: stringOf(params, "turn", true)!, clock,
+        allowed: () => { try { check(); return true; } catch { return false; } } }, form);
+      onMutated();
+      // The answer is already decided. A window that ended while it was saved must not report it as refused.
+      reachable();
+      if (result.ok) renewPasskeyLease(store, { deviceId: p.deviceId, accountName: who.name, now: clock() });
+      return result;
+    }
     if (target && !send) {
       onlyKeys(params, method === "chat.direct.read" ? ["threadId", "version"] : ["threadId"]);
-      if (method === "chat.direct.read") return read(p, route, target, stringOf(params, "version", false));
+      if (method === "chat.direct.read") return read(p, route, target, stringOf(params, "version", false), connected);
       if (method === "chat.direct.diff") return diff(target);
       const stopped = host.stopThread(who.name, id);
       if (!stopped.ok) refuse("refused", "Couldn't stop this reply. Try again.");
