@@ -275,8 +275,8 @@ describe("a build without a result doesn't hold its card", () => {
     expect(say(card, minutes(3))).toMatchObject({ ok: true });
   });
 
-  test("a failed build's script runs, as drawn", async () => {
-    failed(T0);
+  test.each(["cancelled", "failed"] as const)("%s: the script on its failure path runs, as drawn", async state => {
+    store.setTaskState(TASK, state, T0);
     await carded({ ...BUILD, ifFails: "Ship it" }, SHIP);
     await pass(minutes(3));
     expect(runs).toEqual([{ commit: "", total: "100" }]);

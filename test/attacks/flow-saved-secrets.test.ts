@@ -1,7 +1,7 @@
 /**
  * Attack: with a token, change a workflow that uses a saved secret, make one, or go past the steps before the secret is
  * used. Guard: such a workflow is only a person's to change (usesSecret in src/flows.ts, held at each write in
- * src/flows-cli.ts), and so is a script that is given a secret, and letting one run that waits for approval.
+ * src/flows-cli.ts), and so is a script one runs, and letting one run that waits for approval.
  */
 import { beforeEach, describe, expect, test } from "vitest";
 import { mintApiToken } from "../../src/api-tokens.js";
@@ -129,7 +129,7 @@ describe("attack: a token changes a workflow that uses a saved secret", () => {
 });
 
 describe("attack: a token changes what a script does, or lets one run", () => {
-  const GIVEN = { ok: false, reason: "person-required", message: expect.stringContaining("This script is given a saved secret, so a person changes it") };
+  const GIVEN = { ok: false, reason: "person-required", message: expect.stringContaining("This script runs in a workflow that uses a saved secret, so a person changes it") };
   const save = (person: boolean, name: string, body: string, about = name) => { files.set("body", body); return command(person, ["script", "save"], { repo, name, about, body: "body", "timeout-minutes": "2" }); };
 
   test("new words for a script that is given something are a person's, for any other not", async () => {
@@ -138,6 +138,13 @@ describe("attack: a token changes what a script does, or lets one run", () => {
     expect(await save(false, "report", "echo other")).toMatchObject({ ok: true });
     expect(await command(true, ["trigger", "add", String(flow()!.id), JSON.stringify({ kind: "schedule", schedule: "daily 09:00", script: "report", secrets: ["CRM_KEY"] })], {})).toMatchObject({ ok: true });
     expect(await save(false, "report", "echo more")).toMatchObject(GIVEN);
+  });
+
+  test("nor for one that gets nothing itself and runs before the step that does", async () => {
+    expect(await command(true, ["edit", String(flow()!.id)], steps({ title: "Prepare", kind: "check", script: "report" }, { id: "call" }))).toMatchObject({ ok: true });
+    expect(await save(false, "report", "echo other")).toMatchObject(GIVEN);
+    expect(store.flowScript(repo, "report")!.body).toBe("echo report");
+    expect(await save(false, "restock", "echo other")).toMatchObject({ ok: true });
   });
 
   test("a script that waits for approval keeps waiting until a person approves it", async () => {
