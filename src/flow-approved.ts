@@ -70,32 +70,32 @@ export function askedAgain(store: Store, card: FlowCardRow, person: string | nul
 export const toPerson = (said: string, person: string): string => said.replace(`${CHANGED} after ${person} approved`, `${CHANGED} after you approved`);
 
 type Yes = { stage: string; by: string; person: boolean; entry: number };
-/** The yes the card stands behind: its newest answer, unless it was sent back or built again since. */
-function yesOf(store: Store, definition: FlowDefinition, card: FlowCardRow): Yes | null {
+/** The yeses the card stands behind, newest first: every one since it was last built or sent back. */
+function yesesOf(store: Store, definition: FlowDefinition, card: FlowCardRow): Yes[] {
   const kindOf = (id: string | null) => definition.stages.find(one => one.id === id)?.kind ?? null;
-  const events = store.flowEvents(card.id);
+  const events = store.flowEvents(card.id), found: Yes[] = [];
   // Every move is one event and one visit: the event at `entry` is the one that left visit `entry`.
   for (let entry = events.length - 1; entry > 0; entry--) {
     const event = events[entry]!;
-    if (kindOf(event.fromStage) === "task" || event.outcome === "sent-back") return null;
+    if (kindOf(event.fromStage) === "task" || event.outcome === "sent-back") break;
     if (event.outcome === "approved" || (event.outcome === "moved" && event.actor !== "flow" && kindOf(event.fromStage) === "choose")) {
-      return { stage: event.fromStage!, by: event.actor, person: event.authority === "person", entry };
+      found.push({ stage: event.fromStage!, by: event.actor, person: event.authority === "person", entry });
     }
   }
-  return null;
+  return found;
 }
 
 /** What a step may use: the card's result, and whether a person said yes to exactly it. `back` when the yes was about another one. */
 export type StepResult = { ok: true; result: AskedResult | null | undefined; person: boolean } | { ok: false; back: Yes };
 export function resultForStep(store: Store, definition: FlowDefinition, card: FlowCardRow, now: Date): StepResult {
-  const yes = yesOf(store, definition, card), result = cardResult(store, card, now);
+  const yeses = yesesOf(store, definition, card), yes = yeses[0], result = cardResult(store, card, now);
   // A build that is under way was filed on that yes already; what it makes is the next result.
   const building = card.task !== null && definition.stages.find(one => one.id === card.stage)?.kind === "task";
-  if (yes === null || yes.stage === card.stage || building) return { ok: true, result, person: false };
-  const asked = askedOf(store, card.id, yes.entry, yes.stage);
+  if (yes === undefined || yes.stage === card.stage || building) return { ok: true, result, person: false };
+  const askedAt = (one: Yes) => askedOf(store, card.id, one.entry, one.stage), asked = askedAt(yes);
   // A yes from before results were kept is asked for again, when there is a result to look at.
   if (asked === undefined ? result !== undefined : result === null || !same(asked, result)) return { ok: false, back: yes };
-  return { ok: true, result, person: yes.person };
+  return { ok: true, result, person: yeses.some(one => one.person && same(askedAt(one), result)) };
 }
 
 /** Send a card whose result changed back to where it was approved. Without that step in the drawing it waits, saying so. */
