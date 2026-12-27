@@ -40,7 +40,7 @@ describe("parseDirectChatSlashCommand", () => {
 });
 
 describe("buildDirectChatSlashCatalog", () => {
-  test("includes built-ins, skills, provider commands, and opensInTerminal entries identically across providers", () => {
+  test("includes built-ins, skills, provider commands, and opensInTerminal entries identically across providers, with /secret only where a card can open", () => {
     for (const provider of ["claude", "codex", "gemini"] as const) {
       const catalog = buildDirectChatSlashCatalog({
         provider,
@@ -56,6 +56,7 @@ describe("buildDirectChatSlashCatalog", () => {
         "compact",
         "model",
         "effort",
+        ...(provider === "gemini" ? [] : ["secret"]),
         "swarm",
         "goal",
         "loop",

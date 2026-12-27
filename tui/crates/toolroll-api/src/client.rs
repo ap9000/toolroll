@@ -1306,6 +1306,7 @@ impl Client {
                     ok: FalseOnly,
                     error: words,
                     code: None,
+                    pasted_secret: None,
                 })
             }
             Err(e) => return Err(e),

@@ -286,6 +286,9 @@ describe("wait on parent to land", () => {
       label: "Waiting",
       detail: "parent-task must land on main before this task can start.",
     });
+    // The page says it once, by title and with a link; Details keeps the whole list.
+    expect(view.waitsFor).toEqual([{ text: "Waits for ", href: null }, { text: "Task parent-task", href: "/t/parent-task" }, { text: " to land", href: null }]);
+    expect(view.details!.flatMap(group => group.facts).filter(fact => fact.label === "Blocked by")).toEqual([{ label: "Blocked by", parts: [{ label: "Task parent-task", href: "/t/parent-task" }] }]);
     expect(taskReadinessBlocker(store, childRef, at(1_000))).toMatchObject({
       code: "dependency",
       blockerId: "parent-task",

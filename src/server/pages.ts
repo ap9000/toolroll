@@ -1697,7 +1697,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
       ...(row.agentQuote == null ? {} : { agentQuote: row.agentQuote }) });
     const rawById = new Map(metadata.map(one => [one.rootId, one]));
     const body: WorkRows = {
-      version: ENGINE_API_VERSION, project: view.project, projectName: view.projectName, needsCount: view.needsCount, groups: list.groups,
+      version: ENGINE_API_VERSION, project: view.project, projectName: view.projectName, needsCount: view.needsCount, ...(view.forYou === undefined ? {} : { forYou: view.forYou }), groups: list.groups,
       rows: list.rows.map(row => {
         const raw = rawById.get(row.id);
         return { id: row.id, title: row.title, href: row.href, project: row.project, age: row.age, status: row.status,
@@ -1706,7 +1706,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
           ...(row.fileOverlap ? { fileOverlap: row.fileOverlap } : {}),
           chip: row.chip, group: row.group, rank: row.rank, ...(row.check === undefined ? {} : { check: row.check }),
           ...(landed.has(row.id) ? { landed: landed.get(row.id)! } : {}), detail: row.detail, problem: row.problem, need: row.need === undefined ? null : needOf(row.need),
-          waiting: waiting.get(row.id) ?? null,
+          waiting: waiting.get(row.id) ?? null, ...(row.waitsFor === undefined ? {} : { waitsFor: row.waitsFor }),
           ...(raw?.archived === undefined ? {} : { archived: { by: raw.archived.by, byKind: raw.archived.byKind, reason: raw.archived.reason, at: raw.archived.at } }),
           ...(raw?.movedToRoadmap === undefined ? {} : { movedToRoadmap: { itemId: raw.movedToRoadmap.itemId, by: raw.movedToRoadmap.by, reason: raw.movedToRoadmap.reason, at: raw.movedToRoadmap.at } }) };
       }),

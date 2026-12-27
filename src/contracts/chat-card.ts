@@ -34,10 +34,13 @@ const chartBlock = z.strictObject({
 });
 
 const count = z.int().nonnegative();
-const counts = { running: count, failed: count, queued: count };
+/** `ready`: how many of the queued can start now; the rest wait for something. Absent on older cards. */
+const counts = { running: count, failed: count, queued: count, ready: count.optional() };
 /** The combined builders and projects answer. Older readers still have the two tables. */
 const activity = z.strictObject({
   ...counts,
+  /** Why queued work isn't running, and the thing to open (for-you.ts unblockLine). */
+  unblock: z.strictObject({ line: cell, title: cell, project: cell, label, path: z.string().max(400).regex(/^\/(?![/\\])/) }).optional(),
   computers: z.array(z.strictObject({ name: cell, online: z.boolean(), running: count, capacity: count })).max(CARD_LIMITS.rows),
   projects: z.array(z.strictObject({ name: cell, ...counts })).max(200),
   idle: z.array(cell).max(200),
@@ -76,6 +79,7 @@ export function readChatCard(value: unknown): ChatCard | null {
     for (const key of ["running", "failed", "queued"] as const) {
       if (projects.reduce((sum, one) => sum + one[key], 0) !== card.activity[key]) return null;
     }
+    if ([card.activity, ...projects].some(one => (one.ready ?? 0) > one.queued)) return null;
     if (computers.reduce((sum, one) => sum + one.running, 0) > running) return null;
   }
   return card;

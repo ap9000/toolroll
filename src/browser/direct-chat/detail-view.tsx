@@ -1,4 +1,7 @@
+import { NAME_WORDS, plainLines, secretCommand } from "../../secret-shapes.js";
+import { keepText, keptText, mayHoldSecret } from "../kept-text.js";
 import { SecretCard, type Card } from "./secret-card.js";
+import { CARD_LATE, cutSecret, inDraft, PastedSecret, postChat, SecretName, type Pasted } from "./secret-entry.js";
 /**
  * Direct Chat detail view (/direct-chats/<id>), built on the Lead chat's visual language and shared components:
  * - Message / MessageContent (ui/conversation.tsx), ReplyBlocks (via markdown.tsx), WorkFold / LiveRow (lead-work.tsx)
@@ -478,6 +481,11 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
   const [slashDismissed, setSlashDismissed] = useState(false);
   const [slashIndex, setSlashIndex] = useState(0);
   const [terminalHint, setTerminalHint] = useState<DirectChatSlashCommand | null>(null);
+  const placed = useRef<string[]>([]);
+  const [pasted, setPasted] = useState<{ found: Pasted; sent: string; request: string } | null>(null);
+  const [opened, setOpened] = useState<{ turn: string; value: string; leaves?: { from: string; rest: string; name: string | null } } | null>(null);
+  const cardLate = useRef(false);
+  const commentYes = useRef<{ request: string; sendAnyway: string }>(null);
   const slashMenuRef = useRef<HTMLDivElement>(null);
   const sizedRef = useRef(false);
 
@@ -510,6 +518,9 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
     if (prevThreadIdRef.current !== view.id) {
       prevThreadIdRef.current = view.id;
       setActiveView("chat");
+      setPasted(null);
+      setOpened(null);
+      cardLate.current = false;
       setWaitingToOpenTerminal(false);
       setPasswordDialog(null);
       setMountedTerminalId(view.sessionView?.open && view.sessionView.terminalId ? view.sessionView.terminalId : null);
@@ -526,13 +537,13 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
   // Restore draft from sessionStorage and clear once the submitted request appears in turns.
   useEffect(() => {
     try {
-      const row = JSON.parse(sessionStorage.getItem(draftKey) ?? "null");
+      const row = keptText(draftKey) as (TextDraft & { submitted?: string; submittedPrompt?: string }) | null;
       if (typeof row?.text !== "string" || row.text.length > 20000) return;
       if (row.submitted && state.turns.some(t => t.requestId === row.submitted && (
         directPrompt(t.userPrompt) === directPrompt(row.text)
         || (typeof row.submittedPrompt === "string" && directPrompt(t.userPrompt) === directPrompt(row.submittedPrompt))
       ))) {
-        sessionStorage.removeItem(draftKey);
+        keepText(draftKey, null);
         setDraft({ text: "" });
       } else {
         setDraft({ text: row.text, ...restoreHistory(row, 20000) });
@@ -542,7 +553,9 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
 
   const saveDraft = useCallback((next: TextDraft) => {
     setDraft(next);
-    try { sessionStorage.setItem(draftKey, JSON.stringify(next)); } catch { /* Keep the in-memory draft. */ }
+    setPasted(null);
+    if (next.text === "") placed.current = [];
+    try { keepText(draftKey, next); } catch { /* Keep the in-memory draft. */ }
   }, [draftKey]);
 
   // Slash-command menu: opens while the draft is just "/" plus a command name being typed.
@@ -608,7 +621,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
         headers: { accept: "application/json" },
         signal: controller.signal,
       });
-      if (!res.ok) return;
+      if (!res.ok) throw Error();
       const payload = await res.json() as EngineDetailPayload;
       if (controller.signal.aborted || seq !== refreshSeqRef.current) return;
       setConnectionNotice(null);
@@ -633,6 +646,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
       });
     } catch {
       // Keep current view; the next live event or fallback poll retries.
+      if (cardLate.current) setSendError(CARD_LATE);
     } finally {
       inFlightRef.current = false;
       if (pendingRefreshRef.current) {
@@ -1094,7 +1108,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
   // Comments use the same message endpoint, keeping any independent composer draft and uploads intact.
   const commentTarget = useRef<string | null>(null);
   commentTarget.current = sendBlocked || state.isLegacy || state.id !== view.id ? null : state.id;
-  async function queueFollowUp(promptToSend: string, commentRequest?: string): Promise<string | null> {
+  async function queueFollowUp(promptToSend: string, commentRequest?: string, yes?: { request: string; sendAnyway: string }): Promise<string | null> {
     if (commentRequest) {
       try {
         const res = await fetch(`/engine/direct-chats/${encodeURIComponent(state.id)}?inline=1`, { cache: "no-store", credentials: "same-origin" });
@@ -1114,11 +1128,15 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
     setQueuing(true);
     if (!commentRequest) setSendError(null);
     try {
+      const request = commentRequest ?? yes?.request ?? makeHex32RequestId();
+      const anyway = yes ?? (commentYes.current?.request === request ? commentYes.current : null);
       const body = new URLSearchParams({
         csrf,
-        request: commentRequest ?? makeHex32RequestId(),
+        request,
         prompt: promptToSend,
         queueIfRunning: "1",
+        askSecrets: "1",
+        ...(anyway ? { sendAnyway: anyway.sendAnyway } : {}),
       });
       const res = await fetch(`/engine/direct-chats/${encodeURIComponent(state.id)}/messages`, {
         method: "POST",
@@ -1131,14 +1149,22 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
         error?: string;
         queued?: boolean;
         queuedFollowUp?: { requestId?: string; prompt: string; queuedAt: string; held?: string | null; removeAction?: string | null };
+        pastedSecret?: Omit<Pasted, "words">;
       } | null;
+      if (data?.pastedSecret && commentRequest) {
+        commentYes.current = { request, sendAnyway: data.pastedSecret.sendAnyway };
+        return "A comment looks like it holds a key. Take it out, or send again to send it anyway.";
+      }
+      if (data?.pastedSecret) {
+        setPasted({ found: { ...data.pastedSecret, words: data.error ?? "" }, sent: promptToSend, request });
+        return null;
+      }
       if (!res.ok || !data?.ok) {
         return data?.error ?? "Couldn’t send that follow-up. Try again.";
       }
       if (commentRequest && prevThreadIdRef.current !== state.id) return null;
       if (!commentRequest) {
-        setDraft({ text: "" });
-        try { sessionStorage.removeItem(draftKey); } catch { /* ignore */ }
+        saveDraft({ text: "" });
         setUploadedFiles([]);
       }
       if (data.queued && data.queuedFollowUp) {
@@ -1153,6 +1179,42 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
     }
   }
 
+  /** Opens the person's own card. `value` goes nowhere but its field. The composer keeps all of `from` until the card is
+   * on screen, and then only `rest`. Asked again before that, it looks for the same card. */
+  async function openSecret(name: string | null, value: string, from: string, rest: string) {
+    setSendError(null);
+    if (opened?.leaves?.from === from) { await refreshDetail(); return; }
+    setQueuing(true);
+    const sent = await postChat("/" + state.id + "/messages", { csrf, request: makeHex32RequestId(), prompt: name ? "/secret " + name : "/secret" });
+    setQueuing(false);
+    if (!sent.ok) return setSendError(sent.error);
+    if (!sent.turnId) return;
+    cardLate.current = true;
+    setOpened({ turn: sent.turnId, value, leaves: { from, rest, name } });
+    await refreshDetail();
+  }
+  useEffect(() => {
+    const leaves = opened?.leaves;
+    if (!leaves || !state.turns.some(turn => turn.id === opened.turn && turn.secretCard)) return;
+    cardLate.current = false;
+    setOpened({ turn: opened.turn, value: opened.value });
+    // Words changed meanwhile are the person's own.
+    if (draft.text !== leaves.from) return;
+    if (leaves.rest && leaves.name) placed.current.push(leaves.name);
+    setSendError(null);
+    saveDraft({ text: leaves.rest });
+  }, [opened, state.turns, draft.text, saveDraft]);
+
+  // "Use last message" can bring back one saved with CR LF.
+  const written = plainLines(draft.text), place = pasted && inDraft(written, pasted.sent, pasted.found);
+  function savePasted() {
+    if (!place) return;
+    const { name, value, rest } = cutSecret(written, place, placed.current);
+    if (name) return void openSecret(name, value, draft.text, rest);
+    saveDraft({ text: rest });
+    textareaRef.current?.focus();
+  }
+
   function onComposerSubmit(event: FormEvent<HTMLFormElement>) {
     setSendError(null);
     const formPrompt = new FormData(event.currentTarget).get("prompt");
@@ -1164,19 +1226,26 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
       event.preventDefault();
       return;
     }
-    if (state.running || terminalOpen) {
+    const secret = secretCommand(hasReadyAttachments ? draft.text : livePrompt);
+    if (secret) {
+      event.preventDefault();
+      // Whatever followed the name may be the value. It goes before anything is sent.
+      const asked = secret.name ? "/secret " + secret.name : "/secret";
+      saveDraft({ text: asked });
+      if (secret.long) setSendError(NAME_WORDS);
+      else void openSecret(secret.name, "", asked, "");
+      return;
+    }
+    if (state.running || terminalOpen || mayHoldSecret(livePrompt)) {
       event.preventDefault();
       void queueFollowUp(livePrompt).then(setSendError);
       return;
     }
     try {
-      const saved = JSON.parse(sessionStorage.getItem(draftKey) ?? "null");
+      const saved = keptText(draftKey) as TextDraft | null;
       if (saved && typeof saved.text === "string" && (saved.text === formPrompt || saved.text === draft.text)) {
-        sessionStorage.setItem(draftKey, JSON.stringify({
-          ...saved,
-          submitted: state.requestId,
-          ...(typeof formPrompt === "string" && formPrompt !== saved.text ? { submittedPrompt: formPrompt } : {}),
-        }));
+        const submitted = { ...saved, submitted: state.requestId, ...(typeof formPrompt === "string" && formPrompt !== saved.text ? { submittedPrompt: formPrompt } : {}) };
+        keepText(draftKey, submitted);
       }
     } catch { /* A failed submission still leaves the original draft. */ }
   }
@@ -1456,7 +1525,14 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
                         )}
                       </Message>
                     )}
-                    {turn.secretCard && <SecretCard inline key={turn.secretCard.id} card={turn.secretCard} thread={state.id} turn={turn.id} refresh={() => void refreshDetail()} />}
+                    {turn.secretCard && (() => {
+                      // A live update can bring the card before the reply that says it is ours. The key starts it again then.
+                      const mine = opened?.turn === turn.id ? opened : null, key = turn.secretCard.id + (mine ? "-mine" : "");
+                      return turn.secretCard.askName && !turn.secretCard.result
+                        ? <SecretName key={key} card={turn.secretCard} thread={state.id} turn={turn.id} csrf={csrf} focus={mine !== null} refresh={() => void refreshDetail()} leave={() => textareaRef.current?.focus()} />
+                        : <SecretCard inline key={key} card={turn.secretCard} thread={state.id} turn={turn.id} typed={mine?.value}
+                          refresh={() => { setOpened(one => one && { ...one, value: "" }); void refreshDetail(); }} />;
+                    })()}
                     {!turn.secretCard && !state.isLegacy && !state.running && !isRunningTurn && (
                       <TurnHistoryActions threadId={state.id} turnId={turn.id} csrf={csrf} last={turn.id === state.turns.at(-1)?.id} />
                     )}
@@ -1597,6 +1673,9 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
             {waiting && !Card && (cardFailed
               ? <KNotice>Couldn’t load the request. <a href={`/direct-chats/${state.id}`}>Reload chat</a></KNotice>
               : <p role="status">Loading request…</p>)}
+            {pasted && <PastedSecret found={pasted.found} busy={queuing} save={place ? savePasted : null}
+              send={() => void queueFollowUp(pasted.sent, undefined, { request: pasted.request, sendAnyway: pasted.found.sendAnyway }).then(setSendError)}
+              back={() => { setPasted(null); textareaRef.current?.focus(); }} />}
             <div className="k-composer-field">
               <div
                 className={cn(

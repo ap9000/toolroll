@@ -463,6 +463,19 @@ fn a_card_that_can_use_1password_works_without_the_picker() {
     assert!(answer.fields().contains(&("destination", "reuse-local")));
 }
 
+/// A card opened by `/secret` alone has no name yet. Enter must not take a value for nothing.
+#[test]
+fn a_card_without_a_name_asks_for_one() {
+    let mut app = opened(asking(
+        json!({ "name": "", "label": "Secret", "askName": true, "local": null, "github": null }),
+    ));
+    assert!(screen(&mut app, 80, 24).contains("Name the secret, like /secret STRIPE_KEY"));
+    press(&mut app, code(KeyCode::Enter));
+    typed(&mut app, VALUE);
+    let fx = press(&mut app, code(KeyCode::Enter));
+    assert!(!fx.iter().any(|f| matches!(f, Effect::DirectAnswer { .. })));
+}
+
 /// With interactive agent threads off (as they start), `T` still starts a Direct Chat: whether it can is asked for.
 #[test]
 fn a_chat_starts_with_interactive_threads_off() {

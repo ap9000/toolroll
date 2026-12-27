@@ -2,12 +2,15 @@ import { randomBytes } from "node:crypto";
 import type { Store } from "../store.js";
 import { secretStorage } from "../tool-secret-store.js";
 import type { DirectChatHost, DirectChatThreadRow } from "./direct-host.js";
-import type { DirectChatSecretChoices } from "../contracts/engine-api.js";
+import type { DirectChatDetail, DirectChatSecretChoices } from "../contracts/engine-api.js";
 import { fieldRef, onePasswordFields, onePasswordItems, onePasswordTool, onePasswordValue } from "./onepassword.js";
 import { checkValue, DestinationIssue, envIgnored, envReplacement, githubTarget, hasProjectSecret, hasServiceAccount, savedEnv, projectReference, projectSecret, sendGithub, writeProjectEnv } from "./secret-destinations.js";
-import { readSecretRequest, type SecretRequest } from "./secret-request.js";
+import { permittedSecret, readSecretRequest, type SecretRequest } from "./secret-request.js";
+import { looksLikeValue, NAME_WORDS } from "../secret-shapes.js";
 
-type Request = SecretRequest & { id: string; at: string; ignored: boolean; outcome?: string; held?: string };
+type Request = SecretRequest & { id: string; at: string; ignored: boolean; outcome?: string; held?: string;
+  /** Opened by the person (secret-entry.ts). It may still need a name. */
+  person?: true };
 const stale = "This request is no longer open. Check the latest reply.";
 const saved = "Secret saved";
 const vault = "1Password";
@@ -35,7 +38,8 @@ function read(store: Store, thread: DirectChatThreadRow, turn: string, now: Date
   if (!row || typeof row["card"] !== "string" || !row["settled_at"] || row["status"] !== "completed" || row["stop_requested_at"]) return null;
   const card = JSON.parse(row["card"]) as Request;
   if (card.held && abandoned(card.held)) delete card.held;
-  const request = readSecretRequest({ name: card.name, label: card.label, why: card.why, replace: card.replace });
+  const request = card.person && card.name === "" ? { name: "", label: card.label }
+    : readSecretRequest({ name: card.name, label: card.label, why: card.why, replace: card.replace });
   if (!request) return null;
   const age = now.getTime() - Date.parse(card.at);
   const owner = store.accountOf(thread.owner);
@@ -49,7 +53,7 @@ export function secretFallback(store: Store, thread: DirectChatThreadRow, turn: 
   const row = read(store, thread, turn, now);
   if (!row) return "";
   const result = row.card.outcome ?? (row.open ? "Open this chat on the web at /direct-chats/" + thread.id : "Expired");
-  return row.request.name + " · " + result;
+  return (row.request.name || row.request.label) + " · " + result;
 }
 
 function computer() {
@@ -72,7 +76,7 @@ function reusable(store: Store, thread: DirectChatThreadRow, card: Request, own 
 
 export async function localItemFor(store: Store, thread: DirectChatThreadRow, turn: string | undefined, now: Date, root: string) {
   const row = turn && read(store, thread, turn, now);
-  if (!row || !row.open || row.card.outcome || row.card.held) return { item: null };
+  if (!row || !row.open || !row.card.name || row.card.outcome || row.card.held) return { item: null };
   const { card } = row;
   const [item, ignored, onePassword] = await Promise.all([
     computer() ? hasProjectSecret(root, thread.repo, card.name).then(found => found ? card.id : null, () => undefined) : null,
@@ -82,10 +86,12 @@ export async function localItemFor(store: Store, thread: DirectChatThreadRow, tu
   return { item, ignored, onePassword };
 }
 
-export function secretView(store: Store, thread: DirectChatThreadRow, turn: string, now: Date, live: { item?: string | null | undefined; ignored?: boolean; onePassword?: string | undefined } = {}) {
+export function secretView(store: Store, thread: DirectChatThreadRow, turn: string, now: Date, live: { item?: string | null | undefined; ignored?: boolean; onePassword?: string | undefined } = {}): Pick<DirectChatDetail["turns"][number], "secretCard"> {
   const row = read(store, thread, turn, now);
   if (!row) return {};
   const { request, open } = row, localItem = live.item;
+  if (!request.name) return { secretCard: { ...request, id: row.card.id, chat: thread.title, href: "/direct-chats/" + thread.id, askName: true as const,
+    result: row.card.outcome ?? (open ? null : "Expired"), local: null, github: null, replace: null, reuse: null } };
   // .gitignore can change while a card waits, so the answer from when it was asked isn't enough.
   const card = { ...row.card, ignored: row.card.ignored && live.ignored !== false };
   const result = card.outcome ?? (!open ? "Expired" : card.held ? card.held.endsWith(vault) ? "Waiting for 1Password…" : "Saving…" : null);
@@ -109,13 +115,13 @@ type Context = { store: Store; host: Pick<DirectChatHost, "sendMessage" | "state
   /** Nobody clicked: a saved reference may be read only if that asks nobody. */
   unattended?: boolean };
 
-/** The open card this person may answer now. Checked again after every wait. */
-function openCard({ store, thread, turn, clock, allowed }: Omit<Context, "host">, id: string | null, held?: string) {
+/** The open card this person may answer now. Checked again after every wait. Only a name or a no answers a card without one. */
+function openCard({ store, thread, turn, clock, allowed }: Omit<Context, "host">, id: string | null, held?: string, unnamed = false) {
   const row = read(store, thread, turn, clock());
   const who = store.accountOf(thread.owner);
   if (!allowed() || !who || who.revokedAt || who.role !== "approver" || who.generation !== thread.accountGeneration ||
     !store.accountCanAccess(thread.owner, thread.repo)) throw new DestinationIssue("Your project access changed. Sign in again.");
-  if (!row?.open || row.card.id !== id || row.card.outcome || row.card.held !== held) throw new DestinationIssue(stale);
+  if (!row?.open || row.card.id !== id || row.card.outcome || row.card.held !== held || (!row.card.name && !unnamed)) throw new DestinationIssue(stale);
   return row.card;
 }
 
@@ -164,14 +170,22 @@ export async function answerSecret(input: Context, form: URLSearchParams) {
   const using = destination === "reuse" || destination === "reuse-local" || destination === "reuse-env";
   const refused = (error: string) => ({ ok: false as const, error });
   let held: string | undefined;
-  const current = () => openCard(input, id, held);
+  const current = () => openCard(input, id, held, destination === "decline" || form.has("secretName"));
   const update = (card: Request) => {
     store.handle.prepare("UPDATE direct_chat_tool_delivery SET tools_json=json_set(tools_json,'$.secret',json(?)) WHERE turn_id=?")
       .run(JSON.stringify(card), turn);
   };
   let recorded = false;
   try {
-    if (Array.from(form.keys()).some(k => form.getAll(k).length !== 1 || !["csrf","secretCard","turn","secretValue","secretRef","destination","githubRepo","replace"].includes(k))) return refused(stale);
+    if (Array.from(form.keys()).some(k => form.getAll(k).length !== 1 || !["csrf","secretCard","turn","secretName","secretValue","secretRef","destination","githubRepo","replace"].includes(k))) return refused(stale);
+    const naming = form.get("secretName");
+    if (naming !== null) return store.transact(() => {
+      const card = current();
+      if (card.name || form.has("destination") || form.has("secretValue") || ref !== null) throw new DestinationIssue(stale);
+      if (!permittedSecret(naming) || looksLikeValue(naming)) throw new DestinationIssue(NAME_WORDS);
+      update({ ...card, name: naming });
+      return { ok: true as const, turnId: turn };
+    });
     if (ref === null ? destination === "1password" : !fieldRef(ref) || typed || using || destination === "decline") return refused(stale);
     const { card, last } = store.transact(() => {
       const card = current(), last = reusable(store, thread, card);
@@ -246,6 +260,8 @@ export async function answerSecret(input: Context, form: URLSearchParams) {
       store.transact(record);
       recorded = true;
     }
+    // Nobody asked for a card the person opened, so there is nobody to tell.
+    if (card.person && destination === "decline") return { ok: true as const, turnId: turn };
     const prompt = destination === "decline" ? name + " was declined. Continue without it."
       : grant ? name + " is in this turn’s environment. Continue without printing or storing its value."
       : name + " is saved in GitHub. You do not have the value. Continue.";

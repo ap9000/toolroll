@@ -46,8 +46,9 @@ import { baseStoreOf } from './sqlite-telemetry.js';
 import { WORK_HEARTBEAT_MS } from "./workspace-revision.js";
 import { LEAD_CLAIM_SQL, LEAD_CLAIMED, LEAD_IDLE_MS } from './lead-voice.js';
 import { RELEASE_CHECK_RUNNING_SQL } from './release-quiet.js';
-import { limitWorkReuse, prefetchedPage, withWorkReads, workReadsOf, type WorkReads } from './work-reads.js';
+import { limitWorkReuse, pageKey, prefetchedPage, withWorkReads, workReadsOf, type WorkReads } from './work-reads.js';
 import { forDisplay } from './evidence.js';
+import { forYouOf, type ForYou } from './for-you.js';
 
 export type WorkIndexCounts = Record<WorkView, number>;
 /** A Complete row's check since acceptance, when it holds the work back (WorkIndexItem.check). */
@@ -463,7 +464,11 @@ const projectionSql = (selected: boolean) => `WITH RECURSIVE admitted AS MATERIA
     WHEN ${RELEASE_CHECK_RUNNING_SQL} THEN 'release-check-quiet'
     WHEN deliverable='report' THEN 'scouting-ready'
     WHEN ${DETACHED} THEN 'project-detached'
-    ELSE 'queued' END code
+    ELSE 'queued' END code,
+    -- Where its plan stands, whatever stops it now: for a task that waits for another (for-you.ts).
+    CASE WHEN scope_id IS NULL OR (plan IS 'requested' AND NOT COALESCE(approved AND dispatch_approval,0)) THEN 'plan'
+      WHEN NOT scope_valid OR profile_state='unresolved' THEN 'unready'
+      WHEN NOT COALESCE(approved AND dispatch_approval,0) THEN 'approval' WHEN capability_gap OR repo IS NULL THEN 'approved' ELSE 'ready' END standing
   FROM checked f
 ), claimed AS (
   SELECT c.*,CASE WHEN $leadOf IS NULL OR code IN ('cancelled','complete') THEN 0 ELSE ${LEAD_CLAIM_SQL} END lead_claim,
@@ -927,7 +932,20 @@ function readWorkIndexPage(store: Store, now: Date, access: WorkSummaryAccess, o
     completedSince: rows[0] === undefined ? 0 : n(rows[0], 'completed_since_count'), builderWaits: rows[0] === undefined ? 0 : n(rows[0], 'builder_wait_count'), nextCursor, limit, view };
 }
 
+/** Each project's figures, with a group of linked tasks counted as one item that needs you (for-you.ts). */
 export function workCountsByProject(store: Store, now: Date, access: WorkSummaryAccess): WorkProjectCounts[] {
+  return groupedCounts(projectCounts(store, now, access), workForYou(store, now, access));
+}
+export function groupedCounts(counts: WorkProjectCounts[], read: ForYou): WorkProjectCounts[] {
+  return read.delta.size === 0 ? counts : counts.map(one => ({ ...one, totals: { ...one.totals, 'needs-you': one.totals['needs-you'] + (read.delta.get(one.repo) ?? 0) } }));
+}
+/** For you's groups for this person, read once per request while nothing changes. `families`: workStateRows,
+ * where the caller has just read them. `project`: the one project whose groups and waits are wanted. */
+export function workForYou(store: Store, now: Date, access: WorkSummaryAccess, { families, project = null }: { families?: readonly WorkStateRow[]; project?: string | null } = {}): ForYou {
+  const compute = () => forYouOf(store, access, within => families ?? workStateRows(store, now, within), project);
+  return workReadsOf(store)?.value(`for-you\u0000${pageKey(access, { project }, 'states')}`, compute) ?? compute();
+}
+function projectCounts(store: Store, now: Date, access: WorkSummaryAccess): WorkProjectCounts[] {
   const reads = workReadsOf(store);
   return projectionRows(store, now, access, {}, custodyOf(store, reads), reads, () => ({ cached: true, sql: ` SELECT repo,${TOTALS},SUM(state='queued' AND family_running=0 AND archived=0) queued,
     SUM(state='done' AND family_running=0 AND archived=0 AND sent_back_to IS NULL AND updated_at>=$recent) done_recently FROM ranked GROUP BY repo ORDER BY repo`,
@@ -953,7 +971,12 @@ export type WorkStateRow = { repo: string | null; rootId: string; code: string; 
   /** Every task_ref of the family (its versions), for counting each of its live attempts. */
   members: number[];
   /** The family's newest version. */
-  taskId: string };
+  taskId: string;
+  /** Its plan: `ready` can start once nothing is ahead of it; `approved` still lacks something it needs; `unready` can't
+   * be approved or started as it is. */
+  standing: "ready" | "approved" | "approval" | "unready" | "plan";
+  /** A hold or an open question stops it, whatever else does. */
+  held: boolean };
 export function workStateRows(store: Store, now: Date, access: WorkSummaryAccess): WorkStateRow[] {
   const held = prefetchedPage<WorkStateRow[]>(store, access, {}, 'states');
   if (held !== undefined) return held;
@@ -962,10 +985,11 @@ export function workStateRows(store: Store, now: Date, access: WorkSummaryAccess
       code||':'||COALESCE(question_id,'')||':'||COALESCE(agent_ask,'')||':'||COALESCE(hold_id,'')||':'||COALESCE(result_id,'')||':'||COALESCE(stop_run,'')||':'||COALESCE(digest,'')||':'||COALESCE(scope_digest,'') version,
       ${ASK_AT} ask_at,
       COALESCE(live_run,(SELECT run FROM decision WHERE id=question_id),(SELECT run FROM agent_question WHERE id=agent_ask)) ask_run,
-      fam_refs members,id task_id FROM ranked WHERE archived=0` }))
+      fam_refs members,id task_id,standing,hold_id IS NOT NULL OR question_id IS NOT NULL held FROM ranked WHERE archived=0` }))
     .map(row => ({ repo: s(row, 'repo'), rootId: String(row['root_id']), code: String(row['code']), needs: n(row, 'needs') === 1, personNeed: n(row, 'person_need') === 1,
       leadClaim: n(row, 'lead_claim') === 1, liveRun: row['live_run'] == null ? null : n(row, 'live_run'), unfinished: row['unfinished'] == null ? null : n(row, 'unfinished'),
-      resultRun: row['result_id'] == null ? null : n(row, 'result_id'), waits: Number(row['rank']) === 2, version: String(row['version']), at: String(row['ask_at'] ?? ''), askRun: row['ask_run'] == null ? null : n(row, 'ask_run'), members: (JSON.parse(String(row['members'] ?? '[]')) as unknown[]).map(Number), taskId: String(row['task_id']) }));
+      resultRun: row['result_id'] == null ? null : n(row, 'result_id'), waits: Number(row['rank']) === 2, version: String(row['version']), at: String(row['ask_at'] ?? ''), askRun: row['ask_run'] == null ? null : n(row, 'ask_run'), members: (JSON.parse(String(row['members'] ?? '[]')) as unknown[]).map(Number), taskId: String(row['task_id']),
+      standing: String(row['standing']) as WorkStateRow['standing'], held: n(row, 'held') === 1 }));
 }
 
 /** Activity uses the Tasks list's exact family admission and saved completion rules.

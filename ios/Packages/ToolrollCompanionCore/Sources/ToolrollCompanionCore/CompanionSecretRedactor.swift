@@ -1,7 +1,7 @@
 import Foundation
 
 /// Hides anything shaped like a password or key before text leaves the app's own storage (widgets, the Lock Screen,
-/// Live Activities, Siri). The shapes are the Mac's high-confidence `SECRET_PATTERNS` (src/evidence.ts), so the phone
+/// Live Activities, Siri). The shapes are the Mac's high-confidence `SECRET_PATTERNS` (src/secret-shapes.ts), so the phone
 /// and the Mac agree on what counts (test/fixtures/companion-secrets.json runs the same cases on both sides).
 ///
 /// A field with any secret shape in it is replaced whole by "[hidden]", never patched in place: a pattern matches a
@@ -21,7 +21,7 @@ public enum CompanionSecretRedactor {
         }
     }
 
-    /// The Mac's `SECRET_PATTERNS`, copied source for source (a test reads src/evidence.ts and compares), so the two
+    /// The Mac's `SECRET_PATTERNS`, copied source for source (a test reads src/secret-shapes.ts and compares), so the two
     /// sides can't drift. They are translated for ICU by `icuPattern`, never hand-edited.
     public static let macPatterns: [JSPattern] = [
         .init(source: #"-----BEGIN [A-Z ]*PRIVATE KEY-----"#),

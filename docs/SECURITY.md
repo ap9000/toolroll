@@ -166,6 +166,14 @@ reference by its ids and reads the value again at each use. Item names go only
 to the person answering the card. An agent asking again never opens a 1Password
 prompt. A service account token goes only to `op`.
 
+A person can open the same card with `/secret` in a Direct Chat. Only their own
+signed-in message can. Anything typed after the name is dropped. A Direct Chat
+message that holds a known key shape waits, unsaved, until its sender chooses;
+`sendAnyway` is good for that text, chat and request only. The check knows the
+shapes in `src/secret-shapes.ts`. It isn't a guarantee.
+A draft or comment that may hold a key stays on its page. Direct Chat saves
+composer text only through `src/browser/kept-text.ts`.
+
 - **Keychain.** Build agents and Claude reviewers can reach keychain services
   for sign-in. Any item open to every program may be read. Other items keep
   their app restrictions or prompts. Setup, checks, flows and tool servers

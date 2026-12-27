@@ -12,6 +12,7 @@ import { leaveFor } from './first-run.js';
 import { keyed } from './mutation-key.js';
 import { searchOf, useBrowserState, usePagePath } from "./render-env.js";
 
+import { keepText, keptText } from "./kept-text.js";
 import { recordEdit, restoreHistory, undoKey, type TextDraft } from "./draft-history.js";
 import { mergeThreadItems, ThreadView, type ReadMark, type ThreadItem, type ThreadMessage } from "./thread-view.js";
 const roleLabel: Record<TeamRole, string> = { viewer: 'Can view', contributor: 'Can send', manager: 'Can manage' };
@@ -20,7 +21,7 @@ type Draft = TextDraft & { requestId: string; uncertain: boolean };
 const fresh = (): Draft => ({ text: '', requestId: crypto.randomUUID(), uncertain: false });
 function restore(key: string): Draft {
   try {
-    const row: unknown = JSON.parse(sessionStorage.getItem(key) ?? 'null');
+    const row = keptText(key);
     if (row && typeof row === 'object' && typeof (row as Draft).text === 'string' && typeof (row as Draft).requestId === 'string') return { ...(row as Draft), undo: [], redo: [], ...restoreHistory(row as Draft, 2000) };
   } catch { /* Private browsing can disable storage; keep the mounted draft. */ }
   return fresh();
@@ -74,7 +75,7 @@ export function TeamChat({ initial, user, csrf, onSnapshot, canConfigure }: { ca
   useEffect(() => { if (!snapshot.leads.some(row => row.id === newLead)) setNewLead(selectedLead); }, [snapshot.leads, newLead, selectedLead]);
   const storeDraft = useCallback((next: Draft) => {
     setDraft(next); setCheckedMissing(false);
-    try { sessionStorage.setItem(key, JSON.stringify(next)); setStorageProblem(false); } catch { setStorageProblem(true); }
+    try { setStorageProblem(!keepText(key, next)); } catch { setStorageProblem(true); }
   }, [key]);
   const accept = useCallback((next: TeamSnapshot) => {
     setSnapshot(next); onSnapshot?.(next);

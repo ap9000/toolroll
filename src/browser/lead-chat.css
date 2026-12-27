@@ -264,6 +264,9 @@ a.lc-card-row:focus-visible { outline: 2px solid var(--tr-tint-action); outline-
 .tc-activity.so-native-region h3 { font: var(--tr-type-large-title); margin: 0; color: var(--tr-text-primary); }
 .tc-activity .tc-failed { color: var(--tr-text-failed); }
 .tc-activity time { font: var(--tr-type-footnote); }
+.tc-unblock { display: grid; justify-items: start; gap: 2px; }
+.tc-unblock strong { font-weight: 600; color: var(--tr-text-primary); }
+.tc-unblock a { display: inline-flex; align-items: center; min-height: 44px; }
 .tc-group { display: grid; gap: 16px; color: var(--tr-text-primary); }
 .tc-load { display: flex; flex-wrap: wrap; gap: 3px 10px; align-items: baseline; }
 .tc-load > :first-child { flex: 1 1 6em; }

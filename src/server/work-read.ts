@@ -5,6 +5,7 @@ import { browserCrewFromIndex, browserCrewOf, type BrowserWorkView } from "../br
 import { buildDecideDeck, deckPage, planCardDetails, type BuildDecideDeckInput } from "../decide-deck.js";
 import { diagnoseTaskDispatch, builderReadyFor, firstRunBuilderRepo } from "../dispatch.js";
 import { forDisplay } from "../evidence.js";
+import { forYouDelta, forYouView } from "../for-you.js";
 import { terminalDiffView } from "../result-evidence-readers.js";
 import { waitingForTasks } from "../engine-reads.js";
 import { withBuilderStep, type FirstRunStep } from "../first-run.js";
@@ -16,7 +17,7 @@ import { subagentNames } from "../spend.js";
 import type { Store, TaskState } from "../store.js";
 import { runActivityOf } from "../task-activity.js";
 import { consentDoorOf, TASK_STATES } from "../task-projection.js";
-import { workCountsByProject, workIndexPage, workOrderOf, type WorkIndexPage } from "../work-index.js";
+import { groupedCounts, workCountsByProject, workForYou, workIndexPage, workOrderOf, type WorkIndexPage } from "../work-index.js";
 import { limitWorkReuse, pageKey, providePages, readerOf, WORK_READ_REUSE_MS } from "../work-reads.js";
 import { buildProgressOf, parseWorkView, type WorkView } from "../workspace-projection.js";
 import { workNeeds } from "./home.js";
@@ -253,10 +254,28 @@ export function readWork(store: Store, now: Date, job: WorkRead) {
     const plan = plansByTask.get(item.activeTaskId);
     if (need?.ask === "approve" && plan) need.plan = plan;
   }
-  const rows = list.rows.map(row => { const need = asked.get(row.id); return need === undefined ? row : { ...row, need }; });
+  // Linked tasks as one item (for-you.ts). The rows stay as they were: a client that draws the groups leaves theirs out.
+  // The app's poll of one project shows only its own; the page also counts every project (below).
+  const linked = workForYou(store, now, access, { project: job.rows ? project : null }), grouping = (view === "all" || view === "needs-you") && !options.board && !options.deck;
+  const forYou = state !== null ? null : forYouView(linked, { project, rows: needs.total, first: grouping && cursor === null,
+    name: repo => project !== null || (access.repos?.length === 1) ? null : repo === null ? "Unplaced" : projectName(repo) });
+  for (const group of forYou?.groups ?? []) {
+    // The row's own act where it says more: a release's sheet, or a plan that can't take a yes yet.
+    const act = asked.get(group.id)?.action;
+    if (act && (group.kind === "approve" || group.kind === "other")) group.action = act;
+  }
+  const moved = state === null ? forYouDelta(linked, project) : 0;
+  if (moved !== 0) {
+    list.needsYou += moved;
+    list.tabs = list.tabs.map(tab => tab.key === "needs-you" ? { ...tab, count: tab.count + moved } : tab);
+  }
+  const rows = list.rows.map(row => {
+    const need = asked.get(row.id), waitsFor = linked.waits.get(row.id);
+    return { ...row, ...(waitsFor === undefined ? {} : { detail: waitsFor.map(one => one.text).join(""), waitsFor }), ...(need === undefined ? {} : { need }) };
+  });
   const onRows = new Set(rows.flatMap(row => row.need === undefined ? [] : [row.id]));
   const model: BrowserWorkView = {
-    kind: "work", list: { ...list, rows }, needs: needs.groups.map(group => ({ ...group, rows: group.rows.filter(row => !onRows.has(row.id)) })), needsCount: needs.total, project,
+    kind: "work", list: { ...list, rows }, needs: needs.groups.map(group => ({ ...group, rows: group.rows.filter(row => !onRows.has(row.id)) })), needsCount: needs.total, ...(forYou === null ? {} : { forYou }), project,
     projectName: project === null ? "All projects" : projects.find(one => one.path === project)?.name ?? projectName(project),
     setup: job.welcome ? "/welcome" : null,
     empty: needs.any || needs.total > 0 ? null : { title: "No tasks yet", text: "Describe a change in a sentence; an agent writes a plan for you to approve." },
@@ -264,7 +283,7 @@ export function readWork(store: Store, now: Date, job: WorkRead) {
   };
   return { kind: "list" as const, view: model, crew: crewFor(store, now, job, work),
     rows: job.rows ? rowFacts(store, now, job, work) : null,
-    counts: job.rows ? null : project === null && state === null ? work.projects : workCountsByProject(store, now, access) };
+    counts: job.rows ? null : project === null && state === null ? groupedCounts(work.projects, linked) : workCountsByProject(store, now, access) };
 }
 
 export type WorkResult = ReturnType<typeof readWork>;

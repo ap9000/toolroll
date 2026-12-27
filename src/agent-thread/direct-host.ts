@@ -1,6 +1,8 @@
 import { secretScrubber } from "./secret-request.js";
 import { programEnv } from "../program-folders.js";
 import { continueSaved } from "./secret-answer.js";
+import { envIgnored } from "./secret-destinations.js";
+import { askedSecret, openSecretCard, pastedSecret, type Refused, type Typed } from "./secret-entry.js";
 import { withdrawSteps } from "../turbo.js";
 import { threadUsage } from "./thread-usage.js";
 import { DIFF_CUT, chatPatch, failedTurnPatches, saveTurnDiff } from "./turn-patch.js";
@@ -25,7 +27,8 @@ import { identityEnv } from "../git-identity.js";
 import { projectName } from "../project.js";
 import { effectiveSkillsForRepo, materializeProjectSkills } from "../project-skills.js";
 import { formatSkillsBrief } from "../skill-library.js";
-import { DIRECT_CHAT_TERMINAL_URL, LOCAL_SLASH_RECEIPT_MARK, formatSlashSkillPrompt, predecessorUnchangedByLaterTurns, isTerminalOnlySlashCommand, parseDirectChatSlashCommand, type DirectChatSlashCommandKind, type ParsedDirectChatSlashCommand } from "./slash-commands.js";
+import { DIRECT_CHAT_TERMINAL_URL, LOCAL_SLASH_RECEIPT_MARK, formatSlashSkillPrompt, hasSecretCards, predecessorUnchangedByLaterTurns, isTerminalOnlySlashCommand, parseDirectChatSlashCommand, type DirectChatSlashCommandKind, type ParsedDirectChatSlashCommand } from "./slash-commands.js";
+import { plainLines, secretCommand } from "../secret-shapes.js";
 import { cacheDiscoveredCapabilities, capabilityDirectory, discoverFromTurnLine, type DiscoveredCapabilities } from "./provider-capabilities.js";
 import { isWorkflowSlashCommand, placeApprovalCard, workflowSlashRequest } from "./slash-workflows.js";
 import type { SkillsManifest } from "../skills-manifest.js";
@@ -83,7 +86,7 @@ export type DirectChatQueuedFollowUp = {
   held?: string | null;
 };
 
-type DirectAdmission = { stillAllowed?: (phase?: "queued") => boolean };
+type DirectAdmission = { stillAllowed?: (phase?: "queued") => boolean; typed?: Typed };
 const STOPPED_QUEUE = "You stopped the agent before your queued message went out. It goes out with your next message.";
 const ACCESS_CHANGED = { ok: false as const, status: 403, error: "Your access changed. Nothing was sent." };
 type DirectMessageInput = DirectAdmission & {
@@ -118,7 +121,7 @@ const UNREAD_DIFF: DirectChatDiffSummary = Object.freeze({ changedFiles: [], dif
 // Local proposals must never become instructions through replay, handoff or a generated title.
 function workflowPrompt(text: string): boolean {
   const slash = parseDirectChatSlashCommand(text);
-  return slash !== null && isWorkflowSlashCommand(slash.name);
+  return secretCommand(text) !== null || (slash !== null && isWorkflowSlashCommand(slash.name));
 }
 
 /** How many earlier turns a fresh session is handed (the newest first, within the character budget). */
@@ -425,6 +428,7 @@ export class DirectChatHost {
   private readonly queuedSwitchByThread = new Map<string, DirectChatQueuedSwitch>(); private readonly queuedFollowUpByThread = new Map<string, DirectChatQueuedFollowUp>();
   private readonly inFlightCreates = new Map<string, Promise<{ ok: true; thread: DirectChatThreadRow; turn: DirectChatTurnRow; created: boolean; slashCommand?: DirectChatSlashReceipt } | { ok: false; status: number; error: string }>>();
   private readonly secretScrubbers = new Map<string, ReturnType<typeof secretScrubber>>();
+  private readonly pastedSeal = randomBytes(32);
   private readonly secretAdmissions = new Map<string, NonNullable<DirectAdmission["stillAllowed"]>>();
   private readonly pendingCleanups = new Set<Promise<void>>(); private pollTimer: ReturnType<typeof setInterval> | null = null; private pollTicks = 0;
   private sessionViewHook: DirectChatSessionViewHook | null = null;
@@ -736,13 +740,21 @@ export class DirectChatHost {
   }
   async createThread(input: DirectAdmission & { owner: string; localGeneration: number | null; accountGeneration: number; requestId: string; repo: string; provider: DirectChatProvider; modelId?: string; effort?: string | null; prompt: string }) {
     if (input.stillAllowed?.() === false) return ACCESS_CHANGED;
+    input = { ...input, prompt: plainLines(input.prompt) };
     const trimmedPrompt = input.prompt.trim(); if (trimmedPrompt === "") return { ok: false as const, status: 400, error: "Write a message to start a chat." };
     if (!HEX32.test(input.requestId)) return { ok: false as const, status: 400, error: "Invalid request id." };
+    const pasted = pastedSecret(this.pastedSeal, input.typed, { owner: input.owner, chat: input.repo, requestId: input.requestId, text: input.prompt }, hasSecretCards(input.provider));
+    // A retry of a chat that already began gets that chat back.
+    if (pasted && !this.qGet("SELECT 1 FROM direct_chat_thread h JOIN direct_chat_turn t ON t.thread_id=h.id WHERE h.owner=? AND h.create_request_id=?", input.owner, input.requestId)) return pasted;
+    const command = askedSecret(input.prompt);
+    if (command && "error" in command) return command;
     const key = `${input.owner}:${input.requestId}`, existingPromise = this.inFlightCreates.get(key); if (existingPromise !== undefined) return existingPromise;
     const work = this.createThreadImpl(input, trimmedPrompt); this.inFlightCreates.set(key, work);
     try { return await work; } finally { this.inFlightCreates.delete(key); }
   }
   private async createThreadImpl(asked: DirectAdmission & { owner: string; localGeneration: number | null; accountGeneration: number; requestId: string; repo: string; provider: DirectChatProvider; modelId?: string; effort?: string | null; prompt: string }, trimmedPrompt: string): Promise<{ ok: true; thread: DirectChatThreadRow; turn: DirectChatTurnRow; created: boolean; slashCommand?: DirectChatSlashReceipt } | { ok: false; status: number; error: string }> {
+    // createThread already asked about this text.
+    const typed = asked.typed ? { typed: { asks: false } } : {};
     const existing = this.qGet("SELECT * FROM direct_chat_thread WHERE owner = ? AND create_request_id = ?", asked.owner, asked.requestId);
     if (existing) {
       const t = this.mapThread(existing), first = this.loadTurns(t.id)[0];
@@ -753,7 +765,7 @@ export class DirectChatHost {
       }
       // A crash after the clone was saved but before the first turn was admitted.
       if (asked.stillAllowed) {
-        const resumed = await this.sendMessage({ owner: asked.owner, threadId: t.id, requestId: asked.requestId, prompt: trimmedPrompt, stillAllowed: asked.stillAllowed });
+        const resumed = await this.sendMessage({ owner: asked.owner, threadId: t.id, requestId: asked.requestId, prompt: trimmedPrompt, stillAllowed: asked.stillAllowed, ...typed });
         return resumed.ok ? { ...resumed, thread: t } : resumed;
       }
     }
@@ -788,7 +800,7 @@ export class DirectChatHost {
     const title = workflowPrompt(trimmedPrompt) ? "Direct Chat" : sanitizeLine((trimmedPrompt.split(/\r?\n/)[0]?.trim() ?? trimmedPrompt).slice(0, 72)) || "New chat";
     const modelId = input.modelId?.trim() || this.defaultModelOf(input.provider), effort = normalizeDirectChatEffort(input.effort, input.provider) ?? "", stamp = this.now().toISOString();
     this.qRun("INSERT INTO direct_chat_thread (id, owner, local_generation, account_generation, create_request_id, title, repo, clone_path, git_dir, config_sha256, diff_cache_json, is_legacy, branch, base_sha, provider, model_id, effort, provider_session_id, main_dirty_files, archived_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?)", threadId, input.owner, input.localGeneration, input.accountGeneration, input.requestId, title, input.repo, clonePath, prep.gitDir, prep.configSha256, JSON.stringify(EMPTY_DIFF), branch, prep.baseSha, input.provider, modelId, effort, prep.mainDirtyFiles.length > 0 ? JSON.stringify(prep.mainDirtyFiles) : null, stamp, stamp);
-    const started = await this.sendMessage({ owner: input.owner, threadId, requestId: input.requestId, prompt: trimmedPrompt, ...(input.stillAllowed ? { stillAllowed: input.stillAllowed } : {}) });
+    const started = await this.sendMessage({ owner: input.owner, threadId, requestId: input.requestId, prompt: trimmedPrompt, ...(input.stillAllowed ? { stillAllowed: input.stillAllowed } : {}), ...typed });
     if (!started.ok) {
       // Refused before its first turn was written (a budget, a fence): nothing is left behind, so a retry starts clean.
       if (this.loadTurns(threadId).length === 0) {
@@ -935,21 +947,61 @@ export class DirectChatHost {
     const turn = this.recordLocalTurn(switched.thread, input.requestId, parsed.raw, message);
     return { ok: true, turn, created: true, slashCommand: { command: "effort", kind: "builtin", message } };
   }
+  /** Whether this same message was already sent or queued: a retry gets its first answer back. */
+  private alreadyTook(threadId: string, { requestId, prompt }: DirectMessageInput): boolean {
+    const text = prompt.trim(), queued = this.queuedFollowUp(threadId);
+    return this.turnForRequest(threadId, requestId)?.userPrompt.includes(text) === true
+      || (queued !== null && queuedParts(queued).some(one => one.requestId === requestId && one.prompt === text));
+  }
+  /** `/secret` from a person: a card on a turn of its own. Text an agent wrote or a queue carried opens nothing. */
+  private async openSecret(input: DirectMessageInput, thread: DirectChatThreadRow | null, name: string | null) {
+    const no = (status: number, error: string): Refused => ({ ok: false, status, error });
+    if (!input.typed || input.carry) return no(403, "Only you can add a secret. Open the chat and type /secret.");
+    if (thread === null) return no(404, "Chat thread not found.");
+    if (thread.isLegacy) return no(409, "Imported chats are read-only history. Start a new chat to continue.");
+    if (!HEX32.test(input.requestId)) return no(400, "Invalid request id.");
+    if (this.chatTurnCommand === null || !hasSecretCards(thread.provider)) return no(409, "Claude and Codex chats can take a secret. This one can’t yet.");
+    const ignored = await envIgnored(thread.repo), bootId = this.bootId();
+    return this.store.transact(() => {
+      const chat = this.getThreadRecord(input.owner, thread.id), who = this.store.accountOf(input.owner);
+      if (!chat || input.stillAllowed?.() === false || who?.role !== "approver" || who.revokedAt || !this.store.accountCanAccess(input.owner, chat.repo)) return ACCESS_CHANGED;
+      const slashCommand = { command: "secret", kind: "builtin" as const, message: "Fill in the card in this chat." };
+      const dup = this.turnForRequest(chat.id, input.requestId);
+      if (dup) return { ok: true as const, turn: dup, created: false, slashCommand };
+      // A card answers only in the sign-in its chat began with.
+      if (who.generation !== chat.accountGeneration) return no(409, "Your sign-in changed since this chat began. Start a new chat to add a secret.");
+      if (this.sessionViewHook?.isTerminalDriving(chat.id) || this.sessionViewHook?.isSwitchingToTerminal?.(chat.id)) return no(409, "Close the terminal, then try again.");
+      if (this.isTurnRunning(chat.id) || this.dispatchingFollowUps.has(chat.id) || this.queuedSwitchByThread.has(chat.id)) return no(409, "Wait for the reply to finish, then try again.");
+      if (this.queuedFollowUp(chat.id)) return no(409, "Send your queued message first, then try again.");
+      const turn = this.recordLocalTurn(chat, input.requestId, "", "", bootId);
+      openSecretCard(this.store, chat, turn.id, name, ignored, this.now());
+      return { ok: true as const, turn, created: true, slashCommand };
+    });
+  }
   private prepareTurnSkills(repo: string, label: string): { dir: string | null; prompt: string; manifest: SkillsManifest | null } {
     try { const snap = effectiveSkillsForRepo(this.store, repo); if (snap.packages.length === 0) return { dir: null, prompt: "", manifest: null }; const m = materializeProjectSkills(snap, join(this.stateRoot, "direct-chat", "skills"), label); return { dir: m.directory, prompt: formatSkillsBrief(m.catalog, "Skills supplied for this Direct Chat. "), manifest: m.manifest }; }
     catch { return { dir: null, prompt: "", manifest: null }; }
   }
-  async sendMessage(input: DirectMessageInput & { queueIfRunning?: false }): Promise<{ ok: true; turn: DirectChatTurnRow; created: boolean; slashCommand?: DirectChatSlashReceipt } | { ok: false; status: number; error: string }>;
-  async sendMessage(input: DirectMessageInput & { queueIfRunning: true }): Promise<{ ok: true; turn: DirectChatTurnRow; created: boolean; queued?: false; slashCommand?: DirectChatSlashReceipt } | { ok: true; queued: true; queuedFollowUp: DirectChatQueuedFollowUp } | { ok: false; status: number; error: string }>;
-  async sendMessage(input: DirectMessageInput & { queueIfRunning?: boolean }): Promise<{ ok: true; turn: DirectChatTurnRow; created: boolean; queued?: false; slashCommand?: DirectChatSlashReceipt } | { ok: true; queued: true; queuedFollowUp: DirectChatQueuedFollowUp } | { ok: false; status: number; error: string }>;
-  async sendMessage(input: DirectMessageInput & { queueIfRunning?: boolean }): Promise<{ ok: true; turn: DirectChatTurnRow; created: boolean; queued?: false; slashCommand?: DirectChatSlashReceipt } | { ok: true; queued: true; queuedFollowUp: DirectChatQueuedFollowUp } | { ok: false; status: number; error: string }> {
+  async sendMessage(input: DirectMessageInput & { queueIfRunning?: false }): Promise<{ ok: true; turn: DirectChatTurnRow; created: boolean; slashCommand?: DirectChatSlashReceipt } | Refused>;
+  async sendMessage(input: DirectMessageInput & { queueIfRunning: true }): Promise<{ ok: true; turn: DirectChatTurnRow; created: boolean; queued?: false; slashCommand?: DirectChatSlashReceipt } | { ok: true; queued: true; queuedFollowUp: DirectChatQueuedFollowUp } | Refused>;
+  async sendMessage(input: DirectMessageInput & { queueIfRunning?: boolean }): Promise<{ ok: true; turn: DirectChatTurnRow; created: boolean; queued?: false; slashCommand?: DirectChatSlashReceipt } | { ok: true; queued: true; queuedFollowUp: DirectChatQueuedFollowUp } | Refused>;
+  async sendMessage(input: DirectMessageInput & { queueIfRunning?: boolean }): Promise<{ ok: true; turn: DirectChatTurnRow; created: boolean; queued?: false; slashCommand?: DirectChatSlashReceipt } | { ok: true; queued: true; queuedFollowUp: DirectChatQueuedFollowUp } | Refused> {
     if (input.stillAllowed?.() === false) return ACCESS_CHANGED;
+    // Once, before anything reads it: the check, the place it answers with, the yes and what is saved are about one text.
+    input = { ...input, prompt: plainLines(input.prompt) };
     let thread = HEX32.test(input.threadId) ? this.getThreadRecord(input.owner, input.threadId) : null;
     if (input.secretReply) {
       if (!thread || thread.isLegacy || !this.chatTurnCommand || (thread.provider !== "claude" && thread.provider !== "codex")
         || this.sessionViewHook?.isTerminalDriving(thread.id) || this.sessionViewHook?.isSwitchingToTerminal?.(thread.id)
         || this.queuedFollowUp(thread.id) || this.queuedSwitchByThread.has(thread.id)) return ACCESS_CHANGED;
       return this.sendOwnedMessage(input, thread, thread.provider);
+    }
+    const command = askedSecret(input.prompt);
+    if (command) return "error" in command ? command : this.openSecret(input, thread, command.name);
+    if (thread !== null && !thread.isLegacy && !input.carry) {
+      const pasted = pastedSecret(this.pastedSeal, input.typed, { owner: input.owner, chat: thread.id, requestId: input.requestId, text: input.prompt },
+        this.chatTurnCommand !== null && hasSecretCards(thread.provider));
+      if (pasted && !this.alreadyTook(thread.id, input)) return pasted;
     }
     // A client holding its own draft must never have it re-queued behind another turn.
     if (input.expectedPredecessor !== undefined && (input.queueIfRunning || !HEX32.test(input.expectedPredecessor))) {
