@@ -7450,6 +7450,14 @@ await journey("direct-chat", SCRIPTED, "Canvas: a page attached to a thread and 
       const history = pane.locator(".cv-back");
       await button(history, "Next").click();
       await waitFor(history.getByText(/^301–/), "next section of the large diff");
+      // The task changes behind the Page and is drawn again. The comparison stays where the person left it.
+      const renamed = "Compare discounts at checkout, " + width + " " + colorScheme;
+      const live = openStore(install.db);
+      try { live.handle.prepare("UPDATE task SET title = ? WHERE id = ?").run(renamed, task); } finally { live.close(); }
+      await on.locator("[data-task-page]").getByText(renamed, { exact: true }).first().waitFor({ state: "attached" });
+      await settle(on);
+      const place = await history.getByText(/^\d+–\d+ of \d+$/).innerText();
+      if (!place.startsWith("301–")) throw new Error("A live update moved the large diff to " + place);
       await capture("history-long");
       await button(history, "Back to page").click();
       await history.waitFor({ state: "detached" });

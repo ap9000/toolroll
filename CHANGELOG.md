@@ -49,6 +49,8 @@ Build workflows from blocks on the web, Mac and iPhone, and say the next step in
   longer change the settings around it.
 - **Closed terminals on Linux.** A terminal you closed can be removed again when Toolroll's own programs started
   after it. If something is still working in its folder, the message says which process.
+- **Large comparisons keep their place.** Next in a Page's history no longer jumps back to the start when the chat
+  updates.
 
 ### Action needed
 
