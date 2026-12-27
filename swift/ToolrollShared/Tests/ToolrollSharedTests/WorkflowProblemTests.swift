@@ -73,11 +73,18 @@ struct WorkflowProblemTests {
         #expect(edit.plain("{{card.title}}\n\n{{stage.write}}\nWho can take these?", flow) == "the request, the draft… Who can take these?")
     }
 
+    @Test func theTableIsTheOneTheEngineProves() throws {
+        struct Table: Decodable { let kinds: [String: [WorkflowWay]] }
+        let table = try JSONDecoder().decode(Table.self, from: engineFixture("../workflow-ways")).kinds
+        for (kind, ways) in table { #expect(WorkflowWay.known[kind] == ways, "\(kind)") }
+        #expect(Set(table.keys) == Set(WorkflowWay.known.keys) && Set(edit.kinds.map(\.kind)).isSubset(of: table.keys))
+    }
+
     private func kind(_ name: String) throws -> WorkflowEdit.Kind { try #require(edit.kinds.first { $0.kind == name }) }
 
     @Test func whatIsWrongIsSaidOnItsOwnBlock() throws {
         let loop = try draft("""
-        {"id":"sort","kind":"sort","title":"Sort","sort":{"question":"?","answers":[{"answer":"Damaged","to":"end"},{"answer":"Late","to":"tell"}]}},
+        {"id":"sort","kind":"sort","title":"Sort","sort":{"question":"?","answers":[{"answer":"Damaged","to":"end"},{"answer":"Late","to":"tell"},{"answer":"Lost","to":"sorry"}]}},
         {"id":"tell","kind":"notify","title":"Tell team","message":"{{stage.sorry}}","next":"sorry"},{"id":"sorry","kind":"draft","title":"Write apology","next":"tell"},
         {"id":"end","kind":"done","title":"Finish"},{"id":"alone","kind":"notify","title":"Alone","next":null}
         """, start: "sort")
@@ -168,5 +175,123 @@ struct WorkflowProblemTests {
         var new = flow
         new.delete("end")
         #expect(new.step("pick")?["options.1.to"] == .string("end") && new.step("tell")?.next == nil)
+    }
+
+    private let followUp = """
+    {"id":"mail","kind":"email","title":"Ask","email":{"to":"a@b.co","subject":"Hi","body":"Well?"},"next":"wait"},
+    {"id":"wait","kind":"wait","title":"Wait for a reply","wait":{"for":"reply","minutes":60},"next":"post","onFail":"nudge"},
+    {"id":"post","kind":"notify","title":"Tell the team","message":"They said: {{stage.wait}}","next":null},
+    {"id":"nudge","kind":"email","title":"Nudge","email":{"to":"a@b.co","subject":"Hi","body":"Still there?"},"next":null}
+    """
+
+    @Test func nothingIsTakenFromAWayThatNeverMakesIt() throws {
+        let flow = try draft(followUp, start: "mail"), outline = WorkflowOutline(edit, flow)
+        #expect(outline.problems.isEmpty)
+        #expect(outline.places(moving: "post").allSatisfy { !["wait/onFail", "nudge/next"].contains($0.id) })
+        #expect(!edit.fillIns(at: "nudge", in: flow).contains { $0.raw == "{{stage.wait}}" })
+        #expect(edit.fillIns(at: "post", in: flow).contains { $0.raw == "{{stage.wait}}" })
+        var under = flow
+        under.stages[3]["email.body"] = .string("They said: {{stage.wait}}")
+        #expect(WorkflowOutline(edit, under).notes == ["nudge": ["This uses the reply from Wait for a reply, which isn’t made on the way here, so it will be missing."]])
+        // A set time brings no words at all, whatever the step is called.
+        var timed = flow
+        timed.stages[1]["wait.for"] = .string("time")
+        #expect(WorkflowOutline(edit, timed).notes.keys.sorted() == ["post"])
+    }
+
+    @Test func aRoundThatKeepsFailingIsSaid() throws {
+        func problems(_ between: String, _ start: String = "save") throws -> [String] {
+            let flow = try draft("""
+            {"id":"tell","kind":"notify","title":"Tell failed","message":"It failed","next":"\(between.isEmpty ? "save" : "mid")"},\(between)
+            {"id":"save","kind":"request","title":"Save","request":{"method":"GET","url":"https://a.co","headers":{},"body":null},"next":"mail","onFail":"tell"},
+            {"id":"mail","kind":"email","title":"Mail","email":{"to":"a@b.co","subject":"Hi","body":"Hi"},"next":null}
+            """, start: start)
+            return WorkflowOutline(edit, flow).notes["save"] ?? []
+        }
+        #expect(try problems("") == ["If it fails, this goes round and comes straight back, again and again. Put a wait or a person on the way."])
+        #expect(try problems(#"{"id":"mid","kind":"wait","title":"Wait","wait":{"for":"time","minutes":60},"next":"save"},"#).isEmpty)
+        #expect(try problems(#"{"id":"mid","kind":"approval","title":"Ask","next":"save"},"#).isEmpty)
+        #expect(try problems(#"{"id":"mid","kind":"task","title":"Fix","instructions":"x","next":"save"},"#).isEmpty)
+        // Inside its hours a wait doesn't wait.
+        #expect(try problems(#"{"id":"mid","kind":"wait","title":"Wait","wait":{"for":"hours","minutes":0,"from":"08:00","to":"18:00"},"next":"save"},"#).count == 1)
+
+        let before = try draft("""
+        {"id":"save","kind":"request","title":"Save","request":{"method":"GET","url":"https://a.co","headers":{},"body":null},"next":"mail","onFail":"tell"},
+        {"id":"mail","kind":"email","title":"Mail","email":{"to":"a@b.co","subject":"Hi","body":"Hi"},"next":null,"onFail":"tell"},
+        {"id":"tell","kind":"notify","title":"Tell failed","message":"It failed","next":null}
+        """, start: "save")
+        #expect(WorkflowOutline(edit, before).places(moving: "tell").map(\.id) == ["save/next", "mail/next"])
+        // Before the first step it would be what Save goes back to each time it fails.
+        var first = before
+        first.start = "tell"
+        first.stages[2]["next"] = .string("save")
+        #expect(WorkflowOutline(edit, before).consequence(of: first)?.hasPrefix("If it fails, “Save” will go round and come straight back, again and again.") == true)
+        // Putting half of a round right is not a new problem, and only the worse half is said.
+        first.stages[1]["onFail"] = .null
+        var round = first
+        round.stages[0]["next"] = .string("tell")
+        #expect(WorkflowOutline(edit, round).consequence(of: first) == nil)
+        #expect(WorkflowOutline(edit, round).notes["save"]?.count == 1)
+    }
+
+    @Test func aWayLeftEmptyIsAnEndWhereTheRequestStaysThere() throws {
+        func loop(_ last: String) throws -> [String: [String]] {
+            WorkflowOutline(edit, try draft("""
+            {"id":"write","kind":"draft","title":"Write","next":"mail"},
+            {"id":"mail","kind":"email","title":"Mail","email":{"to":"a@b.co","subject":"Hi","body":"Hi"},"next":"last"},\(last)
+            """, start: "write")).notes
+        }
+        #expect(try loop(#"{"id":"last","kind":"wait","title":"Wait","wait":{"for":"reply","minutes":60},"next":"write","onFail":null}"#).isEmpty)
+        #expect(try loop(#"{"id":"last","kind":"sort","title":"Sort","sort":{"question":"?","answers":[{"answer":"A","to":"write"},{"answer":"B","to":"mail"}]},"onFail":null}"#).isEmpty)
+        // A reply that leads nowhere isn't taken, so the wait runs out and the round goes on.
+        #expect(try loop(#"{"id":"last","kind":"wait","title":"Wait","wait":{"for":"reply","minutes":60},"next":null,"onFail":"write"}"#).count == 1)
+        #expect(try loop(#"{"id":"last","kind":"inbox","title":"Hold","next":null,"limit":{"minutes":60,"to":"write"}}"#).count == 1)
+        // This one can't be sent back, so approving is all there is.
+        #expect(try loop(#"{"id":"last","kind":"approval","title":"Ask","next":"write","onFail":null}"#).count == 1)
+    }
+
+    @Test func onlyTheWaysAStepTakesCount() throws {
+        let flow = try draft(followUp, start: "mail")
+        var timed = flow.stages[1]
+        timed["wait.for"] = .string("time")
+        #expect(!edit.leads(timed, like: flow.stages[1]))
+        var renamed = flow.stages[1]
+        renamed["title"] = .string("Wait")
+        #expect(edit.leads(renamed, like: flow.stages[1]))
+        var new = flow
+        new.replace(timed)
+        #expect(WorkflowOutline(edit, flow).consequence(of: new) == "Nothing will lead to “Nudge”. “Tell the team” uses the reply from Wait for a reply, which will be missing.")
+
+        let handled = try draft("""
+        {"id":"maya","kind":"subagent","title":"Maya","subagent":"maya","routes":[{"answer":"Yes","to":"a"}],"next":"b"},
+        {"id":"a","kind":"notify","title":"A","next":null},{"id":"b","kind":"notify","title":"B","next":null}
+        """, start: "maya")
+        let outline = WorkflowOutline(edit, handled)
+        #expect(outline.problems.map(\.step) == ["b"] && outline.loose.map(\.label) == ["Nothing leads here yet"])
+        #expect(outline.main.links[0].ways.map(\.label) == ["Yes"])
+    }
+
+    @Test func aTextThatSaysWhicheverRanIsLeftAlone() throws {
+        let sort = #"{"id":"sort","kind":"sort","title":"Sort","sort":{"question":"?","answers":[{"answer":"A","to":"x"},{"answer":"B","to":"y"}]}},"#
+        func notes(_ text: String) throws -> [String: [String]] {
+            WorkflowOutline(edit, try draft(sort + """
+            {"id":"x","kind":"draft","title":"X","next":"tell"},{"id":"y","kind":"draft","title":"Y","next":"tell"},
+            {"id":"tell","kind":"notify","title":"Tell","message":"\(text)","next":null}
+            """, start: "sort")).notes
+        }
+        #expect(try notes("{{stage.x}}{{stage.y}}").isEmpty && notes("{{stage.sort}} {{stage.x}}").isEmpty)
+        #expect(try notes("{{stage.x}}") == ["tell": ["This uses the draft from X, which isn’t made on every way here, so it can be missing."]])
+
+        // What the last round said is empty the first time, and is meant to be.
+        let fix = try draft("""
+        {"id":"build","kind":"task","title":"Build","instructions":"{{card.title}} {{stage.look}}","next":"look"},
+        {"id":"look","kind":"check","title":"Look","script":"test","next":null,"onFail":"build"}
+        """, start: "build")
+        #expect(WorkflowOutline(edit, fix).notes.isEmpty && WorkflowOutline(edit, fix).warning == nil)
+        // Making it so is still said, once.
+        var straight = fix
+        straight.stages[1]["onFail"] = .null
+        straight.stages[1]["next"] = .null
+        #expect(WorkflowOutline(edit, straight).notes.count == 1)
     }
 }

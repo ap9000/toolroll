@@ -42,18 +42,20 @@ extension WorkflowEdit {
         return pieces
     }
 
-    /// What there is to fill in at a step: the request, and what each step before it hands on, the nearest first.
+    /// What there is to fill in at a step: the request, and what each step before it hands on, the nearest first. A step
+    /// that only comes before in a way that makes nothing isn't one of them.
     public func fillIns(at step: String, in draft: Draft) -> [WorkflowFillIn] {
-        var leads: [String: [String]] = [:]
-        for stage in draft.stages {
-            for id in stage.links.compactMap(stage.target) { leads[id, default: []].append(stage.id) }
+        var paths = WorkflowPaths(draft.sketches(self), from: beginSteps.union([draft.start])), leads: [String: [String]] = [:]
+        for stage in paths.steps {
+            for way in stage.ways.on { leads[way.to, default: []].append(stage.step.id) }
         }
         var before = leads[step] ?? [], seen: Set = [step], found: [String] = []
         while !before.isEmpty {
             let id = before.removeFirst()
             guard seen.insert(id).inserted else { continue }
             before += leads[id] ?? []
-            guard let stage = draft.step(id), let hands = kind(of: stage)?.block?.hands else { continue }
+            guard let made = paths.place[id], let here = paths.place[step], paths.after(made)[here],
+                  let hands = kind(of: paths.steps[made].step)?.block?.hands else { continue }
             found += ["stage." + id] + hands.map { "stage." + id + "." + $0 }
         }
         let order = draft.ordered.map(\.id)

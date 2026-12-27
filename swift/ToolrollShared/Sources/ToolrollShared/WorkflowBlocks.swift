@@ -241,7 +241,7 @@ public struct WorkflowOutline: Sendable {
         main = chain(nil, first, draft.start, [])
         drawDetours()
         let left = draft.stages.map(\.id).filter { !drawn.contains($0) }
-        let ledTo = Set(left.flatMap { id in draft.step(id).map { step in step.links.compactMap(step.target) }?.filter { $0 != id } ?? [] })
+        let ledTo = Set(left.flatMap { id in sketches[id]?.ways.on.map(\.to).filter { $0 != id } ?? [] })
         for id in left.filter({ !begins($0).isEmpty }) + left.filter({ !ledTo.contains($0) }) + left where !drawn.contains(id) {
             let names = begins(id)
             var chain = chain(names.isEmpty ? "Nothing leads here yet" : names.joined(separator: "\n"), nil, id, [])
@@ -280,7 +280,7 @@ public struct WorkflowOutline: Sendable {
         }
         var link = Link(id: target)
         if target != draft.start { link.begins = begins(target) }
-        let goesOn = kind?.acceptsNext ?? step.branches.isEmpty
+        let goesOn = edit.takes("next", step)
         let first = Set(step.branches.compactMap { step.target($0.path) }).subtracting(drawn).subtracting(awaited)
         awaited.formUnion(first)
         for branch in step.branches {
@@ -303,10 +303,10 @@ public struct WorkflowOutline: Sendable {
         }
         for path in ["onFail", "limit.to"] where draft.step(text(path)) != nil {
             let field = kind?.fields.first { $0.path == path && $0.visible(in: step) }
-            guard path == "limit.to" || field != nil, !link.ways.contains(where: { $0.spot?.link == path }) else { continue }
+            guard edit.takes(path, step), !link.ways.contains(where: { $0.spot?.link == path }) else { continue }
             var minutes = 0
             if case .number(let value) = step["limit.minutes"] { minutes = NSDecimalNumber(decimal: value).intValue }
-            let label = field?.label ?? "After " + WorkflowEdit.length(minutes)
+            let label = path == "limit.to" ? "After " + WorkflowEdit.length(minutes) : field?.label ?? "If it fails"
             link.asides.append(.init(id: path, label: label, target: text(path), back: trail.contains(text(path))))
             later.append((after(path, label), text(path), title + " · " + label))
         }

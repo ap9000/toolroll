@@ -437,8 +437,8 @@ struct WorkflowEditor: View {
             guard let old = draft.step(step.id) else { return }
             var new = draft
             new.replace(updated)
-            // Only a change of where it leads can make another block's place wrong. Words are said on their own block.
-            guard !updated.leads(like: old) else { draft = new; return }
+            // Only a change of how it goes on can make another block's place wrong. Words are said on their own block.
+            guard !source.leads(updated, like: old) else { draft = new; return }
             change(to: new, "Change where it goes?", "Change")
         })
     }

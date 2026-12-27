@@ -108,9 +108,6 @@ public enum WorkflowValue: Codable, Equatable, Sendable {
         return id
     }
 
-    /// Every way on from both goes to the same place.
-    public func leads(like other: Self) -> Bool { links.map { self[$0] } == other.links.map { other[$0] } }
-
     var links: [String] {
         ["next"] + branches.map(\.path) + ["onFail", "limit.to"]
     }
@@ -207,8 +204,7 @@ public struct WorkflowEdit: Decodable, Sendable {
     public func spots(in draft: Draft) -> [Spot] {
         [Spot(after: nil, link: "next", label: "First")] + draft.ordered.flatMap { step in
             let branches = step.branches
-            let continues = kind(of: step)?.acceptsNext ?? branches.isEmpty
-            return (continues ? [Spot(after: step.id, link: "next", label: "After " + step.title)] : []) + branches.map {
+            return (takes("next", step) ? [Spot(after: step.id, link: "next", label: "After " + step.title)] : []) + branches.map {
                 Spot(after: step.id, link: $0.path, label: "After " + step.title + " · " + $0.answer)
             }
         }

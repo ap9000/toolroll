@@ -8,14 +8,20 @@ extension WorkflowEdit {
             case unreached
             /// However a request goes on from here, it never comes to an end.
             case endless
+            /// Where it goes when this doesn't work leads straight back here, with nothing on the way that takes its time.
+            case again
             /// An approval goes to this step whether it is approved or sent back.
             case sameAnswer(String)
             /// A fill-in, as it is named between its braces, that is left empty.
             case empty(String, Empty)
         }
         public enum Empty: Int, Sendable {
-            /// On some ways here, or the first time round, its step hasn't run.
+            /// The text says whichever ran, or what the last time round said. It is empty at times, and meant to be.
+            case perhaps
+            /// On some ways here its step hasn't made it.
             case sometimes
+            /// Its step came before, and went on in a way that doesn't make it.
+            case otherwise
             case before, nothing, gone
         }
         public let step: String
@@ -29,45 +35,106 @@ extension WorkflowEdit {
 /// What there is to know about one step on its own. Read once, and kept for as long as the step stays the same.
 struct WorkflowSketch: Sendable {
     let step: WorkflowValue
-    /// Where a request goes on to. An empty one is an end.
-    let on: [String]
-    /// Where it goes when things go otherwise.
-    let aside: [String]
-    /// Going otherwise is a matter of course here: no reply came or one did, it wasn't sure, the script said no, nobody
-    /// picked it up. Any other step only does when something breaks, or a person turns it down.
-    let either: Bool
+    let ways: WorkflowWays
     let sameAnswer: String?
     /// What a later step can use of it. Nothing when this Toolroll doesn't say.
     let hands: Set<String>?
-    let uses: [(name: String, source: String)]
+    /// The fill-ins in each of its texts.
+    let uses: [[(name: String, source: String)]]
 
     nonisolated(unsafe) private static let source = /\{\{\s*(stage\.([a-z0-9\-]+)(?:\.(?:items|report))?)\s*\}\}/
 
     init(_ step: WorkflowValue, _ kind: WorkflowEdit.Kind?) {
         self.step = step
-        let id = step.id, name = step["kind"]?.text ?? "", branches = step.branches.map { step.target($0.path) ?? "" }
-        // A way its kind doesn't have, left from before it was changed, is never taken.
-        let fails = kind?.fields.contains { $0.path == "onFail" && $0.visible(in: step) } ?? true
-        let goesOn = kind?.acceptsNext ?? branches.isEmpty
-        on = (goesOn ? [step.next ?? ""] : []) + branches
-        aside = [fails ? step.target("onFail") : nil, step.target("limit.to")].compactMap { $0 }
-        either = ["wait", "sort", "check", "inbox", "choose"].contains(name)
-        sameAnswer = name == "approval" ? step.next.flatMap { $0 == step.target("onFail") ? $0 : nil } : nil
+        ways = WorkflowWays(step, kind)
+        sameAnswer = step["kind"] == .string("approval") ? step.next.flatMap { $0 == step.target("onFail") ? $0 : nil } : nil
         hands = kind?.block.map { block in Set(block.hands.map { [""] + $0 } ?? []) }
-        var uses: [(name: String, source: String)] = []
-        for path in WorkflowEdit.filled.sorted() {
-            let texts: [String] = switch step[path] {
+        uses = WorkflowEdit.filled.sorted().flatMap { path -> [String] in
+            switch step[path] {
             case .string(let text): [text]
             case .object(let fields): fields.keys.sorted().compactMap { fields[$0]?.text }
             default: []
             }
-            for text in texts where text.contains("{{") {
-                for match in text.matches(of: Self.source) where !uses.contains(where: { $0.name == match.1 }) {
-                    uses.append((String(match.1), String(match.2)))
-                }
-            }
+        }.compactMap { text in
+            guard text.contains("{{") else { return nil }
+            let uses = text.matches(of: Self.source).map { (name: String($0.1), source: String($0.2)) }
+            return uses.isEmpty ? nil : uses
         }
-        self.uses = uses
+    }
+}
+
+/// The steps by number, and where a request can get to between them.
+struct WorkflowPaths {
+    let steps: [WorkflowSketch]
+    let place: [String: Int]
+    private let on: [[(to: Int, way: WorkflowWays.On)]]
+    private let starts: [Int]
+    /// Everywhere a request gets to at all.
+    let reached: [Bool]
+    /// Whether a request comes to an end from here, as a matter of course.
+    let ends: [Bool]
+    private var after: [Int: [Bool]] = [:]
+
+    init(_ steps: [WorkflowSketch], from starts: some Sequence<String>) {
+        self.steps = steps
+        let place = Dictionary(zip(steps.map(\.step.id), steps.indices)) { first, _ in first }
+        let on = steps.map { step in step.ways.on.compactMap { way in place[way.to].map { (to: $0, way: way) } } }
+        let begin = starts.compactMap { place[$0] }
+        // A way to a step that is gone leads nowhere.
+        var ends = steps.map { step in step.ways.ends || step.ways.on.contains { $0.usual && place[$0.to] == nil } }
+        var back = Array(repeating: [Int](), count: steps.count)
+        for (index, ways) in on.enumerated() { for one in ways where one.way.usual { back[one.to].append(index) } }
+        var left = steps.indices.filter { ends[$0] }
+        while let next = left.popLast() {
+            for before in back[next] where !ends[before] { ends[before] = true; left.append(before) }
+        }
+        (self.place, self.on, self.starts, self.ends) = (place, on, begin, ends)
+        reached = Self.reach(begin, on) { _, _ in true }
+    }
+
+    private static func reach(_ from: [Int], _ on: [[(to: Int, way: WorkflowWays.On)]], _ takes: (Int, WorkflowWays.On) -> Bool) -> [Bool] {
+        var seen = Array(repeating: false, count: on.count), left = from
+        while let next = left.popLast() {
+            guard !seen[next] else { continue }
+            seen[next] = true
+            for one in on[next] where !seen[one.to] && takes(next, one.way) { left.append(one.to) }
+        }
+        return seen
+    }
+
+    /// Everywhere a request gets to once this step has made its words.
+    mutating func after(_ made: Int) -> [Bool] {
+        if let known = after[made] { return known }
+        let found = Self.reach(on[made].filter(\.way.made).map(\.to), on) { _, _ in true }
+        after[made] = found
+        return found
+    }
+
+    /// Whether a request can get here though none of these has made its words.
+    private func misses(_ sources: Set<Int>, at index: Int) -> Bool {
+        Self.reach(starts, on) { !sources.contains($0) || !$1.made }[index]
+    }
+
+    /// Whether not working leads back here at once, over steps that none of them wait for a person, a clock or an agent.
+    func comesBack(_ index: Int) -> Bool {
+        let fails = on[index].filter { $0.way.path == "onFail" && !$0.way.rests }.map(\.to)
+        return !fails.isEmpty && Self.reach(fails, on) { !$1.rests }[index]
+    }
+
+    /// Why a fill-in in a text is empty when a request gets here, if it is. `text` is every source in it.
+    mutating func empty(_ name: String, _ source: String, in text: [String], at index: Int) -> WorkflowEdit.Problem.Empty? {
+        guard let made = place[source] else { return .gone }
+        let part = name.dropFirst("stage.".count + source.count + 1)
+        if let hands = steps[made].hands, !hands.contains(String(part)) { return .nothing }
+        guard reached[index] else { return nil }
+        guard reached[made], after(made)[index] else {
+            return reached[made] && Self.reach(on[made].map(\.to), on) { _, _ in true }[index] ? .otherwise : .before
+        }
+        guard misses([made], at: index) else { return nil }
+        // Something in the text is always there, or what it asks for only ever comes after this step has run once.
+        let always = !misses(Set(text.compactMap { place[$0] }), at: index)
+        let later = made == index || !Self.reach(starts.filter { $0 != index }, on.enumerated().map { $0 == index ? [] : $1 }) { _, _ in true }[made]
+        return always || later ? .perhaps : .sometimes
     }
 }
 
@@ -82,48 +149,23 @@ extension WorkflowEdit.Draft {
     func problems(_ edit: WorkflowEdit, _ steps: [WorkflowSketch]) -> [WorkflowEdit.Problem] {
         // A phone's summary leaves out where steps lead.
         guard !edit.kinds.isEmpty else { return [] }
-        let ids = stages.map(\.id), place = Dictionary(zip(ids, ids.indices)) { first, _ in first }
-        var ends = steps.map { step in step.on.isEmpty || step.on.contains { place[$0] == nil } }
-        let leads = steps.map { ($0.on + $0.aside).compactMap { place[$0] } }
-
-        func reach(_ from: [Int], without: Int? = nil) -> [Bool] {
-            var seen = Array(repeating: false, count: ids.count), left = from
-            while let next = left.popLast() {
-                guard next != without, !seen[next] else { continue }
-                seen[next] = true
-                left += leads[next]
+        var paths = WorkflowPaths(steps, from: edit.beginSteps.union([start])), problems: [WorkflowEdit.Problem] = []
+        for (index, step) in steps.enumerated() {
+            func add(_ what: WorkflowEdit.Problem.What) { problems.append(.init(step: step.step.id, what: what)) }
+            if !paths.reached[index] { add(.unreached) }
+            if !paths.ends[index] { add(.endless) }
+            if paths.comesBack(index) { add(.again) }
+            if let same = step.sameAnswer, paths.place[same] != nil { add(.sameAnswer(same)) }
+            var worst: [(name: String, why: WorkflowEdit.Problem.Empty)] = []
+            for text in step.uses {
+                for use in text {
+                    guard let why = paths.empty(use.name, use.source, in: text.map(\.source), at: index) else { continue }
+                    if let known = worst.firstIndex(where: { $0.name == use.name }) {
+                        if worst[known].why.rawValue < why.rawValue { worst[known].why = why }
+                    } else { worst.append((use.name, why)) }
+                }
             }
-            return seen
-        }
-        var back = Array(repeating: [Int](), count: ids.count)
-        for (index, step) in steps.enumerated() {
-            for to in (step.either ? step.on + step.aside : step.on).compactMap({ place[$0] }) { back[to].append(index) }
-        }
-        var left = ids.indices.filter { ends[$0] }
-        while let next = left.popLast() {
-            for before in back[next] where !ends[before] { ends[before] = true; left.append(before) }
-        }
-
-        let starts = edit.beginSteps.union([start]).compactMap { place[$0] }, reached = reach(starts)
-        var ways: [Int: (without: [Bool], after: [Bool])] = [:]
-        func empty(_ name: String, _ source: String, at index: Int) -> WorkflowEdit.Problem.Empty? {
-            guard let made = place[source] else { return .gone }
-            let part = name.dropFirst("stage.".count + source.count + 1)
-            if let hands = steps[made].hands, !hands.contains(String(part)) { return .nothing }
-            guard reached[index] else { return nil }
-            let way = ways[made] ?? (reach(starts, without: made), reached[made] ? reach(leads[made]) : reach([]))
-            ways[made] = way
-            if !way.after[index] { return .before }
-            return made == index || way.without[index] ? .sometimes : nil
-        }
-
-        var problems: [WorkflowEdit.Problem] = []
-        for (index, step) in steps.enumerated() {
-            func add(_ what: WorkflowEdit.Problem.What) { problems.append(.init(step: ids[index], what: what)) }
-            if !reached[index] { add(.unreached) }
-            if !ends[index] { add(.endless) }
-            if let same = step.sameAnswer, place[same] != nil { add(.sameAnswer(same)) }
-            for use in step.uses { if let why = empty(use.name, use.source, at: index) { add(.empty(use.name, why)) } }
+            for one in worst { add(.empty(one.name, one.why)) }
         }
         return problems
     }
@@ -136,14 +178,14 @@ extension WorkflowEdit.Draft {
             func had(_ step: String, _ what: WorkflowEdit.Problem.What) -> Bool {
                 old.contains { one in
                     guard one.step == step else { return false }
-                    if case .empty(let name, let was) = one.what, case .empty(name, let now) = what { return was == now || was.rawValue >= 1 }
+                    if case .empty(let name, let was) = one.what, case .empty(name, let now) = what { return was.rawValue >= min(now.rawValue, WorkflowEdit.Problem.Empty.otherwise.rawValue) }
                     return one.what == what
                 }
             }
             if had(problem.step, problem.what) { return false }
             guard problem.step == new else { return true }
             if let copy { return !had(copy, problem.what) }
-            return ![.unreached, .endless].contains(problem.what) || !beside.contains { had($0, problem.what) }
+            return ![.unreached, .endless, .again].contains(problem.what) || !beside.contains { had($0, problem.what) }
         }
     }
 }
@@ -182,11 +224,13 @@ extension WorkflowOutline {
         for problem in added {
             switch problem.what {
             case .unreached, .endless: break
+            case .again where round.contains(problem.step): break
+            case .again: said.append("\(edit.whenItFails(new.step(problem.step))), \(names([problem.step])) will go round and come straight back, again and again.")
             case .sameAnswer(let id):
                 said.append("\(names([problem.step])) will go to \(names([id])) both when it is approved and when it is sent back.")
             case .empty(let name, let why):
                 let what = edit.words(for: name, in: draft) ?? edit.words(for: name, in: new) ?? "what an earlier block made"
-                said.append("\(names([problem.step])) uses \(what), which will \(why == .sometimes ? "sometimes " : "")be missing.")
+                said.append("\(names([problem.step])) uses \(what), which will \([.sometimes, .perhaps].contains(why) ? "sometimes " : "")be missing.")
             }
         }
         guard !said.isEmpty else { return nil }
@@ -200,11 +244,12 @@ extension WorkflowOutline {
         let endless = Set(problems.filter { $0.what == .endless }.map(\.step))
         let place = Dictionary(uniqueKeysWithValues: order.enumerated().map { ($1, $0) })
         func closes(_ id: String) -> Bool {
-            guard let step = draft.step(id) else { return false }
-            return step.links.compactMap(step.target).contains { endless.contains($0) && place[$0, default: 0] <= place[id, default: 0] }
+            sketches[id]?.ways.on.contains { endless.contains($0.to) && place[$0.to, default: 0] <= place[id, default: 0] } == true
         }
         var notes: [String: [String]] = [:]
         for problem in problems where problem.what != .unreached && (problem.what != .endless || closes(problem.step)) {
+            if case .empty(_, .perhaps) = problem.what { continue }
+            if problem.what == .again, endless.contains(problem.step) { continue }
             notes[problem.step, default: []].append(edit.words(problem, in: draft))
         }
         return notes
@@ -227,15 +272,22 @@ extension WorkflowEdit {
         switch problem.what {
         case .unreached: "Nothing leads here yet."
         case .endless: "This goes round and never reaches an end. Choose another step to go on to."
+        case .again: "\(whenItFails(draft.step(problem.step))), this goes round and comes straight back, again and again. Put a wait or a person on the way."
         case .sameAnswer(let id): "This goes to \(draft.step(id).map(quoted) ?? "one step") both when it is approved and when it is sent back."
         case .empty(let name, let why):
             switch why {
             case .gone: "This takes words from a block that is gone, so they will be missing."
             case .nothing: "This takes words from \(source(name, in: draft)), which makes none, so they will be missing."
             case .before: "This uses \(words(for: name, in: draft) ?? "words") before it is made, so it will be missing."
-            case .sometimes: "This uses \(words(for: name, in: draft) ?? "words"), which isn’t made on every way here, so it can be missing."
+            case .otherwise: "This uses \(words(for: name, in: draft) ?? "words"), which isn’t made on the way here, so it will be missing."
+            case .sometimes, .perhaps: "This uses \(words(for: name, in: draft) ?? "words"), which isn’t made on every way here, so it can be missing."
             }
         }
+    }
+
+    /// "If it fails", in the words of the setting.
+    fileprivate func whenItFails(_ step: WorkflowValue?) -> String {
+        step.flatMap(kind)?.fields.first { $0.path == "onFail" }?.label ?? "If it fails"
     }
 
     fileprivate func quoted(_ step: WorkflowValue) -> String { "“" + (isNamed(step) ? step.title : kind(of: step)?.name ?? step.title) + "”" }

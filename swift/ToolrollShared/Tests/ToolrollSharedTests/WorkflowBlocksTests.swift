@@ -226,7 +226,7 @@ struct WorkflowBlocksTests {
 
     @Test func aBlockIsNotMovedIntoAWayOnlyItLeadsTo() throws {
         let edit = try engine()
-        for (kind, link) in [("approval", #""onFail":"c""#), ("task", #""onFail":"c""#), ("notify", #""limit":{"minutes":60,"to":"c"}"#)] {
+        for (kind, link) in [("approval", #""onFail":"c""#), ("task", #""onFail":"c""#), ("inbox", #""limit":{"minutes":60,"to":"c"}"#)] {
             let flow = try draft("""
             {"id":"a","kind":"\(kind)","title":"A","next":"b",\(link)},{"id":"b","kind":"notify","title":"B","next":null},
             {"id":"c","kind":"notify","title":"C","next":"d"},{"id":"d","kind":"notify","title":"D","next":null}
@@ -262,7 +262,7 @@ struct WorkflowBlocksTests {
         var dice = Dice(state: seed)
         let count = 2 + dice.roll(8)
         let ids = (0..<count).map { $0 == 3 && seed % 5 == 0 ? "end" : "s\($0)" }
-        let kinds = ["notify", "notify", "draft", "task", "approval", "sort", "choose", "wait", "subagent", "done"]
+        let kinds = ["notify", "notify", "draft", "task", "approval", "sort", "choose", "wait", "subagent", "done", "request", "check", "inbox"]
         // Mostly onward, sometimes back, sometimes nowhere.
         func lead(_ index: Int) -> String {
             switch dice.roll(6) {
@@ -276,9 +276,10 @@ struct WorkflowBlocksTests {
             var step = WorkflowValue.object(["id": .string(ids[index]), "kind": .string(kind), "title": .string("Step \(index)"), "next": .null, "onFail": .null])
             func link(_ to: String) -> WorkflowValue { to.isEmpty ? .null : .string(to) }
             if edit.kind(of: step)?.acceptsNext == true { step["next"] = link(lead(index)) }
-            if ["task", "approval", "sort", "wait"].contains(kind), dice.roll(2) == 0 { step["onFail"] = link(lead(index)) }
-            if kind != "done", dice.roll(4) == 0 { step["limit"] = .object(["minutes": .number(60), "to": link(lead(index))]) }
-            if kind == "wait" { step["wait"] = .object(["for": .string("reply"), "minutes": .number(60)]) }
+            if ["task", "approval", "sort", "wait", "request", "check", "subagent", "notify"].contains(kind), dice.roll(2) == 0 { step["onFail"] = link(lead(index)) }
+            if ["inbox", "approval", "choose"].contains(kind), dice.roll(2) == 0 { step["limit"] = .object(["minutes": .number(60), "to": link(lead(index))]) }
+            if kind == "wait" { step["wait"] = .object(["for": .string(["reply", "reply", "time", "hours"][dice.roll(4)]), "minutes": .number(60)]) }
+            if kind == "approval", dice.roll(3) == 0 { step["subagent"] = .string("maya") }
             func ways(_ label: String) -> WorkflowValue {
                 .array((0..<2 + dice.roll(2)).map { way in
                     let to = lead(index)
@@ -287,7 +288,7 @@ struct WorkflowBlocksTests {
             }
             if kind == "sort" { step["sort"] = .object(["question": .string("Which?"), "answers": ways("answer")]) }
             if kind == "choose" { step["options"] = ways("label") }
-            if kind == "subagent", dice.roll(2) == 0 { step["routes"] = ways("answer") }
+            if ["subagent", "check"].contains(kind), dice.roll(2) == 0 { step["routes"] = ways("answer") }
             return step
         }
         return WorkflowEdit.Draft(name: "Generated", owner: "sam", start: ids[0], stages: steps)
@@ -305,9 +306,8 @@ struct WorkflowBlocksTests {
     }
 
     private func reached(_ flow: WorkflowEdit.Draft, _ roots: [String]) -> Set<String> {
-        var leads: [String: Set<String>] = [:]
-        for (link, to) in links(flow) where !to.isEmpty { leads[String(link.prefix { $0 != "/" }), default: []].insert(to) }
-        var seen = Set([flow.start] + roots).intersection(flow.stages.map(\.id)), new = seen
+        let ids = Set(flow.stages.map(\.id)), leads = Dictionary(uniqueKeysWithValues: flow.stages.map { ($0.id, Set(steps($0, ids).compactMap(\.to))) })
+        var seen = Set([flow.start] + roots).intersection(ids), new = seen
         while !new.isEmpty {
             new = new.reduce(into: Set()) { $0.formUnion(leads[$1] ?? []) }.subtracting(seen)
             seen.formUnion(new)
@@ -358,41 +358,73 @@ struct WorkflowBlocksTests {
         #expect(moves > 1_000 && refused > 200 && adds > 3_000, "\(moves) moves, \(refused) refused, \(adds) added")
     }
 
-    // What is wrong with a workflow, worked out one way at a time and without the app's own function. The number is how bad.
+    // What is wrong with a workflow, found by sending requests through it. All that is known of a step is what the engine
+    // proved of it, in test/fixtures/workflow-ways.json. The number is how bad it is.
 
-    private func wrong(_ flow: WorkflowEdit.Draft, _ roots: [String], _ edit: WorkflowEdit) -> [String: Int] {
-        let ids = Set(flow.stages.map(\.id))
-        func ways(_ step: WorkflowValue, all: Bool) -> [String] {
-            let choice = (step["options"]?.list ?? []).map { $0["to"]?.text == "end" ? "" : $0["to"]?.text ?? "" }
-            var to = choice + (step["sort.answers"]?.list ?? []).map { $0["to"]?.text ?? "" } + (step["routes"]?.list ?? []).map { $0["to"]?.text ?? "" }
-            if edit.kind(of: step)!.acceptsNext { to.append(step["next"]?.text ?? "") }
-            if all || ["wait", "sort", "check", "inbox", "choose"].contains(step["kind"]!.text) {
-                let failing = edit.kind(of: step)!.fields.contains { $0.path == "onFail" && $0.visible(in: step) }
-                to += [failing ? step["onFail"]?.text ?? "" : "", step["limit.to"]?.text ?? ""].filter { !$0.isEmpty }
+    private struct Row: Decodable {
+        struct When: Decodable { let path: String; let `is`, not: [WorkflowValue]? }
+        let way: String?, when: When?, made: String, rests: Bool, empty: String?, usual: Bool
+    }
+    private struct Step { let to: String?, made, rests, usual, fails, ends: Bool }
+    private static let rows: [String: [Row]] = {
+        struct Table: Decodable { let kinds: [String: [Row]] }
+        return (try? JSONDecoder().decode(Table.self, from: engineFixture("../workflow-ways")).kinds) ?? [:]
+    }()
+
+    private func steps(_ step: WorkflowValue, _ ids: Set<String>) -> [Step] {
+        var found: [Step] = []
+        for row in Self.rows[step["kind"]!.text]! {
+            if let when = row.when {
+                let now = step[when.path] ?? .null
+                guard when.is.map({ $0.contains(now) }) ?? !when.not!.contains(now) else { continue }
             }
-            return to
+            func go(_ to: String, answer: Bool = false) {
+                let known = ids.contains(to), stops = answer || !to.isEmpty || row.empty == "closes" || row.empty == "stays" && (step["limit.to"]?.text ?? "").isEmpty
+                found.append(Step(to: known ? to : nil, made: row.made != "none", rests: row.rests, usual: row.usual, fails: row.way == "onFail", ends: !known && row.usual && stops))
+            }
+            switch row.way {
+            case nil: found.append(Step(to: nil, made: false, rests: false, usual: true, fails: false, ends: true))
+            case "routes", "sort.answers", "options":
+                for one in step[row.way!]?.list ?? [] { go(row.way == "options" && one["to"] == .string("end") ? "" : one["to"]?.text ?? "", answer: true) }
+            case let way?: go(step[way]?.text ?? "")
+            }
         }
-        func from(_ starts: [String], all: Bool = true, avoiding: String? = nil) -> Set<String> {
-            var seen = Set(starts).intersection(ids).subtracting([avoiding ?? ""])
-            for _ in flow.stages { for step in flow.stages where seen.contains(step.id) { seen.formUnion(Set(ways(step, all: all)).intersection(ids).subtracting([avoiding ?? ""])) } }
+        return found
+    }
+
+    private func wrong(_ flow: WorkflowEdit.Draft, _ roots: [String]) -> [String: Int] {
+        let ids = Set(flow.stages.map(\.id)), ways = Dictionary(uniqueKeysWithValues: flow.stages.map { ($0.id, steps($0, ids)) })
+        struct Request: Hashable { var at: String; var made: Set<String> }
+        /// Every state a request can be in, as far as these steps' words go.
+        func sent(_ from: [String], watching: Set<String> = [], stopAt: String? = nil, _ goes: (Step) -> Bool = { _ in true }) -> Set<Request> {
+            var seen = Set<Request>(), left = from.filter(ids.contains).map { Request(at: $0, made: []) }
+            while let one = left.popLast() {
+                guard seen.insert(one).inserted, one.at != stopAt else { continue }
+                for step in ways[one.at]! where goes(step) {
+                    guard let to = step.to else { continue }
+                    left.append(Request(at: to, made: step.made && watching.contains(one.at) ? one.made.union([one.at]) : one.made))
+                }
+            }
             return seen
         }
-        let live = from([flow.start] + roots)
+        let begin = [flow.start] + roots, live = Set(sent(begin).map(\.at))
         var wrong: [String: Int] = [:]
         for step in flow.stages {
             if !live.contains(step.id) { wrong[step.id + " unreached"] = 1 }
-            let ahead = from([step.id], all: false)
-            if !flow.stages.contains(where: { one in
-                ahead.contains(one.id) && (ways(one, all: false).isEmpty || ways(one, all: false).contains { !ids.contains($0) })
-            }) { wrong[step.id + " endless"] = 1 }
+            if !sent([step.id], { $0.usual }).contains(where: { ways[$0.at]!.contains { $0.ends } }) { wrong[step.id + " endless"] = 1 }
+            if sent(ways[step.id]!.filter { $0.fails && !$0.rests }.compactMap(\.to), { !$0.rests }).contains(where: { $0.at == step.id }) { wrong[step.id + " again"] = 1 }
             if step["kind"] == .string("approval"), let next = step["next"]?.text, ids.contains(next), next == step["onFail"]?.text { wrong[step.id + " same " + next] = 1 }
-            for match in ((step["instructions"]?.text ?? "") + (step["message"]?.text ?? "")).matches(of: /\{\{stage\.([a-z0-9-]+)\}\}/) {
-                let source = String(match.1), key = step.id + " empty " + source
-                guard let made = flow.step(source) else { wrong[key] = 2; continue }
-                if ["approval", "notify", "choose", "done", "inbox"].contains(made["kind"]!.text) { wrong[key] = 2; continue }
-                guard live.contains(step.id) else { continue }
-                if !live.contains(source) || !from(ways(made, all: true)).contains(step.id) { wrong[key] = 2 }
-                else if source == step.id || from([flow.start] + roots, avoiding: source).contains(step.id) { wrong[key] = 1 }
+            for text in [step["instructions"]?.text, step["message"]?.text] {
+                let sources = Set((text ?? "").matches(of: /\{\{stage\.([a-z0-9-]+)\}\}/).map { String($0.1) })
+                for source in sources {
+                    let key = step.id + " empty " + source
+                    guard let made = flow.step(source), !["approval", "notify", "choose", "done", "inbox"].contains(made["kind"]!.text) else { wrong[key] = 3; continue }
+                    let here = sent(begin, watching: sources).filter { $0.at == step.id }
+                    guard here.contains(where: { !$0.made.contains(source) }) else { continue }
+                    if !here.contains(where: { $0.made.contains(source) }) { wrong[key] = 3 }
+                    else if here.allSatisfy({ !$0.made.isEmpty }) || !sent(begin, stopAt: step.id).contains(where: { $0.at == source && source != step.id }) { wrong[key] = max(1, wrong[key] ?? 0) }
+                    else { wrong[key] = max(2, wrong[key] ?? 0) }
+                }
             }
         }
         return wrong
@@ -409,10 +441,11 @@ struct WorkflowBlocksTests {
             var flow = try generated(seed, edit: edit)
             for index in flow.stages.indices where dice.roll(2) == 0 {
                 let path = ["notify", "update"].contains(flow.stages[index]["kind"]!.text) ? "message" : "instructions"
-                flow.stages[index][path] = .string("See {{stage.\(flow.stages[dice.roll(flow.stages.count)].id)}}.")
+                let names = (0...dice.roll(2)).map { _ in "{{stage.\(flow.stages[dice.roll(flow.stages.count)].id)}}" }
+                flow.stages[index][path] = .string("See " + names.joined(separator: " or ") + ".")
             }
             for turn in 0..<12 where !flow.stages.isEmpty {
-                let outline = WorkflowOutline(edit, flow), before = wrong(flow, roots, edit)
+                let outline = WorkflowOutline(edit, flow), before = wrong(flow, roots)
                 let step = flow.stages[dice.roll(flow.stages.count)], kind = edit.kinds[dice.roll(edit.kinds.count)]
                 var new = flow, copying: (step: String, to: String)?, about = ""
                 switch dice.roll(5) {
@@ -423,13 +456,13 @@ struct WorkflowBlocksTests {
                     guard !places.isEmpty else { continue }
                     let spot = places[dice.roll(places.count)]
                     new = try #require(outline.moving(step.id, to: spot))
-                    #expect(added(before, wrong(new, roots, edit)).isEmpty, "seed \(seed).\(turn): \(step.id) to \(spot.id)")
+                    #expect(added(before, wrong(new, roots)).isEmpty, "seed \(seed).\(turn): \(step.id) to \(spot.id)")
                     moves += 1
                     about = "move"
                 case 1:
                     let spot = outline.spots[dice.roll(outline.spots.count)], id = "n\(turn)"
                     new.add(kind, id: id, after: spot.after, link: spot.link)
-                    let after = added(before, wrong(new, roots, edit))
+                    let after = added(before, wrong(new, roots))
                     let next = [spot.after, spot.after.map { flow.step($0)?.target(spot.link) } ?? flow.start].compactMap { $0 }
                     // A step put in where nothing leads, or in a loop, is as badly off as those beside it.
                     let its = after.filter { one in !["unreached", "endless"].contains { what in one == id + " " + what && next.contains { before[$0 + " " + what] != nil } } }
@@ -442,7 +475,7 @@ struct WorkflowBlocksTests {
                 case 3:
                     new.replace(edit.replacingKind(of: step, with: kind))
                     let ends = !kind.acceptsNext && kind.defaults.branches.isEmpty && kind.kind != step["kind"]?.text
-                    #expect(outline.offers(kind, for: step) == (!ends || added(before, wrong(new, roots, edit)).isEmpty))
+                    #expect(outline.offers(kind, for: step) == (!ends || added(before, wrong(new, roots)).isEmpty))
                 default:
                     if dice.roll(4) == 0 {
                         copying = (step.id, "c\(turn)")
@@ -456,7 +489,7 @@ struct WorkflowBlocksTests {
                     }
                 }
                 if about.isEmpty {
-                    var after = added(before, wrong(new, roots, edit))
+                    var after = added(before, wrong(new, roots))
                     if let copying { after = after.filter { one in
                         guard one.hasPrefix(copying.to + " ") else { return true }
                         let same = copying.step + one.dropFirst(copying.to.count)
@@ -466,7 +499,7 @@ struct WorkflowBlocksTests {
                     #expect((words != nil) == !after.isEmpty, "seed \(seed).\(turn): \(after) said \(words ?? "nothing")")
                     if let words { said += 1; #expect(!words.contains("{") && words.hasSuffix(".")) } else { quiet += 1 }
                 }
-                #expect(new.problems(edit).count == wrong(new, roots, edit).count, "seed \(seed).\(turn)")
+                #expect(new.problems(edit).count == wrong(new, roots).count, "seed \(seed).\(turn)")
                 // What the drawing says nothing leads to is what has that problem.
                 let lost = Set(new.problems(edit).filter { $0.what == .unreached }.map(\.step)), drawn = WorkflowOutline(edit, new)
                 func steps(_ chain: WorkflowOutline.Chain) -> [String] { chain.links.flatMap { [$0.id] + $0.ways.flatMap(steps) } }
