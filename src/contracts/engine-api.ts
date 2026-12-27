@@ -1012,6 +1012,29 @@ export const directChatGuardrailsSchema = z.object({
   pending:z.array(z.object({ id:z.number().int(),digest:z.string(),title:z.string(),reason:z.string(),detail:z.string(),hidden:z.boolean(),askedAt:z.string() })),
 });
 
+/** What waits in a Direct Chat, in the order it goes out. Sent only when asked for (`?queue=1`): an older client refuses fields it doesn't know. */
+export const directChatQueueSchema = z.object({
+  /** Send it back with a change. A change made to an older list is refused. */
+  revision: hex32,
+  /** What a message sent during a reply does: joins it now, or waits for the next one. */
+  standard: z.enum(["now", "next"]),
+  /** What "Send now" would do to this chat's reply: join it, stop it first, or nothing because it can't be used. */
+  now: z.enum(["join", "stop", "none"]),
+  items: z.array(z.object({
+    id: hex32, text: z.string(),
+    /** Who wrote it. "other": it doesn't say, so it isn't shown as the person's own. */
+    from: z.enum(["person", "lead", "other"]),
+    queuedAt: iso, state: z.enum(["waiting", "sending", "read", "held", "unsure"]),
+    /** Only its own writer edits a message. `canChange` moves or removes it. */
+    canEdit: z.boolean(), canChange: z.boolean(),
+  })),
+  held: z.object({ code: z.enum(["stopped", "failed", "interrupted", "restarted", "access", "switch", "refused"]), words: z.string() }).nullable(),
+  /** When Toolroll goes on by itself. */
+  resumesAt: iso.nullable(),
+  switch: z.object({ provider: directChatProviderSchema, modelId: z.string(), effort: z.string().nullable(), held: z.string().nullable() }).nullable(),
+  /** Something was waiting here that can't be read. `act: "dismiss"` puts this away. */
+  unread: z.string().nullable(),
+});
 export const directChatDetailSchema = z.object({
   version,
   room: z.string(),
@@ -1030,6 +1053,9 @@ export const directChatDetailSchema = z.object({
   /** Chat and terminal are two views of one session: what this chat offers and who drives it. */
   sessionView: sessionViewSchema.optional(),
   queuedFollowUp: directChatQueuedFollowUpSchema.nullable().optional(),
+  queue: directChatQueueSchema.optional(),
+  /** The request ids this chat already has, sent with `queue`. A client whose answer was lost learns here that its message arrived. */
+  arrived: z.array(hex32).optional(),
   slashCommands: z.array(directChatSlashCommandSchema).optional(),
   providerCapabilities: providerCapabilitiesSchema.optional(),
   guardrails: directChatGuardrailsSchema.nullish(),
@@ -1067,6 +1093,7 @@ export const directChatAttachedSchema = z.discriminatedUnion("ok", [
   }),
   z.object({ ok: z.literal(false), error: z.string() }),
 ]);
+const directChatPastedSecretSchema = z.object({ start: z.number().int(), length: z.number().int(), name: z.string().optional(), sendAnyway: z.string() });
 export const directChatStartedSchema = z.discriminatedUnion("ok", [
   z.object({
     ok: z.literal(true),
@@ -1089,7 +1116,16 @@ export const directChatStartedSchema = z.discriminatedUnion("ok", [
     /** Only for a client that sent `askSecrets`. The message holds a key and nothing was sent or saved. `start` and
      * `length` say where it is in `prompt`, in UTF-16 units. `name` is what to call it on a card, absent when a card
      * can't take it. `sendAnyway` sends this exact message with this same `request`. */
-    pastedSecret: z.object({ start: z.number().int(), length: z.number().int(), name: z.string().optional(), sendAnyway: z.string() }).optional(),
+    pastedSecret: directChatPastedSecretSchema.optional(),
+  }),
+]);
+/** A change to what waits. A refusal says what waits now, so the client can show it. */
+export const directChatQueueChangedSchema = z.discriminatedUnion("ok", [
+  z.object({ ok: z.literal(true), queue: directChatQueueSchema }),
+  z.object({
+    ok: z.literal(false), error: z.string(), code: z.string().optional(), queue: directChatQueueSchema.optional(),
+    /** An edit that holds a key, as in `directChatStarted`. Nothing was changed. */
+    pastedSecret: directChatPastedSecretSchema.optional(),
   }),
 ]);
 /** 1Password's items for one open card or, for an item's id, the fields to choose from. A field's id is
@@ -2079,6 +2115,7 @@ export const ENGINE_RESPONSES = {
   directChatDetail: { route: "GET /engine/direct-chats/<id>", schema: directChatDetailSchema },
   directChatStarted: { route: "POST /engine/direct-chats, /engine/direct-chats/<id>/messages", schema: directChatStartedSchema },
   directChatSecretChoices: { route: "POST /engine/direct-chats/<id>/secret-choices", schema: directChatSecretChoicesSchema },
+  directChatQueueChanged: { route: "POST /engine/direct-chats/<id>/queue", schema: directChatQueueChangedSchema },
   directChatMutated: { route: "POST /engine/direct-chats/<id>/{stop,model,delete,apply-main-edits,ship-cancel,steps/<step>,turbo}", schema: directChatMutatedSchema },
   directChatShipPreview: { route: "POST /engine/direct-chats/<id>/ship-preview", schema: directChatShipPreviewSchema },
   directChatShipped: { route: "POST /engine/direct-chats/<id>/ship", schema: directChatShippedSchema },
@@ -2125,6 +2162,8 @@ export type AutomationsRead = z.infer<typeof automationsSchema>;
 export type ProjectsRead = z.infer<typeof projectsSchema>;
 export type DirectChatsList = z.infer<typeof directChatsListSchema>;
 export type DirectChatDetail = z.infer<typeof directChatDetailSchema>;
+export type DirectChatQueue = z.infer<typeof directChatQueueSchema>;
+export type DirectChatQueueChanged = z.infer<typeof directChatQueueChangedSchema>;
 export type DirectChatSecretChoices = z.infer<typeof directChatSecretChoicesSchema>;
 export type DirectChatStarted = z.infer<typeof directChatStartedSchema>;
 export type DirectChatMutated = z.infer<typeof directChatMutatedSchema>;

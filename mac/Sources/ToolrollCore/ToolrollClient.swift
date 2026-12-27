@@ -822,23 +822,40 @@ public actor ToolrollClient {
     }
 
     public func answerDirectSecret(threadId: String, fields: [String: String]) async throws {
+        guard Set(fields.keys).isSubset(of: ["turn", "secretCard", "destination", "secretValue", "secretRef", "replace", "githubRepo", "secretName"])
+        else { throw DirectSecretFailure.changed }
+        guard let (status, reply) = try await directSecret("messages", threadId: threadId, fields: fields, as: DirectChatStartedResponse.self)
+        else { throw DirectSecretFailure.unavailable }
+        guard status == 200, reply.ok, reply.threadId == threadId, Self.isHex32ThreadId(reply.turnId ?? "")
+        else { throw DirectSecretFailure(reply.error) }
+    }
+
+    public func directSecretChoices(threadId: String, turn: String, secretCard: String, item: String?) async throws -> [DirectChatSecretChoice] {
+        var fields = ["turn": turn, "secretCard": secretCard]
+        fields["secretRef"] = item
+        guard let (status, reply) = try await directSecret("secret-choices", threadId: threadId, fields: fields, as: DirectChatSecretChoicesResponse.self)
+        else { throw DirectSecretFailure.noAnswer }
+        guard status == 200, reply.ok, let choices = reply.choices else { throw DirectSecretFailure(reply.error) }
+        return choices
+    }
+
+    private func directSecret<T: Decodable>(_ route: String, threadId: String, fields: [String: String], as type: T.Type) async throws -> (Int, T)? {
         guard case .localSession(let local) = transport, Self.isHex32ThreadId(threadId),
-              Self.isHex32ThreadId(fields["turn"] ?? ""), Self.isHex32ThreadId(fields["secretCard"] ?? ""),
-              Set(fields.keys).isSubset(of: ["turn", "secretCard", "destination", "secretValue", "replace", "githubRepo", "secretName"])
+              Self.isHex32ThreadId(fields["turn"] ?? ""), Self.isHex32ThreadId(fields["secretCard"] ?? "")
         else { throw DirectSecretFailure.changed }
         let base = try LocalConsoleConnector.validatedLoopbackOrigin(local.origin)
         let body = Self.formEncoded([("csrf", local.csrf)] + fields.map { ($0.key, $0.value) })
-        var request = try makeRequest(path: "/engine/direct-chats/\(threadId)/messages", method: "POST",
+        var request = try makeRequest(path: "/engine/direct-chats/\(threadId)/\(route)", method: "POST",
                                       body: Data(body.utf8), contentType: "application/x-www-form-urlencoded")
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        request.timeoutInterval = DirectSecretEntry.patience
         try Task.checkCancellation()
         guard let (data, response) = try? await formResponse(request, fields: [], delegate: NoRedirectSessionDelegate.shared),
               let http = response as? HTTPURLResponse, LocalConsoleConnector.matchesOrigin(http.url, expected: base),
-              let reply = try? decoder.decode(DirectChatStartedResponse.self, from: data)
-        else { throw DirectSecretFailure.unavailable }
-        guard http.statusCode == 200, reply.ok, reply.threadId == threadId, Self.isHex32ThreadId(reply.turnId ?? "")
-        else { throw DirectSecretFailure(reply.error) }
+              let reply = try? decoder.decode(type, from: data)
+        else { return nil }
+        return (http.statusCode, reply)
     }
 
     public func fetchDirectChatDetail(

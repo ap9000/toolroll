@@ -51,6 +51,37 @@ func waitUntil(
     }
 }
 
+/// Wakes a test each time something it watches changed, so the wait ends on the fact itself and no clock takes part: a
+/// suite that starts hundreds of tests at once can hold a test back for seconds without failing it. One waiter at a
+/// time. A fact that never comes is stopped by the test's own `.timeLimit`.
+struct Changes: Sendable {
+    private let stream: AsyncStream<Void>
+    private let continuation: AsyncStream<Void>.Continuation
+
+    init() { (stream, continuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1)) }
+
+    func note() { continuation.yield() }
+
+    func until(_ what: String, _ condition: @Sendable () async -> Bool) async throws {
+        var changes = stream.makeAsyncIterator()
+        while !(await condition()) {
+            guard await changes.next() != nil else {
+                Issue.record("Stopped waiting for: \(what)")
+                throw CancellationError()
+            }
+        }
+    }
+}
+
+extension Task where Failure == Error {
+    /// The task's own answer. A test stopped by its time limit stops the task too, so the run ends.
+    var outcome: Success {
+        get async throws {
+            try await withTaskCancellationHandler { try await value } onCancel: { cancel() }
+        }
+    }
+}
+
 /// A one-shot signal one side awaits and the other fires (also used as a gate the test opens).
 actor Signal {
     private var fired = false
@@ -86,10 +117,15 @@ final class ManualClock: @unchecked Sendable {
     private var cancelled: Set<Int> = []
     private var nextId = 0
     let start = Date(timeIntervalSince1970: 1_800_000_000)
+    private let origin = ContinuousClock.now
+    /// Noted each time a timer starts waiting.
+    let slept = Changes()
 
     var pending: Int { lock.withLock { sleepers.count } }
     /// The deadlines of the timers waiting now (relative to the clock's start).
     var deadlines: [Duration] { lock.withLock { sleepers.map(\.deadline).sorted() } }
+
+    var instant: ContinuousClock.Instant { lock.withLock { origin + elapsed } }
 
     var date: Date {
         lock.withLock {
@@ -109,7 +145,7 @@ final class ManualClock: @unchecked Sendable {
                     sleepers.append(Sleeper(id: id, deadline: elapsed + duration, continuation: continuation))
                     return false
                 }
-                if resumeNow { continuation.resume(throwing: CancellationError()) }
+                if resumeNow { continuation.resume(throwing: CancellationError()) } else { slept.note() }
             }
         } onCancel: {
             let sleeper: Sleeper? = lock.withLock {

@@ -9,11 +9,12 @@ private func madeUpKey() -> String { ["sk_", "live_", "a1B2" + UUID().uuidString
 private func id32() -> String { UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() }
 
 private final class ChatEngine: URLProtocol, @unchecked Sendable {
-    struct Post { let path: String; let form: [String: String]; let raw: String }
+    struct Post { let path: String; let form: [String: String]; let raw: String; var limit = 0.0 }
     struct State {
         var key = "", name: String? = "STRIPE_KEY", asks = true, cardShows = true
         var posts: [Post] = [], turns: [[String: Any]] = [], chat = id32()
         var waits = false, waiting: [() -> Void] = [], refusal: String?, running = false, others: [String: [String: Any]] = [:]
+        var vault: [String: [[String: String]]] = [:]
     }
     nonisolated(unsafe) static var state = State()
     static let lock = NSLock()
@@ -28,7 +29,10 @@ private final class ChatEngine: URLProtocol, @unchecked Sendable {
         parts.percentEncodedQuery = raw.replacingOccurrences(of: "+", with: "%20")
         let form = Dictionary((parts.queryItems ?? []).map { ($0.name, $0.value ?? "") }) { $1 }
         let post = request.httpMethod == "POST"
-        let (status, reply) = Self.with { $0.answer(post, url.path, form, raw) }
+        let (status, reply) = Self.with { state in
+            defer { if post, !state.posts.isEmpty { state.posts[state.posts.count - 1].limit = request.timeoutInterval } }
+            return state.answer(post, url.path, form, raw)
+        }
         let data = try! JSONSerialization.data(withJSONObject: reply)
         let finish = { [self] in
             client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
@@ -71,6 +75,8 @@ private extension ChatEngine.State {
         if !post { return path.hasSuffix(chat) ? (200, detail) : (404, [:]) }
         posts.append(.init(path: path, form: form, raw: raw))
         if let refusal { return (409, ["ok": false, "error": refusal]) }
+        if path.hasSuffix("/secret-choices") { return (200, ["ok": true, "choices": vault[form["secretRef"] ?? ""] ?? []]) }
+        if form["secretRef"] != nil { return (200, ["ok": true, "threadId": chat, "turnId": id32()]) }
         let prompt = form["prompt"] ?? "", turn = id32(), secret = prompt.hasPrefix("/secret")
         let spot = (prompt as NSString).range(of: key)
         if asks, form["askSecrets"] == "1", form["sendAnyway"] == nil, !key.isEmpty, spot.length > 0 {
@@ -692,6 +698,44 @@ struct SecretEntryTests {
             #expect(file.range(of: Data(typed.utf8)) == nil, "What followed /secret is in \(one)")
             #expect(file.range(of: Data(key.utf8)) == nil, "The key is in \(one)")
         }
+    }
+
+    @Test("An item is chosen in 1Password without typing, and its names stay on the card")
+    func onePasswordItem() async throws {
+        let turn = id32(), asked = id32(), title = "Payments " + id32(), field = "Field " + id32()
+        let (store, chat) = connected { state in
+            state.vault = ["": [["id": "v/one", "name": title, "vault": "Shop"], ["id": "v/two", "name": "Archive", "vault": "Shop"]],
+                           "v/one": [["id": "v/one/key", "name": field]]]
+            state.turns = [["id": turn, "seq": 1, "userPrompt": "Check payments", "status": "completed", "assistantText": "", "createdAt": "2026-12-26T12:00:00Z",
+                            "tools": [], "artifacts": [], "secretCard": ["id": asked, "name": "STRIPE_KEY", "label": "Payments key", "chat": "Totals", "href": "", "local": "macOS Keychain",
+                                                                         "onePassword": "Approve in 1Password on this computer"]]]
+        }
+        store.selectedChatThreadId = chat
+        await store.refreshDirectChatDetail(threadId: chat)
+        let screen = Screen(OpenChat(store: store))
+        defer { screen.close() }
+        func press(_ name: String) async throws { try await until(name) { screen.press(name) } }
+        ChatEngine.with { $0.waits = true }
+        try await press("Use 1Password")
+        try await until("the wait") { !ChatEngine.with { $0.waiting }.isEmpty && screen.window.attachedSheet != nil }
+        NotificationCenter.default.post(name: NSApplication.willResignActiveNotification, object: NSApp)
+        ChatEngine.letGo()
+        try await until("the item on the card") {
+            guard let sheet = screen.window.attachedSheet else { return true }
+            let (code, text): (UInt16, String) = sheet.firstResponder is NSTableView ? (36, "\r") : (125, "\u{F701}")
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: sheet.windowNumber, context: nil,
+                             characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code).map(sheet.sendEvent)
+            return false
+        }
+        try await press("Continue")
+        try await until("the receipt") { ChatEngine.with { $0.posts.count } == 3 }
+        let posts = ChatEngine.with { $0.posts }, path = "/engine/direct-chats/" + chat
+        #expect(posts.map(\.path) == [path + "/secret-choices", path + "/secret-choices", path + "/messages"])
+        let same = ["csrf": "c", "turn": turn, "secretCard": asked]
+        #expect(posts[0].form == same && posts[1].form == same.merging(["secretRef": "v/one"]) { $1 })
+        #expect(posts[2].form == same.merging(["secretRef": "v/one/key", "destination": "1password"]) { $1 })
+        #expect(posts.allSatisfy { $0.limit >= 60 }, "1Password may ask someone first")
+        for name in [title, field, "Archive"] { nothingKept(name, store) }
     }
 
     @Test("A draft that has held a key isn't saved again until it is empty, whatever is left in it")

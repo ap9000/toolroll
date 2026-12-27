@@ -22,7 +22,7 @@ import { onePasswordJourney } from "./onepassword-journey.mjs";
 import { secretEntryJourney } from "./secret-entry-journey.mjs";
 import { secretAgent, secretJourney } from "./secret-card-journey.mjs";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, cpSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, request as httpRequest } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { homedir } from "node:os";
@@ -6780,7 +6780,7 @@ await journey("direct-chat", SCRIPTED, "Turbo mode asks before a risky step", []
     await ask("npm test");
     await pictures("paused", card);
     // Additional read-only display fixtures during the same wait. Never answer a substituted card.
-    const detailUrl = install.base + "/engine" + chat + "?inline=1";
+    const detailUrl = install.base + "/engine" + chat + "?inline=1&queue=1";
     const sample = await (await on.request.get(detailUrl)).json();
     const original = sample.guardrails.pending[0];
     const long = "git push origin " + "discount-".repeat(350) + "rounding";
@@ -7901,6 +7901,7 @@ async function readBrief() {
 }
 
 (async () => {
+  record({ at: new Date().toISOString(), phase: "launched", pid: process.pid, instance, cwd: process.cwd() });
   const brief = await readBrief();
   const name = (brief.match(/build-(alpha|beta|gamma|delta)/i) || [null, "beta"])[1].toLowerCase();
   const isAlpha = name === "alpha";
@@ -7993,12 +7994,17 @@ async function readBrief() {
   let updatePromise = null, pausedDuringDownload = true, triggersDuringDownload = -1;
   const timings = { requestedAt: 0, downloadDoneAt: 0, stopStartAt: 0, cycleStopAt: 0, healthyAt: 0, adoptedReadyAt: 0 };
 
+  // Its output goes to a file beside the report (as the kit's own worker's does), so nothing waits on a pipe and a
+  // failure says what the worker said.
+  let workerLogs = 0;
   const startWorker = (dist) => {
+    const log = openSync(join(w.out, `scratch-worker-${++workerLogs}-${activeVersion}.log`), "w");
     const child = spawnOwned(`scratch-worker-${activeVersion}`, process.execPath, [
       join(dist, "bin.js"), "watch", "--runner", "worker", "--token-file", runnerTokenFile,
       "--repo", shop, "--pool", pool, "--db", dbFile, "--stop-grace", "1500", "--for", "600000",
       "--tick-every", "400", "--reconcile-every", "3000", "--bridge-every", "3600000",
-    ], { env, stdio: ["ignore", "pipe", "pipe"] });
+    ], { env, stdio: ["ignore", log, log] });
+    closeSync(log);
     return child;
   };
   const trackedHosts = new Map();
@@ -8161,6 +8167,34 @@ async function readBrief() {
     return [...seenClaudeLines].map(line => JSON.parse(line)).sort((a, b) => String(a.at).localeCompare(String(b.at)));
   };
 
+  // What the scratch install held when the journey failed, beside the report: named columns only (no credential, no
+  // environment, no launch spec), each read on its own so one that fails costs only itself.
+  const keepScratchState = () => {
+    const kept = { at: new Date().toISOString(), worker: activeWorker === null ? null : { pid: activeWorker.pid, exitCode: activeWorker.exitCode, signal: activeWorker.signalCode } };
+    const keep = (name, read) => { try { kept[name] = read(); } catch (error) { kept[name] = `couldn't read: ${error.message}`; } };
+    for (const [name, columns] of [
+      ["task", "id, state, created_at, updated_at"],
+      ["task_ref", "id, external_id, assigned_runner, strikes, agent_provider, agent_model"],
+      ["task_scope", "task_id, proposed_at, approved_at, approved_by, digest = approved_digest AS approval_current"],
+      ["task_dispatch_state", "task_ref, state, dispatch_role, blocker_code, next_eval_at, updated_at"],
+      ["dispatch_skip", "task_ref, reason, detail, first_seen, last_seen, ended_at, count"],
+      ["hold", "task_ref, owner_kind, reason, until, held_at"],
+      ["claim", "task_ref, lease_generation, runner, acquired_at, expires_at, heartbeat_at, released_at, released_by"],
+      ["run", "id, task_ref, role, provider, model, phase, outcome, reason, started_at, provider_started_at, finished_at, branch, worktree, crash_recoveries"],
+      ["run_process", "run, pid, process_group, observed_at, exited_at"],
+      ["incident", "run, kind, created_at, resolved_at"],
+      ["provider_readiness", "runner, provider, state, reason, observed_at"],
+      ["worktree", "path, branch, runner, task_ref, leased_at, released_at, verified"],
+      ["runner", "name, capacity, heartbeat_at, retired_at"],
+      ["watch_lease", "runner, started_at, expires_at, heartbeat_at"],
+      ["notification", "kind, subject, body, created_at, task_id"],
+    ]) keep(name, () => queryScratch(`SELECT ${columns} FROM ${name}`));
+    keep("hosts", () => listRunHostRecords(stateDir).map(({ runId, taskId, pid, started, role, phase, lastSeq, createdAt }) => ({ runId, taskId, pid, started, role, phase, lastSeq, createdAt, process: realProcessProbe.exists(pid) })));
+    keep("agentEvents", readClaudeEvents);
+    keep("files", () => queryScratch("SELECT id, worktree FROM run WHERE worktree IS NOT NULL").map(one => ({ run: one.id, files: existsSync(join(String(one.worktree), "src")) ? readdirSync(join(String(one.worktree), "src")) : null })));
+    writeFileSync(join(w.out, "scratch-state.json"), JSON.stringify(kept, null, 2) + "\n");
+  };
+
   // `toolroll update --status --json` (the linked command, whichever runtime it names now) beside GET /engine/update,
   // sampled throughout an update: both must report the same state. Async, so the updater in this process keeps going.
   const cliStatus = () => new Promise((resolve, reject) => execFile(process.execPath, [toolrollLink, "update", "--status", "--json", "--db", dbFile],
@@ -8231,7 +8265,7 @@ async function readBrief() {
       if (runs.length < 2) return null;
       const ready = runs.every(r => r.provider_started_at && r.worktree && existsSync(join(String(r.worktree), "src", `${String(r.task_id).replace("build-", "")}.js`)));
       return ready ? runs : null;
-    }, { timeoutMs: 90_000, everyMs: 300 });
+    }, { timeoutMs: 90_000, everyMs: 300, seen: () => JSON.stringify(queryScratch("SELECT tr.external_id AS task, t.state, r.id AS run, r.phase, r.provider_started_at AS agent_started, r.outcome, r.reason FROM task_ref tr JOIN task t ON t.id = tr.external_id LEFT JOIN run r ON r.task_ref = tr.id ORDER BY tr.external_id, r.id")) });
 
     const beforeHostPids = new Map();
     for (const r of runningBefore) {
@@ -8429,6 +8463,9 @@ async function readBrief() {
     console.log(`[update-journey timings] download/verify=${report.downloadVerifyMs}ms stop->healthy=${report.stopToHealthyMs}ms healthy->adopted-ready=${report.adoptToReadyMs}ms total=${report.totalMs}ms parity=${mainParity.samples} samples (${mainParity.states.join(" → ")}) via ${apiSource}`);
     console.log(`[update-journey rollback] ${VERSION_C} failed its health check; stop->restored ${VERSION_B} healthy=${rbStopToHealthyMs}ms; gamma closed out from its exit record, delta carried over; 0 strikes`);
     return report;
+  } catch (error) {
+    keepScratchState();
+    throw error;
   } finally {
     await stopWorker();
     await stopConsole();

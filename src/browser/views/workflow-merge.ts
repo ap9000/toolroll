@@ -17,9 +17,13 @@ const nowhere = (path: string) => path.startsWith("options.") ? "end" : /\.\d+\.
 const does = (step: Step) => { const { zone: _, next: _next, onFail: _fail, ...rest } = linksOf(step).reduce((one, path) => targetOf(one, path) ? set(one, path, null) : one, step); return rest; };
 const quoted = (step: Step | undefined) => step?.title ? `“${step.title}”` : "a step";
 
-/** The ways that are part of a round, as "from to". A way to itself is one too. */
-function rounds(draft: Saved): { from: string; to: string; within: (from: string, to: string) => boolean }[] {
-  const on = new Map(draft.stages.map(step => [step.id, [...new Set(linksOf(step).flatMap(path => targetOf(step, path) ?? []))]]));
+/** A person takes a request this way. A time limit, a teammate that decides or an agent needs none. */
+const byPerson = (step: Step, path: string) => path !== "limit.to" && (["inbox", "choose"].includes(step.kind) || step.kind === "approval" && !step.subagent);
+
+type Rounds = { from: string; to: string; within: (from: string, to: string) => boolean }[];
+/** The ways that are part of a round, as "from to". A way to itself is one too. `alone`: only rounds that go on without a person. */
+function rounds(draft: Saved, alone: boolean): Rounds {
+  const on = new Map(draft.stages.map(step => [step.id, [...new Set(linksOf(step).flatMap(path => alone && byPerson(step, path) ? [] : targetOf(step, path) ?? []))]]));
   const reach = new Map([...on.keys()].map(id => {
     const found = new Set<string>(), left = [...on.get(id)!];
     for (let to = left.pop(); to !== undefined; to = left.pop()) if (!found.has(to) && on.has(to)) { found.add(to); left.push(...on.get(to)!); }
@@ -28,19 +32,19 @@ function rounds(draft: Saved): { from: string; to: string; within: (from: string
   const within = (from: string, to: string) => !!reach.get(from)?.has(to) && !!reach.get(to)?.has(from);
   return [...on].flatMap(([from, tos]) => tos.filter(to => within(from, to)).map(to => ({ from, to, within })));
 }
-/** Whether something goes round here that goes round in neither. */
-function goesRoundAnew(now: Saved, ...before: Saved[]): boolean {
-  const known = before.map(draft => rounds(draft)[0]?.within);
-  return rounds(now).some(({ from, to }) => !known.some(within => within?.(from, to)));
-}
+/** Whether something goes round here that goes round in neither, or does so without a person where it waited for one. */
+const goesRoundAnew = (now: Saved, ...before: Saved[]): boolean => [false, true].some(alone => {
+  const known = before.map(draft => rounds(draft, alone)[0]?.within);
+  return rounds(now, alone).some(({ from, to }) => !known.some(within => within?.(from, to)));
+});
 
-/** Both took the same step out of its place, and put it in at different ones. */
+/** Both took the same step out of the same place, and put it in at different ones: together it would be in both. */
 function movedByBoth(base: Saved, mine: Saved, theirs: Saved): boolean {
-  const next = (draft: Saved, id: string) => draft.stages.find(s => s.id === id)?.next;
-  const into = (draft: Saved, id: string) => [...draft.start === id ? ["start"] : [], ...draft.stages.flatMap(s => linksOf(s).filter(path => targetOf(s, path) === id).map(path => s.id + "/" + path))].sort();
-  const moved = (now: Saved, id: string) => next(now, id) !== next(base, id) && !same(into(now, id), into(base, id));
-  return base.stages.some(({ id }) => [mine, theirs].every(now => now.stages.some(s => s.id === id) && moved(now, id))
-    && !(next(mine, id) === next(theirs, id) && same(into(mine, id), into(theirs, id))));
+  const into = (draft: Saved, id: string) => [...draft.start === id ? ["start"] : [], ...draft.stages.flatMap(s => linksOf(s).filter(path => targetOf(s, path) === id).map(path => s.id + "/" + path))];
+  return base.stages.some(({ id }) => {
+    const [was, my, their] = [into(base, id), into(mine, id), into(theirs, id)];
+    return was.some(one => !my.includes(one) && !their.includes(one)) && [[my, their], [their, my]].every(([a, b]) => a!.some(one => !was.includes(one) && !b!.includes(one)));
+  });
 }
 
 /** My changes since `base`, made to `theirs`. Setting by setting: what only one of us changed is that one's, and where we

@@ -6,6 +6,7 @@ import type { DirectChatDetail, DirectChatSecretChoices } from "../contracts/eng
 import { fieldRef, onePasswordFields, onePasswordItems, onePasswordTool, onePasswordValue } from "./onepassword.js";
 import { checkValue, DestinationIssue, envIgnored, envReplacement, githubTarget, hasProjectSecret, hasServiceAccount, savedEnv, projectReference, projectSecret, sendGithub, writeProjectEnv } from "./secret-destinations.js";
 import { permittedSecret, readSecretRequest, type SecretRequest } from "./secret-request.js";
+import { liveInstallOwner } from "../owner-mode.js";
 import { looksLikeValue, NAME_WORDS } from "../secret-shapes.js";
 
 type Request = SecretRequest & { id: string; at: string; ignored: boolean; outcome?: string; held?: string;
@@ -66,12 +67,18 @@ function reusable(store: Store, thread: DirectChatThreadRow, card: Request, own 
     .get(thread.repo, saved, name);
   if (own && row?.["actor"] !== thread.owner) return null;
   const last = row?.["outcome"];
-  // A reference opens its owner's own vault, so nobody else is even offered it.
+  // A reference opens this installation's 1Password, whoever's that is. Only the person who saved it is offered it.
   if (last === vault) return row?.["actor"] === thread.owner && onePasswordTool() ? last : null;
   if (last === "macOS Keychain" || last === "This computer") return last === computer() ? last : null;
   if (last === "Project .env" && card.ignored && envReplacement(thread.repo, name)) return last;
   if (typeof last === "string" && last.startsWith("GitHub repo secret · ") && last === "GitHub repo secret · " + githubTarget(store, thread.repo)) return last;
   return null;
+}
+
+/** 1Password here answers for the whole installation and may hold far more than one project. Only its owner may look in it. */
+function ownsVault(store: Store, thread: DirectChatThreadRow, now: Date) {
+  const live = liveInstallOwner(store, now);
+  return live.ok && live.owner === thread.owner;
 }
 
 export async function localItemFor(store: Store, thread: DirectChatThreadRow, turn: string | undefined, now: Date, root: string) {
@@ -81,7 +88,7 @@ export async function localItemFor(store: Store, thread: DirectChatThreadRow, tu
   const [item, ignored, onePassword] = await Promise.all([
     computer() ? hasProjectSecret(root, thread.repo, card.name).then(found => found ? card.id : null, () => undefined) : null,
     card.ignored && envIgnored(thread.repo),
-    onePasswordTool() ? hasServiceAccount(root).catch(() => false).then(own => own ? "Waiting for 1Password" : "Approve in 1Password on this computer") : undefined,
+    onePasswordTool() && ownsVault(store, thread, now) ? hasServiceAccount(root).catch(() => false).then(own => own ? "Waiting for 1Password" : "Approve in 1Password on this computer") : undefined,
   ]);
   return { item, ignored, onePassword };
 }
@@ -125,14 +132,21 @@ function openCard({ store, thread, turn, clock, allowed }: Omit<Context, "host">
   return row.card;
 }
 
+/** The same, for a look in 1Password or an item newly chosen there. */
+function openVault(input: Omit<Context, "host">, id: string | null, held?: string) {
+  const card = openCard(input, id, held);
+  if (!ownsVault(input.store, input.thread, input.clock())) throw new DestinationIssue("Only the owner of this Toolroll can choose from its 1Password.");
+  return card;
+}
+
 /** The names in 1Password this person can choose from, for their own open card. They go in this one reply and nowhere else. */
 export async function secretChoices(input: Omit<Context, "host"> & { root: string }, form: URLSearchParams): Promise<DirectChatSecretChoices> {
   try {
     if (Array.from(form.keys()).some(k => form.getAll(k).length !== 1 || !["csrf","turn","secretCard","secretRef"].includes(k))) throw new DestinationIssue(stale);
     const id = form.get("secretCard"), item = form.get("secretRef");
-    const { name, label } = openCard(input, id);
+    const { name, label } = openVault(input, id);
     const choices = item === null ? await onePasswordItems(input, name + " " + label) : await onePasswordFields(input, item);
-    openCard(input, id);
+    openVault(input, id);
     return { ok: true, choices };
   } catch (e) {
     return { ok: false, error: e instanceof DestinationIssue ? e.message : "1Password couldn’t answer. Try again." };
@@ -170,7 +184,7 @@ export async function answerSecret(input: Context, form: URLSearchParams) {
   const using = destination === "reuse" || destination === "reuse-local" || destination === "reuse-env";
   const refused = (error: string) => ({ ok: false as const, error });
   let held: string | undefined;
-  const current = () => openCard(input, id, held, destination === "decline" || form.has("secretName"));
+  const current = () => ref === null ? openCard(input, id, held, destination === "decline" || form.has("secretName")) : openVault(input, id, held);
   const update = (card: Request) => {
     store.handle.prepare("UPDATE direct_chat_tool_delivery SET tools_json=json_set(tools_json,'$.secret',json(?)) WHERE turn_id=?")
       .run(JSON.stringify(card), turn);
@@ -198,7 +212,7 @@ export async function answerSecret(input: Context, form: URLSearchParams) {
     const { name } = card;
     const check = () => { store.transact(current); };
     const fromVault = async (at: string) => {
-      const found = await onePasswordValue({ root: host.stateRoot, signal, unattended }, at);
+      const found = await onePasswordValue({ root: host.stateRoot, signal, unattended }, at, ref !== null);
       check();
       try { checkValue(found); }
       catch { throw new DestinationIssue("That field can’t be used here. It needs one line of up to 4,000 bytes."); }

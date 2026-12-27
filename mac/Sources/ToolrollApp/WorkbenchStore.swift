@@ -2819,7 +2819,12 @@ public final class WorkbenchStore {
         if !neverClaimed {
             isNewTaskSheetOpen = false
             isAddProjectSheetOpen = false
+            isCommandPaletteOpen = false
+            isNotificationBellOpen = false
+            isActivityOpen = false
+            isWorkflowListOpen = false
             pendingComposerDraft = nil
+            pendingDroppedFolderURL = nil
         }
         neverClaimed = false
         chats = next
@@ -4724,6 +4729,11 @@ public final class WorkbenchStore {
         flowDecision = nil
         pendingTerminalStart = nil
         pendingEndTerminalId = nil
+        waitingToOpenChatTerminal = [:]
+        automationToResume = nil
+        canvasCaptureConfirmation = nil
+        pendingSendBackPrefill = nil
+        bulkSelection = []
         isForkSheetOpen = false
         isNewLeadSheetOpen = false
         isSetPasswordOpen = false

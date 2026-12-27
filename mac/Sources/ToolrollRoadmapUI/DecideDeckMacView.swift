@@ -681,7 +681,7 @@ struct DecideDeckKeyMonitorView: NSViewRepresentable {
             let command = flags.contains(.command)
             let option = flags.contains(.option)
             let control = flags.contains(.control)
-            let chars = event.charactersIgnoringModifiers ?? ""
+            let chars = (command ? event.characters : event.charactersIgnoringModifiers) ?? ""
             if command && !option && !control && chars.lowercased() == "z" {
                 return onUndo()
             }
