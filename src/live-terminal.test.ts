@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { fakePid } from "../test/fake-pid.js";
 import { createRequire } from "node:module";
-import { CLOSE_GRACE_MS, dropPendingInput, MIRROR_PAUSE_CHARS, VIEWER_PAUSE_BYTES, resolveLoginShell, takeOverAgentEnvironment, trustedPath, loadPtySpawn, MAX_PENDING_INPUT, membersOf, parseTerminalFrame, pendingInputOf, readProcessTable, ScreenMirror, TerminalHost, type ProcessTable, type PtySpawn, type TerminalControl, type TerminalLedger } from "./live-terminal.js";
+import { CLOSE_GRACE_MS, dropPendingInput, MIRROR_PAUSE_CHARS, VIEWER_PAUSE_BYTES, resolveLoginShell, takeOverAgentEnvironment, trustedPath, loadPtySpawn, MAX_PENDING_INPUT, membersOf, parseTerminalFrame, pendingInputOf, readProcessTable, ScreenMirror, TerminalHost, type PtySpawn, type TerminalControl, type TerminalLedger } from "./live-terminal.js";
 import { resolveEngineBinary } from "./engine-launch.js";
 import { folderOf, hiddenOrphan, hiddenOrphanUnderSubreaper, over, parentOf, waitUntil, type OrphanFacts } from "../test/hidden-orphan.js";
 import { INSIDE_FENCE } from "../test/inside-fence.js";
@@ -80,31 +80,6 @@ describe("the screen a later page gets", () => {
   });
 });
 
-/**
- * The process table as this file would see it on a machine of its own. Other files in the run open terminals at the same
- * time (serve.terminal, the fence attacks), and macOS gives a closed terminal's device to the next one opened anywhere:
- * their shell on it, after ours ended, is rightly "maybe someone else's" and leaves the close uncertain. That is its own
- * test below, not what a test asserting a clean close is about. Hidden: a process whose parents reach this run's runner
- * (an ancestor of this worker) without passing through this worker. Kept: everything under this worker, and our own
- * orphans (adopted by pid 1, never under the runner).
- */
-const ownProcesses = (): ProcessTable | null => {
-  const table = readProcessTable();
-  if (table === null) return null;
-  const runners = new Set<number>();
-  for (let up = table.get(process.pid)?.ppid; up !== undefined && up > 1 && !runners.has(up); up = table.get(up)?.ppid) runners.add(up);
-  const others: number[] = [];
-  for (const pid of table.keys()) {
-    const seen = new Set<number>();
-    for (let up = table.get(pid)?.ppid; up !== undefined && up > 1 && up !== process.pid && !seen.has(up); up = table.get(up)?.ppid) {
-      if (runners.has(up)) { others.push(pid); break; }
-      seen.add(up);
-    }
-  }
-  for (const pid of others) table.delete(pid);
-  return table;
-};
-
 describe.skipIf(process.platform === "win32")("a terminal host", () => {
   let dir: string, repo: string, databaseFile: string, host: TerminalHost;
   const events: string[] = [];
@@ -115,7 +90,7 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
     execFileSync("git", ["init", "-q", "-b", "main", repo]);
     execFileSync("git", ["-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base"]);
     events.length = 0;
-    host = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, "live"), closeGraceMs: 300, processes: ownProcesses,
+    host = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, "live"), closeGraceMs: 300,
       programs: { shell: { file: "/bin/sh", args: [] }, claude: { file: "/bin/cat", args: [] } },
       env: () => ({ PATH: process.env["PATH"] ?? "", HOME: dir }), record: (event, one) => events.push(`${event}:${one.program}`) });
   });
@@ -244,7 +219,7 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
   });
 
   test("a sustained stream keeps both sides bounded: the program pauses while a page is backed up or attaching, resumes once drained", async () => {
-    const flowHost = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, "live-flow"), closeGraceMs: 300, processes: ownProcesses,
+    const flowHost = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, "live-flow"), closeGraceMs: 300,
       programs: { shell: { file: "/usr/bin/yes", args: ["a sustained stream of output, line after line"] } }, env: () => ({ PATH: process.env["PATH"] ?? "", HOME: dir }) });
     try {
       const started = await flowHost.start(ALEX, repo, "shell");
@@ -279,7 +254,7 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
   });
 
   test("a page attaching is never held without bound: past the hold, it is closed plainly", async () => {
-    const loud = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, "live-hold"), closeGraceMs: 300, processes: ownProcesses,
+    const loud = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, "live-hold"), closeGraceMs: 300,
       programs: { shell: { file: "/usr/bin/yes", args: ["output while a page attaches"] } }, env: () => ({ PATH: process.env["PATH"] ?? "", HOME: dir }) });
     try {
       const started = await loud.start(ALEX, repo, "shell");
@@ -328,7 +303,7 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
   // The release check runs inside the plane's macOS fence, which can't nest a sandbox or observe other processes; CI (Linux, and the tag's macOS jobs) runs these unfenced.
   test.skipIf(INSIDE_FENCE)("a child started during the close is caught too (round 2, finding 3)", async () => {
     // The product's own grace: the job's trap must get to run before the kill, on a loaded machine too.
-    const slow = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, "slow"), closeGraceMs: CLOSE_GRACE_MS, processes: ownProcesses, programs: { shell: { file: "/bin/sh", args: [] } }, env: () => ({ PATH: process.env["PATH"] ?? "", HOME: dir }) });
+    const slow = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, "slow"), closeGraceMs: CLOSE_GRACE_MS, programs: { shell: { file: "/bin/sh", args: [] } }, env: () => ({ PATH: process.env["PATH"] ?? "", HOME: dir }) });
     try {
       const started = await slow.start(ALEX, repo, "shell");
       const late = join(started.worktree, "late.txt");
@@ -346,7 +321,7 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
   });
 
   test.skipIf(INSIDE_FENCE)("a job that saves as its terminal closes gets the whole grace, though the shell is gone at once", async () => {
-    const slow = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, "saving"), closeGraceMs: CLOSE_GRACE_MS, processes: ownProcesses, programs: { shell: { file: "/bin/sh", args: [] } }, env: () => ({ PATH: process.env["PATH"] ?? "", HOME: dir }) });
+    const slow = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, "saving"), closeGraceMs: CLOSE_GRACE_MS, programs: { shell: { file: "/bin/sh", args: [] } }, env: () => ({ PATH: process.env["PATH"] ?? "", HOME: dir }) });
     try {
       const started = await slow.start(ALEX, repo, "shell");
       const { seen, viewer } = watcher();
@@ -361,7 +336,7 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
   });
 
   // A real process stands in for "someone else's": the injected table says what the sweep sees of it. Never signalled.
-  type Inner = { sessions: Map<string, { leader: number; tty: string | null }> };
+  type Inner = { sessions: Map<string, { id: string; leader: number; tty: string | null }> };
   const bystander = () => spawnChild("/bin/sleep", ["30"], { stdio: "ignore" });
   const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
@@ -409,6 +384,61 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
       await until(() => host2.get(started.id)?.cleanup != null, 10_000);
       expect(alive(other.pid!)).toBe(true);
       expect(host2.get(started.id)).toMatchObject({ cleanup: "uncertain" });
+    } finally { await host2.stop(); other.kill("SIGKILL"); }
+  });
+
+  test.skipIf(INSIDE_FENCE)("a new terminal given the closed one's device never keeps the closed one from being clean and removed", async () => {
+    const own = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, "next-tty"), closeGraceMs: 10_000,
+      programs: { shell: { file: "/bin/sh", args: [] } }, env: () => ({ PATH: process.env["PATH"] ?? "" }) });
+    try {
+      const first = await own.start(ALEX, repo, "shell");
+      const { seen, viewer } = watcher();
+      own.attach(first.id, viewer);
+      // A job that outlives its shell keeps the close going until the second terminal is there.
+      own.input(first.id, "(trap '' HUP; echo armed-$((6*7)); until [ -e go ]; do sleep 0.05; done) &\n");
+      await until(() => seen.out.includes("armed-42"));
+      const { tty } = (own as unknown as Inner).sessions.get(first.id)!;
+      const closed = own.close(first.id);
+      await until(() => own.get(first.id)!.endedAt !== null);
+      // The system gives the lowest free device: ours, unless another program on this computer was quicker. Then again.
+      const next = async () => { await until(() => ![...readProcessTable()!.values()].some(row => row.tty === tty)); const one = await own.start(ALEX, repo, "shell"); return (own as unknown as Inner).sessions.get(one.id)!; };
+      let second = await next();
+      while (second.tty !== tty) { await own.close(second.id); await own.remove(second.id); second = await next(); }
+      writeFileSync(join(first.worktree, "go"), "");
+      await closed;
+      expect(own.get(first.id)).toMatchObject({ cleanup: "clean" });
+      expect(alive(second.leader)).toBe(true);
+      expect(own.get(second.id)).toMatchObject({ endedAt: null });
+      await own.remove(first.id);
+      expect(existsSync(first.worktree)).toBe(false);
+    } finally { await own.stop(); }
+  });
+
+  // Who holds the device after the program ended, as the process table shows their parents. Never signalled either way.
+  const LONG_AGO = "Tue Oct 20 10:00:00 2026", LATER = "Tue Oct 20 11:00:00 2100", LATEST = "Tue Oct 20 12:00:00 2100";
+  test.skipIf(INSIDE_FENCE).each([
+    ["whose parents were there before it, is someone else's", [[9, LATER], [1, LONG_AGO]], process.platform === "darwin" ? "clean" : "uncertain"],
+    ["of a server started since, whose own parent is gone, may come from it", [[9, LATER], [1, LATER]], "uncertain"],
+    ["whose parent's number was used again, may come from it", [[9, LATER], [9, LATEST], [1, LONG_AGO]], "uncertain"],
+    ["whose parent isn't listed, may come from it", [[9, LATER]], "uncertain"],
+  ] as const)("a process on its device after it ended, %s", async (_, chain, cleanup) => {
+    const other = bystander();
+    const uid = process.getuid!();
+    const host2 = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, "device"), closeGraceMs: 200, programs: { shell: { file: "/bin/sh", args: ["-c", "read x"] } }, env: () => ({ PATH: "" }),
+      processes: () => {
+        const table = readProcessTable();
+        const session = [...(host2 as unknown as Inner).sessions.values()][0];
+        if (table === null || session === undefined || host2.get(session.id)!.endedAt === null) return table;
+        const pids = [other.pid!, ...chain.map((_row, at) => fakePid(at))];
+        chain.forEach(([parent, started], at) => table.set(pids[at]!, { ppid: parent === 1 ? 1 : pids[at + 1]!, uid, tty: at === 0 ? session.tty! : "??", started }));
+        return table;
+      } });
+    try {
+      const started = await host2.start(ALEX, repo, "shell");
+      host2.input(started.id, "\n");
+      await until(() => host2.get(started.id)?.cleanup != null, 10_000);
+      expect(host2.get(started.id)).toMatchObject({ cleanup });
+      expect(alive(other.pid!)).toBe(true);
     } finally { await host2.stop(); other.kill("SIGKILL"); }
   });
 
@@ -472,7 +502,7 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
     const calls: string[] = [];
     let paused = true;
     const ledger: TerminalLedger = { reserve: id => { if (paused) throw new Error("Toolroll is updating."); calls.push(`reserve:${id.length}`); }, running: () => { calls.push("running"); }, release: (_id, cleanup) => { calls.push(`release:${cleanup}`); }, forget: () => { calls.push("forget"); } };
-    const led = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, "led"), closeGraceMs: 200, processes: ownProcesses, programs: { shell: { file: "/bin/sh", args: [] } }, env: () => ({ PATH: process.env["PATH"] ?? "" }), ledger });
+    const led = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, "led"), closeGraceMs: 200, programs: { shell: { file: "/bin/sh", args: [] } }, env: () => ({ PATH: process.env["PATH"] ?? "" }), ledger });
     await expect(led.start(ALEX, repo, "shell")).rejects.toThrow(/updating/);
     expect(execFileSync("git", ["-C", repo, "worktree", "list"]).toString().trim().split("\n")).toHaveLength(1);
     paused = false;
