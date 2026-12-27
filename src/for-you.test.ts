@@ -141,6 +141,11 @@ test("a task behind two plans is in both groups and names both; neither promises
   expect(read.waits.get("checkout")).toEqual([{ text: "Waits for ", href: null }, { text: "Listing page", href: "/t/listing-page" }, { text: " and ", href: null }, { text: "Payments", href: "/t/payments" }]);
   // The button leads through one of them, so its name says which.
   expect(unblockLine(read)).toMatchObject({ line: "2 approvals unblock 1 task", title: "Listing page, 1 of 2" });
+  // A long name gives way, never the place.
+  store.handle.prepare("UPDATE task SET title = ? WHERE id = 'listing-page'").run("Listing page ".repeat(12).trim());
+  const long = unblockLine(groups())!.title;
+  expect(long).toMatch(/^Listing page .*, 1 of 2$/);
+  expect(long.length).toBeLessThanOrEqual(80);
 });
 
 test("a cycle ends: the oldest task heads it, once", () => {

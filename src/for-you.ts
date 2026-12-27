@@ -382,8 +382,8 @@ export function unblockLine(read: ForYou): { line: string; title: string; repo: 
   if (first === undefined) return null;
   const same = heads.filter(one => one.kind === first.kind && one.promoted === first.promoted), held = reach(same.map(one => one.node), "next");
   const noun = { approve: "approval", answer: "question", failed: "failure", review: "result", other: "task" }[first.kind];
-  const frees = freesAll(same, held), verb = frees ? "unblock" : "hold", one = same.length === 1;
-  return { line: `${same.length} ${noun}${one ? "" : "s"} ${verb}${one ? "s" : ""}${frees ? "" : " up"} ${tasks(held.size)}`, title: one ? first.node.title : `${first.node.title}, 1 of ${same.length}`, repo: first.node.row.repo!, action: actionOf(first) };
+  const frees = freesAll(same, held), verb = frees ? "unblock" : "hold", one = same.length === 1, place = `, 1 of ${same.length}`;
+  return { line: `${same.length} ${noun}${one ? "" : "s"} ${verb}${one ? "s" : ""}${frees ? "" : " up"} ${tasks(held.size)}`, title: one ? first.node.title : oneLineOf(first.node.title, 80 - place.length) + place, repo: first.node.row.repo!, action: actionOf(first) };
 }
 
 /** What one task waits for, for its own page: the same words as its row. Null when nothing does. */
