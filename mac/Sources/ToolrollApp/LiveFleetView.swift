@@ -372,11 +372,11 @@ private struct LiveFleetCard: View {
                 HStack(spacing: 7) {
                     if let runId = tile.runId, !tile.taskId.isEmpty {
                         Button {
-                            Task {
+                            Task { [sender = store.sender] in
                                 if isPaused {
-                                    await store.resumeRun(taskId: tile.taskId, runId: runId)
+                                    await store.resumeRun(taskId: tile.taskId, runId: runId, from: sender)
                                 } else {
-                                    await store.pauseRun(taskId: tile.taskId, runId: runId)
+                                    await store.pauseRun(taskId: tile.taskId, runId: runId, from: sender)
                                 }
                             }
                         } label: {

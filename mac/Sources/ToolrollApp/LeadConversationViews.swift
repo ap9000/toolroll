@@ -6,7 +6,7 @@ struct LeadConversationMenu: View {
 
     var body: some View {
         Menu {
-            Button("New Conversation", systemImage: "square.and.pencil") { Task { await store.newLeadConversation() } }
+            Button("New Conversation", systemImage: "square.and.pencil") { Task { [sender = store.sender] in await store.newLeadConversation(from: sender) } }
             if !store.activeProfile.isDemo {
                 Button("Open phone settings", systemImage: "iphone") { store.showSettings(.phone) }
             }
@@ -29,7 +29,7 @@ struct LeadConversationMenu: View {
         } label: {
             Label("New Conversation", systemImage: "square.and.pencil")
         } primaryAction: {
-            Task { await store.newLeadConversation() }
+            Task { [sender = store.sender] in await store.newLeadConversation(from: sender) }
         }
         .disabled(store.isStartingLeadConversation)
         .help("New Conversation (⇧⌘N)")
@@ -142,9 +142,9 @@ struct NewLeadSheet: View {
                     .keyboardShortcut(.cancelAction)
                 Button("Create") {
                     saving = true
-                    Task {
+                    Task { [sender = store.sender] in
                         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                        problem = await store.createTeamLead(name: trimmed, projects: Array(picked).sorted())
+                        problem = await store.createTeamLead(name: trimmed, projects: Array(picked).sorted(), from: sender)
                         saving = false
                         if problem == nil { store.isNewLeadSheetOpen = false }
                     }

@@ -1940,7 +1940,7 @@ struct ScreenFocusLightboxView: View {
                     .buttonStyle(.plain)
                 } else if pin.canSubmit {
                     Button(pin.kind == .options ? "Request options" : "Create task") {
-                        Task { await store.submitPins([pin], grouping: .perPin, planFirst: planFirst) }
+                        Task { [sender = store.sender] in await store.submitPins([pin], grouping: .perPin, planFirst: planFirst, from: sender) }
                     }
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
                     .disabled(store.filingCanvasPins)

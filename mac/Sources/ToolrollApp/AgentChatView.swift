@@ -109,10 +109,8 @@ public struct AgentChatView: View {
         store.chatReplyDrafts[thread.id]?.attachments ?? []
     }
 
-    private func addChatAttachments(_ incoming: [ComposerAttachment]) {
-        var list = store.chatReplyDrafts[thread.id]?.attachments ?? []
-        appendUniqueAttachments(incoming, to: &list)
-        store.chatReplyDrafts[thread.id, default: ComposerDraft()].attachments = list
+    private func addChatAttachments(_ incoming: [ComposerAttachment], to chats: AccountChats) {
+        appendUniqueAttachments(incoming, to: &chats.drafts[thread.id, default: ComposerDraft()].attachments)
     }
 
     private func removeChatAttachment(_ id: UUID) {
@@ -690,7 +688,7 @@ public struct AgentChatView: View {
                 .lineLimit(2)
             Spacer()
             Button("Repair git binding") {
-                Task { await store.repairChatGitBinding(threadId: thread.id) }
+                Task { [sender = store.sender] in await store.repairChatGitBinding(threadId: thread.id, from: sender) }
             }
             .buttonStyle(KitButtonStyle(thread.pendingStep == nil ? .primary : .ghost, compact: true))
             .disabled(isRunning)
@@ -711,7 +709,7 @@ public struct AgentChatView: View {
                 .lineLimit(1)
             Spacer()
             Button("Bring in my uncommitted changes") {
-                Task { await store.applyMainEditsToChat(threadId: thread.id) }
+                Task { [sender = store.sender] in await store.applyMainEditsToChat(threadId: thread.id, from: sender) }
             }
             .buttonStyle(KitButtonStyle(.ghost, compact: true))
             .disabled(isRunning)
@@ -768,7 +766,7 @@ public struct AgentChatView: View {
             }
             if ship.canCancel {
                 Button("Cancel auto-merge") {
-                    Task { await store.cancelChatShip(threadId: thread.id, shipId: ship.id) }
+                    Task { [sender = store.sender] in await store.cancelChatShip(threadId: thread.id, shipId: ship.id, from: sender) }
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
             }
@@ -1552,7 +1550,7 @@ public struct AgentChatView: View {
 
             HStack(spacing: 8) {
                 ComposerAttachMenuButton(demoMode: store.activeProfile.isDemo, compact: true) { incoming in
-                    addChatAttachments(incoming)
+                    addChatAttachments(incoming, to: store.chats)
                 }
 
                 Button {
@@ -1640,11 +1638,12 @@ public struct AgentChatView: View {
                 .strokeBorder(isComposerDropTargeted ? ToolrollPalette.live : .clear, lineWidth: 1)
         )
         .onComposerPaste(isActive: !store.activeProfile.isDemo && replyFocused) { incoming in
-            addChatAttachments(incoming)
+            addChatAttachments(incoming, to: store.chats)
         }
         .onDrop(of: store.activeProfile.isDemo ? [] : ComposerDropHelper.acceptedTypes, isTargeted: $isComposerDropTargeted) { providers in
-            ComposerDropHelper.handleDrop(providers: providers) { incoming in
-                addChatAttachments(incoming)
+            let chats = store.chats
+            return ComposerDropHelper.handleDrop(providers: providers) { incoming in
+                addChatAttachments(incoming, to: chats)
             }
         }
         .padding(.horizontal, 24)

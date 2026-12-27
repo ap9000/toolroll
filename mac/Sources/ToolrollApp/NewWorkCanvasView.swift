@@ -144,8 +144,9 @@ public struct NewWorkCanvasView: View {
                             appendUniqueAttachments(incoming, to: &composer.attachments)
                         }
                         .onDrop(of: store.activeProfile.isDemo ? [] : ComposerDropHelper.acceptedTypes, isTargeted: $isComposerDropTargeted) { providers in
-                            ComposerDropHelper.handleDrop(providers: providers) { incoming in
-                                appendUniqueAttachments(incoming, to: &composer.attachments)
+                            let box = store.newWorkDraft
+                            return ComposerDropHelper.handleDrop(providers: providers) { incoming in
+                                appendUniqueAttachments(incoming, to: &box.wrappedValue.attachments)
                             }
                         }
                         .disabled(composer.isSending)
@@ -210,12 +211,13 @@ public struct NewWorkCanvasView: View {
         }
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             guard !store.activeProfile.isDemo else { return false }
+            let sender = store.sender
             for provider in providers {
                 _ = provider.loadObject(ofClass: URL.self) { url, _ in
                     guard let url, url.hasDirectoryPath else { return }
                     Task { @MainActor in
                         isWorkspaceWide = false
-                        await store.addLocalProject(path: url.path)
+                        await store.addLocalProject(path: url.path, from: sender)
                     }
                 }
             }
@@ -374,7 +376,7 @@ public struct NewWorkCanvasView: View {
                     ForEach(store.unconnectedGitRepos.prefix(12)) { repo in
                         Button {
                             isWorkspaceWide = false
-                            Task { await store.addLocalProject(path: repo.path) }
+                            Task { [sender = store.sender] in await store.addLocalProject(path: repo.path, from: sender) }
                         } label: {
                             Text(repo.branch.map { "\(repo.name) (\($0))" } ?? repo.name)
                         }

@@ -180,7 +180,7 @@ public struct ProjectSettingsSheet: View {
             if snap.liveCommandsShown {
                 HStack {
                     Button("Hide Commands") {
-                        store.act { await toggleLiveCommands(snap: snap, show: false) }
+                        Task { [sender = store.sender] in await toggleLiveCommands(snap: snap, show: false, from: sender) }
                     }
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
                     Spacer()
@@ -195,13 +195,13 @@ public struct ProjectSettingsSheet: View {
                         .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 5))
                         .onSubmit {
                             guard !liveViewPassword.isEmpty else { return }
-                            store.act { await toggleLiveCommands(snap: snap, show: true) }
+                            Task { [sender = store.sender] in await toggleLiveCommands(snap: snap, show: true, from: sender) }
                         }
                     ForgotPasswordLink()
 
                     if store.isTouchIDEnabled {
                         Button {
-                            store.act { await toggleLiveCommandsWithTouchID(snap: snap, show: true) }
+                            Task { [sender = store.sender] in await toggleLiveCommandsWithTouchID(snap: snap, show: true, from: sender) }
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: store.touchIDSystemImage).font(.system(size: 11))
@@ -212,7 +212,7 @@ public struct ProjectSettingsSheet: View {
                     }
 
                     Button("Show Commands") {
-                        store.act { await toggleLiveCommands(snap: snap, show: true) }
+                        Task { [sender = store.sender] in await toggleLiveCommands(snap: snap, show: true, from: sender) }
                     }
                     .buttonStyle(KitButtonStyle(store.isTouchIDEnabled ? .ghost : .primary, compact: true))
                     .disabled(liveViewPassword.isEmpty)
@@ -272,13 +272,13 @@ public struct ProjectSettingsSheet: View {
                         .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 5))
                         .onSubmit {
                             guard !networkPassword.isEmpty else { return }
-                            store.act { await saveNetwork(snap: snap) }
+                            Task { [sender = store.sender] in await saveNetwork(snap: snap, from: sender) }
                         }
                     ForgotPasswordLink()
 
                     if store.isTouchIDEnabled {
                         Button {
-                            store.act { await saveNetworkWithTouchID(snap: snap) }
+                            Task { [sender = store.sender] in await saveNetworkWithTouchID(snap: snap, from: sender) }
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: store.touchIDSystemImage).font(.system(size: 11))
@@ -289,7 +289,7 @@ public struct ProjectSettingsSheet: View {
                     }
 
                     Button("Save Network") {
-                        store.act { await saveNetwork(snap: snap) }
+                        Task { [sender = store.sender] in await saveNetwork(snap: snap, from: sender) }
                     }
                     .buttonStyle(KitButtonStyle(store.isTouchIDEnabled ? .ghost : .primary, compact: true))
                     .disabled(networkPassword.isEmpty)
@@ -362,7 +362,7 @@ public struct ProjectSettingsSheet: View {
                 }
                 Spacer()
                 Button("Save") {
-                    Task { await saveConcurrency(snap: snap) }
+                    Task { [sender = store.sender] in await saveConcurrency(snap: snap, from: sender) }
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
             }
@@ -539,7 +539,7 @@ public struct ProjectSettingsSheet: View {
         HStack(alignment: .center, spacing: 8) {
             Toggle(isOn: Binding(
                 get: { dir.enabled },
-                set: { _ in Task { await toggleDirection(dir) } }
+                set: { _ in Task { [sender = store.sender] in await toggleDirection(dir, from: sender) } }
             )) {
                 EmptyView()
             }
@@ -565,7 +565,7 @@ public struct ProjectSettingsSheet: View {
             Spacer(minLength: 8)
 
             Button {
-                Task { await deleteDirection(dir) }
+                Task { [sender = store.sender] in await deleteDirection(dir, from: sender) }
             } label: {
                 Image(systemName: "trash")
                     .font(.system(size: 11))
@@ -597,15 +597,15 @@ public struct ProjectSettingsSheet: View {
         }
     }
 
-    private func toggleDirection(_ dir: ToolrollClient.StandingDirectionDTO) async {
-        let res = await store.toggleStandingDirection(dir)
+    private func toggleDirection(_ dir: ToolrollClient.StandingDirectionDTO, from sender: Sender) async {
+        let res = await store.toggleStandingDirection(dir, from: sender)
         if !res.ok {
             feedback = (true, res.message)
         }
     }
 
-    private func deleteDirection(_ dir: ToolrollClient.StandingDirectionDTO) async {
-        let res = await store.removeStandingDirection(dir)
+    private func deleteDirection(_ dir: ToolrollClient.StandingDirectionDTO, from sender: Sender) async {
+        let res = await store.removeStandingDirection(dir, from: sender)
         feedback = (!res.ok, res.message)
     }
 
@@ -632,7 +632,7 @@ public struct ProjectSettingsSheet: View {
         feedback = (!res.ok, res.message)
     }
 
-    private func toggleLiveCommands(snap: ToolrollClient.ProjectSettingsSnapshot, show: Bool, passwordOverride: String? = nil) async {
+    private func toggleLiveCommands(snap: ToolrollClient.ProjectSettingsSnapshot, show: Bool, from sender: Sender, passwordOverride: String? = nil) async {
         let pw = passwordOverride ?? liveViewPassword
         if passwordOverride == nil { liveViewPassword = "" }
         isLoading = true
@@ -641,7 +641,8 @@ public struct ProjectSettingsSheet: View {
             repoPath: snap.repoPath,
             show: show,
             nonce: snap.liveViewNonce,
-            password: pw
+            password: pw,
+            from: sender
         )
         feedback = (res.ok == false, res.message)
         if res.ok {
@@ -649,14 +650,14 @@ public struct ProjectSettingsSheet: View {
         }
     }
 
-    private func toggleLiveCommandsWithTouchID(snap: ToolrollClient.ProjectSettingsSnapshot, show: Bool) async {
-        guard let pw = await store.unlockPasswordWithTouchID(
+    private func toggleLiveCommandsWithTouchID(snap: ToolrollClient.ProjectSettingsSnapshot, show: Bool, from sender: Sender) async {
+        guard store.still(sender) != nil, let pw = await store.unlockPasswordWithTouchID(
             reason: "\(show ? "Show" : "Hide") live shell commands for \(selectedProjectName)"
         ) else { return }
-        await toggleLiveCommands(snap: snap, show: show, passwordOverride: pw)
+        await toggleLiveCommands(snap: snap, show: show, from: sender, passwordOverride: pw)
     }
 
-    private func saveNetwork(snap: ToolrollClient.ProjectSettingsSnapshot, passwordOverride: String? = nil) async {
+    private func saveNetwork(snap: ToolrollClient.ProjectSettingsSnapshot, from sender: Sender, passwordOverride: String? = nil) async {
         let pw = passwordOverride ?? networkPassword
         if passwordOverride == nil { networkPassword = "" }
         isLoading = true
@@ -666,7 +667,8 @@ public struct ProjectSettingsSheet: View {
             open: networkOpen,
             localAny: networkLocalAny,
             hosts: networkHosts,
-            password: pw
+            password: pw,
+            from: sender
         )
         feedback = (res.ok == false, res.message)
         if res.ok {
@@ -674,11 +676,11 @@ public struct ProjectSettingsSheet: View {
         }
     }
 
-    private func saveNetworkWithTouchID(snap: ToolrollClient.ProjectSettingsSnapshot) async {
-        guard let pw = await store.unlockPasswordWithTouchID(
+    private func saveNetworkWithTouchID(snap: ToolrollClient.ProjectSettingsSnapshot, from sender: Sender) async {
+        guard store.still(sender) != nil, let pw = await store.unlockPasswordWithTouchID(
             reason: "Save network & local services settings for \(selectedProjectName)"
         ) else { return }
-        await saveNetwork(snap: snap, passwordOverride: pw)
+        await saveNetwork(snap: snap, from: sender, passwordOverride: pw)
     }
 
     private func saveSetup(snap: ToolrollClient.ProjectSettingsSnapshot, passwordOverride: String? = nil) async {
@@ -701,10 +703,10 @@ public struct ProjectSettingsSheet: View {
         await saveSetup(snap: snap, passwordOverride: pw)
     }
 
-    private func saveConcurrency(snap: ToolrollClient.ProjectSettingsSnapshot) async {
+    private func saveConcurrency(snap: ToolrollClient.ProjectSettingsSnapshot, from sender: Sender) async {
         isLoading = true
         defer { isLoading = false }
-        let res = await store.updateProjectConcurrency(repoPath: snap.repoPath, concurrency: concurrency)
+        let res = await store.updateProjectConcurrency(repoPath: snap.repoPath, concurrency: concurrency, from: sender)
         feedback = (res.ok == false, res.message)
         if res.ok {
             await loadSettings()

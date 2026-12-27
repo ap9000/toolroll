@@ -43,7 +43,7 @@ struct DemoWorkspaceTests {
         await store.loadCanvasForCurrentProject()
         #expect(store.canvasProjectRoot == nil)
         #expect(store.discoverProjectMarkdownFiles().isEmpty)
-        await store.addLocalProject(path: local.path)
+        await store.addLocalProject(path: local.path, from: store.sender)
         #expect(store.activeProject == nil)
     }
 
@@ -87,11 +87,11 @@ func modelScope() async throws {
     let codex = try #require(choices.first { $0.provider == "codex" })
     let option = try #require(codex.models.first)
     let value = option.formValue(forProvider: codex.provider)
-    await store.selectModel(value: value, label: option.label, forRoleKey: "plan")
+    await store.selectModel(value: value, label: option.label, forRoleKey: "plan", from: store.sender)
     #expect(store.modelsRead.roles.filter { $0.key != "plan" } == original.filter { $0.key != "plan" })
     #expect(store.modelsRead.roles.first { $0.key == "plan" }?.providerID == codex.provider)
     let preset = try #require(store.modelsRead.presets.first)
-    await store.applyModelPreset(preset)
+    await store.applyModelPreset(preset, from: store.sender)
     #expect(store.modelsRead.roles.allSatisfy { $0.current == preset.fields[$0.key] })
 }
 
@@ -176,7 +176,7 @@ func settingsRoutes() async throws {
     store.showPhonePairing()
     #expect(store.settingsPane == .notifications && store.isPhonePairSheetOpen)
     store.isPhonePairSheetOpen = false
-    await store.executePaletteAction(.openPairWorkspace)
+    await store.executePaletteAction(.openPairWorkspace, from: store.sender)
     #expect(store.settingsPane == .connection && store.isPairSheetOpen)
     store.isPairSheetOpen = false
     store.showSettings(.keyboard)

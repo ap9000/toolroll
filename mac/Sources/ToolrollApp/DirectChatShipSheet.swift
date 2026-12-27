@@ -310,8 +310,8 @@ public struct DirectChatShipSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
                 if let tid = store.chatShipThreadId, store.chatGitBindingErrors[tid] != nil {
                     Button("Repair Git Workspace") {
-                        Task {
-                            await store.repairChatGitBinding(threadId: tid)
+                        Task { [sender = store.sender] in
+                            await store.repairChatGitBinding(threadId: tid, from: sender)
                             await store.reloadChatShipPreview(mode: nil, title: nil, goal: nil)
                         }
                     }

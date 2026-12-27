@@ -115,7 +115,7 @@ public struct ArchiveView: View {
             .buttonStyle(.plain)
 
             Button("Restore") {
-                Task { await store.restoreTask(taskId: row.id) }
+                Task { [sender = store.sender] in await store.restoreTask(taskId: row.id, from: sender) }
             }
             .buttonStyle(.bordered)
             .controlSize(.small)

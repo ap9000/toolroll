@@ -854,7 +854,7 @@ struct CardOverlayView: View {
 
     private var stopLead: some View {
         Button {
-            Task { await store.stopLeadTurn() }
+            Task { [sender = store.sender] in await store.stopLeadTurn(from: sender) }
         } label: {
             HStack(spacing: 3) {
                 Image(systemName: "stop.fill")
@@ -966,7 +966,7 @@ struct CardOverlayView: View {
                     folderURL: droppedFolder,
                     existingProjectName: store.registeredProjectName(forFolderURL: droppedFolder),
                     onConfirm: {
-                        Task { await store.confirmDroppedProjectFolder(droppedFolder) }
+                        Task { [sender = store.sender] in await store.confirmDroppedProjectFolder(droppedFolder, from: sender) }
                     },
                     onAttachAsContext: {
                         store.attachDroppedFolderAsContext(droppedFolder)
@@ -1046,14 +1046,15 @@ struct CardOverlayView: View {
             appendUniqueAttachments(incoming, to: &store.workDraftAttachments)
         }
         .onDrop(of: store.activeProfile.isDemo ? [] : ComposerDropHelper.acceptedTypes, isTargeted: $isDropTargeted) { providers in
-            ComposerDropHelper.handleDrop(
+            let box = store.homeDraft, sender = store.sender
+            return ComposerDropHelper.handleDrop(
                 providers: providers,
                 onFolderDropped: { folderURL in
-                    guard !store.activeProfile.isDemo else { return }
+                    guard store.still(sender) != nil, !store.activeProfile.isDemo else { return }
                     store.pendingDroppedFolderURL = folderURL
                 },
                 onAttachments: { incoming in
-                    appendUniqueAttachments(incoming, to: &store.workDraftAttachments)
+                    appendUniqueAttachments(incoming, to: &box.wrappedValue.attachments)
                 }
             )
         }
