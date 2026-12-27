@@ -5,7 +5,7 @@ import struct ToolrollShared.StepQuestion
 
 struct HomePlanReview {
     var card: ApprovalCard?
-    var needsSetup: Bool { card?.problem == "Set a password to approve this." }
+    var needsSetup: Bool { card?.needsPasswordSet == true }
 
     mutating func begin(_ shown: ApprovalCard, current: Bool, busy: Bool) -> String? {
         guard current, card == shown else { return "The plan changed. Review it again." }
@@ -83,6 +83,11 @@ struct HomeTaskActions: View {
         }
         .disabled(!visible || loading || store.busyLabel != nil)
         .padding([.horizontal, .bottom], 16)
+        .onChange(of: store.passwordSet) {
+            guard review.needsSetup else { return }
+            review.card = nil
+            Task { await read() }
+        }
     }
 
     private func read() async {

@@ -34,6 +34,11 @@ describe("a browser that can't start", () => {
     expect(started).toEqual({ ok: false, reason: "the browser tool stopped (exit 1): Chromium distribution 'chrome' is not found" });
   });
 
+  test("is said with a last word that comes after it ended", async () => {
+    const started = await startScoutBrowser(tool(`require("node:child_process").spawn("/bin/sh", ["-c", "sleep 0.6; echo 'No Chrome here' >&2"], { stdio: ["ignore", "ignore", "inherit"] }); process.exit(1);`), { env: process.env, folder });
+    expect(started).toEqual({ ok: false, reason: "the browser tool stopped (exit 1): No Chrome here" });
+  });
+
   test("that never answers is given up on within the time limit", async () => {
     const at = Date.now();
     const started = await startScoutBrowser(tool("setInterval(() => undefined, 1000);"), { env: process.env, folder, timeoutMs: 2_000 });

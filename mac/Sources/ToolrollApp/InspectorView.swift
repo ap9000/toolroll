@@ -278,11 +278,11 @@ struct LiveTerminalPaneView: View {
                     let key = threadKey
                     let secondary = isSplitSecondary
                     let choice = session?.program ?? summary?.program ?? program
-                    let chatId = directChatThreadId
+                    let chatId = directChatThreadId, sender = store.sender
                     Task {
                         defer { starting = false }
                         if let chatId {
-                            await store.openDirectChatTerminal(threadId: chatId, targetMode: store.chatMode(for: chatId))
+                            await store.openDirectChatTerminal(threadId: chatId, targetMode: store.chatMode(for: chatId), from: sender)
                         } else {
                             await store.startTerminalForCurrentContext(program: choice, projectOverride: selected,
                                                                        threadKey: key, inSplitPane: secondary)
@@ -464,9 +464,9 @@ struct LiveTerminalPaneView: View {
                 Button(ended ? "Reopen terminal" : "Open terminal") {
                     activate()
                     starting = true
-                    Task {
+                    Task { [sender = store.sender] in
                         defer { starting = false }
-                        await store.openDirectChatTerminal(threadId: threadId, targetMode: store.chatMode(for: threadId))
+                        await store.openDirectChatTerminal(threadId: threadId, targetMode: store.chatMode(for: threadId), from: sender)
                     }
                 }
                 .buttonStyle(.borderedProminent)
@@ -1123,6 +1123,7 @@ private struct LeadThreadView: View {
                         .font(.system(size: 12.5))
                         .foregroundStyle(ToolrollPalette.ink)
                         .focused($draftFocused)
+                        .draftHistory(store: store, thread: "lead-tab", focused: draftFocused, draft: store.leadTabDraft)
                         .onSubmit { send() }
 
                     if store.leadIsWorking {
