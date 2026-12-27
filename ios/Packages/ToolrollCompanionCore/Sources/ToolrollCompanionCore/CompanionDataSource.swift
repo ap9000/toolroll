@@ -1,5 +1,6 @@
 import Foundation
 import struct ToolrollShared.WorkflowList
+import struct ToolrollShared.WorkflowEdit
 import struct ToolrollShared.WorkflowInput
 import struct ToolrollShared.WorkflowReview
 import struct ToolrollShared.WorkflowResult
@@ -222,6 +223,7 @@ public protocol CompanionDataSource: Sendable {
     func approveRelease(task: String, cardDigest: String, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion) async throws -> TaskApproveResponse
 
     func workflowList(project: String?, offset: Int) async throws -> WorkflowList
+    func workflowOpen(project: String, id: String) async throws -> WorkflowEdit
     func workflowPreview(_ input: WorkflowInput) async throws -> WorkflowReview
     func workflowChallenge(_ input: WorkflowInput, review: WorkflowReview) async throws -> ApprovalChallengeResponse
     func workflowConfirm(_ input: WorkflowInput, review: WorkflowReview, challenge: String, assertion: WebAuthnAssertion) async throws -> WorkflowResult

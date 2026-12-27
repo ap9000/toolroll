@@ -220,6 +220,8 @@ public actor ToolrollClient {
         }
         if http.statusCode == 401 { throw ToolrollClientError.unauthenticated }
         if !(200...299).contains(http.statusCode) {
+            if type == WorkflowEdit.self || (type == WorkflowResult.self && fields.contains(where: { $0.0 == "act" && $0.1 == "save" })),
+               let issue = try? decoder.decode(WorkflowEditError.self, from: data) { throw issue }
             if http.statusCode == 409, type == WorkflowReview.self,
                let issue = try? decoder.decode(WorkflowFieldError.self, from: data) { throw issue }
             let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -1736,6 +1738,26 @@ public actor ToolrollClient {
         return try await send(try makeRequest(path: "/engine/workflows?" + query), as: WorkflowList.self, allowRedirects: false)
     }
 
+    public func supportsWorkflowEditing() async -> Bool {
+        guard case .localSession = transport else { return false }
+        struct Hello: Decodable { let features, responses: [String]? }
+        let hello = try? await send(makeRequest(path: "/engine/hello"), as: Hello.self, allowRedirects: false)
+        if let features = hello?.features { return features.contains("workflows.v2") }
+        if hello?.responses?.contains("workflowEdit") == true { return true }
+        guard let list = try? await workflowList(project: nil, offset: 0), !list.project.isEmpty else { return false }
+        return (try? await workflowOpen(project: list.project, id: "t-coding")) != nil
+    }
+
+    public func workflowOpen(project: String, id: String) async throws -> WorkflowEdit {
+        let query = Self.formEncoded([("project", project), ("id", id)])
+        return try await send(makeRequest(path: "/engine/workflows/edit?" + query), as: WorkflowEdit.self, allowRedirects: false)
+    }
+
+    public func workflowSave(_ input: WorkflowInput) async throws -> WorkflowResult {
+        guard input.edit != nil else { throw ToolrollClientError.refused("Choose a workflow to edit.") }
+        return try await workflowPost(input, nil, WorkflowResult.self, saving: true)
+    }
+
     public func workflowReview(_ input: WorkflowInput) async throws -> WorkflowReview {
         try await workflowPost(input, nil, WorkflowReview.self)
     }
@@ -1744,11 +1766,14 @@ public actor ToolrollClient {
         try await workflowPost(input, review, WorkflowResult.self)
     }
 
-    private func workflowPost<T: Decodable>(_ input: WorkflowInput, _ review: WorkflowReview?, _ type: T.Type) async throws -> T {
+    private func workflowPost<T: Decodable>(_ input: WorkflowInput, _ review: WorkflowReview?, _ type: T.Type,
+                                             saving: Bool = false) async throws -> T {
+        guard saving == (input.edit != nil) else { throw ToolrollClientError.refused("Choose a workflow action.") }
         guard canConfirmWorkflow, case .localSession(let session) = transport else {
             throw ToolrollClientError.fullSignInNeeded("Sign in locally to use workflows.")
         }
-        var fields = [("csrf", session.csrf), ("step", review == nil ? "preview" : "confirm"),
+        let action = saving ? ("act", "save") : ("step", review == nil ? "preview" : "confirm")
+        var fields = [("csrf", session.csrf), action,
                       ("workflow", String(decoding: try JSONEncoder().encode(input), as: UTF8.self))]
         if let review { fields += [("nonce", review.nonce), ("digest", review.digest)] }
         let request = try makeRequest(path: "/engine/workflows", method: "POST",

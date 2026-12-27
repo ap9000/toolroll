@@ -1366,7 +1366,7 @@ struct PhoneWorkflowButton: View {
     @State private var handoff = false
 
     var body: some View {
-        if app.usesDemoData || app.macFeatures?.contains("workflows.v1") == true {
+        if app.editsWorkflows || app.macFeatures?.contains("workflows.v1") == true {
             Button { presented = true } label: {
                 Text(Vocabulary.Verbs.workflow).font(.subheadline.weight(.medium))
                     .padding(.horizontal).frame(minHeight: 44).contentShape(Rectangle())
@@ -1395,7 +1395,9 @@ struct PhoneWorkflowSheet: View {
         WorkflowSheet(project: app.workProject?.id, proposal: proposal, offline: app.isOffline,
                       load: { try await app.workflowList($0, $1) },
                       preview: { try await app.workflowPreview($0) },
-                      confirm: { try await app.workflowConfirm($0, $1) }, onMac: onMac, dismissDraft: dismissDraft)
+                      confirm: { try await app.workflowConfirm($0, $1) }, onMac: onMac,
+                      openEdit: app.editsWorkflows ? { try await app.workflowOpen($0, $1) } : nil,
+                      dismissDraft: dismissDraft)
             .onChange(of: app.canvasSession) { _, _ in dismiss() }
     }
 }
