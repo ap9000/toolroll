@@ -21,7 +21,7 @@ final class AccountEngine: URLProtocol, @unchecked Sendable {
         let reply = Self.with { $0.replies[url.path] }
         let finish = { [self] in
             let data = (reply?["html"] as? String).map { Data($0.utf8) } ?? (try! JSONSerialization.data(withJSONObject: reply ?? [:]))
-            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: reply == nil ? 404 : 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: reply == nil ? 404 : reply?["status"] as? Int ?? 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: data)
             client?.urlProtocolDidFinishLoading(self)
         }
@@ -53,11 +53,12 @@ final class AccountEngine: URLProtocol, @unchecked Sendable {
 
 private struct Asking: View {
     let store: WorkbenchStore
+    let pressed: Pressed
     let sent: (String) -> Void
     @State private var open = true
     var body: some View {
         Color.clear.frame(width: 700, height: 500).sheet(isPresented: $open) {
-            StepUpConfirmationSheet(store: store, title: "Merge", message: "Confirm", confirmLabel: "Merge", onTouchID: nil) { sent($0); return "No." }
+            StepUpConfirmationSheet(store: store, pressed: pressed, title: "Merge", message: "Confirm", confirmLabel: "Merge", onTouchID: nil) { sent($0); return "No." }
         }
     }
 }
@@ -65,30 +66,30 @@ private struct Asking: View {
 @MainActor
 @Suite("What one account started stays with it", .serialized)
 struct AccountSwitchTests {
-    private let typed = UUID().uuidString, chat = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+    let typed = UUID().uuidString, chat = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
 
-    private func opened(_ replies: [String: [String: Any]] = [:]) -> WorkbenchStore {
+    func opened(_ replies: [String: [String: Any]] = [:], database: String = "/nonexistent/orders.db") -> WorkbenchStore {
         AccountEngine.with { $0 = .init(replies: replies) }
         let store = WorkbenchStore(profileStore: ProfileStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)), demoMode: false)
         store.isLocalSession = true
-        connect(store, as: "alice")
+        connect(store, as: "alice", database: database)
         return store
     }
 
-    private func connect(_ store: WorkbenchStore, as account: String) {
+    func connect(_ store: WorkbenchStore, as account: String, database: String = "/nonexistent/orders.db") {
         store.activeProfile = ConnectionProfile(name: "local", origin: "http://127.0.0.1:9", account: account, token: "", label: "", isDemo: false)
-        store.localDatabasePath = "/nonexistent/orders.db"
+        store.localDatabasePath = database
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [AccountEngine.self]
         store.client = ToolrollClient(localSession: LocalSessionCredentials(
             origin: "http://127.0.0.1:9", account: account, cookieHeader: "tr_s=\(account)", csrf: "c", key: "k", epoch: "e",
-            databasePath: "/nonexistent/orders.db", passwordSet: true, authMethod: .passwordSignIn), session: URLSession(configuration: config))
+            databasePath: database, passwordSet: true, authMethod: .passwordSignIn), session: URLSession(configuration: config))
     }
 
-    private func sentBy(_ path: String) -> [String] { AccountEngine.with { $0.posts.filter { $0.path == path }.map(\.account) } }
-    private var passwordSent: Bool { AccountEngine.with { $0.posts.contains { $0.raw.contains(typed) } } }
+    func sentBy(_ path: String) -> [String] { AccountEngine.with { $0.posts.filter { $0.path == path }.map(\.account) } }
+    var passwordSent: Bool { AccountEngine.with { $0.posts.contains { $0.raw.contains(typed) } } }
 
-    private func until(_ what: String, _ ready: () -> Bool) async throws {
+    func until(_ what: String, _ ready: () -> Bool) async throws {
         let end = ContinuousClock.now + .seconds(10)
         while !ready() {
             try #require(ContinuousClock.now < end, "Never: \(what)")
@@ -96,8 +97,8 @@ struct AccountSwitchTests {
         }
     }
 
-    private var chatPath: String { "/engine/direct-chats/" + chat }
-    private var preview: [String: Any] {
+    var chatPath: String { "/engine/direct-chats/" + chat }
+    var preview: [String: Any] {
         ["version": 1, "threadId": chat, "mode": "ship", "canAutoMerge": true, "termsDigest": "d", "title": "Totals", "goal": "Round", "baseSha": "b",
          "branch": "totals", "changedFiles": ["a.swift"], "mergeSummary": "Merges"]
     }
@@ -117,7 +118,7 @@ struct AccountSwitchTests {
             connect(store, as: account)
             AccountEngine.letGo()
         }
-        #expect(await ship.value == false)
+        #expect(await ship.value == .reconnected)
         #expect(!passwordSent && sentBy(chatPath + "/ship").isEmpty)
         #expect(!store.isChatShipSheetOpen && store.chatShipPreview == nil && store.notice?.message.contains(typed) != true)
     }
@@ -131,11 +132,11 @@ struct AccountSwitchTests {
         store.approvalSecuritySettings = .default
         AccountEngine.with { $0.holds = "/settings/project" }
         let request = AgentRequest(id: "r1", kind: .network, repo: "/shop", projectName: "Shop", requester: "Claude", summary: "s", why: "w", params: .init())
-        let allowing = password ? Task { await store.readAndApproveAgentRequest(request, typedPassword: typed) } : store.allowFromCard(request)
+        let pressed = store.pressed, allowing = Task { await store.readAndApproveAgentRequest(request, typedPassword: password ? typed : nil, on: pressed) }
         try await until("the request") { AccountEngine.with { !$0.waiting.isEmpty } }
         connect(store, as: account)
         AccountEngine.letGo()
-        _ = await allowing.value
+        #expect(await allowing.value == .reconnected)
         #expect(sentBy("/settings/project/network").isEmpty && !passwordSent)
     }
 
@@ -191,7 +192,7 @@ struct AccountSwitchTests {
         var sent: [String] = []
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: Asking(store: store) { sent.append($0) })
+        window.contentView = NSHostingView(rootView: Asking(store: store, pressed: store.pressed) { sent.append($0) })
         window.makeKeyAndOrderFront(nil)
         defer { window.close() }
         func box(_ view: NSView?) -> NSSecureTextField? { (view as? NSSecureTextField) ?? view?.subviews.lazy.compactMap(box).first }
@@ -204,7 +205,7 @@ struct AccountSwitchTests {
         for _ in 0..<10 { try await Task.sleep(for: .milliseconds(5)) }
         editor.insertNewline(nil)
         if account != "same" { connect(store, as: account) }
-        try await until("the answer") { account == "same" ? !sent.isEmpty : account == "alice" ? field.isEnabled && field.stringValue.isEmpty : window.attachedSheet == nil }
+        try await until("the answer") { account == "same" ? !sent.isEmpty : window.attachedSheet == nil }
         #expect(sent == (account == "same" ? [typed] : []) && field.stringValue.isEmpty)
     }
 

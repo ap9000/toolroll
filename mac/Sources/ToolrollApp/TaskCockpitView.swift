@@ -23,16 +23,12 @@ private struct CockpitIrreversibleConfirmation: Identifiable {
     let option: QuestionOption
 }
 
-private struct CockpitStepUpPrompt: Identifiable {
-    enum Kind {
-        case approvePlan(ShownPlan)
-        case worktreeSetup(repoPath: String, command: String)
-    }
-    let id = UUID()
-    let kind: Kind
-    let title: String
-    let message: String
-    let confirmLabel: String
+private enum CockpitApproval {
+    case plan(ShownPlan)
+    case setup(repoPath: String, command: String)
+
+    var title: String { if case .plan = self { "Confirm approval" } else { "Approve package setup" } }
+    var confirmLabel: String { if case .plan = self { "Approve and build" } else { "Approve setup" } }
 }
 
 public struct TaskCockpitView: View {
@@ -64,7 +60,7 @@ public struct TaskCockpitView: View {
     @State private var confirmIrreversible: CockpitIrreversibleConfirmation? = nil
     @State private var questionNote = ""
     @State private var acceptedAnswer: AcceptedAnswer?
-    @State private var stepUpPrompt: CockpitStepUpPrompt? = nil
+    @State private var stepUpPrompt: PasswordRequest<CockpitApproval>? = nil
 
     public init(store: WorkbenchStore) {
         self.store = store
@@ -146,20 +142,21 @@ public struct TaskCockpitView: View {
             TaskEvidenceLightbox(store: store, caption: shot.caption, urlPath: shot.urlPath)
                 .dismissSheetOnOutsideClick()
         }
-        .sheet(item: $stepUpPrompt) { prompt in
+        .sheet(item: store.whileCurrent($stepUpPrompt)) { prompt in
             StepUpConfirmationSheet(
                 store: store,
-                title: prompt.title,
+                pressed: prompt.pressed,
+                title: prompt.subject.title,
                 message: prompt.message,
-                confirmLabel: prompt.confirmLabel,
+                confirmLabel: prompt.subject.confirmLabel,
                 onTouchID: store.isTouchIDEnabled ? {
-                    let unlocked = await store.unlockPasswordWithTouchID(reason: prompt.title)
-                    if case .approvePlan(let pressed) = prompt.kind, !store.stillShowing(pressed) { return nil }
+                    let unlocked = await store.unlockPasswordWithTouchID(reason: prompt.subject.title)
+                    if case .plan(let plan) = prompt.subject, !store.stillShowing(plan) { return nil }
                     guard let pw = unlocked else { return "Cancelled." }
-                    return await performCockpitStepUp(prompt.kind, password: pw)
+                    return await approve(prompt.subject, password: pw, on: prompt.pressed)
                 } : nil,
                 onSubmitPassword: { pw in
-                    await performCockpitStepUp(prompt.kind, password: pw)
+                    await approve(prompt.subject, password: pw, on: prompt.pressed)
                 }
             )
             .dismissSheetOnOutsideClick()
@@ -338,13 +335,12 @@ public struct TaskCockpitView: View {
         }
     }
 
-    private func performCockpitStepUp(_ kind: CockpitStepUpPrompt.Kind, password: String) async -> String? {
-        switch kind {
-        case .approvePlan(let pressed):
-            return await submitPlan(pressed, password: password)
-        case .worktreeSetup(let repoPath, let command):
-            let res = await store.approveProjectWorktreeSetupWithStepUp(repoPath: repoPath, command: command, password: password)
-            return res.ok ? nil : res.message
+    private func approve(_ subject: CockpitApproval, password: String, on pressed: Pressed) async -> String? {
+        switch subject {
+        case .plan(let plan):
+            return await submitPlan(plan, password: password)
+        case .setup(let repoPath, let command):
+            return await store.approveProjectWorktreeSetup(repoPath: repoPath, command: command, password: password, on: pressed).problem
         }
     }
 
@@ -991,8 +987,7 @@ public struct TaskCockpitView: View {
     private func triggerApproveFromCard(_ pressed: ShownPlan) {
         Task {
             if let prompt = await submitPlan(pressed), store.stillShowing(pressed) {
-                stepUpPrompt = CockpitStepUpPrompt(kind: .approvePlan(pressed), title: "Confirm approval",
-                                                   message: prompt, confirmLabel: "Approve and build")
+                stepUpPrompt = PasswordRequest(subject: .plan(pressed), message: prompt, pressed: Pressed(client: pressed.client))
             }
         }
     }
@@ -2622,33 +2617,22 @@ public struct TaskCockpitView: View {
     }
 
     private func triggerWorktreeSetupApproval(repoPath: String, command: String) {
+        let subject = CockpitApproval.setup(repoPath: repoPath, command: command), pressed = store.pressed
         if store.requireApprovalConfirmation {
             if store.isTouchIDEnabled {
                 Task {
                     guard let pw = await store.unlockPasswordWithTouchID(reason: "Approve package setup command") else { return }
-                    _ = await store.approveProjectWorktreeSetup(repoPath: repoPath, command: command, password: pw)
+                    _ = await approve(subject, password: pw, on: pressed)
                 }
             } else {
-                stepUpPrompt = CockpitStepUpPrompt(
-                    kind: .worktreeSetup(repoPath: repoPath, command: command),
-                    title: "Approve package setup",
-                    message: "Enter your password to allow running this setup command before builds.",
-                    confirmLabel: "Approve setup"
-                )
+                stepUpPrompt = PasswordRequest(subject: subject, message: "Enter your password to allow running this setup command before builds.", pressed: pressed)
             }
             return
         }
 
         Task {
-            let res = await store.approveProjectWorktreeSetupWithStepUp(repoPath: repoPath, command: command, password: "")
-            if !res.ok && res.stepUpRequired {
-                stepUpPrompt = CockpitStepUpPrompt(
-                    kind: .worktreeSetup(repoPath: repoPath, command: command),
-                    title: "Approve package setup",
-                    message: res.message,
-                    confirmLabel: "Approve setup"
-                )
-            }
+            let reply = await store.approveProjectWorktreeSetup(repoPath: repoPath, command: command, password: "", on: pressed)
+            stepUpPrompt = store.passwordRequest(subject, after: reply, on: pressed)
         }
     }
 

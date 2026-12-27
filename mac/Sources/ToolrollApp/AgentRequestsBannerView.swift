@@ -30,7 +30,7 @@ private struct AgentRequestRowCard: View {
     @State private var terms: AgentNetworkRequestTerms? = nil
     @State private var termsRead: Bool = false
     @State private var showDetails: Bool = false
-    @State private var stepUpPrompt: String? = nil
+    @State private var stepUpPrompt: PasswordRequest<AgentRequest>? = nil
 
     private var canApprove: Bool {
         request.kind == .network ? terms != nil : request.appliedWords != nil
@@ -202,14 +202,12 @@ private struct AgentRequestRowCard: View {
         .padding(.vertical, 10)
         .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .task(id: request) { await readTerms() }
-        .sheet(isPresented: Binding(
-            get: { stepUpPrompt != nil },
-            set: { if !$0 { stepUpPrompt = nil } }
-        )) {
+        .sheet(item: store.whileCurrent($stepUpPrompt)) { prompt in
             StepUpConfirmationSheet(
                 store: store,
+                pressed: prompt.pressed,
                 title: plainTitle,
-                message: stepUpPrompt ?? "Confirm to allow this change.",
+                message: prompt.message,
                 confirmLabel: approveButtonLabel,
                 onTouchID: store.isTouchIDEnabled ? {
                     guard let pw = await store.unlockPasswordWithTouchID(
@@ -217,10 +215,10 @@ private struct AgentRequestRowCard: View {
                     ) else {
                         return "Cancelled."
                     }
-                    return await submitWithPassword(pw)
+                    return await submitWithPassword(pw, on: prompt.pressed)
                 } : nil,
                 onSubmitPassword: { pw in
-                    await submitWithPassword(pw)
+                    await submitWithPassword(pw, on: prompt.pressed)
                 }
             )
             .dismissSheetOnOutsideClick()
@@ -249,72 +247,45 @@ private struct AgentRequestRowCard: View {
 
     private func handleApproveTap() {
         errorMessage = nil
+        let pressed = store.pressed
         if store.requireApprovalConfirmation {
             if store.isTouchIDEnabled {
                 Task {
                     guard let pw = await store.unlockPasswordWithTouchID(
                         reason: "Allow change for \(request.projectName)"
                     ) else { return }
-                    if let err = await submitWithPassword(pw) {
+                    if let err = await submitWithPassword(pw, on: pressed) {
                         errorMessage = err
                     }
                 }
             } else {
-                stepUpPrompt = "Enter your password to allow this change."
+                stepUpPrompt = PasswordRequest(subject: request, message: "Enter your password to allow this change.", pressed: pressed)
             }
             return
         }
 
         Task {
-            let shown = terms
-            let res = await store.approveAgentRequest(request, terms: shown, typedPassword: nil)
-            await handleResult(res)
+            let reply = await store.approveAgentRequest(request, terms: terms, on: pressed)
+            stepUpPrompt = store.passwordRequest(request, after: reply, on: pressed)
+            if stepUpPrompt == nil, reply != .cancelled { errorMessage = await problem(after: reply) }
         }
     }
 
-    private func submitWithPassword(_ password: String) async -> String? {
-        let shown = terms
-        let res = await store.approveAgentRequest(request, terms: shown, typedPassword: password)
-        if res.ok {
-            return nil
-        }
-        if res.message == AgentNetworkRequestTerms.changedRefusal {
+    private func submitWithPassword(_ password: String, on pressed: Pressed) async -> String? {
+        await problem(after: store.approveAgentRequest(request, terms: terms, typedPassword: password, on: pressed))
+    }
+
+    private func problem(after reply: ApprovalReply) async -> String? {
+        if reply.problem == AgentNetworkRequestTerms.changedRefusal {
             terms = nil
             termsRead = false
             await readTerms()
             return "This request changed. Review it again."
         }
-        if res.message == AgentNetworkRequestTerms.oldRefusal {
+        if reply.problem == AgentNetworkRequestTerms.oldRefusal {
             terms = nil
             termsRead = true
-            return res.message
         }
-        return res.message
-    }
-
-    private func handleResult(_ res: (ok: Bool, message: String)) async {
-        if res.ok {
-            return
-        }
-        if res.message == AgentNetworkRequestTerms.changedRefusal {
-            terms = nil
-            termsRead = false
-            await readTerms()
-            errorMessage = "This request changed. Review it again."
-            return
-        }
-        if res.message == AgentNetworkRequestTerms.oldRefusal {
-            terms = nil
-            termsRead = true
-            errorMessage = res.message
-            return
-        }
-        if WorkbenchStore.isStepUpRefusalMessage(res.message) {
-            stepUpPrompt = res.message
-            return
-        }
-        if res.message != "Cancelled." {
-            errorMessage = res.message
-        }
+        return reply.problem
     }
 }

@@ -3,6 +3,7 @@ import ToolrollCore
 
 struct StepUpConfirmationSheet: View {
     @Bindable var store: WorkbenchStore
+    let pressed: Pressed
     let title: String
     let message: String
     let confirmLabel: String
@@ -62,9 +63,8 @@ struct StepUpConfirmationSheet: View {
                         guard !isBusy else { return }
                         isBusy = true
                         errorMessage = nil
-                        let pressed = store.client
                         Task {
-                            let err = store.client === pressed ? await onTouchID() : WorkbenchStore.reconnectedWords
+                            let err = store.isCurrent(pressed) ? await onTouchID() : ApprovalReply.reconnected.problem
                             isBusy = false
                             if let err, !err.isEmpty {
                                 if err != "Cancelled." {
@@ -103,7 +103,7 @@ struct StepUpConfirmationSheet: View {
         .padding(18)
         .frame(minWidth: 460)
         .background(ToolrollPalette.paper)
-        .onChange(of: store.accountMark) {
+        .onChange(of: store.isCurrent(pressed)) {
             passwordDraft = ""
             dismiss()
         }
@@ -118,9 +118,8 @@ struct StepUpConfirmationSheet: View {
         passwordDraft = ""
         isBusy = true
         errorMessage = nil
-        let pressed = store.client
         Task {
-            let err = store.client === pressed ? await onSubmitPassword(pw) : WorkbenchStore.reconnectedWords
+            let err = store.isCurrent(pressed) ? await onSubmitPassword(pw) : ApprovalReply.reconnected.problem
             isBusy = false
             if let err, !err.isEmpty {
                 errorMessage = err

@@ -530,6 +530,19 @@ final class CompanionJourneyUITests: JourneyCase {
         XCTAssertTrue(button("workflow.save").waitForExistence(timeout: 10))
     }
 
+    /// The block's picture. Its middle can be a blue word, which opens that word's own setting.
+    private func block(_ id: String) -> XCUICoordinate {
+        let block = button("workflow.step." + id)
+        XCTAssertTrue(block.waitForExistence(timeout: 20))
+        if !block.isHittable { block.scrollIntoViewIfNeeded(in: app) }
+        return block.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 1)).withOffset(CGVector(dx: 28, dy: -28))
+    }
+
+    private func blockOrder() -> [String] {
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'workflow.step.'")).allElementsBoundByIndex
+            .map { ($0.identifier, $0.frame.minY) }.sorted { $0.1 < $1.1 }.map { String($0.0.dropFirst("workflow.step.".count)) }
+    }
+
     func test11iEditWorkflowSteps() throws {
         launchLocked()
         openLeadTab()
@@ -537,7 +550,7 @@ final class CompanionJourneyUITests: JourneyCase {
         openWorkflow("Customer replies")
         XCTAssertFalse(button("workflow.save").isEnabled)
         workflowShots("workflow-steps")
-        tap("workflow.step.write")
+        block("write").tap()
         let instructions = workflowField("workflow.field.instructions")
         workflowShots("workflow-settings")
         instructions.tap()
@@ -551,14 +564,69 @@ final class CompanionJourneyUITests: JourneyCase {
         app.activate()
         XCTAssertTrue((workflowField("workflow.field.instructions").value as? String)?.contains(extra) == true)
         backToSteps()
+        let before = blockOrder()
         tap("workflow.add")
         let search = app.searchFields.firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 10))
-        waitFor("Agents")
+        waitFor("Add after")
+        waitFor("Ask and send")
         workflowShots("workflow-library")
         search.tap()
         search.typeText("Message")
         tap("workflow.kind.notify")
+        XCTAssertTrue(button("workflow.save").waitForExistence(timeout: 10), "adding stays on the chain")
+        let order = blockOrder()
+        let new = try XCTUnwrap(order.first { !before.contains($0) }, "the new block is in the chain")
+        XCTAssertEqual(order.firstIndex(of: new), order.firstIndex(of: "write").map { $0 + 1 }, "it goes after the block it was added to")
+        let said = "the request\nA reply is ready: the draft from Write the reply"
+        tap("workflow.word." + new + "/message")
+        let message = workflowField("workflow.field.message")
+        message.tap()
+        XCTAssertEqual(message.value as? String, "the request", "a fill-in reads as words")
+        message.typeText("\nA reply is ready:")
+        for _ in 0..<2 {
+            tap("workflow.insert")
+            tap("the draft from Write the reply")
+            XCTAssertEqual(message.value as? String, said)
+            // One press takes the whole of it out, and it goes back in from the menu.
+            message.typeText(XCUIKeyboardKey.delete.rawValue)
+            XCTAssertEqual(message.value as? String, "the request\nA reply is ready: ")
+        }
+        tap("workflow.insert")
+        workflowShots("workflow-insert")
+        tap("the draft from Write the reply")
+        workflowShots("workflow-word")
+        // A fill-in is words to a press and to a double tap, and cut and paste bring it back whole.
+        let unit = message.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 40, dy: 10))
+        unit.press(forDuration: 1.2)
+        XCTAssertFalse(app.buttons["Copy Image"].exists, "a fill-in isn't a picture")
+        unit.doubleTap()
+        XCTAssertTrue(app.menuItems["Cut"].waitForExistence(timeout: 10))
+        app.menuItems["Cut"].tap()
+        XCTAssertEqual(message.value as? String, String(said.dropFirst("the request".count)))
+        unit.press(forDuration: 1.2)
+        XCTAssertTrue(app.menuItems["Paste"].waitForExistence(timeout: 10))
+        app.menuItems["Paste"].tap()
+        XCTAssertEqual(message.value as? String, said)
+        tap("Done")
+        waitFor("the request… A reply is ready: the draft from Write the reply")
+        // The subject's word is right under this one on the next line.
+        let address = app.buttons["workflow.word.send/email.to"]
+        if !address.isHittable { address.scrollIntoViewIfNeeded(in: app) }
+        address.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)).tap()
+        XCTAssertTrue(app.navigationBars["To"].waitForExistence(timeout: 10), "a touch low on a word opens that word, not the one below it")
+        tap("Done")
+        block(new).press(forDuration: 1, thenDragTo: block("check"), withVelocity: .slow, thenHoldForDuration: 1)
+        let moved = XCTNSPredicateExpectation(predicate: NSPredicate { [self] _, _ in
+            let order = blockOrder()
+            return order.firstIndex(of: new) == order.firstIndex(of: "check").map { $0 + 1 }
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [moved], timeout: 10), .completed, "a dragged block lands after the one it is dropped on")
+        block(new).tap()
+        tap("workflow.moveUp")
+        backToSteps()
+        XCTAssertEqual(blockOrder().firstIndex(of: new), blockOrder().firstIndex(of: "write").map { $0 + 1 }, "and moves back without dragging")
+        block(new).tap()
         let name = workflowField("workflow.field.title")
         name.tap()
         name.typeText(" for the team")
@@ -575,13 +643,49 @@ final class CompanionJourneyUITests: JourneyCase {
         tap("Done")
         openWorkflow("Customer replies")
         waitFor("Message for the team")
-        tap("workflow.step.write")
+        tap("workflow.word." + new + "/message")
+        XCTAssertEqual(workflowField("workflow.field.message").value as? String, said, "every word and line break was saved")
+        app.navigationBars["Message"].buttons["Done"].tap()
+        // What an edit would make wrong is said before it is done. After that it is said on the block, and before saving.
+        for answer in ["Cancel", "Change"] {
+            tap("workflow.word.check/onFail")
+            // The row's label is beside the menu, not on it.
+            button("If sent back").coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).tap()
+            let choice = app.buttons["Email it"]
+            XCTAssertTrue(choice.waitForExistence(timeout: 10))
+            choice.tap()
+            waitFor("“Check the reply” will go to “Email it” both when it is approved and when it is sent back.")
+            if answer == "Change" { shot("workflow-asks") }
+            app.alerts.buttons[answer].tap()
+            app.navigationBars["If sent back"].buttons["Done"].tap()
+            XCTAssertEqual(button("workflow.word.check/onFail").label, answer == "Change" ? "Email it" : "Write the reply")
+        }
+        waitFor("This goes to “Email it” both when it is approved and when it is sent back.")
+        workflowShots("workflow-note")
+        block("write").tap()
+        tap("Details")
+        XCTAssertTrue(app.buttons["workflow.kind"].waitForExistence(timeout: 10))
+        app.buttons["workflow.kind"].coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).tap()
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        XCTAssertTrue(button("workflow.kind.report").waitForExistence(timeout: 10))
+        search.tap()
+        search.typeText("Finish")
+        waitFor("No matching blocks.")
+        search.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 6) + "Hold")
+        tap("workflow.kind.inbox")
+        waitFor("uses the draft from Write the reply, which will be missing.")
+        app.alerts.buttons["Cancel"].tap()
+        XCTAssertEqual(app.buttons["workflow.kind"].value as? String, "Write something")
+        backToSteps()
+        block("write").tap()
         let saved = workflowField("workflow.field.instructions")
         XCTAssertTrue((saved.value as? String)?.contains(extra) == true)
         saved.tap()
         saved.typeText(" {{secret.shop}}")
         backToSteps()
         tap("workflow.save")
+        waitFor("Save it like this?")
+        app.alerts.buttons["Save"].tap()
         waitFor("This workflow needs a full review on your Mac.")
         workflowShots("workflow-needs-mac")
         tap("workflow.mac")

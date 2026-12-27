@@ -61,8 +61,8 @@ struct HomeTaskActions: View {
                     }
                 }
                 .buttonStyle(KitButtonStyle(lead ? .primary : .ghost))
-                .sheet(isPresented: $confirming) {
-                    StepUpConfirmationSheet(store: store, title: "Confirm approval",
+                .sheet(isPresented: Binding(get: { confirming && store.client === client }, set: { confirming = $0 })) {
+                    StepUpConfirmationSheet(store: store, pressed: Pressed(client: client), title: "Confirm approval",
                         message: "\(row.title) · Version \(digest.prefix(12))", confirmLabel: "Approve and build",
                         onTouchID: {
                             guard current, visible, review.card == plan else { return "The plan changed. Review it again." }
