@@ -45,7 +45,7 @@ struct WorkflowSayBox<Library: View>: View {
                 .accessibilityLabel("Pick a block")
                 .accessibilityIdentifier("workflow.say.pick")
                 .workflowLibrary(isPresented: $picking, content: library)
-                TextField(say.placeholder, text: $say.words, axis: .vertical)
+                TextField(say.placeholder, text: $say.words, prompt: Text(verbatim: say.placeholder).foregroundStyle(DesignTokens.textSecondary), axis: .vertical)
                     .textFieldStyle(.plain).font(DesignTokens.typeBody).lineLimit(1...6)
                     .focused($focused)
                     .frame(minHeight: Self.touch)
