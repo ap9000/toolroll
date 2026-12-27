@@ -220,6 +220,20 @@ public enum DirectChat {
     public static let liveFeature = "threads.live.v1"
     public static let feature = "chat.direct.v1"
     public static let secretFeature = "chat.direct.secret.v1"
+    /// `/secret`, and a Mac that asks about a key in a message instead of refusing it.
+    public static let secretEntryFeature = "chat.direct.secret.entry.v1"
+
+    /// How a message goes to a Mac that can ask about a key in it.
+    public struct Asking: Sendable {
+        /// The Mac's own yes for exactly this message, once the person chose "Send anyway".
+        public let sendAnyway: String?
+        public init(sendAnyway: String? = nil) { self.sendAnyway = sendAnyway }
+    }
+
+    /// What one message is known by while its outcome is unclear. The words may hold a key, so they aren't kept for it.
+    public static func messageStamp(_ message: String) -> String {
+        SHA256.hash(data: Data(message.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
 
     /// Tracks whether the displayed Direct Chat snapshot came from an authoritative Mac read bound to the exact
     /// `(pairing, connectionGeneration, readRevision)` currently active on screen.
@@ -481,7 +495,14 @@ public enum DirectChat {
 private struct DirectList: Decodable { let chats: [DirectChatSummary] }
 private struct DirectResult: Decodable { let threadId: String }
 private struct DirectStart: Encodable { let card: Int; let stamp: String; let idempotencyKey: String }
-private struct DirectSend: Encodable { let threadId: String; let message: String; let idempotencyKey: String }
+private struct DirectSend: Encodable {
+    let threadId: String
+    let message: String
+    let idempotencyKey: String
+    let askSecrets: Bool?
+    let sendAnyway: String?
+}
+private struct DirectSent: Decodable { let threadId: String?; let turnId: String?; let error: String?; let pastedSecret: DirectChatPastedSecret? }
 private struct DirectTerminalCommitParams: Encodable {
     let operation: String
     let scopeDigest: String
@@ -495,7 +516,7 @@ public extension CompanionDataSource {
     func directRead(_ id: String, version: String?) async throws -> DirectRead { throw Self.workUnsupported }
     func directDiff(_ id: String) async throws -> DirectDiff { throw Self.workUnsupported }
     func directStart(card: Int, stamp: String, key: String) async throws -> String { throw Self.workUnsupported }
-    func directSend(_ id: String, message: String, key: String) async throws -> String { throw Self.workUnsupported }
+    func directSend(_ id: String, message: String, key: String, asking: DirectChat.Asking?) async throws -> DirectChatStartedResponse { throw Self.workUnsupported }
     func directStop(_ id: String) async throws { throw Self.workUnsupported }
     func directTerminalChallenge(_ id: String) async throws -> PhoneTerminalReview { throw Self.workUnsupported }
     func directTerminalCommit(review: PhoneTerminalReview, assertion: WebAuthnAssertion, wait: Bool) async throws -> DirectTerminalStartResult { throw Self.workUnsupported }
@@ -583,9 +604,11 @@ extension LiveCompanionSource {
         return reply.threadId
     }
 
-    public func directSend(_ id: String, message: String, key: String) async throws -> String {
-        let reply: DirectResult = try await client.call("chat.direct.send", params: DirectSend(threadId: id, message: message, idempotencyKey: key))
-        return reply.threadId
+    public func directSend(_ id: String, message: String, key: String, asking: DirectChat.Asking?) async throws -> DirectChatStartedResponse {
+        let sent: DirectSent = try await client.call("chat.direct.send", params: DirectSend(
+            threadId: id, message: message, idempotencyKey: key, askSecrets: asking == nil ? nil : true, sendAnyway: asking?.sendAnyway))
+        return DirectChatStartedResponse(ok: sent.pastedSecret == nil, threadId: sent.threadId, turnId: sent.turnId, error: sent.error,
+                                         pastedSecret: sent.pastedSecret)
     }
 
     public func directSecret(_ id: String, fields: [String: String]) async throws {

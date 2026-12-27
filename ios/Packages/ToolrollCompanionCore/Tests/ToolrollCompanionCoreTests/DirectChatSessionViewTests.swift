@@ -256,3 +256,160 @@ func directSecretApprovalRules() async {
     }
     #expect(relocked)
 }
+
+/// Made while the test runs, so no key shape is ever committed.
+private func madeUpKey() -> String { ["sk_", "live_", "a1B2" + UUID().uuidString.replacingOccurrences(of: "-", with: "")].joined() }
+
+extension DirectChatSessionViewTests {
+    @Test func aKeyIsAskedAboutAndTheYesGoesWithTheSameRequest() async throws {
+        let h = try Harness(), source = LiveCompanionSource(client: h.client), key = madeUpKey(), yes = String(repeating: "a", count: 64)
+        await h.mac.set("chat.direct.send", .result(#"{"ok":false,"error":"This looks like a key.","pastedSecret":{"start":4,"length":\#(key.utf16.count),"name":"STRIPE_KEY","sendAnyway":"\#(yes)"}}"#))
+        _ = try await h.connect()
+        let asked = try await source.directSend(threadId, message: "Use " + key, key: "one", asking: .init())
+        let pasted = try #require(PastedSecret(asked))
+        #expect(pasted.words == "This looks like a key." && pasted.place.name == "STRIPE_KEY")
+        var shown = ""
+        dump(pasted, to: &shown)
+        dump(asked, to: &shown)
+        dump(WorkAction.directSend(thread: threadId, stamp: DirectChat.messageStamp("Use " + key)), to: &shown)
+        #expect(!shown.contains(key) && !pasted.localizedDescription.contains(key))
+
+        await h.mac.set("chat.direct.send", .result(#"{"ok":true,"threadId":"\#(threadId)"}"#))
+        let sent = try await source.directSend(threadId, message: "Use " + key, key: "one", asking: .init(sendAnyway: pasted.place.sendAnyway))
+        #expect(PastedSecret(sent) == nil && sent.threadId == threadId)
+        await h.mac.set("chat.direct.send", .result(#"{"ok":true,"threadId":"\#(threadId)","turnId":"\#(terminalId)"}"#))
+        #expect(try await source.directSend(threadId, message: "/secret STRIPE_KEY", key: "two", asking: .init()).turnId == terminalId)
+        // A Mac from before this gets the message as it always did, with nothing it doesn't know.
+        await h.mac.set("chat.direct.send", .error(code: "secret_in_message", message: "That looks like it contains a password or key, so it wasn't sent or saved. Remove it and send again."))
+        await #expect(throws: CompanionRPCError.self) { try await source.directSend(threadId, message: "Use " + key, key: "three", asking: nil) }
+        let calls = await h.mac.params.suffix(4).map { $0.mapValues { "\($0)" } }
+        #expect(calls.map { $0["idempotencyKey"] } == ["one", "one", "two", "three"])
+        #expect(calls.map { $0["sendAnyway"] } == [nil, yes, nil, nil] && calls.map { $0["askSecrets"] != nil } == [true, true, true, false])
+        await h.client.disconnect()
+    }
+}
+
+@Test("A draft that may hold a key is never written to disk, and other drafts are")
+func aKeyIsNeverInASavedDraft() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("chat-keys-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = CompanionChatBookStore(directory: folder, tombstones: CompanionPairingTombstones()), key = madeUpKey(), plain = UUID().uuidString
+    let diff = try JSONDecoder().decode(DirectDiff.self, from: Data(#"{"files":[{"file":0,"path":"a","meta":[],"hunks":[]}],"truncated":false}"#.utf8))
+    var book = CompanionChatBook(machineId: "mac", deviceId: "phone")
+    book.setDraft("Check the totals", for: "direct:other")
+    book.setDraft("Use STRIPE_KEY to list customers", for: "direct:chat")
+    try store.save(book)
+    for draft in ["Use " + key, "First\n" + key + "\nThen stop.", "/secret STRIPE_KEY " + plain, "/secret " + plain, "https://shop:" + plain + "@db.internal/x"] {
+        book.setDraft(draft, for: "direct:chat")
+        book.homeDraft = draft
+        book.rememberQuote(draft, diff: diff, thread: "chat")
+        try store.save(book)
+        #expect(book.drafts["direct:chat"] == draft, "It stays on screen")
+        for file in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
+            let saved = String(decoding: try Data(contentsOf: file), as: UTF8.self)
+            #expect(!saved.contains(key) && !saved.contains(plain))
+        }
+        let kept = store.load(machineId: "mac", deviceId: "phone")
+        #expect(kept.drafts == ["direct:other": "Check the totals"] && kept.homeDraft == nil)
+    }
+    // What is left in the box after an edit isn't saved either, until it is empty.
+    let id = ["AK", "IA", "Q3EGRZ7TWYDL2MNB"].joined(), loose = plain + plain, half = String(key.prefix(30))
+    for (first, left) in [
+        ("Use " + key, "Use " + half), ("Use " + key, String(key.suffix(20))), ("Use " + key, "Use STRIPE_KEY"),
+        ("Use " + half + " and " + madeUpKey(), "Use " + half + " and STRIPE_KEY"), (id + " " + loose, loose),
+        (#"{"key":"\#(key)","url":"https://toolroll.dev"}"#, #"{"key":"\#(key.dropFirst(12))","url":"https://toolroll.dev"}"#),
+        ("https://shop:pa)" + plain + "@db.internal/x", ")" + plain + "@db.internal/x"),
+    ] {
+        for text in [first, left] {
+            book.setDraft(text, for: "direct:chat")
+            book.homeDraft = text
+        }
+        book.rememberQuote(left, diff: diff, thread: "chat")
+        try store.save(book)
+        var kept = store.load(machineId: "mac", deviceId: "phone")
+        #expect(kept.drafts == ["direct:other": "Check the totals"] && kept.homeDraft == nil && kept.directQuotes?["chat"] == nil)
+        book.moveHomeDraftToLead()
+        try store.save(book)
+        kept = store.load(machineId: "mac", deviceId: "phone")
+        #expect(kept.drafts == ["direct:other": "Check the totals"])
+        for box in ["direct:chat", "lead"] { book.setDraft("", for: box) }
+        book.setDraft("Check the footer", for: "direct:chat")
+        try store.save(book)
+        #expect(store.load(machineId: "mac", deviceId: "phone").drafts["direct:chat"] == "Check the footer")
+    }
+}
+
+@Test("No eight characters of a key are saved, however its draft is edited and sent")
+func noPartOfAKeyIsSaved() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("chat-keys-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = CompanionChatBookStore(directory: folder, tombstones: CompanionPairingTombstones()), key = madeUpKey(), all = Array(key)
+    let parts = (0...(all.count - 8)).map { String(all[$0..<($0 + 8)]) }
+    var book = CompanionChatBook(machineId: "mac", deviceId: "phone")
+    for step in 0..<400 {
+        var text = Array(book.drafts["lead"] ?? "")
+        let from = Int.random(in: 0...text.count), to = Int.random(in: from...text.count)
+        switch Int.random(in: 0..<8) {
+        case 0: book.setDraft(String(text) + "Use " + key, for: "lead")
+        case 1: book.setDraft("", for: "lead")
+        case 2:
+            book.send(ChatOutboxEntry(key: "\(step)", threadKey: "lead", text: String(text), createdAt: Date()), from: "lead")
+            book.setDraft("", for: "lead")
+        case 3: if let entry = book.outbox.randomElement() { book.takeBack(entry, to: "lead") }
+        case 4:
+            if let entry = book.outbox.popLast() { book.send(entry.again(key: "again-\(step)", at: Date())) }
+        case 5:
+            text.insert(contentsOf: " STRIPE_KEY ", at: from)
+            book.setDraft(String(text), for: "lead")
+        default:
+            text.removeSubrange(from..<to)
+            book.setDraft(String(text), for: "lead")
+        }
+        try store.save(book)
+        for file in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
+            let saved = String(decoding: try Data(contentsOf: file), as: UTF8.self)
+            guard parts.contains(where: saved.contains) else { continue }
+            Issue.record("After edit \(step) the saved book has a part of the key")
+            return
+        }
+    }
+}
+
+@Test("A message with a key that waits to go out is not written down, and says so after a restart")
+func aKeyIsNeverInTheSavedOutbox() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("chat-keys-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = CompanionChatBookStore(directory: folder, tombstones: CompanionPairingTombstones()), key = madeUpKey()
+    func saved() throws -> String {
+        try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            .map { String(decoding: try Data(contentsOf: $0), as: UTF8.self) }.joined()
+    }
+    var book = CompanionChatBook(machineId: "mac", deviceId: "phone")
+    func entry(_ name: String, _ text: String, _ state: ChatOutboxEntry.State, attempts: Int) -> ChatOutboxEntry {
+        ChatOutboxEntry(key: name, threadKey: "lead", text: text, createdAt: Date(), state: state, attempts: attempts)
+    }
+    book.setDraft("Use " + key, for: "lead")
+    book.send(entry("waiting", "Use " + key, .sending, attempts: 0), from: "lead")
+    book.send(entry("tried", "Use " + key, .sending, attempts: 1), from: "lead")
+    book.send(entry("refused", "Use " + key, .notSent(reason: "Busy"), attempts: 1), from: "lead")
+    book.setDraft("Use " + key.prefix(30), for: "lead")
+    book.send(entry("half", "Use " + key.prefix(30), .sending, attempts: 0), from: "lead")
+    book.setDraft("", for: "lead")
+    book.send(entry("plain", "Check the totals", .sending, attempts: 0), from: "lead")
+    try store.save(book)
+    #expect(try !saved().contains(key.prefix(12)))
+    #expect(book.outbox.first?.text == "Use " + key, "It can still go out while the app runs")
+    let kept = store.load(machineId: "mac", deviceId: "phone").outbox
+    #expect(kept.map(\.key) == ["waiting", "tried", "refused", "half", "plain"])
+    #expect(kept.map(\.isDropped) == [true, true, true, true, false])
+    // One that was on its way may have arrived, so it isn't called unsent.
+    #expect(kept.map(\.state) == [.notSent(reason: ""), .unconfirmed, .notSent(reason: "Busy"), .notSent(reason: ""), .sending])
+    #expect(kept.first?.text == "This message may hold a key, so this iPhone didn’t keep it." && kept.last?.text == "Check the totals")
+
+    // A book an older version wrote is cleaned as it is read. The message can still go out.
+    let file = try #require(try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).first)
+    let older = try saved().replacingOccurrences(of: "Check the totals", with: "Use " + key)
+    try Data(older.utf8).write(to: file)
+    #expect(store.load(machineId: "mac", deviceId: "phone").outbox.last?.text == "Use " + key)
+    #expect(try !saved().contains(key))
+}

@@ -31,6 +31,11 @@ struct ChatComposer: View {
     var stopBesideSend = false
     var stopping = false
     var canStop = true
+    /// The Mac kept the message back because it holds a key: said in the box, with the key marked.
+    var question: ChatSecrets.Question?
+    var questionBusy = false
+    var onSaveKey: () -> Void = {}
+    var onSendAnyway: () -> Void = {}
     var focusRequest = 0
     var focusChanged: (Bool) -> Void = { _ in }
     let onSend: () -> Void
@@ -42,7 +47,7 @@ struct ChatComposer: View {
     private var count: Int { text.trimmingCharacters(in: .whitespacesAndNewlines).count }
     private var over: Bool { count > ChatLimits.maxCharacters }
     private var uploading: Bool { attachments.contains { $0.uploaded == nil } }
-    private var sendable: Bool { canSend && (count > 0 || !attachments.isEmpty) && !over && !uploading }
+    private var sendable: Bool { canSend && question == nil && (count > 0 || !attachments.isEmpty) && !over && !uploading }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -50,6 +55,13 @@ struct ChatComposer: View {
             VStack(alignment: .leading, spacing: 0) {
                 if !attachments.isEmpty {
                     ComposerAttachmentTray(attachments: attachments, onRemove: onRemoveAttachment, onRetry: onRetryAttachment)
+                }
+                if let question {
+                    PastedSecretView(question: question, busy: questionBusy, save: onSaveKey, send: onSendAnyway)
+                        .disabled(!canSend)
+                        .foregroundStyle(ToolrollTheme.ink)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 12)
                 }
                 HStack(alignment: .bottom, spacing: 4) {
                     if canAttach { attachMenu }
@@ -59,6 +71,7 @@ struct ChatComposer: View {
                         .font(.body)
                         .foregroundStyle(ToolrollTheme.ink)
                         .focused($focused)
+                        .markingKey(question?.mark)
                         .padding(.leading, canAttach ? 0 : 16)
                         .padding(.vertical, 11)
                         .accessibilityLabel("Message")

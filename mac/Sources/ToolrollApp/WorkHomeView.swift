@@ -1127,15 +1127,15 @@ struct WorkHomeView: View {
         let project = activeProject
         switch currentGear {
         case .lead:
-            if store.submitLeadDraft($store.workDraft, project: project) != nil { store.openLeadCanvas() }
+            if store.submitLeadDraft(store.homeDraft, project: project) != nil { store.openLeadCanvas() }
         case .task:
-            store.submitTaskDraft($store.workDraft, project: project, planFirst: store.workDraftPlanFirst)
+            store.submitTaskDraft(store.homeDraft, project: project, planFirst: store.workDraftPlanFirst)
         case .chat:
-            let target = ["chat", project, store.defaultChatProvider.rawValue, store.defaultChatModelId, store.defaultChatEffort]
-            guard let sent = store.workDraft.begin(destination: target) else { return }
+            let sender = store.sender, chats = sender.chats
+            guard let sent = chats.home.begin(destination: store.chatDestination(project)) else { return }
             Task {
-                let problem = await store.startChatThread(prompt: sent.text, project: project, attachments: sent.attachments, homeRequestID: sent.key)
-                store.workDraft.finish(sent, error: problem)
+                let outcome = await store.startChatThread(prompt: sent.text, project: project, attachments: sent.attachments, requestID: sent.key, fromHome: true, from: sender)
+                chats.home.finish(sent, outcome)
             }
         }
     }

@@ -510,11 +510,11 @@ public struct ProjectSettingsSheet: View {
                         .padding(.vertical, 6)
                         .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 5))
                         .onSubmit {
-                            store.act { await addDirection() }
+                            addDirection(from: store.sender)
                         }
 
                     Button("Add") {
-                        store.act { await addDirection() }
+                        addDirection(from: store.sender)
                     }
                     .buttonStyle(KitButtonStyle(.primary, compact: true))
                     .disabled(isSavingDirection || newDirectionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -580,7 +580,7 @@ public struct ProjectSettingsSheet: View {
         .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6))
     }
 
-    private func addDirection() async {
+    private func addDirection(from sender: Sender) {
         let trimmed = newDirectionText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         if trimmed.count > 500 {
@@ -588,11 +588,12 @@ public struct ProjectSettingsSheet: View {
             return
         }
         isSavingDirection = true
-        defer { isSavingDirection = false }
-        let res = await store.addStandingDirection(scope: newDirectionScope, text: trimmed)
-        feedback = (!res.ok, res.message)
-        if res.ok {
-            newDirectionText = ""
+        let scope = newDirectionScope
+        Task {
+            defer { isSavingDirection = false }
+            let res = await store.addStandingDirection(scope: scope, text: trimmed, from: sender)
+            feedback = (!res.ok, res.message)
+            if res.ok { newDirectionText = "" }
         }
     }
 

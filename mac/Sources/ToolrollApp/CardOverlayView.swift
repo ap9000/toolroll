@@ -1072,7 +1072,7 @@ struct CardOverlayView: View {
             activeCard: activeItem,
             attachCardContext: attachCardContext
         )
-        let send = store.submitLeadDraft($store.workDraft, text: contextualText, project: targetProject)
+        let send = store.submitLeadDraft(store.homeDraft, text: contextualText, project: targetProject)
         if send != nil, !sentInThisOpening {
             sentMessageBaselineId = store.leadChat.messages.last?.id ?? 0
             sentInThisOpening = true

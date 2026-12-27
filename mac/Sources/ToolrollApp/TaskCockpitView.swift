@@ -1202,9 +1202,9 @@ public struct TaskCockpitView: View {
                     .onSubmit {
                         let trimmed = approvalAddNote.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !trimmed.isEmpty else { return }
-                        let draft = approvalAddNote
-                        Task {
-                            if store.stillShowing(pressed), await store.steerTask(taskId: pressed.card.task, note: trimmed),
+                        let draft = approvalAddNote, sender = store.sender
+                        store.act {
+                            if store.stillShowing(pressed), await store.steerTask(taskId: pressed.card.task, note: trimmed, from: sender),
                                store.selectedTaskId == row.id, approvalAddNote == draft { approvalAddNote = "" }
                         }
                     }
@@ -1875,10 +1875,10 @@ public struct TaskCockpitView: View {
     }
 
     private func submitSendBack() {
-        let note = sendBackNote
+        let note = sendBackNote, sender = store.sender
         sendBackNote = ""
         sendBackOpen = false
-        Task { await store.sendBackSelectedResult(note: note) }
+        Task { await store.sendBackSelectedResult(note: note, from: sender) }
     }
 
     private func question(of row: WorkRow) -> TaskQuestion? {
@@ -1942,9 +1942,9 @@ public struct TaskCockpitView: View {
     private func sendAnswer(_ question: TaskQuestion, option: QuestionOption) {
         let questionId = question.id
         guard let task = store.selectedTaskId else { return }
-        let agent = askingAgent(question) ?? "The agent"
-        Task {
-            guard await store.answerQuestion(questionId: questionId, optionId: option.id, note: questionNote, advance: false),
+        let agent = askingAgent(question) ?? "The agent", note = questionNote, sender = store.sender
+        store.act {
+            guard await store.answerQuestion(questionId: questionId, optionId: option.id, note: note, advance: false, from: sender),
                   store.selectedTaskId == task else { return }
             questionNote = ""
             acceptedAnswer = AcceptedAnswer(agent: agent, label: option.label)
@@ -3316,30 +3316,30 @@ public struct TaskCockpitView: View {
 
     private func steerDraftBinding(for taskId: String) -> Binding<String> {
         Binding(
-            get: { store.taskSteerDrafts[taskId]?.text ?? "" },
-            set: { store.taskSteerDrafts[taskId, default: ComposerDraft()].text = $0 }
+            get: { store.chats.taskSteerDrafts[taskId]?.text ?? "" },
+            set: { store.chats.taskSteerDrafts[taskId, default: ComposerDraft()].text = $0 }
         )
     }
 
     private func steerAttachments(for taskId: String) -> [ComposerAttachment] {
-        store.taskSteerDrafts[taskId]?.attachments ?? []
+        store.chats.taskSteerDrafts[taskId]?.attachments ?? []
     }
 
     private func addSteerAttachments(_ incoming: [ComposerAttachment], for taskId: String) {
-        var list = store.taskSteerDrafts[taskId]?.attachments ?? []
+        var list = store.chats.taskSteerDrafts[taskId]?.attachments ?? []
         appendUniqueAttachments(incoming, to: &list)
-        store.taskSteerDrafts[taskId, default: ComposerDraft()].attachments = list
+        store.chats.taskSteerDrafts[taskId, default: ComposerDraft()].attachments = list
     }
 
     private func removeSteerAttachment(_ id: UUID, for taskId: String) {
-        var list = store.taskSteerDrafts[taskId]?.attachments ?? []
+        var list = store.chats.taskSteerDrafts[taskId]?.attachments ?? []
         list.removeAll { $0.id == id }
-        store.taskSteerDrafts[taskId, default: ComposerDraft()].attachments = list
+        store.chats.taskSteerDrafts[taskId, default: ComposerDraft()].attachments = list
     }
 
     private func composerBar(taskId: String) -> some View {
         let taskAttachments = steerAttachments(for: taskId)
-        let draft = store.taskSteerDrafts[taskId] ?? ComposerDraft()
+        let draft = store.chats.taskSteerDrafts[taskId] ?? ComposerDraft()
         let canSubmit = !draft.isEmpty && !draft.isSending
         return VStack(alignment: .leading, spacing: 8) {
             if let problem = draft.problem {
@@ -3373,8 +3373,8 @@ public struct TaskCockpitView: View {
                     .foregroundStyle(ToolrollPalette.ink)
                     .focused($steerFocused)
             .draftHistory(store: store, thread: "task:" + taskId, focused: steerFocused, draft: Binding(
-                get: { store.taskSteerDrafts[taskId] ?? ComposerDraft() },
-                set: { store.taskSteerDrafts[taskId] = $0 }
+                get: { store.chats.taskSteerDrafts[taskId] ?? ComposerDraft() },
+                set: { store.chats.taskSteerDrafts[taskId] = $0 }
             ))
                     .frame(minWidth: 110)
                     .onSubmit {

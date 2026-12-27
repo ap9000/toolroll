@@ -5,7 +5,7 @@ import Testing
 @testable import ToolrollApp
 
 @MainActor
-private final class Screen {
+final class Screen {
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
 
     init(_ view: some View) {

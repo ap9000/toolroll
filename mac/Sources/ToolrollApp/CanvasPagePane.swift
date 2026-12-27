@@ -436,7 +436,7 @@ struct CanvasPagePane: View {
                     store.chatReplyDrafts[id, default: ComposerDraft()].cancelQueue()
                     appendUniqueAttachments([image], to: &store.chatReplyDrafts[id, default: ComposerDraft()].attachments)
                 case .task(let id):
-                    appendUniqueAttachments([image], to: &store.taskSteerDrafts[id, default: ComposerDraft()].attachments)
+                    appendUniqueAttachments([image], to: &store.chats.taskSteerDrafts[id, default: ComposerDraft()].attachments)
                 default: return
                 }
                 pages.presentation = .split

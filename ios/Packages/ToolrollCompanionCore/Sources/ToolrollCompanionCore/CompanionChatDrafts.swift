@@ -30,7 +30,12 @@ public struct CompanionChatBook: Codable, Equatable, Sendable {
     public var machineId: String
     public var deviceId: String
     public var drafts: [String: String]
-    public var homeDraft: String?
+    public var homeDraft: String? {
+        didSet { note(homeDraft, in: Self.home) }
+    }
+    private static let home = "home"
+    /// The boxes that have held something like a key since they were last empty. Nothing of theirs is written down.
+    public private(set) var held: Set<String> = []
     // Local to this pairing. Keep the quoted lines and a digest, never a second copy of the patch.
     public private(set) var directQuotes: [String: [String: Data]]?
 
@@ -57,7 +62,24 @@ public struct CompanionChatBook: Codable, Equatable, Sendable {
         let key = ChatThread.lead.key
         let prior = drafts[key].map { $0 + "\n" } ?? ""
         setDraft(prior + homeDraft, for: key)
+        if held.contains(Self.home) { hold(key) }
         self.homeDraft = nil
+    }
+
+    private enum CodingKeys: String, CodingKey { case v, machineId, deviceId, drafts, homeDraft, directQuotes, outbox, recents, chats }
+
+    /// Puts a message in the outbox. One from a box that held a key isn't written down either.
+    public mutating func send(_ entry: ChatOutboxEntry, from box: String? = nil) {
+        var entry = entry
+        if box.map(held.contains) == true || SecretText.mayHoldKey(entry.text) { entry.heldKey = true }
+        outbox.append(entry)
+    }
+
+    /// Takes a message back out to change it.
+    public mutating func takeBack(_ entry: ChatOutboxEntry, to box: String) {
+        outbox.removeAll { $0.key == entry.key }
+        setDraft(entry.text, for: box)
+        if entry.heldKey { hold(box) }
     }
 
     public var outbox: [ChatOutboxEntry]
@@ -89,7 +111,32 @@ public struct CompanionChatBook: Codable, Equatable, Sendable {
             let kept = quotes.filter { text.contains($0.key) }
             directQuotes?[String(threadKey.dropFirst(7))] = kept.isEmpty ? nil : kept
         }
-        if text.isEmpty { drafts.removeValue(forKey: threadKey) } else { drafts[threadKey] = text }
+        drafts[threadKey] = text.isEmpty ? nil : text
+        note(text, in: threadKey)
+    }
+
+    public mutating func hold(_ box: String) { held.insert(box) }
+
+    /// Emptying a box is what lifts it. Taking the key out doesn't: a part of it may still be there.
+    private mutating func note(_ text: String?, in box: String) {
+        if text?.isEmpty != false { held.remove(box) } else if let text, SecretText.mayHoldKey(text) { hold(box) }
+    }
+
+    /// An older version may have written a key down.
+    mutating func noteKeys() {
+        for (box, text) in drafts { note(text, in: box) }
+        note(homeDraft, in: Self.home)
+        for index in outbox.indices where SecretText.mayHoldKey(outbox[index].text) { outbox[index].heldKey = true }
+    }
+
+    /// What may be written down: a draft or a waiting message that has held a key stays on screen and in memory only.
+    var withoutKeys: Self {
+        var kept = self
+        kept.drafts = drafts.filter { !held.contains($0.key) }
+        kept.directQuotes = directQuotes?.filter { !held.contains("direct:" + $0.key) }
+        if held.contains(Self.home) { kept.homeDraft = nil }
+        kept.outbox = outbox.map { $0.heldKey ? $0.withoutText : $0 }
+        return kept
     }
 
     public mutating func noteOpened(_ thread: ChatThread, title: String, at now: Date) {
@@ -149,7 +196,8 @@ public struct CompanionChatBookStore: Sendable {
         CanvasPageDraftStore(directory: pageDirectory(scope)) { try tombstones.ifLive(scope, write: $0) }
     }
 
-    public func save(_ book: CompanionChatBook) throws {
+    public func save(_ kept: CompanionChatBook) throws {
+        let book = kept.withoutKeys
         let key = CompanionPairingTombstones.key(machineId: book.machineId, deviceId: book.deviceId)
         try tombstones.ifLive(key) {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -177,7 +225,10 @@ public struct CompanionChatBookStore: Sendable {
         guard let book = try? decoder.decode(CompanionChatBook.self, from: data),
               book.v == CompanionChatBook.version, book.machineId == machineId, book.deviceId == deviceId
         else { return empty }
-        return book
+        var noted = book
+        noted.noteKeys()
+        if noted != book { try? save(noted) }
+        return noted
     }
 
     /// Removes one pairing's book: its drafts, sends and cached conversations (the other Macs' stay).

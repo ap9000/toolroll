@@ -55,6 +55,7 @@ public final class VoiceDictationController {
     private var recognitionTask: SFSpeechRecognitionTask?
     private var audioEngine: AVAudioEngine?
     private var draftPrefix: String = ""
+    private var chats: AccountChats?
     private var activeSessionToken: UUID = UUID()
 
     private init() {
@@ -311,7 +312,7 @@ public final class VoiceDictationController {
             return
         }
 
-        draftPrefix = store?.leadDraft ?? ""
+        beginDraft()
         liveTranscript = ""
         recognitionRequest = request
         audioEngine = engine
@@ -333,14 +334,25 @@ public final class VoiceDictationController {
         recognitionTask = recognizer.recognitionTask(with: request, resultHandler: Self.resultHandler(owner: self, token: token))
     }
 
-    private func applyTranscriptToDraft(_ transcript: String) {
-        guard let store else { return }
+    func beginDraft() {
+        chats = store?.chats
+        draftPrefix = chats?.home.text ?? ""
+    }
+
+    func accountChanged(in store: WorkbenchStore) {
+        guard self.store === store else { return }
+        stopListening()
+        chats = nil
+    }
+
+    func applyTranscriptToDraft(_ transcript: String) {
+        guard let chats else { return }
         let trimmedPrefix = draftPrefix.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmedPrefix.isEmpty {
-            store.leadDraft = transcript
+            chats.home.text = transcript
         } else {
             let needsSpace = !draftPrefix.hasSuffix(" ") && !draftPrefix.hasSuffix("\n")
-            store.leadDraft = draftPrefix + (needsSpace ? " " : "") + transcript
+            chats.home.text = draftPrefix + (needsSpace ? " " : "") + transcript
         }
     }
 

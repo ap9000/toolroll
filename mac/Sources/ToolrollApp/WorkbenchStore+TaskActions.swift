@@ -39,20 +39,24 @@ extension WorkbenchStore {
 
     public func confirmCancel(_ pending: PendingCancel) async {
         pendingCancel = nil
-        guard let client else { return }
+        let sender = sender
+        guard let client = sender.client else { return }
         busyLabel = "Cancelling task…"
         defer { busyLabel = nil }
         do {
             let reply = try await client.cancelTask(taskId: pending.taskId, state: pending.state, runId: pending.shownRun)
+            guard still(sender) != nil else { return }
             guard pending.alsoArchive else {
                 notice = WorkbenchNotice(kind: .info, message: reply)
                 await refreshAll()
                 return
             }
-            let failure = await archiveOne(id: pending.taskId, running: false)
+            let failure = await archiveOne(id: pending.taskId, running: false, from: sender)
+            guard still(sender) != nil else { return }
             let row = WorkRow(id: pending.taskId, title: pending.title, status: .finished, word: "Cancelled")
             await finishArchive(archived: failure == nil ? [row] : [], failure: failure, asked: 1)
         } catch {
+            guard still(sender) != nil else { return }
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
             await refreshAll()
         }
@@ -130,7 +134,9 @@ extension WorkbenchStore {
         guard canStartArchive() else { return }
         busyLabel = row.status == .running ? "Stopping before archiving…" : "Archiving…"
         defer { busyLabel = nil }
-        let failure = await archiveOne(id: row.id, running: row.status == .running)
+        let sender = sender
+        let failure = await archiveOne(id: row.id, running: row.status == .running, from: sender)
+        guard still(sender) != nil else { return }
         await finishArchive(archived: failure == nil ? [row] : [], failure: failure, asked: 1)
     }
 
@@ -138,15 +144,18 @@ extension WorkbenchStore {
         guard !rows.isEmpty, canStartArchive() else { return }
         busyLabel = "Archiving \(rows.count) tasks…"
         defer { busyLabel = nil }
+        let sender = sender
         var archived: [WorkRow] = []
         var firstFailure: String?
         for row in rows {
-            if let failure = await archiveOne(id: row.id, running: row.status == .running) {
+            guard still(sender) != nil else { return }
+            if let failure = await archiveOne(id: row.id, running: row.status == .running, from: sender) {
                 firstFailure = firstFailure ?? failure
             } else {
                 archived.append(row)
             }
         }
+        guard still(sender) != nil else { return }
         bulkSelection = []
         await finishArchive(archived: archived, failure: firstFailure, asked: rows.count)
     }
@@ -219,12 +228,13 @@ extension WorkbenchStore {
         return client != nil
     }
 
-    func archiveOne(id: String, running: Bool) async -> String? {
-        guard let client else { return "Not connected to Toolroll." }
-        if running, let steps = try? await client.fetchSteps(taskId: id), let live = steps.liveRun {
+    func archiveOne(id: String, running: Bool, from sender: Sender) async -> String? {
+        guard let client = still(sender)?.client else { return "Not connected to Toolroll." }
+        if running, let steps = try? await client.fetchSteps(taskId: id), let live = steps.liveRun, still(sender) != nil {
             _ = try? await client.stopTask(taskId: steps.task.id, runId: live)
         }
         for attempt in 1...Self.archiveRetryLimit {
+            guard let client = still(sender)?.client else { return Sender.accountChanged }
             do {
                 _ = try await client.archiveTask(taskId: id, reason: Self.archiveReason)
                 return nil
@@ -272,23 +282,27 @@ extension WorkbenchStore {
     }
 
     public func automationAct(_ automation: Automation, trigger: AutomationTrigger, act: String) async {
-        guard let client, !activeProfile.isDemo else { return }
+        let sender = sender
+        guard let client = sender.client, !activeProfile.isDemo else { return }
         guard busyLabel == nil else { return }
         busyLabel = act == "pause" ? "Pausing…" : act == "resume" ? "Resuming…" : "Starting…"
         defer { busyLabel = nil }
         do {
             let reply = try await client.automationTrigger(flowId: automation.id, triggerId: trigger.id, act: act)
+            guard still(sender) != nil else { return }
             let ours = "\(automation.name): \(act == "pause" ? "paused" : act == "resume" ? "resumed" : "checked now")."
             notice = WorkbenchNotice(kind: .info, message: reply == "Done." || reply.isEmpty ? ours : reply)
         } catch {
+            guard still(sender) != nil else { return }
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
         }
-        automations = try? await client.fetchAutomations()
+        let read = try? await client.fetchAutomations()
+        if self.client === client { automations = read }
     }
 
     public func toggleAutomation(_ automation: Automation) async {
-        let act = automation.isPaused ? "resume" : "pause"
-        for trigger in automation.triggers where trigger.isPaused == (act == "resume") {
+        let act = automation.isPaused ? "resume" : "pause", sender = sender
+        for trigger in automation.triggers where trigger.isPaused == (act == "resume") && still(sender) != nil {
             await automationAct(automation, trigger: trigger, act: act)
         }
     }

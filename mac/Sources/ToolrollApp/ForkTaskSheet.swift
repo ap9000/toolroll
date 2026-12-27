@@ -126,10 +126,10 @@ struct ForkTaskSheet: View {
         guard !cleanTitle.isEmpty else { return }
         let note = twist.trimmingCharacters(in: .whitespacesAndNewlines)
         let preset = selectedPreset
-        let plan = planFirst
+        let plan = planFirst, sender = store.sender
         dismiss()
         Task {
-            await store.forkSelectedTask(title: cleanTitle, twist: note, planFirst: plan, preset: preset)
+            await store.forkSelectedTask(title: cleanTitle, twist: note, planFirst: plan, preset: preset, from: sender)
         }
     }
 }
