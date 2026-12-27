@@ -766,7 +766,9 @@ test.runIf(process.platform === "linux")("a launch that works alone can't have t
     for (const at of ["/srv/names/tools/tool", "/srv/one/two/names/tools/tool"]) if (fs.readFileSync(at, "utf8") !== "tool") console.log("lost " + at);
     if (fs.readFileSync("/srv/one/two/plain", "utf8") !== "plain") console.log("lost a plain file");
     meanwhile(); listWritable(); for (const at of places) write(at + "/x");`);
-  // One that a disk lies over, until the disk goes.
+});
+
+test.runIf(process.platform === "linux")("an automount that a disk lies over stays out of a launch that works alone, also once the disk goes", () => {
   workingAlone(`
     mount("disk", "/srv"); mount("auto", "/srv/on/buried"); mount("over", "/srv/on"); fs.writeFileSync("/srv/on/which", "over");
     return () => { run("umount", "/srv/on"); mount("real", "/srv/on/buried"); };`, `
