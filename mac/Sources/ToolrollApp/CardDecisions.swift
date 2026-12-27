@@ -59,6 +59,29 @@ extension WorkbenchStore {
         return .accept(shown)
     }
 
+    func allowFromCard(_ request: AgentRequest) -> Task<(ok: Bool, message: String), Never> {
+        let pressed = client
+        return Task { client === pressed ? await readAndApproveAgentRequest(request) : (false, Self.reconnectedWords) }
+    }
+
+    func answerFromCard(_ task: String, questionId: Int, optionId: String) -> Task<Void, Never> {
+        fromCard(task) { await self.answerQuestion(questionId: questionId, optionId: optionId) }
+    }
+
+    func sendBackFromCard(_ task: String, note: String) -> Task<Void, Never> {
+        fromCard(task) { await self.sendBackSelectedResult(note: note) }
+    }
+
+    private func fromCard(_ task: String, _ send: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let pressed = client
+        return Task {
+            guard client === pressed else { return }
+            await selectTask(task, recordHistory: false)
+            guard client === pressed, selectedTaskId == task else { return }
+            await send()
+        }
+    }
+
     func reviewFromCard(_ task: String) async {
         let alreadyOpen = selectedTaskId == task && stepCards?.task.id == task
         await selectTask(task)

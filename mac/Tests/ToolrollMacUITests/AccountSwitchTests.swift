@@ -4,6 +4,53 @@ import Testing
 @testable import ToolrollCore
 @testable import ToolrollApp
 
+final class AccountEngine: URLProtocol, @unchecked Sendable {
+    struct State {
+        var replies: [String: [String: Any]] = [:], holds: String?
+        var posts: [(path: String, account: String, raw: String)] = [], waiting: [() -> Void] = []
+    }
+    nonisolated(unsafe) private static var state = State()
+    private static let lock = NSLock()
+    static func with<T>(_ body: (inout State) -> T) -> T { lock.withLock { body(&state) } }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        let url = request.url!, account = request.value(forHTTPHeaderField: "Cookie")?.components(separatedBy: "tr_s=").last ?? "", raw = body()
+        let reply = Self.with { $0.replies[url.path] }
+        let finish = { [self] in
+            let data = (reply?["html"] as? String).map { Data($0.utf8) } ?? (try! JSONSerialization.data(withJSONObject: reply ?? [:]))
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: reply == nil ? 404 : 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+        let held = Self.with { state in
+            if request.httpMethod == "POST" { state.posts.append((url.path, account, raw)) }
+            if state.holds == url.path { state.waiting.append(finish) }
+            return state.holds == url.path
+        }
+        if !held { finish() }
+    }
+
+    static func letGo() {
+        with { state in
+            state.holds = nil
+            defer { state.waiting = [] }
+            return state.waiting
+        }.forEach { $0() }
+    }
+
+    private func body() -> String {
+        guard let stream = request.httpBodyStream else { return String(decoding: request.httpBody ?? Data(), as: UTF8.self) }
+        stream.open()
+        defer { stream.close() }
+        var all = Data(), some = [UInt8](repeating: 0, count: 4096)
+        while case let count = stream.read(&some, maxLength: some.count), count > 0 { all.append(contentsOf: some[..<count]) }
+        return String(decoding: all, as: UTF8.self)
+    }
+}
+
 private struct Asking: View {
     let store: WorkbenchStore
     let sent: (String) -> Void
@@ -16,100 +63,109 @@ private struct Asking: View {
 }
 
 @MainActor
-extension SecretEntryTests {
-    private func sentBy(_ path: String) -> [String] { ChatEngine.with { $0.posts.filter { $0.path == path }.map(\.account) } }
+@Suite("What one account started stays with it", .serialized)
+struct AccountSwitchTests {
+    private let typed = UUID().uuidString, chat = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
 
-    private func preview(_ chat: String) -> [String: Any] {
+    private func opened(_ replies: [String: [String: Any]] = [:]) -> WorkbenchStore {
+        AccountEngine.with { $0 = .init(replies: replies) }
+        let store = WorkbenchStore(profileStore: ProfileStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)), demoMode: false)
+        store.isLocalSession = true
+        connect(store, as: "alice")
+        return store
+    }
+
+    private func connect(_ store: WorkbenchStore, as account: String) {
+        store.activeProfile = ConnectionProfile(name: "local", origin: "http://127.0.0.1:9", account: account, token: "", label: "", isDemo: false)
+        store.localDatabasePath = "/nonexistent/orders.db"
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [AccountEngine.self]
+        store.client = ToolrollClient(localSession: LocalSessionCredentials(
+            origin: "http://127.0.0.1:9", account: account, cookieHeader: "tr_s=\(account)", csrf: "c", key: "k", epoch: "e",
+            databasePath: "/nonexistent/orders.db", passwordSet: true, authMethod: .passwordSignIn), session: URLSession(configuration: config))
+    }
+
+    private func sentBy(_ path: String) -> [String] { AccountEngine.with { $0.posts.filter { $0.path == path }.map(\.account) } }
+    private var passwordSent: Bool { AccountEngine.with { $0.posts.contains { $0.raw.contains(typed) } } }
+
+    private func until(_ what: String, _ ready: () -> Bool) async throws {
+        let end = ContinuousClock.now + .seconds(10)
+        while !ready() {
+            try #require(ContinuousClock.now < end, "Never: \(what)")
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    private var chatPath: String { "/engine/direct-chats/" + chat }
+    private var preview: [String: Any] {
         ["version": 1, "threadId": chat, "mode": "ship", "canAutoMerge": true, "termsDigest": "d", "title": "Totals", "goal": "Round", "baseSha": "b",
          "branch": "totals", "changedFiles": ["a.swift"], "mergeSummary": "Merges"]
     }
 
-    @Test("The Lead goes on after a project is added only for the person who asked", arguments: ["alice", "sam"])
-    func leadGoesOn(account: String) async throws {
-        let (store, _) = connected()
-        connect(store, as: "alice")
-        ChatEngine.with {
-            $0.others = ["/projects/open": ["ok": true, "words": "Added."], "/engine/projects": ["projects": []], "/chat": ["ok": true], "/engine/chat": ["leadName": "Lead"]]
-            $0.holds = "/engine/projects"
-        }
-        store.leadChat = LeadChatResponse(canSend: true, messages: [LeadMessage(id: 1, role: "user", text: "Fix Alice's totals", at: "now")])
-        await store.openLeadLink(LeadChatLink(label: "Add a project", href: "/projects"))
-        let asked = store.chats
-        let adding = Task { await store.addLocalProject(path: "/tmp/shop") }
-        try await until("the project") { store.activeProject == "shop" }
-        connect(store, as: account)
-        ChatEngine.with { $0.others["/engine/projects"] = ["projects": [["name": "shop", "path": "/tmp/shop"]]] }
-        ChatEngine.letGo()
-        await adding.value
-        #expect(sentBy("/chat") == (account == "alice" ? ["alice"] : []))
-        #expect((asked.pendingLeadResumePrompt == nil) == (account == "alice"))
-        #expect(store.chats.pendingLeadResumePrompt == nil && !store.workDraftText.contains("Alice"))
-    }
-
-    @Test("A task note goes only through the account it was written in", arguments: ["alice", "sam"])
-    func noteStays(account: String) async throws {
-        let (store, _) = connected()
-        connect(store, as: "alice")
-        ChatEngine.with { $0.others = ["/t/tax/steer": ["ok": true, "words": "Saved."]] }
-        store.chats.taskSteerDrafts["tax"] = ComposerDraft(text: "Keep cents")
-        let written = store.chats, send = store.submitSteerDraft(taskId: "tax")
-        connect(store, as: account)
-        await send?.value
-        #expect(sentBy("/t/tax/steer") == (account == "alice" ? ["alice"] : []))
-        #expect(written.taskSteerDrafts["tax"]?.text == (account == "alice" ? "" : "Keep cents"))
-        #expect(account == "alice" || store.chats.taskSteerDrafts.isEmpty)
-    }
-
     @Test("Merging a chat sends the password only where its window was opened", arguments: ["alice", "sam"], ["preview", "typing"])
-    func mergeStays(account: String, moment: String) async throws {
-        let (store, chat) = connected(), typed = madeUpKey()
-        connect(store, as: "alice")
-        let path = "/engine/direct-chats/" + chat
-        ChatEngine.with { $0.others = [path + "/ship-preview": preview(chat), path + "/ship": ["ok": true, "said": "Shipped."]] }
+    func merge(account: String, moment: String) async throws {
+        let store = opened([chatPath + "/ship-preview": preview, chatPath + "/ship": ["ok": true, "said": "Shipped."]])
         await store.openChatShipSheet(threadId: chat)
         try #require(store.chatShipPreview != nil && store.isChatShipSheetOpen)
-        if moment == "typing" { connect(store, as: account) } else { ChatEngine.with { $0.waits = true } }
+        if moment == "typing" { connect(store, as: account) } else { AccountEngine.with { $0.holds = chatPath + "/ship-preview" } }
         let ship = Task {
             if moment == "preview" { await store.reloadChatShipPreview(mode: "ship", title: "New title", goal: "Round") }
             return await store.executeChatShip(mode: "ship", title: "New title", goal: "Round", password: typed)
         }
         if moment == "preview" {
-            try await until("the preview") { sentBy(path + "/ship-preview").count == 2 }
+            try await until("the preview") { sentBy(chatPath + "/ship-preview").count == 2 }
             connect(store, as: account)
-            ChatEngine.letGo()
+            AccountEngine.letGo()
         }
         #expect(await ship.value == false)
-        #expect(ChatEngine.with { !$0.posts.contains { $0.raw.contains(typed) } })
-        #expect(!store.isChatShipSheetOpen && store.chatShipPreview == nil)
-        #expect(store.notice?.message.contains(typed) != true)
+        #expect(!passwordSent && sentBy(chatPath + "/ship").isEmpty)
+        #expect(!store.isChatShipSheetOpen && store.chatShipPreview == nil && store.notice?.message.contains(typed) != true)
     }
 
-    @Test("Allowing an agent's request sends the password only where it was typed", arguments: ["alice", "sam"])
-    func requestStays(account: String) async throws {
-        let (store, _) = connected(), typed = madeUpKey(), digest = String(repeating: "a", count: 32)
-        connect(store, as: "alice")
-        let setting = #"{"mode":"open","hosts":[],"loopback":"on"}"#
+    @Test("Allowing an agent's request goes only where it was pressed", arguments: ["alice", "sam"], [true, false])
+    func request(account: String, password: Bool) async throws {
+        let digest = String(repeating: "a", count: 32), setting = #"{"mode":"open","hosts":[],"loopback":"on"}"#
         let terms = #"{"id":"r1","repo":"/shop","digest":"\#(digest)","words":["Allow"],"change":{"add":[],"remove":[]},"before":\#(setting),"after":\#(setting)}"#
         let page = "<div data-agent-request=\"r1\" data-agent-request-digest=\"\(digest)\" data-agent-request-terms=\"\(terms.replacingOccurrences(of: "\"", with: "&quot;"))\"></div>"
-        ChatEngine.with { ($0.others, $0.holds) = (["/settings/project": ["html": page], "/settings/project/network": ["ok": true]], "/settings/project") }
+        let store = opened(["/settings/project": ["html": page], "/settings/project/network": ["ok": true]])
+        store.approvalSecuritySettings = .default
+        AccountEngine.with { $0.holds = "/settings/project" }
         let request = AgentRequest(id: "r1", kind: .network, repo: "/shop", projectName: "Shop", requester: "Claude", summary: "s", why: "w", params: .init())
-        let allowing = Task { await store.readAndApproveAgentRequest(request, typedPassword: typed) }
-        try await until("the request") { ChatEngine.with { !$0.waiting.isEmpty } }
+        let allowing = password ? Task { await store.readAndApproveAgentRequest(request, typedPassword: typed) } : store.allowFromCard(request)
+        try await until("the request") { AccountEngine.with { !$0.waiting.isEmpty } }
         connect(store, as: account)
-        ChatEngine.letGo()
+        AccountEngine.letGo()
         _ = await allowing.value
-        #expect(sentBy("/settings/project/network").isEmpty)
-        #expect(ChatEngine.with { !$0.posts.contains { $0.raw.contains(typed) } })
+        #expect(sentBy("/settings/project/network").isEmpty && !passwordSent)
+    }
+
+    @Test("An answer or a note from a card goes only where it was pressed", arguments: ["alice", "sam", "same"], ["answer", "send back"])
+    func card(account: String, kind: String) async throws {
+        let option: [String: Any] = ["id": "yes", "label": "Yes", "consequence": "", "recommended": true, "reversible": true]
+        var steps: [String: Any] = ["version": 1, "task": ["id": "tax", "title": "Tax", "state": "running", "root": "tax"], "cards": []]
+        if kind == "answer" { steps["question"] = ["id": 4, "text": "Round?", "recap": "", "options": [option]] }
+        else { steps["review"] = ["run": 7, "receipt": "r", "source": "build", "accept": ["blockers": [String]()]] }
+        let store = opened(["/t/tax/steps": steps, "/d/4/answer": ["ok": true], "/r/7/comment": ["ok": true]])
+        AccountEngine.with { $0.holds = "/t/tax/steps" }
+        let acting = kind == "answer" ? store.answerFromCard("tax", questionId: 4, optionId: "yes") : store.sendBackFromCard("tax", note: "Alice's note")
+        try await until("the task") { AccountEngine.with { !$0.waiting.isEmpty } }
+        if account != "same" {
+            connect(store, as: account)
+            let row: [String: Any] = ["id": "tax", "title": "Tax", "status": "needs", "need": ["id": "tax", "state": "needs", "question": steps["question"] ?? NSNull()]]
+            store.workRowsResponse = try JSONDecoder().decode(WorkRowsResponse.self, from: JSONSerialization.data(withJSONObject: ["rows": [row]]))
+            store.selectedTaskId = "tax"
+            #expect(kind != "answer" || store.selectedRow?.need?.question?.id == 4)
+        }
+        AccountEngine.letGo()
+        await acting.value
+        #expect(sentBy(kind == "answer" ? "/d/4/answer" : "/r/7/comment") == (account == "same" ? ["alice"] : []))
     }
 
     @Test("Switching accounts closes open confirmations, and signing in again as the same person doesn't", arguments: ["alice", "sam"])
-    func confirmationsClose(account: String) async throws {
-        let (store, chat) = connected()
-        connect(store, as: "alice")
-        let thread = AgentChatThread(id: chat, title: "Alice's chat", projectName: "Shop", branch: "totals", provider: .claude, modelId: "opus", messages: [])
-        ChatEngine.with { $0.others = ["/engine/direct-chats/\(chat)/ship-preview": preview(chat)] }
+    func confirmations(account: String) async throws {
+        let store = opened([chatPath + "/ship-preview": preview])
         await store.openChatShipSheet(threadId: chat)
-        store.chatDeleteConfirmationThread = thread
+        store.chatDeleteConfirmationThread = AgentChatThread(id: chat, title: "Alice's chat", projectName: "Shop", branch: "totals", provider: .claude, modelId: "opus", messages: [])
         store.pendingCancel = .init(taskId: "tax", title: "Alice's task", state: "running", shownRun: nil, alsoArchive: false)
         store.pendingModelPick = .init(taskId: "tax", phase: "build", value: "claude|opus", label: "Opus", sawDigest: "d")
         store.modelPickerTaskId = "tax"
@@ -120,17 +176,18 @@ extension SecretEntryTests {
         store.isSetPasswordOpen = true
         store.isPhonePairSheetOpen = true
         store.isSharedBrowserSheetOpen = true
+        store.selectedTaskId = "tax"
         connect(store, as: account)
         let open = [store.isChatShipSheetOpen, store.chatShipPreview != nil, store.chatDeleteConfirmationThread != nil, store.pendingCancel != nil,
                     store.pendingModelPick != nil, store.modelPickerTaskId != nil, store.modelPasswordPrompt != nil, store.isProjectSettingsOpen,
-                    store.isForkSheetOpen, store.isNewLeadSheetOpen, store.isSetPasswordOpen, store.isPhonePairSheetOpen, store.isSharedBrowserSheetOpen]
+                    store.isForkSheetOpen, store.isNewLeadSheetOpen, store.isSetPasswordOpen, store.isPhonePairSheetOpen, store.isSharedBrowserSheetOpen,
+                    store.selectedTaskId != nil]
         #expect(open == Array(repeating: account == "alice", count: open.count))
     }
 
-    @Test("The password window closes with the account and sends nothing", arguments: ["alice", "sam"])
+    @Test("The password window closes with the account and sends nothing", arguments: ["same", "alice", "sam"])
     func passwordWindow(account: String) async throws {
-        let (store, _) = connected(), typed = madeUpKey()
-        connect(store, as: "alice")
+        let store = opened()
         var sent: [String] = []
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -146,22 +203,54 @@ extension SecretEntryTests {
         try await until("the words") { field.stringValue == typed }
         for _ in 0..<10 { try await Task.sleep(for: .milliseconds(5)) }
         editor.insertNewline(nil)
+        if account != "same" { connect(store, as: account) }
+        try await until("the answer") { account == "same" ? !sent.isEmpty : account == "alice" ? field.isEnabled && field.stringValue.isEmpty : window.attachedSheet == nil }
+        #expect(sent == (account == "same" ? [typed] : []) && field.stringValue.isEmpty)
+    }
+
+    @Test("The Lead goes on after a project is added only for the person who asked", arguments: ["alice", "sam"])
+    func leadGoesOn(account: String) async throws {
+        let store = opened()
+        AccountEngine.with {
+            $0.replies = ["/projects/open": ["ok": true, "words": "Added."], "/engine/projects": ["projects": []], "/chat": ["ok": true], "/engine/chat": ["leadName": "Lead"]]
+            $0.holds = "/engine/projects"
+        }
+        store.leadChat = LeadChatResponse(canSend: true, messages: [LeadMessage(id: 1, role: "user", text: "Fix Alice's totals", at: "now")])
+        await store.openLeadLink(LeadChatLink(label: "Add a project", href: "/projects"))
+        let asked = store.chats
+        let adding = Task { await store.addLocalProject(path: "/tmp/shop") }
+        try await until("the project") { store.activeProject == "shop" }
         connect(store, as: account)
-        if account == "sam" { try await until("the window to close") { window.attachedSheet == nil } }
-        else { try await until("the password") { !sent.isEmpty } }
-        #expect(sent == (account == "alice" ? [typed] : []))
+        AccountEngine.with { $0.replies["/engine/projects"] = ["projects": [["name": "shop", "path": "/tmp/shop"]]] }
+        AccountEngine.letGo()
+        await adding.value
+        #expect(sentBy("/chat") == (account == "alice" ? ["alice"] : []))
+        #expect((asked.pendingLeadResumePrompt == nil) == (account == "alice"))
+        #expect(store.chats.pendingLeadResumePrompt == nil && !store.workDraftText.contains("Alice"))
+    }
+
+    @Test("A task note goes only through the account it was written in", arguments: ["alice", "sam"])
+    func noteStays(account: String) async throws {
+        let store = opened()
+        AccountEngine.with { $0.replies = ["/t/tax/steer": ["ok": true, "words": "Saved."]] }
+        store.chats.taskSteerDrafts["tax"] = ComposerDraft(text: "Keep cents")
+        let written = store.chats, send = store.submitSteerDraft(taskId: "tax")
+        connect(store, as: account)
+        await send?.value
+        #expect(sentBy("/t/tax/steer") == (account == "alice" ? ["alice"] : []))
+        #expect(written.taskSteerDrafts["tax"]?.text == (account == "alice" ? "" : "Keep cents"))
+        #expect(account == "alice" || store.chats.taskSteerDrafts.isEmpty)
     }
 
     @Test("Archiving several tasks stops when the account changes", arguments: ["alice", "sam"])
     func archiveStops(account: String) async throws {
-        let (store, _) = connected()
-        connect(store, as: "alice")
-        ChatEngine.with { ($0.waits, $0.others) = (true, ["/t/a/archive": ["ok": true, "words": "Archived."], "/t/b/archive": ["ok": true, "words": "Archived."]]) }
+        let store = opened()
+        AccountEngine.with { ($0.holds, $0.replies) = ("/t/a/archive", ["/t/a/archive": ["ok": true, "words": "Archived."], "/t/b/archive": ["ok": true, "words": "Archived."]]) }
         let rows = ["a", "b"].map { WorkRow(id: $0, title: "Alice's " + $0, status: .finished, word: "Done") }
         let archiving = Task { await store.archiveTasks(rows) }
         try await until("the first") { sentBy("/t/a/archive").count == 1 }
         connect(store, as: account)
-        ChatEngine.letGo()
+        AccountEngine.letGo()
         await archiving.value
         #expect(sentBy("/t/b/archive") == (account == "alice" ? ["alice"] : []))
         #expect((store.notice == nil) == (account == "sam"))
@@ -169,16 +258,15 @@ extension SecretEntryTests {
 
     @Test("Pausing a workflow with several triggers stops when the account changes", arguments: ["alice", "sam"])
     func workflowStops(account: String) async throws {
-        let (store, _) = connected()
-        connect(store, as: "alice")
-        ChatEngine.with { ($0.waits, $0.others) = (true, ["/flows/7/triggers/1/pause": ["ok": true], "/flows/7/triggers/2/pause": ["ok": true]]) }
+        let store = opened()
+        AccountEngine.with { ($0.holds, $0.replies) = ("/flows/7/triggers/1/pause", ["/flows/7/triggers/1/pause": ["ok": true], "/flows/7/triggers/2/pause": ["ok": true]]) }
         let trigger = { (id: Int) in ["id": id, "kind": "schedule", "words": "Daily", "state": "on", "failures": 0, "canPress": false, "canCheck": true] as [String: Any] }
         let flow: [String: Any] = ["id": 7, "name": "Alice's flow", "group": "on", "starts": "Daily", "waiting": 0, "inProgress": 0, "triggers": [trigger(1), trigger(2)]]
         let automation = try JSONDecoder().decode(Automation.self, from: JSONSerialization.data(withJSONObject: flow))
         let pausing = Task { await store.toggleAutomation(automation) }
         try await until("the first") { sentBy("/flows/7/triggers/1/pause").count == 1 }
         connect(store, as: account)
-        ChatEngine.letGo()
+        AccountEngine.letGo()
         await pausing.value
         #expect(sentBy("/flows/7/triggers/2/pause") == (account == "alice" ? ["alice"] : []))
         #expect((store.notice == nil) == (account == "sam"))
@@ -186,12 +274,11 @@ extension SecretEntryTests {
 
     @Test("What one account's Lead answers late never shows in another", arguments: ["alice", "sam"], ["read", "take back", "stop"])
     func lateLead(account: String, kind: String) async throws {
-        let (store, _) = connected()
-        connect(store, as: "alice")
+        let store = opened()
         store.leadChat = LeadChatResponse(leadName: "Alice's Lead", canSend: true, busy: true)
         let path = ["read": "/engine/chat", "take back": "/engine/chat/take-back", "stop": "/chat/mate/stop"][kind]!
-        ChatEngine.with { $0.others = [path: ["ok": true, "restoredText": "Alice's words"]].merging(["/engine/chat": ["leadName": "Alice's Lead"]]) { $1 } }
-        ChatEngine.with { $0.holds = path }
+        AccountEngine.with { $0.replies = [path: ["ok": true, "restoredText": "Alice's words"]].merging(["/engine/chat": ["leadName": "Alice's Lead"]]) { $1 } }
+        AccountEngine.with { $0.holds = path }
         let mine = store.chats
         let reading = Task {
             switch kind {
@@ -200,10 +287,10 @@ extension SecretEntryTests {
             default: await store.stopLeadTurn()
             }
         }
-        try await until("the request") { ChatEngine.with { !$0.waiting.isEmpty } }
+        try await until("the request") { AccountEngine.with { !$0.waiting.isEmpty } }
         connect(store, as: account)
-        ChatEngine.with { $0.others["/engine/chat"] = ["leadName": account == "alice" ? "Alice's Lead" : "Sam's Lead"] }
-        ChatEngine.letGo()
+        AccountEngine.with { $0.replies["/engine/chat"] = ["leadName": account == "alice" ? "Alice's Lead" : "Sam's Lead"] }
+        AccountEngine.letGo()
         await reading.value
         #expect(account == "alice" || (store.leadChat.leadName != "Alice's Lead" && store.workDraftText.isEmpty && store.leadDraftSeed == nil && store.notice == nil))
         if kind == "take back" { #expect(mine.home.text == "Alice's words") }

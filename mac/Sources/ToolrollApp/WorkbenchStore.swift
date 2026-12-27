@@ -77,6 +77,12 @@ public struct WorkbenchNotice: Equatable, Sendable {
     public var action: NoticeAction? = nil
 }
 
+struct ChatShip: Identifiable {
+    let id = UUID()
+    let threadId: String
+    let client: ToolrollClient?
+}
+
 public struct ModelPick: Equatable, Sendable, Identifiable {
     public var id: String { taskId }
     public let taskId: String
@@ -844,6 +850,7 @@ public final class WorkbenchStore {
         }
     }
 
+    private(set) var accountMark = UUID()
     var client: ToolrollClient? {
         didSet {
             if oldValue !== client {
@@ -2804,33 +2811,6 @@ public final class WorkbenchStore {
         closeConfirmations()
     }
 
-    private func closeConfirmations() {
-        closeChatShip()
-        chatDeleteConfirmationThread = nil
-        pendingCancel = nil
-        pendingModelPick = nil
-        cancelModelChange()
-        modelPickerTaskId = nil
-        modelPickerSteps = nil
-        isProjectSettingsOpen = false
-        projectSettingsSnapshot = nil
-        flowDecision = nil
-        pendingTerminalStart = nil
-        pendingEndTerminalId = nil
-        isForkSheetOpen = false
-        isNewLeadSheetOpen = false
-        isSetPasswordOpen = false
-        isPhonePairSheetOpen = false
-        isSharedBrowserSheetOpen = false
-        sharedBrowserState = nil
-        sharedBrowserFrameData = nil
-        sharedBrowserCredentials = nil
-        returnToLeadAfterProjectAdd = false
-        selectedTaskId = nil
-        approvalCard = nil
-        notice = nil
-    }
-
     private func cancelQueuedReplies() {
         for id in chatReplyDrafts.keys where chatReplyDrafts[id]?.isQueued == true {
             chatReplyDrafts[id]?.failQueue("The connection changed. Review your message before retrying.")
@@ -4580,7 +4560,7 @@ public final class WorkbenchStore {
         guard password.count >= 8 else { setPasswordProblem = "Use at least 8 characters."; return false }
         guard password == again else { setPasswordProblem = "The two passwords don't match. Type them again."; return false }
         guard let client else { setPasswordProblem = "Toolroll isn't connected. Run `toolroll up`, then try again."; return false }
-        let pressed = sender
+        let pressed = accountMark
         setPasswordBusy = true
         defer { setPasswordBusy = false }
         sseTask?.cancel()
@@ -4603,7 +4583,7 @@ public final class WorkbenchStore {
             return false
         }
         var touchMsg = ""
-        if saveToTouchID && isTouchIDAvailable && still(pressed) != nil {
+        if saveToTouchID && isTouchIDAvailable && accountMark == pressed {
             let saved = enableTouchID(password: password)
             if saved.ok {
                 touchMsg = " \(touchIDLabel) approvals enabled."
@@ -4697,6 +4677,40 @@ public final class WorkbenchStore {
         guard client != nil, identity == nil || identity != rowsIdentity else { return }
         workRowsResponse = WorkRowsResponse()
         archivedRows = []
+    }
+
+    private func closeConfirmations() {
+        accountMark = UUID()
+        pendingAgentRequests = []
+        closeChatShip()
+        chatDeleteConfirmationThread = nil
+        pendingCancel = nil
+        pendingModelPick = nil
+        cancelModelChange()
+        modelPickerTaskId = nil
+        modelPickerSteps = nil
+        isProjectSettingsOpen = false
+        projectSettingsSnapshot = nil
+        flowDecision = nil
+        pendingTerminalStart = nil
+        pendingEndTerminalId = nil
+        isForkSheetOpen = false
+        isNewLeadSheetOpen = false
+        isSetPasswordOpen = false
+        isPhonePairSheetOpen = false
+        isSharedBrowserSheetOpen = false
+        sharedBrowserState = nil
+        sharedBrowserFrameData = nil
+        sharedBrowserCredentials = nil
+        returnToLeadAfterProjectAdd = false
+        selectedTaskId = nil
+        approvalCard = nil
+        notice = nil
+    }
+
+    func act(_ work: @escaping @MainActor () async -> Void) {
+        let pressed = client
+        Task { if client === pressed { await work() } }
     }
 
     private func resetForYou() {
@@ -4801,7 +4815,6 @@ public final class WorkbenchStore {
         selectedTaskId = nil
         useChats(of: .local(descriptor.account, database: descriptor.databasePath, origin: descriptor.origin))
         selectedChatThreadId = nil
-        approvalCard = nil
         workRowsResponse = WorkRowsResponse()
         archivedRows = []
         presence = PresenceSnapshot()

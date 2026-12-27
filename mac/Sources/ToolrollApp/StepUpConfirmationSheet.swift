@@ -62,8 +62,9 @@ struct StepUpConfirmationSheet: View {
                         guard !isBusy else { return }
                         isBusy = true
                         errorMessage = nil
-                        store.act {
-                            let err = await onTouchID()
+                        let pressed = store.client
+                        Task {
+                            let err = store.client === pressed ? await onTouchID() : WorkbenchStore.reconnectedWords
                             isBusy = false
                             if let err, !err.isEmpty {
                                 if err != "Cancelled." {
@@ -102,7 +103,7 @@ struct StepUpConfirmationSheet: View {
         .padding(18)
         .frame(minWidth: 460)
         .background(ToolrollPalette.paper)
-        .onChange(of: store.chats.id) {
+        .onChange(of: store.accountMark) {
             passwordDraft = ""
             dismiss()
         }
@@ -117,8 +118,9 @@ struct StepUpConfirmationSheet: View {
         passwordDraft = ""
         isBusy = true
         errorMessage = nil
-        store.act {
-            let err = await onSubmitPassword(pw)
+        let pressed = store.client
+        Task {
+            let err = store.client === pressed ? await onSubmitPassword(pw) : WorkbenchStore.reconnectedWords
             isBusy = false
             if let err, !err.isEmpty {
                 errorMessage = err

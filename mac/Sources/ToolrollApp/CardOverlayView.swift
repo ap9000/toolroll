@@ -141,6 +141,11 @@ struct CardOverlayView: View {
         .onChange(of: controller.openSessionId) { _, _ in
             syncOpeningState()
         }
+        .onChange(of: store.accountMark) {
+            syncOpeningState()
+            confirmIrreversible = nil
+            stepUpPrompt = nil
+        }
         .onChange(of: stack.map(\.id)) { _, ids in
             if let current = controller.currentItemId, !ids.contains(current) {
                 transitionForward = true
@@ -275,10 +280,9 @@ struct CardOverlayView: View {
         guard !actionBusy else { return }
         actionBusy = true
         actionStatus = "Sending answer…"
-        let sender = store.sender
+        let answering = store.answerFromCard(rowId, questionId: questionId, optionId: optionId)
         Task {
-            if store.still(sender) != nil { await store.selectTask(rowId, recordHistory: false) }
-            if store.still(sender) != nil { await store.answerQuestion(questionId: questionId, optionId: optionId) }
+            await answering.value
             actionBusy = false
             actionStatus = nil
         }
@@ -541,8 +545,9 @@ struct CardOverlayView: View {
                     }
                     actionBusy = true
                     actionStatus = "Allowing…"
+                    let allowing = store.allowFromCard(req)
                     Task {
-                        let result = await store.readAndApproveAgentRequest(req)
+                        let result = await allowing.value
                         actionBusy = false
                         if !result.ok && WorkbenchStore.isStepUpRefusalMessage(result.message) {
                             actionStatus = nil
@@ -714,10 +719,9 @@ struct CardOverlayView: View {
         guard !note.isEmpty, !actionBusy else { return }
         actionBusy = true
         actionStatus = "Sending back…"
-        let sender = store.sender
+        let sending = store.sendBackFromCard(row.id, note: note)
         Task {
-            if store.still(sender) != nil { await store.selectTask(row.id, recordHistory: false) }
-            if store.still(sender) != nil { await store.sendBackSelectedResult(note: note) }
+            await sending.value
             sendBackNote = ""
             showSendBackField = false
             actionBusy = false

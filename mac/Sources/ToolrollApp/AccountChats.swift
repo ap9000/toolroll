@@ -25,7 +25,6 @@ struct UnsentChat {
 
 @MainActor @Observable
 final class AccountChats {
-    let id = UUID()
     let owner: WorkspaceIdentity?
     var threads: [AgentChatThread] = []
     var selected: String?
@@ -79,19 +78,8 @@ struct Sender {
     static let accountChanged = "Another account signed in. Nothing was sent."
 }
 
-struct ChatShip: Identifiable {
-    let id = UUID()
-    let threadId: String
-    let client: ToolrollClient?
-}
-
 extension WorkbenchStore {
     var sender: Sender { Sender(client: client, chats: chats) }
 
     func still(_ sender: Sender) -> Sender? { chats === sender.chats ? self.sender : nil }
-
-    func act(_ work: @escaping @MainActor () async -> Void) {
-        let pressed = sender
-        Task { if still(pressed) != nil { await work() } }
-    }
 }

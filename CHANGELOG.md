@@ -19,6 +19,7 @@ the older format.
   database is locked.
 - **Undo in Mac message boxes.** Command-Z works every time. After some launches it did nothing.
 - **Text typed before connecting.** What you type on the Mac’s Home stays in the box when Toolroll starts.
+- **Switching accounts.** Switching accounts in the Mac app closes open confirmations.
 
 ## 0.9.229 — 2026-12-26
 

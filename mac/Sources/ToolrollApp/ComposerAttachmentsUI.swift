@@ -611,7 +611,7 @@ public func appendUniqueAttachments(
 }
 
 private struct DraftPlace: Equatable {
-    let key: String, chats: UUID
+    let key: String, account: UUID
 }
 
 extension WorkbenchStore {
@@ -627,7 +627,7 @@ extension View {
         let profile = store.activeProfile
         let key = store.draftHistoryKey(thread)
         return self
-            .onChange(of: DraftPlace(key: key, chats: store.chats.id), initial: true) { _, place in
+            .onChange(of: DraftPlace(key: key, account: store.accountMark), initial: true) { _, place in
                 if !profile.isDemo { draft.wrappedValue.restoreHistory(key: place.key) }
             }
             .background {
