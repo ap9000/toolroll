@@ -448,6 +448,8 @@ describe("R1: the sign-in relay's dispatch binding", () => {
       standInSignIn(world.store, world.state, "bob"); const cur = await thread("bob"), held = twoHalves(true);
       const ans = await fetch(`${cur.relay.url}/v1/messages`, { method: "POST", headers: { "content-type": "application/json", "anthropic-version": "2023-06-01", authorization: `Bearer ${cur.token}` }, body: JSON.stringify({ ...BODY, stream: true }) });
       const firstHalf = await readUntil(ans, "FIRST-HALF");
+      // A call that never reached the stand-in service is not one that was cut: say what the relay answered.
+      expect(firstHalf.text, `${end}: ${ans.status}`).toContain("FIRST-HALF");
       if (end === "removed") removeFlexibleSignIn(world.store, { person: "bob", by: "bob", now: NOW });
       else if (end === "reset") world.store.saveApprover("bob", hashPassword("bob-password-99"), NOW);
       else if (end === "revoked") expect(world.store.revokeAccount("bob", "alex", NOW)).toMatchObject({ ok: true });

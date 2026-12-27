@@ -6245,14 +6245,17 @@ await journey("easy-start", SCRIPTED, "A refused act offers Set a password; sett
     const picker = on.locator("[data-workflow-picker]"), search = await picker.locator(".wf-search").boundingBox();
     // The list keeps the page's margins: it touches neither the sidebar nor the window's edge.
     if (search === null || search.x < 208 + 16 || search.x + search.width > on.viewportSize().width - 16) throw new Error(`the list runs to the edge: ${JSON.stringify(search)}`);
+    // A template opens on its steps, with its name there to change; Create workflow makes it and opens it.
     await picker.locator(".wf-row", { hasText: "Coding workflow" }).first().click();
-    await picker.getByRole("textbox").first().fill("Shop replies");
-    await picker.getByRole("button", { name: "Review", exact: true }).click();
-    await picker.getByRole("button", { name: "Create workflow", exact: true }).click();
-    await picker.getByText("Workflow created.", { exact: true }).waitFor();
-    await Promise.all([on.waitForNavigation(), picker.getByRole("link", { name: "Open", exact: true }).click()]);
-    if (!/^\/flows\/\d+/.test(new URL(on.url()).pathname)) throw new Error(`Open went to ${on.url()}: ${await saysNow(on)}`);
-    if (laptopRows("SELECT COUNT(*) AS n FROM flow")[0].n !== flowsBefore + 1) throw new Error("no flow was made after setting a password");
+    const editor = on.locator("[data-workflow-editor]");
+    await waitFor(editor.locator("[data-edit-step]").first(), "the template's steps", { timeoutMs: 15_000, seen: () => saysNow(on) });
+    await editor.getByLabel("Workflow name").fill("Shop replies");
+    if (laptopRows("SELECT COUNT(*) AS n FROM flow")[0].n !== flowsBefore) throw new Error("opening a template made a flow");
+    await editor.getByRole("button", { name: "Create workflow", exact: true }).click();
+    await until("the new workflow's page", async () => /^\/flows\/\d+$/.test(new URL(on.url()).pathname), { timeoutMs: 15_000, everyMs: 200, seen: () => on.url() });
+    await waitFor(on.getByRole("heading", { name: "Shop replies" }).first(), "the new workflow by its name", { timeoutMs: 15_000, seen: () => saysNow(on) });
+    const made = laptopRows("SELECT id, name FROM flow ORDER BY id DESC LIMIT 1")[0];
+    if (laptopRows("SELECT COUNT(*) AS n FROM flow")[0].n !== flowsBefore + 1 || made.name !== "Shop replies" || !on.url().endsWith("/flows/" + made.id)) throw new Error(`no flow was made after setting a password: ${JSON.stringify(made)} at ${on.url()}`);
     await bothSizes(on, "11-act-done", "easy-start");
     return { password: "set", flow: new URL(on.url()).pathname };
   } finally {

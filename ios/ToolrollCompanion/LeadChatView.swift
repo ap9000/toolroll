@@ -578,7 +578,7 @@ struct LeadChatView: View {
         case "/settings/approval#fast-approvals": cardSettings = .approvals
         case "/projects": cardSettings = .projects
         case "/flows", "/recipes":
-            if appState.usesDemoData || appState.macFeatures?.contains("workflows.v1") == true { showWorkflows = true }
+            if appState.editsWorkflows || appState.macFeatures?.contains("workflows.v1") == true { showWorkflows = true }
             else { openCardPage(href) }
             return
         default: openCardPage(href); return
