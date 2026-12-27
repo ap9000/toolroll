@@ -98,7 +98,10 @@ public struct AgentChatView: View {
     private var replyTextBinding: Binding<String> {
         Binding(
             get: { store.chatReplyDrafts[thread.id]?.text ?? "" },
-            set: { store.chatReplyDrafts[thread.id, default: ComposerDraft()].text = $0 }
+            set: {
+                store.chatReplyDrafts[thread.id, default: ComposerDraft()].text = $0
+                store.secrets(in: thread.id).edited($0)
+            }
         )
     }
 
@@ -279,7 +282,9 @@ public struct AgentChatView: View {
         .modifier(CanvasPageSplit(store: store, pages: pages, scope: .thread(thread.id), running: isRunning,
                                   namespace: pageTransition, composer: $replyFocused,
                                   minWidth: store.chatMode(for: thread.id) == .split ? 621 : 380))
+        .onDisappear { store.chatHidden(thread.id) }
         .onAppear {
+            store.chatShown(thread.id)
             if store.chatMode(for: thread.id) == .chat && paneFocused != false && thread.messages.last?.secretCard == nil {
                 replyFocused = true
             }
@@ -1302,9 +1307,10 @@ public struct AgentChatView: View {
 
                     if let card = msg.secretCard, let turn = msg.turnID {
                         let client = store.client
+                        let opened = store.secrets(in: thread.id).entry(for: turn)
                         DirectSecretView(card: card, turn: turn, session: store.pageSessionID, read: store.settledReads[thread.id],
                                          enabled: store.isLocalSession && client != nil &&
-                                         paneFocused != false && store.chatMode(for: thread.id) != .terminal,
+                                         paneFocused != false && store.chatMode(for: thread.id) != .terminal, opened: opened,
                                          refresh: { await store.reloadTurbo(threadId: thread.id) }) { take in
                             guard let client, store.client === client, store.isLocalSession,
                                   let last = store.chatThreads.first(where: { $0.id == thread.id })?.messages.last,
@@ -1317,7 +1323,7 @@ public struct AgentChatView: View {
                             }
                             try await client.answerDirectSecret(threadId: thread.id, fields: take())
                         }
-                        .id(card.id)
+                        .id(card.id + (opened == nil ? "" : "-mine"))
                     }
                     if let patch = msg.failedPatch {
                         DisclosureGroup("Changes before the error") {
@@ -1467,9 +1473,21 @@ public struct AgentChatView: View {
         }
     }
 
+    private func savePasted() {
+        store.savePasted(in: thread.id)
+        replyFocused = true
+    }
+
     private var composerFooter: some View {
         let draft = store.chatReplyDrafts[thread.id] ?? ComposerDraft()
+        let question = store.pastedQuestion(in: thread.id)
         return VStack(alignment: .leading, spacing: 8) {
+            if let question {
+                PastedSecretView(question: question, busy: draft.isSending, save: savePasted) {
+                    store.sendPastedAnyway(in: thread.id)
+                }
+                .padding(.leading, 4)
+            }
             if draft.isQueued {
                 HStack {
                     Text("Queued").font(.callout).foregroundStyle(ToolrollPalette.muted)
@@ -1523,7 +1541,13 @@ public struct AgentChatView: View {
                 get: { store.chatReplyDrafts[thread.id] ?? ComposerDraft() },
                 set: { store.chatReplyDrafts[thread.id] = $0 }
             ))
-            .onSubmit { store.sendChatMessage(threadId: thread.id) }
+            .markingKey(question?.mark)
+            .onSubmit { if question == nil { store.sendChatMessage(threadId: thread.id) } else { savePasted() } }
+            .onKeyPress(.escape) {
+                guard question != nil else { return .ignored }
+                store.secrets(in: thread.id).dismiss()
+                return .handled
+            }
             .disabled(draft.isSending)
             .padding(.horizontal, 4)
 
@@ -1606,7 +1630,7 @@ public struct AgentChatView: View {
                         .font(.system(size: 12, weight: .semibold))
                     }
                     .buttonStyle(KitButtonStyle(thread.pendingStep == nil ? .primary : .ghost, compact: true))
-                    .disabled(draft.isEmpty || draft.isSending)
+                    .disabled(draft.isEmpty || draft.isSending || question != nil)
                 }
             }
         }

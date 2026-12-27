@@ -103,7 +103,7 @@ public enum CompanionSecretRedactor {
     /// only ever match a non-ASCII unit through a negated class (`[^\s…]`), and JavaScript's non-Unicode `/i` never
     /// folds a non-ASCII letter to ASCII, so this is exact; it also stops ICU's `(?i)` from folding ſ to S or the
     /// Kelvin sign to k. Masking is whole-field, so positions in this copy don't matter.
-    static func jsASCII(_ text: String) -> String {
+    public static func jsASCII(_ text: String) -> String {
         let units = text.utf16.map { unit -> UInt16 in
             if jsWhitespace.contains(unit) { return 0x20 }
             return unit < 0x80 ? unit : 0x01

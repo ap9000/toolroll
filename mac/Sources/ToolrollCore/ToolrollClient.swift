@@ -766,6 +766,8 @@ public actor ToolrollClient {
             if !sending || (200...299).contains(http.statusCode), let decoded = try? decoder.decode(T.self, from: data) {
                 return decoded
             }
+            if http.statusCode == 409, let reply = try? decoder.decode(DirectChatStartedResponse.self, from: data),
+               let pasted = PastedSecret(reply) { throw pasted }
             if !(200...299).contains(http.statusCode) {
                 let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
                 let msg = (obj?["error"] as? String)
@@ -813,7 +815,7 @@ public actor ToolrollClient {
     public func answerDirectSecret(threadId: String, fields: [String: String]) async throws {
         guard case .localSession(let local) = transport, Self.isHex32ThreadId(threadId),
               Self.isHex32ThreadId(fields["turn"] ?? ""), Self.isHex32ThreadId(fields["secretCard"] ?? ""),
-              Set(fields.keys).isSubset(of: ["turn", "secretCard", "destination", "secretValue", "replace", "githubRepo"])
+              Set(fields.keys).isSubset(of: ["turn", "secretCard", "destination", "secretValue", "replace", "githubRepo", "secretName"])
         else { throw DirectSecretFailure.changed }
         let base = try LocalConsoleConnector.validatedLoopbackOrigin(local.origin)
         let body = Self.formEncoded([("csrf", local.csrf)] + fields.map { ($0.key, $0.value) })
@@ -856,7 +858,8 @@ public actor ToolrollClient {
         provider: AgentChatProvider,
         modelId: String,
         effort: String? = nil,
-        requestId: String = DirectChatDateParser.makeHex32RequestId()
+        requestId: String = DirectChatDateParser.makeHex32RequestId(),
+        sendAnyway: String? = nil
     ) async throws -> DirectChatStartedResponse {
         var fields: [(String, String)] = [
             ("project", project),
@@ -864,7 +867,9 @@ public actor ToolrollClient {
             ("provider", provider.rawValue),
             ("model", modelId),
             ("request", requestId),
+            ("askSecrets", "1"),
         ]
+        if let sendAnyway { fields.append(("sendAnyway", sendAnyway)) }
         if let effort, !effort.isEmpty {
             fields.append(("effort", effort))
         }
@@ -881,10 +886,12 @@ public actor ToolrollClient {
         prompt: String,
         requestId: String = DirectChatDateParser.makeHex32RequestId(),
         expectedPredecessor: String? = nil,
-        queueIfRunning: Bool = false
+        queueIfRunning: Bool = false,
+        sendAnyway: String? = nil
     ) async throws -> DirectChatMessageReply {
         let enc = threadId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? threadId
-        var fields = [("prompt", prompt), ("request", requestId)]
+        var fields = [("prompt", prompt), ("request", requestId), ("askSecrets", "1")]
+        if let sendAnyway { fields.append(("sendAnyway", sendAnyway)) }
         if let expectedPredecessor { fields.append(("expectedPredecessor", expectedPredecessor)) }
         if queueIfRunning { fields.append(("queueIfRunning", "1")) }
         let reply = try await sendDirectChatForm(

@@ -396,7 +396,7 @@ struct ClientRequestTests {
         #expect(started.ok == true)
         #expect(started.threadId == tid)
         expectFormAct(server.requests[1], path: "/engine/direct-chats", fields: [
-            ("project", "/repo"), ("prompt", "Hi"), ("provider", "claude"), ("model", "opus"), ("request", reqId),
+            ("project", "/repo"), ("prompt", "Hi"), ("provider", "claude"), ("model", "opus"), ("request", reqId), ("askSecrets", "1"),
         ])
 
         let del = try await client.deleteDirectChat(threadId: tid)

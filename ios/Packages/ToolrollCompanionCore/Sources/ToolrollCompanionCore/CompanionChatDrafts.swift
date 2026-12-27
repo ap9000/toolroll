@@ -92,6 +92,15 @@ public struct CompanionChatBook: Codable, Equatable, Sendable {
         if text.isEmpty { drafts.removeValue(forKey: threadKey) } else { drafts[threadKey] = text }
     }
 
+    /// What may be written down: a draft that may hold a key stays on screen and in memory only.
+    var withoutKeys: Self {
+        var kept = self
+        kept.drafts = drafts.filter { !SecretText.mayHoldKey($0.value) }
+        kept.directQuotes = directQuotes?.mapValues { $0.filter { !SecretText.mayHoldKey($0.key) } }
+        if let homeDraft, SecretText.mayHoldKey(homeDraft) { kept.homeDraft = nil }
+        return kept
+    }
+
     public mutating func noteOpened(_ thread: ChatThread, title: String, at now: Date) {
         recents.removeAll { $0.thread == thread }
         recents.insert(ChatRecentThread(thread: thread, title: title, openedAt: now), at: 0)
@@ -149,7 +158,8 @@ public struct CompanionChatBookStore: Sendable {
         CanvasPageDraftStore(directory: pageDirectory(scope)) { try tombstones.ifLive(scope, write: $0) }
     }
 
-    public func save(_ book: CompanionChatBook) throws {
+    public func save(_ kept: CompanionChatBook) throws {
+        let book = kept.withoutKeys
         let key = CompanionPairingTombstones.key(machineId: book.machineId, deviceId: book.deviceId)
         try tombstones.ifLive(key) {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

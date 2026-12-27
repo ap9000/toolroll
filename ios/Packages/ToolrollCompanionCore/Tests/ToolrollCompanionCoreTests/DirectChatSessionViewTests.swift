@@ -256,3 +256,60 @@ func directSecretApprovalRules() async {
     }
     #expect(relocked)
 }
+
+/// Made while the test runs, so no key shape is ever committed.
+private func madeUpKey() -> String { ["sk_", "live_", "a1B2" + UUID().uuidString.replacingOccurrences(of: "-", with: "")].joined() }
+
+extension DirectChatSessionViewTests {
+    @Test func aKeyIsAskedAboutAndTheYesGoesWithTheSameRequest() async throws {
+        let h = try Harness(), source = LiveCompanionSource(client: h.client), key = madeUpKey(), yes = String(repeating: "a", count: 64)
+        await h.mac.set("chat.direct.send", .result(#"{"ok":false,"error":"This looks like a key.","pastedSecret":{"start":4,"length":\#(key.utf16.count),"name":"STRIPE_KEY","sendAnyway":"\#(yes)"}}"#))
+        _ = try await h.connect()
+        let asked = try await source.directSend(threadId, message: "Use " + key, key: "one", asking: .init())
+        let pasted = try #require(PastedSecret(asked))
+        #expect(pasted.words == "This looks like a key." && pasted.place.name == "STRIPE_KEY")
+        var shown = ""
+        dump(pasted, to: &shown)
+        dump(asked, to: &shown)
+        dump(WorkAction.directSend(thread: threadId, stamp: DirectChat.messageStamp("Use " + key)), to: &shown)
+        #expect(!shown.contains(key) && !pasted.localizedDescription.contains(key))
+
+        await h.mac.set("chat.direct.send", .result(#"{"ok":true,"threadId":"\#(threadId)"}"#))
+        let sent = try await source.directSend(threadId, message: "Use " + key, key: "one", asking: .init(sendAnyway: pasted.place.sendAnyway))
+        #expect(PastedSecret(sent) == nil && sent.threadId == threadId)
+        await h.mac.set("chat.direct.send", .result(#"{"ok":true,"threadId":"\#(threadId)","turnId":"\#(terminalId)"}"#))
+        #expect(try await source.directSend(threadId, message: "/secret STRIPE_KEY", key: "two", asking: .init()).turnId == terminalId)
+        // A Mac from before this gets the message as it always did, with nothing it doesn't know.
+        await h.mac.set("chat.direct.send", .error(code: "secret_in_message", message: "That looks like it contains a password or key, so it wasn't sent or saved. Remove it and send again."))
+        await #expect(throws: CompanionRPCError.self) { try await source.directSend(threadId, message: "Use " + key, key: "three", asking: nil) }
+        let calls = await h.mac.params.suffix(4).map { $0.mapValues { "\($0)" } }
+        #expect(calls.map { $0["idempotencyKey"] } == ["one", "one", "two", "three"])
+        #expect(calls.map { $0["sendAnyway"] } == [nil, yes, nil, nil] && calls.map { $0["askSecrets"] != nil } == [true, true, true, false])
+        await h.client.disconnect()
+    }
+}
+
+@Test("A draft that may hold a key is never written to disk, and other drafts are")
+func aKeyIsNeverInASavedDraft() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("chat-keys-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = CompanionChatBookStore(directory: folder, tombstones: CompanionPairingTombstones()), key = madeUpKey(), plain = UUID().uuidString
+    let diff = try JSONDecoder().decode(DirectDiff.self, from: Data(#"{"files":[{"file":0,"path":"a","meta":[],"hunks":[]}],"truncated":false}"#.utf8))
+    var book = CompanionChatBook(machineId: "mac", deviceId: "phone")
+    book.setDraft("Check the totals", for: "direct:other")
+    book.setDraft("Use STRIPE_KEY to list customers", for: "direct:chat")
+    try store.save(book)
+    for draft in ["Use " + key, "First\n" + key + "\nThen stop.", "/secret STRIPE_KEY " + plain, "/secret " + plain, "https://shop:" + plain + "@db.internal/x"] {
+        book.setDraft(draft, for: "direct:chat")
+        book.homeDraft = draft
+        book.rememberQuote(draft, diff: diff, thread: "chat")
+        try store.save(book)
+        #expect(book.drafts["direct:chat"] == draft, "It stays on screen")
+        for file in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
+            let saved = String(decoding: try Data(contentsOf: file), as: UTF8.self)
+            #expect(!saved.contains(key) && !saved.contains(plain))
+        }
+        let kept = store.load(machineId: "mac", deviceId: "phone")
+        #expect(kept.drafts == ["direct:other": "Check the totals"] && kept.homeDraft == nil)
+    }
+}

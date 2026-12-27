@@ -1,4 +1,5 @@
 import Foundation
+import enum ToolrollShared.SecretText
 
 public struct ComposerDraft: Sendable {
     public struct Submission: Sendable, Equatable {
@@ -20,6 +21,7 @@ public struct ComposerDraft: Sendable {
     private var history = History()
     private var historyKey: String?
     private var stepping = false
+    private var savable: [String: Bool] = [:]
 
     public var text: String {
         didSet {
@@ -41,9 +43,34 @@ public struct ComposerDraft: Sendable {
             history.undo.removeFirst()
         }
         guard let historyKey else { return }
-        if let data = try? JSONEncoder().encode(history) {
+        let kept = withoutKeys(history)
+        if kept.text == history.text, let data = try? JSONEncoder().encode(kept) {
             UserDefaults.standard.set(data, forKey: historyKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: historyKey)
         }
+    }
+
+    private mutating func withoutKeys(_ all: History) -> History {
+        var checked: [String: Bool] = [:]
+        func safe(_ words: String) -> Bool {
+            let answer = checked[words] ?? savable[words] ?? !SecretText.mayHoldKey(words)
+            checked[words] = answer
+            return answer
+        }
+        var kept = all
+        kept.undo = all.undo.filter(safe)
+        kept.redo = all.redo.filter(safe)
+        if !safe(all.text) { kept.text = "" }
+        savable = checked
+        return kept
+    }
+
+    public mutating func cutKey(leaving rest: String) {
+        text = rest
+        history.undo = []
+        history.redo = []
+        persistHistory()
     }
 
     public mutating func restoreHistory(key: String) {
@@ -56,12 +83,13 @@ public struct ComposerDraft: Sendable {
         if let data = UserDefaults.standard.data(forKey: key),
            let prior = try? JSONDecoder().decode(History.self, from: data),
            Date().timeIntervalSince(prior.saved) < 7 * 86400 {
-            saved = prior
+            saved = withoutKeys(prior)
         }
         history = saved
         stepping = true
         text = saved.text
         stepping = false
+        if UserDefaults.standard.object(forKey: key) != nil { persistHistory() }
     }
 
     public mutating func stepHistory(redo: Bool) {
@@ -158,6 +186,14 @@ public struct ComposerDraft: Sendable {
         return nil
     }
 
+    public mutating func keep(_ sent: Submission, problem: String? = nil) {
+        guard sending == sent else { return }
+        sending = nil
+        self.problem = problem
+    }
+
+    public mutating func fail(_ reason: String) { problem = reason }
+
     public mutating func finish(_ sent: Submission, error: String?) {
         guard sending == sent else { return }
         sending = nil
@@ -172,6 +208,7 @@ public struct ComposerDraft: Sendable {
             text = ""
             attachments = []
             history = History()
+            savable = [:]
             if let historyKey { UserDefaults.standard.removeObject(forKey: historyKey) }
             delivered = true
         }

@@ -56,6 +56,7 @@ struct DirectChatView: View {
     @State private var readError: String?
     @State private var writeError: String?
     @State private var busy = false
+    @State private var secrets = ChatSecrets()
     @Environment(\.dynamicTypeSize) private var dynamicType
     @State private var showingTurbo = false
     @State private var turboAction: TurboAction?
@@ -181,6 +182,7 @@ struct DirectChatView: View {
         }
         .onDisappear {
             visible = false
+            secrets.leave()
             authority.invalidate()
             scrollThrottler.cancel()
             prewarmTask?.cancel()
@@ -189,7 +191,9 @@ struct DirectChatView: View {
         .onChange(of: conversationActive) { _, isActive in
             if !isActive { authority.invalidate() }
         }
+        .onChange(of: snapshot?.version) { _, _ in placeSecretCard() }
         .onChange(of: phase) { _, newPhase in
+            if newPhase == .background { secrets.leave() }
             if newPhase == .background || (newPhase != .active && !app.presentingSystemUI) {
                 authority.invalidate()
             }
@@ -367,7 +371,11 @@ struct DirectChatView: View {
                 focusRequest: focusRequest,
                 focusChanged: { composerFocused = $0 },
                 onRetryRead: { retryRead() },
-                onSend: { write($0) },
+                secrets: secrets,
+                writing: busy,
+                onSaveKey: savePasted,
+                onSendAnyway: { question in write(question.sent, anyway: question) },
+                onSend: { send($0) },
                 onStop: { write(nil) },
                 onOpenTerminal: { requestOpenTerminal() },
                 onCancelWaitingTerminal: { waitingToOpenTerminal = false }
@@ -636,12 +644,14 @@ struct DirectChatView: View {
                                     row(turn.reply, role: .assistant, number: turn.id, agent: turn.agent, streaming: streaming)
                                 }
                                 if let card = turn.secretCard, let turnID = turn.turnId {
+                                    let opened = secrets.entry(for: turnID)
                                     DirectSecretView(card: card, turn: turnID, session: app.connectionGeneration, read: confirmedRead,
                                                      enabled: canAct(on: value) && !showingTerminal &&
-                                                     app.macFeatures?.contains(DirectChat.secretFeature) == true, refresh: recheckSecret) { take in
+                                                     app.macFeatures?.contains(DirectChat.secretFeature) == true, opened: opened, refresh: recheckSecret) { take in
                                         try await answerSecret(turn, take: take)
                                     }
-                                    .id(card.id)
+                                    // An update can bring the card before the answer that says it was opened here.
+                                    .id(card.id + (opened == nil ? "" : "-mine"))
                                 }
                                 if turn.truncated { Text("Part of this message is too long to show.").font(.footnote) }
                             }
@@ -903,7 +913,50 @@ struct DirectChatView: View {
         }
     }
 
-    private func write(_ message: String?, retry: Bool = false) {
+    private var draft: String { chat.book.drafts["direct:" + id] ?? "" }
+
+    private func setDraft(_ text: String) {
+        chat.setDirectDraft(text, thread: id)
+        secrets.edited(text)
+    }
+
+    /// The box's words. Whatever follows a `/secret` name may be the value, so it goes before anything is sent.
+    private func send(_ text: String) {
+        let command = SecretText.command(text), message = command?.text ?? SecretText.plainLines(text)
+        if message != text { setDraft(message) }
+        guard let command else { return write(message) }
+        if app.isDemoMode { writeError = "Connect your Mac to add a secret." }
+        else if command.long { writeError = DirectSecretFailure.name.rawValue }
+        else if !asksAboutKeys { writeError = "Update Toolroll on your Mac to add a secret here." }
+        else { openSecret(command.text, from: message) }
+    }
+
+    private var asksAboutKeys: Bool { !app.isDemoMode && app.macFeatures?.contains(DirectChat.secretEntryFeature) == true }
+
+    private func savePasted() {
+        let from = draft
+        guard secrets.question(for: from) != nil, let cut = secrets.cut() else { return }
+        guard let name = cut.name else {
+            setDraft(cut.rest)
+            focusRequest += 1
+            return
+        }
+        openSecret("/secret " + name, from: from, cut: cut)
+    }
+
+    /// The box keeps the message until the card is on screen. Asked again before that, it looks for the same card.
+    private func openSecret(_ command: String, from: String, cut: ChatSecrets.Cut? = nil) {
+        if secrets.awaits(from) { retryRead() } else { write(command, card: (from, cut)) }
+    }
+
+    private func placeSecretCard() {
+        guard let turn = secrets.expected, snapshot?.turns.contains(where: { $0.turnId == turn && $0.secretCard != nil }) == true,
+              let rest = secrets.shown(draft: draft) else { return }
+        setDraft(rest)
+    }
+
+    private func write(_ message: String?, retry: Bool = false, anyway: ChatSecrets.Question? = nil,
+                       card: (from: String, cut: ChatSecrets.Cut?)? = nil) {
         guard let current = snapshot,
               let pairingTicket = chat.ticket(),
               scope == app.chatScope,
@@ -938,7 +991,7 @@ struct DirectChatView: View {
             defer { busy = false }
             do {
                 if let message {
-                    if !retry, let quotes = chat.book.directQuotes?[id], !quotes.isEmpty {
+                    if !retry, card == nil, let quotes = chat.book.directQuotes?[id], !quotes.isEmpty {
                         let latest = try await app.chatFetch(scope: scope) { [id] in try await $0.directDiff(id) }
                         try validateBeforeDispatch()
                         guard chat.book.drafts["direct:" + id] == message else { return }
@@ -949,16 +1002,24 @@ struct DirectChatView: View {
                             return
                         }
                     }
-                    try await chat.sendDirect(
+                    let sent = try await chat.sendDirect(
                         message,
                         thread: id,
                         scope: scope,
                         pairingTicket: pairingTicket,
+                        asking: retry || !asksAboutKeys ? nil : DirectChat.Asking(sendAnyway: anyway?.sendAnyway),
+                        request: anyway?.request,
                         validateBeforeDispatch: validateBeforeDispatch
                     )
                     guard chat.admits(pairingTicket), scope == app.chatScope else { return }
-                    let currentDraft = chat.book.drafts["direct:" + id] ?? ""
-                    if !retry, currentDraft == message { chat.setDirectDraft("", thread: id) }
+                    if let pasted = PastedSecret(sent.reply) {
+                        secrets.ask(pasted, draft: draft, sent: message, request: sent.request)
+                        return
+                    }
+                    if let card {
+                        if let turn = sent.reply.turnId { secrets.opened(turn: turn, from: card.from, cut: card.cut) }
+                        placeSecretCard()
+                    } else if !retry, draft == message { setDraft("") }
                     sentTick += 1
                 } else {
                     try validateBeforeDispatch()
@@ -1011,6 +1072,10 @@ private struct DirectComposerDock: View {
     let focusRequest: Int
     let focusChanged: (Bool) -> Void
     let onRetryRead: () -> Void
+    let secrets: ChatSecrets
+    let writing: Bool
+    let onSaveKey: () -> Void
+    let onSendAnyway: (ChatSecrets.Question) -> Void
     let onSend: (String) -> Void
     let onStop: () -> Void
     let onOpenTerminal: () -> Void
@@ -1088,10 +1153,15 @@ private struct DirectComposerDock: View {
                     .transition(.opacity)
             }
             if !snapshot.chat.readOnly {
-                ChatComposer(text: Binding(get: { draft }, set: { chat.setDirectDraft($0, thread: id) }),
+                let question = secrets.question(for: draft)
+                ChatComposer(text: Binding(get: { draft }, set: {
+                                 chat.setDirectDraft($0, thread: id)
+                                 secrets.edited($0)
+                             }),
                              canSend: canAct, placeholder: snapshot.running ? "Queue a message" : "Message \(snapshot.chat.agent)",
                              onStop: snapshot.running ? onStop : nil, stopping: snapshot.stopping,
-                             canStop: canAct, focusRequest: focusRequest, focusChanged: focusChanged,
+                             canStop: canAct, question: question, questionBusy: writing, onSaveKey: onSaveKey,
+                             onSendAnyway: { if let question { onSendAnyway(question) } }, focusRequest: focusRequest, focusChanged: focusChanged,
                              onSend: { onSend(draft) })
             }
         }

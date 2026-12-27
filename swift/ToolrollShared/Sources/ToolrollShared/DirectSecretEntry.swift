@@ -6,7 +6,7 @@ public struct DirectSecretChoice: Identifiable, Equatable, Sendable {
     public let title: String
     public let result: String
     public let replacing: Bool
-    public var needsValue: Bool { !id.hasPrefix("reuse") && id != "decline" }
+    public var needsValue: Bool { !id.hasPrefix("reuse") && id != "decline" && self != .naming }
 
     init(_ id: String, _ title: String, result: String? = nil, replacing: Bool = false) {
         self.id = id
@@ -16,6 +16,8 @@ public struct DirectSecretChoice: Identifiable, Equatable, Sendable {
     }
 
     public static let decline = Self("decline", "Declined")
+    /// The first answer to a card opened without a name.
+    public static let naming = Self("name", "")
 }
 
 public extension DirectChatSecretCard {
@@ -28,6 +30,7 @@ public extension DirectChatSecretCard {
 
     var choices: [DirectSecretChoice] {
         guard result == nil else { return [] }
+        if askName == true { return [.naming] }
         if let reuse {
             let use = savedStore == "github" ? "reuse" : "reuse-" + savedStore
             return [.init(use, "Use saved · " + reuse, result: reuse),
@@ -68,6 +71,7 @@ public enum DirectSecretFailure: String, Error {
     case changedFile = "The entry in .env changed. Refresh the chat before saving."
     case quoting = "This value can’t be quoted safely in .env. Choose another destination."
     case destination = "Choose an available destination."
+    case name = "Use a name like STRIPE_KEY: up to 40 capital letters, numbers and underscores. Some names are taken by the agent."
     case stopped = "The chat couldn’t start. Check the latest reply and try again."
 
     public init(_ reason: String?) {
@@ -80,6 +84,8 @@ public enum DirectSecretFailure: String, Error {
 @MainActor @Observable
 public final class DirectSecretEntry {
     public var value = ""
+    /// What a card opened without a name is to be called. Someone may paste the value here by mistake, so it is kept no longer.
+    public var name = ""
     public private(set) var selected: String?
     /// The choice on its way, while one is.
     public private(set) var sending: String?
@@ -88,6 +94,8 @@ public final class DirectSecretEntry {
     public private(set) var result: String?
     public private(set) var problem: DirectSecretFailure?
     public private(set) var revision = 0
+    /// The Mac took the name. The next read brings the card with it.
+    public private(set) var named = false
     @ObservationIgnored private var submission: Task<Void, Never>?
 
     public init() {}
@@ -98,6 +106,7 @@ public final class DirectSecretEntry {
 
     public func clear() {
         value = ""
+        name = ""
         revision &+= 1
     }
 
@@ -110,6 +119,7 @@ public final class DirectSecretEntry {
 
     /// A fresh read, taken after the last answer, shows this request still waiting.
     public func reopen() {
+        named = false
         if unconfirmed || problem == .changed { problem = .open }
     }
 
@@ -135,8 +145,9 @@ public final class DirectSecretEntry {
     public func submit(_ choice: DirectSecretChoice, card: DirectChatSecretCard, turn: String,
                        send: @MainActor (@MainActor () throws -> [String: String]) async throws -> Void) async {
         guard !busy, !unconfirmed, result == nil, card.result == nil, choice == .decline || card.choices.contains(choice),
-              !choice.needsValue || !value.isEmpty else { return }
-        if !choice.needsValue { clear() }
+              !choice.needsValue || !value.isEmpty, choice != .naming || !name.isEmpty else { return }
+        if !choice.needsValue && choice != .naming { clear() }
+        let typed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         sending = choice.id
         problem = nil
         let ticket = revision
@@ -150,6 +161,7 @@ public final class DirectSecretEntry {
                 guard self.revision == ticket, !self.sent else { throw CancellationError() }
                 self.sent = true
                 defer { self.clear() }
+                if choice == .naming { return ["turn": turn, "secretCard": card.id, "secretName": typed] }
                 var fields = ["turn": turn, "secretCard": card.id, "destination": choice.id]
                 if choice.needsValue { fields["secretValue"] = self.value }
                 if choice.replacing { fields["replace"] = "yes" }
@@ -157,13 +169,14 @@ public final class DirectSecretEntry {
                 return fields
             }
             guard sent else { throw DirectSecretFailure.unavailable }
-            result = choice.result
+            if choice == .naming { named = true } else { result = choice.result }
         } catch is CancellationError where !sent {
             clear()
         } catch {
             let failure = error as? DirectSecretFailure ?? .unavailable
             // Dismissing the passkey sheet sends nothing, so what was typed is still there to save.
-            if failure != .unlock { clear() }
+            if failure == .name, revision == ticket &+ 1 { name = typed }
+            else if failure != .unlock { clear() }
             problem = failure
         }
     }

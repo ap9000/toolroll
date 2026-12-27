@@ -525,6 +525,11 @@ public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
     public let ships: [DirectChatShipSummary]
     public let diff: DirectChatDiffDTO
     public let sessionView: SessionView?
+    public struct SlashCommand: Codable, Equatable, Sendable {
+        public let name: String?
+        public init(name: String?) { self.name = name }
+    }
+    public let slashCommands: [SlashCommand]?
 
     public init(
         version: Int = 1,
@@ -537,8 +542,10 @@ public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
         guardrails: DirectChatGuardrails? = nil,
         queuedSwitch: QueueStatus? = nil,
         queuedFollowUp: QueueStatus? = nil,
-        sessionView: SessionView? = nil
+        sessionView: SessionView? = nil,
+        slashCommands: [SlashCommand]? = nil
     ) {
+        self.slashCommands = slashCommands
         self.guardrails = guardrails
         self.queuedSwitch = queuedSwitch
         self.queuedFollowUp = queuedFollowUp

@@ -57,9 +57,19 @@ final class LeadChatModel {
     @ObservationIgnored private var directAccess = DirectChatAccessCoordinator()
 
     var tab: RootTab = .work
-    var direct = DirectChat.Selection()
+    var direct = DirectChat.Selection() {
+        didSet { if direct.id != oldValue.id { forgetKeys(of: [oldValue.id].compactMap { $0 }) } }
+    }
     var usesTabs = false
-    var threadPath: [ThreadPage] = []
+    var threadPath: [ThreadPage] = [] {
+        didSet {
+            guard threadPath != oldValue else { return }
+            forgetKeys(of: oldValue.compactMap { page in
+                if case .direct(let id) = page, !threadPath.contains(page) { return id }
+                return nil
+            })
+        }
+    }
     var returnTab: RootTab = .threads
     var lastThread: ThreadPage?
     var directList: [DirectChatSummary]?
@@ -74,6 +84,11 @@ final class LeadChatModel {
     private(set) var lastDirectAccessEvent: DirectAccessEvent?
     var directFailure: String?
     var reloadThreads = 0
+
+    /// A closed chat's box keeps no message that may hold a key.
+    private func forgetKeys(of closed: [String]) {
+        for id in closed where book.drafts["direct:" + id].map(SecretText.mayHoldKey) == true { setDirectDraft("", thread: id) }
+    }
 
     func openThread(_ page: ThreadPage, from origin: RootTab) {
         direct.openLead()
@@ -711,21 +726,28 @@ final class LeadChatModel {
         thread: String,
         scope: String?,
         pairingTicket: CompanionSessionFence.Ticket? = nil,
+        asking: DirectChat.Asking? = nil,
+        request: String? = nil,
         validateBeforeDispatch: @escaping @MainActor @Sendable () throws -> Void = {}
-    ) async throws {
+    ) async throws -> (reply: DirectChatStartedResponse, request: String) {
         guard let app, app.chatScope == scope, scope == bookIdentity else { throw CompanionMacRoutingError.notActive }
         let owner = cardOwner(app)
         if let pairingTicket, !fence.admits(pairingTicket) { throw CompanionMacRoutingError.notActive }
         let checkTicket = pairingTicket ?? owner.book
         try validateBeforeDispatch()
+        let action = WorkAction.directSend(thread: thread, stamp: DirectChat.messageStamp(message))
+        // The Mac's yes for a message with a key in it is for the request it was asked with.
+        if let request { owner.keys.restore(action, key: request) }
+        let sent: (reply: DirectChatStartedResponse, request: String)
         do {
-            let _: String = try await unlockedWrite(.directSend(thread: thread, message: message), app: app, owner: owner, ridesWindow: true) { key in
+            sent = try await unlockedWrite(action, app: app, owner: owner, ridesWindow: true) { key in
                 // Revalidate right after any asynchronous passkey unlock or lock settlement, and again right before wire dispatch.
                 try validateBeforeDispatch()
-                return try await app.chatFetch(scope: scope) { source in
+                let reply = try await app.chatFetch(scope: scope) { source in
                     try await MainActor.run { try validateBeforeDispatch() }
-                    return try await source.directSend(thread, message: message, key: key)
+                    return try await source.directSend(thread, message: message, key: key, asking: asking)
                 }
+                return (reply, key)
             }
         } catch {
             // Revalidate pairing ownership before propagating any RPC error so a switched Mac cannot be purged.
@@ -737,6 +759,7 @@ final class LeadChatModel {
         guard fence.admits(checkTicket), app.isCurrent(owner.session), app.chatScope == scope else {
             throw CompanionMacRoutingError.notActive
         }
+        return sent
     }
 
     func confirmCard(_ cardId: Int) {
