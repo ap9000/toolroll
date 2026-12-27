@@ -83,7 +83,8 @@ const HEADS: Readonly<Record<string, ForYouKind>> = {
   "needs-approval": "approve", "waiting-decision": "answer", "ready-to-check": "review",
   failed: "failed", "waiting-incident": "failed", "plan-stopped": "failed", "planning-stopped": "failed", "vanished-run": "failed",
 };
-/** Asks one act answers for many tasks: Work already shows each once, with its own list. */
+/** Asks one act answers for many tasks: Work already shows each once, with its own list. Only one of those tasks reads
+ * as needing a person, but every one of them waits for that act. */
 const SHARED = new Set(["signed-out", "no-worker-online", "no-worker-registered", "storage-blocked"]);
 const ACTION: Readonly<Record<ForYouKind, string>> = { approve: "Review plan", answer: "Answer", failed: "Review failure", review: "Open result", other: "Open task" };
 const STANDING: Readonly<Record<WorkStateRow["standing"], string>> = { ready: "Approved", approved: "Approved", approval: "Needs approval", unready: "Plan isn't ready", plan: "No plan yet" };
@@ -133,7 +134,7 @@ function rowOf(node: Node, head: Node, starts: boolean): ForYouRow {
   const { code, standing, held, needs } = node.row;
   const dead = code === "terminal-dependency" ? node.waits.filter(one => one.dead && one.node !== head) : [];
   const state = code === "held" ? "On hold" : code === "stopped" || code === "stopping" ? "Paused" : code === "waiting-decision" ? "Has a question"
-    : needs && code !== "terminal-dependency" ? "Needs you" : STANDING[standing];
+    : SHARED.has(code) || (needs && code !== "terminal-dependency") ? "Needs you" : STANDING[standing];
   const line = dead.length > 0 ? `Needs you, ${joined(nameList(dead))} didn't finish`
     : node.waits.some(one => one.node !== head) ? `${state}, after ${joined(nameList(node.waits))}`
     : starts && standing === "ready" && code === "waiting-dependency" && !held ? `${state}, starts next` : state;
@@ -268,7 +269,7 @@ function headsOf(nodes: readonly Node[]): Head[] {
   const met = new Map<Node, { ask: boolean; need: boolean; plan: boolean }>();
   for (const loop of loopsOf(nodes)) {
     const ahead = loop.flatMap(node => node.after.flatMap(one => met.get(one) ?? []));
-    const ask = ahead.some(one => one.ask), need = ahead.some(one => one.need) || loop.some(one => one.row.needs), plan = ahead.some(one => one.plan);
+    const ask = ahead.some(one => one.ask), need = ahead.some(one => one.need) || loop.some(one => one.row.needs || SHARED.has(one.row.code)), plan = ahead.some(one => one.plan);
     loop.sort(older);
     const asker = loop.find(asks), planner = loop.find(plans);
     if (asker !== undefined && !ask && asker.next.length > 0) found.push(asker);
@@ -360,8 +361,8 @@ export function forYouView(read: ForYou, screen: { project: string | null; rows:
 }
 
 /** The Lead's one line on why work isn't running, "1 approval unblocks 4 tasks", with the thing to open. */
-export function unblockLine(read: ForYou, repos: ReadonlySet<string>): { line: string; title: string; repo: string; action: { label: string; href: string } } | null {
-  const heads = read.heads.filter(({ node, kind, total }) => node.row.repo !== null && repos.has(node.row.repo) && total > 0 && kind !== "other");
+export function unblockLine(read: ForYou): { line: string; title: string; repo: string; action: { label: string; href: string } } | null {
+  const heads = read.heads.filter(({ node, kind, total }) => node.row.repo !== null && total > 0 && kind !== "other");
   const first = heads[0];
   if (first === undefined) return null;
   const same = heads.filter(one => one.kind === first.kind && one.promoted === first.promoted), held = reach(same.map(one => one.node), "next");

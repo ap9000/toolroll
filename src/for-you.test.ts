@@ -67,7 +67,7 @@ test("an unapproved plan heads the approved work behind it, as one item", () => 
   const view = forYouView(read, { project: null, rows: page.totals["needs-you"], name: () => "shop", first: true })!;
   expect(view).toMatchObject({ count: 2, grouped: ["listing-page"], labels: { first: "Up first", other: "Other tasks" } });
   expect(view.groups[0]!.project).toBe("shop");
-  expect(unblockLine(read, new Set([SHOP]))).toMatchObject({ line: "1 approval unblocks 3 tasks", title: "Listing page" });
+  expect(unblockLine(read)).toMatchObject({ line: "1 approval unblocks 3 tasks", title: "Listing page" });
 });
 
 test("nothing is grouped, and nothing else is read, when no task waits for another", () => {
@@ -118,7 +118,7 @@ test("a failure and a result head their groups, and absorb the rows that only re
   expect(result.groups[0]).toMatchObject({ kind: "review", sentence: "Result ready. 3 tasks wait on your review.",
     action: { label: "Open result", href: expect.stringContaining("run=7") } });
   expect(result.waits.get("search")!.map(one => one.text).join("")).toBe("Waits for Listing page to land");
-  expect(unblockLine(result, new Set([SHOP]))?.line).toBe("1 result holds up 3 tasks");
+  expect(unblockLine(result)?.line).toBe("1 result holds up 3 tasks");
 });
 
 test("order: most approved work, then most tasks, then the oldest", () => {
@@ -139,7 +139,7 @@ test("a task behind two plans is in both groups and names both; neither promises
   expect(lines(read)).toEqual(["Checkout: Approved, after Listing page and Payments"]);
   expect(countOf(read, 2)).toBe(2);
   expect(read.waits.get("checkout")).toEqual([{ text: "Waits for ", href: null }, { text: "Listing page", href: "/t/listing-page" }, { text: " and ", href: null }, { text: "Payments", href: "/t/payments" }]);
-  expect(unblockLine(read, new Set([SHOP]))?.line).toBe("2 approvals unblock 1 task");
+  expect(unblockLine(read)?.line).toBe("2 approvals unblock 1 task");
 });
 
 test("a cycle ends: the oldest task heads it, once", () => {
@@ -175,7 +175,7 @@ test("another project's names never leak: not in a group, a row, a line, a count
   expect(read.groups.map(one => one.id)).toEqual(["booking"]);
   expect(read.groups[0]).toMatchObject({ before: { line: "Waits for a task in another project", href: null }, waiting: { count: 1 } });
   expect(read.waits.get("booking")!.map(one => one.text).join("")).toBe("Waits for a task in another project");
-  const seen = JSON.stringify([read.groups, [...read.waits], [...read.delta], forYouView(read, { project: null, rows: 0, name: repo => repo, first: true }), unblockLine(read, new Set([SHOP])),
+  const seen = JSON.stringify([read.groups, [...read.waits], [...read.delta], forYouView(read, { project: null, rows: 0, name: repo => repo, first: true }), unblockLine(read),
     taskWaits([{ id: "classified-merger", title: "Classified merger", admitted: false, state: "queued" }])]);
   expect(seen).not.toMatch(/classified/i);
   expect(seen).not.toContain(OTHER);
@@ -216,7 +216,7 @@ test("a task that needs its own decision is never folded into another task's gro
   // Approving the plan doesn't start them, and their lines say why.
   expect(read.groups[0]!.sentence).toBe("Holding up 2 approved tasks.");
   expect(rowsOf(read, "listing-page")).toEqual(["Checkout: Needs you, Payments didn't finish", "Emails: Needs you, a task in another project didn't finish"]);
-  expect(unblockLine(read, new Set([SHOP]))?.line).toBe("1 approval holds up 2 tasks");
+  expect(unblockLine(read)?.line).toBe("1 approval holds up 2 tasks");
 });
 
 test("a task behind two failures is folded only while both failures are shown", () => {
@@ -240,7 +240,7 @@ test("nothing is called approved, next or unblocked unless it is", () => {
   const read = groups({ paused: "stopped" });
   expect(rowsOf(read, "listing-page")).toEqual(["Invalid: Plan isn't ready", "Unresolved: Plan isn't ready", "Paused: Paused", "Keyless: Approved", "Fine: Approved, starts next"]);
   expect(read.groups[0]!.sentence).toBe("Holding up 5 tasks, 3 approved.");
-  expect(unblockLine(read, new Set([SHOP]))?.line).toBe("1 approval holds up 5 tasks");
+  expect(unblockLine(read)?.line).toBe("1 approval holds up 5 tasks");
 });
 
 test("a plan still behind a build, or behind work this person can't see, promises nothing", () => {
@@ -252,7 +252,15 @@ test("a plan still behind a build, or behind work this person can't see, promise
   const read = groups({ "listing-page": "running" });
   expect(read.groups[0]).toMatchObject({ id: "offerings", sentence: "Holding up 1 approved task." });
   expect(rowsOf(read, "offerings")).toEqual(["Booking: Approved", "Reports: Needs approval, after Listing page"]);
-  expect(unblockLine(read, new Set([SHOP]))?.line).toBe("1 approval holds up 1 task");
+  expect(unblockLine(read)?.line).toBe("1 approval holds up 1 task");
+});
+
+test("a plan behind work that a stopped builder or a sign-in holds up isn't next, and nothing says that work starts first", () => {
+  task("listing-page", "approved");
+  task("offerings", "approval", ["listing-page"]);
+  task("booking", "approved", ["offerings"]);
+  // Work shows one task for all that share the ask, so the others don't need a person themselves.
+  for (const code of ["no-worker-online", "signed-out"]) expect(groups({ "listing-page": code }).groups, code).toEqual([]);
 });
 
 test("a cancelled task heading a group starts nothing", () => {
@@ -308,7 +316,7 @@ test("hundreds of plans before one long chain; past the limit, the plain list wi
   expect(read.groups).toHaveLength(20);
   expect(read.groups[0]).toMatchObject({ id: "plan-0", waiting: { count: 300 } });
   // The Lead's line counts every one of them, not the twenty drawn.
-  expect(unblockLine(read, new Set([SHOP]))?.line).toBe("300 questions hold up 300 tasks");
+  expect(unblockLine(read)?.line).toBe("300 questions hold up 300 tasks");
   store.transact(() => { for (let at = 0; at < 90; at++) for (let ahead = 0; ahead < at - 1; ahead++) add.run(`step-${at}`, `step-${ahead}`); });
   expect(groups(codes)).toMatchObject({ groups: [], heads: [] });
 });

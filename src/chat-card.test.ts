@@ -3,7 +3,8 @@
  * app receives, and that the message survives anything going wrong.
  */
 import { envelopeJson, ENVELOPE_VERSION } from "./envelope.js";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { StatementSync } from "node:sqlite";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,7 +13,7 @@ import { injectMachineIdentity } from "./machine-identity.js";
 import { register } from "./runner.js";
 import { runCardCommand } from "./card-cli.js";
 import { cardPlainText, discordCardEmbed, slackCardBlocks, telegramCardMessage, webCardHtml } from "./card-render.js";
-import { readCardSource } from "./card-sources.js";
+import { readActivity, readCardSource } from "./card-sources.js";
 import { cardButtonProject, publicCard, cardOfProposal, cardsFirst, cardWithin } from "./chat-card.js";
 import { cardPart, withoutCard } from "./chat-card-part.js";
 import { readChatCard, type ChatCard } from "./contracts/chat-card.js";
@@ -250,6 +251,25 @@ describe("the lead shows a card", () => {
     const going = read();
     expect(going.activity).toMatchObject({ queued: 4, ready: 1 });
     expect(going.activity).not.toHaveProperty("unblock");
+    // A card about one project counts that project's tasks alone, though this person can see the other's.
+    file("export", "Export orders", "approved", ["vault"]);
+    const about = (one: string | null) => {
+      const got = readActivity({ store, now, who: { name: who.name, repos: [repo, other] }, workers: () => [] }, { repo: null }, { repo: one });
+      if ("problem" in got) throw Error(got.problem);
+      return got.activity;
+    };
+    // Every family is read once for the whole card.
+    const every = StatementSync.prototype.all;
+    let reads = 0;
+    const counted = vi.spyOn(StatementSync.prototype, "all").mockImplementation(function (this: StatementSync, ...args: Parameters<typeof every>) {
+      if (this.sourceSQL.includes("fam_refs members,id task_id")) reads++;
+      return Reflect.apply(every, this, args);
+    });
+    let line: string;
+    try { line = about(other).unblock!.line; } finally { counted.mockRestore(); }
+    expect.soft(line).toBe("1 approval unblocks 3 tasks");
+    expect.soft(reads).toBe(1);
+    expect(about(null).unblock!.line).toBe("1 approval unblocks 4 tasks");
     expect(cardPlainText(going, now)).toMatch(/^0 running\n1 ready to start, 3 waiting\n/);
     // A card saved before `ready` existed keeps its words.
     const { ready: _ready, ...older } = going.activity!;

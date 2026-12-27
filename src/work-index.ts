@@ -939,9 +939,9 @@ export function workCountsByProject(store: Store, now: Date, access: WorkSummary
 export function groupedCounts(counts: WorkProjectCounts[], read: ForYou): WorkProjectCounts[] {
   return read.delta.size === 0 ? counts : counts.map(one => ({ ...one, totals: { ...one.totals, 'needs-you': one.totals['needs-you'] + (read.delta.get(one.repo) ?? 0) } }));
 }
-/** For you's groups for this person, read once per request while nothing changes. */
-export function workForYou(store: Store, now: Date, access: WorkSummaryAccess): ForYou {
-  const compute = () => forYouOf(store, access, () => workStateRows(store, now, access));
+/** For you's groups for this person, read once per request while nothing changes. `families`: workStateRows, where the caller has just read them. */
+export function workForYou(store: Store, now: Date, access: WorkSummaryAccess, families?: readonly WorkStateRow[]): ForYou {
+  const compute = () => forYouOf(store, access, () => families ?? workStateRows(store, now, access));
   return workReadsOf(store)?.value(`for-you\u0000${pageKey(access, {}, 'states')}`, compute) ?? compute();
 }
 function projectCounts(store: Store, now: Date, access: WorkSummaryAccess): WorkProjectCounts[] {
