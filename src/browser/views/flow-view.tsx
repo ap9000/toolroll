@@ -2071,11 +2071,11 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
     setOutcome(null); stopEditing();
   };
   useEffect(() => {
-    if (!dirty) return;
-    const leave = (event: BeforeUnloadEvent) => { if (leaving.current) return; event.preventDefault(); event.returnValue = true; };
+    if (!dirty && !saying) return;
+    const leave = (event: BeforeUnloadEvent) => { if (leaving.current || !dirty && !saying?.holds) return; event.preventDefault(); event.returnValue = true; };
     window.addEventListener("beforeunload", leave);
     return () => window.removeEventListener("beforeunload", leave);
-  }, [dirty]);
+  }, [dirty, saying]);
   const typed = useRef(draft);
   typed.current = draft;
   /** What the engine says of the workflow as it is saved now. */
@@ -2144,6 +2144,7 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
         warning = kit ? kit.blockEditor(read, typed.current).outline.warning : "The steps couldn’t be checked, so nobody knows whether something in them is missing.";
       }
       const about = typed.current, said = [...new Set([...saying?.state.phase.is === "made" ? ["The new step isn’t kept yet, so it won’t be saved."] : [],
+        ...view.template && saying?.holds && saying.state.phase.is !== "made" ? ["The step you’re saying isn’t in it yet, and saving opens the new workflow without it."] : [],
         ...unseen.filter(one => one.holds(about)).map(one => one.said), ...warning ? [warning] : []])];
       if (said.length) { setOutcome(null); setAsked({ about, said: said.join("\n\n") }); return; }
     }
@@ -2163,9 +2164,10 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
     setSaving(false);
     // What was typed while it was on its way stays open, on top of what this save made. The view may already show
     // someone else's newer save: the next one is then refused, not laid over theirs.
-    if (result.ok && JSON.stringify(typed.current) !== JSON.stringify(draft)) {
+    const more = JSON.stringify(typed.current) !== JSON.stringify(draft);
+    if (result.ok && (more || saying?.holds)) {
       setBase({ ...draft, revision: result.revision ?? base.revision });
-      apply({ ...result, said: "Saved. Changes made since then aren’t saved yet." });
+      apply({ ...result, said: more ? "Saved. Changes made since then aren’t saved yet." : "Saved. The step you’re saying is still here." });
       return;
     }
     apply(result);
@@ -2183,6 +2185,7 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
     const id = slug(kind.label, new Set(draft.stages.map(one => one.id))), chosen = draft.stages.find(s => s.id === zone && s.kind !== "done");
     const place = spot ?? editor?.placeFor(kind, chosen?.id ?? null);
     const next = drawing ? blocks.addStep(draft, kind, id, chosen ?? lastStep(draft, order)) : place && editor!.add(kind, id, place);
+    if (!next && spot?.after && !draft.stages.some(s => s.id === spot.after)) { setOutcome({ ok: false, said: "That place in the workflow is gone. Pick another." }); return; }
     if (!next) { setOutcome({ ok: false, said: `Every way through already ends, so there is nowhere to add “${kind.label}”.` }); return; }
     setDraft(next); setZone(id); setOutcome(null);
   };

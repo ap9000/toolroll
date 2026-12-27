@@ -58,6 +58,7 @@ export function blockEditor(words: Words, draft: Draft) {
   /** The draft with this block at this place, or nothing where it would cut something off or send a request round for ever. */
   const add = (kind: StepKind, id: string, spot: Spot): Draft | null => {
     const after = find(spot.after);
+    if (spot.after !== null && !after) return null;
     let next = addStep(draft, kind, id, after, spot.link);
     // An email starts out as the draft's words, but only where they are always there.
     if (kind.kind === "email" && problemsOf(words, next).some(one => one.step === id && one.what === "empty"))

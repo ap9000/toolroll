@@ -4,7 +4,8 @@ import { expect, test } from "vitest";
 import type { SaidReply } from "../workflow-try.js";
 import { blockEditor, type Words } from "./views/workflow-block-edits.js";
 import type { Draft } from "./views/workflow-steps.js";
-import { Saying, SayRefused } from "./views/workflow-saying.js";
+import { saySpot } from "./views/workflow-say.js";
+import { Saying, SayRefused, silent } from "./views/workflow-saying.js";
 
 const replies = JSON.parse(readFileSync("test/fixtures/workflow-say.json", "utf8")) as Record<string, SaidReply>;
 const words = JSON.parse(readFileSync("test/fixtures/workflow-edit.json", "utf8")) as Words;
@@ -94,4 +95,16 @@ test("said steps go in one after the other, a choice leads on, and what would br
   expect(editor.placing(stages("message"), { after: "gone", link: "next", label: "" })).toEqual({ refused: "Its place in the workflow is gone. Say it again." });
   const blank = editor.placing([{ ...stages("message")[1]!, message: "{{stage.later}}" }], last);
   expect("refused" in blank && blank.refused).toContain("missing");
+});
+
+test("a place whose step is gone is never the start", () => {
+  const editor = blockEditor(words, { name: words.name, owner: words.owner, start: words.start, stages: words.stages as unknown as Draft["stages"] });
+  const [first, last] = [editor.outline.spots.find(spot => spot.after !== null)!, editor.outline.spots.at(-1)!], gone = { ...first, after: "deleted" };
+  const kind = editor.kinds.find(one => one.kind === "notify")!;
+  expect(editor.add(kind, "one", first)).not.toBeNull();
+  expect(editor.add(kind, "one", gone)).toBeNull();
+  // The answer waits where its step was asked for, else after the chosen block, else at the end.
+  expect(saySpot(editor, { ...silent, spot: first }, null)).toEqual(first);
+  expect(saySpot(editor, { ...silent, spot: gone }, first.after)).toEqual(first);
+  expect(saySpot(editor, { ...silent, spot: gone }, null)).toEqual(last);
 });

@@ -817,6 +817,47 @@ await journey("steps", SCRIPTED, "A workflow is edited as blocks: words changed 
   return { flow: id };
 });
 
+await journey("steps", SCRIPTED, "What is said for the next step isn't lost when its place goes, the workflow is saved or the page is left", ["Sign in and turn the lead chat on (first-run setup)"], async () => {
+  const { id } = await drawn("Damaged parcels", [at("new", "New requests", "inbox", 0, 0, "ask"), at("ask", "Go ahead?", "approval", 300, 0, "tell", { toOwner: true }), at("tell", "Tell the shop team", "notify", 600, 0, null, { message: "Look" })]);
+  const box = page.locator("#workflow-say-text"), card = is => page.locator(`[data-say="${is}"]`), button = name => page.getByRole("button", { name, exact: true });
+  const order = async () => (await page.locator("[data-edit-step]").evaluateAll(all => all.map(one => one.dataset.editStep))).join();
+  const press = key => page.locator(`[data-edit-step="${key}"]`).click({ position: { x: 8, y: 8 } });
+  const warns = () => page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+  const thanks = { role: "step", when: [/Thank them/], times: 1, answer: { blocks: [{ kind: "notify", set: { message: "Thanks" } }] } };
+  script(thanks);
+  await page.goto(`${base}/flows/${id}?edit=1`);
+  await press("ask");
+  if (await warns()) throw Error("Leaving warns with nothing to lose");
+  await box.fill("Thank them");
+  if (!await warns()) throw Error("Leaving loses the words without a question");
+  await box.press("Enter");
+  await card("made").waitFor();
+  if (!await warns()) throw Error("Leaving loses the answer without a question");
+  // Its place goes away. It isn't put anywhere else by itself: the reason and the words are there, and it can be said again or let go.
+  await press("ask");
+  await button("Delete step").click();
+  await card("cant").getByText("Its place in the workflow is gone. Say it again.").waitFor();
+  await shot("say-gone");
+  if (await box.inputValue() !== "Thank them") throw Error("The words are gone");
+  script(thanks);
+  await box.press("Enter");
+  await card("made").waitFor();
+  await button("Don’t add").click();
+  await card("made").waitFor({ state: "detached" });
+  // Saved while it is being thought about, the words stay.
+  script({ ...thanks, hold: true });
+  await box.fill("Thank them");
+  await box.press("Enter");
+  await card("thinking").waitFor();
+  await button("Save workflow").click();
+  await page.getByText("Saved. The step you’re saying is still here.").waitFor();
+  await card("thinking").waitFor();
+  if ((await order()) !== "new,tell" || (await flowView(id)).stages.some(one => one.id === "ask")) throw Error("It wasn't saved");
+  await button("Stop").click();
+  if (await box.inputValue() !== "Thank them") throw Error("Saving lost the words");
+  return { flow: id };
+});
+
 await journey("steps", SCRIPTED, "The next step is said, asked about, shown filled in from a real request, changed and kept, at a desk and on a phone; nothing changes before Keep", ["Sign in and turn the lead chat on (first-run setup)"], async () => {
   const { id, post } = await drawn("Late parcels", [at("new", "New requests", "inbox", 0, 0, "ask"), at("ask", "Refund it?", "approval", 300, 0, "done", { toOwner: true }), at("done", "Done", "done", 600, 0, null)]);
   await post("cards", { title: "Parcel 42 is late", description: "Where is parcel 42? priya@example.com" });

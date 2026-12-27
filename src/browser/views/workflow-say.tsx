@@ -1,7 +1,7 @@
 /** Where a step is said, and what became of the words, in the place the step goes (workflow-saying.ts). */
 import { useEffect, useRef, type ReactNode } from "react";
 import type { BrowserFlowStage as Step } from "../../browser-workspace.js";
-import { piecesOf, plainText, sentenceOf, type Spot } from "../../workflow-chain.js";
+import { piecesOf, plainText, sentenceOf, spotId, type Spot } from "../../workflow-chain.js";
 import { KButton, KComposer, KDisclose, KIcon } from "../ui/kit/index.js";
 import type { BlockEditor } from "./workflow-block-edits.js";
 import type { SaidBlock, SayState, Saying } from "./workflow-saying.js";
@@ -66,6 +66,6 @@ function Made({ one, editor, icons, draft, away }: { one: SaidBlock; editor: Blo
       <dd>{piecesOf(words, line.saved!, draft).map((piece, n) => piece.words === null ? piece.raw : <span key={n} className="wb-fill">{piece.words}</span>)}</dd></div>)}</dl></KDisclose>}</div>}</>;
 }
 
-/** Where a said step goes: after the chosen block, or at the end. */
+/** Where a said step goes: where it was asked for while that is there, else after the chosen block, or at the end. */
 export const saySpot = (editor: BlockEditor, state: SayState, selected: string | null): Spot | undefined =>
-  state.spot ?? editor.outline.spots.find(spot => spot.after !== null && spot.after === selected) ?? editor.outline.spots.at(-1);
+  editor.outline.spots.find(spot => state.spot && spotId(spot) === spotId(state.spot)) ?? editor.outline.spots.find(spot => spot.after !== null && spot.after === selected) ?? editor.outline.spots.at(-1);

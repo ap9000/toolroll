@@ -49,10 +49,11 @@ export default function WorkflowBlocks({ editor, icons, selected, disabled, sele
   }, [draft]);
   const saying = say?.saying, state = useSyncExternalStore(saying?.subscribe ?? noSay.subscribe, saying?.now ?? noSay.now, noSay.now), [inBox, setInBox] = useState(false);
   const spot = say && saySpot(editor, state, selected), { phase } = state;
-  const placed = useMemo(() => phase.is === "made" && spot ? editor.placing(phase.blocks.map(one => one.stage), spot) : null, [editor, phase, spot]);
+  // An answer belongs where it was asked for. Once that is gone it is refused, not put somewhere else.
+  const lost = (phase.is === "made" || phase.is === "asks") && !!state.spot && !outline.spots.some(one => spotId(one) === spotId(state.spot!));
+  const placed = useMemo(() => phase.is === "made" && spot && !lost ? editor.placing(phase.blocks.map(one => one.stage), spot) : null, [editor, phase, spot, lost]);
   // A block is only shown to keep where it can be kept, also when the workflow changes around it.
-  const gone = placed && "refused" in placed ? placed.refused
-    : phase.is === "asks" && state.spot && !outline.spots.some(one => spotId(one) === spotId(state.spot!)) ? "Its place in the workflow is gone. Say it again." : null;
+  const gone = lost ? "Its place in the workflow is gone. Say it again." : placed && "refused" in placed ? placed.refused : null;
   useEffect(() => { if (gone) saying?.refuse(gone); }, [gone]);
   const send = () => { if (say && spot) void say.saying.send(spot, say.workflow); };
   const pick = (from: HTMLElement) => { if (spot) add(spot, from); };
