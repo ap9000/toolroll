@@ -11,9 +11,25 @@ import ToolrollShared
     /// A block to keep, and what it says for the example.
     struct Made: Equatable {
         struct Block: Equatable {
+            struct Saved: Equatable {
+                let label: String
+                let pieces: [WorkflowTextPiece]
+            }
             let stage: WorkflowValue
             let sentence: WorkflowSentence
+            /// For the example. What the sentence already says whole isn't said again.
             let shown: [WorkflowSaid.Shown]
+            /// The settings the example filled in, as they are kept.
+            let saved: [Saved]
+
+            init(_ said: WorkflowSaid.Block, _ edit: WorkflowEdit, in draft: WorkflowEdit.Draft) {
+                func whole(_ text: String) -> String { edit.plain(text, draft, room: .max).trimmingCharacters(in: .init(charactersIn: ".:; ")) }
+                let sentence = edit.sentence(of: said.stage, in: draft)
+                stage = said.stage
+                self.sentence = sentence
+                shown = said.shown.filter { $0.note != nil || $0.path != "instructions" || whole($0.saved ?? $0.text) != sentence.text }
+                saved = said.shown.compactMap { one in one.saved.map { .init(label: one.label, pieces: edit.pieces(of: $0, in: draft)) } }
+            }
         }
         let blocks: [Block]
         let example: String
@@ -74,7 +90,7 @@ import ToolrollShared
     var waits: Bool { if case .made = phase { true } else { false } }
     var placeholder: String {
         switch phase {
-        case .writing, .cant: "Say what should happen next"
+        case .writing, .cant: "Say the next step"
         case .thinking, .made: "Change something"
         case .asks: "Answer"
         }
@@ -154,7 +170,7 @@ import ToolrollShared
         switch WorkflowOutline(edit, draft).placing(blocks.map(\.stage), at: spot) {
         case .refused(let why): cant(why)
         case .fits(let placed):
-            phase = .made(.init(blocks: blocks.map { .init(stage: $0.stage, sentence: edit.sentence(of: $0.stage, in: placed), shown: $0.shown) },
+            phase = .made(.init(blocks: blocks.map { .init($0, edit, in: placed) },
                                 example: example, draft: placed))
         }
     }

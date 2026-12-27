@@ -64,7 +64,7 @@ import Testing
         #expect(address.parts?.map(\.text).joined() == address.text && address.note?.contains("orders") == true)
         let marked = WorkflowSayCard.marked(address)
         #expect(String(marked.characters) == address.text, "the address is whole")
-        #expect(marked.runs.filter { $0.underlineStyle != nil }.map { String(marked[$0.range].characters) } == ["orders"])
+        #expect(marked.runs.filter { $0.underlineStyle != nil }.map { String(marked[$0.range].characters) } == ["/orders"])
         #expect(example.hasPrefix("Using Priya’s request"))
         #expect(throws: DecodingError.self) { try JSONDecoder().decode(WorkflowSaid.self, from: Data(#"{"id":"1","state":"later"}"#.utf8)) }
     }
@@ -86,6 +86,9 @@ import Testing
         let made = try #require(said.made)
         #expect(made.blocks.map(\.sentence.text).count == 2 && made.example.hasPrefix("Using "))
         #expect(made.draft.ordered.map(\.id) == ["get", "step-1", "step-2", "tell"], "both go where the place was")
+        #expect(made.blocks[0].shown.map(\.label) == ["Written for this example"], "what the sentence says isn't said again")
+        #expect(made.blocks.map { $0.saved.map { $0.pieces.map { if case .fillIn(let fillIn) = $0 { "‹\(fillIn.words)›" } else { $0.raw } }.joined() } }
+                == [["Say in one line that ‹the request› came in."], ["‹the draft›"]], "a fill-in is shown as one")
         #expect(made.draft.step("step-2")?["message"] == .string("{{stage.step-1}}"))
         #expect(said.draft.stages.count == 2, "nothing is in the workflow until it is kept")
         #expect(said.say.placeholder == "Change something")

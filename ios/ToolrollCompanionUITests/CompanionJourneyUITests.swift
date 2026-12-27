@@ -729,7 +729,7 @@ final class CompanionJourneyUITests: JourneyCase {
         try claude(answers: true)
         pickWorkflow("Customer replies")
         XCTAssertFalse(button("workflow.say.keep").waitForExistence(timeout: 3), "a late answer lands nowhere")
-        XCTAssertEqual(workflowField("workflow.say").value as? String, "Say what should happen next")
+        XCTAssertEqual(workflowField("workflow.say").value as? String, "Say the next step")
 
         block("write").tap()
         backToSteps()
@@ -741,6 +741,9 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("Nothing was sent.")
         XCTAssertEqual(blockOrder(), before, "nothing is in the workflow yet")
         workflowShots("say-result")
+        app.descendants(matching: .any)["workflow.say.saved"].firstMatch.tap()
+        waitFor("Say in one line what the request is about, and who asks.")
+        workflowShots("say-saved")
         tap("workflow.say.change")
         workflowField("workflow.say").typeText("Shorter")
         tap("workflow.say.send")

@@ -43,13 +43,15 @@ public struct WorkflowAskRead: Encodable, Sendable {
 }
 
 public struct WorkflowSaid: Decodable, Sendable, Equatable {
-    /// One setting as it is for the example. `parts` is the text again, where some of it is Claude's own.
+    /// One setting as it is for the example. `parts` is the text again, where some of it is Claude's own. `path` is where
+    /// it is kept in the step, and `saved` how, where the example fills something in.
     public struct Shown: Decodable, Sendable, Equatable {
         public struct Part: Decodable, Sendable, Equatable {
             public let text: String
             public let added: Bool?
         }
         public let label, text: String
+        public let path, saved: String?
         public let parts: [Part]?
         public let note: String?
     }

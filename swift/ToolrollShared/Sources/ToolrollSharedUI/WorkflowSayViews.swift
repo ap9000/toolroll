@@ -231,16 +231,63 @@ struct WorkflowSayCard: View {
             if let how = source.how(block.stage) { WorkflowHow(how: how, after: how == "ai" ? "Uses AI each time" : "Fixed. No AI from now on.") }
         }
         if !block.shown.isEmpty {
-            VStack(alignment: .leading, spacing: 10) { ForEach(block.shown.indices, id: \.self) { setting(block.shown[$0]) } }
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(block.shown.indices, id: \.self) { setting(block.shown[$0]) }
+                if !block.saved.isEmpty { saved(block.saved) }
+            }
                 .padding(WorkflowMetrics.pad)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(colors.workflowCanvas(scheme), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
     }
 
+    /// The block itself, where the example only shows what it comes to this time.
+    private func saved(_ settings: [WorkflowSay.Made.Block.Saved]) -> some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(settings.indices, id: \.self) { index in
+                    VStack(alignment: .leading, spacing: 2) {
+                        label(settings[index].label)
+                        Text(kept(settings[index].pieces)).font(DesignTokens.typeBody).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
+        } label: {
+            Text("How it is saved").font(DesignTokens.typeFootnote)
+                #if os(iOS)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                #endif
+                .accessibilityIdentifier("workflow.say.saved")
+        }
+        .foregroundStyle(DesignTokens.textPrimary)
+        #if os(iOS)
+        .padding(.vertical, -8)
+        #endif
+    }
+
+    private func label(_ words: String) -> some View {
+        Text(verbatim: words.prefix(1).uppercased() + words.dropFirst()).font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
+    }
+
+    private func kept(_ pieces: [WorkflowTextPiece]) -> AttributedString {
+        var whole = AttributedString()
+        for piece in pieces {
+            switch piece {
+            case .text(let text): whole += AttributedString(text)
+            case .fillIn(let fillIn):
+                var words = AttributedString(fillIn.words)
+                words.backgroundColor = colors.tint.opacity(0.16)
+                whole += words
+            }
+        }
+        return whole
+    }
+
     private func setting(_ shown: WorkflowSaid.Shown) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(verbatim: shown.label.prefix(1).uppercased() + shown.label.dropFirst()).font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
+            label(shown.label)
             Text(Self.marked(shown)).font(DesignTokens.typeBody).fixedSize(horizontal: false, vertical: true)
             if let note = shown.note {
                 Label { Text(verbatim: note).fixedSize(horizontal: false, vertical: true) } icon: { Image(systemName: "exclamationmark.triangle") }
