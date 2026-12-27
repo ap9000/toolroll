@@ -97,7 +97,7 @@ function edited(from: Draft, moves: Move[], who: string): Draft {
       case 0: return draft.stages.length > 2 ? without(draft, one.id) : draft;
       case 1: return moveStep(draft, one.id, places.get(one.id), spots[to % spots.length]!) ?? draft;
       case 2: return addStep(draft, { kind: "notify", label: `${who} new ${n}`, about: "" }, `${who}-${n}`, one, one.sort || one.options ? undefined : "next");
-      case 3: return path === "limit.to" && !one.limit ? draft : { ...draft, stages: draft.stages.map(s => s === one ? set(s, path, other.id) : s) };
+      case 3: return path === "limit.to" && !one.limit ? draft : change(draft, one.id, set(one, path, other.id));
       case 4: return change(draft, one.id, { message: `${who} says ${n}` });
       case 5: return change(draft, one.id, { zone: { ...one.zone, x: one.zone.x + 1 + n } });
       default: return change(draft, one.id, { title: `${who} calls ${one.id} ${n}` });

@@ -29,7 +29,7 @@ function rounds(draft: Saved): { from: string; to: string; within: (from: string
   return [...on].flatMap(([from, tos]) => tos.filter(to => within(from, to)).map(to => ({ from, to, within })));
 }
 /** Whether something goes round here that goes round in neither. */
-export function goesRoundAnew(now: Saved, ...before: Saved[]): boolean {
+function goesRoundAnew(now: Saved, ...before: Saved[]): boolean {
   const known = before.map(draft => rounds(draft)[0]?.within);
   return rounds(now).some(({ from, to }) => !known.some(within => within?.(from, to)));
 }
