@@ -9,6 +9,7 @@ public struct DirectSecretView: View {
     let enabled: Bool
     private let mine: Bool
     let refresh: @MainActor () async -> Void
+    private let choices: OnePasswordList.Load?
     let send: @MainActor (@MainActor () throws -> [String: String]) async throws -> Void
     @State private var entry: DirectSecretEntry
     @State private var checking = false
@@ -36,15 +37,17 @@ public struct DirectSecretView: View {
     /// `session` is the connection the answer would go over: a new one wipes what was typed. `read` identifies the
     /// latest confirmed read of this chat, or nil while there is none: it settles an answer nobody heard back about.
     /// `opened`: what a card its person just opened here starts with. The place to type is then ready for them.
+    /// `choices`: asks the Mac for the names in 1Password, or nil for a Mac that can't be asked.
     public init(card: DirectChatSecretCard, turn: String, session: AnyHashable, read: AnyHashable?, enabled: Bool,
-                opened: DirectSecretEntry? = nil, refresh: @escaping @MainActor () async -> Void,
+                opened: DirectSecretEntry? = nil, refresh: @escaping @MainActor () async -> Void, choices: OnePasswordList.Load? = nil,
                 send: @escaping @MainActor (@MainActor () throws -> [String: String]) async throws -> Void) {
         self.init(card: card, turn: turn, session: session, read: read, enabled: enabled, entry: opened ?? DirectSecretEntry(),
-                  mine: opened != nil, refresh: refresh, send: send)
+                  mine: opened != nil, refresh: refresh, choices: choices, send: send)
     }
 
     init(card: DirectChatSecretCard, turn: String = "", session: AnyHashable = 0, read: AnyHashable? = nil, enabled: Bool = true,
          entry: DirectSecretEntry, mine: Bool = false, refresh: @escaping @MainActor () async -> Void = {},
+         choices: OnePasswordList.Load? = nil,
          send: @escaping @MainActor (@MainActor () throws -> [String: String]) async throws -> Void = { _ in }) {
         self.card = card
         self.turn = turn
@@ -53,11 +56,14 @@ public struct DirectSecretView: View {
         self.enabled = enabled
         self.mine = mine
         self.refresh = refresh
+        self.choices = choices
         self.send = send
         _entry = State(initialValue: entry)
     }
 
-    private var outcome: String? { entry.result ?? card.result }
+    /// While an answer is on its way the card stays as it was when sent, whatever the Mac says of it meanwhile.
+    private var asked: DirectChatSecretCard { entry.asked ?? card }
+    private var outcome: String? { entry.result ?? asked.result }
     /// A card declined before it had a name keeps its label.
     private var title: Text { card.name.isEmpty ? Text(verbatim: card.label) : Text(verbatim: card.name).monospaced() }
 
@@ -72,9 +78,12 @@ public struct DirectSecretView: View {
                 Group {
                     if entry.unconfirmed || entry.problem == .recorded {
                         unsettled
-                    } else if let choice = card.choice(entry.selected) {
-                        Group { if choice == .naming { naming } else { question(choice) } }
-                            .disabled(!enabled || entry.busy || entry.named)
+                    } else if let choice = entry.choice(for: asked) {
+                        VStack(alignment: .leading, spacing: DesignTokens.spaceSm) {
+                            Group { if choice == .naming { naming } else { question(choice) } }
+                                .disabled(!enabled || entry.busy || entry.named)
+                            if entry.waiting { wait }
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -93,16 +102,22 @@ public struct DirectSecretView: View {
         .onChange(of: outcome) { _, next in
             editing = false
             restoreUndo()
-            if next != nil && next != "Saving…" {
+            if let next, !next.hasSuffix("…") {
                 if voiceOver { spoken = true }
                 else { receiptFocused = true }
             }
         }
         .onChange(of: entry.problem) { _, problem in
-            if let problem, outcome == nil { AccessibilityNotification.Announcement(problem.rawValue).post() }
+            if let problem, outcome == nil { AccessibilityNotification.Announcement(problem.words).post() }
+        }
+        .onChange(of: entry.waiting) { _, waiting in if waiting { AccessibilityNotification.Announcement(waitWords).post() } }
+        .onChange(of: entry.stopped && entry.unconfirmed) { _, ended in if ended { check() } }
+        .sheet(isPresented: Binding(get: { entry.list != nil }, set: { if !$0 { entry.list?.close() } })) {
+            if let list = entry.list { OnePasswordView(list: list, waiting: waitWords) }
         }
         .onChange(of: card) { last, next in
             entry.clear()
+            if let result = next.result { entry.answered(elsewhere: result) }
             // A save the Mac had started ended without an answer.
             if last.result != nil && next.result == nil { entry.reopen() }
             // Named here, it goes on with the value.
@@ -118,10 +133,10 @@ public struct DirectSecretView: View {
         .onChange(of: read) { _, next in if next != nil && card.result == nil { entry.reopen() } }
         .onChange(of: session) { _, _ in entry.leave() }
         .onChange(of: enabled) { _, allowed in if !allowed && !covered { entry.clear() } }
-        .onChange(of: phase) { _, next in if next == .background { leave() } }
+        .onChange(of: phase) { _, next in if next == .background { leave(behind: Self.staysInBackground) } }
         .onDisappear { leave() }
         #if os(macOS)
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in leave() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in leave(behind: true) }
         #else
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in leave() }
         #endif
@@ -141,10 +156,27 @@ public struct DirectSecretView: View {
         suspendedUndo = nil
     }
 
-    private func leave() {
+    /// The Mac app goes on behind another one, and the one in front may be 1Password asking.
+    private static var staysInBackground: Bool {
+        #if os(macOS)
+        true
+        #else
+        false
+        #endif
+    }
+
+    private func leave(behind: Bool = false) {
         editing = false
         restoreUndo()
-        entry.leave()
+        entry.leave(behind: behind)
+    }
+
+    private func check() {
+        checking = true
+        Task { @MainActor in
+            await refresh()
+            checking = false
+        }
     }
 
     private func submit(_ choice: DirectSecretChoice) {
@@ -153,26 +185,20 @@ public struct DirectSecretView: View {
     }
 
     @ViewBuilder private var heading: some View {
-        Text(verbatim: card.label).font(.headline)
-        Text(verbatim: card.name).font(.callout.monospaced()).foregroundStyle(.secondary)
+        Text(verbatim: asked.label).font(.headline)
+        Text(verbatim: asked.name).font(.callout.monospaced()).foregroundStyle(.secondary)
     }
 
     private func message(_ problem: DirectSecretFailure) -> some View {
-        Text(verbatim: problem.rawValue).font(.callout).fixedSize(horizontal: false, vertical: true)
+        Text(verbatim: problem.words).font(.callout).fixedSize(horizontal: false, vertical: true)
     }
 
     private var unsettled: some View {
         VStack(alignment: .leading, spacing: DesignTokens.spaceSm) {
             heading
-            if let problem = entry.problem { message(problem) }
+            if let problem = entry.problem, !(entry.stopped && checking) { message(problem) }
             if entry.unconfirmed {
-                Button("Check again") {
-                    checking = true
-                    Task { @MainActor in
-                        await refresh()
-                        checking = false
-                    }
-                }
+                Button("Check again", action: check)
                 .buttonStyle(ThemeButtonStyle(expand: false, busy: checking))
                 .disabled(checking)
             }
@@ -218,23 +244,26 @@ public struct DirectSecretView: View {
     private func question(_ choice: DirectSecretChoice) -> some View {
         VStack(alignment: .leading, spacing: DesignTokens.spaceSm) {
             heading
-            if let why = card.why { Text(verbatim: why).font(.callout).foregroundStyle(.secondary) }
-            if choice.replacing { Text("This replaces the saved \(card.name).").font(.callout) }
-            if choice.id == "github", let repo = card.github {
+            if let why = asked.why { Text(verbatim: why).font(.callout).foregroundStyle(.secondary) }
+            if choice.replacing { Text("This replaces the saved \(asked.name).").font(.callout) }
+            if choice.id == "github", let repo = asked.github {
                 Text("Save to \(repo) without sharing the value with the agent.").font(.callout)
             }
-            if choice.needsValue {
+            if entry.picked != nil || (choice.id == "reuse" && asked.savedInOnePassword) {
+                fromOnePassword
+            } else if choice.needsValue {
                 let revision = entry.revision
                 field(SecureField("", text: Binding(get: { entry.value }, set: { if revision == entry.revision && !entry.busy { entry.value = $0 } })))
                     .focused($editing)
                     .id(revision)
-                    .accessibilityLabel(Text(verbatim: card.label))
+                    .accessibilityLabel(Text(verbatim: asked.label))
                     .privacySensitive()
                     #if os(iOS)
                     .textInputAutocapitalization(.never)
                     #endif
                     .textSelection(.disabled)
                     .onSubmit { submit(choice) }
+                if browses { Button("Use 1Password", action: browse).buttonStyle(ThemeButtonStyle(.secondary, plain: true, expand: false)) }
             }
             if let problem = entry.problem { message(problem) }
             #if os(iOS)
@@ -251,16 +280,60 @@ public struct DirectSecretView: View {
             #else
             destinations(choice).labelsHidden().pickerStyle(.menu)
             #endif
-            ViewThatFits(in: .horizontal) {
-                HStack { buttons(choice) }.fixedSize(horizontal: true, vertical: false)
-                VStack(alignment: .leading) { buttons(choice) }
+            if !entry.waiting {
+                ViewThatFits(in: .horizontal) {
+                    HStack { buttons(choice) }.fixedSize(horizontal: true, vertical: false)
+                    VStack(alignment: .leading) { buttons(choice) }
+                }
             }
         }
     }
 
+    private var browses: Bool { choices != nil && asked.onePassword != nil }
+    private var waitWords: String { DirectSecretFailure.here(asked.onePassword ?? "Waiting for 1Password") }
+
+    private func browse() {
+        guard enabled, let choices else { return }
+        editing = false
+        entry.browse(choices)
+    }
+
+    /// What the card would use, in place of the field.
+    private var fromOnePassword: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
+            Text(verbatim: entry.picked?.name ?? "Saved item").privacySensitive()
+                .fixedSize(horizontal: false, vertical: true)
+                #if os(iOS)
+                .opacity(phase == .active ? 1 : 0)
+                #endif
+            if !entry.waiting {
+                HStack {
+                    if browses { Button("Change", action: browse) }
+                    if entry.picked != nil { Button("Clear") { entry.unpick(asked) } }
+                }
+                .buttonStyle(ThemeButtonStyle(.secondary, plain: true, expand: false))
+            }
+        }
+    }
+
+    private var wait: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack { waitParts }
+            VStack(alignment: .leading) { waitParts }
+        }
+    }
+
+    @ViewBuilder private var waitParts: some View {
+        HStack {
+            ProgressView().controlSize(.small)
+            Text(verbatim: waitWords).font(.callout).foregroundStyle(.secondary)
+        }
+        Button("Cancel") { entry.stop() }.buttonStyle(ThemeButtonStyle(.secondary, plain: true, expand: false))
+    }
+
     private func destinations(_ choice: DirectSecretChoice) -> some View {
         Picker("Destination", selection: Binding(get: { choice.id }, set: { entry.select($0) })) {
-            ForEach(card.choices) { item in Text(verbatim: item.title).tag(item.id) }
+            ForEach(entry.choices(for: asked)) { item in Text(verbatim: item.title).tag(item.id) }
         }
     }
 
@@ -270,6 +343,6 @@ public struct DirectSecretView: View {
             .buttonStyle(ThemeButtonStyle(.secondary, plain: true, expand: false, busy: declining))
         Button(choice.needsValue ? "Save securely" : "Continue") { submit(choice) }
             .buttonStyle(ThemeButtonStyle(expand: false, busy: (entry.busy || entry.named) && !declining))
-            .disabled(choice == .naming ? entry.name.isEmpty : choice.needsValue && entry.value.isEmpty)
+            .disabled(choice == .naming ? entry.name.isEmpty : choice.needsValue && entry.picked == nil && entry.value.isEmpty)
     }
 }

@@ -66,7 +66,7 @@ import type { CompanionActionHandlers } from "./actions.js";
 import { cancelPhoneWork, PHONE_ORIGIN_GONE } from "./chat-origin.js";
 import type { CompanionChatHandlers } from "./chat.js";
 import type { CompanionRoadmapHandlers } from "./roadmap.js";
-import { DIRECT_ROUTES, SECRET_ENTRY_FEATURE, SECRET_FEATURE, type CompanionDirectChat } from "./direct-chat.js";
+import { DIRECT_ROUTES, SECRET_ENTRY_FEATURE, SECRET_FEATURE, SECRET_ONEPASSWORD_FEATURE, type CompanionDirectChat } from "./direct-chat.js";
 import type { CompanionWorkHandlers } from "./work.js";
 import {
   activatePendingDevice,
@@ -1631,7 +1631,8 @@ export class CompanionDaemonEngine {
 
   private async dispatchMethod(peer: ActivePeerConn, streamId: number, method: string, params: Record<string, unknown>): Promise<void> {
     const principal = peer.principal!;
-    const pageSignal = method === "canvas.page.read" && params.blocks !== undefined ? peer.streamGuard.closeSignal(streamId) : undefined;
+    // Told when the phone cancels or leaves: a page read stops, and 1Password's question closes.
+    const gone = (method === "canvas.page.read" && params.blocks !== undefined) || method.startsWith("chat.direct.secret") ? peer.streamGuard.closeSignal(streamId) : undefined;
     // The account's access as the read begins: what it yields is delivered only while this still holds.
     if (this.handlers.accessSignature !== undefined) peer.streamAccess.set(streamId, this.handlers.accessSignature(principal));
     try {
@@ -1736,11 +1737,11 @@ export class CompanionDaemonEngine {
             "chat.upload.cancel": () => c.attachments!.uploadCancel(p, params), "chat.attachment.read": () => c.attachments!.attachmentRead(p, params),
           };
           const call = calls[method]
-            ?? (r.canvas !== undefined && PAIRED_DEVICE_CANVAS_ROUTES.has(method) ? () => r.canvas!.call(p, method, params, pageSignal)
+            ?? (r.canvas !== undefined && PAIRED_DEVICE_CANVAS_ROUTES.has(method) ? () => r.canvas!.call(p, method, params, gone)
               : this.roadmap !== null && (PAIRED_DEVICE_ROADMAP_READ_ROUTES.has(method) || PAIRED_DEVICE_ROADMAP_WRITE_ROUTES.has(method)) ? () => this.roadmap!.call(p, method, params)
                 : this.directChat !== null && DIRECT_ROUTES.has(method) ? () => this.directChat!.call(p, method, params, peer.link.relay ?? null,
                   peer.secretCards ? () => this.peers.get(peer.key) === peer && peer.state === "authenticated" &&
-                    peer.session !== null && !this.needsRekey(peer.session) : undefined)
+                    peer.session !== null && !this.needsRekey(peer.session) : undefined, gone)
                 : this.work !== null && PAIRED_DEVICE_WORK_ROUTES.has(method) ? () => this.work!.call(p, method, params)
                   : this.browser !== null && PAIRED_DEVICE_BROWSER_ROUTES.has(method) ? () => this.browser!.call(p, method, params)
                     : this.push !== null && method === "push.register.v1" ? () => this.push!.register(p, params)
@@ -1762,7 +1763,7 @@ export class CompanionDaemonEngine {
       const raw = err instanceof Error ? (err as Error & { code?: unknown }).code : undefined;
       const code = typeof raw === "string" && /^[a-z_]{1,40}$/.test(raw) ? raw : "handler_error";
       const msg = code === "handler_error" ? "Something went wrong reading that on your Mac." : (err as Error).message;
-      if (!pageSignal?.aborted) this.sendRpcError(peer, streamId, code, msg);
+      if (!gone?.aborted) this.sendRpcError(peer, streamId, code, msg);
       if (code === "standing_revoked" && this.peers.get(peer.key) === peer) this.refuseLive(peer, this.standingOf(peer, true) ?? "account_revoked");
     }
   }
@@ -1770,7 +1771,7 @@ export class CompanionDaemonEngine {
   /** device.hello's `features`: what this Mac answers beyond Gate 1 (an older Mac sends none). */
   private helloFeatures(hello: object, principal: PairedDevicePrincipal, secretCards = false): { features: string[] } {
     const given = (hello as { features?: unknown }).features;
-    const features = Array.isArray(given) ? given.filter((one): one is string => typeof one === "string" && one !== TERMINAL_FEATURE && one !== SECRET_FEATURE && one !== SECRET_ENTRY_FEATURE) : [];
+    const features = Array.isArray(given) ? given.filter((one): one is string => typeof one === "string" && one !== TERMINAL_FEATURE && one !== SECRET_FEATURE && one !== SECRET_ENTRY_FEATURE && one !== SECRET_ONEPASSWORD_FEATURE) : [];
     if (this.terminals) features.push(TERMINAL_FEATURE);
     if (this.actions?.workflowList && !features.includes("workflows.v1")) features.push("workflows.v1");
     if (this.actions?.workflowOpen && !features.includes("workflows.v2")) features.push("workflows.v2");
@@ -1787,7 +1788,7 @@ export class CompanionDaemonEngine {
     if (this.handlers.canvas !== undefined && !features.includes(CANVAS_PAGE_FEATURE)) features.push(CANVAS_PAGE_FEATURE);
     if (this.handlers.canvas !== undefined && !features.includes(CANVAS_HISTORY_FEATURE)) features.push(CANVAS_HISTORY_FEATURE);
     if (this.directChat !== null && !features.includes("chat.direct.v1")) features.push("chat.direct.v1");
-    if (secretCards) features.push(SECRET_FEATURE, SECRET_ENTRY_FEATURE);
+    if (secretCards) features.push(SECRET_FEATURE, SECRET_ENTRY_FEATURE, SECRET_ONEPASSWORD_FEATURE);
     if (this.directChat !== null && !features.includes("threads.live.v1")) features.push("threads.live.v1");
     if (this.work !== null && !features.includes(WORK_FEATURE)) features.push(WORK_FEATURE);
     if (this.work !== null && !features.includes(WORK_V2_FEATURE)) features.push(WORK_V2_FEATURE);

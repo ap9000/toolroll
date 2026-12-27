@@ -20,14 +20,13 @@ struct ToolrollCompanionApp: App {
                 .environment(\.toolrollThemeColors, appearance.model.value.palette.colors)
                 .preferredColorScheme(appearance.model.value.colorScheme)
                 .tint(appearance.tintText)
-                .overlay {
+                .background {
                     // Cover the app as soon as it stops being active (C7), so the app switcher never keeps a snapshot
                     // of a diff, a pairing code or a pasted payload: SwiftUI may not draw the cover in time if it waits
                     // for .background. Not while a pairing, the scanner or a system prompt (camera, Local Network) is
                     // up: those make the app inactive too, and the cover would hide what they're about.
-                    if scenePhase == .background || (scenePhase == .inactive && !appState.suppressesPrivacyCover) {
-                        PrivacyCover()
-                    }
+                    PrivacyCurtain(drawn: scenePhase == .background || (scenePhase == .inactive && !appState.suppressesPrivacyCover))
+                        .accessibilityHidden(true)
                 }
                 #if DEBUG
                 .task { SystemSurfaces.shared.publishDemoIfAsked() }
@@ -194,6 +193,46 @@ private extension View {
             .frame(maxWidth: .infinity)
             .background(ToolrollTheme.paper.ignoresSafeArea())
     }
+}
+
+/// Holds the cover in a window of its own, above every sheet, its title and its search field. Drawn over the app's root
+/// view, it lies under whatever is presented.
+private struct PrivacyCurtain: UIViewRepresentable {
+    let drawn: Bool
+
+    final class Anchor: UIView {
+        private var curtain: UIWindow?
+        var drawn = false { didSet { if drawn != oldValue { draw() } } }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            draw()
+        }
+
+        private func draw() {
+            guard drawn, let window, let scene = window.windowScene else {
+                curtain?.isHidden = true
+                curtain = nil
+                return
+            }
+            guard curtain == nil else { return }
+            let cover = UIWindow(windowScene: scene)
+            cover.windowLevel = .alert + 1
+            cover.overrideUserInterfaceStyle = window.traitCollection.userInterfaceStyle
+            cover.rootViewController = UIHostingController(rootView: PrivacyCover())
+            cover.isHidden = false
+            cover.layoutIfNeeded()
+            curtain = cover
+        }
+    }
+
+    func makeUIView(context: Context) -> Anchor {
+        let anchor = Anchor()
+        anchor.isUserInteractionEnabled = false
+        return anchor
+    }
+
+    func updateUIView(_ anchor: Anchor, context: Context) { anchor.drawn = drawn }
 }
 
 private struct PrivacyCover: View {

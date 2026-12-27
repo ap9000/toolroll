@@ -195,16 +195,22 @@ public struct LiveEventsLoop: Sendable {
     let open: Open
     let tickTimeout: Duration
     let delay: @Sendable (Int) -> Duration
+    let now: @Sendable () -> ContinuousClock.Instant
+    let sleep: @Sendable (Duration) async throws -> Void
     let onState: @Sendable (Bool) async -> Void
     let onRefresh: @Sendable (LiveRefreshTarget) async -> Void
 
     public init(rooms: [String], open: @escaping Open, tickTimeout: Duration = LiveEventsPolicy.tickTimeout,
                 delay: @escaping @Sendable (Int) -> Duration = LiveEventsPolicy.reconnectDelay,
+                now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
+                sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
                 onState: @escaping @Sendable (Bool) async -> Void, onRefresh: @escaping @Sendable (LiveRefreshTarget) async -> Void) {
         self.rooms = rooms
         self.open = open
         self.tickTimeout = tickTimeout
         self.delay = delay
+        self.now = now
+        self.sleep = sleep
         self.onState = onState
         self.onRefresh = onRefresh
     }
@@ -222,9 +228,11 @@ public struct LiveEventsLoop: Sendable {
     }
 
     private actor Heard {
-        private var at = ContinuousClock.now
-        func touch() { at = .now }
-        func age() -> Duration { ContinuousClock.now - at }
+        private let now: @Sendable () -> ContinuousClock.Instant
+        private var at: ContinuousClock.Instant
+        init(_ now: @escaping @Sendable () -> ContinuousClock.Instant) { self.now = now; at = now() }
+        func touch() { at = now() }
+        func age() -> Duration { now() - at }
     }
 
     /// Runs until cancelled. A refusal the Mac gives for good (`unsupported`, `standing_revoked`, `invalid_params`) stops
@@ -242,8 +250,8 @@ public struct LiveEventsLoop: Sendable {
                 opened = true
                 attempt = 0
                 await onState(true)
-                let heard = Heard()
-                let (timeout, onRefresh, skipJoin) = (tickTimeout, onRefresh, firstStream)
+                let heard = Heard(now)
+                let (timeout, sleep, onRefresh, skipJoin) = (tickTimeout, sleep, onRefresh, firstStream)
                 let kept = rooms
                 firstStream = false
                 try await withThrowingTaskGroup(of: Void.self) { group in
@@ -268,7 +276,7 @@ public struct LiveEventsLoop: Sendable {
                     }
                     group.addTask {
                         while !Task.isCancelled {
-                            try await Task.sleep(for: timeout / 3)
+                            try await sleep(timeout / 3)
                             if await heard.age() > timeout { throw Quiet() }
                         }
                     }
@@ -289,7 +297,7 @@ public struct LiveEventsLoop: Sendable {
             // room stands); a stream that ended on its own reopens at once the first time.
             let wait = delay(opened ? 0 : attempt)
             if !opened { attempt += 1 }
-            try? await Task.sleep(for: wait)
+            try? await sleep(wait)
         }
     }
 }

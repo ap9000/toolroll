@@ -37,7 +37,8 @@ final class Screen {
 
     func press(_ title: String) -> Bool {
         window.contentView?.layoutSubtreeIfNeeded()
-        guard let found = buttons(in: window.contentView).first(where: { $0.name.hasPrefix(title) })?.node as AnyObject? else { return false }
+        window.attachedSheet?.contentView?.layoutSubtreeIfNeeded()
+        guard let found = [window.attachedSheet?.contentView, window.contentView].lazy.flatMap(buttons).first(where: { $0.name.hasPrefix(title) })?.node as AnyObject? else { return false }
         return found.accessibilityPerformPress?() == true
     }
 

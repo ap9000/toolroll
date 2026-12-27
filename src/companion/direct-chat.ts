@@ -1,4 +1,4 @@
-import { answerSecret, localItemFor, secretFallback, secretView } from "../agent-thread/secret-answer.js";
+import { answerSecret, localItemFor, secretChoices, secretFallback, secretView } from "../agent-thread/secret-answer.js";
 import { changeTurbo, decideStep, guardrails, stepHistory } from "../turbo.js";
 import { randomBytes } from "node:crypto";
 import { currentActor, withActor } from "../actor.js";
@@ -23,19 +23,24 @@ import { checkPasskeyAction, consumePasskeyAction, renewPasskeyLease, verifyPass
 import { listActiveAccountPasskeys, savePasskeyChallenge, settleDeviceIdempotency } from "./store.js";
 import { digest, TerminalRefusal, type TerminalAccess } from "./terminal-access.js";
 import { buildActionChallenge, PASSKEY_RP_ID, type WebAuthnAssertionPayload } from "./webauthn.js";
+import { TOO_MANY_ITEMS } from "../agent-thread/onepassword.js";
 import { plainLines, secretCommand } from "../secret-shapes.js";
 import { noSecrets, WORK_LIMITS } from "./work.js";
 
 export const SECRET_FEATURE = "chat.direct.secret.v1";
 /** `/secret`, and asking about a key in a message (`askSecrets`). */
 export const SECRET_ENTRY_FEATURE = "chat.direct.secret.entry.v1";
+/** Looking through 1Password changes nothing, so it leaves the write limits to the answer. */
+const LOOK_LIMITS = { device: { perMinute: 30, perHour: 300 }, account: { perMinute: 60, perHour: 600 } } as const;
+/** `secretRef`, and choosing it with `chat.direct.secret.choices`. */
+export const SECRET_ONEPASSWORD_FEATURE = "chat.direct.secret.onepassword.v1";
 export const DIRECT_ROUTES = new Set([
   "chat.direct.list",
   "chat.direct.read",
   "chat.direct.diff",
   "chat.direct.start",
   "chat.direct.send",
-  "chat.direct.secret",
+  "chat.direct.secret", "chat.direct.secret.choices",
   "chat.direct.steps", "chat.direct.step", "chat.direct.turbo",
   "chat.direct.stop",
   "chat.direct.terminal.challenge",
@@ -214,7 +219,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
 }) {
   const { store, clock } = runtime;
   const { admit, canSee, visibleRepos } = directAccess(runtime);
-  const limits = new ActLimits(WORK_LIMITS);
+  const limits = new ActLimits(WORK_LIMITS), looks = new ActLimits(LOOK_LIMITS);
   const inFlight = new Map<string, Promise<Record<string, unknown>>>();
   const pendingTerminalReviews = new Map<string, PendingDirectTerminalReview>();
   const terminalQueued = new Map<string, { requestId: string; prompt: string; queuedAt: string }>();
@@ -293,8 +298,8 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
     }
     return { requestId: queued.requestId, requestIds: [queued.requestId], prompt: queued.prompt, queuedAt: queued.queuedAt, held: null as string | null };
   }
-  function take(p: Phone) {
-    if (limits.take(p.deviceId, p.accountName, clock().getTime()) !== "ok") refuse("rate_limited", "Wait a moment, then try again.");
+  function take(p: Phone, from = limits) {
+    if (from.take(p.deviceId, p.accountName, clock().getTime()) !== "ok") refuse("rate_limited", "Too many requests. Wait a minute.");
   }
   function unlocked(p: Phone, repo: string) {
     if (!verifyPasskeyLease(store, { accountName: p.accountName, repo, proof: { kind: "lease", deviceId: p.deviceId }, now: clock() }).ok)
@@ -688,7 +693,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
     return { ok: true, closed: closed.closed, ...(sv ? { sessionView: sv } : {}) };
   }
 
-  async function call(p: Phone, method: string, params: Record<string, unknown>, route: string | null = null, connected?: () => boolean): Promise<Record<string, unknown>> {
+  async function call(p: Phone, method: string, params: Record<string, unknown>, route: string | null = null, connected?: () => boolean, signal?: AbortSignal): Promise<Record<string, unknown>> {
     const who = admit(p);
     if (!DIRECT_ROUTES.has(method)) return unavailable();
     if (method === "chat.direct.list") {
@@ -730,7 +735,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       onMutated();
       return result;
     }
-    if (target && method === "chat.direct.secret") {
+    if (target && (method === "chat.direct.secret" || method === "chat.direct.secret.choices")) {
       const reachable = () => {
         admit(p);
         if (!connected?.() || target.isLegacy || thread(p, id).repo !== target.repo) unavailable();
@@ -740,13 +745,19 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
         unlocked(p, target.repo);
       };
       check();
-      take(p);
-      const fields = ["turn", "secretCard", "secretName", "destination", "secretValue", "replace", "githubRepo"];
+      const listing = method === "chat.direct.secret.choices";
+      take(p, listing ? looks : limits);
+      const fields = listing ? ["turn", "secretCard", "secretRef"] : ["turn", "secretCard", "secretName", "destination", "secretValue", "secretRef", "replace", "githubRepo"];
       if (Object.keys(params).some(k => k !== "threadId" && !fields.includes(k))) refuse("invalid_params", "Use the card in this chat.");
       const form = new URLSearchParams();
       for (const field of fields) if (field in params) form.set(field, stringOf(params, field, true)!);
-      const result = await answerSecret({ store, host, thread: target, turn: stringOf(params, "turn", true)!, clock,
-        allowed: () => { try { check(); return true; } catch { return false; } } }, form);
+      const card = { store, thread: target, turn: stringOf(params, "turn", true)!, clock,
+        allowed: () => { try { check(); return true; } catch { return false; } }, ...(signal && { signal }) };
+      if (listing) {
+        const found = await secretChoices({ ...card, root: host.stateRoot }, form);
+        return JSON.stringify(found).length > budget ? { ok: false, error: TOO_MANY_ITEMS } : found;
+      }
+      const result = await answerSecret({ ...card, host }, form);
       onMutated();
       // The answer is already decided. A window that ended while it was saved must not report it as refused.
       reachable();
