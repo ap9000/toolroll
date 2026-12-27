@@ -649,19 +649,23 @@ final class CompanionJourneyUITests: JourneyCase {
         // What an edit would make wrong is said before it is done. After that it is said on the block, and before saving.
         for answer in ["Cancel", "Change"] {
             tap("workflow.word.check/onFail")
-            tap("If sent back")
-            tap("Email it")
+            // The row's label is beside the menu, not on it.
+            button("If sent back").coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).tap()
+            let choice = app.buttons["Email it"]
+            XCTAssertTrue(choice.waitForExistence(timeout: 10))
+            choice.tap()
             waitFor("“Check the reply” will go to “Email it” both when it is approved and when it is sent back.")
-            if answer == "Change" { workflowShots("workflow-asks") }
+            if answer == "Change" { shot("workflow-asks") }
             app.alerts.buttons[answer].tap()
             app.navigationBars["If sent back"].buttons["Done"].tap()
-            XCTAssertEqual(app.buttons["workflow.word.check/onFail"].label, answer == "Change" ? "Email it" : "Write the reply")
+            XCTAssertEqual(button("workflow.word.check/onFail").label, answer == "Change" ? "Email it" : "Write the reply")
         }
         waitFor("This goes to “Email it” both when it is approved and when it is sent back.")
         workflowShots("workflow-note")
         block("write").tap()
-        tap("workflow.details")
-        tap("workflow.kind")
+        tap("Details")
+        XCTAssertTrue(app.buttons["workflow.kind"].waitForExistence(timeout: 10))
+        app.buttons["workflow.kind"].coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).tap()
         XCTAssertTrue(search.waitForExistence(timeout: 10))
         XCTAssertTrue(button("workflow.kind.report").waitForExistence(timeout: 10))
         search.tap()
@@ -671,7 +675,7 @@ final class CompanionJourneyUITests: JourneyCase {
         tap("workflow.kind.inbox")
         waitFor("uses the draft from Write the reply, which will be missing.")
         app.alerts.buttons["Cancel"].tap()
-        XCTAssertEqual(button("workflow.kind").value as? String, "Write something")
+        XCTAssertEqual(app.buttons["workflow.kind"].value as? String, "Write something")
         backToSteps()
         block("write").tap()
         let saved = workflowField("workflow.field.instructions")

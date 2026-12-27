@@ -523,13 +523,12 @@ struct WorkflowEditor: View {
                                 }
                             }
                         } label: {
-                            Text("Details")
+                            Text("Details").accessibilityIdentifier("workflow.details")
                                 #if os(macOS)
                                 .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                                 .onTapGesture { showDetails.toggle() }
                                 #endif
                         }
-                        .accessibilityIdentifier("workflow.details")
                     }
                 }
                 if editable {
