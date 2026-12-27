@@ -674,7 +674,7 @@ private struct DiffInspectorView: View {
                     HStack(spacing: 6) {
                         ForEach(diff.files) { file in
                             let selected = store.selectedDiffPath == file.path
-                            let queuedInFile = store.pendingTaskReviewComments.filter { $0.path == file.path }.count
+                            let queuedInFile = store.chats.pendingTaskReviewComments.filter { $0.path == file.path }.count
                             Button {
                                 clearSelection()
                                 Task { await store.selectDiffFile(path: file.path) }
@@ -758,7 +758,7 @@ private struct DiffInspectorView: View {
                     .background(ToolrollPalette.codeBg)
                 }
 
-                if !store.pendingTaskReviewComments.isEmpty {
+                if !store.chats.pendingTaskReviewComments.isEmpty {
                     HairlineDivider()
                     taskReviewBatchBar
                 }
@@ -774,7 +774,7 @@ private struct DiffInspectorView: View {
     }
 
     private var taskReviewBatchBar: some View {
-        let queued = store.pendingTaskReviewComments
+        let queued = store.chats.pendingTaskReviewComments
         let fileCount = Set(queued.map(\.path)).count
         return VStack(alignment: .leading, spacing: 6) {
             if isBatchListExpanded {
@@ -854,10 +854,10 @@ private struct DiffInspectorView: View {
         let isComposerAnchor = targetLine != nil && activeRange?.upperBound == targetLine
 
         let savedComments = targetLine.map { ln in
-            store.inlineDiffComments.filter { $0.path == filePath && $0.line == ln }
+            store.chats.inlineDiffComments.filter { $0.path == filePath && $0.line == ln }
         } ?? []
         let queuedComments = targetLine.map { ln in
-            store.pendingTaskReviewComments.filter { $0.path == filePath && ($0.endLine ?? $0.line) == ln }
+            store.chats.pendingTaskReviewComments.filter { $0.path == filePath && ($0.endLine ?? $0.line) == ln }
         } ?? []
 
         return DiffLineRowView(
@@ -878,8 +878,8 @@ private struct DiffInspectorView: View {
                     store.notice = WorkbenchNotice(kind: .info, message: "Select consecutive lines in one change.")
                     return
                 }
-                let draft = store.taskSteerDrafts[id]?.text ?? ""
-                store.taskSteerDrafts[id, default: ComposerDraft()].text = draft.isEmpty ? quote : draft + "\n\n" + quote
+                let draft = store.chats.taskSteerDrafts[id]?.text ?? ""
+                store.chats.taskSteerDrafts[id, default: ComposerDraft()].text = draft.isEmpty ? quote : draft + "\n\n" + quote
                 store.composerFocusTick &+= 1
                 clearSelection()
             },

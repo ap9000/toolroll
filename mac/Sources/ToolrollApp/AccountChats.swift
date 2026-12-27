@@ -5,6 +5,15 @@ import class ToolrollShared.ChatSecrets
 
 struct WorkspaceIdentity: Equatable {
     let account: String, install: String, origin: String
+    var local = false
+
+    static func local(_ account: String, database: String, origin: String) -> Self {
+        Self(account: account, install: database.isEmpty ? "" : ToolrollClient.installPath(database), origin: origin, local: true)
+    }
+
+    static func == (a: Self, b: Self) -> Bool {
+        a.account == b.account && a.install == b.install && a.local == b.local && (a.origin == b.origin || (a.local && !a.install.isEmpty))
+    }
 }
 
 struct UnsentChat {
@@ -22,6 +31,17 @@ final class AccountChats {
     var running: Set<String> = []
     var home = ComposerDraft()
     var drafts: [String: ComposerDraft] = [:]
+    var taskSteerDrafts: [String: ComposerDraft] = [:]
+    var pendingChatReviewComments: [String: [InlineDiffComment]] = [:]
+    var pendingTaskReviewComments: [InlineDiffComment] = []
+    var inlineDiffComments: [InlineDiffComment] = []
+    var queuedTerminalMessagesByThread: [String: String] = [:]
+    var leadChat = LeadChatResponse()
+    var pastLeadChat: LeadChatResponse?
+    var sendingLeadMessage: LeadMessage?
+    var pendingWaitingLeadMessages: [LeadPendingMessage] = []
+    var pendingLeadResumePrompt: String?
+    var directChatAlerts: [DirectChatAlert] = []
     @ObservationIgnored var unsent: [String: UnsentChat] = [:]
     @ObservationIgnored private var secrets: [String: ChatSecrets] = [:]
 

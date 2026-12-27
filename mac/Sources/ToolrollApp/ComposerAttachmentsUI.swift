@@ -610,6 +610,10 @@ public func appendUniqueAttachments(
     }
 }
 
+private struct DraftPlace: Equatable {
+    let key: String, chats: ObjectIdentifier
+}
+
 extension WorkbenchStore {
     func draftHistoryKey(_ thread: String) -> String {
         let scope = [localDatabasePath ?? activeProfile.workspaceId ?? activeProfile.origin, activeProfile.account, thread]
@@ -623,20 +627,31 @@ extension View {
         let profile = store.activeProfile
         let key = store.draftHistoryKey(thread)
         return self
-            .onChange(of: key, initial: true) { _, newKey in
-                if !profile.isDemo { draft.wrappedValue.restoreHistory(key: newKey) }
+            .onChange(of: DraftPlace(key: key, chats: ObjectIdentifier(store.chats)), initial: true) { _, place in
+                if !profile.isDemo { draft.wrappedValue.restoreHistory(key: place.key) }
             }
             .background {
                 if focused {
-                    ForEach([false, true], id: \.self) { redo in
-                        Button(redo ? "Redo" : "Undo") {
-                            guard (NSApp.keyWindow?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return }
-                            draft.wrappedValue.stepHistory(redo: redo)
-                        }
-                        .keyboardShortcut("z", modifiers: redo ? [.command, .shift] : [.command])
-                        .frame(width: 0, height: 0).clipped().accessibilityHidden(true)
-                    }
+                    UndoKeys { draft.wrappedValue.stepHistory(redo: $0) }.frame(width: 0, height: 0).accessibilityHidden(true)
                 }
             }
     }
+}
+
+private struct UndoKeys: NSViewRepresentable {
+    let step: (_ redo: Bool) -> Void
+
+    final class Keys: NSView {
+        var step: (Bool) -> Void = { _ in }
+
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            guard event.charactersIgnoringModifiers?.lowercased() == "z", flags == .command || flags == [.command, .shift] else { return false }
+            if (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true { step(flags.contains(.shift)) }
+            return true
+        }
+    }
+
+    func makeNSView(context: Context) -> Keys { Keys() }
+    func updateNSView(_ keys: Keys, context: Context) { keys.step = step }
 }

@@ -147,7 +147,7 @@ struct DirectChatSessionViewProof {
             letGo.yield()
             await task?.value
 
-            store.queuedTerminalMessagesByThread[claudeThreadId] = "Also double-check edge cases with 0% discount"
+            store.chats.queuedTerminalMessagesByThread[claudeThreadId] = "Also double-check edge cases with 0% discount"
             store.selectChatThread(claudeThreadId)
             store.setChatThreadViewMode(.chat, for: claudeThreadId)
             try renderBothAppearances(
@@ -177,7 +177,7 @@ struct DirectChatSessionViewProof {
                 terminalId: terminalId,
                 terminalUnavailableReason: nil
             )
-            store.queuedTerminalMessagesByThread.removeAll()
+            store.chats.queuedTerminalMessagesByThread.removeAll()
             store.setChatThreadViewMode(.split, for: claudeThreadId)
             try renderBothAppearances(
                 view: HStack(spacing: 0) {

@@ -141,7 +141,7 @@ public struct AgentChatView: View {
     }
 
     private var queuedReviewComments: [InlineDiffComment] {
-        store.pendingChatReviewComments[thread.id] ?? []
+        store.chats.pendingChatReviewComments[thread.id] ?? []
     }
 
     private func chatSelectionRange(for filePath: String) -> ClosedRange<Int>? {
@@ -1494,7 +1494,7 @@ public struct AgentChatView: View {
                     Button("Cancel send") { store.chatReplyDrafts[thread.id]?.cancelQueue() }
                         .buttonStyle(KitButtonStyle(.ghost, compact: true))
                 }
-            } else if let queuedTerminalText = store.queuedTerminalMessagesByThread[thread.id] {
+            } else if let queuedTerminalText = store.chats.queuedTerminalMessagesByThread[thread.id] {
                 HStack(spacing: 8) {
                     Text("Queued")
                         .font(.callout.weight(.medium))

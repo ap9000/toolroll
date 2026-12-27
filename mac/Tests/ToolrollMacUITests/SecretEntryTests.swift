@@ -13,7 +13,7 @@ private final class ChatEngine: URLProtocol, @unchecked Sendable {
     struct State {
         var key = "", name: String? = "STRIPE_KEY", asks = true, cardShows = true
         var posts: [Post] = [], turns: [[String: Any]] = [], chat = id32()
-        var waits = false, waiting: [() -> Void] = [], refusal: String?, running = false
+        var waits = false, waiting: [() -> Void] = [], refusal: String?, running = false, others: [String: [String: Any]] = [:]
     }
     nonisolated(unsafe) static var state = State()
     static let lock = NSLock()
@@ -63,7 +63,11 @@ private final class ChatEngine: URLProtocol, @unchecked Sendable {
 
 private extension ChatEngine.State {
     mutating func answer(_ post: Bool, _ path: String, _ form: [String: String], _ raw: String) -> (Int, [String: Any]) {
-        guard path.hasPrefix("/engine/direct-chats") else { return (404, [:]) }
+        guard path.hasPrefix("/engine/direct-chats") else {
+            guard let other = others[path] else { return (404, [:]) }
+            if post { posts.append(.init(path: path, form: form, raw: raw)) }
+            return (200, other)
+        }
         if !post { return path.hasSuffix(chat) ? (200, detail) : (404, [:]) }
         posts.append(.init(path: path, form: form, raw: raw))
         if let refusal { return (409, ["ok": false, "error": refusal]) }
@@ -562,6 +566,53 @@ struct SecretEntryTests {
         }
     }
 
+    @Test("A Lead message, a task or a note still on its way says nothing to the next account", arguments: ["lead", "task", "note"], ["alice", "sam"])
+    func lateReplies(kind: String, account: String) async throws {
+        let (store, _) = connected(), path = ["lead": "/chat", "task": "/tasks/add", "note": "/t/tax/steer"][kind]!
+        connect(store, as: "alice")
+        ChatEngine.with { ($0.waits, $0.others) = (true, [path: ["ok": true, "words": "Saved."], "/engine/chat": ["leadName": "Alice's Lead"]]) }
+        store.leadChat = LeadChatResponse(leadName: "Alice's Lead", canSend: true)
+        store.pastLeadChat = store.leadChat
+        store.workDraftText = "Check the totals"
+        store.chats.taskSteerDrafts["tax"] = ComposerDraft(text: "Keep cents")
+        let send = switch kind {
+        case "lead": store.submitLeadDraft(store.homeDraft)
+        case "task": store.submitTaskDraft(store.homeDraft, project: nil, planFirst: true)
+        default: store.submitSteerDraft(taskId: "tax")
+        }
+        try await until("the request") { ChatEngine.with { $0.posts.count } == 1 }
+        #expect((store.chats.sendingLeadMessage != nil) == (kind == "lead"))
+        connect(store, as: account)
+        #expect(account == "alice" || (store.chats.sendingLeadMessage == nil && store.pastLeadChat == nil && store.leadChat.leadName == LeadChatResponse().leadName))
+        ChatEngine.letGo()
+        await send?.value
+        if account == "sam" {
+            #expect(store.notice == nil && store.leadChat.leadName == LeadChatResponse().leadName)
+        } else if kind != "lead" {
+            #expect(store.notice != nil)
+        }
+        #expect(store.workDraftText.isEmpty == (account == "sam" || kind != "note"))
+    }
+
+    @Test("A chat that couldn't be deleted doesn't come back in another account", arguments: [false, true])
+    func failedDelete(switching: Bool) async throws {
+        let (store, chat) = connected()
+        let old = store.chatThreads
+        connect(store, as: "alice")
+        store.chatThreads = old
+        store.selectedChatThreadId = chat
+        ChatEngine.with { ($0.waits, $0.refusal) = (true, "This chat is busy.") }
+        store.deleteChatThread(id: chat)
+        try await until("the request") { ChatEngine.with { $0.posts.count } == 1 }
+        #expect(store.chatThreads.isEmpty)
+        if switching { connect(store, as: "sam") }
+        ChatEngine.letGo()
+        try await until("the answer") { switching || store.notice != nil }
+        for _ in 0..<40 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(store.chatThreads.map(\.id) == (switching ? [] : [chat]) && store.selectedChatThreadId == (switching ? nil : chat))
+        #expect((store.notice == nil) == switching)
+    }
+
     @Test("A sign-in for the same account finds its messages, and the demo or another account doesn't")
     func signInAgain() async throws {
         let text = "Use " + madeUpKey()
@@ -571,10 +622,10 @@ struct SecretEntryTests {
             write(text, in: chat, store)
             store.workDraftText = text
             store.client = nil
-            store.useChats(of: WorkspaceIdentity(account: "alice", install: ToolrollClient.installPath("/nonexistent/orders.db"), origin: "http://127.0.0.1:9"))
+            store.useChats(of: .local("alice", database: "/nonexistent/orders.db", origin: "http://127.0.0.1:9"))
             #expect(store.chatReplyDrafts[chat]?.text == text && store.workDraftText == text)
             if demo { await store.switchProfile(name: "demo") }
-            else { store.useChats(of: WorkspaceIdentity(account: "sam", install: ToolrollClient.installPath("/nonexistent/orders.db"), origin: "http://127.0.0.1:9")) }
+            else { store.useChats(of: .local("sam", database: "/nonexistent/orders.db", origin: "http://127.0.0.1:9")) }
             #expect(!store.chatReplyDrafts.values.contains { $0.text == text } && store.workDraftText != text)
         }
     }

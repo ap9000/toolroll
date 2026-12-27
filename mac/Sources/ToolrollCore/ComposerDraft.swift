@@ -17,6 +17,7 @@ public struct ComposerDraft: Sendable {
         var text = ""
         var undo: [String] = []
         var redo: [String] = []
+        var earlier: [String]?
         var saved = Date()
     }
     private struct Step {
@@ -25,7 +26,9 @@ public struct ComposerDraft: Sendable {
     }
     private var undo: [Step] = []
     private var redo: [Step] = []
+    private var earlier: [String] = []
     private var historyKey: String?
+    private var moving = false
     private var stepping = false
     public private(set) var heldKey = false
     public private(set) var version = UUID()
@@ -54,8 +57,10 @@ public struct ComposerDraft: Sendable {
     private mutating func persistHistory() {
         while undo.count > 40 || undo.reduce(0, { $0 + $1.text.utf8.count }) > 128_000 { undo.removeFirst() }
         guard let historyKey else { return }
-        let kept = Saved(text: text, undo: undo.filter { !$0.heldKey }.map(\.text), redo: redo.filter { !$0.heldKey }.map(\.text))
-        if !heldKey, let data = try? JSONEncoder().encode(kept) {
+        let waiting = earlier.filter { !SecretText.mayHoldKey($0) }
+        let kept = heldKey ? Saved(earlier: waiting)
+            : Saved(text: text, undo: undo.filter { !$0.heldKey }.map(\.text), redo: redo.filter { !$0.heldKey }.map(\.text), earlier: waiting)
+        if !heldKey || !waiting.isEmpty, let data = try? JSONEncoder().encode(kept) {
             UserDefaults.standard.set(data, forKey: historyKey)
         } else {
             UserDefaults.standard.removeObject(forKey: historyKey)
@@ -71,21 +76,37 @@ public struct ComposerDraft: Sendable {
 
     public mutating func restoreHistory(key: String) {
         guard historyKey != key, !isSending, !isQueued, retry == nil else { return }
-        let switching = historyKey != nil
+        let switching = historyKey != nil && !moving
+        if moving, let historyKey { UserDefaults.standard.removeObject(forKey: historyKey) }
         historyKey = key
-        guard switching || (text.isEmpty && attachments.isEmpty) else { persistHistory(); return }
-        guard attachments.isEmpty else { return }
         var saved = Saved()
         if let data = UserDefaults.standard.data(forKey: key),
            let prior = try? JSONDecoder().decode(Saved.self, from: data),
            Date().timeIntervalSince(prior.saved) < 7 * 86400 {
             saved = prior
         }
+        guard switching || (text.isEmpty && attachments.isEmpty) else {
+            if moving { earlier = ((saved.earlier ?? []) + [saved.text]).filter { !$0.isEmpty && $0 != text } }
+            moving = false
+            persistHistory()
+            return
+        }
+        moving = false
+        guard attachments.isEmpty else { return }
+        earlier = saved.earlier ?? []
+        if saved.text.isEmpty, let last = earlier.popLast() { saved.text = last }
         let held = ([saved.text] + saved.undo + saved.redo).contains(where: SecretText.mayHoldKey)
         undo = saved.undo.map { Step(text: $0, heldKey: held) }
         redo = saved.redo.map { Step(text: $0, heldKey: held) }
         step(to: Step(text: saved.text, heldKey: held))
         if UserDefaults.standard.object(forKey: key) != nil { persistHistory() }
+    }
+
+    public func moved() -> ComposerDraft {
+        var next = ComposerDraft(text: text, attachments: attachments)
+        (next.heldKey, next.undo, next.redo, next.earlier) = (heldKey, undo, redo, earlier)
+        (next.historyKey, next.moving) = (historyKey, true)
+        return next
     }
 
     private mutating func step(to next: Step) {
@@ -213,7 +234,11 @@ public struct ComposerDraft: Sendable {
             attachments = []
             undo = []
             redo = []
-            if let historyKey { UserDefaults.standard.removeObject(forKey: historyKey) }
+            if let last = earlier.popLast() {
+                step(to: Step(text: last, heldKey: SecretText.mayHoldKey(last)))
+            } else if let historyKey {
+                UserDefaults.standard.removeObject(forKey: historyKey)
+            }
             delivered = true
         }
     }

@@ -360,7 +360,7 @@ struct LeadTranscript: View {
             live: store.liveLeadTurn,
             isWorking: store.leadIsWorking,
             sending: store.unsavedLeadMessage,
-            pendingWaiting: store.pendingWaitingLeadMessages
+            pendingWaiting: store.chats.pendingWaitingLeadMessages
         )
         let messages = layout.beforeLive
         let sending = layout.visibleSending
@@ -449,7 +449,7 @@ struct LeadTranscript: View {
                 sentHere = true
                 toEnd(proxy)
             }
-            .onChange(of: store.pendingWaitingLeadMessages.last?.id) { _, id in
+            .onChange(of: store.chats.pendingWaitingLeadMessages.last?.id) { _, id in
                 guard id != nil else { return }
                 guard scroll.follow.noteUserSend() else { return }
                 toEnd(proxy)

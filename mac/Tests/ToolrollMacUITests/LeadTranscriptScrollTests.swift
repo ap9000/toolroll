@@ -50,13 +50,13 @@ func leadTranscriptScroll() async throws {
     try await settles("opens at its end") { end > 500 && end - top < 150 }
     try shoot("scroll-open")
     let before = end
-    store.sendingLeadMessage = LeadMessage(id: 13, role: "operator", text: "What needs me before the release?")
+    store.chats.sendingLeadMessage = LeadMessage(id: 13, role: "operator", text: "What needs me before the release?")
     store.leadTurnStartedAt = Date()
     try await settles("the question gets a screen of its own") { end > before + 300 && abs(top - end) < 2 }
     try shoot("scroll-sent")
 
     store.leadChat = LeadChatResponse(busy: true, messages: history + [LeadMessage(id: 13, role: "operator", text: "What needs me before the release?", at: "2026-12-19T11:24:00.000Z")], session: 7)
-    store.sendingLeadMessage = nil
+    store.chats.sendingLeadMessage = nil
     let asked = top
     store.liveLeadTurn = answer(paragraphs: 6)
     try await passes()
@@ -75,10 +75,10 @@ func leadTranscriptScroll() async throws {
     try await settles("the answer keeps growing") { end > longer + 200 }
     try await passes()
     #expect(abs(top - reading) < 2, "the reader stays where they scrolled to")
-    store.pendingWaitingLeadMessages = [LeadPendingMessage(id: "wait-1", text: "Check releases too")]
+    store.chats.pendingWaitingLeadMessages = [LeadPendingMessage(id: "wait-1", text: "Check releases too")]
     try await passes()
     #expect(abs(top - reading) < 2, "sending while scrolled up never pulls the reader away")
-    store.pendingWaitingLeadMessages = []
+    store.chats.pendingWaitingLeadMessages = []
     try await passes()
     try shoot("scroll-reading")
     scroll.contentView.scroll(to: NSPoint(x: 0, y: end))

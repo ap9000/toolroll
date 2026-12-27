@@ -13,7 +13,7 @@ public struct NotificationBellPopover: View {
     }
 
     private var hasAnything: Bool {
-        !waitingTasks.isEmpty || !store.turboNeeds.isEmpty || store.workRowsResponse.forYou != nil || !store.pendingAgentRequests.isEmpty || !store.directChatAlerts.isEmpty
+        !waitingTasks.isEmpty || !store.turboNeeds.isEmpty || store.workRowsResponse.forYou != nil || !store.pendingAgentRequests.isEmpty || !store.chats.directChatAlerts.isEmpty
     }
 
     public var body: some View {
@@ -28,7 +28,7 @@ public struct NotificationBellPopover: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                if store.directChatAlerts.contains(where: { !$0.isRead }) {
+                if store.chats.directChatAlerts.contains(where: { !$0.isRead }) {
                     Button("Mark all read") {
                         store.markAllDirectChatAlertsRead()
                     }
@@ -95,9 +95,9 @@ public struct NotificationBellPopover: View {
                             }
                         }
 
-                        if !store.directChatAlerts.isEmpty {
+                        if !store.chats.directChatAlerts.isEmpty {
                             sectionHeader("Direct chats")
-                            ForEach(store.directChatAlerts) { alert in
+                            ForEach(store.chats.directChatAlerts) { alert in
                                 directChatAlertRow(alert)
                                 HairlineDivider()
                             }

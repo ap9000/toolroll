@@ -329,10 +329,10 @@ private extension WorkbenchStore {
             draft.appendCanvasLine(line)
             chatReplyDrafts[id] = draft
         case .task(let id):
-            var draft = taskSteerDrafts[id] ?? ComposerDraft()
+            var draft = chats.taskSteerDrafts[id] ?? ComposerDraft()
             draft.restoreHistory(key: draftHistoryKey("task:" + id))
             draft.appendCanvasLine(line)
-            taskSteerDrafts[id] = draft
+            chats.taskSteerDrafts[id] = draft
         default: break
         }
     }
