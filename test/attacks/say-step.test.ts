@@ -451,6 +451,23 @@ describe("a request never decides where something goes when it runs", () => {
   });
 });
 
+describe("a piece of an address the person said is another one", () => {
+  test.each([
+    ["https://hooks.shop.dev/x", ["https://hooks.shop", "hooks.shop", "http://hooks.shop.dev", "shop.dev", "https://shop.dev/x"]],
+    ["https://hooks.shop-dev.example/x", ["https://hooks.shop", "hooks.shop", "dev.example"]],
+    ["https://hooks.shop:8443/x", ["https://hooks.shop", "hooks.shop", "hooks.shop:844", "https://hooks.shop/x"]],
+    ["ftp://files.shop.dev/x", ["ftp://files.shop", "ftp://files.shop.dev", "//files.shop"]],
+    ["ann.eve@shop.dev.example", ["eve@shop.dev.example", "ann.eve@shop.dev", "shop.dev", "shop.dev.example", "https://shop.dev.example"]],
+  ] as const)("of %s", async (whole, pieces) => {
+    const reads = async (block: Block) => { world.claude({ blocks: [block] }); return world.say(`Post it in Slack with ${whole}`); };
+    for (const piece of pieces) for (const args of [{ webhook: piece, text: "Hi" }, { hooks: [piece], text: "Hi" }, { [piece]: "Hi" }])
+      expect(await reads(tool(args)), JSON.stringify(args)).toMatchObject({ state: "cant" });
+    const reply = await reads(tool({ webhook: whole, text: "Hi" }));
+    expect(reply).toMatchObject({ state: "blocks" });
+    expect(added(reply)).toEqual([]);
+  });
+});
+
 test("an address let in as a setting vouches for no longer one in the words beside it", async () => {
   const said = "https://hooks.chat.example/in";
   for (const more of ["/refunds", "?to=refunds", "refunds", "'refunds", ",refunds"]) {

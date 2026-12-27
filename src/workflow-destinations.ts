@@ -42,6 +42,8 @@ export function quote(text: string, most = 80): string {
 const HOST = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?::\d{1,5})?$/;
 /** One a reader takes for a site or a computer with nothing before it. "acme" alone, or in "acme/website", is a name. */
 const written = (host: string) => /\.[a-z][a-z0-9-]*(?::\d+)?$|^(?:localhost|\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?$/.test(host);
+/** Whether it reads as a web address, with its protocol or, where the host shows it is one, without. */
+const addressed = (text: string) => { const bare = WebAddress.read("https://" + text); return text.includes("//") || bare !== null && written(bare.host); };
 /** "." or ".." between slashes: the parser walks up the path, so it isn't the one that reads there. */
 const STEPS_UP = /\/(?:\.|%2e){1,2}(?=[/?#]|$)/i;
 
@@ -73,12 +75,15 @@ class Said {
   private readonly emails = new Set<string>();
   private readonly words: Set<string>;
   readonly origins = new Set<string>();
+  /** Each word with its dots and slashes, as they wrote it. */
+  readonly whole = new Set<string>();
   /** The addresses they wrote, from the host on. */
   readonly addresses: string[] = [];
   constructor(texts: readonly string[]) {
     this.text = texts.join("\n").toLowerCase();
     this.words = new Set(this.text.match(/[\p{L}\p{N}]+/gu));
     for (const token of texts.join("\n").split(/[\s"'“”‘’<>()[\]{},;|`]+/).map(one => one.replace(/^[.:!?]+|[.:!?]+$/g, ""))) {
+      this.whole.add(token);
       if (ADDRESS.test(token)) this.emails.add(token.toLowerCase());
       const bare = !token.includes("://"), address = WebAddress.read(bare ? "https://" + token : token);
       if (!address || bare && !written(address.host)) continue;
@@ -165,6 +170,7 @@ export class Destinations {
   /** The one reading of an address to somewhere the person said, or, with `here`, that a web request here goes to: what
    * Claude added after what they wrote of it. A word of theirs isn't a path. Null when it isn't such an address. */
   private reads(text: string, here: boolean): Range[] | null {
+    if (this.said.whole.has(text)) return [];
     const bare = WebAddress.read("https://" + text), address = WebAddress.read(text) ?? (bare && written(bare.host) ? bare : null);
     if (!address || !this.said.origins.has(address.origin) && !(here && this.has("request.url", address.origin))) return null;
     const { host, rest } = address, wrote = Math.max(0, ...this.said.addresses.filter(one => (host + rest).startsWith(one)).map(one => one.length - host.length));
@@ -240,6 +246,8 @@ export class Destinations {
       const added = this.reads(value, false);
       // What follows the host may be Claude's own. It is marked where it is shown.
       if (added) { this.accepted.set(value, added); return; }
+      // A piece of an address they said is another address.
+      if (addressed(value)) stray(value);
       if (value.includes("@") && !value.startsWith("@")) { for (const one of value.split(/[\s,;]+/).filter(Boolean)) this.email(one, place); return; }
     }
     const exact = typeof value === "string" ? value : JSON.stringify(value);
