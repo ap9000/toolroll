@@ -27,16 +27,40 @@ export type QuietWorld = {
   left: string[];
 };
 
+type Mount = { id: string; parent: string; at: string; kind: string };
+/** The kernel's list: the mounts that show, each path with its kind of file system, and the paths to take apart, which
+ * are the automounts and wherever one mount lies over others. */
+function mountsHere(): { top: Map<string, string>; apart: Set<string> } {
+  const all = readFileSync("/proc/self/mountinfo", "utf8").trim().split("\n").map((line): Mount => {
+    const [seen, of] = line.split(" - ") as [string, string], [id, parent, , , at] = seen.split(" ") as [string, string, string, string, string];
+    return { id, parent, at: at.replace(/\\([0-7]{3})/g, (_all, code: string) => String.fromCharCode(parseInt(code, 8))), kind: of.split(" ")[0]! };
+  });
+  const byId = new Map(all.map(one => [one.id, one])), siblings = new Map<string, Set<string>>();
+  for (const one of all) siblings.set(one.parent, (siblings.get(one.parent) ?? new Set()).add(one.at));
+  const top = new Map<string, string>(), apart = new Set<string>();
+  /** Where another mount hides this one, itself or what it is mounted in. */
+  const over = (one: Mount): string | null => {
+    for (let mount: Mount | undefined = one; mount !== undefined; mount = byId.get(mount.parent)) {
+      for (let path = dirname(mount.at); path !== dirname(path); path = dirname(path)) if (siblings.get(mount.parent)!.has(path)) return path;
+      if (mount.parent === mount.id) break;
+    }
+    return null;
+  };
+  for (const one of all) {
+    const hiddenBy = over(one);
+    if (hiddenBy !== null) apart.add(hiddenBy);
+    else if (siblings.get(one.id)?.has(one.at)) apart.add(one.at);
+    else {
+      top.set(one.at, one.kind);
+      if (one.kind === "autofs") apart.add(one.at);
+    }
+  }
+  return { top, apart };
+}
+
 /** `covered` are the folders that get a cover of their own. */
 export function quietWorld(covered: readonly string[]): QuietWorld {
-  /** The mounts that show, by path, each with the kind of file system. */
-  const top = new Map<string, string>(), apart = new Set<string>();
-  for (const line of readFileSync("/proc/self/mountinfo", "utf8").trim().split("\n")) {
-    const [seen, of] = line.split(" - ") as [string, string], kind = of.split(" ")[0]!;
-    const at = seen.split(" ")[4]!.replace(/\\([0-7]{3})/g, (_all, code: string) => String.fromCharCode(parseInt(code, 8)));
-    if (top.has(at) || kind === "autofs") apart.add(at);
-    top.set(at, kind);
-  }
+  const { top, apart } = mountsHere();
   const tools = [dirname(process.execPath), ...personPath().split(":")];
   const left = [...REPLACED, ...DRIVES.filter(drive => !tools.some(path => within(path, drive))), ...covered];
   const bring = (path: string): string[] => {
