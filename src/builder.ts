@@ -1,4 +1,6 @@
 import { readTaskHandoffMode } from "./agent-handoff.js";
+import { ownCommand } from "./toolroll-guard.js";
+import { personPath } from "./program-folders.js";
 import { leadSuggestionFor } from "./lead-try-again.js";
 import { endedInterrupted } from "./run-ending.js";
 import { formatAgentLimits, type AgentBudgetLimits } from "./agent-limits.js";
@@ -79,7 +81,7 @@ import { accessSync, chmodSync, closeSync, constants as fsConstants, existsSync,
 import { homedir, tmpdir } from "node:os";
 import { purposeCheckMode } from "./contracts/release-terms.js";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
-import { run, runClaudeStreamJsonl, runOwnerTag, streamsInput, type ExecResult, type RunOptions } from "./exec.js";
+import { neverRan, run, runClaudeStreamJsonl, runOwnerTag, streamsInput, type ExecResult, type RunOptions } from "./exec.js";
 import { stopRequestedFor, stopWords, underStopWatch } from "./task-control.js";
 import { witnessedRunner } from "./process-custody.js";
 import { runWithIsolatedDatabase } from "./child-database.js";
@@ -668,7 +670,8 @@ function providerVersionOf(provider: string): string | null {
     const bin = provider === "claude" ? "claude" : provider === "gemini" ? "gemini" : provider === "pi" ? "pi" : "codex";
     const probeEnv: Record<string, string | undefined> = withoutLeadTokenEnv({ ...process.env });
     for (const name of ALL_CREDENTIAL_ENV) delete probeEnv[name];
-    version = execFileSync(bin, ["--version"], { timeout: 2_000, encoding: "utf8", env: probeEnv }).trim().slice(0, 100) || null;
+    const launch = ownCommand(bin, ["--version"], { env: probeEnv });
+    version = execFileSync(launch.file, launch.args, { timeout: 2_000, encoding: "utf8", env: launch.env }).trim().slice(0, 100) || null;
   } catch {
     version = null;
   }
@@ -3507,9 +3510,9 @@ async function settleProof(
   const endedBy = (result: ExecResult, sep: string): string =>
     `${result.signal ? `${sep}ended by ${result.signal}` : ""}${result.stoppedByPlane === true ? `${sep}stopped by Toolroll's own shutdown` : ""}`;
   const attemptOutcome = (label: string, result: ExecResult): string =>
-    `${label}: (exit ${result.code}${result.notFound ? " · could not start" : ""}${result.timedOut ? " · timed out" : ""}${endedBy(result, " · ")})`;
+    `${label}: (exit ${result.code}${neverRan(result) ? " · could not start" : ""}${result.timedOut ? " · timed out" : ""}${endedBy(result, " · ")})`;
   const attemptLog = (label: string, command: string, result: ExecResult): string => {
-    const prefix = `=== ${label} ===\n$ ${command}\n(exit ${result.code}${result.notFound ? ", could not start" : ""}${result.timedOut ? ", timed out" : ""}${endedBy(result, ", ")})\n\n--- stdout ---\n`;
+    const prefix = `=== ${label} ===\n$ ${command}\n(exit ${result.code}${neverRan(result) ? ", could not start" : ""}${result.timedOut ? ", timed out" : ""}${endedBy(result, ", ")})\n\n--- stdout ---\n`;
     const between = "\n\n--- stderr ---\n";
     checkLogSourceBodyBytes += Buffer.byteLength(prefix) + Buffer.byteLength(result.stdout) + Buffer.byteLength(between) + Buffer.byteLength(result.stderr);
     return `${prefix}${boundedAttemptStream(result.stdout)}${between}${boundedAttemptStream(result.stderr)}`;
@@ -3554,8 +3557,8 @@ async function settleProof(
   const noteCheckSuite = (name: string, result: ExecResult): void => {
     checkSuites.push({
       name,
-      status: result.notFound ? "not-run" : result.code === 0 ? "passed" : "failed",
-      exitCode: result.notFound ? null : result.code,
+      status: neverRan(result) ? "not-run" : result.code === 0 ? "passed" : "failed",
+      exitCode: neverRan(result) ? null : result.code,
     });
   };
   const recordCheckNote = (note: string): void => {
@@ -3743,11 +3746,11 @@ async function settleProof(
     };
     const ownInstall = baselineUnverifiable === null ? await ownInstallIfChanged() : null;
     // A missing program short-circuits the first launch; never execute build code and then infer that nothing ran.
-    const missingProgram = configured.recoverySetupDigest === null ? null : approvedProgramMissing(configured.command, worktree, process.env["PATH"]);
+    const missingProgram = configured.recoverySetupDigest === null ? null : approvedProgramMissing(configured.command, worktree, personPath());
     const first = baselineUnverifiable === null && ownInstall === null ? await runVerification("Project check · attempt 1", missingProgram) : null;
     if (first === null) {
       verifyCommand = { configured: true, ran: false, attemptFailed: true, failure: baselineUnverifiable !== null ? "baseline-unverifiable" : ownInstall ?? "own-install-failed" };
-    } else if (first.notFound || first.timedOut) {
+    } else if (neverRan(first) || first.timedOut) {
       verifyCommand = { configured: true, ran: false, attemptFailed: true, failure: first.timedOut ? "timed-out" : "spawn-failed" };
     } else if (first.stoppedByPlane === true) {
       // This worker's own hard stop ended it (a shutdown): it never finished, and its exit says nothing about the code.
@@ -3843,7 +3846,7 @@ async function settleProof(
                 const retried = await runVerification("Project check · retry after setup");
                 if (retried.timedOut) {
                   verifyCommand = { configured: true, ran: false, attemptFailed: true, failure: "retry-timed-out" };
-                } else if (retried.notFound) {
+                } else if (neverRan(retried)) {
                   verifyCommand = { configured: true, ran: false, attemptFailed: true, failure: "retry-spawn-failed" };
                 } else if (retried.stoppedByPlane === true) {
                   verifyCommand = { configured: true, ran: false, attemptFailed: true, failure: "stopped-by-toolroll" };
@@ -3875,7 +3878,7 @@ async function settleProof(
     // The check's own report (the last line carrying the nonce), sealed beside what was sealed before it ran.
     const last = verification.last;
     let sealedReport: CheckReport | null = null;
-    if (checkAttempt !== null && last !== null && !last.notFound) {
+    if (checkAttempt !== null && last !== null && !neverRan(last)) {
       sealedReport = settledReport = sealCheckOutcome(store, root, checkAttempt, { stdout: last.stdout, exitCode: last.timedOut ? null : last.code }, now());
       // Where the check's time went (latency-timeline.ts): each part's start and end, display only.
       keepCheckTimeline(store, { runId, taskId: request.taskId, report: sealedReport, stdout: last.stdout, now: now() });
@@ -3883,7 +3886,7 @@ async function settleProof(
     // What the check covered (receipt version 3): full, composed from the release's last full check, partial, or
     // identity-removed (which stops the release carrying).
     if (checkAttempt !== null) {
-      const settled = settleCoverage(store, root, { runId, taskId: request.taskId, exitCode: last === null || last.notFound || last.timedOut ? null : last.code, now: now() },
+      const settled = settleCoverage(store, root, { runId, taskId: request.taskId, exitCode: last === null || neverRan(last) || last.timedOut ? null : last.code, now: now() },
         run => { const gate = verificationEvidence(store, root, run); return gate.ok ? gate.digest : null; });
       const sha = (capture: string) => { const found = store.artifactsFor(runId).filter(a => a.kind === "structured-output" && a.capture === capture); return found.length === 1 ? found[0]!.sha256 : null; };
       // The one place coverage meets the outcome: a partial or identity-removed check is a failed attempt for every
@@ -4412,16 +4415,16 @@ async function selfCheckBuild(
     const combined = [ran.stdout.trim(), ran.stderr.trim()].filter(Boolean).join("\n");
     if (attempt !== undefined) {
       const output = boundStreamHeadTail(scrubSecrets(terminalText(combined)), 4_000);
-      const label = ran.timedOut ? "timed out" : ran.notFound || ran.transientSpawnFailure ? "could not start" : ran.signal ?? `exit ${ran.code}`;
+      const label = ran.timedOut ? "timed out" : neverRan(ran) || ran.transientSpawnFailure ? "could not start" : ran.signal ?? `exit ${ran.code}`;
       store.addRunNote(request.runId, "Toolroll", `Self-check attempt ${attempt} on ${head.slice(0, 8)} (${label})\n${output}`, clock());
     }
     if (passed) return { passed: true, exitCode: 0, output: "", stopped: false, failLabel: "" };
     const hits = scanForSecrets(combined);
     const clean = hits.length > 0 ? redactSecretLines(combined, hits) : combined;
     const bounded = boundStreamHeadTail(clean, 4_000);
-    const failLabel = ran.timedOut ? "timed out" : ran.notFound ? "could not start" : `exit ${ran.code}`;
+    const failLabel = ran.timedOut ? "timed out" : neverRan(ran) ? "could not start" : `exit ${ran.code}`;
     const retryable = attempt === 1 && await canRetryQuickCheck(ran, combined, git, worktree, base, head);
-    return { retryable, passed: false, exitCode: ran.notFound || ran.timedOut ? null : ran.code, output: bounded, stopped: false, failLabel };
+    return { retryable, passed: false, exitCode: neverRan(ran) || ran.timedOut ? null : ran.code, output: bounded, stopped: false, failLabel };
   };
 
   // Only the initial failure can spend this build's retry. A failed retry supplies the repair prompt below.

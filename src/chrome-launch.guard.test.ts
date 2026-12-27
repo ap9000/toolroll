@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
+import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { BrowserControlManager } from "./browser-control.js";
 import { chromeLaunchArgs, playwrightMcpEnv, PLAYWRIGHT_MCP_CONFIG_PATH } from "./chrome-launch.js";
@@ -35,7 +36,8 @@ test.each([
   await expect(manager.openSession({ profile: "work" })).rejects.toThrow("recorded launch");
   expect(spawn).toHaveBeenCalledTimes(1);
   const [, args, options] = vi.mocked(spawn).mock.calls[0]!;
-  expect(options?.env?.HOME).toBe(homedir());
+  // A Linux system's launcher takes options from the home folder, which a build can write. The Mac keychain needs it.
+  expect(options?.env?.HOME).toBe(process.platform === "darwin" ? homedir() : join(homedir(), ".local/share/toolroll/browser-profiles/work"));
   const persistent = { ephemeral: false };
   for (const actual of [args, chromeLaunchArgs([], persistent), chromiumLaunchOptions({ args: [] }, persistent).args]) {
     for (const flag of flags) expect(actual?.includes(flag)).toBe(!protect);

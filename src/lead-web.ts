@@ -179,7 +179,7 @@ export function handleLeadWebToolSync(
 
 /**
  * Async runner for `lead-dispatch.ts`: checks standing and turn state immediately before and during
- * execution, validates secrets before anything leaves this machine, runs the isolated searcher /
+ * execution, validates secrets before anything leaves this machine, runs the guarded searcher /
  * public page fetch / public GitHub read, and re-checks standing right before returning so a
  * mid-answer access change or stopped turn drops the result.
  */

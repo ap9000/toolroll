@@ -7,6 +7,8 @@
  * spend pins and "new model" notices read one saved snapshot.
  */
 import { isAcpProvider, type AcpProviderId } from "./acp-agents.js";
+import { npmCommand, ownCommand } from "./toolroll-guard.js";
+import { personPath } from "./program-folders.js";
 import { runnerPathOf } from "./acp-inspect.js";
 import { piBuildModels } from "./pi-build.js";
 import { execFile } from "node:child_process";
@@ -20,7 +22,7 @@ import { codexModelSchema, codexModelsCacheSchema, npmLatestSchema } from "./con
 import { MODEL_ID } from "./contracts/provider.js";
 import { isDirectChatProvider, isSupersededFallbackPrice, priceOf, readCappedBody } from "./converse.js";
 import { withoutLeadTokenEnv } from "./names.js";
-import { type ProviderId } from "./provider.js";
+import { ALL_CREDENTIAL_ENV, type ProviderId } from "./provider.js";
 import { activeUpdateWork } from "./update-gate.js";
 
 
@@ -312,7 +314,12 @@ function withStop(seams: CatalogSeams): CatalogSeams {
 }
 
 const defaultRunner: VersionRunner = (command, args, options) => new Promise(resolve => {
-  execFile(command, args, { timeout: options.timeoutMs, maxBuffer: 1_000_000, env: withoutLeadTokenEnv(options.env ?? process.env), ...(options.signal === undefined ? {} : { signal: options.signal }) }, (error, stdout, stderr) => {
+  // Neither a version nor an update needs a key.
+  const at = { env: withoutLeadTokenEnv(options.env ?? process.env) };
+  for (const name of ALL_CREDENTIAL_ENV) delete at.env[name];
+  let launch: ReturnType<typeof npmCommand>;
+  try { launch = command === "npm" ? npmCommand(args, at) : ownCommand(command, args, at); } catch (error) { resolve({ code: 1, stdout: "", stderr: (error as Error).message }); return; }
+  execFile(launch.file, launch.args, { timeout: options.timeoutMs, maxBuffer: 1_000_000, env: launch.env, ...(launch.cwd === undefined ? {} : { cwd: launch.cwd }), ...(options.signal === undefined ? {} : { signal: options.signal }) }, (error, stdout, stderr) => {
     const code = error === null ? 0 : typeof (error as NodeJS.ErrnoException & { code?: unknown }).code === "number" ? Number((error as { code: number }).code) : 1;
     resolve({ code, stdout: String(stdout), stderr: String(stderr) });
   });
@@ -329,7 +336,7 @@ function onPath(command: string, path: string): string | null {
 /** How this copy was installed decides the one safe update command. */
 function updateCommandFor(tool: RuntimeTool, resolved: string): string[] | null {
   const pkg = RUNTIME_TOOLS[tool].pkg;
-  if (tool === "claude" && /\/\.local\/share\/claude\/versions\//.test(resolved)) return ["claude", "update"];
+  // Claude's own installer ends by replacing the link in ~/.local/bin, which nothing in the guard may.
   if (resolved.includes(`/node_modules/${pkg}/`)) return ["npm", "install", "-g", `${pkg}@latest`];
   return null;
 }
@@ -363,7 +370,7 @@ export function runtimeStates(store: Store): RuntimeState[] {
 }
 
 async function checkRuntimes(store: Store, now: Date, seams: CatalogSeams = {}): Promise<RuntimeState[]> {
-  const runner = seams.runner ?? defaultRunner, fetcher = seams.fetcher ?? fetch, path = seams.path ?? process.env["PATH"] ?? "";
+  const runner = seams.runner ?? defaultRunner, fetcher = seams.fetcher ?? fetch, path = seams.path ?? personPath();
   for (const tool of Object.keys(RUNTIME_TOOLS) as RuntimeTool[]) {
     if (seams.signal?.aborted === true) break;
     const spec = RUNTIME_TOOLS[tool];
@@ -389,7 +396,7 @@ async function checkRuntimes(store: Store, now: Date, seams: CatalogSeams = {}):
 export async function updateRuntime(store: Store, tool: RuntimeTool, by: string, now: Date, seams: CatalogSeams = {}): Promise<{ ok: boolean; message: string }> {
   const state = runtimeStates(store).find(one => one.tool === tool);
   if (state === undefined) return { ok: false, message: `${RUNTIME_TOOLS[tool].name} is not installed on this computer.` };
-  if (state.updateCommand === null) return { ok: false, message: `${state.name} was installed in a way Toolroll cannot update. Update it the way you installed it.` };
+  if (state.updateCommand === null) return { ok: false, message: tool === "claude" ? "Toolroll can’t update this Claude Code. Run claude update in a terminal." : `${state.name} was installed in a way Toolroll cannot update. Update it the way you installed it.` };
   const work = activeUpdateWork(store.handle);
   const busy = Object.values(work).reduce((sum, n) => sum + n, 0);
   if (busy > 0) return { ok: false, message: `Work is running (${busy} item${busy === 1 ? "" : "s"}). Update ${state.name} when it finishes.` };

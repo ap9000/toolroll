@@ -2,7 +2,7 @@
  * Detached per-run agent host: `toolroll internal run-host --spec <file>`.
  *
  * Each build, plan, repair or review agent runs inside its own detached host process so stopping or restarting
- * Toolroll's worker during an update never kills running agents. The host owns the agent's stdio, egress proxy,
+ * Toolroll's worker during an update never kills running agents. The host owns the agent's stdio,
  * timeouts, and per-run temp/provider folders. It writes seq-numbered `events.jsonl` and an atomically renamed
  * `exit.json` in a private folder beside the database (`<stateDir>/run-hosts/`), and never opens the database.
  *
@@ -12,6 +12,7 @@
  * `exit.json`, or retires hosts that vanished without an exit record.
  */
 import type { Store } from "./store.js";
+import { programEnv } from "./program-folders.js";
 import { hostedLeaseHeld, hostIdentityKey, runOccupancyProblem } from "./host-custody.js";
 import { spawn, type SpawnOptions } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -23,8 +24,9 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import type { EffortLevel } from "./contracts/provider.js";
+import { GUARD_REFUSAL } from "./toolroll-guard.js";
 import type { FenceGrants } from "./agent-fence.js";
-import { startEgressProxy, proxyEnv, type EgressProxy, type LoopbackMode, type RunNetworkRecord } from "./egress.js";
+import { type LoopbackMode, type RunNetworkRecord } from "./egress.js";
 import {
   activeEngineClient, execEngineLivenessAsync, execEngineLivenessSync, OwnEngine, registerRunHostLaunch,
   type EngineChannel, type RolePushEvent,
@@ -252,6 +254,7 @@ export type RunAdoptionContext = {
   };
   /** Planner options, when role === "planner". */
   planner?: {
+    outputDir?: string;
     evidenceRoot?: string;
     repo: string;
     mailbox: string;
@@ -824,6 +827,7 @@ export function withoutCredentialEnv(spec: RunHostSpec, secrets: Record<string, 
 /** Minimal environment for the host process itself: Node + PATH/HOME/TMPDIR + only this launch's `secretEnv`. */
 function runHostProcessEnv(secrets: Record<string, string>, baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
+    ...programEnv(),
     PATH: baseEnv["PATH"] ?? "/usr/bin:/bin",
     HOME: baseEnv["HOME"] ?? homedir(),
     ELECTRON_RUN_AS_NODE: "1",
@@ -2030,6 +2034,7 @@ export async function runHostProcess(
   specPath: string,
   options: {
     gated?: boolean;
+    requireGuard?: true;
     fsyncFd?: (fd: number) => void;
     writeExitFile?: (path: string, record: RunHostExitRecord) => void;
   } = {},
@@ -2045,6 +2050,12 @@ export async function runHostProcess(
     return read.reason === "unsupported-version" ? 65 : 1;
   }
   const { spec, digest: specDigest } = read;
+  const guard = spec.fenceGrants?.guard;
+  if (process.platform !== "win32" && (options.gated || options.requireGuard) && (!guard || spec.confinement !== "required" || !spec.fence?.length ||
+      typeof guard.databaseFile !== "string" || dirname(spec.hostDir) !== runHostsRoot(dirname(guard.databaseFile)))) {
+    writeSync(2, GUARD_REFUSAL + "\n");
+    return 126;
+  }
   ensurePrivateDir(spec.hostDir);
 
   // Move secrets out of the host's process.env immediately so they reach only the agent.
@@ -2107,7 +2118,6 @@ export async function runHostProcess(
 
   emit({ kind: "host-started", hostPid: process.pid, hostStarted });
 
-  let egress: EgressProxy | null = null;
   let stopped = false;
   let stopEmitted = false;
   let exitEmitted = false;
@@ -2166,9 +2176,7 @@ export async function runHostProcess(
     if (stopTimer !== null) { clearInterval(stopTimer); stopTimer = null; }
     if (liveInputTimer !== null) { clearInterval(liveInputTimer); liveInputTimer = null; }
     process.removeListener("SIGTERM", onSigTerm);
-    const counts = egress === null ? null : egress.counts();
-    try { await egress?.close(); } catch { /* best effort */ }
-    egress = null;
+    const counts = null;
 
     // The task keeps this launch's Codex and Pi sessions (a repair resumes them), and a renewed Pi sign-in goes back to
     // the person's file: only once the agent's whole process group is proven gone, so nothing of it can still rewrite
@@ -2236,25 +2244,7 @@ export async function runHostProcess(
 
   try {
     const childEnv: Record<string, string> = withoutLeadTokenEnv({ ...spec.env, ...secrets }) as Record<string, string>;
-    let fenceGrants: FenceGrants | undefined = spec.fenceGrants === undefined ? undefined : structuredClone(spec.fenceGrants);
-
-    if (spec.network !== undefined && spec.network !== null && spec.network.mode === "allowlist") {
-      egress = await startEgressProxy({ hosts: spec.network.hosts });
-      Object.assign(childEnv, proxyEnv(egress, spec.network.loopback));
-      if (fenceGrants !== undefined) {
-        fenceGrants = {
-          ...fenceGrants,
-          network: {
-            mode: "allowlist",
-            proxyPort: egress.port,
-            brokerPorts: spec.network.brokerPorts,
-            loopback: spec.network.loopback,
-            socketRoots: spec.network.socketRoots,
-            token: egress.secret,
-          },
-        };
-      }
-    }
+    const fenceGrants: FenceGrants | undefined = spec.fenceGrants === undefined ? undefined : structuredClone(spec.fenceGrants);
 
     if (spec.transport === "claude-stream-jsonl" && spec.liveBrief !== undefined) {
       liveInput = new LiveInput({
@@ -2524,5 +2514,5 @@ export async function runHostCommand(args: readonly string[]): Promise<number> {
     writeSync(2, "usage: toolroll internal run-host --spec <file> [--gate] (started by Toolroll, not by hand)\n");
     return 2;
   }
-  return runHostProcess(spec, { gated });
+  return runHostProcess(spec, { gated, requireGuard: true });
 }

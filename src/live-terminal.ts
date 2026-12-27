@@ -7,6 +7,7 @@
  * stops. Sessions are in memory; the worktree and its branch outlive them.
  */
 import { quarantined } from "./checkout-hold.js";
+import { personEnv } from "./program-folders.js";
 import { copyMarksArgs, copyMayHideWork, reflogCommits } from "./copy-deletion.js";
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
@@ -14,6 +15,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { uptime, userInfo } from "node:os";
 import { basename, delimiter, isAbsolute, join } from "node:path";
+import { trustedWorktreeBinding } from "./agent-fence.js";
+import { GUARD_REFUSAL, guardCommand } from "./toolroll-guard.js";
 import { codingEnvironment } from "./agent-thread/providers.js";
 import { materializeProjectSkills, type SkillsSnapshot } from "./project-skills.js";
 import { checkoutGit, checkoutGitSync, teardownGit, refusal, recordedCommonDir, TEARDOWN_FLAGS, type Git } from "./teardown-git.js";
@@ -33,6 +36,8 @@ const MAX_KEPT_TERMINALS = 16;
 export const MAX_VIEWERS = 4;
 /** After SIGHUP, the terminal's processes have this long before SIGKILL. */
 export const CLOSE_GRACE_MS = 2_000;
+/** How many failed reads of the process list a close puts up with before it ends uncertain. */
+const UNREADABLE_LIMIT = 5;
 /** Typed input not yet read by the program, per terminal: past this, more is refused until it reads. */
 export const MAX_PENDING_INPUT = 1024 * 1024;
 /** How often a running terminal's processes are noted, so ones that outlive their parent are still known. */
@@ -350,6 +355,8 @@ type Session = TerminalSummary & {
   /** The sweep proved its own processes gone, and only someone else's work in the worktree kept it from "clean". */
   residentsOnly: boolean;
   residentsSeen: Map<number, string>;
+  /** After an uncertain end, why: processes that may be its own, or what couldn't be told. */
+  unsure?: readonly number[] | string;
   cols: number;
   rows: number;
   /** What a page that attaches later is shown (ScreenMirror). */
@@ -424,6 +431,7 @@ export class TerminalError extends Error {
 }
 
 export type TerminalHostOptions = {
+  databaseFile?: string;
   spawn: PtySpawn;
   worktreeRoot: string;
   /** Git for making and removing worktrees: hardened by default (teardown-git.ts), since a build can write .git/config. */
@@ -672,7 +680,9 @@ export class TerminalHost {
     // A take-over's shell starts from a short list of the person's own settings, not the console's whole environment;
     // an interactive agent take-over keeps coding auth variables while scrubbing PATH to trusted folders.
     const roots = [this.options.worktreeRoot, ...(this.options.buildWritable?.() ?? []), ...this.moreBuildWritable.flatMap(more => more())];
-    const baseEnv = from === null && !ticket ? this.env() : program === "shell" ? takeOverEnvironment(this.env(), roots) : takeOverAgentEnvironment(this.env(), roots);
+    // It runs inside the guard, with every tool the person has.
+    const theirs = personEnv(this.env());
+    const baseEnv = from === null && !ticket ? theirs : program === "shell" ? takeOverEnvironment(theirs, roots) : takeOverAgentEnvironment(theirs, roots);
     const env = { ...baseEnv, TERM: "xterm-256color", COLORTERM: "truecolor" };
     const command = this.options.programs?.[program] ?? defaultProgram(program, env, from?.prompt);
     if (command === null) {
@@ -730,7 +740,21 @@ export class TerminalHost {
         const refused = admit();
         if (refused !== null) throw new TerminalError(refused);
         if (ticket) this.reservations.delete(ticket);
-        pty = this.options.spawn(command.file, command.args, { cwd: worktree, env: launchEnv, cols, rows });
+        // Session View supplies its own wrapped command on the separate attach path.
+        const databaseFile = process.platform === "win32" ? undefined : this.options.databaseFile;
+        if (process.platform !== "win32" && !databaseFile && nativeSpawns.has(this.options.spawn)) throw new TerminalError(GUARD_REFUSAL);
+        // A take-over is an independent repository. Only a linked checkout needs the parent's Git data.
+        // A project that is itself a linked worktree names its Git data in a file, which the guard follows and holds.
+        const gitData = databaseFile && from === null && !lstatSync(join(repo, ".git"), { throwIfNoEntry: false })?.isFile()
+          ? join(trustedWorktreeBinding(repo, worktree, [this.options.worktreeRoot]).main, ".git") : null;
+        // Neither system nests a second sandbox in the guard. When Codex asks stays the person's own setting.
+        const args = program === "codex" && process.platform !== "win32" && databaseFile
+          ? ["-c", 'sandbox_mode="danger-full-access"', ...command.args]
+          : command.args;
+        const launch = databaseFile ? guardCommand(command.file, args, {
+          databaseFile, agent: program, personal: true, keychain: true, terminal: true, primary: repo, checkout: worktree, git: gitData, inputs: skillsDir === null ? [] : [skillsDir],
+        }) : command;
+        pty = this.options.spawn(launch.file, launch.args, { cwd: worktree, env: launchEnv, cols, rows });
       } catch (error) {
         if (skillsDir !== null) rmSync(skillsDir, { recursive: true, force: true });
         // Nothing ran in it: take the worktree and branch back (a take-over's copy is Toolroll's own folder).
@@ -1404,8 +1428,9 @@ export class TerminalHost {
    * terminal as its controlling terminal while the program runs, and every one noted while it ran, by pid and start
    * time (membersOf). Each signal goes only to a process still that pid and start time; a process on the terminal after
    * the program ended that was never noted, or a pid now someone else's, is never signalled and leaves the close
-   * uncertain. A process that detached itself from the terminal AND its parents before it was noted is not seen — the
-   * same as any terminal. Resolves when the sweep is done; never waits without bound.
+   * uncertain, unless the first is proven to be another terminal's (fromElsewhere). A process that detached itself from
+   * the terminal AND its parents before it was noted is not seen — the same as any terminal. Resolves when the sweep is
+   * done; never waits without bound.
    */
   close(id: string, by: "owner" | "console" = "owner"): Promise<void> {
     const session = this.sessions.get(id);
@@ -1422,38 +1447,56 @@ export class TerminalHost {
     const pause = sleep;
     const leaderGone = () => session.pty === null;
     noteLeader(session);
-    let readable = true;
-    // Processes on its terminal after it ended that were never noted: maybe someone else's, never signalled.
+    // The process list as last read. One that fails now and then is read again (a busy computer can take longer than its
+    // limit), and always before a signal that ends a process: its children are only known while it is there. A close that
+    // had to end one without that is uncertain, whatever is read later (`unseen`).
+    let readable = true, misses = 0, unseen = false;
+    // Processes on its terminal after it ended that were never noted: never signalled, and kept here unless they are
+    // proven someone else's (its device is given to the next terminal opened anywhere).
     const ambiguous = new Set<number>();
     const members = (): Map<number, string> => {
       const table = this.processes();
-      if (table === null) { readable = false; return new Map(); }
-      const found = membersOf(table, session, ambiguous);
+      readable = table !== null;
+      if (table === null) { misses += 1; return new Map(); }
+      const onDevice = new Set<number>();
+      const found = membersOf(table, session, onDevice);
+      const others = new Set([...this.sessions.values()].filter(one => one !== session && one.pty !== null).map(one => one.leader));
+      for (const pid of onDevice) if (!fromElsewhere(pid, table, session, others) && !hasEnded(pid)) ambiguous.add(pid);
       for (const [pid, started] of found) session.known.set(pid, started);
+      return found;
+    };
+    const listed = async () => {
+      let found = members();
+      while (!readable && misses < UNREADABLE_LIMIT) { await pause(100); found = members(); }
       return found;
     };
     // Each signal goes only to the process it was meant for: the table is read again right before, and a pid whose
     // start time is no longer the one recorded (gone, or a pid used again) is skipped, and the close is uncertain. The
     // leader's group only while it runs: its pid is our unreaped child until the pty reports its exit, and, where the
-    // table reads, still the leader that started. A table that can't be read signals the leader alone (the close is
-    // uncertain then anyway).
-    const signal = (found: ReadonlyMap<number, string>, name: "SIGHUP" | "SIGSTOP" | "SIGKILL") => {
+    // table reads, still the leader that started. A table that can't be read signals nothing and says so (false), or the
+    // leader alone when it must end `anyway` (the close is uncertain then).
+    const signal = (found: ReadonlyMap<number, string>, name: "SIGHUP" | "SIGSTOP" | "SIGKILL", anyway = false): boolean => {
       // It is being closed: typed bytes it never read are let go first, so none is written after its terminal closes.
       try { session.pty?.dropInput?.(); } catch { /* nothing queued */ }
       const table = this.processes();
-      if (table === null) readable = false;
+      if (table === null) {
+        readable = false;
+        misses += 1;
+        if (!anyway) return false;
+      }
       const leaderStarted = session.known.get(session.leader);
       if (!leaderGone() && (table === null || (leaderStarted !== undefined && table.get(session.leader)?.started === leaderStarted))) {
         try { process.kill(-session.leader, name); } catch { /* gone */ }
         try { session.pty?.kill(name); } catch { /* gone */ }
       }
-      if (table === null) return;
+      if (table === null) return true;
       for (const [pid, started] of found) {
         const now = table.get(pid);
         if (now === undefined) continue;
         if (now.started !== started) { ambiguous.add(pid); continue; }
         try { process.kill(pid, name); } catch { /* gone */ }
       }
+      return true;
     };
     let cleanup: "clean" | "uncertain" = "uncertain";
     try {
@@ -1464,23 +1507,33 @@ export class TerminalHost {
         cleanup = leaderGone() ? "clean" : "uncertain";
         return;
       }
-      signal(members(), "SIGHUP");
+      // The first try is made at once, before anything else runs.
+      let own = members();
+      while (!(readable && signal(own, "SIGHUP"))) {
+        if (misses >= UNREADABLE_LIMIT) { unseen = true; signal(own, "SIGHUP", true); break; }
+        await pause(100);
+        own = members();
+      }
       for (const deadline = Date.now() + grace; Date.now() < deadline;) {
         await pause(100);
-        if (leaderGone() && members().size === 0 && readable) { cleanup = "clean"; return; }
+        if (leaderGone() && members().size === 0 && readable && !unseen) { cleanup = "clean"; return; }
       }
       for (let round = 0; round < 20; round += 1) {
-        let found = members();
-        if (!readable) return;
+        let found = await listed();
+        if (!readable || unseen) return;
         if (found.size === 0 && leaderGone()) { cleanup = "clean"; return; }
         // Stopped first, then read again until nothing new appears: a stopped process can't fork, so a child one started
         // just before it stopped is still its descendant here and is killed with it. Killed while running, a parent can
         // fork between the read and the kill, and its child goes to launchd unnoted.
         for (let settle = 0; settle < 5; settle += 1) {
-          signal(found, "SIGSTOP");
-          const again = members();
-          if (!readable) return;
-          const grew = [...again.keys()].some(pid => !found.has(pid));
+          const stopped = signal(found, "SIGSTOP");
+          // They stay stopped until the list is read again. When it can't be, they go on: a stopped one would never end.
+          const again = await listed();
+          if (!readable) {
+            for (const pid of found.keys()) if (pid !== session.leader) { try { process.kill(pid, "SIGCONT"); } catch { /* gone */ } }
+            return;
+          }
+          const grew = !stopped || [...again.keys()].some(pid => !found.has(pid));
           found = again;
           if (!grew) break;
         }
@@ -1488,12 +1541,14 @@ export class TerminalHost {
         await pause(100);
       }
     } finally {
+      // However the sweep ended, the terminal's own program ends: it is this process's child, whatever the table says.
+      if (process.platform !== "win32" && !leaderGone()) signal(new Map(), "SIGKILL", true);
       // The leader's exit is waited for, but never without bound.
       await Promise.race([session.exited, pause(1_000)]);
       // Proven members gone is not enough to free the worktree: nothing of this user may still be working in it.
       if (cleanup === "clean") {
-        const table = this.processes();
-        const residents = table === null ? null : (this.options.residents ?? worktreeResidents)(table, session.worktreeReal, session.startedMs, session.startedTicks);
+        const { table, residents } = await this.residentsOf(session);
+        if (residents === null) readable = false;
         if (residents === null || residents.size > 0) {
           cleanup = "uncertain";
           session.residentsOnly = residents !== null;
@@ -1501,7 +1556,8 @@ export class TerminalHost {
           for (const pid of residents ?? []) { const row = table!.get(pid); if (row !== undefined) session.residentsSeen.set(pid, row.started); }
         }
       }
-      session.cleanup = readable && leaderGone() && ambiguous.size === 0 ? cleanup : "uncertain";
+      session.cleanup = readable && !unseen && leaderGone() && ambiguous.size === 0 ? cleanup : "uncertain";
+      session.unsure = ambiguous.size > 0 ? [...ambiguous] : !leaderGone() ? "its program hasn't ended" : !readable || unseen ? "the list of running programs couldn't be read" : [];
       if (session.endedAt === null) session.endedAt = this.clock().toISOString();
       if (session.cleanupExtra !== undefined) {
         const extra = session.cleanupExtra;
@@ -1513,19 +1569,29 @@ export class TerminalHost {
     }
   }
 
+  /** Who works in its worktree, and the table that was read from; looked up once more when it can't be told. */
+  private async residentsOf(session: Session): Promise<{ table: ProcessTable | null; residents: Set<number> | null }> {
+    for (let last = false; ; last = true) {
+      const table = this.processes();
+      const residents = table === null ? null : (this.options.residents ?? worktreeResidents)(table, session.worktreeReal, session.startedMs, session.startedTicks);
+      if (residents !== null || last) return { table, residents };
+      await sleep(100);
+    }
+  }
+
   /** Drop an ended session and its worktree (the branch stays: the work is there). Only after a clean sweep. */
   async remove(id: string): Promise<void> {
     const session = this.sessions.get(id);
     if (session === undefined) return;
     if (session.pty !== null) throw new TerminalError("Close the terminal before removing it.");
     if (session.closing !== null) await session.closing;
-    const busyWith = (pids: readonly number[] = []) => new TerminalError(`Something may still be running in this terminal's worktree${pids.length === 0 ? "" : ` (process ${pids.slice(0, 5).join(", ")})`}, so the worktree stays. Stop it (or leave the folder), then remove the worktree with \`git worktree remove\`.`);
+    const busyWith = (why: Session["unsure"] = []) => new TerminalError(`Something may still be running in this terminal's worktree${why.length === 0 ? "" : ` (${typeof why === "string" ? why : `process ${why.slice(0, 5).join(", ")}`})`}, so the worktree stays. Stop it (or leave the folder), then remove the worktree with \`git worktree remove\`.`);
     // Uncertain only because someone else was working in the worktree: it may go once they have left (checked below).
-    if (session.cleanup !== "clean" && !session.residentsOnly) throw busyWith();
+    if (session.cleanup !== "clean" && !session.residentsOnly) throw busyWith(session.unsure);
     // Checked again now: a shell or server may have moved into the worktree since the sweep.
-    const table = this.processes();
-    const residents = table === null ? null : (this.options.residents ?? worktreeResidents)(table, session.worktreeReal, session.startedMs, session.startedTicks);
-    if (residents === null || residents.size > 0) throw busyWith([...residents ?? []]);
+    const { table, residents } = await this.residentsOf(session);
+    if (residents === null) throw busyWith("the list of running programs couldn't be read");
+    if (residents.size > 0) throw busyWith([...residents]);
     // Each process seen working in it when the sweep ended must have exited (the same pid with the same start time is
     // the same process, wherever it now works).
     const remaining = [...session.residentsSeen].filter(([pid, started]) => table!.get(pid)?.started === started && !hasEnded(pid)).map(([pid]) => pid);
@@ -1639,7 +1705,7 @@ export function readProcessTable(): ProcessTable | null {
  * the leader while it runs, everything whose controlling terminal is its terminal while it runs, and every descendant
  * of those. Never this console itself. Once the program has ended its terminal's name is no one's proof: the device
  * may already be someone else's, so a process on it that wasn't noted is not a member; it goes in `ambiguous` (when
- * given), and the close that meets one says it is uncertain rather than signal it.
+ * given), and the close that meets one never signals it, and says it is uncertain unless it is proven someone else's.
  */
 export function membersOf(table: ProcessTable, session: { leader: number; tty: string | null; known: ReadonlyMap<number, string>; exitedAt: number | null }, ambiguous?: Set<number>): Map<number, string> {
   const found = new Map<number, string>();
@@ -1765,6 +1831,32 @@ function provenElsewhere(pid: number, table: ProcessTable, terminal: number | un
     if (parent === null || parent === "gone" || !(parent.started <= one.started)) return false;
     one = parent;
   }
+}
+
+/**
+ * Whether a process on an ended terminal's device is proven to come from elsewhere: another terminal's, given the device
+ * after it. When it started proves nothing: `ps` tells whole seconds, and a server left by the ended terminal can open a
+ * new one later. Its parents do. `others` are the programs of this console's other running terminals, its own children.
+ * macOS gives an orphan to launchd alone, so a parent that is there is the one that started it: a line of them up to this
+ * console, or to a process clearly from before the terminal, holds nothing of the terminal's. A line that ends at launchd
+ * first, at a parent that isn't listed or at one younger than its child (a pid used again) proves nothing. Linux gives
+ * orphans to others too, and has provenElsewhere.
+ */
+function fromElsewhere(pid: number, table: ProcessTable, session: Session, others: ReadonlySet<number>): boolean {
+  const started = (row: { started: string }) => Date.parse(row.started);
+  for (let at = pid, row = table.get(at); row !== undefined;) {
+    if (others.has(at) && row.ppid === process.pid) return true;
+    // As in worktreeResidents: only a start clearly before the terminal's counts.
+    if (process.platform === "darwin" && (at === process.pid || started(row) < session.startedMs - 5_000)) return true;
+    const parent = row.ppid > 1 ? table.get(row.ppid) : undefined;
+    if (parent === undefined || !(started(parent) <= started(row))) break;
+    at = row.ppid;
+    row = parent;
+  }
+  if (process.platform !== "linux") return false;
+  // The kernel and the list must agree on its parent: it may have been orphaned in between.
+  const kin = kinOf(pid);
+  return kin !== null && kin !== "gone" && kin.parent === table.get(pid)?.ppid && provenElsewhere(pid, table, session.startedTicks);
 }
 
 /**

@@ -201,9 +201,11 @@ describe("a chain, against real git", () => {
     const codexRan: string[] = [];
     const either: Runner = async (file, args, options) => { if (/codex/.test(file)) { codexRan.push(file); return { ...OK, code: 1 }; } return exhausted(false)(file, args, options); };
     await tick(either, T0);
+    expect(runs.map(one => one.model)).toEqual(["sonnet"]);
     const proxiesBefore = login.proxies;
-    // The base's own run started one, so a refusal that leaked would show.
-    expect(proxiesBefore).toBeGreaterThan(0);
+    // Only a Windows allowlist needs a proxy for the base run.
+    if (process.platform === "win32") expect(proxiesBefore).toBeGreaterThan(0);
+    else expect(proxiesBefore).toBe(0);
     await tick(either, later(1));
     expect(codexRan).toEqual([]);
     // Refused before anything was started for it: no egress proxy, no spend stamp.

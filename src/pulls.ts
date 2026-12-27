@@ -24,6 +24,7 @@
  */
 
 import { run, type ExecResult, type RunOptions } from "./exec.js";
+import { whyNotRun } from "./program-folders.js";
 
 /** Whose move it is. `none` means nobody is blocked — the author is still writing. */
 export type Attention = "human" | "agent" | "machine" | "none";
@@ -131,7 +132,7 @@ export async function readPulls(path: string, options: ReadPullsOptions = {}): P
   );
 
   if (result.notFound) {
-    return { pulls: [], problems: ["gh is not installed — pull requests were not read"] };
+    return { pulls: [], problems: [whyNotRun("gh") ?? "gh is not installed — pull requests were not read"] };
   }
   if (result.timedOut) {
     return { pulls: [], problems: ["could not read pull requests: timed out"] };

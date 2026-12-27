@@ -10,6 +10,7 @@ import { readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { ACP_AGENTS, isKeyedProvider, type AcpProviderId, type KeyedProviderId } from "./acp-agents.js";
+import { personPath } from "./program-folders.js";
 import { AGENT_SETUP, type AgentDetection, type AgentUseFacts, type DetectedAgent } from "./agent-detect.js";
 import { runnerPathOf } from "./acp-inspect.js";
 import { binaryOf, locateBinary, readinessOf, type PathFacts } from "./preflight.js";
@@ -207,7 +208,7 @@ export function enrichFirstRunPath(
     ordered.push(dir);
   };
 
-  for (const part of (env["PATH"] ?? "").split(delimiter)) add(part);
+  for (const part of personPath(env).split(delimiter)) add(part);
   // A throwaway test world (scripts/isolated-env.mjs) keeps exactly its own PATH, so the agents installed on the
   // computer underneath never show through (#654).
   if (env["TOOLROLL_PATH_AS_GIVEN"] === "1") return ordered.join(delimiter);
@@ -262,6 +263,7 @@ const defaultProbe: FirstRunProbe = (file, args, options) =>
     timeoutMs: options.timeoutMs,
     maxBuffer: 32 * 1024,
     env: options.env,
+    own: {},
   });
 
 function hasApiKey(spec: Tier1Spec, home: string, env: Env): boolean {

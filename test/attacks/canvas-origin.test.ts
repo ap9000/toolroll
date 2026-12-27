@@ -1,5 +1,3 @@
-import { srtTermsOf } from "../../src/agent-fence.js";
-import { seatbeltRulesFor } from "../../src/sandbox-runtime.js";
 import { expect, test, vi } from "vitest";
 import { servePausedRequest } from "../../src/canvas-browser.js";
 import { ownsConnection } from "../../src/canvas-server.js";
@@ -41,19 +39,6 @@ test("an existing or replacement service on the approved port cannot receive the
   expect(ownsConnection(socket, 124, 5173, 52888)).toBe(false);
   expect(ownsConnection(socket, 123, 5173, 52889)).toBe(false);
   expect(ownsConnection(socket.replace("g123", "g999"), 123, 5173, 52888)).toBe(false);
-});
-
-test("the server gets a single loopback listener and no outgoing sockets", () => {
-  const terms = srtTermsOf([], {
-    readOnly: [], readable: [], lookup: [],
-    network: { mode: "allowlist", loopback: "proxy-only", proxyPort: 0, brokerPorts: [], socketRoots: [], listenPort: 5173 },
-  });
-  expect(terms.network).toMatchObject({ kind: "proxy", localServices: false, httpPort: 0 });
-  const rules = seatbeltRulesFor(terms);
-  expect(rules).toContain('(allow network-bind (local ip "localhost:5173"))');
-  expect(rules).toContain('(allow network-inbound (local ip "localhost:5173"))');
-  expect(rules).not.toMatch(/allow network-outbound/);
-  expect(() => seatbeltRulesFor({ ...terms, network: { ...terms.network, kind: "proxy", httpPort: 0, localServices: false, unixSockets: [], listenPort: -1 } })).toThrow();
 });
 
 test("a hostname with changing DNS answers is rejected before either lookup", async () => {

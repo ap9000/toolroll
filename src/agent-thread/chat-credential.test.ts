@@ -276,7 +276,7 @@ describe("an API-key mode chat runs on exactly the managed key, priced on its id
       expect(store.handle.prepare("SELECT source, ledger_provider FROM direct_chat_spend WHERE turn_id = ?").get(made.turn.id)).toEqual({ source: "api-key", ledger_provider: "claude" });
       // Handed its own command (this spawnTurn seam), Codex would run without Toolroll's fence: no key (chat-turn.test.ts
       // has its fenced turn, which gets one).
-      expect(await start(host, repo, "codex", "c")).toMatchObject({ ok: false, error: expect.stringMatching(/Codex would run outside Toolroll's sandbox here, where its API key isn't handed to it/) });
+      expect(await start(host, repo, "codex", "c")).toMatchObject({ ok: false, error: expect.stringMatching(/didn’t share the API key or start Codex/) });
       expect(spawned).toHaveLength(1);
     } finally { host.close(); store.close(); }
   });

@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { fenceGrants, srtTermsOf } from "./agent-fence.js";
+import { fenceGrants } from "./agent-fence.js";
 import {
   cloneInto,
   linkInto,
@@ -68,9 +68,6 @@ describe("shared-deps copy-on-write, integrity manifest and CoW caches", () => {
     const grants = () => fenceGrants({ databaseFile: join(root, "orders.db"), worktree, linked });
     const granted = grants();
     expect(granted.readable).toEqual([modules]);
-    const terms = srtTermsOf([deps], granted);
-    expect(terms.readConfig.allowWithinDeny).toEqual([dir, modules]);
-    expect(terms.writeConfig.denyWithinAllow).toContain(deps);
 
     // The same link and setup stamp cannot authorize a pre-manifest copy, even with tree: null.
     const note = join(dir, "ready.json");

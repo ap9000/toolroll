@@ -11,9 +11,9 @@ import { openStore, type Store } from "./store.js";
 import { addApprover, profileFromJson, propose } from "./scope.js";
 import { approvalSummaryOf } from "./approval-summary.js";
 import { describeScope } from "./approval-summary.js";
-import { sandboxTermsWords } from "./project-sandbox.js";
+import { sandboxTermsWords } from "./legacy-access.js";
 import { runOperate, EXIT } from "./operate.js";
-import { parseReadDeny, readDenyPath, sandboxOf, validMachLookup, validReadDeny } from "./project-sandbox.js";
+import { parseReadDeny, readDenyPath, sandboxOf, validMachLookup, validReadDeny } from "./legacy-access.js";
 import { launchSandboxOf } from "./agent-fence.js";
 
 const REPO = "/repo/main";
@@ -51,6 +51,12 @@ test("entries are refused unless exact: no patterns, no `..`, no bare home or ro
 
 describe("the setting", () => {
   test("shown to anyone, changed by an approver with a password", async () => {
+    if (process.platform !== "win32") {
+      expect(await run(["--repo", REPO, "--read-deny", "~/.ssh", ...as("alex")])).toBe(EXIT.refused);
+      expect(lines).toEqual(["Toolroll no longer uses this setting."]);
+      expect(store.projectSandbox(REPO)).toEqual({ readDeny: [], machLookup: [] });
+      return;
+    }
     expect(await run(["--repo", REPO])).toBe(EXIT.ok);
     expect(lines.join("\n")).toMatch(/can read your home folder, as in Anthropic's sandbox runtime/);
     expect(await run(["--repo", REPO, "--read-deny", "~/.ssh,~/.aws"])).toBe(EXIT.refused);
@@ -60,12 +66,21 @@ describe("the setting", () => {
     expect(await run(["--repo", REPO, "--read-deny", "~/../x", ...as("alex")])).toBe(EXIT.usage);
   });
 
-  test("new scopes seal policy v2 and the lists, each changing the digest; services seal only on a person's password", () => {
+  test("new scopes disclose the access in force and ignore retired settings", () => {
     store.createTask({ id: "t-1", title: "t-1" }, new Date());
     store.placeTask(store.lookupRef("t-1")!.id, REPO);
     for (const phase of ["plan", "build", "review"] as const) store.setPhaseConfig("installation", phase, "claude", "sonnet", "alex", new Date());
     const file = () => propose(store, { taskId: "t-1", goal: "Do the thing", touches: ["a.ts"], acceptance: [{ id: "c1", statement: "It works", how: null, evidence: ["manual-review"] }], now: new Date() });
     const plain = file();
+    if (process.platform !== "win32") {
+      expect(plain.profile).toMatchObject({ fencePolicy: 3, writes: "anywhere", network: { mode: "open", hosts: [], loopback: "any" } });
+      store.setProjectSandbox(REPO, { readDeny: ["~/.ssh"], machLookup: ["com.apple.trustd.agent"] }, "alex", new Date());
+      expect(file().digest).toBe(plain.digest);
+      const summary = approvalSummaryOf(plain);
+      expect(summary.decisions.find(row => row.label === "Access")).toMatchObject({ risky: true, words: "The agent can use this computer and the network. It can’t access Toolroll’s own data." });
+      expect(describeScope(plain).join("\n")).not.toMatch(/home folder|sandboxed|allowlist/);
+      return;
+    }
     expect(plain.profile).toMatchObject({ fencePolicy: 2 });
     expect(plain.profile?.readDeny).toBeUndefined();
     store.setProjectSandbox(REPO, { readDeny: ["~/.ssh"], machLookup: [] }, "alex", new Date());
@@ -107,15 +122,4 @@ describe("the setting", () => {
     expect(profileFromJson(wrap({ ...legacy, readDeny: ["~/.ssh", "~/.aws"] }))).toBeNull();
     expect(profileFromJson(wrap({ ...legacy, machLookup: ["*"] }))).toBeNull();
   });
-});
-
-test("the settings page and the doctor name the sandbox engine and its exact version", async () => {
-  const { doctorLines } = await import("./doctor.js");
-  const { SANDBOX_RUNTIME, sandboxRuntimeWords } = await import("./sandbox-runtime.js");
-  const { readFileSync } = await import("node:fs");
-  const pinned = (JSON.parse(readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8")) as { dependencies: Record<string, string> }).dependencies["@anthropic-ai/sandbox-runtime"];
-  expect(SANDBOX_RUNTIME).toEqual({ name: "@anthropic-ai/sandbox-runtime", version: pinned });
-  expect(sandboxRuntimeWords()).toBe(`Anthropic's sandbox-runtime ${pinned}`);
-  const lines = doctorLines({ ok: true, checked: [], findings: [], unreadable: [], notes: [], sandbox: { engine: SANDBOX_RUNTIME.name, version: SANDBOX_RUNTIME.version, problem: null } });
-  expect(lines).toContain(`Sandbox: Anthropic's sandbox-runtime ${pinned}, working here.`);
 });

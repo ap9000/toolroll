@@ -11,6 +11,7 @@
  *   evidence with `400`; `POST /v1/liveness/prove-holder-gone` proves live vs dead holders against SQLite.
  * - `bridgeEngineToPort` + `PortEngineChannel` bridges requests and pushed events across a `MessageChannel`.
  */
+import { tgit } from "../test/flexible-thread-world.js";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -82,7 +83,7 @@ import { requestTaskStop } from "./task-control.js";
 import { pruneRuntimes, resumeRuntimeUpdate, startRuntimeUpdate, workerAdoptedIfApplicable, type RuntimeUpdateJournal } from "./toolroll-update.js";
 import { durableJson, readWorkerAdoptionMarker, recordWorkerAdoptionDone } from "./update-primitives.js";
 import { PACKAGE_VERSION } from "./version.js";
-import { createRunHostTracker, fixture as updateFixture, sandboxAwareProbe, waitForHostExit } from "../test/toolroll-update-kit.js";
+import { createRunHostTracker, hostGuard, outlivingHost, fixture as updateFixture, sandboxAwareProbe, waitForHostExit } from "../test/toolroll-update-kit.js";
 import { fakePid } from "../test/fake-pid.js";
 import { bareLegacy } from "../test/route-fixture.js";
 import { allowWhereUnfenced } from "../test/unfenced-test-support.js";
@@ -90,6 +91,17 @@ import { allowWhereUnfenced } from "../test/unfenced-test-support.js";
 const dirs: string[] = [];
 const engines: { engine: SpawnedEngine; clients: EngineRoleClient[] }[] = [];
 const hosts = createRunHostTracker();
+
+function reviewLaunch(repo: string, poolRoot: string) {
+  if (!existsSync(join(repo, ".git"))) {
+    tgit(repo, "init", "-q");
+    tgit(repo, "commit", "--allow-empty", "-qm", "review source");
+  }
+  mkdirSync(poolRoot, { recursive: true });
+  const checkout = join(poolRoot, "review");
+  tgit(repo, "worktree", "add", "-q", "--detach", checkout, "HEAD");
+  return { repo, poolRoot, checkout };
+}
 
 function scratch(): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "tr-s2-sup-")));
@@ -265,6 +277,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       const hostDir = createRunHostDir(stateDir, runId);
       const probe = sandboxAwareProbe();
       const spawned = spawnRunHost({
+        ...hostGuard(stateDir),
         v: RUN_HOST_PROTOCOL_VERSION,
         runId,
         runtimeDist: join(stateDir, "dist"),
@@ -272,7 +285,6 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         transport: "plain",
         file: process.execPath,
         args: ["-e", "process.stdout.write('SECRET_AGENT_STDOUT_LINE\\n'); process.stderr.write('SECRET_AGENT_STDERR_LINE\\n'); process.exit(0);"],
-        cwd: stateDir,
         env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
         secretEnv: [],
         owner: "s2-test-501",
@@ -359,6 +371,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
     const hostDir = createRunHostDir(stateDir, runId);
     const probe = sandboxAwareProbe();
     const spawned = spawnRunHost({
+      ...hostGuard(stateDir),
       v: RUN_HOST_PROTOCOL_VERSION,
       runId,
       runtimeDist: join(stateDir, "dist"),
@@ -366,7 +379,6 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       transport: "plain",
       file: process.execPath,
       args: ["-e", "setInterval(() => {}, 1000)"],
-      cwd: stateDir,
       env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
       secretEnv: [],
       owner: "s2-test-502",
@@ -401,6 +413,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
     const hostDir = createRunHostDir(stateDir, runId);
     const probe = sandboxAwareProbe();
     const spawned = spawnRunHost({
+      ...hostGuard(stateDir),
       v: RUN_HOST_PROTOCOL_VERSION,
       runId,
       runtimeDist: join(stateDir, "dist"),
@@ -408,7 +421,6 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       transport: "plain",
       file: process.execPath,
       args: ["-e", "setInterval(() => {}, 1000)"],
-      cwd: stateDir,
       env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
       secretEnv: [],
       owner: "s2-test-503",
@@ -518,10 +530,12 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
 
   test("Finding 1: live run host with malformed/missing spec.json, DB lookup errors, and no orders.db guessing fail closed", () => {
     const stateDir = scratch();
+    openStore(join(stateDir, "orders.db")).close();
     const runId = 601;
     const hostDir = createRunHostDir(stateDir, runId);
     const probe = sandboxAwareProbe();
     const spawned = spawnRunHost({
+      ...hostGuard(stateDir),
       v: RUN_HOST_PROTOCOL_VERSION,
       runId,
       runtimeDist: join(stateDir, "dist"),
@@ -529,7 +543,6 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       transport: "plain",
       file: process.execPath,
       args: ["-e", "setInterval(() => {}, 1000)"],
-      cwd: stateDir,
       env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
       secretEnv: [],
       owner: "s2-f1-601",
@@ -787,6 +800,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       const hostDir = createRunHostDir(stateDir, runId);
       const probe = sandboxAwareProbe();
       const spawned = spawnRunHost({
+        ...hostGuard(stateDir),
         v: RUN_HOST_PROTOCOL_VERSION,
         runId,
         runtimeDist: join(stateDir, "dist"),
@@ -794,7 +808,6 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         transport: "plain",
         file: process.execPath,
         args: ["-e", "setTimeout(() => { process.stdout.write('SURVIVED_ENGINE_KILL\\n'); process.exit(0); }, 450);"],
-        cwd: stateDir,
         env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
         secretEnv: [],
         owner: "s2-f3-609",
@@ -846,14 +859,14 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
     const dbPath = join(stateDir, "orders.db");
     const repoDir = join(stateDir, "repo");
     const home = join(stateDir, "home");
-    const binDir = join(stateDir, "bin");
+    const binDir = join(scratch(), "bin");
     mkdirSync(repoDir, { recursive: true, mode: 0o700 });
     mkdirSync(home, { recursive: true, mode: 0o700 });
     mkdirSync(binDir, { recursive: true, mode: 0o700 });
     saveProviderKey("gemini", "AIzaFakeKeyForTesting123", home);
     // A dedicated reviewer runs Claude or Codex (Gemini reviewers are refused before anything starts, invoke.ts).
     saveProviderKey("claude", "sk-ant-FakeClaudeKeyForTesting1", home);
-    const ranMarker = join(stateDir, "agent-ran.txt");
+    const ranMarker = join(binDir, "agent-ran.txt");
     const fakeGemini = join(binDir, "gemini");
     writeFileSync(
       fakeGemini,
@@ -919,6 +932,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         { provider: "claude", model: "claude-sonnet-4-6" },
         { phase: "review", brief: "do it", maxTurns: 2, permissionMode: "auto", skipPermissions: false, resumeSession: null },
         {
+          reviewLaunch: reviewLaunch(repoDir, join(stateDir, "review-worktrees", String(runA))),
           keyHome: home,
           clock: () => new Date(now.getTime() + waited),
           hostProbe: probe,
@@ -986,6 +1000,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         { provider: "claude", model: "claude-sonnet-4-6" },
         { phase: "review", brief: "do it", maxTurns: 2, permissionMode: "auto", skipPermissions: false, resumeSession: null },
         {
+          reviewLaunch: reviewLaunch(repoDir, join(stateDir, "review-worktrees", String(runB))),
           keyHome: home,
           clock: () => now,
           hostProbe: probe,
@@ -1170,6 +1185,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
     const hostDir = createRunHostDir(stateDir, runId);
     const probe = sandboxAwareProbe();
     const spawned = spawnRunHost({
+      ...hostGuard(stateDir),
       v: RUN_HOST_PROTOCOL_VERSION,
       runId,
       runtimeDist: join(stateDir, "dist"),
@@ -1177,7 +1193,6 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       transport: "plain",
       file: process.execPath,
       args: ["-e", "process.stdout.write('ABRUPT_CURSOR_OK\\n'); process.exit(0);"],
-      cwd: stateDir,
       env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
       secretEnv: [],
       owner: "s2-f4d-608",
@@ -1558,14 +1573,14 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
     const dbPath = join(stateDir, "orders.db");
     const repoDir = join(stateDir, "repo");
     const home = join(stateDir, "home");
-    const binDir = join(stateDir, "bin");
+    const binDir = join(scratch(), "bin");
     mkdirSync(repoDir, { recursive: true, mode: 0o700 });
     mkdirSync(home, { recursive: true, mode: 0o700 });
     mkdirSync(binDir, { recursive: true, mode: 0o700 });
     saveProviderKey("gemini", "AIzaFakeKeyForTesting123", home);
     // A dedicated reviewer runs Claude or Codex (Gemini reviewers are refused before anything starts, invoke.ts).
     saveProviderKey("claude", "sk-ant-FakeClaudeKeyForTesting1", home);
-    const ranMarker = join(stateDir, "agent-ran-r1-5.txt");
+    const ranMarker = join(binDir, "agent-ran-r1-5.txt");
     writeFileSync(
       join(binDir, "gemini"),
       `#!/bin/sh\necho ran >> ${JSON.stringify(ranMarker)}\nsleep 10\n`,
@@ -1629,6 +1644,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
           { provider: "claude", model: "claude-sonnet-4-6" },
           { phase: "review", brief: "do it", maxTurns: 2, permissionMode: "auto", skipPermissions: false, resumeSession: null },
           {
+            reviewLaunch: reviewLaunch(repoDir, join(stateDir, "review-worktrees", String(runId))),
             keyHome: home,
             clock: () => new Date(now.getTime() + waited),
             hostProbe: probe,
@@ -1959,8 +1975,9 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
     const probe = sandboxAwareProbe();
     const runId = 708;
     const hostDir = createRunHostDir(stateDir, runId);
-    const markerFile = join(stateDir, "release-r2-new1.txt");
+    const markerFile = join(stateDir, "checkout", "release-r2-new1.txt");
     const spawned = spawnRunHost({
+      ...hostGuard(stateDir),
       v: RUN_HOST_PROTOCOL_VERSION,
       runId,
       runtimeDist: join(stateDir, "dist"),
@@ -1971,7 +1988,6 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         "-e",
         `const fs = require('node:fs'); const t = setInterval(() => { if (fs.existsSync(${JSON.stringify(markerFile)})) { clearInterval(t); process.stdout.write('ADOPTED_AFTER_HANDOFF\\n'); process.exit(0); } }, 30);`,
       ],
-      cwd: stateDir,
       env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
       secretEnv: [],
       owner: "s2-r2-new1-708",
@@ -2158,7 +2174,9 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         now,
       });
       const hostDir = createRunHostDir(stateDir, runId);
+      const older = outlivingHost(stateDir, wtDir);
       const launched = spawnRunHost({
+        ...older.spec,
         v: RUN_HOST_PROTOCOL_VERSION,
         runId,
         runtimeDist: join(stateDir, "dist"),
@@ -2166,13 +2184,12 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         transport: "plain",
         file: process.execPath,
         args: ["-e", "setTimeout(() => process.exit(0), 25_000);"],
-        cwd: wtDir,
         env: { PATH: process.env["PATH"] ?? "" },
         secretEnv: [],
         owner: `r3-b1a-${runId}`,
         processGroup: true,
         timeoutMs: 30_000,
-      }, { probe });
+      }, { probe, ...(older.command ? { command: older.command } : {}) });
       hosts.track({ pid: launched.pid, started: launched.started, hostDir }, probe);
       store.recordRunProcess(runId, launched.pid, now, true);
       const record: RunHostRecord = {
@@ -2603,7 +2620,9 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         now: t0,
       });
       const hostDir = createRunHostDir(stateDir, runId);
+      const older = outlivingHost(stateDir, wtDir);
       const launched = spawnRunHost({
+        ...older.spec,
         v: RUN_HOST_PROTOCOL_VERSION,
         runId,
         runtimeDist: join(stateDir, "dist"),
@@ -2611,13 +2630,12 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         transport: "plain",
         file: process.execPath,
         args: ["-e", "setTimeout(() => process.exit(0), 30_000);"],
-        cwd: wtDir,
         env: { PATH: process.env["PATH"] ?? "" },
         secretEnv: [],
         owner: `r4-b1-${runId}`,
         processGroup: true,
         timeoutMs: 35_000,
-      }, { probe });
+      }, { probe, ...(older.command ? { command: older.command } : {}) });
       hosts.track({ pid: launched.pid, started: launched.started, hostDir }, probe);
       store.recordRunProcess(runId, launched.pid, t0, true);
       const record: RunHostRecord = {
@@ -2830,7 +2848,9 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       });
 
       const hostDir = createRunHostDir(stateDir, runId);
+      const older = outlivingHost(stateDir, wtDir);
       const launched = spawnRunHost({
+        ...older.spec,
         v: RUN_HOST_PROTOCOL_VERSION,
         runId,
         runtimeDist: join(stateDir, "dist"),
@@ -2838,13 +2858,12 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         transport: "plain",
         file: process.execPath,
         args: ["-e", "setTimeout(() => process.exit(0), 30_000);"],
-        cwd: wtDir,
         env: { PATH: process.env["PATH"] ?? "" },
         secretEnv: [],
         owner: `r4-new-${runId}`,
         processGroup: true,
         timeoutMs: 35_000,
-      }, { probe });
+      }, { probe, ...(older.command ? { command: older.command } : {}) });
       hosts.track({ pid: launched.pid, started: launched.started, hostDir }, probe);
       store.recordRunProcess(runId, launched.pid, now, true);
       const record: RunHostRecord = {
@@ -3050,7 +3069,9 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       });
 
       const hostDir = createRunHostDir(stateDir, runId);
+      const older = outlivingHost(stateDir, wtDir);
       const launched = spawnRunHost({
+        ...older.spec,
         v: RUN_HOST_PROTOCOL_VERSION,
         runId,
         runtimeDist: join(stateDir, "dist"),
@@ -3058,13 +3079,12 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         transport: "plain",
         file: process.execPath,
         args: ["-e", "setTimeout(() => process.exit(0), 30_000);"],
-        cwd: wtDir,
         env: { PATH: process.env["PATH"] ?? "" },
         secretEnv: [],
         owner: `r4-stop-${runId}`,
         processGroup: true,
         timeoutMs: 35_000,
-      }, { probe });
+      }, { probe, ...(older.command ? { command: older.command } : {}) });
       hosts.track({ pid: launched.pid, started: launched.started, hostDir }, probe);
       store.recordRunProcess(runId, launched.pid, now, true);
       writeRunHostRecord(stateDir, {
@@ -3208,7 +3228,9 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         now: t0,
       });
       const hostDir = createRunHostDir(stateDir, runId);
+      const older = outlivingHost(stateDir, wtDir);
       const launched = spawnRunHost({
+        ...older.spec,
         v: RUN_HOST_PROTOCOL_VERSION,
         runId,
         runtimeDist: join(stateDir, "dist"),
@@ -3216,13 +3238,12 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         transport: "plain",
         file: process.execPath,
         args: ["-e", "setTimeout(() => process.exit(0), 30_000);"],
-        cwd: wtDir,
         env: { PATH: process.env["PATH"] ?? "" },
         secretEnv: [],
         owner: `r5-b1-${runId}`,
         processGroup: true,
         timeoutMs: 35_000,
-      }, { probe });
+      }, { probe, ...(older.command ? { command: older.command } : {}) });
       hosts.track({ pid: launched.pid, started: launched.started, hostDir }, probe);
       store.recordRunProcess(runId, launched.pid, t0, true);
       writeRunHostRecord(stateDir, {

@@ -105,7 +105,7 @@ export function browserStanding(store: Store, flowId: number, zone: string, run?
 /** What approving means, in words the person reads before they give their password. */
 export function browserTerms(zones: readonly BrowserZone[]): string[] {
   return [
-    `Lets ${zones.map(one => `the ${one.script} script (zone ${one.zone})`).join(", ")} start Playwright's Chromium headless shell inside the flow's sandbox: the same one macOS service a project check gets for it, and nothing else.`,
+    `Lets ${zones.map(one => `the ${one.script} script (zone ${one.zone})`).join(", ")} start Chromium. The script can use this computer and the network.`,
     "Changing the flow or one of these scripts (even back to how it was) ends it; nothing else gets it.",
   ];
 }

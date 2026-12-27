@@ -1,3 +1,4 @@
+import { promisedLimit, APPROVE_AGAIN, USE_TOOLROLL_GUARD } from "./launch-access.js";
 /**
  * "Runs on its own": a per-flow, password-signed, expiring grant that lets the
  * cards a flow's OWN SCHEDULE adds file work that is approved without a person
@@ -173,6 +174,7 @@ export const grantStandsSql = (digest: string, now: string, repo: string) =>
             JOIN approver ug_signer ON ug_signer.name = ug.signed_by
             JOIN flow ug_flow ON ug_flow.id = ug.flow
            WHERE ug.digest = ${digest} AND ug.revoked_at IS NULL AND ug.absolute_expiry > ${now}
+             ${USE_TOOLROLL_GUARD ? "AND ug_flow.fence_policy = 3" : ""}
              AND ug_signer.revoked_at IS NULL AND ug_signer.role = 'approver'
              AND ${accountReachesSql("ug_signer", "ug.repo")} AND ${accountReachesSql("ug_signer", repo)}
              AND ug_flow.state = 'active' AND ug_flow.revision = ug.flow_revision AND COALESCE(ug_flow.owner, ug_flow.created_by) = ug.signed_by
@@ -224,6 +226,12 @@ export function endUnattendedGrants(store: Store, filter: { flow: number } | { r
 export function activeUnattendedGrant(store: Store, flowId: number, now: Date): UnattendedGrant | null {
   const row = store.handle.prepare("SELECT * FROM flow_unattended_grant WHERE flow = ? AND revoked_at IS NULL").get(flowId);
   if (row === undefined) return null;
+  if (promisedLimit({ flow: store.flowFencePolicy(flowId) })) {
+    if (!inReadOnlyRequest()) store.transact(() => {
+      if (promisedLimit({ flow: store.flowFencePolicy(flowId) })) endUnattendedGrants(store, { flow: flowId }, "Toolroll", "access changed", now);
+    });
+    return null;
+  }
   if (Date.parse(String(row["absolute_expiry"])) <= now.getTime()) {
     // A page visit only reads (docs/plans/get-side-effects.md): the background pass or the next path that acts closes it.
     if (!inReadOnlyRequest()) store.transact(() => closeGrant(store, row, "the-clock", "expired", now));
@@ -521,6 +529,7 @@ export const candidatesDigestOf = (candidates: readonly UnattendedCandidate[]) =
 
 /** Why `signer` can't let this flow run on its own, or null: what the flow page shows instead of the form. */
 export function unattendedSignProblem(store: Store, flow: FlowRow, signer: string): string | null {
+  if (promisedLimit({ flow: store.flowFencePolicy(flow.id) })) return APPROVE_AGAIN;
   if (unattendedCandidates(store, flow.id).length === 0) return unreadableScriptSchedules(store, flow.id).length > 0
     ? `This flow's script ${UNREADABLE_SCRIPT}, so nothing would run on its own.` : "This flow has no schedule, so nothing would run on its own.";
   return coverageProblem(store, flow, signer, workReposOf(flow));

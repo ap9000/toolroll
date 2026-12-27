@@ -10,6 +10,7 @@ import { accessSync, constants, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { recordActionWhole } from "./action-ledger.js";
+import { personPath } from "./program-folders.js";
 import { plainAgentEnv } from "./agent-fence.js";
 import type { ParsedDecision, ParseResult, Problem } from "./decision.js";
 import type { ExecResult, RunOptions } from "./exec.js";
@@ -82,7 +83,7 @@ export async function installChosenTools(store: Store, at: { runId: number; task
   for (const answer of answers) {
     const one = answer.choice === null ? null : toolOfOption(answer.choice);
     if (one === null) continue;
-    const here = () => programAt(one, env["PATH"] ?? "");
+    const here = () => programAt(one, personPath(env));
     const found = here();
     if (found !== null) { said.set(answer.id, `${one.name} is installed: ${found}`); continue; }
     const account = answer.answeredBy === null ? null : store.accountOf(answer.answeredBy);

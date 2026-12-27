@@ -20,8 +20,7 @@ export type FlexibleRelayRefusal = { ok: false; reason: "not-available" | "inval
 
 const START_WORDS = Object.freeze({ "not-available": FLEXIBLE_UNAVAILABLE, "invalid-request": "That isn't a thread Toolroll can start a sign-in relay for. Nothing was started.", "thread-unknown": "There's no such thread, or it isn't ready.", "no-state-folder": "Toolroll's state folder can't be found, so its sign-in relay can't start." } as const);
 const refuse = (reason: keyof typeof START_WORDS): FlexibleRelayRefusal => ({ ok: false, reason, message: START_WORDS[reason] });
-const LINUX_SECOND_RELAY_PORT = 1080;
-export const relayUrlInside = (port: number, platform: NodeJS.Platform = process.platform): string => platform === "linux" ? `http://127.0.0.1:${LINUX_SECOND_RELAY_PORT}` : `http://127.0.0.1:${port}`;
+export const relayUrlInside = (port: number): string => `http://127.0.0.1:${port}`;
 
 type CallReason = "threads-off" | "unsettled" | "check-failed" | "credential-header" | "header" | "beta" | "route" | "too-many" | "no-turn" | "billing-mismatch" | "no-sign-in" | "sign-in-refused" | "body-too-large" | "body" | "model" | "max-tokens" | "server-tool" | "server-fetch";
 export const RELAY_CALL_ANSWERS: Readonly<Record<CallReason, { status: number; type: string; message: string }>> = Object.freeze({
@@ -41,8 +40,8 @@ export const RELAY_CALL_ANSWERS: Readonly<Record<CallReason, { status: number; t
   body: { status: 400, type: "invalid_request_error", message: "That request isn't JSON Toolroll's sign-in relay can read." },
   model: { status: 400, type: "invalid_request_error", message: "That model isn't one this turn may use." },
   "max-tokens": { status: 400, type: "invalid_request_error", message: "max_tokens is missing or larger than Toolroll's sign-in relay allows." },
-  "server-tool": { status: 400, type: "invalid_request_error", message: "Server tools and connectors would reach the network outside this thread's proxy, so Toolroll's sign-in relay doesn't forward them." },
-  "server-fetch": { status: 400, type: "invalid_request_error", message: "That request asks the model service to fetch something itself (a URL or a stored file), outside this thread's proxy, so Toolroll's sign-in relay doesn't forward it. Send the content inline." },
+  "server-tool": { status: 400, type: "invalid_request_error", message: "Toolroll’s sign-in relay doesn’t forward server tools or connectors." },
+  "server-fetch": { status: 400, type: "invalid_request_error", message: "That request asks the model service to fetch something itself (a URL or a stored file), so Toolroll's sign-in relay doesn't forward it. Send the content inline." },
 });
 
 const TURN_ENDING_REFUSALS: ReadonlySet<CallReason> = new Set(["no-sign-in", "sign-in-refused", "billing-mismatch", "threads-off"]);

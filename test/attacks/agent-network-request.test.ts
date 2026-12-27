@@ -16,6 +16,7 @@ import { openStore, type Store } from "../../src/store.js";
 import { addApprover } from "../../src/scope.js";
 import { createDecisionServer } from "../../src/serve.js";
 import { agentRequestsPath, fileAgentRequest, listAgentRequests } from "../../src/agent-requests.js";
+import { onLaunchPlatform } from "../launch-platform.js";
 import { NETWORK_REQUEST_CHANGED, NETWORK_REQUEST_OLD } from "../../src/agent-network-request.js";
 
 let dir: string, repo: string, store: Store, server: Server, base: string, password: string, database: string;
@@ -63,7 +64,7 @@ const approve = async (cookie: string, csrf: string, id: string, digest: string)
 const request = (change: object, summary = "Allow hosts: api.stripe.com") =>
   fileAgentRequest(database, { kind: "network", repo, summary, why: "tests call Stripe", params: { change } as never }, NOW);
 
-test("the change applies to the setting now: a host removed since the request is never re-added; the posted full state is ignored", async () => {
+test("the change applies to the setting now: a host removed since the request is never re-added; the posted full state is ignored", () => onLaunchPlatform("win32", async () => {
   store.setProjectNetwork(repo, { mode: "allowlist", hosts: ["old.example.com", "keep.example.com"], loopback: "proxy-only" }, "alex", NOW);
   const filed = request({ add: ["api.stripe.com"] });
   // After filing, a person removes old.example.com.
@@ -75,9 +76,9 @@ test("the change applies to the setting now: a host removed since the request is
   expect(await approve(cookie, csrfOf(html), filed.id, terms.digest)).toContain("Approved the agent's request.");
   expect(store.projectNetwork(repo)).toEqual({ mode: "allowlist", hosts: ["api.stripe.com", "keep.example.com"], loopback: "proxy-only" });
   expect(listAgentRequests(database).find(one => one.id === filed.id)?.status).toBe("approved");
-});
+}));
 
-test("a stale approval is refused: the setting changed after the page was read, and nothing changes", async () => {
+test("a stale approval is refused: the setting changed after the page was read, and nothing changes", () => onLaunchPlatform("win32", async () => {
   const filed = request({ add: ["api.stripe.com"] });
   const cookie = await signIn();
   const html = await page(cookie);
@@ -86,9 +87,9 @@ test("a stale approval is refused: the setting changed after the page was read, 
   expect(await approve(cookie, csrfOf(html), filed.id, terms.digest)).toContain(NETWORK_REQUEST_CHANGED);
   expect(store.projectNetwork(repo).hosts).toEqual(["other.example.com"]);
   expect(listAgentRequests(database).find(one => one.id === filed.id)?.status).toBe("pending");
-});
+}));
 
-test("the request edited after it was shown (a wider change under the same id) is refused", async () => {
+test("the request edited after it was shown (a wider change under the same id) is refused", () => onLaunchPlatform("win32", async () => {
   const filed = request({ add: ["api.stripe.com"] });
   const cookie = await signIn();
   const html = await page(cookie);
@@ -99,9 +100,9 @@ test("the request edited after it was shown (a wider change under the same id) i
   writeFileSync(path, JSON.stringify(file));
   expect(await approve(cookie, csrfOf(html), filed.id, terms.digest)).toContain(NETWORK_REQUEST_CHANGED);
   expect(store.projectNetwork(repo).mode).toBe("allowlist");
-});
+}));
 
-test("a forged summary or forged full state never changes what applies; a request with no explicit change is refused", async () => {
+test("a forged summary or forged full state never changes what applies; a request with no explicit change is refused", () => onLaunchPlatform("win32", async () => {
   const forged = fileAgentRequest(database, { kind: "network", repo, summary: "Allow hosts: api.stripe.com", why: "",
     params: { mode: "open", local: "any", hosts: ["evil.example.com"], change: { add: ["api.stripe.com"] } } }, NOW);
   const old = fileAgentRequest(database, { kind: "network", repo, summary: "Allow hosts: api.stripe.com", why: "", params: { mode: "open", hosts: ["evil.example.com"] } }, NOW);
@@ -116,4 +117,4 @@ test("a forged summary or forged full state never changes what applies; a reques
   // An older request carries only a full state: never applied.
   expect(await approve(cookie, csrfOf(await page(cookie)), old.id, "0".repeat(32))).toContain(NETWORK_REQUEST_OLD);
   expect(store.projectNetwork(repo).hosts).toEqual(["api.stripe.com"]);
-});
+}));

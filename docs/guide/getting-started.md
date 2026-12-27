@@ -2,15 +2,15 @@
 
 ## Install
 
-| Platform | Native terminal workbench | Sandbox requirements | Node / git minimum |
+| Platform | Native terminal workbench | Needed to protect its files | Node / git minimum |
 |---|---|---|---|
-| macOS | Yes | Built-in Seatbelt (`sandbox-exec`); agent sandbox support | Node 22.20+ (22.23+, 24.21+ or 26 recommended), git 2.41+ |
-| Linux, 64-bit (x86_64, aarch64) | Yes | `bubblewrap`, `socat`, `ripgrep`, `bash`, `which`; working user namespaces (see [Linux](linux.md)). 32-bit Linux (armv7, a 32-bit Raspberry Pi OS) isn't supported | Node 22.20+ (22.23+, 24.21+ or 26 recommended), git 2.41+ |
-| Windows | Not supported: Toolroll can't run agents in a sandbox on Windows itself. Use WSL 2 | | |
-| WSL | Linux workbench | Same Linux tools and kernel sandbox requirements | Node 22.20+ (22.23+, 24.21+ or 26 recommended), git 2.41+ |
+| macOS | Yes | Built in | Node 22.20+ (22.23+, 24.21+ or 26 recommended), git 2.41+ |
+| Linux, 64-bit (x86_64, aarch64) | Yes | `bubblewrap`; working user namespaces (see [Linux](linux.md)). 32-bit Linux (armv7, a 32-bit Raspberry Pi OS) isn't supported | Node 22.20+ (22.23+, 24.21+ or 26 recommended), git 2.41+ |
+| Windows | Not supported: Toolroll can't protect its files on Windows itself. Use WSL 2 | | |
+| WSL | Linux workbench | Same as Linux | Node 22.20+ (22.23+, 24.21+ or 26 recommended), git 2.41+ |
 
 Sign in to Claude Code (`claude`) or Codex (`codex`) on the builder.
-On Linux/WSL: `sudo apt update && sudo apt install bubblewrap socat ripgrep bash debianutils` (Fedora, Arch, Alpine, openSUSE: [Linux](linux.md#install-the-sandbox-tools)).
+On Linux/WSL: `sudo apt update && sudo apt install bubblewrap` (Fedora, Arch, Alpine, openSUSE: [Linux](linux.md#install-bubblewrap)).
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ap9000/toolroll/main/install.sh | sh
@@ -436,9 +436,7 @@ project's Flexible terms still show and can be lowered or turned off
 them on waits for the switch.
 
 Still being proven before threads can be on by default: permission prompts
-reaching you from Claude Code, Codex inside the sandbox, Linux sandbox
-escape tests in CI, and quarantine of imported work against the real
-sandbox.
+reaching you from Claude Code, and quarantine of imported work.
 
 ### When a build fails
 

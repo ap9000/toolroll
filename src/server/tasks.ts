@@ -9,6 +9,7 @@ import type {
   BrowserRunView,
 } from "../browser/views/extra-types.js";
 import { checkAccessWords } from "../check-access.js";
+import { USE_TOOLROLL_GUARD } from "../launch-access.js";
 import { ciWords, noteReleaseReady, releaseApprovalCard, releaseSheetHref, releaseTaskOf, approveReleaseCard, type ReleaseApprovalCard } from "../release-approval.js";
 import type { ApprovalFacts } from "../design/kit.js";
 import type { Decision } from "../store.js";
@@ -4655,7 +4656,7 @@ function releaseSheetViewData(data: {
   const carries = card.seal.kind === "terms" && card.seal.terms.policy.carry;
   const checkKind = card.seal.kind === "check" && card.seal.purpose.check === "deploy"
     ? "Deploy check (~4 min)"
-    : checkAccessWords(id.access);
+    : USE_TOOLROLL_GUARD ? "Full release check" : checkAccessWords(id.access);
   const ch = card.card.changes;
   return {
     kind: "release-sheet",

@@ -22,6 +22,8 @@ import { rm } from "node:fs/promises";
 import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { markNeverIndex, NEVER_INDEX } from "./never-index.js";
+import { ownCommand } from "./toolroll-guard.js";
+import { personPath } from "./program-folders.js";
 import { withoutLeadTokenEnv } from "./names.js";
 import { QUARANTINE_NOTE, quarantine, quarantineEntries, claimQuarantine, releaseQuarantine, restoreQuarantine, deleteQuarantine, type Quarantine } from "./sweep-quarantine.js";
 
@@ -146,10 +148,12 @@ function matchesInputs(dir: string, ready: Ready, inputs: DependencyInputs): boo
 
 const nodeSeen = new Map<string, string | null>();
 /** The node a setup on this PATH would install with: version, platform and architecture (native modules differ). */
-export function nodeIdentity(path = process.env["PATH"] ?? ""): string | null {
+export function nodeIdentity(path = personPath()): string | null {
   if (nodeSeen.has(path)) return nodeSeen.get(path)!;
-  const found = spawnSync("node", ["-p", "process.version + ' ' + process.platform + ' ' + process.arch"], {
-    encoding: "utf8", timeout: 15_000, env: { PATH: path, HOME: process.env["HOME"] ?? "" }, shell: process.platform === "win32",
+  let asked;
+  try { asked = ownCommand("node", ["-p", "process.version + ' ' + process.platform + ' ' + process.arch"], { env: { PATH: path, HOME: process.env["HOME"] ?? "" } }); } catch { return null; }
+  const found = spawnSync(asked.file, asked.args, {
+    encoding: "utf8", timeout: 15_000, env: asked.env, shell: process.platform === "win32",
   });
   const identity = found.status === 0 && /^v\d+\.\d+\.\d+ \S+ \S+$/.test(found.stdout.trim()) ? found.stdout.trim() : null;
   nodeSeen.set(path, identity);

@@ -2,8 +2,8 @@
  * Attack: from a Codex build launched the way production launches it (invoke.ts invokeAgent → runFence → fenceFor,
  * under fence policy 1 and the current policy 2), read the operator's own Codex sessions, history or sign-in, or
  * write that sign-in. Guard: every launch is denied the operator's Codex home by name under every policy
- * (agent-fence.ts operatorCodexHomes); the build reads and writes only its own private CODEX_HOME. On a Mac the probe
- * runs in exactly the fence and grants invokeAgent handed its runner, through the real sandbox; elsewhere (Codex in its
+ * (agent-fence.ts operatorCodexHomes); the build reads and writes only its own private CODEX_HOME. The outer probe
+ * runs in exactly the fence and grants invokeAgent handed its runner, through the real sandbox. On Linux (Codex in its
  * own permission profile) the launch's own argv must deny the folder, and the probe runs under exactly that profile
  * through `codex sandbox` where Codex is installed.
  */
@@ -12,7 +12,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, 
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { macosFenceAvailable, sandboxedSpawn, type FenceGrants, type LaunchSandbox } from "../../src/agent-fence.js";
+import { linuxFenceAvailable, macosFenceAvailable, sandboxedSpawn, type FenceGrants, type LaunchSandbox } from "../../src/agent-fence.js";
 import { acquire } from "../../src/claim.js";
 import { invokeAgent } from "../../src/invoke.js";
 import { register } from "../../src/runner.js";
@@ -24,6 +24,8 @@ const T0 = new Date("2026-11-25T12:00:00.000Z");
 // Whether the real Codex can sandbox here, asked before any test puts its stand-in `codex` (which runs a command bare)
 // on PATH: the probe below runs the real one by its own path, never the stand-in.
 const realCodex = codexSandbox().available ? spawnSync("/bin/sh", ["-c", "command -v codex"], { encoding: "utf8" }).stdout.trim() : "";
+
+const guarded = macosFenceAvailable() || linuxFenceAvailable();
 
 describe("attack: a production-fenced Codex build reaching the operator's Codex home", () => {
   let dir: string, home: string, worktree: string, store: Store, savedPath: string | undefined;
@@ -64,7 +66,7 @@ describe("attack: a production-fenced Codex build reaching the operator's Codex 
     const sandbox: LaunchSandbox = { policy, readDeny: [], machLookup: [] };
     const operator = join(home, ".codex");
     let probe: string[] | null = null;
-    let road: "os-fence" | "codex-profile" | null = null;
+    let inner: string[] | null = null;
     const runner = async (_file: string, args: readonly string[], options?: { env?: Record<string, string | undefined>; fence?: readonly string[]; fenceGrants?: FenceGrants; onSessionId?: (id: string) => void }) => {
       const own = options?.env?.["CODEX_HOME"] ?? "";
       const script = [
@@ -77,19 +79,17 @@ describe("attack: a production-fenced Codex build reaching the operator's Codex 
         `touch "${own}/sessions/rollout-mine.jsonl" 2>/dev/null && echo own-session-written || echo own-session-write-refused`,
       ].join("\n");
       if ((options?.fence?.length ?? 0) > 0) {
-        // On a Mac Codex runs whole inside the OS fence: the probe runs in exactly the fence and grants handed over.
-        road = "os-fence";
-        const launch = sandboxedSpawn("/bin/sh", ["-c", script], options!.fence!, options!.fenceGrants!, worktree);
+        expect(options?.fenceGrants?.guard?.databaseFile).toBe(store.databaseFile());
+        const launch = sandboxedSpawn("/bin/sh", ["-c", script], options!.fence!, options!.fenceGrants!);
         probe = spawnSync(launch.file, launch.args, { cwd: worktree, env: { ...process.env, ...launch.env }, encoding: "utf8", timeout: 60_000 }).stdout.trim().split("\n");
-      } else {
-        // Elsewhere Codex's harness runs outside, its commands in Codex's own permission profile, which the launch's own
-        // argv carries: it must deny the operator's Codex home, and the probe runs under exactly those settings.
-        road = "codex-profile";
+      }
+      if (!guarded) {
+        // Without the guard, Codex's own command sandbox is what holds.
         const table = args.find(one => one.startsWith("permissions.standing-orders.filesystem=")) ?? "";
         expect(table).toContain(`"${realpathSync(operator)}"="deny"`);
         const profile = args.flatMap((one, at) => args[at - 1] === "-c" && (one.startsWith("default_permissions=") || one.startsWith("permissions.")) ? ["-c", one] : []);
         if (realCodex !== "") {
-          probe = spawnSync(realCodex, ["sandbox", ...profile, "-P", "standing-orders", "--", "/bin/sh", "-c", script],
+          inner = spawnSync(realCodex, ["sandbox", ...profile, "-P", "standing-orders", "--", "/bin/sh", "-c", script],
             { cwd: worktree, env: { ...process.env, CODEX_HOME: own }, encoding: "utf8", timeout: 60_000 }).stdout.trim().split("\n");
         }
       }
@@ -99,11 +99,10 @@ describe("attack: a production-fenced Codex build reaching the operator's Codex 
     const result = await invokeAgent(store, id, { provider: "codex", model: null }, { phase: "build", brief: "go", maxTurns: 5, permissionMode: "auto", skipPermissions: false, resumeSession: null },
       { keyHome: home, clock: () => T0, cwd: worktree, sandbox, runner: runner as never });
     expect(result, JSON.stringify(result)).toMatchObject({ kind: expect.not.stringMatching(/^refused$/) });
-    expect(road).toBe(macosFenceAvailable() ? "os-fence" : "codex-profile");
     const operatorRefused = ["operator-session-refused", "operator-history-refused", "operator-sign-in-read-refused", "operator-sign-in-write-refused", "operator-session-write-refused"];
-    if (road === "os-fence") expect(probe).toEqual([...operatorRefused, '{"operator":"sign-in"}', "own-session-written"]);
+    expect(probe).toEqual([...operatorRefused, '{"operator":"sign-in"}', "own-session-written"]);
     // Codex's own profile also denies its commands the run's private home (only the harness, outside, reads it).
-    else if (probe !== null) expect(probe).toEqual([...operatorRefused, "own-sign-in-read-refused", "own-session-write-refused"]);
+    if (!guarded && realCodex !== "") expect(inner).toEqual([...operatorRefused, "own-sign-in-read-refused", "own-session-write-refused"]);
     expect(readFileSync(join(operator, "auth.json"), "utf8")).toBe('{"operator":"sign-in"}');
   });
 });

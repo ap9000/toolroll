@@ -6,7 +6,7 @@
  * session there, the person's own Codex folder and another chat's folder are out of its reach, and a console restart
  * mid-turn leaves its project tools working and everything it held removed when it ends.
  */
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { NO_OS_FENCE } from "../../test/inside-fence.js";
@@ -45,10 +45,12 @@ describe.skipIf(NO_OS_FENCE)("Direct Chat with Codex, inside the fence", () => {
   afterEach(() => { vi.unstubAllEnvs(); cleanTempDirs(dirs); });
 
   function world(): { root: string; repo: string; store: Store; stateRoot: string; host: () => DirectChatHost } {
-    const root = mkTempDir(dirs, "dc-codex-e2e-"), repo = makeGitRepo(root), store = openStore(join(root, "state.db")), stateRoot = join(root, "state");
+    const root = mkTempDir(dirs, "dc-codex-e2e-"), repo = makeGitRepo(root), store = openStore(join(root, "state", "orders.db")), stateRoot = join(root, "state");
     mkdirSync(join(root, "agent"));
     const codex = join(root, "agent", "codex");
-    writeFileSync(codex, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(FIXTURE)} "$@"\n`);
+    const standIn = join(root, "agent", "chat.mjs");
+    copyFileSync(FIXTURE, standIn);
+    writeFileSync(codex, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(standIn)} "$@"\n`);
     chmodSync(codex, 0o755);
     // The real fence and turn process; the stand-in can't answer a live plan check.
     return { root, repo, store, stateRoot, host: () => new DirectChatHost(store, { stateRoot, planLogin: null, locateBinary: () => codex }) };
@@ -76,7 +78,7 @@ describe.skipIf(NO_OS_FENCE)("Direct Chat with Codex, inside the fence", () => {
       expect(turn.status, said(turn)).toBe("completed");
       expect(turn.assistantText).toBe("Probed.");
       const probe = JSON.parse(readFileSync(join(mine.thread.clonePath, "probe.json"), "utf8")) as Record<string, unknown>;
-      expect(probe).toEqual({ streams: "ok", ownSandboxOff: true, home: join(w.stateRoot, "direct-chat", "homes", mine.thread.id, "codex"), homeSignIn: "yes", homeSession: "yes", personSignIn: "no", otherHome: "no" });
+      expect(probe).toEqual({ streams: "ok", ownSandboxOff: process.platform !== "win32", home: join(w.stateRoot, "direct-chat", "homes", mine.thread.id, "codex"), homeSignIn: "yes", homeSession: "yes", personSignIn: "no", otherHome: "no" });
       // Its session is kept in its own folder, and the next turn resumes it there.
       expect(host.getThreadRecord("alex", mine.thread.id)?.providerSessionId).toBe("thread-of-the-stand-in");
       expect(readFileSync(join(w.stateRoot, "direct-chat", "homes", mine.thread.id, "codex", "sessions", "rollout.jsonl"), "utf8")).toBe("{}\n");

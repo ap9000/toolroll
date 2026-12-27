@@ -14,6 +14,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
 import { sleep } from "./sleep.js";
+import { personPath } from "./program-folders.js";
 import { withoutLeadTokenEnv } from "./names.js";
 import { callLabel, readOnlyCall, retryCall, retryingExec, writeWithRecheck, type ExecResult, type RetryOptions } from "./release-net.js";
 // Loaded on first use, like the store: a static import prints Node's SQLite warning before the CLI can quiet it.
@@ -54,6 +55,7 @@ import { CheckoutBusy } from "./git-views.js";
 import { NotYetPublished } from "./release-stops.js";
 import { supersedeReleaseTask } from "./release-supersede.js";
 import { RELEASE_REMOTE, releaseConfigProblem, releaseGitArgs, releaseGitEnv, releaseRemote, releaseTools, type ReleaseRepo, type ReleaseTools } from "./release-git.js";
+import { guardedSsh } from "./toolroll-guard.js";
 import { ciEnv, exec, githubReads, type Exec } from "./github-read.js";
 export { exec, githubReads, type Exec } from "./github-read.js";
 export { releaseConfigProblem, releaseRemote, releaseTools, type ReleaseRepo, type ReleaseTools } from "./release-git.js";
@@ -99,7 +101,7 @@ export function serviceRuntimes(agents = join(homedir(), "Library", "LaunchAgent
 }
 
 /** The runtime each CLI name resolves to on PATH: the `dist` folder its `bin.js` sits in, or null when not linked there. */
-export function cliRuntimes(path = process.env["PATH"] ?? "", names = ["toolroll", "standing-orders"]): Installed["clis"] {
+export function cliRuntimes(path = personPath(), names = ["toolroll", "standing-orders"]): Installed["clis"] {
   return names.map(name => {
     for (const dir of path.split(delimiter).filter(Boolean)) {
       const candidate = join(dir, name);
@@ -302,7 +304,8 @@ export function releaseAdapters(options: AdapterOptions): ReleaseAdapters {
    */
   const git = async (...args: string[]) => {
     const repo = releaseRepo();
-    const full = [...releaseGitArgs(repo, tools), ...args];
+    // ssh reads the person's own settings, which a build can have written: inside the guard.
+    const full = [...releaseGitArgs(repo, repo.ssh ? { ...tools, ssh: guardedSsh(tools.ssh) } : tools), ...args];
     const stop = (why: string) => new Error(`Toolroll won't run Git in ${repo.checkout} for a release: ${why}. Remove it from the project's Git config, then rerun.`);
     // The checkout's config is read again right before EVERY attempt, a retried one included (checked at the moment of use).
     const once = async (remainingMs = 120_000) => {

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, vi } from "vitest";
 import { openStore, type Store } from "../src/store.js";
-import { addApprover, approve, propose } from "../src/scope.js";
+import { addApprover, approve, propose, canonicalProfileJson, digestOf } from "../src/scope.js";
 import { register } from "../src/runner.js";
 import { acquire } from "../src/claim.js";
 import * as native from "../src/computer-use/native.js";
@@ -16,7 +16,7 @@ export const peer = { uid: 501, sessionId: "login", peerId: "mac", incarnation: 
 const closers: (() => void)[] = [];
 afterEach(() => { for (const close of closers.splice(0)) close(); vi.restoreAllMocks(); });
 
-export function fixture(requested: ComputerUseTerm | null = term, beforeApproval?: (store: Store, repo: string) => void) {
+export function fixture(requested: ComputerUseTerm | null = term, beforeApproval?: (store: Store, repo: string) => void, policy: "current" | "legacy" = "legacy") {
   const store = openStore(":memory:"), now = new Date(), repo = "/project";
   closers.push(() => store.close());
   vi.spyOn(native, "connectedPeer").mockReturnValue(peer);
@@ -38,7 +38,7 @@ export function fixture(requested: ComputerUseTerm | null = term, beforeApproval
     return scope.digest;
   };
   beforeApproval?.(store, repo);
-  const digest = file(requested);
+  let digest = file(requested);
   register(store, { name: "builder", host: "test", capacity: 1, repos: [repo], now, newToken: () => "tok" });
   const taken = acquire(store,ref,"builder",{ now, token: "tok", newLeaseId: () => "lease", ttlMs: 60_000 });
   if (!taken.ok) throw Error("No claim");
@@ -46,6 +46,24 @@ export function fixture(requested: ComputerUseTerm | null = term, beforeApproval
   if (!route?.ok) throw Error("No route");
   const runId = store.startRun({ taskRef: ref, leaseId: "lease", runner: "builder", branch: "b", worktree: "/work",
     provider: "codex", model: "gpt-5-codex", route: route.stamp, now });
+  // Reproduce a running launch from before the upgrade for broker/consent safety tests.
+  // No legacy approval can pass the current claim gate. Keep the real profile and route checks.
+  if (policy === "legacy" && process.platform !== "win32") {
+    const scope = store.getScope("t")!;
+    const network = { mode: "allowlist" as const, loopback: "any" as const, hosts: [] };
+    const profile = { ...scope.profile!, fencePolicy: 2 as const, network: { version: 1 as const, ...network } };
+    const bytes = canonicalProfileJson(profile);
+    const previous = digestOf(scope, profile, store.approvedRouteOf("t"));
+    db.prepare("UPDATE task_scope SET profile_json=?,approved_profile_json=?,digest=?,approved_digest=? WHERE task_id='t'").run(bytes, bytes, previous, previous);
+    db.prepare("UPDATE computer_use_term SET approved_digest=? WHERE task='t' AND approved_digest=?").run(previous, digest);
+    db.prepare("UPDATE tool_seal SET approved_digest=? WHERE task='t' AND approved_digest=?").run(previous, digest);
+    digest = previous;
+    const live = store.projectNetwork.bind(store);
+    vi.spyOn(store, "projectNetwork").mockImplementation(path => {
+      const row = db.prepare("SELECT network_json FROM project_network WHERE repo=?").get(path);
+      return row ? JSON.parse(String(row["network_json"])) : live(path);
+    });
+  }
   store.stampRun(runId, { scopeDigest: digest });
   db.exec(`INSERT INTO computer_use_project VALUES ('/project','alex','today');
     INSERT INTO computer_use_app VALUES ('com.figma.Desktop','alex','today');

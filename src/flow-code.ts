@@ -1,3 +1,4 @@
+import { promisedLimit, APPROVE_AGAIN } from "./launch-access.js";
 /**
  * Code in flows (v90): the project's scripts — shell, Python or Node, written
  * in the library or a file already in the project — run with no AI.
@@ -16,7 +17,7 @@
  *   environment rather than this process's.
  */
 import { tempEnv } from "./temp-env.js";
-import { prepareProtectedStorage, storageRefusalOf } from "./protected-storage.js";
+import { launchStorage, storageRefusalOf } from "./protected-storage.js";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
@@ -25,9 +26,8 @@ import type { Runner } from "./backend.js";
 import { buildCacheEnv, checkoutBuildCacheFolder, checkLaunchRoot, fenceFor, linuxFenceAvailable, macosFenceAvailable, runFolders, taskBoundary, trustedWorktreeBinding, writeAllowlist, type FencePolicy, type LaunchFence } from "./agent-fence.js";
 import { seedCheckoutCache, sharedDepsRoot, sharedRepoCacheDir } from "./shared-deps.js";
 import type { FlowScriptRow, Store } from "./store.js";
-import { readDenyPath } from "./project-sandbox.js";
 import { poolRootOf } from "./worktree.js";
-import { noConfinementWords } from "./sandbox-runtime.js";
+import { GUARD_REFUSAL } from "./toolroll-guard.js";
 import { SETUP_ENV_ALLOWLIST, SETUP_ENV_DENYLIST } from "./builder.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import { scrubSecrets } from "./flow-secrets.js";
@@ -170,21 +170,17 @@ export function cardsFromOutput(stdout: string): { key: string; title: string; d
  * folder, the copy's Git data, its project's caches); the scratch pool denied around its own folder; and its network
  * open, as flows' scripts have always had it (they reach the services their secrets are for; no approval seals a
  * network for them). `browser` (flow-browser.ts browserStanding, proved by the caller at launch) adds Chromium's one
- * service, as a project check has it; nothing else asks for it. The fence is required: where this machine can't confine it, it runs only when an instance operator
- * allowed unconfined agents, and otherwise nothing runs and the card says why.
+ * service, as a project check has it. Only Windows keeps the operator's unconfined option.
  */
 export type FlowLaunch = { folder: string; env: Record<string, string>; fence?: LaunchFence; dispose(): void };
 
-export async function flowLaunch(store: Store, options: { repo: string; folder: string; scratch: string; copy: boolean; available?: () => boolean; policy?: FencePolicy; home?: string; browser?: true }): Promise<FlowLaunch | null | { problem: string }> {
+export async function flowLaunch(store: Store, options: { repo: string; folder: string; scratch: string; copy: boolean; available?: () => boolean; policy?: FencePolicy | 3; home?: string; browser?: true }): Promise<FlowLaunch | null | { problem: string }> {
   const databaseFile = store.databaseFile();
-  if (databaseFile === null || databaseFile === "" || databaseFile === ":memory:") return null;
+  if (!databaseFile || databaseFile === ":memory:") return { problem: GUARD_REFUSAL };
+  if (options.policy !== undefined && promisedLimit({ flow: options.policy })) return { problem: APPROVE_AGAIN };
   const available = options.available ?? (() => macosFenceAvailable() || linuxFenceAvailable());
   const fenced = available();
-  // Asked first: a launch with no fence of its own (an instance operator allowed it, as inside another sandbox) makes
-  // its folder in the temp folder it was given, never among the fenced launches' (which an outer sandbox may hold).
-  if (!fenced && !store.unfencedAgentsAllowed()) {
-    return { problem: noConfinementWords("the flow's script", "it didn't run") };
-  }
+  if (!fenced && (process.platform !== "win32" || !store.unfencedAgentsAllowed())) return { problem: GUARD_REFUSAL };
   let own: string;
   try { own = realpathSync(mkdtempSync(join(fenced ? checkLaunchRoot() : tmpdir(), "so-cmd-"))); }
   catch (error) { return { problem: `The flow's launch folder couldn't be made, so nothing ran: ${error instanceof Error ? error.message : String(error)}` }; }
@@ -201,12 +197,12 @@ export async function flowLaunch(store: Store, options: { repo: string; folder: 
     // The policy its flow sealed; nothing sealed is v1 (the home configuration denied), never a wider one implicitly.
     const home = options.home ?? homedir();
     // The storage check, awaited off this thread (protected-storage.ts).
-    const storage = await prepareProtectedStorage(home, process.env, process.platform, undefined, undefined, {
+    const storage = await launchStorage(home, process.env, process.platform, undefined, undefined, {
       sandboxEnforced: true,
       databaseFile,
       store,
     });
-    const boundary = taskBoundary({ worktree: options.folder, provider: "command", home, binding, policy: options.policy ?? 1, storage });
+    const boundary = taskBoundary({ worktree: options.folder, provider: "command", home, binding, policy: options.policy === 3 ? 2 : options.policy ?? 1, storage });
     const cache = checkoutBuildCacheFolder(options.repo, options.folder, home);
     const workspaceWrites = store.projectWrites(options.repo) === "workspace";
     if (workspaceWrites) {
@@ -215,8 +211,7 @@ export async function flowLaunch(store: Store, options: { repo: string; folder: 
     }
     const allowed = !workspaceWrites ? null : writeAllowlist({ provider: "command", home, worktree: options.folder, binding, launchFolder: own, cache });
     // The project's read denies apply to flows as to builds (read live: a flow seals no list, and these only narrow).
-    const readDeny = store.projectSandbox(options.repo).readDeny.map(one => readDenyPath(one, home));
-    const fence = fenceFor("flow", { databaseFile, worktree: options.folder, home, boundary, readDeny, storage, policy: options.policy ?? 1, scratchRoots: [options.scratch], binding, runFolders: runFolders(own), poolRoots, extra: allowed?.deny ?? [],
+    const fence = fenceFor("flow", { databaseFile, primary: options.repo, worktree: options.folder, home, boundary, storage, policy: options.policy === 3 ? 2 : options.policy ?? 1, scratchRoots: [options.scratch], binding, runFolders: runFolders(own), poolRoots, extra: allowed?.deny ?? [],
       writes: allowed === null ? null : { writes: allowed.writes, readOnly: allowed.readOnly }, network: { mode: "open" },
       // Chromium's one service, only for a script zone whose browser use a person approved, proved by the caller now.
       ...(options.browser === true ? { browser: true as const } : {}) });

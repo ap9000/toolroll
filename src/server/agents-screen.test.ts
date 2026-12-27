@@ -131,6 +131,11 @@ afterEach(async () => {
   spawned.length = 0; path = "";
 });
 
+/** What a pane started inside the guard: the program and its `count` arguments, last on the guard's own command line. */
+const inside = (one: (typeof spawned)[number], count: number) => {
+  expect(one.args).toContain(process.platform === "darwin" ? "/usr/bin/sandbox-exec" : "/usr/bin/bwrap");
+  return [one.args.at(-count - 1), one.args.slice(-count)];
+};
 type Session = { cookie: string; csrf: string; key: string | null };
 /** The terminal workbench's own session: the console's local link, redeemed by a terminal client (A0). */
 async function workbench(): Promise<Session> {
@@ -158,8 +163,7 @@ test("a sign-in runs a stand-in trusted binary with Toolroll's own arguments, fr
   expect(spawned).toHaveLength(1);
   const [one] = spawned;
   // A `#!/bin/sh` launcher: the shell's own real path runs, with the script's real path, then Toolroll's arguments.
-  expect(one!.file).toBe(realpathSync("/bin/sh"));
-  expect(one!.args).toEqual([realpathSync(join(trusted, "codex")), "login"]);
+  expect(inside(one!, 2)).toEqual([realpathSync("/bin/sh"), [realpathSync(join(trusted, "codex")), "login"]]);
   expect(one!.cwd).toMatch(/\/live\/agent-[0-9a-f]{32}$/);
   expect(readdirSync(one!.cwd)).toEqual([]);
   // The person's own HOME (the agent keeps its login there), the interpreter's folder and trusted folders, nothing of Toolroll's.
@@ -172,7 +176,7 @@ test("a sign-in runs a stand-in trusted binary with Toolroll's own arguments, fr
 test("a stand-in launcher's interpreter is pinned: its real path runs with the script's, never the script by itself", async () => {
   path = launcher;
   expect((await start("sign-in", { agent: "codex" })).status).toBe(200);
-  expect(spawned.map(one => [one.file, one.args])).toEqual([[realpathSync(join(launcher, "fakenode")), [realpathSync(join(launcher, "codex")), "login"]]]);
+  expect(spawned.map(one => inside(one, 2))).toEqual([[realpathSync(join(launcher, "fakenode")), [realpathSync(join(launcher, "codex")), "login"]]]);
   expect(spawned[0]!.env["PATH"]).toBe(launcher);
 });
 
@@ -221,7 +225,7 @@ test("an install runs only on the confirm of exactly the command shown", async (
   expect(spawned).toEqual([]);
   const answer = await start("install", { agent: "codex", confirm: "npm install -g @openai/codex" });
   expect(answer.status).toBe(200);
-  expect(spawned.map(one => [one.file, one.args])).toEqual([[realpathSync("/bin/sh"), [realpathSync(join(trusted, "npm")), "install", "-g", "@openai/codex"]]]);
+  expect(spawned.map(one => inside(one, 3))).toEqual([[realpathSync(join(trusted, "npm")), ["install", "-g", "@openai/codex"]]]);
 });
 
 test("an unattached sign-in that prints a token and ends leaves nothing behind; one nobody attaches to ends by itself", async () => {
@@ -460,8 +464,7 @@ test("a full browser session starts no agent pane in Secure mode; the Fast owner
       body: new URLSearchParams({ csrf, agent: "codex", password: "" }), redirect: "manual" }));
     expect({ status: fast.status, body: await fast.json() }).toEqual({ status: 200, body: { ok: true, id: expect.stringMatching(/^[0-9a-f]{32}$/) } });
     expect(spawned).toHaveLength(1);
-    expect(spawned[0]!.file).toBe(realpathSync("/bin/sh"));
-    expect(spawned[0]!.args).toEqual([realpathSync(join(trusted, "codex")), "login"]);
+    expect(inside(spawned[0]!, 2)).toEqual([realpathSync("/bin/sh"), [realpathSync(join(trusted, "codex")), "login"]]);
     expect(JSON.stringify(spawned[0]!.env)).not.toContain("never-handed-on");
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));

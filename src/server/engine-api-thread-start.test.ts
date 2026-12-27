@@ -2,7 +2,7 @@
  * Starting a Flexible thread over HTTP (pre-enable), with the switch mocked on (tests only, vi.mock; the build's is
  * false and flexible-disabled.test.ts proves the road refuses then): a person's yes to exact terms. Without a key the
  * road answers the terms card and makes nothing; the start names the card's key, which is made again at the moment of
- * use (a project, network or terms that moved in between is a stale key, refused); the yes is proved as an approval's
+ * use (a project, model or terms that moved in between is a stale key, refused); the yes is proved as an approval's
  * is (a team install: a password typed now; a laptop install: the local owner's own act); and the thread starts under
  * exactly the card's terms digest, model and network. The thread start itself is a recording stand-in here (the engine's
  * own start is flexible-session.test.ts and flexible-launcher.test.ts): no agent process, no model.
@@ -13,7 +13,7 @@ import type { Server } from "node:http";
 import { join } from "node:path";
 import { addApprover } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
-import { flexibleDigestOf, flexibleTermsJson, type FlexibleTerms } from "../agent-thread/guards.js";
+import { FLEXIBLE_TERMS_VERSION, flexibleNetworkOf, flexibleDigestOf, flexibleTermsJson, type FlexibleTerms } from "../agent-thread/guards.js";
 import { linkRedemptionSchema } from "../contracts/engine-api.js";
 import { threadWorld, type ThreadWorld } from "../../test/flexible-thread-world.js";
 import { openLocalWorld, LOCAL_WORLD_SETUP_MS, type LocalWorld } from "../../test/local-owner-world.js";
@@ -36,8 +36,8 @@ function signIn(store: Store, state: string, person: string): void { standInSign
 type Card = { outcome: string; key: string; terms: { label: string; words: string; lines: string[] }[]; notes: string[]; lines: string[] };
 
 function plant(store: ThreadWorld["store"] | LocalWorld["store"], repo: string, signer: string): string {
-  const terms: FlexibleTerms = { version: 1, repo, signer, signerGeneration: store.accountOf(signer)!.generation, starters: "approvers-with-access", passwordFreeUpTo: "full", max: "full", default: "full",
-    network: store.projectNetwork(repo).mode === "open" ? "open" : "confined", caps: { liveThreads: 3, turnsPerDayProject: 300, turnsPerDayPerson: 150, measuredMicrousdPerDay: null } };
+  const terms: FlexibleTerms = { version: FLEXIBLE_TERMS_VERSION, repo, signer, signerGeneration: store.accountOf(signer)!.generation, starters: "approvers-with-access", passwordFreeUpTo: "full", max: "full", default: "full",
+    network: flexibleNetworkOf(store, repo), caps: { liveThreads: 3, turnsPerDayProject: 300, turnsPerDayPerson: 150, measuredMicrousdPerDay: null } };
   const digest = flexibleDigestOf(terms), at = new Date().toISOString();
   store.handle.prepare(`INSERT INTO flexible_terms (repo, terms_json, digest, signed_terms_json, signed_digest, signed_by, signed_at, proof, changed_by, changed_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, 'password-now', ?, ?)`).run(repo, flexibleTermsJson(terms), digest, flexibleTermsJson(terms), digest, signer, at, signer, at);
@@ -84,8 +84,10 @@ describe("a team install: the card, a stale key, and a password typed now", () =
     const card = asked.body as unknown as Card;
     expect(card.outcome).toBe("thread-terms");
     expect(card.key).toMatch(/^[0-9a-f]{32}$/);
-    expect(card.terms.map(row => row.label)).toEqual(["Project", "Level", "Agent", "Works in", "Network", "Limits", "Ship", "Terms"]);
-    expect(card.terms.find(row => row.label === "Level")?.words).toBe("Full access: no permission prompts inside the sandbox");
+    expect(card.terms.map(row => row.label)).toEqual(["Project", "Level", "Agent", "Works in", "Limits", "Ship", "Terms"]);
+    const level = card.terms.find(row => row.label === "Level");
+    expect(level?.words).toBe("Full access");
+    expect(level?.lines).toEqual(["Full access lets the agent and its tools run commands without asking. The agent can use this computer and the network. It can’t access Toolroll’s own data."]);
     expect(card.terms.find(row => row.label === "Agent")?.words).toBe("Claude Sonnet 5.6, signed in through Toolroll's relay");
     expect(card.lines.join("\n")).toContain("merges only when the project's required check passes on that exact commit");
     expect(card.notes.join(" ")).toContain("whole history");
@@ -104,21 +106,26 @@ describe("a team install: the card, a stale key, and a password typed now", () =
     expect((held.starts[0]!["by"] as { name: string }).name).toBe("pat");
   });
 
-  test("a key from before a change is stale and refused, whatever moved: the network, the model, the message", async () => {
+  test("a key binds the model, message and signed terms, independent of retired network settings", async () => {
     held.starts.length = 0;
     const card = (await start({})).body as unknown as Card;
     const other = (await start({ model: "claude-opus-5-5" })).body as unknown as Card;
     expect(other.key).not.toBe(card.key);
     expect((await start({ terms: card.key, password: patToken, model: "claude-opus-5-5" })).status).toBe(409);
     expect((await start({ terms: card.key, password: patToken, message: "Something else" })).status).toBe(409);
-    world.store.setProjectNetwork(world.project, { mode: "allowlist", hosts: ["api.example.com"], loopback: "proxy-only" }, "alex", new Date());
+    if (process.platform !== "win32") {
+      world.store.setProjectNetwork(world.project, { mode: "allowlist", hosts: ["api.example.com"], loopback: "proxy-only" }, "alex", new Date());
+      expect((await start({})).body).toEqual(card);
+    }
+    // Signing the same terms again creates a new approval, invalidating the old card.
+    world.store.handle.prepare("UPDATE flexible_terms SET ended_at = ?, ended_by = 'alex', end_reason = 'replaced' WHERE ended_at IS NULL").run(new Date().toISOString());
+    digest = plant(world.store, world.project, "alex");
     const stale = await start({ terms: card.key, password: patToken });
     expect(stale).toEqual({ status: 409, body: { outcome: "refused", words: "The terms changed since they were shown. Read them again before starting. Nothing was started." } });
     expect(held.starts).toEqual([]);
-    // The card as it stands now names the new host, under a new key.
     const now = (await start({})).body as unknown as Card;
     expect(now.key).not.toBe(card.key);
-    expect(now.terms.find(row => row.label === "Network")?.words).toContain("api.example.com");
+    expect(now.terms).toEqual(card.terms);
     // A model the relay doesn't forward builds no card.
     expect((await start({ model: "gpt-5" })).status).toBe(409);
   });

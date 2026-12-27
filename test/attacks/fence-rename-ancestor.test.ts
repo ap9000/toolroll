@@ -28,7 +28,7 @@ describe("attack: renaming a parent of a fenced path or of the temp folder", () 
     const folders = runFolders(own, root);
     const databaseFile = join(state, "orders.db");
     const fence = agentFence({ databaseFile, worktree, home, runFolders: folders });
-    const grants = { ...fenceGrants({ databaseFile, worktree }), runFolders: folders };
+    const grants = { ...fenceGrants({ databaseFile, worktree }), guard: { databaseFile, checkout: worktree }, runFolders: folders };
     return { dir, secret, home, state, worktree, root, own, fence, grants };
   };
 

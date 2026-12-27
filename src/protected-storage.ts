@@ -153,14 +153,35 @@ export function protectedStorageNames(home: string = homedir(), env: Readonly<Re
   return [...names].sort();
 }
 
-/** The absolute `Path=` entries of a profiles.ini in `root`, read only as the plain file it is, bounded. On a Mac this
+/** The browsers a person signs in to Toolroll with. */
+const SIGN_IN_BROWSERS: ReadonlySet<string> = new Set(["Chrome", "Chromium", "Brave", "Edge", "Arc", "Firefox", "Safari"]);
+/** Safari's own part of folders that every app on a Mac keeps something in. */
+const SAFARI_SHARED: Readonly<Record<string, readonly string[]>> = {
+  "Library/Cookies": ["Library/Cookies/Cookies.binarycookies"], "Library/HTTPStorages": ["Library/HTTPStorages/com.apple.Safari"], "Library/WebKit": ["Library/WebKit/com.apple.Safari"],
+};
+
+/**
+ * Where those browsers keep their profiles. A profile holds what acts as the signed-in person: the session cookie, and
+ * the key beside it in the page's storage (server/mutation-key.ts). Named, never opened but for Firefox's own list of
+ * profiles, which may put one anywhere.
+ */
+export function browserStorageNames(home: string, env: Readonly<Record<string, string | undefined>> = process.env, platform: NodeJS.Platform = process.platform): string[] {
+  const os = platformOf(platform);
+  if (os === null) return [];
+  const config = env["XDG_CONFIG_HOME"], names = PROTECTED_STORAGE.filter(row => SIGN_IN_BROWSERS.has(row.app)).flatMap(row => row[os]).flatMap(name => SAFARI_SHARED[name] ?? [name])
+    .flatMap(name => [join(home, name), ...(os === "linux" && name.startsWith(".config/") && config !== undefined && isAbsolute(config) ? [join(config, name.slice(".config/".length))] : [])]);
+  const listed = PROFILE_INDEXES[os].filter(name => /firefox/i.test(name)).flatMap(name => profilesElsewhere(join(home, name)));
+  return [...new Set([...names, ...listed].map(name => storagePath(name, home, platform).path))].filter(path => !tooWide(path, home)).sort();
+}
+
+/** The `Path=` entries of a profiles.ini in `root` that lead out of it, read only as the plain file it is, bounded. On a Mac this
  * runs only inside the storage check's child process (prepareProtectedStorage), where an open that waits on macOS
  * holds up nothing else. */
 function profilesElsewhere(root: string): string[] {
   const text = profilesIniHere(join(root, "profiles.ini"));
   return (text ?? "").split(/\r?\n/)
     .map(line => /^\s*Path\s*=\s*(.+?)\s*$/i.exec(line)?.[1] ?? null)
-    .filter((path): path is string => path !== null && isAbsolute(path));
+    .flatMap(path => path === null ? [] : [resolve(root, path)]).filter(path => !within(path, resolve(root)) && path !== resolve(root));
 }
 
 function profilesIniHere(file: string): string | null {
@@ -445,12 +466,6 @@ export async function deepCheckAppFolders(home = homedir(), env: NodeJS.ProcessE
     collect(answer.storage.denies);
   }
   return { status: complete ? "complete" : "partial", targets: [...targets].sort() };
-}
-
-/** Detect a competing check across consoles, even with a fixed clock or a damaged record. */
-export function appFolderRevision(store: Pick<Store, "installationFact">): string | null {
-  const raw = store.installationFact(APP_FOLDER_CHECK);
-  return raw === null ? null : createHash("sha256").update(raw).digest("hex");
 }
 
 /** The diagnostic file is best-effort and overwritten at launch. Only the installation's own record supplies denies. */
@@ -755,6 +770,11 @@ function buildWholeRootStorage(base: string, env: Readonly<Record<string, string
   }
   for (const deny of extraDenies) addDeny(deny);
   return { names: [...names].sort(), denies: [...denies].sort() };
+}
+
+/** App folders are outside the native guard. Windows retains its existing launcher. */
+export function launchStorage(...args: Parameters<typeof prepareProtectedStorage>): Promise<ProtectedStorage> {
+  return process.platform === "win32" ? prepareProtectedStorage(...args) : Promise.resolve({ names: [], denies: [] });
 }
 
 /**

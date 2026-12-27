@@ -11,13 +11,14 @@
  * proposal that needs a human confirmation card.
  */
 import { takeEvalDispatch } from "./eval-gate.js";
+import { ownCommand } from "./toolroll-guard.js";
 import { deterministicJson } from "./canonical-json.js";
 import { Buffer } from "node:buffer";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import {
   LEAD_MAX_CALLS_PER_STEP,
@@ -516,6 +517,7 @@ export async function performSubscriptionLeadRequest(
     let cwd: string;
     let stdinPayload: string;
     let extraEnv: Record<string, string> | undefined;
+    let ownInputs: string[] = [];
     if (request.provider === "codex-subscription") {
       cwd = scratchDir!;
       stdinPayload = `${parts.systemPrompt}\n\n${parts.userMessage}`;
@@ -580,6 +582,7 @@ export async function performSubscriptionLeadRequest(
       // message. A fixed empty cwd (never a repo dir) keeps Claude Code's prefix stable across steps and replies.
       cwd = ensureFixedEmptyDir("lead-cwd");
       const systemPromptFile = ensureStaticPromptFile(parts.systemPrompt, "lead-prefix");
+      ownInputs = [cwd, dirname(systemPromptFile)];
       const effort = request.effort ?? (request.outputSchema !== undefined ? "low" : "medium");
       if (request.cacheTtl !== undefined) extraEnv = { CLAUDE_CODE_PROMPT_CACHE_TTL: request.cacheTtl };
       command = "claude";
@@ -618,6 +621,7 @@ export async function performSubscriptionLeadRequest(
       maxBuffer: streaming || args.includes("stream-json") ? RESPONSE_CAP_BYTES * 16 : RESPONSE_CAP_BYTES,
       omitEnv: ALL_CREDENTIAL_ENV,
       processGroup: true,
+      own: { inputs: ownInputs },
       ...(request.provider === "gemini-subscription" ? geminiLaunch(request, command === "gemini") : {}),
       ...(geminiPreview ? { onStdout: geminiStreamReader(command === "gemini" ? "gemini" : "agy", request.onText!, RESPONSE_CAP_BYTES) } : {}),
       ...(request.onText !== undefined && streaming ? { onStdout: claudeStreamReader(request.onText) } : {}),
@@ -769,11 +773,12 @@ const HELP_PROBE_CACHE_CAP = 32;
 
 function defaultProbeHelp(binary: string): string | null {
   try {
-    return execFileSync(binary, ["--help"], {
+    const launch = ownCommand(binary, ["--help"], { env: resolveChildEnv({ omitEnv: ALL_CREDENTIAL_ENV }) });
+    return execFileSync(launch.file, launch.args, {
       encoding: "utf8",
       timeout: 2_000,
       stdio: ["ignore", "pipe", "pipe"],
-      env: resolveChildEnv({ omitEnv: ALL_CREDENTIAL_ENV }),
+      env: launch.env,
     });
   } catch (error) {
     const out = error as { stdout?: unknown; stderr?: unknown };
@@ -995,9 +1000,10 @@ function createClaudeStreamSession(
       ...(init.cacheTtl === undefined ? {} : { env: { CLAUDE_CODE_PROMPT_CACHE_TTL: init.cacheTtl } }),
     });
     try {
-      const proc = spawnChild("claude", args, {
+      const launch = ownCommand("claude", args, { cwd, env, inputs: [cwd, dirname(systemPromptFile)] });
+      const proc = spawnChild(launch.file, launch.args, {
         cwd,
-        env,
+        env: launch.env,
         stdio: ["pipe", "pipe", "pipe"],
         detached: process.platform !== "win32",
       });
@@ -1236,6 +1242,7 @@ function createCodexResumeSession(
         maxBuffer: RESPONSE_CAP_BYTES * 4,
         omitEnv: ALL_CREDENTIAL_ENV,
         processGroup: true,
+        own: {},
       });
 
       if (result.timedOut) return { ok: false, problem: "timeout", quiet: result.stdout.trim() === "", fallbackEligible: false };
@@ -1323,6 +1330,7 @@ function createAgyConversationSession(
         ...geminiLaunch(stepInput.request),
         ...(stepInput.request.onText === undefined ? {} : { onStdout: geminiStreamReader("agy", stepInput.request.onText, RESPONSE_CAP_BYTES) }),
         processGroup: true,
+        own: {},
       });
       if (result.timedOut) return { ok: false, problem: "timeout", quiet: result.stdout.trim() === "", fallbackEligible: false };
       if (result.notFound) return { ok: false, problem: "not-found", fallbackEligible: false };

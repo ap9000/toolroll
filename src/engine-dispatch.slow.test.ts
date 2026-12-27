@@ -421,11 +421,14 @@ describe("Slice 1: Rust engine dispatch, landing-hold exclusion & engine restart
     const geminiBin = join(binDir, "gemini");
     writeFileSync(
       geminiBin,
-      `#!/bin/sh\nif [ "$1" = "--version" ]; then\n  touch "${attestStarted}"\n  i=0\n  while [ ! -f "${attestGo}" ] && [ "$i" -lt 400 ]; do\n    sleep 0.05\n    i=$((i + 1))\n  done\n  echo "0.57.0"\n  exit 0\nfi\necho '{"result":"should not run"}'\nexit 1\n`,
+      // The tests' own tools and home lie beside their database, where the guard lets no agent look.
+      `#!/bin/sh\nPATH=/usr/bin:/bin\nif [ "$1" = "--version" ]; then\n  touch "${attestStarted}"\n  i=0\n  while [ ! -f "${attestGo}" ] && [ "$i" -lt 400 ]; do\n    sleep 0.05\n    i=$((i + 1))\n  done\n  echo "0.57.0"\n  exit 0\nfi\necho '{"result":"should not run"}'\nexit 1\n`,
     );
     chmodSync(geminiBin, 0o755);
 
-    const savedPath = process.env["PATH"];
+    const savedPath = process.env["PATH"], savedHome = process.env["HOME"];
+    process.env["HOME"] = join(dir, "home");
+    mkdirSync(process.env["HOME"]);
     process.env["PATH"] = `${binDir}:${savedPath ?? ""}`;
     saveProviderKey("gemini", "AIzaSyTestKeyForCoordPause12345");
     try {
@@ -586,6 +589,7 @@ describe("Slice 1: Rust engine dispatch, landing-hold exclusion & engine restart
       clearProviderKey("gemini");
       if (savedPath === undefined) delete process.env["PATH"];
       else process.env["PATH"] = savedPath;
+      process.env["HOME"] = savedHome;
     }
   }, 45_000);
 

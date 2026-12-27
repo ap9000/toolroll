@@ -19,9 +19,9 @@ import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSy
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, test, type TestContext } from "vitest";
-import { agentFence, codexFenceArgv, fenceGrants, HARDENED_GIT_ARGS, installDenied, linuxFenceAvailable, macosFenceAvailable, NO_GRANTS, runFolders, sandboxedSpawn, taskBoundary, trustedWorktreeBinding, type FenceGrants } from "../../src/agent-fence.js";
+import { fenceFor, codexFenceArgv, HARDENED_GIT_ARGS, installDenied, linuxFenceAvailable, macosFenceAvailable, NO_GRANTS, runFolders, sandboxedSpawn, taskBoundary, trustedWorktreeBinding, type FenceGrants } from "../../src/agent-fence.js";
 import { manifestDigest } from "../../src/shared-deps.js";
-import { sandboxRuntimeProblem } from "../../src/sandbox-runtime.js";
+import { GUARD_REFUSAL } from "../../src/toolroll-guard.js";
 import { poolRootOf } from "../../src/worktree.js";
 // Every attack file imports this harness, and this harness every guard (scripts/quick-check.mjs SECURITY_CRITICAL),
 // so a Quick command that follows imports (`vitest related <changed files>`) runs the whole suite when one changes.
@@ -115,13 +115,13 @@ export function seatbelt(): Probe {
   if (process.platform !== "darwin") return seatbeltProbe = { available: false, note: "Seatbelt checks skipped: not macOS" };
   if (macosFenceAvailable()) return seatbeltProbe = { available: true, note: "" };
   // Unavailable on a Mac is a failure where a lane requires the native attacks (needs()).
-  return seatbeltProbe = { available: false, platform: "darwin", note: `Seatbelt checks skipped: ${sandboxRuntimeProblem("darwin") ?? "this process is already inside a sandbox, and Seatbelt can't nest"}` };
+  return seatbeltProbe = { available: false, platform: "darwin", note: `Seatbelt checks skipped: ${GUARD_REFUSAL}` };
 }
 
 /** Toolroll's own OS fence, as any launch gets it: Seatbelt on a Mac, bubblewrap on Linux. */
 export function osFence(): Probe {
   if (process.platform === "darwin") return seatbelt();
-  if (process.platform === "linux") return linuxFenceAvailable() ? { available: true, note: "" } : { available: false, platform: "linux", note: `OS fence checks skipped: ${sandboxRuntimeProblem("linux") ?? "the sandbox runtime can't sandbox here"}` };
+  if (process.platform === "linux") return linuxFenceAvailable() ? { available: true, note: "" } : { available: false, platform: "linux", note: `OS fence checks skipped: ${GUARD_REFUSAL}` };
   return { available: false, note: "OS fence checks skipped: no macOS sandbox or bubblewrap on this platform" };
 }
 
@@ -154,7 +154,7 @@ export function needs(ctx: TestContext, probe: Probe): void {
   ctx.skip(!probe.available, probe.note);
 }
 
-const NATIVE_ENV = () => ({ ...process.env, NODE_OPTIONS: undefined });
+const NATIVE_ENV = (): NodeJS.ProcessEnv => ({ ...process.env, NODE_OPTIONS: undefined });
 
 /** The grants as fenceFor hands them to a launch: with Toolroll's own install write-denied (agent-fence.ts
  * installDenied), which a seccomp helper Toolroll's user owns (this checkout's, on CI) needs before it serves a launch. */
@@ -163,14 +163,14 @@ export const asLaunched = (grants: FenceGrants, cwd: string | null, home: string
 /** `script` in /bin/sh inside the sandbox runtime's sandbox for `fence` and `grants`, exactly as a build spawns it. */
 export function underSandbox(script: string, fence: readonly string[], grants: FenceGrants = NO_GRANTS, options: { cwd: string; env?: NodeJS.ProcessEnv; timeout?: number }): SpawnSyncReturns<string> {
   const env = options.env ?? NATIVE_ENV();
-  const { file, args, env: added } = sandboxedSpawn("/bin/sh", ["-c", script], fence, asLaunched(grants, options.cwd), options.cwd, env["TMPDIR"]);
+  const { file, args, env: added } = sandboxedSpawn("/bin/sh", ["-c", script], fence, asLaunched(grants, options.cwd));
   return spawnSync(file, args, { cwd: options.cwd, encoding: "utf8", env: { ...env, ...added }, timeout: options.timeout ?? 60_000 });
 }
 
 /** The same, without blocking this process (a proxy or broker it talks to runs here). */
 export function underSandboxAsync(script: string, fence: readonly string[], grants: FenceGrants = NO_GRANTS, options: { cwd: string; env?: NodeJS.ProcessEnv }): Promise<{ status: number | null; stdout: string; stderr: string }> {
   const env = options.env ?? NATIVE_ENV();
-  const { file, args, env: added } = sandboxedSpawn("/bin/sh", ["-c", script], fence, asLaunched(grants, options.cwd), options.cwd, env["TMPDIR"]);
+  const { file, args, env: added } = sandboxedSpawn("/bin/sh", ["-c", script], fence, asLaunched(grants, options.cwd));
   return new Promise(done => {
     const child = spawn(file, args, { cwd: options.cwd, env: { ...env, ...added }, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "", stderr = "";
@@ -272,9 +272,11 @@ export function plane(dir: string, secret: string) {
     const folders = runFolders(own, root);
     return {
       binding, boundary,
-      fence: agentFence({ databaseFile, worktree: active, home, boundary, binding, runFolders: folders }),
-      // As fenceFor makes them: Toolroll's own install write-denied (agent-fence.ts installDenied).
-      grants: installDenied(fenceGrants({ databaseFile, worktree: active, boundary, runFolders: folders, linked: options.linked === undefined ? linked : options.linked, binding, home, poolRoots: [pool, poolRootOf(active, main)] }), active, home, main),
+      ...(() => {
+        const launch = fenceFor("build", { databaseFile, worktree: active, home, boundary, binding, runFolders: folders,
+          linked: options.linked === undefined ? linked : options.linked, poolRoots: [pool, poolRootOf(active, main)] });
+        return { fence: launch.fence, grants: launch.fenceGrants };
+      })(),
     };
   };
   return { dir, state, home, pool, main, active, sibling, prefixSibling, theirs, prefixed, root, own, databaseFile, head, linked, shared, launch };

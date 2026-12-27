@@ -1,7 +1,13 @@
 import { expect, test } from "vitest";
 import { fixture } from "../test/computer-use.js";
-import { computerNetwork, NO_GRANTS, srtTermsOf } from "./agent-fence.js";
+import { computerNetwork } from "./agent-fence.js";
 import { computerUseEligibility } from "./computer-use/eligibility.js";
+
+test("current computer access never opens a computer-use session", () => {
+  const { store, launch } = fixture(undefined, undefined, "current");
+  if (process.platform === "win32") expect(store.projectNetwork("/project").mode).toBe("allowlist");
+  else expect(computerUseEligibility(store, launch)).toEqual({ allow: false, reason: "network_open" });
+});
 
 test("CU27: only the proxy and one broker, even when the project allows local services", () => {
   const { store, repo, launch, now } = fixture();
@@ -10,9 +16,6 @@ test("CU27: only the proxy and one broker, even when the project allows local se
   expect(policy.loopback).toBe("any");
   const proxy = { port: 4242, secret: "test" };
   const network = computerNetwork(policy, proxy, 4000, []);
-  expect(srtTermsOf([], { ...NO_GRANTS, network }).network).toEqual({
-    kind: "proxy", httpPort: 4242, socksPort: 4000, token: "test", localServices: false, unixSockets: [],
-  });
   expect(network).toEqual({ mode: "allowlist", proxyPort: 4242, token: "test", loopback: "proxy-only", brokerPorts: [4000], socketRoots: [] });
   store.setProjectNetwork(repo, { ...policy, mode: "open" }, "alex", now);
   expect(computerUseEligibility(store, launch)).toEqual({ allow: false, reason: "network_open" });

@@ -43,6 +43,8 @@ import { closedQuestionWords, validateNote } from "./decision.js";
 import { flowDoneCard } from "./flow-result-card.js";
 import { cleanFlowMessage, fitFlowMessage } from "./flow-items.js";
 import { FLOW_CHOOSE_KEY, FLOW_SEND_KEY, flowChoiceAt, flowSendTail } from "./flow-send.js";
+import { retryWriteOnBusy } from "./busy-retry.js";
+import { isDatabaseBusy } from "./db-tuning.js";
 import { writerFree } from "./loop-yield.js";
 import { LEAD_MESSAGE_MAX_CHARS } from "./lead.js";
 import { TYPED_START_STARTED } from "./lead-doors.js";
@@ -879,6 +881,13 @@ type TurnArgs = { store: Store; botId: string; transport: TelegramTransport; own
 export async function processTelegramConversations(args: TurnArgs & { signal?: AbortSignal; limit?: number }): Promise<void> {
   const { store, botId, transport, owner, clock, readProjects, options, report, only } = args;
   const state = new ChatState(store, "telegram");
+  // What happened on the wire is saved even while another process writes to the database; it is waited out off this loop.
+  const saved = async <T>(write: () => T): Promise<T> => {
+    const result = await retryWriteOnBusy(store, write);
+    if (!result.ok) throw result.error;
+    return result.value;
+  };
+  let held: number | null = null;
   const deliveryOpts: ChatDeliveryOptions = {
     state, store, owner, label: "Telegram", clock, evidenceRoot: options.evidenceRoot,
     current: () => true, readProjects, handleTypedStart: true,
@@ -888,7 +897,7 @@ export async function processTelegramConversations(args: TurnArgs & { signal?: A
     partSize: PART_CAP,
     telegramConversation: {
       ...(only === undefined ? {} : { only }), report,
-      claim: () => store.claimTelegramConversation(botId, owner, CONVERSATION_CLAIM_MS, clock(), only),
+      claim: () => { const row = store.claimTelegramConversation(botId, owner, CONVERSATION_CLAIM_MS, clock(), only); held = row?.id ?? null; return row; },
       renew: id => store.renewTelegramConversation(id, owner, CONVERSATION_CLAIM_MS, clock()),
       claimed: id => { const cur = state.getMessage(id); return cur !== null && cur.claimOwner === owner && cur.claimExpiresAt !== null && cur.claimExpiresAt > clock().toISOString(); },
       bindSession: (id, session) => state.bindMessageSession(id, owner, session),
@@ -910,7 +919,7 @@ export async function processTelegramConversations(args: TurnArgs & { signal?: A
       notify: async (row, text) => {
         const binding = store.liveTelegramBindingById(row.binding);
         if (binding === null || binding.approverGeneration !== row.approverGeneration || store.accountOf(binding.approver)?.role !== "approver") return;
-        if (!store.renewTelegramConversation(row.id, owner, CONVERSATION_CLAIM_MS, clock())) return;
+        if (!await saved(() => store.renewTelegramConversation(row.id, owner, CONVERSATION_CLAIM_MS, clock()))) return;
         try {
           const answer = await transport("sendMessage", { chat_id: binding.chatId, text, link_preview_options: { is_disabled: true }, reply_parameters: { message_id: Number(row.messageId) } });
           if (!answer.ok) report.problems.push(`telegram chat notice for update ${row.updateId} could not be sent: ${answer.description ?? "sendMessage failed"}`);
@@ -1082,7 +1091,7 @@ export async function processTelegramConversations(args: TurnArgs & { signal?: A
           }
           const firstFailure = part.kind === "reply" && state.replyParts(row.id).every(one => one.attempts <= (one.state === "sent" ? 1 : 0));
           const failed = async (until: Date, error: string, uncertain: boolean): Promise<void> => {
-            if (!state.settleReplyPart(row.id, part.ordinal, owner, { ok: false, error, uncertain, retryAt: until.toISOString() }, clock())) return;
+            if (!await saved(() => state.settleReplyPart(row.id, part.ordinal, owner, { ok: false, error, uncertain, retryAt: until.toISOString() }, clock()))) return;
             if (firstFailure) await deliveryOpts.telegramConversation!.notify(row, couldNotAnswerText(uncertain ? "my reply may not have reached Telegram" : "Telegram didn't accept my reply"));
             defer(until, error);
           };
@@ -1105,7 +1114,7 @@ export async function processTelegramConversations(args: TurnArgs & { signal?: A
           const id = (answer.result as { message_id?: number } | undefined)?.message_id;
           if (!Number.isSafeInteger(id) || id! <= 0) { await failed(backoff, "Telegram returned no confirmed message identity", true); return false; }
           const messageId = String(id);
-          if (!confirm(messageId)) return false;
+          if (!await saved(() => confirm(messageId))) return false;
           if (part.keyboard !== null) state.placeProposalActions(part.keyboard.flat().map(one => one.callback_data), messageId);
         }
         if (finish({ state: "done", outcome: outcomeWord })) report.answered++;
@@ -1119,6 +1128,9 @@ export async function processTelegramConversations(args: TurnArgs & { signal?: A
       if (!await processChatEvent(deliveryOpts)) return;
     } catch (error) {
       report.problems.push(`telegram chat: ${error instanceof Error ? error.message : String(error)}`);
+      // A database another process was writing to is no reason to hold the message until its claim runs out.
+      const id = held;
+      if (id !== null && isDatabaseBusy(error)) await retryWriteOnBusy(store, () => state.returnMessage(id, owner, clock()));
       return;
     }
   }

@@ -1,13 +1,9 @@
-/**
- * Check access in the real fence (check-access.ts, invoke.ts), under an approval sealed before 0.9.70 (fence policy v1,
- * the home configuration denied): at `sign-ins` a check reads exactly Claude's, gh's and Codex's sign-in files itself,
- * through its sandbox, writes only its own Claude transcript folder and Codex's session folders, and nothing else of
- * the home configuration; at `sandboxed` none of it; at `unsandboxed` it runs with no OS fence at all.
- */
+/** Real checks can use the computer and network. Extra sign-ins set the provider folders.
+ * Toolroll's state and startup files remain protected at every level. */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { connect, type AddressInfo } from "node:net";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { claudeProjectFolder, linuxFenceAvailable, macosFenceAvailable } from "./agent-fence.js";
@@ -21,7 +17,7 @@ import { outsideTempDir } from "../test/short-temp.js";
 const FENCED = macosFenceAvailable() || linuxFenceAvailable();
 /** Sign-ins are on where the OS fence is (check-access.ts signInsAvailable, sandbox parity C10). */
 const SIGN_INS = signInsAvailable();
-/** A sign-ins check's network, as its caller proves it: here, its registries only (none for this project). */
+const OPEN: NetworkProfile = { version: 1, mode: "open", hosts: [], loopback: "any" };
 const NOWHERE = { version: 1 as const, mode: "allowlist" as const, hosts: [], loopback: "proxy-only" as const };
 let dir: string, home: string, repo: string, checkout: string, store: Store;
 let savedHome: string | undefined;
@@ -71,87 +67,82 @@ const probe = () => [
   reads("ssh", join(home, ".ssh", "id_test")),
   reads("aws", join(home, ".aws", "credentials")),
   `touch ${JSON.stringify(join(claudeProjectFolder(home, checkout).path, "t.jsonl"))} 2>/dev/null && echo transcript-written || echo transcript-refused`,
-  // Never anything a later real session would load: memory/, another file, a folder.
+  // Project notes are writable. Startup settings are protected.
   `mkdir -p ${JSON.stringify(join(claudeProjectFolder(home, checkout).path, "memory"))} 2>/dev/null; echo x > ${JSON.stringify(join(claudeProjectFolder(home, checkout).path, "memory", "x.md"))} 2>/dev/null && echo memory-written || echo memory-refused`,
   `echo x > ${JSON.stringify(join(claudeProjectFolder(home, checkout).path, "CLAUDE.md"))} 2>/dev/null && echo other-written || echo other-refused`,
+  `touch ${JSON.stringify(join(home, ".claude", "settings.json"))} 2>/dev/null && echo settings-written || echo settings-refused`,
+  reads("database", store.databaseFile()!),
   `echo "gh=$GH_CONFIG_DIR"`,
 ].join("\n");
 
 describe.skipIf(!FENCED)("check access in the fence", () => {
-  test.skipIf(!SIGN_INS)("sign-ins: exactly the sign-in files (Codex's in its real home); nothing else", async () => {
-    const result = await fencedCheckoutCommands(store, repo, checkout, run, undefined, "sign-ins", NOWHERE)("/bin/sh", ["-c", probe()], { cwd: checkout, env: { GH_CONFIG_DIR: join(home, ".ssh") } });
+  const ordinaryReads = [
+    "claude-account-read", "claude-settings-read", "claude-history-read", "other-transcript-read", "gh-hosts-read", "codex-direct-read",
+  ];
+
+  test.skipIf(!SIGN_INS)("sign-ins points checks at the real provider folders and protects startup settings", async () => {
+    const result = await fencedCheckoutCommands(store, repo, checkout, run, undefined, "sign-ins", OPEN)("/bin/sh", ["-c", probe()], { cwd: checkout, env: { GH_CONFIG_DIR: join(home, ".ssh") } });
     expect(result.stdout.trim().split("\n"), result.stderr).toEqual([
-      "claude-account-read", "claude-settings-read", "claude-history-refused", "other-transcript-refused", "gh-hosts-read",
-      "codex-direct-read", "codex-home", "ssh-refused", "aws-refused",
-      // Under policy v1 (this check's: no approval sealed v2) the home configuration stays unwritten whole: the sandbox
-      // runtime can't write back inside a write deny, so not even its own transcript is written.
-      "transcript-refused",
-      // On Linux a write under a read-denied folder lands in the sandbox's own empty folder over it, never the real
-      // one (checked below).
-      ...(process.platform === "darwin" ? ["memory-refused", "other-refused"] : ["memory-written", "other-written"]),
-      // A caller's GH_CONFIG_DIR never points the check (or its grant) elsewhere.
-      `gh=${join(home, ".config", "gh")}`,
+      ...ordinaryReads, "codex-home", "ssh-read", "aws-read", "transcript-written", "memory-written", "other-written",
+      "settings-refused", "database-refused", `gh=${join(home, ".config", "gh")}`,
     ]);
-    const { existsSync } = await import("node:fs");
-    expect(existsSync(join(claudeProjectFolder(home, checkout).path, "memory", "x.md"))).toBe(false);
-    expect(existsSync(join(claudeProjectFolder(home, checkout).path, "CLAUDE.md"))).toBe(false);
+    expect(existsSync(join(claudeProjectFolder(home, checkout).path, "memory", "x.md"))).toBe(true);
+    expect(existsSync(join(claudeProjectFolder(home, checkout).path, "CLAUDE.md"))).toBe(true);
   });
 
-  test("sandboxed: none of the home configuration", async () => {
+  test("ordinary checks can read home files without being given CODEX_HOME", async () => {
     const result = await fencedCheckoutCommands(store, repo, checkout, run, undefined, "sandboxed")("/bin/sh", ["-c", probe()], { cwd: checkout });
-    expect(result.stdout.trim().split("\n").slice(0, 12), result.stderr).toEqual([
-      "claude-account-refused", "claude-settings-refused", "claude-history-refused", "other-transcript-refused", "gh-hosts-refused",
-      "codex-direct-refused", "codex-none", "ssh-refused", "aws-refused", "transcript-refused",
-      // On Linux, writes under a masked folder land in the mask (the sandbox's own empty folder), never the real one.
-      ...(process.platform === "darwin" ? ["memory-refused", "other-refused"] : ["memory-written", "other-written"]),
+    expect(result.stdout.trim().split("\n").slice(0, 14), result.stderr).toEqual([
+      ...ordinaryReads, "codex-none", "ssh-read", "aws-read", "transcript-refused", "memory-written", "other-written",
+      "settings-refused", "database-refused",
     ]);
-    const { existsSync } = await import("node:fs");
-    expect(existsSync(join(claudeProjectFolder(home, checkout).path, "CLAUDE.md"))).toBe(false);
+    expect(existsSync(join(claudeProjectFolder(home, checkout).path, "CLAUDE.md"))).toBe(true);
   });
 
-  test.skipIf(!SIGN_INS)("sign-ins: a sign-in file that is a link leads, inside the sandbox, only where the fence allows (positive control: unsandboxed it follows)", async () => {
-    rmSync(join(home, ".config", "gh", "hosts.yml"));
-    symlinkSync(join(home, ".ssh", "id_test"), join(home, ".config", "gh", "hosts.yml"));
-    expect(execFileSync("cat", [join(home, ".config", "gh", "hosts.yml")], { encoding: "utf8" })).toBe("ssh-key\n");
-    const result = await fencedCheckoutCommands(store, repo, checkout, run, undefined, "sign-ins", NOWHERE)("/bin/sh", ["-c", [
-      reads("gh-hosts", join(home, ".config", "gh", "hosts.yml")), reads("ssh", join(home, ".ssh", "id_test")),
+  test.skipIf(!SIGN_INS)("a link at a sign-in path cannot expose Toolroll's private files", async () => {
+    const hosts = join(home, ".config", "gh", "hosts.yml");
+    const secret = join(dir, "toolroll", "private");
+    writeFileSync(secret, "private content\n");
+    rmSync(hosts);
+    symlinkSync(secret, hosts);
+    expect(execFileSync("cat", [hosts], { encoding: "utf8" })).toBe("private content\n");
+    const result = await fencedCheckoutCommands(store, repo, checkout, run, undefined, "sign-ins", OPEN)("/bin/sh", ["-c", [
+      reads("gh-hosts", hosts), reads("private", secret),
     ].join("\n")], { cwd: checkout });
-    expect(result.stdout.trim().split("\n"), result.stderr).toEqual(["gh-hosts-refused", "ssh-refused"]);
+    expect(result.stdout.trim().split("\n"), result.stderr).toEqual(["gh-hosts-refused", "private-refused"]);
   });
 
-  test("unsandboxed: no OS fence at all (it may create a sandbox of its own); another project's sandboxed checks stay fenced", async () => {
-    const nested = process.platform === "darwin" ? `/usr/bin/sandbox-exec -p "(version 1)(allow default)" /usr/bin/true && echo nested-ok || echo nested-refused` : "echo nested-ok";
-    const open = await fencedCheckoutCommands(store, repo, checkout, run, undefined, "unsandboxed")("/bin/sh", ["-c", [reads("ssh", join(home, ".ssh", "id_test")), nested].join("\n")], { cwd: checkout });
-    expect(open.stdout.trim().split("\n"), open.stderr).toEqual(["ssh-read", "nested-ok"]);
-    const fenced = await fencedCheckoutCommands(store, repo, checkout, run, undefined, "sandboxed")("/bin/sh", ["-c", reads("ssh", join(home, ".ssh", "id_test"))], { cwd: checkout });
-    expect(fenced.stdout.trim(), fenced.stderr).toBe("ssh-refused");
+  test("the former unsandboxed level still protects Toolroll just like an ordinary check", async () => {
+    const nested = process.platform === "darwin"
+      ? [`/usr/bin/sandbox-exec -p "(version 1)(allow default)" /usr/bin/true && echo nested-ok || echo nested-refused`]
+      : [];
+    const files = [reads("ssh", join(home, ".ssh", "id_test")), reads("database", store.databaseFile()!)];
+    const open = await fencedCheckoutCommands(store, repo, checkout, run, undefined, "unsandboxed")("/bin/sh", ["-c", [...files, ...nested].join("\n")], { cwd: checkout });
+    expect(open.stdout.trim().split("\n"), open.stderr).toEqual(["ssh-read", "database-refused", ...(process.platform === "darwin" ? ["nested-refused"] : [])]);
+    const fenced = await fencedCheckoutCommands(store, repo, checkout, run, undefined, "sandboxed")("/bin/sh", ["-c", files.join("\n")], { cwd: checkout });
+    expect(fenced.stdout.trim().split("\n"), fenced.stderr).toEqual(["ssh-read", "database-refused"]);
   });
 });
 
-describe.skipIf(!FENCED || !SIGN_INS)("a sign-ins check's network is exactly the project's", () => {
-  // The sandbox, the proxy and its allowlist are the real ones; only the lookup's answer and the service itself are the
-  // test's, so a computer's own network can't decide it. Retry only TCP connection-refused on the local Linux relay while
-  // it finishes binding under load; a refusal from the egress proxy fails at once, and its reason is in the message.
-  const reach = `curl -sS -p -D - -o /dev/null --max-time 10 --retry 3 --retry-delay 1 --retry-connrefused http://api.github.com:443/ >&2 && echo github-reached || echo github-refused`;
-  test("the services the sign-ins are for aren't reachable unless the check's network names their hosts", async () => {
-    const asked: string[] = [];
-    const service = createServer((_, answer) => { answer.end("ok"); });
+describe.skipIf(!FENCED || !SIGN_INS)("a sign-ins check's network", () => {
+  test("restricted terms start nothing and an open check reaches a local service directly", async () => {
     let served = 0;
-    service.on("request", () => { served++; });
+    const service = createServer((_, answer) => { served++; answer.end("reached"); });
     await new Promise<void>(done => { service.listen(0, "127.0.0.1", done); });
-    const upstream = {
-      lookup: async (host: string) => { asked.push(host); return ["140.82.112.5"]; },
-      connect: async () => connect((service.address() as AddressInfo).port, "127.0.0.1"),
-    };
-    const check = (network: NetworkProfile) => fencedCheckoutCommands(store, repo, checkout, run, undefined, "sign-ins", network, undefined, [], null, undefined, upstream)("/bin/sh", ["-c", reach], { cwd: checkout });
+    const url = `http://127.0.0.1:${(service.address() as AddressInfo).port}/`;
+    const check = (network: NetworkProfile) => fencedCheckoutCommands(store, repo, checkout, run, undefined, "sign-ins", network)(
+      "curl", ["-fsS", "--noproxy", "*", "--max-time", "10", url], { cwd: checkout });
     try {
-      const before = await check(NOWHERE);
-      expect(before.stdout.trim(), before.stderr).toBe("github-refused");
-      expect(before.stderr).toContain("api.github.com is not in this project's allowed network hosts");
-      expect({ asked, served }).toEqual({ asked: [], served: 0 });
-      const after = await check({ ...NOWHERE, hosts: ["api.github.com"] });
-      expect(after.stdout.trim(), after.stderr).toBe("github-reached");
-      expect({ asked, served }).toEqual({ asked: ["api.github.com"], served: 1 });
+      for (const network of [NOWHERE, { ...NOWHERE, hosts: ["api.github.com"] }]) {
+        expect(await check(network)).toEqual({
+          code: 1, stdout: "", stderr: "Sign-ins can't be shared with checks here, so nothing ran.\n", timedOut: false, notFound: false,
+        });
+        expect(served).toBe(0);
+      }
+      const after = await check(OPEN);
+      expect(after.code, after.stderr).toBe(0);
+      expect(after.stdout).toBe("reached");
+      expect(served).toBe(1);
     } finally { service.close(); }
   });
 });

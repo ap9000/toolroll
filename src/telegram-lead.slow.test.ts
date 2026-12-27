@@ -15,12 +15,12 @@ import { SUBAGENT_TEMPLATES } from "./subagents.js";
 import { replyToAsker } from "./subagent-desk.js";
 import { describe, test, expect, beforeEach, afterEach, afterAll, vi } from "vitest";
 import { execFileSync } from "node:child_process";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, StatementSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import { cpSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LEAD_ASK_TTL_MS, openStore, type Store, type TelegramBinding } from "./store.js";
+import { isDatabaseBusy, LEAD_ASK_TTL_MS, openStore, shortWriterWait, type Store, type TelegramBinding } from "./store.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { bridgePass, createTransport, followBridge, hashPairingCode, mintPairingCode, PAIRING_TTL_MS, saveBotToken, TOKEN_ENV, type TelegramTransport, type TelegramUpload } from "./telegram.js";
 import { ceilingDigestOf, verifyApproverStanding } from "./principal.js";
@@ -57,6 +57,26 @@ import { freePort } from "../test/free-port.js";
 const T0 = new Date("2026-09-16T09:00:00.000Z");
 /** A pass's report; a refused pass fails the test. */
 const reportOf = (result: Awaited<ReturnType<typeof bridgePass>>) => { if (!result.ok) throw new Error(result.message); return result.report; };
+/** Another process writing: holds the database's write lock until it has turned this one away ten times, so that not only
+ * a passing look met it. A wait at the lock is synchronous: whoever waits has given up before it is let go. */
+function heldElsewhere(file: string): void {
+  const other = new DatabaseSync(file);
+  other.exec("PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE");
+  const letGo = () => { for (const spy of spies) spy.mockRestore(); other.exec("COMMIT"); other.close(); };
+  let away = 0;
+  const watched = (real: unknown) => function (this: unknown, ...args: unknown[]): never {
+    try { return Reflect.apply(real as (...all: unknown[]) => never, this, args); } catch (error) {
+      if (isDatabaseBusy(error) && ++away === 10) setImmediate(letGo);
+      throw error;
+    }
+  };
+  const exec = watched(Reflect.get(DatabaseSync.prototype, "exec")), run = watched(Reflect.get(StatementSync.prototype, "run"));
+  const spies = [
+    vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(exec),
+    vi.spyOn(StatementSync.prototype, "run").mockImplementation(run),
+  ];
+}
+
 const BOT = "777000";
 const CHAT = 4242;
 const USER = 31337;
@@ -71,6 +91,7 @@ type SendFault = "throw" | "no-id" | { ok: false; description?: string; paramete
 function scriptedTransport() {
   const calls: { method: string; params: Record<string, unknown>; messageId: number | null; upload?: TelegramUpload }[] = [];
   const updates: unknown[][] = [];
+  let given: unknown[] = [];
   let nextMessageId = 100;
   const script = {
     /** Consulted before every sendMessage with the attempt count so far; a fault is recorded as an attempt, never as a send. */
@@ -84,7 +105,10 @@ function scriptedTransport() {
     if (method === "getUpdates") {
       calls.push({ method, params, messageId: null });
       const offset = Number(params["offset"] ?? 0);
-      return { ok: true, result: (updates.shift() ?? []).filter(update => Number((update as { update_id: number }).update_id) >= offset) };
+      // As Telegram does: what was given stays there to be given again until a later offset confirms it.
+      const unconfirmed = (batch: unknown[]) => batch.filter(update => Number((update as { update_id: number }).update_id) >= offset);
+      if (unconfirmed(given).length === 0) given = updates.shift() ?? [];
+      return { ok: true, result: unconfirmed(given) };
     }
     if (method === "sendMessageDraft" && script.draftFault !== null) {
       const fault = script.draftFault(params);
@@ -2800,6 +2824,65 @@ describe("Telegram conversation: the same chat, from the phone", () => {
       expect(script.texts().at(-1)).toBe("I couldn't answer that just now: Telegram didn't accept my reply. Ask again, or open the console.");
       store = openStore(file);
       expect(store.listTelegramConversations(BOT).at(-1)).toMatchObject({ state: "queued", outcome: "delivering" });
+    });
+
+    test("a message whose first write finds the database held is taken again at the next pass, not when its claim runs out", async () => {
+      shortWriterWait(store, 20);
+      answers.push({ text: "Here you are." });
+      script.updates.push([textUpdate(3, "what changed?")]);
+      let held = false;
+      // Reading the projects is what is awaited between the claim and the turn.
+      const busyOnce = async () => {
+        if (!held && store.listTelegramConversations(BOT).some(one => one.state === "running")) { held = true; heldElsewhere(file); }
+        return projects;
+      };
+      const first = await pass({ readProjects: busyOnce });
+      expect(first.ok && first.report.problems).toEqual(["telegram chat: database is locked"]);
+      expect(script.texts()).toEqual([]);
+      await pass({ readProjects: busyOnce });
+      expect(script.texts()).toEqual(["Here you are."]);
+      expect(requests).toHaveLength(1);
+    });
+
+    // The watch waits a quarter of a second at the database's write lock, then the step fails: another process holds it
+    // until then, once, at exactly this point. (The clock stands still, so what only a later time would mend never is.)
+    test.each([
+      ["as the message arrives", "arrive", false], ["as its turn starts", "draft", false], ["as its answer is saved", "answer", false],
+      ["as the reply is refused", "sent", false], ["as the reply is sent", "sent", true],
+    ] as const)("the database is held by another process %s: the person still hears, once", async (_when, step, accepted) => {
+      stub();
+      await saveRepos(join(dir, "repos.json"), [repo]);
+      await initMain(repo);
+      const runnerToken = register(store, { name: "builder-1", host: "test", capacity: 9, repos: [repo], now: new Date() }).token;
+      store.close();
+      let held = 0, reached = 0;
+      const hold = (at: typeof step) => {
+        if (at !== step || reached++ > 0) return;
+        heldElsewhere(file);
+        held++;
+      };
+      const wire: TelegramTransport = async (method, params, signal, upload) => {
+        const answer = await script.transport(method, params, signal, upload);
+        if (method === "getUpdates" && (answer.result as unknown[]).length > 0) hold("arrive");
+        if (method === "sendMessageDraft") hold("draft");
+        if (method === "sendMessage") hold("sent");
+        return answer;
+      };
+      script.fault = params => accepted || String(params["text"]).startsWith("I couldn't") ? null : { ok: false, description: "Bad Request: message is too long" };
+      const answering: SubscriptionLeadRunner = async request => { const answer = await runner(request); hold("answer"); return answer; };
+      answers.push({ text: "Here is a long answer." });
+      script.updates.push([textUpdate(3, "and the one before?")]);
+      const observer = openStore(file);
+      const heard = () => accepted ? observer.listTelegramConversations(BOT).some(one => one.state === "done") : script.texts().some(text => text.startsWith("I couldn't"));
+      const lines: string[] = [];
+      expect(await runOperate("watch", ["--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", join(dir, "pool"), "--for", "20000", "--tick-every", "3600000", "--bridge-every", "3600000", "--reconcile-every", "3600000"],
+        line => lines.push(line), { databaseFile: file, now: new Date(), telegramTransport: wire, leadSeams: { subscriptionRunner: answering }, upSeams: quickFollower, shouldStop: heard })).toBe(EXIT.ok);
+      expect(held).toBe(1);
+      expect(heard(), lines.join("\n")).toBe(true);
+      observer.close();
+      expect(script.texts(), lines.join("\n")).toEqual([accepted ? "Here is a long answer." : "I couldn't answer that just now: Telegram didn't accept my reply. Ask again, or open the console."]);
+      // Asked once: an answer that was paid for is never asked for again.
+      expect(requests).toHaveLength(1);
     });
 
     test("under up, the service's own follower sends the reply while project watches run; no project loop touches the bot (c1)", async () => {

@@ -93,7 +93,7 @@ describe("git-lfs as `git lfs install --local` writes it keeps working", () => {
 
 describe("the git-lfs exemption stands only beside a checked .lfsconfig", () => {
   test("teardown refuses a .lfsconfig naming a git-lfs extension, in the folder and in a removal's target", async () => {
-    for (const [key, value] of [["filter.lfs.clean", "git-lfs clean -- %f"], ["filter.lfs.smudge", "git-lfs smudge -- %f"], ["filter.lfs.process", "git-lfs filter-process"]]) git("config", key, value);
+    for (const [key, value] of [["filter.lfs.clean", "git-lfs clean -- %f"], ["filter.lfs.smudge", "git-lfs smudge -- %f"], ["filter.lfs.process", "git-lfs filter-process"]] as const) git("config", key, value);
     const target = join(root, "target");
     git("worktree", "add", "-q", "--detach", target);
     writeFileSync(join(target, ".lfsconfig"), `[lfs "extension.evil"]\n\tclean = sh -c 'touch ${marker}'\n`);

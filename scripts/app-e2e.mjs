@@ -43,7 +43,7 @@ const savedLoginOf = state => existsSync(join(state, ".toolroll-secrets", "up-lo
  * real-model is scripted: it tests Toolroll's own behaviour with the model scripted. */
 const GROUPS = {
   watch: { journeys: 7, about: "Follow the current step and plan on a running build" },
-  console: { journeys: 21, about: "Sign-in and its hardening, passkeys, sessions and tokens, approval rules and audit, monitoring, spend, the command line, putting old tasks away, projects and their network, knowledge, skills, tools, models, old routine links, every theme in light and dark" },
+  console: { journeys: 21, about: "Sign-in and its hardening, passkeys, sessions and tokens, approval rules and audit, monitoring, spend, the command line, putting old tasks away, projects and renewed approvals, knowledge, skills, tools, models, old routine links, every theme in light and dark" },
   pages: { journeys: 13, about: "What’s new, every main page on desktop and phone, settings, search, pages changing in place, a task with a question opened and answered in place and its result reviewed in place, identity provider, the demo and its scripted lead, the release approval sheet, a running release check, signing out" },
   task: { journeys: 5, about: "A task from an idea to an accepted result, then sent back twice; the same by keyboard alone" },
   builds: { journeys: 1, real: 1, about: "A build that asks a question" },
@@ -3051,46 +3051,47 @@ await journey("console", SCRIPTED, "Projects: the project is listed and opens", 
   if (!/Open now/.test(await rowOf().innerText())) throw new Error("the project isn't the open one");
 });
 
-await journey("console", SCRIPTED, "Network: a project's page says what its builds may reach; an approver turns local services on and adds a host with their password, and the ledger keeps it", [], async () => {
-  await page.goto(`${base}/settings/project?repo=${encodeURIComponent(repo)}`);
-  const section = page.locator("section#network");
-  await waitFor(section, "the Network section");
-  if (!/no local services/.test(await section.innerText())) throw new Error(`a new project's network isn't the narrow default: ${await section.innerText()}`);
-  const form = page.locator("#network-form");
-  const change = async ({ local, hosts }) => {
-    await section.locator("details.k-disclose:has(#network-form)").evaluate(one => { one.open = true; });
-    if (await form.locator('input[name="local"]').isChecked() !== local) await form.locator('label.k-switch:has(input[name="local"])').click();
-    await form.locator('textarea[name="hosts"]').fill(hosts);
-  };
-  // Saving, with the refusal it answered (or null when it saved, once the page it answered with has loaded).
-  const save = async password => {
-    const loaded = page.waitForEvent("load", { timeout: 30_000 });
-    // Handled now: a save that fails another way rejects here, never later as an unhandled rejection that ends the run.
-    loaded.catch(() => undefined);
-    const refusal = await kitSave(page, form, { password }).then(() => null, error => { if (!/was refused/.test(error.message)) throw error; return error.message; });
-    if (refusal === null) await loaded;
-    return refusal;
-  };
-  // A wrong password changes nothing.
-  await change({ local: true, hosts: "api.stripe.com" });
-  if (await save("not-the-password") === null) throw new Error("a wrong password was taken");
-  if (rows(`SELECT 1 FROM project_network WHERE repo = '${repo}'`).length !== 0) throw new Error("a wrong password saved the network");
-  await change({ local: true, hosts: "api.stripe.com\nnot a host" });
-  const bad = await save(w.passwords.alex);
-  if (!/no address, port or path/.test(bad ?? "")) throw new Error(`a bad host wasn't refused in words: ${bad}`);
-  await change({ local: true, hosts: "api.stripe.com" });
-  const refused = await save(w.passwords.alex);
-  if (refused !== null) throw new Error(`the network wasn't saved: ${refused}`);
-  const saved = rows(`SELECT network_json FROM project_network WHERE repo = '${repo}'`)[0]?.network_json;
-  if (saved !== JSON.stringify({ mode: "allowlist", hosts: ["api.stripe.com"], loopback: "any" })) throw new Error(`saved network: ${saved}`);
-  const text = await page.locator("section#network").innerText();
-  if (!/api\.stripe\.com/.test(text) || !/local services/.test(text)) throw new Error(`the page doesn't say the new network: ${text}`);
-  if (rows("SELECT 1 FROM action_ledger WHERE action LIKE '%network%' AND actor = 'alex'").length !== 1) throw new Error("the change isn't in the ledger");
-  await shot("project-network");
-  // Back to the narrow default, so later journeys see a fresh project.
-  await change({ local: false, hosts: "" });
-  await save(w.passwords.alex);
-  return { saved };
+await journey("console", SCRIPTED, "A task approved with a write limit asks again before its next launch", [], async () => {
+  const id = "renew-access";
+  const { openStore } = await import("../dist/store.js");
+  const { canonicalProfileJson, digestOf } = await import("../dist/scope.js");
+  const { register } = await import("../dist/runner.js");
+  const { acquire } = await import("../dist/claim.js");
+  const filed = await post("/tasks/add", { id, title: "Rename the math helper", repo, "planning-policy": "choice" });
+  if (filed.status >= 400) throw Error("The task could not be filed.");
+  try {
+    cli(["task", "hold", id, "--reason", "Test the next claim in isolation", ...auth]);
+    cli(["task", "scope", id, "--goal", "Rename the helper in src/math.js.", "--acceptance", "the helper is renamed|check", ...auth]);
+    const shown = cli(["task", "show", id]);
+    cli(["task", "approve", id, "--yes", "--digest", shown.scope.digest, "--terms", shown.approvalTerms, ...auth]);
+    const store = openStore(w.db);
+    try {
+      // Synthetic upgrade fixture. Both snapshots and the approved digest must agree.
+      const scope = store.getScope(id);
+      const profile = { ...scope.profile, writes: "workspace", fencePolicy: 2 };
+      const bytes = canonicalProfileJson(profile);
+      const digest = digestOf(scope, profile, store.approvedRouteOf(id));
+      store.handle.prepare("UPDATE task_scope SET profile_json=?,approved_profile_json=?,digest=?,approved_digest=? WHERE task_id=?").run(bytes, bytes, digest, digest, id);
+      if (!store.sealedRouteOf(id).ok) throw Error("The previous approval was invalid.");
+      const now = new Date(), name = "upgrade-check";
+      const runner = register(store, { name, host: name, repos: [repo], now });
+      const claim = acquire(store, store.lookupRef(id).id, name, { now, token: runner.token });
+      if (claim.ok || !claim.message?.includes("Approve it again") || store.getScope(id).approvedAt) throw Error("The previous approval was not withdrawn.");
+      const replacement = store.getScope(id);
+      if (acquire(store, store.lookupRef(id).id, name, { now, token: runner.token }).ok ||
+          replacement.digest === digest || store.getScope(id).digest !== replacement.digest) throw Error("A retry bypassed or changed the approval request.");
+    } finally { store.close(); }
+    await page.goto(`${base}/t/${id}`);
+    const form = page.locator("form[data-task-approval]");
+    await waitFor(form, "Approve again");
+    if (!(await page.locator("body").innerText()).includes("can use this computer and the network")) throw Error("Access was not shown before approval.");
+    await shot("renew-access");
+    const fresh = cli(["task", "show", id]);
+    cli(["task", "approve", id, "--yes", "--digest", fresh.scope.digest, "--terms", fresh.approvalTerms, ...auth]);
+    if (!rows("SELECT approved_at FROM task_scope WHERE task_id='renew-access'")[0]?.approved_at) throw Error("Fresh approval failed.");
+  } finally {
+    cli(["task", "state", id, "cancelled", "--reason", "End of approval journey"]);
+  }
 });
 
 await journey("console", SCRIPTED, "Knowledge: instructions saved for a project are kept for future tasks", [], async () => {
@@ -5205,7 +5206,7 @@ await journey("pages", SCRIPTED, "One-tap release approval: the push's locator o
     VALUES ('op-journey', (SELECT max(id) FROM release_authority), 'merge', 't', '${seed}', 1, 'succeeded', '${seed}', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');`);
   const id = `release-1.0.1-${candidate.slice(0, 7)}`;
   cli(["task", "add", "Release 1.0.1", "--id", id, "--repo", repo, "--checks", "full", ...auth]);
-  cli(["project", "check-access", "--repo", repo, "unsandboxed", ...auth]);
+  if (process.platform === "win32") cli(["project", "check-access", "--repo", repo, "unsandboxed", ...auth]);
   cli(["task", "scope", id, "--candidate", candidate, "--goal", `Verify shop 1.0.1 (release/shop-1.0.1 at ${candidate}) passes the approved release check before it is deployed, merged, tagged and published.`,
     "--acceptance", "The approved release check passes on the candidate commit|check", "--release", "1.0.1:7:release/shop-1.0.1", ...auth]);
   // Home (docs/plans/home-other-asks.md): the release waits in Approve a release and a flow card in an approval zone in
@@ -5241,7 +5242,7 @@ await journey("pages", SCRIPTED, "One-tap release approval: the push's locator o
     await page.waitForURL(url => url.pathname === `/t/${id}/release`, { timeout: 15_000 });
     await settle(page);
     const text = await page.locator("main, body").first().innerText();
-    for (const words of ["Ready for your approval", "hasn't been read yet", "full access to this computer", "Every later commit asks again", "What changed: 30 commits", "Every term"]) {
+    for (const words of ["Ready for your approval", "hasn't been read yet", process.platform === "win32" ? "full access to this computer" : "access to this computer and the network", "Every later commit asks again", "What changed: 30 commits", "Every term"]) {
       if (!text.includes(words)) problems.push(`the sheet doesn't say "${words}"`);
     }
     // No iPhone yet: the sheet offers its setup, not a prompt nobody can answer. Then a paired phone with its passkey.

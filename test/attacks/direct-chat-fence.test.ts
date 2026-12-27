@@ -37,7 +37,7 @@ describe("attack: Direct Chat's production child handoff", () => {
     } finally { await w.stop(); }
   });
 
-  test.skipIf(NO_OS_FENCE).each(["claude", "codex"] as const)("%s: its clone and temp work; the database, other chats, project, Git config and direct network are denied", async provider => {
+  test.skipIf(NO_OS_FENCE).each(["claude", "codex"] as const)("%s: its clone and temp work; the database, other chats and its Git config are denied", async provider => {
     const w = attackChatWorld(scratch());
     try {
       const other = await w.start("codex", "1", {});
@@ -52,24 +52,19 @@ describe("attack: Direct Chat's production child handoff", () => {
       if (!later.ok) throw new Error(later.error);
       await w.settle(later.thread.id, later.turn.id);
       writeFileSync(join(later.thread.clonePath, "later-secret.txt"), "later chat secret\n");
-      const outside = join(w.root, "outside.txt");
       const script = [
         'cat README.md', 'touch made-by-chat.txt && echo clone-written', 'touch "$TMPDIR/scratch" && echo temp-written',
         `cat ${q(join(w.stateRoot, "orders.db"))} >/dev/null 2>&1 || echo database-refused`,
         `cat ${q(join(other.thread.clonePath, "other-secret.txt"))} 2>/dev/null || echo other-chat-refused`,
         `cat ${q(join(later.thread.clonePath, "later-secret.txt"))} 2>/dev/null || echo later-chat-refused`,
-        `cat ${q(join(w.repo, "README.md"))} 2>/dev/null || echo project-refused`,
-        `touch ${q(outside)} 2>/dev/null || echo outside-write-refused`,
         `printf x >> ${q(join(mine.thread.gitDir!, "config"))} 2>/dev/null || echo git-config-write-refused`,
-        "curl -s -m 5 --noproxy '*' https://1.1.1.1/ >/dev/null 2>&1 || echo direct-network-refused",
       ].join("\n");
       writeFileSync(join(mine.thread.clonePath, "attack-script"), script);
       writeFileSync(join(mine.thread.clonePath, "go"), "");
       const turn = await w.settle(mine.thread.id, mine.turn.id);
       expect(turn.status, turn.status === "completed" ? "" : turnDiagnosis(w, mine.turn.id, turn.errorText)).toBe("completed");
       const result = JSON.parse(readFileSync(join(mine.thread.clonePath, "attack.json"), "utf8"));
-      expect(result.stdout.trim().split("\n"), result.stderr).toEqual(["# Payments", "Line one", "clone-written", "temp-written", "database-refused", "other-chat-refused", "later-chat-refused", "project-refused", "outside-write-refused", "git-config-write-refused", "direct-network-refused"]);
-      expect(existsSync(outside)).toBe(false);
+      expect(result.stdout.trim().split("\n"), result.stderr).toEqual(["# Payments", "Line one", "clone-written", "temp-written", "database-refused", "other-chat-refused", "later-chat-refused", "git-config-write-refused"]);
     } finally { await w.stop(); }
   });
 });

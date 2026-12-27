@@ -31,6 +31,7 @@ import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { ACP_AGENTS, ACP_PROVIDER_IDS, buildsOnly, isAcpProvider, type AcpProviderId } from "./acp-agents.js";
+import { personPath } from "./program-folders.js";
 import { resolveAcpAgentForRunner, runnerPathOf } from "./acp-inspect.js";
 import { resolveExecutable } from "./attest.js";
 import type { ProviderId } from "./contracts/provider.js";
@@ -192,7 +193,7 @@ export async function detectAgents(options: DetectOptions = {}): Promise<AgentDe
   const timeoutMs = options.timeoutMs ?? DETECT_TIMEOUT_MS;
   const clock = options.clock ?? (() => new Date());
   // Only absolute PATH folders: a relative one would make the answer depend on where this runs.
-  const path = (env["PATH"] ?? "").split(delimiter).filter(one => one !== "" && isAbsolute(one)).join(delimiter);
+  const path = personPath(env).split(delimiter).filter(one => one !== "" && isAbsolute(one)).join(delimiter);
   // The status commands run only from a trusted install outside every project, bounded at the deadline, with an
   // environment built from nothing (status-probe.ts).
   const check = options.check ?? createConnectionChecker({
@@ -604,7 +605,7 @@ function chatUseOf(agent: DetectedAgent, all: readonly DetectedAgent[], facts: A
     return { supported: true, ready: true, mark: "project tools", reason: "Gemini's project tools depend on its check and the project's local services setting.", fix: null };
   }
   if (agent.id === "gemini" && (facts.acpChatModels?.("antigravity") ?? []).length === 0) {
-    return { supported: true, ready: true, mark: "check it first", reason: "Gemini runs in the Antigravity CLI's own sandbox until it's checked here, without project tools. Check it once to run it inside Toolroll's sandbox with them.", fix: AGENT_SETUP.antigravity.check };
+    return { supported: true, ready: true, mark: "check it first", reason: "Check Gemini once to use project tools in Direct Chat.", fix: AGENT_SETUP.antigravity.check };
   }
   return READY;
 }

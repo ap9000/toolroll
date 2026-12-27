@@ -16,7 +16,9 @@
  */
 
 import { spawn } from "node:child_process";
+import { dirname, join } from "node:path";
 import { liveWindowLines, readLiveWindow } from "./live.js";
+import { guardedDatabase, whyNotRun } from "./program-folders.js";
 import { validKeyTail } from "./live-records.js";
 import { runLiveCommands, type Store } from "./store.js";
 import { withoutLeadTokenEnv } from "./names.js";
@@ -250,9 +252,13 @@ export async function runPeek(
 
 // ---- tmux -------------------------------------------------------------------
 
+/** Its own server, on a socket beside Toolroll's database: a build can write the person's tmux settings, and tell a
+ * server it can reach to run anything. */
+const ownTmux = (): string[] => ["-S", join(dirname(guardedDatabase()), "tmux.sock"), "-f", "/dev/null"];
+
 /**
  * A real tmux session, one window per live run, each running `peek <run>`
- * — for people who already live in tmux. The plane never becomes tmux's
+ * — for people who like tmux. The plane never becomes tmux's
  * dependant: liveness stays in the store's leases, and this is a view.
  */
 export async function openInTmux(
@@ -263,14 +269,14 @@ export async function openInTmux(
 ): Promise<{ ok: true; windows: number } | { ok: false; message: string }> {
   if (panes.length === 0) return { ok: false, message: "no run is open — nothing to open a window for" };
   const probe = await run("tmux", ["-V"]);
-  if (probe.code !== 0) return { ok: false, message: "tmux is not installed (or not on PATH) — `toolroll peek` without --tmux needs nothing" };
+  if (probe.code !== 0) return { ok: false, message: whyNotRun("tmux") ?? "tmux is not installed (or not on PATH) — `toolroll peek` without --tmux needs nothing" };
   const shellWord = (part: string): string => `'${part.replace(/'/g, "'\\''")}'`;
   const commandFor = (runId: number): string => [...command, "peek", String(runId)].map(shellWord).join(" ");
   const [first, ...rest] = panes;
-  const made = await run("tmux", ["new-session", "-d", "-s", session, "-n", (first as PeekPane).taskId, commandFor((first as PeekPane).runId)]);
-  if (made.code !== 0) return { ok: false, message: `tmux new-session: ${made.stderr.trim() || "refused"} — a session named ${session} may already exist (\`tmux attach -t ${session}\`)` };
+  const made = await run("tmux", [...ownTmux(), "new-session", "-d", "-s", session, "-n", (first as PeekPane).taskId, commandFor((first as PeekPane).runId)]);
+  if (made.code !== 0) return { ok: false, message: `tmux new-session: ${made.stderr.trim() || "refused"} — a session named ${session} may already exist (\`tmux -S ${ownTmux()[1]} attach -t ${session}\`)` };
   for (const pane of rest) {
-    await run("tmux", ["new-window", "-t", session, "-n", pane.taskId, commandFor(pane.runId)]);
+    await run("tmux", [...ownTmux(), "new-window", "-t", session, "-n", pane.taskId, commandFor(pane.runId)]);
   }
   return { ok: true, windows: panes.length };
 }
@@ -278,7 +284,7 @@ export async function openInTmux(
 /** Hand the terminal to tmux and wait for it to come back. */
 export function attachTmux(session = "toolroll"): Promise<number> {
   return new Promise(resolve => {
-    const child = spawn("tmux", ["attach", "-t", session], { stdio: "inherit", env: withoutLeadTokenEnv(process.env) });
+    const child = spawn("tmux", [...ownTmux(), "attach", "-t", session], { stdio: "inherit", env: withoutLeadTokenEnv(process.env) });
     child.on("exit", code => resolve(code ?? 0));
     child.on("error", () => resolve(1));
   });

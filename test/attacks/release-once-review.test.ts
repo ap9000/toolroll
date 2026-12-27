@@ -376,7 +376,7 @@ describe("round 2, new 4: the nightly checks a remote merge the checkout never p
     const merged = sh(work, "rev-parse", "HEAD");
     expect(() => sh(f.repo, "cat-file", "-e", `${merged}^{commit}`)).toThrow();
     // The recorded URL maps to the local fixture for this one fetch.
-    const runner = (file: string, args: readonly string[], options: RunOptions) =>
+    const runner = (file: string, args: readonly string[], options: RunOptions = {}) =>
       run(file, args.includes(FIXTURE_REMOTE) ? args.map(arg => arg === FIXTURE_REMOTE ? origin : arg === "protocol.file.allow=never" ? "protocol.file.allow=always" : arg) : args, options);
     expect(await refreshTrustedMains(f.store, join(f.dir, "evidence"), RELEASE_NOW, runner)).toBe(1);
     const fired = fire();

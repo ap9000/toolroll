@@ -205,7 +205,12 @@ describe("a release check purpose without terms: the same-candidate rerun, and o
       f.store.setVerifyCommand({ repo: f.repo, command: "node scripts/release-check.mjs --full --other", timeoutMs: 60_000, approvedBy: "alex" }, LATER);
     }, /release check changed since the approval/],
     ["the project's check access changed", (f: ReleaseFixture) => {
-      f.store.setProjectCheckAccess(f.repo, "sign-ins", "alex", LATER, { may: "narrow" });
+      if (process.platform === "win32") {
+        f.store.setProjectCheckAccess(f.repo, "sign-ins", "alex", LATER, { may: "narrow" });
+      } else {
+        expect(f.store.setProjectCheckAccess(f.repo, "sign-ins", "alex", LATER, { may: "narrow" })).toBeNull();
+        expect(f.store.setProjectCheckAccess(f.repo, "sign-ins", "alex", LATER, { may: "widen" })).toEqual({ before: "unsandboxed", after: "sign-ins" });
+      }
     }, /check access changed since the approval/],
     ["the approval no longer stands (its seal names an authority that doesn't)", (f: ReleaseFixture) => {
       f.store.handle.prepare("UPDATE task_scope SET approval_basis = 'mode', mode_digest = 'gone' WHERE task_id = ?").run(f.taskId);

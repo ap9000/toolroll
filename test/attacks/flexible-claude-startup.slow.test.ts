@@ -25,7 +25,8 @@ import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { flexibleAgentLaunch } from "../../src/agent-thread/providers.js";
-import { SEATBELT_NO_KEYCHAIN } from "../../src/sandbox-runtime.js";
+// The test itself must never reach a real keychain.
+const SEATBELT_NO_KEYCHAIN = '(deny mach-lookup (with no-report) (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc"))';
 import { needs } from "./harness.js";
 
 vi.mock("../../src/agent-thread/guards.js", async original => ({ ...await original<typeof import("../../src/agent-thread/guards.js")>(), flexibleAvailable: () => true }));

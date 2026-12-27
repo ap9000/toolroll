@@ -6,11 +6,12 @@
 import { afterEach, describe, expect, test } from "vitest";
 import { chmodSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
-import { builtRun, releaseFixture, RELEASE_NOW, type ReleaseFixture } from "../test/release-fixture.js";
+import { builtRun, releaseFixture, RELEASE_NOW, VERSION, type ReleaseFixture } from "../test/release-fixture.js";
 import { CHECK_STAMP_VERSION, unfencedStamp, type CheckStamp } from "./check-stamp.js";
 import { storeEvidence } from "./evidence.js";
 import { recordCheckStamp } from "./store.js";
-import { changeRefusal, effectivePolicy, preflightCarry, stricterOf, writerScanRefusal } from "./release-carry.js";
+import { changeRefusal, effectivePolicy, preflightCarry, releaseTermsFor, setUnsandboxedCarry, stricterOf, writerScanRefusal } from "./release-carry.js";
+import { carryCovers } from "./release-authority.js";
 import type { TreeChange } from "./commit-extract.js";
 
 let fixture: ReleaseFixture | null = null;
@@ -44,6 +45,23 @@ describe("a carry leans on the check that ran (H2)", () => {
     const f = open();
     plant(f, checked(f));
     expect(preflight(f, f.commit({ "docs/guide.md": "# More\n" }))).toMatchObject({ ok: false, reason: "rules", message: expect.stringMatching(words) });
+  });
+});
+
+describe.skipIf(process.platform === "win32")("an approval and the guard", () => {
+  const change = { "docs/guide.md": "# More\n" };
+  test("a check that ran under the guard carries", () => {
+    const f = open(), run = builtRun(f.store, f.taskId, f.approved);
+    storeEvidence(f.store, join(f.dir, "evidence"), run, "check-log", "check-log.txt", Buffer.from("ok"), "check", RELEASE_NOW);
+    recordCheckStamp(f.store, run, { ...unfencedStamp(), policyDigest: "a".repeat(32) }, RELEASE_NOW);
+    expect(preflight(f, f.commit(change))).toMatchObject({ ok: true });
+  });
+  test("one approved while checks were sandboxed asks again, though carrying was already allowed", () => {
+    const f = open({ beforeGuard: true }), policy = f.authority().policy!;
+    expect(policy).toMatchObject({ unsandboxedCarry: true });
+    expect(policy.reach).toBeUndefined();
+    expect(carryCovers("sandboxed", { ...policy, reach: "computer" })).toBe(true);
+    expect(preflight(f, f.commit(change))).toMatchObject({ ok: false, reason: "rules" });
   });
 });
 
@@ -196,4 +214,17 @@ describe("the policy", () => {
     expect(writerScanRefusal([], "linux", false)).toBeNull();
     expect(writerScanRefusal([], "darwin", false)).toBeNull();
   });
+});
+
+test.skipIf(process.platform === "win32")("under the guard an approval carries only while the setting is on, whatever level the project saved", () => {
+  const made = releaseFixture();
+  try {
+    const terms = (commit: string) => releaseTermsFor(made.store, { repo: made.repo, version: VERSION, branch: "release-0.9.71", pr: 240, candidate: commit, now: RELEASE_NOW });
+    expect(made.store.projectCheckAccess(made.repo)).toBe("sandboxed");
+    expect(terms(made.approved).ok).toBe(true);
+    setUnsandboxedCarry(made.store, made.repo, false, "alex", RELEASE_NOW);
+    expect(terms(made.approved)).toMatchObject({ ok: false, why: expect.stringContaining("later commits always ask again") });
+    const next = made.commit({ "test/new.test.ts": "import { test } from 'vitest';\ntest('x', () => {});\n" });
+    expect(preflightCarry(made.store, { authority: made.authority().id, to: next, now: RELEASE_NOW })).toMatchObject({ ok: false });
+  } finally { made.close(); }
 });

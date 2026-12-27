@@ -60,7 +60,7 @@ import { oneLineOf } from "../plain-words.js";
 import type { CommitteePlanRecord } from "../plan-committee.js";
 import { parseExecutionPlanDocument } from "../plan.js";
 import { projectName } from "../project.js";
-import { sandboxTermsWords } from "../project-sandbox.js";
+import { sandboxTermsWords } from "../legacy-access.js";
 import { coverageStateWords, dispatchStatusToken, manualReviewOnly, plainReasonWords, reviewConflict, semanticCoverage, type CriterionMatrixRow, type ProofVerdict } from "../proof.js";
 import { providerName } from "../provider-auth.js";
 import { providerCaptures } from "../provider-capture.js";

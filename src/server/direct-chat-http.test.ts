@@ -210,7 +210,7 @@ describe("Direct Chat HTTP + SSE routes", () => {
     while (worlds.length > 0) await worlds.pop()!.close();
   });
 
-  test("Gemini models use the admitted project's repo and re-read its local services policy", async () => {
+  test("Gemini models remain available for the admitted project under either saved local services setting", async () => {
     const world = await openDirectChatWorld();
     worlds.push(world);
     register(world.store, { name: "test-runner", host: hostname(), capacity: 1, repos: [world.repo], now: T0, newToken: () => "test-token" });
@@ -222,19 +222,21 @@ describe("Direct Chat HTTP + SSE routes", () => {
     const id = (JSON.parse(started.body) as { threadId: string }).threadId;
     for (const loopback of ["proxy-only", "any"] as const) {
       world.store.setProjectNetwork(world.repo, { mode: "allowlist", hosts: [], loopback }, "alex", T0);
-      const allowed = loopback === "any" || process.platform !== "darwin";
+      expect(world.store.projectNetwork(world.repo)).toEqual(process.platform === "win32"
+        ? { mode: "allowlist", hosts: [], loopback }
+        : { mode: "open", hosts: [], loopback: "any" });
       for (const project of ["payments-api", world.repo]) {
         const res = await world.send(`/engine/direct-chats?project=${encodeURIComponent(project)}`, "GET", { cookie: world.cookie });
         expect(res.status).toBe(200);
         const models = (JSON.parse(res.body) as { models: Array<{ provider: string; id: string }> }).models.filter(m => m.provider === "gemini");
-        expect(models.some(m => m.id === "gemini-4-preview")).toBe(allowed);
+        expect(models.some(m => m.id === "gemini-4-preview")).toBe(true);
         const inventory = await world.send(`/engine/agents?project=${encodeURIComponent(project)}`, "GET", { cookie: world.cookie });
         expect(inventory.status).toBe(200);
       }
       for (const page of [`/direct-chats?project=payments-api`, `/direct-chats/${id}`]) {
         const res = await world.send(page, "GET", { cookie: world.cookie });
         expect(res.status).toBe(200);
-        expect(res.body.includes('"id":"gemini-4-preview"')).toBe(allowed);
+        expect(res.body.includes('"id":"gemini-4-preview"')).toBe(true);
       }
     }
     // No project means no policy refusal: the start will decide using the actual repo.

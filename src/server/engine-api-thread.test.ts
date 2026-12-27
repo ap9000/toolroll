@@ -14,7 +14,7 @@ import type { Server } from "node:http";
 import { mintApiToken } from "../api-tokens.js";
 import { addApprover } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
-import { admitFlexibleTurn, beginFlexibleTurn, flexibleDigestOf, flexibleTermsJson, setFlexibleSetting, type FlexibleTerms } from "../agent-thread/guards.js";
+import { admitFlexibleTurn, beginFlexibleTurn, FLEXIBLE_TERMS_VERSION, flexibleNetworkOf, flexibleDigestOf, flexibleTermsJson, setFlexibleSetting, type FlexibleTerms } from "../agent-thread/guards.js";
 import { attachFlexibleAgent, startFlexibleThreadSession, type FlexibleSessions } from "../agent-thread/session.js";
 import { liveSessionWindowSchema, liveThreadsSchema, resultDiffSchema } from "../contracts/engine-api.js";
 import { threadWorld, type ThreadWorld } from "../../test/flexible-thread-world.js";
@@ -108,8 +108,8 @@ beforeAll(async () => {
   store.createApiToken({ id: minted.id, account: "pat", name: "terminal", secretHash: minted.hash, access: "read", expiresAt: new Date(Date.now() + 86_400_000).toISOString(), by: "pat" }, new Date());
   readToken = minted.token;
   const generation = (name: string) => store.accountOf(name)!.generation;
-  const terms: FlexibleTerms = { version: 1, repo: world.project, signer: "alex", signerGeneration: generation("alex"), starters: "approvers-with-access", passwordFreeUpTo: "full", max: "full", default: "full",
-    network: "confined", caps: { liveThreads: 3, turnsPerDayProject: 300, turnsPerDayPerson: 150, measuredMicrousdPerDay: null } };
+  const terms: FlexibleTerms = { version: FLEXIBLE_TERMS_VERSION, repo: world.project, signer: "alex", signerGeneration: generation("alex"), starters: "approvers-with-access", passwordFreeUpTo: "full", max: "full", default: "full",
+    network: flexibleNetworkOf(store, world.project), caps: { liveThreads: 3, turnsPerDayProject: 300, turnsPerDayPerson: 150, measuredMicrousdPerDay: null } };
   const digest = flexibleDigestOf(terms);
   setFlexibleSetting(store, true, "alex", NOW);
   store.handle.prepare(`INSERT INTO flexible_terms (repo, terms_json, digest, signed_terms_json, signed_digest, signed_by, signed_at, proof, changed_by, changed_at)

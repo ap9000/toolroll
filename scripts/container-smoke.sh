@@ -19,14 +19,14 @@
 set -eu
 lane="$1"
 tarball=$(ls /work/toolroll-*.tgz)
-packages_apt="git ca-certificates bubblewrap socat ripgrep bsdutils"
+packages_apt="git ca-certificates bubblewrap bsdutils"
 apt_install() { export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq --no-install-recommends "$@" >/dev/null; }
 
 case "$lane" in
   ubuntu-umask002|no-userns|debian12|debian13) apt_install $packages_apt ;;
   node26) apt_install $packages_apt libatomic1 ;;
-  alpine) apk add --no-cache nodejs npm git bubblewrap socat ripgrep bash util-linux-misc >/dev/null ;;
-  fedora) dnf install -y -q nodejs npm git bubblewrap socat ripgrep util-linux util-linux-script which >/dev/null ;;
+  alpine) apk add --no-cache nodejs npm git bubblewrap bash util-linux-misc >/dev/null ;;
+  fedora) dnf install -y -q nodejs npm git bubblewrap util-linux util-linux-script which >/dev/null ;;
   *) echo "unknown lane: $lane" >&2; exit 2 ;;
 esac
 # Node: the image's own, else the runner's, mounted read-only at /opt/node.

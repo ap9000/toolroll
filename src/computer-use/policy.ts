@@ -22,7 +22,7 @@ export function changeComputerPolicy(store: Store, who: string, repo: string, ap
     const add = action === "add", project = app === "";
     const item = settings.apps.find(one => one.id === app);
     if (project ? !repo || !store.accountCanAccess(who, repo) : !item) return "Choose a listed app or project.";
-    if (project && add && settings.open) return "Limit this project’s network access to allowed hosts first.";
+    if (project && add && settings.open) return "Computer use is unavailable because Toolroll can’t restrict network access.";
     if ((item?.allowed ?? settings.enabled) === add) return "This setting changed. Reload the page.";
     if (add && !prove()) return "Check your password and try again.";
     const db = store.handle;

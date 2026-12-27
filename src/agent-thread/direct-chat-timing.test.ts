@@ -151,7 +151,7 @@ describe("Direct Chat startup timing & parallelization (item 8)", () => {
     }
   });
 
-  test("runChatTurn runs proxy and tools setup concurrently, cleans up on refusal, and writes wrapper timing under TOOLROLL_CHAT_TIMING=1", async () => {
+  test("runChatTurn cleans up on refusal, and writes wrapper timing under TOOLROLL_CHAT_TIMING=1", async () => {
     const root = tempDir("dc-par-wrap-"), repo = makeGitRepo(root), stateRoot = join(root, "state"), store = openStore(join(root, "state.db"));
     const binary = makeFakeAgent(root);
     const makeSpec = (turnId: string, threadId: string) => {
@@ -169,7 +169,7 @@ describe("Direct Chat startup timing & parallelization (item 8)", () => {
         version: 1, provider: "claude", binary, model: "opus", effort: null, prompt: "SECRET_WRAP_PROMPT",
         sessionId: null, capMicrousd: null, cwd: repo, env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" }, secretEnv: [],
         fence: { fence: [], fenceGrants: { readable: [], readOnly: [], lookup: [] } },
-        network: { open: false, hosts: ["api.anthropic.com"], loopback: "proxy-only" },
+        network: { open: true, hosts: [], loopback: "any" },
         socketRoots: [], temp: null, home: null,
         tools: { turnId, threadId, person: "alex", repo }, untrusted: [repo],
         databaseFile: store.databaseFile()!, stateRoot, owned: { temp: "", skills: null }, notice: null,
@@ -180,38 +180,17 @@ describe("Direct Chat startup timing & parallelization (item 8)", () => {
     };
     try {
       vi.stubEnv("TOOLROLL_CHAT_TIMING", "1");
-      // Prove proxy and tools overlap AND proxy.close() runs if tools refuses!
-      let proxyStarted!: () => void;
-      let toolsStarted!: () => void;
-      const waitProxy = new Promise<void>(r => { proxyStarted = r; });
-      const waitTools = new Promise<void>(r => { toolsStarted = r; });
-      let proxyClosed = false;
       const { specPath, turnDir } = makeSpec(hex("a"), hex("b"));
       const code = await runChatTurn(specPath, () => {}, {
-        startProxy: (async () => {
-          proxyStarted();
-          await Promise.race([
-            waitTools,
-            new Promise<void>((_, reject) => setTimeout(() => reject(new Error("proxy and tools did not overlap")), 1_000)), // guard: bound deadlock failure if proxy and tools run sequentially
-          ]);
-          return { port: 19999, secret: "tok", close: async () => { proxyClosed = true; } };
-        }) as never,
         prepareTools: async () => {
-          toolsStarted();
-          await Promise.race([
-            waitProxy,
-            new Promise<void>((_, reject) => setTimeout(() => reject(new Error("tools and proxy did not overlap")), 1_000)), // guard: bound deadlock failure if tools and proxy run sequentially
-          ]);
           return { refused: "Tools refused in test." };
         },
       });
       expect(code).toBe(1);
-      expect(proxyClosed).toBe(true);
       const timingFile = join(turnDir, "timing.log");
       expect(existsSync(timingFile)).toBe(true);
       const log = readFileSync(timingFile, "utf8");
       expect(log).toContain("phase=wrapper");
-      expect(log).toMatch(/proxy_ms=\d+/);
       expect(log).toMatch(/tools_ms=\d+/);
       expect(log).toMatch(/total_ms=\d+/);
       expect(log).not.toContain("SECRET_WRAP_PROMPT");

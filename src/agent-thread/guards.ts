@@ -4,6 +4,7 @@
  * and cancellation bus for `agent-thread` (Layer 0 leaf).
  */
 import { createHash, randomBytes } from "node:crypto";
+import { USE_TOOLROLL_GUARD, promisedLimit } from "../launch-access.js";
 import { canonicalJson } from "../canonical-json.js";
 import { installModeNow } from "../install-mode.js";
 import type { PermissionLevel } from "../policy.js";
@@ -36,11 +37,11 @@ export type FlexibleProvenMatrix = Readonly<Record<FlexibleLevelAgent, Readonly<
 export const FLEXIBLE_LEVEL_WORDS: Readonly<Record<FlexibleLevel, string>> = Object.freeze({ supervised: "Supervised", auto: "Auto", full: "Full access" });
 
 const off = (why: string): ProvenLevel => ({ offered: false, why }), NO_CHANNEL = "its permission requests can't reach you yet, so this level can't ask you anything";
-const CODEX = "Codex's own sandbox can't keep a Flexible thread away from threads and files made after it starts";
+const CODEX = "Codex can’t protect other threads’ files during a Flexible session";
 export const FLEXIBLE_PROVEN: FlexibleProvenMatrix = Object.freeze({
-  claude: Object.freeze({ supervised: off(NO_CHANNEL), auto: off(NO_CHANNEL), full: { offered: true, how: "Claude Code with --permission-mode bypassPermissions inside the thread's sandbox, signed in only through Toolroll's relay" } as ProvenLevel }),
+  claude: Object.freeze({ supervised: off(NO_CHANNEL), auto: off(NO_CHANNEL), full: { offered: true, how: "Claude Code can run commands without asking. Toolroll relays your sign-in." } as ProvenLevel }),
   codex: Object.freeze({ supervised: off(CODEX), auto: off(CODEX), full: off(CODEX) }),
-  openrouter: Object.freeze({ supervised: off(`OpenRouter runs on the Codex harness, whose own sandbox can't keep a Flexible thread away from threads and files made after it starts`), auto: off(`OpenRouter runs on the Codex harness, whose own sandbox can't keep a Flexible thread away from threads and files made after it starts`), full: off(`OpenRouter runs on the Codex harness, whose own sandbox can't keep a Flexible thread away from threads and files made after it starts`) }),
+  openrouter: Object.freeze({ supervised: off(`OpenRouter uses Codex, which can’t protect other threads’ files during a Flexible session`), auto: off(`OpenRouter uses Codex, which can’t protect other threads’ files during a Flexible session`), full: off(`OpenRouter uses Codex, which can’t protect other threads’ files during a Flexible session`) }),
   gemini: Object.freeze({ supervised: off(NO_CHANNEL), auto: off(NO_CHANNEL), full: off("Gemini's turns can't be recorded yet and it has no sign-in relay") }),
 });
 
@@ -112,8 +113,8 @@ export function flexibleAdoption(store: Store, taskId: string, prepared: string 
 export type FlexibleStarters = "signer" | "approvers-with-access";
 export type FlexibleNetwork = "confined" | "open";
 export type FlexibleCaps = { liveThreads: number; turnsPerDayProject: number; turnsPerDayPerson: number; measuredMicrousdPerDay: number | null };
-export type FlexibleTerms = { version: 1; repo: string; signer: string; signerGeneration: number; starters: FlexibleStarters; passwordFreeUpTo: FlexibleLevel; max: FlexibleLevel; default: FlexibleLevel; network: FlexibleNetwork; caps: FlexibleCaps };
-export const FLEXIBLE_TERMS_VERSION = 1;
+export type FlexibleTerms = { version: 1 | 2; repo: string; signer: string; signerGeneration: number; starters: FlexibleStarters; passwordFreeUpTo: FlexibleLevel; max: FlexibleLevel; default: FlexibleLevel; network: FlexibleNetwork; caps: FlexibleCaps };
+export const FLEXIBLE_TERMS_VERSION = USE_TOOLROLL_GUARD ? 2 : 1;
 export const FLEXIBLE_DEFAULT_CAPS: Readonly<FlexibleCaps> = Object.freeze({ liveThreads: 3, turnsPerDayProject: 300, turnsPerDayPerson: 150, measuredMicrousdPerDay: null });
 const CAP_LIMITS = { liveThreads: 20, turnsPerDayProject: 10_000, turnsPerDayPerson: 10_000, measuredMicrousdPerDay: 100_000 * 1_000_000 } as const;
 const rank = (level: FlexibleLevel): number => FLEXIBLE_LEVELS.indexOf(level);
@@ -135,7 +136,7 @@ function validTerms(v: unknown): v is FlexibleTerms {
   const c = v["caps"];
   if (!countOk(c["liveThreads"], CAP_LIMITS.liveThreads) || !countOk(c["turnsPerDayProject"], CAP_LIMITS.turnsPerDayProject) || !countOk(c["turnsPerDayPerson"], CAP_LIMITS.turnsPerDayPerson)) return false;
   if (c["measuredMicrousdPerDay"] !== null && !countOk(c["measuredMicrousdPerDay"], CAP_LIMITS.measuredMicrousdPerDay)) return false;
-  if (v["version"] !== FLEXIBLE_TERMS_VERSION || !safeText(v["repo"], 4096) || !v["repo"].startsWith("/") || !safeText(v["signer"], 200) || !countOk(v["signerGeneration"], Number.MAX_SAFE_INTEGER)) return false;
+  if ((v["version"] !== 1 && v["version"] !== 2) || !safeText(v["repo"], 4096) || !v["repo"].startsWith("/") || !safeText(v["signer"], 200) || !countOk(v["signerGeneration"], Number.MAX_SAFE_INTEGER)) return false;
   if ((v["starters"] !== "signer" && v["starters"] !== "approvers-with-access") || (v["network"] !== "confined" && v["network"] !== "open")) return false;
   return isFlexibleLevel(v["passwordFreeUpTo"]) && isFlexibleLevel(v["max"]) && isFlexibleLevel(v["default"]) && rank(v["default"]) <= rank(v["passwordFreeUpTo"]) && rank(v["passwordFreeUpTo"]) <= rank(v["max"]);
 }
@@ -159,9 +160,10 @@ const qRun = (s: { handle: { prepare(sql: string): { run(...a: unknown[]): { cha
 const policyAction = (store: Store, at: string, actor: string, repo: string | null, action: string, outcome: string, detail: string | null) =>
   store.recordAction({ at, actor, repo, taskId: null, runId: null, source: "policy", action, outcome, detail });
 const emitPolicy = (store: Store, at: string, actor: string, repo: string | null, action: string, outcome: string, detail: string | null) => { policyAction(store, at, actor, repo, action, outcome, detail); store.bumpWake(); };
-export const FULL_ACCESS_WORDS = "Full access removes the agent's permission prompts inside the sandbox only. It never lets the agent leave the sandbox, use your keychain or SSH agent, read or change Toolroll's own data, write to your repository directly, or change how agents are started. It covers the agent's own tools, its MCP servers and plugins, and every program they start. Answering an agent's request never runs anything outside the sandbox, and if the sandbox can't hold, the thread doesn't run.";
+const LEGACY_FULL_ACCESS_WORDS = "Full access removes the agent's permission prompts inside the sandbox only. It never lets the agent leave the sandbox, use your keychain or SSH agent, read or change Toolroll's own data, write to your repository directly, or change how agents are started. It covers the agent's own tools, its MCP servers and plugins, and every program they start. Answering an agent's request never runs anything outside the sandbox, and if the sandbox can't hold, the thread doesn't run.";
+export const FULL_ACCESS_WORDS = "Full access lets the agent and its tools run commands without asking. The agent can use this computer and the network. It can’t access Toolroll’s own data.";
 export const OPEN_NETWORK_WORDS = [
-  "This project's network is open. The agent can send anything it can read to any website: your code, files the sandbox allows it to read, and the conversation.",
+  "The agent can send your files and conversation to any website.",
   "If it finds a credential Toolroll missed, such as a token in a project file, it can use it, including to push code anywhere that credential reaches. Branch protection and Toolroll's own push limits don't stop a credential the agent finds itself.",
   "Turn on branch protection for your default branch anyway.",
 ] as const;
@@ -171,16 +173,16 @@ export function flexibleTermsWords(terms: FlexibleTerms): string[] {
   const start = `${who} start Flexible threads at ${FLEXIBLE_LEVEL_WORDS[terms.passwordFreeUpTo]} without a password.`;
   const raise = rank(terms.max) > rank(terms.passwordFreeUpTo) ? ` A thread can be raised to ${FLEXIBLE_LEVEL_WORDS[terms.max]} with that person's password.` : "";
   const levels: string[] = [];
-  if (rank(terms.max) >= rank("full")) levels.push(FULL_ACCESS_WORDS);
-  if (rank(terms.max) >= rank("auto")) levels.push("Auto lets the agent run routine commands inside the sandbox and asks you before anything outside it.");
+  if (rank(terms.max) >= rank("full")) levels.push(terms.version === 1 ? LEGACY_FULL_ACCESS_WORDS : FULL_ACCESS_WORDS);
+  if (rank(terms.max) >= rank("auto")) levels.push("Auto lets the agent run routine commands and asks before risky actions.");
   levels.push("Supervised asks you before each command and file change.");
   const c = terms.caps, spend = c.measuredMicrousdPerDay === null ? "" : ` New turns stop once today's measured spend reaches $${(c.measuredMicrousdPerDay / 1_000_000).toFixed(2)}; a turn already running may go past it.`;
   return [
     `${start}${raise} New threads start at ${FLEXIBLE_LEVEL_WORDS[terms.default]}.`, ...levels,
-    "Each thread works in its own copy of the repository, on its own branch, and can read the repository's whole history. Its work reaches your repository only when someone sends it for checks, and nothing merges unless the required check passes on that exact commit.",
+    "Each thread works in its own copy of the repository, on its own branch, and can read the repository's whole history. Toolroll merges its work only after the required check passes on that exact commit.",
     `Limits: ${plural(c.liveThreads, "thread")} at once, ${plural(c.turnsPerDayProject, "agent turn")} a day in this project, ${plural(c.turnsPerDayPerson, "turn")} a day per person. A limit on turns doesn't limit what one turn costs.${spend}`,
     ...(terms.network === "open" ? OPEN_NETWORK_WORDS : []),
-    "This lasts until someone turns it off or lowers it, or until your account or access changes, the project needs two people to approve, its network setting changes, or the organisation's permission ceiling drops. Turning it off or lowering it stops new threads at once.",
+    "This lasts until someone turns it off or lowers it, or until your account or access changes, the project needs two people to approve, or the organisation's permission ceiling drops. Turning it off or lowering it stops new threads at once.",
   ];
 }
 
@@ -191,7 +193,7 @@ export const FLEXIBLE_LAPSE_WORDS: Readonly<Record<FlexibleLapse, string>> = Obj
   "signer-not-approver": "The person who turned it on can no longer approve work.",
   "signer-lost-access": "The person who turned it on lost access to this project.",
   "two-person": "This project now needs two people to approve work.",
-  "network-changed": "This project's network setting changed.",
+  "network-changed": "Toolroll no longer limits what threads can reach. Approve them again.",
   "ceiling-lowered": "The organisation's permission ceiling no longer allows these terms.",
 });
 export type FlexibleRow = { id: number; terms: FlexibleTerms; digest: string; signedDigest: string; signedBy: string; signedAt: string; changedBy: string; changedAt: string };
@@ -210,7 +212,7 @@ function lapseOf(store: Store, terms: FlexibleTerms): FlexibleLapse | null {
   if (account.role !== "approver") return "signer-not-approver";
   if (!store.accountCanAccess(terms.signer, terms.repo)) return "signer-lost-access";
   if (flexibleTwoPerson(store, terms.repo)) return "two-person";
-  if (flexibleNetworkOf(store, terms.repo) !== terms.network) return "network-changed";
+  if (promisedLimit({ flexible: terms.version, network: terms.network }) || terms.version !== FLEXIBLE_TERMS_VERSION || flexibleNetworkOf(store, terms.repo) !== terms.network) return "network-changed";
   return flexibleCeilingAllows(store.orgPolicy().ceiling, terms.max) ? null : "ceiling-lowered";
 }
 function standingRefusal(standing: FlexibleStanding): FlexibleRefusal | null {
@@ -226,6 +228,12 @@ export function flexibleStanding(store: Store, repo: string): FlexibleStanding {
   const read: FlexibleRow = { id: Number(row["id"]), terms, digest: String(row["digest"]), signedDigest: String(row["signed_digest"]), signedBy: String(row["signed_by"]), signedAt: String(row["signed_at"]), changedBy: String(row["changed_by"]), changedAt: String(row["changed_at"]) };
   const lapse = lapseOf(store, read.terms);
   return lapse === null ? { state: "on", ...read } : { state: "lapsed", reason: lapse, ...read };
+}
+
+/** Whether the project's last approval ended because Toolroll's limits changed, and nobody has approved again since. */
+export function flexibleAwaitsApproval(store: Store, repo: string): boolean {
+  const last = qGet(store, "SELECT end_reason, end_detail FROM flexible_terms WHERE repo = ? ORDER BY id DESC LIMIT 1", repo);
+  return last?.["end_reason"] === "lapsed" && last["end_detail"] === "network-changed";
 }
 
 export type FlexibleRefusalReason = "not-available" | "not-an-approver" | "proof-required" | "two-person" | "above-ceiling" | "invalid-choice" | "terms-changed" | "not-flexible" | "terms-lapsed" | "terms-unreadable" | "not-lower" | "stale-generation" | "not-a-starter" | "above-max";
@@ -245,7 +253,7 @@ const TERMS_WORDS: Readonly<Record<Exclude<FlexibleRefusalReason, "terms-lapsed"
   "above-max": "That level is above what this project's Flexible terms allow.",
 });
 const refuse = (reason: Exclude<FlexibleRefusalReason, "terms-lapsed">): FlexibleRefusal => ({ ok: false, reason, message: TERMS_WORDS[reason] });
-const lapsed = (lapse: FlexibleLapse): FlexibleRefusal => ({ ok: false, reason: "terms-lapsed", message: `This project's Flexible terms no longer count. ${FLEXIBLE_LAPSE_WORDS[lapse]} Turn it on again to sign new terms.` });
+const lapsed = (lapse: FlexibleLapse): FlexibleRefusal => ({ ok: false, reason: "terms-lapsed", message: lapse === "network-changed" ? FLEXIBLE_LAPSE_WORDS[lapse] : `This project's Flexible terms no longer count. ${FLEXIBLE_LAPSE_WORDS[lapse]} Turn it on again to sign new terms.` });
 export type FlexibleChoice = { max?: FlexibleLevel; default?: FlexibleLevel };
 
 export function proposedFlexibleTerms(store: Store, repo: string, signer: string, choice: FlexibleChoice = {}): { ok: true; terms: FlexibleTerms; digest: string } | FlexibleRefusal {
@@ -333,11 +341,14 @@ export function endLapsedFlexible(store: Store, which: { signer: string } | { re
   } catch { db.exec("ROLLBACK TO flexible_lapse"); db.exec("RELEASE flexible_lapse"); return 0; }
 }
 
-export function flexibleDelegationAtUse(store: Store, input: { repo: string; starter: { name: string; generation: number }; digest: string; level: FlexibleLevel; freshProof: boolean }): { ok: true; termsId: number; digest: string; terms: FlexibleTerms } | FlexibleRefusal {
+export function flexibleDelegationAtUse(store: Store, input: { repo: string; starter: { name: string; generation: number }; digest: string; level: FlexibleLevel; freshProof: boolean; now?: Date }): { ok: true; termsId: number; digest: string; terms: FlexibleTerms } | FlexibleRefusal {
   if (!flexibleAvailable(store)) return refuse("not-available");
   return store.transact(() => {
     const standing = flexibleStanding(store, input.repo), bad = standingRefusal(standing);
-    if (bad !== null) return bad;
+    if (standing.state === "lapsed" && standing.reason === "network-changed" && input.now) {
+      endLapsedFlexible(store, { repo: input.repo }, "Toolroll", input.now);
+    }
+    if (bad !== null) return standing.state === "secure" && flexibleAwaitsApproval(store, input.repo) ? lapsed("network-changed") : bad;
     if (standing.state !== "on") return refuse("not-flexible");
     if (standing.digest !== input.digest) return refuse("terms-changed");
     const account = store.accountOf(input.starter.name);
@@ -532,7 +543,7 @@ export function admitFlexibleTurn(store: Store, input: FlexibleTurnRequest): Fle
     if (thread["state"] !== "ready" && !opening) return turnRefuse("thread-not-ready");
     if (thread["created_by"] !== input.starter.name) return turnRefuse("not-owner");
     if (threadEnded(store, input.thread)) return turnRefuse("thread-ended");
-    const repo = String(thread["repo"]), delegation = flexibleDelegationAtUse(store, { repo, starter: input.starter, digest: input.digest, level: input.level, freshProof: input.freshProof });
+    const repo = String(thread["repo"]), delegation = flexibleDelegationAtUse(store, { now, repo, starter: input.starter, digest: input.digest, level: input.level, freshProof: input.freshProof });
     if (!delegation.ok) return delegation;
     const attempts = qAll(store, "SELECT * FROM thread_turn WHERE thread = ? AND (request_key = ? OR substr(request_key, 1, ?) = ?) AND status <> 'withdrawn' ORDER BY seq DESC", input.thread, input.requestKey, input.requestKey.length + AGAIN.length, `${input.requestKey}${AGAIN}`);
     let same = readTurn(attempts[0]), requestKey = input.requestKey, resent: { seq: number; detail: string | null } | undefined;
@@ -588,7 +599,7 @@ export function beginFlexibleTurn(store: Store, input: { turn: string; holder: s
     if (thread === undefined || thread["state"] !== "ready") return withdraw(turnRefuse("thread-not-ready"));
     if (thread["created_by"] !== turn.owner) return withdraw(turnRefuse("not-owner"));
     if (threadEnded(store, turn.thread)) return withdraw(turnRefuse("thread-ended"));
-    const delegation = flexibleDelegationAtUse(store, { repo: turn.repo, starter: { name: turn.owner, generation: turn.ownerGeneration }, digest: turn.termsDigest, level: turn.level, freshProof: true });
+    const delegation = flexibleDelegationAtUse(store, { now, repo: turn.repo, starter: { name: turn.owner, generation: turn.ownerGeneration }, digest: turn.termsDigest, level: turn.level, freshProof: true });
     if (!delegation.ok) return withdraw(delegation);
     const chosen = qGet(store, "SELECT level FROM flexible_thread_level WHERE thread = ?", turn.thread);
     if (chosen !== undefined && isFlexibleLevel(chosen["level"]) && rank(turn.level) > rank(chosen["level"])) return withdraw({ ok: false, reason: "level-pending", message: `This thread was lowered to ${FLEXIBLE_LEVEL_WORDS[chosen["level"]]} after this message was sent, so it didn't start. Send it again.` });

@@ -13,6 +13,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, read
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { ACP_AGENTS, type AcpProviderId } from "./acp-agents.js";
+import { personPath } from "./program-folders.js";
 import { envValue } from "./names.js";
 
 /** The most bytes read from a launcher (its first line) or a package.json. */
@@ -185,9 +186,9 @@ export type RunnerPathOptions = {
  */
 export function runnerPathOf(options: RunnerPathOptions = {}): string {
   const env = options.env ?? process.env;
-  if (envValue(env, "SERVICE_DIGEST") !== undefined) return env["PATH"] ?? "";
+  if (envValue(env, "SERVICE_DIGEST") !== undefined) return personPath(env);
   const home = options.home ?? env["HOME"] ?? homedir();
-  return daemonPathOf(options.platform ?? process.platform, home) ?? (env["PATH"] ?? "");
+  return daemonPathOf(options.platform ?? process.platform, home) ?? personPath(env);
 }
 
 /** Resolve an ACP agent binary through the single shared runner PATH resolver (`toolroll agents`, runner readiness,

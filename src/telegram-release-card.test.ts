@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { openStore, releaseAuthorityOfTask, type Store } from "./store.js";
 import { addApprover, propose, RELEASE_PASSKEY_REQUIRED, type Scope } from "./scope.js";
 import { releaseTermsFor } from "./release-carry.js";
+import { letApprovalsCarry } from "../test/release-fixture.js";
 import { setChatApproval } from "./chat-approval.js";
 import { verifyApproverStanding } from "./principal.js";
 import { decideOffer, mintDecideButtons } from "./chat-decide.js";
@@ -139,6 +140,7 @@ test("a folder on this computer named only in the full-terms file sends no file,
   const candidate = git("rev-parse", "HEAD");
   store.createTask({ id: "release-0.9.73", title: "Release 0.9.73" }, NOW);
   store.placeTask(store.refFor("built-in", "release-0.9.73").id, repo, {}, NOW);
+  letApprovalsCarry(store, repo);
   const terms = releaseTermsFor(store, { repo, version: "0.9.73", branch: "release-0.9.73", pr: 260, candidate, now: NOW });
   if (!terms.ok) throw new Error(terms.why);
   propose(store, { taskId: "release-0.9.73", goal: "Verify 0.9.73", candidate, acceptance: [{ id: "c1", statement: "The release check passes", how: null, evidence: ["check"] }], releaseTerms: terms.terms, now: NOW });
@@ -193,6 +195,7 @@ test("a deploy-gate card names its project, never its folder; a real release in 
   const candidate = git("rev-parse", "HEAD");
   store.createTask({ id: "release-real", title: "Release 0.9.74" }, NOW);
   store.placeTask(store.refFor("built-in", "release-real").id, repo, {}, NOW);
+  letApprovalsCarry(store, repo);
   const terms = releaseTermsFor(store, { repo, version: "0.9.74", branch: "release-0.9.74", pr: 261, candidate, now: NOW });
   if (!terms.ok) throw new Error(terms.why);
   propose(store, { taskId: "release-real", goal: "Verify 0.9.74", candidate, acceptance: [{ id: "c1", statement: "The release check passes", how: null, evidence: ["check"] }], releaseTerms: terms.terms, now: NOW });

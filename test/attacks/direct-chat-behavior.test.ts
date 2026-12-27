@@ -1,3 +1,4 @@
+import { testChatGuard } from "../claude-chat.js";
 /**
  * Security attack tests for Direct Chat behavior fixes:
  * 1. Stdin prompt can't inject a second stream-json message (newlines, quotes, U+2028/U+2029).
@@ -7,7 +8,7 @@
  * 5. Queued-after-stop can't skip an access check (host stillAllowed + HTTP session/solo revocation).
  */
 import { execFileSync, spawn } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -27,6 +28,20 @@ import { openStore } from "../../src/store.js";
 
 const T0 = new Date("2026-12-20T12:00:00.000Z");
 const hex = (c: string) => c.repeat(32);
+
+/** The computer's own numbers for the agent and its child. On Linux the guard numbers a launch's processes itself, so what the agent wrote down may be someone else's outside. */
+function outsidePids(script: string, inside: { claudePid: number; bgPid: number }): { claudePid: number; bgPid: number } | null {
+  if (process.platform !== "linux") return inside;
+  const all = readdirSync("/proc").filter(name => /^\d+$/.test(name)).flatMap(name => {
+    try {
+      const status = readFileSync(`/proc/${name}/status`, "utf8");
+      return [{ pid: Number(name), parent: Number(/^PPid:\s+(\d+)/m.exec(status)![1]), inner: Number(/^NSpid:.*?(\d+)$/m.exec(status)![1]), command: readFileSync(`/proc/${name}/cmdline`, "utf8").split("\0") }];
+    } catch { return []; }
+  });
+  const claude = all.find(one => one.inner === inside.claudePid && one.command[1] === script);
+  const child = all.find(one => one.inner === inside.bgPid && one.parent === claude?.pid);
+  return claude === undefined || child === undefined ? null : { claudePid: claude.pid, bgPid: child.pid };
+}
 
 function pidAlive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
@@ -91,7 +106,7 @@ describe("Direct Chat behavior attack suite", () => {
 
     // 2. End-to-end through real runChatTurn + /bin/sh gate + real node process reading raw stdin bytes.
     const root = tempDir("atk-stdin-"), repo = makeGitRepo(root), stateRoot = join(root, "state");
-    const store = openStore(join(root, "state.db"));
+    const store = openStore(join(root, "state", "orders.db"));
     const capturePath = join(root, "stdin-raw.txt");
     const scriptPath = join(root, "fake-claude.mjs");
     const binPath = join(root, "claude");
@@ -127,7 +142,7 @@ describe("Direct Chat behavior attack suite", () => {
     const spec: ChatTurnSpec = {
       version: 1, provider: "claude", binary: binPath, model: "opus", effort: null, prompt: hostilePrompt,
       sessionId: null, capMicrousd: null, cwd: repo, env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" }, secretEnv: [],
-      fence: null, network: null, socketRoots: [], temp: null, home: null,
+      ...testChatGuard(store, repo), socketRoots: [], temp: null, home: null,
       tools: { turnId, threadId, person: "alex", repo }, untrusted: [repo],
       databaseFile: store.databaseFile()!, stateRoot, owned: { temp: "", skills: null }, notice: null,
     };
@@ -169,7 +184,7 @@ describe("Direct Chat behavior attack suite", () => {
     }
 
     // Drive through real DirectChatHost log parsing + interrupting with Turn 2.
-    const root = tempDir("atk-bg-desc-"), repo = makeGitRepo(root), store = openStore(join(root, "state.db"));
+    const root = tempDir("atk-bg-desc-"), repo = makeGitRepo(root), store = openStore(join(root, "state", "orders.db"));
     const custody = new ControlledCustody();
     custody.autoKillOnSigterm = true;
     const spawned: Array<{ args: string[]; logPath: string }> = [];
@@ -282,7 +297,7 @@ describe("Direct Chat behavior attack suite", () => {
 
   test("attack 4: Stop (SIGTERM) during Claude background work leaves no wrapper, claude, or background child process alive", async () => {
     const root = tempDir("atk-stop-bg-"), repo = makeGitRepo(root), stateRoot = join(root, "state");
-    const store = openStore(join(root, "state.db"));
+    const store = openStore(join(root, "state", "orders.db"));
     const pidsFile = join(root, "pids.json");
     const scriptPath = join(root, "fake-claude-bg.mjs");
     const binPath = join(root, "claude");
@@ -322,7 +337,7 @@ describe("Direct Chat behavior attack suite", () => {
     const spec: ChatTurnSpec = {
       version: 1, provider: "claude", binary: binPath, model: "opus", effort: null, prompt: "Run bg sleep",
       sessionId: null, capMicrousd: null, cwd: repo, env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" }, secretEnv: [],
-      fence: null, network: null, socketRoots: [], temp: null, home: null,
+      ...testChatGuard(store, repo), socketRoots: [], temp: null, home: null,
       tools: { turnId, threadId, person: "alex", repo }, untrusted: [repo],
       databaseFile: store.databaseFile()!, stateRoot, owned: { temp: "", skills: null }, notice: null,
     };
@@ -344,7 +359,8 @@ describe("Direct Chat behavior attack suite", () => {
         if (existsSync(pidsFile)) {
           try {
             const parsed = JSON.parse(readFileSync(pidsFile, "utf8")) as { claudePid: number; bgPid: number };
-            if (parsed.claudePid > 0 && parsed.bgPid > 0) { recorded = parsed; break; }
+            recorded = parsed.claudePid > 0 && parsed.bgPid > 0 ? outsidePids(scriptPath, parsed) : null;
+            if (recorded !== null) break;
           } catch {}
         }
         await new Promise(r => setTimeout(r, 40)); // guard: bound poll step waiting for fake claude to record background child pid
@@ -381,7 +397,7 @@ describe("Direct Chat behavior attack suite", () => {
   test("attack 5: message queued after Stop cannot skip access checks when access is revoked before turn settles (host + HTTP)", async () => {
     // Part A: DirectChatHost level — revoking stillAllowed on EITHER pre-stop or post-stop part blocks auto-dispatch.
     {
-      const root = tempDir("atk-q-host-"), repo = makeGitRepo(root), store = openStore(join(root, "state.db"));
+      const root = tempDir("atk-q-host-"), repo = makeGitRepo(root), store = openStore(join(root, "state", "orders.db"));
       const custody = new ControlledCustody();
       let spawns = 0;
       let pidSeq = 950;

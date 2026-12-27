@@ -114,7 +114,7 @@ describe("protected storage whole-root deny, per-root memory, and fail-closed sa
     } finally { store.close(); }
   });
 
-  test("a tool server gets the Mac's saved blocks even when its store has no notification queue", async () => {
+  test("a tool server protects the database and leaves saved app blocks unchanged without a notification queue", async () => {
     const store = openStore(join(root, "orders.db"));
     const target = join(root, "app-session");
     try {
@@ -124,7 +124,9 @@ describe("protected storage whole-root deny, per-root memory, and fail-closed sa
         listWorktrees: () => [], unfencedAgentsAllowed: () => false,
       }, root, { home, available: () => true });
       if (!("fence" in server) || !server.fence) throw new Error("missing tool fence");
-      expect(server.fence.fenceGrants.protectedStorage?.includes(target)).toBe(process.platform === "darwin");
+      expect(server.fence.fenceGrants.guard?.databaseFile).toBe(store.databaseFile());
+      expect(server.fence.fenceGrants.protectedStorage).toEqual([]);
+      expect(appFolderCheck(store)?.targets).toEqual([target]);
     } finally { store.close(); }
   });
 

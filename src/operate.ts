@@ -197,12 +197,12 @@ import { parseGrokToken, parseLeadToken } from "./api-tokens.js";
 import { MAX_NETWORK_HOSTS, normalizeHost, type ProjectNetwork } from "./egress.js";
 import { isWritesMode, writesWords, type WritesMode } from "./writes-mode.js";
 import { linuxFenceAvailable, macosFenceAvailable } from "./agent-fence.js";
-import { parseMachLookup, parseReadDeny, readDenyWords, type ProjectSandbox } from "./project-sandbox.js";
+import { parseMachLookup, parseReadDeny, readDenyWords, type ProjectSandbox } from "./legacy-access.js";
 import { LOCAL_POLICY } from "./surface.js";
 import { handoffWords, land, landedLine, landingBranchOf, landingWords, publishesThroughPullRequests, PULL_REQUESTS_INSTEAD, readLanding, runPendingLocalLands, type LandAuthority } from "./local-landing.js";
 import { catchUpMergeOf, catchUpRevision, recordCatchUp, type CatchUp } from "./revision-catch-up.js";
 import { asLocalOwner, currentLocalOwner, localActNow, LOCAL_OWNER_LAPSED, LOCAL_MODE_CONFINES, localModeOn, localOwnerRefusal, localOwnerRequested, type LocalOwnerAct, type LocalPrincipal } from "./local-owner.js";
-import { CHECK_ACCESS_WARNINGS, checkAccessRunsAs, checkAccessWords, isCheckAccess, signInHostsMissing, signInsUnavailableWords, widerThan, type CheckAccess } from "./check-access.js";
+import { CHECK_ACCESS_WARNINGS, checkAccessRunsAs, checkAccessWords, isCheckAccess, signInHostsMissing, signInsUnavailableWords, checkChangeNeedsOperator, type CheckAccess } from "./check-access.js";
 import { CLI_PASSWORD_SOURCE, withPasswordSource } from "./sign-in-guard.js";
 import { ledgerSpent, NO_SAFE_OPENER, openSignInLink, platformOpener } from "./sign-in-page.js";
 import { admissionRecorded, admitProject, commandLineActor } from "./project-admission.js";
@@ -662,18 +662,7 @@ export const OPERATE_HELP = `toolroll — operating the queue
                                         --not-requester on|off, --protect none|project, --protect-paths "a/**,b/**"
   toolroll project fallback --repo <p> [--agents provider:model:plan|api-key,…] [--clear] [--allow-paid|--no-paid]
     Which agents take over when one runs out of its plan. New tasks seal the chain; a paid agent also needs --allow-paid.
-  toolroll project network --repo <p> [--allow h,…] [--remove h,…] [--open|--allowlist] [--local any|none]
-                                        what the project's builds may reach on the network; an approver changes it
-                                        (new scopes seal it; approved ones keep theirs)
-  toolroll project writes --repo <p> [workspace|anywhere]
-                                        where the project's builds may write: only their checkout, caches and temp
-                                        (workspace, the default), or anywhere outside Toolroll's fenced folders;
-                                        an approver changes it (new scopes seal it; approved ones keep theirs)
-  toolroll project check-access --repo <p> [sandboxed|sign-ins|unsandboxed]
-                                        how far the project's checks reach: sandboxed (the default), with model
-                                        and GitHub sign-ins, or not sandboxed; an instance operator widens it
-  toolroll config unconfined-agents [allow|refuse]
-                                        whether builds run where this machine can't confine them (instance operator)
+${process.platform === "win32" ? "  toolroll config unconfined-agents [allow|refuse]\n                                        whether builds run where this machine can't confine them (instance operator)" : "  Agents can use this computer and the network. They can’t access Toolroll’s own data."}
   toolroll project concurrency [<n>] --repo <p>
                                         how many of a project's tasks build at once (default 2, never past the
                                         worker's capacity); an approver changes it with <n>
@@ -958,7 +947,7 @@ Agents — which provider and model each phase runs on
       and plans anything uncertain (config show task-sizing says which)
   toolroll config set flexible on|off --as <you> --token <t>
       interactive agent threads (beta), off by default: T in the workbench
-      starts a Claude Code thread inside Toolroll's sandbox, with your Claude
+      starts a Claude Code thread with your Claude
       sign-in relayed (config show flexible says which)
   toolroll config set|clear|show flexible-sign-in [--as <you>]
       your own Claude sign-in for threads: run \`claude setup-token\`, then
@@ -5609,7 +5598,7 @@ async function providersCommand(
     const runnerName = text(flags, "runner");
     const runnerToken = text(flags, "token");
     if (runnerName === undefined || runnerToken === undefined) return fail(write, json, "providers", "usage", "`toolroll providers --report --runner <name> --token <t>` records readiness under that runner", EXIT.usage);
-    const observed = await observeProviderReadiness((file, args, options) => probe(file, args, { timeoutMs: options?.timeoutMs ?? 5_000, ...(options?.omitEnv === undefined ? {} : { omitEnv: options.omitEnv }) }), process.env, PROVIDER_IDS, provider => store.acpAttestationFor(provider, runnerName));
+    const observed = await observeProviderReadiness((file, args, options) => probe(file, args, { own: {}, timeoutMs: options?.timeoutMs ?? 5_000, ...(options?.omitEnv === undefined ? {} : { omitEnv: options.omitEnv }) }), process.env, PROVIDER_IDS, provider => store.acpAttestationFor(provider, runnerName));
     const reported = reportProviderReadinessAuthed(store, { name: runnerName, token: runnerToken, observations: observed }, context.clock());
     if (!reported.ok) return fail(write, json, "providers", reported.reason, describeAuth(reported.reason, runnerName), EXIT.refused);
     recorded = observed;
@@ -5770,7 +5759,7 @@ async function agentsCommand(positional: readonly string[], flags: Map<string, s
   }
   const id = store.requestAcpCheck({ provider, runner, model, repo, by: verified.who.name }, now);
   return succeed(write, json, "agents check", { provider, runner, model, repo, request: id }, () => [
-    `Check #${id} asked for: ${name} on ${model}, on ${runner}${repo === null ? "" : ` for ${projectName(repo)}`}. Its watch runs it on its next pass (two short runs, in the fence; the model's own spend).`,
+    `Check #${id} asked for: ${name} on ${model}, on ${runner}${repo === null ? "" : ` for ${projectName(repo)}`}. Its watch runs it on its next pass (two short runs using the model’s own budget).`,
     "→ `toolroll agents` shows how it went.",
   ]);
 }
@@ -10927,6 +10916,7 @@ async function outboxCommand(
     for (const one of pending) {
       if (!notificationClaimHeld(store, one, owner, clock())) { failed++; continue; }
       const sent = await run("sh", ["-lc", command], {
+        own: {},
         timeoutMs: 30_000,
         env: notificationCommandEnv(one),
       });
@@ -13982,6 +13972,7 @@ async function projectRulesCommand(positional: readonly string[], flags: Map<str
  */
 async function projectNetworkCommand(positional: readonly string[], flags: Map<string, string | true>, context: Parameters<typeof taskCommand>[2]): Promise<number> {
   const command = "project network";
+  if (process.platform !== "win32") return fail(context.write, context.json, command, "refused", "Toolroll no longer uses this setting.", EXIT.refused);
   const local = flags.get("local");
   const repo = await projectAsked(context, flags, positional, command, { own: ["allow", "remove", "open", "allowlist", "local", "request", "why", "by", "wait", "timeout"], most: 1, usage: "Use project network --repo <project path> [--allow host,…] [--remove host,…] [--open | --allowlist] [--local any|none] [--request <why>].", invalid: (flags.has("open") && flags.has("allowlist")) || (local !== undefined && local !== "any" && local !== "none"), match: { listed: true, canonical: true } });
   if (typeof repo === "number") return repo;
@@ -14050,6 +14041,7 @@ async function projectNetworkCommand(positional: readonly string[], flags: Map<s
  */
 async function projectWritesCommand(positional: readonly string[], flags: Map<string, string | true>, context: Parameters<typeof taskCommand>[2]): Promise<number> {
   const command = "project writes";
+  if (process.platform !== "win32") return fail(context.write, context.json, command, "refused", "Toolroll no longer uses this setting.", EXIT.refused);
   const wanted = positional[1] as WritesMode | undefined; // checked just below, before it is read
   const repo = await projectAsked(context, flags, positional, command, { own: [], most: 2, usage: "Use project writes --repo <project path> [workspace | anywhere].", invalid: (wanted !== undefined && !isWritesMode(wanted)), match: { listed: true, canonical: true } });
   if (typeof repo === "number") return repo;
@@ -14070,6 +14062,7 @@ async function projectWritesCommand(positional: readonly string[], flags: Map<st
  * (no macOS sandbox, no working bubblewrap). Refused unless an instance operator allows it, with a password. */
 async function unconfinedAgentsCommand(positional: readonly string[], flags: Map<string, string | true>, context: Context): Promise<number> {
   const command = "config unconfined-agents";
+  if ((context.platform ?? process.platform) !== "win32") return fail(context.write, context.json, command, "refused", "This setting is only available on Windows.", EXIT.refused);
   const { store, write, json } = context;
   const wanted = positional[1];
   if (positional.length > 2 || (wanted !== undefined && wanted !== "allow" && wanted !== "refuse")) return fail(write, json, command, "usage", "Use config unconfined-agents [allow|refuse].", EXIT.usage);
@@ -15058,6 +15051,7 @@ export function ownValueFlags(command: string, argv: readonly string[]): Readonl
  */
 async function projectCheckAccessCommand(positional: readonly string[], flags: Map<string, string | true>, context: Parameters<typeof taskCommand>[2]): Promise<number> {
   const command = "project check-access";
+  if ((context.platform ?? process.platform) !== "win32" && positional[1] === "unsandboxed") return fail(context.write, context.json, command, "refused", "Toolroll no longer uses this setting.", EXIT.refused);
   const wanted = positional[1] as CheckAccess | undefined; // checked just below, before it is read
   const repo = await projectAsked(context, flags, positional, command, { own: [], most: 2, usage: "Use project check-access --repo <project path> [sandboxed | sign-ins | unsandboxed].", invalid: (wanted !== undefined && !isCheckAccess(wanted)), match: { listed: true, canonical: true } });
   if (typeof repo === "number") return repo;
@@ -15066,9 +15060,12 @@ async function projectCheckAccessCommand(positional: readonly string[], flags: M
   // How it actually runs here: with no OS fence and unconfined running allowed, without a sandbox whatever is saved; on
   // a saved sign-ins level (off for now) runs sandboxed. Said, never hidden.
   const fenced = context.fenceAvailable?.() ?? (macosFenceAvailable() || linuxFenceAvailable());
-  const runsAs = (one: CheckAccess): CheckAccess => checkAccessRunsAs(one, { platform, fenced, unconfinedAllowed: context.store.unfencedAgentsAllowed(), localMode: localModeOn(context.store) });
+  const runsAs = (one: CheckAccess): CheckAccess => platform !== "win32" ? one : checkAccessRunsAs(one, { platform, fenced, unconfinedAllowed: context.store.unfencedAgentsAllowed(), localMode: localModeOn(context.store) });
   const here = runsAs(current);
   const words = (one: CheckAccess): string[] => {
+    if (platform !== "win32") return [one === "sign-ins"
+      ? "Checks can use your model and GitHub sign-ins and send them to any website."
+      : "Toolroll doesn’t pass extra sign-ins to checks. Checks can use this computer and the network."];
     if (runsAs(one) === "unsandboxed" && one !== "unsandboxed") return [`${repo}: saved as ${checkAccessWords(one)}, but this machine can't sandbox checks, so they run without a sandbox.`];
     if (runsAs(one) !== one) return [`${repo}: saved with model and GitHub sign-ins, but its checks run sandboxed: sign-ins can't be shared with checks safely yet.`];
     const missing = one === "sign-ins" ? signInHostsMissing(context.store.projectNetwork(repo)) : [];
@@ -15080,7 +15077,7 @@ async function projectCheckAccessCommand(positional: readonly string[], flags: M
   // Not available yet (check-access.ts signInsAvailable): refused before any password is asked for, nothing written.
   const unavailable = wanted === "sign-ins" ? signInsUnavailableWords(platform) : null;
   if (unavailable !== null) return fail(context.write, context.json, command, "refused", unavailable, EXIT.refused);
-  const widening = widerThan(wanted, current);
+  const widening = checkChangeNeedsOperator(wanted, current);
   // Easy-start C5: while local mode is on, this installation always confines; said before any password is asked for.
   if (wanted === "unsandboxed" && localModeOn(context.store)) return fail(context.write, context.json, command, "refused", LOCAL_MODE_CONFINES, EXIT.refused);
   const acting = await askCredentials(flags, context);
@@ -15109,6 +15106,7 @@ async function projectCheckAccessCommand(positional: readonly string[], flags: M
  */
 async function projectSandboxCommand(positional: readonly string[], flags: Map<string, string | true>, context: Parameters<typeof taskCommand>[2]): Promise<number> {
   const command = "project sandbox";
+  if (process.platform !== "win32") return fail(context.write, context.json, command, "refused", "Toolroll no longer uses this setting.", EXIT.refused);
   const repo = await projectAsked(context, flags, positional, command, { own: ["read-deny", "mach"], most: 1, usage: "Use project sandbox --repo <project path> [--read-deny <paths>] [--mach <services>] (comma-separated; empty clears).", match: { listed: true, canonical: true } });
   if (typeof repo === "number") return repo;
   const words = (one: ProjectSandbox): string[] => [`${repo}: ${readDenyWords(one.readDeny)}`,
@@ -16444,7 +16442,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         if (observing || stopping) return;
         observing = true;
         void observeProviderReadiness(
-          (file, args, options) => run(file, args, { timeoutMs: options?.timeoutMs ?? 5_000, ...(options?.omitEnv === undefined ? {} : { omitEnv: options.omitEnv }) }),
+          (file, args, options) => run(file, args, { own: {}, timeoutMs: options?.timeoutMs ?? 5_000, ...(options?.omitEnv === undefined ? {} : { omitEnv: options.omitEnv }) }),
           process.env,
           PROVIDER_IDS,
           provider => stopping ? null : store.acpAttestationFor(provider, runnerName),
@@ -18625,7 +18623,7 @@ async function flexibleConfig(action: string, value: string | undefined, repoGiv
   const said = () => {
     const read = flexibleSetting(store);
     return { payload: { flexible: { on: read.on, by: read.by, at: read.at } }, lines: () => [read.on
-      ? "Interactive agent threads (beta) are on: T in the workbench starts a Claude Code thread. Claude Code only for now; it runs inside Toolroll's sandbox with your Claude sign-in relayed, and Toolroll never gives the agent your key."
+      ? "Interactive agent threads (beta) are on: T in the workbench starts a Claude Code thread. The agent can use this computer and the network. It can’t access Toolroll’s own data."
       : "Interactive agent threads (beta) are off. Turn them on with `toolroll config set flexible on`."] };
   };
   if (action === "show") { const shown = said(); return succeed(write, json, command, shown.payload, shown.lines); }

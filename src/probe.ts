@@ -73,6 +73,8 @@ async function probeOne(
   const asked = await runner("sh", ["-lc", capability.probe], {
     cwd: capability.repo,
     timeoutMs: PROBE_TIMEOUT_MS,
+    // A person wrote it, but their profile and what it names may be a build's by now.
+    own: { primary: capability.repo },
     ...(env === undefined ? {} : { env }),
   });
 

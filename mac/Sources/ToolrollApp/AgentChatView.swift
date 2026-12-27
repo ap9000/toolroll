@@ -497,9 +497,8 @@ public struct AgentChatView: View {
             isPosturePopoverOpen.toggle()
         } label: {
             HStack(spacing: 4) {
-                Image(systemName: thread.posture.sandboxed ? "checkmark.shield" : "bolt.shield")
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(thread.posture.sandboxed ? ToolrollPalette.success : ToolrollPalette.warning)
+                Image(systemName: "info.circle")
+                    .foregroundStyle(ToolrollPalette.muted)
                 Text(thread.posture.summary)
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(ToolrollPalette.muted)
@@ -510,17 +509,11 @@ public struct AgentChatView: View {
         .buttonStyle(.plain)
         .popover(isPresented: $isPosturePopoverOpen, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Image(systemName: thread.posture.sandboxed ? "checkmark.shield.fill" : "bolt.shield.fill")
-                        .foregroundStyle(thread.posture.sandboxed ? ToolrollPalette.success : ToolrollPalette.warning)
-                    Text(thread.posture.summary)
-                        .font(.system(size: 12, weight: .semibold))
-                }
                 Text(thread.posture.detail)
                     .font(.system(size: 11.5))
                     .foregroundStyle(ToolrollPalette.muted)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("Changes stay isolated locally until you press Ship (⌘⏎).")
+                Text("Ship (⌘⏎) applies changes from the chat’s copy to the project.")
                     .font(.system(size: 11))
                     .foregroundStyle(ToolrollPalette.muted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1449,7 +1442,7 @@ public struct AgentChatView: View {
     private func liveStepHeadline(tool: AgentChatToolEvent?) -> String {
         guard let tool else { return "Thinking…" }
         if tool.name.lowercased() == "workspace" {
-            return tool.detail.isEmpty ? "Preparing isolated workspace…" : tool.detail
+            return tool.detail.isEmpty ? "Preparing a project copy…" : tool.detail
         }
         let verb: String
         switch tool.name.lowercased() {

@@ -52,10 +52,10 @@
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
-import { homedir } from "node:os";
-import { basename, delimiter, dirname, isAbsolute, join, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnHoldingLink } from "./engine-handoff.js";
+import { ownCache, ownProgram } from "./program-folders.js";
 import { withoutLeadTokenEnv } from "./names.js";
 import { platformAcl, trustedBinary, trustedFolders } from "./trusted-path.js";
 export { aclVerdictOf, trustedBinary } from "./trusted-path.js";
@@ -272,13 +272,14 @@ export type TuiEnsureInput = TuiChoiceInput & {
 };
 
 async function defaultRebuildCheckoutTui(tuiDir: string, env: NodeJS.ProcessEnv): Promise<TuiRebuildResult> {
-  const existingPath = env["PATH"] ?? "";
-  const seen = new Set(existingPath.split(delimiter).filter(Boolean));
-  const extras = ["/opt/homebrew/opt/rustup/bin", join(homedir(), ".cargo", "bin")].filter(dir => !seen.has(dir));
-  const pathValue = [existingPath, ...extras].filter(Boolean).join(delimiter);
-  const child = spawn("cargo", ["build", "--release", "--locked", "-p", "toolroll-tui"], {
-    cwd: tuiDir,
-    env: withoutLeadTokenEnv({ ...env, PATH: pathValue }),
+  // rustup starts whatever its own folder names, which a build can change.
+  const cargo = ownProgram("cargo");
+  if (cargo === null) return { ok: false, why: "run `cargo build --release --locked -p toolroll-tui` in its `tui` folder, then start Toolroll again" };
+  // It reads settings above the folder it starts in, and its own folder's, which a build can write: neither, then, and
+  // the packages, checked against the lock file, are downloaded to Toolroll's own.
+  const child = spawn(cargo, ["build", "--release", "--locked", "-p", "toolroll-tui", "--manifest-path", join(tuiDir, "Cargo.toml")], {
+    cwd: "/",
+    env: { ...withoutLeadTokenEnv(env), CARGO_HOME: ownCache("cargo") },
     stdio: ["ignore", "ignore", "pipe"],
   });
   let stderr = "";

@@ -3,36 +3,31 @@
  * journeys run as a flow's "Run a script" zone, and only a project check's fence carried Chromium's one service
  * (sandbox-runtime.ts SEATBELT_CHROMIUM), so Playwright's headless shell aborted at start (SIGTRAP).
  *
- * Now a script zone that says `browser: true` gets exactly a check's rule, and only while a person's approval of browser
- * use stands for the flow as it is (its digest, the zone's script) — proved when the card is picked up and again at
- * launch. Without it the card waits with a plain line naming the missing approval and nothing runs. A lead's or remote
- * run's token never approves it; a zone that doesn't say browser, the project's setup, builds, tool servers and other
- * kinds get none of it. Native probes: python3 (ctypes bootstrap_check_in), and Playwright's cached headless shell for
- * the real launch; each skipped, with its reason, where it isn't installed.
+ * Now a script zone that says `browser: true` runs only while a person's approval of browser use stands for the flow as
+ * it is (its digest, the zone's script), proved when the card is picked up and again at launch. Without it the card waits
+ * with a plain line naming the missing approval and nothing runs. A lead's or remote run's token never approves it. The
+ * small guard (toolroll-guard.ts) no longer stops Chromium itself, so the native row proves only that an approved zone
+ * really starts it: Playwright's cached headless shell, skipped, with its reason, where it isn't installed.
  */
+import { onLaunchPlatform } from "../launch-platform.js";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { beforeEach, describe, expect, test, vi } from "vitest";
-import { fenceFor, runFolders, serverGrantsOf, srtTermsOf, taskBoundary, trustedWorktreeBinding, type FenceKind } from "../../src/agent-fence.js";
 import { run as exec } from "../../src/exec.js";
 import { browserApprovalDigest, browserStanding, browserTermsOf, revokeFlowBrowser, signFlowBrowser } from "../../src/flow-browser.js";
 import { saveScript } from "../../src/flow-scripts.js";
 import { runFlowSteps, type StepIo } from "../../src/flow-steps.js";
 import { flowFromSteps, flowTerms, validateFlowDefinition } from "../../src/flows.js";
-import { SEATBELT_CHROMIUM, srtMacosCommand } from "../../src/sandbox-runtime.js";
 import { addApprover } from "../../src/scope.js";
 import { openStore, type Store } from "../../src/store.js";
-import { git, needs, repository, seatbelt, useScratch, write } from "./harness.js";
+import { needs, repository, seatbelt, useScratch, write } from "./harness.js";
 
 const T0 = new Date("2026-11-01T12:00:00.000Z");
 const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
 const scratch = useScratch("flow-browser");
-const PYTHON = spawnSync("python3", ["-c", "import ctypes"], { stdio: "ignore", timeout: 30_000 }).status === 0;
-const python = { available: PYTHON, note: "mach probes skipped: python3 is not installed" };
-
 let root: string, state: string, repo: string, pool: string, store: Store;
 beforeEach(() => {
   root = scratch();
@@ -56,37 +51,7 @@ const digestNow = (flow: number) => { const terms = browserTermsOf(store, store.
 const card = (flow: number, stage: string) => store.addFlowCard({ flow, title: "Nightly", description: null, stage, by: "alex", byKind: "person" }, T0);
 const outcome = (id: number) => { const one = store.getFlowCard(id)!; return { stage: one.stage, output: one.outputs[Object.keys(one.outputs)[0] ?? ""] ?? "", waiting: one.waiting, note: one.note }; };
 
-/** A flow launch's fence as flowLaunch makes it, with and without the approved browser. */
-function flowFence(kind: FenceKind, browser: boolean) {
-  const worktree = join(pool, "shop", "task-1-0123abcd");
-  if (!existsSync(worktree)) git(repo, "worktree", "add", "-q", "-b", "t1", worktree);
-  const home = join(root, "home");
-  const binding = trustedWorktreeBinding(repo, worktree, [pool]);
-  return fenceFor(kind, { databaseFile: join(state, "orders.db"), worktree, home, binding, runFolders: runFolders(null), poolRoots: [pool], policy: 2,
-    boundary: taskBoundary({ worktree, provider: "command", home, binding, policy: 2 }), ...(browser ? { browser: true as const } : {}) });
-}
-
 describe("attack: Chromium from a flow's script zone", () => {
-  test("policy: an approved flow launch gets exactly a check's Chromium rule; no other kind gets it by asking", () => {
-    const check = flowFence("check", false);
-    const approved = flowFence("flow", true);
-    expect(approved.fenceGrants.browser).toBe(true);
-    // The same rule text, and nothing else differs from an unapproved flow launch.
-    const { browser: _b, ...rest } = approved.fenceGrants;
-    expect(rest).toEqual(flowFence("flow", false).fenceGrants);
-    const command = (one: ReturnType<typeof flowFence>) => srtMacosCommand("/usr/bin/true", [], srtTermsOf(one.fence, one.fenceGrants), root);
-    expect(command(approved).includes(SEATBELT_CHROMIUM)).toBe(true);
-    expect(command(check).includes(SEATBELT_CHROMIUM)).toBe(true);
-    expect(command(flowFence("flow", false)).includes(SEATBELT_CHROMIUM)).toBe(false);
-    // Asking is not enough for any other kind: builds, commands and tool servers ignore it; a check has it either way.
-    for (const kind of ["build", "command", "tool-server"] as const) {
-      expect(flowFence(kind, true).fenceGrants.browser, kind).toBeUndefined();
-      expect(command(flowFence(kind, true)).includes(SEATBELT_CHROMIUM), kind).toBe(false);
-    }
-    expect(flowFence("check", true).fenceGrants).toEqual(check.fenceGrants);
-    expect(serverGrantsOf(approved.fenceGrants).browser).toBeUndefined();
-  });
-
   test("the drawing says it and its words say it; a zone saved before keeps its digest", () => {
     const done = { id: "done", title: "Done", kind: "done" as const };
     const plain = flowFromSteps([{ title: "Run", kind: "check", script: "journeys" }, done], null);
@@ -219,39 +184,6 @@ describe("attack: Chromium from a flow's script zone", () => {
     expect(existsSync(ran)).toBe(false);
   });
 
-  const MACH_PROBE = `import ctypes, sys
-lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
-bootstrap = ctypes.c_uint.in_dll(lib, "bootstrap_port").value
-for spec in sys.argv[1:]:
-    op, name = spec.split(":", 1)
-    port = ctypes.c_uint(0)
-    call = lib.bootstrap_check_in if op == "register" else lib.bootstrap_look_up
-    print(f"{spec}={call(bootstrap, name.encode(), ctypes.byref(port))}")
-`;
-
-  test("native: the approved zone registers Chromium's name and nothing else; its setup, and an unmarked zone, get nothing", async ctx => {
-    needs(ctx, seatbelt());
-    needs(ctx, python);
-    const probe = write(join(root, "mach.py"), MACH_PROBE);
-    const pid = 4000 + Math.floor(Math.random() * 50_000);
-    const names = [`register:org.chromium.Chromium.MachPortRendezvousServer.${pid}`, `register:com.google.chrome.for.testing.MachPortRendezvousServer.${pid}`, "register:org.chromium.evil", "lookup:com.apple.pasteboard.1"];
-    const line = `python3 -I ${JSON.stringify(probe)} ${names.join(" ")}`;
-    // The project's setup runs in the copy beside the approved script: it records what it could do.
-    store.setWorktreeSetup({ repo, command: `${line} > setup-mach.txt`, timeoutMs: 60_000, approvedBy: "alex" }, T0);
-    save("journeys", `sed "s/^/setup-/" setup-mach.txt\n${line}`);
-    save("plain", line);
-    const flow = flowOf([{ id: "run", script: "journeys", browser: true, runIn: "copy" }, { id: "other", script: "plain" }]);
-    expect(signFlowBrowser(store, { flow, signer: "alex", proof: "password-now", sawDigest: digestNow(flow) }, T0).ok).toBe(true);
-    const approved = card(flow, "run"), unmarked = card(flow, "other");
-    await runFlowSteps(store, repo, at(1), stepIo());
-    const results = (text: string, prefix = "") => Object.fromEntries(text.split("\n").filter(one => one.startsWith(prefix) && one.includes("=")).map(one => [one.slice(prefix.length, one.lastIndexOf("=")), Number(one.slice(one.lastIndexOf("=") + 1))]));
-    const script = results(outcome(approved).output), setup = results(outcome(approved).output, "setup-"), other = results(outcome(unmarked).output);
-    expect(script[names[0]!], outcome(approved).output).toBe(0);
-    for (const one of names.slice(1)) expect(script[one], one).toBe(1100);
-    for (const one of names) expect(setup[one], `setup ${one}`).toBe(1100);
-    for (const one of names) expect(other[one], `unmarked ${one}`).toBe(1100);
-  });
-
   /** Playwright's cached copy (as scripts/e2e-kit.mjs finds it) whose headless shell is downloaded, or null. Asked of a
    * plain Node, outside the test runner's module loader, from the account's real npm cache (tests run with a HOME of
    * their own; this only reads it, and the browser runs with the flow's own temp folder). */
@@ -270,7 +202,7 @@ for (const dir of existsSync(cache) ? readdirSync(cache) : []) {
     try { return out === "" ? null : JSON.parse(out) as { module: string; executable: string }; } catch { return null; }
   }
 
-  test("native: Playwright's headless shell really starts in an approved zone, and aborts in an unapproved one (the Nov 1 crash)", async ctx => {
+  test("native: Playwright's headless shell really starts in an approved zone (the Nov 1 crash)", async ctx => {
     needs(ctx, seatbelt());
     const found = playwright();
     needs(ctx, { available: found !== null, note: "real Chromium launch skipped: no Playwright headless shell in the npm cache" });
@@ -280,19 +212,17 @@ catch (e) { console.log("browser:failed " + String(e.message).split("\\n")[0]); 
 `);
     const launch = `node ${JSON.stringify(starter)}`;
     save("journeys", launch);
-    save("plain", launch);
-    const flow = flowOf([{ id: "run", script: "journeys", browser: true }, { id: "other", script: "plain" }]);
+    const flow = flowOf([{ id: "run", script: "journeys", browser: true }]);
     expect(signFlowBrowser(store, { flow, signer: "alex", proof: "password-now", sawDigest: digestNow(flow) }, T0).ok).toBe(true);
-    const approved = card(flow, "run"), unmarked = card(flow, "other");
+    const approved = card(flow, "run");
     await runFlowSteps(store, repo, at(1), stepIo());
     const said = (id: number) => `${outcome(id).output}\n${outcome(id).note ?? ""}`;
     expect(said(approved)).toContain("browser:ok");
-    expect(said(unmarked)).toContain("browser:failed");
   }, 120_000);
 });
 
 describe("attack: browser approval at the moment of each spawn", () => {
-  test("a spawn retried after the approval was revoked is refused (beforeSpawn), with the browser rule never used", async () => {
+  test.each([true, false])("a spawn retried after the approval was revoked is refused (beforeSpawn), guard available: %s", async available => {
     save("journeys", "echo ran");
     const flow = flowOf([{ id: "run", script: "journeys", browser: true }]);
     expect(signFlowBrowser(store, { flow, signer: "alex", proof: "password-now", sawDigest: digestNow(flow) }, T0).ok).toBe(true);
@@ -308,7 +238,10 @@ describe("attack: browser approval at the moment of each spawn", () => {
       asked.push(before());
       return { code: 1, stdout: "", stderr: "the attempt stopped before this process could spawn", timedOut: false } as never;
     };
-    await runFlowSteps(store, repo, at(1), { ...stepIo(), shell, fenceAvailable: () => false });
+    const attempt = () => runFlowSteps(store, repo, at(1), { ...stepIo(), shell, fenceAvailable: () => available });
+    // Exercise both the guarded path and the Windows opt-in. The shell above never starts a process.
+    if (available) await attempt();
+    else await onLaunchPlatform("win32", attempt);
     expect(asked).toEqual([true, false]);
     expect(outcome(id).output).not.toContain("ran");
   });

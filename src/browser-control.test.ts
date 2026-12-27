@@ -345,6 +345,10 @@ describe("1Password fill goes only into the focused field of its kind, in the ve
       .rejects.toMatchObject({ code: "invalid_params" });
     await expect(manager.actBatch(session.id, [{ op: "navigate", url: "javascript:alert(document.forms[0].password.value)" }]))
       .rejects.toMatchObject({ code: "invalid_params" });
+    for (const url of ["file:///private/orders.db", "unix:///engine-ipc/cli.sock", "http+unix://owner.sock/"]) {
+      await expect(manager.openSession({ profile: "work", url })).rejects.toMatchObject({ code: "invalid_params" });
+      await expect(manager.actBatch(session.id, [{ op: "navigate", url }])).rejects.toMatchObject({ code: "invalid_params" });
+    }
     const agentMethods = new Set(cdp.calls.slice(before).map(c => c.method));
     expect([...agentMethods].filter(m => m.startsWith("Runtime.") || m.startsWith("DOM.") && m !== "DOM.getBoxModel")).toEqual([]);
     manager.closeAll();

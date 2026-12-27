@@ -53,7 +53,9 @@ test("the Mac app's binary is never run: not by its path, a link to it, nor a wr
   expect(runsMacApp(join(wrapped, "tailscale"))).toBe(true);
   expect(runsMacApp(join(standalone, "tailscale"))).toBe(false);
   expect(pathCli("darwin", [linked, wrapped].join(delimiter))).toBeNull();
-  expect(pathCli("darwin", [linked, wrapped, standalone].join(delimiter))).toMatch(/standalone\/tailscale$/);
+  // One a build could change is never run either.
+  expect(pathCli("darwin", standalone)).toBeNull();
+  expect(pathCli("darwin", [linked, wrapped, standalone].join(delimiter), () => true)).toMatch(/standalone\/tailscale$/);
   expect(pathCli("darwin", "")).toBeNull();
   expect(pathCli("linux", "")).toBe("tailscale");
 });

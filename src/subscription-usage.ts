@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { resolveExecutable } from "./attest.js";
+import { ownCommand } from "./toolroll-guard.js";
 import { runnerPathOf } from "./acp-inspect.js";
 import { codingEnvironment } from "./agent-thread/providers.js";
 import { readCodexLimits } from "./codex-limits.js";
@@ -110,13 +111,8 @@ function writeStoredStatus(databaseFile: string, part: StoredStatus): void {
   renameSync(tmp, path);
 }
 
-function readClaudeLimits(options: { command?: string; timeoutMs?: number } = {}): Promise<LimitReading | null> {
+export function readClaudeLimits(options: { command?: string; timeoutMs?: number } = {}): Promise<LimitReading | null> {
   return new Promise(resolve => {
-    const bin = options.command ?? resolveExecutable("claude");
-    if (!bin) {
-      resolve(null);
-      return;
-    }
     const env = codingEnvironment();
     for (const key of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"]) {
       delete env[key];
@@ -126,11 +122,10 @@ function readClaudeLimits(options: { command?: string; timeoutMs?: number } = {}
     let found: LimitReading | null = null;
     let child;
     try {
-      child = spawn(
-        bin,
+      const launch = ownCommand(options.command ?? "claude",
         ["-p", ".", "--model", "haiku", "--max-turns", "1", "--output-format", "stream-json", "--verbose", "--setting-sources", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}'],
-        { cwd: tmpdir(), env, shell: false, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] },
-      );
+        { cwd: tmpdir(), env });
+      child = spawn(launch.file, launch.args, { cwd: tmpdir(), env: launch.env, shell: false, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
     } catch {
       resolve(null);
       return;
@@ -192,7 +187,8 @@ function readAgyCommand(bin: string, args: string[], timeoutMs = 12_000): Promis
   return new Promise(resolve => {
     let child;
     try {
-      child = spawn(bin, args, { cwd: tmpdir(), env: codingEnvironment(), shell: false, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+      const launch = ownCommand(bin, args, { cwd: tmpdir(), env: codingEnvironment() });
+      child = spawn(launch.file, launch.args, { cwd: tmpdir(), env: launch.env, shell: false, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
     } catch {
       resolve({ code: null, out: "", note: "Could not start agy" });
       return;

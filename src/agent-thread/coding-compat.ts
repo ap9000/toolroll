@@ -25,6 +25,7 @@ import { validateTaskText } from "../task-text.js";
 import { checkoutGit, checkoutGitSync, noLazyFetch, viewedGitSync } from "../teardown-git.js";
 import { updateAdmissionPaused } from "../update-gate.js";
 import type { CodingPermissions } from "./fence.js";
+import type { GuardPaths } from "../toolroll-guard.js";
 import type { CodingCustody, CodingProvider, CodingProviderEvent } from "./providers.js";
 
 export type { CodingHandoffReceipt } from "../contracts/coding-handoff.js";
@@ -314,7 +315,7 @@ export function parseCodingSessionDocument(document: string): CodingSession {
   const { version: _v, ...session } = body; return session as CodingSession;
 }
 
-type CodingWorkspaceOptions = { database: string; worktreeRoot: string; permissions: (input: { repo: string; worktree: string; skills?: SkillsManifest | null }) => CodingPermissions | Promise<CodingPermissions>; provider?: () => CodingProvider; skillsManifest?: (context: CodingContext | undefined) => SkillsManifest | null; admissionPaused?: () => boolean; authorize?: (actor: CodingActor, repo: string) => boolean; context?: (input: { repo: string; actor: string; baseRevision: string; prompt: string }) => CodingContext };
+type CodingWorkspaceOptions = { database: string; worktreeRoot: string; permissions: (input: { repo: string; worktree: string; skills?: SkillsManifest | null }) => CodingPermissions | Promise<CodingPermissions>; provider?: (options: { guard?: GuardPaths }) => CodingProvider; skillsManifest?: (context: CodingContext | undefined) => SkillsManifest | null; admissionPaused?: () => boolean; authorize?: (actor: CodingActor, repo: string) => boolean; context?: (input: { repo: string; actor: string; baseRevision: string; prompt: string }) => CodingContext };
 const CODING_INSTRUCTIONS = "Work in this dedicated project checkout. Keep the conversation concise, inspect the result, and run focused checks for changed behavior. Do not publish, push, merge, deploy, or change other projects unless the user explicitly asks. Report unverified behavior honestly.";
 const BUSY_STATES = new Set(["starting", "working", "needs-input", "stopping"]);
 const toActionError = (error: unknown, fallback: CodingDelivery, sessionId?: string): CodingActionError => error instanceof CodingActionError ? error : new CodingActionError(error instanceof Error ? error.message : "The coding action could not finish.", obj(error)["outcomeUnknown"] === true ? "unknown" : obj(error)["outcomeUnknown"] === false ? "rejected" : fallback, sessionId);
@@ -418,15 +419,40 @@ export class CodingWorkspace {
     const clientId = str(it["clientId"]) || str(it["clientUserMessageId"]);
     return { id, type, text, status: str(it["status"]) || null, ...(type === "userMessage" && clientId ? { clientId } : {}) };
   }
+  private guard: GuardPaths | undefined;
+  private switching = false;
   private async turnConfig(s: { repo: string; worktree: string; model: string | null; context?: CodingContext }, extra: Record<string, unknown> = {}) {
     const perms = await this.options.permissions({ repo: s.repo, worktree: s.worktree, skills: this.options.skillsManifest?.(s.context) ?? null });
     if ("problem" in perms) throw Error(perms.problem);
-    return { ...extra, cwd: s.worktree, approvalPolicy: "on-request", approvalsReviewer: "user", ...perms, ...(s.model ? { model: s.model } : {}), developerInstructions: CODING_INSTRUCTIONS + (s.context?.text ?? ""), persistExtendedHistory: true };
+    // The app server is long-lived. Never give it the parent of all coding sessions
+    // or reuse a process that has access to a different checkout.
+    const guard = "guard" in perms ? perms.guard : undefined;
+    if (this.switching) throw Error("The coding session is changing. Try again when it opens.");
+    if (guard && this.guard?.checkout !== s.worktree) {
+      if (this.guard) {
+        const active = this.qAll("SELECT * FROM coding_session").some(row => {
+          const prior = this.catalogRow(row);
+          return !prior.usable || (prior.session.worktree === this.guard?.checkout &&
+            (BUSY_STATES.has(prior.session.status) || this.operations.has(prior.session.id)));
+        });
+        if (active) throw Error("Wait for the current coding turn to finish before switching projects.");
+        this.switching = true;
+        this.unsubscribe?.();
+        this.unsubscribe = null;
+        try { await this.provider?.close(); } catch (error) { this.recoveryRequired = true; throw error; }
+        finally { this.switching = false; }
+        this.provider = null;
+        this.loaded.clear();
+      }
+      this.guard = guard;
+    }
+    const permissions = "config" in perms ? { config: perms.config } : perms;
+    return { ...extra, cwd: s.worktree, approvalPolicy: "on-request", approvalsReviewer: "user", ...permissions, ...(s.model ? { model: s.model } : {}), developerInstructions: CODING_INSTRUCTIONS + (s.context?.text ?? ""), persistExtendedHistory: true };
   }
   private native(): CodingProvider {
     if (this.closed || this.closing || this.persistenceFailed) throw Error("The coding server cannot save activity. Reopen the workspace after the server recovers.");
     if (this.recoveryRequired) throw Error("The previous agent process needs a recovery check before starting more coding work. Its saved process record has been preserved.");
-    if (this.provider === null) { if (!this.options.provider) throw Error("Coding provider was not configured."); this.provider = this.options.provider(); this.unsubscribe = this.provider.subscribe(e => this.event(e)); }
+    if (this.provider === null) { if (!this.options.provider) throw Error("Coding provider was not configured."); this.provider = this.options.provider(this.guard ? { guard: this.guard } : {}); this.unsubscribe = this.provider.subscribe(e => this.event(e)); }
     return this.provider;
   }
   private async request(method: string, params: Record<string, unknown>): Promise<unknown> {
@@ -536,6 +562,7 @@ export class CodingWorkspace {
   private importHistory(id: string, thread: Record<string, unknown>) { for (const rt of Array.isArray(thread["turns"]) ? thread["turns"] : []) for (const raw of Array.isArray(obj(rt)["items"]) ? (obj(rt)["items"] as unknown[]) : []) { const it = this.item(raw); if (it) this.putItem(id, it); } }
   private async load(s: CodingSession): Promise<void> {
     if (s.status === "uncertain") throw Error(s.error || "Resolve the uncertain delivery before continuing.");
+    if (this.switching) throw Error("The coding session is changing. Try again when it opens.");
     if (this.loaded.has(s.id)) return;
     if (!s.nativeThreadId) throw Error("This session has no native conversation to resume. Start a new session.");
     await this.verifyWorktree(s); this.authorize({ name: s.owner, generation: s.generation }, s.repo);
@@ -568,6 +595,7 @@ export class CodingWorkspace {
       this.recoveryRequired = false; this.qRun("UPDATE coding_owner SET clean=1,native_pid=NULL WHERE token=?", this.owner);
       await this.verifyWorktree(session); this.authorize(actor, session.repo);
       if (!session.nativeThreadId) { this.save({ ...this.get(id, actor), turnId: null, status: "uncertain", deliveryReviewRequired: true, error: "Codex startup could not be confirmed. Its processes are stopped. Inspect Changes, then keep the work and close this session. The original request will not be resent." }); return; }
+      await this.turnConfig(session);
       const thread = obj(obj(await this.request("thread/read", { threadId: session.nativeThreadId, includeTurns: true }))["thread"]);
       if (thread["id"] !== session.nativeThreadId) throw Error("The saved conversation could not be verified.");
       this.importHistory(id, thread);

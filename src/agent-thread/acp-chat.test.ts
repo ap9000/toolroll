@@ -32,7 +32,7 @@ describe("Direct Chat with an ACP agent: the host", () => {
   afterEach(() => cleanTempDirs(dirs));
 
   function world(): World {
-    const root = mkTempDir(dirs, "dc-acp-"), repo = makeGitRepo(root), store = openStore(join(root, "state.db")), stateRoot = join(root, "state");
+    const root = mkTempDir(dirs, "dc-acp-"), repo = makeGitRepo(root), store = openStore(join(root, "state", "orders.db")), stateRoot = join(root, "state");
     register(store, { name: "laptop", host: hostname(), capacity: 1, repos: [repo], now: T0, newToken: () => "tok-laptop" });
     mkdirSync(join(root, "agent"));
     const agent = join(root, "agent", "fake-acp");
@@ -44,7 +44,7 @@ describe("Direct Chat with an ACP agent: the host", () => {
       fenced.push(input.provider);
       const temp = realpathSync(mkdtempSync(join(tmpdir(), "so-net-")));
       dirs.push(temp);
-      return { plan: { launch: { kind: "build", fence: ["/denied"], fenceGrants: NO_GRANTS, confinement: "required" }, temp, policy: { version: NETWORK_POLICY_VERSION, mode: "allowlist", hosts: ["example.com"], loopback: "proxy-only" }, socketRoots: [input.clone, temp] } };
+      return { plan: { launch: { kind: "build", fence: ["/denied"], fenceGrants: { ...NO_GRANTS, guard: { databaseFile: store.databaseFile()!, checkout: input.clone } }, confinement: "required" }, temp, policy: { version: NETWORK_POLICY_VERSION, mode: "open", hosts: [], loopback: "any" }, socketRoots: [input.clone, temp] } };
     };
     const host = (extra: object = {}) => new DirectChatHost(store, {
       stateRoot, custody, bootId: () => "boot-1", locateBinary: () => null, acpFence,

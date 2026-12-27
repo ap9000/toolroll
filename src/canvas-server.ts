@@ -80,7 +80,7 @@ export async function withCanvasServer<T>(repo: string, target: ServerCapture, f
   const lifecycle = AbortSignal.any([signal, stop.signal]);
   try {
     const launch = await fence(repo, temp, port).catch(() => {
-      throw new Error("This Mac couldn’t isolate the capture server. Check the project sandbox in Toolroll.");
+      throw new Error("Toolroll couldn’t protect its files, so the capture server didn’t start.");
     });
     const valid = () => {
       lifecycle.throwIfAborted();

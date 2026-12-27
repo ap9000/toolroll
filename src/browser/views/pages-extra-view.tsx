@@ -275,7 +275,7 @@ export function ProjectDetailView({ view }: { view: BrowserProjectDetailView }) 
             ]}
           />
           {view.setup.settingsHref !== null && (
-            <KNote>Network access, the sandbox and removing the project are in <a className="k-link" href={view.setup.settingsHref}>Settings → Project</a>.</KNote>
+            <KNote>Remove the project in <a className="k-link" href={view.setup.settingsHref}>Settings → Project</a>.</KNote>
           )}
         </section>
         {view.activity !== null && (

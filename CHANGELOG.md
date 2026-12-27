@@ -9,6 +9,8 @@ the older format.
 
 ### Changed
 
+- **Agents work with fewer limits.** On Mac and Linux, builds can use your files, tools and the internet as you can.
+  Toolroll's own data, sign-ins and settings stay closed to them. The security guide says what is open.
 - **The Lead says what a step gets.** Its card names a step's saved secrets and browser when they, or the steps before
   it, change, and says if no person approves the build before it. Another script starts without them, unless named.
 - **What a script gets.** Choose another script for a workflow step on the web or Mac, and it says at once which saved
@@ -17,6 +19,17 @@ the older format.
 ### Fixed
 
 - **Quick answers to a subagent.** Answer the moment it asks, and its card carries on. It could stay waiting for good.
+- **Time to save on Linux.** When a terminal closes or a chat's agent is stopped, the programs in it get a moment to
+  save before they are ended, as on a Mac.
+- **Removing a closed terminal.** A terminal you closed can be removed even when the next one was opened right away, or
+  the computer was too busy for a moment to list its programs. If it has to stay, the message says why.
+- **Telegram replies on a busy computer.** A message no longer waits minutes for its answer because the database was
+  in use for a moment, and a reply isn't sent twice for that reason.
+
+### Action needed
+
+- **Some approvals ask again.** Plans, workflows and releases approved with the old file or network limits stop and
+  ask before they go on. Approve each one again.
 
 ## 0.9.253 — 2026-12-27
 

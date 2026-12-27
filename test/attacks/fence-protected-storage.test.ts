@@ -1,26 +1,22 @@
 /**
- * Protected storage (docs/plans/chat-management.md §1.1): the person's chat apps, browser profiles and password
- * managers are denied to every launch, under fence policy 1 and 2, on the OS fence (Seatbelt or bubblewrap) and Codex's
- * own sandbox, whatever the project's read settings. Every folder here is a synthetic stand-in in a temporary home
- * folder: no test reads a real app's data.
+ * Protected storage (docs/plans/chat-management.md §1.1): the check that finds the person's chat apps, browser profiles
+ * and password managers, and Codex's own sandbox denying them. The small guard (toolroll-guard.ts) keeps only Toolroll's
+ * own files from other launches. Every folder here is a synthetic stand-in in a temporary home folder: no test reads a
+ * real app's data.
  *
  * Attacks: a direct read; an alias (a link from the checkout into a protected root); a protected root that is itself a
- * link to a relocated folder; a link inside a protected root pointing outward (a nested link); a root made after the
- * plane's first launch; a configured override (OP_CONFIG_DIR everywhere, XDG_CONFIG_HOME on Linux, a Firefox profile
- * placed elsewhere by profiles.ini); a project read grant that tries to reopen a protected path. And the chat and vault
- * variables never reach a launch. Positive control: unfenced, every canary reads, and an ordinary home file stays
- * readable under policy 2.
+ * link to a relocated folder; a link inside a protected root pointing outward (a nested link); a configured override. And
+ * the chat and vault variables never reach a launch.
  */
-import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
-import { codexFenceArgv, fenceFor, runFolders, srtTermsOf, taskBoundary, trustedWorktreeBinding, type FenceGrants, type FencePolicy } from "../../src/agent-fence.js";
+import { fenceFor, runFolders, taskBoundary, trustedWorktreeBinding, type FencePolicy } from "../../src/agent-fence.js";
 import { run } from "../../src/exec.js";
 import { deepCheckAppFolders, PROTECTED_STORAGE, recordAppFolderCheck, type ProtectedRootWalk, prepareProtectedStorage, ProtectedStorageRefusal, protectedStorageDenies, protectedStorageHere, readLook, spawnLook, storageAccessHolder, storageLookScript, storageRefusalOf, type ProtectedStorage, type StorageLook } from "../../src/protected-storage.js";
 import { openStore } from "../../src/store.js";
-import { readDenyPath } from "../../src/project-sandbox.js";
-import { codexSandbox, git, lines, marker, needs, osFence, repository, underCodex, underSandbox, useScratch, write } from "./harness.js";
+import { readDenyPath } from "../../src/legacy-access.js";
+import { codexSandbox, git, lines, marker, needs, osFence, repository, underCodex, useScratch, write } from "./harness.js";
 
 // Record the real calls during the automatic pass, including the resolver and parent. Do not stub the answers.
 const audit = vi.hoisted(() => ({ calls: null as [string, string][] | null }));
@@ -46,6 +42,7 @@ const AT = mac
 function plane() {
   const root = scratch();
   const state = join(root, "toolroll");
+  write(join(state, "orders.db"), "");
   const pool = join(state, "worktrees");
   mkdirSync(pool, { recursive: true });
   const main = repository(join(root, "shop"));
@@ -146,10 +143,9 @@ describe("protected storage: chat apps, browser profiles and password managers, 
   };
 
   const expectNoNarrowerGrant = (launch: ReturnType<typeof fenceFor>, inside: string[]) => {
-    const terms = srtTermsOf(launch.fence, { ...launch.fenceGrants, readable: inside, readOnly: inside, writes: { subpaths: inside, prefixes: [] } });
     for (const path of inside) {
-      expect(terms.readConfig.allowWithinDeny ?? []).not.toContain(path);
-      expect(terms.writeConfig.allowOnly).not.toContain(path);
+      expect(launch.fenceGrants.guard?.inputs ?? []).not.toContain(path);
+      expect(launch.fenceGrants.guard?.session ?? []).not.toContain(path);
     }
   };
 
@@ -344,7 +340,7 @@ describe("protected storage: chat apps, browser profiles and password managers, 
         expect(/\bstorage\b/.test(args), `${file}: ${args.slice(0, 80)}`).toBe(true);
       }
     }
-    expect([...new Set(roads)].sort()).toEqual(["src/agent-thread/fence.ts", "src/eval-oracle.ts", "src/flow-code.ts", "src/invoke.ts", "src/project-tools.ts", "src/release-carry.ts"]);
+    expect([...new Set(roads)].sort()).toEqual(["src/agent-thread/fence.ts", "src/flow-code.ts", "src/invoke.ts", "src/project-tools.ts"]);
     const check = readFileSync("src/protected-storage.ts", "utf8");
     expect(check).not.toMatch(/spawnSync|execFileSync|execSync/);
     // The walk run here is only ever the child's, a fallback no launch road takes, or a test's.
@@ -354,95 +350,6 @@ describe("protected storage: chat apps, browser profiles and password managers, 
       if (file === "src/agent-fence.ts") { expect(text.match(/protectedStorageDenies\(|protectedStorageNames\(/g)?.length ?? 0, file).toBeLessThanOrEqual(3); continue; }
       expect(/protectedStorage(Here|Denies|Names)\(/.test(text), file).toBe(false);
     }
-  });
-
-  // App containers are a macOS idea: elsewhere there is nothing to walk, and the platform-pure tests above cover the logic.
-  test.runIf(mac)("native: the owner check makes an outward container link unreadable on the next automatic launch", async ctx => {
-    vi.stubEnv("XDG_CONFIG_HOME", "");
-    try {
-      const { state, home, worktree, fence } = containerHome();
-      const secret = write(join(home, "Stash", "session"), marker("stash"));
-      const store = openStore(join(state, "orders.db"));
-      let storage: ProtectedStorage;
-      try {
-        recordAppFolderCheck(store, await deepCheckAppFolders(home, {}, lookHere()), "owner", new Date());
-        storage = await prepareProtectedStorage(home, {}, "darwin", lookHere(), "x", { sandboxEnforced: true, store });
-      } finally { store.close(); }
-      const launch = fence(2, [], storage);
-      expect(launch.fence).toContain(join(home, "Stash"));
-      needs(ctx, osFence());
-      expect(execFileSync("cat", [secret], { encoding: "utf8" })).toMatch(/^synthetic-attack-/);
-      expect(lines(underSandbox(readScript([secret]), launch.fence, launch.fenceGrants, { cwd: worktree }))).toEqual(["denied"]);
-    } finally { vi.unstubAllEnvs(); }
-  });
-
-  test("a project read grant or write grant inside protected storage is dropped, whatever the project set", () => {
-    const { home, fence } = plane();
-    const launch = fence(2, ["~/.config/other"]);
-    const inside = join(home, AT.slack, "storage");
-    const grants: FenceGrants = { ...launch.fenceGrants, readable: [...launch.fenceGrants.readable, inside], readOnly: [...launch.fenceGrants.readOnly, inside],
-      writes: { subpaths: [inside], prefixes: [{ path: join(inside, "token"), suffix: ".*" }] } };
-    const terms = srtTermsOf(launch.fence, grants);
-    expect(terms.readConfig.denyOnly).toContain(join(home, AT.slack));
-    expect(terms.readConfig.allowWithinDeny?.some(path => typeof path === "string" && path.startsWith(join(home, AT.slack)))).toBe(false);
-    expect(terms.writeConfig.allowOnly.some(path => path.startsWith(join(home, AT.slack)))).toBe(false);
-    expect(terms.writeConfig.denyWithinAllow).toContain(join(home, AT.slack));
-    // Codex: the protected root is denied and nothing inside it is granted (it lets the more specific path win).
-    const argv = codexFenceArgv(launch.fence, true, grants).join(" ");
-    expect(argv).toContain(`"${join(home, AT.slack)}"="deny"`);
-    expect(argv).not.toContain(`"${inside}"="read"`);
-    expect(argv).not.toContain(`"${inside}"="write"`);
-  });
-
-  for (const policy of [1, 2] as const) {
-    test(`native: policy ${policy}: direct, alias, relocated, nested, override and profile reads are all denied; a root made after the first launch too`, async ctx => {
-      vi.stubEnv("OP_CONFIG_DIR", "");
-      try {
-        const { root, home, worktree, canary, fence } = plane();
-        vi.stubEnv("OP_CONFIG_DIR", join(root, "op-config"));
-        // Positive control: unfenced, every canary is a readable file.
-        for (const path of Object.values(canary)) expect(execFileSync("cat", [path], { encoding: "utf8" })).toMatch(/^synthetic-attack-/);
-        const first = fence(policy);
-        needs(ctx, osFence());
-        const paths = [canary.direct, join(worktree, "alias", "storage", "token"), join(home, AT.discord, "Local Storage", "leveldb"), canary.relocated,
-          join(home, AT.chrome, "Default", "Cookies"), canary.nested, canary.override, canary.firefox, canary.mirrored, canary.ordinary];
-        const result = underSandbox(readScript(paths), first.fence, first.fenceGrants, { cwd: worktree });
-        // Every protected path denied; the ordinary home file read under v2 and denied by nothing it names under v1.
-        expect(lines(result), result.stderr).toEqual([...paths.slice(0, -1).map(() => "denied"), "read"]);
-        // A root made after the plane's first launch: denied at the next launch (and by name at the first, on a Mac).
-        const later = write(join(home, AT.telegram, "tdata", "key_datas"), marker("telegram"));
-        expect(execFileSync("cat", [later], { encoding: "utf8" })).toMatch(/^synthetic-attack-/);
-        const next = fence(policy);
-        expect(lines(underSandbox(readScript([later]), next.fence, next.fenceGrants, { cwd: worktree }))).toEqual(["denied"]);
-        if (mac) expect(lines(underSandbox(readScript([later]), first.fence, first.fenceGrants, { cwd: worktree }))).toEqual(["denied"]);
-        // A project read setting can only add denies: listing an ordinary path never reopens a protected one.
-        const listed = fence(policy, ["~/notes.txt"]);
-        expect(lines(underSandbox(readScript([canary.direct, canary.ordinary]), listed.fence, listed.fenceGrants, { cwd: worktree }))).toEqual(["denied", "denied"]);
-      } finally { vi.unstubAllEnvs(); }
-    });
-  }
-
-  test("native: a protected root the build tries to make now (to swap in a link later) can't be made", async ctx => {
-    const { home, worktree, fence } = plane();
-    const launch = fence(2);
-    needs(ctx, osFence());
-    const target = join(home, AT.telegram);
-    const result = underSandbox(`mkdir -p ${JSON.stringify(join(target, "tdata"))} 2>/dev/null; ln -s /tmp ${JSON.stringify(join(target, "planted"))} 2>/dev/null; echo done`, launch.fence, launch.fenceGrants, { cwd: worktree });
-    expect(lines(result)).toEqual(["done"]);
-    expect(spawnSync("test", ["-e", join(target, "planted")]).status).not.toBe(0);
-  });
-
-  test.runIf(process.platform === "linux")("native (Linux): an XDG_CONFIG_HOME override is denied too", async ctx => {
-    vi.stubEnv("XDG_CONFIG_HOME", "");
-    try {
-      const { root, worktree, fence } = plane();
-      const xdg = join(root, "xdg");
-      const secret = write(join(xdg, "Slack", "storage", "token"), marker("xdg"));
-      vi.stubEnv("XDG_CONFIG_HOME", xdg);
-      const launch = fence(2);
-      needs(ctx, osFence());
-      expect(lines(underSandbox(readScript([secret]), launch.fence, launch.fenceGrants, { cwd: worktree }))).toEqual(["denied"]);
-    } finally { vi.unstubAllEnvs(); }
   });
 
   for (const policy of [1, 2] as const) {
@@ -461,7 +368,7 @@ describe("protected storage: chat apps, browser profiles and password managers, 
     const launch = fence(2);
     needs(ctx, osFence());
     const names = ["SLACK_TOKEN", "TELEGRAM_BOT_TOKEN", "DISCORD_TOKEN", "TEAMS_WEBHOOK", "OP_SESSION_my", "BW_SESSION", "BITWARDENCLI_APPDATA_DIR"];
-    const env = { ...process.env, NODE_OPTIONS: undefined, ...Object.fromEntries(names.map(name => [name, marker(name.toLowerCase())])), KEPT_VARIABLE: "kept" };
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string,string] => entry[0] !== "NODE_OPTIONS" && entry[1] !== undefined)), ...Object.fromEntries(names.map(name => [name, marker(name.toLowerCase())])), KEPT_VARIABLE: "kept" };
     const printed = await run("/usr/bin/env", [], { cwd: worktree, env, fence: launch.fence, fenceGrants: launch.fenceGrants, confinement: "required" });
     expect(printed.code, printed.stderr).toBe(0);
     for (const name of names) expect(printed.stdout).not.toContain(`${name}=`);

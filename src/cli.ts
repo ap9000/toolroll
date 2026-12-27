@@ -16,6 +16,7 @@ import { homedir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { configPath, loadRepos } from "./repos.js";
+import { personPath, startPrograms } from "./program-folders.js";
 import { addedWords, admitProject, commandLineActor, consoleRunning, proveProjectRoot, registryBeside, releaseProject, type AdmissionActor } from "./project-admission.js";
 import { addedQuickChecks, quickCheckLines } from "./quick-checks-cli.js";
 import type { QuickSuggestion } from "./quick-checks.js";
@@ -1177,7 +1178,7 @@ async function runLinkCommand(
   const { to, yes } = parsed.args;
 
   const choice = chooseTarget({
-    pathEntries: (process.env["PATH"] ?? "").split(delimiter).filter(Boolean),
+    pathEntries: personPath().split(delimiter).filter(Boolean),
     home: homedir(),
     ...(to === undefined ? {} : { override: to }),
   });
@@ -1890,6 +1891,8 @@ async function runRemoteTuiCommand(argv: readonly string[], write: Write, connec
 /** The process entry the bin calls: the SQLite notice hushed, the exit code set. */
 export async function runCliProcess(argv: readonly string[]): Promise<void> {
   hushExperimentalSqlite();
+  // Before anything runs: Toolroll's own programs come only from folders no build can write (program-folders.ts).
+  await startPrograms(argv);
   // Warn once per start when this Node's SQLite lacks the WAL-reset fix (node-floor-entry.ts).
   (await import("./node-floor-entry.js")).nodeFloorEntry(argv);
   process.exitCode = await main(argv);

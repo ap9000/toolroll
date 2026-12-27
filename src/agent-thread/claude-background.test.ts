@@ -86,7 +86,7 @@ describe("Claude background work (item 5)", () => {
 
   test("chat-turn.ts sends prompt on stdin, keeps stdin open during background work, receives second result, then closes stdin", async () => {
     const root = tempDir("dc-bg-turn-"), repo = makeGitRepo(root), stateRoot = join(root, "state");
-    const store = openStore(join(root, "state.db"));
+    const store = openStore(join(root, "state", "orders.db"));
     const recordPath = join(root, "observed.json");
     const fakeClaude = makeFakeClaude(root, `
       import { writeFileSync } from "node:fs";
@@ -152,7 +152,7 @@ describe("Claude background work (item 5)", () => {
 
   test("chat-turn.ts ends stdin after emptyGraceMs if background task list empties with no new turn starting", async () => {
     const root = tempDir("dc-bg-grace-"), repo = makeGitRepo(root), stateRoot = join(root, "state");
-    const store = openStore(join(root, "state.db"));
+    const store = openStore(join(root, "state", "orders.db"));
     const endedPath = join(root, "ended.json");
     const fakeClaude = makeFakeClaude(root, `
       import { writeFileSync } from "node:fs";
@@ -192,7 +192,7 @@ describe("Claude background work (item 5)", () => {
 
   test("chat-turn.ts never holds a Claude turn past idleMaxMs without output", async () => {
     const root = tempDir("dc-bg-idle-"), repo = makeGitRepo(root), stateRoot = join(root, "state");
-    const store = openStore(join(root, "state.db"));
+    const store = openStore(join(root, "state", "orders.db"));
     const fakeClaude = makeFakeClaude(root, `
       let seen = false;
       process.stdin.setEncoding("utf8");
@@ -218,8 +218,30 @@ describe("Claude background work (item 5)", () => {
     }
   });
 
+  test("chat-turn.ts gives an agent it stops its moment to save", async () => {
+    const root = tempDir("dc-bg-save-"), repo = makeGitRepo(root), stateRoot = join(root, "state");
+    const store = openStore(join(root, "state", "orders.db"));
+    const saved = join(repo, "saved.txt");
+    const fakeClaude = makeFakeClaude(root, `
+      import { writeFileSync } from "node:fs";
+      process.on("SIGTERM", () => setTimeout(() => { writeFileSync(${JSON.stringify(saved)}, "saved"); process.exit(0); }, 1_000));
+      writeFileSync(${JSON.stringify(join(repo, "armed.txt"))}, "");
+      setInterval(() => {}, 10_000);
+    `);
+    const stop = new AbortController();
+    const armed = setInterval(() => { if (existsSync(join(repo, "armed.txt"))) stop.abort(); }, 20);
+    try {
+      const { specPath } = makeTurnSpec({ store, stateRoot, repo, binary: fakeClaude, prompt: "Save when stopped" });
+      await runChatTurn(specPath, () => {}, { signal: stop.signal });
+      expect(readFileSync(saved, "utf8")).toBe("saved");
+    } finally {
+      clearInterval(armed);
+      store.close();
+    }
+  });
+
   test("direct-host keeps turn running on first result while background work is pending, shows sanitized progress, keeps both answers, and counts cumulative budget once", async () => {
-    const root = tempDir("dc-bg-host-"), repo = makeGitRepo(root), store = openStore(join(root, "state.db"));
+    const root = tempDir("dc-bg-host-"), repo = makeGitRepo(root), store = openStore(join(root, "state", "orders.db"));
     const at = T0.toISOString();
     store.handle.prepare("INSERT INTO model_seen (source, id, name, input_usd, output_usd, context, tools, released_at, first_seen_at, last_seen_at) VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?, ?)").run("claude", "claude-sonnet-5-5", "Claude Sonnet 5.5", 3, 15, at, at, at);
     const custody = new ManualCustody();
@@ -289,7 +311,7 @@ describe("Claude background work (item 5)", () => {
   });
 
   test.each(["silent", "late usage", "shutdown error", "unbilled round"])("a new message ends background work and keeps any usage flushed during shutdown (%s)", async ending => {
-    const root = tempDir("dc-bg-interrupt-"), repo = makeGitRepo(root), store = openStore(join(root, "state.db"));
+    const root = tempDir("dc-bg-interrupt-"), repo = makeGitRepo(root), store = openStore(join(root, "state", "orders.db"));
     const at = T0.toISOString();
     store.handle.prepare("INSERT INTO model_seen (source, id, name, input_usd, output_usd, context, tools, released_at, first_seen_at, last_seen_at) VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?, ?)").run("claude", "claude-sonnet-5-5", "Claude Sonnet 5.5", 3, 15, at, at, at);
     const custody = new ManualCustody();

@@ -28,7 +28,7 @@ beforeEach(() => {
   stub("node", `[ "$2" = process.versions.sqlite ] && { echo "\${NODE_STUB_SQLITE-3.53.4}"; exit 0; }\necho "\${NODE_STUB_VERSION:-22.20.0}"`);
   // The Linux sandbox tools, there by default (a test that wants one missing removes it), so a Linux host's own
   // programs never decide what these tests see.
-  for (const name of ["bwrap", "socat", "rg", "bash", "which"]) stub(name, "exit 0");
+  stub("bwrap", "exit 0");
   stub("npm", `[ "$1" = ls ] && exit 1\n[ "$1" = install ] && : > "${base}/npm-installed"\nexit 0`);
   // git: its version (GIT_STUB_VERSION), and the repository a folder is in (a folder with a .git directory).
   stub("git", `[ "$1" = --version ] && { echo "git version \${GIT_STUB_VERSION:-2.43.0}"; exit 0; }\ncase " $* " in *" --absolute-git-dir "*) [ -d .git ] && { echo "$(pwd -P)/.git"; exit 0; }; exit 128 ;; *" rev-parse "*) [ -d .git ] && { pwd -P; exit 0; }; exit 128 ;; *" config "*) exit 1 ;; esac\nexit 0`);
@@ -354,44 +354,44 @@ describe("install.sh on Linux", () => {
     return stdin === "ignore" ? run("script", args, { PATH: `${stubs}:${sys}`, ...env }, "ignore", cwd) : run("sh", [INSTALL], { PATH: `${stubs}:${sys}`, ...env }, "pipe", cwd);
   };
 
-  test("missing sandbox programs: it names exactly those with the line that installs them, before installing anything, and doesn't start", async () => {
-    for (const name of ["socat", "rg"]) rmSync(join(stubs, name));
+  test("missing bubblewrap: it names it with the line that installs it, before installing anything, and doesn't start", async () => {
+    rmSync(join(stubs, "bwrap"));
     const repo = join(base, "shop");
     mkdirSync(join(repo, ".git"), { recursive: true });
     // At a terminal (script's pseudo-terminal writes \r\n).
     const result = await linux({}, "ignore", repo);
     expect(result.code, result.out).toBe(1);
-    expect(result.out.replace(/\r\n/g, "\n")).toContain("Toolroll needs this first:\n  - the sandbox tools agents run in: socat ripgrep\n\nInstall it:\n  sudo apt update && sudo apt install socat ripgrep\n\nThen run this again.");
+    expect(result.out.replace(/\r\n/g, "\n")).toContain("Toolroll needs this first:\n  - bubblewrap, which keeps Toolroll's own files private from agents\n\nInstall it:\n  sudo apt update && sudo apt install bubblewrap\n\nThen run this again.");
     expect(existsSync(join(base, "npm-installed"))).toBe(false);
     expect(existsSync(record)).toBe(false);
   });
 
-  test("installed only (SO_NO_START=1), missing sandbox programs don't stop the install: it names them, with apt update first", async () => {
-    rmSync(join(stubs, "rg"));
+  test("installed only (SO_NO_START=1), a missing bubblewrap doesn't stop the install: it is named, with apt update first", async () => {
+    rmSync(join(stubs, "bwrap"));
     const repo = join(base, "shop");
     mkdirSync(join(repo, ".git"), { recursive: true });
     const result = await linux({ SO_NO_START: "1" }, "pipe", repo);
     expect(result.code, result.out).toBe(0);
     expect(existsSync(join(base, "npm-installed"))).toBe(true);
-    expect(result.out).toContain("Before you start it, install the sandbox tools agents run in:\nsudo apt update && sudo apt install ripgrep\n");
+    expect(result.out).toContain("Before you start it, install bubblewrap, which keeps Toolroll's own files private from agents:\nsudo apt update && sudo apt install bubblewrap\n");
     expect(result.out).toContain(`Start it in ${realpathSync(repo)} with: toolroll`);
     expect(existsSync(record)).toBe(false);
   });
 
-  test("i1: everything missing at once (old Node, no git, no sandbox tools) is one list and one install block, said once, and nothing is installed", async () => {
+  test("i1: everything missing at once (old Node, no git, no bubblewrap) is one list and one install block, said once, and nothing is installed", async () => {
     writeFileSync(join(stubs, "node"), "#!/bin/sh\necho 18.19.1\n");
-    for (const name of ["git", "bwrap", "socat", "rg", "which"]) rmSync(join(stubs, name));
+    for (const name of ["git", "bwrap"]) rmSync(join(stubs, name));
     const result = await linux({});
     expect(result.code, result.out).toBe(1);
     expect(result.out).toContain([
       "Toolroll needs these first:",
       "  - Node.js 22.20 or newer (this computer has 18.19.1)",
       "  - git 2.41 or newer (none was found)",
-      "  - the sandbox tools agents run in: bubblewrap socat ripgrep which",
+      "  - bubblewrap, which keeps Toolroll's own files private from agents",
       "",
       "Install them:",
       "  Node.js: install it from https://nodejs.org/en/download (choose nvm: `nvm install 22`), or from NodeSource (https://github.com/nodesource/distributions); `apt install nodejs` is usually too old",
-      "  sudo apt update && sudo apt install git bubblewrap socat ripgrep debianutils",
+      "  sudo apt update && sudo apt install git bubblewrap",
       "",
       "Then run this again.",
     ].join("\n"));
@@ -402,7 +402,7 @@ describe("install.sh on Linux", () => {
   });
 
   test("E7: the install line is this computer's own package manager's, sudo only when not root, every manager's when none is found", async () => {
-    rmSync(join(stubs, "socat"));
+    rmSync(join(stubs, "bwrap"));
     rmSync(join(stubs, "apt-get"));
     const lines = async (extra: Record<string, string>) => {
       for (const [name, body] of Object.entries(extra)) { writeFileSync(join(stubs, name), `#!/bin/sh\n${body}\n`); chmodSync(join(stubs, name), 0o755); }
@@ -411,12 +411,12 @@ describe("install.sh on Linux", () => {
       expect(result.code, result.out).toBe(1);
       return result.out.split("Install it:\n")[1]!.split("\n\nThen run this again.")[0]!;
     };
-    expect(await lines({ dnf: "exit 0" })).toBe("  sudo dnf install socat");
-    expect(await lines({ pacman: "exit 0" })).toBe("  sudo pacman -S --needed socat");
-    expect(await lines({ apk: "exit 0", id: "echo 0" })).toBe("  apk add socat");
-    expect(await lines({ "apt-get": "exit 0", id: "echo 0" })).toBe("  apt update && apt install socat");
-    expect((await lines({})).split("\n")).toEqual(["  sudo apt update && sudo apt install socat (Debian, Ubuntu)", "  sudo dnf install socat (Fedora)",
-      "  sudo zypper install socat (openSUSE)", "  sudo pacman -S --needed socat (Arch)", "  sudo apk add socat (Alpine)"]);
+    expect(await lines({ dnf: "exit 0" })).toBe("  sudo dnf install bubblewrap");
+    expect(await lines({ pacman: "exit 0" })).toBe("  sudo pacman -S --needed bubblewrap");
+    expect(await lines({ apk: "exit 0", id: "echo 0" })).toBe("  apk add bubblewrap");
+    expect(await lines({ "apt-get": "exit 0", id: "echo 0" })).toBe("  apt update && apt install bubblewrap");
+    expect((await lines({})).split("\n")).toEqual(["  sudo apt update && sudo apt install bubblewrap (Debian, Ubuntu)", "  sudo dnf install bubblewrap (Fedora)",
+      "  sudo zypper install bubblewrap (openSUSE)", "  sudo pacman -S --needed bubblewrap (Arch)", "  sudo apk add bubblewrap (Alpine)"]);
   });
 
   test("E10: a 32-bit Linux is told up front, before anything is installed", async () => {
@@ -466,12 +466,12 @@ describe("install.sh on Linux", () => {
   });
 
   test("with all of them there, no word about them, and it starts", async () => {
-    for (const name of ["bwrap", "socat", "rg"]) { writeFileSync(join(stubs, name), "#!/bin/sh\nexit 0\n"); chmodSync(join(stubs, name), 0o755); }
+    writeFileSync(join(stubs, "bwrap"), "#!/bin/sh\nexit 0\n"); chmodSync(join(stubs, "bwrap"), 0o755);
     const repo = join(base, "shop");
     mkdirSync(join(repo, ".git"), { recursive: true });
     const result = await linux({}, "ignore", repo);
     expect(result.code, result.out).toBe(0);
-    expect(result.out).not.toContain("sandbox");
+    expect(result.out).not.toContain("bubblewrap");
     expect(started()).toEqual(["TTY"]);
   });
 });

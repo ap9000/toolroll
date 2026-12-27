@@ -17,10 +17,11 @@
  */
 
 import { quarantined } from "./checkout-hold.js";
+import { whyNotRun } from "./program-folders.js";
 import { mkdirSync, openSync, closeSync, writeSync, rmSync, constants as fsConstants } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { spawn } from "node:child_process";
-import { withoutLeadTokenEnv } from "./names.js";
+import { ownCommand } from "./toolroll-guard.js";
 import { drainPipesAfterExit } from "./pipes-after-exit.js";
 
 /** Strict, onboarding-only (finding 5/18): exactly owner/name, bounded
@@ -92,13 +93,15 @@ function runGhTree(
     }
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn("gh", [...args], {
+      // A clone runs what the person's Git settings name: a hook, a template, a filter.
+      const launch = ownCommand("gh", args, { cwd: options.cwd, env: { ...process.env, ...GH_ENV } });
+      child = spawn(launch.file, launch.args, {
         cwd: options.cwd,
         shell: false,
         windowsHide: true,
         detached: true,
         stdio: ["ignore", "pipe", "pipe"],
-        env: withoutLeadTokenEnv({ ...process.env, ...GH_ENV }),
+        env: launch.env,
       });
     } catch (error) {
       resolve({ code: 1, stdout: "", stderr: String(error), timedOut: false, notFound: false, treeGone: true });
@@ -194,7 +197,7 @@ export async function previewGithubRepo(owner: string, name: string): Promise<Pr
     ["repo", "view", `github.com/${owner}/${name}`, "--json", "nameWithOwner,visibility,diskUsage,description"],
     { timeoutMs: 30_000 },
   );
-  if (answer.notFound) return { ok: false, reason: "gh-missing", message: "the GitHub CLI is not installed on this machine — install gh where serve runs" };
+  if (answer.notFound) return { ok: false, reason: "gh-missing", message: whyNotRun("gh") ?? "the GitHub CLI is not installed on this machine — install gh where serve runs" };
   if (answer.timedOut) return { ok: false, reason: "gh-timeout", message: "GitHub did not answer in time — nothing was written" };
   if (answer.code === 4) return { ok: false, reason: "gh-auth", message: "gh is not signed in — run `gh auth login --hostname github.com` where serve runs" };
   if (answer.code !== 0) return { ok: false, reason: "gh-said-no", message: `GitHub said no — ${ghWords(answer.stderr) || "the repository may not exist, or this account cannot see it"}; nothing was written` };
@@ -248,7 +251,7 @@ export async function listGithubRepos(limit = 100): Promise<ListOutcome> {
     ["repo", "list", "--json", "nameWithOwner,isPrivate,updatedAt,description", "--limit", String(Math.max(1, Math.min(200, limit)))],
     { timeoutMs: 30_000 },
   );
-  if (answer.notFound) return { ok: false, reason: "gh-missing", message: "the GitHub CLI is not installed on this machine — install gh where serve runs" };
+  if (answer.notFound) return { ok: false, reason: "gh-missing", message: whyNotRun("gh") ?? "the GitHub CLI is not installed on this machine — install gh where serve runs" };
   if (answer.timedOut) return { ok: false, reason: "gh-timeout", message: "GitHub did not answer in time" };
   if (answer.code === 4) return { ok: false, reason: "gh-auth", message: "gh is not signed in — run `gh auth login --hostname github.com` where serve runs" };
   if (answer.code !== 0) return { ok: false, reason: "gh-said-no", message: `GitHub said no — ${ghWords(answer.stderr) || "the account's repositories could not be listed"}` };
@@ -338,7 +341,7 @@ export async function cloneGithubRepo(
   };
   if (answer.notFound) {
     const removed = cleanOwn();
-    return { ok: false, reason: "gh-missing", message: `The GitHub CLI isn't installed. ${removed ? "The claimed directory was removed." : `Toolroll kept ${target} for inspection.`}` };
+    return { ok: false, reason: "gh-missing", message: `${whyNotRun("gh") ?? "The GitHub CLI isn't installed."} ${removed ? "The claimed directory was removed." : `Toolroll kept ${target} for inspection.`}` };
   }
   if (answer.code === 4) {
     const removed = cleanOwn();

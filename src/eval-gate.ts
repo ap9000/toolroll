@@ -24,6 +24,16 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdi
 import { join } from "node:path";
 
 export const EVAL_GATE_ENV = "TOOLROLL_EVAL_GATE";
+/** Folders an eval world's agents must not read: its hidden checks and the runner's own state. Like the gate, it only
+ * ever narrows, and one that can't be read refuses the launch. */
+export const EVAL_HIDDEN_ENV = "TOOLROLL_EVAL_HIDDEN";
+export function evalHidden(env: Readonly<Record<string, string | undefined>> = process.env): string[] {
+  const raw = env[EVAL_HIDDEN_ENV];
+  if (raw === undefined) return [];
+  const paths = JSON.parse(raw) as unknown;
+  if (!Array.isArray(paths) || !paths.every(path => typeof path === "string")) throw new Error("The eval's hidden folders can't be read.");
+  return paths;
+}
 /** The gate's terms: how many provider dispatches the attempt may make. */
 export type EvalGateConfig = { v: 2; max: number };
 /** One slot a dispatch took. */

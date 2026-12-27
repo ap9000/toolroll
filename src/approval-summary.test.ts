@@ -45,6 +45,12 @@ function file(id: string, input: { goal?: string; touches?: string[]; outOfScope
     acceptance: input.reviewOnly === true ? [criterion("c1", input.goal ?? "Add a per-account guard to the payout limiter.")]
       : [criterion("c1", "Two settlements can't both pass the limiter."), criterion("c2", "The limiter tests pass.", ["check"])], now: at });
 }
+// Old receipts and revisions still describe the restrictions that actually applied.
+import { providerOnlyNetwork } from "./egress.js";
+function historical(scope: Scope): Scope {
+  return { ...scope, profile: { ...scope.profile!, fencePolicy: 2, writes: "workspace",
+    network: providerOnlyNetwork(scope.profile!.provider) } };
+}
 const contextOf = (scope: Scope): SummaryContext => summaryContextOf(store, scope.taskId, scope, at);
 const linesOf = (scope: Scope, extra: Partial<SummaryContext> = {}): string => summaryLines(approvalSummaryOf(scope, { ...contextOf(scope), ...extra })).join("\n");
 
@@ -59,7 +65,7 @@ describe("decision card contract", () => {
   const decision = (scope: Scope, extra: Partial<DecisionContext> = {}, terms = contextOf(scope)) => approvalDecisionOf(scope, context(extra), terms);
 
   test("drops only the project's standing choices: every other warning in the full terms is in `unusual`", () => {
-    const base = file("every-warning", { touches: ["src/lessons.ts"] });
+    const base = historical(file("every-warning", { touches: ["src/lessons.ts"] }));
     const scope: Scope = { ...base, profile: { ...base.profile!, checkAccess: "unsandboxed", machLookup: ["com.apple.trustd.agent"] } };
     const terms = contextOf(scope);
     const standing = (note: { fields: readonly string[]; words: string }) => note.fields.includes("profile.checkAccess") || note.words.startsWith("Planned first:");
@@ -223,32 +229,26 @@ describe("the summary, short and plain", () => {
                      The limiter tests pass. (runs automatically)
         Agent        Claude Sonnet plans, builds, fixes and reviews
         Files        any file in the project
-        Network      the agent's provider
+        Access       The agent can use this computer and the network. It can’t access Toolroll’s own data.
         Tools        file edits and routine commands; anything risky stops
         May cost     No spend cap · stops at its time limit (20 min without progress)
-        Usual        Your usual project settings: sandboxed, writes only its checkout, Default checks
-                     Writes: only its checkout, its caches and its temp folder
-                     Reads: your home folder, as in Anthropic's sandbox runtime; never Toolroll's own folders; other tasks' work read, never written
+        Usual        Your usual project settings: Default checks
                      Time limit: stops after 1000 turns or 20 min without progress
                      Fixes: on the same model, up to 4 turns and 5 min
-                     Effort: medium · fixes: low
-                     Project checks: sandboxed"
+                     Effort: medium · fixes: low"
     `);
     expect(shown["first task"]).toMatchInlineSnapshot(`
       "  Goal         Add a subtract function to math.js next to add
         Done when    You review the result
         Agent        Claude Sonnet plans, builds, fixes and reviews
         Files        any file in the project
-        Network      the agent's provider
+        Access       The agent can use this computer and the network. It can’t access Toolroll’s own data.
         Tools        file edits and routine commands; anything risky stops
         May cost     No spend cap · stops at its time limit (20 min without progress)
-        Usual        Your usual project settings: sandboxed, writes only its checkout, Default checks
-                     Writes: only its checkout, its caches and its temp folder
-                     Reads: your home folder, as in Anthropic's sandbox runtime; never Toolroll's own folders; other tasks' work read, never written
+        Usual        Your usual project settings: Default checks
                      Time limit: stops after 1000 turns or 20 min without progress
                      Fixes: on the same model, up to 4 turns and 5 min
-                     Effort: medium · fixes: low
-                     Project checks: sandboxed"
+                     Effort: medium · fixes: low"
     `);
     expect(shown["revision"]).toMatchInlineSnapshot(`
       "  Revision     This revises build #9. It keeps the same limits. Each extra attempt asks you first.
@@ -257,16 +257,13 @@ describe("the summary, short and plain", () => {
                      The limiter tests pass. (runs automatically)
         Agent        Claude Sonnet plans, builds, fixes and reviews
         Files        any file in the project
-        Network      the agent's provider
+        Access       The agent can use this computer and the network. It can’t access Toolroll’s own data.
         Tools        file edits and routine commands; anything risky stops
         May cost     No spend cap · stops at its time limit (20 min without progress)
-        Usual        Your usual project settings: sandboxed, writes only its checkout, Default checks
-                     Writes: only its checkout, its caches and its temp folder
-                     Reads: your home folder, as in Anthropic's sandbox runtime; never Toolroll's own folders; other tasks' work read, never written
+        Usual        Your usual project settings: Default checks
                      Time limit: stops after 1000 turns or 20 min without progress
                      Fixes: on the same model, up to 4 turns and 5 min
-                     Effort: medium · fixes: low
-                     Project checks: sandboxed"
+                     Effort: medium · fixes: low"
     `);
     expect(shown["custom model"]).toMatchInlineSnapshot(`
       "  Goal         Add a per-account guard to the payout limiter.
@@ -274,17 +271,14 @@ describe("the summary, short and plain", () => {
                      The limiter tests pass. (runs automatically)
         Agent        Claude Sonnet plans and reviews; Codex · gpt-5-codex builds and fixes
         Files        any file in the project
-        Network      the agent's provider (Codex commands run offline — set a worktree setup command for dependencies)
-        Tools        file edits and commands inside the project only
+        Access       The agent can use this computer and the network. It can’t access Toolroll’s own data.
+        Tools        file edits and commands
         May cost     No spend cap · stops at its time limit (20 min without progress)
         Your pick    builder Codex · gpt-5-codex, not the project’s usual pick
-        Usual        Your usual project settings: sandboxed, writes only its checkout, Default checks
-                     Writes: only its checkout, its caches and its temp folder
-                     Reads: your home folder, as in Anthropic's sandbox runtime; never Toolroll's own folders; other tasks' work read, never written
+        Usual        Your usual project settings: Default checks
                      Time limit: stops after 20 min without progress
                      Fixes: on the same model, up to 5 min
-                     Effort: medium · fixes: low
-                     Project checks: sandboxed"
+                     Effort: medium · fixes: low"
     `);
     expect(shown["path limits"]).toMatchInlineSnapshot(`
       "  Goal         Add a per-account guard to the payout limiter.
@@ -293,16 +287,13 @@ describe("the summary, short and plain", () => {
                      The limiter tests pass. (runs automatically)
         Agent        Claude Sonnet plans, builds, fixes and reviews
         Files        only src/payout-limiter.ts, src/settle.ts
-        Network      the agent's provider
+        Access       The agent can use this computer and the network. It can’t access Toolroll’s own data.
         Tools        file edits and routine commands; anything risky stops
         May cost     No spend cap · stops at its time limit (20 min without progress)
-        Usual        Your usual project settings: sandboxed, writes only its checkout, Default checks
-                     Writes: only its checkout, its caches and its temp folder
-                     Reads: your home folder, as in Anthropic's sandbox runtime; never Toolroll's own folders; other tasks' work read, never written
+        Usual        Your usual project settings: Default checks
                      Time limit: stops after 1000 turns or 20 min without progress
                      Fixes: on the same model, up to 4 turns and 5 min
-                     Effort: medium · fixes: low
-                     Project checks: sandboxed"
+                     Effort: medium · fixes: low"
     `);
     expect(shown["budget"]).toMatchInlineSnapshot(`
       "  Goal         Add a per-account guard to the payout limiter.
@@ -310,16 +301,13 @@ describe("the summary, short and plain", () => {
                      The limiter tests pass. (runs automatically)
         Agent        Claude Sonnet plans, builds, fixes and reviews
         Files        any file in the project
-        Network      the agent's provider
+        Access       The agent can use this computer and the network. It can’t access Toolroll’s own data.
         Tools        file edits and routine commands; anything risky stops
         May cost     up to $2.50 per attempt; the agent is stopped there
-        Usual        Your usual project settings: sandboxed, writes only its checkout, Default checks
-                     Writes: only its checkout, its caches and its temp folder
-                     Reads: your home folder, as in Anthropic's sandbox runtime; never Toolroll's own folders; other tasks' work read, never written
+        Usual        Your usual project settings: Default checks
                      Time limit: stops after 1000 turns or 20 min without progress
                      Fixes: on the same model, up to 4 turns and 5 min
-                     Effort: medium · fixes: low
-                     Project checks: sandboxed"
+                     Effort: medium · fixes: low"
     `);
     expect(shown["network"]).toMatchInlineSnapshot(`
       "  Goal         Add a per-account guard to the payout limiter.
@@ -327,16 +315,13 @@ describe("the summary, short and plain", () => {
                      The limiter tests pass. (runs automatically)
         Agent        Claude Sonnet plans, builds, fixes and reviews
         Files        any file in the project
-        Network      open — any host
+        Access       The agent can use this computer and the network. It can’t access Toolroll’s own data.
         Tools        file edits and routine commands; anything risky stops
         May cost     No spend cap · stops at its time limit (20 min without progress)
-        Usual        Your usual project settings: sandboxed, writes only its checkout, Default checks
-                     Writes: only its checkout, its caches and its temp folder
-                     Reads: your home folder, as in Anthropic's sandbox runtime; never Toolroll's own folders; other tasks' work read, never written
+        Usual        Your usual project settings: Default checks
                      Time limit: stops after 1000 turns or 20 min without progress
                      Fixes: on the same model, up to 4 turns and 5 min
-                     Effort: medium · fixes: low
-                     Project checks: sandboxed"
+                     Effort: medium · fixes: low"
     `);
     expect(shown["team rule"]).toMatchInlineSnapshot(`
       "  Goal         Add a per-account guard to the payout limiter.
@@ -344,25 +329,20 @@ describe("the summary, short and plain", () => {
                      The limiter tests pass. (runs automatically)
         Agent        Claude Sonnet plans, builds, fixes and reviews
         Files        any file in the project
-        Network      the agent's provider
+        Access       The agent can use this computer and the network. It can’t access Toolroll’s own data.
         Tools        file edits and routine commands; anything risky stops
         May cost     No spend cap · stops at its time limit (20 min without progress)
         Note         This project protects this work: two people must approve it.
-        Usual        Your usual project settings: sandboxed, writes only its checkout, Default checks
-                     Writes: only its checkout, its caches and its temp folder
-                     Reads: your home folder, as in Anthropic's sandbox runtime; never Toolroll's own folders; other tasks' work read, never written
+        Usual        Your usual project settings: Default checks
                      Time limit: stops after 1000 turns or 20 min without progress
                      Fixes: on the same model, up to 4 turns and 5 min
-                     Effort: medium · fixes: low
-                     Project checks: sandboxed"
+                     Effort: medium · fixes: low"
     `);
   });
 
   test("a setting that differs from the project's usual one is said in the open, with what is usual", () => {
-    const scope = file("writes");
-    expect(linesOf(scope)).not.toMatch(/^ {2}Writes/m);
-    // The project now writes anywhere: this scope's sealed "only its checkout" is no longer the usual setting.
-    store.setProjectWrites(REPO, "anywhere", "alex", at);
+    const scope = historical(file("writes"));
+    expect(linesOf(scope, { usual: { ...contextOf(scope).usual!, profile: scope.profile! } })).not.toMatch(/^ {2}Writes/m);
     expect(linesOf(scope)).toMatch(/^ {2}Writes {7}only its checkout, its caches and its temp folder \(usually anywhere outside/m);
     // Without the project's settings to compare, nothing claims to be usual.
     expect(summaryLines(approvalSummaryOf(scope)).join("\n")).toMatch(/Other settings:/);
@@ -390,7 +370,8 @@ describe("exact consent", () => {
     store.setProjectCheckAccess(REPO, "unsandboxed", "alex", at, { may: "widen" });
     store.setProjectSandbox(REPO, { readDeny: [], machLookup: ["com.apple.trustd.agent"] }, "alex", at);
     store.setApprovalRules(REPO, { notRequester: true, protectProject: true, protectedPaths: [] }, "alex", at);
-    const scope = file("risky");
+    const old = historical(file("risky"));
+    const scope = { ...old, profile: { ...old.profile!, machLookup: ["com.apple.trustd.agent"] } };
     const summary = approvalSummaryOf(scope, contextOf(scope));
     const warnings = summary.warnings.map(one => one.words).join("\n");
     expect(warnings).toContain("Project checks: not sandboxed.");
@@ -402,7 +383,7 @@ describe("exact consent", () => {
 
   // Nested fields, each checked by the words a person reads, never by the rows' own field labels (Codex r1 finding 7).
   test("a fallback's own access and limits are said where they differ from the first agent's", () => {
-    const scope = file("t-chain");
+    const scope = historical(file("t-chain"));
     const base = scope.profile!;
     const wide = { ...base, network: { version: 1, mode: "open", hosts: [], loopback: "any" }, writes: "anywhere", checkAccess: "unsandboxed", machLookup: ["com.apple.trustd.agent"], timeoutSeconds: 7200 } as typeof base;
     const chained = { ...scope, proposedChainJson: canonicalChainJson([{ profile: base, authMode: "subscription" }, { profile: wide, authMode: "api-key" }], LIVE_CHAIN_VERSION) } as Scope;
@@ -422,7 +403,7 @@ describe("exact consent", () => {
   });
 
   test("every host is said exactly unless it is this agent's own provider or a whole registry", () => {
-    const scope = file("t-hosts");
+    const scope = historical(file("t-hosts"));
     const hosts = [...scope.profile!.network!.hosts, "api.openai.com", "files.pythonhosted.org"];
     const wider = { ...scope, profile: { ...scope.profile!, network: { ...scope.profile!.network!, hosts } } } as Scope;
     const network = approvalSummaryOf(wider, contextOf(scope)).decisions.find(row => row.label === "Network")!;
@@ -451,16 +432,16 @@ describe("exact consent", () => {
     const scope = file("t-anywhere");
     const summary = approvalSummaryOf(scope, contextOf(scope));
     expect(summary.usual.map(row => row.label)).not.toContain("Writes");
-    expect(summaryLines(summary).join("\n")).toMatch(/^ {2}Writes {7}anywhere outside Toolroll's fenced folders/m);
-    // And the baseline is bound: the usual network changing alone is another key.
+    expect(summary.decisions).toContainEqual(expect.objectContaining({ label: "Access", risky: true,
+      words: "The agent can use this computer and the network. It can’t access Toolroll’s own data." }));
     const before = summary.key;
-    store.setProjectNetwork(REPO, { mode: "allowlist", hosts: ["api.stripe.com"], loopback: "proxy-only" }, "alex", at);
+    store.setQualityDefault("strict", "alex", at);
     expect(approvalSummaryOf(scope, contextOf(scope)).key).not.toBe(before);
   });
 
   // One case per effective limit, compared raw (Codex r2 findings 6 and 7): never through field labels or rounded words.
   test("a revision says exactly which limits changed from the build it revises: every effective limit, on its raw value", () => {
-    const source = file("t-source");
+    const source = historical(file("t-source"));
     const p = source.profile!;
     const changed = (next: Partial<Scope> & { profile?: typeof p }) => limitChanges(source, { ...source, ...next } as Scope);
     const as = (profile: Partial<typeof p>) => ({ profile: { ...p, ...profile } as typeof p });
@@ -500,7 +481,8 @@ describe("exact consent", () => {
     expect(fewer[0]).toMatchObject({ label: "fallback 2", now: "none" });
     // Said as one sentence and one row per limit: "Writes: was …, now …".
     store.setProjectWrites(REPO, "anywhere", "alex", at);
-    const child = file("t-child");
+    const previous = historical(file("t-child"));
+    const child: Scope = { ...previous, profile: { ...previous.profile!, writes: "anywhere" } };
     const facts = { sourceTask: "t-source", sourceRun: 9, hadPlan: true, changed: limitChanges(source, child), problem: null, repair: null };
     expect(revisionWords(facts)).toBe("This revises build #9. One limit changes from that build: writes.");
     expect(summaryLines(approvalSummaryOf(child, { ...contextOf(child), revision: facts })).join("\n"))
@@ -552,7 +534,7 @@ describe("exact consent", () => {
     const scope = file("t-form");
     const before = approvalFormDigest(scope.digest, null, approvalSummaryFor(store, "t-form", at)!.key);
     expect(approvalFormDigest(scope.digest, null, approvalSummaryFor(store, "t-form", at)!.key)).toBe(before);
-    store.setProjectWrites(REPO, "anywhere", "alex", at);
+    store.setQualityDefault("strict", "alex", at);
     expect(approvalFormDigest(scope.digest, null, approvalSummaryFor(store, "t-form", at)!.key)).not.toBe(before);
     // A plan changed is stale too, as before; and with neither a plan nor a summary the form is the scope's own digest.
     expect(approvalFormDigest(scope.digest, "a".repeat(64), approvalSummaryFor(store, "t-form", at)!.key)).not.toBe(before);
@@ -567,7 +549,7 @@ describe("the engine API's Approval step", () => {
     const steps = () => stepCardsOf({ store, family: store.taskFamilyOf("t-steps", null, true)!, now: at, access: { principal: "operator", repos: null }, evidenceRoot: dir });
     const approveCard = steps().cards?.find(one => one.key === "approve");
     expect(approveCard?.terms?.key).toBe(approvalSummaryFor(store, "t-steps", at)!.key);
-    expect(approveCard?.terms?.rows.map(one => one.label)).toEqual(["Goal", "Done when", "Agent", "Files", "Network", "Tools", "May cost"]);
+    expect(approveCard?.terms?.rows.map(one => one.label)).toEqual(["Goal", "Done when", "Agent", "Files", "Access", "Tools", "May cost"]);
     expect(approveCard?.terms?.usualLabel).toBe("Your usual project settings");
     expect(approveCard?.terms?.rows.find(row => row.label === "Goal")?.words).toBe(goal);
     expect(stepCardsSchema.parse(steps())).toEqual(steps());

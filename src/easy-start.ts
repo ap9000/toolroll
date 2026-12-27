@@ -60,8 +60,6 @@ export type EasyStartSeams = {
   /** Eight W2: turn local mode on here, at the person's terminal, before anything starts (operate.ts
    * easyStartInitLocalMode re-proves the person and the database itself). True when it is on afterwards. */
   initLocal: () => Promise<boolean>;
-  /** l1: this computer's sandbox, read now — the Linux programs it lacks (sandbox-runtime.ts LINUX_SANDBOX_TOOLS, by
-   * package; none elsewhere), and why it can't sandbox here (null when it can). */
   sandbox: () => Promise<{ missing: string[]; problem: string | null; repair?: string[] }>;
   /** The first start's other prerequisites (preflight.ts): git, telling processes apart, each with its fix; and
    * advice (no browser). None given: none. */
@@ -170,12 +168,11 @@ export async function runEasyStart(mode: "start" | "open", args: EasyStartArgs, 
     const blockers: string[][] = [];
     let passwordInstead = false;
     if (sandbox.missing.length > 0) {
-      const { missingSandboxToolsWords } = await import("./sandbox-runtime.js");
-      blockers.push(missingSandboxToolsWords(sandbox.missing));
+      const { installLine } = await import("./linux-packages.js");
+      blockers.push([`Toolroll needs ${sandbox.missing.join(" and ")} to keep its own files private on this computer.`,
+        `Install ${sandbox.missing.length === 1 ? "it" : "them"}, then run toolroll again: ${installLine(sandbox.missing)}`]);
     } else if (sandbox.problem !== null) {
-      // The opt-in needs a password install first (refused without one): said once, in the password road's line below.
-      const { UNCONFINED_OPT_IN } = await import("./sandbox-runtime.js");
-      blockers.push([`Agents can't run in a sandbox here: ${sandbox.problem}.`, ...(sandbox.repair ?? []).filter(line => line !== UNCONFINED_OPT_IN)]);
+      blockers.push([`Agents can't run in a sandbox here: ${sandbox.problem}.`, ...(sandbox.repair ?? [])]);
       passwordInstead = others.blockers.length === 0;
     }
     blockers.push(...others.blockers);
@@ -188,7 +185,7 @@ export async function runEasyStart(mode: "start" | "open", args: EasyStartArgs, 
         write("Toolroll can't start on this computer yet. Fix these, then run toolroll again:");
         blockers.forEach((lines, index) => lines.forEach((line, at) => write(at === 0 ? `${index + 1}. ${line}` : `   ${line}`)));
       }
-      if (passwordInstead) write("To start now with a password instead, run `toolroll up`. Agents then run only once the sandbox works, or if an instance operator lets them run without OS confinement (`toolroll config unconfined-agents allow`).");
+      if (passwordInstead) write("To start now with a password instead, run `toolroll up`. Agents then run only once the sandbox works" + (process.platform === "win32" ? ", or if an instance operator lets them run without OS confinement (`toolroll config unconfined-agents allow`)." : "."));
       for (const line of others.advisories) write(line);
       return EXIT.refused;
     }
@@ -447,12 +444,10 @@ export function defaultEasyStartSeams(options: {
       remote: (await import("./local-owner.js")).localOwnerRequested(),
     }),
     sandbox: async () => {
-      const { missingLinuxSandboxTools, sandboxAdviceLines, sandboxRuntimeDiagnosis } = await import("./sandbox-runtime.js");
-      const missing = process.platform === "linux" ? missingLinuxSandboxTools() : [];
+      const missing = process.platform === "linux" && !existsSync("/usr/bin/bwrap") ? ["bubblewrap"] : [];
       if (missing.length > 0) return { missing, problem: null };
-      // Why, by kind: a trust failure's exact repair, or what the probe said, the settings that may deny it and the remedies.
-      const diagnosis = sandboxRuntimeDiagnosis();
-      return diagnosis.ok ? { missing, problem: null } : { missing, problem: diagnosis.why, repair: sandboxAdviceLines(diagnosis) };
+      const { problem, lines } = (await import("./guard-advice.js")).guardAdvice();
+      return { missing, problem, repair: lines };
     },
     prerequisites: async () => (await import("./preflight.js")).startPrerequisites(),
     passwordByLaptopStart: () => {

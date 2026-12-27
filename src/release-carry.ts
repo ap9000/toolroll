@@ -10,7 +10,7 @@
  *   1. an idempotent retry first (a carry already written for this commit, still standing, is returned as it is);
  *   2. the read-only preflight over objects hashed here (commit-extract.ts) and the live authority (scope.ts
  *      liveReleaseOf) — ancestry through the current tip, no merges, the rules, the limits, the grant and access;
- *   3. both sides built inside the fence with no network, installed from the lockfile with no scripts, and their output
+ *   3. both sides built under the guard with network access, installed from the lockfile with no scripts, and their output
  *      digested as untrusted (process group gone, lstat, O_NOFOLLOW, regular files only, contained paths);
  *   4. one BEGIN IMMEDIATE transaction that proves every mutable fact again and writes the carry (store.ts
  *      carryReleaseApproval).
@@ -19,25 +19,24 @@
  * read only Toolroll's records and verified objects. (Coverage, in release-recheck.ts, trusts test code by Alex's
  * explicit decision; nothing here does.)
  */
-import { prepareProtectedStorage, storageRefusalOf, type ProtectedStorage } from "./protected-storage.js";
+import { GUARD_REFUSAL } from "./toolroll-guard.js";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { execFileSync } from "node:child_process";
-import { checkLaunchRoot, fenceFor, linuxFenceAvailable, macosFenceAvailable, runFolders, type NetworkFence } from "./agent-fence.js";
+import { checkLaunchRoot, runFolders } from "./agent-fence.js";
 import { touchesProtected } from "./approval-policy.js";
 import { extractCommit, readVerifiedCommit, verifiedBlobs, verifiedFirstParentWalk, verifiedTreeDiff, type TreeChange } from "./commit-extract.js";
 import { testImportProblem } from "./test-infra.js";
 import { projectGitDir } from "./check-report.js";
-import { checkAccessOf } from "./check-access.js";
 import { stampRefusal } from "./check-stamp.js";
 import { CARRY_RULES_VERSION, readReleasePolicy, releasePolicyDigest, type ReleaseCheckPurpose, type ReleasePolicy, type ReleaseTerms } from "./contracts/release-terms.js";
 import { run, type ExecResult } from "./exec.js";
-import { proxyEnv, startEgressProxy } from "./egress.js";
 import { withoutLeadTokenEnv } from "./names.js";
 import { liveReleaseOf } from "./scope.js";
-import { UNSANDBOXED_CARRY_ACTION, carriesUnsandboxed } from "./release-authority.js";
+import { checkAccessOf } from "./check-access.js";
+import { UNSANDBOXED_CARRY_ACTION, carriesUnsandboxed, carryCovers, checksReachWide } from "./release-authority.js";
 import {
   carryReleaseApproval, releaseAuthority, releaseCarryTo, sealAnchorArtifact, taskCheckStamp,
   type ReleaseAuthority, type ReleaseCarry, type Store,
@@ -102,7 +101,7 @@ export function effectivePolicy(store: Store, repo: string, options: { noCarry?:
   return {
     version: 1, rules: CARRY_RULES_VERSION, carry: options.noCarry !== true && !asksEveryReleaseCommit(store, repo),
     protectProject: rules.protectProject, protectedPaths: [...new Set(rules.protectedPaths)].sort(), limits: { ...CARRY_LIMITS },
-    unsandboxedCarry: carriesUnsandboxed(store, repo),
+    unsandboxedCarry: carriesUnsandboxed(store, repo), ...(process.platform === "win32" ? {} : { reach: "computer" as const }),
   };
 }
 
@@ -115,7 +114,7 @@ export function stricterOf(a: ReleasePolicy | null, b: ReleasePolicy | null): Re
     protectedPaths: [...new Set([...a.protectedPaths, ...b.protectedPaths])].sort(),
     limits: { lines: Math.min(a.limits.lines, b.limits.lines), files: Math.min(a.limits.files, b.limits.files), churn: Math.min(a.limits.churn, b.limits.churn) },
     // Carrying when checks aren't sandboxed only while both allow it: turning it on later never widens an approval.
-    unsandboxedCarry: a.unsandboxedCarry === true && b.unsandboxedCarry === true,
+    unsandboxedCarry: a.unsandboxedCarry === true && b.unsandboxedCarry === true, ...(a.reach === "computer" && b.reach === "computer" ? { reach: "computer" as const } : {}),
   };
 }
 
@@ -173,7 +172,7 @@ export function releaseTermsFor(store: Store, input: { repo: string; version: st
   const policy = effectivePolicy(store, input.repo, { noCarry: input.noCarry ?? false });
   // Checks outside the sandbox carry only with the project's "Carry release approvals when checks aren't sandboxed" on,
   // sealed here: turning it on after this approval never carries for it.
-  if (access !== "sandboxed" && policy.unsandboxedCarry !== true) {
+  if (checksReachWide(access) && policy.unsandboxedCarry !== true) {
     return { ok: false, why: "the project's checks run outside the sandbox, so later commits always ask again (unless “Carry release approvals when checks aren't sandboxed” is on)" };
   }
   return { ok: true, terms: {
@@ -243,7 +242,7 @@ export function preflightCarry(store: Store, input: { authority: number; to: str
   if (policy === null) return refuse("authority", "This Toolroll doesn't know the release's carry rules; update Toolroll first.");
   if (!policy.carry) return refuse("rules", "This project asks for every release commit.");
   // Checks outside the sandbox (at the approval or now): only when the sealed setting and the current one both allow it.
-  if ((a.accessDigest !== "sandboxed" || store.projectCheckAccess(a.repo) !== "sandboxed") && policy.unsandboxedCarry !== true) {
+  if (!carryCovers(a.accessDigest, policy) || !carryCovers(store.projectCheckAccess(a.repo), policy)) {
     return refuse("rules", "This project's checks run outside the sandbox, and carrying release approvals then wasn't on when this release was approved, or is off now.");
   }
   // A carry leans on the check the release already had: it must be shown to have stayed within what was approved (H2).
@@ -311,34 +310,17 @@ export type BuildRunner = (file: string, args: readonly string[], options: { cwd
 /** Runners built by `fencedBuildRunner` on Linux, where every command runs inside `bwrap --unshare-pid --die-with-parent`. */
 const LINUX_PID_NS_RUNNERS = new WeakSet<BuildRunner>();
 
-/** The default build runner: the OS fence, writes only where named, and no network — its only way out is a proxy of its
- * own that allows no host. No fence on this machine, no build. */
+/** The build needs neither the network nor the person's files: npm installs from its download cache, read-only here. */
 export function fencedBuildRunner(store: Store): BuildRunner {
   const runner: BuildRunner = async (file, args, options) => {
-    if (!macosFenceAvailable() && !linuxFenceAvailable()) {
-      return { code: 1, stdout: "", stderr: "This machine can't confine the build (no macOS sandbox, no working bubblewrap), so it didn't run.\n", timedOut: false, notFound: false };
-    }
-    // The storage check, awaited off this thread (protected-storage.ts); its words are the build's when it can't finish.
-    let storage: ProtectedStorage;
-    try {
-      storage = await prepareProtectedStorage(homedir(), process.env, process.platform, undefined, undefined, {
-        sandboxEnforced: true,
-        databaseFile: store.databaseFile(),
-        store,
-      });
-    } catch (error) {
-      return { code: 1, stdout: "", stderr: `${storageRefusalOf(error)?.message ?? "The build's fence could not be prepared, so it didn't run."}\n`, timedOut: false, notFound: false };
-    }
-    const egress = await startEgressProxy({ hosts: [] });
-    try {
-      const network: NetworkFence = { mode: "allowlist", proxyPort: egress.port, brokerPorts: [], loopback: "proxy-only", socketRoots: [...options.writable], token: egress.secret };
-      const launch = fenceFor("check", {
-        databaseFile: store.databaseFile(), worktree: options.cwd, boundary: null, binding: null, runFolders: runFolders(null), poolRoots: [], storage,
-        writes: { writes: { subpaths: [...options.writable], prefixes: [] }, readOnly: [] }, network,
-      });
-      return await run(file, args, { cwd: options.cwd, env: { ...options.env, ...proxyEnv(egress, "proxy-only") }, timeoutMs: options.timeoutMs, processGroup: true,
-        fence: launch.fence, fenceGrants: launch.fenceGrants, confinement: "required" });
-    } finally { await egress.close(); }
+    const databaseFile = store.databaseFile();
+    if (!databaseFile) return { code: 1, stdout: "", stderr: GUARD_REFUSAL, timedOut: false, notFound: false };
+    return run(file, args, {
+      cwd: options.cwd, envAllowlist: [], env: options.env, timeoutMs: options.timeoutMs, processGroup: true,
+      guard: { databaseFile, alone: true, ownPrograms: true, checkout: options.cwd, runFolders: runFolders(dirname(options.cwd)), inputs: [options.env["npm_config_cache"]].filter((path): path is string => !!path && existsSync(path)),
+        readOnly: options.writable.includes(options.cwd) ? null : options.cwd },
+      confinement: "required",
+    });
   };
   if (process.platform === "linux") LINUX_PID_NS_RUNNERS.add(runner);
   return runner;
@@ -561,13 +543,13 @@ function walk(root: string, prefix: string): string[] {
 
 /**
  * Step 3 for one commit: extract it (verified objects, regular files only) into a fresh folder, install from its
- * lockfile with no scripts and no network (npm checks every package against the lockfile's integrity hash), build it,
+ * lockfile with npm scripts disabled (npm checks every package against the lockfile's integrity hash), build it,
  * list what `npm pack` would ship, wait until nothing runs from the folder any more, and digest dist/ plus the packed
  * files twice — a difference means something is still writing, and refuses.
  */
 export async function artifactDigest(gitDir: string, sha: string, runner: BuildRunner, options: { timeoutMs?: number; npmCache?: string } = {}): Promise<{ ok: true; digest: string } | { ok: false; message: string }> {
   const timeoutMs = options.timeoutMs ?? 20 * 60_000;
-  const dir = realpathSync(mkdtempSync(join(checkLaunchRoot(), "so-carry-")));
+  const dir = realpathSync(mkdtempSync(join(checkLaunchRoot(), "so-cmd-carry-")));
   // When the build began (Linux: ticks since boot): an unreadable process that started before it isn't the build's.
   const scan = realScanIO();
   const began: BuildStart = { ms: Date.now(), ticks: scan.platform === "linux" ? scan.nowTicks() : null };

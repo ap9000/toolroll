@@ -1,5 +1,7 @@
 import { hasDisguisedText } from "./decision.js";
-import { shellQuote } from "./sandbox-runtime.js";
+function shellQuote(words: readonly string[]): string {
+  return words.map(word => /^[A-Za-z0-9_@%+=:,./-]+$/.test(word) ? word : `'${word.replace(/'/g, `'\\''`)}'`).join(" ");
+}
 import { liveQuickCommand } from "./check-levels.js";
 import { suggestQuickChecks, type QuickSuggestion } from "./quick-checks.js";
 import type { Admitted } from "./project-admission.js";

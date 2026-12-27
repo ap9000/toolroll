@@ -323,6 +323,7 @@ export async function checkCheckoutGit({ provider, worktree, databaseFile, repos
   // As fenceFor makes them: Toolroll's own install write-denied, which the Linux fence needs before it runs a seccomp
   // helper Toolroll's user owns (a user npm install).
   const grants = installDenied(fenceGrants({ databaseFile, worktree, boundary }), worktree, home, binding?.main ?? null);
+  grants.guard = { databaseFile, checkout: worktree, primary: binding.main, git: join(binding.main, ".git"), home };
   const codexHome = provider === "codex" ? await mkdtemp(join(tmpdir(), "so-codex-canary-")) : null;
   try {
     let head = null;

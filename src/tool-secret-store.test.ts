@@ -24,7 +24,7 @@ import {
 } from "./tool-secret-store.js";
 import { readLinearKey, readHookSecret, saveLinearKey } from "./flow-triggers.js";
 import { readGoogleMail } from "./google-mail.js";
-import { agentFence, macosFenceAvailable, NO_GRANTS, sandboxedSpawn } from "./agent-fence.js";
+import { agentFence, fenceFor, macosFenceAvailable, runFolders, sandboxedSpawn } from "./agent-fence.js";
 import { openStore, type Store } from "./store.js";
 import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
@@ -295,15 +295,21 @@ describe.skipIf(!MAC)("the macOS Keychain, through security -i", () => {
     const head = [...dump.matchAll(/"acct"<blob>="([^"]+)"/g)].map(match => match[1]!).find(account => /^[0-9a-f]{16}\.sentry$/.test(account))!;
     const service = /"svce"<blob>="([^"]+)"/.exec(dump)![1]!;
     const script = `/usr/bin/security find-generic-password -a '${head}' -s '${service}' -w '${keychain}'; echo "key: $(head -c 32 '${key}' 2>/dev/null | od -An -tx1 | tr -d ' \n' || true)"`;
-    const fence = agentFence({ databaseFile: join(state, "orders.db"), worktree: null, home });
-    // A build's agent keeps the keychain (fenceFor gives it keychain: true).
-    const build = sandboxedSpawn("/bin/sh", ["-c", script], fence, { ...NO_GRANTS, keychain: true });
+    const databaseFile = join(state, "orders.db");
+    openStore(databaseFile).close();
+    const launch = (kind: "build" | "check") => {
+      const { fence, fenceGrants } = fenceFor(kind, {
+        databaseFile, home, worktree: null, boundary: null, binding: null, runFolders: runFolders(null), poolRoots: [],
+      });
+      return sandboxedSpawn("/bin/sh", ["-c", script], fence, fenceGrants);
+    };
+    const build = launch("build");
     const fenced = spawnSync(build.file, build.args, { encoding: "utf8" });
     expect(fenced.stdout).toMatch(/^v1\./);
     expect(fenced.stdout).not.toContain("canary");
     expect(fenced.stdout).toContain("key: \n");
     // Any other launch (a check, a flow, a tool server) is denied securityd: not even the sealed item.
-    const other = sandboxedSpawn("/bin/sh", ["-c", script], fence, NO_GRANTS);
+    const other = launch("check");
     const denied = spawnSync(other.file, other.args, { encoding: "utf8" });
     expect(denied.stdout).toMatch(/^key: \n$/);
   });

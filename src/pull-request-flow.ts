@@ -16,6 +16,7 @@
  */
 
 import { fastPublishProblem } from "./fast-start.js";
+import { whyNotRun } from "./program-folders.js";
 import { MERGED_ACTION } from "./result-completion.js";
 import { createHash, randomUUID } from "node:crypto";
 import { run as execRun } from "./exec.js";
@@ -75,7 +76,7 @@ export async function checkPublishing(repo: string, options: { exec?: PublishExe
   const githubRepo = githubRepoOf(url.stdout);
   if (githubRepo === null) return refuse("not-github", `The ${remote} remote isn't a GitHub repository, so Toolroll can't open pull requests for it.`);
   const auth = await exec("gh", ["auth", "status", "--hostname", "github.com"], { timeoutMs: 10_000 });
-  if (auth.notFound) return refuse("no-gh", "Install the GitHub CLI (gh), sign in with gh auth login, then try again.");
+  if (auth.notFound) return refuse("no-gh", whyNotRun("gh") ?? "Install the GitHub CLI (gh), sign in with gh auth login, then try again.");
   if (auth.code !== 0) return refuse("gh-signed-out", "The GitHub CLI isn't signed in. Run gh auth login, then try again.");
   const viewed = await exec("gh", ["repo", "view", githubRepo, "--json", "nameWithOwner,defaultBranchRef,viewerPermission"], { timeoutMs: 20_000 });
   if (viewed.code !== 0) return refuse("no-repo", `GitHub didn't show ${githubRepo} to your account. Check the remote and your access, then try again.`);

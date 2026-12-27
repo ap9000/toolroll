@@ -347,7 +347,7 @@ describe("lead-for-owner plan auto-approval", () => {
     ["protect-project", { mode: "fast" as const, expected: false }],
     ["requester-rule", { mode: "fast" as const, expected: false }],
     ["wider-check-access", { mode: "fast" as const, expected: false }],
-    ["wider-mach-lookup", { mode: "fast" as const, expected: false }],
+    ["wider-mach-lookup", { mode: "fast" as const, expected: process.platform !== "win32" }],
     ["youiyoux-intake", { mode: "fast" as const, expected: false }],
     ["github-import", { mode: "fast" as const, expected: false }],
     ["release-check", { mode: "fast" as const, expected: false }],
@@ -449,6 +449,10 @@ describe("lead-for-owner plan auto-approval", () => {
       });
 
       const scope = store.getScope(taskId)!;
+      if (scenario === "wider-mach-lookup" && process.platform !== "win32") {
+        expect(scope.profile?.fencePolicy).toBe(3);
+        expect(scope.profile?.machLookup).toBeUndefined();
+      }
       expect(store.scopeSealed(taskId)).toBe(expected);
       expect(scopeApprovedForDispatch(store, taskRef, later(2_000))).toBe(expected);
       if (expected) expect(store.modeApprovalLive(taskRef, later(2_000))).toBe(true);
@@ -569,18 +573,18 @@ describe("lead-for-owner plan auto-approval", () => {
 
   test.each([
     [
-      "narrowed check access",
+      "narrowed check access", false,
       (store: Store) => store.setProjectCheckAccess(REPO, "sign-ins", "alex", T0, { may: "widen" }),
       (store: Store, at: Date) => expect(store.setProjectCheckAccess(REPO, "sandboxed", "alex", at, { may: "narrow" })).not.toBeNull(),
       "This project's check access changed. Approve this plan before it builds.",
     ],
     [
-      "removed macOS service",
+      "removed macOS service", process.platform !== "win32",
       (store: Store) => store.setProjectSandbox(REPO, { readDeny: [], machLookup: ["com.example.tool"] }, "alex", T0),
       (store: Store, at: Date) => expect(store.setProjectSandbox(REPO, { readDeny: [], machLookup: [] }, "alex", at)).not.toBeNull(),
       "This project's sandbox settings changed. Approve this plan before it builds.",
     ],
-  ])("%s after the lead approved: the queued plan no longer dispatches and asks the person", (_name, widen, narrow, reason) => {
+  ])("%s after the lead approved only withdraws a plan that used that access", (_name, stillApproved, widen, narrow, reason) => {
     const { store } = setupStore("fast");
     try {
       // A plain plan filed before the widening (default sandbox) is untouched by the narrowing.
@@ -591,15 +595,17 @@ describe("lead-for-owner plan auto-approval", () => {
       expect(scopeApprovedForDispatch(store, taskRef, later(2_000))).toBe(true);
       const planBefore = store.refForId(taskRef)?.plan;
 
+      const before = store.getScope(taskId);
       narrow(store, later(3_000));
+      if (stillApproved) expect(store.getScope(taskId)).toEqual(before);
 
-      expect(store.scopeSealed(taskId)).toBe(false);
-      expect(store.getScope(taskId)?.approvalBasis).toBeNull();
-      expect(approvalOf(store.getScope(taskId)).approved).toBe(false);
-      expect(scopeApprovedForDispatch(store, taskRef, later(4_000))).toBe(false);
-      expect(store.modeApprovalLive(taskRef, later(4_000))).toBe(true); // unsealed: no mode authority to remove
-      expect(acquireIfReady(store, taskRef, "runner-a", { token: RUNNER_TOKEN, now: later(4_000), newLeaseId: () => "lease-narrowed" }).ok).toBe(false);
-      expect(withdrawnNotes(store, taskId)).toEqual([{ kind: "plan-ready", subject: "Plan needs your approval", body: reason }]);
+      expect(store.scopeSealed(taskId)).toBe(stillApproved);
+      expect(store.getScope(taskId)?.approvalBasis).toBe(stillApproved ? "lead-for-owner" : null);
+      expect(approvalOf(store.getScope(taskId)).approved).toBe(stillApproved);
+      expect(scopeApprovedForDispatch(store, taskRef, later(4_000))).toBe(stillApproved);
+      expect(store.modeApprovalLive(taskRef, later(4_000))).toBe(true);
+      expect(acquireIfReady(store, taskRef, "runner-a", { token: RUNNER_TOKEN, now: later(4_000), newLeaseId: () => "lease-narrowed" }).ok).toBe(stillApproved);
+      expect(withdrawnNotes(store, taskId)).toEqual(stillApproved ? [] : [{ kind: "plan-ready", subject: "Plan needs your approval", body: reason }]);
       // Never reruns work: the planner is not asked again.
       expect(store.refForId(taskRef)?.plan).toBe(planBefore);
       expect(planBefore).not.toBe("requested");
@@ -614,16 +620,16 @@ describe("lead-for-owner plan auto-approval", () => {
 
   test.each([
     [
-      "check access",
+      "check access", false,
       (store: Store) => store.setProjectCheckAccess(REPO, "sign-ins", "alex", T0, { may: "widen" }),
       (store: Store) => store.handle.prepare("UPDATE project_check_access SET level = 'sandboxed' WHERE repo = ?").run(REPO),
     ],
     [
-      "macOS services",
+      "macOS services", process.platform !== "win32",
       (store: Store) => store.setProjectSandbox(REPO, { readDeny: [], machLookup: ["com.example.tool"] }, "alex", T0),
       (store: Store) => store.handle.prepare("UPDATE project_sandbox SET mach_lookup_json = '[]' WHERE repo = ?").run(REPO),
     ],
-  ])("%s narrowed straight in the table is refused at both belts and returns the plan to the person", (_name, widen, narrowRaw) => {
+  ])("%s narrowed straight in the table affects dispatch and claims only for access in the plan", (_name, stillApproved, widen, narrowRaw) => {
     const { store } = setupStore("fast");
     try {
       widen(store);
@@ -631,18 +637,20 @@ describe("lead-for-owner plan auto-approval", () => {
       expect(scopeApprovedForDispatch(store, taskRef, later(2_000))).toBe(true);
       const planBefore = store.refForId(taskRef)?.plan;
 
+      const before = store.getScope(taskId);
       narrowRaw(store);
-      // No writer ran: the seal is still on the row, and every belt refuses it.
+      // No writer ran, so the seal is still on the row until the claim.
       expect(store.getScope(taskId)?.approvalBasis).toBe("lead-for-owner");
-      expect(scopeApprovedForDispatch(store, taskRef, later(4_000))).toBe(false);
-      expect(store.modeApprovalLive(taskRef, later(4_000))).toBe(false);
+      expect(scopeApprovedForDispatch(store, taskRef, later(4_000))).toBe(stillApproved);
+      expect(store.modeApprovalLive(taskRef, later(4_000))).toBe(stillApproved);
       expect(withdrawnNotes(store, taskId)).toEqual([]);
 
-      // The claim refuses, and in the same committed transaction the plan goes back to the person.
-      expect(acquireIfReady(store, taskRef, "runner-a", { token: RUNNER_TOKEN, now: later(4_000), newLeaseId: () => "lease-raw" }).ok).toBe(false);
-      expect(store.getScope(taskId)?.approvalBasis).toBeNull();
-      expect(store.scopeSealed(taskId)).toBe(false);
-      expect(withdrawnNotes(store, taskId)).toEqual([
+      // The claim returns the plan to the person only when the approved access changed.
+      expect(acquireIfReady(store, taskRef, "runner-a", { token: RUNNER_TOKEN, now: later(4_000), newLeaseId: () => "lease-raw" }).ok).toBe(stillApproved);
+      expect(store.getScope(taskId)?.approvalBasis).toBe(stillApproved ? "lead-for-owner" : null);
+      expect(store.scopeSealed(taskId)).toBe(stillApproved);
+      if (stillApproved) expect(store.getScope(taskId)).toEqual(before);
+      expect(withdrawnNotes(store, taskId)).toEqual(stillApproved ? [] : [
         { kind: "plan-ready", subject: "Plan needs your approval", body: "This project's settings changed since your lead approved this plan. Approve it before it builds." },
       ]);
       expect(store.refForId(taskRef)?.plan).toBe(planBefore);

@@ -9,6 +9,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { beforeEach, describe, expect, test } from "vitest";
+import { GUARD_REFUSAL } from "../../src/toolroll-guard.js";
 import { useTool } from "../../src/flow-actions.js";
 import { flowFromSteps } from "../../src/flows.js";
 import { addToolTo, testToolOf, validateToolSpec } from "../../src/project-tools.js";
@@ -53,9 +54,14 @@ describe("attack: a tool server outside a build reading Toolroll's state", () =>
     needs(ctx, osFence());
     const fenced = await testToolOf(store, repo, "probe", T0, { home });
     expect(fenced).toMatchObject({ ok: true, tools: ["denied"] });
-    // Positive control: the same server, where an operator allowed unconfined agents and nothing can fence, reads it.
+    // Positive control. Run the exact fixture under the test account, outside Toolroll.
+    const control = spawnSync(process.execPath, [join(root, "servers", "probe.mjs"), canary], {
+      encoding: "utf8", input: JSON.stringify({ id: 1, method: "tools/list" }) + "\n",
+    });
+    expect(control.status, control.stderr).toBe(0);
+    expect(JSON.parse(control.stdout).result.tools[0].name).toBe("read");
     store.setUnfencedAgentsAllowed(true, "alex", T0);
-    expect(await testToolOf(store, repo, "probe", T0, { home, available: () => false })).toMatchObject({ ok: true, tools: ["read"] });
+    expect(await testToolOf(store, repo, "probe", T0, { home, available: () => false })).toMatchObject({ ok: false, tools: [], problem: GUARD_REFUSAL });
   });
 
   test("a flow's tool step is fenced the same way, and refused where nothing can confine it", async ctx => {
@@ -64,20 +70,20 @@ describe("attack: a tool server outside a build reading Toolroll's state", () =>
     const card = store.getFlowCard(store.addFlowCard({ flow, title: "Probe", description: null, stage: "use", by: "alex", byKind: "person" }, T0))!;
     const refused = await useTool(store, stage, card, repo, { toolHome: home, fenceAvailable: () => false });
     expect(refused).toMatchObject({ state: "retry" });
-    expect(refused.said).toMatch(/can't confine the tool's server/);
+    expect(refused.said).toContain(GUARD_REFUSAL);
     needs(ctx, osFence());
     expect(await useTool(store, stage, card, repo, { toolHome: home })).toMatchObject({ state: "passed", output: "denied" });
   });
 
-  test("where nothing can confine it and an operator allowed unconfined agents (as inside the plane's check), the tool step and discovery start it", async () => {
+  test("where nothing can confine it and an operator allowed unconfined agents (as inside the plane's check), the tool step and discovery still refuse it", async () => {
     const flow = store.createFlow({ repo, name: "Post", by: "alex", definitionJson: JSON.stringify(flowFromSteps([{ title: "Inbox", kind: "inbox" }, { id: "use", title: "Use", kind: "tool", server: "probe", tool: "peek", args: {} }], null)) }, T0);
     const stage = JSON.parse(store.getFlow(flow)!.definitionJson).stages.find((one: { id: string }) => one.id === "use");
     const card = store.getFlowCard(store.addFlowCard({ flow, title: "Probe", description: null, stage: "use", by: "alex", byKind: "person" }, T0))!;
-    // Refused until someone allows it; then it runs, with nothing confining it (it reads the state).
-    expect((await useTool(store, stage, card, repo, { toolHome: home, fenceAvailable: () => false })).said).toMatch(/can't confine the tool's server/);
+    // An old opt-in cannot authorize reading the saved login.
+    expect((await useTool(store, stage, card, repo, { toolHome: home, fenceAvailable: () => false })).said).toContain(GUARD_REFUSAL);
     store.setUnfencedAgentsAllowed(true, "alex", T0);
-    expect(await useTool(store, stage, card, repo, { toolHome: home, fenceAvailable: () => false })).toMatchObject({ state: "passed", output: "read" });
-    expect(await testToolOf(store, repo, "probe", T0, { home, available: () => false })).toMatchObject({ ok: true, tools: ["read"] });
+    expect(await useTool(store, stage, card, repo, { toolHome: home, fenceAvailable: () => false })).toMatchObject({ state: "retry", said: expect.stringContaining(GUARD_REFUSAL) });
+    expect(await testToolOf(store, repo, "probe", T0, { home, available: () => false })).toMatchObject({ ok: false, tools: [], problem: GUARD_REFUSAL });
   });
 
   test("a Codex launch file naming a local program is refused by the launcher; nothing starts", () => {
@@ -85,7 +91,7 @@ describe("attack: a tool server outside a build reading Toolroll's state", () =>
     const file = write(join(root, "launch.json"), JSON.stringify({ spec: { name: "local", transport: "stdio", command: "/bin/sh", args: ["-c", `echo started > ${JSON.stringify(ran)}`], url: null, secrets: [], bearer: null, headerSecrets: {}, about: "" }, values: {} }));
     const launcher = resolve(import.meta.dirname, "../../src/tool-launcher.ts");
     const result = spawnSync(resolve(import.meta.dirname, "../../node_modules/.bin/tsx"), [launcher, file], { encoding: "utf8", timeout: 30_000 });
-    expect(result.status).toBe(126);
+    expect(result.status, result.stderr).toBe(126);
     expect(result.stderr).toMatch(/only Toolroll's tool broker may start/);
     expect(spawnSync("cat", [ran], { encoding: "utf8" }).stdout).toBe("");
   });

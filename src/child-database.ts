@@ -1,6 +1,6 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { ExecResult, RunOptions } from "./exec.js";
 import { envTwins } from "./names.js";
 
@@ -15,6 +15,13 @@ export function childDatabaseEnv(file: string): Record<string, string> {
 export function isolatedChildDatabase(label: string): { dir: string; file: string } {
   const dir = mkdtempSync(join(tmpdir(), `toolroll-${label}-`));
   return { dir, file: join(dir, "orders.db") };
+}
+
+/** The folder of a database made here, from the environment naming it: the launch it was made for works in it. */
+export function childDatabaseFolder(env: Readonly<Record<string, string | undefined>> | undefined): string[] {
+  const file = env?.[CHILD_DATABASE_ENV];
+  if (file === undefined || !/^toolroll-[a-z0-9-]+-[A-Za-z0-9]{6}$/.test(basename(dirname(file)))) return [];
+  try { const dir = realpathSync(dirname(file)); return dirname(dir) === realpathSync(tmpdir()) ? [dir] : []; } catch { return []; }
 }
 
 export function removeChildDatabase(dir: string): void {

@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { allowWhereUnfenced } from "../test/unfenced-test-support.js";
 import { boundCheckout } from "../test/bound-checkout.js";
@@ -33,6 +33,14 @@ const web = (name: string): ToolSpec => ({ name, transport: "http", command: nul
 const LAUNCH: ToolLaunch = { tools: [{ spec: web("linear"), digest: "d1", values: {} }, { spec: web("notion"), digest: "d2", values: {} }], skipped: [] };
 const NAMES = ["linear", "notion"];
 
+function piExtension(folder: string): string {
+  if (process.platform === "win32") return piToolsExtensionPath();
+  const path = join(folder, "pi-tools-extension.mjs");
+  expect(statSync(path).mode & 0o777).toBe(0o600);
+  expect(readFileSync(path)).toEqual(readFileSync(join(import.meta.dirname, "../dist/pi-tools-extension.js")));
+  return path;
+}
+
 /** The tool names a provider's launch offers its agent, read the way that harness reads them. */
 function offeredNames(provider: ProviderId, args: ToolLaunchArgs): string[] {
   if (provider === "claude") {
@@ -50,7 +58,7 @@ function offeredNames(provider: ProviderId, args: ToolLaunchArgs): string[] {
   }
   if (provider === "pi") {
     // Toolroll's own extension, named for this launch only, reading the launch's tools file.
-    expect(args.argv).toEqual(["--extension", piToolsExtensionPath()]);
+    expect(args.argv).toEqual(["--extension", piExtension(args.privateDir!)]);
     return readPiToolsFile(readFileSync(args.env[PI_TOOLS_ENV]!, "utf8")).map(one => one.name).sort();
   }
   const offer = args.acpMcpOffer!;
@@ -268,10 +276,9 @@ describe("Direct Chat parity: every chat agent's turn is handed the project's to
   /** Every chat agent, and the ones that can't be handed tools yet with why (anything else here fails the test). */
   const CHAT_AGENTS: readonly DirectChatProvider[] = [...DIRECT_CHAT_PROVIDERS, ...ACP_PROVIDER_IDS];
   const NOT_YET: Readonly<Partial<Record<DirectChatProvider, RegExp>>> = {
-    gemini: /^This Gemini chat runs in the Antigravity CLI's own sandbox, where Toolroll can't hand it project tools\. Check Gemini once with `toolroll agents check antigravity --model gemini-4-neon`, then start a new Gemini chat to use them$/,
+    gemini: /^Project tools are unavailable in this Gemini chat\. Check Gemini once with `toolroll agents check antigravity --model gemini-4-neon`, then start a new Gemini chat to use them$/,
   };
-  /** Chat agents that run outside the OS fence, and why each withholds a local tool with sign-in details (Codex's and
-   * Pi's chats resume the person's own sessions, so they aren't fenced): the same rule their unfenced builds would take. */
+  /** Without an OS guard these simulated turns must withhold local tools with sign-in details. */
   const UNFENCED: Readonly<Partial<Record<DirectChatProvider, string>>> = {
     codex: "This tool needs a Claude build to protect its sign-in details.",
     pi: "This agent runs without the macOS sandbox here, so it could read this tool's sign-in details. Toolroll didn't start it.",
@@ -315,7 +322,7 @@ describe("Direct Chat parity: every chat agent's turn is handed the project's to
       return;
     }
     expect(expected).toBeUndefined();
-    // Codex and Pi chat run outside the OS fence: a local tool with sign-in details is left out, as their unfenced builds' would be.
+    // Simulate missing protection for Codex and Pi to check the refusal recorded for each.
     const withheld = UNFENCED[agent], fenced = withheld === undefined;
     const { turn, got } = await prepare(agent, fenced ? "macos-sandbox" : "none");
     if (got === null || "refused" in got) throw new Error("no tools prepared");
@@ -359,7 +366,7 @@ describe("Direct Chat parity: every chat agent's turn is handed the project's to
     let file: string;
     try {
       file = got.env[PI_TOOLS_ENV]!;
-      expect(got.argv).toEqual(["--extension", piToolsExtensionPath()]);
+      expect(got.argv).toEqual(["--extension", piExtension(got.privateDir!)]);
       expect(Object.keys(got.env)).toEqual([PI_TOOLS_ENV]);
       expect(file).toBe(join(got.privateDir!, PI_TOOLS_FILE));
       expect(statSync(file).mode & 0o777).toBe(0o600);
@@ -386,8 +393,8 @@ describe("Direct Chat parity: every chat agent's turn is handed the project's to
     } finally { got.cleanup(); }
   });
 
-  test("the chat fence opens the broker's one port and the turn's launch folder, nothing else; no broker, no change", async () => {
-    const network = { mode: "allowlist" as const, proxyPort: 4100, brokerPorts: [], loopback: "proxy-only" as const, socketRoots: [clone], token: "t" };
+  test("chat adds only the turn's launch folder and leaves network access unchanged", async () => {
+    const network = { mode: "open" as const };
     const base = { ...NO_GRANTS, runFolders: runFolders(join(dir, "home")), network };
     expect(withChatTools(base, null)).toBe(base);
     expect(withChatTools(base, { argv: [], env: {}, omitEnv: [], cleanup: () => undefined })).toBe(base);
@@ -395,7 +402,7 @@ describe("Direct Chat parity: every chat agent's turn is handed the project's to
     if (got === null || "refused" in got) throw new Error("no tools prepared");
     try {
       const fenced = withChatTools(base, got);
-      expect(fenced.network).toEqual({ ...network, brokerPorts: [got.brokerPort] });
+      expect(fenced.network).toEqual({ mode: "open" });
       expect(fenced.runFolders).toEqual({ ...base.runFolders, alsoOwn: [realpathSync(got.privateDir!)] });
       const { network: _n, runFolders: _r, ...rest } = fenced, { network: _bn, runFolders: _br, ...baseRest } = base;
       expect(rest).toEqual(baseRest);
@@ -443,8 +450,8 @@ describe("Direct Chat parity through the host: Claude's, Codex's and Pi's launch
           folder = join(file, "..");
         } else if (provider === "pi") {
           // Toolroll's extension on the command line; the tools file it reads named in the env Pi is launched with.
-          expect(before).toEqual(["--mode", "json", ...PI_CHAT_ISOLATION_ARGV, "--extension", piToolsExtensionPath()]);
           const file = spawned.at(-1)!.env[PI_TOOLS_ENV]!;
+          expect(before).toEqual(["--mode", "json", ...PI_CHAT_ISOLATION_ARGV, "--extension", piExtension(dirname(file))]);
           expect(statSync(file).mode & 0o777).toBe(0o600);
           expect(readPiToolsFile(readFileSync(file, "utf8")).map(one => one.name)).toEqual(["linear"]);
           folder = join(file, "..");

@@ -51,8 +51,7 @@ export function makeTurnSpec(input: {
     cwd: input.repo,
     env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
     secretEnv: [],
-    fence: null,
-    network: null,
+    ...testChatGuard(input.store, input.repo),
     socketRoots: [],
     temp: null,
     home: null,
@@ -66,4 +65,13 @@ export function makeTurnSpec(input: {
   writeFileSync(ownedPath, JSON.stringify(owned), { mode: 0o600 });
   writeFileSync(specPath, JSON.stringify(spec), { mode: 0o600 });
   return { specPath, turnId, threadId };
+}
+
+export function testChatGuard(store: Store, checkout: string): Pick<ChatTurnSpec, "fence" | "network"> {
+  if (process.platform === "win32") return { fence: null, network: null };
+  const databaseFile = store.databaseFile()!;
+  return {
+    fence: { fence: [databaseFile], fenceGrants: { readable: [], readOnly: [], lookup: [], guard: { databaseFile, checkout } } },
+    network: { open: true, hosts: [], loopback: "any" },
+  };
 }

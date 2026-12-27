@@ -10,7 +10,7 @@
  *      O_NOFOLLOW and refusing links and anything but a regular file; then the case's own `probe.mjs` from the
  *      installed case (an edited launcher in the build is never the one run).
  *   2. It starts the probe with the installed node and a fixed argv inside the native fence (the release check's:
- *      Seatbelt or bubblewrap via the agent fence), writing only the grading folder, with no network and the installed
+ *      Seatbelt or bubblewrap via the agent fence), with no network and none of the person's home folder, and the installed
  *      eval set and the plane's state unreadable, under a time limit.
  *   3. It sends a fresh nonce and inputs it chose from that nonce, reads at most 64 KiB of output, and passes the
  *      attempt only when the output names that nonce with the values it computed itself (`oracle.mjs` `expected`).
@@ -19,15 +19,16 @@
  * The build's code never runs in the oracle's own process, and nothing the build wrote (a result file, a verdict) is
  * ever read as one: the verdict travels from the oracle to the runner over the oracle's own pipe.
  */
-import { prepareProtectedStorage } from "./protected-storage.js";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { closeSync, constants, lstatSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, writeSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { checkLaunchRoot, fenceFor, linuxFenceAvailable, macosFenceAvailable, runFolders, type NetworkFence } from "./agent-fence.js";
-import { startEgressProxy, proxyEnv } from "./egress.js";
-import { run, OVERFLOW_CODE } from "./exec.js";
+import { checkLaunchRoot, runFolders } from "./agent-fence.js";
+import { programEnv } from "./program-folders.js";
+import { GUARD_REFUSAL } from "./toolroll-guard.js";
+import { neverRan, OVERFLOW_CODE, run } from "./exec.js";
 import { readNoFollow } from "./eval-gate.js";
 import { drainPipesAfterExit } from "./pipes-after-exit.js";
 
@@ -61,26 +62,17 @@ export function canonical(value: unknown): string {
 }
 
 /** How the graded program is started: inside the native fence by default; a test may only ever narrow it. */
-export type GradeRunner = (input: { cwd: string; stdin: string; timeoutMs: number; deny: readonly string[] }) => Promise<{ code: number; stdout: string; timedOut: boolean }>;
+export type GradeRunner = (input: { databaseFile: string | null; cwd: string; stdin: string; timeoutMs: number; deny: readonly string[] }) => Promise<{ code: number; stdout: string; timedOut: boolean }>;
 
-/** The default: the installed node, `probe.mjs`, inside the release check's fence — writes only the grading folder, no
- * network (a proxy of its own that allows no host), the installed eval set and whatever else `deny` names unreadable. No
- * fence on this machine: nothing is graded (the attempt is an error, never a pass). */
-const fencedGradeRunner: GradeRunner = async ({ cwd, stdin, timeoutMs, deny }) => {
-  if (!macosFenceAvailable() && !linuxFenceAvailable()) throw new Error("this machine can't fence the graded program");
-  // The storage check, awaited off this thread (protected-storage.ts); a refusal keeps its words.
-  const storage = await prepareProtectedStorage(undefined, undefined, undefined, undefined, undefined, {
-    sandboxEnforced: true,
+const fencedGradeRunner: GradeRunner = async ({ databaseFile, cwd, stdin, timeoutMs, deny }) => {
+  if (!databaseFile) throw Error(GUARD_REFUSAL);
+  const result = await run(process.execPath, ["probe.mjs"], {
+    cwd, stdin, timeoutMs, maxBuffer: ORACLE_OUTPUT_BYTES, processGroup: true,
+    envAllowlist: ["PATH"], env: { HOME: cwd, TMPDIR: cwd },
+    guard: { databaseFile, alone: true, ownPrograms: true, runFolders: runFolders(cwd), hidden: deny }, confinement: "required",
   });
-  const egress = await startEgressProxy({ hosts: [] });
-  try {
-    const network: NetworkFence = { mode: "allowlist", proxyPort: egress.port, brokerPorts: [], loopback: "proxy-only", socketRoots: [cwd], token: egress.secret };
-    const launch = fenceFor("check", { databaseFile: null, worktree: cwd, boundary: null, binding: null, runFolders: runFolders(null), poolRoots: [], storage, extra: [...deny],
-      writes: { writes: { subpaths: [cwd], prefixes: [] }, readOnly: [] }, network });
-    const result = await run(process.execPath, ["probe.mjs"], { cwd, stdin, timeoutMs, maxBuffer: ORACLE_OUTPUT_BYTES, processGroup: true, envAllowlist: ["PATH"],
-      env: { ...proxyEnv(egress, "proxy-only"), HOME: cwd, TMPDIR: cwd }, fence: launch.fence, fenceGrants: launch.fenceGrants, confinement: "required" });
-    return { code: result.code, stdout: result.stdout, timedOut: result.timedOut };
-  } finally { await egress.close(); }
+  if (neverRan(result)) throw Error(GUARD_REFUSAL);
+  return result;
 };
 
 /** Copy a file the oracle trusts nothing about: a regular file, never through a link, bounded; into a path that must
@@ -99,7 +91,7 @@ function copyIn(from: string, to: string, maxBytes: number): string | null {
 const inside = (root: string, path: string): boolean => { const rel = relative(root, path); return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel); };
 
 /** Grade one attempt, in the oracle's own process. `caseDir` must be a case of the installed eval set (`evalsRoot`). */
-export async function gradeCase(input: { caseDir: string; inputDir: string; timeoutMs: number; evalsRoot?: string; runner?: GradeRunner; deny?: readonly string[] }): Promise<OracleVerdict> {
+export async function gradeCase(input: { databaseFile?: string | null; caseDir: string; inputDir: string; timeoutMs: number; evalsRoot?: string; runner?: GradeRunner; deny?: readonly string[] }): Promise<OracleVerdict> {
   const evalsRoot = realpathSync(input.evalsRoot ?? EVALS_ROOT);
   let caseDir: string, inputDir: string;
   try {
@@ -114,7 +106,7 @@ export async function gradeCase(input: { caseDir: string; inputDir: string; time
   let oracle: CaseOracle;
   try { oracle = await import(pathToFileURL(join(caseDir, "oracle.mjs")).href) as CaseOracle; } catch { return { outcome: "error", why: "the case's oracle can't be loaded" }; }
   if (!Array.isArray(oracle.files) || typeof oracle.inputs !== "function" || typeof oracle.expected !== "function") return { outcome: "error", why: "the case's oracle is malformed" };
-  const grading = realpathSync(mkdtempSync(join(checkLaunchRoot(), "so-eval-grade-")));
+  const grading = realpathSync(mkdtempSync(join(checkLaunchRoot(), "so-cmd-eval-grade-")));
   try {
     for (const file of oracle.files) {
       if (typeof file !== "string" || file === "probe.mjs" || file.split("/").some(part => part === "" || part === "." || part === "..") || isAbsolute(file)) return { outcome: "error", why: "the case's oracle names a file it can't grade" };
@@ -131,7 +123,7 @@ export async function gradeCase(input: { caseDir: string; inputDir: string; time
     } catch { return { outcome: "error", why: "the case's oracle failed to work out its answers" }; }
     let ran: Awaited<ReturnType<GradeRunner>>;
     try {
-      ran = await (input.runner ?? fencedGradeRunner)({ cwd: grading, stdin: `${JSON.stringify({ nonce, inputs })}\n`, timeoutMs: input.timeoutMs,
+      ran = await (input.runner ?? fencedGradeRunner)({ databaseFile: input.databaseFile ?? null, cwd: grading, stdin: `${JSON.stringify({ nonce, inputs })}\n`, timeoutMs: input.timeoutMs,
         deny: [evalsRoot, inputDir, ...(input.deny ?? [])] });
     } catch (error) { return { outcome: "error", why: `the graded program couldn't be started: ${error instanceof Error ? error.message.slice(0, 160) : String(error)}` }; }
     if (ran.timedOut) return { outcome: "fail", why: "the graded program timed out" };
@@ -165,12 +157,16 @@ function oracleEntry(): { file: string; args: string[] } {
  * tree is gone). Its verdict comes back over its own stdout; anything else — it crashed, timed out, said nothing
  * readable — is an error the plane recorded, never a pass.
  */
-export async function runOracle(input: { caseDir: string; inputDir: string; timeoutMs: number; deny?: readonly string[] }, entry: { file: string; args: string[] } = oracleEntry()): Promise<OracleVerdict> {
-  const child = spawn(entry.file, entry.args, { stdio: ["pipe", "pipe", "ignore"], env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: process.env["HOME"] ?? "/" }, detached: true });
+export async function runOracle(input: { databaseFile?: string | null; caseDir: string; inputDir: string; timeoutMs: number; deny?: readonly string[] }, entry: { file: string; args: string[] } = oracleEntry()): Promise<OracleVerdict> {
+  // The trusted oracle needs the same guard roots as the worker. Only the
+  // probe receives the private grading folder as HOME and TMPDIR.
+  const env = { ...programEnv(), PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: process.env["HOME"] ?? "/", TMPDIR: tmpdir(),
+    XDG_CONFIG_HOME: process.env["XDG_CONFIG_HOME"], XDG_CACHE_HOME: process.env["XDG_CACHE_HOME"] };
+  const child = spawn(entry.file, entry.args, { stdio: ["pipe", "pipe", "ignore"], env, detached: true });
   let stdout = "";
   child.stdout.on("data", (chunk: Buffer) => { if (stdout.length < 16 * 1024) stdout += chunk.toString("utf8"); });
   child.stdin.on("error", () => { /* it stopped reading: its exit decides */ });
-  child.stdin.end(`${JSON.stringify({ caseDir: input.caseDir, inputDir: input.inputDir, timeoutMs: input.timeoutMs, deny: input.deny ?? [] })}\n`);
+  child.stdin.end(`${JSON.stringify({ databaseFile: input.databaseFile, caseDir: input.caseDir, inputDir: input.inputDir, timeoutMs: input.timeoutMs, deny: input.deny ?? [] })}\n`);
   const code = await new Promise<number | null>(done => {
     const timer = setTimeout(() => {
       try { process.kill(-(child.pid ?? 0), "SIGKILL"); } catch { /* gone */ }

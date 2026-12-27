@@ -14,6 +14,7 @@ import { openStore, releaseAuthorityOfTask, type Store } from "./store.js";
 import { addApprover, deployGateScope, digestOf, personApprovalOf, propose, RELEASE_PASSKEY_REQUIRED, type ExecutionProfile } from "./scope.js";
 import type { QualityMode } from "./quality.js";
 import { releaseTermsFor, setUnsandboxedCarry } from "./release-carry.js";
+import { letApprovalsCarry } from "../test/release-fixture.js";
 import { setChatApproval } from "./chat-approval.js";
 import { verifyApproverStanding } from "./principal.js";
 import { applyDecideTap, decideOffer, mintDecideButtons, permissionPlainWords, planInChat, privateReleaseChat, type DecideSeat } from "./chat-decide.js";
@@ -45,6 +46,7 @@ function recordMergedRelease(mergeCommit: string, version = "0.9.72"): void {
 function fileGate(taskId = "release-0.9.73", options: { terms?: boolean } = {}): string {
   store.createTask({ id: taskId, title: `Release ${VERSION}` }, NOW);
   store.placeTask(store.refFor("built-in", taskId).id, repo, {}, NOW);
+  letApprovalsCarry(store, repo);
   const terms = releaseTermsFor(store, { repo, version: VERSION, branch: "release-0.9.73", pr: 260, candidate, now: NOW });
   if (!terms.ok) throw new Error(terms.why);
   propose(store, { taskId, goal: `Verify ${VERSION}`, candidate, acceptance: [{ id: "c1", statement: "The release check passes", how: null, evidence: ["check"] }],
@@ -251,12 +253,12 @@ describe("the release card", () => {
     expect(card.short).toContain("No earlier verified release is recorded.");
   });
 
-  test.each(["sandboxed", "unsandboxed"] as const)("checks %s: the card says whether later commits run outside the sandbox unseen", access => {
+  test.each(["sandboxed", "unsandboxed"] as const)("checks %s: the card says when later commits run with the same access unseen", access => {
     const taskId = fileGate();
     const scope = store.getScope(taskId)!;
     const terms = { ...scope.releaseTerms!, access, policy: { ...scope.releaseTerms!.policy, unsandboxedCarry: access !== "sandboxed" } };
     const card = releaseCardOf(store, { ...scope, releaseTerms: terms }, "form", { profile: () => null });
-    expect(card.short.includes("will run outside the sandbox without being shown to you first")).toBe(access !== "sandboxed");
+    expect(card.short.includes("Later test-only commits will run with the same access without being shown to you first.")).toBe(process.platform !== "win32" || access !== "sandboxed");
     expect(card.full).toContain(`Carry when checks aren't sandboxed: ${access === "sandboxed" ? "no" : "yes"}`);
   });
 
@@ -382,7 +384,7 @@ describe("the complete terms renderer (contract)", () => {
       acceptance: [{ id: "c1", statement: "The statement words", how: null, evidence: ["check"] }], now: NOW });
     const scope = { ...store.getScope("full")!, releaseTerms: terms() };
     const text = approvalTermsOf(store, scope, { profile: () => "the permission words" }).map(line => `${line.label}: ${line.value}`).join("\n");
-    for (const value of ["Every field", "project (", "alex", "The goal words", "The exclusion words", "src/one.ts", '"c1": "The statement words"', "claude · sonnet", "the permission words", "Checks:", "Check access: sandboxed", "$4.50", candidate,
+    for (const value of ["Every field", "project (", "alex", "The goal words", "The exclusion words", "src/one.ts", '"c1": "The statement words"', "claude · sonnet", "the permission words", "Checks:", process.platform === "win32" ? "Check access: sandboxed" : "Check access: Project checks can use this computer and the network.", "$4.50", candidate,
       repo, "9.8.7", "release-x", "#4321", "Base: main", "a".repeat(40), "b".repeat(40), "Carry later commits: yes", "Protected: the whole project: no", "src/policy.ts, docs/secret.md", "lines: 111", "files: 22", "churn: 333", "Carry when checks aren't sandboxed: yes", "77", "grant-digest-xyz", "Release check access: sandboxed", "2026-10-28T12:00:00.000Z"]) {
       expect(text, value).toContain(value);
     }

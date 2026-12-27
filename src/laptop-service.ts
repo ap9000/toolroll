@@ -28,6 +28,7 @@ import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 // POSIX paths throughout: a LaunchAgent and a systemd unit only ever name POSIX paths.
 import { posix } from "node:path";
 import { definitionDigest, launchdPlist } from "./daemon.js";
+import { personPath } from "./program-folders.js";
 
 const { basename, dirname, isAbsolute, join } = posix;
 
@@ -132,7 +133,7 @@ export function laptopServiceDefinition(args: {
     if (problem !== null) return { error: problem };
   }
   if (!Number.isSafeInteger(args.port) || args.port < 1 || args.port > 65535) return { error: `the port must be a whole number from 1 to 65535 (got ${args.port})` };
-  const pathEnv = args.pathEnv ?? process.env["PATH"] ?? "";
+  const pathEnv = args.pathEnv ?? personPath();
   if (CONTROL.test(pathEnv)) return { error: "the PATH contains a newline, NUL or other control character" };
   const db = canonicalDatabasePath(args.db, args.fs ?? nodeFs);
   if (typeof db !== "string") return db;

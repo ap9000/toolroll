@@ -1,3 +1,4 @@
+import { flowAccess, renewFlowAccess } from "./flow-access.js";
 import * as childProcess from "node:child_process";
 import * as files from "node:fs/promises";
 /**
@@ -77,6 +78,29 @@ const sign = (flow: number, ask: Partial<{ days: number; budgetMicrousd: number 
   signUnattended(store, { flow, signer, ask: { days: 2, budgetMicrousd: null, dailyRunCap: null, ...ask } }, now);
 
 describe("signing", () => {
+  test("old workflow grants end once and only the owner can renew the terms they saw", async () => {
+    const { flow } = scheduledFlow();
+    expect((await sign(flow)).ok).toBe(true);
+    store.handle.prepare("UPDATE flow SET fence_policy=2 WHERE id=?").run(flow);
+    if (process.platform === "win32") {
+      expect(activeUnattendedGrant(store, flow, T0)).not.toBeNull();
+      return;
+    }
+    for (const now of [T0, at(HOUR)]) expect(activeUnattendedGrant(store, flow, now)).toBeNull();
+    expect(store.handle.prepare("SELECT revoked_at FROM flow_unattended_grant WHERE flow=?").get(flow)?.["revoked_at"]).toBe(T0.toISOString());
+    expect((await sign(flow)).ok).toBe(false);
+    const signer = store.getFlow(flow)!.owner;
+    const terms = flowAccess(store, store.getFlow(flow)!)!;
+    const input = { signer, generation: store.accountOf(signer)!.generation, proof: "password-now", digest: terms.digest };
+    for (const change of [{ proof: "lead-token" }, { generation: -1 }, { digest: "" }]) {
+      expect(renewFlowAccess(store, flow, { ...input, ...change }, at(HOUR))).toBe(false);
+    }
+    expect(renewFlowAccess(store, flow, input, at(HOUR))).toBe(true);
+    expect(renewFlowAccess(store, flow, input, at(HOUR))).toBe(false);
+    expect(activeUnattendedGrant(store, flow, at(HOUR))).toBeNull();
+    expect((await sign(flow, {}, signer, at(HOUR))).ok).toBe(true);
+  });
+
   test("only the flow's owner signs, for 1 to MODE_MAX_DAYS days, and it is in the ledger", async () => {
     const { flow } = scheduledFlow();
     expect(await sign(flow, {}, "sam")).toEqual({ ok: false, message: "Only alex, who owns this flow, can let it run on its own." });

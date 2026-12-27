@@ -10,7 +10,8 @@ import {
   watchStalledProjects,
 } from "./dispatch.js";
 import { register } from "./runner.js";
-import { addApprover, approve } from "./scope.js";
+import { addApprover, approve, propose } from "./scope.js";
+import { approveReleaseWithPasskey } from "../test/release-fixture.js";
 import { openStore, type Store } from "./store.js";
 import { resolve } from "node:path";
 import { workIndexTask } from "./work-index.js";
@@ -295,8 +296,21 @@ describe("Never Stuck dispatch diagnosis", () => {
     const TWO = "two-builder-token";
     /** A release task whose builder has its check under way: a live claim, an unfinished run and a sealed attempt. */
     function checking(id: string, options: { release?: "purpose" | "authority"; ttlMs?: number } = {}): { ref: number; run: number; lease: string } {
-      const ref = file(store, id);
-      if ((options.release ?? "purpose") === "purpose") store.raw().prepare("UPDATE task_scope SET release_check_json = '{\"purpose\":\"release-check\"}' WHERE task_id = ?").run(id);
+      let ref: number;
+      if (options.release === "authority") ref = file(store, id);
+      else {
+        // The purpose must be part of the approved digest before the worker claims it.
+        store.createTask({ id, title: id }, T0);
+        ref = store.refFor("built-in", id).id;
+        store.placeTask(ref, REPO);
+        const grant = store.setVerifyCommand({ repo: REPO, command: "node --test", timeoutMs: 60_000, approvedBy: "operator" }, T0);
+        const candidate = "a".repeat(40);
+        const scope = propose(store, { taskId: id, goal: "Verify release", candidate, now: T0,
+          acceptance: [{ id: "c1", statement: "The release check passes", how: null, evidence: ["check"] }],
+          releaseCheck: { version: 1, purpose: "release-check", repo: REPO, packageVersion: "1.0.0", branch: "release-1.0.0", pr: 1,
+            base: "main", approvedSha: candidate, approvedTree: "b".repeat(40), grant: { id: grant.id, digest: grant.digest }, access: store.projectCheckAccess(REPO) } });
+        expect(approveReleaseWithPasskey(store, id, "operator", T0, scope.digest)).toMatchObject({ ok: true });
+      }
       const lease = `lease-${id}`;
       const taken = acquireIfReady(store, ref, "checker", { token: TWO, repo: REPO, now: T0, newLeaseId: () => lease, ...(options.ttlMs === undefined ? {} : { ttlMs: options.ttlMs }) });
       if (!taken.ok) throw new Error(`check claim refused: ${taken.reason}`);

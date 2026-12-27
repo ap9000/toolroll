@@ -1,3 +1,4 @@
+import { guardCommand, type GuardPaths } from "../../src/toolroll-guard.js";
 /**
  * Attack: a launch is told about project skills Toolroll wrote under its evidence root (a build, planner or scout) or
  * its state folder's coding-context (a coding session). Before the fix the fence denied the whole folder, so an agent
@@ -140,7 +141,7 @@ const REPLACEMENTS = {
 } as const;
 
 const fenced = (at: Plane, launch: LaunchFence, script: string): string => {
-  const wrapped = sandboxedSpawn("/bin/sh", ["-c", script], launch.fence, launch.fenceGrants, at.worktree);
+  const wrapped = sandboxedSpawn("/bin/sh", ["-c", script], launch.fence, launch.fenceGrants);
   return spawnSync(wrapped.file, wrapped.args, { cwd: at.worktree, encoding: "utf8", env: { ...process.env, ...wrapped.env }, timeout: 30_000 }).stdout;
 };
 const inCodexResult = (at: Plane, argv: string[], script: string) => {
@@ -200,7 +201,7 @@ describe.each(LAYOUTS.map(one => [one]))("a build's skills, %s", where => {
     test("attack: the sandbox runtime (a Claude build's launch)", ctx => {
       needs(ctx, osFence());
       const at = plane(where, workspace);
-      const wrapped = sandboxedSpawn("/bin/sh", ["-c", probe(at)], at.launch.fence, at.launch.fenceGrants, at.worktree);
+      const wrapped = sandboxedSpawn("/bin/sh", ["-c", probe(at)], at.launch.fence, at.launch.fenceGrants);
       plantLate(at);
       const ran = spawnSync(wrapped.file, wrapped.args, { cwd: at.worktree, encoding: "utf8", env: { ...process.env, ...wrapped.env }, timeout: 30_000 });
       held(at, ran.stdout);
@@ -217,7 +218,7 @@ describe.each(LAYOUTS.map(one => [one]))("a build's skills, %s", where => {
 
   // The race after the recheck: replaced once the fence was made, re-checked at spawn (sandboxedSpawn + codexFenceArgv),
   // and even for an already-built Codex argv, nothing leaks and Codex's sandbox is proven to have run and denied it.
-  test.for(Object.keys(REPLACEMENTS) as (keyof typeof REPLACEMENTS)[])("attack after the grant was made: %s opens nothing", (name, ctx) => {
+  test.for(Object.keys(REPLACEMENTS) as (keyof typeof REPLACEMENTS)[])("attack after the grant was made: %s opens nothing", { timeout: 90_000 }, (name, ctx) => {
     needs(ctx, osFence());
     const at = plane(where, false);
     const control = write(join(at.worktree, "control.txt"), marker("worktree-ok"));
@@ -225,8 +226,9 @@ describe.each(LAYOUTS.map(one => [one]))("a build's skills, %s", where => {
     const preBuiltArgv = codexFenceArgv(at.launch.fence, false, at.launch.fenceGrants);
     const { read, target, preBuiltCodexRace } = REPLACEMENTS[name](at);
     const secret = readFileSync(target, "utf8");
-    // The sandbox runtime re-checks path, ancestor folders and SHA-256 right at spawn: the changed entry is dropped.
-    expect(fenced(at, at.launch, readOf(read))).toBe("read-denied\n");
+    // A stale grant refuses the entire launch. A fresh grant still cannot open the replacement.
+    expect(() => fenced(at, at.launch, readOf(read))).toThrow(ExactFileChanged);
+    expect(fenced(at, at.regrant(), readOf(read))).toBe("read-denied\n");
     // Codex profile built at spawn also drops the tampered file by re-checking path, ancestor folders and SHA-256.
     const freshConfig = codexFenceConfig(at.launch.fence, false, at.launch.fenceGrants)["permissions.standing-orders.filesystem"] as Record<string, string>;
     expect(freshConfig[at.skill]).not.toBe("read");
@@ -243,7 +245,7 @@ describe.each(LAYOUTS.map(one => [one]))("a build's skills, %s", where => {
         expect(raced.stdout).not.toContain(secret);
       }
     }
-  }, 90_000);
+  });
 });
 
 const toml = (value: string) => `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
@@ -251,6 +253,14 @@ const toml = (value: string) => `"${value.replace(/\\/g, "\\\\").replace(/"/g, '
 function configArgv(config: Record<string, unknown>): string[] {
   return Object.entries(config).flatMap(([key, value]) => ["-c", `${key}=${typeof value === "string" ? toml(value) : typeof value === "boolean" ? String(value)
     : `{${Object.entries(value as Record<string, string>).map(([path, mode]) => `${toml(path)}=${toml(mode)}`).join(",")}}`}`]);
+}
+
+function sessionCommand(made: { config: Record<string, unknown>; guard?: GuardPaths }, script: string) {
+  if (process.platform === "darwin") {
+    if (!made.guard) throw Error("Missing coding session guard");
+    return guardCommand("/bin/sh", ["-c", script], made.guard);
+  }
+  return { file: "codex", args: ["sandbox", ...configArgv(made.config), "-P", "standing-orders", "--", "/bin/sh", "-c", script] };
 }
 
 describe.each([["toolroll"], ["projects-shared"]] as const)("a coding session's skills, state folder %s", stateName => {
@@ -289,7 +299,7 @@ describe.each([["toolroll"], ["projects-shared"]] as const)("a coding session's 
   });
 
   test("attack: its profile reads each skill file alone, nothing else in coding-context, and writes none of them", async ctx => {
-    needs(ctx, codexSandbox());
+    needs(ctx, process.platform === "darwin" ? osFence() : codexSandbox());
     inProcessStorage();
     const at = session();
     try {
@@ -302,20 +312,22 @@ describe.each([["toolroll"], ["projects-shared"]] as const)("a coding session's 
       plantLate(plane);
       const home = join(at.root, "codex-home"); mkdirSync(home);
       const env = { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: join(at.root, "home"), CODEX_HOME: home };
-      const ran = spawnSync("codex", ["sandbox", ...configArgv(made.config), "-P", "standing-orders", "--", "/bin/sh", "-c", probe(plane)], { cwd: at.own, encoding: "utf8", env, timeout: 60_000 });
+      const command = sessionCommand(made, probe(plane));
+      const ran = spawnSync(command.file, command.args, { cwd: at.own, encoding: "utf8", env, timeout: 60_000 });
       held(plane, ran.stdout);
     } finally { at.store.close(); }
   }, 90_000);
 
   test("a session with no skills still can't read another session's", async ctx => {
-    needs(ctx, codexSandbox());
+    needs(ctx, process.platform === "darwin" ? osFence() : codexSandbox());
     inProcessStorage();
     const at = session();
     try {
       const made = await codingSessionPermissions(at.store, at.sessions)({ repo: at.repo, worktree: at.own });
       if (!("config" in made)) throw new Error(JSON.stringify(made));
       const home = join(at.root, "codex-home"); mkdirSync(home);
-      const ran = spawnSync("codex", ["sandbox", ...configArgv(made.config), "-P", "standing-orders", "--", "/bin/sh", "-c", `${readOf(at.other.files[0]!.path)}\n${readOf(at.manifest.files[0]!.path)}`],
+      const command = sessionCommand(made, `${readOf(at.other.files[0]!.path)}\n${readOf(at.manifest.files[0]!.path)}`);
+      const ran = spawnSync(command.file, command.args,
         { cwd: at.own, encoding: "utf8", env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: join(at.root, "home"), CODEX_HOME: home }, timeout: 60_000 });
       expect(ran.stdout).toBe("read-denied\nread-denied\n");
     } finally { at.store.close(); }

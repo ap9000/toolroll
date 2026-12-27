@@ -10,11 +10,15 @@ import { FAST_PROJECT_NETWORK_DEFAULT, PROJECT_NETWORK_DEFAULT } from "./egress.
 import { FAST_NETWORK_MIGRATION_ACTION, migrateFastModeNetworks, routeChangeOf } from "./route-change.js";
 import { routeDigestOf, routeFromJson } from "./phase-routing.js";
 
+const windows = process.platform === "win32";
+const secureDefault = windows ? PROJECT_NETWORK_DEFAULT : FAST_PROJECT_NETWORK_DEFAULT;
+// A Windows approval also includes the agent's provider hosts.
+const sealedNetwork = windows ? { mode: "allowlist", loopback: "proxy-only" } : { version: 1, ...FAST_PROJECT_NETWORK_DEFAULT };
 const NOW = new Date("2026-12-04T12:00:00.000Z");
 const LATER = (ms: number) => new Date(NOW.getTime() + ms);
 
 describe("Fast-mode project network default and migration (B6)", () => {
-  test("new projects default to open + loopback: any in fast mode, and allowlist + proxy-only in secure mode", () => {
+  test("new projects use open networking in both modes except Secure mode on Windows", () => {
     const store = openStore(":memory:");
     try {
       store.bootstrapApproverIfNone("alex", hashPassword("pw-1"), NOW);
@@ -24,13 +28,13 @@ describe("Fast-mode project network default and migration (B6)", () => {
       expect(store.projectNetwork("/repo/new")).toEqual(FAST_PROJECT_NETWORK_DEFAULT);
 
       setOwnerMode(store, "secure", "alex", LATER(1_000));
-      expect(store.projectNetwork("/repo/new")).toEqual(PROJECT_NETWORK_DEFAULT);
+      expect(store.projectNetwork("/repo/new")).toEqual(secureDefault);
     } finally {
       store.close();
     }
   });
 
-  test("migration is transactional, idempotent, preserves recovery_network_json + ledger, rechecks unapproved & approved-unstarted scopes, and leaves custom networks and running attempts untouched", () => {
+  test("only Windows migrates default networks once and rechecks idle scopes, keeping recovery data, custom networks and running attempts", () => {
     const store = openStore(":memory:");
     try {
       const password = "owner-password-1";
@@ -38,7 +42,7 @@ describe("Fast-mode project network default and migration (B6)", () => {
       for (const phase of ["build", "plan", "review"] as const) {
         store.setPhaseConfig("installation", phase, "claude", "claude-sonnet-4-6", "alex", NOW);
       }
-      // Start in secure mode so initial scopes seal the old restricted default.
+      // Only Windows still seals the restricted default in Secure mode.
       setOwnerMode(store, "secure", "alex", NOW);
 
       const repoDefault = "/repo/default-net";
@@ -57,7 +61,7 @@ describe("Fast-mode project network default and migration (B6)", () => {
         acceptance: [{ id: "c1", statement: "done", how: null, evidence: ["manual-review"] }],
         now: NOW,
       });
-      expect(unapprovedBefore.profile?.network).toMatchObject({ mode: "allowlist", loopback: "proxy-only" });
+      expect(unapprovedBefore.profile?.network).toMatchObject(sealedNetwork);
 
       // 2. Approved-unstarted idle scope on repoDefault (must be re-scoped with route_change!)
       store.createTask({ id: "t-approved-idle", title: "Approved idle task" }, NOW);
@@ -69,7 +73,7 @@ describe("Fast-mode project network default and migration (B6)", () => {
         now: NOW,
       });
       expect(approve(store, "t-approved-idle", "alex", NOW, approvedBefore.digest, password).ok).toBe(true);
-      expect(store.getScope("t-approved-idle")!.approvedProfile?.network).toMatchObject({ mode: "allowlist", loopback: "proxy-only" });
+      expect(store.getScope("t-approved-idle")!.approvedProfile?.network).toMatchObject(sealedNetwork);
 
       // 3. Running attempt on repoDefault (must KEEP its sealed network and NOT be re-filed!)
       store.saveRunner({ name: "laptop", host: "here", capacity: 2, repos: [repoDefault], agents: [], registeredAt: NOW.toISOString(), heartbeatAt: NOW.toISOString(), retiredAt: null }, "0".repeat(64));
@@ -104,7 +108,25 @@ describe("Fast-mode project network default and migration (B6)", () => {
 
       // Switch to fast mode and run migration!
       setOwnerMode(store, "fast", "alex", LATER(2_000));
+      const snapshot = () => ({
+        networks: store.handle.prepare("SELECT * FROM project_network ORDER BY repo").all(),
+        ledger: store.handle.prepare("SELECT * FROM action_ledger ORDER BY id").all(),
+        scopes: ["t-unapproved", "t-approved-idle", "t-running"].map(id => store.getScope(id)),
+      });
+      const before = snapshot();
       const report = migrateFastModeNetworks(store, "alex", LATER(3_000));
+      if (!windows) {
+        const unchanged = { ran: false, migrated: [], rescopedApproved: 0, rescopedUnapproved: 0 };
+        expect(report).toEqual(unchanged);
+        expect(snapshot()).toEqual(before);
+        expect(migrateFastModeNetworks(store, "alex", LATER(4_000))).toEqual(unchanged);
+        expect(snapshot()).toEqual(before);
+        for (const repo of [repoDefault, repoCustom]) expect(store.projectNetwork(repo)).toEqual(FAST_PROJECT_NETWORK_DEFAULT);
+        for (const scope of before.scopes) expect(scope?.profile).toMatchObject({ fencePolicy: 3, network: secureDefault, writes: "anywhere" });
+        expect(before.scopes.map(scope => scope?.approvedDigest)).toEqual([null, approvedBefore.digest, runningBefore.digest]);
+        expect(routeChangeOf(store, "t-approved-idle")).toBeNull();
+        return;
+      }
       expect(report).toEqual({
         ran: true,
         migrated: [repoDefault],
@@ -139,7 +161,7 @@ describe("Fast-mode project network default and migration (B6)", () => {
       const runningAfter = store.getScope("t-running")!;
       expect(runningAfter.digest).toBe(runningBefore.digest);
       expect(runningAfter.approvedDigest).toBe(runningBefore.digest);
-      expect(runningAfter.approvedProfile?.network).toMatchObject({ mode: "allowlist", loopback: "proxy-only" });
+      expect(runningAfter.approvedProfile?.network).toMatchObject(sealedNetwork);
 
       // Idempotent: calling migration a second time does nothing!
       const second = migrateFastModeNetworks(store, "alex", LATER(4_000));

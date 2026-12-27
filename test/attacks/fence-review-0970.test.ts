@@ -12,7 +12,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { codexFenceArgv, fenceFor, homeWriteDenies, protectedChanges, protectedLinks, runFolders, sandboxedSpawn, serverGrantsOf, srtTermsOf, taskBoundary, trustedWorktreeBinding } from "../../src/agent-fence.js";
+import { codexFenceArgv, fenceFor, homeWriteDenies, protectedChanges, protectedLinks, runFolders, sandboxedSpawn, serverGrantsOf, taskBoundary, trustedWorktreeBinding } from "../../src/agent-fence.js";
 import { codexSandbox, git, needs, osFence, repository, underCodex, underSandbox, useScratch, write } from "./harness.js";
 
 const scratch = useScratch("review-0970");
@@ -28,6 +28,7 @@ function plane() {
   const home = join(root, "home");
   mkdirSync(home, { recursive: true });
   const binding = trustedWorktreeBinding(main, worktree, [pool]);
+  write(join(state, "orders.db"), "db");
   const launch = (provider = "command") => fenceFor("build", { databaseFile: join(state, "orders.db"), worktree, home, binding, runFolders: runFolders(null), poolRoots: [pool], policy: 2, provider,
     boundary: taskBoundary({ worktree, provider, home, binding, policy: 2 }) });
   return { root, state, pool, main, worktree, home, binding, launch };
@@ -39,14 +40,14 @@ describe("the 0.9.70 review's findings", () => {
     const secret = write(join(worktree, "src", "wrote.ts"), "build-written\n");
     const build = launch();
     // As invoke.ts fences a server: the build's denies, its checkout denied by name, its grants less the agent's own.
+    expect(serverGrantsOf(build.fenceGrants).guard?.checkout).toBeNull();
     const serverDenies = [...build.fence, realpathSync(worktree)];
-    expect(srtTermsOf(serverDenies, serverGrantsOf(build.fenceGrants)).readConfig.allowWithinDeny).not.toContain(realpathSync(worktree));
     needs(ctx, osFence());
     const read = `cat ${JSON.stringify(secret)} 2>/dev/null || echo refused`;
-    const server = sandboxedSpawn("/bin/sh", ["-c", read], serverDenies, serverGrantsOf(build.fenceGrants), root);
+    const server = sandboxedSpawn("/bin/sh", ["-c", read], serverDenies, serverGrantsOf(build.fenceGrants));
     expect(spawnSync(server.file, server.args, { cwd: root, encoding: "utf8", env: { ...process.env, ...server.env } }).stdout.trim()).toBe("refused");
     // The build's own grants (its checkout read back) would have read it: the grant was the hole.
-    const leaky = sandboxedSpawn("/bin/sh", ["-c", read], serverDenies, build.fenceGrants, root);
+    const leaky = sandboxedSpawn("/bin/sh", ["-c", read], serverDenies, build.fenceGrants);
     expect(spawnSync(leaky.file, leaky.args, { cwd: root, encoding: "utf8", env: { ...process.env, ...leaky.env } }).stdout.trim()).toBe("build-written");
   });
 

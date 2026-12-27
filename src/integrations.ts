@@ -19,6 +19,7 @@ import { connect as tcpConnect } from "node:net";
 import { connect as tlsConnect } from "node:tls";
 import { basename } from "node:path";
 import { briefly, isDatabaseBusy, type Store } from "./store.js";
+import { whyNotRun } from "./program-folders.js";
 import { writerFree } from "./loop-yield.js";
 import type { Runner } from "./backend.js";
 import type { ConnectionChecker, ProviderConnection } from "./provider-connection.js";
@@ -303,7 +304,7 @@ async function probeGithub(io: IntegrationIo, needed: boolean): Promise<ProbeRes
   if (gh === undefined) return { outcome: "failed", problem: "GitHub can't be checked here." };
   const user = await gh("gh", ["api", "user", "--jq", ".login"], { timeoutMs: PROBE_MS, maxBuffer: 16 * 1024 }).catch(() => null);
   if (user === null || user.notFound) {
-    const problem = "The GitHub CLI (gh) isn't installed on this computer.";
+    const problem = whyNotRun("gh") ?? "The GitHub CLI (gh) isn't installed on this computer.";
     return needed ? { outcome: "failed", problem: `${problem} Install it, then run gh auth login.`, fix: { command: "gh auth login" } } : { outcome: "absent", problem, setup: { command: "gh auth login" } };
   }
   if (user.timedOut) return { outcome: "failed", problem: unreachable("GitHub") };

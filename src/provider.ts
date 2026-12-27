@@ -542,8 +542,9 @@ export function claudeSettingsCarryFence(invocation: Invocation): boolean {
 
 /** The build's settings JSON: no personal memory, plus the fence, steering doorbell, and optional live budget hook. */
 export function claudeSettingsJson(invocation: Invocation): string {
-  const denied = [...(invocation.fence ?? []), ...(invocation.fileToolFence ?? [])];
-  const readOnly = invocation.fenceGrants?.readOnly ?? [];
+  const guarded = invocation.fenceGrants?.guard !== undefined && process.platform !== "win32";
+  const denied = guarded ? [] : [...(invocation.fence ?? []), ...(invocation.fileToolFence ?? [])];
+  const readOnly = guarded ? [] : invocation.fenceGrants?.readOnly ?? [];
   const thinking = resolvedAlwaysThinking(invocation);
   const steerHooks = invocation.steerFolder === undefined
     ? []
@@ -788,9 +789,13 @@ const CODEX_BUILD_ISOLATION_ARGV: readonly string[] = [
   "-c", "features.hooks=false",
 ];
 
-const CODEX_REVIEW_ISOLATION_ARGV = (resuming: boolean): readonly string[] => [
+/** The guard wraps the whole process, and neither system starts a second sandbox inside it: Codex's own would refuse
+ * every command. */
+const guardWraps = (method: FenceMethod | undefined): boolean => method === "macos-sandbox" || method === "linux-bubblewrap";
+
+const CODEX_REVIEW_ISOLATION_ARGV = (resuming: boolean, inGuard: boolean): readonly string[] => [
   "--ignore-user-config",
-  ...codexSandboxArgv("read-only", resuming),
+  ...(inGuard ? ["-c", 'sandbox_mode="danger-full-access"'] : codexSandboxArgv("read-only", resuming)),
   "-c",
   'approval_policy="never"',
   "-c",
@@ -839,12 +844,12 @@ const codexArgv = (extra: readonly string[], provider: "codex" | "openrouter" = 
     "--skip-git-repo-check",
     ...(invocation.phase === "review" ? [] : CODEX_BUILD_ISOLATION_ARGV),
     ...(invocation.phase === "review"
-      ? CODEX_REVIEW_ISOLATION_ARGV(resuming)
+      ? CODEX_REVIEW_ISOLATION_ARGV(resuming, guardWraps(invocation.fenceMethod) && !!invocation.fence?.length && !!invocation.fenceGrants?.guard?.readOnly)
       // The agent fence: Codex's own sandbox with Toolroll's secrets
       // denied. Full access becomes that sandbox widened to write anywhere
       // with network, instead of no sandbox (which fenced nothing).
       : invocation.fence !== undefined && invocation.fence.length > 0
-        ? invocation.fenceMethod === "macos-sandbox" ? ["--dangerously-bypass-approvals-and-sandbox"]
+        ? guardWraps(invocation.fenceMethod) ? ["--dangerously-bypass-approvals-and-sandbox"]
           : codexFenceArgv(invocation.fence, invocation.readOnly === true ? false : invocation.skipPermissions, invocation.fenceGrants)
         : invocation.readOnly === true
           ? codexSandboxArgv("read-only", resuming)

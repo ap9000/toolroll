@@ -22,7 +22,7 @@ import { basename, join, sep } from "node:path";
 import { approvedCommandShell, SETUP_ENV_ALLOWLIST, SETUP_ENV_DENYLIST } from "./builder.js";
 import { fence } from "./brief-fence.js";
 import { boundStreamHeadTail, redactSecretLines, scanForSecrets } from "./evidence.js";
-import { run as execRun } from "./exec.js";
+import { neverRan, run as execRun } from "./exec.js";
 import { fencedReviewCheckRunner } from "./invoke.js";
 import { leadTokenEnvNames } from "./names.js";
 import { ALL_CREDENTIAL_ENV } from "./provider.js";
@@ -789,11 +789,11 @@ export function createRunReviewCheckTool(ctx: RunReviewCheckToolContext): Review
         status = "refused";
       } else if (res.timedOut) {
         status = "inconclusive";
-      } else if (res.notFound) {
+      } else if (neverRan(res)) {
         status = "inconclusive";
       } else if (res.code === 0) {
         status = "passed";
-      } else if (/OS fence unavailable|could not be prepared|couldn't be bound/i.test(res.stderr) || READONLY_FS_ERROR_RE.test(combined)) {
+      } else if (/Protection for Toolroll’s files is unavailable|OS fence unavailable|could not be prepared|couldn't be bound/i.test(res.stderr) || READONLY_FS_ERROR_RE.test(combined)) {
         status = "inconclusive";
       } else {
         status = "failed";

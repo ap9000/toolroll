@@ -19,6 +19,7 @@ import { lstat, mkdir, open, readFile, readdir, rename, rm, writeFile } from "no
 import { dirname, isAbsolute, join } from "node:path";
 import { REMOTE_MAINS_FOLDER } from "./storage.js";
 import { run, type ExecResult } from "./exec.js";
+import { guardedSsh } from "./toolroll-guard.js";
 import type { BoundedOptions, BoundedResult, BoundedRunner } from "./bounded-spawn.js";
 import type { Pin } from "./remote-destination.js";
 import type { Store } from "./store.js";
@@ -36,6 +37,9 @@ export const ENV: Record<string, string> = {
   GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_NO_REPLACE_OBJECTS: "1", GIT_TERMINAL_PROMPT: "0",
   GIT_ASKPASS: "", SSH_ASKPASS: "", GIT_SSH_COMMAND: "ssh -o BatchMode=yes",
 };
+/** An ssh command with its ssh inside the guard: what the person's settings for it load and run is a build's to write.
+ * Where the guard can't start, the remote can't be read. */
+const inside = (command: string): string => command.replace(/^ssh/, () => { try { return guardedSsh(); } catch { return "false"; } });
 /** The only credential helper https may use: the system keychain on macOS; elsewhere none, so a private https remote
  * fails closed instead of asking. */
 export const CREDENTIAL_HELPER = process.platform === "darwin" ? "osxkeychain" : "";
@@ -218,9 +222,9 @@ export class RemoteMains {
   constructor(private readonly store: Store, private readonly runner: Runner = run, private readonly scratch: string,
     private readonly helper: string = CREDENTIAL_HELPER) {}
 
-  private exec(dir: string, args: readonly string[], file: "never" | "always" = "never"): Promise<ExecResult> {
+  private exec(dir: string, args: readonly string[], file: "never" | "always" = "never", url = ""): Promise<ExecResult> {
     return this.runner("git", ["--git-dir", dir, ...hardened(this.helper, file), ...args],
-      { cwd: dir, envAllowlist: ENV_ALLOWLIST, env: ENV, timeoutMs: FETCH_TIMEOUT_MS, maxBuffer: 512 * 1024 * 1024 });
+      { cwd: dir, envAllowlist: ENV_ALLOWLIST, env: url === "" || /^https:/i.test(url) ? ENV : { ...ENV, GIT_SSH_COMMAND: inside(ENV["GIT_SSH_COMMAND"]!) }, timeoutMs: FETCH_TIMEOUT_MS, maxBuffer: 512 * 1024 * 1024 });
   }
 
   /** Nothing but fetched objects decides: a private directory that grew commondir, alternates, grafts or shallow state
@@ -291,7 +295,7 @@ export class RemoteMains {
     if (dir === null) return { kind: "unread" };
     return inTurn(dir, async (): Promise<ReadOutcome> => {
       if (!await this.usable(dir)) { await removeMainFile(dir); return { kind: "unread" }; }
-      const peek = await this.exec(dir, ["ls-remote", "--", url, "refs/heads/main"]);
+      const peek = await this.exec(dir, ["ls-remote", "--", url, "refs/heads/main"], "never", url);
       if (peek.code !== 0 && redirected(peek.stderr)) return { kind: "moved" };
       if (!this.clean(dir)) { await removeMainFile(dir); return { kind: "unread" }; }
       if (peek.code !== 0) return { kind: "unread" };
@@ -326,7 +330,7 @@ export class RemoteMains {
       }
       recordedMain.delete(dir);
       await removeMainFile(dir);
-      const fetched = await this.exec(dir, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", url, `+refs/heads/main:${REMOTE_MAIN}`]);
+      const fetched = await this.exec(dir, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", url, `+refs/heads/main:${REMOTE_MAIN}`], "never", url);
       if (fetched.code !== 0 && redirected(fetched.stderr)) return { kind: "moved" };
       if (fetched.code !== 0 || !this.clean(dir)) { recordedMain.delete(dir); await removeMainFile(dir); return { kind: "unread" }; }
       const resolved = await this.exec(dir, ["rev-parse", "--verify", "--quiet", `${REMOTE_MAIN}^{commit}`]);
@@ -427,11 +431,13 @@ export type MapGitOptions = { helper?: string; extra?: readonly string[] };
 export function mapGitArgs(dir: string, pin: Pin, args: readonly string[], options: MapGitOptions = {}): string[] {
   return ["--git-dir", dir, ...hardened(options.helper ?? CREDENTIAL_HELPER), ...pin.gitArgs, ...(options.extra ?? []), ...args];
 }
-/** The environment for it: exactly the allowed names, the fixed settings, and the pin's. */
-export function mapGitEnv(pin: Pin, from: Readonly<Record<string, string | undefined>> = process.env): Record<string, string> {
+/** The environment for it: exactly the allowed names, the fixed settings, and the pin's. Reading the remote, its ssh runs
+ * inside the guard. */
+export function mapGitEnv(pin: Pin, reading = false, from: Readonly<Record<string, string | undefined>> = process.env): Record<string, string> {
   const env: Record<string, string> = {};
   for (const name of ENV_ALLOWLIST) { const value = from[name]; if (value !== undefined) env[name] = value; }
-  return { ...env, ...ENV, ...pin.env };
+  const ssh = pin.env["GIT_SSH_COMMAND"];
+  return { ...env, ...ENV, ...pin.env, ...(reading && ssh !== undefined ? { GIT_SSH_COMMAND: inside(ssh) } : {}) };
 }
 export function initPrivateDir(dir: string, bounded: BoundedRunner): Promise<BoundedResult> {
   return bounded("git", ["init", "--quiet", "--bare", "--template=", dir], { cwd: dir, env: mapGitEnv({ gitArgs: [], env: {}, proxy: null }), timeoutMs: 30_000, maxStdout: 4096, maxStderr: 4096, label: "code-map-init" });
@@ -441,7 +447,7 @@ export type MapPeek = { ok: true; commit: string | null } | { ok: false; why: st
 /** The commit the recorded remote's main is at, without fetching: null when the remote has no `main`. */
 export async function peekMain(url: string, dir: string, pin: Pin, bounded: BoundedRunner, helper?: string): Promise<MapPeek> {
   const ran = await bounded("git", mapGitArgs(dir, pin, ["ls-remote", "--", url, "refs/heads/main"], helper === undefined ? {} : { helper }),
-    { cwd: dir, env: mapGitEnv(pin), timeoutMs: 30_000, maxStdout: 64 * 1024, maxStderr: MAP_FETCH_LIMITS.maxStderr, label: "code-map-peek" });
+    { cwd: dir, env: mapGitEnv(pin, true), timeoutMs: 30_000, maxStdout: 64 * 1024, maxStderr: MAP_FETCH_LIMITS.maxStderr, label: "code-map-peek" });
   if (ran.code !== 0 && redirected(ran.stderr)) return { ok: false, why: REMOTE_MOVED, reason: "moved" };
   if (ran.code !== 0 || ran.killed !== null) return { ok: false, why: UNREAD };
   const line = ran.stdout.toString("utf8").split("\n").find(one => one.endsWith("\trefs/heads/main"));
@@ -468,7 +474,7 @@ export type MapFetch = { ok: true; commit: string; enforced: "system" | "checked
 /** Fetch main at depth 1 into `dir`, under the map's limits. `onStart` records the spawn for crash cleanup. */
 export async function readShallowMain(url: string, dir: string, pin: Pin, bounded: BoundedRunner, onStart?: BoundedOptions["onStart"], helper?: string): Promise<MapFetch> {
   const fetched = await bounded("git", mapGitArgs(dir, pin, ["fetch", "--quiet", "--depth=1", "--no-tags", "--no-write-fetch-head", "--", url, `+refs/heads/main:${MAP_MAIN}`], { extra: LOW_MEMORY, ...(helper === undefined ? {} : { helper }) }),
-    { cwd: dir, env: mapGitEnv(pin), timeoutMs: MAP_FETCH_LIMITS.timeoutMs, maxStdout: 4096, maxStderr: MAP_FETCH_LIMITS.maxStderr, memoryBytes: MAP_FETCH_LIMITS.memoryBytes,
+    { cwd: dir, env: mapGitEnv(pin, true), timeoutMs: MAP_FETCH_LIMITS.timeoutMs, maxStdout: 4096, maxStderr: MAP_FETCH_LIMITS.maxStderr, memoryBytes: MAP_FETCH_LIMITS.memoryBytes,
       diskBytes: MAP_FETCH_LIMITS.diskBytes, fileBytes: MAP_FETCH_LIMITS.fileBytes, folder: dir, label: "code-map-fetch", ...(onStart === undefined ? {} : { onStart }) });
   if (fetched.code !== 0 && redirected(fetched.stderr)) return { ok: false, why: REMOTE_MOVED, reason: "moved" };
   if (fetched.killed !== null) return { ok: false, why: `the fetch went past its ${fetched.killed} limit` };

@@ -2286,6 +2286,17 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
   const firstTrigger = live.find(one => one.state === "active") ?? live[0];
   const head = <div className="fl-head">
     <h2 className="fl-lead">{lead}</h2>
+    {view.renewal && <div className="flex flex-wrap items-center gap-2">
+      <p>{view.renewal.words}</p>
+      <CredentialAction key={view.renewal.digest} view={view} label="Approve access" busy={saving} onConfirm={async password => {
+        setSaving(true);
+        try {
+          const result = await send(`${view.flow.href}/unattended`, { confirm: "computer-access", digest: view.renewal!.digest, password }, csrf);
+          apply(result);
+          return result.ok;
+        } finally { setSaving(false); }
+      }} />
+    </div>}
     <span className="sr-only" role="status" aria-live="polite" data-flow-primary-said>{steady.said}</span>
     {latestLine}
     <p className="fl-meta">

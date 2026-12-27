@@ -8,6 +8,8 @@ import { spawnSync } from "node:child_process";
 import ts from "typescript-parser";
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import { readFileSync, readdirSync, mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync, existsSync, realpathSync, statSync, symlinkSync } from "node:fs";
+import { APPROVE_AGAIN } from "./launch-access.js";
+import { GUARD_REFUSAL } from "./toolroll-guard.js";
 import { setAuthMode } from "./keys.js";
 import { geminiLaunch, keepGeminiChat, prepareGeminiHome, pruneGeminiHomes, seedGeminiSignIn } from "./gemini-home.js";
 import { tmpdir } from "node:os";
@@ -1270,7 +1272,8 @@ describe("checkout Git preflight", () => {
         process.env["PATH"] = `${providerHome}:${saved}`;
         const id = start();
         const result = await invokeAgent(store, id, { provider: "gemini", model: null }, ASK, {
-          cwd: tree, sandbox: { policy: 1, readDeny, machLookup: [] }, network: { via: [] },
+          cwd: tree, sandbox: { policy: 1, readDeny, machLookup: [] },
+          ...(process.platform === "win32" ? { network: { via: [] } } : {}),
           runner: async (_file, _args, options) => {
             const folder = command.resolveChildEnv(options!)!["GEMINI_DIR"]!;
             expect(readFileSync(join(folder, "oauth_creds.json"), "utf8")).toBe("fixture");
@@ -1279,7 +1282,10 @@ describe("checkout Git preflight", () => {
         });
         expect(result, result.kind === "refused" ? result.diagnostic ?? result.reason : undefined)
           .toMatchObject(readDeny.length ? { kind: "refused", reason: "containment" } : { kind: "ran" });
-        if (readDeny.length) expect(store.getRun(id)?.providerStartedAt).toBeNull();
+        if (readDeny.length) {
+          if (process.platform !== "win32") expect(result).toMatchObject({ diagnostic: APPROVE_AGAIN });
+          expect(store.getRun(id)?.providerStartedAt).toBeNull();
+        }
       } finally { process.env["PATH"] = saved; old.cleanup(); store.close(); }
     });
 
@@ -1299,17 +1305,18 @@ describe("checkout Git preflight", () => {
       const runId = store.startRun({ taskRef: claimTask(store, "probe", "probe-lease"), leaseId: "probe-lease", runner: RUNNER,
         branch: "probe", worktree: tree, ...bareLegacy("build"), now: T0 });
       await invokeAgent(store, runId, CLAUDE, ASK, { runner: vi.fn(async () => OK), cwd: tree, sandbox: { policy: 2, readDeny: [], machLookup: [] } });
-      expect(store.runFence(runId)).toMatchObject({ policy: 2, digest: expect.stringMatching(/^[0-9a-f]{32}$/) });
+      expect(store.runFence(runId)).toMatchObject({ engine: "Toolroll guard", digest: expect.stringMatching(/^[0-9a-f]{32}$/) });
+      expect(store.runFence(runId)).not.toHaveProperty("policy");
       // Unconfined agents were refused when it launched: a server started later is refused that way too, however the
       // setting changes meanwhile.
       const before = broker.unwrapped?.() ?? null;
       store.setUnfencedAgentsAllowed(true, "alex", T0);
       expect(broker.unwrapped?.() ?? null).toBe(before);
-      expect(before).toMatch(/can't confine the tool's server/);
+      expect(before).toBe("Protection for Toolroll’s files is unavailable, so nothing started.");
     } finally { store.close(); }
   });
 
-  test("a build's fence takes its approval's read denies and the project's current ones too (adding a deny only narrows)", async () => {
+  test("a build with sealed read limits needs approval again unless Windows can enforce them", async () => {
     const store = openStore(join(providerHome, "orders.db"));
     const tree = join(providerHome, "checkout");
     const repo = bindCheckout(store, tree);
@@ -1322,8 +1329,17 @@ describe("checkout Git preflight", () => {
       const runId = store.startRun({ taskRef: claimTask(store, "probe", "probe-lease"), leaseId: "probe-lease", runner: RUNNER,
         branch: "probe", worktree: tree, ...bareLegacy("build"), now: T0 });
       vi.mocked(fencing.fenceFor).mockClear();
-      await invokeAgent(store, runId, CLAUDE, ASK, { runner: vi.fn(async () => OK), cwd: tree, sandbox: { policy: 2, readDeny: ["~/.ssh"], machLookup: [] } });
-      expect(fencing.fenceFor).toHaveBeenCalledWith("build", expect.objectContaining({ readDeny: [join(providerHome, ".ssh"), join(providerHome, ".aws")] }));
+      const runner = vi.fn(async () => OK);
+      const result = await invokeAgent(store, runId, CLAUDE, ASK, { runner, cwd: tree, sandbox: { policy: 2, readDeny: ["~/.ssh"], machLookup: [] } });
+      if (process.platform === "win32") {
+        expect(fencing.fenceFor).toHaveBeenCalledWith("build", expect.objectContaining({ readDeny: [join(providerHome, ".ssh"), join(providerHome, ".aws")] }));
+      } else {
+        expect(result).toEqual({ kind: "refused", reason: "containment", diagnostic: APPROVE_AGAIN, providerVersion: null });
+        expect(runner).not.toHaveBeenCalled();
+        expect(fencing.fenceFor).not.toHaveBeenCalled();
+        expect(store.getRun(runId)?.providerStartedAt).toBeNull();
+        expect(store.runFence(runId)).toBeNull();
+      }
     } finally { store.close(); }
   });
 
@@ -1381,7 +1397,7 @@ describe("checkout Git preflight", () => {
 
   test.each([
     { provider: "claude", macos: true }, { provider: "codex", macos: true }, { provider: "gemini", macos: true },
-    // Codex where no OS fence works: its own profile, probed with `codex sandbox`.
+    // A real native launch without a guard must stop before any checkout probe.
     { provider: "codex", macos: false },
   ] as const)("$provider (macOS sandbox: $macos) checks the completed fence before stamping or starting, and cleans refused launches", async ({ provider, macos }) => {
     const store = openStore(join(providerHome, "orders.db"));
@@ -1394,6 +1410,7 @@ describe("checkout Git preflight", () => {
     vi.mocked(projectTools.prepareRunTools).mockResolvedValue({ argv: [], env: { FENCE_FIXTURE: "same" }, omitEnv: [], privateDir, cleanup });
     fenceOnly([blocked]);
     vi.mocked(fencing.macosFenceAvailable).mockReturnValue(macos);
+    vi.mocked(fencing.linuxFenceAvailable).mockReturnValue(false);
     const binary = join(providerHome, "gemini");
     writeFileSync(binary, "#!/bin/sh\necho 0.57.0\n");
     chmodSync(binary, 0o755);
@@ -1412,36 +1429,45 @@ describe("checkout Git preflight", () => {
         calls.push({ file, args, options });
         return calls.length !== 2 ? OK : { ...OK, code: 128, stderr: `denied ${blocked}` };
       });
-      const result = await invokeAgent(store, runId, { provider, model: null }, ASK, { runner, cwd: tree, env: { PROBE_MARKER: "same" }, omitEnv: ["UNWANTED"] });
+      const missingGuard = !macos && process.platform !== "win32";
+      const result = await invokeAgent(store, runId, { provider, model: null }, ASK, {
+        ...(missingGuard ? {} : { runner }), cwd: tree, env: { PROBE_MARKER: "same" }, omitEnv: ["UNWANTED"],
+      });
       expect(result).toMatchObject({ kind: "refused", reason: "containment" });
       if (result.kind !== "refused") throw new Error("expected refusal");
-      expect(result.diagnostic?.split("\n")[0]).toBe("The build fence blocks this checkout's own Git data.");
-      expect(result.diagnostic).toContain(blocked);
       expect(runner).not.toHaveBeenCalled();
       expect(store.getRun(runId)?.providerStartedAt).toBeNull();
-      expect(calls).toHaveLength(3);
-      expect(calls[0]).toMatchObject({ file: "git", args: [...fencing.HARDENED_GIT_ARGS, "rev-parse", "HEAD"] });
-      expect(calls[0]!.options.fence).toBeUndefined();
-      expect(calls[1]!.options).toMatchObject({ cwd: tree, envAllowlist: [], omitEnv: expect.arrayContaining(["UNWANTED"]) });
-      expect(calls[1]!.options.env).toBe(calls[0]!.options.env);
-      const codexProfile = provider === "codex" && !macos;
-      if (codexProfile) {
-        expect(calls[1]!.file).toBe("codex");
-        expect(calls[1]!.args[0]).toBe("sandbox");
-        const policy = calls[1]!.args.join(" ");
-        expect(policy).toContain(blocked);
-        expect(policy).toContain(privateDir);
-        const home = calls[1]!.options.env!["CODEX_HOME"]!;
-        expect(policy).toContain(home);
-        expect(existsSync(home)).toBe(false);
-      } else {
-        expect(calls[1]!.options.fence).toEqual([blocked]);
-        expect(calls[1]!.options.fenceGrants).toBeDefined();
-      }
       expect(cleanup).toHaveBeenCalledOnce();
       expect(existsSync(privateDir)).toBe(false);
-      expect(calls[0]!.options.env).not.toHaveProperty("GIT_DIR");
-      expect(calls[2]!.args.at(-1)).toBe(codexProfile ? "true" : undefined);
+      if (missingGuard) {
+        expect(result.diagnostic).toBe(GUARD_REFUSAL);
+        expect(store.runFence(runId)).toBeNull();
+        expect(calls).toEqual([]);
+      } else {
+        expect(result.diagnostic?.split("\n")[0]).toBe("The build fence blocks this checkout's own Git data.");
+        expect(result.diagnostic).toContain(blocked);
+        expect(calls).toHaveLength(3);
+        expect(calls[0]).toMatchObject({ file: "git", args: [...fencing.HARDENED_GIT_ARGS, "rev-parse", "HEAD"] });
+        expect(calls[0]!.options.fence).toBeUndefined();
+        expect(calls[1]!.options).toMatchObject({ cwd: tree, envAllowlist: [], omitEnv: expect.arrayContaining(["UNWANTED"]) });
+        expect(calls[1]!.options.env).toBe(calls[0]!.options.env);
+        const codexProfile = provider === "codex" && !macos;
+        if (codexProfile) {
+          expect(calls[1]!.file).toBe("codex");
+          expect(calls[1]!.args[0]).toBe("sandbox");
+          const policy = calls[1]!.args.join(" ");
+          expect(policy).toContain(blocked);
+          expect(policy).toContain(privateDir);
+          const home = calls[1]!.options.env!["CODEX_HOME"]!;
+          expect(policy).toContain(home);
+          expect(existsSync(home)).toBe(false);
+        } else {
+          expect(calls[1]!.options.fence).toEqual([blocked]);
+          expect(calls[1]!.options.fenceGrants).toBeDefined();
+        }
+        expect(calls[0]!.options.env).not.toHaveProperty("GIT_DIR");
+        expect(calls[2]!.args.at(-1)).toBe(codexProfile ? "true" : undefined);
+      }
     } finally { store.close(); process.env["PATH"] = savedPath; }
   });
 
@@ -1507,7 +1533,7 @@ describe("checkout Git preflight", () => {
     } finally { store.close(); }
   });
 
-  test("a Claude fence too long for argv (spawn E2BIG) rides a launch-private settings file: write-denied to the agent, removed after", async () => {
+  test("a large checkout pool stays out of Claude settings under the native guard", async () => {
     const store = openStore(join(providerHome, "orders.db"));
     const tree = join(providerHome, "checkout");
     const privateDir = join(providerHome, "so-tools-fixture");
@@ -1524,21 +1550,19 @@ describe("checkout Git preflight", () => {
       store.createTask({ id: "big", title: "big" }, T0);
       const runId = store.startRun({ taskRef: claimTask(store, "big", "big-lease"), leaseId: "big-lease", runner: RUNNER,
         branch: "big", worktree: tree, ...bareLegacy("build", "claude"), now: T0 });
-      let seen: { args: readonly string[]; file: string; text: string; mode: number; grants: RunOptions["fenceGrants"] } | null = null;
       const runner = vi.fn(async (_file: string, args: readonly string[], options?: RunOptions) => {
-        const file = args[args.indexOf("--settings") + 1]!;
-        seen = { args, file, text: readFileSync(file, "utf8"), mode: statSync(file).mode & 0o777, grants: options?.fenceGrants };
+        expect(args.reduce((sum, one) => sum + one.length + 1, 0)).toBeLessThan(200 * 1024);
+        expect(args).toContain("--settings");
+        expect(args[args.indexOf("--settings") + 1]).toBe('{"autoMemoryEnabled":false}');
+        expect(readdirSync(ownDir).filter(name => name.startsWith("settings-"))).toEqual([]);
+        expect(options?.confinement).toBe("required");
+        expect(options?.fence).toEqual(siblings);
+        expect(options?.fenceGrants?.guard).toMatchObject({ databaseFile: store.databaseFile(), checkout: tree, runFolders: { own: ownDir } });
         return OK;
       });
-      expect((await invokeAgent(store, runId, { provider: "claude", model: null }, ASK, { runner: runner as never, cwd: tree })).kind).toBe("ran");
-      const got = seen!;
-      expect(got.args.reduce((sum, one) => sum + one.length + 1, 0)).toBeLessThan(200 * 1024);
-      expect(dirname(got.file)).toBe(ownDir);
-      expect(got.mode).toBe(0o600);
-      const deny = (JSON.parse(got.text) as { permissions: { deny: string[] } }).permissions.deny;
-      for (const path of [siblings[0]!, siblings[999]!]) expect(deny).toEqual(expect.arrayContaining([`Read(/${path})`, `Edit(/${path}/**)`]));
-      expect(got.grants?.writeDenies).toContain(got.file);
-      expect(existsSync(got.file)).toBe(false);
+      expect((await invokeAgent(store, runId, { provider: "claude", model: null }, ASK, { runner, cwd: tree })).kind).toBe("ran");
+      expect(runner).toHaveBeenCalledOnce();
+      expect(existsSync(ownDir)).toBe(false);
     } finally { store.close(); }
   });
 
@@ -1555,7 +1579,7 @@ describe("checkout Git preflight", () => {
   test.each([
     { own: "with", macos: true, database: true, fence: "macos-sandbox" },
     { own: "without", macos: true, database: true, fence: "macos-sandbox" },
-    { own: "with", macos: false, database: true, fence: "claude-rules" },
+    { own: "with", macos: false, database: true, fence: process.platform === "win32" ? "claude-rules" : "none" },
     { own: "without", macos: false, database: false, fence: "none" },
   ] as const)("a build's tool containment is fixed before its tools or fence, the same $own a launch folder ($fence)", async ({ own, macos, database, fence }) => {
     const store = openStore(database ? join(providerHome, "orders.db") : ":memory:");
@@ -1601,7 +1625,7 @@ describe("checkout Git preflight", () => {
         branch: "probe", worktree: tree, ...bareLegacy("build"), now: T0 });
       const runner = vi.fn(async () => OK);
       const result = await invokeAgent(store, runId, CLAUDE, ASK, { runner, cwd: tree });
-      if (hasTools) expect(result).toMatchObject({ kind: "refused", reason: "containment", diagnostic: expect.stringContaining("fence changed") });
+      if (hasTools) expect(result).toMatchObject({ kind: "refused", reason: "containment", diagnostic: "The build’s access changed. Retry the task." });
       else expect(result.kind).toBe("ran");
       expect(vi.mocked(projectTools.prepareRunTools).mock.calls[0]![3].containment).toEqual({ platform: process.platform, fence: "macos-sandbox" });
       if (hasTools) {
