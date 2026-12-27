@@ -268,9 +268,10 @@ describe("protected storage: chat apps, browser profiles and password managers, 
     let ticks = 0;
     const timer = setInterval(() => { ticks++; }, 25);
     try {
-      const waits = `process.stdout.write("at\\t"+JSON.stringify(${JSON.stringify(realpathSync(slack))})+"\\n");setTimeout(()=>{},60000);`;
+      // A shell, because on a busy machine Node alone can need the whole limit to start.
+      const waits = ["-c", `printf 'at\\t%s\\n' "$1"; exec sleep 60`, "look", JSON.stringify(realpathSync(slack))];
       const started = Date.now();
-      const refused = await refusalOf(prepareProtectedStorage(home, {}, "darwin", async () => readLook(await spawnLook(process.execPath, ["-e", waits], 700)), "x"));
+      const refused = await refusalOf(prepareProtectedStorage(home, {}, "darwin", async () => readLook(await spawnLook("/bin/sh", waits, 700)), "x"));
       expect(Date.now() - started).toBeGreaterThanOrEqual(650);
       expect(ticks).toBeGreaterThanOrEqual(10);
       expect(refused).toMatchObject({ why: "timed-out", apps: ["Slack"] });
