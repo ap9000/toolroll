@@ -12,7 +12,7 @@ import { formatLiveBudgetStatus, type AgentBudgetClock } from "./agent-limits.js
 import type { EffortLevel } from "./contracts/provider.js";
 import { APPROVE_AGAIN } from "./launch-access.js";
 import { personEnv } from "./program-folders.js";
-import { guardCommand, GUARD_REFUSAL, NEVER_STARTED, NEVER_STARTED_REASON, agentNamed as agentOf, ownCommand, type GuardPaths, type OwnProgram } from "./toolroll-guard.js";
+import { guardCommand, GUARD_REFUSAL, NEVER_STARTED_REASON, saysNeverStarted, agentNamed as agentOf, ownCommand, type GuardPaths, type OwnProgram } from "./toolroll-guard.js";
 import { linuxFenceAvailable, macosFenceAvailable, sandboxedSpawn, type FenceGrants } from "./agent-fence.js";
 import { isLeadTokenEnvName, withoutLeadTokenEnv } from "./names.js";
 import { execFile, execFileSync, spawn } from "node:child_process";
@@ -491,7 +491,7 @@ function spawnContained(
   // The guard's own word that nothing ran reads like every other refusal.
   const started = new Promise<AttachOutcome>(resolve => {
     void attached.then(outcome => { if (!outcome.ok) resolve(outcome); });
-    child.once("exit", (_code, signal) => resolve(held && signal === NEVER_STARTED ? { ok: false, detail: NEVER_STARTED_REASON } : { ok: true }));
+    child.once("exit", (_code, signal) => resolve(held && saysNeverStarted(signal) ? { ok: false, detail: NEVER_STARTED_REASON } : { ok: true }));
   });
   return { child, container, attached: started };
 }
@@ -985,7 +985,7 @@ export function run(file: string, args: readonly string[], options: RunOptions =
               resolve({ result: { code: 0, stdout, stderr, timedOut: false, notFound: false, ...(heldOutput ? { heldOutput: true } : {}) }, transient: false });
               return;
             }
-            if (guarded && (error as ExecError).signal === NEVER_STARTED) {
+            if (guarded && saysNeverStarted((error as ExecError).signal)) {
               resolve({ result: { ...refusedResult(new ContainmentRefusal(NEVER_STARTED_REASON)), stderr }, transient: false });
               return;
             }

@@ -528,6 +528,8 @@ const detach = ["-t", "-X", "-e",
  * its first process. bubblewrap says what a program returned, so where it ended by itself and says nothing, none ran.
  * What it mounts can change under it (a file replaced, a disk that comes or goes), so it gets a second try. */
 export const NEVER_STARTED = "SIGUSR2";
+/** Only on Linux: on a Mac a program is the launch's own first process, and could end itself that way. */
+export const saysNeverStarted = (signal: NodeJS.Signals | null | undefined): boolean => process.platform === "linux" && signal === NEVER_STARTED;
 export const NEVER_STARTED_REASON = "Toolroll’s guard couldn’t start this program, so it never ran.";
 /** `$0` is the filter a quiet launch reads. The exit codes and signals of what did run are passed on as they were. */
 const starting = (filter: boolean, patient: boolean) => `${patient ? 'trap "" HUP TERM; ' : ""}for toolroll_try in 1 2; do toolroll_said=; toolroll_code=1

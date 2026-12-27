@@ -978,6 +978,15 @@ test.runIf(process.platform === "linux")("a check that the guard couldn't start 
   expect(neverRan(await run(join(scratch(), "nothing"), [], options))).toBe(true);
 });
 
+test.runIf(process.platform === "darwin")("a check can't pass for one that never started on a Mac: it failed, however it ends", async () => {
+  const { paths } = fixture();
+  for (const processGroup of [false, true]) {
+    const failed = await run("/bin/sh", ["-c", "kill -USR2 $$"], { cwd: scratch(), guard: paths, confinement: "required", processGroup });
+    expect(neverRan(failed)).toBe(false);
+    expect(failed.code).not.toBe(0);
+  }
+});
+
 test.skipIf(process.platform !== "linux")("a launch ended through its group: its program hears it, nothing outlasts it, and nothing is added to what it says", async () => {
   const { paths, checkout } = fixture();
   const program = `require("node:child_process").spawn("/bin/sh", ["-c", "trap '' TERM; exec sleep 60"], { stdio: "ignore" });
