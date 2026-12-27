@@ -180,7 +180,7 @@ public struct ProjectSettingsSheet: View {
             if snap.liveCommandsShown {
                 HStack {
                     Button("Hide Commands") {
-                        Task { await toggleLiveCommands(snap: snap, show: false) }
+                        store.act { await toggleLiveCommands(snap: snap, show: false) }
                     }
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
                     Spacer()
@@ -195,13 +195,13 @@ public struct ProjectSettingsSheet: View {
                         .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 5))
                         .onSubmit {
                             guard !liveViewPassword.isEmpty else { return }
-                            Task { await toggleLiveCommands(snap: snap, show: true) }
+                            store.act { await toggleLiveCommands(snap: snap, show: true) }
                         }
                     ForgotPasswordLink()
 
                     if store.isTouchIDEnabled {
                         Button {
-                            Task { await toggleLiveCommandsWithTouchID(snap: snap, show: true) }
+                            store.act { await toggleLiveCommandsWithTouchID(snap: snap, show: true) }
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: store.touchIDSystemImage).font(.system(size: 11))
@@ -212,7 +212,7 @@ public struct ProjectSettingsSheet: View {
                     }
 
                     Button("Show Commands") {
-                        Task { await toggleLiveCommands(snap: snap, show: true) }
+                        store.act { await toggleLiveCommands(snap: snap, show: true) }
                     }
                     .buttonStyle(KitButtonStyle(store.isTouchIDEnabled ? .ghost : .primary, compact: true))
                     .disabled(liveViewPassword.isEmpty)
@@ -272,13 +272,13 @@ public struct ProjectSettingsSheet: View {
                         .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 5))
                         .onSubmit {
                             guard !networkPassword.isEmpty else { return }
-                            Task { await saveNetwork(snap: snap) }
+                            store.act { await saveNetwork(snap: snap) }
                         }
                     ForgotPasswordLink()
 
                     if store.isTouchIDEnabled {
                         Button {
-                            Task { await saveNetworkWithTouchID(snap: snap) }
+                            store.act { await saveNetworkWithTouchID(snap: snap) }
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: store.touchIDSystemImage).font(.system(size: 11))
@@ -289,7 +289,7 @@ public struct ProjectSettingsSheet: View {
                     }
 
                     Button("Save Network") {
-                        Task { await saveNetwork(snap: snap) }
+                        store.act { await saveNetwork(snap: snap) }
                     }
                     .buttonStyle(KitButtonStyle(store.isTouchIDEnabled ? .ghost : .primary, compact: true))
                     .disabled(networkPassword.isEmpty)
@@ -321,13 +321,13 @@ public struct ProjectSettingsSheet: View {
                         .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 5))
                         .onSubmit {
                             guard !setupCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !setupPassword.isEmpty else { return }
-                            Task { await saveSetup(snap: snap) }
+                            store.act { await saveSetup(snap: snap) }
                         }
                     ForgotPasswordLink()
 
                     if store.isTouchIDEnabled {
                         Button {
-                            Task { await saveSetupWithTouchID(snap: snap) }
+                            store.act { await saveSetupWithTouchID(snap: snap) }
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: store.touchIDSystemImage).font(.system(size: 11))
@@ -339,7 +339,7 @@ public struct ProjectSettingsSheet: View {
                     }
 
                     Button("Approve Setup") {
-                        Task { await saveSetup(snap: snap) }
+                        store.act { await saveSetup(snap: snap) }
                     }
                     .buttonStyle(KitButtonStyle(store.isTouchIDEnabled ? .ghost : .primary, compact: true))
                     .disabled(setupCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || setupPassword.isEmpty)
@@ -510,11 +510,11 @@ public struct ProjectSettingsSheet: View {
                         .padding(.vertical, 6)
                         .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 5))
                         .onSubmit {
-                            Task { await addDirection() }
+                            store.act { await addDirection() }
                         }
 
                     Button("Add") {
-                        Task { await addDirection() }
+                        store.act { await addDirection() }
                     }
                     .buttonStyle(KitButtonStyle(.primary, compact: true))
                     .disabled(isSavingDirection || newDirectionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

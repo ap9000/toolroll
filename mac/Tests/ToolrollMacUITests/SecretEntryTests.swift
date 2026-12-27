@@ -5,15 +5,15 @@ import enum ToolrollShared.DirectSecretFailure
 @testable import ToolrollCore
 @testable import ToolrollApp
 
-private func madeUpKey() -> String { ["sk_", "live_", "a1B2" + UUID().uuidString.replacingOccurrences(of: "-", with: "")].joined() }
+func madeUpKey() -> String { ["sk_", "live_", "a1B2" + UUID().uuidString.replacingOccurrences(of: "-", with: "")].joined() }
 private func id32() -> String { UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() }
 
-private final class ChatEngine: URLProtocol, @unchecked Sendable {
-    struct Post { let path: String; let form: [String: String]; let raw: String }
+final class ChatEngine: URLProtocol, @unchecked Sendable {
+    struct Post { let path: String; let form: [String: String]; let raw: String; var account = "" }
     struct State {
         var key = "", name: String? = "STRIPE_KEY", asks = true, cardShows = true
         var posts: [Post] = [], turns: [[String: Any]] = [], chat = id32()
-        var waits = false, waiting: [() -> Void] = [], refusal: String?, running = false, others: [String: [String: Any]] = [:]
+        var waits = false, waiting: [() -> Void] = [], refusal: String?, running = false, holds: String?, others: [String: [String: Any]] = [:]
     }
     nonisolated(unsafe) static var state = State()
     static let lock = NSLock()
@@ -25,26 +25,31 @@ private final class ChatEngine: URLProtocol, @unchecked Sendable {
     override func startLoading() {
         let url = request.url!, raw = Self.body(of: request)
         var parts = URLComponents()
-        parts.percentEncodedQuery = raw.replacingOccurrences(of: "+", with: "%20")
+        if !raw.hasPrefix("{") { parts.percentEncodedQuery = raw.replacingOccurrences(of: "+", with: "%20") }
         let form = Dictionary((parts.queryItems ?? []).map { ($0.name, $0.value ?? "") }) { $1 }
         let post = request.httpMethod == "POST"
-        let (status, reply) = Self.with { $0.answer(post, url.path, form, raw) }
-        let data = try! JSONSerialization.data(withJSONObject: reply)
+        let account = request.value(forHTTPHeaderField: "Cookie")?.components(separatedBy: "tr_s=").last ?? ""
+        let (status, reply) = Self.with { state in
+            defer { if let last = state.posts.indices.last, state.posts[last].account.isEmpty { state.posts[last].account = account } }
+            return state.answer(post, url.path, form, raw)
+        }
+        let data = (reply["html"] as? String).map { Data($0.utf8) } ?? (try! JSONSerialization.data(withJSONObject: reply))
         let finish = { [self] in
             client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: data)
             client?.urlProtocolDidFinishLoading(self)
         }
         let later = Self.with { state in
-            if post, state.waits { state.waiting.append(finish) }
-            return post && state.waits
+            let holds = post && state.waits || state.holds == url.path
+            if holds { state.waiting.append(finish) }
+            return holds
         }
         if !later { finish() }
     }
 
     static func letGo() {
         let waiting = with { state in
-            state.waits = false
+            (state.waits, state.holds) = (false, nil)
             defer { state.waiting = [] }
             return state.waiting
         }
@@ -61,9 +66,9 @@ private final class ChatEngine: URLProtocol, @unchecked Sendable {
     }
 }
 
-private extension ChatEngine.State {
+extension ChatEngine.State {
     mutating func answer(_ post: Bool, _ path: String, _ form: [String: String], _ raw: String) -> (Int, [String: Any]) {
-        guard path.hasPrefix("/engine/direct-chats") else {
+        if others[path] != nil || !path.hasPrefix("/engine/direct-chats") {
             guard let other = others[path] else { return (404, [:]) }
             if post { posts.append(.init(path: path, form: form, raw: raw)) }
             return (200, other)
@@ -113,7 +118,7 @@ private struct OpenChat: View {
 @MainActor
 @Suite("Secrets in the Mac message box", .serialized)
 struct SecretEntryTests {
-    private func connected(_ key: String = "", _ set: (inout ChatEngine.State) -> Void = { _ in }) -> (WorkbenchStore, String) {
+    func connected(_ key: String = "", _ set: (inout ChatEngine.State) -> Void = { _ in }) -> (WorkbenchStore, String) {
         let chat = ChatEngine.with { state in
             state = .init()
             state.key = key
@@ -160,7 +165,7 @@ struct SecretEntryTests {
         return (window, host)
     }
 
-    private func until(_ what: String, _ ready: () -> Bool) async throws {
+    func until(_ what: String, _ ready: () -> Bool) async throws {
         let end = ContinuousClock.now + .seconds(10)
         while !ready() {
             try #require(ContinuousClock.now < end, "Never: \(what)")
@@ -513,13 +518,13 @@ struct SecretEntryTests {
         #expect(ChatEngine.with { $0.posts.count } == 2)
     }
 
-    private func connect(_ store: WorkbenchStore, as account: String) {
+    func connect(_ store: WorkbenchStore, as account: String) {
         store.activeProfile = ConnectionProfile(name: "local", origin: "http://127.0.0.1:9", account: account, token: "", label: "", isDemo: false)
         store.localDatabasePath = "/nonexistent/orders.db"
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [ChatEngine.self]
         store.client = ToolrollClient(localSession: LocalSessionCredentials(
-            origin: "http://127.0.0.1:9", account: account, cookieHeader: "tr_s=a", csrf: "c", key: "k", epoch: "e",
+            origin: "http://127.0.0.1:9", account: account, cookieHeader: "tr_s=\(account)", csrf: "c", key: "k", epoch: "e",
             databasePath: "/nonexistent/orders.db", passwordSet: true, authMethod: .passwordSignIn), session: URLSession(configuration: config))
     }
 

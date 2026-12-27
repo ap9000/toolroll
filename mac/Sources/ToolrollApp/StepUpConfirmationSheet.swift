@@ -62,7 +62,7 @@ struct StepUpConfirmationSheet: View {
                         guard !isBusy else { return }
                         isBusy = true
                         errorMessage = nil
-                        Task {
+                        store.act {
                             let err = await onTouchID()
                             isBusy = false
                             if let err, !err.isEmpty {
@@ -102,6 +102,10 @@ struct StepUpConfirmationSheet: View {
         .padding(18)
         .frame(minWidth: 460)
         .background(ToolrollPalette.paper)
+        .onChange(of: store.chats.id) {
+            passwordDraft = ""
+            dismiss()
+        }
         .onDisappear {
             passwordDraft = ""
         }
@@ -113,7 +117,7 @@ struct StepUpConfirmationSheet: View {
         passwordDraft = ""
         isBusy = true
         errorMessage = nil
-        Task {
+        store.act {
             let err = await onSubmitPassword(pw)
             isBusy = false
             if let err, !err.isEmpty {

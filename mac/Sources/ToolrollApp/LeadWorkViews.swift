@@ -562,8 +562,8 @@ struct LeadTranscript: View {
             canTakeBack: takeBack > 0,
             takeBackSecondsLeft: takeBack,
             isTakingBack: store.isTakingBackLeadMessage,
-            onTakeBack: { Task { _ = await store.takeBackLeadMessage(messageId: message.id) } },
-            onSelectAskOption: { option in Task { _ = await store.sendLeadMessage(option) } },
+            onTakeBack: { store.act { _ = await store.takeBackLeadMessage(messageId: message.id) } },
+            onSelectAskOption: { option in store.act { _ = await store.sendLeadMessage(option, from: store.sender) } },
             workflowLabel: { card in
                 let id = "workflow-\(card.id)"
                 return AnyView(Button {
@@ -579,8 +579,8 @@ struct LeadTranscript: View {
                     }
                 })
             },
-            onConfirmProposal: { card in Task { await store.confirmLeadProposal(card) } },
-            onDismissProposal: { card in Task { await store.dismissLeadProposal(card) } },
+            onConfirmProposal: { card in store.act { await store.confirmLeadProposal(card) } },
+            onDismissProposal: { card in store.act { await store.dismissLeadProposal(card) } },
             onOpenLink: { link in Task { await store.openLeadLink(link) } },
             askedAt: wide ? nil : askedAt(message)
         )

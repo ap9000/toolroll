@@ -836,7 +836,7 @@ private struct DiffInspectorView: View {
 
                 Button("Send Batch (⌘⏎)") {
                     isBatchListExpanded = false
-                    Task { await store.sendQueuedTaskReviewBatch() }
+                    store.act { await store.sendQueuedTaskReviewBatch() }
                 }
                 .buttonStyle(KitButtonStyle(.primary, compact: true))
                 .keyboardShortcut(.return, modifiers: .command)

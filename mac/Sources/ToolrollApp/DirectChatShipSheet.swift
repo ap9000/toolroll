@@ -85,6 +85,7 @@ public struct DirectChatShipSheet: View {
             get: { stepUpPrompt != nil },
             set: { if !$0 { stepUpPrompt = nil } }
         )) {
+            let shown = store.chatShip?.id
             StepUpConfirmationSheet(
                 store: store,
                 title: "Confirm \(primaryButtonLabel.lowercased())",
@@ -94,10 +95,10 @@ public struct DirectChatShipSheet: View {
                     guard let pw = await store.unlockPasswordWithTouchID(reason: "Confirm merging changes") else {
                         return "Cancelled."
                     }
-                    return await executeShip(password: pw)
+                    return await executeShip(shown, password: pw)
                 } : nil,
                 onSubmitPassword: { pw in
-                    await executeShip(password: pw)
+                    await executeShip(shown, password: pw)
                 }
             )
             .dismissSheetOnOutsideClick()
@@ -360,11 +361,12 @@ public struct DirectChatShipSheet: View {
     }
 
     private func submitShipTap() {
+        let shown = store.chatShip?.id
         if selectedMode == "ship" && store.requireApprovalConfirmation {
             if store.isTouchIDEnabled {
                 Task {
                     guard let pw = await store.unlockPasswordWithTouchID(reason: "Confirm merging changes") else { return }
-                    _ = await executeShip(password: pw)
+                    _ = await executeShip(shown, password: pw)
                 }
             } else {
                 stepUpPrompt = "Enter your password to merge these changes."
@@ -373,20 +375,22 @@ public struct DirectChatShipSheet: View {
         }
 
         Task {
-            if let err = await executeShip(password: ""),
+            if let err = await executeShip(shown, password: ""),
                WorkbenchStore.isStepUpRefusalMessage(err) {
                 stepUpPrompt = err
             }
         }
     }
 
-    private func executeShip(password: String) async -> String? {
+    private func executeShip(_ shown: ChatShip.ID?, password: String) async -> String? {
+        guard store.chatShip?.id == shown else { return WorkbenchStore.reconnectedWords }
         if needsRepreview {
             await store.reloadChatShipPreview(
                 mode: selectedMode,
                 title: titleDraft,
                 goal: goalDraft
             )
+            guard store.chatShip?.id == shown else { return WorkbenchStore.reconnectedWords }
         }
         let ok = await store.executeChatShip(
             mode: selectedMode,

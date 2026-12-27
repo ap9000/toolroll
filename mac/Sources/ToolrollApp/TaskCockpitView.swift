@@ -1208,7 +1208,7 @@ public struct TaskCockpitView: View {
                         let trimmed = approvalAddNote.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !trimmed.isEmpty else { return }
                         let draft = approvalAddNote
-                        Task {
+                        store.act {
                             if store.stillShowing(pressed), await store.steerTask(taskId: pressed.card.task, note: trimmed),
                                store.selectedTaskId == row.id, approvalAddNote == draft { approvalAddNote = "" }
                         }
@@ -1883,7 +1883,7 @@ public struct TaskCockpitView: View {
         let note = sendBackNote
         sendBackNote = ""
         sendBackOpen = false
-        Task { await store.sendBackSelectedResult(note: note) }
+        store.act { await store.sendBackSelectedResult(note: note) }
     }
 
     private func question(of row: WorkRow) -> TaskQuestion? {
@@ -1948,7 +1948,7 @@ public struct TaskCockpitView: View {
         let questionId = question.id
         guard let task = store.selectedTaskId else { return }
         let agent = askingAgent(question) ?? "The agent"
-        Task {
+        store.act {
             guard await store.answerQuestion(questionId: questionId, optionId: option.id, note: questionNote, advance: false),
                   store.selectedTaskId == task else { return }
             questionNote = ""
