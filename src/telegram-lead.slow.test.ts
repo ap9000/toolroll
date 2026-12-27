@@ -15,12 +15,12 @@ import { SUBAGENT_TEMPLATES } from "./subagents.js";
 import { replyToAsker } from "./subagent-desk.js";
 import { describe, test, expect, beforeEach, afterEach, afterAll, vi } from "vitest";
 import { execFileSync } from "node:child_process";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, StatementSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import { cpSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CONTROL_WRITER_WAIT_MS, LEAD_ASK_TTL_MS, openStore, shortWriterWait, type Store, type TelegramBinding } from "./store.js";
+import { isDatabaseBusy, LEAD_ASK_TTL_MS, openStore, shortWriterWait, type Store, type TelegramBinding } from "./store.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { bridgePass, createTransport, followBridge, hashPairingCode, mintPairingCode, PAIRING_TTL_MS, saveBotToken, TOKEN_ENV, type TelegramTransport, type TelegramUpload } from "./telegram.js";
 import { ceilingDigestOf, verifyApproverStanding } from "./principal.js";
@@ -57,6 +57,26 @@ import { freePort } from "../test/free-port.js";
 const T0 = new Date("2026-09-16T09:00:00.000Z");
 /** A pass's report; a refused pass fails the test. */
 const reportOf = (result: Awaited<ReturnType<typeof bridgePass>>) => { if (!result.ok) throw new Error(result.message); return result.report; };
+/** Another process writing: holds the database's write lock until it has turned this one away ten times, so that not only
+ * a passing look met it. A wait at the lock is synchronous: whoever waits has given up before it is let go. */
+function heldElsewhere(file: string): void {
+  const other = new DatabaseSync(file);
+  other.exec("PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE");
+  const letGo = () => { for (const spy of spies) spy.mockRestore(); other.exec("COMMIT"); other.close(); };
+  let away = 0;
+  const watched = <T extends unknown[]>(real: (...args: T) => unknown) => function (this: unknown, ...args: T): unknown {
+    try { return real.apply(this, args); } catch (error) {
+      if (isDatabaseBusy(error) && ++away === 10) setImmediate(letGo);
+      throw error;
+    }
+  };
+  const { exec } = DatabaseSync.prototype, { run } = StatementSync.prototype;
+  const spies = [
+    vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(watched(exec) as typeof exec),
+    vi.spyOn(StatementSync.prototype, "run").mockImplementation(watched(run) as typeof run),
+  ];
+}
+
 const BOT = "777000";
 const CHAT = 4242;
 const USER = 31337;
@@ -2810,15 +2830,10 @@ describe("Telegram conversation: the same chat, from the phone", () => {
       shortWriterWait(store, 20);
       answers.push({ text: "Here you are." });
       script.updates.push([textUpdate(3, "what changed?")]);
-      let other: DatabaseSync | null = null;
+      let held = false;
       // Reading the projects is what is awaited between the claim and the turn.
       const busyOnce = async () => {
-        if (other === null && store.listTelegramConversations(BOT).some(one => one.state === "running")) {
-          other = new DatabaseSync(file);
-          other.exec("PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE");
-          const held = other;
-          setTimeout(() => { held.exec("COMMIT"); held.close(); }, 200);
-        }
+        if (!held && store.listTelegramConversations(BOT).some(one => one.state === "running")) { held = true; heldElsewhere(file); }
         return projects;
       };
       const first = await pass({ readProjects: busyOnce });
@@ -2830,7 +2845,7 @@ describe("Telegram conversation: the same chat, from the phone", () => {
     });
 
     // The watch waits a quarter of a second at the database's write lock, then the step fails: another process holds it
-    // for longer, once, at exactly this point. (The clock stands still, so what only a later time would mend never is.)
+    // until then, once, at exactly this point. (The clock stands still, so what only a later time would mend never is.)
     test.each([
       ["as the message arrives", "arrive", false], ["as its turn starts", "draft", false], ["as its answer is saved", "answer", false],
       ["as the reply is refused", "sent", false], ["as the reply is sent", "sent", true],
@@ -2843,17 +2858,14 @@ describe("Telegram conversation: the same chat, from the phone", () => {
       let held = 0, reached = 0;
       const hold = (at: typeof step) => {
         if (at !== step || reached++ > 0) return;
-        const other = new DatabaseSync(file);
-        other.exec("PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE");
+        heldElsewhere(file);
         held++;
-        setTimeout(() => { other.exec("COMMIT"); other.close(); }, CONTROL_WRITER_WAIT_MS + 150);
       };
       const wire: TelegramTransport = async (method, params, signal, upload) => {
         const answer = await script.transport(method, params, signal, upload);
         if (method === "getUpdates" && (answer.result as unknown[]).length > 0) hold("arrive");
         if (method === "sendMessageDraft") hold("draft");
         if (method === "sendMessage") hold("sent");
-        if (method === "getUpdates") await new Promise(resolve => setTimeout(resolve, 20));
         return answer;
       };
       script.fault = params => accepted || String(params["text"]).startsWith("I couldn't") ? null : { ok: false, description: "Bad Request: message is too long" };
