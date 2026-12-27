@@ -419,8 +419,10 @@ export function WorkView({ view, DecideDeck, ForYou, workspace }: { view: Browse
   const blockers: Item[] = [];
   // The task a link named (?task=), as the page's own address says it: the server's render and the browser's agree.
   const named = searchOf(usePagePath()).get("task");
-  // Linked tasks lead as one item each. Choosing or filtering rows works on the plain list, which has every one of them.
-  const linked = !selecting && !needle && !ask && teamFilter === "everyone" ? view.forYou : undefined;
+  // Linked tasks lead as one item each. Choosing or filtering works on the plain rows, and on a plan only its group lists.
+  const plain = selecting || !!needle || !!ask || teamFilter !== "everyone";
+  const linked = !plain || !view.forYou ? view.forYou : triage ? { ...view.forYou, grouped: [], groups: view.forYou.groups.filter(one => one.before && (!ask || ask === "approve")
+    && `${one.id} ${one.title}`.toLowerCase().includes(needle) && matchesTeamFilter(one.id, teamFilter, presence)) } : undefined;
   const grouped = new Set(linked?.grouped);
   const sections = byTeam.flatMap(section => {
     const visible = section.items.filter(item => {
@@ -732,7 +734,8 @@ export function WorkView({ view, DecideDeck, ForYou, workspace }: { view: Browse
                     ? <WorkPanel key={cardIdentity(active)} item={active} secure={workspace?.sensitive === true} onDone={done} onSettled={settled} onClose={null} />
                     : <><CardTitle item={active} /><KButton label="Show card" onClick={() => pickCard(active.id)} /></>}
                 </WorkCards>}
-                {(!oneColumn || selecting || upFirst) && <div className="so-card-index">{(linked ? [{ key: "other", label: linked.labels.other, count: others.length, items: others }] : cards).map(sectionView)}</div>}
+                {(!oneColumn || selecting || upFirst) && <div className="so-card-index">{(upFirst && !plain ? [{ key: "other", label: linked.labels.other, items: others,
+                  count: Math.max(others.length, linked.count - linked.groups.length - blockers.length - gone.size - snoozed.size) }] : cards).map(sectionView)}</div>}
               </div>}
               {rest.map(sectionView)}
             </>}
@@ -1018,7 +1021,7 @@ function TaskPanel({ item, kicker, onDone, onSettled }: { item: Item; kicker: (f
     {kicker(!result || resultSnapshotOf(read.workspace) !== null, changes ?? href)}
     <CardTitle item={item} title={view.title} status={status} facts={facts} />
     <FileOverlap line={view.activity?.now?.fileOverlap} />
-    {!item.home && state && <p className="so-open-chip" data-work-state><KChip word={state.headline} tone={toneOf(view)} /><span><WithCode text={state.sentence} /></span></p>}
+    {!item.home && state && <p className="so-open-chip" data-work-state><KChip word={state.headline} tone={toneOf(view)} /><span>{view.waitsFor ? <LinkedWords words={view.waitsFor} /> : <WithCode text={state.sentence} />}</span></p>}
     {!item.home && <TaskVitals details={view.details} extra={vitalsExtra} className="so-work-vitals" dataAttr="data-work-vitals" />}
     {outcome && (item.home || result) && <p className="so-open-x" data-work-outcome>{outcome}</p>}
     {run != null && shots.length > 0 && <CardPictures key={run} run={run} shots={shots} />}

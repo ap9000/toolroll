@@ -10,6 +10,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { browserNavigationOf, type BrowserHomeRow, type BrowserTaskRow, type BrowserTasksView, type BrowserWorkView } from "../browser-workspace.js";
 import { WorkView } from "./views/work-view.js";
+import { ForYou } from "./views/for-you.js";
+import type { ForYouGroup } from "../for-you.js";
 import { FormToken } from "./ui/index.js";
 import { rank } from "./commands/rank.js";
 import { paletteRows } from "./commands/rows.js";
@@ -41,7 +43,7 @@ const view = (over: Partial<BrowserWorkView> = {}): BrowserWorkView => ({
 let root: Root | null = null;
 const mount = async (v: BrowserWorkView) => {
   const host = document.createElement("div"); document.body.append(host); root = createRoot(host);
-  await act(async () => root!.render(createElement(FormToken.Provider, { value: "csrf-1" }, createElement(WorkView, { view: v }))));
+  await act(async () => root!.render(createElement(FormToken.Provider, { value: "csrf-1" }, createElement(WorkView, { view: v, ForYou }))));
 };
 const desk = () => vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }));
 const narrow = (width: number) => vi.stubGlobal("matchMedia", (query: string) => {
@@ -90,6 +92,41 @@ test("the Needs you view is the waiting groups alone; another view is the list's
   await act(async () => root!.unmount()); root = null; document.body.innerHTML = "";
   await mount(view({ list: list({ tabs: list().tabs.map(one => ({ ...one, active: one.key === "running" })), rows: [taskRow("w", 1, "Building", "live")] }) }));
   expect([...document.querySelectorAll("[data-row]")].map(one => one.getAttribute("data-row"))).toEqual(["w"]);
+});
+
+const linkedGroup = (id: string, over: Partial<ForYouGroup> = {}): ForYouGroup => ({ id, title: `Task ${id}`, href: `/t/${id}`, project: null, at: "2026-09-08T16:00:00.000Z", kind: "approve",
+  sentence: "Unblocks 1 task.", action: { label: "Review plan", href: `/t/${id}#approve` }, before: null, waiting: null, ...over });
+const headings = () => [...document.querySelectorAll("[data-group]")].map(one => one.querySelector(".k-grp")?.textContent);
+const typeSearch = async (value: string) => {
+  const box = document.querySelector<HTMLInputElement>('input[aria-label="Search this page"], .so-work-filters input')!;
+  await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, value); box.dispatchEvent(new Event("input", { bubbles: true })); });
+};
+
+test("Other tasks counts every one of them, not this page's; a view that draws no groups keeps its own headings and rows", async () => {
+  const labels = { first: "Up first", other: "Other tasks" };
+  await mount(view({ list: list({ tabs: [tab("needs-you", "Needs you", 19, true)], rows: [] }), forYou: { count: 19, labels, groups: [linkedGroup("a")], grouped: ["a"] } }));
+  expect(headings()).toEqual(["Other tasks18"]);
+  expect(document.querySelector('[data-row="a"]')).toBeNull();
+  await act(async () => root!.unmount());
+  document.body.innerHTML = "";
+  // A later page, or Ready: the number stays, the groups are elsewhere.
+  await mount(view({ list: list({ tabs: [tab("needs-you", "Needs you", 19, true)], rows: [] }), forYou: { count: 19, labels, groups: [], grouped: [] } }));
+  expect(headings()).toEqual(["Decide2", "Review16", "Unblock2"]);
+  expect(document.querySelector('[data-row="a"]')).not.toBeNull();
+});
+
+test("a plan that only its group lists is still found by searching and filtering", async () => {
+  const next = linkedGroup("offerings", { title: "Offerings", before: { line: "Listing page, building", href: "/t/listing-page", working: true } });
+  await mount(view({ list: list({ tabs: [tab("needs-you", "Needs you", 20, true)], rows: [] }), forYou: { count: 20, labels: { first: "Up first", other: "Other tasks" }, groups: [linkedGroup("a"), next], grouped: ["a", "offerings"] } }));
+  const shown = () => [...document.querySelectorAll("[data-fy]")].map(one => one.getAttribute("data-fy"));
+  expect(shown()).toEqual(["a", "offerings"]);
+  await typeSearch("offer");
+  expect(shown()).toEqual(["offerings"]);
+  expect(document.body.textContent).not.toContain("No matches");
+  // The other group's task is an ordinary row, once.
+  await typeSearch("task a");
+  expect(shown()).toEqual([]);
+  expect(document.querySelectorAll('[data-row="a"]')).toHaveLength(1);
 });
 
 test("a release, a flow card and a setup step: their ids never meet a task's, and the panel is one link to their own page", async () => {

@@ -101,6 +101,7 @@ await w.check("Linked tasks lead with what unblocks them, in every state", [], a
     await waitFor(line, "what the task waits for");
     assert.equal(await line.innerText(), "Waits for Listing page and booking");
     assert.equal(await line.locator("a").getAttribute("href"), "/t/listing-page");
+    assert.equal(await on.locator('[data-vital="blocked-by"]').count(), 0, "the page says it once");
   }
   await pictures("waiting-task");
   await open("/?view=queued");
@@ -108,6 +109,14 @@ await w.check("Linked tasks lead with what unblocks them, in every state", [], a
     const link = on.locator('[data-row="service-listings"] .so-waits a');
     await waitFor(link, "the blocker's name in the queue");
     assert.equal(await link.innerText(), "Listing page and booking");
+  }
+  if (!today) {
+    await page.locator('[data-row="service-listings"] .k-row-t').click();
+    const state = page.locator('[data-work-task="service-listings"]').first();
+    await waitFor(state.locator(".so-waits a"), "the blocker's name beside the queue");
+    const text = await state.innerText();
+    assert.doesNotMatch(text, /listing-page|Blocked by/);
+    assert.equal(text.split("Listing page and booking").length, 2, "the panel says it once");
   }
   await pictures("queue");
   if (!today) {
@@ -172,5 +181,16 @@ await w.check("Linked tasks lead with what unblocks them, in every state", [], a
     await pictures("failed-open");
   }
   writeFileSync(join(w.provider.dir, "release-rest-build"), "");
+  if (today) return;
+  // A task that also waits for a cancelled one needs its own decision: it stays in the list, and the group says why.
+  add("old-checkout", "Old checkout");
+  add("gift-cards", "Gift cards");
+  add("gift-emails", "Gift card emails", ["gift-cards", "old-checkout"]);
+  approve("gift-emails");
+  withStore(store => store.setTaskState("old-checkout", "cancelled", new Date()));
+  await shows("decision", "gift-cards", { words: ["Gift cards", "Holding up 1 approved task.", "Needs you, Old checkout didn't finish"], act: "Review plan", rows: ["gift-emails"], count: 6 });
+  for (const [on, size] of screens) await waitFor(on.locator('.so-card-index [data-row="gift-emails"]'), `the decision on its own row (${size})`);
+  for (const [on] of screens) await on.locator('[data-fy="gift-cards"] .so-fy-wait').evaluate(one => one.scrollIntoView({ block: "center" }));
+  await pictures("decision");
 }, { mode: SCRIPTED });
 await w.finish("For you");
