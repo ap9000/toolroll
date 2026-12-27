@@ -86,3 +86,32 @@ test("a step waits its turn behind a busy database, and is never let through by 
     expect(w.answers).toHaveLength(2);
   } finally { writer.close(); w.close(); }
 });
+
+test("an answer that brings the next step at once is given once",() => {
+  const w = world(), writer = openStore(w.db);
+  try {
+    const next = (use:string,then?:() => void) => w.gate.run(() => w.gate.ask({use,tool:"Bash",input:{command:"git status"},cwd:w.repo},use,
+      answer => { w.answers.push(`${use}: ${answer.allow ? "yes" : answer.message}`); then?.(); }));
+    next("one",() => { expect(w.answers).toEqual(["one: yes"]); next("two"); });
+    expect(w.answers).toEqual(["one: yes","two: yes"]);
+    // Work that has to start again brings the next one once too.
+    let tries = 0;
+    w.gate.run(() => { next("three"); if (++tries === 1) writer.transact(() => w.gate.look({use:"busy",tool:"Bash",input:{command:"git status"},cwd:w.repo})); });
+    vi.advanceTimersByTime(50);
+    expect([tries,w.answers.at(-1),w.answers.length,w.failed.mock.calls]).toEqual([2,"three: yes",3,[]]);
+  } finally { writer.close(); w.close(); }
+});
+
+test("a step shown in one folder isn't let through in another",() => {
+  const w = world();
+  try {
+    const both = (use:string,command:string,folder:string | null) => w.gate.run(() => {
+      w.gate.look({use,tool:"Bash",input:{command},cwd:w.repo});
+      w.gate.ask({use,tool:"Bash",input:{command},cwd:folder},use,answer => w.answers.push(`${use}: ${answer.allow ? "yes" : answer.message}`));
+    });
+    both("one","git status",w.repo); both("two","git status",null); both("three","git status","/"); both("four","rm a","/");
+    expect(w.answers).toEqual(["one: yes","two: yes","three: The requested step changed.","four: The requested step changed."]);
+    expect(w.states()).toEqual(["auto","auto","auto","withdrawn"]);
+    expect(w.gate.pending()).toBe(false);
+  } finally { w.close(); }
+});

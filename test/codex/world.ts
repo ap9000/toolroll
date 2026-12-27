@@ -10,7 +10,7 @@ import { buildProviderCommand } from "../../src/agent-thread/providers.js";
 
 type Json = Record<string, unknown>;
 export type Call = { tool: string; namespace?: string; input: Json | string };
-type Asked = { path: string; model: string; tools: string[]; body: Json };
+type Asked = { path: string; model: string; tools: string[]; body: Json; signedIn: boolean };
 export type Hooked = { tool: string; input: Json; use: string; cwd: string; agent: string | null; session: string; made: string[] };
 
 const toml = (value: unknown): string => typeof value === "string" ? JSON.stringify(value) : Array.isArray(value) ? `[${value.map(toml).join(",")}]`
@@ -33,7 +33,7 @@ async function model(scripts: Record<string, Call[][]>) {
     request.on("end", () => {
       let body: Json = {};
       try { body = JSON.parse(Buffer.concat(parts).toString()) as Json; } catch { /* not a turn */ }
-      asked.push({ path: `${request.method} ${request.url}`, model: String(body["model"] ?? ""), tools: [body, ...(Array.isArray(body["input"]) ? body["input"] as Json[] : [])].flatMap(one => offered(one["tools"])), body });
+      asked.push({ path: `${request.method} ${request.url}`, model: String(body["model"] ?? ""), tools: [body, ...(Array.isArray(body["input"]) ? body["input"] as Json[] : [])].flatMap(one => offered(one["tools"])), body, signedIn: ["authorization", "chatgpt-account-id", "x-api-key"].some(name => name in request.headers) });
       if (request.method !== "POST" || !request.url!.endsWith("/responses")) { response.writeHead(404).end(); return; }
       const input = body["input"] as Json[];
       let at = 0, script: Call[][] = [];
@@ -130,7 +130,8 @@ export async function codexWorld(scripts: (paths: { repo: string; mark: (name: s
   // Seatbelt decides, whatever Codex or anything it starts does: two ports of this computer, and nothing else.
   writeFileSync(at("closed.sb"), `(version 1)(allow default)(deny network*)
 (allow network-outbound (remote ip "localhost:${answers.port}") (remote ip "localhost:${elsewhere.port}"))
-(deny file-read* file-write* (subpath ${JSON.stringify(join(homedir(), ".codex"))}))
+(deny file-read* file-write* (subpath ${JSON.stringify(join(homedir(), ".codex"))}) (subpath ${JSON.stringify(join(homedir(), "Library", "Keychains"))}))
+(deny mach-lookup (global-name-regex #"^com[.]apple[.](SecurityServer|securityd)"))
 (deny file-write* (subpath ${JSON.stringify(homedir())}))(allow file-write* (subpath ${JSON.stringify(root)}))`);
   const node = process.execPath, proxy = `http://127.0.0.1:${elsewhere.port}`;
   const env = { HOME: at("home"), CODEX_HOME: at("codex"), TMPDIR: at("tmp"), PATH: `${dirname(node)}:/usr/bin:/bin`, SHELL: "/bin/sh",

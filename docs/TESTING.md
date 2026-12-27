@@ -690,7 +690,9 @@ services denied. Other operations stay allowed by the profile's default. Unset
 `npm run test:codex-hook` shows what the Codex installed on this Mac does with a hook: which steps ask it first, what
 happens when it breaks, and that a repository can't turn it off. Run it after a Codex update. No required check has it,
 because CI has no Codex. It takes about 80 seconds and costs nothing: a stand-in model on this computer answers, Codex
-gets an empty home without a sign-in, and macOS refuses every other address.
+gets an empty home without a sign-in, and macOS refuses every other address and the keychain.
 
-If a new Codex adds a tool that doesn't ask, `test/codex/steps.test.ts` fails and names it. Tools that Codex offers only
-to a signed-in account, such as pictures and app connectors, never show up here.
+`test/codex/steps.test.ts` fails and names the tool if one that Codex offers doesn't ask. That holds for the four models
+it names, and not for every tool: gpt-5.5 keeps some of its tools behind a search, so only those found by the words
+searched for there are tried, and a new one may be missed. Tools that Codex offers only to a signed-in account, such as
+pictures and app connectors, never show up here. Read what changed in a new Codex as well.

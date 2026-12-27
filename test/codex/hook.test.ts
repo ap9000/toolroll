@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -54,9 +54,14 @@ test("nothing but the stand-in model can be reached, and Codex has no sign-in", 
   expect(await fetches(address)).toBe(7);
   expect(await fetches(`http://127.0.0.1:${world.port}/`)).toBe(0);
   expect(reached).toEqual(["/"]);
+  // The same for the keychain, by asking after its settings only.
+  const keychain = ["show-keychain-info", "/Library/Keychains/System.keychain"], ends = (child: ChildProcess) => new Promise<number | null>(ended => child.on("close", ended));
+  expect(await ends(spawn("/usr/bin/security", keychain, { stdio: "ignore" }))).toBe(0);
+  expect(await ends(world.closed("/usr/bin/security", keychain))).not.toBe(0);
   const turn = await world.turn("code", { model: CODE, extra: [...await world.guarded(), ...world.notes] });
   expect(turn.code, turn.errors).toBe(0);
   expect(world.asked.slice(1).every(one => one.path === "POST /v1/responses"), text(world.asked.map(one => one.path))).toBe(true);
+  expect(world.asked.some(one => one.signedIn)).toBe(false);
   // What Codex itself tried to reach got no further than a refusal here.
   console.log(`Codex also tried, and was refused: ${[...new Set(world.tried)].join(", ") || "nothing"}`);
 });
@@ -85,7 +90,9 @@ test.each(STYLES)("a no stops every step: %s", async (style, model) => {
   await world.turn(style, { model, extra });
   await world.turn(`${style}-helper`, { model, extra });
   expect(world.made()).toEqual([]);
-  expect(world.hooked().length).toBeGreaterThanOrEqual(5);
+  const helpers = style === "direct" ? ["spawn_agent", "multi_agent_v1wait_agent"] : ["collaborationspawn_agent", "collaborationwait_agent"];
+  // The patch through the shell never got as far as asking for its patch; the last one is the helper's.
+  expect(world.hooked().map(one => one.tool)).toEqual(["Bash", "apply_patch", "Bash", "mcp__notes__mark", ...helpers, "Bash"]);
   expect(world.outputs.join()).toContain("Not allowed");
 });
 

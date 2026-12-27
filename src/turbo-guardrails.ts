@@ -1,7 +1,7 @@
 /**
  * Permission prompts for Direct Chats in Turbo mode. "Run tests and builds" runs the project's own code, and nothing
- * contains that code: the guard closes only Toolroll's own data, so it can use the home folder and the internet like
- * any program the person starts. Allowing the scope trusts the project. A command classification is never a grant.
+ * contains that code: it can use the home folder and the internet like any program the person starts, but for the few
+ * places the guard closes (docs/guide/security.md, "What an agent can reach"; none on Windows). Allowing the scope trusts the project. A command classification is never a grant.
  */
 import { relative, resolve, isAbsolute, dirname, basename } from "node:path";
 import { PROTECTED_DIRS, PROTECTED_FILES } from "./agent-fence.js";
