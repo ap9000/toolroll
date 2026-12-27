@@ -5,25 +5,27 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
-## Unreleased
+## 0.9.230 — 2026-12-27
+
+Build workflows from blocks on the web, Mac and iPhone, and say the next step in your own words.
 
 ### New
 
+- **Workflows as blocks.** The web, Mac and iPhone show a workflow as a chain of blocks you add, move and fill in. A
+  change that would send a blank, cut a block off or go round without an end says so first.
+- **Say the next step.** On the web, Mac and iPhone, say what should happen next in a workflow. Claude makes the
+  block, and you see it filled in from a real request. Nothing is sent, and nothing changes until you press Keep.
+- **Two people, one workflow.** On the web, saving after someone else keeps both changes and says what you both changed.
 - **What unblocks the most, first.** For you in the Mac and iPhone apps shows linked tasks as one item, as the web does:
   the approval or failure they wait on leads, with the tasks behind it. Every badge counts them once.
 - **Secrets from Mac and iPhone.** Type /secret in a Direct Chat, or paste a key and choose Save it safely.
 - **1Password on secret cards.** On the web, Mac or iPhone, choose Use 1Password instead of typing the value.
-- **Workflows as blocks.** The web, Mac and iPhone show a workflow as a chain of blocks you add, move and fill in. A
-  change that would send a blank, cut a block off or go round without an end says so first.
-- **Two people, one workflow.** On the web, saving after someone else keeps both changes and says what you both changed.
-- **Say the next step.** On the web, Mac and iPhone, say what should happen next in a workflow. Claude makes the
-  block, and you see it filled in from a real request. Nothing is sent, and nothing changes until you press Keep.
 
 ### Changed
 
 - **Saved secrets need your yes.** An API token can't change a workflow that uses a saved secret. Make the change in
   Workflows. Runs stay as they were.
-- **Steps run what you approved.** If a card's result changes after your approval, the card goes back and asks you again.
+- **Steps run what you approved.** If a card's result changes after your approval, the card asks you again.
   Code handed in from a computer reaches a step with a saved secret only after a person approves it.
 
 ### Fixed
@@ -47,6 +49,10 @@ the older format.
   longer change the settings around it.
 - **Closed terminals on Linux.** A terminal you closed can be removed again when Toolroll's own programs started
   after it. If something is still working in its folder, the message says which process.
+
+### Action needed
+
+- **One more yes in workflows.** After the update, a card already past an approval with a build asks you once more.
 
 ## 0.9.229 — 2026-12-26
 
