@@ -14,7 +14,8 @@ the older format.
 
 ### Fixed
 
-- **First start on a busy disk.** Starting Toolroll no longer says a project's builder stopped because the database is locked.
+- **First start on a busy disk.** Starting Toolroll no longer says a project's builder stopped because the
+  database is locked.
 
 ## 0.9.229 — 2026-12-26
 
