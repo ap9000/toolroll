@@ -156,11 +156,10 @@ struct WorkflowSentenceView: View {
                             .fill(colors.tint.opacity(0.1))
                             .padding(.trailing, piece.last ? -1 : -space).padding(.leading, piece.first ? -1 : 0)
                     }
-                    #if os(iOS)
-                    .contentShape(Rectangle().inset(by: -11))
-                    #else
-                    .contentShape(Rectangle().inset(by: -3))
-                    #endif
+                    .contentShape(Rectangle())
+                    .background {
+                        GeometryReader { Color.clear.preference(key: WordPlaces.self, value: [.init(word: word, at: $0.frame(in: .named(WordPlaces.space)))]) }
+                    }
             }
             .buttonStyle(.plain)
             .accessibilityHidden(!piece.first)
@@ -174,6 +173,45 @@ struct WorkflowSentenceView: View {
         } else {
             Text(verbatim: piece.text).fixedSize(horizontal: false, vertical: true).accessibilityHidden(true)
         }
+    }
+}
+
+/// Where the blue words are, so a touch beside one goes to the nearest. Areas of their own would cover the line above.
+private struct WordPlaces: PreferenceKey {
+    struct Place: Equatable { let word: WorkflowWord; let at: CGRect }
+    static let space = "workflow.words"
+    static let defaultValue: [Place] = []
+    static func reduce(value: inout [Place], nextValue: () -> [Place]) { value += nextValue() }
+
+    /// Each word answers in an area 44 points high where no other word is nearer.
+    static func word(at point: CGPoint, in places: [Place]) -> WorkflowWord? {
+        func off(_ place: Place) -> (x: CGFloat, y: CGFloat) {
+            (max(place.at.minX - point.x, point.x - place.at.maxX, 0), max(place.at.minY - point.y, point.y - place.at.maxY, 0))
+        }
+        return places.filter { off($0).x <= 8 && off($0).y <= max(4, (44 - $0.at.height) / 2) }
+            .min { off($0).x + off($0).y < off($1).x + off($1).y }?.word
+    }
+}
+
+private struct WordTaps: ViewModifier {
+    let words: WorkflowWords?
+    let otherwise: () -> Void
+    @State private var places: [WordPlaces.Place] = []
+
+    func body(content: Content) -> some View {
+        content
+            .onPreferenceChange(WordPlaces.self) { new in MainActor.assumeIsolated { places = new } }
+            .onTapGesture(coordinateSpace: .named(WordPlaces.space)) { point in
+                if let words, let word = WordPlaces.word(at: point, in: places) { words.open = word } else { otherwise() }
+            }
+            .coordinateSpace(.named(WordPlaces.space))
+    }
+}
+
+extension View {
+    /// A tap on or beside a blue word opens its setting. Anywhere else does the other thing.
+    func workflowTaps(_ words: WorkflowWords?, otherwise: @escaping () -> Void = {}) -> some View {
+        modifier(WordTaps(words: words, otherwise: otherwise))
     }
 }
 
@@ -301,7 +339,7 @@ struct WorkflowBlockCard<Actions: View>: View {
         }
         .overlay { if selected { shape.strokeBorder(colors.tint, lineWidth: 2).allowsHitTesting(false) } }
         .contentShape(shape)
-        .onTapGesture(perform: tap)
+        .workflowTaps(words, otherwise: tap)
         .overlay(alignment: .bottomLeading) {
             if tab {
                 WorkflowTab(gives: lines.first?.gives, color: tile.color)

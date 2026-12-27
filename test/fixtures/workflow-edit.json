@@ -337,7 +337,7 @@
           "label": "What Claude should write",
           "input": "longText",
           "max": 8000,
-          "hint": "Claude reads the card and what earlier steps said. Put a “Person decides” step next to read and edit it first."
+          "hint": "Claude reads the request and what earlier steps said. Put an “Ask someone” block next to read and edit it first."
         },
         {
           "path": "next",
@@ -413,14 +413,14 @@
               "input": "step"
             }
           ],
-          "hint": "It picks one, and writes what the next steps send. With none, it moves the card on to “Then”.",
+          "hint": "It picks one, and writes what the next steps send. With none, it moves the request on to “Then”.",
           "advanced": true
         },
         {
           "path": "reply",
           "label": "Answer whoever asked",
           "input": "toggle",
-          "hint": "What it writes goes back to the person who added the card, in their chat app.",
+          "hint": "What it writes goes back to the person who added the request, in their chat app.",
           "advanced": true
         },
         {
@@ -714,7 +714,7 @@
           "input": "percent",
           "min": 50,
           "max": 99,
-          "hint": "Below this, the card takes the not-sure path.",
+          "hint": "Below this, the request takes the not-sure path.",
           "advanced": true
         },
         {
@@ -1045,7 +1045,7 @@
               }
             }
           ],
-          "hint": "Merging needs a “Person decides” step before this one, and a person's approval of the card since it was built."
+          "hint": "Merging needs an “Ask someone” block before this one, and a person's approval of the request since it was built."
         },
         {
           "path": "next",
@@ -1566,7 +1566,7 @@
               "input": "step"
             }
           ],
-          "hint": "If its last line is “goto: answer”, the card goes where that answer leads.",
+          "hint": "If its last line is “goto: answer”, the request goes where that answer leads.",
           "advanced": true
         },
         {

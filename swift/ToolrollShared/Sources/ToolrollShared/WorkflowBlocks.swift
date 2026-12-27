@@ -222,6 +222,11 @@ public struct WorkflowOutline: Sendable {
         self.draft = draft
         let first = WorkflowEdit.Spot(after: nil, link: "next", label: "First")
         main = Chain(id: first.id, label: nil, spot: first)
+        // A phone's summary names the steps and leaves out where they lead, so nothing is said about that.
+        guard !edit.kinds.isEmpty else {
+            main = Chain(id: first.id, label: nil, spot: nil, links: draft.stages.map { Link(id: $0.id) }, end: .finished)
+            return
+        }
         main = chain(nil, first, draft.start, [])
         drawDetours()
         let left = draft.stages.map(\.id).filter { !drawn.contains($0) }

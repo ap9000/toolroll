@@ -43,12 +43,12 @@ struct WorkflowChain: View {
                     let begins = edit.firstBegins
                     WorkflowBlockCard(tile: WorkflowTile(symbol: begins[0].symbol, color: "start", side: WorkflowMetrics.tile),
                                       lines: begins.map { .init(parts: [.init(text: $0.words)], gives: $0.gives) },
-                                      step: Self.startID, words: nil, tab: !outline.main.links.isEmpty || actions.editable,
+                                      step: Self.startID, words: nil, tab: outline.main.spot != nil && (!outline.main.links.isEmpty || actions.editable),
                                       selected: selectsStart && selected == nil, identifier: "workflow.begin",
                                       tap: { actions.select(nil) }, actions: {})
                 }
                 .zIndex(100)
-                Links(chain: outline.main, scene: scene, width: width, joined: true, main: true)
+                Links(chain: outline.main, scene: scene, width: width, joined: outline.main.spot != nil, main: true)
             }
             ForEach(outline.detours + outline.loose) { Lane(chain: $0, scene: scene, width: width) }
         }
@@ -143,7 +143,7 @@ struct WorkflowChain: View {
             ForEach(Array(chain.links.enumerated()), id: \.element.id) { index, link in
                 if let step = scene.draft.step(link.id) {
                     Landing(scene: scene, spot: link.spot, joins: true) {
-                        block(step, link, joined: joined || index > 0, last: index == chain.links.count - 1)
+                        block(step, link, joined: index > 0 ? chain.links[index - 1].spot != nil : joined, last: index == chain.links.count - 1)
                     }
                     .zIndex(Double(chain.links.count - index))
                     .id(link.id)
@@ -200,11 +200,16 @@ struct WorkflowChain: View {
         private var tabRoom: CGFloat { WorkflowTab.height(size) + 4 }
 
         private func words(_ parts: [WorkflowSentence.Part]) -> some View {
-            WorkflowSentenceView(parts: parts, step: chain.links.last?.id ?? chain.spot?.after ?? "", words: scene.actions.editable ? scene.words : nil)
+            let words = scene.actions.editable ? scene.words : nil
+            return WorkflowSentenceView(parts: parts, step: chain.links.last?.id ?? chain.spot?.after ?? "", words: words)
                 .font(DesignTokens.typeCallout).foregroundStyle(.secondary)
                 .padding(.leading, WorkflowMetrics.pad)
-                .accessibilityElement(children: .contain)
-                .accessibilityLabel(Text(verbatim: parts.map(\.text).joined()))
+                #if os(iOS)
+                .frame(minHeight: DesignTokens.targetTouch)
+                #endif
+                .background { Color.clear.accessibilityElement().accessibilityLabel(Text(verbatim: parts.map(\.text).joined())) }
+                .contentShape(Rectangle())
+                .workflowTaps(words)
         }
     }
 
@@ -247,6 +252,9 @@ private struct WorkflowLift: View {
         .padding(WorkflowMetrics.pad)
         .frame(maxWidth: 300, alignment: .leading)
         .background(colors.workflowBlock(scheme), in: RoundedRectangle(cornerRadius: WorkflowMetrics.radius, style: .continuous))
+        #if os(iOS)
+        .contentShape(.dragPreview, RoundedRectangle(cornerRadius: WorkflowMetrics.radius, style: .continuous))
+        #endif
     }
 }
 

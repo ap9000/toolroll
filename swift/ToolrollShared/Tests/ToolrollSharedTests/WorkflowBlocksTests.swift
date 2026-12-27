@@ -151,6 +151,17 @@ struct WorkflowBlocksTests {
         #expect(WorkflowOutline(begins, flow).loose.map(\.label) == ["When someone presses “Again” (paused)"])
     }
 
+    @Test func aSummaryListsItsStepsAndSaysNothingAboutWhereTheyLead() throws {
+        let edit = try engine { reply in
+            for key in ["groups", "kinds", "begins"] { reply[key] = .array([]) }
+            reply["stages"] = .array(reply["stages"]!.list.map { .object(["id": $0["id"]!, "kind": $0["kind"]!, "title": $0["title"]!]) })
+        }
+        let outline = WorkflowOutline(edit, edit.draft)
+        #expect(outline.main.links.map(\.id) == edit.stages.map(\.id))
+        #expect(outline.detours.isEmpty && outline.loose.isEmpty && outline.spots.isEmpty)
+        #expect(edit.stages.map { edit.sentence(of: $0, in: edit.draft).text } == edit.stages.map(\.title))
+    }
+
     @Test func aMovedBlockTakesItsNewPlaceAndNothingIsLost() throws {
         let edit = try engine()
         for step in edit.stages where edit.canMove(step) {

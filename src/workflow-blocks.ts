@@ -2,7 +2,7 @@
  * The one source of these words. An app that reads a reply without them falls back to the kind's label. */
 import type { TriggerConfig } from "./contracts/flow.js";
 import { CHAT_APP_NAMES } from "./flow-triggers.js";
-import type { FlowStageKind } from "./flows.js";
+import { FLOW_KIND_WORDS, type FlowStageKind } from "./flows.js";
 import { parseSchedule, WEEKDAYS } from "./flow-schedule.js";
 
 /** `{path}` is a setting a person can change, `{path=words}` says it in these words, `{path?words}` is said while it is empty. */
@@ -98,13 +98,22 @@ const STEP_BLOCKS: Partial<Record<FlowStageKind, StepBlock>> = {
     group: "more", color: "end", symbol: "flag.fill", say: [{ text: "Finish" }] },
 };
 
+/** A hint calls the other steps what the blocks are called. */
+const blockHint = (hint: string) => hint.replace(/\bthe card\b/g, "the request").replace(/\ba “([^”]+)” step\b/g, (words, label: string) => {
+  const kind = (Object.keys(STEP_BLOCKS) as FlowStageKind[]).find(one => FLOW_KIND_WORDS[one].label === label);
+  const name = kind && STEP_BLOCKS[kind]?.name;
+  return name ? `${/^[AEIOU]/.test(name) ? "an" : "a"} “${name}” block` : words;
+});
+
 /** A kind with its block. Settings its sentence doesn't name are for Details. */
-export function withBlock<K extends { kind: FlowStageKind; fields: { path: string; advanced?: boolean }[] }>(kind: K): K & { block?: StepBlock } {
+export function withBlock<K extends { kind: FlowStageKind; fields: { path: string; hint?: string; advanced?: boolean }[] }>(kind: K): K & { block?: StepBlock } {
   const block = STEP_BLOCKS[kind.kind];
   if (!block) return kind;
   const said = [...block.say.map(one => one.text), block.named ?? ""].join().matchAll(/\{([a-zA-Z.]+)/g);
   const everyday = new Set([...[...said].map(one => one[1]), block.own, ...ALSO[kind.kind] ?? []]);
-  return { ...kind, block, fields: kind.fields.map(field => everyday.has(field.path) ? field : { ...field, advanced: true }) };
+  return { ...kind, block, fields: kind.fields.map(field => ({
+    ...field, ...(field.hint ? { hint: blockHint(field.hint) } : {}), ...(everyday.has(field.path) ? {} : { advanced: true }),
+  })) };
 }
 
 /** What sets the workflow off, in one sentence. Its full terms stay in `starts`. */

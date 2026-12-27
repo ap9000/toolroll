@@ -34,7 +34,7 @@ enum WorkflowSamples {
         {"id":"post","kind":"notify","title":"Send a message","message":"{{stage.sum}}","next":null,"onFail":null}]}
         """#,
         "answers": #"""
-        {"name":"Customer messages","start":"sort","starts":"Email arriving in the inbox","begins":[{"say":"When an email arrives","symbol":"envelope.fill","gives":"Email"}],"stages":[
+        {"name":"Shop inbox","start":"sort","starts":"Email arriving in the inbox","begins":[{"say":"When an email arrives","symbol":"envelope.fill","gives":"Email"}],"stages":[
         {"id":"sort","kind":"sort","title":"What do they need?","next":null,"onFail":"look","sort":{"question":"What does this customer need?","sureAt":0.8,"notes":[],"answers":[
           {"answer":"A refund","means":"Money back","to":"ok"},{"answer":"Where their order is","means":"Late","to":"stock"},{"answer":"Something else","means":"Other","to":"look"}]}},
         {"id":"ok","kind":"approval","title":"Refund this customer?","approver":null,"toOwner":true,"next":"tell","onFail":"look","limit":{"minutes":1440,"to":"look"}},
