@@ -52,6 +52,37 @@ func renderWindowsForReview() async throws {
             AnyView(AgentChatView(store: store, thread: demoChat))
         }, { $0.selectChatThread(demoChat.id) }),
         ("main", CGSize(width: 1440, height: 900), { AnyView(MainWorkbenchView(store: $0)) }, { _ in }),
+        ("inset-task", CGSize(width: 1440, height: 900), { store in
+            AnyView(HStack(spacing: 0) {
+                InboxSidebarView(store: store, showsInsetCard: true)
+                    .frame(width: 296)
+                TaskCockpitView(store: store)
+                    .toolrollFloatingInsetSurface(kind: .pane)
+                    .padding(.top, 6)
+                    .padding(.bottom, 10)
+                    .padding(.leading, 4)
+                    .padding(.trailing, 10)
+            }
+            .background(ToolrollPalette.ground))
+        }, { store in
+            store.selectedTaskId = "t-handoff-rebase"
+            store.stepCards = DemoFixtures.steps(for: "t-handoff-rebase", watch: .done)
+        }),
+        ("inset-chat", CGSize(width: 1440, height: 900), { store in
+            AnyView(HStack(spacing: 0) {
+                InboxSidebarView(store: store, showsInsetCard: true)
+                    .frame(width: 296)
+                AgentChatView(store: store, thread: demoChat)
+                    .toolrollFloatingInsetSurface(kind: .pane)
+                    .padding(.top, 6)
+                    .padding(.bottom, 10)
+                    .padding(.leading, 4)
+                    .padding(.trailing, 10)
+            }
+            .background(ToolrollPalette.ground))
+        }, { store in
+            store.selectChatThread(demoChat.id)
+        }),
         ("roadmap", CGSize(width: 1100, height: 820), { s in AnyView(RoadmapWorkspaceView(controller: s.roadmapController, onSelectItem: { _ in }, onToggleInspector: {}, onOpenCommandPalette: {}, onOpenTask: { _ in }).background(ToolrollPalette.ground)) }, { _ in }),
         ("workflows", CGSize(width: 460, height: 560), { AnyView(MacWorkflowSheet(store: $0)) }, { _ in }),
         ("workflow-editor", CGSize(width: 1140, height: 720), { AnyView(MacWorkflowSheet(store: $0, workflowID: "returns")) }, { _ in }),

@@ -1,5 +1,8 @@
 import SwiftUI
 import ToolrollCompanionCore
+import enum ToolrollShared.HostBadgePolicy
+import enum ToolrollShared.RepoPill
+import enum ToolrollShared.ThreadBucket
 import ToolrollSharedUI
 import struct ToolrollShared.SessionUsage
 
@@ -17,13 +20,14 @@ extension View {
 
 struct LiveThreadCard: View {
     let card: ThreadCard
+    var defaultHost: String? = nil
     var offline = false
     var stale = false
     let open: () -> Void
 
     var body: some View {
         Button(action: open) {
-            ThreadCardLabel(card: card, offline: offline, stale: stale).equatable()
+            ThreadCardLabel(card: card, defaultHost: defaultHost, offline: offline, stale: stale).equatable()
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
@@ -33,37 +37,78 @@ struct LiveThreadCard: View {
 
 private struct ThreadCardLabel: View, Equatable {
     let card: ThreadCard
+    let defaultHost: String?
     let offline: Bool
     var stale = false
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.card == rhs.card && lhs.defaultHost == rhs.defaultHost && lhs.offline == rhs.offline && lhs.stale == rhs.stale
+    }
+
+    private var workTone: WorkTone? {
+        guard !offline && !stale else { return nil }
+        switch card.status {
+        case .asking: return .needs
+        case .working: return .live
+        case .stuck: return .failed
+        case .fine: return .done
+        case .waiting, .unknown: return nil
+        }
+    }
+
+    private var previewText: String {
+        if offline { return "\(card.agent) · Mac unreachable" }
+        if stale { return card.agent }
+        if let activity = card.activity, !activity.isEmpty {
+            return activity
+        }
+        return card.summary
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 13) {
-                AgentFace(agent: card.face, status: (offline || stale) ? .unknown : card.status)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(card.title).font(.headline).fixedSize(horizontal: false, vertical: true)
-                    Text(offline ? "\(card.agent) · Mac unreachable" : (stale ? card.agent : card.summary))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+        let hostBadge = HostBadgePolicy.nonDefaultHost(host: card.host, defaultHost: defaultHost)
+        let compactAge = RepoPill.compactAge(card.age)
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .center, spacing: 6) {
+                    if let tone = workTone {
+                        StatusGlyph(tone, size: 12)
+                    }
+                    Text(card.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(ToolrollTheme.ink)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 6)
+                    if !compactAge.isEmpty {
+                        Text(compactAge)
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(ToolrollTheme.muted)
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
                 }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.tertiary).accessibilityHidden(true)
-            }
-            if !offline && !stale {
-                ThreadActivity(card: card)
-                SessionUsageLabel(run: card.runId)
-                if !card.steps.isEmpty {
-                    HStack(spacing: 4) {
-                        ForEach(card.steps.indices, id: \.self) { index in
-                            let state = card.steps[index].state
-                            RoundedRectangle(cornerRadius: 2)
-                                .fill(state == "blocked" ? Color.red : state == "completed" ? Color.accentColor : state == "in_progress" ? .accentColor.opacity(0.45) : Color.secondary.opacity(0.24))
-                        }
-                    }.frame(height: 5).accessibilityHidden(true)
+
+                HStack(alignment: .center, spacing: 6) {
+                    RepoPillView(project: card.project, size: .compact)
+                    Text(previewText)
+                        .font(.footnote)
+                        .foregroundStyle(card.status == .stuck ? ToolrollTheme.danger : ToolrollTheme.muted)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                        .truncationMode(.tail)
+                    if let hostBadge {
+                        Spacer(minLength: 4)
+                        HostBadgeView(host: hostBadge)
+                    }
                 }
             }
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
         }
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
         .contentShape(Rectangle())
     }
 }
@@ -142,11 +187,13 @@ struct ThreadsView: View {
     let chat: LeadChatModel
     var sidebar = false
     @Environment(\.scenePhase) private var phase
+    @State private var expandedBuckets: Set<ThreadBucket> = [.needsYou, .running]
     private var page: Loadable<InboxPage> { app.inbox(.all) }
-    private var groupedCards: [ThreadGroup?: [ThreadCard]] {
-        var groups: [ThreadGroup?: [ThreadCard]] = [:]
+    private var groupedCards: [ThreadBucket: [ThreadCard]] {
+        var groups: [ThreadBucket: [ThreadCard]] = [:]
         func add(_ card: ThreadCard) {
-            groups[card.status == .unknown ? nil : card.status.group, default: []].append(card)
+            let bucket: ThreadBucket = card.status == .unknown ? .running : card.status.group.bucket
+            groups[bucket, default: []].append(card)
         }
         let asking = Set(page.value?.otherNeeds.compactMap(\.turboThread) ?? [])
         for item in chat.directList ?? [] { add(ThreadCard(item, turboPending: asking.contains(item.id))) }
@@ -155,6 +202,19 @@ struct ThreadsView: View {
             add(ThreadCard(row, tile: app.liveTile(for: row.id)))
         }
         return groups
+    }
+
+    private func bucketExpansionBinding(_ bucket: ThreadBucket) -> Binding<Bool> {
+        Binding(
+            get: { expandedBuckets.contains(bucket) },
+            set: { expanded in
+                if expanded {
+                    expandedBuckets.insert(bucket)
+                } else {
+                    expandedBuckets.remove(bucket)
+                }
+            }
+        )
     }
 
     private var isStale: Bool {
@@ -212,18 +272,22 @@ struct ThreadsView: View {
                                 ContentUnavailableView("No threads yet", systemImage: "bubble.left.and.bubble.right")
                             } else { ProgressView().frame(maxWidth: .infinity) }
                         }
-                        ForEach(items[nil] ?? []) { card in
-                            LiveThreadCard(card: card, stale: isStale) { open(card) }
-                        }
-                        ForEach(ThreadGroup.allCases, id: \.self) { group in
-                            if let rows = items[group] {
+                        ForEach(ThreadBucket.allCases) { bucket in
+                            if let rows = items[bucket], !rows.isEmpty {
                                 Section {
-                                    ForEach(rows) { card in
-                                        LiveThreadCard(card: card, stale: isStale) { open(card) }
-                                        .listRowInsets(EdgeInsets(top: 13, leading: 14, bottom: 13, trailing: 14))
+                                    if expandedBuckets.contains(bucket) {
+                                        ForEach(rows) { card in
+                                            LiveThreadCard(card: card, defaultHost: app.workspaceLabel, stale: isStale) { open(card) }
+                                                .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
+                                        }
                                     }
                                 } header: {
-                                    Text(group.rawValue).font(.headline).foregroundStyle(.primary).textCase(nil)
+                                    CollapsibleBucketHeader(
+                                        title: bucket.rawValue,
+                                        count: rows.count,
+                                        isExpanded: bucketExpansionBinding(bucket)
+                                    )
+                                    .textCase(nil)
                                 }
                             }
                         }

@@ -15,6 +15,7 @@ import struct ToolrollShared.NotificationChannelSettings
 import struct ToolrollShared.NotificationStatePreferences
 import struct ToolrollShared.PastedSecret
 import struct ToolrollShared.ReviewSuggestion
+import enum ToolrollShared.ThreadBucket
 import struct ToolrollShared.WorkActivity
 import enum ToolrollShared.SecretText
 import struct ToolrollShared.TurboStep
@@ -379,7 +380,16 @@ public final class WorkbenchStore {
     }
 
     public var isSetupOpen: Bool = false
-    public var isSettledExpanded: Bool = false
+    public var isNeedsExpanded: Bool = ThreadBucket.needsYou.defaultExpanded
+    public var isRunningExpanded: Bool = ThreadBucket.running.defaultExpanded
+    public var isSettledExpanded: Bool = ThreadBucket.settled.defaultExpanded
+
+    public var defaultHostName: String {
+        if activeProfile.isDemo { return "Local Mac" }
+        let title = activeProfile.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !title.isEmpty { return title }
+        return Host.current().localizedName ?? "Local Mac"
+    }
     var forYouFolds = ForYouFolds()
     var isQueueOpen = false
     private(set) var openingTaskId: String?
@@ -4386,11 +4396,47 @@ public final class WorkbenchStore {
               let index = arguments.firstIndex(of: "--screen"), arguments.indices.contains(index + 1)
         else { return false }
         let screen = arguments[index + 1]
-        guard screen == "home" || DemoFixtures.workRows.rows.contains(where: { screen == "task:\($0.id)" })
+        guard screen == "home" || screen == "chat" || DemoFixtures.workRows.rows.contains(where: { screen == "task:\($0.id)" })
         else { return false }
         demoScreen = screen
         isSetupOpen = false
         return true
+    }
+
+    private func ensureDemoChatForScreenshot() {
+        if let existing = chatThreads.first {
+            selectChatThread(existing.id)
+            return
+        }
+        let demoThread = AgentChatThread(
+            id: "demo-chat-inset",
+            title: "Audit token refresh retry window",
+            projectName: "api-gateway",
+            branch: "fix/refresh-retry",
+            provider: .claude,
+            modelId: AgentChatProvider.claude.defaultModelId,
+            effort: "high",
+            running: false,
+            changedFilesCount: 2,
+            messages: [
+                AgentChatMessage(
+                    id: "demo-msg-1",
+                    role: .user,
+                    text: "Check why mobile clients occasionally hit a 401 when two refresh requests race.",
+                    timestamp: Date().addingTimeInterval(-420)
+                ),
+                AgentChatMessage(
+                    id: "demo-msg-2",
+                    role: .assistant,
+                    text: "The rotation handler invalidates the previous token before checking the 10-second grace window. I updated `rotateRefreshToken` to accept the prior family token during grace and added a concurrent rotation test.",
+                    timestamp: Date().addingTimeInterval(-180)
+                ),
+            ],
+            createdAt: Date().addingTimeInterval(-600),
+            updatedAt: Date().addingTimeInterval(-180)
+        )
+        chats.threads.insert(demoThread, at: 0)
+        selectChatThread(demoThread.id)
     }
     #endif
 
@@ -4400,6 +4446,8 @@ public final class WorkbenchStore {
             await refreshLiveFleet()
             if screen == "home" {
                 openWorkHome()
+            } else if screen == "chat" {
+                ensureDemoChatForScreenshot()
             } else {
                 await selectTask(String(screen.dropFirst("task:".count)), recordHistory: false)
             }

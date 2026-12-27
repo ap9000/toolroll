@@ -558,6 +558,44 @@ public extension View {
                 .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         }
     }
+
+    @MainActor
+    func toolrollFloatingInsetSurface(kind: FloatingInsetKind, cornerRadius: CGFloat = DesignTokens.radiusCard) -> some View {
+        modifier(FloatingInsetSurfaceModifier(kind: kind, cornerRadius: cornerRadius))
+    }
+}
+
+public enum FloatingInsetKind {
+    case sidebar
+    case pane
+}
+
+private struct FloatingInsetSurfaceModifier: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    let kind: FloatingInsetKind
+    let cornerRadius: CGFloat
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let borderOpacity = colorScheme == .dark ? 0.55 : 0.45
+        let shadowOpacity = colorScheme == .dark ? 0.28 : 0.06
+        content
+            .background {
+                if kind == .sidebar && WorkspaceThemeEngine.shared.glass && !reduceTransparency && !ToolrollPalette.isThemed {
+                    shape.fill(.regularMaterial)
+                } else if kind == .pane {
+                    shape.fill(ToolrollPalette.isThemed ? ToolrollPalette.paper : DesignTokens.surfaceContent)
+                } else {
+                    shape.fill(ToolrollPalette.paper)
+                }
+            }
+            .clipShape(shape)
+            .overlay(
+                shape.strokeBorder(ToolrollPalette.line.opacity(borderOpacity), lineWidth: 0.75)
+            )
+            .shadow(color: Color.black.opacity(shadowOpacity), radius: 6, y: 1.5)
+    }
 }
 
 public extension Color {

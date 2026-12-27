@@ -720,7 +720,10 @@ private struct IPadSidebar: View {
                 WaitingRow(row: row, waits: waits, steps: steps, tile: tile, offline: appState.isOffline, chevron: false, open: openTask)
             } else {
                 Button { openTask(row.id) } label: {
-                    WorkRowCard(row: row, steps: steps, diff: diff, liveTile: tile, offline: appState.isOffline, notificationPreferences: appState.notificationPreferences)
+                    WorkRowCard(row: row, steps: steps, diff: diff, liveTile: tile, defaultHost: appState.workspaceLabel, offline: appState.isOffline, notificationPreferences: appState.notificationPreferences)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .card(radius: DesignTokens.radiusCard)
                 }
                 .buttonStyle(.plain)
             }

@@ -1,15 +1,21 @@
 import SwiftUI
 import ToolrollCore
+import enum ToolrollShared.HostBadgePolicy
+import enum ToolrollShared.RepoPill
+import enum ToolrollShared.ThreadBucket
 import ToolrollSharedUI
 import struct ToolrollShared.ForYouGroup
 
 public struct InboxSidebarView: View {
     @Bindable var store: WorkbenchStore
+    public var showsInsetCard: Bool = true
     @State private var isSearchOpen: Bool = false
+    @State private var collapsedProjects: Set<String> = []
     @FocusState private var searchFocused: Bool
 
-    public init(store: WorkbenchStore) {
+    public init(store: WorkbenchStore, showsInsetCard: Bool = true) {
         self.store = store
+        self.showsInsetCard = showsInsetCard
     }
 
     private var hasActiveFilter: Bool {
@@ -21,6 +27,7 @@ public struct InboxSidebarView: View {
     }
 
     public var body: some View {
+        let isRightSidebar = WorkspaceThemeEngine.shared.config.isSidebarOnRight
         VStack(spacing: 0) {
             HStack(spacing: 4) {
                 WorkspaceMenu(store: store)
@@ -48,8 +55,8 @@ public struct InboxSidebarView: View {
 
                 filterMenuButton
             }
-            .padding(.horizontal, 8)
-            .padding(.top, 6)
+            .padding(.horizontal, 10)
+            .padding(.top, 10)
             .padding(.bottom, 6)
 
             if showSearchBar {
@@ -81,22 +88,21 @@ public struct InboxSidebarView: View {
                 }
                 .padding(.horizontal, 9)
                 .frame(height: 28)
-                .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay {
                     if searchFocused {
-                        RoundedRectangle(cornerRadius: 8).strokeBorder(ToolrollPalette.muted, lineWidth: 2)
+                        RoundedRectangle(cornerRadius: 8).strokeBorder(DesignTokens.focus, lineWidth: 1.5)
                     }
                 }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 10)
                 .padding(.bottom, 6)
             }
 
             if let proj = store.selectedProject {
                 HStack(spacing: 6) {
-                    Image(systemName: "folder")
-                        .font(.system(size: 9.5))
+                    RepoPillView(project: proj, size: .compact)
                     Text(proj)
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.system(size: 11.5, weight: .medium))
                         .tracking(-0.1)
                         .lineLimit(1)
                     Spacer()
@@ -110,9 +116,9 @@ public struct InboxSidebarView: View {
                 }
                 .foregroundStyle(ToolrollPalette.ink)
                 .padding(.horizontal, 9)
-                .frame(height: 24)
-                .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .padding(.horizontal, 8)
+                .frame(height: 26)
+                .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .padding(.horizontal, 10)
                 .padding(.bottom, 6)
             }
 
@@ -123,9 +129,19 @@ public struct InboxSidebarView: View {
                         DisclosureGroup("CLI history", isExpanded: $store.isCliThreadsExpanded) {
                             ForEach(store.filteredCliThreads) { thread in
                                 Button { store.selectCliThread(thread) } label: {
-                                    Label(thread.title, systemImage: "terminal").lineLimit(1)
+                                    SidebarInsetRow(
+                                        title: thread.title,
+                                        age: thread.relativeAge,
+                                        project: thread.projectName,
+                                        preview: "\(thread.provider.displayName) · CLI session",
+                                        host: nil,
+                                        tone: .unknown,
+                                        showsGlyph: false,
+                                        isSelected: store.selectedCliThreadId == thread.id
+                                    )
                                 }
                                 .buttonStyle(.plain)
+                                .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 6))
                                 .help(thread.projectName)
                             }
                             if store.filteredCliThreads.isEmpty {
@@ -147,38 +163,54 @@ public struct InboxSidebarView: View {
                 let needsCount = (store.forYou?.count ?? store.needsRows.count + turbo.count) + needsChats.count
                 if needsCount > 0 {
                     Section {
-                        ForEach(turbo, id: \.id) { need in TurboNeedRow(store: store, need: need) }
-                        ForEach(needsChats) { chat in chatThreadRow(chat) }
-                        ForEach(store.needsRows) { row in
-                            SidebarHoverPeekTaskRow(store: store, row: row, group: store.group(for: row.id))
-                        }
-                        ForEach(asks, id: \.id) { ask in
-                            NeedAskRow(need: ask) { store.openWorkHome() }
+                        if store.isNeedsExpanded {
+                            ForEach(turbo, id: \.id) { need in TurboNeedRow(store: store, need: need) }
+                            ForEach(needsChats) { chat in chatThreadRow(chat) }
+                            ForEach(store.needsRows) { row in
+                                SidebarHoverPeekTaskRow(store: store, row: row, group: store.group(for: row.id))
+                            }
+                            ForEach(asks, id: \.id) { ask in
+                                NeedAskRow(need: ask) { store.openWorkHome() }
+                            }
                         }
                     } header: {
-                        HStack {
-                            SidebarCountHeader(title: "Needs you", count: needsCount)
-                            Spacer()
-                            if (store.forYou == nil ? store.needsRows : store.otherWaitingRows).count > 1 { NeedsOrderMenu(order: $store.needsOrder) }
+                        HStack(spacing: 6) {
+                            CollapsibleBucketHeader(
+                                title: ThreadBucket.needsYou.rawValue,
+                                count: needsCount,
+                                isExpanded: $store.isNeedsExpanded
+                            )
+                            if store.isNeedsExpanded && (store.forYou == nil ? store.needsRows : store.otherWaitingRows).count > 1 {
+                                NeedsOrderMenu(order: $store.needsOrder)
+                            }
                         }
                     }
                 }
                 Group {
                     let activeTasks = store.runningRows + store.queuedRows
-                    let activeChats = store.filteredChatThreads.filter { store.sessionView(for: $0.id)?.needsAnswer != true && !turboIDs.contains($0.id) }
+                    let remainingChats = store.filteredChatThreads.filter {
+                        store.sessionView(for: $0.id)?.needsAnswer != true && !turboIDs.contains($0.id)
+                    }
+                    let runningChats = remainingChats.filter {
+                        store.runningChatThreadIds.contains($0.id) || $0.running || $0.lastStatus == "running"
+                    }
+                    let settledChats = remainingChats.filter {
+                        !store.runningChatThreadIds.contains($0.id) && !$0.running && $0.lastStatus != "running"
+                    }
                     let activeTerminals = store.standaloneTerminalRows
                     if store.sidebarGrouping == .project {
                         let taskGroups = Dictionary(grouping: activeTasks) { ($0.project?.isEmpty == false ? $0.project! : "Workspace") }
-                        let chatGroups = Dictionary(grouping: activeChats) { ($0.projectName.isEmpty ? "Workspace" : $0.projectName) }
+                        let chatGroups = Dictionary(grouping: remainingChats) { ($0.projectName.isEmpty ? "Workspace" : $0.projectName) }
                         let terminalGroups = Dictionary(grouping: activeTerminals) { ($0.project.isEmpty ? "Workspace" : $0.project) }
                         let keys = Set(taskGroups.keys).union(chatGroups.keys).union(terminalGroups.keys).sorted()
                         if keys.isEmpty && (!store.allProjects.isEmpty || store.activeProfile.isDemo) {
                             unifiedThreadsSection(
-                                title: "Threads",
+                                title: ThreadBucket.running.rawValue,
                                 projectScope: store.selectedProject ?? store.activeProject ?? store.allProjects.first,
                                 tasks: [],
                                 chats: [],
-                                terminals: []
+                                terminals: [],
+                                isExpanded: $store.isRunningExpanded
                             )
                         } else {
                             ForEach(keys, id: \.self) { projKey in
@@ -191,24 +223,27 @@ public struct InboxSidebarView: View {
                                         projectScope: projKey == "Workspace" ? nil : projKey,
                                         tasks: projTasks,
                                         chats: projChats,
-                                        terminals: projTerminals
+                                        terminals: projTerminals,
+                                        isExpanded: projectExpansionBinding(for: projKey)
                                     )
                                 }
                             }
                         }
-                    } else if !activeTasks.isEmpty || !activeChats.isEmpty || !activeTerminals.isEmpty || !store.allProjects.isEmpty || store.activeProfile.isDemo {
+                    } else if !activeTasks.isEmpty || !runningChats.isEmpty || !activeTerminals.isEmpty || !store.allProjects.isEmpty || store.activeProfile.isDemo {
                         unifiedThreadsSection(
-                            title: "Threads",
+                            title: ThreadBucket.running.rawValue,
                             projectScope: store.selectedProject ?? store.activeProject ?? store.allProjects.first,
                             tasks: activeTasks,
-                            chats: activeChats,
-                            terminals: activeTerminals
+                            chats: runningChats,
+                            terminals: activeTerminals,
+                            isExpanded: $store.isRunningExpanded
                         )
                     }
 
-                    if !store.settledRows.isEmpty {
-                        historySection
-                    } else if activeTasks.isEmpty && activeChats.isEmpty && activeTerminals.isEmpty && needsCount == 0 && !store.isLoading {
+                    let settledCount = store.settledRows.count + (store.sidebarGrouping == .status ? settledChats.count : 0)
+                    if settledCount > 0 {
+                        settledSection(chats: store.sidebarGrouping == .status ? settledChats : [])
+                    } else if activeTasks.isEmpty && remainingChats.isEmpty && activeTerminals.isEmpty && needsCount == 0 && !store.isLoading {
                         let filtered = hasActiveFilter || !store.sidebarSearch.isEmpty
                         ContentUnavailableView {
                             Label(filtered ? "No matching threads" : "No threads yet",
@@ -228,14 +263,12 @@ public struct InboxSidebarView: View {
                 }
             }
             .listStyle(.sidebar)
-            .scrollContentBackground(WorkspaceThemeEngine.shared.config.sidebarVibrancy || ToolrollPalette.isThemed ? .hidden : .visible)
+            .scrollContentBackground(.hidden)
 
+            HairlineDivider()
             sidebarUtilityFooter
         }
-        .background {
-            if WorkspaceThemeEngine.shared.config.sidebarVibrancy { SidebarVibrancyBackground() }
-            else if ToolrollPalette.isThemed { ToolrollPalette.ground.ignoresSafeArea() }
-        }
+        .modifier(SidebarInsetCardWrapper(enabled: showsInsetCard, isRightSidebar: isRightSidebar))
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             guard !store.activeProfile.isDemo else { return false }
             let sender = store.sender
@@ -249,6 +282,19 @@ public struct InboxSidebarView: View {
             }
             return true
         }
+    }
+
+    private func projectExpansionBinding(for key: String) -> Binding<Bool> {
+        Binding(
+            get: { !collapsedProjects.contains(key) },
+            set: { expanded in
+                if expanded {
+                    collapsedProjects.remove(key)
+                } else {
+                    collapsedProjects.insert(key)
+                }
+            }
+        )
     }
 
     private var filterMenuButton: some View {
@@ -382,14 +428,22 @@ public struct InboxSidebarView: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private var historySection: some View {
-        Section(isExpanded: $store.isSettledExpanded) {
-            ForEach(store.settledRows.prefix(store.settledDisplayLimit)) { row in settledRow(row) }
-            if store.settledRows.count > store.settledDisplayLimit {
-                Button("Show \(store.settledRows.count - store.settledDisplayLimit) more") { store.settledDisplayLimit += 15 }
+    private func settledSection(chats: [AgentChatThread]) -> some View {
+        let count = store.settledRows.count + chats.count
+        return Section {
+            if store.isSettledExpanded {
+                ForEach(chats) { thread in chatThreadRow(thread) }
+                ForEach(store.settledRows.prefix(store.settledDisplayLimit)) { row in settledRow(row) }
+                if store.settledRows.count > store.settledDisplayLimit {
+                    Button("Show \(store.settledRows.count - store.settledDisplayLimit) more") { store.settledDisplayLimit += 15 }
+                }
             }
         } header: {
-            SidebarCountHeader(title: "History", count: store.settledRows.count)
+            CollapsibleBucketHeader(
+                title: ThreadBucket.settled.rawValue,
+                count: count,
+                isExpanded: $store.isSettledExpanded
+            )
         }
     }
 
@@ -398,17 +452,23 @@ public struct InboxSidebarView: View {
         projectScope: String?,
         tasks: [WorkRow],
         chats: [AgentChatThread],
-        terminals: [TerminalSummary]
+        terminals: [TerminalSummary],
+        isExpanded: Binding<Bool>
     ) -> some View {
         let targetProject = projectScope ?? store.selectedProject ?? store.activeProject ?? store.allProjects.first
         return Section {
-            ForEach(tasks) { row in activeRow(row) }
-            ForEach(chats) { thread in chatThreadRow(thread) }
-            ForEach(terminals) { summary in terminalThreadRow(summary) }
+            if isExpanded.wrappedValue {
+                ForEach(tasks) { row in activeRow(row) }
+                ForEach(chats) { thread in chatThreadRow(thread) }
+                ForEach(terminals) { summary in terminalThreadRow(summary) }
+            }
         } header: {
-            HStack {
-                SidebarCountHeader(title: title, count: tasks.count + chats.count + terminals.count)
-                Spacer()
+            HStack(spacing: 6) {
+                CollapsibleBucketHeader(
+                    title: title,
+                    count: tasks.count + chats.count + terminals.count,
+                    isExpanded: isExpanded
+                )
                 if targetProject != nil || store.activeProfile.isDemo {
                     newTerminalButton(project: targetProject)
                 }
@@ -433,46 +493,28 @@ public struct InboxSidebarView: View {
         let isSplit = store.isTerminalSplitOpen && store.terminalStore.splitTerminalId == summary.id
         let isRunning = summary.endedAt == nil && store.terminalStore.session(for: summary.id)?.isExited != true
         let isAttached = state?.phase == .liveAttached
-        let statusColor = ThreadTerminalStateBadge.dotColor(for: state, endedAt: summary.endedAt)
         let statusLabel = isSplit ? "Split" : (state?.shortLabel ?? (summary.endedAt == nil ? "Running" : "Ended"))
         let peers = store.standaloneTerminalRows.filter { $0.project == summary.project && $0.program == summary.program }
         let detail = peers.count > 1 ? String(summary.id.prefix(8)) : summary.branch
-        let subtitle = detail.isEmpty ? summary.project : "\(summary.project) · \(detail)"
+        let preview = [statusLabel, detail].filter { !$0.isEmpty }.joined(separator: " · ")
 
         return Button {
             Task { await store.selectTerminalThread(summary.id) }
         } label: {
-            HStack(alignment: .center, spacing: 7) {
-                Image(systemName: ThreadTerminalStateBadge.symbol(for: state, endedAt: summary.endedAt))
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(statusColor)
-                    .frame(width: 20, height: 20)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(LiveTerminalPaneView.programDisplayName(summary.program))
-                        .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
-                        .tracking(-0.1)
-                        .foregroundStyle(isSelected ? ToolrollPalette.ink : ToolrollPalette.ink.opacity(0.9))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    if !subtitle.isEmpty {
-                        Text(subtitle)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(ToolrollPalette.muted)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                }
-                Spacer(minLength: 4)
-                Text(statusLabel)
-                    .font(.system(size: 10, weight: isSplit || isAttached ? .semibold : .medium))
-                    .foregroundStyle(isSplit ? ToolrollPalette.live : statusColor)
-                    .lineLimit(1)
-            }
-            .contentShape(Rectangle())
+            SidebarInsetRow(
+                title: LiveTerminalPaneView.programDisplayName(summary.program),
+                age: isRunning ? "live" : "",
+                project: summary.project,
+                preview: preview,
+                host: nil,
+                tone: isRunning ? .running : .finished,
+                showsGlyph: isRunning,
+                isSelected: isSelected || isSplit
+            )
         }
         .buttonStyle(.plain)
-        .listRowBackground((isSelected || isSplit) ? Color.accentColor.opacity(isSelected ? 0.14 : 0.08) : Color.clear)
+        .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 6))
+        .listRowBackground(Color.clear)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityLabel("\(LiveTerminalPaneView.programDisplayName(summary.program)) terminal in \(summary.project), \(statusLabel)")
         .draggable(TerminalDrag(scope: store.terminalDragScope, id: summary.id, pane: nil))
@@ -548,6 +590,7 @@ public struct InboxSidebarView: View {
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .toolrollHoverSurface(cornerRadius: 7, isSelected: false)
             .help("Settings, Projects & Appearance")
         }
@@ -562,39 +605,27 @@ public struct InboxSidebarView: View {
 
     private func settledRow(_ row: WorkRow, archived: Bool = false) -> some View {
         let isSelected = (!store.isComposingNewWork && store.selectedTaskId == row.id) || store.bulkSelection.contains(row.id)
+        let preview = [row.chip, row.detail ?? row.word].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        let hostBadge = HostBadgePolicy.nonDefaultHost(host: row.host, defaultHost: store.defaultHostName)
 
         return Button {
             Task { await store.handleRowClick(row) }
         } label: {
-            HStack(spacing: 7) {
-                if store.notificationPreferences.showsListBadge(for: row.displayTone.workTone) {
-                    StatusGlyph(tone: row.displayTone, bounce: store.newlyNeedsYouBounceCounts[row.id] ?? 0)
-                }
-                Text(row.title)
-                    .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
-                    .tracking(-0.1)
-                    .foregroundStyle(isSelected ? ToolrollPalette.ink : ToolrollPalette.muted)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-
-                Spacer(minLength: 6)
-
-                Text(row.age)
-                    .font(.system(size: 10.5))
-                    .monospacedDigit()
-                    .foregroundStyle(ToolrollPalette.secondary(0.75))
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, WorkspaceThemeEngine.shared.config.isCompact ? 4 : 5)
-            .background(
-                isSelected ? Color.accentColor.opacity(0.14) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            SidebarInsetRow(
+                title: row.title,
+                age: row.age,
+                project: row.project,
+                preview: preview,
+                host: hostBadge,
+                tone: row.displayTone,
+                showsGlyph: store.notificationPreferences.showsListBadge(for: row.displayTone.workTone),
+                bounce: store.newlyNeedsYouBounceCounts[row.id] ?? 0,
+                isSelected: isSelected,
+                mutedTitle: !isSelected
             )
-            .toolrollHoverSurface(cornerRadius: 7, isSelected: false)
-            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 6))
         .accessibilityLabel(archived ? "\(row.title), archived" : "\(row.title), \(row.word)\(row.check == nil ? "" : ", " + row.checkSummary(steps: nil).label)")
         .contextMenu {
             if archived { ArchivedRowMenuItems(store: store, row: row) } else { TaskRowMenuItems(store: store, row: row) }
@@ -609,61 +640,33 @@ public struct InboxSidebarView: View {
         let offersTerminal = sessionView?.offersTerminal ?? true
         let changedCount = max(thread.changedFilesCount, store.chatThreadDiffs[thread.id]?.changedFiles.count ?? 0)
         let termState = store.terminalStore.terminalState(forChatThreadId: thread.id)
+        let lastPreview = thread.messages.last(where: { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?
+            .text.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: .newlines).first
+        let statusParts: [String] = [
+            needsAnswer ? "Needs you" : (isRunning ? "Running" : thread.agentName),
+            changedCount > 0 ? "+\(changedCount) files" : nil,
+            termState.map { $0.shortLabel },
+            changedCount == 0 && !needsAnswer && !isRunning ? lastPreview : nil,
+        ].compactMap { $0 }.filter { !$0.isEmpty }
+        let preview = statusParts.joined(separator: " · ")
 
         return Button {
             store.selectChatThread(thread.id)
         } label: {
-            HStack(alignment: .center, spacing: 7) {
-                if needsAnswer {
-                    StatusGlyph(tone: .needs)
-                        .frame(width: 20, height: 20)
-                } else if isRunning && store.notificationPreferences.working.listBadge {
-                    StatusGlyph(tone: .running)
-                        .frame(width: 20, height: 20)
-                } else {
-                    ProviderBrandGlyph(provider: thread.provider.rawValue, size: 20)
-                        .frame(width: 20, height: 20)
-                }
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(thread.title)
-                        .font(.system(size: 12.5, weight: (isSelected || needsAnswer) ? .semibold : .regular))
-                        .tracking(-0.1)
-                        .foregroundStyle(isSelected ? ToolrollPalette.ink : ToolrollPalette.ink.opacity(0.9))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    HStack(spacing: 5) {
-                        Text("\(thread.projectName) · \(thread.agentName)")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(ToolrollPalette.muted)
-                            .lineLimit(1)
-                        if changedCount > 0 {
-                            Text("+\(changedCount)")
-                                .font(.system(size: 10, weight: .medium))
-                                .monospacedDigit()
-                                .foregroundStyle(ToolrollPalette.ink)
-                        }
-                        if let termState {
-                            ThreadTerminalStateBadge(state: termState)
-                        }
-                    }
-                }
-                Spacer(minLength: 4)
-                Text(thread.relativeAge)
-                    .font(.system(size: 10.5))
-                    .monospacedDigit()
-                    .foregroundStyle(ToolrollPalette.muted)
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5.5)
-            .background(
-                isSelected ? Color.accentColor.opacity(0.14) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            SidebarInsetRow(
+                title: thread.title,
+                age: thread.relativeAge,
+                project: thread.projectName,
+                preview: preview,
+                host: nil,
+                tone: needsAnswer ? .needs : (isRunning ? .running : .finished),
+                showsGlyph: needsAnswer || (isRunning && store.notificationPreferences.working.listBadge),
+                isSelected: isSelected,
+                emphasized: needsAnswer
             )
-            .toolrollHoverSurface(cornerRadius: 7, isSelected: false)
-            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 6))
         .contextMenu {
             Button("Open terminal") {
                 store.selectChatThread(thread.id)
@@ -746,6 +749,7 @@ struct WorkspaceMenu: View {
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .toolrollHoverSurface(cornerRadius: 7, isSelected: false)
         .help("Workspace: \(store.activeProfile.displayTitle)")
         .accessibilityLabel("Toolroll workspace menu, \(store.activeProfile.displayTitle), \(store.activeProfile.isDemo ? "offline" : (store.sseConnected ? "connected" : "not connected"))")
@@ -797,61 +801,39 @@ private struct SidebarHoverPeekTaskRow: View {
     var body: some View {
         let pres = store.presence.tasks[row.id]
         let termState = store.terminalStore.terminalState(forTaskId: row.id)
+        let showsGlyph = store.notificationPreferences.showsListBadge(for: row.displayTone.workTone)
+        let hostBadge = HostBadgePolicy.nonDefaultHost(host: row.host, defaultHost: store.defaultHostName)
+        let statusLine: String = {
+            if let line = group?.before?.line ?? group?.sentence ?? row.waitsFor?.words, !line.isEmpty {
+                return line
+            }
+            let parts = [
+                row.chip,
+                row.detail ?? row.word,
+                pres?.summary,
+                termState?.shortLabel,
+            ].compactMap { $0 }.filter { !$0.isEmpty }
+            return parts.joined(separator: " · ")
+        }()
         Button {
             cancelHoverPeek()
             Task { await store.handleRowClick(row) }
         } label: {
-            VStack(alignment: .leading, spacing: 2.5) {
-                let showsGlyph = store.notificationPreferences.showsListBadge(for: row.displayTone.workTone)
-                HStack(alignment: .top, spacing: 7) {
-                    if showsGlyph {
-                        StatusGlyph(tone: row.displayTone, bounce: store.newlyNeedsYouBounceCounts[row.id] ?? 0)
-                    }
-                    Text(row.title)
-                        .font(.body.weight(isSelected ? .semibold : .regular))
-                        .tracking(-0.1)
-                        .foregroundStyle(ToolrollPalette.ink)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                    Spacer(minLength: 4)
-                }
-
-                HStack(spacing: 5) {
-                    WorkMetadata(store.liveTile(forTaskId: row.id)?.homeChanges(for: row), project: row.project, age: row.age, monochrome: true)
-                        .foregroundStyle(isSelected ? ToolrollPalette.ink : ToolrollPalette.muted)
-                    if let summary = pres?.summary {
-                        Text("· \(summary)")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(ToolrollPalette.ink)
-                            .lineLimit(1)
-                    }
-                    if let termState {
-                        ThreadTerminalStateBadge(state: termState)
-                    }
-                    Spacer()
-                }
-                .padding(.leading, showsGlyph ? 23 : 0)
-                if let line = group?.before?.line ?? group?.sentence ?? row.waitsFor?.words {
-                    Text(verbatim: line).font(.footnote)
-                        .foregroundStyle(isSelected ? ToolrollPalette.ink : ToolrollPalette.muted)
-                        .lineLimit(2).multilineTextAlignment(.leading)
-                        .padding(.leading, showsGlyph ? 23 : 0)
-                }
-                if let overlap = row.fileOverlap {
-                    Text(verbatim: overlap).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, WorkspaceThemeEngine.shared.config.isCompact ? 5 : 6.5)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                isSelected ? Color.accentColor.opacity(0.14) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            SidebarInsetRow(
+                title: row.title,
+                age: row.age,
+                project: row.project,
+                preview: statusLine,
+                host: hostBadge,
+                tone: row.displayTone,
+                showsGlyph: showsGlyph,
+                bounce: store.newlyNeedsYouBounceCounts[row.id] ?? 0,
+                isSelected: isSelected,
+                emphasized: row.status == .needs
             )
-            .toolrollHoverSurface(cornerRadius: 7, isSelected: false)
-            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 6))
         .accessibilityLabel("\(row.title), \(group?.before?.line ?? group?.sentence ?? row.waitsFor?.words ?? row.word)\(row.check == nil ? "" : ", " + row.checkSummary(steps: nil).label)")
         .accessibilityValue(row.fileOverlap ?? "")
         .accessibilityHint("Opens the task. More actions in its context menu.")
@@ -896,24 +878,108 @@ extension NeedRow {
     var words: String { [title, line, ask, reason].compactMap { $0 }.first { !$0.isEmpty } ?? "Waiting on you" }
 }
 
+private struct SidebarInsetCardWrapper: ViewModifier {
+    let enabled: Bool
+    let isRightSidebar: Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .toolrollFloatingInsetSurface(kind: .sidebar)
+                .padding(.top, 6)
+                .padding(.bottom, 10)
+                .padding(.leading, isRightSidebar ? 4 : 10)
+                .padding(.trailing, isRightSidebar ? 10 : 4)
+                .background(ToolrollPalette.ground.ignoresSafeArea())
+        } else {
+            content
+        }
+    }
+}
+
 struct NeedAskRow: View {
     let need: NeedRow
     let open: () -> Void
 
     var body: some View {
         Button(action: open) {
-            VStack(alignment: .leading, spacing: 2.5) {
-                Text(verbatim: need.words)
-                    .font(.body).foregroundStyle(ToolrollPalette.ink).lineLimit(2)
-                WorkMetadata(nil, project: need.project, age: need.age, monochrome: true).foregroundStyle(ToolrollPalette.muted)
-            }
-            .multilineTextAlignment(.leading)
-            .padding(.horizontal, 9).padding(.vertical, 6.5)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .toolrollHoverSurface(cornerRadius: 7, isSelected: false)
-            .contentShape(Rectangle())
+            SidebarInsetRow(
+                title: need.words,
+                age: need.age,
+                project: need.project,
+                preview: need.reason ?? need.ask ?? "Waiting on you",
+                host: nil,
+                tone: .needs,
+                showsGlyph: true,
+                isSelected: false,
+                emphasized: true
+            )
         }
         .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 6))
+    }
+}
+
+/// Uniform 2-line (~60pt) sidebar row: Line 1 title + relative age, Line 2 tinted 2-letter repo pill + concise status/preview (+ optional non-default host badge).
+struct SidebarInsetRow: View {
+    let title: String
+    let age: String?
+    let project: String?
+    let preview: String
+    let host: String?
+    let tone: TaskStatusTone
+    var showsGlyph: Bool = false
+    var bounce: Int = 0
+    var isSelected: Bool = false
+    var emphasized: Bool = false
+    var mutedTitle: Bool = false
+
+    var body: some View {
+        let compactTime = RepoPill.compactAge(age)
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .center, spacing: 6) {
+                if showsGlyph {
+                    StatusGlyph(tone: tone, bounce: bounce, size: 12)
+                }
+                Text(title)
+                    .font(.system(size: 13, weight: (isSelected || emphasized) ? .semibold : .medium))
+                    .tracking(-0.1)
+                    .foregroundStyle(mutedTitle ? ToolrollPalette.muted : ToolrollPalette.ink)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 6)
+                if !compactTime.isEmpty {
+                    Text(compactTime)
+                        .font(.system(size: 11))
+                        .monospacedDigit()
+                        .foregroundStyle(isSelected ? ToolrollPalette.ink.opacity(0.8) : ToolrollPalette.secondary(0.8))
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            }
+
+            HStack(alignment: .center, spacing: 6) {
+                RepoPillView(project: project, size: .compact)
+                Text(preview.isEmpty ? (project ?? "Workspace") : preview)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(isSelected ? ToolrollPalette.ink.opacity(0.82) : ToolrollPalette.muted)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if let host, !host.isEmpty {
+                    Spacer(minLength: 4)
+                    HostBadgeView(host: host)
+                }
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, minHeight: 58, maxHeight: 60, alignment: .leading)
+        .background(
+            isSelected ? Color.accentColor.opacity(0.14) : Color.clear,
+            in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous)
+        )
+        .toolrollHoverSurface(cornerRadius: DesignTokens.radiusMd, isSelected: false)
+        .contentShape(RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
     }
 }
 

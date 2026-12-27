@@ -210,6 +210,14 @@ struct TaskDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(appState.leadChat.tab == .threads ? .visible : .hidden, for: .tabBar)
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                ThreadBreadcrumbView(
+                    project: headerProject,
+                    title: title,
+                    subtitle: steps.value?.latestRun.map { "#\($0)" },
+                    compact: true
+                )
+            }
             if handoffURL != nil {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showOpenOnMac = true } label: { Image(systemName: "laptopcomputer") }
@@ -431,10 +439,15 @@ struct TaskDetailView: View {
         row?.title ?? steps.value?.task.title ?? "Task"
     }
 
+    private var headerProject: String? {
+        let project = row?.project ?? steps.value?.task.project.map(projectName)
+        return project?.isEmpty == false ? project : nil
+    }
+
     /// "api-gateway · #36": the project and the latest run.
     private var headerMeta: String {
         var parts: [String] = []
-        if let project = row?.project ?? steps.value?.task.project.map(projectName), !project.isEmpty { parts.append(project) }
+        if let project = headerProject { parts.append(project) }
         if let run = steps.value?.latestRun { parts.append("#\(run)") }
         return parts.isEmpty ? "Task" : parts.joined(separator: " · ")
     }
