@@ -1148,6 +1148,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     // Solo or team (Codex round 2): saving a provider key, the Telegram bot token, the mail account or a Google account.
     "src/server/settings.ts#createSettingsHandlers@1>providerKeyAct@1><anonymous>@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>telegramTokenSave@1": 1,
+    // A 1Password service account token is a credential too, saved or removed.
+    "src/server/settings.ts#createSettingsHandlers@1>onePasswordSave@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>emailAct@1><anonymous>@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>googleAct@1><anonymous>@1": 1,
     // Interactive agent threads on relays the person's Claude sign-in: a credential act, solo included (reviewed new site).

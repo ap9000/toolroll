@@ -377,6 +377,14 @@ export function goOutside(response: ServerResponse, to: string, words: string, b
   response.end(htmlString(html`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="0;url=${to}"><title>Toolroll</title>${HANDOFF_STYLE}<p>${words} <a href="${to}">Continue</a></p>`));
 }
 
+/** Work the caller is waiting for. Its signal fires when they leave. */
+export async function whileOpen<T>(response: ServerResponse, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const gone = new AbortController(), close = () => { if (!response.writableEnded) gone.abort(); };
+  if (response.destroyed) gone.abort();
+  response.once("close", close);
+  try { return await work(gone.signal); } finally { response.off("close", close); }
+}
+
 /** A form's answer: back to `page` (which may carry its own query) saying `said` or `problem` words, then an anchor. */
 export function sayTo(response: ServerResponse, page: string, anchor = ""): (key: "said" | "problem", words: string, at?: string) => void {
   const join = page.includes("?") ? "&" : "?";

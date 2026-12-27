@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "5a8c2559c3fab4f401b149dbf79923fedaa26c0d54fcc42950302848f2cc9833"
+    public static let engineContractDigest = "849f8e340e8ab1a1c2b8c5789b951c7a710a679dc5802ca9d614e369858ecc8b"
     public static let engineAPIVersion = 1
 }
 
@@ -3302,8 +3302,9 @@ public struct DirectChatSecretCard: Codable, Equatable, Sendable {
     public let github: String?
     public let replace: Bool?
     public let reuse: String?
+    public let onePassword: String?
 
-    public init(id: String, name: String, label: String, why: String? = nil, chat: String, href: String, localSaved: Bool? = nil, replaceAt: String? = nil, result: String? = nil, local: String? = nil, github: String? = nil, replace: Bool? = nil, reuse: String? = nil) {
+    public init(id: String, name: String, label: String, why: String? = nil, chat: String, href: String, localSaved: Bool? = nil, replaceAt: String? = nil, result: String? = nil, local: String? = nil, github: String? = nil, replace: Bool? = nil, reuse: String? = nil, onePassword: String? = nil) {
         self.id = id
         self.name = name
         self.label = label
@@ -3317,6 +3318,7 @@ public struct DirectChatSecretCard: Codable, Equatable, Sendable {
         self.github = github
         self.replace = replace
         self.reuse = reuse
+        self.onePassword = onePassword
     }
 }
 
@@ -3673,6 +3675,30 @@ public struct DirectChatStartedResponse: Codable, Equatable, Sendable {
         self.slashCommand = slashCommand
         self.error = error
         self.code = code
+    }
+}
+
+public struct DirectChatSecretChoice: Codable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let vault: String?
+
+    public init(id: String, name: String, vault: String? = nil) {
+        self.id = id
+        self.name = name
+        self.vault = vault
+    }
+}
+
+public struct DirectChatSecretChoicesResponse: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let choices: [DirectChatSecretChoice]?
+    public let error: String?
+
+    public init(ok: Bool, choices: [DirectChatSecretChoice]? = nil, error: String? = nil) {
+        self.ok = ok
+        self.choices = choices
+        self.error = error
     }
 }
 

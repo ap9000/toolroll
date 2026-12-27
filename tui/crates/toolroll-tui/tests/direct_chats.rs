@@ -439,6 +439,30 @@ fn a_long_or_hidden_step_cant_be_waved_through() {
     );
 }
 
+/// Choosing in 1Password isn't here yet. Its card still takes a typed value, and a saved reference is still one key.
+#[test]
+fn a_card_that_can_use_1password_works_without_the_picker() {
+    let waits = "Approve in 1Password on this computer";
+    let mut app = opened(asking(json!({ "onePassword": waits })));
+    assert!(screen(&mut app, 80, 24).contains("PAYMENTS_KEY"));
+    press(&mut app, code(KeyCode::Enter));
+    typed(&mut app, VALUE);
+    let fx = press(&mut app, code(KeyCode::Enter));
+    let [Effect::DirectAnswer { answer, .. }] = fx.as_slice() else {
+        panic!("{fx:?}")
+    };
+    assert!(answer.fields().contains(&("destination", "local")));
+    let mut app = opened(asking(
+        json!({ "onePassword": waits, "reuse": "1Password" }),
+    ));
+    assert!(screen(&mut app, 80, 24).contains("Use saved · 1Password"));
+    let fx = press(&mut app, code(KeyCode::Enter));
+    let [Effect::DirectAnswer { answer, .. }] = fx.as_slice() else {
+        panic!("{fx:?}")
+    };
+    assert!(answer.fields().contains(&("destination", "reuse-local")));
+}
+
 /// With interactive agent threads off (as they start), `T` still starts a Direct Chat: whether it can is asked for.
 #[test]
 fn a_chat_starts_with_interactive_threads_off() {

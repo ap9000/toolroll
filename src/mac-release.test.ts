@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, appendFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { assertIsolated, isolatedEnvironment } from "../scripts/isolated-env.mjs";
-import { verifyUpdateSettings } from "../mac/scripts/verify-update.mjs";
+import { refuseTrial, verifyUpdateSettings } from "../mac/scripts/verify-update.mjs";
 import { renderHomebrewCask } from "../mac/scripts/render-homebrew-cask.mjs";
 
 describe("renderHomebrewCask", () => {
@@ -48,7 +48,7 @@ describe("macOS release signing contract", () => {
 
   function runStep(step: Step, vars: Record<string, string>, missing: readonly string[] = apple) {
     const output = join(root, `output-${counter++}`);
-    const env = { ...world.env, ...vars, GITHUB_OUTPUT: output };
+    const env = { ...world.env, ...vars, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: output + "-summary" };
     // Only stand-ins enter the shell; no Apple credentials are inherited or loaded.
     const fixtures = apple.map(name => `export ${name}=${missing.includes(name) ? "''" : "fixture"}`).join("\n");
     assertIsolated(env, { root });
@@ -80,8 +80,13 @@ describe("macOS release signing contract", () => {
       const { result, output } = runStep({ run: `export TOOLROLL_SPARKLE_PUBLIC_KEY='${Buffer.alloc(32, 1).toString("base64")}'\n${secrets.run}` }, { EVENT_NAME: event, PUBLISH_RELEASE: event === "workflow_dispatch" ? "true" : "", RELEASE_TAG: "v0.9.116", ALLOW_UNSIGNED: "false" }, missing);
       expect(result.status, result.stderr).toBe(0);
       expect(readFileSync(output, "utf8")).toBe(`skip=${missing.length > 0}\n`);
-      if (missing.length > 0) expect(result.stdout).toContain("::notice::Apple signing/notarization secrets are not configured yet; skipping macOS DMG build and release upload for v0.9.116.");
-      else expect(result.stdout).not.toContain("::notice::");
+      if (missing.length > 0) {
+        expect(result.stdout).toContain("::warning title=No Mac download published::v0.9.116 has no Mac download from this run");
+        expect(readFileSync(output + "-summary", "utf8")).toContain("No Mac download was published for v0.9.116");
+      } else {
+        expect(result.stdout).not.toContain("::warning");
+        expect(existsSync(output + "-summary")).toBe(false);
+      }
     },
   );
 
@@ -167,6 +172,35 @@ describe("macOS release signing contract", () => {
     expect(signed.filter(line => line.includes("--deep"))).toEqual([]);
     expect(signed.filter(line => line.includes(" --entitlements "))).toEqual([signed[5]]);
     expect(signed[0]).toContain("--preserve-metadata=entitlements");
+  });
+
+  it("never releases an update trial, however it was built", () => {
+    const mac = join(import.meta.dirname, "../mac");
+    const contents = join(root, "Trial.app/Contents");
+    mkdirSync(join(contents, "MacOS"), { recursive: true });
+    const write = (binary: string, plist: string) => {
+      writeFileSync(join(contents, "MacOS/ToolrollApp"), binary);
+      writeFileSync(join(contents, "Info.plist"), plist);
+    };
+    const refuse = (run: string) => {
+      const { result } = runStep({ run: `export TOOLROLL_SIGN_IDENTITY=fixture\n${run}` }, {});
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toMatch(/update trial/);
+    };
+    const pack = `bash "${mac}/build-dmg.sh" --app "$PWD/Trial.app" --output "$PWD/trial.dmg" --version 1.2.3 --require-signing`;
+    for (const [binary, plist] of [["\0ToolrollUpdateTrial\0", "plain"], ["plain", "<key>ToolrollUpdateTrialFolder</key>"]] as const) {
+      write(binary, plist);
+      expect(() => refuseTrial(join(root, "Trial.app"))).toThrow(/update trial/);
+      refuse(pack);
+    }
+    write("plain", "plain");
+    refuseTrial(join(root, "Trial.app"));
+    const trial = `bash "${mac}/build-app.sh" --update-trial /trial http://localhost:1/releases`;
+    refuse(`${standIns({ node: ":" })}\n${trial} --require-signing`);
+    refuse(`${standIns({ node: ":" })}\n${trial.replace("localhost:1", "example.org")}`);
+    for (const file of [".github/workflows/mac-release.yml", ".github/workflows/publish.yml", "mac/build-dmg.sh", "mac/scripts/release.mjs"]) {
+      expect(readFileSync(join(mac, "..", file), "utf8")).not.toContain("--update-trial");
+    }
   });
 
   it("refuses a release without an identity or update key before building, and names what is missing", () => {

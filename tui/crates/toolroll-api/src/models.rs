@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "5a8c2559c3fab4f401b149dbf79923fedaa26c0d54fcc42950302848f2cc9833";
+    "849f8e340e8ab1a1c2b8c5789b951c7a710a679dc5802ca9d614e369858ecc8b";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -16,6 +16,7 @@ pub const CONTRACT_RESPONSES: &[&str] = &[
     "directChatAttached",
     "directChatDetail",
     "directChatMutated",
+    "directChatSecretChoices",
     "directChatShipPreview",
     "directChatShipped",
     "directChatStarted",
@@ -1935,6 +1936,8 @@ pub struct DirectChatSecretCard {
     pub github: Option<String>,
     pub replace: Option<bool>,
     pub reuse: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub one_password: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2167,6 +2170,28 @@ pub enum DirectChatStarted {
         error: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         code: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectChatSecretChoice {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum DirectChatSecretChoices {
+    Ok {
+        ok: TrueOnly,
+        choices: Vec<DirectChatSecretChoice>,
+    },
+    Refused {
+        ok: FalseOnly,
+        error: String,
     },
 }
 

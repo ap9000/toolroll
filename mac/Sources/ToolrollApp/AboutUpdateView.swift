@@ -22,6 +22,9 @@ struct AboutUpdateView: View {
                     action.fixedSize()
                 }
                 .padding(.vertical, 4)
+                if let mismatch = updates.mismatch {
+                    Text(mismatch).fixedSize(horizontal: false, vertical: true)
+                }
                 switch updates.phase {
                 case .downloading(let value), .preparing(let value):
                     ProgressView(value: value).progressViewStyle(.linear).accessibilityLabel(updates.status ?? "")
@@ -29,8 +32,8 @@ struct AboutUpdateView: View {
                 }
                 if !updates.notes.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
-                        ForEach(updates.notes.indices, id: \.self) { index in
-                            Text(verbatim: updates.notes[index]).fixedSize(horizontal: false, vertical: true)
+                        ForEach(Array(updates.notes.enumerated()), id: \.offset) { _, note in
+                            Text(verbatim: note).fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }

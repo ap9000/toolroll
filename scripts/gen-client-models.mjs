@@ -319,6 +319,8 @@ const PATH_TYPE_NAMES = {
   "responses.directChatDetail.providerCapabilities.models[]": { rust: "ProviderModelCapability", swift: "ProviderModelCapability" },
   "responses.directChatDetail.slashCommands[]": { rust: "DirectChatSlashCommand", swift: "DirectChatSlashCommand" },
   "responses.directChatStarted#ok=true.slashCommand": { rust: "DirectChatSlashReceipt", swift: "DirectChatSlashReceipt" },
+  "responses.directChatSecretChoices": { rust: "DirectChatSecretChoices", swift: "DirectChatSecretChoicesResponse", kind: "ok_union" },
+  "responses.directChatSecretChoices#ok=true.choices[]": { rust: "DirectChatSecretChoice", swift: "DirectChatSecretChoice" },
   "responses.directChatMutated": { rust: "DirectChatMutated", swift: "DirectChatMutatedResponse", kind: "ok_union" },
   "responses.directChatShipPreview": { rust: "DirectChatShipPreview", swift: "DirectChatShipPreview" },
   "responses.directChatShipped": { rust: "DirectChatShipped", swift: "DirectChatShippedResponse", kind: "ok_union" },

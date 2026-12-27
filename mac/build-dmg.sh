@@ -100,6 +100,10 @@ if [[ ! -d "$APP_PATH" ]]; then
   echo "error: app bundle not found at $APP_PATH" >&2
   exit 1
 fi
+if [[ "$REQUIRE_SIGNING" -eq 1 ]] && grep -rq ToolrollUpdateTrial "$APP_PATH/Contents/MacOS" "$APP_PATH/Contents/Info.plist"; then
+  echo "error: this app was built for an update trial; refusing to release it." >&2
+  exit 1
+fi
 
 STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/toolroll-dmg.XXXXXX")"
 trap 'rm -rf "$STAGE_DIR"' EXIT

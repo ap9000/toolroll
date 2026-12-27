@@ -255,6 +255,7 @@ export const CONSOLE_FORMS = {
   connectionCheck: formContract("POST /settings/connection/check", ["provider", "auth-mode", "value", "return"]),
   modelsRefresh: formContract("POST /control/models-refresh", ["repo", "nonce", "fingerprint", "token", "provider", "model", "command", "seconds", "task"]),
   providerKey: formContract("POST /settings/provider-key, /settings/provider-key-clear", ["provider", "auth-mode", "value", "password"]),
+  onePassword: formContract("POST /settings/1password", ["token", "remove", "password"]),
   telegramToken: formContract("POST /settings/telegram-token", ["token", "password"]),
   // `password` is the mail server's; `token` is the person's own Toolroll password (the credential proof).
   email: formContract("POST /settings/email, /settings/email-test, /settings/email-read-test", ["host", "port", "secure", "user", "from", "password", "imapHost", "imapPort", "token"]),
@@ -397,7 +398,8 @@ export const CONSOLE_FORMS = {
   directChatStart: formContract("POST /engine/direct-chats", ["project", "prompt", "provider", "model", "effort", "request"]),
   directChatStep: formContract("POST /engine/direct-chats/<id>/steps/<step>", ["decision", "digest"]),
   directChatTurbo: formContract("POST /engine/direct-chats/<id>/turbo", ["action"]),
-  directChatSend: formContract("POST /engine/direct-chats/<id>/messages", ["prompt", "request", "queueIfRunning", "expectedPredecessor", "turn", "secretCard", "secretValue", "destination", "replace", "githubRepo"]),
+  directChatSend: formContract("POST /engine/direct-chats/<id>/messages", ["prompt", "request", "queueIfRunning", "expectedPredecessor", "turn", "secretCard", "secretValue", "secretRef", "destination", "replace", "githubRepo"]),
+  directChatSecretChoices: formContract("POST /engine/direct-chats/<id>/secret-choices", ["turn", "secretCard", "secretRef"]),
   directChatModel: formContract("POST /engine/direct-chats/<id>/model", ["provider", "model", "effort"]),
   directChatDelete: formContract("POST /engine/direct-chats/<id>/delete", ["discard", "keepBranch"]),
   directChatAttach: formContract("POST /engine/direct-chats/<id>/attachments", ["filename", "mimeType", "dataBase64"]),
