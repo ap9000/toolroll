@@ -2,7 +2,6 @@ import SwiftUI
 import ToolrollCore
 import ToolrollSharedUI
 
-/// Every queued task, where a long "Up first" list ends ("5 more in Queued").
 struct QueuedTasksSheet: View {
     let store: WorkbenchStore
     @State private var rows: [WorkRow] = []

@@ -4,20 +4,16 @@ import struct ToolrollShared.ForYou
 import struct ToolrollShared.ForYouGroup
 import enum ToolrollShared.EngineLink
 
-/// "Up first": linked tasks as one item. The engine decides the groups, their order, words and count.
 extension WorkbenchStore {
-    /// Nil from an older engine, when nothing is linked, and during a search, which shows plain rows.
     var forYou: ForYou? {
         sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? workRowsResponse.forYou : nil
     }
 
-    /// Tasks waiting on you that no group shows.
     var otherWaitingRows: [WorkRow] {
         let grouped = Set(forYou?.grouped ?? [])
         return needsOrder.sorted(waitingRows.filter { !grouped.contains($0.id) }) { $0.need?.at }
     }
 
-    /// What waits on you and is no task, except the steps of a Direct Chat (turboNeeds).
     var otherAsks: [NeedRow] { workRowsResponse.needs.flatMap(\.rows).filter { $0.turboThreadId == nil } }
 
     func group(for id: String) -> ForYouGroup? { forYou?.groups.first { $0.id == id } }
@@ -34,7 +30,6 @@ extension WorkbenchStore {
             + rows.filter { $0.rank == 0 && $0.displayTone == .failed && !grouped.contains($0.id) }.count
     }
 
-    /// A task opened from a group or a link can be past the rows this window holds: its own steps say what it is.
     func heldUpRow(_ id: String) -> WorkRow? {
         if id == linkedTaskId, let steps = stepCards, steps.task.id == id || steps.task.root == id {
             let needs = steps.cards.contains { $0.needsYou } || steps.question != nil

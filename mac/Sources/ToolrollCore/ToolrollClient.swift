@@ -571,7 +571,6 @@ public actor ToolrollClient {
         return first.withRows(waiting + first.rows.filter { $0.rank != 0 && !seen.contains($0.id) })
     }
 
-    /// The tasks waiting in the queue, a page at a time.
     public func fetchQueuedRows(cursor: String? = nil) async throws -> (rows: [WorkRow], next: String?) {
         let page = try await send(try makeRequest(path: Self.workRowsPath(view: "queued", order: .newest, cursor: cursor)), as: WorkRowsResponse.self)
         return (page.rows, Self.cursor(of: page))

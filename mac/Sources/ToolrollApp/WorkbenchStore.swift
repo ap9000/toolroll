@@ -368,7 +368,6 @@ public final class WorkbenchStore {
 
     public var isSetupOpen: Bool = false
     public var isSettledExpanded: Bool = false
-    /// Which "Up first" lists are open, kept while a task is on screen.
     var forYouFolds = ForYouFolds()
     var isQueueOpen = false
     var linkedTaskId: String?
@@ -2039,7 +2038,6 @@ public final class WorkbenchStore {
         return Set(fromTasks + fromConsole).sorted()
     }
 
-    /// The rows below what waits on you: with groups, never one that is already up there.
     public var filteredRows: [WorkRow] {
         let above = forYou.map { Set(waitingRows.map(\.id)).union($0.grouped) } ?? []
         return workRowsResponse.rows.filter { row in
@@ -2078,7 +2076,6 @@ public final class WorkbenchStore {
         return rows
     }
 
-    /// What waits on you, in the order it is drawn: each group's first task, then the rest. Without groups, today's list.
     public var needsRows: [WorkRow] {
         guard let forYou else { return needsOrder.sorted(waitingRows.filter { $0.status == .needs }) { $0.need?.at } }
         return forYou.groups.map(headRow) + otherWaitingRows
@@ -2501,7 +2498,6 @@ public final class WorkbenchStore {
     func dockBadgeCount(for rows: [WorkRow]) -> Int {
         var total = 0
         if let forYou = workRowsResponse.forYou {
-            // The same total as everywhere else, less the kind of it that is turned off.
             let failed = failedNeeds(forYou, in: rows)
             if notificationPreferences.needsYou.appBadge { total += max(0, forYou.count - failed) + pendingAgentRequests.count }
             if notificationPreferences.error.appBadge { total += failed }
@@ -6870,7 +6866,6 @@ public final class WorkbenchStore {
         updateDockBadge(for: rows)
 
         let hadBaseline = !lastKnownTaskStatuses.isEmpty
-        // A task that only waits on a failure says nothing of its own: the failure's one notification does.
         let repeated = Set(workRowsResponse.forYou?.grouped ?? []).subtracting(workRowsResponse.forYou?.groups.map(\.id) ?? [])
         for row in rows {
             let current = row.displayTone

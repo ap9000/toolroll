@@ -16,7 +16,6 @@ func canStopFromKeyboard() -> Bool {
     return TerminalContainerNSView.enclosing(responder) == nil && (responder as? NSTextInputClient)?.hasMarkedText() != true
 }
 
-
 struct LocalSignInStrip: View {
     let method: String?
     let authenticate: () -> Void
@@ -83,7 +82,6 @@ struct WorkHomeView: View {
     }
     private var hasActiveWork: Bool { !running.isEmpty || !queued.isEmpty || !activeChats.isEmpty }
     private var asks: [NeedRow] { store.otherAsks + store.turboNeeds }
-    /// What the pager holds: everything waiting, or what no "Up first" group shows.
     private var others: [WorkRow] { store.forYou == nil ? waiting : store.otherWaitingRows }
     private var needsTotal: Int { store.forYou == nil ? waiting.count + asks.count : store.needsCount }
     private enum NeedItem: Identifiable {

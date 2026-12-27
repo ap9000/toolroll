@@ -219,7 +219,6 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
     public let need: NeedRow?
     public private(set) var fileOverlap: String?
     public let archived: WorkRowArchived?
-    /// What it waits for, in the engine's words. The tasks it names are links.
     public let waitsFor: [LinkedWords]?
     public let check: WorkCheck?
     public let movedToRoadmap: WorkRowMovedToRoadmap?

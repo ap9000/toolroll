@@ -776,7 +776,6 @@ struct NeedsOrderMenu: View {
 private struct SidebarHoverPeekTaskRow: View {
     @Bindable var store: WorkbenchStore
     let row: WorkRow
-    /// The "Up first" group this task heads: its line says why it leads.
     var group: ForYouGroup?
 
     @State private var isPeeking: Bool = false
@@ -892,7 +891,6 @@ private struct SidebarHoverPeekTaskRow: View {
     }
 }
 
-/// Something waiting on you that is no task: Work has its card.
 struct NeedAskRow: View {
     let need: NeedRow
     let open: () -> Void

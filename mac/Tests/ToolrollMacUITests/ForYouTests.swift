@@ -4,7 +4,6 @@ import Testing
 @testable import ToolrollCore
 import struct ToolrollShared.ForYou
 
-/// A failure holding up two tasks (one of them repeats it as its own row), a plan behind a build, and work of its own.
 private let linked = #"""
 {"version":1,"projectName":"All projects","needsCount":4,"room":"workspace","needs":[],"rows":[
  {"id":"alone","title":"Alone","rank":0,"status":{"label":"Needs you","tone":"attention","token":"assignment-needs-decision"}},
@@ -38,11 +37,8 @@ func groupsLead() throws {
     let store = try store()
     #expect(store.needsRows.map(\.id) == ["broken", "next-plan", "alone", "other-failure"])
     #expect(store.runningRows.map(\.id) == ["build"] && store.queuedRows.map(\.id) == ["tips"] && store.settledRows.isEmpty)
-    // Arrow keys and Shift-click follow the order on screen.
     #expect(store.selectableRows.map(\.id) == ["broken", "next-plan", "alone", "other-failure", "build", "tips"])
-    // A later read keeps the groups when the waiting pages are joined to it.
     #expect(store.workRowsResponse.withRows([]).forYou == store.workRowsResponse.forYou)
-    // A search shows plain rows, every one.
     store.sidebarSearch = "refunds"
     #expect(store.forYou == nil && store.needsRows.map(\.id) == ["refunds"])
 }

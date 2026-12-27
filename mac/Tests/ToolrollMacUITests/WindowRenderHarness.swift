@@ -286,7 +286,6 @@ func renderWindowsForReview() async throws {
         shots.append(("watch-fleet-" + state.rawValue, CGSize(width: 1100, height: 820),
                       { AnyView(LiveFleetView(store: $0)) }, { $0.demoWatch = state }))
     }
-    // What a console sent in each state (scripts/for-you-e2e.mjs --reads): Work, its sidebar, a waiting task and the Lead.
     if let reads = env["TOOLROLL_WINDOW_READS"].map({ URL(fileURLWithPath: $0) }) {
         func read<T: Decodable>(_ name: String, as type: T.Type) throws -> T {
             try JSONDecoder().decode(type, from: Data(contentsOf: reads.appendingPathComponent(name + ".json")))
