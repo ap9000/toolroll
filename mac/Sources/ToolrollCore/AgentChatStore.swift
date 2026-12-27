@@ -350,6 +350,7 @@ public struct DirectChatShipSummary: Codable, Equatable, Identifiable, Sendable 
 }
 
 public struct DirectChatTurnDTO: Codable, Equatable, Identifiable, Sendable {
+    public let secretCard: DirectChatSecretCard?
     public let id: String
     public let seq: Int
     public let userPrompt: String
@@ -368,6 +369,7 @@ public struct DirectChatTurnDTO: Codable, Equatable, Identifiable, Sendable {
         id: String,
         seq: Int,
         userPrompt: String,
+        secretCard: DirectChatSecretCard? = nil,
         switchedFromProvider: AgentChatProvider? = nil,
         status: String,
         assistantText: String,
@@ -382,6 +384,7 @@ public struct DirectChatTurnDTO: Codable, Equatable, Identifiable, Sendable {
         self.id = id
         self.seq = seq
         self.userPrompt = userPrompt
+        self.secretCard = secretCard
         self.switchedFromProvider = switchedFromProvider
         self.status = status
         self.assistantText = assistantText
@@ -660,6 +663,7 @@ public enum AgentChatRole: String, Codable, Sendable {
 
 public struct AgentChatMessage: Codable, Equatable, Identifiable, Sendable {
     public fileprivate(set) var turnID: String?
+    public fileprivate(set) var secretCard: DirectChatSecretCard?
     public fileprivate(set) var failedPatch: String?
     public let id: String
     public let role: AgentChatRole
@@ -899,6 +903,7 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
                 usage: turn.usage
             )
             assistant.turnID = turn.id
+            assistant.secretCard = turn.secretCard
             assistant.failedPatch = turn.failedPatch
             out.append(assistant)
         }

@@ -1,4 +1,5 @@
 #if DEBUG && targetEnvironment(simulator)
+import AuthenticationServices
 import CryptoKit
 import Foundation
 import ToolrollCompanionCore
@@ -20,9 +21,31 @@ enum DebugSoftPasskey {
     /// test switches Macs meanwhile).
     static func pause() async {
         let args = ProcessInfo.processInfo.arguments
+        if args.contains("--soft-passkey-sheet") { await coverWithSystemAlert() }
         guard let i = args.firstIndex(of: "--soft-passkey-delay"), i + 1 < args.count, let seconds = Double(args[i + 1]) else { return }
         try? await Task.sleep(for: .seconds(seconds))
     }
+
+    /// `--soft-passkey-sheet`: each assertion first puts one of iOS's own alerts over the app and answers once it's
+    /// dismissed. The app is inactive under it, and for a moment after, exactly as with the real passkey sheet.
+    private static func coverWithSystemAlert() async {
+        let anchor = Anchor()
+        var alert: ASWebAuthenticationSession?
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            let session = ASWebAuthenticationSession(url: URL(string: "https://passkey.invalid")!, callbackURLScheme: nil) { _, _ in done.resume() }
+            session.presentationContextProvider = anchor
+            alert = session
+            if !session.start() { done.resume() }
+        }
+        withExtendedLifetime((alert, anchor)) {}
+    }
+
+    private final class Anchor: NSObject, ASWebAuthenticationPresentationContextProviding {
+        func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+            UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first ?? ASPresentationAnchor()
+        }
+    }
+
     static let marker = "Simulated passkey for UI tests"
 
     private static let storeKey = "debug.softPasskeys.v1"

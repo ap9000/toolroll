@@ -334,7 +334,9 @@ actor FakeMac {
             let req = try JSONSerialization.jsonObject(with: frame.payload) as! [String: Any]
             let method = req["method"] as! String
             methods.append(method)
-            params.append(((req["params"] as? [String: Any]) ?? [:]).mapValues { "\($0)" })
+            var metadata = req["params"] as? [String: Any] ?? [:]
+            if method == "chat.direct.secret" { metadata.removeValue(forKey: "secretValue") }
+            params.append(metadata.mapValues { "\($0)" })
             events.append(method)
             if pairing != nil {
                 await pairingRequest(method, params: req["params"] as? [String: Any] ?? [:], streamId: frame.streamId, socket: socket)
@@ -352,7 +354,9 @@ actor FakeMac {
                 }
                 let paths = helloPaths.map { #","paths":\#($0)"# } ?? ""
                 let console = helloConsoleUrl.map { #","consoleUrl":"\#($0)""# } ?? ""
-                let features = (req["params"] as? [String: [String]])?["features"] == ["terminals.v1"] ? #","features":["terminals.v1"]"# : ""
+                let offered = (req["params"] as? [String: [String]])?["features"]
+                let features = offered == ["terminals.v1", DirectChat.secretFeature] ? #","features":["terminals.v1"]"# :
+                    offered == [DirectChat.secretFeature] && behaviors["chat.direct.secret"] != nil ? #","features":["chat.direct.secret.v1"]"# : ""
                 let hello = #"{"ok":true,"result":{"version":1,"workspaceId":"ws-1","workspaceLabel":"Studio Mac","account":"owner","deviceId":"\#(helloDeviceId)","toolroll":"0.9.130"\#(paths)\#(console)\#(features)}}"#
                 await push(CompanionFrame(type: .res, streamId: frame.streamId, seq: 0, payload: Data(hello.utf8)), socket)
                 return
