@@ -887,10 +887,12 @@ const REVIEW_JOBS: Record<FlowStageKind, string> = {
   done: "Ends the run",
 };
 
-/** Whether a step uses a saved secret: one its script gets, or one in a web request's headers. Every step before it, and
- * every way to it, then decides what goes along, so the whole workflow is only a person's to change. */
-export const usesSecret = (drawing: FlowDefinition): boolean => drawing.stages.some(one =>
-  (one.secrets ?? []).length > 0 || Object.values(one.request?.headers ?? {}).some(text => /\{\{\s*secret\./.test(text)));
+/** Whether a step uses a saved secret: one its script gets, or one in a web request's headers. */
+export const stageUsesSecret = (stage: FlowStage): boolean =>
+  (stage.secrets ?? []).length > 0 || Object.values(stage.request?.headers ?? {}).some(text => /\{\{\s*secret\./.test(text));
+/** Whether any step does. Every step before it, and every way to it, then decides what goes along, so the whole workflow
+ * is only a person's to change. */
+export const usesSecret = (drawing: FlowDefinition): boolean => drawing.stages.some(stageUsesSecret);
 
 /** What confirming a new or changed flow means, in the canvas's words: each step's job and path, what changed, and that the usual approvals still apply. */
 export function flowTerms(definition: FlowDefinition, previous: FlowDefinition | null, exact = false,

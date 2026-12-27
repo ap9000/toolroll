@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run as execRun } from "./exec.js";
 import { storeEvidence } from "./evidence.js";
+import { PROMOTED_BY } from "./flow-approved.js";
 import { validateHandoffPatch } from "./local-handoff.js";
 import { requestFollowUpChecks } from "./result-follow-ups.js";
 import type { Store } from "./store.js";
@@ -151,7 +152,7 @@ export async function materializePromotedCandidate(
       ).run(
         taskRef,
         `promote:${candidateId}`,
-        "candidate-promotion",
+        PROMOTED_BY,
         baseCommit,
         headCommit,
         branch,

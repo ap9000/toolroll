@@ -55,6 +55,10 @@ const sendShape = {
   card: chatCardSchema.optional(),
 };
 
+/** The build result a visit asks its person about: its run and commit. */
+const askedResultSchema = z.strictObject({ run: z.int().min(1), head: z.string().nullable() });
+export type AskedResult = z.infer<typeof askedResultSchema>;
+
 const flowChoiceOptionSchema = z.strictObject({ choice: z.int().min(0), label: z.string() });
 
 export const flowSendPayloadSchema = versioned(FLOW_SEND_VERSION, sendShape);
@@ -64,6 +68,8 @@ export const flowChoosePayloadSchema = versioned(FLOW_SEND_VERSION, {
   options: z.array(flowChoiceOptionSchema),
   /** Whether a reply is taken instead (the zone has somewhere replies go). */
   reply: z.boolean(),
+  /** The build result it asks about (readFlowAsked). */
+  result: askedResultSchema.nullable().optional(),
 });
 
 type FlowSendPayload = z.infer<typeof flowSendPayloadSchema>;
@@ -100,18 +106,32 @@ function upgradeSavedSend(body: Record<string, unknown>): Record<string, unknown
   return out;
 }
 
+// ------------------------------------------------------------------ what a yes is about
+
+/** A "Person decides" visit keeps only that (null: nothing was built); a choice keeps it beside its content. */
+const flowAskedSchema = versioned(FLOW_SEND_VERSION, { result: askedResultSchema.nullable() });
+export const flowAskedForStore = (result: AskedResult | null): string => JSON.stringify(flowAskedSchema.parse({ version: FLOW_SEND_VERSION, result }));
+/** The result a kept visit asked about; undefined when it kept none that can be read. */
+export function readFlowAsked(json: string): AskedResult | null | undefined {
+  let raw: unknown;
+  try { raw = JSON.parse(json); } catch { return undefined; }
+  if (!isRecord(raw) || raw["version"] !== FLOW_SEND_VERSION) return undefined;
+  const read = askedResultSchema.nullable().safeParse(raw["result"]);
+  return read.success ? read.data : undefined;
+}
+
 /** Read a visit's kept content: a choice's when it carries options, else a send's; version 0 upgraded, newer refused. */
 export function readFlowSendPayload(input: unknown): ContractResult<FlowSendContent> {
   const choose = isRecord(input) && Object.prototype.hasOwnProperty.call(input, "options");
   const read = choose ? readVersioned(flowChoosePayloadSchema, input, { 0: upgradeSavedSend }) : readVersioned(flowSendPayloadSchema, input, { 0: upgradeSavedSend });
   if (!read.ok) return read;
-  const { version: _version, ...content } = read.value;
+  const { version: _version, result: _result, ...content } = read.value as FlowChoosePayload;
   return { ok: true, value: content };
 }
 
 /** A visit's content as it is kept: the payload of its kind, with the current version. */
-export function flowSendForStore(content: FlowSendContent): string {
-  const payload = { version: FLOW_SEND_VERSION, ...content };
+export function flowSendForStore(content: FlowSendContent, result?: AskedResult | null): string {
+  const payload = { version: FLOW_SEND_VERSION, ...content, ...(result === undefined ? {} : { result }) };
   return JSON.stringify(content.options === undefined ? flowSendPayloadSchema.parse(payload) : flowChoosePayloadSchema.parse(payload));
 }
 

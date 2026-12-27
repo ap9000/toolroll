@@ -857,7 +857,10 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
       if (decision === null) return answer(400, { ok: false, said: "Approve it or send it back." });
       const note = (body.get("note") ?? "").trim() || null;
       if (note !== null && note.length > LIMITS.note) return answer(400, { ok: false, said: `Keep the note to ${LIMITS.note.toLocaleString("en-US")} characters; this is ${note.length.toLocaleString("en-US")}.` });
-      const decided = decideFlowCard(store, { card: target.id, decision, note, actor: who.name, repos: projects, evidenceRoot, draft: body.get("draft"), where: "the console" }, now);
+      // The visit the page showed. A page that names none answers only a step the card came to once.
+      const named = /^[1-9][0-9]{0,9}$/.test(body.get("entry") ?? "") ? Number(body.get("entry")) : null;
+      if (named === null && store.flowEvents(target.id).filter(one => one.toStage === target.stage).length > 1) return answer(409, { ok: false, said: "That card came back since. Open it again to decide." });
+      const decided = decideFlowCard(store, { card: target.id, ...(named === null ? {} : { entry: named }), decision, note, actor: who.name, repos: projects, evidenceRoot, draft: body.get("draft"), where: "the console" }, now);
       return decided.ok ? settle(decided.said) : answer(409, { ok: false, said: decided.message });
     }
     if (verb === "choose") {

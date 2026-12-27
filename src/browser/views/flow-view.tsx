@@ -497,8 +497,8 @@ function CardPanel({ card, view, csrf, apply, onAllowBrowser }: { card: BrowserF
       <Label htmlFor="flow-note" className="text-body">{stage?.title ?? "Decision"}: approve, or send it back</Label>
       <Textarea id="flow-note" value={note} onChange={event => setNote(event.target.value)} placeholder="What should change? (needed to send it back)" rows={3} />
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" disabled={busy || (card.draft !== null && draftText.trim() === "")} onClick={() => void act(`${base}/decide`, { decision: "approve", note, ...(card.draft === null ? {} : { draft: draftText }) })}>{NEEDS.card.action.label}</Button>
-        {stage?.onFail !== null && stage?.onFail !== undefined && <Button size="sm" variant="secondary" disabled={busy || note.trim() === ""} onClick={() => void act(`${base}/decide`, { decision: "send-back", note })}>Send back</Button>}
+        <Button size="sm" disabled={busy || (card.draft !== null && draftText.trim() === "")} onClick={() => void act(`${base}/decide`, { decision: "approve", entry: String(card.entry), note, ...(card.draft === null ? {} : { draft: draftText }) })}>{NEEDS.card.action.label}</Button>
+        {stage?.onFail !== null && stage?.onFail !== undefined && <Button size="sm" variant="secondary" disabled={busy || note.trim() === ""} onClick={() => void act(`${base}/decide`, { decision: "send-back", entry: String(card.entry), note })}>Send back</Button>}
       </div>
     </div>}
     {view.canEdit && card.state === "active" && <div className="flex flex-col gap-2">
