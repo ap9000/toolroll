@@ -698,11 +698,20 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("LOYALTY_KEY · Declined")
 
         let text = "Use " + key + " to list customers \u{1F44B}"
+        // Other journeys leave chats of the same name, so this one is known by the card it was asked for.
         func leaveAndReturn() {
-            app.navigationBars.buttons.element(boundBy: 0).tap()
-            waitGone("matches to the cent")
-            app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Check the export totals")).firstMatch.tap()
-            XCTAssertTrue(message.waitForExistence(timeout: 20))
+            let back = app.navigationBars.buttons.element(boundBy: 0)
+            let rows = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label ENDSWITH %@", "Check the export totals", "finished"))
+            for index in 0..<4 {
+                back.tap()
+                waitGone("matches to the cent")
+                let row = rows.element(boundBy: index)
+                for _ in 0..<12 where !(row.exists && row.isHittable) { app.swipeUp(velocity: .slow) }
+                row.tap()
+                XCTAssertTrue(message.waitForExistence(timeout: 20))
+                if element(containing: "LOYALTY_KEY · Declined").waitForExistence(timeout: 5) { return }
+            }
+            XCTFail("The chat isn't in the list")
         }
         // Nothing is lost by leaving: not while the message is on its way, and not with the question open.
         sendDirectJourney(text)
