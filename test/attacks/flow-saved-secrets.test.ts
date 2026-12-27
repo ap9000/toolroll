@@ -34,7 +34,7 @@ async function tokenOnly(argv: string[], options: Record<string, string>): Promi
 /** The command itself: `person` signs in with their own password, the other is a token's. */
 async function command(person: boolean, argv: string[], options: Record<string, string>): Promise<Answer> {
   const said: string[] = [], token = person ? plane.password : "remote-run-secret-0123456789abcdef";
-  const run = () => runFlowsCommand(argv, new Map<string, string | true>([...Object.entries(options), ...argv[0] === "script" ? [] : [["yes", true] as const]]), { store, write: line => { said.push(line); }, json: true, clock: () => T0,
+  const run = () => runFlowsCommand(argv, new Map<string, string | true>([...Object.entries(options), ...argv[0] === "script" || argv[1] === "check" ? [] : [["yes", true] as const]]), { store, write: line => { said.push(line); }, json: true, clock: () => T0,
     credentials: { name: "alex", token }, projects: [repo], configDir: plane.dir, evidenceRoot: plane.dir, triggerIo: plane.io, readInput: path => files.get(path)! });
   await (person ? run() : withRemote({ account: "alex", scope: "act", tokenName: "ci", source: "api", secret: token, allows: () => true, lens: null, noteTask: () => {}, files: {} }, run));
   return JSON.parse(said.join("\n")) as Answer;
@@ -109,12 +109,13 @@ describe("attack: a token changes a workflow that uses a saved secret", () => {
     await unchanged(async () => { expect(await edit({ id: "ping" })).toMatchObject(PERSONS); });
   });
 
-  test("what starts it: switching on is a person's, stopping and a normal start are not", async () => {
+  test("what starts it: switching on and checking now are a person's, stopping and a normal start are not", async () => {
     expect(await command(true, ["trigger", "add", id(), JSON.stringify({ ...DAILY, title: "Go" })], {})).toMatchObject({ ok: true });
     const one = String(store.flowTriggers(flow()!.id)[0]!.id), turn = (to: string) => tokenOnly(["trigger", to, id(), one], {});
     expect(await turn("pause")).toMatchObject({ ok: true });
     expect(await turn("resume")).toMatchObject(PERSONS);
-    expect(store.getFlowTrigger(Number(one))!.state).toBe("paused");
+    expect(await command(false, ["trigger", "check", id(), one], {})).toMatchObject(PERSONS);
+    expect(store.getFlowTrigger(Number(one))).toMatchObject({ state: "paused", lastAt: null });
     expect(await turn("remove")).toMatchObject({ ok: true });
     expect(await tokenOnly(["card", "add", id()], { title: "Go" })).toMatchObject({ ok: true });
     expect(await tokenOnly(["card", "approve", id(), "1"], {})).toMatchObject({ ok: false, reason: "step-up" });

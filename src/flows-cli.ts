@@ -507,13 +507,13 @@ export async function runFlowsCommand(positional: readonly string[], flags: Flag
   // trigger pause | resume | remove | check <flow> <trigger>
   const trigger = args[1] !== undefined && /^[1-9][0-9]{0,9}$/.test(args[1]) ? store.getFlowTrigger(Number(args[1])) : null;
   if (trigger === null || trigger.flow !== flow.id || trigger.state === 'removed') return refuse(flow.repo, 'unknown-trigger', 'That trigger isn\'t on this flow. toolroll flows show <flow> names them.');
+  if ((action === 'trigger resume' || action === 'trigger check') && secret && personMethod(flow.repo) === null) return persons(flow.repo);
   if (action === 'trigger check') {
     const checked = await checkFlowTriggerNow(store, trigger, now, context.triggerIo);
     record(flow.repo, checked.ok ? 'accepted' : 'refused', `flow #${flow.id} trigger #${trigger.id}`);
     settle(flow.repo);
     return checked.ok ? ok({ applied: true, triggerId: trigger.id, said: checked.said }, [checked.said]) : fail('check-failed', checked.said);
   }
-  if (action === 'trigger resume' && secret && personMethod(flow.repo) === null) return persons(flow.repo);
   if (action === 'trigger remove') removeFlowTrigger(store, trigger, now, context.configDir, who);
   else setFlowTriggerOn(store, trigger, action !== 'trigger pause', now, who);
   record(flow.repo, 'accepted', `flow #${flow.id} trigger #${trigger.id}`);
