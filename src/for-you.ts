@@ -15,7 +15,7 @@ import type { WorkSummaryAccess } from "./work-summary.js";
 import type { WorkStateRow } from "./work-index.js";
 import { taskLinkOf } from "./task-link.js";
 
-export type ForYouKind = "approve" | "answer" | "failed" | "review" | "other";
+type ForYouKind = "approve" | "answer" | "failed" | "review" | "other";
 /** Words with an optional link: joined, they are the whole sentence. */
 export type LinkedWords = { text: string; href: string | null }[];
 export type ForYouRow = { id: string; title: string; href: string; line: string };
