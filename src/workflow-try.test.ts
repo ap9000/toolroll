@@ -59,7 +59,7 @@ describe("a said step", () => {
     const long = "word ".repeat(390) + "last";
     for (const [block, shown] of [
       [{ kind: "report", set: { instructions: long } }, [{ label: "What the agent should do", text: long }]],
-      [{ kind: "choose", title: "Is it right?", set: { options: '[{"label":"Send"},{"label":"Refund"}]' } }, [{ label: "Buttons", text: "Send\nRefund" }]],
+      [{ kind: "choose", title: "Is it right?", set: { options: '[{"label":"Send"},{"label":"Refund"}]' } }, [{ label: "Question", text: "Is it right?" }, { label: "Buttons", text: "Send\nRefund" }, { label: "Who decides", text: "Anyone who can approve" }]],
       [{ kind: "sort", set: { "sort.question": "Urgent?", "sort.answers": '[{"answer":"Yes","means":"Today"},{"answer":"No","means":"Later"}]' } },
         [{ label: "Question", text: "Urgent?" }, { label: "Answers", text: "Yes: Today\nNo: Later" }]],
     ] as const) {
@@ -97,7 +97,7 @@ describe("a said step", () => {
   test("what is filled in is what a run fills in, with an address encoded and JSON kept whole", async () => {
     world.claude({ blocks: [{ kind: "request", set: { "request.method": "POST", "request.url": "https://api.shop.example/orders?q={{card.title}}", "request.body": '{"text":"{{card.title}}"}' } }] });
     const [block] = blocksOf(await world.say("Send it to https://api.shop.example/orders")).blocks;
-    expect(block!.shown).toEqual([{ label: "Address", text: fillFlowText("https://api.shop.example/orders?q={{card.title}}", world.store.getFlowCard(world.card)!, encodeURIComponent),
+    expect(block!.shown).toEqual([{ label: "Method", text: "POST" }, { label: "Address", text: fillFlowText("https://api.shop.example/orders?q={{card.title}}", world.store.getFlowCard(world.card)!, encodeURIComponent),
       parts: expect.any(Array), note: "You didn’t say “q”. Claude added it." },
       { label: "text", text: "Refund for order 42?" }]);
   });
@@ -131,7 +131,7 @@ describe("Claude's one turn", () => {
     expect(asked).toMatchObject({ state: "question", said: "Which channel should it go to?", options: ["#support", "#orders"] });
     world.claude({ blocks: [{ kind: "tool", set: { "tool.server": "slack", "tool.name": "post_message", "tool.args": '{"channel":"#support","text":"{{card.title}}"}' } }] });
     const { blocks } = blocksOf(await world.say("#support", { earlier: asked.id }));
-    expect(blocks[0]!.shown).toEqual([{ label: "channel", text: "#support" }, { label: "text", text: "Refund for order 42?" }]);
+    expect(blocks[0]!.shown).toEqual([{ label: "Tool", text: "slack" }, { label: "What it does", text: "post message" }, { label: "channel", text: "#support" }, { label: "text", text: "Refund for order 42?" }]);
   });
 
   test.each([

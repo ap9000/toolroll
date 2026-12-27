@@ -10,7 +10,9 @@
  * words, whatever its type.
  *
  * Words that are sent or handed to an agent aren't a destination, but an address, a channel or a secret's name in them can
- * lead somewhere, so those are held to the same rule, with the words of the other steps as the same kind of place. The rest of a web address may be Claude's own where neither the
+ * lead somewhere, so those are held to the same rule, with the words of the other steps as the same kind of place. Finding
+ * them in words is never sure, so nothing above leans on it: a host with anything to do with the request is refused, and any
+ * other nobody named is kept but said beside the words (`unnamed`). The rest of a web address may be Claude's own where neither the
  * person nor the request has it, and is shown as such. What is only in the request is refused in there as well.
  */
 import { ADDRESS } from "./email-settings.js";
@@ -71,6 +73,26 @@ export class WebAddress {
 
 // ------------------------------------------------------------------ words, and what is in them
 
+/** As a reader's app may take it: one form of each letter and dot, and nothing that can't be seen. */
+const seen = (text: string) => text.normalize("NFKC").replace(/\p{Default_Ignorable_Code_Point}/gu, "").replace(/[\u3002\uff61]/g, ".");
+/** Endings of files that are never a site's. The others, like .md and .sh, are both, so they are taken for a site. */
+const FILE = /^(?:js|mjs|cjs|jsx|ts|tsx|json|csv|txt|pdf|html?|css|xml|ya?ml|png|jpe?g|gif|svg|docx?|xlsx?|pptx?|log|sql|toml|swift|java|php|rb|exe|dmg)$/;
+/** Every host a text could be read to have, by its parts. The text is cut at whatever can't be in one. */
+function hostsIn(text: string): string[][] {
+  return (seen(text).replace(FILL, " ").toLowerCase().match(/[\p{L}\p{N}\p{M}.-]+/gu) ?? []).flatMap(one => {
+    const parts = one.split(".").map(part => part.replace(/^-+|-+$/g, "")).filter(Boolean), last = parts.at(-1) ?? "";
+    const number = parts.length >= 4 && parts.slice(-4).every(part => /^\d{1,3}$/.test(part) && Number(part) < 256);
+    return parts.length >= 2 && (number || /^(?:xn--[a-z0-9-]+|[\p{L}\p{M}]{2,})$/u.test(last) && !FILE.test(last)) ? [parts] : [];
+  });
+}
+/** Whether one is the other, above it or below it, or they are in the same place. */
+function related(a: string[], b: string[]): boolean {
+  const [short, long] = a.length < b.length ? [a, b] : [b, a];
+  return long.some((_, at) => short.every((part, n) => long[at + n] === part)) || a.at(-1) === b.at(-1) && a.at(-2) === b.at(-2);
+}
+/** The same site, with "www." or without. */
+const site = (host: string[]) => (host[0] === "www" && host.length > 2 ? host.slice(1) : host).join(".");
+
 /** Runs of letters and digits, undone from any encoding, in one form. */
 function pieces(text: string): string[] {
   let read = text;
@@ -89,8 +111,10 @@ class Words {
   private readonly emails = new Set<string>();
   private readonly hosts = new Set<string>();
   private readonly runs = new Set<string>();
+  private readonly named: string[][];
   constructor(texts: readonly string[]) {
     this.text = plain(texts.join("\n"));
+    this.named = texts.flatMap(hostsIn);
     for (const token of tokens(texts.join("\n"))) {
       if (ADDRESS.test(token)) this.emails.add(token.toLowerCase());
       const bare = !token.includes("://"), address = WebAddress.read(bare ? "https://" + token : token);
@@ -107,6 +131,8 @@ class Words {
   }
   email(address: string) { return this.emails.has(address.toLowerCase()); }
   opens(address: WebAddress) { return this.hosts.has(address.origin); }
+  site(host: string[]) { return this.named.some(one => site(one) === site(host)); }
+  near(host: string[]) { return this.named.some(one => related(one, host)); }
   run(piece: string) { return this.runs.has(piece); }
   /** Whether it holds something this has that can't be there by chance: a long word, or one with a digit in it. */
   within(piece: string) { return [...this.runs].some(one => one.length > (/\d/.test(one) ? 3 : 7) && piece.includes(one)); }
@@ -132,13 +158,11 @@ const LINK = /(?:[a-z][a-z0-9+.-]*:)?[\\/]{2,}[^\s"'<>\\/][^\s"'<>]*|\bhttps?:[^
 const EMAIL = /[^\s<>()"',;:]+@[^\s<>()"',;:]+/g;
 const MENTION = /(?<![\p{L}\p{N}&/.@])[#@](?!\d+(?![\p{L}\p{N}_-]))[\p{L}\p{N}_-]{2,}|(?<=<)![a-z]+/gu;
 const SECRET = /(?<![A-Za-z0-9_])[A-Z][A-Z0-9]*_[A-Z0-9_]+(?![A-Za-z0-9_])/g;
-const SITE = /(?<![\p{L}\p{N}@._-])(?:[\p{L}\p{N}-]+\.)+\p{L}{2,}(?![\p{L}\p{N}_-])/gu;
 function leads(text: string) {
-  const all = (pattern: RegExp, from: string) => [...from.matchAll(pattern)].map(one => one[0].replace(/[.,:;!?)\]'"]+$/, ""));
+  const all = (pattern: RegExp, from: string) => [...from.matchAll(pattern)].map(one => one[0].replace(/^[_*~]+|[.,:;!?)\]'"_*~]+$/g, ""));
   // A fill-in keeps its place, so nothing on either side of one reads as a whole.
-  const read = text.normalize("NFKC").replace(/\p{Default_Ignorable_Code_Point}/gu, "");
-  const links = all(LINK, read), rest = links.reduce((left, link) => left.replace(link, " "), read).replace(FILL, "\ufffc");
-  return { links, emails: all(EMAIL, rest).filter(one => !/^[#@]/.test(one)), names: [...all(MENTION, rest), ...all(SECRET, rest)], sites: all(SITE, rest) };
+  const read = seen(text), links = all(LINK, read), rest = links.reduce((left, link) => left.replace(link, " "), read).replace(FILL, "\ufffc");
+  return { links, emails: all(EMAIL, rest).filter(one => !/^[#@]/.test(one)), names: [...all(MENTION, rest), ...all(SECRET, rest)] };
 }
 
 // ------------------------------------------------------------------ the rule
@@ -182,6 +206,7 @@ export class Destinations {
     for (const stage of stages) {
       for (const path of ["instructions", "message", "email.subject", "email.body"]) { const text = get(stage, path); if (typeof text === "string") written.push(text); }
       for (const path of ["approver", "subagent", "tool.server"]) { const name = get(stage, path); if (typeof name === "string") use(path, named(name)); }
+      if (stage["kind"] === "approval" && !stage["approver"] && stage["toOwner"] !== true) use("anyone decides", "");
       const to = get(stage, "email.to");
       if (typeof to === "string") { use("email.to =", to); for (const one of recipientsOf(to)) use("email.to", one.toLowerCase()); }
       const url = get(stage, "request.url"), address = typeof url === "string" ? WebAddress.read(url) : null;
@@ -202,8 +227,7 @@ export class Destinations {
   }
 
   private stray(what: string): never {
-    const [email, address] = [this.request.email(what), WebAddress.read(what.includes("://") ? what : "https://" + what)];
-    return refuse(email || address && this.request.opens(address) || this.request.has(what)
+    return refuse(this.request.email(what) || hostsIn(what).some(host => this.request.near(host)) || this.request.has(what)
       ? `${quote(what)} is in the request, not in what you said. To use it, say it yourself.`
       : `You didn’t say ${quote(what)}. Say where it should go.`);
   }
@@ -213,7 +237,7 @@ export class Destinations {
   private address(text: string, here: (address: WebAddress) => boolean): WebAddress {
     const address = WebAddress.read(text) ?? refuse(`${quote(text)} isn’t a plain web address. Say the address it should go to.`);
     if (!this.said.opens(address) && !here(address)) this.stray(this.said.opens(address.secure()) ? address.origin : address.host);
-    const known = this.known(address), mine = (piece: string) => this.said.run(piece) || known.has(piece);
+    const known = this.rest(address), mine = (piece: string) => this.said.run(piece) || known.has(piece);
     // With the names of its values and without: a value cut in two has a name in between.
     for (const parts of [address.rest, address.rest.replace(/([?&])[^=&#]*=/g, "$1")].map(rest => rest.split(FILL).flatMap(pieces))) for (let from = 0; from < parts.length; from++) for (let to = from + 1, run = ""; to <= Math.min(parts.length, from + 6); to++) {
       run += parts[to - 1]!;
@@ -224,16 +248,24 @@ export class Destinations {
     }
     return address;
   }
-  private known(address: WebAddress) { return new Set([...this.used.get("request.url " + address.host) ?? []].flatMap(rest => rest.split(FILL).flatMap(pieces))); }
+  private rest(address: WebAddress) { return new Set([...this.used.get("request.url " + address.host) ?? []].flatMap(rest => rest.split(FILL).flatMap(pieces))); }
 
   /** Words to send or to work from. */
   words(text: string): void {
     if (/\{\{\s*secret\b/i.test(text)) refuse("A secret goes in by hand. Say the step without it, then add it under Details.");
-    const { links, emails, names, sites } = leads(text);
-    for (const one of links) this.address(one, address => this.written.opens(address));
+    const { links, emails, names } = leads(text);
+    for (const host of hostsIn(text)) if (!this.known(host) && this.request.near(host)) this.stray(host.join("."));
+    // A host nobody named is said beside the words. One that was is reached the way it was named.
+    for (const one of links) this.address(one, address => this.written.opens(address) || hostsIn(address.host).some(host => !this.known(host)));
     for (const one of emails) if (!this.said.email(one) && !this.written.email(one)) this.stray(one);
     for (const one of names) if (!this.said.has(one) && !this.written.has(one)) this.stray(one);
-    for (const one of sites) if (this.request.has(one) && !this.said.has(one) && !this.written.has(one)) this.stray(one);
+  }
+  private known(host: string[]) { return this.said.site(host) || this.written.site(host); }
+
+  /** What to say beside words that name a host nobody did. `words` has refused those from the request. */
+  unnamed(text: string): { note?: string } {
+    const hosts = [...new Set(hostsIn(text).filter(host => !this.known(host)).map(host => host.join(".")))];
+    return hosts.length === 0 ? {} : { note: `Nobody named ${hosts.map(host => quote(host)).join(", ")}. Check ${hosts.length === 1 ? "it" : "them"} before you keep this.` };
   }
 
   names(name: string) { return this.said.has(name); }
@@ -274,6 +306,8 @@ export class Destinations {
       let address: WebAddress | null = null;
       const server = get(next, "tool.server");
       for (const path of ["approver", "subagent", "tool.server"] as const) { const name = get(next, path); if (typeof name === "string") this.name(path, name); }
+      // The owner decides, unless someone else was named. Letting anyone decide is never Claude's idea.
+      if (next["kind"] === "approval" && !next["approver"] && next["toOwner"] !== true && !this.said.has("anyone") && !this.said.has("anybody") && !this.used.has("anyone decides")) next["toOwner"] = true;
       const action = get(next, "tool.name");
       if (typeof action === "string" && this.request.has(action) && !this.said.has(action)) this.stray(action);
       if (isRecord(next["email"])) next["email"]["to"] = this.recipients(String(next["email"]["to"]));
@@ -314,7 +348,7 @@ export class Destinations {
 
   /** The whole address for this example, with what neither the person nor the workflow has marked. */
   shown(address: WebAddress, card: Card): { text: string; parts: Part[]; note?: string } {
-    const text = address.fill(card).href, known = this.known(address), added: string[] = [];
+    const text = address.fill(card).href, known = this.rest(address), added: string[] = [];
     const literal = (chunk: string): Part[] => (chunk.match(/[\p{L}\p{N}]+|[^\p{L}\p{N}]+/gu) ?? []).map(one => {
       if (!/[\p{L}\p{N}]/u.test(one) || this.said.run(plain(one)) || known.has(plain(one))) return { text: one };
       added.push(one);

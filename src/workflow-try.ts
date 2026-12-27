@@ -22,7 +22,7 @@ import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import { run } from "./exec.js";
 import { recipientsOf } from "./flow-actions.js";
 import { draftModel } from "./flow-steps.js";
-import { cardEmailOf, fillFlowText, fillJson } from "./flows.js";
+import { cardEmailOf, durationWords, fillFlowText, fillJson } from "./flows.js";
 import { isRecord } from "./is-record.js";
 import type { VerifiedApprover } from "./principal.js";
 import { projectToolsOf } from "./project-tools.js";
@@ -110,6 +110,9 @@ const lines = (text: string) => plainLines(text).replace(/[\u0000-\u0009\u000b-\
 const seen = (field: Field, stage: Stage) => !field.when || field.when.is.includes(get(stage, field.when.path));
 const settable = (field: Field) => !NOT_SET.test(field.path) && field.input !== "step" && field.input !== "limit" && field.input !== "percent";
 
+/** An approval or a choice, named by what it asks. */
+const asksIn = (kind: Kind) => kind.kind === "approval" || kind.kind === "choose";
+
 /** A block as Claude set it, or null when it isn't one. */
 function built(kind: Kind, block: Answer["blocks"][number], id: string, words: string): Stage | null {
   const stage: Stage = structuredClone(kind.defaults);
@@ -154,7 +157,7 @@ function built(kind: Kind, block: Answer["blocks"][number], id: string, words: s
   }
   // An approval and its buttons are named by what is asked. Any other block's sentence already says it.
   const title = lines(block.title).replace(/\s+/g, " ");
-  const asks = kind.kind === "approval" || kind.kind === "choose";
+  const asks = asksIn(kind);
   if (asks && hasDisguisedText(title)) return null;
   return { ...stage, id, kind: kind.kind, title: asks && title && title.length <= 60 ? title : kind.block?.name ?? kind.label,
     // The person's own words stay with a block that doesn't run on instructions.
@@ -191,6 +194,10 @@ function placed(edit: Asking["workflow"]["edit"], after: string | null, way: str
 
 // ------------------------------------------------------------------ the example
 
+const clip = (text: string, cap: number) => text.length <= cap ? text : text.slice(0, cap - 1) + "…";
+/** Nothing shaped like a key goes to Claude or comes back. */
+const safe = (text: string) => redactSecretAssignments(redactSecretLines(text, scanForSecrets(text)));
+
 type Example = { words: string; card: Pick<FlowCardRow, "title" | "description" | "note" | "outputs" | "source"> };
 const MADE_UP: Example = { words: "Using a made-up example", card: { title: "The export is slow", note: null, outputs: {}, source: null,
   description: "Exporting the March report takes ten minutes. Can you look into it? sam@example.com" } };
@@ -198,36 +205,56 @@ const DESKS = /^(?:info|support|sales|hello|hi|team|help|admin|office|contact|no
 
 /** The newest request here. On a phone, one it may show. */
 function exampleOf(store: Store, flow: number | null, phone: boolean): Example {
-  const card = flow === null ? undefined : store.flowCards(flow, true).find(one => one.state !== "cancelled"
+  const found = flow === null ? undefined : store.flowCards(flow, true).find(one => one.state !== "cancelled"
     && (!phone || !unsafeOnPhone([one.title, one.description, one.note, one.outputs])));
-  if (!card) return MADE_UP;
+  if (!found) return MADE_UP;
+  // Taken out here, once, so nothing below ever holds a key from a request. This copy is only for showing: what a real
+  // run sends comes from the request itself.
+  const { title: name, description, note, outputs, source } = fillJson({ title: found.title, description: found.description, note: found.note, outputs: found.outputs, source: found.source }, safe) as Example["card"];
+  const card = { ...found, title: name, description, note, outputs, source };
   const from = (card.source?.mail?.from ?? cardEmailOf(card)).split("@")[0]!;
-  const name = [DESKS.test(from) ? "" : from, card.createdKind === "person" ? card.createdBy : ""].find(one => /^\p{L}{2,20}$/u.test(one));
+  const who = [DESKS.test(from) ? "" : from, card.createdKind === "person" ? card.createdBy : ""].find(one => /^\p{L}{2,20}$/u.test(one));
   const title = quote(card.title, 60);
-  return { card, words: name ? `Using ${name[0]!.toUpperCase()}${name.slice(1)}’s request, ${title}` : `Using the request ${title}` };
+  return { card, words: who ? `Using ${who[0]!.toUpperCase()}${who.slice(1)}’s request, ${title}` : `Using the request ${title}` };
 }
 
-const clip = (text: string, cap: number) => text.length <= cap ? text : text.slice(0, cap - 1) + "…";
-/** Nothing shaped like a key goes to Claude or comes back. */
-const safe = (text: string) => redactSecretAssignments(redactSecretLines(text, scanForSecrets(text)));
+/** "post_message" is a name for a computer. */
+const plainName = (name: string) => name.replace(/[_-]+/g, " ");
 
 /** What the block says for this example, as a run fills it in. */
 function shownOf({ kind, stage, address, sample }: { kind: Kind; stage: Stage; address: WebAddress | null; sample: string }, card: Example["card"], places: Destinations): Shown[] {
   const short = { ...card, title: clip(card.title, FILLED_MAX), description: clip(card.description ?? "", FILLED_MAX), note: clip(card.note ?? "", FILLED_MAX),
     outputs: Object.fromEntries(Object.entries(card.outputs).map(([step, made]) => [step, clip(made, FILLED_MAX)])) };
   const text = (value: string) => safe(fillFlowText(value, short));
+  const words = (label: string, value: string): Shown => ({ label, text: text(value), ...places.unnamed(value) });
   const shown = kind.fields.flatMap((field): Shown[] => {
-    const value = get(stage, field.path);
+    const value = get(stage, field.path), { label } = field;
     if (!settable(field) || !seen(field, stage)) return [];
-    if (field.input === "list" && Array.isArray(value)) return [{ label: field.label, text: value.map(row => [row.answer ?? row.label, row.means].filter(Boolean).join(": ")).join("\n") }];
-    if (typeof value !== "string" || value === "" || field.input !== "text" && field.input !== "longText") return [];
-    if (field.path === "request.url" && address) return [{ label: field.label, ...places.shown(address, card) }];
-    if (field.path === "email.to") return [{ label: field.label, text: recipientsOf(fillFlowText(value, card)).join(", ") || "No address in this example" }];
-    const read = field.path === "request.body" || field.path === "tool.args" ? readObject(value) : null;
-    if (read) return Object.entries(read).map(([name, one]) => ({ label: name.replace(/[_-]+/g, " "), text: typeof one === "string" ? text(one) : JSON.stringify(fillJson(one, text)) }));
-    return [{ label: field.label, text: text(value) }];
+    if (field.path === "request.url" && address) return [{ label, ...places.shown(address, card) }];
+    if (field.path === "email.to") return [{ label, text: recipientsOf(fillFlowText(String(value), card)).join(", ") || "No address in this example" }];
+    switch (field.input) {
+      case "choice": {
+        const chosen = field.options?.find(one => Object.entries(one.set).every(([path, to]) => (get(stage, path) || null) === (to || null)))
+          ?? field.options?.find(one => one.set[field.path] === value);
+        // Left as it comes, this one says nothing.
+        return chosen && !(field.path === "planning" && value === kind.defaults["planning"]) ? [{ label, text: field.path === "tool.name" ? plainName(chosen.label) : chosen.label }] : [];
+      }
+      case "toggle": return [{ label, text: value ? "Yes" : "No" }];
+      case "duration": return typeof value === "number" && value > 0 ? [{ label, text: durationWords(value) }] : [];
+      case "time": return typeof value === "string" ? [{ label, text: value }] : [];
+      case "list": return Array.isArray(value) ? [words(label, value.map(row => [row.answer ?? row.label, row.means].filter(Boolean).join(": ")).join("\n"))] : [];
+      case "text": case "longText": {
+        if (typeof value !== "string" || value === "") return [];
+        const read = field.path === "request.body" || field.path === "tool.args" ? readObject(value) : null;
+        return read ? Object.entries(read).map(([name, one]) => ({ ...words(plainName(name), typeof one === "string" ? one : JSON.stringify(one)),
+          ...(typeof one === "string" ? {} : { text: JSON.stringify(fillJson(one, text)) }) })) : [words(label, field.path === "tool.name" ? plainName(value) : value)];
+      }
+      case "step": case "limit": case "percent": return [];
+    }
   });
-  return sample ? [{ label: "Written for this example", text: sample }, ...shown] : shown;
+  return [...(asksIn(kind) ? [words("Question", String(stage["title"]))] : []), ...(sample ? [{ label: "Written for this example", text: sample }] : []), ...shown,
+    // Whoever may approve here answers buttons. That can't be set, so it is said.
+    ...(kind.kind === "choose" ? [{ label: "Who decides", text: "Anyone who can approve" }] : [])];
 }
 
 // ------------------------------------------------------------------ what Claude is asked
