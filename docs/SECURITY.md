@@ -156,10 +156,10 @@ message that holds a known key shape waits, unsaved, until its sender chooses;
 shapes in `src/secret-shapes.ts`. It isn't a guarantee.
 A draft or comment that may hold a key stays on its page. Direct Chat saves
 composer text only through `src/browser/kept-text.ts`.
-The Mac and iPhone apps ask the same way. A draft that may hold a key, or a part
-of one it held, is never written to disk, and is dropped when its chat closes.
-A message waiting on the phone is kept without those words, and says so after a
-restart. A phone app that can't show the choice is refused the message, as
+The Mac and iPhone apps ask the same way. Once a draft has held a key, nothing
+of it is written to disk until it is empty or sent, even with the key taken out.
+A key still in the box goes when its chat closes. A message waiting on the phone
+is kept without its words, and says so after a restart. A phone app that can't show the choice is refused the message, as
 before.
 
 - **Keychain.** Build agents and Claude reviewers can reach keychain services

@@ -965,16 +965,15 @@ public struct ChatOutboxEntry: Codable, Equatable, Sendable, Identifiable {
     public let attachments: [ChatOutboxAttachment]
     /// Its words may have held a key, so they were never written down and went when the app did.
     public private(set) var isDropped = false
-    /// What its box knew about keys in it. In memory only.
-    var keys = HeldKeys()
+    /// Its box held something like a key. In memory only.
+    public internal(set) var heldKey = false
 
     public var id: String { key }
-    public var mayHoldKey: Bool { keys.mark(text) }
 
     /// The same message for a new tap, under a new key.
     public func again(key: String, at now: Date) -> ChatOutboxEntry {
         var entry = ChatOutboxEntry(key: key, threadKey: threadKey, text: text, createdAt: now, attachments: attachments)
-        entry.keys = keys
+        entry.heldKey = heldKey
         return entry
     }
 

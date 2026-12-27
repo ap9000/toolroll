@@ -2976,6 +2976,7 @@ public final class WorkbenchStore {
             chatThreads.removeAll { $0.id == tempId }
             runningChatThreadIds.remove(tempId)
             let id = keepUnsent(chat, in: projName, text: trimmed, attachments: attachments)
+            chatReplyDrafts[id]?.hold()
             secrets(in: id).ask(pasted, draft: trimmed, version: chatReplyDrafts[id]?.version, sent: initialPrompt, request: request)
             return nil
         } catch {
@@ -3104,6 +3105,7 @@ public final class WorkbenchStore {
                 ensureDirectChatPolling()
                 await refreshDirectChatDetail(threadId: threadId)
             } catch let pasted as PastedSecret {
+                chatReplyDrafts[threadId]?.hold()
                 let unchanged = chatReplyDrafts[threadId]?.version == sent.version
                 chatReplyDrafts[threadId]?.keep(sent, problem: unchanged ? nil : pasted.words)
                 secrets(in: threadId).ask(pasted, draft: sent.text, version: sent.version, sent: prompt, request: request)

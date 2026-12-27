@@ -124,6 +124,7 @@ extension WorkbenchStore {
                 draft.fail(error.localizedDescription)
             }
         }
+        if chatReplyDrafts[tempId]?.heldKey == true, !draft.isEmpty { draft.hold() }
         chatReplyDrafts[tempId]?.finish(sent, error: nil)
         chatReplyDrafts[tempId] = nil
         chatReplyDrafts[id] = draft
@@ -148,8 +149,8 @@ extension WorkbenchStore {
     func closedChat(_ id: String) {
         guard chatReplyDrafts[id]?.isSending != true else { return }
         chatSecrets[id]?.leave()
-        if let draft = chatReplyDrafts[id], draft.mayHoldKey {
-            chatReplyDrafts[id]?.cutKey(leaving: draft.textMayHoldKey ? "" : draft.text)
+        if let draft = chatReplyDrafts[id], draft.heldKey {
+            chatReplyDrafts[id]?.cutKey(leaving: SecretText.mayHoldKey(draft.text) ? "" : draft.text)
             chatSecrets[id]?.dismiss()
         }
         if unsentChats[id] != nil, chatReplyDrafts[id]?.isEmpty != false {

@@ -398,66 +398,77 @@ struct SecretEntryTests {
         }
     }
 
-    @Test("A saved draft and its undo steps never hold a key, whoever saved them")
+    @Test("A draft that has held a key isn't saved again until it is empty, whatever is left in it")
     func savedDraft() throws {
-        let key = madeUpKey(), name = "test.secret-entry.saved"
+        let key = madeUpKey(), name = "test.secret-entry.saved", id = ["AK", "IA", "Q3EGRZ7TWYDL2MNB"].joined(), word = "hunter2", half = String(key.prefix(30))
+        let loose = (UUID().uuidString + UUID().uuidString).filter { $0 != "-" }.prefix(40)
         defer { UserDefaults.standard.removeObject(forKey: name) }
         func saved() -> String { UserDefaults.standard.data(forKey: name).map { String(decoding: $0, as: UTF8.self) } ?? "" }
         var draft = ComposerDraft()
         draft.restoreHistory(key: name)
-        draft.text = "Check the totals"
-        #expect(saved().contains("Check the totals"))
-        draft.text = "Use " + key
-        #expect(saved().isEmpty)
-        draft.text = "Use STRIPE_KEY"
-        #expect(saved().contains("Check the totals") && !saved().contains(key))
-        draft.stepHistory(redo: false)
-        #expect(draft.text == "Use " + key && !saved().contains(key))
-        for length in [key.count - 1, 30, 20, 12] {
-            draft.text = "Use " + key.prefix(length)
-            #expect(!saved().contains(key.prefix(12)), "\(length) of its characters")
+        let edits: [[String]] = [
+            ["Use " + key, "Use " + key.dropLast(), "Use " + half, "Check " + key.suffix(20), "Use STRIPE_KEY"],
+            ["Use " + key, "Use " + half + " and " + madeUpKey(), "Use " + half + " and STRIPE_KEY"],
+            [#"{"key":"\#(key)","url":"https://toolroll.dev"}"#, #"{"key":"\#(key.dropFirst(12))","url":"https://toolroll.dev"}"#],
+            [id + " " + loose, String(loose)],
+            ["https://shop:pa)" + word + "@db.internal/x", ")" + word + "@db.internal/x"],
+            ["/secret STRIPE_KEY " + word, word],
+        ]
+        for texts in edits {
+            for cutting in [false, true] {
+                draft.text = "Check the totals"
+                #expect(saved().contains("Check the totals"))
+                for text in texts {
+                    if cutting, text != texts[0] { draft.cutKey(leaving: text) } else { draft.text = text }
+                    #expect(saved().isEmpty, "\(text.prefix(4)) \(text.count)")
+                }
+                if !cutting {
+                    draft.stepHistory(redo: false)
+                    #expect(draft.text == texts[texts.count - 2] && saved().isEmpty)
+                    draft.stepHistory(redo: true)
+                }
+                draft.text = ""
+                draft.text = "Check the footer"
+                #expect(saved().contains("Check the footer") && !saved().contains(key.prefix(8)) && !saved().contains(loose) && !saved().contains(word))
+                draft.cutKey(leaving: "")
+            }
         }
-        draft.text = "Check " + key.suffix(20)
-        #expect(!saved().contains(key.suffix(12)))
-        draft.text = "Check the footer"
-        #expect(saved().contains("Check the footer") && !saved().contains(key.prefix(12)) && !saved().contains(key.suffix(12)))
-        draft.stepHistory(redo: false)
-        draft.stepHistory(redo: false)
-        #expect(!saved().contains(key.prefix(12)))
-        for typed in ["/secret STRIPE_KEY hunter2", "https://shop:hunter2pass@db.internal/x"] {
-            draft.cutKey(leaving: "")
-            draft.text = typed
-            draft.text = typed.contains("pass") ? "hunter2pass" : "hunter2"
-            #expect(!saved().contains("hunter2"))
-        }
-        draft.cutKey(leaving: "Use STRIPE_KEY")
-        draft.text = "Use STRIPE_KEY now"
-        #expect(saved().contains("Use STRIPE_KEY now"))
-        let other = madeUpKey(), half = String(key.prefix(30)), tail = ["ssw", "ord", "9xyz"].joined()
-        draft.cutKey(leaving: "")
-        draft.text = "Use " + key
-        draft.text = "Use " + half
-        draft.text = "Use " + half + " and " + other
-        draft.cutKey(leaving: "Use " + half + " and STRIPE_KEY")
-        for words in ["Use " + half + " and STRIPE_KEY", "Use " + half + " and STRIPE_KEY now"] {
-            draft.text = words
-            #expect(!saved().contains(key.prefix(12)), "Part of the first key is still there")
-        }
-        draft.text = "Use STRIPE_KEY now"
-        #expect(saved().contains("Use STRIPE_KEY now") && !saved().contains(key.prefix(12)))
-        draft.cutKey(leaving: "")
-        draft.text = "Read https://shop:pa)" + tail + "@db.internal/x on port 4561"
-        draft.cutKey(leaving: "Read )" + tail + "@db.internal/x on port 4561")
-        draft.text += " now"
-        #expect(!saved().contains(tail))
-        draft.cutKey(leaving: "")
-        draft.text = "Use STRIPE_KEY=" + key + " on port 4561, then read https://toolroll.dev"
-        draft.cutKey(leaving: "Use STRIPE_KEY on port 4561, then read https://toolroll.dev")
-        #expect(saved().contains("on port 4561"), "Words that only stood near the key are saved")
-        let older = #"{"text":"Use \#(key)","undo":["First","\#(key)"],"redo":[],"saved":\#(Date().timeIntervalSinceReferenceDate)}"#
+        let older = #"{"text":"Use \#(half)","undo":["First","\#(key)"],"redo":[],"saved":\#(Date().timeIntervalSinceReferenceDate)}"#
         UserDefaults.standard.set(Data(older.utf8), forKey: name)
         var next = ComposerDraft()
         next.restoreHistory(key: name)
-        #expect(next.text.isEmpty && !saved().contains(key) && saved().contains("First"))
+        #expect(next.text == "Use " + half && saved().isEmpty)
+    }
+
+    @Test("No eight characters of a key are saved, however its draft is edited")
+    func randomEdits() {
+        let key = madeUpKey(), name = "test.secret-entry.random", all = Array(key)
+        let parts = (0...(all.count - 8)).map { String(all[$0..<($0 + 8)]) }
+        defer { UserDefaults.standard.removeObject(forKey: name) }
+        var draft = ComposerDraft(), written = 0
+        draft.restoreHistory(key: name)
+        for step in 0..<600 {
+            var text = Array(draft.text)
+            let from = Int.random(in: 0...text.count), to = Int.random(in: from...text.count)
+            switch Int.random(in: 0..<8) {
+            case 0: draft.text += "Use " + key
+            case 1: draft.text = ""
+            case 2, 3: draft.stepHistory(redo: Bool.random())
+            case 4: draft.cutKey(leaving: String(text[..<from] + text[to...]))
+            case 5:
+                text.insert(contentsOf: " STRIPE_KEY ", at: from)
+                draft.text = String(text)
+            default:
+                text.removeSubrange(from..<to)
+                draft.text = String(text)
+            }
+            guard let data = UserDefaults.standard.data(forKey: name) else { continue }
+            written += 1
+            let saved = String(decoding: data, as: UTF8.self)
+            guard let part = parts.first(where: saved.contains) else { continue }
+            Issue.record("After edit \(step) the saved draft has a part of the key, from character \(parts.firstIndex(of: part) ?? 0)")
+            return
+        }
+        #expect(written > 0, "Ordinary drafts are still saved")
     }
 }

@@ -87,7 +87,7 @@ final class LeadChatModel {
 
     /// A closed chat's box keeps no message that may hold a key.
     private func forgetKeys(of closed: [String]) {
-        for id in closed where book.mayHoldKey("direct:" + id) { setDirectDraft("", thread: id) }
+        for id in closed where book.drafts["direct:" + id].map(SecretText.mayHoldKey) == true { setDirectDraft("", thread: id) }
     }
 
     func openThread(_ page: ThreadPage, from origin: RootTab) {
@@ -537,8 +537,7 @@ final class LeadChatModel {
         get { book.homeDraft ?? "" }
         set {
             ensureBook()
-            book.homeDraft = newValue.isEmpty ? nil : newValue
-            scheduleSave()
+            saveDraft { $0.homeDraft = newValue.isEmpty ? nil : newValue }
         }
     }
 
@@ -554,10 +553,9 @@ final class LeadChatModel {
         get { book.drafts[thread.key] ?? "" }
         set {
             ensureBook()
-            book.setDraft(newValue, for: thread.key)
             appliedPageThread = nil
             if notice != nil { notice = nil }
-            scheduleSave()
+            saveDraft { $0.setDraft(newValue, for: thread.key) }
         }
     }
 
@@ -716,9 +714,10 @@ final class LeadChatModel {
 
     func setDirectDraft(_ text: String, thread: String, quote: String? = nil, diff: DirectDiff? = nil) {
         ensureBook()
-        book.setDraft(text, for: "direct:" + thread)
-        if let quote, let diff { book.rememberQuote(quote, diff: diff, thread: thread) }
-        scheduleSave()
+        saveDraft {
+            $0.setDraft(text, for: "direct:" + thread)
+            if let quote, let diff { $0.rememberQuote(quote, diff: diff, thread: thread) }
+        }
     }
 
     func sendDirect(
@@ -1821,7 +1820,7 @@ final class LeadChatModel {
         defer { inFlight.remove(key) }
         book.outbox[index].attempts += 1
         // Its words aren't saved. After a restart this says whether it may have gone out.
-        if entry.mayHoldKey { flushSave() }
+        if entry.heldKey { flushSave() }
         let target = ChatThread(key: entry.threadKey) ?? thread
         // This send belongs to this book's Mac: it goes out only while that Mac is on screen, and its answer lands only in
         // this book. An answer that comes after a switch is dropped; the send stays in its own book (saved on the
@@ -1974,6 +1973,18 @@ final class LeadChatModel {
             directAccess.reset()
             syncDirectAccessState()
         }
+    }
+
+    /// The Mac found a key this phone doesn't know by its shape.
+    func holdDirectDraft(_ thread: String) {
+        if book.drafts["direct:" + thread] != nil { saveDraft { $0.hold("direct:" + thread) } }
+    }
+
+    /// What was saved of a box goes at once when it holds something like a key.
+    private func saveDraft(_ change: (inout CompanionChatBook) -> Void) {
+        let held = book.held
+        change(&book)
+        if book.held == held { scheduleSave() } else { flushSave() }
     }
 
     private func scheduleSave() {

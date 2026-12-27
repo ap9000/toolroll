@@ -31,13 +31,11 @@ public struct CompanionChatBook: Codable, Equatable, Sendable {
     public var deviceId: String
     public var drafts: [String: String]
     public var homeDraft: String? {
-        didSet {
-            if let homeDraft { homeKeys.note(homeDraft) } else { homeKeys = HeldKeys() }
-        }
+        didSet { note(homeDraft, in: Self.home) }
     }
-    // The keys each box has held since it was last empty. Never written down.
-    private var draftKeys: [String: HeldKeys] = [:]
-    private var homeKeys = HeldKeys()
+    private static let home = "home"
+    /// The boxes that have held something like a key since they were last empty. Nothing of theirs is written down.
+    public private(set) var held: Set<String> = []
     // Local to this pairing. Keep the quoted lines and a digest, never a second copy of the patch.
     public private(set) var directQuotes: [String: [String: Data]]?
 
@@ -64,17 +62,16 @@ public struct CompanionChatBook: Codable, Equatable, Sendable {
         let key = ChatThread.lead.key
         let prior = drafts[key].map { $0 + "\n" } ?? ""
         setDraft(prior + homeDraft, for: key)
-        hold(homeKeys, in: key)
+        if held.contains(Self.home) { hold(key) }
         self.homeDraft = nil
     }
 
     private enum CodingKeys: String, CodingKey { case v, machineId, deviceId, drafts, homeDraft, directQuotes, outbox, recents, chats }
 
-    /// Puts a message in the outbox, with what its box knew about keys in it.
+    /// Puts a message in the outbox. One from a box that held a key isn't written down either.
     public mutating func send(_ entry: ChatOutboxEntry, from box: String? = nil) {
         var entry = entry
-        entry.keys.note(entry.text)
-        if let box, let held = draftKeys[box], held.mark(entry.text) { entry.keys.add(held) }
+        if box.map(held.contains) == true || SecretText.mayHoldKey(entry.text) { entry.heldKey = true }
         outbox.append(entry)
     }
 
@@ -82,7 +79,7 @@ public struct CompanionChatBook: Codable, Equatable, Sendable {
     public mutating func takeBack(_ entry: ChatOutboxEntry, to box: String) {
         outbox.removeAll { $0.key == entry.key }
         setDraft(entry.text, for: box)
-        hold(entry.keys, in: box)
+        if entry.heldKey { hold(box) }
     }
 
     public var outbox: [ChatOutboxEntry]
@@ -114,37 +111,31 @@ public struct CompanionChatBook: Codable, Equatable, Sendable {
             let kept = quotes.filter { text.contains($0.key) }
             directQuotes?[String(threadKey.dropFirst(7))] = kept.isEmpty ? nil : kept
         }
-        guard !text.isEmpty else {
-            drafts.removeValue(forKey: threadKey)
-            draftKeys.removeValue(forKey: threadKey)
-            return
-        }
-        drafts[threadKey] = text
-        var held = HeldKeys()
-        held.note(text)
-        hold(held, in: threadKey)
+        drafts[threadKey] = text.isEmpty ? nil : text
+        note(text, in: threadKey)
     }
 
-    private mutating func hold(_ keys: HeldKeys, in box: String) {
-        if !keys.isEmpty { draftKeys[box, default: HeldKeys()].add(keys) }
+    public mutating func hold(_ box: String) { held.insert(box) }
+
+    /// Emptying a box is what lifts it. Taking the key out doesn't: a part of it may still be there.
+    private mutating func note(_ text: String?, in box: String) {
+        if text?.isEmpty != false { held.remove(box) } else if let text, SecretText.mayHoldKey(text) { hold(box) }
     }
 
-    public func mayHoldKey(_ threadKey: String) -> Bool {
-        drafts[threadKey].map { (draftKeys[threadKey] ?? HeldKeys()).mark($0) } == true
+    /// An older version may have written a key down.
+    mutating func noteKeys() {
+        for (box, text) in drafts { note(text, in: box) }
+        note(homeDraft, in: Self.home)
+        for index in outbox.indices where SecretText.mayHoldKey(outbox[index].text) { outbox[index].heldKey = true }
     }
 
-    /// What may be written down: a draft or a waiting message that may hold a key stays on screen and in memory only.
+    /// What may be written down: a draft or a waiting message that has held a key stays on screen and in memory only.
     var withoutKeys: Self {
         var kept = self
-        kept.drafts = drafts.filter { !mayHoldKey($0.key) }
-        if let directQuotes {
-            kept.directQuotes = Dictionary(uniqueKeysWithValues: directQuotes.map { thread, quotes in
-                let held = draftKeys["direct:" + thread] ?? HeldKeys()
-                return (thread, quotes.filter { !held.mark($0.key) })
-            })
-        }
-        if let homeDraft, homeKeys.mark(homeDraft) { kept.homeDraft = nil }
-        kept.outbox = outbox.map { $0.keys.mark($0.text) ? $0.withoutText : $0 }
+        kept.drafts = drafts.filter { !held.contains($0.key) }
+        kept.directQuotes = directQuotes?.filter { !held.contains("direct:" + $0.key) }
+        if held.contains(Self.home) { kept.homeDraft = nil }
+        kept.outbox = outbox.map { $0.heldKey ? $0.withoutText : $0 }
         return kept
     }
 
@@ -234,11 +225,10 @@ public struct CompanionChatBookStore: Sendable {
         guard let book = try? decoder.decode(CompanionChatBook.self, from: data),
               book.v == CompanionChatBook.version, book.machineId == machineId, book.deviceId == deviceId
         else { return empty }
-        // An older version may have written a key down.
-        let clean = book.withoutKeys
-        if clean.drafts != book.drafts || clean.homeDraft != book.homeDraft || clean.outbox != book.outbox
-            || clean.directQuotes != book.directQuotes { try? save(clean) }
-        return clean
+        var noted = book
+        noted.noteKeys()
+        if noted != book { try? save(noted) }
+        return noted
     }
 
     /// Removes one pairing's book: its drafts, sends and cached conversations (the other Macs' stay).

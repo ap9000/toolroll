@@ -92,12 +92,6 @@ public enum CompanionSecretRedactor {
         }
     }
 
-    /// Where those shapes are, in UTF-16 units: the copy the patterns run on is as long as the text.
-    static func places(in text: String) -> [NSRange] {
-        let ascii = jsASCII(text), all = NSRange(location: 0, length: ascii.utf16.count)
-        return patterns.flatMap { $0.matches(in: ascii, range: all).map(\.range) }
-    }
-
     /// JavaScript's whitespace (`\s`), as UTF-16 units.
     static let jsWhitespace: Set<UInt16> = [
         0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0xA0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006,
