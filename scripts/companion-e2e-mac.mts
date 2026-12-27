@@ -9,6 +9,7 @@
  * Prints one JSON line: { url, name, password, tasks } once it listens (also <dir>/mac.json); SIGTERM / SIGINT stop it.
  */
 import { mkdirSync, realpathSync } from "node:fs";
+import { AsyncResource } from "node:async_hooks";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import { dirname, join } from "node:path";
@@ -60,6 +61,7 @@ mkdirSync(join(dir, "app"));
 mkdirSync(join(dir, "evidence"));
 const repo = realpathSync(join(dir, "app"));
 const { checkedEnv } = await import("./e2e-kit.mjs");
+const { linkShopTasks } = await import("../ios/scripts/for-you-journey.js");
 const fixtureGit = (...args: string[]) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", ...args],
   { cwd: repo, env: checkedEnv(), encoding: "utf8" }).trim();
 fixtureGit("init", "-q");
@@ -234,6 +236,9 @@ const shown = cards("A few things are ready for you. The footer task is finished
   action("task_resume", { task: "rotate-api-keys", run: stopped.run }),
 ], ago(8));
 
+// The shop's plans are the person's, made at the Mac: bound here, outside the lead's turn, which may approve nothing.
+const planShop = AsyncResource.bind(() => linkShopTasks(store, name, password, repo));
+
 // The scripted lead: a message from the phone gets a pause card for the footer task, then a line of text.
 let replies = 0;
 async function journeyHost() {
@@ -346,6 +351,18 @@ const server = createDecisionServer({
       return said("", [{ id: "propose-flow", name: "propose_flow", args: operator.includes("Draft a returns workflow")
         ? { operation: "create", repo: "r1", name: "Review returns", steps: [{ kind: "inbox", title: "Check the receipt" }] }
         : { operation: "add_card", flow: replyFlow, title: "Review order 83" } }]);
+    }
+    if (operator?.includes("Plan the shop")) {
+      // The new tasks reach the lead as news after its tool's answer, so the last entry isn't always the tool's.
+      const tool = request.history.slice(request.history.findLastIndex(one => one.role === "operator")).findLast(one => one.role === "tool");
+      if (tool === undefined) {
+        planShop();
+        return said("", [{ id: "find-card", name: "find_tools", args: { query: "show a card" } }]);
+      }
+      if (tool.name !== "find_tools") return said("Here is the shop’s work.");
+      return said("", [{ id: "shop-card", name: "show_card", args: { spec: { root: "card", elements: {
+        card: { type: "Card", props: {}, children: ["builders", "projects"] },
+        builders: { type: "Table", props: { source: "builders" }, children: [] }, projects: { type: "Table", props: { source: "projects" }, children: [] } } } } }]);
     }
     if (operator === "Two columns") return said("Two columns it is.");
     if (operator?.includes("Ask me how the footer should look")) {

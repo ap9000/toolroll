@@ -458,6 +458,9 @@ export const stepCardsSchema = z.object({
    * nothing running and no hold. Its planner starts on its own, so Stop retrying (a hold) applies to it; a task filed with
    * no plan asked for and no approval reads false. Read facts only. */
   planQueued: z.boolean(),
+  /** The tasks it waits for, by name (`workRows.rows[].waitsFor`): the pieces of one sentence, some of them links. Absent
+   * when it waits for none, and from an older console. */
+  waitsFor: z.array(z.object({ text: z.string(), href: z.string().nullable() })).optional(),
   /** Who approved this task's scope: a person (`you` when it is the reader), or a rule (`automatic`). Null while no
    * approval stands. A "Just code" task's yes came with the task, so a client says who gave it. */
   approval: z.object({ by: z.string(), you: z.boolean(), automatic: z.boolean() }).nullable(),

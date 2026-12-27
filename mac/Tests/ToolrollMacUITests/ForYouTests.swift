@@ -1,0 +1,189 @@
+import Foundation
+import Testing
+@testable import ToolrollApp
+@testable import ToolrollCore
+import struct ToolrollShared.ForYou
+import struct ToolrollShared.ForYouFolds
+
+private let linked = #"""
+{"version":1,"projectName":"All projects","needsCount":4,"room":"workspace","needs":[],"rows":[
+ {"id":"alone","title":"Alone","rank":0,"status":{"label":"Needs you","tone":"attention","token":"assignment-needs-decision"}},
+ {"id":"broken","title":"Broken","rank":0,"status":{"label":"Failed","tone":"problem","token":"assignment-failed"}},
+ {"id":"other-failure","title":"Other failure","rank":0,"status":{"label":"Failed","tone":"problem","token":"assignment-failed"}},
+ {"id":"refunds","title":"Refunds","rank":0,"status":{"label":"Needs you","tone":"attention","token":"assignment-needs-decision"}},
+ {"id":"build","title":"Build","rank":1,"status":{"label":"Building","tone":"live","token":"assignment-working"}},
+ {"id":"next-plan","title":"Next plan","rank":2,"status":{"label":"Waiting","tone":"muted","token":"assignment-working"}},
+ {"id":"tips","title":"Tips","rank":2,"status":{"label":"Waiting","tone":"muted","token":"assignment-working"},"detail":"Waits for Refunds",
+  "waitsFor":[{"text":"Waits for ","href":null},{"text":"Refunds","href":"/t/refunds"}]}],
+ "forYou":{"count":4,"labels":{"first":"Up first","other":"Other tasks"},"grouped":["broken","refunds","next-plan"],"groups":[
+  {"id":"broken","title":"Broken","href":"/t/broken","project":null,"at":"2026-09-08T16:00:00.000Z","kind":"failed","sentence":"Failed. Holding up 2 tasks.",
+   "action":{"label":"Review failure","href":"/t/broken"},"before":null,"waiting":{"count":2,"approved":0,"open":true,
+   "labels":{"open":"Waiting on this","closed":"Then Refunds and 1 more"},"first":5,"seeAll":null,"more":null,"rows":[
+    {"id":"refunds","title":"Refunds","href":"/t/refunds","line":"Approved"},{"id":"far","title":"Far","href":"/t/far","line":"Approved, after Refunds"}]}},
+  {"id":"next-plan","title":"Next plan","href":"/t/next-plan","project":null,"at":"2026-09-08T16:01:00.000Z","kind":"approve","sentence":null,
+   "action":{"label":"Review plan","href":"/t/next-plan#approve"},"before":{"line":"Build, building","href":"/t/build","working":true},"waiting":null}]}}
+"""#
+
+@MainActor
+private func store() throws -> WorkbenchStore {
+    let store = WorkbenchStore(demoMode: true)
+    store.workRowsResponse = try JSONDecoder().decode(WorkRowsResponse.self, from: Data(linked.utf8))
+    store.chatThreads = []
+    return store
+}
+
+@MainActor
+@Test("Groups lead what waits on you, and no list repeats a grouped task")
+func groupsLead() throws {
+    let store = try store()
+    #expect(store.needsRows.map(\.id) == ["broken", "next-plan", "alone", "other-failure"])
+    #expect(store.runningRows.map(\.id) == ["build"] && store.queuedRows.map(\.id) == ["tips"] && store.settledRows.isEmpty)
+    #expect(store.selectableRows.map(\.id) == ["broken", "next-plan", "alone", "other-failure", "build", "tips"])
+    #expect(store.workRowsResponse.withRows([]).forYou == store.workRowsResponse.forYou)
+    store.sidebarSearch = "refunds"
+    #expect(store.forYou == nil && store.needsRows.map(\.id) == ["refunds"])
+}
+
+@MainActor
+@Test("Every badge says the grouped total, less only what is turned off")
+func groupedTotals() throws {
+    let store = try store()
+    let original = store.notificationPreferences
+    defer { store.notificationPreferences = original }
+    let rows = store.workRowsResponse.rows
+    store.notificationPreferences = .default
+    #expect(store.needsCount == 4 && store.notificationBellBadgeCount == 4 && store.dockBadgeCount(for: rows) == 4)
+    store.notificationPreferences.error.appBadge = false
+    #expect(store.dockBadgeCount(for: rows) == 2)
+    store.sidebarSearch = "refunds"
+    #expect(store.needsCount == 4)
+}
+
+@MainActor
+@Test("A held-up task past this window's rows still opens")
+func heldUpTasksOpen() throws {
+    let store = try store()
+    store.selectedTaskId = "far"
+    #expect(store.selectedRow?.title == "Far")
+    store.selectedTaskId = "gone"
+    #expect(store.selectedRow == nil)
+}
+
+private final class QueueConsole: URLProtocol, @unchecked Sendable {
+    static let port = 47_089
+    static let asked = AsyncStream<Void>.makeStream()
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var held: (() -> Void)?
+
+    static func answer() { lock.withLock { held }?() }
+
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.port == port }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        let url = request.url!, reply = #"{"version":1,"needsCount":0,"needs":[],"rows":[{"id":"secret","title":"Quiet merger","rank":2}]}"#
+        let send = { [self] (status: Int) in
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(reply.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        }
+        guard url.query?.contains("view=queued") == true else {
+            return send(url.path == "/work/rows" && request.value(forHTTPHeaderField: "Cookie") == "session=late" ? 200 : 404)
+        }
+        Self.lock.withLock { Self.held = { send(200) } }
+        Self.asked.continuation.yield()
+    }
+}
+
+@MainActor
+@Test("A change of account closes the queue, forgets its rows and drops the answer still on its way")
+func accountChangeForgetsWork() async throws {
+    URLProtocol.registerClass(QueueConsole.self)
+    defer { URLProtocol.unregisterClass(QueueConsole.self) }
+    let root = URL(fileURLWithPath: "/private/tmp/tr-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = WorkbenchStore(profileStore: ProfileStore(fileURL: root.appendingPathComponent("profiles")),
+                               pageDraftDirectory: root.appendingPathComponent("drafts"))
+    func join(_ account: String, install: String = "orders.db") async {
+        await store.adoptConnectedLocalSession(.init(origin: "http://127.0.0.1:\(QueueConsole.port)", account: account, cookieHeader: "session=\(account)",
+            csrf: "csrf", key: "key", epoch: "epoch", databasePath: root.appendingPathComponent(install).path), silent: true)
+    }
+    func fill() throws {
+        store.workRowsResponse = try JSONDecoder().decode(WorkRowsResponse.self, from: Data(linked.utf8))
+        store.stepCards = StepCardsResponse(task: StepTaskSummary(id: "far", title: "Far", project: nil, state: "queued"))
+        store.forYouFolds.toggle(try #require(store.workRowsResponse.forYou?.groups.first))
+        store.open(.queued)
+    }
+    func cleared() -> Bool { !store.isQueueOpen && store.forYouFolds == ForYouFolds() && store.stepCards?.task.id != "far" }
+
+    await join("one")
+    try fill()
+    await store.selectTask("broken")
+    await store.selectTask("far")
+    #expect(store.isQueueOpen && store.canGoBack && !store.isOpeningTask)
+    let queue = QueuedTasks()
+    let loading = Task { await queue.load(from: store) }
+    var asked = QueueConsole.asked.stream.makeAsyncIterator()
+    _ = await asked.next()
+
+    await join("two")
+    #expect(cleared() && !store.canGoBack && store.workRowsResponse.rows.isEmpty && store.workRowsResponse.forYou == nil)
+    QueueConsole.answer()
+    await loading.value
+    #expect(queue.rows.isEmpty)
+
+    let earlier = ToolrollClient(localSession: .init(origin: "http://127.0.0.1:\(QueueConsole.port)", account: "late", cookieHeader: "session=late",
+        csrf: "csrf", key: "key", epoch: "epoch", databasePath: root.path))
+    #expect(try await earlier.fetchWorkRows().rows.map(\.id) == ["secret"])
+    #expect(await store.rowsInOrder(earlier) == nil)
+
+    try fill()
+    await join("two")
+    #expect(cleared() && !store.workRowsResponse.rows.isEmpty)
+
+    try fill()
+    await join("two", install: "other/orders.db")
+    #expect(cleared() && store.workRowsResponse.rows.isEmpty)
+
+    try fill()
+    await store.savePairedProfile(ConnectionProfile(name: "pair", origin: "http://127.0.0.1:\(QueueConsole.port)", account: "three", token: "t", label: "Pair", isDemo: false))
+    #expect(store.activeProfile.account == "three" && cleared() && store.workRowsResponse.rows.isEmpty)
+    let known = ConnectionProfile(name: "known", origin: "http://127.0.0.1:\(QueueConsole.port)", account: "three", token: "t", workspaceId: "w1", label: "Known", isDemo: false)
+    for (id, kept) in [("w1", false), ("w1", true), ("w2", false)] {
+        try fill()
+        var next = known
+        next.workspaceId = id
+        await store.savePairedProfile(next)
+        #expect(cleared() && store.workRowsResponse.rows.isEmpty == !kept)
+    }
+
+    try fill()
+    await store.switchProfile(name: "demo")
+    #expect(cleared() && !store.workRowsResponse.rows.contains { $0.id == "broken" } && !store.workRowsResponse.rows.isEmpty)
+}
+
+@MainActor
+@Test("Back returns to a linked task past this window's rows")
+func backToLinkedTask() async throws {
+    let store = try store()
+    await store.selectTask("past-one")
+    await store.selectTask("past-two")
+    await store.goBack()
+    store.stepCards = StepCardsResponse(task: StepTaskSummary(id: "past-one", title: "Past one", project: nil, state: "queued"))
+    #expect(store.selectedTaskId == "past-one" && store.selectedRow?.title == "Past one")
+}
+
+@MainActor
+@Test("The bell and the menu bar list what their number counts, whatever the sidebar shows")
+func numbersMatchLists() throws {
+    let store = try store()
+    for (search, project) in [("nothing like this", nil), ("", "shop")] as [(String, String?)] {
+        store.sidebarSearch = search
+        store.selectedProject = project
+        #expect(store.waitingEverywhere.map(\.id) == ["broken", "next-plan", "alone", "other-failure"])
+        #expect(store.waitingEverywhere.count == store.needsCount && store.notificationBellBadgeCount == store.needsCount)
+    }
+    store.workRowsResponse = WorkRowsResponse(version: 1, projectName: "All projects", needsCount: 1, rows: [WorkRow(id: "alone", title: "Alone", status: .needs, word: "Needs you")])
+    store.sidebarSearch = "nothing like this"
+    #expect(store.waitingEverywhere.map(\.id) == ["alone"] && store.notificationBellBadgeCount == 1)
+}

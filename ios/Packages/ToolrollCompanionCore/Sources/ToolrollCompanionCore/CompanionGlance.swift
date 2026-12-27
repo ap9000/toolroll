@@ -192,13 +192,13 @@ extension CompanionGlance {
         let allPage = snapshot.inbox[WorkView.all.rawValue]
         let donePage = snapshot.inbox[WorkView.completed.rawValue]
 
-        var needs = (needsPage?.rows ?? []).map { Self.item($0, showTitles: showTitles) }
-        needs += (needsPage?.otherNeeds ?? []).map { Self.item($0, showTitles: showTitles) }
-        if needsPage == nil {
-            // Only the All view was loaded: its rows that wait on a person.
-            needs = (allPage?.rows ?? []).filter { $0.rank == 0 }.map { Self.item($0, showTitles: showTitles) }
-        }
-        let needsCount = max(snapshot.needsCount ?? 0, needsPage == nil ? needs.count : (needsPage?.rows.count ?? 0) + (needsPage?.otherNeeds.count ?? 0))
+        // Only the All view was loaded: its groups, and its rows that wait on a person.
+        let source = needsPage ?? allPage
+        var needs = (source?.groups?.groups ?? []).map { Self.item($0, showTitles: showTitles) }
+        needs += (source?.otherRows ?? []).filter { needsPage != nil || $0.rank == 0 }.map { Self.item($0, showTitles: showTitles) }
+        needs += (source?.otherNeeds ?? []).map { Self.item($0, showTitles: showTitles) }
+        // The Mac's own figure once it groups linked tasks: its rows can be more than the things to do.
+        let needsCount = source?.forYou.map { snapshot.needsCount ?? $0.count } ?? max(snapshot.needsCount ?? 0, needsPage == nil ? needs.count : (needsPage?.rows.count ?? 0) + (needsPage?.otherNeeds.count ?? 0))
 
         let runningRows = runningPage?.rows ?? (allPage?.rows ?? []).filter { $0.rank == 1 }
         let running = runningRows.map { Self.item($0, showTitles: showTitles) }
@@ -286,6 +286,25 @@ extension CompanionGlance {
             status: CompanionSecretRedactor.displayLine(row.status.label, limit: maxWord)
                 ?? CompanionSecretRedactor.displayLine(row.word.word, limit: maxWord) ?? "Task",
             age: CompanionSecretRedactor.displayLine(row.age, limit: 12)
+        )
+    }
+
+    static func item(_ group: ForYouGroup, showTitles: Bool) -> Item {
+        let id = CompanionTaskId.valid(group.id)
+        let status = switch group.kind {
+        case .approve: needWord(.approve)
+        case .answer: needWord(.answer)
+        case .review: needWord(.review)
+        case .failed: "Failed"
+        default: needWord(nil)
+        }
+        return Item(
+            id: id ?? "group",
+            taskId: id,
+            title: showTitles ? CompanionSecretRedactor.displayLine(group.title, limit: maxTitle) : nil,
+            project: showTitles ? CompanionSecretRedactor.displayLine(group.project, limit: maxLabel) : nil,
+            status: status,
+            age: nil
         )
     }
 

@@ -410,6 +410,7 @@ export class ApnsPushCoordinator {
   }
 
   private async deliverAlert(item: PendingApnsAlert): Promise<void> {
+    const { phoneNeedsCount } = await this.counts;
     const holdKey = `${item.notificationId}:${item.tokenHex}`;
     this.heldByNotification.get(item.notificationId)?.delete(holdKey);
     if (this.heldByNotification.get(item.notificationId)?.size === 0) {
@@ -427,7 +428,7 @@ export class ApnsPushCoordinator {
     if (!this.store.accountCanAccess(live.accountName, notif.project) || !this.store.pingAllowed(notif, live.accountName)) return;
 
     const now = new Date(this.clock());
-    const badge = this.badgeFor(live.accountName, now);
+    const badge = phoneNeedsCount(this.store, live.accountName, now);
     const update = runAlertOf(this.store, notif, now);
     const res = await this.sender.sendAlert(
       item.tokenHex,
@@ -465,11 +466,8 @@ export class ApnsPushCoordinator {
     return listActivePushTokens(this.store, { kind: "alert" }).find(one => one.tokenHex === tokenHex && (deviceId === undefined || one.deviceId === deviceId));
   }
 
-  /** The app badge for a phone: only what its account may open. */
-  private badgeFor(accountName: string, now: Date): number {
-    const projects = this.store.accountOf(accountName)?.projects;
-    return this.store.countInboxScoped(null, now, 100, projects == null ? null : [...projects]).count;
-  }
+  /** Loaded with the coordinator: store.ts loads this file before the Work reads those figures come from. */
+  private readonly counts = import("./counts.js");
 
   /**
    * Cancel any held alerts for `notificationId` (zero buzz!) and send silent withdrawal pushes
@@ -489,13 +487,14 @@ export class ApnsPushCoordinator {
     const delivered = this.deliveredAlerts.get(notificationId);
     if (delivered !== undefined) {
       this.deliveredAlerts.delete(notificationId);
+      const { phoneNeedsCount } = await this.counts;
       for (const [tokenHex, meta] of delivered.entries()) {
         // A phone retired since its alert was delivered gets nothing more; a standing one, its own account's badge.
         const live = this.liveAlertToken(tokenHex);
         if (live === undefined) continue;
         const res = await this.sender.sendWithdrawal(tokenHex, String(notificationId), {
           sandbox: meta.sandbox,
-          badge: this.badgeFor(live.accountName, now),
+          badge: phoneNeedsCount(this.store, live.accountName, now),
         });
         if (res.ok) {
           withdrawn += 1;
@@ -653,6 +652,7 @@ export class ApnsPushCoordinator {
    * The titles preference lives on the phone. Send only counts, a task link and fixed status words. */
   async syncLiveActivities(read: (name: string) => { page: WorkIndexPage; other: number } | null): Promise<void> {
     if (this.store.isDemo()) return;
+    const { groupedNeeds } = await this.counts;
     const tokens = listActivePushTokens(this.store, { kind: "liveactivity" });
     for (const key of this.activities.keys()) {
       if (!tokens.some(t => t.tokenHex === key)) this.activities.delete(key);
@@ -662,15 +662,16 @@ export class ApnsPushCoordinator {
       const work = read(accountName);
       if (!work) return;
       const { page, other } = work;
-      const needsCount = page.totals["needs-you"] + other;
+      const asking = groupedNeeds(this.store, accountName, page, new Date(this.clock()));
+      const needsCount = asking.count + other;
       const runningCount = page.totals.running;
       const top = page.items[0];
-      const topNeedsYou = top?.status.views.includes("needs-you") ?? false;
+      const topNeedsYou = asking.top !== null || (top?.status.views.includes("needs-you") ?? false);
       const run = top?.liveRunId == null ? null : this.store.getRun(top.liveRunId);
       const active = needsCount > 0 || runningCount > 0;
       const state = {
         needsCount, runningCount, runningMore: false, topNeedsYou,
-        topTaskId: topNeedsYou || run ? top?.rootId ?? null : null,
+        topTaskId: asking.top ?? (topNeedsYou || run ? top?.rootId ?? null : null),
         topStatus: topNeedsYou ? "Needs you" : run ? phaseOf(run.phase)?.live ?? "Running" : null,
         workspaceLabel: "Your Mac", topTitle: null,
       };
