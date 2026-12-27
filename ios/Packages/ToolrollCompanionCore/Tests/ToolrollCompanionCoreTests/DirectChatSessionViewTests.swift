@@ -216,12 +216,14 @@ extension DirectChatSessionViewTests {
         #expect(sent == ["threadId": threadId, "turn": terminalId, "secretCard": "card"])
         let refusals: [(Behavior, DirectSecretFailure)] = [
             (.result(#"{"ok":false,"error":"That item is no longer in 1Password. Choose another."}"#), .gone),
-            (.error(code: "passkey_step_up_required", message: "Unlock"), .unlock), (.error(code: "route_not_allowed", message: "No"), .noAnswer),
+            (.error(code: "passkey_step_up_required", message: "Unlock"), .unlock), (.error(code: "rate_limited", message: "Wait"), .tooFast), (.error(code: "route_not_allowed", message: "No"), .noAnswer),
         ]
         for (reply, failure) in refusals {
             await h.mac.set("chat.direct.secret.choices", reply)
             await #expect(throws: failure) { try await source.directSecretChoices(threadId, turn: terminalId, secretCard: "card", item: "v/one") }
         }
+        await h.mac.set("chat.direct.secret", .error(code: "rate_limited", message: "Wait"))
+        await #expect(throws: DirectSecretFailure.tooFast) { try await source.directSecret(threadId, fields: ["turn": terminalId, "secretCard": "card", "destination": "decline"]) }
         // Cancel reaches the Mac, which then closes 1Password's question.
         await h.mac.set("chat.direct.secret.choices", .silent)
         let before = await h.mac.methods.count, left = Task { try await source.directSecretChoices(threadId, turn: terminalId, secretCard: "card", item: nil) }

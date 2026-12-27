@@ -141,6 +141,30 @@ func onePasswordWaits() async throws {
     }
 }
 
+@MainActor @Test("A card answered elsewhere closes its list, and an answer of its own goes on")
+func onePasswordAnsweredElsewhere() async throws {
+    let entry = DirectSecretEntry()
+    entry.browse { _ in try await Task.sleep(for: .seconds(60)); return [provider] }
+    entry.answered(elsewhere: "Saving…")
+    #expect(entry.list == nil)
+    let own = try await chosen(), card = card(), keep = try #require(own.choice(for: card)), (reached, arrive) = AsyncStream<Void>.makeStream(), (held, letGo) = AsyncStream<Void>.makeStream()
+    let sending = own.start(keep, card: card, turn: "t") { take in
+        _ = try take()
+        arrive.yield()
+        for await _ in held { break }
+    }
+    for await _ in reached { break }
+    own.answered(elsewhere: "1Password")
+    letGo.yield()
+    await sending?.value
+    #expect(own.result == "1Password")
+    let other = try await chosen()
+    other.answered(elsewhere: "Waiting for 1Password…")
+    #expect(other.picked != nil, "It may still come back open")
+    other.answered(elsewhere: "This run only")
+    #expect(other.picked == nil)
+}
+
 @MainActor @Test("An item saved before is used or changed, never replaced by typing alone")
 func onePasswordSaved() async throws {
     let saved = card(reuse: "1Password"), entry = DirectSecretEntry(), use = try #require(entry.choice(for: saved))

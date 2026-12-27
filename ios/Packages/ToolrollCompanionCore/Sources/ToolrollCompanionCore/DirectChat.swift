@@ -624,6 +624,8 @@ extension LiveCompanionSource {
             throw failure
         } catch let error as CompanionRPCError where error.code == "passkey_step_up_required" {
             throw DirectSecretFailure.unlock
+        } catch let error as CompanionRPCError where error.code == "rate_limited" {
+            throw DirectSecretFailure.tooFast
         } catch {
             throw DirectSecretFailure.unavailable
         }
@@ -638,6 +640,8 @@ extension LiveCompanionSource {
             reply = try await client.call("chat.direct.secret.choices", params: params, timeout: .seconds(DirectSecretEntry.patience))
         } catch let error as CompanionRPCError where error.code == "passkey_step_up_required" {
             throw DirectSecretFailure.unlock
+        } catch let error as CompanionRPCError where error.code == "rate_limited" {
+            throw DirectSecretFailure.tooFast
         } catch {
             throw DirectSecretFailure.noAnswer
         }

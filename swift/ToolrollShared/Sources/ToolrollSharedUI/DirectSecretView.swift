@@ -117,6 +117,7 @@ public struct DirectSecretView: View {
         }
         .onChange(of: card) { last, next in
             entry.clear()
+            if let result = next.result { entry.answered(elsewhere: result) }
             // A save the Mac had started ended without an answer.
             if last.result != nil && next.result == nil { entry.reopen() }
             // Named here, it goes on with the value.

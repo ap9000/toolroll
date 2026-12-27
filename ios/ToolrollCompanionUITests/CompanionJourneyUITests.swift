@@ -764,7 +764,7 @@ final class CompanionJourneyUITests: JourneyCase {
     }
 
     /// 1Password's own words and names reach the phone, its value never does. The Mac's stand-in answers in this order:
-    /// signed out, waiting, the items, an item that is gone, its fields, waiting, locked, the value.
+    /// signed out, waiting, the items, an item that is gone, its fields, the items and fields again, waiting, locked, the value.
     func testOnePasswordItem() throws {
         startExportChat()
         app.navigationBars.buttons.element(boundBy: 0).tap()
@@ -799,6 +799,22 @@ final class CompanionJourneyUITests: JourneyCase {
         row.tap()
         waitFor("Live key")
         workflowShots("onepassword-fields")
+        // The app switcher shows none of it, and leaving closes the list.
+        let screen = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.999))
+            .press(forDuration: 0.05, thenDragTo: screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)), withVelocity: .slow, thenHoldForDuration: 1.5)
+        shot("onepassword-app-switcher")
+        app.activate()
+        waitFor("Live key")
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10) || app.state == .runningBackgroundSuspended)
+        app.activate()
+        XCTAssertTrue(use.wait(for: \.isEnabled, toEqual: true, timeout: 30))
+        waitGone("Payments provider")
+        use.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 30))
+        row.tap()
+        waitFor("Live key")
         tap("Live key")
         waitFor("Payments provider \u{00B7} Live key")
         workflowShots("onepassword-chosen")

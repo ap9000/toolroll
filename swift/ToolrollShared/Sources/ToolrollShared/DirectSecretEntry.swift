@@ -96,6 +96,8 @@ public enum DirectSecretFailure: String, Error {
     case vaultFailed = "1Password couldn’t answer. Try again."
     case noFields = "That item has no field to use here. Choose another."
     case wrongField = "That field can’t be used here. It needs one line of up to 4,000 bytes."
+    case notOwner = "Only the owner of this Toolroll can choose from its 1Password."
+    case tooFast = "Too many requests. Wait a minute."
     case noAnswer = "Couldn’t reach 1Password. Check your connection and try again."
 
     public init(_ reason: String?) {
@@ -170,6 +172,13 @@ public final class DirectSecretEntry {
             if waiting { stop() }
         }
         if !sent { submission?.cancel() }
+    }
+
+    /// The Mac shows a result for this card. One that ends in "…" is still being saved, and may leave the card open.
+    public func answered(elsewhere result: String) {
+        guard !busy else { return }
+        list?.close()
+        if !result.hasSuffix("…") { leave() }
     }
 
     public func stop() {

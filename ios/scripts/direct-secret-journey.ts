@@ -23,5 +23,5 @@ export function offerOnePassword() {
     value: half + "." + half.split("").reverse().join(""),
     items: names.map((title, at) => ({ id: idOf("item" + "abcdef"[at]), title, vault: { id: "v".repeat(26), name: at % 2 ? "Shared with contractors" : "Shop" } })),
     fields: ["Test key", "Live key"].map((label, at) => ({ id: "field" + at, label, type: "CONCEALED" })),
-  }).mode("signed-out", "hang", "ready", "gone", "ready", "hang", "locked", "ready");
+  }).mode("signed-out", "hang", "ready", "gone", "ready", "ready", "ready", "hang", "locked", "ready");
 }
