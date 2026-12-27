@@ -12,6 +12,10 @@ the older format.
 - **What unblocks the most, first.** For you in the Mac and iPhone apps shows linked tasks as one item, as the web does:
   the approval or failure they wait on leads, with the tasks behind it. Every badge counts them once.
 
+### Fixed
+
+- **First start on a busy disk.** Starting Toolroll no longer says a project's builder stopped because the database is locked.
+
 ## 0.9.229 — 2026-12-26
 
 Agents can ask for a secret without it ever landing in the chat, and one look carries across every app.
