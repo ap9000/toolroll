@@ -563,7 +563,10 @@ struct LeadTranscript: View {
             takeBackSecondsLeft: takeBack,
             isTakingBack: store.isTakingBackLeadMessage,
             onTakeBack: { store.act { _ = await store.takeBackLeadMessage(messageId: message.id) } },
-            onSelectAskOption: { option in store.act { _ = await store.sendLeadMessage(option, from: store.sender) } },
+            onSelectAskOption: { option in
+                let sender = store.sender
+                Task { await store.sendLeadMessage(option, from: sender) }
+            },
             workflowLabel: { card in
                 let id = "workflow-\(card.id)"
                 return AnyView(Button {

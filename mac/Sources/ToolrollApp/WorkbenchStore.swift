@@ -1930,6 +1930,7 @@ public final class WorkbenchStore {
         guard !pending.isEmpty else { return }
         canvasDraftProblem = nil
         filingCanvasPins = true
+        let sender = sender
         defer { filingCanvasPins = false }
         let root = canvasProjectRoot
         let name = canvasProjectName
@@ -1979,7 +1980,7 @@ public final class WorkbenchStore {
             }
             let key = CanvasPinTaskText.filingKey(project: project, batch: batch)
             guard let taskId = await createTask(title: filing.title, project: project, body: filing.body,
-                                                planFirst: filing.planFirst, canvasKey: key) else { return }
+                                                planFirst: filing.planFirst, canvasKey: key, from: sender) else { return }
 
             var saved = true
             for var pin in batch {
@@ -2816,12 +2817,12 @@ public final class WorkbenchStore {
         guard owner == nil || owner != chats.owner else { return }
         let next = AccountChats(owner: owner)
         if neverClaimed, client != nil || owner != nil { next.takeTyped(from: chats) }
-        neverClaimed = false
-        if chats.owner != nil {
+        if !neverClaimed {
             isNewTaskSheetOpen = false
             isAddProjectSheetOpen = false
             pendingComposerDraft = nil
         }
+        neverClaimed = false
         chats = next
         VoiceDictationController.shared.accountChanged(in: self)
         closeConfirmations()
@@ -2913,7 +2914,7 @@ public final class WorkbenchStore {
     }
 
     @discardableResult
-    public func startChatThread(
+    func startChatThread(
         prompt: String,
         project: String?,
         provider: AgentChatProvider? = nil,
@@ -2921,8 +2922,11 @@ public final class WorkbenchStore {
         effort: String? = nil,
         attachments: [ComposerAttachment] = [],
         requestID: String? = nil,
-        fromHome: Bool = false
+        fromHome: Bool = false,
+        from pressed: Sender
     ) async -> SendOutcome {
+        guard let sender = still(pressed) else { return .failed(Sender.accountChanged) }
+        let chats = sender.chats
         let trimmed = SecretText.plainLines(prompt).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else { return .failed("Enter a message.") }
         let chosenProvider = provider ?? defaultChatProvider
@@ -2958,7 +2962,7 @@ public final class WorkbenchStore {
             return .sent
         }
 
-        guard let client, isLocalSession else {
+        guard let client = sender.client, isLocalSession else {
             let reason = directChatProblem ?? "Connect to your local Toolroll engine to start a chat."
             if requestID == nil { notice = WorkbenchNotice(kind: .refusal, message: reason) }
             return .failed(reason)
@@ -2980,7 +2984,6 @@ public final class WorkbenchStore {
         let firstLine = initialPrompt.components(separatedBy: .newlines).first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? initialPrompt
         let optimisticTitle = String(firstLine.prefix(64))
 
-        let chats = chats
         let tempId = "pending-\(DirectChatDateParser.makeHex32RequestId())"
         let optimisticThread = AgentChatThread(
             id: tempId,
@@ -5541,28 +5544,30 @@ public final class WorkbenchStore {
         chats.pendingTaskReviewComments.removeAll()
     }
 
-    public func sendQueuedTaskReviewBatch() async {
-        guard !chats.pendingTaskReviewComments.isEmpty, let taskId = selectedTaskId else { return }
+    func sendQueuedTaskReviewBatch(from sender: Sender) async {
+        guard still(sender) != nil, !chats.pendingTaskReviewComments.isEmpty, let taskId = selectedTaskId else { return }
         let queued = chats.pendingTaskReviewComments
         let prompt = DiffReviewEngine.formatBatchPrompt(comments: queued)
         chats.pendingTaskReviewComments.removeAll()
         chats.inlineDiffComments.append(contentsOf: queued)
-        await steerTask(taskId: taskId, note: prompt)
+        await steerTask(taskId: taskId, note: prompt, from: sender)
     }
 
-    public func addInlineDiffComment(path: String, line: Int, text: String) async {
+    func addInlineDiffComment(path: String, line: Int, text: String, from sender: Sender) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        chats.inlineDiffComments.append(InlineDiffComment(path: path, line: line, text: trimmed))
+        sender.chats.inlineDiffComments.append(InlineDiffComment(path: path, line: line, text: trimmed))
         if activeProfile.isDemo {
             notice = WorkbenchNotice(kind: .info, message: "Saved review note on \(path):\(line).")
             return
         }
-        guard let client, let runId = diffResponse?.run ?? stepCards?.review?.run else { return }
+        guard let client = still(sender)?.client, let runId = diffResponse?.run ?? stepCards?.review?.run else { return }
         do {
             let reply = try await client.saveRunComment(runId: runId, note: trimmed, path: path, line: line)
+            guard still(sender) != nil else { return }
             notice = WorkbenchNotice(kind: .info, message: "\(reply) (\(path):\(line))")
         } catch {
+            guard still(sender) != nil else { return }
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
         }
     }
@@ -5648,7 +5653,7 @@ public final class WorkbenchStore {
         }
         let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
-            guard await steerTask(taskId: pressed.card.task, note: trimmed) else { return (false, nil) }
+            guard await steerTask(taskId: pressed.card.task, note: trimmed, from: sender) else { return (false, nil) }
             guard stillShowing(pressed) else { return (true, nil) }
         }
         return (!trimmed.isEmpty, await approveSelectedTask(pressed, password: proof))
@@ -5702,7 +5707,7 @@ public final class WorkbenchStore {
         return nil
     }
 
-    public func sendBackSelectedResult(note: String) async {
+    func sendBackSelectedResult(note: String, from sender: Sender) async {
         let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               let taskId = stepCards?.task.id ?? selectedTaskId,
@@ -5711,25 +5716,28 @@ public final class WorkbenchStore {
         busyLabel = "Sending back…"
         defer { busyLabel = nil }
 
-        guard let client else { return }
+        guard let client = still(sender)?.client else { return }
         do {
             let reply = try await client.sendBackResult(taskId: taskId, runId: review.run, source: review.source, note: trimmed)
+            guard still(sender) != nil else { return }
             notice = WorkbenchNotice(kind: .info, message: reply)
             await refreshAll()
         } catch {
+            guard still(sender) != nil else { return }
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
         }
     }
 
     @discardableResult
-    public func answerQuestion(questionId: Int, optionId: String, note: String = "", advance: Bool = true) async -> Bool {
+    func answerQuestion(questionId: Int, optionId: String, note: String = "", advance: Bool = true, from sender: Sender) async -> Bool {
         guard busyLabel == nil, let task = selectedTaskId,
-              (stepCards?.question ?? selectedRow?.need?.question)?.id == questionId, let client else { return false }
+              (stepCards?.question ?? selectedRow?.need?.question)?.id == questionId, let client = still(sender)?.client else { return false }
         busyLabel = "Sending answer…"
         defer { busyLabel = nil }
 
         do {
             let reply = try await client.answerQuestion(questionId: questionId, optionId: optionId, note: note)
+            guard still(sender) != nil else { return false }
             if advance { notice = WorkbenchNotice(kind: .info, message: reply) }
             await refreshAll()
             if advance, selectedTaskId == task, let next = needsRows.first(where: { $0.id != task }) {
@@ -5737,6 +5745,7 @@ public final class WorkbenchStore {
             }
             return true
         } catch {
+            guard still(sender) != nil else { return false }
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
             return false
         }
@@ -5882,7 +5891,8 @@ public final class WorkbenchStore {
     }
 
     @discardableResult
-    public func createTask(title: String, project: String?, body: String, planFirst: Bool, canvasKey: String? = nil) async -> String? {
+    func createTask(title: String, project: String?, body: String, planFirst: Bool, canvasKey: String? = nil, from pressed: Sender) async -> String? {
+        guard let sender = still(pressed) else { return nil }
         do {
             return try await fileTask(title: title, project: project, body: body, planFirst: planFirst, canvasKey: canvasKey, from: sender)
         } catch {
@@ -7038,9 +7048,8 @@ public final class WorkbenchStore {
         }
     }
 
-    public func forkSelectedTask(title: String, twist: String, planFirst: Bool, preset: AgentPreset?) async {
-        guard let parent = selectedRow else { return }
-        let sender = sender
+    func forkSelectedTask(title: String, twist: String, planFirst: Bool, preset: AgentPreset?, from sender: Sender) async {
+        guard still(sender) != nil, let parent = selectedRow else { return }
         if let preset {
             await applyModelPreset(preset)
         }
@@ -7058,8 +7067,10 @@ public final class WorkbenchStore {
             title: title,
             project: parent.project,
             body: lines.joined(separator: "\n\n"),
-            planFirst: planFirst
+            planFirst: planFirst,
+            from: sender
         )
+        guard still(sender) != nil else { return }
         notice = WorkbenchNotice(kind: .info, message: "Launched parallel fork \"\(title)\" in its own isolated worktree.")
     }
 
@@ -7133,12 +7144,14 @@ public final class WorkbenchStore {
     }
 
     @discardableResult
-    public func steerTask(taskId: String, note: String) async -> Bool {
+    func steerTask(taskId: String, note: String, from pressed: Sender) async -> Bool {
         let run = stepCards?.task.id == taskId ? stepCards?.liveRun : nil
         do {
+            guard let sender = still(pressed) else { return false }
             try await deliverSteer(taskId: taskId, note: note, run: run, key: DirectChatDateParser.makeHex32RequestId(), from: sender)
             return true
         } catch {
+            guard still(pressed) != nil else { return false }
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
             return false
         }
@@ -7413,7 +7426,8 @@ public final class WorkbenchStore {
     }
 
     @discardableResult
-    public func askLeadAboutCanvas(_ message: String) async -> SendOutcome {
+    func askLeadAboutCanvas(_ message: String, from sender: Sender) async -> SendOutcome {
+        guard still(sender) != nil else { return .failed(Sender.accountChanged) }
         openLeadCanvas()
         return await sendLeadMessage(message, from: sender)
     }
@@ -7603,6 +7617,7 @@ public final class WorkbenchStore {
     func sendLeadMessage(_ text: String, attachments: [ComposerAttachment] = [], from sender: Sender) async -> SendOutcome {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else { return .failed("Enter a message.") }
+        guard let sender = still(sender) else { return .failed(Sender.accountChanged) }
         let baseMessage = trimmed.isEmpty
             ? ComposerAttachmentStore.composeSubmission(text: "", attachments: attachments).combinedMessage
             : trimmed
@@ -7878,7 +7893,7 @@ public final class WorkbenchStore {
         }
     }
 
-    public func addStandingDirection(scope: String, text: String) async -> (ok: Bool, message: String) {
+    func addStandingDirection(scope: String, text: String, from sender: Sender) async -> (ok: Bool, message: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return (false, "Enter a standing direction first.") }
         if activeProfile.isDemo {
@@ -7895,9 +7910,10 @@ public final class WorkbenchStore {
             standingDirections.append(created)
             return (true, "Standing direction saved (demo).")
         }
-        guard let client else { return (false, "Not connected.") }
+        guard let client = still(sender)?.client else { return (false, chats === sender.chats ? "Not connected." : Sender.accountChanged) }
         do {
             let created = try await client.addStandingDirection(scope: scope, text: trimmed)
+            guard still(sender) != nil else { return (false, Sender.accountChanged) }
             standingDirections.append(created)
             return (true, "Standing direction saved.")
         } catch {

@@ -80,7 +80,7 @@ struct AccountChatsTests {
             switch sent {
             case "chat":
                 let begun = store.workDraft.begin(), attempt = try #require(begun)
-                let outcome = await store.startChatThread(prompt: text, project: nil, requestID: attempt.key, fromHome: true)
+                let outcome = await store.startChatThread(prompt: text, project: nil, requestID: attempt.key, fromHome: true, from: store.sender)
                 store.workDraft.finish(attempt, outcome)
                 #expect(store.workDraft.problem != nil)
             case "task":

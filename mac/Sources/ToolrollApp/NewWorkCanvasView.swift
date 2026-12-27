@@ -561,10 +561,10 @@ public struct NewWorkCanvasView: View {
         let project = resolvedProject
         switch mode {
         case .chat:
-            let draft = store.newWorkDraft
+            let draft = store.newWorkDraft, sender = store.sender
             guard let sent = draft.wrappedValue.begin(destination: store.chatDestination(project)) else { return }
             Task {
-                draft.wrappedValue.finish(sent, await store.startChatThread(prompt: sent.text, project: project, attachments: sent.attachments, requestID: sent.key))
+                draft.wrappedValue.finish(sent, await store.startChatThread(prompt: sent.text, project: project, attachments: sent.attachments, requestID: sent.key, from: sender))
             }
         case .askLead:
             store.isInspectorVisible = true

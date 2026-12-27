@@ -836,7 +836,8 @@ private struct DiffInspectorView: View {
 
                 Button("Send Batch (⌘⏎)") {
                     isBatchListExpanded = false
-                    store.act { await store.sendQueuedTaskReviewBatch() }
+                    let sender = store.sender
+                    Task { await store.sendQueuedTaskReviewBatch(from: sender) }
                 }
                 .buttonStyle(KitButtonStyle(.primary, compact: true))
                 .keyboardShortcut(.return, modifiers: .command)
@@ -898,7 +899,8 @@ private struct DiffInspectorView: View {
             onSaveComment: { text in
                 guard let ln = activeRange?.lowerBound ?? targetLine else { return }
                 clearSelection()
-                Task { await store.addInlineDiffComment(path: filePath, line: ln, text: text) }
+                let sender = store.sender
+                Task { await store.addInlineDiffComment(path: filePath, line: ln, text: text, from: sender) }
             },
             onRemoveQueued: { id in
                 store.removeTaskReviewComment(id: id)

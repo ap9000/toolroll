@@ -1202,9 +1202,9 @@ public struct TaskCockpitView: View {
                     .onSubmit {
                         let trimmed = approvalAddNote.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !trimmed.isEmpty else { return }
-                        let draft = approvalAddNote
+                        let draft = approvalAddNote, sender = store.sender
                         store.act {
-                            if store.stillShowing(pressed), await store.steerTask(taskId: pressed.card.task, note: trimmed),
+                            if store.stillShowing(pressed), await store.steerTask(taskId: pressed.card.task, note: trimmed, from: sender),
                                store.selectedTaskId == row.id, approvalAddNote == draft { approvalAddNote = "" }
                         }
                     }
@@ -1875,10 +1875,10 @@ public struct TaskCockpitView: View {
     }
 
     private func submitSendBack() {
-        let note = sendBackNote
+        let note = sendBackNote, sender = store.sender
         sendBackNote = ""
         sendBackOpen = false
-        store.act { await store.sendBackSelectedResult(note: note) }
+        Task { await store.sendBackSelectedResult(note: note, from: sender) }
     }
 
     private func question(of row: WorkRow) -> TaskQuestion? {
@@ -1942,9 +1942,9 @@ public struct TaskCockpitView: View {
     private func sendAnswer(_ question: TaskQuestion, option: QuestionOption) {
         let questionId = question.id
         guard let task = store.selectedTaskId else { return }
-        let agent = askingAgent(question) ?? "The agent"
+        let agent = askingAgent(question) ?? "The agent", note = questionNote, sender = store.sender
         store.act {
-            guard await store.answerQuestion(questionId: questionId, optionId: option.id, note: questionNote, advance: false),
+            guard await store.answerQuestion(questionId: questionId, optionId: option.id, note: note, advance: false, from: sender),
                   store.selectedTaskId == task else { return }
             questionNote = ""
             acceptedAnswer = AcceptedAnswer(agent: agent, label: option.label)

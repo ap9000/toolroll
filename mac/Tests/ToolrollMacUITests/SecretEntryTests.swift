@@ -314,7 +314,7 @@ struct SecretEntryTests {
         let (store, chat) = connected(key)
         let (window, host) = onScreen(store)
         defer { window.close() }
-        #expect(await store.startChatThread(prompt: text, project: "Shop") == .moved)
+        #expect(await store.startChatThread(prompt: text, project: "Shop", from: store.sender) == .moved)
         let waiting = try #require(store.selectedChatThreadId)
         try await until("the question") { store.pastedQuestion(in: waiting) != nil }
         #expect(store.chatThreads.first?.id == waiting && store.chatThreads.first?.title == "New chat")
@@ -495,7 +495,7 @@ struct SecretEntryTests {
         let key = madeUpKey()
         let (store, chat) = connected(key)
         for emptied in [true, false] {
-            #expect(await store.startChatThread(prompt: "Use " + key, project: "Shop") == .moved)
+            #expect(await store.startChatThread(prompt: "Use " + key, project: "Shop", from: store.sender) == .moved)
             let waiting = try #require(store.selectedChatThreadId)
             try await until("the question") { store.pastedQuestion(in: waiting) != nil }
             store.leftChat(waiting)
@@ -538,7 +538,8 @@ struct SecretEntryTests {
                         if outcome == "error" { state.refusal = "This chat is busy." }
                     }
                     if fresh {
-                        Task { await store.startChatThread(prompt: text, project: "Shop") }
+                        let sender = store.sender
+                        Task { await store.startChatThread(prompt: text, project: "Shop", from: sender) }
                     } else {
                         write(text, in: chat, store)
                         store.sendChatMessage(threadId: chat)
@@ -656,7 +657,7 @@ struct SecretEntryTests {
             await store.refreshDirectChatDetail(threadId: chat)
         }
 
-        #expect(await store.startChatThread(prompt: "Use " + key + " to list customers \u{1F44B}", project: project, provider: .codex) == .moved)
+        #expect(await store.startChatThread(prompt: "Use " + key + " to list customers \u{1F44B}", project: project, provider: .codex, from: store.sender) == .moved)
         try await until("the question") { store.selectedChatThreadId.flatMap { store.pastedQuestion(in: $0) } != nil }
         try await picture("1-pasted")
         nothingKept(key, store)

@@ -56,6 +56,65 @@ extension AccountSwitchTests {
         }
     }
 
+    @Test("A chat goes only to the account its key was pressed in", arguments: ["Home", "New work"], ["alice", "sam"])
+    func chatStaysWithThePress(place: String, account: String) async throws {
+        let words = "Round the invoice " + UUID().uuidString, start = "/engine/direct-chats"
+        let store = opened([start: ["status": 400, "ok": false, "error": "This project is busy."]]), gear = store.preferredOrchestrationMode
+        store.preferredOrchestrationMode = "chat"
+        let screen = place == "Home" ? Screen(WorkHomeView(store: store)) : Screen(NewWorkCanvasView(store: store)), saved = store.draftHistoryKey("home")
+        defer { screen.close(); store.preferredOrchestrationMode = gear; UserDefaults.standard.removeObject(forKey: saved) }
+        try await write(words, on: screen) { "?" }
+        enter(on: screen)
+        connect(store, as: account)
+        try await pause()
+        #expect(sentBy(start) == (account == "alice" ? ["alice"] : []))
+        #expect(account == "alice" || (box(screen.window.contentView)?.stringValue == "" && store.chatThreads.isEmpty && store.notice == nil))
+        if account == "sam", place == "Home" {
+            connect(store, as: "alice")
+            try await pause()
+            #expect(store.workDraftText == words)
+        }
+    }
+
+    @Test("Typed words go only to the account they were sent from",
+          arguments: ["canvas", "Lead", "note", "batch", "send back", "answer", "comment", "direction", "task", "fork"], ["alice", "sam"])
+    func wordsStayWithThePress(kind: String, account: String) async throws {
+        let done: [String: Any] = ["ok": true, "outcome": "done", "words": "Saved.", "said": "Saved."]
+        let store = opened(Dictionary(uniqueKeysWithValues: ["/chat", "/t/tax/steer", "/r/7/comment", "/d/3/answer", "/engine/directions", "/tasks/add"].map { ($0, done) }))
+        func show() throws {
+            store.leadChat = LeadChatResponse(leadName: "Lead", canSend: true)
+            store.workRowsResponse = try JSONDecoder().decode(WorkRowsResponse.self, from: Data(#"{"rows":[{"id":"tax","title":"Tax","status":"needs","project":"Shop"}]}"#.utf8))
+            store.selectedTaskId = "tax"
+            let steps: [String: Any] = [
+                "version": 1, "task": ["id": "tax", "title": "Tax", "state": "running", "root": "tax"], "cards": [],
+                "question": ["id": 3, "text": "Round?", "recap": "", "options": []], "review": ["run": 7, "receipt": "r", "source": "build", "accept": ["blockers": [String]()]],
+            ]
+            store.stepCards = try JSONDecoder().decode(StepCardsResponse.self, from: JSONSerialization.data(withJSONObject: steps))
+        }
+        try show()
+        if kind == "batch" { store.chats.pendingTaskReviewComments = [InlineDiffComment(path: "a.swift", line: 1, text: typed)] }
+        let sender = store.sender
+        let sending = Task {
+            switch kind {
+            case "canvas": _ = await store.askLeadAboutCanvas(typed, from: sender)
+            case "Lead": await store.sendLeadMessage(typed, from: sender)
+            case "note": await store.steerTask(taskId: "tax", note: typed, from: sender)
+            case "batch": await store.sendQueuedTaskReviewBatch(from: sender)
+            case "send back": await store.sendBackSelectedResult(note: typed, from: sender)
+            case "answer": await store.answerQuestion(questionId: 3, optionId: "yes", note: typed, from: sender)
+            case "comment": await store.addInlineDiffComment(path: "a.swift", line: 1, text: typed, from: sender)
+            case "direction": _ = await store.addStandingDirection(scope: "global", text: typed, from: sender)
+            case "task": await store.createTask(title: typed, project: nil, body: "", planFirst: true, from: sender)
+            default: await store.forkSelectedTask(title: "Fork", twist: typed, planFirst: true, preset: nil, from: sender)
+            }
+        }
+        connect(store, as: account)
+        try show()
+        await sending.value
+        #expect(AccountEngine.with { $0.posts.filter { $0.raw.contains(typed) }.map(\.account) } == (account == "alice" ? ["alice"] : []))
+        #expect(account == "alice" || (store.notice == nil && store.busyLabel == nil && store.chats.inlineDiffComments.isEmpty && store.standingDirections.isEmpty))
+    }
+
     @Test("A new chat that couldn't start keeps its words and says why")
     func newWorkKeepsItsWords() async throws {
         let store = opened()
@@ -98,6 +157,18 @@ extension AccountSwitchTests {
         (new.isNewTaskSheetOpen, new.isAddProjectSheetOpen) = (true, true)
         connect(new, as: "alice")
         #expect(new.isNewTaskSheetOpen && new.isAddProjectSheetOpen)
+    }
+
+    @Test("Windows with typed words close on leaving a computer that doesn't say which install it is")
+    func typedWindowsCloseWithoutAnInstall() {
+        let store = WorkbenchStore(profileStore: ProfileStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)), demoMode: false)
+        store.activeProfile = ConnectionProfile(name: "far", origin: "http://127.0.0.1:9", account: "alice", token: "t", label: "", isDemo: false)
+        store.client = ToolrollClient(profile: store.activeProfile)
+        #expect(store.chats.owner == nil)
+        (store.isNewTaskSheetOpen, store.isAddProjectSheetOpen, store.pendingComposerDraft) = (true, true, "Alice's words")
+        store.isLocalSession = true
+        connect(store, as: "sam")
+        #expect(!store.isNewTaskSheetOpen && !store.isAddProjectSheetOpen && store.pendingComposerDraft == nil)
     }
 
     @Test("What was typed on Home after leaving the demo is there once Toolroll connects")

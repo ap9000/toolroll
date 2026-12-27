@@ -182,10 +182,10 @@ public struct LiveFleetView: View {
                                 onSubmitSteer: { note in
                                     let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
                                     guard !trimmed.isEmpty, !tile.taskId.isEmpty else { return }
-                                    let chats = store.chats
+                                    let sender = store.sender, chats = sender.chats
                                     store.act {
                                         chats.fleetNotes[tile.id] = ""
-                                        let sent = await store.steerTask(taskId: tile.taskId, note: trimmed)
+                                        let sent = await store.steerTask(taskId: tile.taskId, note: trimmed, from: sender)
                                         if !sent, chats.fleetNotes[tile.id] == "" { chats.fleetNotes[tile.id] = trimmed }
                                     }
                                 }

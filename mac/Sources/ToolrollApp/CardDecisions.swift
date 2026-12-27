@@ -60,20 +60,20 @@ extension WorkbenchStore {
     }
 
     func answerFromCard(_ task: String, questionId: Int, optionId: String) -> Task<Void, Never> {
-        fromCard(task) { await self.answerQuestion(questionId: questionId, optionId: optionId) }
+        fromCard(task) { await self.answerQuestion(questionId: questionId, optionId: optionId, from: $0) }
     }
 
     func sendBackFromCard(_ task: String, note: String) -> Task<Void, Never> {
-        fromCard(task) { await self.sendBackSelectedResult(note: note) }
+        fromCard(task) { await self.sendBackSelectedResult(note: note, from: $0) }
     }
 
-    private func fromCard(_ task: String, _ send: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
-        let pressed = client
+    private func fromCard(_ task: String, _ send: @escaping @MainActor (Sender) async -> Void) -> Task<Void, Never> {
+        let pressed = sender
         return Task {
-            guard client === pressed else { return }
+            guard client === pressed.client else { return }
             await selectTask(task, recordHistory: false)
-            guard client === pressed, selectedTaskId == task else { return }
-            await send()
+            guard client === pressed.client, selectedTaskId == task else { return }
+            await send(pressed)
         }
     }
 
