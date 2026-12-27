@@ -3,11 +3,13 @@ import { setImmediate as turned } from "node:timers/promises";
 import type { CommandRunner } from "../src/claude-print.js";
 import { saveEmailSettings } from "../src/flow-actions.js";
 import { flowDefinitionOf } from "../src/flow-engine.js";
+import type { FlowStepInput } from "../src/contracts/flow.js";
 import { flowFromSteps } from "../src/flows.js";
 import { verifyApproverStanding, type VerifiedApprover } from "../src/principal.js";
 import { addToolTo, validateToolSpec } from "../src/project-tools.js";
 import { addApprover } from "../src/scope.js";
 import { openStore, type Store } from "../src/store.js";
+import { SUBAGENT_TEMPLATES } from "../src/subagents.js";
 import { workflowProject } from "../src/workflow-edit.js";
 import { workflowTries, type SaidReply } from "../src/workflow-try.js";
 
@@ -24,21 +26,27 @@ export const answered = ({ blocks = [], question = "", options = [], app = "", w
 export const printed = (value: unknown, cost = 0.01) => ({ code: 0, stderr: "", timedOut: false, notFound: false,
   stdout: JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "", structured_output: value, total_cost_usd: cost }) });
 
-export function sayWorld(dir: string, { title = "Refund for order 42?", description = "I was charged twice for order 42. — priya@example.com", email = true, phone = false } = {}) {
+export function sayWorld(dir: string, { title = "Refund for order 42?", description = "I was charged twice for order 42. — priya@example.com", note = null as string | null, made = "", steps = [] as FlowStepInput[], write = "Reply to {{card.title}}.", email = true, phone = false } = {}) {
   let now = SAY_NOW;
   const store: Store = openStore(":memory:");
   const op = addApprover(store, "operator", now);
   if (!op.ok || !addApprover(store, "sam", now, { name: "operator", token: op.token }).ok) throw Error("approvers");
   store.upsertProject(REPO, "Shop", now);
   if (email) saveEmailSettings(dir, { host: "127.0.0.1", port: "25", secure: undefined, user: "", from: "team@shop.example", password: "" });
-  addToolTo(store, REPO, validateToolSpec({ name: "slack", command: process.execPath, args: ["slack.mjs"], secrets: [], about: "Chat" }), "test", "sam", now, { home: dir });
-  store.recordProjectToolTest(REPO, "slack", JSON.stringify({ ok: true, at: now.toISOString(), tools: ["post_message", "delete_channel"] }));
+  for (const [name, tools] of [["slack", ["post_message", "delete_channel"]], ["trello", ["add_card"]]] as const) {
+    addToolTo(store, REPO, validateToolSpec({ name, command: process.execPath, args: [name + ".mjs"], secrets: [], about: name }), "test", "sam", now, { home: dir });
+    store.recordProjectToolTest(REPO, name, JSON.stringify({ ok: true, at: now.toISOString(), tools }));
+  }
+  store.createSubagent({ repo: REPO, handle: "maya", soul: SUBAGENT_TEMPLATES[0]!.soul, model: null, manager: "sam", by: "sam" }, now);
   const definition = flowFromSteps([
-    { id: "write", title: "Write the reply", kind: "draft", instructions: "Reply to {{card.title}} for help@shop.example." },
+    { id: "write", title: "Write the reply", kind: "draft", instructions: write },
+    ...steps,
     { id: "check", title: "Check the reply", kind: "approval", decider: "owner" },
   ]);
   const flow = store.createFlow({ repo: REPO, name: "Customer replies", definitionJson: JSON.stringify(definition), by: "sam" }, now);
   const card = store.addFlowCard({ flow, title, description, stage: "write", by: "email", byKind: "automation" }, now);
+  store.updateFlowCard(card, { outputs: { ...(made ? { write: made } : {}) } }, now);
+  if (note !== null) store.handle.prepare("UPDATE flow_card SET note = ? WHERE id = ?").run(note, card);
   const person = (name: string): VerifiedApprover => {
     const standing = verifyApproverStanding(store, name, store.accountOf(name)!.generation, [REPO], "personal");
     if (!standing.ok) throw Error("standing");
@@ -47,7 +55,7 @@ export function sayWorld(dir: string, { title = "Refund for order 42?", descript
   const calls: { args: readonly string[]; prompt: string; signal: AbortSignal | undefined }[] = [];
   let answer: (call: number) => ReturnType<CommandRunner> = async () => printed(answered({}));
   const runner: CommandRunner = (_file, args, options) => { calls.push({ args, prompt: options?.stdin ?? "", signal: options?.signal }); return answer(calls.length); };
-  const tries = workflowTries({ store, clock: () => now, setup: () => ({ dir, sortReady: false }), phone, runner });
+  const tries = workflowTries({ store, clock: () => now, setup: () => ({ dir, sortReady: true }), phone, runner });
   const workflow = (id = String(flow)) => {
     const saved = store.getFlow(flow)!, { start, stages } = flowDefinitionOf(saved)!;
     return { project: workflowProject(REPO), id, revision: saved.revision, edit: { name: saved.name, owner: saved.owner, start, stages: structuredClone(stages) as unknown[] } };

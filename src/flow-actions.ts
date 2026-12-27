@@ -150,6 +150,11 @@ export const sendThroughServer: MailSender = async (settings, mail) => {
 /** The thread a card's conversation is in (v91): the latest message, the chain, and everyone in it. */
 export type MailThread = { inReplyTo: string; references: string[]; people: Set<string> };
 
+/** Who an email goes to: the plain addresses in it, at most ten. A name beside one, or anything else, is left out. */
+export function recipientsOf(to: string): string[] {
+  return [...new Set(to.split(/[\s,;]+/).filter(one => ADDRESS.test(one)))].slice(0, 10);
+}
+
 /** `repo`: the flow's project, which an email's safe version names (never its path). */
 export async function sendEmail(stage: FlowStage, card: FlowCardRow, io: { dir: string | null; mail?: MailSender; fetch?: typeof fetch }, thread: MailThread | null = null, repo: string | null = null): Promise<ActionOutcome> {
   const account = await sendingAccount(io.dir, io.fetch ?? fetch);
@@ -157,7 +162,7 @@ export async function sendEmail(stage: FlowStage, card: FlowCardRow, io: { dir: 
   const settings = account.settings;
   const text = { title: card.title, description: card.description, note: card.note, outputs: card.outputs };
   const email = stage.email!;
-  const to = [...new Set(fillFlowText(email.to, text).split(/[\s,;]+/).map(one => one.trim()).filter(one => ADDRESS.test(one)))].slice(0, 10);
+  const to = recipientsOf(fillFlowText(email.to, text));
   if (to.length === 0) return { state: "failed", said: "There's no one to send it to: the card has no email address." };
   const subject = clip(fillFlowText(email.subject, text).replace(/[\r\n]+/g, " "), 200);
   const body = clip(fillFlowText(email.body, text), 20_000);
