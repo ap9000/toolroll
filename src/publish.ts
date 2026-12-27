@@ -32,6 +32,7 @@ import { summarizeChecks } from "./pulls.js";
 import type { Publication, PublicationGrant, Store } from "./store.js";
 import { parseCiRollup, recordCiChecks, releasePublication, mergeIntentRecoveryHeld, settleObservedMergeIntent } from "./store.js";
 import { headWithin } from "./names.js";
+import { ALL_CREDENTIAL_ENV } from "./provider.js";
 
 const BODY_TEMPLATE_VERSION = 2;
 /** After this many failed attempts a publication stops retrying and pages instead. */
@@ -202,7 +203,7 @@ export async function publishPass(
       const push = await exec(
         "git",
         ["push", publication.remote, `${publication.headSha}:refs/heads/${publication.head}`],
-        { cwd: options.repo, timeoutMs: EXEC_TIMEOUT_MS, own: { primary: options.repo } },
+        { cwd: options.repo, timeoutMs: EXEC_TIMEOUT_MS, omitEnv: ALL_CREDENTIAL_ENV, own: { primary: options.repo } },
       );
       if (push.code !== 0) {
         const why = push.notFound ? "git is not on PATH" : firstLine(push.stderr) || `git push exited ${push.code}`;

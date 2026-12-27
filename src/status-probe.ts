@@ -401,7 +401,9 @@ export function statusProbe(options: StatusProbeOptions & {
 } = {}): (file: string, args: readonly string[], runOptions?: RunOptions) => Promise<ExecResult> {
   return async (file, args, runOptions) => {
     const deadline = options.deadline ?? Date.now() + Math.min(runOptions?.timeoutMs ?? STATUS_TIMEOUT_MS, options.timeoutMs ?? STATUS_TIMEOUT_MS);
-    const env = personEnv(options.env ?? process.env);
+    const source = options.env ?? process.env;
+    // The second resolution uses the PATH as it is by then.
+    const env = { ...personEnv(source), get PATH() { return personPath(source); } };
     const untrusted = await excludedFolders({ store: options.store, databaseFile: options.databaseFile }, options.untrusted?.() ?? []);
     if (untrusted === null) return REFUSED;
     const launch = prepareCommand(file, env, untrusted, deadline, options.uid, options.aclFor);

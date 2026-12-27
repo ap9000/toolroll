@@ -22,7 +22,7 @@ import { codexModelSchema, codexModelsCacheSchema, npmLatestSchema } from "./con
 import { MODEL_ID } from "./contracts/provider.js";
 import { isDirectChatProvider, isSupersededFallbackPrice, priceOf, readCappedBody } from "./converse.js";
 import { withoutLeadTokenEnv } from "./names.js";
-import { type ProviderId } from "./provider.js";
+import { ALL_CREDENTIAL_ENV, type ProviderId } from "./provider.js";
 import { activeUpdateWork } from "./update-gate.js";
 
 
@@ -314,10 +314,12 @@ function withStop(seams: CatalogSeams): CatalogSeams {
 }
 
 const defaultRunner: VersionRunner = (command, args, options) => new Promise(resolve => {
+  // Neither a version nor an update needs a key.
   const at = { env: withoutLeadTokenEnv(options.env ?? process.env) };
-  let launch;
+  for (const name of ALL_CREDENTIAL_ENV) delete at.env[name];
+  let launch: ReturnType<typeof npmCommand>;
   try { launch = command === "npm" ? npmCommand(args, at) : ownCommand(command, args, at); } catch (error) { resolve({ code: 1, stdout: "", stderr: (error as Error).message }); return; }
-  execFile(launch.file, launch.args, { timeout: options.timeoutMs, maxBuffer: 1_000_000, env: launch.env, ...(options.signal === undefined ? {} : { signal: options.signal }) }, (error, stdout, stderr) => {
+  execFile(launch.file, launch.args, { timeout: options.timeoutMs, maxBuffer: 1_000_000, env: launch.env, ...(launch.cwd === undefined ? {} : { cwd: launch.cwd }), ...(options.signal === undefined ? {} : { signal: options.signal }) }, (error, stdout, stderr) => {
     const code = error === null ? 0 : typeof (error as NodeJS.ErrnoException & { code?: unknown }).code === "number" ? Number((error as { code: number }).code) : 1;
     resolve({ code, stdout: String(stdout), stderr: String(stderr) });
   });

@@ -23,7 +23,7 @@
  * failure is a ledger entry.
  */
 import { headlines, parseChangelog } from "./whats-new.js";
-import { ownCache, personPath } from "./program-folders.js";
+import { locateProgram, npmSettings, ownCache, personPath, sound } from "./program-folders.js";
 import { inReadOnlyRequest } from "./read-only-request.js";
 import { installMethod } from "./install-method.js";
 import { createHash, randomUUID, verify as signatureValid, X509Certificate } from "node:crypto";
@@ -1969,8 +1969,10 @@ export function markWhatsNewSeen(stateDir: string): void {
 // ---- the real machine -------------------------------------------------------
 
 type Exec = (command: string, args: string[], options?: { cwd?: string; timeout?: number; input?: string }) => { status: number | null; stdout: string; stderr: string };
-const exec: Exec = (command, args, options = {}) =>
-  spawnSync(command, args, { encoding: "utf8", timeout: options.timeout ?? 300_000, maxBuffer: 16 * 1024 * 1024, env: { ...withoutLeadTokenEnv(process.env), npm_config_cache: ownCache("npm") }, ...(options.cwd ? { cwd: options.cwd } : {}), ...(options.input !== undefined ? { input: options.input } : {}) });
+const exec: Exec = (command, args, options = {}) => {
+  const npm = command === "npm" ? locateProgram("npm", process.env["PATH"]) : null;
+  return spawnSync(command, npm === null ? args : [...args, ...npmSettings(npm)], { encoding: "utf8", timeout: options.timeout ?? 300_000, maxBuffer: 16 * 1024 * 1024, env: { ...withoutLeadTokenEnv(process.env), npm_config_cache: ownCache("npm") }, ...(options.cwd ? { cwd: options.cwd } : {}), ...(options.input !== undefined ? { input: options.input } : {}) });
+};
 const LABELS = ["com.toolroll.browser", "com.standing-orders.browser", LAPTOP_LABEL_DARWIN];
 
 export function currentRuntime(version: string): RuntimeRef {
@@ -2179,7 +2181,7 @@ export function machineSystem(home = homedir(), env: Record<string, string | und
     sigstore: async (bundle, identity) => {
       const verifier = findSigstoreVerifier({
         path: env["PATH"] ?? "", execPath: seams.execPath ?? process.execPath,
-        npmRoot: () => { const root = sh("npm", ["root", "--global", "--no-color"], { timeout: 30_000 }); return root.status === 0 ? root.stdout.trim() : null; },
+        npmRoot: () => { const root = sh("npm", ["root", "--global", "--no-color"], { timeout: 30_000 }); return root.status === 0 && sound(join(root.stdout.trim(), "npm/node_modules/sigstore/package.json")) ? root.stdout.trim() : null; },
       });
       if (!verifier) throw new Refusal("Toolroll could not find the Sigstore verifier that npm ships (npm 10 or newer), so its provenance cannot be checked. Nothing was changed.");
       const checked = sh(process.execPath, ["--no-warnings", "-e", SIGSTORE_SCRIPT], { input: JSON.stringify({ verifier, bundle, ...identity }), timeout: 120_000 });

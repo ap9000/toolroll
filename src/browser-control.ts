@@ -18,22 +18,20 @@
 
 import { spawn } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 
 import { chromeLaunchArgs } from "./chrome-launch.js";
 import type { CredentialBroker, CredentialField } from "./credential-broker.js";
+import { BROWSER_APPS, browserApp } from "./program-folders.js";
 import { withoutProtectedEnv } from "./protected-storage.js";
 
-/** Finds an installed headless Chrome/Chromium binary on macOS/Linux. */
-function findHeadlessBrowser(home = homedir()): string | null {
+/** An installed Chrome or Chromium that no build can change (program-folders.ts): it runs outside the guard. */
+function findHeadlessBrowser(): string | null {
   const fixed = [
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-    "/Applications/Chromium.app/Contents/MacOS/Chromium",
-    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    ...BROWSER_APPS.map(browserApp),
     "/usr/bin/chromium",
     "/usr/bin/chromium-browser",
     "/usr/bin/google-chrome",
@@ -41,20 +39,6 @@ function findHeadlessBrowser(home = homedir()): string | null {
   for (const p of fixed) {
     try { if (statSync(p).isFile()) return p; } catch { /* next */ }
   }
-  const pwDir = join(home, "Library", "Caches", "ms-playwright");
-  try {
-    const entries = readdirSync(pwDir).filter(n => n.startsWith("chromium")).sort().reverse();
-    for (const entry of entries) {
-      const candidates = [
-        join(pwDir, entry, "chrome-mac-arm64", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"),
-        join(pwDir, entry, "chrome-mac", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"),
-        join(pwDir, entry, "chrome-mac", "Chromium.app", "Contents", "MacOS", "Chromium"),
-      ];
-      for (const c of candidates) {
-        try { if (statSync(c).isFile()) return c; } catch { /* next */ }
-      }
-    }
-  } catch { /* no playwright cache */ }
   return null;
 }
 
@@ -393,7 +377,7 @@ export class BrowserControlManager {
 
   constructor(deps: BrowserControlDeps = {}) {
     this.home = deps.home ?? homedir;
-    this.browserPath = deps.browserPath ?? (() => findHeadlessBrowser(this.home()));
+    this.browserPath = deps.browserPath ?? (findHeadlessBrowser);
     this.idleTimeoutMs = deps.idleTimeoutMs ?? DEFAULT_IDLE_MS;
     this.nowMs = deps.nowMs ?? Date.now;
     this.onUpdated = deps.onUpdated;

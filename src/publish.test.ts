@@ -148,7 +148,7 @@ describe("publication", () => {
       file: "git",
       args: ["push", "origin", "abc123def:refs/heads/standing-orders/t-1"],
       // Inside the guard: the project's own hooks run with it.
-      options: { own: { primary: REPO } },
+      options: { omitEnv: expect.arrayContaining(["ANTHROPIC_API_KEY"]), own: { primary: REPO } },
     });
     expect(store.publicationForRun(runId)?.state).toBe("pushed");
 

@@ -1,6 +1,6 @@
 /** Toolroll update: provenance, restore and rollback recovery, watch daemons and the cancel lock. Fixtures: test/toolroll-update-kit.ts. */
 import { listenLocal } from "../test/test-world.js";
-import { afterEach, test, expect } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -85,13 +85,17 @@ test("r1: the machine checks the bundle with the Sigstore verifier npm ships, fo
     // No npm on PATH and none beside this node: the global root is the last place looked.
     const machine = machineSystem(join(root, "home"), {}, { exec, execPath: join(root, "no-node", "bin", "node") });
     const bundle = checkProvenance(provenance(), "0.7.0", sha512(TARBALL).toString("hex"));
+    // Only where no build can change it: it runs outside the guard.
+    if (process.platform !== "win32") await expect(machine.sigstore(bundle.bundle, { issuer: bundle.issuer, identity: bundle.identity })).rejects.toThrow(/could not find the Sigstore verifier/);
+    for (const name of ["bin", "lib/node_modules"]) mkdirSync(join(root, name), { recursive: true });
+    vi.stubEnv("PATH", join(root, "bin"));
     await expect(machine.sigstore(bundle.bundle, { issuer: bundle.issuer, identity: bundle.identity })).resolves.toBeUndefined();
     expect(ran[0]).toEqual(["npm", "root", "--global", "--no-color"]);
     await expect(machine.sigstore(bundle.bundle, { issuer: bundle.issuer, identity: "https://github.com/someone/toolroll/.github/workflows/publish.yml@refs/tags/v0.7.0" })).rejects.toThrow(/Sigstore did not verify.*certificate identity mismatch/);
     // No verifier where npm keeps its own: refused, never skipped.
     rmSync(verifier, { recursive: true });
     await expect(machine.sigstore(bundle.bundle, { issuer: bundle.issuer, identity: bundle.identity })).rejects.toThrow(/could not find the Sigstore verifier/);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); }
 });
 
 test("h1: npm's verifier is found from npm itself when the global prefix is custom (npm's fix for permission errors)", () => {

@@ -12,7 +12,7 @@ import { formatLiveBudgetStatus, type AgentBudgetClock } from "./agent-limits.js
 import type { EffortLevel } from "./contracts/provider.js";
 import { APPROVE_AGAIN } from "./launch-access.js";
 import { personEnv } from "./program-folders.js";
-import { guardCommand, GUARD_REFUSAL, ownCommand, type GuardPaths, type OwnProgram } from "./toolroll-guard.js";
+import { guardCommand, GUARD_REFUSAL, agentNamed as agentOf, ownCommand, type GuardPaths, type OwnProgram } from "./toolroll-guard.js";
 import { linuxFenceAvailable, macosFenceAvailable, sandboxedSpawn, type FenceGrants } from "./agent-fence.js";
 import { isLeadTokenEnvName, withoutLeadTokenEnv } from "./names.js";
 import { execFile, execFileSync, spawn } from "node:child_process";
@@ -321,16 +321,24 @@ export class ContainmentRefusal extends Error {
   override readonly name = "ContainmentRefusal";
 }
 
+type Bounds = { fence?: readonly string[] | undefined; fenceGrants?: FenceGrants | undefined; guard?: GuardPaths | undefined; confinement?: "required" | undefined; own?: OwnProgram | undefined };
+/** An agent that nothing else holds is started as Toolroll's own question to it, so none ever runs outside the guard. */
+const ownOf = (file: string, bag: Bounds): OwnProgram | undefined =>
+  bag.own ?? (agentOf(file) !== null && !bag.guard && !bag.fence && !bag.fenceGrants && !bag.confinement ? {} : undefined);
+/** Whether it gets only what a program inside the guard may have. */
+const isHeld = (file: string, bag: Bounds) => ownOf(file, bag) !== undefined || bag.guard !== undefined || (bag.fence?.length ?? 0) > 0;
+
 /**
  * The command as it runs inside the agent fence (Anthropic's sandbox-runtime wrapping it: agent-fence.ts
  * sandboxedSpawn), with the environment that needs beside the caller's, or as it is when it has no fence. A spawn whose
  * confinement is required and that no sandbox here can wrap is refused (ContainmentRefusal): nothing runs, and nothing
  * falls back to running it unwrapped.
  */
-export function confined(file: string, args: readonly string[], bag: { fence?: readonly string[] | undefined; fenceGrants?: FenceGrants | undefined; guard?: GuardPaths | undefined; confinement?: "required" | undefined; own?: OwnProgram | undefined; cwd?: string | undefined; temp?: string | undefined; env?: Record<string, string | undefined> | undefined }): { file: string; args: string[]; env: Record<string, string> } {
-  if (bag.own) {
+export function confined(file: string, args: readonly string[], bag: Bounds & { cwd?: string | undefined; temp?: string | undefined; env?: Record<string, string | undefined> | undefined }): { file: string; args: string[]; env: Record<string, string> } {
+  const own = ownOf(file, bag);
+  if (own) {
     if (bag.guard || bag.fence || bag.fenceGrants) throw new ContainmentRefusal(GUARD_REFUSAL);
-    try { return { ...ownCommand(file, args, { cwd: bag.cwd, env: bag.env, ...bag.own }), env: {} }; }
+    try { return { ...ownCommand(file, args, { cwd: bag.cwd, env: bag.env, ...own }), env: {} }; }
     catch { throw new ContainmentRefusal(GUARD_REFUSAL); }
   }
   const fence = bag.fence ?? [];
@@ -408,9 +416,10 @@ function spawnContained(
   contain = true,
 ): ContainedSpawn {
   // The agent fence wraps the target itself (sandbox-exec then execs it, same pid).
+  const held = isHeld(file, bag);
   const sandboxed = confined(file, args, { ...bag, cwd: spawnOptions.cwd, temp: spawnOptions.env?.["TMPDIR"], env: spawnOptions.env });
   ({ file, args } = sandboxed);
-  spawnOptions = { ...spawnOptions, env: withSandboxEnv(spawnOptions.env, sandboxed.env, bag.own !== undefined || bag.guard !== undefined || (bag.fence?.length ?? 0) > 0, bag.guard?.ownPrograms) };
+  spawnOptions = { ...spawnOptions, env: withSandboxEnv(spawnOptions.env, sandboxed.env, held, bag.guard?.ownPrograms) };
   // The policy refusal comes first: nothing is reserved, recorded or
   // spawned for a spawn that cannot be contained as required.
   const effective = contain ? currentContainment() : null;
@@ -953,7 +962,7 @@ export function run(file: string, args: readonly string[], options: RunOptions =
             encoding: "utf8",
             shell: false,
             windowsHide: true,
-            env: withSandboxEnv(childEnv, wrapped.env, options.own !== undefined || options.guard !== undefined || (options.fence?.length ?? 0) > 0, options.guard?.ownPrograms),
+            env: withSandboxEnv(childEnv, wrapped.env, isHeld(file, options), options.guard?.ownPrograms),
           },
           (error, stdout, rawStderr) => {
             if (hardKill !== undefined) clearTimeout(hardKill);

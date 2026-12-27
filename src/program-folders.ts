@@ -88,9 +88,16 @@ function installOf(bin: string, home: string): Install[] {
 /** Where a Homebrew is. Root in a Linux container could make one appear, which only root would then have made. */
 const BREWS: readonly string[] = process.platform === "darwin" ? ["/opt/homebrew", "/usr/local"] : ["/usr/local", ...(process.getuid?.() === 0 ? [] : ["/home/linuxbrew/.linuxbrew"])];
 
+/** Apps that the person's account can replace: the browsers Toolroll starts, and its own. */
+const APPS = "/Applications/";
+export const BROWSER_APPS: readonly string[] = ["Google Chrome", "Brave Browser", "Chromium", "Microsoft Edge"];
+const HELD_APPS = process.platform === "darwin" ? [...BROWSER_APPS, "Toolroll"].map(name => `${APPS}${name}.app`) : [];
+/** Where a browser of this name is, if it is there. */
+export const browserApp = (name: string): string => `${APPS}${name}.app/Contents/MacOS/${name}`;
+
 /** What every launch leaves as it is: whatever Toolroll's own PATH leads to that the person's account could change. */
 export function heldInstalls(brews = BREWS, path = process.env["PATH"]): Install[] {
-  const home = resolvedPath(homedir()), found: Install[] = [];
+  const home = resolvedPath(homedir()), found: Install[] = HELD_APPS.map(path => ({ path, open: [] }));
   const add = (one: Install) => { if (!found.some(held => holds(held, one.path))) found.push(one); };
   // Under /usr/local only the folders Homebrew made are the person's.
   for (const root of brews.map(real)) if (root !== null && [root, join(root, "bin")].some(changeable)) add({ path: root, open: [join(root, "var")] });
@@ -138,6 +145,16 @@ export function locateProgram(name: string, path = personPath()): string | null 
 /** `name` from Toolroll's own folders, where no build can have put it: those it had when it started, if it has. */
 export const ownProgram = (name: string): string | null =>
   (process.env[PERSON_PATH] === undefined ? ownFolders() : foldersOf(process.env["PATH"])).map(folder => join(folder, name)).find(sound) ?? null;
+
+/**
+ * What npm is told when Toolroll runs it outside the guard, with a folder of its own for downloads and to start in. It
+ * still reads the person's `~/.npmrc`, which no launch can write: their company's registry, sign-in and proxy. Not the
+ * settings of a prefix that they moved into their home folder, nor a program or code to load that any of them names.
+ */
+export function npmSettings(npm: string): string[] {
+  const own = join(dirname(dirname(npm)), "etc/npmrc"), system = "/etc/npmrc";
+  return [`--globalconfig=${!seen(own) && seen(system) ? system : own}`, "--script-shell=/bin/sh", "--node-options=", "--git=git"];
+}
 
 /** Why Toolroll says it doesn't have a program that the person does. */
 export function whyNotRun(name: string): string | null {

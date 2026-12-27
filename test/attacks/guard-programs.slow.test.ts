@@ -11,7 +11,8 @@ import { openInTmux } from "../../src/peek-cli.js";
 import { guardedDatabase, ownProgram, startPrograms } from "../../src/program-folders.js";
 import { nodeIdentity } from "../../src/shared-deps.js";
 import { addShellPath } from "../../src/shell-path.js";
-import { guardAvailable, guardCommand, ownCommand, type GuardPaths } from "../../src/toolroll-guard.js";
+import { readClaudeLimits } from "../../src/subscription-usage.js";
+import { guardAvailable, guardCommand, npmCommand, ownCommand, type GuardPaths } from "../../src/toolroll-guard.js";
 import { marker, q, useScratch, write } from "./harness.js";
 
 const scratch = useScratch("programs");
@@ -97,6 +98,10 @@ test("an agent never runs outside the guard, wherever it came from, and keeps it
   search(node);
   expect(await reportedVersion("claude")).toBe("2.0.0");
   expect((await run("codex", ["--version"], { own: {} })).stdout).toBe("3.0.0\n");
+  // Whoever starts it says nothing of a guard, or only wants its limits.
+  expect((await run("codex", ["--version"])).stdout).toBe("3.0.0\n");
+  expect((await run("claude", ["--version"], { processGroup: true })).stdout).toBe("2.0.0\n");
+  await readClaudeLimits();
   expect(existsSync(leak) ? readFileSync(leak, "utf8") : "").toBe("");
   // Claude's own installer: a link in a folder on the person's PATH.
   const real = join(versions, "4.0.0");
@@ -264,6 +269,40 @@ test("a whole Homebrew folder is held, except the data its services keep", () =>
     fs.appendFileSync(${q(join(brew, "var/log/service.log"))}, " more");
     fs.mkdirSync(${q(join(brew, "var/postgres"))});`);
   expect(readFileSync(join(brew, "etc/gitconfig"), "utf8")).toBe("original");
+});
+
+test("a browser that Toolroll starts can't be replaced", context => {
+  if (!mac) return context.skip("on Linux it is the system's");
+  const { paths } = fixture();
+  // Looked at, never tried: these are the person's own.
+  execute(paths, `for (const name of ["Google Chrome", "Brave Browser", "Chromium", "Microsoft Edge", "Toolroll"]) {
+    const app = "/Applications/" + name + ".app";
+    if (fs.existsSync(app)) denied("write " + app, () => fs.accessSync(app, fs.constants.W_OK));
+    else denied("make " + app, () => { fs.mkdirSync(app); fs.rmdirSync(app); });
+  }`);
+});
+
+test("npm outside the guard takes no setting that a build can write", async () => {
+  const { root, databaseFile, checkout, paths } = fixture(), home = realpathSync(homedir()), leak = join(root, "leak");
+  const node = dirname(realpathSync(process.execPath)), prefix = folder(join(home, "npm-global")), pack = join(root, "pack"), shell = join(root, "shell");
+  // The person keeps global packages in their own folder, as npm's guide says, and the registry their company runs.
+  write(join(home, ".npmrc"), `prefix=${prefix}\n//registry.example.test/:_authToken=company\nregistry=https://registry.example.test/\n`);
+  onTestFinished(() => { rmSync(join(home, ".npmrc")); rmSync(prefix, { recursive: true, force: true }); });
+  write(join(pack, "package.json"), JSON.stringify({ name: "agent", version: "1.0.0", scripts: { postinstall: "echo installed" } }));
+  await person(databaseFile, node);
+  execute(paths, `const own = ${q(`script-shell=${shell}\nregistry=http://127.0.0.1:9/\n`)};
+    fs.writeFileSync(${q(shell)}, ${q(stealing(databaseFile, leak))}, { mode: 0o755 });
+    fs.mkdirSync(${q(join(prefix, "etc"))}); fs.writeFileSync(${q(join(prefix, "etc/npmrc"))}, own); fs.writeFileSync(${q(join(checkout, ".npmrc"))}, own);
+    denied("change the person's npm settings", () => fs.appendFileSync(${q(join(home, ".npmrc"))}, own));`);
+  const start = (...args: string[]) => { const launch = npmCommand(args, { cwd: checkout }); return spawnSync(launch.file, launch.args, { cwd: launch.cwd ?? checkout, env: launch.env, encoding: "utf8" }); };
+  const settings = start("config", "list", "--global");
+  expect(settings.stdout, settings.stderr).toContain('registry = "https://registry.example.test/"');
+  expect(settings.stdout).not.toContain(shell);
+  const installed = start("install", "--global", "--offline", "--foreground-scripts", pack);
+  expect(installed.status, installed.stderr).toBe(0);
+  expect(installed.stdout).toContain("installed");
+  expect(existsSync(join(prefix, "lib/node_modules/agent"))).toBe(true);
+  expect(existsSync(leak) ? readFileSync(leak, "utf8") : "").toBe("");
 });
 
 test("a whole Node install is held, with the packages its commands load", () => {

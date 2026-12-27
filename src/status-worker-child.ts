@@ -52,9 +52,9 @@ async function run(job: StatusJob | SetupJob): Promise<StatusAnswer | null | voi
       const found = launch.confirm();
       if (!found || !await unchanged(untrusted)) return refused(changed);
       const at = { cwd: job.pane.cwd, terminal: true };
-      const start = binary === "npm" ? npmCommand(job.args, { ...at, env: { ...found.env, PATH: env["PATH"] } }) : ownStart(found, job.args, at);
+      const start: ReturnType<typeof npmCommand> = binary === "npm" ? npmCommand(job.args, { ...at, env: { ...found.env, PATH: env["PATH"] } }) : ownStart(found, job.args, at);
       const command = { ...start, env: { ...start.env, TERM: "xterm-256color", COLORTERM: "truecolor" } };
-      return await runAgentPty(job, command, () => admit(job, store));
+      return await runAgentPty({ ...job, pane: { ...job.pane, cwd: start.cwd ?? job.pane.cwd } }, command, () => admit(job, store));
     }
     const { provider } = job;
     const probe = statusProbe({

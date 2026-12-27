@@ -7,7 +7,7 @@ import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:pa
 import { fileURLToPath } from "node:url";
 import { evalHidden } from "./eval-gate.js";
 import { configBase, NAMES } from "./names.js";
-import { guardedDatabase, heldInstalls, locateProgram, ownCache, ownProgram, personEnv, personPath, ROOT_FOLDERS, sound, within } from "./program-folders.js";
+import { guardedDatabase, heldInstalls, locateProgram, npmSettings, ownCache, ownProgram, personEnv, personPath, ROOT_FOLDERS, sound, within } from "./program-folders.js";
 import { browserStorageNames } from "./protected-storage.js";
 import { toolrollPackageRoot } from "./trust-repair.js";
 import { namesOf, startupFiles, resolvedPath } from "./startup-files.js";
@@ -569,10 +569,10 @@ export function ownCommand(file: string, args: readonly string[], options: OwnSt
 }
 
 /** How the person's npm installs an agent for everyone: Toolroll's own npm, when it is that one, writes where no guarded
- * program may. It keeps its downloads to itself, because a build can change the person's. */
-export function npmCommand(args: readonly string[], options: OwnStart = {}): ReturnType<typeof ownCommand> {
+ * program may. */
+export function npmCommand(args: readonly string[], options: OwnStart = {}): ReturnType<typeof ownCommand> & { cwd?: string } {
   const made = ownCommand("npm", args, options), npm = locateProgram("npm", made.env["PATH"]);
-  return npm === null || !sound(npm) ? made : { file: npm, args: [...args], env: { ...made.env, PATH: process.env["PATH"]!, npm_config_cache: ownCache("npm") } };
+  return npm === null || !sound(npm) ? made : { file: npm, args: [...args, ...npmSettings(npm)], env: { ...made.env, PATH: process.env["PATH"]!, npm_config_cache: ownCache("npm") }, cwd: "/" };
 }
 
 // During the transition, intersect the guard with the stricter terms already
