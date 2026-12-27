@@ -1,0 +1,211 @@
+import AppKit
+import SwiftUI
+import Testing
+@testable import ToolrollCore
+@testable import ToolrollApp
+
+final class AccountEngine: URLProtocol, @unchecked Sendable {
+    struct State {
+        var replies: [String: [String: Any]] = [:], holds: String?
+        var posts: [(path: String, account: String, raw: String)] = [], waiting: [() -> Void] = []
+    }
+    nonisolated(unsafe) private static var state = State()
+    private static let lock = NSLock()
+    static func with<T>(_ body: (inout State) -> T) -> T { lock.withLock { body(&state) } }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        let url = request.url!, account = request.value(forHTTPHeaderField: "Cookie")?.components(separatedBy: "tr_s=").last ?? "", raw = body()
+        let finish = { [self] in
+            let reply = Self.with { $0.replies[url.path] }
+            let data = (reply?["html"] as? String).map { Data($0.utf8) } ?? (try! JSONSerialization.data(withJSONObject: reply ?? [:]))
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: reply == nil ? 404 : reply?["status"] as? Int ?? 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+        let held = Self.with { state in
+            if request.httpMethod == "POST" { state.posts.append((url.path, account, raw)) }
+            if state.holds == url.path { state.waiting.append(finish) }
+            return state.holds == url.path
+        }
+        if !held { finish() }
+    }
+
+    static func letGo() {
+        with { state in
+            state.holds = nil
+            defer { state.waiting = [] }
+            return state.waiting
+        }.forEach { $0() }
+    }
+
+    private func body() -> String {
+        guard let stream = request.httpBodyStream else { return String(decoding: request.httpBody ?? Data(), as: UTF8.self) }
+        stream.open()
+        defer { stream.close() }
+        var all = Data(), some = [UInt8](repeating: 0, count: 4096)
+        while case let count = stream.read(&some, maxLength: some.count), count > 0 { all.append(contentsOf: some[..<count]) }
+        return String(decoding: all, as: UTF8.self)
+    }
+}
+
+private struct Asking: View {
+    let store: WorkbenchStore
+    let pressed: Pressed
+    let sent: (String) -> Void
+    @State private var open = true
+    var body: some View {
+        Color.clear.frame(width: 700, height: 500).sheet(isPresented: $open) {
+            StepUpConfirmationSheet(store: store, pressed: pressed, title: "Merge", message: "Confirm", confirmLabel: "Merge", onTouchID: nil) { sent($0); return "No." }
+        }
+    }
+}
+
+@MainActor
+@Suite("What one account started stays with it", .serialized)
+struct AccountSwitchTests {
+    let typed = UUID().uuidString, chat = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+
+    func opened(_ replies: [String: [String: Any]] = [:], database: String = "/nonexistent/orders.db") -> WorkbenchStore {
+        AccountEngine.with { $0 = .init(replies: replies) }
+        let store = WorkbenchStore(profileStore: ProfileStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)), demoMode: false)
+        store.isLocalSession = true
+        connect(store, as: "alice", database: database)
+        return store
+    }
+
+    func connect(_ store: WorkbenchStore, as account: String, database: String = "/nonexistent/orders.db") {
+        store.activeProfile = ConnectionProfile(name: "local", origin: "http://127.0.0.1:9", account: account, token: "", label: "", isDemo: false)
+        store.localDatabasePath = database
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [AccountEngine.self]
+        store.client = ToolrollClient(localSession: LocalSessionCredentials(
+            origin: "http://127.0.0.1:9", account: account, cookieHeader: "tr_s=\(account)", csrf: "c", key: "k", epoch: "e",
+            databasePath: database, passwordSet: true, authMethod: .passwordSignIn), session: URLSession(configuration: config))
+    }
+
+    func sentBy(_ path: String) -> [String] { AccountEngine.with { $0.posts.filter { $0.path == path }.map(\.account) } }
+    var passwordSent: Bool { AccountEngine.with { $0.posts.contains { $0.raw.contains(typed) } } }
+
+    func until(_ what: String, _ ready: () -> Bool) async throws {
+        let end = ContinuousClock.now + .seconds(10)
+        while !ready() {
+            try #require(ContinuousClock.now < end, "Never: \(what)")
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    var chatPath: String { "/engine/direct-chats/" + chat }
+    var preview: [String: Any] {
+        ["version": 1, "threadId": chat, "mode": "ship", "canAutoMerge": true, "termsDigest": "d", "title": "Totals", "goal": "Round", "baseSha": "b",
+         "branch": "totals", "changedFiles": ["a.swift"], "mergeSummary": "Merges"]
+    }
+
+    @Test("Merging a chat sends the password only where its window was opened", arguments: ["alice", "sam"], ["preview", "typing"])
+    func merge(account: String, moment: String) async throws {
+        let store = opened([chatPath + "/ship-preview": preview, chatPath + "/ship": ["ok": true, "said": "Shipped."]])
+        await store.openChatShipSheet(threadId: chat)
+        try #require(store.chatShipPreview != nil && store.isChatShipSheetOpen)
+        if moment == "typing" { connect(store, as: account) } else { AccountEngine.with { $0.holds = chatPath + "/ship-preview" } }
+        let ship = Task {
+            if moment == "preview" { await store.reloadChatShipPreview(mode: "ship", title: "New title", goal: "Round") }
+            return await store.executeChatShip(mode: "ship", title: "New title", goal: "Round", password: typed)
+        }
+        if moment == "preview" {
+            try await until("the preview") { sentBy(chatPath + "/ship-preview").count == 2 }
+            connect(store, as: account)
+            AccountEngine.letGo()
+        }
+        #expect(await ship.value == .reconnected)
+        #expect(!passwordSent && sentBy(chatPath + "/ship").isEmpty)
+        #expect(!store.isChatShipSheetOpen && store.chatShipPreview == nil && store.notice?.message.contains(typed) != true)
+    }
+
+    @Test("Allowing an agent's request goes only where it was pressed", arguments: ["alice", "sam"], [true, false])
+    func request(account: String, password: Bool) async throws {
+        let digest = String(repeating: "a", count: 32), setting = #"{"mode":"open","hosts":[],"loopback":"on"}"#
+        let terms = #"{"id":"r1","repo":"/shop","digest":"\#(digest)","words":["Allow"],"change":{"add":[],"remove":[]},"before":\#(setting),"after":\#(setting)}"#
+        let page = "<div data-agent-request=\"r1\" data-agent-request-digest=\"\(digest)\" data-agent-request-terms=\"\(terms.replacingOccurrences(of: "\"", with: "&quot;"))\"></div>"
+        let store = opened(["/settings/project": ["html": page], "/settings/project/network": ["ok": true]])
+        store.approvalSecuritySettings = .default
+        AccountEngine.with { $0.holds = "/settings/project" }
+        let request = AgentRequest(id: "r1", kind: .network, repo: "/shop", projectName: "Shop", requester: "Claude", summary: "s", why: "w", params: .init())
+        let pressed = store.pressed, allowing = Task { await store.readAndApproveAgentRequest(request, typedPassword: password ? typed : nil, on: pressed) }
+        try await until("the request") { AccountEngine.with { !$0.waiting.isEmpty } }
+        connect(store, as: account)
+        AccountEngine.letGo()
+        #expect(await allowing.value == .reconnected)
+        #expect(sentBy("/settings/project/network").isEmpty && !passwordSent)
+    }
+
+    @Test("An answer or a note from a card goes only where it was pressed", arguments: ["alice", "sam", "same"], ["answer", "send back"])
+    func card(account: String, kind: String) async throws {
+        let option: [String: Any] = ["id": "yes", "label": "Yes", "consequence": "", "recommended": true, "reversible": true]
+        var steps: [String: Any] = ["version": 1, "task": ["id": "tax", "title": "Tax", "state": "running", "root": "tax"], "cards": []]
+        if kind == "answer" { steps["question"] = ["id": 4, "text": "Round?", "recap": "", "options": [option]] }
+        else { steps["review"] = ["run": 7, "receipt": "r", "source": "build", "accept": ["blockers": [String]()]] }
+        let store = opened(["/t/tax/steps": steps, "/d/4/answer": ["ok": true], "/r/7/comment": ["ok": true]])
+        AccountEngine.with { $0.holds = "/t/tax/steps" }
+        let acting = kind == "answer" ? store.answerFromCard("tax", questionId: 4, optionId: "yes") : store.sendBackFromCard("tax", note: "Alice's note")
+        try await until("the task") { AccountEngine.with { !$0.waiting.isEmpty } }
+        if account != "same" {
+            connect(store, as: account)
+            let row: [String: Any] = ["id": "tax", "title": "Tax", "status": "needs", "need": ["id": "tax", "state": "needs", "question": steps["question"] ?? NSNull()]]
+            store.workRowsResponse = try JSONDecoder().decode(WorkRowsResponse.self, from: JSONSerialization.data(withJSONObject: ["rows": [row]]))
+            store.selectedTaskId = "tax"
+            #expect(kind != "answer" || store.selectedRow?.need?.question?.id == 4)
+        }
+        AccountEngine.letGo()
+        await acting.value
+        #expect(sentBy(kind == "answer" ? "/d/4/answer" : "/r/7/comment") == (account == "same" ? ["alice"] : []))
+    }
+
+    @Test("Switching accounts closes open confirmations, and signing in again as the same person doesn't", arguments: ["alice", "sam"])
+    func confirmations(account: String) async throws {
+        let store = opened([chatPath + "/ship-preview": preview])
+        await store.openChatShipSheet(threadId: chat)
+        store.chatDeleteConfirmationThread = AgentChatThread(id: chat, title: "Alice's chat", projectName: "Shop", branch: "totals", provider: .claude, modelId: "opus", messages: [])
+        store.pendingCancel = .init(taskId: "tax", title: "Alice's task", state: "running", shownRun: nil, alsoArchive: false)
+        store.pendingModelPick = .init(taskId: "tax", phase: "build", value: "claude|opus", label: "Opus", sawDigest: "d")
+        store.modelPickerTaskId = "tax"
+        store.modelPasswordPrompt = "Enter your password."
+        store.isProjectSettingsOpen = true
+        store.isForkSheetOpen = true
+        store.isNewLeadSheetOpen = true
+        store.isSetPasswordOpen = true
+        store.isPhonePairSheetOpen = true
+        store.isSharedBrowserSheetOpen = true
+        store.selectedTaskId = "tax"
+        connect(store, as: account)
+        let open = [store.isChatShipSheetOpen, store.chatShipPreview != nil, store.chatDeleteConfirmationThread != nil, store.pendingCancel != nil,
+                    store.pendingModelPick != nil, store.modelPickerTaskId != nil, store.modelPasswordPrompt != nil, store.isProjectSettingsOpen,
+                    store.isForkSheetOpen, store.isNewLeadSheetOpen, store.isSetPasswordOpen, store.isPhonePairSheetOpen, store.isSharedBrowserSheetOpen,
+                    store.selectedTaskId != nil]
+        #expect(open == Array(repeating: account == "alice", count: open.count))
+    }
+
+    @Test("The password window closes with the account and sends nothing", arguments: ["same", "alice", "sam"])
+    func passwordWindow(account: String) async throws {
+        let store = opened()
+        var sent: [String] = []
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: Asking(store: store, pressed: store.pressed) { sent.append($0) })
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        func box(_ view: NSView?) -> NSSecureTextField? { (view as? NSSecureTextField) ?? view?.subviews.lazy.compactMap(box).first }
+        try await until("the password box") { box(window.attachedSheet?.contentView) != nil }
+        let sheet = try #require(window.attachedSheet), field = try #require(box(sheet.contentView))
+        sheet.makeFirstResponder(field)
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        editor.insertText(typed, replacementRange: editor.selectedRange())
+        try await until("the words") { field.stringValue == typed }
+        for _ in 0..<10 { try await Task.sleep(for: .milliseconds(5)) }
+        editor.insertNewline(nil)
+        if account != "same" { connect(store, as: account) }
+        try await until("the answer") { account == "same" ? !sent.isEmpty : window.attachedSheet == nil }
+        #expect(sent == (account == "same" ? [typed] : []) && field.stringValue.isEmpty)
+    }
+}

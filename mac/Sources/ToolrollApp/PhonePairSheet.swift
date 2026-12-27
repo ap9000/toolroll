@@ -426,7 +426,7 @@ struct PhonePairSheet: View {
             SecureField("Toolroll password", text: $passwordInput)
                 .toolrollField()
                 .font(.system(size: 12))
-                .onSubmit { Task { await action(passwordInput) } }
+                .onSubmit { store.act { await action(passwordInput) } }
             if store.isTouchIDEnabled {
                 Button {
                     Task {
@@ -441,7 +441,7 @@ struct PhonePairSheet: View {
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
                 .help("Confirm with \(store.touchIDLabel)")
             }
-            Button(isSubmitting ? "Working…" : buttonTitle) { Task { await action(passwordInput) } }
+            Button(isSubmitting ? "Working…" : buttonTitle) { store.act { await action(passwordInput) } }
                 .buttonStyle(KitButtonStyle(.primary, compact: true))
                 .disabled(isSubmitting || passwordInput.isEmpty)
         }
