@@ -236,7 +236,8 @@ export async function secretEntryJourney(w, install, { on, start, verified }) {
       await on.unroute(reads);
       await button(line, "Save it safely").click();
       await waitFor(card.locator("input[type=password]:focus"), "the card, once it loads");
-      if (await field.inputValue() !== safe || cards() !== 1) throw Error("The key is gone, or there are two cards");
+      if (await field.inputValue() !== safe) throw Error("The key is gone");
+      if (cards() !== 1) throw Error("Expected one card, not " + cards());
       await on.evaluate(() => { Storage.prototype.setItem = () => { throw new DOMException("full", "QuotaExceededError"); }; });
       await button(card, "Not now").click();
       await waitFor(on.getByText("This browser can’t keep the rest"), "why the message is still here");
@@ -257,7 +258,88 @@ export async function secretEntryJourney(w, install, { on, start, verified }) {
       await nowhere("after a long name");
       await composer.fill("");
     });
+    // A key in the middle of several lines: exactly the key is saved, and every other character stays.
+    const lines = value => "  First line \u{1F44B}\u{1F3FD}\n\nUse " + value + "\nto list customers.\n\tThen stop.\n\n";
+    const attach = async name => {
+      await on.setInputFiles("[data-direct-chat-file-input]", { name, mimeType: "text/plain", buffer: Buffer.from("Plan A\n") });
+      await waitFor(on.locator(".dc-composer[data-has-files]"), "the attached file");
+    };
+    const fromLines = async (save, before = () => undefined) => {
+      const safe = key();
+      hidden.push(safe);
+      await composer.fill(lines(safe));
+      await before();
+      posts.length = 0;
+      await on.locator(".dc-send-btn").click();
+      await waitFor(line.locator("button:focus").getByText("Save it safely"), "the safe choice");
+      await on.keyboard.press("Enter");
+      await waitFor(card.locator("input[type=password]:focus"), "the card");
+      if (await field.inputValue() !== safe) throw Error("The card doesn't hold exactly the key");
+      if (await composer.inputValue() !== lines("STRIPE_KEY")) throw Error("The rest of the message changed: " + JSON.stringify((await composer.inputValue()).replaceAll(safe, "KEY")));
+      const sent = posts.filter(one => /\/messages\n/.test(one))[0];
+      if (save) {
+        await field.press("Enter");
+        await receipt("STRIPE_KEY · ");
+        await verified();
+        await settled();
+      } else {
+        await button(card, "Not now").click();
+        await receipt("STRIPE_KEY · Declined");
+      }
+      return sent;
+    };
+    await attempt("A message of several lines", async () => {
+      await start("Review the discount rules");
+      await settled();
+      const sent = await fromLines(true);
+      if (/%0D/i.test(sent)) throw Error("The page's script now sends CR LF");
+      // The rest goes on as it was written, and comes back that way.
+      await on.locator(".dc-send-btn").click();
+      const last = on.locator(".dc-turn").last();
+      await waitFor(last.getByText("to list customers."), "the rest of the message");
+      await settled();
+      const kept = await on.evaluate(async () => (await (await fetch("/engine" + location.pathname + "?inline=1")).json()).turns.at(-1).userPrompt);
+      if (kept !== lines("STRIPE_KEY").trim()) throw Error("The message was saved as " + JSON.stringify(kept));
+    });
+    await attempt("Several lines from a browser that hands its page CR LF", async () => {
+      await start("Review the discount rules");
+      await settled();
+      await on.evaluate(() => {
+        const get = FormData.prototype.get;
+        FormData.prototype.get = function (name) { const value = get.call(this, name); return typeof value === "string" ? value.replace(/\r?\n/g, "\r\n") : value; };
+      });
+      if (!/%0D%0A/i.test(await fromLines(false))) throw Error("The message wasn't sent with CR LF");
+      await on.reload();
+      await untilHydrated(on);
+    });
+    await attempt("Several lines with a file", async () => {
+      await start("Review the discount rules");
+      await settled();
+      await fromLines(false, () => attach("notes.txt"));
+      // A key in a file's name can't be taken out of the message, and Return never sends it.
+      await on.reload();
+      await untilHydrated(on);
+      await composer.fill("Read this");
+      await attach(key() + ".txt");
+      await on.locator(".dc-send-btn").click();
+      await waitFor(line, "the question");
+      await until("focus on the question", () => line.evaluate(row => row.contains(document.activeElement)), { everyMs: 50 });
+      if (await button(line, "Save it safely").count() || await line.locator("button:focus").count()) throw Error("Focus is on a choice nobody made");
+      await picture(line, "10-no-safe-choice");
+      const turns = await on.locator(".dc-turn").count();
+      posts.length = 0;
+      await on.keyboard.press("Enter");
+      await on.keyboard.press("Tab");
+      await waitFor(line.locator("button:focus").getByText("Send anyway"), "the keyboard to reach the choice");
+      if (posts.some(one => one.includes("/messages")) || await on.locator(".dc-turn").count() !== turns) throw Error("Return sent the key");
+      await on.keyboard.press("Escape");
+      await waitFor(on.locator("#direct-chat-reply:focus"), "the message again");
+      await on.locator("[data-remove-attachment]").first().click();
+      await composer.fill("");
+    });
     await attempt("The page's plain form", async () => {
+      await start("Review the discount rules");
+      await settled();
       const chat = on.url(), safe = key(), text = "Use " + safe + " to list customers";
       hidden.push(safe);
       await composer.fill(text);
@@ -272,6 +354,16 @@ export async function secretEntryJourney(w, install, { on, start, verified }) {
       await on.getByRole("button", { name: "Send", exact: true }).click();
       await on.waitForURL(chat);
       await waitFor(on.locator(".dc-turn").getByText("List customers without a key"), "the edited message in the chat");
+      await settled();
+      // Several lines, and a key whose end was not copied. A form sends them with CR LF. The person sends it anyway.
+      const cutShort = ["-----BEGIN RSA PRIVATE", "KEY-----\n"].join(" ") + [1, 2].map(() => randomBytes(48).toString("base64")).join("\n"), words2 = "\nIs this whole?\n" + cutShort + "\n\nThank you.";
+      await untilHydrated(on);
+      await composer.fill(words2);
+      await on.evaluate(() => document.querySelector(".dc-composer-form").submit());
+      await waitFor(on.getByText("This looks like a key, so it wasn’t sent."), "why the key that was cut short wasn't sent");
+      if (await words.inputValue() !== words2) throw Error("The lines didn't come back as they were");
+      await Promise.all([on.waitForURL(chat), button(on, "Send anyway").click()]);
+      await waitFor(on.locator(".dc-turn").last().getByText("Is this whole?"), "the message sent anyway");
       await settled();
       // A new chat can't start until its page is ready.
       await on.route(/\/assets\/.*\.js/, route => route.abort());

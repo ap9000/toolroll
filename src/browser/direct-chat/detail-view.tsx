@@ -1,7 +1,7 @@
-import { NAME_WORDS, secretCommand } from "../../secret-shapes.js";
+import { NAME_WORDS, plainLines, secretCommand } from "../../secret-shapes.js";
 import { keepText, keptText, mayHoldSecret } from "../kept-text.js";
 import { SecretCard, type Card } from "./secret-card.js";
-import { CARD_LATE, cutSecret, PastedSecret, postChat, SecretName, type Pasted } from "./secret-entry.js";
+import { CARD_LATE, cutSecret, inDraft, PastedSecret, postChat, SecretName, type Pasted } from "./secret-entry.js";
 /**
  * Direct Chat detail view (/direct-chats/<id>), built on the Lead chat's visual language and shared components:
  * - Message / MessageContent (ui/conversation.tsx), ReplyBlocks (via markdown.tsx), WorkFold / LiveRow (lead-work.tsx)
@@ -1205,12 +1205,11 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
     saveDraft({ text: leaves.rest });
   }, [opened, state.turns, draft.text, saveDraft]);
 
-  // Attachments follow the words, so a place past them is in a file's name.
-  const pastedAt = pasted && pasted.sent !== draft.text ? draft.text.length - draft.text.trimStart().length : 0;
-  const inDraft = pasted !== null && pastedAt + pasted.found.start + pasted.found.length <= draft.text.trimEnd().length;
+  // "Use last message" can bring back one saved with CR LF.
+  const written = plainLines(draft.text), place = pasted && inDraft(written, pasted.sent, pasted.found);
   function savePasted() {
-    if (!pasted) return;
-    const { name, value, rest } = cutSecret(draft.text, { ...pasted.found, start: pastedAt + pasted.found.start }, placed.current);
+    if (!place) return;
+    const { name, value, rest } = cutSecret(written, place, placed.current);
     if (name) return void openSecret(name, value, draft.text, rest);
     saveDraft({ text: rest });
     textareaRef.current?.focus();
@@ -1674,7 +1673,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
             {waiting && !Card && (cardFailed
               ? <KNotice>Couldn’t load the request. <a href={`/direct-chats/${state.id}`}>Reload chat</a></KNotice>
               : <p role="status">Loading request…</p>)}
-            {pasted && <PastedSecret found={pasted.found} busy={queuing} save={inDraft ? savePasted : null}
+            {pasted && <PastedSecret found={pasted.found} busy={queuing} save={place ? savePasted : null}
               send={() => void queueFollowUp(pasted.sent, undefined, { request: pasted.request, sendAnyway: pasted.found.sendAnyway }).then(setSendError)}
               back={() => { setPasted(null); textareaRef.current?.focus(); }} />}
             <div className="k-composer-field">

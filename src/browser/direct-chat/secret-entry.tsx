@@ -28,13 +28,20 @@ export function cutSecret(text: string, { start, length, name: suggested }: Past
   return { name, value: text.slice(start, start + length), rest: (before + after).trim() ? before + (name ?? "") + after : "" };
 }
 
+/** Where a message's key is in the words still being written, or null when it isn't there. Files were named after the
+ * words, and the words were trimmed first. */
+export function inDraft(draft: string, sent: string, found: Pasted): Pasted | null {
+  const start = found.start + (/^\s/.test(sent) ? 0 : draft.length - draft.trimStart().length);
+  return start + found.length <= draft.trimEnd().length ? { ...found, start } : null;
+}
+
 export const CARD_LATE = "Couldn’t show the card. Your message is still here. Try again.";
 
-/** One line over the composer. Return takes the first choice, Escape goes back to the message. */
+/** One line over the composer. Return takes the safe choice, and nothing when there is none. Escape goes back to the message. */
 export function PastedSecret({ found, busy, save, send, back }: { found: Pasted; busy: boolean; save: (() => void) | null; send: () => void; back: () => void }) {
   const id = useId(), row = useRef<HTMLDivElement>(null);
-  useEffect(() => { row.current?.querySelector("button")?.focus(); }, [found]);
-  return <div className="dc-switch-row dc-pasted" role="group" aria-labelledby={id} ref={row} onKeyDown={event => {
+  useEffect(() => { (save ? row.current?.querySelector("button") : row.current)?.focus(); }, [found]);
+  return <div className="dc-switch-row dc-pasted" role="group" tabIndex={-1} aria-labelledby={id} ref={row} onKeyDown={event => {
     if (event.key !== "Escape") return;
     event.stopPropagation();
     back();

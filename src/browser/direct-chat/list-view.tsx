@@ -191,10 +191,13 @@ export function DirectChatsList({ view }: { view: BrowserDirectChatsListView }) 
         <>
           <KNotice>{view.problem}</KNotice>
           {view.unsent && <PostForm action={`/direct-chats/${view.unsent.thread}/reply`} className="dc-unsent">
-            <input type="hidden" name="request" value={view.requestId} />
+            <input type="hidden" name="request" value={view.unsent.request} />
             <label className="k-sr" htmlFor="dc-unsent">Message</label>
             <KTextarea id="dc-unsent" name="prompt" rows={6} required maxLength={20000} defaultValue={view.unsent.text} />
-            <KButton type="submit" variant="primary" label="Send" />
+            <span className="dc-pasted-choices">
+              <KButton type="submit" variant="ghost" label="Send anyway" name="sendAnyway" value={view.unsent.sendAnyway} />
+              <KButton type="submit" variant="primary" label="Send" />
+            </span>
           </PostForm>}
           <p>{view.unsent ? <a className="k-link" href={`/direct-chats/${view.unsent.thread}`}>Open chat</a> : <a className="k-link" href="/direct-chats">All Direct Chats</a>}</p>
         </>

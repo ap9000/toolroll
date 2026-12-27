@@ -15,7 +15,8 @@ import { directChatDetailSchema, directChatStartedSchema } from "../../src/contr
 import { mintCoordinator } from "../../src/coordinator.js";
 import { declareNewInstallSolo } from "../../src/install-mode.js";
 import { addApprover } from "../../src/scope.js";
-import { cutSecret } from "../../src/browser/direct-chat/secret-entry.js";
+import { composeDirectChatPrompt } from "../../src/browser/direct-chat/helpers.js";
+import { cutSecret, inDraft } from "../../src/browser/direct-chat/secret-entry.js";
 import { keepText, keptText } from "../../src/browser/kept-text.js";
 import { findSecret, secretCommand } from "../../src/secret-shapes.js";
 import { createDecisionServer } from "../../src/serve.js";
@@ -98,6 +99,43 @@ test("a tab never keeps a key a person typed, however it sits in what is saved",
   // One helper keeps it all, so a new composer can't forget. These read and write the tab nowhere else.
   const files = [...readdirSync("src/browser/direct-chat").map(name => "direct-chat/" + name), "views/steer-composer.tsx", "team-chat.tsx"];
   for (const file of files.filter(name => !name.includes(".test."))) expect(readFileSync("src/browser/" + file, "utf8"), file).not.toMatch(/(?:session|local)Storage\s*[.[]/);
+});
+
+// What a key can sit between. `kept`: whole keys, so nothing of them may stay behind.
+const around: [string, string][] = [["", ""], ["", "\nThen stop."], ["First line\nUse ", ""], ["Hi \u{1F44B}\u{1F3FD}\n\nUse ", " to list customers.\n\nThen stop.\n"], ["\n\n   Use\n\t", "\n\n\n"]];
+// A key cut short ends with its line.
+const lined = around.filter(([, after]) => !after.startsWith(" "));
+const cutShort = () => {
+  const body = () => [letters(64), letters(64), letters(64)];
+  return [["-----BEGIN RSA PRIVATE KEY-----", "Proc-Type: 4,ENCRYPTED", "", ...body()].join("\n"), ["PuTTY-User-Key-File-3: ssh-rsa", "Encryption: none", "Public-Lines: 3", ...body()].join("\n")];
+};
+const endings: [string, string][] = [["CR LF", "\r\n"], ["CR", "\r"], ["LF", "\n"]];
+
+test("a private key that is cut short is found with any line endings", () => {
+  for (const key of cutShort()) for (const [before, after] of lined) for (const [name, ending] of endings) {
+    const [text, made, head] = [before + key + after, key, before].map(one => one.replaceAll("\n", ending)) as [string, string, string];
+    expect(findSecret(text), name + JSON.stringify([before, after])).toMatchObject({ start: head.length, end: head.length + made.length });
+  }
+});
+
+test("the page takes out exactly the key, whatever the message was sent as", () => {
+  const at = { sendAnyway: "", words: "", name: "STRIPE_KEY" }, file = { cloneRelativePath: ".toolroll/notes.txt", mimeType: "text/plain", filename: "notes.txt" } as Parameters<typeof composeDirectChatPrompt>[1][number];
+  const read = (sent: string) => { const spot = findSecret(sent.replace(/\r\n?/g, "\n"))!; return { ...at, start: spot.start, length: spot.end - spot.start }; };
+  for (const [key, ways] of [[stripe(), around], [pem("PRIVATE KEY"), around], ...cutShort().map(key => [key, lined] as const)] as const) for (const [before, after] of ways) {
+    const draft = before + key + after;
+    // An older browser hands its script CR LF. Files are named after the words, which are trimmed first.
+    for (const sent of [draft, draft.replaceAll("\n", "\r\n"), composeDirectChatPrompt(draft, [file])]) {
+      const place = inDraft(draft, sent, read(sent));
+      expect(place, JSON.stringify([before, after])).not.toBeNull();
+      const { value, rest } = cutSecret(draft, place!, []);
+      expect([value, rest]).toEqual([key, (before + after).trim() ? before + "STRIPE_KEY" + after : ""]);
+    }
+  }
+  // A key in a file's name is in no place the page could cut.
+  for (const draft of ["Read this", "  \n", "", "   Read this\n"]) {
+    const sent = composeDirectChatPrompt(draft, [{ ...file, cloneRelativePath: ".toolroll/" + stripe() + ".txt" }]);
+    expect(inDraft(draft, sent, read(sent)), JSON.stringify(draft)).toBeNull();
+  }
 });
 
 test("a header someone only quotes doesn't take the words after it with the key", () => {
@@ -247,11 +285,46 @@ test("a key in a message is saved nowhere, sent nowhere and never repeated until
   expect((await message(threadId, { prompt: "Use " + next })).ok).toBe(true);
 }, 30_000);
 
+test("line endings are settled once, so the place, the yes and the saved message are about the same text", async () => {
+  const { start, message, settle, turns, holds, repo } = world, whole = stripe();
+  const { threadId } = await start({ prompt: "List customers" });
+  settle(threadId);
+  const second = "\nand " + stripe();
+  for (const [key, ways] of [[whole, around], [pem("PRIVATE KEY"), around.slice(3)], ...cutShort().map(key => [key, lined.slice(2)] as const)] as const) for (const [before, after] of [...ways, ["One\n", second]] as const) {
+    const text = before + key + after;
+    for (const [name, ending] of endings) {
+      const prompt = text.replaceAll("\n", ending), request = id(), what = name + JSON.stringify([before, after]);
+      const found = (reply: { pastedSecret?: { start: number; length: number; sendAnyway: string } }, said: string) => {
+        expect(reply.pastedSecret, what).toMatchObject({ start: said.indexOf(key), length: key.length });
+        return reply.pastedSecret!.sendAnyway;
+      };
+      found(await message(threadId, { prompt, askSecrets: "1", request }), text);
+      found(await start({ prompt, askSecrets: "1", request, project: repo }), text);
+      expect(holds(key.split("\n").at(-2) ?? key)).toEqual([]);
+    }
+  }
+  // The yes given for one spelling is for the message, however it comes back. A changed message is asked about again.
+  const text = "First\n\n  Use " + whole + "\nThen stop.";
+  for (const [asked, sent] of [["\r\n", "\n"], ["\n", "\r\n"], ["\r", "\r\n"]] as const) {
+    const request = id(), sendAnyway = (await message(threadId, { prompt: text.replaceAll("\n", asked), askSecrets: "1", request })).pastedSecret.sendAnyway;
+    expect((await message(threadId, { prompt: text.replaceAll("\n", sent + sent), askSecrets: "1", request, sendAnyway })).ok).toBe(false);
+    const form = { prompt: text.replaceAll("\n", sent), askSecrets: "1", request, sendAnyway }, first = await message(threadId, form);
+    expect(first.ok).toBe(true);
+    expect((await message(threadId, { ...form, prompt: text })).turnId).toBe(first.turnId);
+    expect((await turns(threadId)).turns.at(-1)!.userPrompt).toBe(text);
+    settle(threadId);
+  }
+  // A new chat and a queued message keep the same text.
+  const fresh = await start({ prompt: "One\r\n\r\nTwo\rThree" });
+  expect((await message(fresh.threadId, { prompt: "Four\r\nFive" })).queuedFollowUp.prompt).toBe("Four\nFive");
+  expect((await turns(fresh.threadId)).turns[0]!.userPrompt).toBe("One\n\nTwo\nThree");
+}, 60_000);
+
 test("the page's plain form asks for the key to come out, and gives the words back", async () => {
   const { start, post, settle, holds, launches } = world, key = stripe(), text = "Use " + key + " to list <b>customers</b>";
   const { threadId } = await start({ prompt: "List customers" }), path = "/direct-chats/" + threadId + "/reply", request = id();
   settle(threadId);
-  // Nobody can choose without the page's script, so nothing the form adds makes the choice either.
+  // Nothing the form adds makes the choice. Only the yes this page was given does.
   for (const form of [{}, { askSecrets: "0" }, { sendAnyway: "1" }] as Record<string, string>[]) {
     const { status, body } = await post(path, { prompt: text, request, ...form });
     expect([status, holds(key), launches.length]).toEqual([409, [], 1]);
@@ -261,6 +334,30 @@ test("the page's plain form asks for the key to come out, and gives the words ba
   }
   expect((await post(path, { prompt: "List customers again", request })).status).toBe(303);
   expect(launches).toHaveLength(2);
+}, 30_000);
+
+test("the plain form stops a key cut short, and sends a false alarm with the yes it was given", async () => {
+  const { start, post, settle, holds, launches, turns } = world;
+  const { threadId } = await start({ prompt: "List customers" }), path = "/direct-chats/" + threadId + "/reply";
+  const other = await start({ prompt: "Another" }), at = launches.length;
+  settle(threadId);
+  settle(other.threadId);
+  for (const key of cutShort()) {
+    // A form sends every line with CR LF, and a page drops the first empty line of a text field.
+    const text = "\n\nLook at\n" + key + "\n\nThanks", prompt = text.replaceAll("\n", "\r\n"), request = id(), body = key.split("\n").at(-1)!;
+    const before = launches.length, refused = await post(path, { prompt, request });
+    expect([refused.status, holds(body), launches.length]).toEqual([409, [], before]);
+    const field = (name: string) => new RegExp(`<(?:input|button)[^>]*name="${name}"[^>]*>`).exec(refused.body)?.[0].match(/value="([^"]*)"/)?.[1] ?? "";
+    expect(/<textarea[^>]*>\n([^<]*)</.exec(refused.body)?.[1]).toBe(text);
+    const yes = { request: field("request"), sendAnyway: field("sendAnyway") };
+    expect(yes).toEqual({ request, sendAnyway: expect.stringMatching(/^[0-9a-f]{64}$/) });
+    for (const [to, form] of [[path, { prompt: prompt + "!", ...yes }], [path, { prompt, ...yes, request: id() }], ["/direct-chats/" + other.threadId + "/reply", { prompt, ...yes }]] as const)
+      expect([(await post(to, form)).status, holds(body), launches.length]).toEqual([409, [], before]);
+    expect((await post(path, { prompt, ...yes })).status).toBe(303);
+    expect([(await turns(threadId)).turns.at(-1)!.userPrompt, launches.length]).toEqual([text.trim(), before + 1]);
+    settle(threadId);
+  }
+  expect(launches).toHaveLength(at + 2);
 }, 30_000);
 
 test("a name no card can take is refused, and nothing is made of it", async () => {

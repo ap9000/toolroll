@@ -976,7 +976,7 @@ export type BrowserDirectChatsListView = {
   kind: "direct-chats-list";
   problem: string | null;
   /** A reply the chat's plain form couldn't send, given back to edit. */
-  unsent?: { thread: string; text: string };
+  unsent?: { thread: string; text: string; request: string; sendAnyway: string };
   projects?: { path: string; name: string }[];
   models?: BrowserDirectChatModelItem[];
   agents?: BrowserDirectChatAgent[];

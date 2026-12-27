@@ -61,6 +61,9 @@ export function isPlaceholderSecret(name: string, line: string, match: RegExpExe
 }
 
 
+/** A message with one kind of line ending. A form sends CR LF where its text field holds LF, so a place or a yes for one is wrong for the other. */
+export const plainLines = (text: string): string => text.replace(/\r\n?/g, "\n");
+
 /** Where one key sits in a message, in UTF-16 units. */
 export type SecretSpot = { kind: string; start: number; end: number };
 
@@ -71,7 +74,7 @@ const SLOT = /^(?:\$.*|<.*|\{.*|\[.*|%.*|\*+|pass(?:word|wd)?|pwd|secret|postgre
 /** A private key from its first line, up to the next one: a line someone only quotes is a key of its own, or none. */
 function privateKeyIn(kind: string, block: string, from: number, head: number): SecretSpot | null {
   const whole = (kind === "private-key" ? /^[^]*?-----END [A-Z ]*PRIVATE KEY-----/ : /^[^]*?Private-MAC: \S+/).exec(block)?.[0]
-    ?? /^.*(?:\n(?:[A-Za-z-]+: .*|[ \t]*(?:[A-Za-z0-9+/=]+[ \t]*)?)(?=\n|$))*/.exec(block)![0].trimEnd();
+    ?? /^.*(?:(?:\r\n?|\n)(?:[A-Za-z-]+: .*|[ \t]*(?:[A-Za-z0-9+/=]+[ \t]*)?)(?=[\r\n]|$))*/.exec(block)![0].trimEnd();
   return /[A-Za-z0-9+/]{40}/.test(whole.slice(head)) ? { kind, start: from, end: from + whole.length } : null;
 }
 

@@ -27,7 +27,7 @@ import { projectName } from "../project.js";
 import { effectiveSkillsForRepo, materializeProjectSkills } from "../project-skills.js";
 import { formatSkillsBrief } from "../skill-library.js";
 import { DIRECT_CHAT_TERMINAL_URL, LOCAL_SLASH_RECEIPT_MARK, formatSlashSkillPrompt, hasSecretCards, predecessorUnchangedByLaterTurns, isTerminalOnlySlashCommand, parseDirectChatSlashCommand, type DirectChatSlashCommandKind, type ParsedDirectChatSlashCommand } from "./slash-commands.js";
-import { secretCommand } from "../secret-shapes.js";
+import { plainLines, secretCommand } from "../secret-shapes.js";
 import { cacheDiscoveredCapabilities, capabilityDirectory, discoverFromTurnLine, type DiscoveredCapabilities } from "./provider-capabilities.js";
 import { isWorkflowSlashCommand, placeApprovalCard, workflowSlashRequest } from "./slash-workflows.js";
 import type { SkillsManifest } from "../skills-manifest.js";
@@ -739,6 +739,7 @@ export class DirectChatHost {
   }
   async createThread(input: DirectAdmission & { owner: string; localGeneration: number | null; accountGeneration: number; requestId: string; repo: string; provider: DirectChatProvider; modelId?: string; effort?: string | null; prompt: string }) {
     if (input.stillAllowed?.() === false) return ACCESS_CHANGED;
+    input = { ...input, prompt: plainLines(input.prompt) };
     const trimmedPrompt = input.prompt.trim(); if (trimmedPrompt === "") return { ok: false as const, status: 400, error: "Write a message to start a chat." };
     if (!HEX32.test(input.requestId)) return { ok: false as const, status: 400, error: "Invalid request id." };
     const pasted = pastedSecret(this.pastedSeal, input.typed, { owner: input.owner, chat: input.repo, requestId: input.requestId, text: input.prompt }, hasSecretCards(input.provider));
@@ -985,6 +986,8 @@ export class DirectChatHost {
   async sendMessage(input: DirectMessageInput & { queueIfRunning?: boolean }): Promise<{ ok: true; turn: DirectChatTurnRow; created: boolean; queued?: false; slashCommand?: DirectChatSlashReceipt } | { ok: true; queued: true; queuedFollowUp: DirectChatQueuedFollowUp } | Refused>;
   async sendMessage(input: DirectMessageInput & { queueIfRunning?: boolean }): Promise<{ ok: true; turn: DirectChatTurnRow; created: boolean; queued?: false; slashCommand?: DirectChatSlashReceipt } | { ok: true; queued: true; queuedFollowUp: DirectChatQueuedFollowUp } | Refused> {
     if (input.stillAllowed?.() === false) return ACCESS_CHANGED;
+    // Once, before anything reads it: the check, the place it answers with, the yes and what is saved are about one text.
+    input = { ...input, prompt: plainLines(input.prompt) };
     let thread = HEX32.test(input.threadId) ? this.getThreadRecord(input.owner, input.threadId) : null;
     if (input.secretReply) {
       if (!thread || thread.isLegacy || !this.chatTurnCommand || (thread.provider !== "claude" && thread.provider !== "codex")
