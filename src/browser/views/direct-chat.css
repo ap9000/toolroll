@@ -1336,8 +1336,22 @@
 .dc-secret-actions .k-selw { margin-inline-end: auto; max-width: 100%; }
 .dc .dc-secret-actions select { field-sizing: content; width: auto; max-width: 100%; }
 .dc .dc-secret-actions button { white-space: nowrap; padding-inline: var(--tr-space-sm); }
+.dc-secret-field { display: flex; align-items: center; gap: var(--tr-space-xs); }
+.dc-secret-field[hidden] { display: none; }
+.dc-secret-field > :first-child { flex: 1; min-width: 0; }
+.dc-secret-field > span { color: var(--tr-text-primary); }
+.dc .dc-secret-field button { white-space: nowrap; padding-inline: var(--tr-space-sm); }
+.dc-secret-pick { display: grid; gap: var(--tr-space-xs); min-width: 0; }
+.dc .dc-secret-pick ul { max-height: 15rem; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.dc .dc-secret-pick li button {
+  display: grid; gap: 2px; width: 100%; padding: var(--tr-space-xs) var(--tr-space-sm);
+  border: 0; border-radius: var(--tr-radius-md); background: none; color: var(--tr-text-primary); text-align: start; cursor: pointer;
+}
+.dc .dc-secret-pick li button:is(:hover, :focus-visible) { background: var(--tr-surface-cell); }
+.dc .dc-secret-pick li button:focus-visible { outline-offset: -2px; box-shadow: none; }
+.dc-secret-pick li span { color: var(--tr-text-secondary); font: var(--tr-type-footnote); }
 .dc-secret :focus-visible { outline: 2px solid var(--tr-tint-action); outline-offset: 2px; }
 @media (max-width: 760px) {
   .dc .dc-secret :is(input, select, button) { min-height: var(--tr-target-touch); }
-  .dc .dc-secret-actions button { font: var(--tr-type-footnote); }
+  .dc .dc-secret :is(.dc-secret-actions, .dc-secret-field) button { font: var(--tr-type-footnote); }
 }

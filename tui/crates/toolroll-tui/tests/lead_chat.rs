@@ -1063,3 +1063,47 @@ fn stopped_answer_keeps_work_and_words_and_sending_while_scrolled_up_stays_put()
     let ascii = render(&mut app, 120, 28);
     assert!(ascii.is_ascii(), "ASCII mode emitted non-ASCII:\n{ascii}");
 }
+
+/// `/` finds in the conversation when the message box isn't being typed in; in the box it is a character.
+#[test]
+fn slash_finds_in_the_conversation_and_stays_a_character_in_the_message_box() {
+    let mut app = loaded_app();
+    let fx = app.key(key('C'));
+    answer(&mut app, fx);
+    render(&mut app, 120, 20);
+    app.key(key('/'));
+    let Mode::ChatCompose(draft) = &app.mode else {
+        panic!("{:?}", app.mode)
+    };
+    assert_eq!(draft, "/");
+    app.key(code(KeyCode::Backspace));
+    app.key(code(KeyCode::Esc));
+    render(&mut app, 120, 20);
+    assert!(app.chat_focused() && app.mode == Mode::Normal);
+    app.key(key('/'));
+    for c in "fleet status".chars() {
+        app.key(key(c));
+    }
+    let Mode::Search(s) = &app.mode else {
+        panic!("{:?}", app.mode)
+    };
+    assert!(s.count >= 1, "{s:?}");
+    // The match is brought into view and lit, though the chat was at its end.
+    let mut term = Terminal::new(TestBackend::new(120, 20)).unwrap();
+    term.draw(|f| toolroll_tui::view::draw(f, &mut app))
+        .unwrap();
+    let lit: String = term
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .filter(|c| c.modifier.contains(ratatui::style::Modifier::REVERSED))
+        .map(|c| c.symbol())
+        .collect();
+    assert!(lit.contains("Fleet status"), "{lit:?}");
+    app.key(code(KeyCode::Enter));
+    app.key(key('n'));
+    app.key(key('N'));
+    app.key(code(KeyCode::Esc));
+    assert!(app.search.is_none() && app.mode == Mode::Normal && app.chat_open);
+}

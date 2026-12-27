@@ -380,7 +380,8 @@ fn draw_frame(f: &mut Frame, app: &mut App) {
         crate::chat::draw(f, app, chat_inner, true);
         let peek_inner = sheet::sheet(f.buffer_mut(), peek_rect);
         draw_right(f, app, peek_inner);
-        if let Some(q) = app.search.as_ref().map(|s| s.query.clone()) {
+        let peeked = app.search.as_ref().filter(|_| !app.chat_focused());
+        if let Some(q) = peeked.map(|s| s.query.clone()) {
             crate::search::highlight(f.buffer_mut(), app.areas.content, &q);
         }
         if focus == Focus::Detail {

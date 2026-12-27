@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+set +x
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -13,12 +14,19 @@ PAIRING_PROFILE=""
 APP_VERSION="${TOOLROLL_APP_VERSION:-}"
 BUILD_NUMBER="${TOOLROLL_BUILD_NUMBER:-}"
 APP_OUT="$SCRIPT_DIR/build/Toolroll.app"
+TRIAL_FOLDER=""
+TRIAL_RELEASES=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --prepare-computer-use-verification)
       PREPARE_VERIFICATION=1
       shift
+      ;;
+    --update-trial)
+      TRIAL_FOLDER="${2:?Specify the trial folder}"
+      TRIAL_RELEASES="${3:?Specify the local release address}"
+      shift 3
       ;;
     --universal)
       UNIVERSAL=1
@@ -80,14 +88,24 @@ elif [[ "${TOOLROLL_GHOSTTY_FETCH:-}" == "1" ]]; then
   "$SCRIPT_DIR/scripts/seed-ghostty.sh" --fetch
 fi
 
-SWIFT_BUILD_ARGS=(-c release --product ToolrollApp)
+# Every package is public. Looking for a saved GitHub login can hang on a hidden keychain prompt.
+SWIFT_BUILD_ARGS=(-c release --product ToolrollApp --force-resolved-versions --disable-keychain -Xlinker -rpath -Xlinker @executable_path/../Frameworks)
 if [[ "$PREPARE_VERIFICATION" -eq 1 ]]; then
   if [[ "$REQUIRE_SIGNING" -eq 1 || -n "$PAIRING_PROFILE" ]]; then
     echo "The verification build is signed separately in CI." >&2
     exit 2
   fi
   APP_OUT="$SCRIPT_DIR/build/verification/Toolroll.app"
-  SWIFT_BUILD_ARGS+=(--force-resolved-versions --scratch-path "$SCRIPT_DIR/.build/verification" -Xswiftc -DCU_SIGNED_VERIFICATION)
+  SWIFT_BUILD_ARGS+=(--scratch-path "$SCRIPT_DIR/.build/verification" -Xswiftc -DCU_SIGNED_VERIFICATION)
+fi
+
+# Only mac/scripts/update-trial.mjs asks for this: a copy that updates from this Mac, under another name and id.
+if [[ -n "$TRIAL_FOLDER" ]]; then
+  if [[ "$REQUIRE_SIGNING" -eq 1 || "$PREPARE_VERIFICATION" -eq 1 || ! "$TRIAL_RELEASES" =~ ^http://localhost:[0-9]+/releases$ ]]; then
+    echo "error: an update trial is never a release and only updates from this Mac." >&2
+    exit 2
+  fi
+  SWIFT_BUILD_ARGS+=(--scratch-path "$SCRIPT_DIR/.build/trial" -Xswiftc -DUPDATE_TRIAL)
 fi
 
 ARM64_BIN=""
@@ -142,6 +160,13 @@ else
   cp "$BIN_PATH" "$MACOS_DIR/ToolrollApp"
 fi
 chmod +x "$MACOS_DIR/ToolrollApp"
+
+SPARKLE="$CONTENTS_DIR/Frameworks/Sparkle.framework"
+mkdir -p "$CONTENTS_DIR/Frameworks"
+ditto "$BIN_DIR/Sparkle.framework" "$SPARKLE"
+if [[ "$UNIVERSAL" -eq 1 ]]; then
+  lipo "$SPARKLE/Sparkle" -verify_arch arm64 x86_64
+fi
 
 if [[ "$UNIVERSAL" -eq 1 ]]; then
   if ! lipo "$MACOS_DIR/ToolrollApp" -verify_arch arm64 x86_64; then
@@ -227,6 +252,54 @@ cat > "$CONTENTS_DIR/Info.plist" <<PLIST
 </plist>
 PLIST
 
+private_tool() {
+  "$@" >/dev/null 2>&1 || { echo "error: ${1##*/} failed during packaging." >&2; return 1; }
+}
+
+# Sparkle's downloader keeps its own entitlements, so nested code is signed first and never with --deep.
+sign_with_developer_id() {
+  local inner="$SPARKLE/Versions/Current" nested
+  private_tool codesign --force --options runtime --timestamp --preserve-metadata=entitlements --sign "$SIGN_ID" "$inner/XPCServices/Downloader.xpc"
+  for nested in "$inner/XPCServices/Installer.xpc" "$inner/Autoupdate" "$inner/Updater.app" "$SPARKLE"; do
+    private_tool codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$nested"
+  done
+  private_tool codesign --force --options runtime --timestamp --entitlements "$1" --sign "$SIGN_ID" "$APP_DIR"
+}
+
+plist="$CONTENTS_DIR/Info.plist"
+RELEASES="https://github.com/ap9000/toolroll/releases"
+if [[ -n "$TRIAL_FOLDER" ]]; then
+  RELEASES="$TRIAL_RELEASES"
+  plutil -replace CFBundleIdentifier -string com.toolroll.mac.trial "$plist"
+  plutil -replace CFBundleName -string "Toolroll Update Trial" "$plist"
+  plutil -replace CFBundleDisplayName -string "Toolroll Update Trial" "$plist"
+  plutil -insert ToolrollUpdateTrial -string "$RELEASES" "$plist"
+  plutil -insert ToolrollUpdateTrialFolder -string "$TRIAL_FOLDER" "$plist"
+elif [[ "$REQUIRE_SIGNING" -eq 1 ]] && grep -q ToolrollUpdateTrial "$MACOS_DIR/ToolrollApp"; then
+  echo "error: this app was built for an update trial; refusing to release it." >&2
+  exit 1
+fi
+
+if [[ "$REQUIRE_SIGNING" -eq 1 || -n "$TRIAL_FOLDER" ]]; then
+  plutil -insert ToolrollRelease -bool YES "$plist"
+  if [[ -n "${TOOLROLL_SPARKLE_PUBLIC_KEY:-}" ]]; then
+    [[ "$TOOLROLL_SPARKLE_PUBLIC_KEY" =~ ^[A-Za-z0-9+/]{43}=$ ]] || { echo "Invalid Sparkle public key" >&2; exit 1; }
+    [[ "$BUILD_NUMBER" == "$APP_VERSION" && "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Updates require matching release versions" >&2; exit 1; }
+    plutil -insert SUPublicEDKey -string "$TOOLROLL_SPARKLE_PUBLIC_KEY" "$plist"
+    plutil -insert SUFeedURL -string "$RELEASES/latest/download/appcast.xml" "$plist"
+    plutil -insert SUScheduledCheckInterval -integer 86400 "$plist"
+    for on in SURequireSignedFeed SUVerifyUpdateBeforeExtraction SUEnableAutomaticChecks; do
+      plutil -insert "$on" -bool YES "$plist"
+    done
+    for off in SUAllowsKeyRotationBeforeExtraction SUAllowsAutomaticUpdates SUAutomaticallyUpdate SUEnableSystemProfiling; do
+      plutil -insert "$off" -bool NO "$plist"
+    done
+  fi
+  if [[ -n "${TOOLROLL_RELEASE_COMMIT:-}" ]]; then
+    plutil -insert ToolrollReleaseCommit -string "$TOOLROLL_RELEASE_COMMIT" "$plist"
+  fi
+fi
+
 # Extended attributes (Finder info, provenance) make codesign refuse with "detritus not allowed": strip them first.
 find "$APP_DIR" -exec xattr -d com.apple.FinderInfo {} \; 2>/dev/null || true # guard: allow — FileProvider FinderInfo cleanup before codesign
 xattr -cr "$APP_DIR" 2>/dev/null || true # guard: allow — a missing xattr tool only skips the cleanup
@@ -267,25 +340,25 @@ if command -v codesign >/dev/null 2>&1; then
       ENTITLEMENTS="$(mktemp)"
       trap 'rm -f "$ENTITLEMENTS"' EXIT
       cp "$SCRIPT_DIR/entitlements.plist" "$ENTITLEMENTS"
-      /usr/libexec/PlistBuddy -c "Add :com.apple.application-identifier string R2LSGQ532L.com.toolroll.mac" \
+      private_tool /usr/libexec/PlistBuddy -c "Add :com.apple.application-identifier string R2LSGQ532L.com.toolroll.mac" \
         -c "Add :com.apple.developer.team-identifier string R2LSGQ532L" \
         -c "Add :keychain-access-groups array" \
         -c "Add :keychain-access-groups:0 string R2LSGQ532L.com.toolroll.mac" "$ENTITLEMENTS"
     fi
-    echo "==> Signing release bundle with hardened runtime: $SIGN_ID"
-    codesign --force --deep --options runtime --timestamp --entitlements "$ENTITLEMENTS" --sign "$SIGN_ID" "$APP_DIR"
-    codesign --verify --deep --strict --verbose=2 "$APP_DIR"
+    echo "==> Signing release bundle with hardened runtime..."
+    sign_with_developer_id "$ENTITLEMENTS"
+    private_tool codesign --verify --deep --strict --verbose=2 "$APP_DIR"
   elif [[ -n "$SIGN_ID" && "$SIGN_ID" != "-" ]]; then
     if [[ "$SIGN_ID" == Developer\ ID\ Application:* ]]; then
-      echo "==> Signing with Developer ID (hardened runtime): $SIGN_ID"
-      codesign --force --deep --options runtime --timestamp --entitlements "$SCRIPT_DIR/entitlements.plist" --sign "$SIGN_ID" "$APP_DIR"
+      echo "==> Signing with hardened runtime..."
+      sign_with_developer_id "$SCRIPT_DIR/entitlements.plist"
     else
-      echo "==> Signing with stable identity: $SIGN_ID"
-      codesign --force --deep --sign "$SIGN_ID" "$APP_DIR"
+      echo "==> Signing app..."
+      private_tool codesign --force --deep --sign "$SIGN_ID" "$APP_DIR"
     fi
-    codesign --verify --deep --strict "$APP_DIR"
+    private_tool codesign --verify --deep --strict "$APP_DIR"
   else
-    codesign --force --deep --sign - "$APP_DIR" >/dev/null || { echo "codesign failed once; retrying after clearing attributes" >&2; xattr -cr "$APP_DIR" 2>/dev/null || true; codesign --force --deep --sign - "$APP_DIR" >/dev/null; } # guard: allow — xattr cleanup is best effort before the retry
+    private_tool codesign --force --deep --sign - "$APP_DIR" >/dev/null || { echo "codesign failed once; retrying after clearing attributes" >&2; xattr -cr "$APP_DIR" 2>/dev/null || true; private_tool codesign --force --deep --sign - "$APP_DIR" >/dev/null; } # guard: allow — xattr cleanup is best effort before the retry
   fi
 elif [[ "$REQUIRE_SIGNING" -eq 1 ]]; then
   echo "error: codesign is required when --require-signing is set." >&2

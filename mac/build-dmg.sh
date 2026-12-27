@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+set +x
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -68,6 +69,20 @@ if [[ -z "$DMG_OUT" ]]; then
   DMG_OUT="$SCRIPT_DIR/build/Toolroll-${APP_VERSION}-macos.dmg"
 fi
 
+SIGN_ID="${TOOLROLL_SIGN_IDENTITY:-}"
+if [[ -z "$SIGN_ID" && "$REQUIRE_SIGNING" -eq 1 ]] && command -v security >/dev/null 2>&1; then
+  IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null)" || IDENTITIES=""
+  SIGN_ID="$(echo "$IDENTITIES" | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -n 1)"
+fi
+if [[ "$REQUIRE_SIGNING" -eq 1 && ( -z "$SIGN_ID" || "$SIGN_ID" == "-" ) ]]; then
+  echo "error: --require-signing needs a Developer ID Application identity for DMG signing." >&2
+  exit 1
+fi
+if [[ "$NOTARIZE" -eq 1 && ! "${TOOLROLL_SPARKLE_PUBLIC_KEY:-}" =~ ^[A-Za-z0-9+/]{43}=$ ]]; then
+  echo "error: --notarize needs the update key (set TOOLROLL_SPARKLE_PUBLIC_KEY); refusing a release that can't update itself." >&2
+  exit 1
+fi
+
 if [[ "$SKIP_APP_BUILD" -eq 0 ]]; then
   BUILD_ARGS=(--version "$APP_VERSION" --output "$APP_PATH")
   if [[ "$UNIVERSAL" -eq 1 ]]; then
@@ -83,6 +98,10 @@ fi
 
 if [[ ! -d "$APP_PATH" ]]; then
   echo "error: app bundle not found at $APP_PATH" >&2
+  exit 1
+fi
+if [[ "$REQUIRE_SIGNING" -eq 1 ]] && grep -rq ToolrollUpdateTrial "$APP_PATH/Contents/MacOS" "$APP_PATH/Contents/Info.plist"; then
+  echo "error: this app was built for an update trial; refusing to release it." >&2
   exit 1
 fi
 
@@ -105,27 +124,22 @@ hdiutil create \
   -imagekey zlib-level=9 \
   "$DMG_OUT"
 
-SIGN_ID="${TOOLROLL_SIGN_IDENTITY:-}"
-if [[ -z "$SIGN_ID" && "$REQUIRE_SIGNING" -eq 1 ]] && command -v security >/dev/null 2>&1; then
-  IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null)" || IDENTITIES=""
-  SIGN_ID="$(echo "$IDENTITIES" | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -n 1)"
-fi
+private_tool() {
+  "$@" >/dev/null 2>&1 || { echo "error: ${1##*/} failed during packaging." >&2; return 1; }
+}
 
 if [[ -n "$SIGN_ID" && "$SIGN_ID" != "-" ]]; then
-  echo "==> Signing DMG with $SIGN_ID..."
-  codesign --force --timestamp --sign "$SIGN_ID" "$DMG_OUT"
-  codesign --verify --verbose=2 "$DMG_OUT"
-elif [[ "$REQUIRE_SIGNING" -eq 1 ]]; then
-  echo "error: --require-signing needs a Developer ID Application identity for DMG signing." >&2
-  exit 1
+  echo "==> Signing DMG..."
+  private_tool codesign --force --timestamp --sign "$SIGN_ID" "$DMG_OUT"
+  private_tool codesign --verify --verbose=2 "$DMG_OUT"
 fi
 
 if [[ "$NOTARIZE" -eq 1 ]]; then
   echo "==> Submitting DMG for Apple notarization..."
   if [[ -n "${TOOLROLL_NOTARY_PROFILE:-}" ]]; then
-    xcrun notarytool submit "$DMG_OUT" --keychain-profile "$TOOLROLL_NOTARY_PROFILE" --wait
+    private_tool xcrun notarytool submit "$DMG_OUT" --keychain-profile "$TOOLROLL_NOTARY_PROFILE" --wait
   elif [[ -n "${APPLE_NOTARY_KEY_PATH:-}" && -n "${APPLE_NOTARY_KEY_ID:-}" && -n "${APPLE_NOTARY_ISSUER_ID:-}" ]]; then
-    xcrun notarytool submit "$DMG_OUT" \
+    private_tool xcrun notarytool submit "$DMG_OUT" \
       --key "$APPLE_NOTARY_KEY_PATH" \
       --key-id "$APPLE_NOTARY_KEY_ID" \
       --issuer "$APPLE_NOTARY_ISSUER_ID" \
@@ -136,9 +150,9 @@ if [[ "$NOTARIZE" -eq 1 ]]; then
   fi
 
   echo "==> Stapling notarization ticket..."
-  xcrun stapler staple "$DMG_OUT"
-  xcrun stapler validate "$DMG_OUT"
-  spctl --assess -vv --type open --context context:primary-signature "$DMG_OUT"
+  private_tool xcrun stapler staple "$DMG_OUT"
+  private_tool xcrun stapler validate "$DMG_OUT"
+  private_tool spctl --assess --type open --context context:primary-signature "$DMG_OUT"
 fi
 
 SHA256="$(shasum -a 256 "$DMG_OUT" | awk '{print $1}')"

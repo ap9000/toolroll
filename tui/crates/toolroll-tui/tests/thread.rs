@@ -204,7 +204,8 @@ fn threads_refused_by_the_console_are_not_listed_and_asked_for_again_with_the_ne
         app.update(Msg::Threads(Err(ApiError::Refused(
             "Couldn't read your threads (not-available).".into()
         )))),
-        vec![]
+        // `T` can start a Direct Chat instead: whether it can is asked.
+        vec![Effect::FetchDirectChats]
     );
     assert!(app.threads.off);
     assert_eq!(app.items.len(), before);
@@ -1680,4 +1681,38 @@ fn a_thread_started_with_a_task_selected_shows_its_own_diff_never_the_tasks() {
         !fx.iter().any(|e| matches!(e, Effect::FetchDiff(_))),
         "{fx:?}"
     );
+}
+
+/// `/` finds in a thread's conversation and brings the match into view; the newest lines follow again at the end.
+#[test]
+fn slash_finds_in_a_threads_conversation() {
+    let mut app = thread_app(window());
+    screen(&mut app, 120, 30);
+    let lines = {
+        app.key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        toolroll_tui::search::pane_text(&mut app)
+            .expect("its text")
+            .1
+    };
+    let word = lines
+        .iter()
+        .find_map(|l| l.split_whitespace().find(|w| w.len() > 5 && w.is_ascii()))
+        .expect("a word to find")
+        .to_string();
+    app.key(key('/'));
+    for c in word.chars() {
+        app.key(key(c));
+    }
+    let Mode::Search(s) = &app.mode else {
+        panic!("{:?}", app.mode)
+    };
+    assert!(s.count >= 1, "{word} {s:?}");
+    assert!(screen(&mut app, 120, 24).contains(&word));
+    assert!(!app.follow);
+    app.key(enter());
+    app.key(key('n'));
+    app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(app.search.is_none() && app.mode == Mode::Normal);
+    app.key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+    assert!(app.follow);
 }

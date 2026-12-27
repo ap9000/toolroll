@@ -50,6 +50,7 @@ jobs:
       dmg_name: ${{ steps.pack.outputs.dmg_name }}
       dmg_sha256: ${{ steps.pack.outputs.dmg_sha256 }}
       signed: ${{ steps.pack.outputs.signed }}
+      update_ready: ${{ steps.pack.outputs.update_ready }}
       notarized: ${{ steps.pack.outputs.notarized }}
     steps:
       - name: Check signing and notarization secrets
@@ -58,6 +59,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           PUBLISH_RELEASE: ${{ inputs.publish_release }}
           RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          TOOLROLL_SPARKLE_PUBLIC_KEY: ${{ secrets.TOOLROLL_SPARKLE_PUBLIC_KEY }}
           APPLE_DEVELOPER_ID_P12: ${{ secrets.APPLE_DEVELOPER_ID_P12 }}
           APPLE_DEVELOPER_ID_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_PASSWORD }}
           APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
@@ -74,8 +76,13 @@ jobs:
             HAS_NOTARY=1
           fi
           if { [ "$EVENT_NAME" = "release" ] || [ "$PUBLISH_RELEASE" = "true" ]; } && { [ "$HAS_SIGNING" -eq 0 ] || [ "$HAS_NOTARY" -eq 0 ]; }; then
-            echo "::notice::Apple signing/notarization secrets are not configured yet; skipping macOS DMG build and release upload for ${RELEASE_TAG}. See docs/guide/mac-release.md."
+            echo "::warning title=No Mac download published::${RELEASE_TAG} has no Mac download from this run: Apple signing is not set up on GitHub. Publish it from the owner's Mac. See docs/guide/mac-release.md."
+            echo "### No Mac download was published for ${RELEASE_TAG}" >> "$GITHUB_STEP_SUMMARY"
+            echo "Apple signing is not set up on GitHub. On the owner's Mac, run \`node mac/scripts/release.mjs ${RELEASE_TAG}\`." >> "$GITHUB_STEP_SUMMARY"
             echo "skip=true" >> "$GITHUB_OUTPUT"
+          elif [ "$HAS_SIGNING$HAS_NOTARY" = "11" ] && ! [[ "$TOOLROLL_SPARKLE_PUBLIC_KEY" =~ ^[A-Za-z0-9+/]{43}=$ ]]; then
+            echo "::error::Set TOOLROLL_SPARKLE_PUBLIC_KEY. Without it the signed app can't update itself. See docs/guide/mac-release.md."
+            exit 1
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
@@ -103,6 +110,7 @@ jobs:
 
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         if: steps.secrets.outputs.skip != 'true'
+        id: checkout
         with:
           ref: ${{ steps.meta.outputs.ref }}
           persist-credentials: false
@@ -154,6 +162,8 @@ jobs:
           PUBLISH_RELEASE: ${{ inputs.publish_release }}
           ALLOW_UNSIGNED: ${{ inputs.allow_unsigned }}
           APP_VERSION: ${{ steps.ver.outputs.version }}
+          TOOLROLL_RELEASE_COMMIT: ${{ steps.checkout.outputs.commit }}
+          TOOLROLL_SPARKLE_PUBLIC_KEY: ${{ secrets.TOOLROLL_SPARKLE_PUBLIC_KEY }}
           APPLE_DEVELOPER_ID_P12: ${{ secrets.APPLE_DEVELOPER_ID_P12 }}
           APPLE_DEVELOPER_ID_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_PASSWORD }}
           APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
@@ -170,7 +180,11 @@ jobs:
           KEYCHAIN_PATH="$RUNNER_TEMP/toolroll-signing.keychain-db"
           P12_PATH="$RUNNER_TEMP/dev-id.p12"
           P8_PATH="$RUNNER_TEMP/notary-key.p8"
+          MOUNT=""
           cleanup() {
+            if [ -n "${MOUNT:-}" ]; then
+              hdiutil detach "$MOUNT" >/dev/null 2>&1 || true # guard: allow — cleanup after failed mounted app verification
+            fi
             rm -f "$P12_PATH" "$P8_PATH"
             if [ -f "$KEYCHAIN_PATH" ]; then
               security delete-keychain "$KEYCHAIN_PATH" 2>/dev/null || true # guard: allow — best-effort cleanup of temporary signing keychain on job exit
@@ -201,6 +215,10 @@ jobs:
           DMG_ARGS=(--universal --version "$APP_VERSION" --output "$DMG_PATH")
 
           if [ "$HAS_SIGNING" -eq 1 ]; then
+            # Keychain tools can print certificate attributes even on success.
+            exec 3>&1
+            exec >/dev/null 2>&1
+            trap 'echo "::error::Mac signing, notarization or update verification failed." >&3' ERR
             KEYCHAIN_PASS="$(openssl rand -hex 24)"
             echo "$APPLE_DEVELOPER_ID_P12" | base64 --decode > "$P12_PATH"
             security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
@@ -222,6 +240,16 @@ jobs:
           fi
 
           bash mac/build-dmg.sh "${DMG_ARGS[@]}"
+
+          if [ "$EVENT_NAME" = "release" ] || [ "$PUBLISH_RELEASE" = "true" ]; then
+            MOUNT="$(mktemp -d "$RUNNER_TEMP/verify-dmg.XXXXXX")"
+            hdiutil attach -readonly -nobrowse -mountpoint "$MOUNT" "$DMG_PATH"
+            spctl --assess --type execute "$MOUNT/Toolroll.app"
+            node mac/scripts/verify-update.mjs "$MOUNT/Toolroll.app" "$APP_VERSION"
+            hdiutil detach "$MOUNT"
+            MOUNT=""
+            echo "update_ready=true" >> "$GITHUB_OUTPUT"
+          fi
 
           SHA256="$(awk '{print $1}' "${DMG_PATH}.sha256")"
           node mac/scripts/render-homebrew-cask.mjs \
@@ -274,6 +302,7 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
           DMG_NAME: ${{ needs.build.outputs.dmg_name }}
           SIGNED: ${{ needs.build.outputs.signed }}
+          UPDATE_READY: ${{ needs.build.outputs.update_ready }}
           GH_TOKEN: ${{ github.token }}
         run: |
           if [ "$EVENT_NAME" != "release" ] && [ "$PUBLISH_RELEASE" != "true" ]; then
@@ -288,11 +317,14 @@ jobs:
             echo "::error::Refusing to upload an unsigned DMG to GitHub Release $TAG."
             exit 1
           fi
+          if [ "$UPDATE_READY" != "true" ]; then
+            echo "::error::Refusing to upload without verified update settings."
+            exit 1
+          fi
           gh release upload "$TAG" \
             "$RUNNER_TEMP/mac-release/$DMG_NAME" \
             "$RUNNER_TEMP/mac-release/${DMG_NAME}.sha256" \
-            --repo "$GITHUB_REPOSITORY" \
-            --clobber
+            --repo "$GITHUB_REPOSITORY"
 
       - name: Open Homebrew Cask PR in ap9000/homebrew-toolroll
         if: needs.build.outputs.skipped != 'true'

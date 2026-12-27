@@ -144,6 +144,7 @@ export const PROOF_INVENTORY: readonly ProofRow[] = [
   // Solo or team (Codex round 2): saving a credential is a credential act, solo or not.
   { id: "provider-key", action: "Save an AI provider key", routes: ["/settings/provider-key"], form: "providerKey", field: "password", proof: "credential", ...CREDENTIAL, role: "any", secrets: ["value"], terms: [] },
   { id: "telegram-token", action: "Save the Telegram bot token", routes: ["/settings/telegram-token"], form: "telegramToken", field: "password", proof: "credential", ...CREDENTIAL, role: "any", secrets: ["token"], notProof: ["token"], terms: [] },
+  { id: "onepassword", action: "Change the 1Password service account", routes: ["/settings/1password"], form: "onePassword", field: "password", proof: "credential", ...CREDENTIAL, role: "operator", secrets: ["token"], notProof: ["token"], terms: ["remove"] },
   { id: "email", action: "Set up email", routes: ["/settings/email"], form: "email", field: "token", proof: "credential", ...CREDENTIAL, role: "any", secrets: ["password"], notProof: ["password"], terms: [] },
   { id: "google", action: "Connect Google", routes: ["/settings/google"], form: "google", field: "password", proof: "credential", ...CREDENTIAL, role: "any", secrets: ["clientSecret"], terms: [] },
   { id: "passwordless-on", action: "Turn Passwordless on", routes: ["/settings/passwordless"], form: "passwordless", field: "password", proof: "credential", when: "only to turn it on (off needs nothing)", ...CREDENTIAL, role: "operator", secrets: [], terms: [] },

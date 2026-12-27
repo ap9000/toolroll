@@ -880,6 +880,8 @@ export const directChatTurnSchema = z.object({
     id: hex32, name: z.string(), label: z.string(), why: z.string().optional(), chat: z.string(), href: z.string(),
     localSaved: z.boolean().optional(), replaceAt: z.string().nullable().optional(),
     result: z.string().nullable(), local: z.string().nullable(), github: z.string().nullable(), replace: z.boolean().nullable(), reuse: z.string().nullable(),
+    /** What to say while 1Password answers. Present only where this card can use 1Password. */
+    onePassword: z.string().optional(),
   }).optional(),
   id: hex32,
   seq: z.number().int(),
@@ -1043,6 +1045,12 @@ export const directChatStartedSchema = z.discriminatedUnion("ok", [
     }).optional(),
   }),
   z.object({ ok: z.literal(false), error: z.string(), code: z.string().optional() }),
+]);
+/** 1Password's items for one open card or, for an item's id, the fields to choose from. A field's id is
+ * what the answer sends as `secretRef`. */
+export const directChatSecretChoicesSchema = z.discriminatedUnion("ok", [
+  z.object({ ok: z.literal(true), choices: z.array(z.object({ id: z.string(), name: z.string(), vault: z.string().optional() })) }),
+  z.object({ ok: z.literal(false), error: z.string() }),
 ]);
 export const directChatMutatedSchema = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(true), said: z.string() }),
@@ -2024,6 +2032,7 @@ export const ENGINE_RESPONSES = {
   directChatSteps: { route: "GET /engine/direct-chats/<id>/steps", schema: directChatStepsSchema },
   directChatDetail: { route: "GET /engine/direct-chats/<id>", schema: directChatDetailSchema },
   directChatStarted: { route: "POST /engine/direct-chats, /engine/direct-chats/<id>/messages", schema: directChatStartedSchema },
+  directChatSecretChoices: { route: "POST /engine/direct-chats/<id>/secret-choices", schema: directChatSecretChoicesSchema },
   directChatMutated: { route: "POST /engine/direct-chats/<id>/{stop,model,delete,apply-main-edits,ship-cancel,steps/<step>,turbo}", schema: directChatMutatedSchema },
   directChatShipPreview: { route: "POST /engine/direct-chats/<id>/ship-preview", schema: directChatShipPreviewSchema },
   directChatShipped: { route: "POST /engine/direct-chats/<id>/ship", schema: directChatShippedSchema },
@@ -2070,6 +2079,7 @@ export type AutomationsRead = z.infer<typeof automationsSchema>;
 export type ProjectsRead = z.infer<typeof projectsSchema>;
 export type DirectChatsList = z.infer<typeof directChatsListSchema>;
 export type DirectChatDetail = z.infer<typeof directChatDetailSchema>;
+export type DirectChatSecretChoices = z.infer<typeof directChatSecretChoicesSchema>;
 export type DirectChatStarted = z.infer<typeof directChatStartedSchema>;
 export type DirectChatMutated = z.infer<typeof directChatMutatedSchema>;
 export type DirectChatShipPreviewRead = z.infer<typeof directChatShipPreviewSchema>;

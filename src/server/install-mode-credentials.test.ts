@@ -8,13 +8,15 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { hashPassword } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
 import { openStore, type Store } from "../store.js";
 import { soloNow } from "../install-mode.js";
 import { projectToolsOf } from "../project-tools.js";
 import { readAuthMode } from "../keys.js";
+import { serviceAccountToken } from "../agent-thread/secret-destinations.js";
+import { fakeOp, idOf } from "../../test/fake-op.mjs";
 import { loadBotToken } from "../telegram.js";
 import { readEmailSettings } from "../flow-actions.js";
 import { readGoogleMail } from "../google-mail.js";
@@ -111,6 +113,36 @@ describe("on a solo install, credential acts still take a password typed now", (
     expect(loadBotToken({}, file)).toBeNull();
     expect(await said(await post("/settings/telegram-token", { token, password: PASSWORD }))).toMatch(/said=Bot token saved/);
     expect(loadBotToken({}, file)?.token).toBe(token);
+  });
+
+  test("a 1Password service account: refused without the password, saved and removed with it", async () => {
+    // A stand-in `op`, or none: never this computer's own.
+    const config = join(dir, "config"), token = "ops_" + "a1".repeat(80), tools = join(dir, "tools");
+    mkdirSync(tools);
+    vi.stubEnv("TOOLROLL_PATH_AS_GIVEN", "1");
+    vi.stubEnv("PATH", tools + ":/usr/bin:/bin");
+    expect(await said(await post("/settings/1password", { token, password: "" }))).toMatch(/problem=Enter your Toolroll password to change 1Password/);
+    expect(await serviceAccountToken(config)).toBeNull();
+    const op = fakeOp(tools, { items: [{ id: idOf("payments"), title: "Payments" }], fields: [], value: "x" });
+    expect(await said(await post("/settings/1password", { token, password: PASSWORD }))).toMatch(/said=Service account saved. 1Password answered/);
+    expect(await serviceAccountToken(config)).toBe(token);
+    // Leaving the page stops the check, not the save.
+    op.mode("hang");
+    const gone = new AbortController();
+    const left = fetch(base + "/settings/1password", { method: "POST", headers: { cookie, origin: base }, redirect: "manual", signal: gone.signal,
+      body: new URLSearchParams({ csrf, token, password: PASSWORD }) }).catch(() => "left");
+    await vi.waitFor(() => expect(op.pid()).toBeGreaterThan(0));
+    gone.abort();
+    expect(await left).toBe("left");
+    await vi.waitFor(() => expect(() => process.kill(op.pid(), 0)).toThrow());
+    expect(await said(await post("/settings/1password", { remove: "1", password: "" }))).toMatch(/Nothing changed/);
+    expect(await serviceAccountToken(config)).toBe(token);
+    // Without `op` here any more, the token can still be removed.
+    rmSync(join(tools, "op"));
+    expect(await (await fetch(base + "/settings/integrations", { headers: { cookie } })).text()).toContain("Remove service account");
+    expect(await said(await post("/settings/1password", { remove: "1", password: PASSWORD }))).toMatch(/said=Service account removed/);
+    expect(await serviceAccountToken(config)).toBeNull();
+    vi.unstubAllEnvs();
   });
 
   test("the mail account: refused without the password (the form's token), saved with it", async () => {

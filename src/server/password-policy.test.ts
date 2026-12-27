@@ -54,7 +54,7 @@ const COOKIE_ONLY_POSTS = [
   // Fast or Secure owner mode: switching to Secure is one tap; Secure → Fast proves a credential or passkey in the handler.
   'settings.owner-mode',
   // Saving a credential (a provider key, the Telegram bot token, the mail account, a Google account): from a browser.
-  'settings.provider-key-send', 'settings.telegram-token-send', 'settings.email-send', 'settings.google-send',
+  'settings.provider-key-send', 'settings.telegram-token-send', 'settings.1password-send', 'settings.email-send', 'settings.google-send',
   // Release approval: an approver's project switch, from a browser (automatic proves a typed password in the handler).
   'settings.release-approval-send', 'settings.fast-approvals',
   // Finish green results automatically: an approver's project switch, from a browser (on proves a typed password in the handler).
@@ -89,7 +89,7 @@ const COOKIE_ONLY_POSTS = [
   // Start release & console release passkey / phone-push handoff (plan-v2 §Slice B #4, Codex finding 8): approver cookie session only, never a token.
   'release.start', 'task.release.passkey-challenge', 'task.release.push-phone',
   // Direct Chat: local-clone direct agent chats, loopback + cookie session only, never a token.
-  'direct-chat.step', 'direct-chat.turbo', 'direct-chat.start', 'direct-chat.send', 'direct-chat.stop', 'direct-chat.model', 'direct-chat.delete',
+  'direct-chat.step', 'direct-chat.turbo', 'direct-chat.start', 'direct-chat.send', 'direct-chat.secret-choices', 'direct-chat.stop', 'direct-chat.model', 'direct-chat.delete',
   'direct-chat.attach', 'direct-chat.apply-main', 'direct-chat.repair', 'direct-chat.ship-preview', 'direct-chat.ship', 'direct-chat.ship-cancel',
   'api.direct-chats.handoff', 'engine.direct-chats.handoff', 'api.direct-chats.rewind', 'engine.direct-chats.rewind', 'api.direct-chats.fork', 'engine.direct-chats.fork',
   // The Direct Chat pages' Ship (everyday-8 #6): its review and its yes, from this computer's browser only.
@@ -121,7 +121,7 @@ const PASSWORD_CEREMONIES = [
   '/mode/sign', '/mode/confirm', '/people/projects', '/people/invite', '/people/invite-revoke', '/people/revoke',
   '/projects/onboard-confirm', '/push/subscribe', '/settings/local-mode/off', '/settings/install-mode/solo', '/settings/task-sizing', '/settings/flexible',
   '/settings/flexible-sign-in', '/settings/flexible-sign-in-check', '/settings/flexible-sign-in-clear',
-  '/settings/provider-key', '/settings/telegram-token', '/settings/email', '/settings/google',
+  '/settings/provider-key', '/settings/telegram-token', '/settings/1password', '/settings/email', '/settings/google',
   '/chat/config', '/chat', `/chat/file/${'a'.repeat(32)}`,
   '/connect/pair/ABCD-EFGH',
   '/t/guarded/reopen', '/t/guarded/accept-revision', '/t/guarded/resume', '/t/guarded/approve',

@@ -203,6 +203,8 @@ pub struct LeadChatState {
     pub selected_hit: usize,
     /// True while a `POST /chat` request is in flight.
     pub sending: bool,
+    /// The conversation's lines as last drawn (search.rs).
+    pub text: Vec<String>,
     /// Persistent composer draft (preserved when leaving typing mode to inspect tasks or scroll).
     pub draft: String,
     /// Optimistically displayed operator message immediately after hitting Enter, cleared once synced from server.
@@ -1073,6 +1075,12 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect, docked: bool) {
     }
 
     // ---- Scroll & render visible stream ----
+    if !matches!(app.mode, Mode::ChatCompose(_)) {
+        app.chat.text = rows
+            .iter()
+            .map(|r| crate::search::line_text(&r.line))
+            .collect();
+    }
     let view_h = usize::from(stream_area.height);
     app.chat.total_lines = rows.len();
     app.chat.view_height = view_h;
@@ -1136,6 +1144,9 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect, docked: bool) {
         })
         .collect();
     f.render_widget(Paragraph::new(visible), stream_area);
+    if let Some(search) = app.search.as_ref().filter(|_| app.chat_focused()) {
+        crate::search::highlight(f.buffer_mut(), stream_area, &search.query);
+    }
 
     // ---- Real Rounded Bordered Chatbox ----
     draw_chatbox(f, app, composer_area, &lead_name, typing, &wrapped_draft);

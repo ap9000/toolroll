@@ -1,0 +1,28 @@
+---
+source: crates/toolroll-tui/tests/direct_chats.rs
+expression: shown
+---
+" Toolroll  · shop  $1.84 today · plan 62%                           2 need you  "
+"╭─╭ Direct Chat ─────────────────────────────────────────────────────────────╮─╮"
+"│ │ Fix navbar spacing                                                       │ │"
+"│ │ Claude · payments-api · Turbo mode on                                    │ │"
+"│ │                                                                          │ │"
+"│ │ You                                                                      │ │"
+"│ │ Tighten the navbar horizontal padding.                                   │ │"
+"│ │                                                                          │ │"
+"│ │ Claude                                                                   │ │"
+"│ │ Updated the navbar spacing in src/nav.tsx.                               │ │"
+"│ │ ◐ Working…                                                               │ │"
+"│ │                                                                          │ │"
+"│ │                                                                          │ │"
+"│ │                                                                          │ │"
+"│ │                                                                          │ │"
+"│ │ ? Allow this step?                                                1 of 2 │ │"
+"│ │   npm install left-pad                                                   │ │"
+"│ │   timeout: 60000                                                         │ │"
+"│ │   Installing software always asks.                                       │ │"
+"│ │   1 Allow once    2 Don't allow                                          │ │"
+"│ │                                                                          │ │"
+"╰─│ 1-2  Pick an answer  PgUp  Scroll  Esc  Close                            │─╯"
+"  ╰──────────────────────────────────────────────────────────────────────────╯  "
+" j/k move  ⏎ open  / filter  n new  : all actions                               "

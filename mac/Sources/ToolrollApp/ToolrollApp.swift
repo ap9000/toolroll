@@ -98,7 +98,13 @@ final class ToolrollAppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         MainActor.assumeIsolated {
             NSApp.setActivationPolicy(.regular)
+            #if !UPDATE_TRIAL
             NSApp.activate(ignoringOtherApps: true)
+            #endif
+            AutoUpdater.shared.start(SparkleDriver.forThisCopy())
+            #if UPDATE_TRIAL
+            UpdateTrial.begin()
+            #endif
         }
     }
 
@@ -147,9 +153,17 @@ final class ToolrollAppDelegate: NSObject, NSApplicationDelegate {
                 }
                 return .terminateLater
             default:
+                AutoUpdater.shared.cancelledQuit()
                 return .terminateCancel
             }
         }
+    }
+}
+
+private extension WorkbenchStore {
+    func showUpdates() {
+        showSettings(.about)
+        AutoUpdater.shared.check()
     }
 }
 
@@ -179,6 +193,10 @@ struct ToolrollMacApp: App {
     }
     #endif
 
+    #if UPDATE_TRIAL
+    private let isolated: Void = UpdateTrial.isolate()
+    #endif
+
     static let mainWindowId = "main"
     @NSApplicationDelegateAdaptor(ToolrollAppDelegate.self) private var appDelegate
     @State private var store = WorkbenchStore()
@@ -198,6 +216,10 @@ struct ToolrollMacApp: App {
             MainWorkbenchView(store: store)
                 .frame(minWidth: 740, minHeight: 580)
                 .modifier(WindowOpenerRegistrar())
+                .task(id: "\(store.client.map(ObjectIdentifier.init).debugDescription) \(store.sseConnected)") {
+                    let version = try? await store.client?.serviceVersion()
+                    if !Task.isCancelled { AutoUpdater.shared.connected(to: version) }
+                }
                 .onChange(of: store.isSetupOpen, initial: true) { _, _ in
                     if store.takePermissionsIntroduction() {
                         PermissionPanel.shared.show(store: store, introduction: true)
@@ -220,6 +242,9 @@ struct ToolrollMacApp: App {
         .defaultSize(width: 1380, height: 860)
         .commands {
             CommandGroup(after: .appInfo) {
+                if AutoUpdater.shared.phase != .off || AutoUpdater.shared.newerService != nil {
+                    Button(AutoUpdater.shared.menuTitle) { store.showUpdates() }
+                }
                 Button("What's New") {
                     Task { await ToolrollWindowCoordinator.shared.showWhatsNew(store: store) }
                 }
@@ -598,6 +623,9 @@ private struct ToolrollMenuBarContent: View {
             Text(!store.turboNeeds.isEmpty ? "Needs you (\(store.needsCount))" : store.needsCount > 0 ? "\(store.needsCount) task(s) need your approval" : "Inbox clear")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
+            if AutoUpdater.shared.hasUpdate || AutoUpdater.shared.newerService != nil {
+                Button(AutoUpdater.shared.menuTitle) { store.showUpdates() }
+            }
             Divider()
             ForEach(store.turboNeeds.prefix(5), id: \.id) { need in
                 if let id = need.turboThreadId {
