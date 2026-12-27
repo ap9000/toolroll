@@ -46,6 +46,8 @@ export type GuardPaths = {
   settings?: readonly string[];
   home?: string;
   databaseFile: string;
+  /** Toolroll's own launch, which may come before the database is made: it is guarded where it will be. */
+  starting?: boolean;
   evidenceRoot?: string | null;
   checkout?: string | null;
   session?: readonly string[];
@@ -175,8 +177,7 @@ function commandNames(): string[] {
 }
 
 function locations(paths: GuardPaths) {
-  // One that isn't there yet is guarded where it will be.
-  const database = checked(paths.databaseFile, exists(paths.databaseFile) ? "file" : "fixed");
+  const database = checked(paths.databaseFile, paths.starting && !exists(paths.databaseFile) ? "fixed" : "file");
   const state = checked(dirname(database), "directory");
   const home = checked(resolve(homedir()), "directory");
   const config = settled(configBase(process.env, home));
@@ -561,7 +562,7 @@ export function ownCommand(file: string, args: readonly string[], options: OwnSt
   const databaseFile = guardedDatabase();
   mkdirSync(dirname(databaseFile), { recursive: true, mode: 0o700 });
   const cwd = options.cwd === undefined ? null : resolvedPath(options.cwd), inputs = (options.inputs ?? []).map(resolvedPath), folder = options.folder === undefined ? null : resolvedPath(options.folder);
-  return { ...guardCommand(program, args, { databaseFile, agent: options.agent ?? agentNamed(file), personal: true, keychain: true, terminal: options.terminal === true, ...(cwd === null ? { start: homedir() } : {}), primary: options.primary ?? null,
+  return { ...guardCommand(program, args, { databaseFile, starting: true, agent: options.agent ?? agentNamed(file), personal: true, keychain: true, terminal: options.terminal === true, ...(cwd === null ? { start: homedir() } : {}), primary: options.primary ?? null,
     // Anywhere else it may write already.
     session: cwd !== null && !inputs.includes(cwd) && [tmpdir(), dirname(databaseFile)].map(resolvedPath).some(root => cwd !== root && within(cwd, root)) ? [cwd] : [],
     inputs, runFolders: { root: tmpdir(), own: folder } }), env };

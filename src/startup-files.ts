@@ -40,9 +40,9 @@ function sshNames(home: string, file = join(home, ".ssh/config"), seen = new Set
   });
 }
 /** Settings that make an agent's next start run something (hooks, tool servers, extensions). Held whichever agent starts:
- * builds and chats have settings of their own. Claude alone must save its account, in the file that also names its tool servers, and keeps its plugins up to date. */
-const AGENT_STARTUP: readonly string[] = [".config/opencode", ".codex/config.toml", ".codex/hooks.json", ".gemini/settings.json", ".gemini/extensions", ...PI_AGENT.home];
-const CLAUDE_ACCOUNT = [".claude.json", ".claude/plugins"];
+ * builds and chats have settings of their own. Claude alone must save its account, in the file that also names its tool servers. */
+const AGENT_STARTUP: readonly string[] = [".config/opencode", ".codex/config.toml", ".codex/hooks.json", ".claude/plugins", ".gemini/settings.json", ".gemini/extensions", ...PI_AGENT.home];
+const CLAUDE_ACCOUNT = ".claude.json";
 /** Codex builds and chats sign in with a copy. Only a terminal the person opened renews the original. */
 const CODEX_ACCOUNT = ".codex/auth.json";
 
@@ -82,7 +82,7 @@ export function namesOf(path: string): string[] {
 export function startupFiles(home: string, config: string, agent: string | null, personal = false): string[] {
   const inHome = (name: string) => !name.startsWith(".git/");
   const names = [...PROTECTED_FILES.filter(inHome), ...PROTECTED_DIRS.filter(inHome), ...HOME_PERSISTENCE, ...MORE_STARTUP,
-    ...AGENT_STARTUP, ...(agent === "claude" ? [] : CLAUDE_ACCOUNT), ...(agent === "codex" && personal ? [] : [CODEX_ACCOUNT])];
+    ...AGENT_STARTUP, ...(agent === "claude" ? [] : [CLAUDE_ACCOUNT]), ...(agent === "codex" && personal ? [] : [CODEX_ACCOUNT])];
   // Where the person moved a program's settings to, and Toolroll's own programs read them.
   const moved = ["GIT_CONFIG_GLOBAL", "GH_CONFIG_DIR", "NPM_CONFIG_USERCONFIG", "npm_config_userconfig"].flatMap(name => process.env[name] ?? []).filter(path => isAbsolute(path) && resolve(path).startsWith(home + "/"));
   const paths = names.flatMap(name => [join(home, name), ...(name.startsWith(".config/") && isAbsolute(config) ? [join(config, name.slice(".config/".length))] : [])]);

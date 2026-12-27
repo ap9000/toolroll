@@ -129,9 +129,8 @@ commands may still act with its own access to Toolroll files. On Linux a build
 can add a startup or agent settings file that did not exist when it started and
 read a browser profile first made while it runs. It can also change what a
 startup file of yours loads from somewhere else in your home folder. A Claude
-build can add a tool server or plugin to your own Claude, because Claude saves
-its account in the same file; Toolroll’s own Claude runs load it only inside the
-guard. A build can change your other
+build can add a tool server to your own Claude, because Claude saves its account
+in the same file. Toolroll’s own Claude runs load it only inside the guard. A build can change your other
 tools, such as those in `~/.cargo/bin`, a version manager’s folder or
 `~/.local/share/claude`. Later
 builds then run them inside the guard, and you run them outside it.
