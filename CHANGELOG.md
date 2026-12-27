@@ -17,6 +17,8 @@ the older format.
 
 - **First start on a busy disk.** Starting Toolroll no longer says a project's builder stopped because the
   database is locked.
+- **Undo in Mac message boxes.** Command-Z works every time. After some launches it did nothing.
+- **Text typed before connecting.** What you type on the Mac’s Home stays in the box when Toolroll starts.
 
 ## 0.9.229 — 2026-12-26
 
