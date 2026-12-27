@@ -10,7 +10,7 @@ import { evalHidden } from "./eval-gate.js";
 import { configBase, NAMES } from "./names.js";
 import { guardedDatabase, heldInstalls, locateProgram, npmSettings, ownCache, ownProgram, personEnv, personPath, ROOT_FOLDERS, sound, within } from "./program-folders.js";
 import { browserStorageNames } from "./protected-storage.js";
-import { toolrollPackageRoot } from "./trust-repair.js";
+import { toolrollPackageRoot, trustRepair, type TrustRepair } from "./trust-repair.js";
 import { namesOf, startupFiles, resolvedPath } from "./startup-files.js";
 import { rootOwnedBinary } from "./trusted-path.js";
 
@@ -197,7 +197,8 @@ function locations(paths: GuardPaths) {
   const caches = NAMES.map(name => follow(join(cached && isAbsolute(cached) ? cached : join(home, ".cache"), name)));
   const roots = [state, ...[...homes.flatMap(root => NAMES.flatMap(name => [join(root, "." + name), join(root, ".config", name)])), ...NAMES.map(name => join(config, name))].map(follow), ...caches];
   // Read once: a sign-in between two looks must not leave the folder neither covered nor left out.
-  const login = process.platform === "linux" ? loginFolder() : [];
+  // One that works alone gets an empty /run (mounts), with no login folder in it to cover.
+  const login = process.platform === "linux" && !paths.alone ? loginFolder() : [];
   const freshRun = process.platform === "linux" && login.length === 0 && exists("/run/systemd/system");
   const services = process.platform === "darwin"
     ? [follow(join(home, "Library/LaunchAgents"))]
@@ -631,16 +632,30 @@ export function guardRestrictions(paths: GuardPaths) {
   } catch { return fail(); }
 }
 
+/** On Linux, how to make the files of this install its owner's alone to change, or null when they are. Another account
+ * that can change them is inside every protection here, so nothing starts until then. A Mac's Homebrew folders belong to
+ * its administrators. */
+export function ownFilesRepair(): TrustRepair | null {
+  if (process.platform !== "linux") return null;
+  const file = fileURLToPath(import.meta.url), root = toolrollPackageRoot(), uid = process.geteuid!();
+  const owner = lstatSync(root ?? file).uid;
+  return trustRepair(file, { owners: [0, owner], stickyAbove: true, ownTree: owner === uid ? root : null });
+}
+
 let ready = false;
-export function guardAvailable(): boolean {
-  if (ready) return true;
+export const guardAvailable = (): boolean => guardCheck().ok;
+/** Whether the guard can start here, and what the system said when it can't. */
+export function guardCheck(): { ok: boolean; said: string } {
   try {
+    if (ownFilesRepair() !== null) return { ok: false, said: "" };
+    if (ready) return { ok: true, said: "" };
     const binary = backend();
     const check = ["/bin/sh", "-c", "/bin/cat /dev/null && ! /bin/cat /etc/hosts"];
     const target = realpathSync.native("/etc/hosts");
     const args = binary === sandbox
       ? ["-p", "(version 1)(allow default)" + seatbelt({ hidden: [target], exceptions: [], immutable: [], work: [], fixed: [], installs: [], gits: [], inPlace: false, entry: null, own: [], runRoots: [], metadata: [], freshRun: false, keychain: false, alone: false }), ...check]
       : [...namespace, "--tmpfs", "/etc", "--", ...check];
-    return ready = spawnSync(binary, args, { env: {}, stdio: "ignore", timeout: 750 }).status === 0;
-  } catch { return false; }
+    const ran = spawnSync(binary, args, { env: {}, stdio: ["ignore", "ignore", "pipe"], encoding: "utf8", timeout: 750 });
+    return { ok: ready = ran.status === 0, said: ran.stderr ?? "" };
+  } catch { return { ok: false, said: "" }; }
 }

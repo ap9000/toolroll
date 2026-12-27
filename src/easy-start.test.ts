@@ -533,7 +533,8 @@ describe("l1: a Linux computer missing the sandbox's programs (stranger test, Ub
     const { seams, lines, inits, calls } = scripted({ proofs: [NONE], local: ["absent"], problem });
     seams.sandbox = async () => ({ missing: [], problem, repair: ["Fix it with:", "  chmod go-w '/home/someone/.npm-global'"] });
     expect(await runEasyStart("start", bare, seams)).toBe(3);
-    expect(lines).toEqual([`Agents can't run in a sandbox here: ${problem}.`, "Fix it with:", "  chmod go-w '/home/someone/.npm-global'", "Then run toolroll again."]);
+    expect(lines).toEqual([`Agents can't run in a sandbox here: ${problem}.`, "Fix it with:", "  chmod go-w '/home/someone/.npm-global'", "Then run toolroll again.",
+      "To start now with a password instead, run `toolroll up`. Agents then run only once the sandbox works."]);
     expect(inits).toEqual([]);
     expect(calls).toEqual([]);
   });

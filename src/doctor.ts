@@ -31,7 +31,8 @@ import { processIdentityProblem } from "./process-identity.js";
 import { readProtectedStorageState, storageAccessHolder, storageBoundedWords, storageWholeRootWords, type ProtectedStorageState } from "./protected-storage.js";
 import { providersReadiness, type ProviderReadiness } from "./preflight.js";
 import { ALL_CREDENTIAL_ENV, PROVIDER_IDS } from "./provider.js";
-import { guardAvailable, GUARD_REFUSAL } from "./toolroll-guard.js";
+import { guardAdvice } from "./guard-advice.js";
+import { GUARD_REFUSAL } from "./toolroll-guard.js";
 
 /** Something that holds a credential a build could read, by name only, and what the owner does about it. */
 export type DoctorFinding = { where: string; names: string[]; steps: string[] };
@@ -513,8 +514,8 @@ export async function runDoctorCommand(argv: readonly string[], write: (line: st
     return 2;
   }
   const report = await auditServiceEnvironment(deps);
-
-  report.sandbox = { engine: "Toolroll guard", version: "", problem: guardAvailable() ? null : GUARD_REFUSAL };
+  const { problem, kind, lines: repair } = guardAdvice();
+  report.sandbox = { engine: "Toolroll guard", version: "", problem: problem === null ? null : `${GUARD_REFUSAL} ${problem[0]!.toUpperCase()}${problem.slice(1)}.`, ...(kind === undefined ? {} : { kind }), ...(repair.length === 0 ? {} : { repair }) };
   report.agents = await (deps.agentProblems ?? (() => agentTrustProblems(deps.env ?? process.env, deps.uid ?? process.getuid?.() ?? -1)))();
   // A git older than the floor: named here too, and the console and worker won't start on it.
   report.git = { floor: GIT_FLOOR_WORDS, problem: deps.gitFloorProblem === undefined ? installedGitFloorProblem() : deps.gitFloorProblem };

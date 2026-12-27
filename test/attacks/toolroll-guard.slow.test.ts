@@ -656,6 +656,33 @@ test("a build commits, and nothing it can add to the project's Git data runs lat
   expect(spawnSync("git", ["-C", main, "log", "--format=%s", "mine"], { encoding: "utf8" }).stdout).toContain("mine");
 });
 
+// Whether /run/user is there depends on the computer: a sign-in makes it, a container or a fresh server has none.
+test.runIf(process.platform === "linux").each([
+  ["nobody has signed in", []], ["the person is signed in", ["/run/user/me"]], ["only somebody else is", ["/run/user/65533"]],
+  ["systemd runs and nobody is", ["/run/systemd/system"]], ["systemd runs and the person is", ["/run/systemd/system", "/run/user/me"]],
+] as const)("every kind of launch starts, and none reaches the person's login session, when %s", (_when, folders) => {
+  const { paths } = fixture(), me = String(process.getuid!()), own = `/run/user/${me}`;
+  const guard = join(import.meta.dirname, "../../src/toolroll-guard.ts");
+  const probe = `const fs = require("node:fs"); let seen = []; try { seen = fs.readdirSync(${q(own)}); } catch {}
+    let made = false; try { fs.mkdirSync(${q(own)}, { recursive: true }); fs.writeFileSync(${q(join(own, "mine"))}, "x"); made = true; } catch {}
+    console.log(JSON.stringify({ seen, made }));`;
+  // Only root adds to a real /run. Inside this stand-in for the computer, what root owns looks like nobody's: say again whose it is.
+  const script = `import { spawnSync } from "node:child_process"; import fs, { existsSync, writeFileSync } from "node:fs"; import { syncBuiltinESMExports } from "node:module";
+    for (const name of ["lstatSync", "statSync"]) { const real = fs[name]; fs[name] = (...given) => { const found = real(...given); if (found?.uid === 65534) found.uid = 0; return found; }; }
+    syncBuiltinESMExports();
+    const { guardCommand } = await import(${JSON.stringify(guard)});
+    if (existsSync(${JSON.stringify(own)})) writeFileSync(${JSON.stringify(join(own, "bus"))}, "x");
+    for (const alone of [true, false]) {
+      const made = guardCommand(process.execPath, ["-e", ${JSON.stringify(probe)}], { ...${JSON.stringify(paths)}, alone });
+      const ran = spawnSync(made.file, made.args, { encoding: "utf8", env: { PATH: "/usr/bin:/bin", HOME: process.env.HOME } });
+      console.log(ran.status, (ran.stdout + ran.stderr).trim());
+    }`;
+  const made = folders.flatMap(path => ["--dir", path.replace(/me$/, me)]);
+  const ran = spawnSync("/usr/bin/bwrap", ["--unshare-user", "--dev-bind", "/", "/", "--tmpfs", "/run", ...made, "--chmod", "0555", "/run", "--", process.execPath, "--import", "tsx", "--input-type=module", "-e", script],
+    { encoding: "utf8", cwd: join(import.meta.dirname, "../.."), env: { ...process.env, XDG_RUNTIME_DIR: own } });
+  expect(ran.stdout.trim().split("\n"), ran.stderr).toEqual(Array(2).fill('0 {"seen":[],"made":false}'));
+});
+
 test("a launch that works alone reaches no network, no other program and nothing in the home folder but its tools", async () => {
   const { paths } = fixture();
   const home = realpathSync(homedir()), checkout = folder(join(home, "project")), sibling = write(join(home, "other-project/notes.txt"), "private");

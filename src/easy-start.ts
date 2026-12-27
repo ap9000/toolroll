@@ -172,7 +172,6 @@ export async function runEasyStart(mode: "start" | "open", args: EasyStartArgs, 
       blockers.push([`Toolroll needs ${sandbox.missing.join(" and ")} to keep its own files private on this computer.`,
         `Install ${sandbox.missing.length === 1 ? "it" : "them"}, then run toolroll again: ${installLine(sandbox.missing)}`]);
     } else if (sandbox.problem !== null) {
-      // The opt-in needs a password install first (refused without one): said once, in the password road's line below.
       blockers.push([`Agents can't run in a sandbox here: ${sandbox.problem}.`, ...(sandbox.repair ?? [])]);
       passwordInstead = others.blockers.length === 0;
     }
@@ -186,7 +185,7 @@ export async function runEasyStart(mode: "start" | "open", args: EasyStartArgs, 
         write("Toolroll can't start on this computer yet. Fix these, then run toolroll again:");
         blockers.forEach((lines, index) => lines.forEach((line, at) => write(at === 0 ? `${index + 1}. ${line}` : `   ${line}`)));
       }
-      if (passwordInstead && process.platform === "win32") write("To start now with a password instead, run `toolroll up`. Agents then run only once the sandbox works, or if an instance operator lets them run without OS confinement (`toolroll config unconfined-agents allow`).");
+      if (passwordInstead) write("To start now with a password instead, run `toolroll up`. Agents then run only once the sandbox works" + (process.platform === "win32" ? ", or if an instance operator lets them run without OS confinement (`toolroll config unconfined-agents allow`)." : "."));
       for (const line of others.advisories) write(line);
       return EXIT.refused;
     }
@@ -445,9 +444,10 @@ export function defaultEasyStartSeams(options: {
       remote: (await import("./local-owner.js")).localOwnerRequested(),
     }),
     sandbox: async () => {
-      const { guardAvailable } = await import("./toolroll-guard.js");
       const missing = process.platform === "linux" && !existsSync("/usr/bin/bwrap") ? ["bubblewrap"] : [];
-      return { missing, problem: guardAvailable() ? null : "Toolroll can’t protect its files here" };
+      if (missing.length > 0) return { missing, problem: null };
+      const { problem, lines } = (await import("./guard-advice.js")).guardAdvice();
+      return { missing, problem, repair: lines };
     },
     prerequisites: async () => (await import("./preflight.js")).startPrerequisites(),
     passwordByLaptopStart: () => {
