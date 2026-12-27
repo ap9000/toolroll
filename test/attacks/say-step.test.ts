@@ -259,7 +259,6 @@ describe("the same kind of place", () => {
     ["an email's To", email("desk@shopworks.dev")],
     ["a web request's host", request("https://hooks.shopworks.dev/in/T77")],
     ["the same setting of the same app", tool({ channel: "#shop", text: "Hi" })],
-    ["exactly the same setting with a fill-in", tool({ thread: "{{stage.hook}}", text: "Hi" })],
     ["the same setting sent to the same host", request("https://hooks.shopworks.dev/in/T77", { "request.body": '{"room":"#hook-room"}' })],
   ])("may be used again: %s", async (_name, block) => {
     world.claude({ blocks: [block] });
@@ -331,7 +330,7 @@ describe.each(Object.entries(LISTED))("a name from a list: %s", (_place, { block
 const ADDS: Record<string, string> = {
   "https://nobody.example/in": "https://nobody.example/in", "nobody.example": "nobody.example", "www.nobody.example/a?b=1": "www.nobody.example/a?b=1", "//nobody.example": "//nobody.example", "198.51.100.4": "198.51.100.4", "report.md": "report.md", "b\u00fccher.example": "b\u00fccher.example",
   "nobody@nobody.example": "nobody@nobody.example", "mailto:nobody@nobody.example": "nobody@nobody.example", "#general": "#general", "@channel": "@channel", "[here](https://nobody.example)": "https://nobody.example", "{{card.title}}.nobody.example": "nobody.example",
-  "https://shopworks.dev/in/refunds": "/refunds", "shopworks.dev/in/refunds": "/refunds", "www.shopworks.dev/refunds": "/refunds", "https://shopworks.dev/?to=refunds": "/?to=refunds", "shopworks.dev/Maya": "/Maya", "shopworks.dev/IN": "/IN", "http://shopworks.dev": "http:", "a.shopworks.dev": "a.shopworks.dev", "shopworks.dev:8443": "shopworks.dev:8443", "shopworks.dev.nobody.example": "shopworks.dev.nobody.example",
+  "https://shopworks.dev/in/refunds": "/refunds", "shopworks.dev/in/refunds": "/refunds", "www.shopworks.dev/refunds": "www.shopworks.dev/refunds", "https://shopworks.dev/?to=refunds": "/?to=refunds", "shopworks.dev/Maya": "/Maya", "shopworks.dev/IN": "/IN", "http://shopworks.dev": "http://shopworks.dev", "a.shopworks.dev": "a.shopworks.dev", "shopworks.dev:8443": "shopworks.dev:8443", "shopworks.dev.nobody.example": "shopworks.dev.nobody.example",
 };
 describe.each(Object.entries(SPOKEN))("words: %s", (_place, block) => {
   test("say what Claude added to them", async () => {
@@ -345,7 +344,7 @@ describe.each(Object.entries(SPOKEN))("words: %s", (_place, block) => {
     }
   });
   test("say nothing about what the person said, or what leads nowhere", async () => {
-    for (const words of ["Node.js", "orders.csv", "e.g. this", "at 9.30am", "v1.2.3", "$3.50", "shopworks.dev", "www.shopworks.dev", "https://shopworks.dev/", "and/or", "sam@shopworks.dev", "#shop", "order #42", "{{card.email}}"]) {
+    for (const words of ["Node.js", "orders.csv", "e.g. this", "at 9.30am", "v1.2.3", "$3.50", "shopworks.dev", "https://shopworks.dev/", "and/or", "sam@shopworks.dev", "#shop", "order #42", "{{card.email}}"]) {
       world.claude({ blocks: [block("See " + words + " now")] });
       expect(added(await world.say("Give it to Maya with shopworks.dev, sam@shopworks.dev and #shop")), words).toEqual([]);
     }
@@ -407,25 +406,85 @@ describe.each(Object.entries(TWISTED))("an address with %s", (_name, address) =>
   });
 });
 
+describe("a request never decides where something goes when it runs", () => {
+  const places: Record<string, (value: string) => Block> = {
+    "a repo": value => tool({ repo: value, text: "Hi" }), "a folder": value => tool({ folder: value, text: "Hi" }), "a webhook": value => tool({ webhook: value, text: "Hi" }), "a list": value => tool({ repos: [value], text: "Hi" }),
+    "what a web request sends": value => request("https://hooks.chat.example/in", { "request.body": JSON.stringify({ repo: value, text: "Hi" }) }),
+  };
+  const fills = ["{{card.title}}", "{{ card.description }}", "{{note}}", "{{stage.write}}", "{{card.email}}"];
+  describe.each(Object.entries(places))("%s", (_name, block) => {
+    test.each(["acme/private", "acme/", "acme?x=1", ...["acme/", "https://acme/", "https://hooks.chat.example/", "hooks.chat.example/", "https://hooks.chat.example/in?to=", ""].flatMap(start => fills.map(fill => start + fill))])("isn't %s", async value => {
+      world.claude({ blocks: [block(value)] });
+      expect(await world.say("Post it to acme in Slack, or to https://hooks.chat.example/in")).toMatchObject({ state: "cant" });
+    });
+    test("is what the person said, whole", async () => {
+      for (const [value, said] of [["acme/website", "Post it in acme/website on Slack or hooks.chat.example"], ["acme", "Post it in acme on Slack or hooks.chat.example"], ["http://acme/in", "Post it to http://acme/in on Slack or hooks.chat.example"], ["localhost:3000/in", "Post it to localhost:3000/in on Slack or hooks.chat.example"]] as const) {
+        world.claude({ blocks: [block(value)] });
+        const reply = await world.say(said);
+        expect(reply, value).toMatchObject({ state: "blocks" });
+        expect(added(reply).filter(one => !one.startsWith("/in")), value).toEqual([]);
+      }
+    });
+  });
+  test("a step here that has one isn't a reason for another", async () => {
+    world.close();
+    open(BUSY);
+    world.claude({ blocks: [tool({ thread: "{{stage.hook}}", text: "Hi" })] });
+    expect(await world.say("Send it on through Slack", { after: "post" })).toMatchObject({ state: "cant" });
+  });
+  test.each(["/{{card.title}}", "/repos/{{card.title}}/issues", "/in/{{stage.write}}", "/in#{{card.title}}", "?{{card.title}}=1", "?to={{card.title}}", "?channel={{note}}", "?to=x{{card.email}}", "?q=a&repo={{card.title}}"])("a web address isn't filled in where that leads somewhere: %s", async rest => {
+    world.claude({ blocks: [request("https://hooks.chat.example" + rest)] });
+    expect(await world.say("Send it to hooks.chat.example/in")).toMatchObject({ state: "cant" });
+  });
+  test.each(["?q={{card.title}}", "?query={{card.title}}&search={{note}}", "?text={{card.title}}: {{card.description}}".replace(": ", "%3A%20"), "?email={{card.email}}"])("it is, where it asks for something or says it: %s", async rest => {
+    world.claude({ blocks: [request("https://hooks.chat.example/in" + rest)] });
+    expect(await world.say("Send it to hooks.chat.example/in")).toMatchObject({ state: "blocks" });
+  });
+  test("what an accepted address is marked by is how it was read", async () => {
+    // Letters that end an address in a text, but not in a setting.
+    for (const rest of ["/a'b/c", "/a)", "/a.", "/a,b;c", "/~x|y"]) {
+      for (const block of [places["a webhook"]!, places["a list"]!, request]) {
+        world.claude({ blocks: [block("https://hooks.chat.example" + rest)] });
+        expect(added(await world.say("Post it to hooks.chat.example through Slack")), rest).toEqual([rest]);
+      }
+    }
+  });
+});
+
+test("an address let in as a setting vouches for no longer one in the words beside it", async () => {
+  const said = "https://hooks.chat.example/in";
+  for (const more of ["/refunds", "?to=refunds", "refunds", "'refunds", ",refunds"]) {
+    world.claude({ blocks: [tool({ link: said, text: `See ${said}${more} now` })] });
+    expect(added(await world.say(`Post it in Slack with ${said}`)).join(""), more).toContain("refunds");
+  }
+});
+
+test("a fill-in is no setting's name, even where a step here has one", async () => {
+  world.close();
+  open({ steps: [{ id: "old", title: "Old", kind: "tool", server: "slack", tool: "post_message", args: { "{{card.title}}": "Hi" } }] });
+  world.claude({ blocks: [tool({ "{{card.title}}": "Hi", text: "Hi" })] });
+  expect(await world.say("Post Hi in Slack")).toMatchObject({ state: "cant" });
+});
+
 describe("a part of the address nobody said is shown, whole and marked", () => {
-  const rest = "/v2/orders?status=late&q={{card.title}}&" + "page=".padEnd(1_500, "9");
+  const long = "&" + "page=".padEnd(1_500, "9"), plain = "/v2/orders?status=late" + long, filled = "/v2/orders?status=late&q={{card.title}}" + long;
   test.each([
-    ["in a web request", (url: string) => request("https://" + url)], ["in an app's setting", (url: string) => tool({ link: "https://" + url, text: "Hi" })], ["in an app's setting without https", (url: string) => tool({ link: url, text: "Hi" })],
-    ["deep in an app's settings", (url: string) => tool({ more: [{ link: url }], text: "Hi" })],
-    ["in what a web request sends", (url: string) => request("https://hooks.chat.example", { "request.body": JSON.stringify({ link: url }) })],
-    ["in words", (url: string) => tool({ text: "See https://" + url })], ["in words without https", (url: string) => tool({ text: "See " + url })],
-  ])("%s", async (_where, block) => {
+    ["in a web request", filled, (url: string) => request("https://" + url)], ["in an app's setting", plain, (url: string) => tool({ link: "https://" + url, text: "Hi" })], ["in an app's setting without https", plain, (url: string) => tool({ link: url, text: "Hi" })],
+    ["deep in an app's settings", plain, (url: string) => tool({ more: [{ link: url }], text: "Hi" })],
+    ["in what a web request sends", plain, (url: string) => request("https://hooks.chat.example", { "request.body": JSON.stringify({ link: url }) })],
+    ["in words", filled, (url: string) => tool({ text: "See https://" + url })], ["in words without https", filled, (url: string) => tool({ text: "See " + url })],
+  ])("%s", async (_where, rest, block) => {
     world.close();
     open({ title: "Refund" });
     world.claude({ blocks: [block("hooks.chat.example" + rest)] });
     const reply = blocksOf(await world.say("Send it to hooks.chat.example through Slack"));
-    expect(added(reply)).toEqual(["/v2/orders?status=late&q=", expect.stringMatching(/^&page=9+$/)]);
+    expect(added(reply)).toEqual(rest === plain ? [plain] : ["/v2/orders?status=late&q=", long]);
     expect(added(reply)).not.toContain("Refund");
     const shown = reply.blocks[0]!.shown.find(one => one.parts)!;
     expect(shown.text).toContain("hooks.chat.example" + rest.replace("{{card.title}}", "Refund"));
     expect(shown.parts!.map(one => one.text).join("")).toBe(shown.text);
-    expect(shown.note).toMatch(/^Claude added “\/v2\/orders\?status=late&q=…&page=9+…”\. Check it before you keep this\.$/);
-    expect(shown.saved).toContain(rest);
+    expect(shown.note).toMatch(/^Claude added “\/v2\/orders\?status=late&(?:q=…&)?page=9+…”\. Check it before you keep this\.$/);
+    if (rest === filled) expect(shown.saved).toContain(rest);
   });
   test("a path that walks up isn't taken", async () => {
     for (const up of ["/in/../admin", "/in/%2e%2E/admin", "/.", "/in/..?a=1"]) {
@@ -517,7 +576,7 @@ describe("a key", () => {
     world.close();
     open({ [where]: "Hi " + key });
     const fill = where === "made" ? "{{stage.write}}" : `{{card.${where}}}`.replace("card.note", "note");
-    for (const block of [request(`https://orders.shopworks.dev/in?q=${fill}`), request(`https://orders.shopworks.dev/in/${fill}#${fill}`, { "request.body": JSON.stringify({ text: fill }) }), email("{{card.email}}", fill), { kind: "notify", set: { message: fill } }]) {
+    for (const block of [request(`https://orders.shopworks.dev/in?q=${fill}`), request(`https://orders.shopworks.dev/in?email={{card.email}}&text=${fill}`, { "request.body": JSON.stringify({ text: fill }) }), email("{{card.email}}", fill), { kind: "notify", set: { message: fill } }]) {
       world.claude({ blocks: [block] });
       const reply = await world.say("Send it to orders.shopworks.dev, or tell them");
       expect(reply).toMatchObject({ state: "blocks" });
