@@ -1,0 +1,136 @@
+// What a key looks like, with nothing from Node, so the browser can use it too. evidence.ts scans with the same list.
+
+/**
+ * High-confidence secret shapes ONLY (audit IV-7): a detector that cries
+ * wolf trains people to approve wolves. Each pattern is a format no
+ * ordinary source line matches by accident; generic "password=" shapes
+ * are deliberately absent — test fixtures would drown the signal.
+ */
+// A key whose alphabet has "-" may end with one (base64url): it ends at a word boundary, or where its alphabet does
+// (a plain `\b` misses "AIza…-" followed by a space, since "-" and " " are both non-word).
+export const SECRET_PATTERNS: readonly { name: string; pattern: RegExp }[] = [
+  { name: "private-key", pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----/ },
+  { name: "aws-access-key", pattern: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/ },
+  { name: "github-token", pattern: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b|github_pat_[A-Za-z0-9_]{22,}/ },
+  { name: "slack-token", pattern: /\bxox[baprs]-[A-Za-z0-9-]{10,}(?:\b|(?![\w-]))/ },
+  { name: "npm-auth-token", pattern: /_authToken\s*=\s*[^\s$][^\s]*/ },
+  { name: "openai-key", pattern: /\bsk-[A-Za-z0-9_-]{32,}(?:\b|(?![\w-]))/ },
+  // v99: the other keys a team pastes most.
+  { name: "stripe-key", pattern: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{24,}\b|\bwhsec_[A-Za-z0-9]{24,}\b/ },
+  { name: "google-api-key", pattern: /\bAIza[0-9A-Za-z_-]{35}(?:\b|(?![\w-]))/ },
+  { name: "gitlab-token", pattern: /\bglpat-[A-Za-z0-9_-]{20,}(?:\b|(?![\w-]))/ },
+  { name: "telegram-bot-token", pattern: /\b\d{8,10}:AA[A-Za-z0-9_-]{33}(?:\b|(?![\w-]))/ },
+  { name: "discord-bot-token", pattern: /\b[MN][A-Za-z\d]{23,25}\.[\w-]{6}\.[\w-]{27,}(?:\b|(?![\w-]))/ },
+  { name: "password-in-url", pattern: /\b[a-z][a-z0-9+.-]*:\/\/[^\s:@/]+:[^\s:@/]{3,}@[^\s/]/i },
+  // T2 review: a PuTTY private key's first line, and an AWS secret key assigned on its own (its 40 characters).
+  { name: "putty-private-key", pattern: /PuTTY-User-Key-File-\d+:/ },
+  // (The name may be quoted, as in JSON, a dict literal or quoted YAML; SecretAccessKey is the AWS CLI's and STS's JSON.)
+  { name: "aws-secret-key", pattern: /\b(?:aws_secret_access_key|SecretAccessKey)\b["']?\s*[=:]\s*["']?[A-Za-z0-9/+]{40}/i },
+];
+
+/** Hosts the DNS standards reserve for examples and loopback (RFC 2606,
+ * RFC 6761): a URL with a password on one of these reaches nothing real. */
+function reservedHost(host: string): boolean {
+  const name = host.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (name === "127.0.0.1" || name === "::1") return true;
+  if (/(?:^|\.)example\.(?:com|net|org)$/.test(name)) return true;
+  return /(?:^|\.)(?:example|test|invalid|localhost)$/.test(name);
+}
+
+/** Mostly one character, e.g. "sk-" and forty a's: a fixture, not a key. */
+function repeatedFiller(value: string): boolean {
+  const longest = value.split(/[^A-Za-z0-9]+/).reduce((best, part) => (part.length > best.length ? part : best), "");
+  if (longest.length < 8) return false;
+  const counts = new Map<string, number>();
+  for (const char of longest) counts.set(char, (counts.get(char) ?? 0) + 1);
+  return Math.max(...counts.values()) * 2 > longest.length;
+}
+
+/**
+ * Whether one matched secret shape is a documented or reserved placeholder:
+ * anything spelling EXAMPLE (AWS's own AKIAIOSFODNN7EXAMPLE), a password on
+ * a reserved example host, or a value that is mostly one repeated character.
+ */
+export function isPlaceholderSecret(name: string, line: string, match: RegExpExecArray): boolean {
+  if (name === "private-key") return false;
+  if (/example/i.test(match[0])) return true;
+  if (name !== "password-in-url") return repeatedFiller(match[0]);
+  const host = /^(\[[^\]\s]*\]|[^\s/:?#'"`]+)/.exec(line.slice(match.index + match[0].length - 1))?.[1] ?? "";
+  const password = /:([^\s:@/]+)@[^@]*$/.exec(match[0])?.[1] ?? "";
+  return reservedHost(host) || repeatedFiller(password);
+}
+
+
+/** A message with one kind of line ending. A form sends CR LF where its text field holds LF, so a place or a yes for one is wrong for the other. */
+export const plainLines = (text: string): string => text.replace(/\r\n?/g, "\n");
+
+/** Where one key sits in a message, in UTF-16 units. */
+export type SecretSpot = { kind: string; start: number; end: number };
+
+const FILLER = /1234567890|abcdefghij|your[-_]|placeholder|redacted|dummy|xxxx/i;
+// What people write where a password goes: a variable, a slot, or the default of a local database.
+const SLOT = /^(?:\$.*|<.*|\{.*|\[.*|%.*|\*+|pass(?:word|wd)?|pwd|secret|postgres|root|admin|user|test|guest|changeme)$/i;
+
+/** A private key from its first line, up to the next one: a line someone only quotes is a key of its own, or none. */
+function privateKeyIn(kind: string, block: string, from: number, head: number): SecretSpot | null {
+  const whole = (kind === "private-key" ? /^[^]*?-----END [A-Z ]*PRIVATE KEY-----/ : /^[^]*?Private-MAC: \S+/).exec(block)?.[0]
+    ?? /^.*(?:(?:\r\n?|\n)(?:[A-Za-z-]+: .*|[ \t]*(?:[A-Za-z0-9+/=]+[ \t]*)?)(?=[\r\n]|$))*/.exec(block)![0].trimEnd();
+  return /[A-Za-z0-9+/]{40}/.test(whole.slice(head)) ? { kind, start: from, end: from + whole.length } : null;
+}
+
+/** The key itself inside one match, or null when the words around it only talk about one. */
+function keyIn(kind: string, text: string, match: RegExpExecArray): SecretSpot | null {
+  const from = match.index, found = match[0];
+  if (isPlaceholderSecret(kind, text, match)) return null;
+  if (kind === "password-in-url") {
+    const [, user = "", password = ""] = /\/\/([^:]*):([^@]*)@/.exec(found) ?? [];
+    if (SLOT.test(password) || password.toLowerCase() === user.toLowerCase()) return null;
+    return { kind, start: from, end: from + /^[^\s"'`<>)\]},;]*/.exec(text.slice(from))![0].length };
+  }
+  // An assignment: the value alone.
+  const value = kind === "aws-secret-key" ? /[A-Za-z0-9/+]{40}$/.exec(found)?.[0]
+    : kind === "npm-auth-token" ? /^_authToken\s*=\s*["']?([\w+/=.-]{16,})["']?$/.exec(found)?.[1] : found;
+  if (value === undefined || FILLER.test(value)) return null;
+  // Class names and settings can share these prefixes. A real key holds a digit.
+  if (/^(?:openai|slack|npm)/.test(kind) && !/\d/.test(value)) return null;
+  const start = from + found.lastIndexOf(value);
+  return { kind, start, end: start + value.length };
+}
+
+/** An address with a password, found from its "://". Looking for the scheme first reads a long dashed word over and over. */
+function* addresses(text: string) {
+  for (const match of text.matchAll(/:\/\/[^\s:@/]+:[^\s:@/]{3,}@[^\s/]/g)) {
+    const scheme = /[a-z][a-z0-9+.-]*$/i.exec(text.slice(Math.max(0, match.index - 40), match.index))?.[0];
+    if (scheme) yield Object.assign([scheme + match[0]], { index: match.index - scheme.length, input: text }) as unknown as RegExpExecArray;
+  }
+}
+
+/** The first key in text a person is about to send. Stricter than a scan for alerts: a false alarm here stops someone mid-sentence. */
+export function findSecret(text: string): SecretSpot | null {
+  let first: SecretSpot | null = null;
+  for (const { name, pattern } of SECRET_PATTERNS) {
+    const matches = name === "password-in-url" ? [...addresses(text)] : [...text.matchAll(new RegExp(pattern.source, `${pattern.flags}g`))];
+    for (const [at, match] of matches.entries()) {
+      const spot = name.endsWith("private-key") ? privateKeyIn(name, text.slice(match.index, matches[at + 1]?.index), match.index, match[0].length) : keyIn(name, text, match);
+      if (spot && (!first || spot.start < first.start)) first = spot;
+      if (spot) break;
+    }
+  }
+  return first;
+}
+
+/** Someone put the key where its name goes. */
+export const looksLikeValue = (text: string): boolean =>
+  findSecret(text) !== null || (text.length >= 16 && /\d/.test(text) && !text.includes("_"));
+
+export const NAME_WORDS = "Use a name like STRIPE_KEY: up to 40 capital letters, numbers and underscores. Some names are taken by the agent.";
+
+/** `/secret [NAME]`. `extra` says something followed the name. It may be the value itself, so it is never handed on.
+ * `long`: what stands where the name goes is written like one and is too long to be one. */
+export function secretCommand(input: string): { name: string | null; extra: boolean; long?: true } | null {
+  const match = /^\s*\/secret(?:$|[\s:=]+([^]*)$)/i.exec(input);
+  if (!match) return null;
+  const rest = (match[1] ?? "").trim(), word = /^[A-Z][A-Z0-9_]*(?=$|[\s:=])/.exec(rest)?.[0];
+  if (word === undefined || looksLikeValue(word)) return { name: null, extra: rest !== "" };
+  return word.length > 40 ? { name: null, extra: true, long: true } : { name: word, extra: rest !== word };
+}

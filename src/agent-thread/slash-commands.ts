@@ -80,6 +80,7 @@ const BUILTIN_COMMANDS: readonly DirectChatSlashCommand[] = [
     kind: "builtin",
     argsHint: "[low|medium|high|xhigh|max]",
   },
+  { name: "secret", usage: "/secret [name]", description: "Give the agent a key or password without putting it in the chat", kind: "builtin", argsHint: "[name]" },
   { name: "swarm", usage: "/swarm <brief> | <item> | <item>", description: "Propose 2 to 20 tasks with a shared brief", kind: "builtin", argsHint: "<brief> | <item> | <item>" },
   { name: "goal", usage: "/goal <objective>", description: "Propose a task with a plan", kind: "builtin", argsHint: "<objective>" },
   { name: "loop", usage: "/loop <schedule> | <prompt>", description: "Propose a recurring flow", kind: "builtin", argsHint: "<schedule> | <prompt>" },
@@ -130,6 +131,9 @@ export function isTerminalOnlySlashCommand(name: string): boolean {
   return TERMINAL_COMMAND_NAMES.has(name.toLowerCase());
 }
 
+/** The agents that can be handed a secret from a card (direct-host.ts sendMessage). */
+export const hasSecretCards = (provider: DirectChatProvider): boolean => provider === "claude" || provider === "codex";
+
 /** Build the Direct Chat slash command catalog for a thread: built-ins, repo/library skills, provider commands, and CLI-only commands. */
 export function buildDirectChatSlashCatalog(input: {
   provider: DirectChatProvider;
@@ -145,7 +149,7 @@ export function buildDirectChatSlashCatalog(input: {
     out.push({ ...cmd, name: key });
   };
 
-  for (const cmd of BUILTIN_COMMANDS) add(cmd);
+  for (const cmd of BUILTIN_COMMANDS) if (cmd.name !== "secret" || hasSecretCards(input.provider)) add(cmd);
 
   for (const skill of input.skills ?? []) {
     const key = skill.name.trim().toLowerCase();

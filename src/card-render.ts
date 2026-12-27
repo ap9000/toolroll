@@ -48,7 +48,8 @@ function chartLines(block: Chart): string[] {
 
 function activityText(activity: CardActivity, age: string, limit = Infinity): string {
   const summary = activitySummary(activity, true);
-  const headline = [`${activity.running} running`, summary.failure + summary.detail].filter(Boolean).join("\n");
+  const headline = [`${activity.running} running`, activity.unblock && `${activity.unblock.line}\n${activity.unblock.label}: ${activity.unblock.title}`,
+    summary.failure + summary.detail].filter(Boolean).join("\n");
   const lines = [
     ...activity.computers.map(one => `${one.name}, ${computerLoad(one)}${one.online && one.capacity ? " running" : ""}`),
     ...activity.projects.map(one => {
@@ -256,6 +257,7 @@ export function webCardHtml(card: ChatCard, now = new Date()): Html {
       </div>`;
     });
     return html`<div class="tc-activity so-native-region"><div><h3>${activity.running} running</h3>${counts(activity)}</div>
+      ${activity.unblock && html`<div class="tc-unblock"><strong>${activity.unblock.line}</strong>${activity.unblock.title}<a class="k-link" href="${activity.unblock.path}">${activity.unblock.label}</a></div>`}
       ${computers.length > 0 && html`<div class="tc-group">${computers}</div>`}
       ${(activity.projects.length > 0 || activity.idle.length > 0) && html`<div class="tc-group">
         ${activity.projects.map(one => html`<div class="tc-load"><span>${one.name}</span><span>${counts(one)}</span></div>`)}

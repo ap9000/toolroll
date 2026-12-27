@@ -1,0 +1,176 @@
+{
+  "version": 1,
+  "project": null,
+  "projectName": "All projects",
+  "needsCount": 2,
+  "forYou": {
+    "count": 3,
+    "labels": {
+      "first": "Up first",
+      "other": "Other tasks"
+    },
+    "groups": [
+      {
+        "id": "listing-page",
+        "title": "Listing page",
+        "href": "/t/listing-page",
+        "project": "shop",
+        "at": "2026-09-08T16:00:00.000Z",
+        "kind": "approve",
+        "sentence": "Unblocks 2 approved tasks and 1 more.",
+        "action": {
+          "label": "Review plan",
+          "href": "/t/listing-page?version=listing-page#approve"
+        },
+        "before": null,
+        "waiting": {
+          "count": 3,
+          "approved": 2,
+          "open": true,
+          "labels": {
+            "open": "Waiting on this",
+            "closed": "Then Service listings and 2 more"
+          },
+          "first": 5,
+          "seeAll": null,
+          "rows": [
+            {
+              "id": "service-listings",
+              "title": "Service listings",
+              "href": "/t/service-listings",
+              "line": "Approved, starts next"
+            },
+            {
+              "id": "offerings",
+              "title": "Offerings",
+              "href": "/t/offerings",
+              "line": "Needs approval, after Service listings"
+            },
+            {
+              "id": "booking",
+              "title": "Booking",
+              "href": "/t/booking",
+              "line": "Approved, after Offerings"
+            }
+          ],
+          "more": null
+        }
+      },
+      {
+        "id": "receipts",
+        "title": "Receipts",
+        "href": "/t/receipts",
+        "project": "shop",
+        "at": "2026-09-08T16:01:00.000Z",
+        "kind": "approve",
+        "sentence": null,
+        "action": {
+          "label": "Review plan",
+          "href": "/t/receipts?version=receipts#approve"
+        },
+        "before": {
+          "line": "Payments, building",
+          "href": "/t/payments",
+          "working": true
+        },
+        "waiting": null
+      }
+    ],
+    "grouped": [
+      "listing-page",
+      "receipts"
+    ]
+  },
+  "groups": null,
+  "rows": [
+    {
+      "id": "t-done",
+      "title": "Fix t-done",
+      "href": "/t/t-done",
+      "project": "shop",
+      "age": "95d ago",
+      "status": {
+        "label": "Needs you",
+        "tone": "attention",
+        "token": "assignment-needs-decision"
+      },
+      "word": {
+        "word": "Result",
+        "tone": "ask"
+      },
+      "ask": "review",
+      "chip": "Result",
+      "group": "review",
+      "rank": 0,
+      "detail": "A build is still running on this task.",
+      "problem": null,
+      "need": {
+        "id": "t-done",
+        "title": "Fix t-done",
+        "href": "/t/t-done",
+        "project": null,
+        "age": "95d ago",
+        "state": "needs",
+        "ask": "review",
+        "group": "review",
+        "reason": null,
+        "line": "A build is still running on this task.",
+        "action": {
+          "label": "Open result",
+          "href": "/t/t-done?tab=result&run=2"
+        },
+        "question": null
+      },
+      "waiting": null
+    },
+    {
+      "id": "service-listings",
+      "title": "Service listings",
+      "href": "/t/service-listings",
+      "project": "shop",
+      "age": "95d ago",
+      "status": {
+        "label": "Waiting",
+        "tone": "muted",
+        "token": "assignment-working"
+      },
+      "word": {
+        "word": "Waiting",
+        "tone": ""
+      },
+      "ask": null,
+      "chip": null,
+      "group": "rest",
+      "rank": 2,
+      "detail": "Waits for Listing page",
+      "problem": null,
+      "need": null,
+      "waiting": null,
+      "waitsFor": [
+        {
+          "text": "Waits for ",
+          "href": null
+        },
+        {
+          "text": "Listing page",
+          "href": "/t/listing-page"
+        }
+      ]
+    }
+  ],
+  "needs": [
+    {
+      "key": "review",
+      "label": "Review",
+      "count": 1,
+      "rows": []
+    }
+  ],
+  "next": null,
+  "room": "workspace",
+  "spend": {
+    "todayUsd": 1.84,
+    "planPercent": 62
+  },
+  "limits": null
+}

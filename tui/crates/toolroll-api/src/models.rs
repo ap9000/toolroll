@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "ff0bab74c4da4662d81fe8b695cc2e041b04f8de430528b5cf689b4708d51d8a";
+    "9578f4d99fbcd1ed5acd50a73633f6cc02112a0be5a1f7875bdee477a2b9be77";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -384,6 +384,81 @@ pub struct LiveThreads {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ForYouLabels {
+    pub first: String,
+    pub other: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Action {
+    pub label: String,
+    pub href: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForYouBefore {
+    pub line: String,
+    pub href: Option<String>,
+    pub working: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForYouWaitingLabels {
+    pub open: String,
+    pub closed: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForYouRow {
+    pub id: String,
+    pub title: String,
+    pub href: String,
+    pub line: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ForYouWaiting {
+    pub count: i64,
+    pub approved: i64,
+    pub open: bool,
+    pub labels: Option<ForYouWaitingLabels>,
+    pub first: i64,
+    pub see_all: Option<String>,
+    pub rows: Vec<ForYouRow>,
+    pub more: Option<Action>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForYouGroup {
+    pub id: String,
+    pub title: String,
+    pub href: String,
+    pub project: Option<String>,
+    pub at: String,
+    pub kind: String,
+    pub sentence: Option<String>,
+    pub action: Action,
+    pub before: Option<ForYouBefore>,
+    pub waiting: Option<ForYouWaiting>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForYou {
+    pub count: i64,
+    pub labels: ForYouLabels,
+    pub groups: Vec<ForYouGroup>,
+    pub grouped: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Group {
     pub key: String,
     pub label: String,
@@ -403,13 +478,6 @@ pub struct Status {
 pub struct Word {
     pub word: String,
     pub tone: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Action {
-    pub label: String,
-    pub href: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -473,6 +541,13 @@ pub struct Waiting {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkedWords {
+    pub text: String,
+    pub href: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct WorkRowArchived {
     pub by: String,
@@ -514,6 +589,8 @@ pub struct WorkRow {
     pub problem: Option<String>,
     pub need: Option<NeedRow>,
     pub waiting: Option<Waiting>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits_for: Option<Vec<LinkedWords>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived: Option<WorkRowArchived>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -557,6 +634,8 @@ pub struct WorkRows {
     pub project: Option<String>,
     pub project_name: String,
     pub needs_count: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub for_you: Option<ForYou>,
     pub groups: Option<Vec<Group>>,
     pub rows: Vec<WorkRow>,
     pub needs: Vec<NeedGroup>,
@@ -1363,6 +1442,16 @@ pub struct LeadWork {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct CardUnblock {
+    pub line: String,
+    pub title: String,
+    pub project: String,
+    pub label: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CardComputer {
     pub name: String,
     pub online: bool,
@@ -1377,6 +1466,8 @@ pub struct CardProject {
     pub running: i64,
     pub failed: i64,
     pub queued: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1385,6 +1476,10 @@ pub struct CardActivity {
     pub running: i64,
     pub failed: i64,
     pub queued: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unblock: Option<CardUnblock>,
     pub computers: Vec<CardComputer>,
     pub projects: Vec<CardProject>,
     pub idle: Vec<String>,
@@ -1843,6 +1938,8 @@ pub struct DirectChatSecretCard {
     pub reuse: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub one_password: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_name: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2055,6 +2152,16 @@ pub struct DirectChatSlashReceipt {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DirectChatPastedSecret {
+    pub start: i64,
+    pub length: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub send_anyway: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum DirectChatStarted {
     #[serde(rename_all = "camelCase")]
@@ -2070,11 +2177,14 @@ pub enum DirectChatStarted {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         slash_command: Option<Box<DirectChatSlashReceipt>>,
     },
+    #[serde(rename_all = "camelCase")]
     Refused {
         ok: FalseOnly,
         error: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         code: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pasted_secret: Option<DirectChatPastedSecret>,
     },
 }
 

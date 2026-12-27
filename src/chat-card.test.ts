@@ -3,7 +3,8 @@
  * app receives, and that the message survives anything going wrong.
  */
 import { envelopeJson, ENVELOPE_VERSION } from "./envelope.js";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { StatementSync } from "node:sqlite";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,7 +13,7 @@ import { injectMachineIdentity } from "./machine-identity.js";
 import { register } from "./runner.js";
 import { runCardCommand } from "./card-cli.js";
 import { cardPlainText, discordCardEmbed, slackCardBlocks, telegramCardMessage, webCardHtml } from "./card-render.js";
-import { readCardSource } from "./card-sources.js";
+import { readActivity, readCardSource } from "./card-sources.js";
 import { cardButtonProject, publicCard, cardOfProposal, cardsFirst, cardWithin } from "./chat-card.js";
 import { cardPart, withoutCard } from "./chat-card-part.js";
 import { readChatCard, type ChatCard } from "./contracts/chat-card.js";
@@ -29,7 +30,7 @@ import { executeLeadTool } from "./lead-tools.js";
 import { verifyApproverStanding, type VerifiedApprover } from "./principal.js";
 import { discordPlain } from "./reply-shape.js";
 import { fileTaskProposal } from "./proposal.js";
-import { addApprover } from "./scope.js";
+import { addApprover, approve } from "./scope.js";
 import { openStore, type Store } from "./store.js";
 
 const now = new Date("2026-11-07T09:00:00Z");
@@ -224,6 +225,57 @@ describe("the lead shows a card", () => {
     return { id, card: cardOfProposal(store.getLeadProposal(id)!) };
   };
 
+  test("the work card says what holds approved work up, and never calls it queued", () => {
+    register(store, { name: "desk", host: "desk.local", capacity: 4, repos: [repo, other], now, newToken: () => "desk" });
+    const file = (id: string, title: string, plan: "approved" | "approval", after: string[] = [], where = repo) => {
+      store.createTask({ id, title }, now);
+      store.placeTask(store.lookupRef(id)!.id, where, {}, now);
+      store.saveScope({ taskId: id, goal: title, outOfScope: null, touches: [], acceptance: [], budgetMicrousd: null, proposedAt: now.toISOString(), digest: `digest-${id}`, approvedAt: null, approvedBy: null, approvedDigest: null });
+      if (plan === "approved" && !approve(store, id, "operator", now, store.getScope(id)!.digest, token).ok) throw Error("approval");
+      for (const one of after) expect(store.addEdge(id, one)).toEqual({ ok: true });
+    };
+    file("listing", "Listing page", "approval");
+    file("search", "Search", "approved", ["listing"]);
+    file("booking", "Booking", "approved", ["search"]);
+    file("vault", "Vault rebuild", "approval", [], other);
+    for (const id of ["vault-1", "vault-2", "vault-3"]) file(id, id, "approved", ["vault"], other);
+    const read = () => keptCard(lead("show_card", { spec: spec({ type: "Table", props: { source: "builders" } }, { type: "Table", props: { source: "projects" } }) })).card!;
+    const held = read();
+    expect(held.activity).toMatchObject({ running: 0, queued: 4, ready: 0, projects: [{ name: "shop", queued: 4, ready: 0 }],
+      unblock: { line: "1 approval unblocks 2 tasks", title: "Listing page", project: "shop", label: "Review plan", path: "/t/listing?version=listing#approve" } });
+    expect(JSON.stringify(held)).not.toMatch(/vault/i);
+    expect(cardPlainText(held, now)).toMatch(/^0 running\n1 approval unblocks 2 tasks\nReview plan: Listing page\n\ndesk/);
+    expect(cardPlainText(held, now)).not.toContain("queued");
+    expect(htmlString(webCardHtml(held, now))).toContain('href="/t/listing?version=listing#approve">Review plan</a>');
+    expect(approve(store, "listing", "operator", now, store.getScope("listing")!.digest, token).ok).toBe(true);
+    const going = read();
+    expect(going.activity).toMatchObject({ queued: 4, ready: 1 });
+    expect(going.activity).not.toHaveProperty("unblock");
+    // A card about one project counts that project's tasks alone, though this person can see the other's.
+    file("export", "Export orders", "approved", ["vault"]);
+    const about = (one: string | null) => {
+      const got = readActivity({ store, now, who: { name: who.name, repos: [repo, other] }, workers: () => [] }, { repo: null }, { repo: one });
+      if ("problem" in got) throw Error(got.problem);
+      return got.activity;
+    };
+    // Every family is read once for the whole card.
+    const every = Reflect.get(StatementSync.prototype, "all") as (...args: unknown[]) => ReturnType<StatementSync["all"]>;
+    let reads = 0;
+    const counted = vi.spyOn(StatementSync.prototype, "all").mockImplementation(function (this: StatementSync, ...args: unknown[]) {
+      if (this.sourceSQL.includes("fam_refs members,id task_id")) reads++;
+      return Reflect.apply(every, this, args);
+    });
+    let line: string;
+    try { line = about(other).unblock!.line; } finally { counted.mockRestore(); }
+    expect.soft(line).toBe("1 approval unblocks 3 tasks");
+    expect.soft(reads).toBe(1);
+    expect(about(null).unblock!.line).toBe("1 approval unblocks 4 tasks");
+    expect(cardPlainText(going, now)).toMatch(/^0 running\n1 ready to start, 3 waiting\n/);
+    // A card saved before `ready` existed keeps its words.
+    const { ready: _ready, ...older } = going.activity!;
+    expect(cardPlainText({ ...going, activity: { ...older, projects: [] } }, now)).toMatch(/^0 running\n4 queued\n/);
+  });
+
   test("work in progress counts every visible project once, including work beyond the table", () => {
     const idle = Array.from({ length: 21 }, (_, index) => join(root, `idle-${index}`));
     who = { ...who, repos: [...idle, repo] };
@@ -242,7 +294,7 @@ describe("the lead shows a card", () => {
     const quiet = read();
     expect(quiet).toMatchObject({ activity: { running: 0, failed: 0, queued: 1, idle: idle.map((_, index) => `idle-${index}`),
       computers: [expect.objectContaining({ name: "desk", running: 0, capacity: 4, online: true }), expect.objectContaining({ name: "mini", online: false })] } });
-    expect(cardPlainText(quiet, now)).toMatch(/^0 running\n1 queued\n\ndesk, 0 of 4 running\nmini, Offline\n\nshop, 1 queued/);
+    expect(cardPlainText(quiet, now)).toMatch(/^0 running\n1 waiting\n\ndesk, 0 of 4 running\nmini, Offline\n\nshop, 1 waiting/);
     start("fix-login");
     for (const [id, project] of [["retry", idle[20]!], ["next", idle[0]!]] as const) {
       store.createTask({ id, title: id }, now);
@@ -256,7 +308,7 @@ describe("the lead shows a card", () => {
       projects: [{ name: "idle-20", failed: 1 }, { name: "shop", running: 1 }, { name: "idle-0", queued: 1 }] });
     expect(JSON.stringify(busy)).not.toContain("bank");
     const plain = cardPlainText(busy, now);
-    expect(plain).toMatch(/^1 running\n1 failed · 1 queued\n\ndesk, 1 of 4 running\nmini, Offline\n\nidle-20, 1 failed\nshop, 1 running\nidle-0, 1 queued/);
+    expect(plain).toMatch(/^1 running\n1 failed · 1 waiting\n\ndesk, 1 of 4 running\nmini, Offline\n\nidle-20, 1 failed\nshop, 1 running\nidle-0, 1 waiting/);
     expect(telegramCardMessage(busy, now).text).toBe(plain);
     const terminal = projectLeadCard(store.getLeadProposal(proposalId)!, false, null);
     expect(terminal.lines.join("\n")).toContain(plain);
@@ -273,7 +325,7 @@ describe("the lead shows a card", () => {
     expect(full.activity?.queued).toBe(20);
     expect(full.activity?.projects).toHaveLength(22);
     expect(full.activity?.idle).toEqual([]);
-    expect(cardPlainText(full, now)).toContain("idle-19, 1 queued");
+    expect(cardPlainText(full, now)).toContain("idle-19, 1 waiting");
     expect(keptCard(lead("show_card", { spec: spec({ type: "Table", props: { source: "builders" } }) })).card).not.toHaveProperty("activity");
     // A newer version is queued while the older one still runs: one running task, not one queued.
     const source = store.startRun({ taskRef: store.lookupRef("fix-login")!.id, leaseId: "source", runner: "desk", branch: "b", worktree: repo, now,
