@@ -12,6 +12,16 @@ the older format.
 - **What unblocks the most, first.** For you in the Mac and iPhone apps shows linked tasks as one item, as the web does:
   the approval or failure they wait on leads, with the tasks behind it. Every badge counts them once.
 
+### Changed
+
+- **Agents work with fewer limits.** On Mac and Linux, builds can use your files, tools and the internet as you can.
+  Toolroll's own data, sign-ins and settings stay closed to them. The security guide says what is open.
+
+### Action needed
+
+- **Some approvals ask again.** Plans, workflows and releases approved with the old file or network limits stop and
+  ask before they go on. Approve each one again.
+
 ## 0.9.229 — 2026-12-26
 
 Agents can ask for a secret without it ever landing in the chat, and one look carries across every app.

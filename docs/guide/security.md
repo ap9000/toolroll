@@ -133,7 +133,8 @@ again. It never starts with wider access.
 
 **Three things run alone**, with no network and nothing from your home folder
 but the tools they need: the test grader, a reviewer's approved checks and the
-build that proves a release.
+build that proves a release. On Linux they also don't see drives under
+`/media` and `/mnt`, unless your PATH names a folder there.
 
 Toolroll's own Git on a build's checkout runs hardened (no hooks, fsmonitor,
 submodules or signing), reads none of your global Git config but its plain
