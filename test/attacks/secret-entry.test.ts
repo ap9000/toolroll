@@ -15,6 +15,7 @@ import { directChatDetailSchema, directChatStartedSchema } from "../../src/contr
 import { mintCoordinator } from "../../src/coordinator.js";
 import { declareNewInstallSolo } from "../../src/install-mode.js";
 import { addApprover } from "../../src/scope.js";
+import { cutSecret } from "../../src/browser/direct-chat/secret-entry.js";
 import { keepText, keptText } from "../../src/browser/kept-text.js";
 import { findSecret, secretCommand } from "../../src/secret-shapes.js";
 import { createDecisionServer } from "../../src/serve.js";
@@ -97,6 +98,46 @@ test("a tab never keeps a key a person typed, however it sits in what is saved",
   // One helper keeps it all, so a new composer can't forget. These read and write the tab nowhere else.
   const files = [...readdirSync("src/browser/direct-chat").map(name => "direct-chat/" + name), "views/steer-composer.tsx", "team-chat.tsx"];
   for (const file of files.filter(name => !name.includes(".test."))) expect(readFileSync("src/browser/" + file, "utf8"), file).not.toMatch(/(?:session|local)Storage\s*[.[]/);
+});
+
+test("a header someone only quotes doesn't take the words after it with the key", () => {
+  for (const kind of ["PRIVATE KEY", "RSA PRIVATE KEY"]) for (const quoted of ["Look for `-----BEGIN " + kind + "-----` in the docs.\n\nThen fix it.\n", "-----BEGIN " + kind + "-----\nis how it starts:\n"]) {
+    const key = pem(kind), text = quoted + key + "\nThanks";
+    expect(findSecret(text)).toMatchObject({ start: quoted.length, end: quoted.length + key.length });
+  }
+  // One pasted from JSON has its new lines spelled out.
+  const json = pem("PRIVATE KEY").replaceAll("\n", "\\n");
+  expect(findSecret('{"private_key": "' + json + '"}')).toMatchObject({ start: 17, end: 17 + json.length });
+});
+
+test("the check grows with the message, not with its square", () => {
+  const key = stripe(), head = "-----BEGIN PRIVATE KEY-----\n", many = (text: string, size: number) => text.repeat(Math.ceil(size / text.length));
+  const shapes: Record<string, (size: number) => string> = {
+    "empty addresses": n => many("://", n), "addresses without a host": n => many("://a:abc", n), "a long dashed word": n => many("a-", n) + " https://unpkg.com/@scope/pkg",
+    "a long dashed address": n => many("a-", n) + "://user:" + letters(9) + "@", "spaces in a private key": n => head + many(" ", n) + "!", "a private key that never ends": n => head + many("A", n) + "!",
+    "headers and no key": n => many(head, n), "file headers and no key": n => many("PuTTY-User-Key-File-3:\n", n), "a long word before a key": n => many("A", n) + " " + key,
+    "a long name before a key": n => many("A_", n) + "=" + key, "a token setting": n => "_authToken=" + many("a=", n) + "!", "token settings": n => many("_authToken = a!", n),
+    "a long name after /secret": n => "/secret " + many("A_", n), "spaces after /secret": n => "/secret" + many(" ", n) + "x",
+  };
+  const slow = (text: string, times: number) => {
+    const from = process.hrtime.bigint();
+    for (let i = 0; i < times; i++) { const spot = findSecret(text); if (spot) secretName(text, spot); secretCommand(text); }
+    return Number(process.hrtime.bigint() - from);
+  };
+  // The largest form the console reads is 64 KiB. Four times the text once, against a quarter of it four times: the same
+  // work when it grows with the message, four times the work when it grows with its square.
+  for (const [name, make] of Object.entries(shapes)) {
+    const big = make(65_536), small = make(16_384), ratios: number[] = [];
+    for (let round = 0; round < 7 && !(Math.min(...ratios) < 2.5); round++) ratios.push(slow(big, 4) / slow(small, 16));
+    expect(Math.min(...ratios), name).toBeLessThan(2.5);
+  }
+}, 60_000);
+
+test("a second key's name stays one a card can take", () => {
+  const long = "A".repeat(39) + "B", at = { start: 0, length: 9, sendAnyway: "" };
+  const { name } = cutSecret("the value", { ...at, name: long, words: "" }, [long]);
+  expect([name, permittedSecret(name!)]).toEqual(["A".repeat(38) + "_2", true]);
+  expect(cutSecret("the value", { ...at, name: "STRIPE_KEY", words: "" }, ["STRIPE_KEY", "STRIPE_KEY_2"]).name).toBe("STRIPE_KEY_3");
 });
 
 const dirs: string[] = [], servers: Server[] = [];
@@ -204,6 +245,43 @@ test("a key in a message is saved nowhere, sent nowhere and never repeated until
   check(await message(threadId, { prompt: "Use " + next, askSecrets: "1" }), next);
   // A client that can't show the choice sends as it always did.
   expect((await message(threadId, { prompt: "Use " + next })).ok).toBe(true);
+}, 30_000);
+
+test("the page's plain form asks for the key to come out, and gives the words back", async () => {
+  const { start, post, settle, holds, launches } = world, key = stripe(), text = "Use " + key + " to list <b>customers</b>";
+  const { threadId } = await start({ prompt: "List customers" }), path = "/direct-chats/" + threadId + "/reply", request = id();
+  settle(threadId);
+  // Nobody can choose without the page's script, so nothing the form adds makes the choice either.
+  for (const form of [{}, { askSecrets: "0" }, { sendAnyway: "1" }] as Record<string, string>[]) {
+    const { status, body } = await post(path, { prompt: text, request, ...form });
+    expect([status, holds(key), launches.length]).toEqual([409, [], 1]);
+    expect(body).toContain("This looks like a key, so it wasn’t sent.");
+    expect(/<textarea[^>]*>([^<]*)</.exec(body)?.[1]).toBe("Use " + key + " to list &lt;b&gt;customers&lt;/b&gt;");
+    expect(body.split("<title>")[1]!.split("</title>")[0]).not.toContain(key.slice(0, 12));
+  }
+  expect((await post(path, { prompt: "List customers again", request })).status).toBe(303);
+  expect(launches).toHaveLength(2);
+}, 30_000);
+
+test("a name no card can take is refused, and nothing is made of it", async () => {
+  const { start, message, settle, turns, holds, store, launches } = world, token = Array.from({ length: 6 }, () => randomBytes(4).toString("hex").toUpperCase().replace(/^[0-9]/, "K")).join("_");
+  const count = () => ["direct_chat_thread", "direct_chat_turn", "direct_chat_tool_delivery"].map(name => Number(store.handle.prepare("SELECT count(*) AS n FROM " + name).get()!["n"]));
+  expect(token.length).toBeGreaterThan(40);
+  const { threadId } = await start({ prompt: "List customers" });
+  settle(threadId);
+  const before = [count(), launches.length];
+  for (const name of ["NODE_OPTIONS", "PATH", "GITHUB_TOKEN", "A".repeat(41), token]) {
+    for (const reply of [await message(threadId, { prompt: "/secret " + name }), await start({ prompt: "/secret " + name })]) {
+      expect(reply, name).toMatchObject({ ok: false, error: expect.stringMatching(/^Use a name like STRIPE_KEY/) });
+      expect(JSON.stringify(reply)).not.toContain(name);
+    }
+  }
+  expect([count(), launches.length]).toEqual(before);
+  expect((await turns(threadId)).turns).toHaveLength(1);
+  expect(holds(token)).toEqual([]);
+  // The page keeps a long one to itself too.
+  expect(secretCommand("/secret " + token)).toMatchObject({ name: null, extra: true });
+  expect(secretCommand("/secret " + "A".repeat(40))).toMatchObject({ name: "A".repeat(40), extra: false });
 }, 30_000);
 
 test("only a signed-in person opens a card, in their own chat, and what follows the name is dropped", async () => {

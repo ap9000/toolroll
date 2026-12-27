@@ -1,7 +1,7 @@
 import { secretScrubber } from "./secret-request.js";
 import { continueSaved } from "./secret-answer.js";
 import { envIgnored } from "./secret-destinations.js";
-import { openSecretCard, pastedSecret, type Refused, type Typed } from "./secret-entry.js";
+import { askedSecret, openSecretCard, pastedSecret, type Refused, type Typed } from "./secret-entry.js";
 import { withdrawSteps } from "../turbo.js";
 import { threadUsage } from "./thread-usage.js";
 import { DIFF_CUT, chatPatch, failedTurnPatches, saveTurnDiff } from "./turn-patch.js";
@@ -744,6 +744,8 @@ export class DirectChatHost {
     const pasted = pastedSecret(this.pastedSeal, input.typed, { owner: input.owner, chat: input.repo, requestId: input.requestId, text: input.prompt }, hasSecretCards(input.provider));
     // A retry of a chat that already began gets that chat back.
     if (pasted && !this.qGet("SELECT 1 FROM direct_chat_thread h JOIN direct_chat_turn t ON t.thread_id=h.id WHERE h.owner=? AND h.create_request_id=?", input.owner, input.requestId)) return pasted;
+    const command = askedSecret(input.prompt);
+    if (command && "error" in command) return command;
     const key = `${input.owner}:${input.requestId}`, existingPromise = this.inFlightCreates.get(key); if (existingPromise !== undefined) return existingPromise;
     const work = this.createThreadImpl(input, trimmedPrompt); this.inFlightCreates.set(key, work);
     try { return await work; } finally { this.inFlightCreates.delete(key); }
@@ -990,8 +992,8 @@ export class DirectChatHost {
         || this.queuedFollowUp(thread.id) || this.queuedSwitchByThread.has(thread.id)) return ACCESS_CHANGED;
       return this.sendOwnedMessage(input, thread, thread.provider);
     }
-    const command = secretCommand(input.prompt);
-    if (command) return this.openSecret(input, thread, command.name);
+    const command = askedSecret(input.prompt);
+    if (command) return "error" in command ? command : this.openSecret(input, thread, command.name);
     if (thread !== null && !thread.isLegacy && !input.carry) {
       const pasted = pastedSecret(this.pastedSeal, input.typed, { owner: input.owner, chat: thread.id, requestId: input.requestId, text: input.prompt },
         this.chatTurnCommand !== null && hasSecretCards(thread.provider));

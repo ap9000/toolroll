@@ -6,7 +6,7 @@ import type { DirectChatDetail, DirectChatSecretChoices } from "../contracts/eng
 import { fieldRef, onePasswordFields, onePasswordItems, onePasswordTool, onePasswordValue } from "./onepassword.js";
 import { checkValue, DestinationIssue, envIgnored, envReplacement, githubTarget, hasProjectSecret, hasServiceAccount, savedEnv, projectReference, projectSecret, sendGithub, writeProjectEnv } from "./secret-destinations.js";
 import { permittedSecret, readSecretRequest, type SecretRequest } from "./secret-request.js";
-import { looksLikeValue } from "../secret-shapes.js";
+import { looksLikeValue, NAME_WORDS } from "../secret-shapes.js";
 
 type Request = SecretRequest & { id: string; at: string; ignored: boolean; outcome?: string; held?: string;
   /** Opened by the person (secret-entry.ts). It may still need a name. */
@@ -182,7 +182,7 @@ export async function answerSecret(input: Context, form: URLSearchParams) {
     if (naming !== null) return store.transact(() => {
       const card = current();
       if (card.name || form.has("destination") || form.has("secretValue") || ref !== null) throw new DestinationIssue(stale);
-      if (!permittedSecret(naming) || looksLikeValue(naming)) throw new DestinationIssue("Use a name like STRIPE_KEY: capital letters, numbers and underscores. Some names are taken by the agent.");
+      if (!permittedSecret(naming) || looksLikeValue(naming)) throw new DestinationIssue(NAME_WORDS);
       update({ ...card, name: naming });
       return { ok: true as const, turnId: turn };
     });

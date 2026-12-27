@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { DirectChatStarted } from "../contracts/engine-api.js";
-import { findSecret, type SecretSpot } from "../secret-shapes.js";
+import { findSecret, NAME_WORDS, secretCommand, type SecretSpot } from "../secret-shapes.js";
 import { recordDirectChatTools, type Store } from "../store.js";
 import type { DirectChatThreadRow } from "./direct-host.js";
 import { checkValue } from "./secret-destinations.js";
@@ -23,11 +23,17 @@ const NAMES: Record<string, string> = {
 };
 /** The name written beside the key, or a plain one for its kind. */
 export function secretName(text: string, spot: SecretSpot): string {
-  const written = /([A-Z][A-Z0-9_]*)["']?\s*[:=]\s*["']?$/.exec(text.slice(0, spot.start))?.[1];
+  const written = /(?<![A-Z0-9_])([A-Z][A-Z0-9_]*)["']?\s*[:=]\s*["']?$/.exec(text.slice(Math.max(0, spot.start - 100), spot.start))?.[1];
   const key = text.slice(spot.start, spot.end);
   const usual = key.startsWith("whsec_") ? "STRIPE_WEBHOOK_SECRET"
     : spot.kind === "password-in-url" ? /^(?:postgres|mysql|mariadb|mongodb|redis|mssql|sqlserver)/i.test(key) ? "DATABASE_URL" : "SERVICE_URL" : NAMES[spot.kind];
   return [written, usual].find(name => name !== undefined && permittedSecret(name)) ?? "API_KEY";
+}
+
+/** What `/secret` asks for, or why no card can take that name. */
+export function askedSecret(text: string): { name: string | null } | Refused | null {
+  const asked = secretCommand(text);
+  return asked && (asked.long || (asked.name !== null && !permittedSecret(asked.name))) ? { ok: false, status: 400, error: NAME_WORDS } : asked;
 }
 
 /**

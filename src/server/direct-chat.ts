@@ -102,12 +102,13 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
 
   const checked = (ctx: HandlerContext, status: number, name: EngineResponseName, value: unknown): void =>
     respond(ctx.response, status, "application/json", JSON.stringify(checkEngineResponse(name, value)));
-  const pageRefusal = (ctx: HandlerContext, status: number, words: string): void =>
+  const pageRefusal = (ctx: HandlerContext, status: number, words: string, unsent?: { thread: string; text: string }): void =>
     runtime.sendScreen(ctx.response, status, {
       title: "Direct Chats",
       body: html``,
       chrome: runtime.chromeFor(null, "tasks"),
-      workspace: { view: { kind: "direct-chats-list", problem: words, threads: [] } },
+      ...(unsent ? { sensitive: true } : {}),
+      workspace: { view: { kind: "direct-chats-list", problem: words, threads: [], ...(unsent ? { unsent, requestId: randomBytes(16).toString("hex") } : {}) } },
     });
 
   function admit(ctx: HandlerContext, act: LocalOwnerAct | null): { ok: true; who: CookieWho } | { ok: false; status: number; error: string } {
@@ -731,7 +732,9 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     if (!a) return;
     const prompt = ctx.posted.get("prompt") ?? "";
     if (prompt.trim() === "") return pageRefusal(ctx, 400, "Write a reply first. Nothing was sent.");
-    const res = await host.sendMessage({ owner: a.who.name, threadId: a.threadId, requestId: ctx.posted.get("request") ?? "", prompt, typed: { asks: false } });
+    const res = await host.sendMessage({ owner: a.who.name, threadId: a.threadId, requestId: ctx.posted.get("request") ?? "", prompt, typed: { asks: true } });
+    // This form works without the page's script, so nobody can choose here. The words go back to the person who sent them, and nowhere else.
+    if (!res.ok && res.pastedSecret) return pageRefusal(ctx, res.status, res.error.replace(/\.$/, "") + ", so it wasn’t sent. Take it out to send the rest, or open the chat and type /secret to add it.", { thread: a.threadId, text: prompt });
     if (!res.ok) return pageRefusal(ctx, res.status, res.error);
     return redirect(ctx.response, res.slashCommand?.reviewPath ?? `/direct-chats/${a.threadId}`);
   }

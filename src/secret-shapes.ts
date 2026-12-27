@@ -68,24 +68,25 @@ const FILLER = /1234567890|abcdefghij|your[-_]|placeholder|redacted|dummy|xxxx/i
 // What people write where a password goes: a variable, a slot, or the default of a local database.
 const SLOT = /^(?:\$.*|<.*|\{.*|\[.*|%.*|\*+|pass(?:word|wd)?|pwd|secret|postgres|root|admin|user|test|guest|changeme)$/i;
 
+/** A private key from its first line, up to the next one: a line someone only quotes is a key of its own, or none. */
+function privateKeyIn(kind: string, block: string, from: number, head: number): SecretSpot | null {
+  const whole = (kind === "private-key" ? /^[^]*?-----END [A-Z ]*PRIVATE KEY-----/ : /^[^]*?Private-MAC: \S+/).exec(block)?.[0]
+    ?? /^.*(?:\n(?:[A-Za-z-]+: .*|[ \t]*(?:[A-Za-z0-9+/=]+[ \t]*)?)(?=\n|$))*/.exec(block)![0].trimEnd();
+  return /[A-Za-z0-9+/]{40}/.test(whole.slice(head)) ? { kind, start: from, end: from + whole.length } : null;
+}
+
 /** The key itself inside one match, or null when the words around it only talk about one. */
 function keyIn(kind: string, text: string, match: RegExpExecArray): SecretSpot | null {
-  const from = match.index, found = match[0], rest = text.slice(from);
-  if (kind === "private-key" || kind === "putty-private-key") {
-    const putty = kind === "putty-private-key";
-    const whole = (putty ? /^[^]*?Private-MAC: \S+/ : /^[^]*?-----END [A-Z ]*PRIVATE KEY-----/).exec(rest)?.[0]
-      ?? /^.*(?:\n(?:[A-Za-z-]+: .*|[ \t]*[A-Za-z0-9+/=]*[ \t]*)(?=\n|$))*/.exec(rest)![0].trimEnd();
-    return /[A-Za-z0-9+/]{40}/.test(whole.slice(found.length)) ? { kind, start: from, end: from + whole.length } : null;
-  }
+  const from = match.index, found = match[0];
   if (isPlaceholderSecret(kind, text, match)) return null;
   if (kind === "password-in-url") {
     const [, user = "", password = ""] = /\/\/([^:]*):([^@]*)@/.exec(found) ?? [];
     if (SLOT.test(password) || password.toLowerCase() === user.toLowerCase()) return null;
-    return { kind, start: from, end: from + /^[^\s"'`<>)\]},;]*/.exec(rest)![0].length };
+    return { kind, start: from, end: from + /^[^\s"'`<>)\]},;]*/.exec(text.slice(from))![0].length };
   }
   // An assignment: the value alone.
   const value = kind === "aws-secret-key" ? /[A-Za-z0-9/+]{40}$/.exec(found)?.[0]
-    : kind === "npm-auth-token" ? /=\s*["']?([\w+/=.-]{16,})["']?$/.exec(found)?.[1] : found;
+    : kind === "npm-auth-token" ? /^_authToken\s*=\s*["']?([\w+/=.-]{16,})["']?$/.exec(found)?.[1] : found;
   if (value === undefined || FILLER.test(value)) return null;
   // Class names and settings can share these prefixes. A real key holds a digit.
   if (/^(?:openai|slack|npm)/.test(kind) && !/\d/.test(value)) return null;
@@ -93,14 +94,21 @@ function keyIn(kind: string, text: string, match: RegExpExecArray): SecretSpot |
   return { kind, start, end: start + value.length };
 }
 
+/** An address with a password, found from its "://". Looking for the scheme first reads a long dashed word over and over. */
+function* addresses(text: string) {
+  for (const match of text.matchAll(/:\/\/[^\s:@/]+:[^\s:@/]{3,}@[^\s/]/g)) {
+    const scheme = /[a-z][a-z0-9+.-]*$/i.exec(text.slice(Math.max(0, match.index - 40), match.index))?.[0];
+    if (scheme) yield Object.assign([scheme + match[0]], { index: match.index - scheme.length, input: text }) as unknown as RegExpExecArray;
+  }
+}
+
 /** The first key in text a person is about to send. Stricter than a scan for alerts: a false alarm here stops someone mid-sentence. */
 export function findSecret(text: string): SecretSpot | null {
   let first: SecretSpot | null = null;
   for (const { name, pattern } of SECRET_PATTERNS) {
-    // The slowest pattern, and most messages have no address with a password.
-    if (name === "password-in-url" && !/:\/\/[^\s@]*@/.test(text)) continue;
-    for (const match of text.matchAll(new RegExp(pattern.source, `${pattern.flags}g`))) {
-      const spot = keyIn(name, text, match);
+    const matches = name === "password-in-url" ? [...addresses(text)] : [...text.matchAll(new RegExp(pattern.source, `${pattern.flags}g`))];
+    for (const [at, match] of matches.entries()) {
+      const spot = name.endsWith("private-key") ? privateKeyIn(name, text.slice(match.index, matches[at + 1]?.index), match.index, match[0].length) : keyIn(name, text, match);
       if (spot && (!first || spot.start < first.start)) first = spot;
       if (spot) break;
     }
@@ -112,11 +120,14 @@ export function findSecret(text: string): SecretSpot | null {
 export const looksLikeValue = (text: string): boolean =>
   findSecret(text) !== null || (text.length >= 16 && /\d/.test(text) && !text.includes("_"));
 
-/** `/secret [NAME]`. `extra` says something followed the name. It may be the value itself, so it is never handed on. */
-export function secretCommand(input: string): { name: string | null; extra: boolean } | null {
+export const NAME_WORDS = "Use a name like STRIPE_KEY: up to 40 capital letters, numbers and underscores. Some names are taken by the agent.";
+
+/** `/secret [NAME]`. `extra` says something followed the name. It may be the value itself, so it is never handed on.
+ * `long`: what stands where the name goes is written like one and is too long to be one. */
+export function secretCommand(input: string): { name: string | null; extra: boolean; long?: true } | null {
   const match = /^\s*\/secret(?:$|[\s:=]+([^]*)$)/i.exec(input);
   if (!match) return null;
   const rest = (match[1] ?? "").trim(), word = /^[A-Z][A-Z0-9_]*(?=$|[\s:=])/.exec(rest)?.[0];
-  const name = word === undefined || looksLikeValue(word) ? null : word;
-  return { name, extra: rest !== (name ?? "") };
+  if (word === undefined || looksLikeValue(word)) return { name: null, extra: rest !== "" };
+  return word.length > 40 ? { name: null, extra: true, long: true } : { name: word, extra: rest !== word };
 }

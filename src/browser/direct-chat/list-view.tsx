@@ -5,19 +5,19 @@
  * Preserves every data-direct-chat-* attribute, project-scoped model refresh, retry without losing draft, and phone layout.
  */
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { secretCommand } from "../../secret-shapes.js";
+import { NAME_WORDS, secretCommand } from "../../secret-shapes.js";
 import type { AgentsRead, DirectChatDetail, DirectChatsList as DirectChatsListApi } from "../../contracts/engine-api.js";
-import { keepText } from "../kept-text.js";
+import { keepText, mayHoldSecret } from "../kept-text.js";
 import { returnSends } from "../return-sends.js";
-import { FormToken, cn } from "../ui/index.js";
-import { KButton, KNotice, RowStatusGlyph } from "../ui/kit/index.js";
+import { FormToken, PostForm, cn } from "../ui/index.js";
+import { KButton, KNotice, KTextarea, RowStatusGlyph } from "../ui/kit/index.js";
 import { composerSync, composerWatch, installKitBehavior } from "../ui/kit/behavior.js";
 import type { BrowserDirectChatsListView, BrowserSessionViewState } from "../views/extra-types.js";
 import { AgentFace } from "./agent-face.js";
 import { DirectChatHarnessPicker, DirectChatProviderFix } from "./harness-picker.js";
 import { agentLabel, chatAgentsOf, directDraftKey, makeHex32RequestId } from "./helpers.js";
 import { SecretCard, type Card } from "./secret-card.js";
-import { cutSecret, PastedSecret, postChat, type Pasted } from "./secret-entry.js";
+import { CARD_LATE, cutSecret, PastedSecret, postChat, type Pasted } from "./secret-entry.js";
 
 export function DirectChatsList({ view }: { view: BrowserDirectChatsListView }) {
   const csrf = useContext(FormToken);
@@ -37,8 +37,8 @@ export function DirectChatsList({ view }: { view: BrowserDirectChatsListView }) 
   const [pickerVersion, setPickerVersion] = useState(0);
   const [threads, setThreads] = useState(view.threads);
   const [pasted, setPasted] = useState<Pasted | null>(null);
-  const [opened, setOpened] = useState<{ thread: string; turn: string; card: Card; value: string; rest: string } | null>(null);
-  const begun = useRef<{ thread: string | null; request: string; placed: string[] }>({ thread: null, request: view.requestId ?? "", placed: [] });
+  const [opened, setOpened] = useState<{ thread: string; turn: string; card: Card; value: string } | null>(null);
+  const begun = useRef<{ thread: string | null; request: string; placed: string[]; card?: { turn: string; name: string; value: string; rest: string } | undefined }>({ thread: null, request: view.requestId ?? "", placed: [] });
 
   useEffect(() => { setThreads(view.threads); }, [view.threads]);
 
@@ -110,7 +110,8 @@ export function DirectChatsList({ view }: { view: BrowserDirectChatsListView }) 
     const secret = secretCommand(prompt);
     // Whatever followed the name may be the value. It goes before anything is sent.
     const text = secret ? secret.name ? "/secret " + secret.name : "/secret" : prompt.trim();
-    if (secret) setPrompt(text);
+    if (secret) edit(text);
+    if (secret?.long) return setError(NAME_WORDS);
     const started = await sendFirst(text);
     if (started) openChat(started.threadId);
   }
@@ -129,32 +130,47 @@ export function DirectChatsList({ view }: { view: BrowserDirectChatsListView }) 
     else setError(data.error);
     return null;
   }
-  /** The chat begins with the card, answered here, so the key never has to travel to another page. */
+  /** The chat begins with the card, answered here, so the key never has to travel to another page. The message stays in
+   * the composer until the card is on screen. Asked again before that, it looks for the same card. */
   async function savePasted() {
     if (!pasted) return;
-    const { name, value, rest: left } = cutSecret(prompt.trim(), pasted, begun.current.placed), rest = left.trim();
-    if (!name) return edit(rest);
-    const started = await sendFirst("/secret " + name);
-    if (!started?.turnId) return;
-    begun.current = { thread: started.threadId, request: makeHex32RequestId(), placed: [...begun.current.placed, name] };
-    edit(rest);
-    await showCard(started.threadId, started.turnId, value, rest);
+    if (!begun.current.card) {
+      const { name, value, rest } = cutSecret(prompt.trim(), pasted, begun.current.placed);
+      if (!name) return edit(rest);
+      const started = await sendFirst("/secret " + name);
+      if (!started) return;
+      begun.current = { ...begun.current, thread: started.threadId, request: makeHex32RequestId(), ...(started.turnId ? { card: { turn: started.turnId, name, value, rest: rest.trim() } } : {}) };
+    }
+    const { thread, card: waiting } = begun.current;
+    setBusy(true);
+    setError(null);
+    const card = thread && waiting && await readCard(thread, waiting.turn);
+    setBusy(false);
+    if (!card) return setError(CARD_LATE);
+    begun.current.placed.push(waiting.name);
+    edit(waiting.rest);
+    setOpened({ thread, turn: waiting.turn, card, value: waiting.value });
   }
-  async function showCard(thread: string, turn: string, value: string, rest: string) {
-    const res = await fetch(`/engine/direct-chats/${thread}?inline=1`, { credentials: "same-origin", cache: "no-store" }).catch(() => null);
-    const read = res?.ok ? await res.json() as DirectChatDetail : null;
-    const card = read?.turns.find(one => one.id === turn)?.secretCard;
-    if (card && !card.result) return setOpened({ thread, turn, card, value, rest });
-    // Another key in the message is asked about here. Without one, the rest waits in the chat.
-    let kept = true;
-    try { kept = keepText(directDraftKey(thread), { text: rest }); } catch { /* The page keeps no drafts. */ }
+  async function readCard(thread: string, turn: string) {
+    try {
+      const res = await fetch(`/engine/direct-chats/${thread}?inline=1`, { credentials: "same-origin", cache: "no-store" });
+      const read = res.ok ? await res.json() as DirectChatDetail : null;
+      return read?.turns.find(one => one.id === turn)?.secretCard;
+    } catch { return undefined; }
+  }
+  /** The first card is answered. The rest waits in the chat, unless this tab can't keep it or it holds another key: then it is sent from here. */
+  async function leave(thread: string) {
+    let kept = prompt === "";
+    try { kept ||= keepText(directDraftKey(thread), { text: prompt }); } catch { /* This tab keeps no drafts. */ }
     if (kept) return openChat(thread);
     setOpened(null);
-    await sendFirst(rest);
+    if (mayHoldSecret(prompt)) await sendFirst(prompt);
+    else setError("This browser can’t keep the rest of your message for the chat. Send it from here.");
   }
   function edit(text: string) {
     setPrompt(text);
     setPasted(null);
+    begun.current.card = undefined;
   }
 
   function onPromptKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -174,12 +190,19 @@ export function DirectChatsList({ view }: { view: BrowserDirectChatsListView }) 
       {view.problem !== null ? (
         <>
           <KNotice>{view.problem}</KNotice>
-          <p><a className="k-link" href="/direct-chats">All Direct Chats</a></p>
+          {view.unsent && <PostForm action={`/direct-chats/${view.unsent.thread}/reply`} className="dc-unsent">
+            <input type="hidden" name="request" value={view.requestId} />
+            <label className="k-sr" htmlFor="dc-unsent">Message</label>
+            <KTextarea id="dc-unsent" name="prompt" rows={6} required maxLength={20000} defaultValue={view.unsent.text} />
+            <KButton type="submit" variant="primary" label="Send" />
+          </PostForm>}
+          <p>{view.unsent ? <a className="k-link" href={`/direct-chats/${view.unsent.thread}`}>Open chat</a> : <a className="k-link" href="/direct-chats">All Direct Chats</a>}</p>
         </>
       ) : (
         <>
           {opened && <div className="dc">
-            <SecretCard inline card={opened.card} thread={opened.thread} turn={opened.turn} typed={opened.value} refresh={() => void showCard(opened.thread, opened.turn, "", opened.rest)} />
+            <SecretCard inline card={opened.card} thread={opened.thread} turn={opened.turn} typed={opened.value} refresh={answered => void (answered ? leave(opened.thread)
+              : readCard(opened.thread, opened.turn).then(card => card?.result ? leave(opened.thread) : card && setOpened({ ...opened, card, value: "" })))} />
           </div>}
           {projects.length > 0 && !opened && (
             <form ref={formRef} className="dc-new-form" onSubmit={e => void startChat(e)} data-direct-chat-new-composer="">

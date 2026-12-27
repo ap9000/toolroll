@@ -12,7 +12,7 @@ function keepEscapeHere(event: KeyboardEvent) {
 }
 
 /** `typed`: the person just opened this card, with the key they pasted or nothing yet. */
-export function SecretCard({ card, thread, turn, refresh, inline, typed }: { inline?: boolean; card: Card; thread: string; turn: string; refresh: () => void; typed?: string | undefined }) {
+export function SecretCard({ card, thread, turn, refresh, inline, typed }: { inline?: boolean; card: Card; thread: string; turn: string; refresh: (answered?: boolean) => void; typed?: string | undefined }) {
   const csrf = useContext(FormToken);
   const field = useRef<HTMLInputElement>(null);
   const [mine, forget] = useState(typed);
@@ -102,7 +102,7 @@ export function SecretCard({ card, thread, turn, refresh, inline, typed }: { inl
       forget(undefined);
       finish(choice === "decline" ? "Declined" : choice === "reuse" ? card.reuse! : choice === "1password" ? "1Password" : choice === "github" ? "GitHub repo secret · " + card.github : items.find(([key]) => key === choice)![1]);
       setPicked(undefined);
-      refresh();
+      refresh(true);
     } catch {
       report("Couldn’t confirm the answer. Check your connection and refresh this chat.");
     } finally {

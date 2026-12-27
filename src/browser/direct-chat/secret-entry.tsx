@@ -23,9 +23,12 @@ export function cutSecret(text: string, { start, length, name: suggested }: Past
   let before = text.slice(0, start), name = suggested;
   const after = text.slice(start + length);
   if (name && before.endsWith(name + "=")) before = before.slice(0, -name.length - 1);
-  else for (let n = 2; name && placed.includes(name); n++) name = suggested + "_" + n;
+  // A card takes a name of up to 40 characters.
+  else for (let n = 2; name && placed.includes(name); n++) name = suggested!.slice(0, 39 - String(n).length) + "_" + n;
   return { name, value: text.slice(start, start + length), rest: (before + after).trim() ? before + (name ?? "") + after : "" };
 }
+
+export const CARD_LATE = "Couldn’t show the card. Your message is still here. Try again.";
 
 /** One line over the composer. Return takes the first choice, Escape goes back to the message. */
 export function PastedSecret({ found, busy, save, send, back }: { found: Pasted; busy: boolean; save: (() => void) | null; send: () => void; back: () => void }) {

@@ -163,6 +163,7 @@
   font-size: 13px;
   color: var(--tr-text-primary);
 }
+.dc-unsent { display: grid; justify-items: end; gap: var(--tr-space-sm); }
 .dc-pasted-choices { display: flex; gap: var(--tr-space-xs); margin-inline-start: auto; }
 .dc-pasted-choices button { white-space: nowrap; }
 .dc-term-loading {
