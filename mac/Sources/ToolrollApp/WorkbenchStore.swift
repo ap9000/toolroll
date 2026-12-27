@@ -420,7 +420,6 @@ public final class WorkbenchStore {
     public var lastNotifiedTaskId: String? = nil
     private(set) var chats = AccountChats()
     private var awaited: AccountChats?
-    var awaitsSignIn: Bool { awaited != nil }
     @ObservationIgnored private var neverClaimed = true
     var homeDraft: Binding<ComposerDraft> { draft(\.home) }
     var newWorkDraft: Binding<ComposerDraft> { draft(\.newWork) }
@@ -912,7 +911,8 @@ public final class WorkbenchStore {
             claimChats()
         }
         self.terminalStore.bindClient(self.client)
-        ComposerDraft.deleteOld()
+        let launch = ProfileStore.disconnectedLocalProfile()
+        ComposerDraft.deleteOld(and: Self.draftHistoryStart(launch.origin, launch.account))
         NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
             .sink { _ in ComposerDraft.deleteOld() }.store(in: &computerEvents)
         computerUse.view.present = { [weak self] in
@@ -2835,6 +2835,7 @@ public final class WorkbenchStore {
         }
         neverClaimed = false
         chats = next
+        openBoxes()
         VoiceDictationController.shared.accountChanged(in: self)
         if back == nil { closeConfirmations() }
     }
@@ -2844,12 +2845,23 @@ public final class WorkbenchStore {
         if neverClaimed {
             neverClaimed = false
             awaited = AccountChats(owner: owner)
-            return closeConfirmations()
+            closeConfirmations()
+        } else {
+            useChats(of: owner)
+            for box in Self.boxes { chats[keyPath: box.draft].setAside() }
+            awaited = chats
+            chats = AccountChats()
+            VoiceDictationController.shared.accountChanged(in: self)
         }
-        useChats(of: owner)
-        awaited = chats
-        chats = AccountChats()
-        VoiceDictationController.shared.accountChanged(in: self)
+        for box in Self.boxes { chats[keyPath: box.draft].wait(for: draftHistoryKey(box.thread)) }
+    }
+
+    private static let boxes: [(draft: ReferenceWritableKeyPath<AccountChats, ComposerDraft>, thread: String)] =
+        [(\.home, "home"), (\.newWork, "new-work"), (\.leadTab, "lead-tab")]
+
+    private func openBoxes() {
+        guard savesDrafts else { return }
+        for box in Self.boxes { chats[keyPath: box.draft].restoreHistory(key: draftHistoryKey(box.thread)) }
     }
 
     private func cancelQueuedReplies() {
@@ -4880,7 +4892,6 @@ public final class WorkbenchStore {
         resetTerminalWorkspaceState(for: nil)
         selectedTaskId = nil
         selectedChatThreadId = nil
-        awaitSignIn(of: .local(descriptor.account, database: descriptor.databasePath, origin: descriptor.origin))
         workRowsResponse = WorkRowsResponse()
         archivedRows = []
         presence = PresenceSnapshot()
@@ -4903,6 +4914,7 @@ public final class WorkbenchStore {
         activeProfile = localProf
         isLocalSession = true
         localDatabasePath = descriptor.databasePath
+        awaitSignIn(of: .local(descriptor.account, database: descriptor.databasePath, origin: descriptor.origin))
         passwordSet = true
         signInProblem = nil
         syncRoadmapAndDecideClient()
@@ -7894,8 +7906,7 @@ public final class WorkbenchStore {
             msgs.removeSubrange(idx..<msgs.count)
             liveLeadTurn = nil
             leadChat = LeadChatResponse(leadName: leadChat.leadName, canSend: true, busy: false, messages: msgs)
-            leadDraft = restored
-            chats.leadTab.text = restored
+            chats.putInBoth(restored)
             composerFocusTick &+= 1
             return true
         }
@@ -7905,8 +7916,7 @@ public final class WorkbenchStore {
         do {
             let reply = try await client.takeBackLeadMessage(messageId: messageId, project: projectScope)
             let restored = reply.restoredText ?? ""
-            sender.chats.home.text = restored
-            sender.chats.leadTab.text = restored
+            sender.chats.putInBoth(restored)
             guard still(sender) != nil else { return true }
             liveLeadTurn = nil
             composerFocusTick &+= 1
@@ -7960,8 +7970,7 @@ public final class WorkbenchStore {
 
     public func startAutomationWithLead() {
         openLeadCanvas()
-        workDraftText = "Set up a workflow that runs every "
-        chats.leadTab.text = "Set up a workflow that runs every "
+        chats.putInBoth("Set up a workflow that runs every ")
     }
 
     public func openTaskInBrowser(taskId: String) {

@@ -148,7 +148,7 @@ extension AccountSwitchTests {
         }
         func session(passwordSet: Bool) -> LocalSessionCredentials {
             LocalSessionCredentials(origin: "http://127.0.0.1:9", account: "alice", cookieHeader: "tr_s=alice", csrf: "c", key: "k", epoch: "e",
-                                    databasePath: "/nonexistent/orders.db", passwordSet: passwordSet, authMethod: .passwordSignIn)
+                                    databasePath: install, passwordSet: passwordSet, authMethod: .passwordSignIn)
         }
         let path = "/t/tax/approval", store = opened([path: card("Set a password to approve this.")])
         store.adoptRenewedSession(session(passwordSet: false))

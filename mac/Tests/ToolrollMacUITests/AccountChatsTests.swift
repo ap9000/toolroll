@@ -287,7 +287,7 @@ struct AccountChatsTests {
         #expect(!saved(homeKey("alice")).contains(key))
         await join(store, "alice")
         try await settle(host)
-        #expect(account == "alice" || store.workDraftText == (words == "a key" ? "" : text))
+        #expect(account == "alice" || (store.workDraftText == "And the footer" && saved(homeKey("alice")).contains(text) == (words != "a key")))
     }
 
     @Test("After a restart that asks for the password, saved text waits for the sign-in")
@@ -374,15 +374,18 @@ struct AccountChatsTests {
                 #expect(store.workDraftText == "Check the totals\n\n" + command)
             }
         case "added":
-            draft.add(ComposerDraft(text: command))
+            draft.setAside()
+            draft.rejoin(ComposerDraft(text: command))
             #expect(draft.text == "Check the totals\n\n" + command && draft.heldKey)
         case "added to":
             draft.text = command
             draft.text = value
-            draft.add(ComposerDraft(text: "Round it"))
+            draft.setAside()
+            draft.rejoin(ComposerDraft(text: "Round it"))
             #expect(draft.text == value + "\n\nRound it" && draft.heldKey)
         case "undone":
-            draft.add(ComposerDraft(text: command))
+            draft.setAside()
+            draft.rejoin(ComposerDraft(text: command))
             draft.text = ""
             draft.stepHistory(redo: false)
             draft.stepHistory(redo: true)
@@ -399,5 +402,174 @@ struct AccountChatsTests {
         }
         #expect(!writes.isEmpty)
         #expect(!writes.contains { $0.contains(value) })
+    }
+
+    private static let boxes: [(name: String, thread: String, path: ReferenceWritableKeyPath<AccountChats, ComposerDraft>)] =
+        [("Home", "home", \.home), ("New work", "new-work", \.newWork), ("Lead tab", "lead-tab", \.leadTab)]
+
+    private func shown(_ store: WorkbenchStore, _ name: String) async throws -> Screen {
+        store.inspectorTab = .lead
+        let screen = name == "Home" ? Screen(WorkHomeView(store: store)) : name == "New work" ? Screen(NewWorkCanvasView(store: store)) : Screen(InspectorView(store: store))
+        try await settle(screen.window.contentView)
+        return screen
+    }
+
+    private func started() -> WorkbenchStore {
+        WorkbenchStore(profileStore: ProfileStore(fileURL: root.appendingPathComponent("profiles")), demoMode: false, pageDraftDirectory: root.appendingPathComponent("drafts"))
+    }
+
+    private func key(_ account: String, _ thread: String) -> String {
+        "toolroll.draft." + [root.appendingPathComponent("orders.db").path, account, thread].map { "\($0.utf8.count):\($0)" }.joined()
+    }
+
+    private var launchKeys: [String] {
+        UserDefaults.standard.dictionaryRepresentation().keys.filter { $0.hasPrefix("toolroll.draft.21:http://127.0.0.1:41805:local") }
+    }
+
+    @Test("What's typed while Toolroll waits for an account's sign-in is that account's, also after quitting", arguments: ["Home", "New work", "Lead tab"], [true, false])
+    func typedWhileWaiting(name: String, atLaunch: Bool) async throws {
+        defer { forget(); launchKeys.forEach(UserDefaults.standard.removeObject) }
+        let box = try #require(Self.boxes.first { $0.name == name }), earlier = "Check the totals", text = "Round the invoice"
+        save(earlier, for: key("alice", box.thread))
+        let first = started()
+        if !atLaunch { await join(first, "alice") }
+        let one = try await shown(first, name)
+        signedOut(first, "alice")
+        try await settle(one.window.contentView)
+        #expect(first.chats[keyPath: box.path].text.isEmpty)
+        first.chats[keyPath: box.path].text = text
+        try await settle(one.window.contentView)
+        #expect(saved(key("alice", box.thread)).contains(text) && saved(key("alice", box.thread)).contains(earlier) && launchKeys.isEmpty)
+        one.close()
+
+        let second = started(), two = try await shown(second, name)
+        #expect(second.chats[keyPath: box.path].text.isEmpty)
+        signedOut(second, "alice")
+        try await settle(two.window.contentView)
+        #expect(second.chats[keyPath: box.path].text.isEmpty)
+        await join(second, "sam")
+        try await settle(two.window.contentView)
+        #expect(second.chats[keyPath: box.path].text.isEmpty && !saved(key("sam", box.thread)).contains(text))
+        two.close()
+
+        let third = started(), three = try await shown(third, name)
+        signedOut(third, "alice")
+        await join(third, "alice")
+        try await settle(three.window.contentView)
+        #expect(third.chats[keyPath: box.path].text == text)
+        let begun = third.chats[keyPath: box.path].begin(), attempt = try #require(begun)
+        third.chats[keyPath: box.path].finish(attempt, .sent)
+        #expect(third.chats[keyPath: box.path].text == earlier && !saved(key("alice", box.thread)).contains(text) && launchKeys.isEmpty)
+        three.close()
+    }
+
+    @Test("Before the first sign-in nothing typed is saved, and what an earlier version left is deleted")
+    func launchKey() async throws {
+        defer { launchKeys.forEach(UserDefaults.standard.removeObject); forget() }
+        let before = started()
+        for box in Self.boxes { save("Someone's words", for: before.draftHistoryKey(box.thread)) }
+        #expect(launchKeys.count == Self.boxes.count)
+        let store = started()
+        #expect(launchKeys.isEmpty)
+        for box in Self.boxes {
+            let screen = try await shown(store, box.name)
+            #expect(store.chats[keyPath: box.path].text.isEmpty)
+            store.chats[keyPath: box.path].text = "Round the invoice"
+            try await settle(screen.window.contentView)
+            screen.close()
+        }
+        #expect(launchKeys.isEmpty)
+        await join(store, "alice")
+        #expect(Self.boxes.allSatisfy { store.chats[keyPath: $0.path].text == "Round the invoice" && saved(key("alice", $0.thread)).contains("Round the invoice") })
+    }
+
+    @Test("A message on its way when the sign-in ended isn't joined to what's typed after it", arguments: ["sent", "failed", "sent while waiting"])
+    func onItsWay(outcome: String) async throws {
+        defer { forget() }
+        let store = started()
+        await join(store, "alice")
+        let mine = store.homeDraft
+        mine.wrappedValue.text = "Round the invoice"
+        let begun = mine.wrappedValue.begin(), attempt = try #require(begun)
+        signedOut(store, "alice")
+        store.workDraftText = "And the footer"
+        if outcome == "sent while waiting" { mine.wrappedValue.finish(attempt, .sent) }
+        #expect(saved(key("alice", "home")).contains("And the footer"))
+        await join(store, "alice")
+        if outcome != "sent while waiting" {
+            #expect(store.workDraftText == "Round the invoice")
+            mine.wrappedValue.finish(attempt, outcome == "sent" ? .sent : .failed("No connection."))
+        }
+        if outcome == "failed" {
+            #expect(store.workDraftText == "Round the invoice" && store.workDraft.problem == "No connection.")
+            let again = mine.wrappedValue.begin(), retry = try #require(again)
+            #expect(retry.key == attempt.key)
+            mine.wrappedValue.finish(retry, .sent)
+        }
+        #expect(store.workDraftText == "And the footer" && !saved(key("alice", "home")).contains("Round the invoice"))
+    }
+
+    @Test("Text put in both Home and the Lead tab goes from the other one when one is sent or emptied", arguments: ["sent", "emptied", "changed there"], [true, false])
+    func inBoth(way: String, quit: Bool) async throws {
+        defer { forget() }
+        var store = started()
+        await join(store, "alice")
+        store.chats.leadTab.text = "Ask Kim"
+        store.startAutomationWithLead()
+        let words = store.workDraftText
+        #expect(!words.isEmpty && store.chats.leadTab.text == words)
+        if way == "changed there" { store.chats.leadTab.text = "Ask about refunds" }
+        if quit {
+            store = started()
+            await join(store, "alice")
+            #expect(store.workDraftText == words)
+        }
+        store.workDraftText += "Monday"
+        #expect(store.chats.leadTab.text == (way == "changed there" ? "Ask about refunds" : words))
+        if way == "emptied" {
+            store.workDraftText = ""
+        } else {
+            let begun = store.workDraft.begin(), attempt = try #require(begun)
+            store.workDraft.finish(attempt, .sent)
+        }
+        #expect(store.chats.leadTab.text == (way == "changed there" ? "Ask about refunds" : ""))
+        guard way != "changed there" else { return }
+        #expect(!saved(key("alice", "lead-tab")).contains(words))
+        store.chats.leadTab.stepHistory(redo: false)
+        #expect(store.chats.leadTab.text == "Ask Kim")
+        if way == "sent" { #expect(UserDefaults.standard.object(forKey: key("alice", "home")) == nil) }
+    }
+
+    @Test("Text from several starts that never got past the sign-in all comes back, newest first, and none of it shows before", arguments: ["typed", "emptied", "sent"])
+    func severalStarts(last: String) async throws {
+        defer { forget() }
+        save("Check the totals", for: key("alice", "home"))
+        for text in ["Round the invoice", "And the footer"] {
+            let store = started()
+            signedOut(store, "alice")
+            store.workDraftText = text
+            store.workDraft.stepHistory(redo: false)
+            #expect(store.workDraftText.isEmpty)
+            store.workDraft.stepHistory(redo: false)
+            #expect(store.workDraftText.isEmpty)
+            store.workDraft.stepHistory(redo: true)
+            #expect(store.workDraftText == text)
+        }
+        let store = started()
+        signedOut(store, "alice")
+        if last != "typed" { store.workDraftText = "Never mind" }
+        if last == "emptied" { store.workDraftText = "" }
+        if last == "sent" {
+            let begun = store.workDraft.begin(), attempt = try #require(begun)
+            store.workDraft.finish(attempt, .sent)
+        }
+        #expect(store.workDraftText.isEmpty)
+        await join(store, "alice")
+        for text in ["And the footer", "Round the invoice", "Check the totals"] {
+            #expect(store.workDraftText == text)
+            let begun = store.workDraft.begin(), attempt = try #require(begun)
+            store.workDraft.finish(attempt, .sent)
+        }
+        #expect(store.workDraftText.isEmpty && UserDefaults.standard.object(forKey: key("alice", "home")) == nil)
     }
 }

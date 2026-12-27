@@ -66,9 +66,10 @@ private struct Asking: View {
 @MainActor
 @Suite("What one account started stays with it", .serialized)
 struct AccountSwitchTests {
+    let install = "/nonexistent/" + UUID().uuidString + "/orders.db"
     let typed = UUID().uuidString, chat = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
 
-    func opened(_ replies: [String: [String: Any]] = [:], database: String = "/nonexistent/orders.db") -> WorkbenchStore {
+    func opened(_ replies: [String: [String: Any]] = [:], database: String? = nil) -> WorkbenchStore {
         AccountEngine.with { $0 = .init(replies: replies) }
         let store = WorkbenchStore(profileStore: ProfileStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)), demoMode: false)
         store.isLocalSession = true
@@ -76,8 +77,9 @@ struct AccountSwitchTests {
         return store
     }
 
-    func connect(_ store: WorkbenchStore, as account: String, database: String = "/nonexistent/orders.db") {
+    func connect(_ store: WorkbenchStore, as account: String, database: String? = nil) {
         store.activeProfile = ConnectionProfile(name: "local", origin: "http://127.0.0.1:9", account: account, token: "", label: "", isDemo: false)
+        let database = database ?? install
         store.localDatabasePath = database
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [AccountEngine.self]

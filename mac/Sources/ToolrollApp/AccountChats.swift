@@ -29,9 +29,9 @@ final class AccountChats {
     var threads: [AgentChatThread] = []
     var selected: String?
     var running: Set<String> = []
-    var home = ComposerDraft()
+    var home = ComposerDraft() { didSet { unshare(home, with: \.leadTab, was: \.home) } }
     var newWork = ComposerDraft()
-    var leadTab = ComposerDraft()
+    var leadTab = ComposerDraft() { didSet { unshare(leadTab, with: \.home, was: \.leadTab) } }
     var drafts: [String: ComposerDraft] = [:]
     var taskSteerDrafts: [String: ComposerDraft] = [:]
     var fleetNotes: [String: String] = [:]
@@ -50,14 +50,22 @@ final class AccountChats {
 
     init(owner: WorkspaceIdentity? = nil) { self.owner = owner }
 
+    func putInBoth(_ words: String) {
+        home.share(words)
+        leadTab.share(words)
+    }
+
+    private func unshare(_ box: ComposerDraft, with other: ReferenceWritableKeyPath<AccountChats, ComposerDraft>,
+                         was this: ReferenceWritableKeyPath<AccountChats, ComposerDraft>) {
+        guard let words = box.shared, box.isEmpty || box.delivered else { return }
+        self[keyPath: this].unshare()
+        if self[keyPath: other].shared == words { self[keyPath: other].unshare(clearing: true) }
+    }
+
     func takeTyped(from earlier: AccountChats) {
         for box in [\AccountChats.home, \.newWork, \.leadTab] {
             let typed = earlier[keyPath: box]
-            if self[keyPath: box].isEmpty {
-                self[keyPath: box] = typed.moved()
-            } else if !typed.isEmpty {
-                self[keyPath: box].add(typed)
-            }
+            if self[keyPath: box].isAside { self[keyPath: box].rejoin(typed) } else { self[keyPath: box] = typed.moved() }
         }
     }
 
