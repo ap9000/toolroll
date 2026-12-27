@@ -625,56 +625,77 @@ export async function finishLanded(store: Store, pool: WorktreePool, git: Git, r
   const started = performance.now();
   const steps: LandedStep[] = [];
   const touched = new Set<number>();
+  // One commit for many notes: each commit waits for the disk, and thousands of them in a row are as many chances of a
+  // slow one holding the loop.
+  const notes: [why: string | null, id: number, was: string | null][] = [];
+  const saveNotes = () => {
+    if (notes.length === 0) return;
+    const save = store.handle.prepare("UPDATE landed_cleanup_item SET why = ?, done_at = NULL WHERE id = ? AND state = 'pending' AND why IS ?");
+    store.transact(() => { for (const note of notes) save.run(...note); });
+    notes.length = 0;
+  };
   const mark = (item: Item, state: "pending" | "done" | "kept", why: string | null) => {
     // An item that still waits for the same reason is already recorded so: no write (and no wait at SQLite's lock).
     if (state === "pending" && why === item.why) return;
+    // Why an item waits is only a note, saved with others (saveNotes); what was removed or kept is recorded at once.
+    if (state === "pending") { notes.push([why, item.id, item.why]); return; }
     store.handle.prepare("UPDATE landed_cleanup_item SET state = ?, why = ?, done_at = ? WHERE id = ? AND state = 'pending'")
-      .run(state, why, state === "pending" ? null : now().toISOString(), item.id);
+      .run(state, why, now().toISOString(), item.id);
     // Only an item that left `pending` can finish its teardown (settle).
-    if (state !== "pending") touched.add(item.cleanup);
+    touched.add(item.cleanup);
   };
   const source = (item: Item) => item.actor === LANDED_ACTOR ? "work" as const : "request" as const;
   let settled = 0;
   let ranOut = false;
   // Each item runs git and reads the database: the loop gets a turn between items (loop-yield.ts).
   const slice = loopSlicer();
-  for (const item of items) {
-    if (options.limit !== undefined && settled >= options.limit) break;
-    if (options.budgetMs !== undefined && performance.now() - started >= options.budgetMs) { ranOut = true; break; }
-    await slice();
-    // Its checks and records are synchronous writes, and removing a checkout or branch is followed by one: taken only
-    // while no other process holds the write lock. A lock held past the wait ends the pass before this item's git runs
-    // (nothing removed, nothing half-recorded); the next pass resumes here (resumeAt).
-    if (!(await writerFree(store, WRITER_WAIT_MS))) { ranOut = true; break; }
-    if (options.budgetMs !== undefined) resumeAt.set(cursorKey, item);
-    const step = (outcome: LandedStep["outcome"], why: string | null) => {
-      steps.push({ kind: item.kind, repo: item.repo, target: item.target, taskId: item.taskId, outcome, why });
-      if (outcome !== "waits") settled++;
-      mark(item, outcome === "waits" ? "pending" : outcome === "kept" ? "kept" : "done", why);
-    };
-    if (!stillCurrent(store, item)) { step("kept", "its task has newer work"); continue; }
-    // A project whose config could run a command during teardown waits, saying why, with nothing removed.
-    const refused = existsSync(item.repo) ? refusal(await git(item.repo, ["rev-parse", "--git-dir"])) : null;
-    if (refused !== null) { step("waits", refused); continue; }
-    if (item.kind === "checkout") {
-      const outcome = await removeCheckout(store, pool, git, remotes, item, now);
+  try {
+    for (const item of items) {
+      if (options.limit !== undefined && settled >= options.limit) break;
+      if (options.budgetMs !== undefined && performance.now() - started >= options.budgetMs) { ranOut = true; break; }
+      await slice();
+      // Its checks and records are synchronous writes, and removing a checkout or branch is followed by one: taken only
+      // while no other process holds the write lock. A lock held past the wait ends the pass before this item's git runs
+      // (nothing removed, nothing half-recorded); the next pass resumes here (resumeAt).
+      if (!(await writerFree(store, WRITER_WAIT_MS))) { ranOut = true; break; }
+      if (notes.length >= NOTES_AT_ONCE) saveNotes();
+      if (options.budgetMs !== undefined) resumeAt.set(cursorKey, item);
+      const step = (outcome: LandedStep["outcome"], why: string | null) => {
+        steps.push({ kind: item.kind, repo: item.repo, target: item.target, taskId: item.taskId, outcome, why });
+        if (outcome !== "waits") settled++;
+        mark(item, outcome === "waits" ? "pending" : outcome === "kept" ? "kept" : "done", why);
+      };
+      if (!stillCurrent(store, item)) { step("kept", "its task has newer work"); continue; }
+      // A project whose config could run a command during teardown waits, saying why, with nothing removed.
+      const refused = existsSync(item.repo) ? refusal(await git(item.repo, ["rev-parse", "--git-dir"])) : null;
+      if (refused !== null) { step("waits", refused); continue; }
+      if (item.kind === "checkout") {
+        const outcome = await removeCheckout(store, pool, git, remotes, item, now);
+        if (outcome.outcome === "removed") store.recordAction({ at: now().toISOString(), actor: item.actor, repo: item.repo, taskId: item.taskId, runId: null,
+          action: "checkout removed", outcome: "removed", source: source(item), detail: `${basename(item.target)}: its work landed (${item.reason})` });
+        step(outcome.outcome, outcome.why);
+        continue;
+      }
+      if (!allowedBranch(store, item, item.target)) { step("kept", "it isn't a task build or plan branch"); continue; }
+      const firstOut = store.handle.prepare("SELECT 1 FROM landed_cleanup_item WHERE cleanup = ? AND kind = 'checkout' AND state = 'pending'").get(item.cleanup);
+      if (firstOut !== undefined) { step("waits", "its checkout goes first"); continue; }
+      const outcome = await deleteBranch(store, git, remotes, item, now);
       if (outcome.outcome === "removed") store.recordAction({ at: now().toISOString(), actor: item.actor, repo: item.repo, taskId: item.taskId, runId: null,
-        action: "checkout removed", outcome: "removed", source: source(item), detail: `${basename(item.target)}: its work landed (${item.reason})` });
+        action: "branch deleted", outcome: "removed", source: source(item), detail: `${item.target} at ${item.expect.slice(0, 12)}: its work landed (${item.reason})` });
       step(outcome.outcome, outcome.why);
-      continue;
     }
-    if (!allowedBranch(store, item, item.target)) { step("kept", "it isn't a task build or plan branch"); continue; }
-    const firstOut = store.handle.prepare("SELECT 1 FROM landed_cleanup_item WHERE cleanup = ? AND kind = 'checkout' AND state = 'pending'").get(item.cleanup);
-    if (firstOut !== undefined) { step("waits", "its checkout goes first"); continue; }
-    const outcome = await deleteBranch(store, git, remotes, item, now);
-    if (outcome.outcome === "removed") store.recordAction({ at: now().toISOString(), actor: item.actor, repo: item.repo, taskId: item.taskId, runId: null,
-      action: "branch deleted", outcome: "removed", source: source(item), detail: `${item.target} at ${item.expect.slice(0, 12)}: its work landed (${item.reason})` });
-    step(outcome.outcome, outcome.why);
+    if (!ranOut) resumeAt.delete(cursorKey);
+    for (const cleanup of touched) store.transact(() => settle(store, cleanup, now().toISOString()));
+  } finally {
+    // After the teardowns are finished, and also when an item threw. Notes only: left out while another process holds
+    // the write lock, and never in the way of the pass's own outcome. A later pass finds the reason again.
+    try { if (notes.length > 0 && await writerFree(store, WRITER_WAIT_MS)) saveNotes(); } catch { /* see above */ }
   }
-  if (!ranOut) resumeAt.delete(cursorKey);
-  for (const cleanup of touched) store.transact(() => settle(store, cleanup, now().toISOString()));
   return steps;
 }
+
+/** How many "still waits" notes one commit saves. */
+const NOTES_AT_ONCE = 200;
 
 /** Where a budgeted finishLanded pass stopped (the last item it started), per project and teardown set: the next pass
  * starts after it. In this process only: a new process starts from the oldest, as before. */
