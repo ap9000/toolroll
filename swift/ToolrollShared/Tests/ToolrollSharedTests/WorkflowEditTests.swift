@@ -9,6 +9,11 @@ struct WorkflowEditTests {
         """.utf8))
     }
 
+    private func move(_ id: String, by offset: Int, in flow: inout WorkflowEdit.Draft) throws {
+        let outline = WorkflowOutline(try WorkflowEdit.example("returns"), flow)
+        flow.move(id, from: outline.place(of: id), to: try #require(outline.place(moving: id, by: offset)))
+    }
+
     @Test func opaqueStepsAndSelection() throws {
         let edit = try WorkflowEdit.example("returns")
         var change = try draft("""
@@ -48,8 +53,6 @@ struct WorkflowEditTests {
          "sort":{"answers":[{"to":"b"}]},"routes":[{"to":"b"}],"email":{"to":"b"}}
         """)
         #expect(flow.ordered.map(\.id) == ["a", "b", "c"])
-        #expect(!flow.canMove("b", by: -1))
-        #expect(!flow.canMove("b", by: 1))
         let kind = try #require(try WorkflowEdit.example("returns").kinds.first)
         flow.add(kind, id: "d", after: "a", link: "options.0.to")
         #expect(flow.step("a")?["options.0.to"] == .string("d"))
@@ -70,10 +73,10 @@ struct WorkflowEditTests {
         let kind = try #require(try WorkflowEdit.example("returns").kinds.first)
         flow.add(kind, id: "d", after: "a")
         #expect(flow.ordered.map(\.id) == ["a", "d", "b", "c"])
-        flow.move("d", by: -1)
+        try move("d", by: -1, in: &flow)
         #expect(flow.start == "d")
         #expect(flow.ordered.map(\.id) == ["d", "a", "b", "c"])
-        flow.move("b", by: 1)
+        try move("b", by: 1, in: &flow)
         #expect(flow.ordered.map(\.id) == ["d", "a", "c", "b"])
         #expect(flow.ordered.last?["next"] == .null)
         flow.delete("d")
@@ -103,7 +106,7 @@ struct WorkflowEditTests {
         #expect(flow.step("decision")?["options.0.to"] == .string("label"))
         #expect(flow.step("decision")?["options.1.to"] == .string("details"))
         #expect(flow.step("label")?.next == "reply")
-        #expect(flow.step("label")?.title == kind.label && flow.step("label")?["message"] == kind.defaults["message"])
+        #expect(flow.step("label")?.title == kind.name && flow.step("label")?["message"] == kind.defaults["message"])
         let choose = try #require(edit.kinds.first { $0.kind == "choose" })
         flow.add(choose, id: "first", after: nil)
         #expect(flow.start == "first" && flow.step("first")?["options.0.to"] == .string("receipt"))
@@ -170,7 +173,7 @@ struct WorkflowEditTests {
             var flow = edit.draft
             flow.add(kind, id: "new", after: edit.stages[0].id)
             let step = try #require(flow.step("new"))
-            #expect(step.title == kind.label && step["kind"] == .string(kind.kind))
+            #expect(step.title == kind.name && step["kind"] == .string(kind.kind))
             try check(kind.fields, step)
         }
     }

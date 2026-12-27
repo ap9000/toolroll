@@ -1,69 +1,17 @@
 import SwiftUI
 import ToolrollShared
 
-struct WorkflowStepIcon: View {
-    let symbol: String
-    @ScaledMetric(relativeTo: .body) private var column = 24.0
-
-    private var known: Bool {
-        #if os(macOS)
-        NSImage(systemSymbolName: symbol, accessibilityDescription: nil) != nil
-        #else
-        UIImage(systemName: symbol) != nil
-        #endif
-    }
-
-    var body: some View {
-        Image(systemName: known ? symbol : "list.bullet").frame(width: column).accessibilityHidden(true)
-    }
-}
-
-struct WorkflowStepLabel<Detail: View>: View {
-    let symbol: String
-    let title: String
-    let about: String
-    @ViewBuilder let detail: () -> Detail
-    @Environment(\.dynamicTypeSize) private var size
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            WorkflowStepIcon(symbol: symbol).foregroundStyle(.primary)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: title).font(DesignTokens.typeHeadline).foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if !about.isEmpty {
-                    Text(verbatim: about).font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
-                        .lineLimit(size.isAccessibilitySize ? 3 : 1)
-                }
-                detail().font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        #if os(macOS)
-        .padding(.vertical, 4)
-        #endif
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-    }
-}
-
+/// Every kind of block to choose from: a sheet on the iPhone, a popover beside what opened it on the Mac.
 public struct WorkflowStepLibrary: View {
-    private struct SectionRows: Identifiable {
-        let id: String
-        let label: String?
-        let entries: [WorkflowEdit.Kind]
-    }
-
     private let source: WorkflowEdit
     private let spots: [WorkflowEdit.Spot]
     private let choose: (WorkflowEdit.Kind, WorkflowEdit.Spot?) -> Void
     private let close: () -> Void
     @State private var search = ""
-    @State private var selected: String?
     @State private var spot: WorkflowEdit.Spot?
     @FocusState private var searching: Bool
     @Environment(\.toolrollThemeColors) private var colors
+    @Environment(\.dynamicTypeSize) private var size
 
     public init(source: WorkflowEdit, spots: [WorkflowEdit.Spot] = [], spot: WorkflowEdit.Spot? = nil, close: @escaping () -> Void,
                 choose: @escaping (WorkflowEdit.Kind, WorkflowEdit.Spot?) -> Void) {
@@ -74,144 +22,113 @@ public struct WorkflowStepLibrary: View {
         self.close = close
     }
 
-    private var sections: [SectionRows] {
-        var result: [SectionRows] = []
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        func append(_ id: String, _ label: String?, _ entries: [WorkflowEdit.Kind]) {
-            let matches = entries.filter { item in
-                query.isEmpty || [label ?? "", item.label, item.about, item.needs ?? ""]
-                    .contains { $0.localizedCaseInsensitiveContains(query) }
-            }
-            if !matches.isEmpty { result.append(.init(id: id, label: label, entries: matches)) }
-        }
-        var remaining = source.kinds.filter { $0.kind != "done" }
-        for group in source.groups ?? [] {
-            append("group." + group.id, group.label, remaining.filter { $0.group == group.id })
-            remaining.removeAll { $0.group == group.id }
-        }
-        append("other", nil, remaining)
-        return result
+    private var title: String {
+        guard let spot else { return "Blocks" }
+        return spot.after == nil ? "Add at the start" : "Add " + spot.label.prefix(1).lowercased() + spot.label.dropFirst()
     }
 
     public var body: some View {
-        library
         #if os(macOS)
-        .frame(width: 380, height: 480, alignment: .top)
-        #else
-        .presentationDetents([.large])
-        #endif
-    }
-
-    private var library: some View {
-        let groups = sections
-        #if os(macOS)
-        let entries = groups.flatMap(\.entries)
-        return VStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 12) {
+            place
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-                TextField("Search steps", text: $search)
-                    .textFieldStyle(.plain).focused($searching)
+                TextField("Find a block", text: $search).textFieldStyle(.plain).focused($searching)
                     .accessibilityIdentifier("workflow.search")
-                    .onSubmit {
-                        if let item = entries.first(where: { $0.kind == selected }) ?? entries.first { pick(item) }
-                    }
-                    .onKeyPress(.downArrow) { move(1, in: entries) }
-                    .onKeyPress(.upArrow) { move(-1, in: entries) }
+                    .onSubmit { if let kind = WorkflowTrayGroup.all(source, matching: search).first?.kinds.first { pick(kind) } }
             }
             .padding(.horizontal, 8).frame(height: 32)
-            .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: 8))
-            .padding([.horizontal, .top], 16)
-            place.padding(.horizontal, 16)
-            ScrollViewReader { proxy in
-                List(selection: $selected) { results(groups) }
-                    .listStyle(.inset)
-                    .scrollContentBackground(.hidden)
-                    .overlay { if groups.isEmpty { none } }
-                    .onChange(of: selected) { _, id in
-                        if let id { proxy.scrollTo(id) }
-                    }
-            }
+            .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd))
+            ScrollView { tiles }
         }
-        .onAppear {
-            searching = true
-            if selected == nil { selected = entries.first?.kind }
-        }
-        .onChange(of: search) { selected = entries.first?.kind }
+        .padding(16)
+        .frame(width: 400, height: 480, alignment: .top)
+        .onAppear { searching = true }
         .onExitCommand(perform: close)
         #else
-        return NavigationStack {
-            List {
-                if spots.count > 1, search.isEmpty { Section { place } }
-                results(groups)
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if search.isEmpty { place }
+                    tiles
+                }
+                .padding(.horizontal, 16).padding(.bottom, 16)
             }
-            .phoneWorkflowGroups(colors)
-            .overlay { if groups.isEmpty { none } }
-            .navigationTitle("Steps")
+            .background(colors.surfaceWindow)
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search steps")
+            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find a block")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: close) } }
         }
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
         #endif
     }
 
-    private var none: some View {
-        Text(search.isEmpty ? "No steps available." : "No matching steps.").foregroundStyle(.secondary)
-    }
-
-    #if os(macOS)
-    private func move(_ direction: Int, in entries: [WorkflowEdit.Kind]) -> KeyPress.Result {
-        guard !entries.isEmpty else { return .ignored }
-        let index = entries.firstIndex { $0.kind == selected } ?? (direction > 0 ? -1 : entries.count)
-        selected = entries[min(max(index + direction, 0), entries.count - 1)].kind
-        return .handled
-    }
-    #endif
-
+    /// The title says where the block goes, and is where to change it.
     @ViewBuilder private var place: some View {
-        if spots.count > 1 {
-            WorkflowLine(label: "Where") {
-                WorkflowMenu(label: "Where", selection: $spot, choices: spots.map { (Optional($0), $0.label) })
-            }
-        }
-    }
-
-    private func results(_ groups: [SectionRows]) -> some View {
-        ForEach(groups) { group in
-            #if os(macOS)
-            Group {
-                if let label = group.label {
-                    heading(label).padding(.top, group.id == groups.first?.id ? 0 : 12).selectionDisabled()
+        if spots.count > 1, spot != nil {
+            Menu {
+                Picker("Where", selection: $spot) {
+                    ForEach(spots) { spot in Text(verbatim: spot.after == nil ? "At the start" : spot.label).tag(Optional(spot)) }
                 }
-                rows(group.entries)
-            }.listRowSeparator(.hidden)
-            #else
-            Section { rows(group.entries) } header: {
-                if let label = group.label { heading(label) }
+                .pickerStyle(.inline).labelsHidden()
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(verbatim: title).font(DesignTokens.typeTitle2).foregroundStyle(DesignTokens.textPrimary).multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Image(systemName: "chevron.up.chevron.down").imageScale(.small).foregroundStyle(.secondary).accessibilityHidden(true)
+                }
+                #if os(iOS)
+                .frame(minHeight: 44)
+                #endif
+                .contentShape(Rectangle())
             }
-            #endif
+            .menuStyle(.button).buttonStyle(.plain)
+            .accessibilityLabel(Text(verbatim: title)).accessibilityHint("Changes where the block goes")
+            .accessibilityIdentifier("workflow.where")
+        } else {
+            Text(verbatim: title).font(DesignTokens.typeTitle2).accessibilityAddTraits(.isHeader)
         }
     }
 
-    private func heading(_ label: String) -> some View {
-        Text(verbatim: label).font(DesignTokens.typeHeadline).foregroundStyle(DesignTokens.textPrimary).textCase(nil)
-            .accessibilityAddTraits(.isHeader)
-    }
-
-    private func rows(_ entries: [WorkflowEdit.Kind]) -> some View {
-        ForEach(entries, id: \.kind) { item in
-            Button { pick(item) } label: {
-                WorkflowStepLabel(symbol: item.symbol, title: item.label, about: item.about) {
-                    if let needs = item.needs, !needs.isEmpty { Text(verbatim: needs) }
+    @ViewBuilder private var tiles: some View {
+        let groups = WorkflowTrayGroup.all(source, matching: search)
+        let column = GridItem(.flexible(), spacing: 8, alignment: .top)
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(groups) { group in
+                WorkflowTrayHeading(label: group.label).padding(.top, group.id == groups.first?.id ? 0 : 12)
+                LazyVGrid(columns: size.isAccessibilitySize ? [column] : [column, column], spacing: 8) {
+                    ForEach(group.kinds, id: \.kind) { kind in tile(kind) }
                 }
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("workflow.kind." + item.kind)
-            .tag(item.kind)
+            if groups.isEmpty { Text("No matching blocks.").foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.top, 24) }
         }
     }
 
-    private func pick(_ item: WorkflowEdit.Kind) {
+    private func tile(_ kind: WorkflowEdit.Kind) -> some View {
+        Button { pick(kind) } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                WorkflowTile(kind, side: WorkflowMetrics.tile)
+                Text(verbatim: kind.name).font(DesignTokens.typeBody.weight(.medium)).foregroundStyle(.primary)
+                if let needs = kind.needs, !needs.isEmpty {
+                    Text(verbatim: needs).font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
+                }
+            }
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(colors.surfaceCell, in: RoundedRectangle(cornerRadius: WorkflowMetrics.radius, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(Text(verbatim: source.plain(kind.about, source.draft, room: 400)))
+        .accessibilityIdentifier("workflow.kind." + kind.kind)
+    }
+
+    private func pick(_ kind: WorkflowEdit.Kind) {
         close()
-        choose(item, spot)
+        choose(kind, spot)
     }
 }

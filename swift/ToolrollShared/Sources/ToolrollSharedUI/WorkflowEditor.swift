@@ -9,7 +9,10 @@ struct WorkflowEditor: View {
     let confirm: WorkflowSheet.Confirm
     let save: WorkflowSheet.Save?
     @Environment(\.toolrollThemeColors) private var colors
-    @State private var adding = false
+    /// Where the block being chosen will go.
+    @State private var adding: WorkflowEdit.Spot?
+    @State private var word: WorkflowWord?
+    @State private var showDetails = false
     @State private var replacing = false
     let onMac: (() -> Void)?
     let start: (() -> Void)?
@@ -29,6 +32,7 @@ struct WorkflowEditor: View {
     #if os(macOS)
     @Environment(\.undoManager) private var undoManager
     @State private var undoTarget = NSObject()
+    @FocusState private var onChain: Bool
     #endif
 
     init(source: WorkflowEdit, offline: Bool, reload: WorkflowSheet.Open?, preview: @escaping WorkflowSheet.Preview,
@@ -45,7 +49,9 @@ struct WorkflowEditor: View {
         self.close = close
         self.completed = completed
         _draft = State(initialValue: source.draft)
+        #if os(macOS)
         _selected = State(initialValue: source.draft.ordered.first?.id)
+        #endif
     }
 
     private static let deleting = "delete"
@@ -65,6 +71,7 @@ struct WorkflowEditor: View {
                 review = nil
                 needsMac = false
             }
+            .onChange(of: selected) { showDetails = false }
     }
 
     private func leave(_ way: Leaving) {
@@ -81,113 +88,102 @@ struct WorkflowEditor: View {
 
     #if os(macOS)
     private var layout: some View {
-        VStack(spacing: 0) {
-            HSplitView {
-                VStack(alignment: .leading, spacing: 12) {
-                    summary.padding([.horizontal, .top], 16)
-                    List(selection: $selected) {
-                        Group {
-                            heading("Steps").selectionDisabled()
-                            ForEach(ordered, id: \.id) { step in
-                                row(step).tag(step.id).contextMenu { actions(step) }
-                            }
-                            if editable { addRow.selectionDisabled() }
-                            heading("Starts").padding(.top, 12).selectionDisabled()
-                            starts.selectionDisabled()
-                        }
-                        .listRowSeparator(.hidden)
-                    }
-                    .listStyle(.inset)
-                    .scrollContentBackground(.hidden)
-                    .onDeleteCommand {
-                        if editable, !busy, let selected { remove(selected) }
-                    }
-                }
-                .frame(minWidth: 280, idealWidth: 340, maxWidth: 420)
-                Group {
-                    if let selected, let step = draft.step(selected) { settings(step).id(selected) }
-                    else { ContentUnavailableView("No step selected", systemImage: "list.bullet") }
-                }
-                .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
-                .background(colors.surfaceContent)
+        HStack(spacing: 0) {
+            if editable {
+                WorkflowTray(edit: source) { add($0, at: nil) }.frame(width: 208).background(colors.surfaceCell)
             }
-            .disabled(busy)
-            Divider()
-            HStack(spacing: 12) {
-                feedback
-                Spacer()
-                leave.keyboardShortcut(.cancelAction)
-                startButton
-                if editable {
-                    submitButton.keyboardShortcut("s", modifiers: .command)
-                        .buttonStyle(ThemeButtonStyle(compact: false, expand: false, busy: busy))
-                }
-            }.padding(16)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 8) {
+                    TextField("Name", text: $draft.name).textFieldStyle(.plain).font(DesignTokens.typeTitle2).disabled(!editable)
+                        .accessibilityLabel("Workflow name").accessibilityIdentifier("workflow.name")
+                    leave.keyboardShortcut(.cancelAction)
+                    startButton
+                    if editable {
+                        submitButton.keyboardShortcut("s", modifiers: .command)
+                            .buttonStyle(ThemeButtonStyle(compact: false, expand: false, busy: busy))
+                    }
+                }.padding(16)
+                VStack(alignment: .leading, spacing: 8) { notices }.padding(.horizontal, 16)
+                canvas
+            }
+            .frame(minWidth: 400, maxWidth: .infinity)
+            Group {
+                if let selected, let step = draft.step(selected) { settings(step).id(selected) } else { startPage }
+            }
+            .frame(width: 292)
+            .frame(maxHeight: .infinity)
+            .background(colors.surfaceCell)
         }
+        .disabled(busy)
         .background(colors.surfaceWindow)
-        .frame(minWidth: 720, idealWidth: 860, maxWidth: .infinity, minHeight: 560, idealHeight: 660, maxHeight: .infinity)
+        .frame(minWidth: 900, idealWidth: 1140, maxWidth: .infinity, minHeight: 560, idealHeight: 720, maxHeight: .infinity)
         .onDisappear { undoManager?.removeAllActions(withTarget: undoTarget) }
+    }
+
+    /// Up and Down choose a block. With Option and Command they move it.
+    private func key(_ press: KeyPress) -> KeyPress.Result {
+        let by = press.key == .upArrow ? -1 : 1
+        if press.modifiers.isSuperset(of: [.command, .option]) {
+            guard editable, let selected, source.canMove(draft.step(selected) ?? .null),
+                  let spot = WorkflowOutline(source, draft).place(moving: selected, by: by) else { return .ignored }
+            move(selected, to: spot)
+            return .handled
+        }
+        let order = WorkflowOutline(source, draft).order
+        let index = (selected.flatMap { order.firstIndex(of: $0) } ?? -1) + by
+        selected = index < 0 ? nil : order[min(index, order.count - 1)]
+        return .handled
     }
     #else
     private var layout: some View {
         NavigationStack(path: $path) {
-            List {
-                Section {
-                    summary
-                    feedback
+            canvas
+                .background(colors.surfaceWindow)
+                .disabled(busy)
+                .navigationTitle(draft.name)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { leave }
                 }
-                Section {
-                    ForEach(ordered, id: \.id) { step in
-                        if source.kinds.isEmpty { row(step) }
-                        else {
-                            NavigationLink(value: step.id) { row(step) }
-                                .accessibilityIdentifier("workflow.step." + step.id)
-                                .contextMenu { actions(step) }
-                                .accessibilityActions { moves(step) }
-                                .swipeActions {
-                                    if editable {
-                                        Button("Delete", role: .destructive) { remove(step.id) }.tint(.red)
-                                    }
-                                }
-                        }
+                .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar }
+                .navigationDestination(for: String.self) { id in
+                    if let step = draft.step(id) {
+                        settings(step)
+                            .navigationTitle(source.isNamed(step) ? step.title : source.kind(of: step)?.name ?? step.title)
+                            .navigationBarTitleDisplayMode(.inline)
+                    } else {
+                        startPage.navigationTitle("Workflow").navigationBarTitleDisplayMode(.inline)
                     }
-                    if editable { addRow }
-                } header: { heading("Steps") }
-                Section { starts } header: { heading("Starts") }
-            }
-            .phoneWorkflowGroups(colors)
-            .disabled(busy)
-            .navigationTitle(source.template ? "New workflow" : "Workflow")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { leave }
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar }
-            .navigationDestination(for: String.self) { id in
-                if let step = draft.step(id) {
-                    settings(step)
-                        .navigationTitle(step.title)
-                        .navigationBarTitleDisplayMode(.inline)
                 }
-            }
-            .navigationDestination(isPresented: Binding(get: { review != nil }, set: { if !$0 && !busy { review = nil } })) {
-                if let review {
-                    List { WorkflowSheet.reviewContent(review) }
-                        .phoneWorkflowGroups(colors)
-                        .navigationTitle("Review")
-                        .navigationBarTitleDisplayMode(.inline)
-                        .navigationBarBackButtonHidden(busy)
-                        .toolbar {
-                            ToolbarItem(placement: .confirmationAction) {
-                                Button(review.button) { submit(review) }
-                                    .disabled(busy || offline || review.nonce.isEmpty)
-                                    .accessibilityIdentifier("workflow.confirm")
+                .navigationDestination(isPresented: Binding(get: { review != nil }, set: { if !$0 && !busy { review = nil } })) {
+                    if let review {
+                        List { WorkflowSheet.reviewContent(review) }
+                            .phoneWorkflowGroups(colors)
+                            .navigationTitle("Review")
+                            .navigationBarTitleDisplayMode(.inline)
+                            .navigationBarBackButtonHidden(busy)
+                            .toolbar {
+                                ToolbarItem(placement: .confirmationAction) {
+                                    Button(review.button) { submit(review) }
+                                        .disabled(busy || offline || review.nonce.isEmpty)
+                                        .accessibilityIdentifier("workflow.confirm")
+                                }
                             }
-                        }
+                    }
                 }
-            }
         }
-        .workflowLibrary(isPresented: $adding) { library(after: nil) }
+        .sheet(item: $adding) { library(at: $0) }
+        .sheet(item: $word) { word in
+            NavigationStack {
+                Form { setting(word) }
+                    .phoneWorkflowGroups(colors)
+                    .navigationTitle(label(word))
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { self.word = nil } } }
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
     }
@@ -246,12 +242,95 @@ struct WorkflowEditor: View {
         }
     }
 
+    private var canvas: some View {
+        let outline = WorkflowOutline(source, draft)
+        return GeometryReader { space in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        #if os(iOS)
+                        notices
+                        #endif
+                        let actions = chainActions(outline)
+                        WorkflowChain(edit: source, draft: draft, outline: outline, selected: selected, selectsStart: Self.onMacApp,
+                                      words: WorkflowWords(open: $word) { AnyView(wordPopover($0)) }, actions: actions,
+                                      width: min(max(space.size.width - 32, 120), 760))
+                        #if os(iOS)
+                        // Where the chain ends in Done, a new block goes before it.
+                        if editable, outline.main.end != .open, let spot = source.spot(after: selected, in: draft) {
+                            WorkflowAddRow(spot: spot, actions: actions, main: true)
+                        }
+                        #endif
+                    }
+                    .padding(.horizontal, 16).padding(.top, Self.onMacApp ? 4 : 12).padding(.bottom, 40)
+                    .frame(maxWidth: .infinity)
+                }
+                .onChange(of: selected) { _, id in
+                    if let id { withAnimation(.easeOut(duration: DesignTokens.motionQuick)) { proxy.scrollTo(id) } }
+                }
+            }
+        }
+        #if os(macOS)
+        .focusable()
+        .focusEffectDisabled()
+        .focused($onChain)
+        .onKeyPress(keys: [.upArrow, .downArrow], phases: [.down, .repeat], action: key)
+        .onDeleteCommand {
+            if editable, !busy, let selected { remove(selected) }
+        }
+        #endif
+    }
+
+    #if os(macOS)
+    private static let onMacApp = true
+    #else
+    private static let onMacApp = false
+    #endif
+
+    private func chainActions(_ outline: WorkflowOutline) -> WorkflowChainActions {
+        WorkflowChainActions(editable: editable && !source.kinds.isEmpty, select: open, drop: { drag, spot in
+            switch drag {
+            case .kind(let id):
+                guard let kind = source.kinds.first(where: { $0.kind == id }) else { return false }
+                add(kind, at: spot)
+                return true
+            case .step(let id): return move(id, to: spot)
+            }
+        }, menu: { AnyView(menu($0, outline)) }, adding: $adding, library: { AnyView(library(at: $0)) })
+    }
+
+    private func open(_ id: String?) {
+        #if os(macOS)
+        selected = id
+        onChain = true
+        #else
+        guard id == nil || !source.kinds.isEmpty else { return }
+        selected = id
+        path = [id ?? WorkflowChain.startID]
+        #endif
+    }
+
+    @ViewBuilder private var notices: some View {
+        if let reason = source.readOnly {
+            Text(verbatim: reason).fixedSize(horizontal: false, vertical: true)
+            if source.kinds.isEmpty, let onMac { Button("Open on your Mac", action: onMac).workflowAction() }
+        }
+        feedback
+    }
+
+    private var startPage: some View {
+        settingsPage {
+            #if os(macOS)
+            WorkflowPanelHeading(tile: WorkflowTile(symbol: source.firstBegins[0].symbol, color: "start", side: 36), title: "How it starts", about: "")
+            #endif
+            group { starts }
+            group { summary }
+        }
+        .disabled(busy)
+    }
+
     private var summary: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if let reason = source.readOnly {
-                Text(verbatim: reason).fixedSize(horizontal: false, vertical: true)
-                if source.kinds.isEmpty, let onMac { Button("Open on your Mac", action: onMac).workflowAction() }
-            }
             WorkflowText(label: "Name", text: $draft.name, identifier: "workflow.name").disabled(!editable)
             if source.owners.count > 1 {
                 WorkflowLine(label: "Owner") {
@@ -301,25 +380,6 @@ struct WorkflowEditor: View {
         }
     }
 
-    private func row(_ step: WorkflowValue) -> some View {
-        let kind = source.kind(of: step)
-        return WorkflowStepLabel(symbol: kind?.symbol ?? "list.bullet",
-                                 title: step.title.isEmpty ? kind?.label ?? "Step" : step.title,
-                                 about: source.summary(of: step)) {
-            ForEach(step.branches, id: \.path) { branch in
-                route(branch.answer, draft.step(branch.target)?.title ?? (branch.target == "end" ? "End" : "Choose a step"))
-            }
-            if let target = step["onFail"].flatMap({ draft.step($0.text) }),
-               let field = kind?.fields.first(where: { $0.path == "onFail" && $0.visible(in: step) }) {
-                route(field.label, target.title)
-            }
-        }
-    }
-
-    private func route(_ answer: String, _ target: String) -> some View {
-        Text(verbatim: answer + " → " + target).accessibilityLabel(Text(verbatim: answer + ": " + target))
-    }
-
     private struct Block: Identifiable {
         let id: Int
         var fields: [(id: Int, field: WorkflowEdit.Field)]
@@ -327,9 +387,9 @@ struct WorkflowEditor: View {
         var hint: String?
     }
 
-    private func blocks(_ kind: WorkflowEdit.Kind, _ step: WorkflowValue) -> [Block] {
+    private func blocks(_ kind: WorkflowEdit.Kind, _ step: WorkflowValue, advanced: Bool) -> [Block] {
         var result: [Block] = []
-        for (id, field) in kind.fields.enumerated() where !["title", "kind"].contains(field.path) && field.visible(in: step) {
+        for (id, field) in kind.fields.enumerated() where !["title", "kind"].contains(field.path) && field.visible(in: step) && field.isAdvanced == advanced {
             let list = field.input == "list"
             if !list, let last = result.last, last.title == nil, last.hint == nil {
                 result[result.count - 1].fields.append((id, field))
@@ -360,39 +420,92 @@ struct WorkflowEditor: View {
         #endif
     }
 
-    private func settings(_ step: WorkflowValue) -> some View {
-        let binding = Binding<WorkflowValue>(get: { draft.step(step.id) ?? step }, set: { updated in
+    private func binding(_ step: WorkflowValue) -> Binding<WorkflowValue> {
+        Binding(get: { draft.step(step.id) ?? step }, set: { updated in
             guard let i = draft.stages.firstIndex(where: { $0.id == step.id }) else { return }
             draft.stages[i] = updated
         })
+    }
+
+    private func nameField(_ step: WorkflowValue) -> some View {
+        let binding = binding(step)
+        return WorkflowText(label: "Name", text: Binding(get: { binding.wrappedValue["title"]?.text ?? "" },
+            set: { binding.wrappedValue["title"] = .string($0) }), identifier: "workflow.field.title")
+    }
+
+    private func fields(_ word: WorkflowWord) -> [WorkflowEdit.Field] {
+        guard let step = draft.step(word.step) else { return [] }
+        return (source.kind(of: step)?.fields ?? []).filter { $0.path == word.path && $0.visible(in: step) }
+    }
+
+    private func label(_ word: WorkflowWord) -> String { word.path == "title" ? "Name" : fields(word).first?.label ?? "Setting" }
+
+    @ViewBuilder private func setting(_ word: WorkflowWord) -> some View {
+        if let step = draft.step(word.step) {
+            if word.path == "title" { nameField(step) }
+            let fields = fields(word)
+            ForEach(fields.indices, id: \.self) {
+                WorkflowSetting(field: fields[$0], value: binding(step), steps: ordered, stepID: step.id)
+            }
+        }
+    }
+
+    @ViewBuilder private func wordPopover(_ word: WorkflowWord) -> some View {
+        let rows = VStack(alignment: .leading, spacing: 8) { setting(word) }.padding(16)
+        if fields(word).contains(where: { $0.input == "list" }) { ScrollView { rows }.frame(width: 320, height: 340) }
+        else { rows.frame(width: 320) }
+    }
+
+    private func settings(_ step: WorkflowValue) -> some View {
+        let binding = binding(step)
         let kind = source.kind(of: step)
-        let blocks = kind.map { self.blocks($0, step) } ?? []
+        let everyday = kind.map { blocks($0, step, advanced: false) } ?? []
+        let details = kind.map { blocks($0, step, advanced: true) } ?? []
         let said = problem?.step == step.id ? problem : nil
         let refused = said?.path == Self.deleting
         let failing = said?.path.flatMap { path in
-            blocks.flatMap(\.fields).first { path == $0.field.path || path.hasPrefix($0.field.path + ".") || path.hasPrefix($0.field.path + "[") }?.id
+            (everyday + details).flatMap(\.fields).first { path == $0.field.path || path.hasPrefix($0.field.path + ".") || path.hasPrefix($0.field.path + "[") }?.id
+        }
+        let failsInDetails = details.flatMap(\.fields).contains { $0.id == failing } || said?.path == "kind"
+        func rows(_ block: Block) -> some View {
+            ForEach(block.fields, id: \.id) { entry in
+                WorkflowSetting(field: entry.field, value: binding, steps: ordered, stepID: step.id).id(entry.id)
+                if failing == entry.id, let said { warning(said.said) }
+            }
         }
         return ScrollViewReader { proxy in
             settingsPage {
-                group {
+                let about = kind.map { source.plain($0.about, draft, room: 400) } ?? ""
+                #if os(macOS)
+                WorkflowPanelHeading(tile: WorkflowTile(kind, side: 36), title: source.isNamed(step) ? step.title : kind?.name ?? step.title, about: about)
+                #endif
+                group(hint: Self.onMacApp ? nil : about) {
                     if let said, failing == nil, !refused { warning(said.said) }
-                    WorkflowText(label: "Name", text: Binding(get: { binding.wrappedValue["title"]?.text ?? "" },
-                        set: { binding.wrappedValue["title"] = .string($0) }), identifier: "workflow.field.title")
-                    if let kind { kindButton(step, kind) }
-                    else { Text("Update Toolroll to edit this step.").foregroundStyle(.secondary) }
+                    nameField(step)
+                    if kind == nil { Text("Update Toolroll to edit this step.").foregroundStyle(.secondary) }
                 }
-                ForEach(blocks) { block in
-                    group(title: block.title, hint: block.hint) {
-                        ForEach(block.fields, id: \.id) { entry in
-                            WorkflowSetting(field: entry.field, value: binding, steps: ordered, stepID: step.id)
-                                .id(entry.id)
-                            if failing == entry.id, let said { warning(said.said) }
-                        }
+                ForEach(everyday) { block in group(title: block.title, hint: block.hint) { rows(block) } }
+                if let kind {
+                    group {
+                        DisclosureGroup(isExpanded: Binding(get: { showDetails || failsInDetails }, set: { showDetails = $0 })) {
+                            detailRows {
+                                kindButton(step, kind)
+                                ForEach(details) { block in
+                                    if let title = block.title { heading(title).padding(.top, 4) }
+                                    rows(block)
+                                    if let hint = block.hint {
+                                        Text(verbatim: hint).font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+                            }
+                        } label: { Text("Details") }
+                        .accessibilityIdentifier("workflow.details")
                     }
                 }
                 if editable {
                     group {
-                        actions(step)
+                        actions(step, WorkflowOutline(source, draft))
                         if refused, let said { warning(said.said).id(Self.deleting) }
                     }
                 }
@@ -403,6 +516,14 @@ struct WorkflowEditor: View {
                 else if refused { proxy.scrollTo(Self.deleting) }
             }
         }
+    }
+
+    @ViewBuilder private func detailRows<Rows: View>(@ViewBuilder _ rows: () -> Rows) -> some View {
+        #if os(macOS)
+        VStack(alignment: .leading, spacing: 12) { rows() }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
+        #else
+        rows()
+        #endif
     }
 
     private func settingsPage<Rows: View>(@ViewBuilder rows: () -> Rows) -> some View {
@@ -448,62 +569,75 @@ struct WorkflowEditor: View {
         }
     }
 
-    @ViewBuilder private func moves(_ step: WorkflowValue) -> some View {
-        if editable {
+    /// Moving without dragging: one place at a time, or straight to any other.
+    @ViewBuilder private func moves(_ step: WorkflowValue, _ outline: WorkflowOutline) -> some View {
+        if source.canMove(step) {
             ForEach([-1, 1], id: \.self) { offset in
-                if canMove(step, offset) {
-                    Button(offset < 0 ? "Move up" : "Move down") { draft.move(step.id, by: offset) }
+                if let spot = outline.place(moving: step.id, by: offset) {
+                    Button(offset < 0 ? "Move up" : "Move down") { move(step.id, to: spot) }
                         .workflowAction()
+                        .accessibilityIdentifier(offset < 0 ? "workflow.moveUp" : "workflow.moveDown")
                 }
             }
+            let here = outline.place(of: step.id)
+            Menu("Move to") {
+                ForEach(outline.spots.filter { $0.after != step.id && $0 != here }) { spot in
+                    Button { move(step.id, to: spot) } label: { Text(verbatim: spot.after == nil ? "The start" : spot.label) }
+                }
+            }
+            .workflowAction()
         }
     }
 
-    private func canMove(_ step: WorkflowValue, _ offset: Int) -> Bool {
-        let steps = ordered
-        guard let i = steps.firstIndex(where: { $0.id == step.id }), steps.indices.contains(i + offset),
-              source.kind(of: steps[max(i, i + offset)])?.acceptsNext == true else { return false }
-        return draft.canMove(step.id, by: offset)
+    @ViewBuilder private func menu(_ step: WorkflowValue, _ outline: WorkflowOutline) -> some View {
+        if editable {
+            #if os(iOS)
+            if let spot = outline.spots.first(where: { $0.after == step.id }) { Button("Add a block after") { adding = spot } }
+            #endif
+            actions(step, outline)
+        }
     }
 
-    @ViewBuilder private func actions(_ step: WorkflowValue) -> some View {
+    @ViewBuilder private func actions(_ step: WorkflowValue, _ outline: WorkflowOutline) -> some View {
         if editable {
-            moves(step)
+            moves(step, outline)
             if step["kind"] != .string("done") {
-                Button("Copy step") { copy(step.id) }
+                Button("Copy") { copy(step.id) }
                     .workflowAction()
                     .accessibilityIdentifier("workflow.copy")
             }
-            Button("Delete step", role: .destructive) { remove(step.id) }
+            Button("Delete", role: .destructive) { remove(step.id) }
                 .foregroundStyle(.red)
                 .workflowAction()
                 .accessibilityIdentifier("workflow.delete")
         }
     }
 
-    private var addRow: some View {
-        Button { adding = true } label: {
-            HStack(spacing: 8) {
-                WorkflowStepIcon(symbol: "plus")
-                Text("Add step")
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        .workflowAction()
-        .accessibilityIdentifier("workflow.add")
-        #if os(macOS)
-        .workflowLibrary(isPresented: $adding) { library(after: selected) }
-        #endif
+    private func library(at spot: WorkflowEdit.Spot) -> some View {
+        let spots = WorkflowOutline(source, draft).spots
+        return WorkflowStepLibrary(source: source, spots: spots, spot: spots.first { $0.id == spot.id } ?? spot,
+                                   close: { adding = nil }) { kind, spot in add(kind, at: spot) }
     }
 
-    private func library(after id: String?) -> some View {
-        WorkflowStepLibrary(source: source, spots: source.spots(in: draft),
-                            spot: source.spot(after: id, in: draft), close: { adding = false }) { kind, spot in
-            let id = newID()
-            draft.add(kind, id: id, after: spot?.after, link: spot?.link ?? "next")
-            select(id)
-        }
+    /// Without a place of its own, a block goes after the selected one.
+    private func add(_ kind: WorkflowEdit.Kind, at place: WorkflowEdit.Spot?) {
+        let before = draft, back = selected, id = newID()
+        var spot = place ?? (selected == nil ? WorkflowOutline(source, draft).main.spot : source.spot(after: selected, in: draft))
+        // Finishing in the middle would cut off every block after it.
+        if kind.kind == "done" { spot = source.spot(after: nil, in: draft) }
+        draft.add(kind, id: id, after: spot?.after, link: spot?.link ?? "next")
+        selected = id
+        undoable("Add block", back: back, before)
+    }
+
+    @discardableResult private func move(_ id: String, to spot: WorkflowEdit.Spot) -> Bool {
+        guard let step = draft.step(id), source.canMove(step) else { return false }
+        let before = draft
+        draft.move(id, from: WorkflowOutline(source, draft).place(of: id), to: spot)
+        guard draft != before else { return false }
+        selected = id
+        undoable("Move block", back: id, before)
+        return true
     }
 
     private func select(_ id: String) {
@@ -518,8 +652,9 @@ struct WorkflowEditor: View {
     private func copy(_ id: String) {
         let before = draft, new = newID()
         draft.copy(id, id: new)
-        select(new)
-        undoable("Copy step", back: id, before)
+        selected = new
+        path = []
+        undoable("Copy block", back: id, before)
     }
 
     private func remove(_ id: String) {
@@ -533,10 +668,10 @@ struct WorkflowEditor: View {
         draft.delete(id)
         selected = successor.flatMap { draft.step($0)?.id } ?? ordered.first?.id
         path = []
-        undoable("Delete step", back: id, before)
+        undoable("Delete block", back: id, before)
     }
 
-    private func undoable(_ name: String, back id: String, _ before: WorkflowEdit.Draft) {
+    private func undoable(_ name: String, back id: String?, _ before: WorkflowEdit.Draft) {
         #if os(macOS)
         let after = draft
         undoManager?.registerUndo(withTarget: undoTarget) { _ in
