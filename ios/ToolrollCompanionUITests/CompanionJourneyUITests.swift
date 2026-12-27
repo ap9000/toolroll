@@ -797,8 +797,10 @@ final class CompanionJourneyUITests: JourneyCase {
         sendDirectJourney("How is the export check going?")
         // Threads kept this chat open.
         app.tabBars.buttons["Threads"].tap()
-        waitFor("matches to the cent")
-        XCTAssertFalse(latest.exists, "left at the end, the chat stays there while its answer grows")
+        // On screen, not only there: rows out of sight exist too.
+        let answer = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "matches to the cent")).firstMatch
+        XCTAssertTrue(answer.wait(for: \.isHittable, toEqual: true, timeout: 20), "left at the end, the chat stays there while its answer grows")
+        XCTAssertFalse(latest.exists)
         scrollBothWays()
         shot("51-direct-largest-finished")
     }
