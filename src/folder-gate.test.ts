@@ -113,7 +113,8 @@ test("no source file walks \"/\" or /Volumes", () => {
     }
   };
   walk(root);
-  // The one exception: on Linux, as root, the guard reads the names at the top and nothing below them (readOnlyWorld).
+  // The one exception: on Linux, as root, the guard reads the names at the top and nothing below them (openWorld).
+  // A launch that works alone has them read as well (quiet-world.ts), and what lies above a stack of mounts.
   expect(offenders.map(one => one.replace(/:\d+:/, ":"))).toEqual(['toolroll-guard.ts: readdirSync("/"']);
   // The rule itself catches what it is for, on one line or several.
   const caught = (code: string) => [...code.matchAll(ROOT_WALK)].length > 0;

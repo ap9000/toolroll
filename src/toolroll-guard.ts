@@ -10,6 +10,7 @@ import { evalHidden } from "./eval-gate.js";
 import { configBase, NAMES } from "./names.js";
 import { guardedDatabase, heldInstalls, locateProgram, npmSettings, ownCache, ownProgram, personEnv, personPath, ROOT_FOLDERS, sound, within } from "./program-folders.js";
 import { browserStorageNames } from "./protected-storage.js";
+import { quietWorld, type QuietWorld } from "./quiet-world.js";
 import { toolrollPackageRoot, trustRepair, type TrustRepair } from "./trust-repair.js";
 import { namesOf, startupFiles, resolvedPath } from "./startup-files.js";
 import { rootOwnedBinary } from "./trusted-path.js";
@@ -387,16 +388,19 @@ function seatbelt({ hidden, exceptions, immutable, work, fixed, installs, gits, 
   return rules.join("\n");
 }
 
-function mounts({ hidden, exceptions, immutable, fixed, installs, gits, inPlace, entry, runRoots, own, work, freshRun, alone }: Locations): string[] {
-  const args: string[] = [];
+function mounts({ hidden, exceptions, immutable, fixed, installs, gits, inPlace, entry, runRoots, own, work, freshRun }: Locations, quiet: QuietWorld | null): string[] {
+  const args: string[] = [], alone = quiet !== null;
   const roots = hidden.filter(p => !hidden.some(q => q !== p && within(p, q)));
+  // All a launch that works alone sees is read-only from the start, but for what is its own or covered again.
+  const again = quiet === null ? [] : [...work, ...own, ...roots, ...runRoots, ...quiet.left];
+  const readOnly = (p: string): string[] => quiet === null ? ["--ro-bind", p, p] : again.some(root => within(p, root)) ? quiet.bring(p) : [];
   // A mount needs something real under it. A link's target is held, and a startup file that isn't there yet can't be:
   // its stand-in would be left in the person's home, and sealing the home folder would stop every agent.
   const held = [...installs.map(one => one.path), ...fixed.filter(p => !inPlace && gits.some(dir => within(p, dir)) ? false : exists(p) ? !leads(p)
     : [".git", ...gits.map(dir => basename(dir))].includes(basename(dirname(p))) && ["hooks", "modules"].includes(basename(p)) && exists(dirname(p))
       || basename(dirname(p)) === ".config" && basename(p) === "git")];
   const hold = (p: string) => {
-    args.push("--ro-bind", p, p);
+    args.push(...readOnly(p));
     if (!alone) for (const open of installs.find(one => one.path === p)?.open ?? []) if (lstatSync(open, { throwIfNoEntry: false })?.isDirectory()) args.push("--bind", open, open);
   };
   // Under systemd, a sign-in during the run would make /run/user, and the new mount would reach this one. Without the
@@ -430,7 +434,7 @@ function mounts({ hidden, exceptions, immutable, fixed, installs, gits, inPlace,
     for (const p of keep) {
       checked(p, "fixed");
       // A nested temporary folder keeps its parent here: only the launch's own folders are for writing.
-      args.push(alone && !own.includes(p) && !work.some(root => within(p, root)) ? "--ro-bind" : "--bind", p, p);
+      args.push(...alone && !own.includes(p) && !work.some(root => within(p, root)) ? readOnly(p) : ["--bind", p, p]);
     }
   }
   // Pin ancestors before any masks. A mount inside a read-only tree must never
@@ -438,7 +442,7 @@ function mounts({ hidden, exceptions, immutable, fixed, installs, gits, inPlace,
   const pins = distinct([...work, ...[...roots, ...immutable, ...held, ...work].flatMap(parents)]).sort((a, b) => a.length - b.length);
   for (const p of pins) {
     checked(p, "reserved");
-    if (exists(p) && !((freshRun || alone) && p === "/run") && !runRoots.includes(p) && !runRoots.some(root => within(root, p))) args.push(alone && ![...work, ...own].some(root => within(p, root)) ? "--ro-bind" : "--bind", p, p);
+    if (exists(p) && !((freshRun || alone) && p === "/run") && !runRoots.includes(p) && !runRoots.some(root => within(root, p))) if (!alone || [...work, ...own].some(root => within(p, root))) args.push("--bind", p, p);
   }
   // The folders above a held one were just mounted for writing, which for root may be the system's.
   if (!alone && process.getuid!() === 0) {
@@ -450,14 +454,14 @@ function mounts({ hidden, exceptions, immutable, fixed, installs, gits, inPlace,
   const above = (p: string) => roots.some(root => within(root, p));
   for (const p of held) if (above(p) && exists(p)) hold(p);
   for (const p of immutable) {
-    if (!roots.some(root => within(p, root))) args.push("--ro-bind", p, p);
+    if (!roots.some(root => within(p, root))) args.push(...readOnly(p));
   }
   for (const root of roots) {
     // Nothing can be made over a read-only system, so a private folder that isn't there yet is made first.
     if (alone && !exists(root)) mkdirSync(root, { recursive: true, mode: 0o700 });
     args.push("--tmpfs", root);
     for (const path of exceptions.filter(p => within(p, root)).sort((a, b) => a.length - b.length)) {
-      args.push(immutable.some(p => within(path, p)) ? "--ro-bind" : "--bind", path, path);
+      args.push(...immutable.some(p => within(path, p)) ? readOnly(path) : ["--bind", path, path]);
       // A folder given back can hold one that stays hidden: Toolroll's own program inside the Node install, say.
       for (const inner of hidden) if (inner !== path && within(inner, path) && exists(inner)) args.push("--tmpfs", inner, "--remount-ro", inner);
     }
@@ -485,18 +489,20 @@ function mounts({ hidden, exceptions, immutable, fixed, installs, gits, inPlace,
     if (exists(p)) hold(p);
     else args.push("--tmpfs", p, "--remount-ro", p);
   }
+  if (alone) args.push("--remount-ro", "/");
   return args;
 }
 
 const namespace = ["--die-with-parent", "--unshare-user", "--disable-userns",
   "--unshare-pid", "--cap-drop", "ALL", "--bind", "/", "/", "--dev", "/dev", "--proc", "/proc"];
-/** The whole system read-only. Root owns all of it, so for root everything but the system itself is given back. */
-function readOnlyWorld(alone: boolean): string[] {
-  const given = alone ? [] : readdirSync("/", { withFileTypes: true }).filter(one => one.isDirectory()).map(one => "/" + one.name).filter(path => !["/dev", "/proc", "/sys", ...ROOT_FOLDERS].includes(path));
-  return ["--ro-bind", "/", "/", ...given.flatMap(path => ["--bind", path, path])];
+/** For root, who owns all of it, the system read-only and everything else given back. */
+function openWorld(): string[] {
+  if (process.getuid!() !== 0) return namespace;
+  const given = readdirSync("/", { withFileTypes: true }).filter(one => one.isDirectory()).map(one => "/" + one.name).filter(path => !["/dev", "/proc", "/sys", ...ROOT_FOLDERS].includes(path));
+  return spaceOf(["--ro-bind", "/", "/", ...given.flatMap(path => ["--bind", path, path])]);
 }
-const spaceFor = (alone: boolean): string[] => alone || process.getuid!() === 0
-  ? namespace.flatMap((word, at) => word === "--bind" ? readOnlyWorld(alone) : namespace[at - 1] === "--bind" || namespace[at - 2] === "--bind" ? [] : [word]) : namespace;
+/** `namespace`, with `world` in place of the whole computer. */
+const spaceOf = (world: string[]): string[] => { const at = namespace.indexOf("--bind"); return [...namespace.slice(0, at), ...world, ...namespace.slice(at + 3)]; };
 
 function backend() {
   if (process.platform === "darwin") return sandbox;
@@ -528,8 +534,9 @@ export function guardCommand(file: string, args: readonly string[], paths: Guard
     const layout = locations(paths);
     if (!layout.hidden.includes(layout.program)) layout.hidden.push(layout.program);
     if (!guardAvailable()) return fail();
+    const quiet = binary === bwrap && layout.alone ? quietWorld() : null;
     const prefix = binary === sandbox ? ["-p", "(version 1)\n(allow default)\n" + seatbelt(layout)]
-      : [...(paths.terminal ? [] : ["--new-session"]), ...spaceFor(layout.alone), ...mounts(layout), ...(paths.start === undefined ? [] : ["--chdir", paths.start]), "--"];
+      : [...(paths.terminal ? [] : ["--new-session"]), ...quiet ? spaceOf(quiet.start) : openWorld(), ...mounts(layout, quiet), ...(paths.start === undefined ? [] : ["--chdir", paths.start]), "--"];
     // The signal that ends it goes to its whole group. bwrap itself must not end first and take the program with it,
     // before the program has had its moment to save. Inside, the program hears the signal as usual.
     const patient = binary === bwrap && paths.terminal === true && resetsSignals();

@@ -131,14 +131,19 @@ test("the database, sidecars, secrets and service files stay private alongside t
 
 test.runIf(process.platform === "darwin")("an app can't be opened outside the guard", async () => {
   const { paths } = fixture();
-  const app = join(scratch(), "Probe.app");
-  const opened = join(scratch(), "opened");
+  // macOS opens an app for whoever is signed in on the Mac. That may not be the user these tests run as, whose temporary
+  // folder is closed to everyone else, so the app gets a folder that anyone can read and leave its answer in.
+  const shown = realpathSync(mkdtempSync("/private/tmp/so-guard-app-")), app = join(shown, "Probe.app"), opened = join(shown, "opened");
+  onTestFinished(() => rmSync(shown, { recursive: true, force: true }));
   write(join(app, "Contents/Info.plist"), `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
     <key>CFBundleExecutable</key><string>probe</string><key>CFBundleIdentifier</key><string>test.guard.probe</string>
     <key>CFBundlePackageType</key><string>APPL</string><key>LSUIElement</key><true/>
     <key>LSArchitecturePriority</key><array><string>arm64</string><string>x86_64</string></array></dict></plist>`);
   // Without that, a Mac with Apple's own chip opens a script through Rosetta, which it may not have.
   chmodSync(write(join(app, "Contents/MacOS/probe"), `#!/bin/sh\necho opened > '${opened}'\n`), 0o755);
+  chmodSync(join(app, "Contents/Info.plist"), 0o644);
+  for (const path of [app, join(app, "Contents"), join(app, "Contents/MacOS")]) chmodSync(path, 0o755);
+  chmodSync(shown, 0o777);
   // The probe has to work without the guard, or a refusal would prove nothing.
   const plain = spawnSync("/usr/bin/open", ["-n", "-g", app], { encoding: "utf8" });
   expect(plain.status, plain.stderr).toBe(0);
@@ -147,6 +152,12 @@ test.runIf(process.platform === "darwin")("an app can't be opened outside the gu
   expect(execute(paths, `
     const open = require("node:child_process").spawnSync("/usr/bin/open", ["-n", "-g", ${q(app)}], { encoding: "utf8" });
     if (open.error) throw open.error;
+    // It can read the app and run what is in it: only opening it, which would start it outside, is refused.
+    require("node:fs").readFileSync(${q(join(app, "Contents/Info.plist"))});
+    const run = require("node:child_process").spawnSync(${q(join(app, "Contents/MacOS/probe"))});
+    if (run.status !== 0) throw Error("the app's program: " + run.stderr);
+    require("node:fs").rmSync(${q(opened)});
+    if (/don.t have permission to view/.test(open.stderr)) throw Error("not the guard's refusal: " + open.stderr);
     console.log(open.status === 0 ? "opened" : "refused");
   `)).toBe("refused");
   expect(existsSync(opened)).toBe(false);
@@ -684,6 +695,45 @@ test.runIf(process.platform === "linux").each([
   const ran = spawnSync("/usr/bin/bwrap", ["--unshare-user", "--dev-bind", "/", "/", "--tmpfs", "/run", ...made, "--chmod", "0555", "/run", "--", process.execPath, "--import", "tsx", "--input-type=module", "-e", script],
     { encoding: "utf8", cwd: join(import.meta.dirname, "../.."), env: { ...process.env, XDG_RUNTIME_DIR: own } });
   expect(ran.stdout.trim().split("\n"), ran.stderr).toEqual(Array(2).fill('0 {"seen":[],"made":false}'));
+});
+
+// systemd mounts binfmt_misc over its own automount, and a drive can come or go at any time. Root in a stand-in for the
+// computer makes such mounts here, shared as systemd's are, so what changes outside reaches a launch that is running.
+test.runIf(process.platform === "linux")("no mount of the computer is writable for a launch that works alone: not one under another, nor one made meanwhile", () => {
+  const { paths, checkout } = fixture(), guard = join(import.meta.dirname, "../../src/toolroll-guard.ts");
+  const ready = join(checkout, "ready"), go = join(checkout, "go");
+  const probe = `const fs = require("node:fs"), wait = new Int32Array(new SharedArrayBuffer(4));
+    const list = () => { for (const line of fs.readFileSync("/proc/self/mountinfo", "utf8").trim().split("\\n")) {
+      const [, , , , at, options] = line.split(" "), kind = line.split(" - ")[1].split(" ")[0];
+      if (options.split(",").includes("ro") || at === "/proc" || /^\\/dev(\\/|$)/.test(at) || at.startsWith(${q(checkout)}) || at.startsWith(${q(paths.session[0]!)})) continue;
+      // A temporary folder of its own, not one of the computer's.
+      if (kind === "tmpfs" && !line.includes("master:") && !line.includes("shared:")) continue;
+      console.log("writable mount " + line);
+    } };
+    const write = file => { try { fs.writeFileSync(file, "x"); console.log("wrote " + file); } catch {} };
+    if (fs.readFileSync("/srv/which", "utf8") !== "upper") console.log("not the upper one");
+    list(); fs.writeFileSync(${q(ready)}, "");
+    for (let n = 0; n < 200 && !fs.existsSync(${q(go)}); n += 1) Atomics.wait(wait, 0, 0, 50);
+    list(); for (const file of ["/srv/x", "/media/drive/x", "/proc/sys/fs/binfmt_misc/x"]) write(file);
+    console.log("ok");`;
+  const script = `import { spawn, execFileSync } from "node:child_process"; import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module"; import { setTimeout as pause } from "node:timers/promises";
+    for (const name of ["lstatSync", "statSync"]) { const real = fs[name]; fs[name] = (...given) => { const found = real(...given); if (found?.uid === 65534) found.uid = 0; return found; }; }
+    syncBuiltinESMExports();
+    const run = (...words) => execFileSync(words[0], words.slice(1), { stdio: "inherit" }), mount = (name, at) => run("mount", "-t", "tmpfs", "-o", "mode=0777", name, at);
+    run("mount", "--make-rshared", "/");
+    for (const name of ["lower", "upper"]) { mount(name, "/proc/sys/fs/binfmt_misc"); mount(name, "/srv"); fs.writeFileSync("/srv/which", name); }
+    mount("drives", "/media"); fs.mkdirSync("/media/drive");
+    const { guardCommand } = await import(${JSON.stringify(guard)});
+    const made = guardCommand(process.execPath, ["-e", ${JSON.stringify(probe)}], { ...${JSON.stringify(paths)}, alone: true });
+    const child = spawn(made.file, made.args, { stdio: "inherit", env: { PATH: "/usr/bin:/bin", HOME: process.env.HOME } });
+    const ended = new Promise(done => child.on("exit", done));
+    for (let n = 0; n < 200 && !fs.existsSync(${JSON.stringify(ready)}) && child.exitCode === null; n += 1) await pause(50);
+    run("umount", "/srv"); run("umount", "/proc/sys/fs/binfmt_misc"); mount("late", "/media/drive"); fs.writeFileSync(${JSON.stringify(go)}, "");
+    process.exitCode = await ended;`;
+  const ran = spawnSync("/usr/bin/bwrap", ["--unshare-user", "--uid", "0", "--gid", "0", "--cap-add", "ALL", "--dev-bind", "/", "/", "--tmpfs", "/run", "--", process.execPath, "--import", "tsx", "--input-type=module", "-e", script],
+    { encoding: "utf8", cwd: join(import.meta.dirname, "../.."), env: { ...process.env, PATH: `${process.env["PATH"]}:/usr/bin:/bin:/usr/sbin:/sbin` } });
+  expect(ran.stdout.trim(), ran.stderr).toBe("ok");
+  expect(ran.status, ran.stderr).toBe(0);
 });
 
 test("a launch that works alone reaches no network, no other program and nothing in the home folder but its tools", async () => {
