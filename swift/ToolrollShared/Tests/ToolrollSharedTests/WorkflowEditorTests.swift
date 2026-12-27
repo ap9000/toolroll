@@ -322,6 +322,58 @@ private struct SharedSetting: View {
     #expect(Set(beside).count == 2, "Each opens beside the word that was clicked")
 }
 
+private struct ScriptSetting: View {
+    @ObservedObject var typed: Typed
+    let field: WorkflowEdit.Field
+    var body: some View {
+        WorkflowSetting(field: field, value: $typed.draft.stages[0], steps: typed.draft.stages, stepID: "a").frame(width: 320, height: 160)
+    }
+}
+
+/// Everything in a view as VoiceOver finds it. SwiftUI's elements answer its calls without saying they conform.
+@MainActor private func spoken(_ one: AnyObject) -> [AnyObject] {
+    [one] + ((one.accessibilityChildren?() ?? nil) ?? []).flatMap { spoken($0 as AnyObject) }
+}
+
+@MainActor @Test func anotherScriptIsToldWhatTheStepGivesIt() async throws {
+    let field = try JSONDecoder().decode(WorkflowEdit.Field.self, from: Data(#"""
+    {"path":"script","label":"Script","input":"choice","options":[{"label":"restock","set":{"script":"restock"}},{"label":"report","set":{"script":"report"}}]}
+    """#.utf8))
+    let steps = #"{"name":"Fix","owner":"sam","start":"a","stages":[{"id":"a","kind":"check","title":"Run it","script":"restock","secrets":["CRM_KEY","MAIL_KEY"],"browser":true}]}"#
+    let typed = Typed(try JSONDecoder().decode(WorkflowEdit.self, from: engineFixture("../workflow-edit")), try JSONDecoder().decode(WorkflowEdit.Draft.self, from: Data(steps.utf8)))
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 160), styleMask: [.borderless], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    let host = NSHostingView(rootView: ScriptSetting(typed: typed, field: field))
+    window.contentView = host
+    window.orderBack(nil)
+    defer { window.close() }
+    func find(_ ready: (AnyObject) -> Bool) async -> AnyObject? {
+        for _ in 0..<400 {
+            // Another test may have put it back meanwhile.
+            NSApplication.shared.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
+            host.layoutSubtreeIfNeeded()
+            if let one = spoken(host).first(where: ready) { return one }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return nil
+    }
+    func popup(_ view: NSView) -> NSPopUpButton? { view as? NSPopUpButton ?? view.subviews.lazy.compactMap(popup).first }
+    _ = await find { _ in popup(host) != nil }
+    let menu = try #require(popup(host)?.menu), at = try #require(menu.items.firstIndex { $0.title == "report" })
+    menu.performActionForItem(at: at)
+    #expect(typed.draft.stages[0]["script"] == .string("report"))
+    #expect(typed.draft.stages[0]["secrets"]?.list.count == 2 && typed.draft.stages[0]["browser"] == .bool(true))
+    func identified(_ id: String) -> (AnyObject) -> Bool { { $0.accessibilityIdentifier?() == id } }
+    for (path, words) in [("secrets", "It gets CRM_KEY and MAIL_KEY."), ("browser", "It may start a browser.")] {
+        let line = try #require(await find(identified("workflow.gets." + path)))
+        #expect([line.accessibilityLabel?() ?? nil, (line as? NSAccessibilityElementProtocol & NSAccessibilityStaticText)?.accessibilityValue()].contains(words))
+    }
+    for (name, path) in [("Take the secrets away", "secrets"), ("Take the browser away", "browser")] {
+        #expect(try #require(await find { ($0.accessibilityLabel?() ?? nil) == name }).accessibilityPerformPress?() == true)
+        #expect(typed.draft.stages[0][path] == nil && typed.draft.stages[0]["script"] == .string("report"))
+    }
+}
+
 private final class Carried: NSObject, NSDraggingInfo {
     let view: NSTextView, board: NSPasteboard, at: NSPoint
     init(_ view: NSTextView, _ board: NSPasteboard, at: NSPoint) { self.view = view; self.board = board; self.at = at }
