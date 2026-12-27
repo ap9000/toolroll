@@ -2011,6 +2011,9 @@ await journey("lead", SCRIPTED, "Pages in Lead replies open and return to the sa
       const reducedMotion = colorScheme === "dark" ? "reduce" : "no-preference";
       await page.setViewportSize({ width, height });
       await page.emulateMedia({ colorScheme, reducedMotion });
+      // The new size draws the cards again: scroll once they are as they stay, or the saved scroll is an old layout's.
+      await settle(page);
+      await until("both Page links at this size", collapsed);
       const card = width === 390 ? cards.first() : cards.last();
       await card.scrollIntoViewIfNeeded();
       await settle(page);
