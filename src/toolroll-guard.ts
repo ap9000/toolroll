@@ -10,7 +10,7 @@ import { evalHidden } from "./eval-gate.js";
 import { configBase, NAMES } from "./names.js";
 import { guardedDatabase, heldInstalls, locateProgram, npmSettings, ownCache, ownProgram, personEnv, personPath, ROOT_FOLDERS, sound, within } from "./program-folders.js";
 import { browserStorageNames } from "./protected-storage.js";
-import { quietWorld, type QuietWorld } from "./quiet-world.js";
+import { quietWorld, socketFilter, type QuietWorld } from "./quiet-world.js";
 import { toolrollPackageRoot, trustRepair, type TrustRepair } from "./trust-repair.js";
 import { namesOf, startupFiles, resolvedPath } from "./startup-files.js";
 import { rootOwnedBinary } from "./trusted-path.js";
@@ -534,16 +534,28 @@ export function guardCommand(file: string, args: readonly string[], paths: Guard
     const layout = locations(paths);
     if (!layout.hidden.includes(layout.program)) layout.hidden.push(layout.program);
     if (!guardAvailable()) return fail();
-    const quiet = binary === bwrap && layout.alone ? quietWorld() : null;
+    const quiet = binary === bwrap && layout.alone ? quietWorld(layout.hidden) : null;
     const prefix = binary === sandbox ? ["-p", "(version 1)\n(allow default)\n" + seatbelt(layout)]
-      : [...(paths.terminal ? [] : ["--new-session"]), ...quiet ? spaceOf(quiet.start) : openWorld(), ...mounts(layout, quiet), ...(paths.start === undefined ? [] : ["--chdir", paths.start]), "--"];
+      : [...(quiet ? ["--seccomp", "9"] : []), ...(paths.terminal ? [] : ["--new-session"]), ...quiet ? spaceOf(quiet.start) : openWorld(), ...mounts(layout, quiet), ...(paths.start === undefined ? [] : ["--chdir", paths.start]), "--"];
     // The signal that ends it goes to its whole group. bwrap itself must not end first and take the program with it,
     // before the program has had its moment to save. Inside, the program hears the signal as usual.
-    const patient = binary === bwrap && paths.terminal === true && resetsSignals();
+    const patient = binary === bwrap && !quiet && paths.terminal === true && resetsSignals();
     const command = binary === sandbox ? ["/usr/bin/perl", ...(paths.start === undefined ? detach : [...detach.slice(0, -1), 'chdir shift @ARGV or die "toolroll: no folder to start in"; ' + detach.at(-1)!, paths.start]), binary]
+      // Without the filter to open, the shell ends there.
+      : quiet ? ["/bin/sh", "-c", 'exec 9< "$0" || exit 126; exec "$@"', keptFilter(paths.databaseFile), binary]
       : patient ? ["/bin/sh", "-c", 'trap "" HUP TERM; exec "$@"', "terminal", binary] : [binary];
     return { file: command[0]!, args: [...command.slice(1), ...prefix, ...(patient ? RESET_SIGNALS : []), file, ...args], env: {} as Record<string, string> };
   } catch { return fail(); }
+}
+
+/** The socket filter in a file, for bubblewrap to read, in Toolroll's own folder that every launch is kept out of. */
+function keptFilter(databaseFile: string): string {
+  const folder = join(dirname(databaseFile), "downloads"), file = join(folder, "quiet-sockets"), wanted = socketFilter();
+  try { if (readFileSync(file).equals(wanted)) return file; } catch { /* made below */ }
+  const next = join(folder, `next-${randomBytes(6).toString("hex")}`);
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  writeFileSync(next, wanted, { mode: 0o600 }); renameSync(next, file);
+  return file;
 }
 
 export type OwnProgram = {

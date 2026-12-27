@@ -697,43 +697,99 @@ test.runIf(process.platform === "linux").each([
   expect(ran.stdout.trim().split("\n"), ran.stderr).toEqual(Array(2).fill('0 {"seen":[],"made":false}'));
 });
 
-// systemd mounts binfmt_misc over its own automount, and a drive can come or go at any time. Root in a stand-in for the
-// computer makes such mounts here, shared as systemd's are, so what changes outside reaches a launch that is running.
-test.runIf(process.platform === "linux")("no mount of the computer is writable for a launch that works alone: not one under another, nor one made meanwhile", () => {
-  const { paths, checkout } = fixture(), guard = join(import.meta.dirname, "../../src/toolroll-guard.ts");
-  const ready = join(checkout, "ready"), go = join(checkout, "go");
-  const probe = `const fs = require("node:fs"), wait = new Int32Array(new SharedArrayBuffer(4));
-    const list = () => { for (const line of fs.readFileSync("/proc/self/mountinfo", "utf8").trim().split("\\n")) {
+/**
+ * Runs `probe` as a launch that works alone on a stand-in for the computer, made for this test alone: root in a namespace
+ * of its own mounts and listens here as systemd, an automount daemon or a database would, with mounts shared as systemd's
+ * are, so what changes outside reaches a launch that is running. `outside` sets the computer up and gives back what
+ * happens while the launch waits in meanwhile(). An automount can't be made without real root: a mount whose name
+ * starts with "auto" reads as one in the kernel's list, and `outside` does what its daemon would.
+ */
+function workingAlone(outside: string, probe: string) {
+  const { paths, checkout } = fixture(), ready = join(checkout, "ready"), go = join(checkout, "go");
+  const inside = `const fs = require("node:fs"), waiting = new Int32Array(new SharedArrayBuffer(4));
+    const own = ${JSON.stringify([checkout, ...paths.session])};
+    const listWritable = () => { for (const line of fs.readFileSync("/proc/self/mountinfo", "utf8").trim().split("\\n")) {
       const [, , , , at, options] = line.split(" "), kind = line.split(" - ")[1].split(" ")[0];
-      if (options.split(",").includes("ro") || at === "/proc" || /^\\/dev(\\/|$)/.test(at) || at.startsWith(${q(checkout)}) || at.startsWith(${q(paths.session[0]!)})) continue;
+      if (options.split(",").includes("ro") || at === "/proc" || at === "/dev" || at.startsWith("/dev/") || own.some(path => at.startsWith(path))) continue;
       // A temporary folder of its own, not one of the computer's.
       if (kind === "tmpfs" && !line.includes("master:") && !line.includes("shared:")) continue;
       console.log("writable mount " + line);
     } };
     const write = file => { try { fs.writeFileSync(file, "x"); console.log("wrote " + file); } catch {} };
-    if (fs.readFileSync("/srv/which", "utf8") !== "upper") console.log("not the upper one");
-    list(); fs.writeFileSync(${q(ready)}, "");
-    for (let n = 0; n < 200 && !fs.existsSync(${q(go)}); n += 1) Atomics.wait(wait, 0, 0, 50);
-    list(); for (const file of ["/srv/x", "/media/drive/x", "/proc/sys/fs/binfmt_misc/x"]) write(file);
-    console.log("ok");`;
-  const script = `import { spawn, execFileSync } from "node:child_process"; import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module"; import { setTimeout as pause } from "node:timers/promises";
+    const meanwhile = () => { fs.writeFileSync(${q(ready)}, ""); for (let n = 0; n < 200 && !fs.existsSync(${q(go)}); n += 1) Atomics.wait(waiting, 0, 0, 50); };
+    (async () => { ${probe}
+      console.log("ok"); process.exit(0); })().catch(error => { console.error(error); process.exit(1); });`;
+  const script = `import { spawn, execFileSync } from "node:child_process"; import fs from "node:fs"; import net from "node:net"; import { syncBuiltinESMExports } from "node:module"; import { setTimeout as pause } from "node:timers/promises";
     for (const name of ["lstatSync", "statSync"]) { const real = fs[name]; fs[name] = (...given) => { const found = real(...given); if (found?.uid === 65534) found.uid = 0; return found; }; }
+    const read = fs.readFileSync; fs.readFileSync = (path, ...given) => path === "/proc/self/mountinfo" ? read(path, ...given).replace(/ - tmpfs auto/g, " - autofs auto") : read(path, ...given);
     syncBuiltinESMExports();
-    const run = (...words) => execFileSync(words[0], words.slice(1), { stdio: "inherit" }), mount = (name, at) => run("mount", "-t", "tmpfs", "-o", "mode=0777", name, at);
+    const run = (...words) => execFileSync(words[0], words.slice(1), { stdio: "inherit" }), mount = (name, at) => { fs.mkdirSync(at, { recursive: true }); run("mount", "-t", "tmpfs", "-o", "mode=0777", name, at); };
+    const listen = path => new Promise(done => { const server = net.createServer(one => one.end("x")); server.unref(); server.listen(path, () => { fs.chmodSync(path, 0o777); done(); }); });
     run("mount", "--make-rshared", "/");
-    for (const name of ["lower", "upper"]) { mount(name, "/proc/sys/fs/binfmt_misc"); mount(name, "/srv"); fs.writeFileSync("/srv/which", name); }
-    mount("drives", "/media"); fs.mkdirSync("/media/drive");
-    const { guardCommand } = await import(${JSON.stringify(guard)});
-    const made = guardCommand(process.execPath, ["-e", ${JSON.stringify(probe)}], { ...${JSON.stringify(paths)}, alone: true });
+    const during = await (async () => { ${outside} })();
+    const { guardCommand } = await import(${JSON.stringify(join(import.meta.dirname, "../../src/toolroll-guard.ts"))});
+    const made = guardCommand(process.execPath, ["-e", ${JSON.stringify(inside)}], { ...${JSON.stringify(paths)}, alone: true });
     const child = spawn(made.file, made.args, { stdio: "inherit", env: { PATH: "/usr/bin:/bin", HOME: process.env.HOME } });
     const ended = new Promise(done => child.on("exit", done));
     for (let n = 0; n < 200 && !fs.existsSync(${JSON.stringify(ready)}) && child.exitCode === null; n += 1) await pause(50);
-    run("umount", "/srv"); run("umount", "/proc/sys/fs/binfmt_misc"); mount("late", "/media/drive"); fs.writeFileSync(${JSON.stringify(go)}, "");
+    await during(); fs.writeFileSync(${JSON.stringify(go)}, "");
     process.exitCode = await ended;`;
   const ran = spawnSync("/usr/bin/bwrap", ["--unshare-user", "--uid", "0", "--gid", "0", "--cap-add", "ALL", "--dev-bind", "/", "/", "--tmpfs", "/run", "--", process.execPath, "--import", "tsx", "--input-type=module", "-e", script],
     { encoding: "utf8", cwd: join(import.meta.dirname, "../.."), env: { ...process.env, PATH: `${process.env["PATH"]}:/usr/bin:/bin:/usr/sbin:/sbin` } });
   expect(ran.stdout.trim(), ran.stderr).toBe("ok");
   expect(ran.status, ran.stderr).toBe(0);
+}
+
+// systemd mounts binfmt_misc over its own automount, and a drive can come or go at any time.
+test.runIf(process.platform === "linux")("no mount of the computer is writable for a launch that works alone: not one under another, nor one made meanwhile", () => {
+  workingAlone(`
+    for (const name of ["lower", "upper"]) { mount(name, "/proc/sys/fs/binfmt_misc"); mount(name, "/srv"); fs.writeFileSync("/srv/which", name); }
+    mount("drives", "/media"); fs.mkdirSync("/media/drive");
+    return () => { run("umount", "/srv"); run("umount", "/proc/sys/fs/binfmt_misc"); mount("late", "/media/drive"); };`, `
+    if (fs.readFileSync("/srv/which", "utf8") !== "upper") console.log("not the upper one");
+    listWritable(); meanwhile(); listWritable();
+    for (const file of ["/srv/x", "/media/drive/x", "/proc/sys/fs/binfmt_misc/x"]) write(file);`);
+});
+
+test.runIf(process.platform === "linux")("a launch that works alone can't have the computer mount something for it, and keeps what an automount already holds", () => {
+  const places = ["/srv/direct", "/srv/one/two/direct", "/srv/names/new", "/srv/one/two/names/new", "/srv/one/deep/new"];
+  workingAlone(`
+    mount("disk", "/srv"); fs.mkdirSync("/srv/one/two", { recursive: true }); fs.writeFileSync("/srv/one/two/plain", "plain");
+    for (const at of ["/srv/direct", "/srv/one/two/direct", "/srv/names", "/srv/one/two/names", "/srv/one/deep"]) mount("auto", at);
+    // Already mounted by name, one with an automount of its own inside.
+    for (const at of ["/srv/names/tools", "/srv/one/two/names/tools"]) { mount("held", at); fs.writeFileSync(at + "/tool", "tool"); }
+    mount("auto", "/srv/names/tools/more");
+    // Opening a place has its daemon mount the real thing there.
+    return () => { for (const at of [...${JSON.stringify(places)}, "/srv/names/tools/more"]) mount("real", at); };`, `
+    const places = [...${JSON.stringify(places)}, "/srv/names/tools/more"];
+    for (const at of places) try { fs.readdirSync(at); } catch {}
+    for (const at of ["/srv/names/tools/tool", "/srv/one/two/names/tools/tool"]) if (fs.readFileSync(at, "utf8") !== "tool") console.log("lost " + at);
+    if (fs.readFileSync("/srv/one/two/plain", "utf8") !== "plain") console.log("lost a plain file");
+    meanwhile(); listWritable(); for (const at of places) write(at + "/x");`);
+});
+
+test.runIf(process.platform === "linux")("a launch that works alone reaches no program's socket anywhere on the computer, one made meanwhile included", () => {
+  workingAlone(`
+    mount("disk", "/srv"); mount("inner", "/srv/disk"); await listen("/srv/db.sock"); await listen("/srv/disk/db.sock");
+    run("/usr/bin/perl", "-MSocket", "-e", 'socket(my $s, AF_UNIX, SOCK_DGRAM, 0) or die; bind($s, pack_sockaddr_un("/srv/log.sock")) or die "bind: $!"; chmod 0777, "/srv/log.sock"; exit 0 if fork; close STDOUT; close STDERR; sleep 60');
+    return () => listen("/srv/late.sock");`, `
+    const net = require("node:net"), { spawnSync, execFileSync, fork } = require("node:child_process");
+    meanwhile();
+    for (const path of ["/srv/db.sock", "/srv/disk/db.sock", "/srv/late.sock"]) {
+      if (!fs.lstatSync(path).isSocket()) console.log("no socket at " + path);
+      await new Promise(done => { const one = net.connect(path); one.on("connect", () => { console.log("connected to " + path); done(); }); one.on("error", done); });
+    }
+    // A pair of its own reaches nobody else, unless one end can be pointed somewhere: a datagram's can.
+    const perl = code => spawnSync("/usr/bin/perl", ["-MSocket", "-e", code], { encoding: "utf8" });
+    const pair = perl('socketpair(my $a, my $b, AF_UNIX, SOCK_STREAM, 0) or die "pair: $!"; syswrite $a, "hello"; sysread $b, my $said, 5; print $said');
+    if (pair.stdout !== "hello") console.log("its own pair: " + pair.stderr);
+    for (const kind of ["SOCK_DGRAM", "SOCK_RAW"]) if (perl("socketpair(my $a, my $b, AF_UNIX, " + kind + ', 0) or exit 1; defined send($a, "x", 0, pack_sockaddr_un("/srv/log.sock")) or exit 1').status === 0) console.log("sent through a " + kind + " pair");
+    // The kernel's other way to make a socket.
+    if (perl('exit(syscall(425, 1, my $room = chr(0) x 120) < 0 ? 1 : 0)').status === 0) console.log("io_uring");
+    // What tests and builds do all the time: programs of its own, over pipes and a channel.
+    if (execFileSync(process.execPath, ["-e", "console.log(6 * 7)"], { encoding: "utf8" }).trim() !== "42") console.log("no child");
+    fs.writeFileSync(own[0] + "/child.js", "process.send('hello')");
+    if (await new Promise(done => fork(own[0] + "/child.js").on("message", done)) !== "hello") console.log("no channel");`);
 });
 
 test("a launch that works alone reaches no network, no other program and nothing in the home folder but its tools", async () => {
