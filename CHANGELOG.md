@@ -13,6 +13,8 @@ the older format.
   the approval or failure they wait on leads, with the tasks behind it. Every badge counts them once.
 - **Workflows as blocks.** The Mac and iPhone apps show a workflow as a chain of blocks you add, move and fill in. A
   change that would send a blank, cut a block off or go round without an end says so first.
+- **Say the next step.** On Mac and iPhone, type or dictate what should happen next in a workflow. Claude makes the
+  block and shows it filled in from a real request. Nothing is sent, and nothing changes until you press Keep.
 
 ### Fixed
 
