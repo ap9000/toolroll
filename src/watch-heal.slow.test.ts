@@ -25,6 +25,7 @@ import { updateRepos } from "./repos.js";
 import { DispatchCoordinator } from "./dispatch-worker.js";
 import { runOperate, EXIT } from "./operate.js";
 import { run as exec } from "./exec.js";
+import { WRITER_WAIT_MS } from "./loop-yield.js";
 import { CONTROL_WRITER_WAIT_MS, openStore, watchLeaseRow } from "./store.js";
 import { acquire, currentClaim } from "./claim.js";
 import { registerRunnerIfIdle } from "./runner.js";
@@ -1015,9 +1016,10 @@ describe("self-healing: the watch survives a busy storm", () => {
   });
 
   test.each([
-    { lock: "a moment", restarted: false },
-    { lock: "for good", restarted: true },
-  ])("a starting builder whose first write meets another writer's lock waits it out, and says so only when the lock lasts: $lock", async ({ restarted }) => {
+    { lock: "a moment", restarted: false, stop: false },
+    { lock: "for good", restarted: true, stop: false },
+    { lock: "for good, and the worker is stopped", restarted: false, stop: true },
+  ])("a starting builder whose first write meets another writer's lock waits it out, and says so only when the lock lasts: $lock", async ({ restarted, stop }) => {
     const store = openStore(db);
     const reg = registerRunnerIfIdle(store, { name: "builder-1", host: "here", repos: [repo], now: new Date() });
     if (!reg.ok) throw new Error(reg.reason);
@@ -1048,6 +1050,16 @@ describe("self-healing: the watch survives a busy storm", () => {
       // Held well past one statement's own wait at the lock, or until the loop reports it.
       await until(() => stopped() || (!restarted && lockedAt !== null && performance.now() - lockedAt > 4 * CONTROL_WRITER_WAIT_MS));
       expect(stopped(), lines.join("\n")).toBe(restarted);
+      if (stop) {
+        // Stopped while it still waits: a clean end with the lock still held, nothing taken and nothing reported.
+        channel.parent.stop(false);
+        expect(await running, lines.join("\n")).toBe(EXIT.ok);
+        expect(writer.isTransaction).toBe(true);
+        // By the stop, not because the wait itself ran out.
+        expect(performance.now() - lockedAt!).toBeLessThan(WRITER_WAIT_MS);
+        expect([stopped(), watchLeaseRow(store, "builder-1", repo)]).toEqual([false, null]);
+        return;
+      }
       writer.exec("ROLLBACK");
       await until(() => watchLeaseRow(store, "builder-1", repo) !== null);
       await until(() => store.latestWatchEpisode(repo) !== null);
@@ -1057,6 +1069,38 @@ describe("self-healing: the watch survives a busy storm", () => {
       channel.parent.stop(false);
       expect(await running, lines.join("\n")).toBe(EXIT.ok);
       store.close();
+    }
+  });
+
+  test("a watch stopped while its pass waits at another writer's lock claims nothing once the lock frees", async () => {
+    const { runnerToken } = await setup();
+    let stop = false, done = false;
+    const running = runOperate("watch", ["--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", pool, "--for", "120000", "--tick-every", "50"],
+      line => lines.push(line), { databaseFile: db, agentRunner: agent, shouldStop: () => stop, watchHeartbeatMs: 50_000 }).finally(() => { done = true; });
+    const other = openStore(db);
+    try {
+      const ask = () => other.requestAcpCheck({ provider: "opencode", runner: "builder-1", model: "a/b", by: "alex" }, new Date());
+      // A first check settled: the watch's passes are running, and they take checks.
+      const first = ask();
+      await until(() => done || !["pending", "running"].includes(other.acpCheck(first)!.state));
+      other.handle.exec("BEGIN IMMEDIATE");
+      const check = ask();
+      // The pass under way gives up at the lock and says so. The next is due 50 ms later, and starts by waiting there.
+      let gaveUpAt: number | null = null;
+      await until(() => {
+        if (gaveUpAt === null && lines.some(line => /pass \d+ — database is locked/.test(line))) gaveUpAt = performance.now();
+        return done || (gaveUpAt !== null && performance.now() - gaveUpAt > 4 * CONTROL_WRITER_WAIT_MS);
+      });
+      expect(done, lines.join("\n")).toBe(false);
+      stop = true;
+      other.handle.exec("COMMIT");
+      expect(await running, lines.join("\n")).toBe(EXIT.ok);
+      expect(other.acpCheck(check)?.state).toBe("pending");
+    } finally {
+      stop = true;
+      try { other.handle.exec("ROLLBACK"); } catch { /* committed above */ }
+      await running;
+      other.close();
     }
   });
 

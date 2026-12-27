@@ -2841,9 +2841,12 @@ async function tickCommand(
   // Heartbeat rather than bare auth: a pass that is about to hold leases for
   // half an hour should also be on record as alive.
   // On a watch's own loop it waits its turn at the write lock off that loop, as the watch's other writes do.
-  const beat = flags.has("incarnation") && context.offLoop !== true
-    ? await retryWriteOnBusy(store, () => heartbeatRunner(store, runner, token, clock()))
+  const onLoop = flags.has("incarnation") && context.offLoop !== true;
+  const beat = onLoop
+    ? await retryWriteOnBusy(store, () => heartbeatRunner(store, runner, token, clock()), { shouldStop: () => context.shouldStop?.() === true })
     : { ok: true as const, value: heartbeatRunner(store, runner, token, clock()) };
+  // The watch was stopped while this pass waited: it ends here, before it claims anything.
+  if (onLoop && context.shouldStop?.() === true) return EXIT.ok;
   if (!beat.ok) throw beat.error;
   const auth = beat.value;
   if (!auth.ok) return fail(write, json, "tick", auth.reason, describeAuth(auth.reason, runner), EXIT.refused);
@@ -7695,6 +7698,9 @@ async function runWatchLoop(args: {
   leaseWaitMs?: number;
   /** What ends that wait early, when not isStopping: a removed project's drain still waits to recover its predecessor. */
   leaseWaitStopping?: () => boolean;
+  /** Whether the worker itself is stopping, when not isStopping: a project's removal alone still takes the lease, to
+   * recover its predecessor. */
+  workerStopping?: () => boolean;
   /** Hands the caller a reader of this loop's state, for `up`'s watchdog (self-healing, item 6). */
   health?: (read: () => WorkerLoopHealth) => void;
 }): Promise<WatchLoopResult> {
@@ -7719,18 +7725,23 @@ async function runWatchLoop(args: {
   // this watch does attributes to it by runner and window, and `brief --latest-watch` bounds itself to exactly it), are
   // saved together and wait like every later write: off this event loop, while another process's commit is still
   // reaching the disk. A lock that outlasts the wait is the busy failure it always was. A standalone watch has nothing
-  // that starts it again, so it keeps the ordinary connection's wait.
-  const takeLease = async (): Promise<ReturnType<typeof acquireWatchLeaseAuthed>> => {
+  // that starts it again, so it keeps the ordinary connection's wait. Null: the worker was stopped while it waited, so
+  // it holds nothing and has nothing to clean up.
+  const workerStopping = args.workerStopping ?? args.isStopping;
+  const takeLease = async (): Promise<ReturnType<typeof acquireWatchLeaseAuthed> | null> => {
     const taken = await retryWriteOnBusy(store, () => store.transact(() => {
       const now = new Date();
       const got = acquireWatchLeaseAuthed(store, { runner, token, repo, owner: incarnation, ttlMs: WATCH_LEASE_MS, exactRepo }, now);
       if (got.ok) store.startWatchEpisode({ repo, runner, incarnation }, now);
       return got;
-    }), { budgetMs: args.serviceBridge === true ? WRITER_WAIT_MS : CONCURRENT_WRITER_WAIT_MS });
-    if (!taken.ok) throw taken.error;
-    return taken.value;
+    }), { budgetMs: args.serviceBridge === true ? WRITER_WAIT_MS : CONCURRENT_WRITER_WAIT_MS, shouldStop: workerStopping });
+    if (taken.ok) return taken.value;
+    if (workerStopping()) return null;
+    throw taken.error;
   };
+  const neverStarted = { ok: true as const, ticks: 0, built: 0, broke: 0, incarnation };
   let lease = await takeLease();
+  if (lease === null) return neverStarted;
   // Only expiry hands the lease over (store.acquireWatchLease): a predecessor still renewing keeps it, and the takeover
   // recovers its incarnation in the same transaction, exactly as a fresh `up` after a crash would.
   const waitUntil = Date.now() + (args.leaseWaitMs ?? 0);
@@ -7741,6 +7752,7 @@ async function runWatchLoop(args: {
     saidWaiting = true;
     await new Promise(resolve => setTimeout(resolve, 1_000));
     lease = await takeLease();
+    if (lease === null) return neverStarted;
   }
   if (!lease.ok) {
     return {
@@ -15936,6 +15948,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
       repo,
       progress: line => progress(`${prefix(repo)}${line}`),
       isStopping: () => stopping || releasedRepos.has(repo),
+      workerStopping: () => stopping,
       onFollowController: controller => followControllers.push(controller),
       containmentLines,
       engineCoordinator,
