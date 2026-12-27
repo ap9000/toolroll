@@ -30,7 +30,7 @@ export function deniedLines(said: string, look: Look = {}): string[] {
     ...(words === "" ? [] : [`(bubblewrap said: ${words})`]),
     ...SETTINGS.filter(one => read(one.file) === one.off).map(one => `This machine shows ${one.words}, which may be what denies it; if so, ${one.fix}.`),
     ...(exists("/.dockerenv") || exists("/run/.containerenv") || /^Seccomp:\s*2$/m.test(read("/proc/self/status"))
-      ? ["In a container (Docker, a devcontainer, Codespaces) its seccomp or AppArmor profile usually denies it: an administrator can allow user namespaces with a profile for this container. Starting it with `--security-opt seccomp=unconfined --security-opt apparmor=unconfined` also works, but weakens the container's own protection."] : []),
+      ? ["In a container (Docker, a devcontainer, Codespaces) its seccomp or AppArmor profile usually denies it: an administrator can allow user namespaces with a profile for this container. Starting it with `--security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined` also works, but weakens the container's own protection."] : []),
   ];
 }
 

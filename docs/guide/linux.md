@@ -47,8 +47,8 @@ computer: an AppArmor profile for `/usr/bin/bwrap` that allows `userns`, or
 turning the setting on. In a container (Docker, devcontainers, Codespaces),
 its seccomp or AppArmor profile usually denies it: allow user namespaces in
 a profile for that container. `--security-opt seccomp=unconfined
---security-opt apparmor=unconfined` also works, but weakens the container's
-own protection.
+--security-opt apparmor=unconfined --security-opt systempaths=unconfined` also
+works, but weakens the container's own protection.
 
 ## When Toolroll says a program "can't be trusted"
 
