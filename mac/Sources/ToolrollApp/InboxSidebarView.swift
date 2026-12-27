@@ -139,7 +139,7 @@ public struct InboxSidebarView: View {
                 }
                 let needsChats = store.filteredChatThreads.filter { store.sessionView(for: $0.id)?.needsAnswer == true }
                 let turbo = store.turboNeeds.filter { need in
-                    store.filteredChatThreads.contains { $0.id == need.turboThreadId }
+                    store.forYou != nil || store.filteredChatThreads.contains { $0.id == need.turboThreadId }
                         || (store.selectedProject == nil && store.sidebarSearch.isEmpty)
                 }
                 let turboIDs = Set(turbo.compactMap(\.turboThreadId))

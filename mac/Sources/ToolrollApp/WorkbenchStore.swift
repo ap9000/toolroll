@@ -370,7 +370,8 @@ public final class WorkbenchStore {
     public var isSettledExpanded: Bool = false
     var forYouFolds = ForYouFolds()
     var isQueueOpen = false
-    var linkedTaskId: String?
+    private(set) var openingTaskId: String?
+    @ObservationIgnored private var rowsAccount: String?
     public private(set) var archivedRows: [WorkRow] = []
     public var isArchivedExpanded: Bool = false
     public var bulkSelection: Set<String> = []
@@ -831,6 +832,7 @@ public final class WorkbenchStore {
                 turboSending.removeAll()
                 detailVersions.removeAll()
                 resetPageDrafts(session: client == nil ? nil : activeProfile.token)
+                forgetRowsOfAnotherAccount()
                 computerUse.reset()
                 cancelQueuedReplies()
             }
@@ -2067,7 +2069,7 @@ public final class WorkbenchStore {
     }
 
     public var waitingRows: [WorkRow] {
-        workRowsResponse.rows.filter { ($0.rank == 0 || $0.status == .needs || $0.need != nil) && matchesSearch($0) }
+        workRowsResponse.rows.filter { $0.isWaiting && matchesSearch($0) }
     }
 
     private func rowsInOrder(_ client: ToolrollClient) async -> WorkRowsResponse? {
@@ -2524,7 +2526,7 @@ public final class WorkbenchStore {
     }
 
     public var notificationBellBadgeCount: Int {
-        (workRowsResponse.forYou?.count ?? needsRows.count + turboNeeds.count) + pendingAgentRequests.count + directChatAlerts.filter { !$0.isRead }.count
+        (workRowsResponse.forYou?.count ?? waitingEverywhere.count + turboNeeds.count) + pendingAgentRequests.count + directChatAlerts.filter { !$0.isRead }.count
     }
 
     public func markDirectChatAlertRead(_ id: String) {
@@ -4531,7 +4533,29 @@ public final class WorkbenchStore {
         restartSSE()
     }
 
+    private func forgetRowsOfAnotherAccount() {
+        guard client != nil else {
+            rowsAccount = nil
+            return
+        }
+        let account = "\(activeProfile.origin) \(activeProfile.account)"
+        guard account != rowsAccount else { return }
+        rowsAccount = account
+        workRowsResponse = WorkRowsResponse()
+        archivedRows = []
+    }
+
+    private func resetForYou() {
+        isQueueOpen = false
+        forYouFolds = ForYouFolds()
+        openingTaskId = nil
+        stepCards = nil
+        backStack = []
+        forwardStack = []
+    }
+
     private func resetTerminalWorkspaceState(for nextClient: ToolrollClient?) {
+        resetForYou()
         terminalStore.reset(for: nextClient)
         terminalsAwaitingReconnect.removeAll()
         drawerFocused = false
@@ -4873,7 +4897,9 @@ public final class WorkbenchStore {
         selectedDiffRunId = nil
         pendingTaskReviewComments = []
         approvalCard = nil
+        openingTaskId = client == nil ? nil : taskId
         await loadSelectedTaskDetails(taskId: taskId)
+        if openingTaskId == taskId { openingTaskId = nil }
         restartSSE()
     }
 

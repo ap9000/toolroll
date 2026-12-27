@@ -620,7 +620,7 @@ private struct ToolrollMenuBarContent: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(store.activeProfile.displayTitle)
                 .font(.system(size: 12, weight: .semibold))
-            Text(!store.turboNeeds.isEmpty || store.forYou != nil && store.needsCount > 0 ? "Needs you (\(store.needsCount))" : store.needsCount > 0 ? "\(store.needsCount) task(s) need your approval" : "Inbox clear")
+            Text(!store.turboNeeds.isEmpty || store.workRowsResponse.forYou != nil && store.needsCount > 0 ? "Needs you (\(store.needsCount))" : store.needsCount > 0 ? "\(store.needsCount) task(s) need your approval" : "Inbox clear")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
             if AutoUpdater.shared.hasUpdate || AutoUpdater.shared.newerService != nil {
@@ -635,13 +635,13 @@ private struct ToolrollMenuBarContent: View {
                     }
                 }
             }
-            ForEach(store.needsRows.prefix(5)) { row in
-                Button(store.forYou == nil ? "Needs you: \(row.title)" : row.title) {
+            ForEach(store.waitingEverywhere.prefix(5)) { row in
+                Button(store.workRowsResponse.forYou == nil ? "Needs you: \(row.title)" : row.title) {
                     showMain()
                     Task { await store.selectTask(row.id) }
                 }
             }
-            if !store.needsRows.isEmpty || !store.turboNeeds.isEmpty {
+            if !store.waitingEverywhere.isEmpty || !store.turboNeeds.isEmpty {
                 Divider()
             }
             Button("Toggle Floating Overlay (\(CardOverlayController.shared.settings.shortcut.displayLabel))") {

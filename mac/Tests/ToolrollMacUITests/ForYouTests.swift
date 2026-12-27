@@ -3,6 +3,7 @@ import Testing
 @testable import ToolrollApp
 @testable import ToolrollCore
 import struct ToolrollShared.ForYou
+import struct ToolrollShared.ForYouFolds
 
 private let linked = #"""
 {"version":1,"projectName":"All projects","needsCount":4,"room":"workspace","needs":[],"rows":[
@@ -59,12 +60,111 @@ func groupedTotals() throws {
 }
 
 @MainActor
-@Test("A held-up task past this window's rows still opens, and only the engine's own links do")
+@Test("A held-up task past this window's rows still opens")
 func heldUpTasksOpen() throws {
     let store = try store()
     store.selectedTaskId = "far"
     #expect(store.selectedRow?.title == "Far")
     store.selectedTaskId = "gone"
-    store.stepCards = StepCardsResponse(task: StepTaskSummary(id: "gone", title: "Gone", project: nil, state: "queued"))
     #expect(store.selectedRow == nil)
+}
+
+private final class QueueConsole: URLProtocol, @unchecked Sendable {
+    static let port = 47_089
+    static let asked = AsyncStream<Void>.makeStream()
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var held: (() -> Void)?
+
+    static func answer() { lock.withLock { held }?() }
+
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.port == port }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        let url = request.url!, reply = #"{"version":1,"needsCount":0,"needs":[],"rows":[{"id":"secret","title":"Quiet merger","rank":2}]}"#
+        let send = { [self] (status: Int) in
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(reply.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        }
+        guard url.query?.contains("view=queued") == true else { return send(404) }
+        Self.lock.withLock { Self.held = { send(200) } }
+        Self.asked.continuation.yield()
+    }
+}
+
+@MainActor
+@Test("A change of account closes the queue, forgets its rows and drops the answer still on its way")
+func accountChangeForgetsWork() async throws {
+    URLProtocol.registerClass(QueueConsole.self)
+    defer { URLProtocol.unregisterClass(QueueConsole.self) }
+    let root = URL(fileURLWithPath: "/private/tmp/tr-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = WorkbenchStore(profileStore: ProfileStore(fileURL: root.appendingPathComponent("profiles")),
+                               pageDraftDirectory: root.appendingPathComponent("drafts"))
+    func join(_ account: String) async {
+        await store.adoptConnectedLocalSession(.init(origin: "http://127.0.0.1:\(QueueConsole.port)", account: account, cookieHeader: "session=\(account)",
+            csrf: "csrf", key: "key", epoch: "epoch", databasePath: root.appendingPathComponent("orders.db").path), silent: true)
+    }
+    func fill() throws {
+        store.workRowsResponse = try JSONDecoder().decode(WorkRowsResponse.self, from: Data(linked.utf8))
+        store.stepCards = StepCardsResponse(task: StepTaskSummary(id: "far", title: "Far", project: nil, state: "queued"))
+        store.forYouFolds.toggle(try #require(store.workRowsResponse.forYou?.groups.first))
+        store.open(.queued)
+    }
+    func cleared() -> Bool { !store.isQueueOpen && store.forYouFolds == ForYouFolds() && store.stepCards?.task.id != "far" }
+
+    await join("one")
+    try fill()
+    await store.selectTask("broken")
+    await store.selectTask("far")
+    #expect(store.isQueueOpen && store.canGoBack && !store.isOpeningTask)
+    let queue = QueuedTasks()
+    let loading = Task { await queue.load(from: store) }
+    var asked = QueueConsole.asked.stream.makeAsyncIterator()
+    _ = await asked.next()
+
+    await join("two")
+    #expect(cleared() && !store.canGoBack && store.workRowsResponse.rows.isEmpty && store.workRowsResponse.forYou == nil)
+    QueueConsole.answer()
+    await loading.value
+    #expect(queue.rows.isEmpty)
+
+    try fill()
+    await join("two")
+    #expect(cleared() && !store.workRowsResponse.rows.isEmpty)
+
+    try fill()
+    await store.savePairedProfile(ConnectionProfile(name: "pair", origin: "http://127.0.0.1:\(QueueConsole.port)", account: "three", token: "t", label: "Pair", isDemo: false))
+    #expect(store.activeProfile.account == "three" && cleared() && store.workRowsResponse.rows.isEmpty)
+
+    try fill()
+    await store.switchProfile(name: "demo")
+    #expect(cleared() && !store.workRowsResponse.rows.contains { $0.id == "broken" } && !store.workRowsResponse.rows.isEmpty)
+}
+
+@MainActor
+@Test("Back returns to a linked task past this window's rows")
+func backToLinkedTask() async throws {
+    let store = try store()
+    await store.selectTask("past-one")
+    await store.selectTask("past-two")
+    await store.goBack()
+    store.stepCards = StepCardsResponse(task: StepTaskSummary(id: "past-one", title: "Past one", project: nil, state: "queued"))
+    #expect(store.selectedTaskId == "past-one" && store.selectedRow?.title == "Past one")
+}
+
+@MainActor
+@Test("The bell and the menu bar list what their number counts, whatever the sidebar shows")
+func numbersMatchLists() throws {
+    let store = try store()
+    for (search, project) in [("nothing like this", nil), ("", "shop")] as [(String, String?)] {
+        store.sidebarSearch = search
+        store.selectedProject = project
+        #expect(store.waitingEverywhere.map(\.id) == ["broken", "next-plan", "alone", "other-failure"])
+        #expect(store.waitingEverywhere.count == store.needsCount && store.notificationBellBadgeCount == store.needsCount)
+    }
+    store.workRowsResponse = WorkRowsResponse(version: 1, projectName: "All projects", needsCount: 1, rows: [WorkRow(id: "alone", title: "Alone", status: .needs, word: "Needs you")])
+    store.sidebarSearch = "nothing like this"
+    #expect(store.waitingEverywhere.map(\.id) == ["alone"] && store.notificationBellBadgeCount == 1)
 }

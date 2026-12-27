@@ -262,7 +262,7 @@ public struct MainWorkbenchView: View {
                         } else if store.isComposingNewWork {
                             NewWorkCanvasView(store: store)
                         } else if store.selectedRow == nil {
-                            WorkHomeView(store: store)
+                            homeOrOpening
                         } else {
                             TaskCockpitView(store: store)
                         }
@@ -273,7 +273,7 @@ public struct MainWorkbenchView: View {
                     }
                 } else if store.selectedRow == nil {
                     TerminalDropTarget(store: store, target: store.paneWorkspace.focusedPaneId) {
-                        WorkHomeView(store: store)
+                        homeOrOpening
                     }
                 } else {
                     TerminalDropTarget(store: store, target: store.paneWorkspace.focusedPaneId) {
@@ -326,6 +326,14 @@ public struct MainWorkbenchView: View {
                     .accessibilityValue(store.isInspectorVisible ? "Showing" : "Hidden")
                     .help(diffBadge.map { "Changes: \($0)" } ?? "Show or Hide Inspector")
             }
+        }
+    }
+
+    @ViewBuilder private var homeOrOpening: some View {
+        if store.isOpeningTask {
+            ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            WorkHomeView(store: store)
         }
     }
 
