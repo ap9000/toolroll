@@ -180,8 +180,8 @@ await w.check("Linked tasks lead with what unblocks them, in every state", [], a
     }
     await pictures("failed-open");
   }
-  writeFileSync(join(w.provider.dir, "release-rest-build"), "");
-  if (today) return;
+  const release = () => writeFileSync(join(w.provider.dir, "release-rest-build"), "");
+  if (today) return release();
   // A task that also waits for a cancelled one needs its own decision: it stays in the list, and the group says why.
   add("old-checkout", "Old checkout");
   add("gift-cards", "Gift cards");
@@ -192,5 +192,6 @@ await w.check("Linked tasks lead with what unblocks them, in every state", [], a
   for (const [on, size] of screens) await waitFor(on.locator('.so-card-index [data-row="gift-emails"]'), `the decision on its own row (${size})`);
   for (const [on] of screens) await on.locator('[data-fy="gift-cards"] .so-fy-wait').evaluate(one => one.scrollIntoView({ block: "center" }));
   await pictures("decision");
+  release();
 }, { mode: SCRIPTED });
 await w.finish("For you");
