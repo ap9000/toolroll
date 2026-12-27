@@ -119,7 +119,7 @@ func canvasProjectSwitch() async throws {
     await store.createCanvasPin(session: try #require(previous.canvasSession), route: "/", path: "/", xFrac: 0.4,
                                 yFrac: 0.3, kind: .change, body: "Late snapshot", fileImmediately: false)
     #expect(store.canvasPins.count == 1)
-    await store.submitPins([previous], grouping: .perPin)
+    await store.submitPins([previous], grouping: .perPin, from: store.sender)
     let saved = try #require(YouiCanvasStorage.loadPins(projectRoot: root.appendingPathComponent("Beta").path).first)
     #expect(saved.isDraft)
     let file = root.appendingPathComponent("Beta/.youi/requests/\(previous.id).json")
@@ -228,7 +228,7 @@ func canvasJustCodeRetry() async throws {
     let reopened = try canvasStore(root)
     await reopened.loadCanvasForCurrentProject()
     let pin = try #require(reopened.draftCanvasPins.first)
-    await reopened.submitPins([pin], grouping: .perPin)
+    await reopened.submitPins([pin], grouping: .perPin, from: reopened.sender)
     let first = try #require(CanvasFilingProtocol.filings.first)
     #expect(first.contains("--just-code"))
     #expect(first.contains { $0.contains("iPhone · Inbox") })

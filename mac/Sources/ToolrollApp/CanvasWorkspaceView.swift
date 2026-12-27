@@ -753,7 +753,7 @@ public struct CanvasWorkspaceView: View {
                     } else if pin.canSubmit {
                         Button(pin.kind == .options ? "Request options" : "Create task") {
                             selectedPinId = nil
-                            Task { await store.submitPins([pin], grouping: .perPin) }
+                            Task { [sender = store.sender] in await store.submitPins([pin], grouping: .perPin, from: sender) }
                         }
                         .buttonStyle(KitButtonStyle(.primary, compact: true))
 
@@ -940,7 +940,7 @@ public struct CanvasWorkspaceView: View {
                             let action = drafts.first?.kind == .options ? "Request options" : "Create task"
                             Button(drafts.count == 1 ? action : "Create tasks") {
                                 isSubmitBatchOpen = false
-                                Task { await store.submitPins(drafts, grouping: batchGrouping) }
+                                Task { [sender = store.sender] in await store.submitPins(drafts, grouping: batchGrouping, from: sender) }
                             }
                             .buttonStyle(KitButtonStyle(.primary, compact: true))
                         }

@@ -238,11 +238,12 @@ public struct InboxSidebarView: View {
         }
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             guard !store.activeProfile.isDemo else { return false }
+            let sender = store.sender
             for provider in providers {
                 _ = provider.loadObject(ofClass: URL.self) { url, _ in
                     guard let url, url.hasDirectoryPath else { return }
                     Task { @MainActor in
-                        await store.addLocalProject(path: url.path)
+                        await store.addLocalProject(path: url.path, from: sender)
                     }
                 }
             }
@@ -290,7 +291,7 @@ public struct InboxSidebarView: View {
                 Menu("Connect Git Repo (\(store.unconnectedGitRepos.count))") {
                     ForEach(store.unconnectedGitRepos.prefix(15)) { repo in
                         Button(repo.branch.map { "\(repo.name) (\($0))" } ?? repo.name) {
-                            Task { await store.addLocalProject(path: repo.path) }
+                            Task { [sender = store.sender] in await store.addLocalProject(path: repo.path, from: sender) }
                         }
                     }
                 }

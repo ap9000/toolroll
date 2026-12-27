@@ -104,7 +104,7 @@ public struct AddProjectSheet: View {
                                     Button {
                                         store.isAddProjectSheetOpen = false
                                         dismiss()
-                                        Task { await store.addLocalProject(path: repo.path) }
+                                        Task { [sender = store.sender] in await store.addLocalProject(path: repo.path, from: sender) }
                                     } label: {
                                         HStack(spacing: 8) {
                                             Image(systemName: "folder")

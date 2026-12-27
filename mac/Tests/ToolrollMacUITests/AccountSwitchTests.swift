@@ -26,7 +26,7 @@ final class AccountEngine: URLProtocol, @unchecked Sendable {
             client?.urlProtocolDidFinishLoading(self)
         }
         let held = Self.with { state in
-            if request.httpMethod == "POST" { state.posts.append((url.path, account, raw)) }
+            if request.httpMethod != "GET" { state.posts.append((url.path, account, raw)) }
             if state.holds == url.path { state.waiting.append(finish) }
             return state.holds == url.path
         }
@@ -219,7 +219,7 @@ struct AccountSwitchTests {
         store.leadChat = LeadChatResponse(canSend: true, messages: [LeadMessage(id: 1, role: "user", text: "Fix Alice's totals", at: "now")])
         await store.openLeadLink(LeadChatLink(label: "Add a project", href: "/projects"))
         let asked = store.chats
-        let adding = Task { await store.addLocalProject(path: "/tmp/shop") }
+        let adding = Task { await store.addLocalProject(path: "/tmp/shop", from: store.sender) }
         try await until("the project") { store.activeProject == "shop" }
         connect(store, as: account)
         AccountEngine.with { $0.replies["/engine/projects"] = ["projects": [["name": "shop", "path": "/tmp/shop"]]] }
@@ -248,7 +248,7 @@ struct AccountSwitchTests {
         let store = opened()
         AccountEngine.with { ($0.holds, $0.replies) = ("/t/a/archive", ["/t/a/archive": ["ok": true, "words": "Archived."], "/t/b/archive": ["ok": true, "words": "Archived."]]) }
         let rows = ["a", "b"].map { WorkRow(id: $0, title: "Alice's " + $0, status: .finished, word: "Done") }
-        let archiving = Task { await store.archiveTasks(rows) }
+        let archiving = Task { await store.archiveTasks(rows, from: store.sender) }
         try await until("the first") { sentBy("/t/a/archive").count == 1 }
         connect(store, as: account)
         AccountEngine.letGo()
@@ -264,7 +264,7 @@ struct AccountSwitchTests {
         let trigger = { (id: Int) in ["id": id, "kind": "schedule", "words": "Daily", "state": "on", "failures": 0, "canPress": false, "canCheck": true] as [String: Any] }
         let flow: [String: Any] = ["id": 7, "name": "Alice's flow", "group": "on", "starts": "Daily", "waiting": 0, "inProgress": 0, "triggers": [trigger(1), trigger(2)]]
         let automation = try JSONDecoder().decode(Automation.self, from: JSONSerialization.data(withJSONObject: flow))
-        let pausing = Task { await store.toggleAutomation(automation) }
+        let pausing = Task { await store.toggleAutomation(automation, from: store.sender) }
         try await until("the first") { sentBy("/flows/7/triggers/1/pause").count == 1 }
         connect(store, as: account)
         AccountEngine.letGo()
@@ -284,8 +284,8 @@ struct AccountSwitchTests {
         let reading = Task {
             switch kind {
             case "read": await store.refreshLeadChat()
-            case "take back": _ = await store.takeBackLeadMessage(messageId: 1)
-            default: await store.stopLeadTurn()
+            case "take back": _ = await store.takeBackLeadMessage(messageId: 1, from: store.sender)
+            default: await store.stopLeadTurn(from: store.sender)
             }
         }
         try await until("the request") { AccountEngine.with { !$0.waiting.isEmpty } }

@@ -18,7 +18,7 @@ struct TaskRowMenuItems: View {
 
     @ViewBuilder private var bulkItems: some View {
         let rows = store.bulkSelectedRows
-        Button("Archive \(rows.count) Tasks") { Task { await store.archiveTasks(rows) } }
+        Button("Archive \(rows.count) Tasks") { Task { [sender = store.sender] in await store.archiveTasks(rows, from: sender) } }
             .disabled(!store.canArchiveTasks || rows.isEmpty)
         Button("Clear Selection") { store.bulkSelection = [] }
     }
@@ -29,7 +29,7 @@ struct TaskRowMenuItems: View {
         Divider()
         if store.canArchiveTasks {
             Button(row.status == .running ? "Stop & Archive" : "Archive") {
-                Task { await store.archiveTask(row) }
+                Task { [sender = store.sender] in await store.archiveTask(row, from: sender) }
             }
         } else {
             Button("Archive in Browser…") { store.openTaskInBrowser(taskId: row.id) }
@@ -38,10 +38,10 @@ struct TaskRowMenuItems: View {
             Button("Cancel in Browser…") { store.openTaskInBrowser(taskId: row.id) }
         } else if isCancellable {
             Button("Cancel Task…", role: .destructive) {
-                Task { await store.prepareCancel(taskId: row.id, alsoArchive: false) }
+                Task { [sender = store.sender] in await store.prepareCancel(taskId: row.id, alsoArchive: false, from: sender) }
             }
             Button("Cancel & Archive…", role: .destructive) {
-                Task { await store.prepareCancel(taskId: row.id, alsoArchive: true) }
+                Task { [sender = store.sender] in await store.prepareCancel(taskId: row.id, alsoArchive: true, from: sender) }
             }
             .disabled(!store.canArchiveTasks)
         }
@@ -62,7 +62,7 @@ struct ArchivedRowMenuItems: View {
 
     var body: some View {
         Button("Open") { Task { await store.selectTask(row.id) } }
-        Button("Restore") { Task { await store.restoreTask(taskId: row.id) } }
+        Button("Restore") { Task { [sender = store.sender] in await store.restoreTask(taskId: row.id, from: sender) } }
             .disabled(!store.canArchiveTasks)
         Button("Open in Browser") { store.openTaskInBrowser(taskId: row.id) }
         Divider()
@@ -90,7 +90,7 @@ struct NoticeActionButton: View {
         if let action = notice.action {
             Button("Undo") {
                 store.notice = nil
-                Task { await store.performNoticeAction(action) }
+                Task { [sender = store.sender] in await store.performNoticeAction(action, from: sender) }
             }
             .buttonStyle(.plain)
             .font(.system(size: 12, weight: .semibold))
@@ -110,7 +110,7 @@ struct CancelConfirmation: ViewModifier {
             presenting: store.pendingCancel
         ) { pending in
             Button(pending.alsoArchive ? "Cancel & Archive" : "Cancel Task", role: .destructive) {
-                Task { await store.confirmCancel(pending) }
+                Task { [sender = store.sender] in await store.confirmCancel(pending, from: sender) }
             }
             Button("Keep Task", role: .cancel) { store.pendingCancel = nil }
         } message: { pending in
@@ -140,8 +140,8 @@ struct ModelPickConfirmation: ViewModifier {
             titleVisibility: .visible,
             presenting: store.pendingModelPick
         ) { pick in
-            Button("From the Next Turn") { Task { await store.applyModelPick(pick, when: "next-run") } }
-            Button("Restart Now") { Task { await store.applyModelPick(pick, when: "restart") } }
+            Button("From the Next Turn") { Task { [sender = store.sender] in await store.applyModelPick(pick, when: "next-run", from: sender) } }
+            Button("Restart Now") { Task { [sender = store.sender] in await store.applyModelPick(pick, when: "restart", from: sender) } }
             Button("Cancel", role: .cancel) { store.pendingModelPick = nil }
         } message: { pick in
             Text("An agent is working on this task. The \(pick.phase == "plan" ? "planner" : "builder") can switch when this run ends, or restart now.")
