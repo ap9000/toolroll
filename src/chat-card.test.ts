@@ -259,9 +259,9 @@ describe("the lead shows a card", () => {
       return got.activity;
     };
     // Every family is read once for the whole card.
-    const every = StatementSync.prototype.all;
+    const every = Reflect.get(StatementSync.prototype, "all") as (...args: unknown[]) => ReturnType<StatementSync["all"]>;
     let reads = 0;
-    const counted = vi.spyOn(StatementSync.prototype, "all").mockImplementation(function (this: StatementSync, ...args: Parameters<typeof every>) {
+    const counted = vi.spyOn(StatementSync.prototype, "all").mockImplementation(function (this: StatementSync, ...args: unknown[]) {
       if (this.sourceSQL.includes("fam_refs members,id task_id")) reads++;
       return Reflect.apply(every, this, args);
     });
