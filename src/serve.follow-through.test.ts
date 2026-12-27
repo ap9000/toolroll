@@ -98,6 +98,26 @@ test("a project-limited person can't pull another project's review or failed che
   } finally { rmSync(hidden, { recursive: true, force: true }); }
 });
 
+test("a finished task in a project the person can't reach isn't on their task's page: not as a wait, not by name", async () => {
+  const hidden = realpathSync(mkdtempSync(join(tmpdir(), "so-ft-wait-")));
+  try {
+    const lim = addApprover(store, "lim", T0, { name: "alex", token });
+    if (!lim.ok) throw new Error("lim");
+    for (const [id, title, where] of [["t-gone", "Quiet merger", hidden], ["t-first", "Listing page", repo], ["t-both", "Checkout", repo]] as const) {
+      store.createTask({ id, title }, T0);
+      store.placeTask(store.refFor("built-in", id, "ours").id, where);
+    }
+    for (const on of ["t-gone", "t-first"]) expect(store.addEdge("t-both", on)).toEqual({ ok: true });
+    store.handle.prepare("UPDATE task SET state = 'done' WHERE id = 't-gone'").run();
+    expect(store.setAccountProjects("lim", [repo], "alex", T0)).toEqual({ ok: true });
+    const response = await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "lim", token: lim.token }), redirect: "manual" });
+    cookie = (response.headers.get("set-cookie") ?? "").split(";")[0] as string;
+    const both = await page("/t/t-both");
+    expect(both.view).toMatchObject({ waitsFor: [{ text: "Waits for ", href: null }, { text: "Listing page", href: "/t/t-first" }] });
+    for (const secret of ["t-gone", "Quiet merger", "another project", "restricted task", hidden]) expect(JSON.stringify(both)).not.toContain(secret);
+  } finally { rmSync(hidden, { recursive: true, force: true }); }
+});
+
 test("a family that spans a project the person can't reach: no follow-through section, and every act is refused", async () => {
   const hidden = realpathSync(mkdtempSync(join(tmpdir(), "so-ft-family-")));
   try {

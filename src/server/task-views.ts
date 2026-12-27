@@ -602,11 +602,13 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
           // The chain, both directions of trust: blockers outside the ceiling
           // are named but wear no state and no link (same redaction the board
           // applies to blockerState).
-          waitsFor: runtime.store.blockerEdges(taskId).map(({ blocker: blockerId, untilLanded }) => {
+          // One that has finished holds nothing up, so it isn't there at all.
+          waitsFor: runtime.store.blockerEdges(taskId).flatMap(({ blocker: blockerId, untilLanded }) => {
             const blockerRef = runtime.store.lookupRef(blockerId);
             const admitted = blockerRef !== null && runtime.visible(blockerRef.repo);
-            const blocker = admitted ? runtime.store.getTask(blockerId) : null;
-            const waitingToLand = admitted && untilLanded && !taskVersionLanded(runtime.store, blockerId);
+            const found = runtime.store.getTask(blockerId), blocker = admitted ? found : null;
+            const unlanded = untilLanded && !taskVersionLanded(runtime.store, blockerId), waitingToLand = admitted && unlanded;
+            if (!admitted && found?.state === "done" && !unlanded) return [];
             return { id: !admitted && runtime.restricted() ? "restricted task" : blockerId, title: blocker === null ? null : blocker.title, state: blocker === null ? null : blocker.state, admitted, ...(waitingToLand ? { untilLanded: true } : {}) };
           }),
           // Candidates a "wait for" or replacement select may offer: this

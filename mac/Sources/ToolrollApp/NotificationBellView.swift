@@ -9,11 +9,11 @@ public struct NotificationBellPopover: View {
     }
 
     private var waitingTasks: [WorkRow] {
-        store.needsRows
+        store.waitingEverywhere
     }
 
     private var hasAnything: Bool {
-        !waitingTasks.isEmpty || !store.turboNeeds.isEmpty || !store.pendingAgentRequests.isEmpty || !store.directChatAlerts.isEmpty
+        !waitingTasks.isEmpty || !store.turboNeeds.isEmpty || store.workRowsResponse.forYou != nil || !store.pendingAgentRequests.isEmpty || !store.directChatAlerts.isEmpty
     }
 
     public var body: some View {
@@ -65,7 +65,7 @@ public struct NotificationBellPopover: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
-                        if !waitingTasks.isEmpty || !store.turboNeeds.isEmpty {
+                        if !waitingTasks.isEmpty || !store.turboNeeds.isEmpty || store.workRowsResponse.forYou != nil {
                             sectionHeader("Needs your attention")
                             ForEach(store.turboNeeds, id: \.id) { need in
                                 TurboNeedRow(store: store, need: need).padding(.horizontal, 6)
@@ -74,6 +74,16 @@ public struct NotificationBellPopover: View {
                             ForEach(waitingTasks) { row in
                                 taskAlertRow(row)
                                 HairlineDivider()
+                            }
+                            if store.workRowsResponse.forYou != nil {
+                                ForEach(store.otherAsks, id: \.id) { ask in
+                                    NeedAskRow(need: ask) {
+                                        store.isNotificationBellOpen = false
+                                        store.openWorkHome()
+                                    }
+                                    .padding(.horizontal, 6)
+                                    HairlineDivider()
+                                }
                             }
                         }
 

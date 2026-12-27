@@ -486,6 +486,9 @@ struct TaskDetailView: View {
                 ageText(prefix: "Finished")
             } else if next != .approvePlan, row?.kind == .decide, steps.value?.planApproved == true {
                 StatusLabel(word: "Plan approved", tone: .neutral, size: .subheadline)
+            } else if waitsFor != nil {
+                StatusLabel(word: row?.status.label ?? "Waiting", tone: .neutral, size: .subheadline)
+                ageText(prefix: nil)
             } else if let row {
                 let word = row.check != nil || steps.value?.check != nil
                     ? row.workSummary(steps: steps.value, diff: diff.value) : row.kind.word(for: row)
@@ -1395,9 +1398,17 @@ struct TaskDetailView: View {
         return build.sentence
     }
 
+    /// What holds this task up, in the Mac's words: a task past the loaded lists has only its steps to say it.
+    private var waitsFor: [LinkedWords]? { steps.value == nil ? row?.waitsFor : steps.value?.waitsFor }
+
     private var subtitleLine: some View {
         Group {
-            if let line = headerLine {
+            if let waitsFor {
+                WaitsForText(waitsFor) { SystemRouter.shared.route(.task($0)) }
+                    .font(.subheadline)
+                    .foregroundStyle(ToolrollTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if let line = headerLine {
                 markdownText(line.trimmingTrailingPeriod)
                     .font(.subheadline)
                     .foregroundStyle(ToolrollTheme.muted)

@@ -1328,6 +1328,52 @@ final class CompanionJourneyUITests: JourneyCase {
         for label in Set(cleared) { XCTAssertTrue(app.buttons[label].waitForNonExistence(timeout: 10), "\(label) is still there") }
     }
 
+    /// Linked work leads For you as one item each. Approving the first, on its own page, brings the next one up.
+    func test21ApproveTheFirstItemAndTheNextOneLeads() throws {
+        launchLocked()
+        openLeadTab()
+        let composer = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 20))
+        composer.tap()
+        composer.typeText("Plan the shop.")
+        tap("Send")
+        let unblock = app.buttons["lead-unblock"]
+        XCTAssertTrue(unblock.waitForExistence(timeout: 60), "the Lead's card names what unblocks the rest")
+        XCTAssertFalse(element(containing: "queued").exists, "work that can't start isn't queued")
+        shot("61-lead-unblock")
+
+        app.tabBars.buttons["For you"].tap()
+        let first = app.descendants(matching: .any)["for-you-listing-page"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 30), "the plan that holds up the most isn't first")
+        XCTAssertTrue(app.descendants(matching: .any)["for-you-row-service-listings"].exists, "what it holds up is under it")
+        XCTAssertFalse(app.buttons["work.task.listing-page"].exists, "the plan is listed once")
+        dump("62-up-first")
+        shot("62-up-first")
+        first.tap()
+        // Approved on its own page, under the words being approved.
+        waitFor("Listing page and booking works in the shop.")
+        XCTAssertTrue(app.tabBars.buttons["Threads"].isSelected)
+        let approve = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Approve'")).firstMatch
+        approve.scrollIntoViewIfNeeded(in: app)
+        shot("63-first-item-page")
+        approve.tap()
+        // The page goes on to the plan that leads next.
+        waitFor("Build “Card payments”?", timeout: 30)
+
+        app.tabBars.buttons["For you"].tap()
+        XCTAssertTrue(first.waitForNonExistence(timeout: 30), "an approved plan still asks")
+        let next = app.descendants(matching: .any)["for-you-card-payments"].firstMatch
+        XCTAssertTrue(next.waitForExistence(timeout: 10), "the next plan doesn't lead")
+        shot("64-next-leads")
+        // The task it holds up says so on its own page, and its link goes back to the plan.
+        let held = app.buttons["for-you-row-shop-refunds"]
+        clearOfDock(held)
+        held.tap()
+        waitFor("Waits for Card payments")
+        XCTAssertFalse(app.staticTexts["Queued"].exists)
+        shot("65-waiting-task")
+    }
+
     // MARK: A day of real work, with real agents (E2E_REAL=1 and a real-agent Mac; skipped otherwise)
 
     /// Words on screen within `timeout`, any of them; how long they took goes to the run's timings file.
