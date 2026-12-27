@@ -231,12 +231,12 @@ test("attack: another result while the question is open: the yes a person had in
 
 describe("attack: a page left open", () => {
   /** The console's own door, signed in as alex. */
-  async function pressing(card: number, now: Date): Promise<(fields: Record<string, string>) => Promise<{ ok: boolean; said: string }>> {
+  async function pressing(card: number, now: Date, act: Record<string, string> = { decision: "approve" }): Promise<(fields: Record<string, string>) => Promise<{ ok: boolean; said: string }>> {
     const origin = await served(now), path = `/flows/${cardOf(card).flow}`;
     const cookie = (await fetch(`${origin}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: plane.password }), redirect: "manual" })).headers.getSetCookie().map(one => one.split(";")[0]!).join("; ");
     const page = await (await fetch(`${origin}${path}`, { headers: { cookie } })).text();
     const csrf = (/"csrf":"([^"]+)"/.exec(page) ?? /name="csrf" value="([^"]+)"/.exec(page))![1]!;
-    return async fields => await (await fetch(`${origin}${path}/cards/${card}/decide`, { method: "POST", headers: { cookie, accept: "application/json" }, body: new URLSearchParams({ csrf, decision: "approve", ...fields }) })).json() as { ok: boolean; said: string };
+    return async fields => await (await fetch(`${origin}${path}/cards/${card}/${act["decision"] === undefined ? "choose" : "decide"}`, { method: "POST", headers: { cookie, accept: "application/json" }, body: new URLSearchParams({ csrf, ...act, ...fields }) })).json() as { ok: boolean; said: string };
   }
 
   test("answers only the visit it shows", async () => {
@@ -250,6 +250,22 @@ describe("attack: a page left open", () => {
     expect(await press({})).toEqual({ ok: false, said: "The result changed. Update the Mac app, or approve in the browser." });
     expect(cardOf(card).stage).toBe("check");
     expect(await press({ entry: String(cardOf(card).entry) })).toMatchObject({ ok: true });
+  });
+
+  test("chooses only for the visit it shows, and a choice that names none is asked again", async () => {
+    built(TASK, "107", T0);
+    const pick = { id: "pick", title: "Ship?", kind: "choose", options: [{ label: "Ship", goesTo: "Hold" }, { label: "Stop", goesTo: "Done" }], ifReplied: "Build" };
+    const card = await carded(BUILD, pick, { id: "hold", title: "Hold", kind: "approval" }), shown = cardOf(card).entry;
+    await handIn(minutes(10));
+    for (const minute of [11, 12]) await pass(minutes(minute));
+    const press = await pressing(card, minutes(13), {}), ship = { choice: "0", label: "Ship" };
+    expect(await press({ ...ship, entry: String(shown) })).toMatchObject({ ok: false });
+    const again = { ok: false, said: "The result changed. Reload the page or update the app, then choose again." };
+    expect(await press(ship)).toEqual(again);
+    expect(await press({ note: "Ship it" })).toEqual(again);
+    expect(cardOf(card).stage).toBe("pick");
+    expect(await press({ ...ship, entry: String(cardOf(card).entry) })).toMatchObject({ ok: true });
+    expect(cardOf(card).stage).toBe("hold");
   });
 
   test("an older Mac app still approves a card that was sent back and built again", async () => {
