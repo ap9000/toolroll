@@ -297,7 +297,7 @@ function tail(text: string): string {
 }
 
 /** The Claude model a draft runs on: the lead chat's Claude model, or Claude's default. */
-function draftModel(store: Store): string {
+export function draftModel(store: Store): string {
   const config = store.getChatConfig();
   return config?.provider === "claude-subscription" ? config.model : "default";
 }

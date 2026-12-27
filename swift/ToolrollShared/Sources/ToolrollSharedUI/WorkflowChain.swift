@@ -20,6 +20,10 @@ struct WorkflowChainActions {
     let library: (WorkflowEdit.Spot) -> AnyView
     /// The iPhone has no tray, so a main chain that ends in Finish still offers a place: after the block last opened.
     var next: WorkflowEdit.Spot?
+    /// Where a step is being said.
+    var slot: WorkflowSaySlot?
+    /// Blocks kept from words since the editor opened. No request has been through them.
+    var untried: Set<String> = []
 }
 
 /// The workflow as blocks that lock together. Both apps draw it here.
@@ -91,6 +95,7 @@ struct WorkflowChain: View {
             if let spot, scene.actions.editable {
                 VStack(alignment: .leading, spacing: WorkflowMetrics.gap) {
                     above().zIndex(1)
+                    if let slot = scene.actions.slot, slot.spot == spot { slot.view(joins).id(WorkflowSaySlot.id) }
                     if over {
                         RoundedRectangle(cornerRadius: WorkflowMetrics.radius, style: .continuous).fill(colors.tint.opacity(0.16))
                             .frame(height: 44 + (joins ? WorkflowTab.height(size) : 0))
@@ -141,7 +146,7 @@ struct WorkflowChain: View {
             let asides: [WorkflowSentence]
             let begins, notes: [String]
             let spot: WorkflowEdit.Spot?
-            let joined, narrow, tab, selected, editable: Bool
+            let joined, narrow, tab, selected, editable, untried, says: Bool
             let open: WorkflowWord?
         }
         let shown: Shown
@@ -162,7 +167,7 @@ struct WorkflowChain: View {
                 tile: WorkflowTile(kind, side: WorkflowMetrics.tile), lines: [shown.said], name: shown.said.name, asides: shown.asides,
                 begins: shown.begins, notes: shown.notes,
                 how: scene.edit.how(step), step: step.id, words: shown.editable ? scene.words : nil, joined: shown.joined, narrow: shown.narrow,
-                tab: shown.tab, selected: shown.selected, identifier: "workflow.step." + step.id,
+                tab: shown.tab, selected: shown.selected, untried: shown.untried, identifier: "workflow.step." + step.id,
                 tap: { scene.actions.select(step.id) }, actions: { menu })
             if shown.editable, scene.edit.canMove(step) {
                 card.draggable(WorkflowDrag.step(step.id)) { WorkflowLift(kind: kind, words: shown.said.text) }
@@ -204,7 +209,8 @@ struct WorkflowChain: View {
                                   .init(text: scene.title(aside.target), path: Scene.setting(aside.id))])
                 },
                 begins: link.begins, notes: scene.notes[link.id] ?? [], spot: link.spot, joined: joined, narrow: !Self.wide || width < 340, tab: link.spot != nil && (!last || editable || chain.end != .open),
-                selected: scene.selected == step.id, editable: editable,
+                selected: scene.selected == step.id, editable: editable, untried: scene.actions.untried.contains(step.id),
+                says: link.spot != nil && scene.actions.slot?.spot == link.spot,
                 open: scene.words?.open.flatMap { $0.step == step.id ? $0 : nil })
         }
 
@@ -304,7 +310,12 @@ struct WorkflowAddRow: View {
     let actions: WorkflowChainActions
     let main: Bool
 
-    var body: some View {
+    @ViewBuilder var body: some View {
+        // While a step is being said here, its place is what shows.
+        if actions.slot?.spot != spot { button }
+    }
+
+    private var button: some View {
         Button { actions.adding = spot } label: {
             Label("Add a block", systemImage: "plus").fontWeight(.medium)
                 .frame(minHeight: DesignTokens.targetTouch)

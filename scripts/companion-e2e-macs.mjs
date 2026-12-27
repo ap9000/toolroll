@@ -9,9 +9,9 @@
  *   Writes <out>/macs.json ({"a": {...}, "b": {...}}) once every Mac listens, and each Mac's log to <out>/mac<X>.log.
  */
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { checkedEnv, here, own, ownRoot, refusePort4180 } from "./e2e-kit.mjs";
 import { assertIsolated, isolatedEnvironment, personHomes } from "./isolated-env.mjs";
 import { makeTempRoot } from "./suite-lifecycle.mjs";
@@ -42,6 +42,7 @@ for (const mac of macs) {
   const world = join(root, `mac${mac.letter}`);
   mkdirSync(world);
   const isolation = isolatedEnvironment({ root: world, owner: root });
+  copyFileSync(join(here, "scripts/companion-e2e-claude.sh"), join(isolation.bin, "claude"));
   ownRoot(world);
   assertIsolated(isolation.env, { root: world });
   const env = checkedEnv(isolation.env, { TOOLROLL_PHONE_PORT: mac.phonePort, TOOLROLL_RELAY_URL: "off" });
@@ -57,7 +58,7 @@ while (macs.some(mac => !existsSync(join(mac.dir, "mac.json")))) {
   if (Date.now() > deadline) { console.error(`the Macs didn't start: see ${out}/mac*.log`); process.exit(1); }
   await new Promise(done => setTimeout(done, 300));
 }
-const all = Object.fromEntries(macs.map(mac => [mac.letter.toLowerCase(), JSON.parse(readFileSync(join(mac.dir, "mac.json"), "utf8"))]));
+const all = Object.fromEntries(macs.map(mac => [mac.letter.toLowerCase(), { ...JSON.parse(readFileSync(join(mac.dir, "mac.json"), "utf8")), world: dirname(mac.dir) }]));
 writeFileSync(join(out, "macs.json"), `${JSON.stringify(all)}\n`, { mode: 0o600 });
 console.log(`macs up: ${macs.map(mac => `Studio ${mac.letter} :${mac.port}`).join(", ")}`);
 // Stays up; SIGTERM / SIGINT exit (e2e-kit), which stops every owned group and removes the root (suite-lifecycle).

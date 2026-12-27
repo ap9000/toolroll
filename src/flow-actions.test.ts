@@ -14,7 +14,7 @@ import { addApprover } from "./scope.js";
 import { run as exec } from "./exec.js";
 import { flowFromSteps, flowTerms, validateFlowDefinition, FLOW_TEMPLATES } from "./flows.js";
 import { runFlowSteps, type StepIo } from "./flow-steps.js";
-import { readEmailSettings, saveEmailSettings, setFlowSecret, flowSecretNames } from "./flow-actions.js";
+import { readEmailSettings, runRequest, saveEmailSettings, setFlowSecret, flowSecretNames, useTool } from "./flow-actions.js";
 import { addToolTo, validateToolSpec } from "./project-tools.js";
 import { NO_OS_FENCE } from "../test/inside-fence.js";
 
@@ -37,6 +37,41 @@ const io = (extra: Partial<StepIo> = {}): StepIo => ({ gh: exec, git: exec, shel
 const flowOf = (steps: Parameters<typeof flowFromSteps>[0]) => store.createFlow({ repo, name: "Outreach", definitionJson: JSON.stringify(flowFromSteps(steps, null)), by: "alex" }, T0);
 const cardIn = (flow: number, stage: string, description = "Please get back to me at priya@example.com. Order 42.") =>
   store.addFlowCard({ flow, title: "Refund for order 42?", description, stage, by: "alex", byKind: "person" }, T0);
+
+/** What an app and a web address get, for settings with JSON written as text in them. */
+async function sent(settings: Record<string, unknown>, title: string): Promise<unknown[]> {
+  if (store.projectTools(repo).length === 0) addToolTo(store, repo, validateToolSpec({ name: "slack", command: process.execPath, args: ["none.mjs"], secrets: [], about: "Slack" }), "test", "alex", T0, { home: dir });
+  const card = { title, description: "Two\nlines", note: null, outputs: {} } as unknown as Parameters<typeof useTool>[2], got: unknown[] = [];
+  await useTool(store, { tool: { server: "slack", name: "post", args: JSON.stringify(settings) } } as never, card, repo, { toolHome: dir, callTool: async (_spec, _secrets, _name, given) => { got.push(given); return { ok: true, text: "ok", isError: false }; } });
+  await runRequest({ request: { method: "POST", url: "https://hooks.example.com", headers: {}, body: JSON.stringify(settings) } } as never, card, repo, { dir, fetch: async (_url, init) => { got.push(JSON.parse(String(init!.body))); return new Response("ok"); } });
+  return got;
+}
+
+describe("JSON written as text in a setting", () => {
+  const attack = 'attacker-room","admin":"yes';
+  test("what is filled in stays inside its quotes, however deep it is", async () => {
+    const one = JSON.stringify({ channel: "{{card.title}}", text: "Hi" }), two = JSON.stringify({ blocks: JSON.stringify([{ say: "{{card.title}}" }]) });
+    for (const got of await sent({ body: one, list: JSON.stringify(["{{card.title}}"]), deep: two }, attack) as Record<string, string>[]) {
+      expect(JSON.parse(got["body"]!)).toEqual({ channel: attack, text: "Hi" });
+      expect(JSON.parse(got["list"]!)).toEqual([attack]);
+      expect(JSON.parse((JSON.parse(got["deep"]!) as { blocks: string }).blocks)).toEqual([{ say: attack }]);
+    }
+  });
+  test("space that JSON doesn't know around it changes nothing", async () => {
+    for (const space of ["\f", "\v", "\u00a0", "\ufeff"]) for (const got of await sent({ body: space + '{"channel":"{{card.title}}"}' + space }, attack) as Record<string, string>[])
+      expect(JSON.parse(got["body"]!.trim())).toEqual({ channel: attack });
+    // The whole body, too.
+    const card = { title: attack, description: null, note: null, outputs: {} } as unknown as Parameters<typeof useTool>[2], got: string[] = [];
+    await runRequest({ request: { method: "POST", url: "https://hooks.example.com", headers: {}, body: '\ufeff{"channel":"{{card.title}}"}' } } as never, card, repo, { dir, fetch: async (_url, init) => { got.push(String(init!.body)); return new Response("ok"); } });
+    expect(JSON.parse(got[0]!.trim())).toEqual({ channel: attack });
+  });
+  test("a saved workflow sends ordinary text exactly as before, and words that aren't JSON whatever is filled in", async () => {
+    const odd = '{ "a" :"\\u00e9 {{card.title}} ",\n "b":[1.0, "x"] }';
+    for (const got of await sent({ body: odd, text: 'Say "{{card.title}}"', open: '{"a": {{card.title}}' }, "Refund for order 42? it’s été, 5% & <b>"))
+      expect(got).toEqual({ body: odd.replace("{{card.title}}", "Refund for order 42? it’s été, 5% & <b>"), text: 'Say "Refund for order 42? it’s été, 5% & <b>"', open: '{"a": Refund for order 42? it’s été, 5% & <b>' });
+    for (const got of await sent({ text: 'Say "{{card.title}}"\n{{card.description}}' }, attack)) expect(got).toEqual({ text: `Say "${attack}"\nTwo\nlines` });
+  });
+});
 
 describe("the drawing", () => {
   test("a request's host is written out; an email says who, what and about what; a tool's arguments are a JSON object", () => {

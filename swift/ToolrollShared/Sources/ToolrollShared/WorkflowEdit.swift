@@ -182,6 +182,8 @@ public struct WorkflowEdit: Decodable, Sendable {
     public let startSteps: [StartStep]?
     public let begins: [Begin]?
     public let blockGroups: [Group]?
+    /// Whether this Toolroll turns words into a step. The iPhone hears it from the Mac's features instead.
+    public let says: Bool?
 
     public func refusal(deleting id: String) -> String? {
         startSteps?.first { $0.step == id }.map { $0.name + " starts here. On the web, remove it or have it start in another step first." }
@@ -269,9 +271,14 @@ public struct WorkflowEdit: Decodable, Sendable {
         }
 
         /// `WorkflowOutline.fits` says whether it may go here.
-        @discardableResult public mutating func add(_ kind: Kind, id: String, after previous: String?, link: String = "next") -> Bool {
+        /// `said`: the step as Toolroll wrote it from someone's words, in place of the kind's own start.
+        @discardableResult public mutating func add(_ kind: Kind, id: String, after previous: String?, link: String = "next", said: WorkflowValue? = nil) -> Bool {
             guard !id.isEmpty, step(id) == nil else { return false }
-            var value = kind.defaults
+            var value = said ?? kind.defaults
+            // As the engine tried it: a said button nothing follows closes the request.
+            func close(_ value: inout WorkflowValue) {
+                for branch in value.branches where said != nil && branch.target.isEmpty && branch.path.hasPrefix("options.") { value[branch.path] = .string("end") }
+            }
             value["id"] = .string(id)
             value["kind"] = .string(kind.kind)
             if value.title.isEmpty || value["title"] == nil { value["title"] = .string(kind.name) }
@@ -279,12 +286,14 @@ public struct WorkflowEdit: Decodable, Sendable {
                 let next = stages[index].target(link)
                 if kind.acceptsNext { value["next"] = next.map(WorkflowValue.string) ?? .null }
                 else if let next, !value.branches.isEmpty { value.lead(to: next) }
+                close(&value)
                 stages[index][link] = .string(id)
                 stages.insert(value, at: index + 1)
             } else {
                 if !kind.acceptsNext, !value.branches.isEmpty {
                     if !start.isEmpty { value.lead(to: start) }
                 } else if kind.acceptsNext { value["next"] = start.isEmpty ? .null : .string(start) }
+                close(&value)
                 start = id
                 stages.insert(value, at: 0)
             }

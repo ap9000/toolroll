@@ -1,0 +1,183 @@
+{
+  "message": {
+    "state": "blocks",
+    "example": "Using Priya’s request, “Refund for order 42?”",
+    "blocks": [
+      {
+        "stage": {
+          "instructions": "Say in one line that {{card.title}} came in.",
+          "id": "step-1",
+          "kind": "draft",
+          "title": "Write something"
+        },
+        "shown": [
+          {
+            "label": "Written for this example",
+            "text": "Priya asks for a refund on order 42."
+          },
+          {
+            "label": "What Claude should write",
+            "path": "instructions",
+            "text": "Say in one line that Refund for order 42? came in.",
+            "saved": "Say in one line that {{card.title}} came in."
+          }
+        ]
+      },
+      {
+        "stage": {
+          "message": "{{stage.step-1}}",
+          "id": "step-2",
+          "kind": "notify",
+          "title": "Send a message",
+          "instructions": "Tell the team what came in"
+        },
+        "shown": [
+          {
+            "label": "Message",
+            "path": "message",
+            "text": "Priya asks for a refund on order 42.",
+            "saved": "{{stage.step-1}}"
+          }
+        ]
+      }
+    ],
+    "id": "message"
+  },
+  "address": {
+    "state": "blocks",
+    "example": "Using Priya’s request, “Refund for order 42?”",
+    "blocks": [
+      {
+        "stage": {
+          "request": {
+            "method": "POST",
+            "url": "https://hooks.shopworks.dev/in/orders",
+            "headers": {},
+            "body": "{\"text\":\"{{card.title}}\"}"
+          },
+          "id": "step-1",
+          "kind": "request",
+          "title": "Use a web address",
+          "instructions": "Send it to https://hooks.shopworks.dev/in"
+        },
+        "shown": [
+          {
+            "label": "Method",
+            "path": "request.method",
+            "text": "POST"
+          },
+          {
+            "label": "Address",
+            "path": "request.url",
+            "text": "https://hooks.shopworks.dev/in/orders",
+            "note": "Claude added “/orders”. Check it before you keep this.",
+            "parts": [
+              {
+                "text": "https://hooks.shopworks.dev/in"
+              },
+              {
+                "text": "/orders",
+                "added": true
+              }
+            ]
+          },
+          {
+            "label": "text",
+            "path": "request.body.text",
+            "text": "Refund for order 42?",
+            "saved": "{{card.title}}"
+          }
+        ]
+      }
+    ],
+    "id": "address"
+  },
+  "approval": {
+    "state": "blocks",
+    "example": "Using Priya’s request, “Refund for order 42?”",
+    "blocks": [
+      {
+        "stage": {
+          "toOwner": true,
+          "id": "step-1",
+          "kind": "approval",
+          "title": "Refund this customer?",
+          "instructions": "Ask first"
+        },
+        "shown": [
+          {
+            "label": "Question",
+            "path": "title",
+            "text": "Refund this customer?"
+          },
+          {
+            "label": "Who decides",
+            "path": "approver",
+            "text": "The workflow's owner, in their chat app"
+          }
+        ]
+      }
+    ],
+    "id": "approval"
+  },
+  "choice": {
+    "state": "blocks",
+    "example": "Using Priya’s request, “Refund for order 42?”",
+    "blocks": [
+      {
+        "stage": {
+          "next": null,
+          "options": [
+            {
+              "label": "Yes",
+              "to": ""
+            },
+            {
+              "label": "No",
+              "to": ""
+            }
+          ],
+          "id": "step-1",
+          "kind": "choose",
+          "title": "Refund it?",
+          "instructions": "Give me the choice"
+        },
+        "shown": [
+          {
+            "label": "Question",
+            "path": "title",
+            "text": "Refund it?"
+          },
+          {
+            "label": "Buttons",
+            "path": "options",
+            "text": "Yes\nNo"
+          },
+          {
+            "label": "Who decides",
+            "text": "The request's owner, or the workflow's"
+          }
+        ]
+      }
+    ],
+    "id": "choice"
+  },
+  "question": {
+    "state": "question",
+    "said": "Which channel should it go to?",
+    "options": [
+      "#support",
+      "#orders"
+    ],
+    "id": "question"
+  },
+  "cant": {
+    "state": "cant",
+    "said": "One block can’t send each person their own email.",
+    "offers": [
+      "report",
+      "task"
+    ],
+    "id": "cant"
+  }
+}

@@ -220,7 +220,7 @@ public actor ToolrollClient {
         }
         if http.statusCode == 401 { throw ToolrollClientError.unauthenticated }
         if !(200...299).contains(http.statusCode) {
-            if type == WorkflowEdit.self || (type == WorkflowResult.self && fields.contains(where: { $0.0 == "act" && $0.1 == "save" })),
+            if type == WorkflowEdit.self || type == WorkflowSaid.self || (type == WorkflowResult.self && fields.contains(where: { $0.0 == "act" && $0.1 == "save" })),
                let issue = try? decoder.decode(WorkflowEditError.self, from: data) { throw issue }
             if http.statusCode == 409, type == WorkflowReview.self,
                let issue = try? decoder.decode(WorkflowFieldError.self, from: data) { throw issue }
@@ -1782,16 +1782,29 @@ public actor ToolrollClient {
         try await workflowPost(input, review, WorkflowResult.self)
     }
 
+    public func workflowSay(_ ask: WorkflowAsk) async throws -> WorkflowSaid { try await workflowSay(any: ask) }
+
+    public func workflowSay(_ read: WorkflowAskRead) async throws -> WorkflowSaid { try await workflowSay(any: read) }
+
+    private func workflowSay(any sent: some Encodable) async throws -> WorkflowSaid {
+        guard canConfirmWorkflow else { throw WorkflowEditError(said: "Sign in to have Toolroll make the step.") }
+        return try await workflowPost([("act", "say")], sent, WorkflowSaid.self)
+    }
+
     private func workflowPost<T: Decodable>(_ input: WorkflowInput, _ review: WorkflowReview?, _ type: T.Type,
                                              saving: Bool = false) async throws -> T {
         guard saving == (input.edit != nil) else { throw ToolrollClientError.refused("Choose a workflow action.") }
+        let action = saving ? ("act", "save") : ("step", review == nil ? "preview" : "confirm")
+        let bound = review.map { [("nonce", $0.nonce), ("digest", $0.digest)] } ?? []
+        return try await workflowPost([action] + bound, input, type)
+    }
+
+    private func workflowPost<T: Decodable>(_ action: [(String, String)], _ workflow: some Encodable, _ type: T.Type) async throws -> T {
         guard canConfirmWorkflow, case .localSession(let session) = transport else {
             throw ToolrollClientError.fullSignInNeeded("Sign in locally to use workflows.")
         }
-        let action = saving ? ("act", "save") : ("step", review == nil ? "preview" : "confirm")
-        var fields = [("csrf", session.csrf), action,
-                      ("workflow", String(decoding: try JSONEncoder().encode(input), as: UTF8.self))]
-        if let review { fields += [("nonce", review.nonce), ("digest", review.digest)] }
+        let chosen = String(decoding: try JSONEncoder().encode(workflow), as: UTF8.self)
+        let fields = [("csrf", session.csrf)] + action + [("workflow", chosen)]
         let request = try makeRequest(path: "/engine/workflows", method: "POST",
                                       body: Data(Self.formEncoded(fields).utf8), contentType: "application/x-www-form-urlencoded")
         return try await send(request, as: type, allowRedirects: false, fields: fields)

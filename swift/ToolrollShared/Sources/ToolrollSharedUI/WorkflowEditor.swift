@@ -8,6 +8,11 @@ struct WorkflowEditor: View {
     let preview: WorkflowSheet.Preview
     let confirm: WorkflowSheet.Confirm
     let save: WorkflowSheet.Save?
+    /// Missing where steps can't be said.
+    let say: WorkflowSay?
+    @State private var picking = false
+    /// Kept from words since this opened. No request has been through them.
+    @State private var untried: Set<String> = []
     @Environment(\.toolrollThemeColors) private var colors
     @Environment(\.accessibilityReduceMotion) private var still
     /// Where the block being chosen will go.
@@ -42,7 +47,7 @@ struct WorkflowEditor: View {
     #endif
 
     init(source: WorkflowEdit, offline: Bool, reload: WorkflowSheet.Open?, preview: @escaping WorkflowSheet.Preview,
-         confirm: @escaping WorkflowSheet.Confirm, save: WorkflowSheet.Save?, onMac: (() -> Void)?,
+         confirm: @escaping WorkflowSheet.Confirm, save: WorkflowSheet.Save?, say: WorkflowSay? = nil, onMac: (() -> Void)?,
          start: (() -> Void)?, close: @escaping () -> Void, completed: @escaping (WorkflowResult) -> Void) {
         _source = State(initialValue: source)
         self.reload = reload
@@ -50,6 +55,7 @@ struct WorkflowEditor: View {
         self.preview = preview
         self.confirm = confirm
         self.save = save
+        self.say = say.flatMap { $0.available && source.readOnly == nil && !source.kinds.isEmpty ? $0 : nil }
         self.onMac = onMac
         self.start = start
         self.close = close
@@ -62,12 +68,15 @@ struct WorkflowEditor: View {
 
     private static let deleting = "delete"
     private var changed: Bool { draft != source.draft }
+    private var unkept: Bool { changed || say?.holds == true }
     private var editable: Bool { source.readOnly == nil }
     private var ordered: [WorkflowValue] { draft.ordered }
 
     var body: some View {
         layout
-            .interactiveDismissDisabled(changed || busy)
+            .interactiveDismissDisabled(unkept || busy)
+            .onDisappear { say?.reset() }
+            .onChange(of: say?.stale?.said) { if let issue = say?.stale { problem = issue; stale = true } }
             .alert("Discard changes?", isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } }), presenting: leaving) { way in
                 Button("Discard changes", role: .destructive) { go(way) }
                 Button("Keep editing", role: .cancel) {}
@@ -77,12 +86,13 @@ struct WorkflowEditor: View {
                 if !stale { problem = nil }
                 review = nil
                 needsMac = false
+                say?.follow(source, draft)
             }
             .onChange(of: selected) { showDetails = false }
     }
 
     private func leave(_ way: Leaving) {
-        if changed { leaving = way } else { go(way) }
+        if unkept { leaving = way } else { go(way) }
     }
 
     private func go(_ way: Leaving) {
@@ -112,6 +122,7 @@ struct WorkflowEditor: View {
                 }.padding(16)
                 VStack(alignment: .leading, spacing: 8) { notices }.padding(.horizontal, 16)
                 canvas
+                if say != nil { sayBox.frame(maxWidth: 760).padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 16) }
             }
             .frame(minWidth: 400, maxWidth: .infinity)
             Group {
@@ -158,6 +169,11 @@ struct WorkflowEditor: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { leave }
+                    // The box has the bottom of the screen, so these two go to the top.
+                    if say != nil {
+                        if start != nil, !source.template { ToolbarItem(placement: .primaryAction) { startButton } }
+                        ToolbarItem(placement: .confirmationAction) { submitButton }
+                    }
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar }
                 .navigationDestination(for: String.self) { id in
@@ -204,7 +220,8 @@ struct WorkflowEditor: View {
     }
 
     @ViewBuilder private var bottomBar: some View {
-        if editable || start != nil {
+        if say != nil { sayBox.padding(.horizontal, 12).padding(.vertical, 8).background(colors.surfaceWindow) }
+        else if editable || start != nil {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 12) {
                     Spacer(minLength: 0)
@@ -236,11 +253,11 @@ struct WorkflowEditor: View {
 
     private var submitButton: some View {
         Button {
-            if let said = WorkflowOutline(source, draft).warning {
-                asked = Asked(title: "Save it like this?", said: said, button: source.button) { submit(nil) }
-            } else { submit(nil) }
+            let warnings = [say?.waits == true ? "The new step isn’t kept yet, so it won’t be saved." : nil, WorkflowOutline(source, draft).warning].compactMap { $0 }
+            if warnings.isEmpty { submit(nil) }
+            else { asked = Asked(title: "Save it like this?", said: warnings.joined(separator: "\n\n"), button: source.button) { submit(nil) } }
         } label: {
-            Text(verbatim: source.button)
+            saveLabel
                 #if os(macOS)
                 .lineLimit(1)
                 #else
@@ -253,9 +270,16 @@ struct WorkflowEditor: View {
         .accessibilityIdentifier("workflow.save")
     }
 
+    @ViewBuilder private var saveLabel: some View {
+        if say != nil, !Self.onMacApp { Image(systemName: "checkmark").accessibilityLabel(Text(verbatim: source.button)) }
+        else { Text(verbatim: source.button) }
+    }
+
     @ViewBuilder private var startButton: some View {
         if let start, !source.template {
-            Button("Start", action: start)
+            Button(action: start) {
+                if say != nil, !Self.onMacApp { Image(systemName: "play.fill").accessibilityLabel("Start") } else { Text("Start") }
+            }
                 .disabled(offline || busy || changed || stale)
                 .accessibilityIdentifier("workflow.start")
         }
@@ -280,6 +304,7 @@ struct WorkflowEditor: View {
                 .onChange(of: selected) { _, id in
                     if let id { withAnimation(still ? nil : .easeOut(duration: DesignTokens.motionQuick)) { proxy.scrollTo(id) } }
                 }
+                .modifier(WorkflowSayInView(say: say, proxy: proxy))
             }
         }
         #if os(macOS)
@@ -308,7 +333,66 @@ struct WorkflowEditor: View {
             case .step(let id): return move(id, to: spot)
             }
         }, menu: { AnyView(menu($0, WorkflowOutline(source, draft))) }, adding: $adding, library: { AnyView(library(at: $0)) },
-           next: Self.onMacApp ? nil : source.spot(after: selected, in: draft))
+           next: Self.onMacApp ? nil : source.spot(after: selected, in: draft), slot: slot, untried: untried)
+    }
+
+    // MARK: Saying a step
+
+    /// Where a said step goes: after the chosen block, or at the end.
+    private var sayingSpot: WorkflowEdit.Spot? {
+        if let spot = say?.spot { return spot }
+        let spots = WorkflowOutline(source, draft).spots, spot = source.spot(after: selected, in: draft)
+        return spots.first { $0 == spot } ?? spots.last
+    }
+
+    private var slot: WorkflowSaySlot? {
+        guard let say, say.shows, let spot = sayingSpot else { return nil }
+        let enabled = !busy && !offline && !stale
+        return WorkflowSaySlot(spot: spot) { joins in
+            AnyView(WorkflowSayCard(say: say, source: source, joins: joins, enabled: enabled,
+                                    actions: .init(keep: keepSaid, pick: { picking = true }, offer: offer, answer: { say.words = $0; sendWords() })))
+        }
+    }
+
+    @ViewBuilder private var sayBox: some View {
+        if let say {
+            WorkflowSayBox(say: say, enabled: !busy && !offline && !stale, picking: $picking, send: sendWords) {
+                if let spot = sayingSpot { library(at: spot) { picking = false } }
+            }
+        }
+    }
+
+    private func sendWords() {
+        guard let say, !busy, !offline, !stale, let spot = sayingSpot else { return }
+        say.send(at: spot) { (source, draft) }
+    }
+
+    private func keepSaid() {
+        guard let say, !busy, case .made(let made) = say.phase else { return }
+        insert(made.draft, made.blocks.map(\.stage.id))
+    }
+
+    /// Nothing did it as said, so this kind gets the words to work from.
+    private func offer(_ kind: WorkflowEdit.Kind) {
+        guard let say, let spot = sayingSpot else { return }
+        var stage = kind.defaults
+        let id = newID()
+        for (key, value) in ["id": id, "kind": kind.kind, "title": kind.name, "instructions": say.said] { stage[key] = .string(value) }
+        switch WorkflowOutline(source, draft).placing([stage], at: spot) {
+        case .fits(let new): insert(new, [id])
+        case .refused(let why): problem = WorkflowEditError(said: why)
+        }
+    }
+
+    private func insert(_ new: WorkflowEdit.Draft, _ ids: [String]) {
+        let before = draft, back = selected
+        say?.reset()
+        withAnimation(still ? nil : .easeOut(duration: DesignTokens.motionQuick)) {
+            draft = new
+            untried.formUnion(ids)
+        }
+        selected = ids.last
+        undoable("Add block", back: back, before)
     }
 
     private func open(_ id: String?) {
@@ -383,6 +467,8 @@ struct WorkflowEditor: View {
                 #endif
                 problem = nil
                 stale = false
+                say?.reset()
+                untried = []
                 source = latest
                 draft = latest.draft
                 selected = ordered.first?.id
@@ -505,6 +591,12 @@ struct WorkflowEditor: View {
                 #if os(macOS)
                 WorkflowPanelHeading(tile: WorkflowTile(kind, side: 36), title: source.isNamed(step) ? step.title : kind?.name ?? step.title, about: about)
                 #endif
+                let own = step["instructions"]?.text ?? ""
+                if let kind, !own.isEmpty, !kind.fields.contains(where: { $0.path == "instructions" }) {
+                    group(title: "In your words") {
+                        Text(verbatim: own).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("workflow.said")
+                    }
+                }
                 group(hint: Self.onMacApp ? nil : about) {
                     if let said, failing == nil, !refused { warning(said.said) }
                     nameField(step)
@@ -666,10 +758,13 @@ struct WorkflowEditor: View {
         }
     }
 
-    private func library(at spot: WorkflowEdit.Spot) -> some View {
+    private func library(at spot: WorkflowEdit.Spot, close: (() -> Void)? = nil) -> some View {
         let outline = WorkflowOutline(source, draft), spots = outline.spots
         return WorkflowStepLibrary(source: source, spots: spots, spot: spots.first { $0.id == spot.id } ?? spot,
-                                   fits: { outline.fits($0, at: $1) }, close: { adding = nil }) { kind, spot in add(kind, at: spot) }
+                                   fits: { outline.fits($0, at: $1) }, close: close ?? { adding = nil }) { kind, spot in
+            say?.dismiss()
+            add(kind, at: spot)
+        }
     }
 
     /// Without a place of its own, a block goes after the selected one.
@@ -776,6 +871,24 @@ struct WorkflowEditor: View {
                 }
             }
         }
+    }
+}
+
+/// Brings the place for a said step into view, and each thing that becomes of it.
+private struct WorkflowSayInView: ViewModifier {
+    let say: WorkflowSay?
+    let proxy: ScrollViewProxy
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: say?.shows) { show() }
+            .onChange(of: say?.phase) { show() }
+    }
+
+    private func show() {
+        guard say?.shows == true else { return }
+        withAnimation(still ? nil : .easeOut(duration: DesignTokens.motionQuick)) { proxy.scrollTo(WorkflowSaySlot.id) }
     }
 }
 

@@ -21,6 +21,7 @@ import type {
 import { resolveAgentAuthority } from "../agentconfig.js";
 import { confirmWorkflow, previewWorkflow, workflowList, WorkflowFieldError } from "../workflow-start.js";
 import { checkResponse, CONSOLE_FORMS, readForm } from "../contracts/console-api.js";
+import { workflowTries } from "../workflow-try.js";
 import { EditProblem, saveCanvas, saveWorkflowEdit, workflowEdit, workflowProject } from "../workflow-edit.js";
 import { LIMITS } from "../decision.js";
 import { run as execRun } from "../exec.js";
@@ -73,6 +74,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
   // ---- reads ---------------------------------------------------------------
 
   const stepSetup = () => ({ dir: options.configDir ?? null, sortReady: keyStatus("openrouter", providerHome).set });
+  const tries = workflowTries({ store, clock, setup: stepSetup, phone: false });
   /** Known when the page opens, never after the work: only a full sign-in can save. */
   const editorAccess = (who: Who) => who.via === "cookie" && who.authority === "full" ? {} : { editReadOnly: "Sign in fully to save changes." };
 
@@ -219,7 +221,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
       if (url.pathname === "/engine/workflows/edit") {
         const edit = workflowEdit(store, person, url.searchParams.get("project") ?? "", url.searchParams.get("id") ?? "", false, stepSetup());
         if (who.authority !== "full") edit.readOnly = "Sign in fully to save changes.";
-        return sendJson(response, 200, edit);
+        return sendJson(response, 200, { ...edit, says: true });
       }
       const list = workflowList(store, person, url.searchParams.get("project") ?? undefined, Number(url.searchParams.get("offset")));
       for (const row of list.rows) if (row.id.startsWith("t-")) row.href = "/flows/new?edit=" + encodeURIComponent(row.id) + "&project=" + list.project;
@@ -239,6 +241,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
       for (const key of ["workflow", "digest", "nonce", "step", "act", "project", "id", "revision", "edit"] as const) if (body.getAll(key).length > 1) throw Error("Choose one workflow.");
       const workflow: unknown = JSON.parse(body.get("workflow") ?? "null");
       if (body.has("act") && body.has("step")) throw Error("Choose one workflow action.");
+      if (body.get("act") === "say") return sendJson(response, 200, tries.say(person, workflow));
       if (body.get("act") === "save" || body.get("step") === "save") {
         if (body.has("workflow") && (body.has("edit") || body.has("project") || body.has("id") || body.has("revision"))) throw Error("Choose one workflow.");
         const selection = body.has("workflow") ? workflow : { project: body.get("project"), id: body.get("id"),

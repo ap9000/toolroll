@@ -29,6 +29,7 @@ public struct WorkflowSheet: View {
     @State private var signingIn = false
     @State private var signedInHere = false
     private var canChoose: Bool { list?.canAct != false || signIn != nil || signedInHere }
+    private let say: WorkflowSay?
     private let onMac: (() -> Void)?
     private let close: (() -> Void)?
     private let dismissDraft: (() -> Void)?
@@ -51,10 +52,11 @@ public struct WorkflowSheet: View {
 
     public init(project: String? = nil, proposal: Int? = nil, offline: Bool = false, load: @escaping Load,
                 preview: @escaping Preview, confirm: @escaping Confirm, onMac: (() -> Void)? = nil,
-                openEdit: Open? = nil, save: Save? = nil, workflowID: String? = nil, templatesOnly: Bool = false,
+                openEdit: Open? = nil, save: Save? = nil, say: WorkflowSay? = nil, workflowID: String? = nil, templatesOnly: Bool = false,
                 signIn: SignIn? = nil, dismissDraft: (() -> Void)? = nil, close: (() -> Void)? = nil) {
         self.openEdit = openEdit
         self.save = save
+        self.say = say
         self.workflowID = workflowID
         self.templatesOnly = templatesOnly
         self.signIn = signIn
@@ -77,7 +79,7 @@ public struct WorkflowSheet: View {
         Group {
             if let editor {
                 WorkflowEditor(source: editor, offline: offline, reload: openEdit, preview: preview, confirm: confirm,
-                               save: save, onMac: openMac, start: startAction, close: leaveEditor) { saved in
+                               save: save, say: say, onMac: openMac, start: startAction, close: leaveEditor) { saved in
                     self.editor = nil
                     result = saved
                 }

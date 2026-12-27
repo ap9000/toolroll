@@ -63,6 +63,15 @@ a report, a draft, a sort, an API's answer). A research zone also fills
 each matters and its URL) and `{{stage.<zone id>.report}}` (the full report,
 up to 20,000 characters).
 
+## Saying a step
+
+On Mac and iPhone, type or dictate the next step under a workflow’s blocks. Claude
+writes the block from your words and the workflow’s own steps, never from a request.
+Toolroll then fills it in from the newest request, so you can keep it or change it.
+
+Each try is one Claude turn, or two when the block writes with AI: the second writes
+the text for the example. **Spend** counts both, stopped and failed ones too.
+
 ## What starts cards
 
 **Triggers** add cards on their own: a button (which can also be shared as a

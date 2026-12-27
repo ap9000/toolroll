@@ -1390,13 +1390,25 @@ struct PhoneWorkflowSheet: View {
     let onMac: () -> Void
     var dismissDraft: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
+    @State private var say: WorkflowSay
+
+    init(app: CompanionAppState, proposal: Int? = nil, onMac: @escaping () -> Void, dismissDraft: (() -> Void)? = nil) {
+        self.app = app
+        self.proposal = proposal
+        self.onMac = onMac
+        self.dismissDraft = dismissDraft
+        let voice = VoiceInputController()
+        _say = State(initialValue: WorkflowSay(ask: { try await app.workflowSay($0) }, read: { try await app.workflowSay($0) },
+                                              microphone: { AnyView(VoiceInputButton(controller: voice, text: $0)) },
+                                              listening: { AnyView(VoiceListeningBanner(controller: voice)) }, quiet: { voice.stop() }))
+    }
 
     var body: some View {
         WorkflowSheet(project: app.workProject?.id, proposal: proposal, offline: app.isOffline,
                       load: { try await app.workflowList($0, $1) },
                       preview: { try await app.workflowPreview($0) },
                       confirm: { try await app.workflowConfirm($0, $1) }, onMac: onMac,
-                      openEdit: app.editsWorkflows ? { try await app.workflowOpen($0, $1) } : nil,
+                      openEdit: app.editsWorkflows ? { try await app.workflowOpen($0, $1) } : nil, say: app.saysWorkflows ? say : nil,
                       dismissDraft: dismissDraft)
             .onChange(of: app.canvasSession) { _, _ in dismiss() }
     }
