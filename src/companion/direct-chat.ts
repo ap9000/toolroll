@@ -313,7 +313,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
     return { requestId: queued.requestId, requestIds: [queued.requestId], prompt: queued.prompt, queuedAt: queued.queuedAt, held: null as string | null };
   }
   function take(p: Phone, from = limits) {
-    if (from.take(p.deviceId, p.accountName, clock().getTime()) !== "ok") refuse("rate_limited", "Wait a moment, then try again.");
+    if (from.take(p.deviceId, p.accountName, clock().getTime()) !== "ok") refuse("rate_limited", "Too many requests. Wait a minute.");
   }
   function unlocked(p: Phone, repo: string) {
     if (!verifyPasskeyLease(store, { accountName: p.accountName, repo, proof: { kind: "lease", deviceId: p.deviceId }, now: clock() }).ok)
