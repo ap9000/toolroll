@@ -85,6 +85,7 @@ public struct HomeDecisionLabel: View {
     private let ready: Bool
     private let figure: HomeFigure?
     private let action: String?
+    private let lead: Bool
     private let metadata: WorkMetadata
     private let tone: WorkTone
     private let ink: Color
@@ -93,7 +94,7 @@ public struct HomeDecisionLabel: View {
     private let raised: Color?
     @Environment(\.self) private var env
 
-    public init(title: String, decision: HomeDecision, action: String?, metadata: WorkMetadata, tone: WorkTone,
+    public init(title: String, decision: HomeDecision, action: String?, lead: Bool = true, metadata: WorkMetadata, tone: WorkTone,
                 ready: Bool = false, figure: HomeFigure? = nil,
                 ink: Color = DesignTokens.textPrimary, muted: Color = DesignTokens.textSecondary,
                 paper: Color? = nil,
@@ -103,6 +104,7 @@ public struct HomeDecisionLabel: View {
         self.ready = ready
         self.figure = figure
         self.action = action
+        self.lead = lead
         self.metadata = metadata
         self.tone = tone
         self.ink = ink
@@ -117,7 +119,7 @@ public struct HomeDecisionLabel: View {
                 StatusGlyph(tone == .needs && ready ? .done : tone)
                 Text(decision.kind.rawValue).font(.subheadline.weight(.medium)).foregroundStyle(muted)
             }
-            Text(verbatim: title).font(DesignTokens.typeTitle2)
+            Text(verbatim: title).font(lead ? DesignTokens.typeTitle2 : DesignTokens.typeHeadline)
             if let answer = decision.summary, answer != title {
                 Text(verbatim: answer).font(.callout)
             }
@@ -133,7 +135,7 @@ public struct HomeDecisionLabel: View {
             }
             if let action {
                 let theme = themeColors.buttons
-                let pair = theme.pair(.primary, accent: env.toolrollButtonAccent, cell: themeColors.surfaceCell, in: env)
+                let pair = theme.pair(lead ? .primary : .secondary, accent: env.toolrollButtonAccent, cell: themeColors.surfaceCell, in: env)
                 let label = Text(action)
                     .font(.subheadline.weight(.semibold))
                     .multilineTextAlignment(.center)
@@ -141,7 +143,7 @@ public struct HomeDecisionLabel: View {
                     #if os(iOS)
                     .frame(maxWidth: .infinity, minHeight: 44)
                     #else
-                    .frame(minHeight: 32)
+                    .frame(minHeight: lead ? 32 : 26)
                     #endif
                     .foregroundStyle(pair.text)
                 if #available(iOS 26, macOS 26, *), theme.style == .glass, !env.accessibilityReduceTransparency {

@@ -14,7 +14,7 @@ import { join } from "node:path";
 import type { Server } from "node:http";
 import { addApprover, propose } from "../scope.js";
 import { flowFromSteps } from "../flows.js";
-import type { StepCards } from "../contracts/engine-api.js";
+import type { StepCards, WorkRows } from "../contracts/engine-api.js";
 import { createDecisionServer, phoneReadsOf } from "../serve.js";
 import { archiveTaskFamily, openStore, type Store } from "../store.js";
 import type { CompanionReadHandlers, PairedDevicePrincipal } from "./daemon.js";
@@ -154,6 +154,34 @@ describe("the phone's reads, as its account", () => {
     expect(rows).toMatchObject({ rows: expect.arrayContaining([expect.objectContaining({ id: "t-mine", threadAgent: "Claude", threadRun: visibleRun })]) });
     expect(text).not.toContain("t-hidden");
     expect(text).not.toContain(hidden);
+  });
+
+  test("linked tasks reach the phone as one item, on page 1 and on the waiting task's own screen, and never name hidden work", async () => {
+    for (const id of ["t-plan", "t-waits", "t-behind-hidden"]) place(id, repo);
+    propose(store, { taskId: "t-plan", goal: "Lead the group", touches: ["src/a.ts"], outOfScope: null, acceptance: [], now: T0 });
+    for (const [task, on] of [["t-waits", "t-plan"], ["t-behind-hidden", "t-hidden"]] as const) expect(store.addEdge(task, on)).toEqual({ ok: true });
+    const page = await reads.workRows(principal, {}) as WorkRows;
+    expect(page.forYou).toMatchObject({ groups: [{ id: "t-plan", waiting: { count: 1, rows: [{ id: "t-waits" }] } }], grouped: ["t-plan"] });
+    const waits = [{ text: "Waits for ", href: null }, { text: "Work t-plan", href: "/t/t-plan" }];
+    expect(page.rows.find(row => row.id === "t-waits")).toMatchObject({ waitsFor: waits, detail: "Waits for Work t-plan" });
+    expect(await reads.taskSteps(principal, { task: "t-waits" })).toMatchObject({ waitsFor: waits });
+    expect(await reads.taskSteps(principal, { task: "t-behind-hidden" })).toMatchObject({ waitsFor: [{ text: "Waits for ", href: null }, { text: "a task in another project", href: null }] });
+    expect((await reads.taskSteps(principal, { task: "t-plan" }) as StepCards).waitsFor).toBeUndefined();
+    expect(JSON.stringify([page, await reads.taskSteps(principal, { task: "t-behind-hidden" })])).not.toContain("t-hidden");
+  });
+
+  test("a finished task in a project this account can't see holds nothing up, and is never named; one still to land does, unnamed", async () => {
+    for (const id of ["t-plan", "t-both", "t-landing"]) place(id, repo);
+    for (const [id, title] of [["t-gone", "Quiet merger"], ["t-unlanded", "Quiet layoffs"]] as const) {
+      place(id, hidden);
+      store.handle.prepare("UPDATE task SET title = ?, state = 'done' WHERE id = ?").run(title, id);
+    }
+    for (const [task, on, options] of [["t-both", "t-plan", {}], ["t-both", "t-gone", {}], ["t-landing", "t-unlanded", { untilLanded: true }]] as const) expect(store.addEdge(task, on, options)).toEqual({ ok: true });
+    const both = await reads.taskSteps(principal, { task: "t-both" }), landing = await reads.taskSteps(principal, { task: "t-landing" });
+    expect(both).toMatchObject({ waitsFor: [{ text: "Waits for ", href: null }, { text: "Work t-plan", href: "/t/t-plan" }] });
+    expect(landing).toMatchObject({ waitsFor: [{ text: "Waits for ", href: null }, { text: "a task in another project", href: null }] });
+    const sent = JSON.stringify([both, landing, await reads.workRows(principal, {}), await reads.workRows(principal, { view: "queued" })]);
+    for (const secret of ["t-gone", "Quiet merger", "t-unlanded", "Quiet layoffs", hidden]) expect(sent).not.toContain(secret);
   });
 
   test("standing is proved before and after a read: a phone retired while the read runs gets standing_revoked", async () => {

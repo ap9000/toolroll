@@ -4,6 +4,7 @@ import ToolrollCore
 import struct ToolrollRoadmapUI.ResultProofLine
 import enum ToolrollShared.ChatReplyWords
 import ToolrollSharedUI
+import struct ToolrollShared.ForYou
 import struct ToolrollShared.HomeDecision
 import struct ToolrollShared.WorkflowEdit
 
@@ -14,7 +15,6 @@ func canStopFromKeyboard() -> Bool {
     let responder = NSApp.keyWindow?.firstResponder
     return TerminalContainerNSView.enclosing(responder) == nil && (responder as? NSTextInputClient)?.hasMarkedText() != true
 }
-
 
 struct LocalSignInStrip: View {
     let method: String?
@@ -81,14 +81,15 @@ struct WorkHomeView: View {
         return store.filteredChatThreads.filter { store.runningChatThreadIds.contains($0.id) && !waiting.contains($0.id) }
     }
     private var hasActiveWork: Bool { !running.isEmpty || !queued.isEmpty || !activeChats.isEmpty }
-    private var asks: [NeedRow] { store.workRowsResponse.needs.flatMap(\.rows).filter { $0.turboThreadId == nil } + store.turboNeeds }
-    private var needsTotal: Int { waiting.count + asks.count }
+    private var asks: [NeedRow] { store.otherAsks + store.turboNeeds }
+    private var others: [WorkRow] { store.forYou == nil ? waiting : store.otherWaitingRows }
+    private var needsTotal: Int { store.forYou == nil ? waiting.count + asks.count : store.needsCount }
     private enum NeedItem: Identifiable {
         case task(WorkRow), ask(NeedRow)
         var id: String { switch self { case .task(let row): "task:\(row.id)"; case .ask(let need): "ask:\(need.id)" } }
         var at: String? { switch self { case .task(let row): row.need?.at; case .ask(let need): need.at } }
     }
-    private var needItems: [NeedItem] { store.needsOrder.sorted(waiting.map(NeedItem.task) + asks.map(NeedItem.ask)) { $0.at } }
+    private var needItems: [NeedItem] { store.needsOrder.sorted(others.map(NeedItem.task) + asks.map(NeedItem.ask)) { $0.at } }
     private var activeProject: String? {
         store.activeProject ?? store.selectedProject ?? store.allProjects.first
     }
@@ -242,7 +243,7 @@ struct WorkHomeView: View {
                         .accessibilityAddTraits(.isHeader)
                     }
                     Spacer()
-                    if needsTotal > 1 { NeedsOrderMenu(order: $store.needsOrder) }
+                    if store.forYou == nil, needsTotal > 1 { NeedsOrderMenu(order: $store.needsOrder) }
                     if needsTotal > 0, store.decideController.isEnabled {
                         Button { store.openDecideDeck() } label: {
                             Image(systemName: "rectangle.stack").frame(width: 32, height: 32)
@@ -272,7 +273,7 @@ struct WorkHomeView: View {
                     }
                     .buttonStyle(.plain)
                 }
-                if needsTotal > 0 { needsAttentionSection }
+                if let forYou = store.forYou { upFirst(forYou) } else if needsTotal > 0 { needsAttentionSection }
                 if store.allProjects.isEmpty && !store.unconnectedGitRepos.isEmpty {
                     discoveredReposHomeCard
                 }
@@ -811,6 +812,39 @@ struct WorkHomeView: View {
         return "Refresh Claude, Codex, and Gemini usage"
     }
 
+    @ViewBuilder private func upFirst(_ forYou: ForYou) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            sectionLabel(forYou.labels.first)
+            ForEach(forYou.groups, id: \.id) { group in
+                ForYouCard(group, lead: group.id == forYou.groups.first?.id, folds: $store.forYouFolds,
+                           act: { store.open(.task(group.id)) }, open: store.open)
+                    .contextMenu { if let row = store.workRowsResponse.rows.first(where: { $0.id == group.id }) { TaskRowMenuItems(store: store, row: row) } }
+            }
+        }
+        .onChange(of: forYou.groups, initial: true) { store.forYouFolds.keep(forYou.groups) }
+        let items = needItems
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    sectionLabel(forYou.labels.other, count: forYou.others(shown: items.count))
+                    Spacer()
+                    if items.count > 1 { NeedsOrderMenu(order: $store.needsOrder) }
+                }
+                needsAttentionSection
+            }
+        }
+    }
+
+    private func sectionLabel(_ words: String, count: Int? = nil) -> some View {
+        HStack(spacing: 6) {
+            Text(verbatim: words)
+            if let count { Text("\(count)").monospacedDigit().foregroundStyle(.tertiary) }
+        }
+        .font(.headline)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+
     private var needsAttentionSection: some View {
         let items = needItems
         let current = items.first { $0.id == focusedCard } ?? items.first
@@ -822,7 +856,7 @@ struct WorkHomeView: View {
                 if let id = need.turboThreadId {
                     Button { store.openTurboChat(id) } label: {
                         HomeDecisionLabel(title: "Allow this step?", decision: HomeDecision(kind: .decision, summary: store.turboTitle(need)),
-                                          action: "Open chat", metadata: WorkMetadata(nil, project: need.project, age: need.age),
+                                          action: "Open chat", lead: store.forYou == nil, metadata: WorkMetadata(nil, project: need.project, age: need.age),
                                           tone: .needs, ink: ToolrollPalette.ink, muted: ToolrollPalette.muted, paper: ToolrollPalette.paper)
                     }
                     .buttonStyle(.plain)
@@ -854,7 +888,7 @@ struct WorkHomeView: View {
             deck = []
             let client = store.client
             let demo = store.activeProfile.isDemo
-            guard !waiting.isEmpty else { return }
+            guard !others.isEmpty else { return }
             let response = demo ? DemoFixtures.decideDeck : (try? await client?.fetchDecideDeck())
             guard !Task.isCancelled, store.client === client, demo == store.activeProfile.isDemo else { return }
             deckClient = client.map(ObjectIdentifier.init)
@@ -865,7 +899,7 @@ struct WorkHomeView: View {
 
     private var deckKey: [String] {
         let client = store.client.map { String(describing: ObjectIdentifier($0)) } ?? ""
-        return [client, String(store.activeProfile.isDemo)] + waiting.flatMap { row in
+        return [client, String(store.activeProfile.isDemo)] + others.flatMap { row in
             [row.id, row.title, row.need?.at ?? "", row.need?.action?.href ?? "",
              row.group, row.check?.rawValue ?? "", row.problem ?? ""]
         }
@@ -911,7 +945,7 @@ struct WorkHomeView: View {
             Button {
                 Task { await store.selectTask(row.id) }
             } label: {
-                HomeDecisionLabel(title: row.title, decision: decision, action: inline ? nil : action,
+                HomeDecisionLabel(title: row.title, decision: decision, action: inline ? nil : action, lead: store.forYou == nil,
                                   metadata: WorkMetadata(changes, project: row.project, age: row.age, pr: decision.pr),
                                   tone: failed || row.status == .failed ? .failed : .needs, ready: review, figure: details?.figure,
                                   ink: ToolrollPalette.ink, muted: ToolrollPalette.muted,
@@ -920,7 +954,7 @@ struct WorkHomeView: View {
             .buttonStyle(.plain)
             .contextMenu { TaskRowMenuItems(store: store, row: row) }
             if inline, let client = store.client {
-                HomeTaskActions(store: store, client: client, row: row, visible: visible)
+                HomeTaskActions(store: store, client: client, row: row, visible: visible, lead: store.forYou == nil)
                     .id([String(describing: ObjectIdentifier(client)), row.id, row.need?.at ?? "", row.need?.action?.href ?? ""])
             }
             if review, let run, let client = store.client {
@@ -986,6 +1020,19 @@ struct WorkHomeView: View {
     }
 
     private func taskRow(_ row: WorkRow) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            taskRowButton(row)
+            if let waits = row.waitsFor {
+                WaitsForText(waits) { store.open(.task($0)) }
+                    .font(.footnote).foregroundStyle(ToolrollPalette.muted)
+                    .padding(.horizontal, 12).padding(.top, -6).padding(.bottom, 10)
+            }
+        }
+        .toolrollHoverSurface(cornerRadius: DesignTokens.radiusMd, isSelected: false)
+        .contextMenu { TaskRowMenuItems(store: store, row: row) }
+    }
+
+    private func taskRowButton(_ row: WorkRow) -> some View {
         Button {
             Task { await store.selectTask(row.id) }
         } label: {
@@ -1010,17 +1057,15 @@ struct WorkHomeView: View {
                     let line = tile?.isActive == true ? tile?.activityText ?? tile?.statusLabel : nil
                     Text(verbatim: line ?? "Task running").font(.footnote).foregroundStyle(ToolrollPalette.muted)
                         .lineLimit(2)
-                } else {
+                } else if row.waitsFor == nil {
                     Text(row.status == .running ? "Paused" : row.word).foregroundStyle(ToolrollPalette.muted)
                 }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
             .contentShape(Rectangle())
-            .toolrollHoverSurface(cornerRadius: DesignTokens.radiusMd, isSelected: false)
         }
         .buttonStyle(.plain)
-        .contextMenu { TaskRowMenuItems(store: store, row: row) }
     }
 
     private func askRow(_ need: NeedRow) -> some View {

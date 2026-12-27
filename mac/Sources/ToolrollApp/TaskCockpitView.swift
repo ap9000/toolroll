@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import ToolrollCore
 import struct ToolrollRoadmapUI.ResultProofLine
+import struct ToolrollShared.LinkedWords
 import ToolrollSharedUI
 
 private struct TaskEvidenceShotPreview: Identifiable, Equatable {
@@ -199,6 +200,10 @@ public struct TaskCockpitView: View {
         )
     }
 
+    private func waitsFor(_ row: WorkRow) -> [LinkedWords]? {
+        store.stepCards.map(\.waitsFor) ?? row.waitsFor
+    }
+
     private func taskActivityPane(_ row: WorkRow) -> some View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
@@ -212,6 +217,14 @@ public struct TaskCockpitView: View {
                     HairlineDivider()
                 }
 
+                if let waits = waitsFor(row) {
+                    WaitsForText(waits) { store.open(.task($0)) }
+                        .font(.callout).foregroundStyle(ToolrollPalette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 816, alignment: .leading)
+                        .padding(.horizontal, 22).padding(.vertical, 10)
+                        .frame(maxWidth: .infinity)
+                }
                 if let overlap = store.stepCards?.fileOverlap ?? row.fileOverlap {
                     Text(verbatim: overlap).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
@@ -681,7 +694,7 @@ public struct TaskCockpitView: View {
 
     private func hasLivingOverviewBody(_ overview: TaskOverviewResponse) -> Bool {
         if let checklist = overview.checklist, !checklist.items.isEmpty { return true }
-        if (overview.now != nil || overview.summary != nil) && overview.nowDoing == nil { return true }
+        if (overview.now != nil && store.stepCards?.waitsFor == nil || overview.summary != nil) && overview.nowDoing == nil { return true }
         if !overview.snags.isEmpty { return true }
         if !overview.nextSteps.isEmpty { return true }
         return false
@@ -774,7 +787,7 @@ public struct TaskCockpitView: View {
         let showNextSteps = !overview.nextSteps.isEmpty
 
         return VStack(alignment: .leading, spacing: 14) {
-            if overview.nowDoing == nil, let line = overview.now?.text {
+            if overview.nowDoing == nil, waitsFor(row) == nil, let line = overview.now?.text {
                 Text(verbatim: line).textSelection(.enabled)
             }
             if showChecklist, let checklist = overview.checklist {

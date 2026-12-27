@@ -1316,6 +1316,18 @@ private final class ChatRecordPull: @unchecked Sendable {
 
 // MARK: - Demo (zero network)
 
+#if DEBUG
+/// What a real Mac answered, drawn by the demo for pictures: `TOOLROLL_READS=<folder>/<state>` (scripts/for-you-e2e.mjs
+/// --reads writes the files). Never in a release.
+enum SavedReads {
+    static func read<Value: Decodable>(_ name: String, as type: Value.Type) -> Value? {
+        guard let path = ProcessInfo.processInfo.environment["TOOLROLL_READS"],
+              let data = FileManager.default.contents(atPath: "\(path)-\(name).json") else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
+    }
+}
+#endif
+
 /// The built-in demo workspace: fixed fixtures in the Engine API shapes, a simulated live watch.
 public struct DemoCompanionSource: CompanionDataSource {
     /// Simulated latency, so loading states are real in the demo too.
@@ -1329,12 +1341,19 @@ public struct DemoCompanionSource: CompanionDataSource {
 
     public func workRows(view: WorkView, cursor: String?) async throws -> WorkRows {
         try await Task.sleep(for: latency)
+        #if DEBUG
+        if let saved = SavedReads.read("work", as: WorkRows.self) {
+            guard view != .needsYou, view != .all else { return saved }
+            return WorkRows(projectName: saved.projectName, needsCount: saved.askingCount, rows: saved.rows.filter { $0.rank == (view == .queued ? 2 : view == .running ? 1 : 3) }, room: saved.room)
+        }
+        #endif
         let all = try CompanionDemoFixtures.workRows()
         let rows: [WorkRow]
         switch view {
         case .all: rows = all.rows
         case .needsYou: rows = all.rows.filter { $0.rank == 0 }
         case .running: rows = all.rows.filter { $0.group == .building }
+        case .queued: rows = all.rows.filter { $0.rank == 2 }
         case .archived: rows = all.rows
         case .completed: rows = all.rows.filter { $0.rank == 3 }
         }
@@ -1350,6 +1369,9 @@ public struct DemoCompanionSource: CompanionDataSource {
 
     public func taskSteps(task: String) async throws -> StepCards {
         try await Task.sleep(for: latency)
+        #if DEBUG
+        if let saved = SavedReads.read("steps", as: StepCards.self), saved.task.id == task { return saved }
+        #endif
         return try CompanionDemoFixtures.steps(task: task)
     }
 

@@ -291,6 +291,36 @@ func renderWindowsForReview() async throws {
         shots.append(("watch-fleet-" + state.rawValue, CGSize(width: 1100, height: 820),
                       { AnyView(LiveFleetView(store: $0)) }, { $0.demoWatch = state }))
     }
+    if let reads = env["TOOLROLL_WINDOW_READS"].map({ URL(fileURLWithPath: $0) }) {
+        func read<T: Decodable>(_ name: String, as type: T.Type) throws -> T {
+            try JSONDecoder().decode(type, from: Data(contentsOf: reads.appendingPathComponent(name + ".json")))
+        }
+        for state in ["approve", "building", "result", "failed", "failed-open", "decision", "waiting-task", "lead"] {
+            let rows = try read(state + "-work", as: WorkRowsResponse.self)
+            let steps = try read(state + "-steps", as: StepCardsResponse.self)
+            let chat = try read(state + "-chat", as: LeadChatResponse.self)
+            shots.append(("for-you-" + state, CGSize(width: 1180, height: state.hasPrefix("failed") || state == "decision" ? 1240 : 860), { store in
+                AnyView(HStack(spacing: 0) {
+                    InboxSidebarView(store: store).frame(width: 260)
+                    if state == "waiting-task" { TaskCockpitView(store: store) } else { WorkHomeView(store: store) }
+                })
+            }, { store in
+                store.workRowsResponse = rows
+                store.chatThreads = []
+                if state == "failed-open", let group = rows.forYou?.groups.first {
+                    store.forYouFolds.keep([group])
+                    store.forYouFolds.toggle(group)
+                    store.forYouFolds.showAll(group)
+                }
+                if state == "waiting-task" {
+                    store.selectedTaskId = steps.task.id
+                    store.stepCards = steps
+                }
+                store.leadChat = chat
+                if state == "lead" { store.openLeadCanvas() }
+            }))
+        }
+    }
     for (name, size, view, prepare) in shots where only == nil || only!.split(separator: ",").contains(Substring(name)) {
         for (mode, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             if let requested = env["TOOLROLL_WINDOW_MODE"], mode != requested { continue }
