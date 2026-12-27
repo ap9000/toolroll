@@ -684,3 +684,13 @@ the metadata of the folders above the world and the binary, and read and write
 only its own world), network only to the stand-in's port, and the keychain's
 services denied. Other operations stay allowed by the profile's default. Unset
 (CI), it skips with that note. The owner runs it once before a release.
+
+## Codex and its hook
+
+`npm run test:codex-hook` shows what the Codex installed on this Mac does with a hook: which steps ask it first, what
+happens when it breaks, and that a repository can't turn it off. Run it after a Codex update. No required check has it,
+because CI has no Codex. It takes about 80 seconds and costs nothing: a stand-in model on this computer answers, Codex
+gets an empty home without a sign-in, and macOS refuses every other address.
+
+If a new Codex adds a tool that doesn't ask, `test/codex/steps.test.ts` fails and names it. Tools that Codex offers only
+to a signed-in account, such as pictures and app connectors, never show up here.
