@@ -142,6 +142,11 @@ struct WorkflowSentenceView: View {
                 }
             }
         }
+        #if os(macOS)
+        .overlayPreferenceValue(WordPlaces.self) { places in
+            if let words { WordSetting(words: words, step: step, paths: parts.compactMap(\.path), places: places) }
+        }
+        #endif
     }
 
     @ViewBuilder private func piece(_ piece: Piece, _ blue: Color) -> some View {
@@ -166,15 +171,39 @@ struct WorkflowSentenceView: View {
             .accessibilityLabel(Text(verbatim: parts[piece.part].text))
             .accessibilityHint("Changes this")
             .accessibilityIdentifier("workflow.word." + word.id)
-            #if os(macOS)
-            .popover(isPresented: Binding(get: { piece.first && words.open == word }, set: { if !$0, words.open == word { words.open = nil } }),
-                     arrowEdge: .bottom) { words.setting(word) }
-            #endif
         } else {
             Text(verbatim: piece.text).fixedSize(horizontal: false, vertical: true).accessibilityHidden(true)
         }
     }
 }
+
+#if os(macOS)
+/// The open word's setting, under the word. It belongs to the sentence, not to the word: typing changes how many words
+/// there are and where they stand, and what is being typed in has to stay open.
+private struct WordSetting: View {
+    let words: WorkflowWords
+    let step: String
+    let paths: [String]
+    let places: [WordPlaces.Place]
+    @State private var shown: WorkflowWord?
+
+    var body: some View {
+        GeometryReader { space in
+            let sentence = space.frame(in: .named(WordPlaces.space))
+            let word = places.first { $0.word == shown }?.at.offsetBy(dx: -sentence.minX, dy: -sentence.minY)
+            Color.clear
+                .popover(isPresented: Binding(get: { shown != nil && words.open == shown }, set: { if !$0, words.open == shown { words.open = nil } }),
+                         attachmentAnchor: .rect(.rect(word ?? CGRect(origin: .zero, size: space.size))), arrowEdge: .bottom) {
+                    if let shown { words.setting(shown) }
+                }
+        }
+        .allowsHitTesting(false)
+        .onChange(of: words.open, initial: true) { _, open in
+            shown = open.flatMap { $0.step == step && paths.contains($0.path) ? $0 : nil }
+        }
+    }
+}
+#endif
 
 /// Where the blue words are, so a touch beside one goes to the nearest. Areas of their own would cover the line above.
 private struct WordPlaces: PreferenceKey {
