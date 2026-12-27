@@ -27,7 +27,8 @@ import { SENDER_WORDS } from "./webhook-signing.js";
 import { READER_CAPTURED } from "./webhook-readers.js";
 import { canCheckTrigger, canPressTrigger, describeTrigger, FLOW_TRIGGER_KINDS, FLOW_TRIGGER_WORDS, githubRepoOf, HOOK_PATH, hookReady, planeStatusLink, readHooksBase, readLinearKey, senderOf, takesDeliveries, triggerConfigOf, triggerHeadline, type TriggerConfig } from "./flow-triggers.js";
 import { activeUnattendedGrant, unattendedViewOf } from "./flow-unattended.js";
-import { STEP_GROUPS, stepKinds } from "./workflow-kinds.js";
+import { BLOCK_GROUPS, withBlock } from "./workflow-blocks.js";
+import { stepKinds } from "./workflow-kinds.js";
 import { deciderOf, FLOW_COLORS, type FlowStage } from "./flows.js";
 import { nightlyHealthWords } from "./nightly-check.js";
 import { scaledMs } from "./flow-clock.js";
@@ -330,8 +331,10 @@ export function flowView(store: Store, flow: FlowRow, viewer: { name: string; ap
     browser,
     approvers: store.listApprovers().map(one => one.name).filter(name => store.accountCanAccess(name, flow.repo)),
     projects: [flow.repo, ...setup.repos.filter(one => one !== flow.repo)].map(path => ({ path, name: projectName(path) })),
-    stepGroups: STEP_GROUPS,
-    kinds: stepKinds(store, flow.repo, { setup: { dir: setup.dir, sortReady: setup.sortReady ?? false } }).map(({ symbol: _symbol, fields: _fields, ...kind }) => kind),
+    // One name for a step everywhere: the block's.
+    stepGroups: BLOCK_GROUPS,
+    kinds: stepKinds(store, flow.repo, { setup: { dir: setup.dir, sortReady: setup.sortReady ?? false } }).map(withBlock)
+      .map(({ symbol: _symbol, fields: _fields, block, ...kind }) => ({ ...kind, ...block && { label: block.name, about: block.does, group: block.group } })),
     colors: [...FLOW_COLORS],
   };
 }

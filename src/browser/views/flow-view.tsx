@@ -779,7 +779,7 @@ export function ZonePanel({ children, phone = false, stage, stages, view, csrf, 
       <button type="button" className={cn(SELECT, "fl-kind flex items-center gap-2 text-left")} aria-label={`What happens here: ${kind?.label ?? stage.kind}`} aria-haspopup="dialog" data-step-kind-button=""
         onClick={event => pickKind(event.currentTarget)}>{KIND_ICONS[stage.kind]}<span className="truncate">{kind?.label ?? stage.kind}</span></button>
     </Field>
-    {stage.kind === "draft" && <Field label="What Claude should write" hint="Claude reads the card and what earlier steps said. Put a “Person decides” step next to read and edit it first.">
+    {stage.kind === "draft" && <Field label="What Claude should write" hint="Claude reads the card and what earlier steps said. Put an “Ask someone” step next to read and edit it first.">
       <Textarea rows={5} value={stage.instructions ?? ""} maxLength={8000} onChange={event => update({ instructions: event.target.value })} aria-label="What Claude should write" />
     </Field>}
     {(stage.kind === "task" || stage.kind === "report") && <Field label="What the agent should do" hint={"Fill-ins: {{card.title}}, {{card.description}}, {{note}} (the latest send-back note), {{stage.<step id>}} (an earlier step's report. A research step adds .items and .report)."}>
@@ -811,7 +811,7 @@ export function ZonePanel({ children, phone = false, stage, stages, view, csrf, 
       <Field label="Comment on the issue" hint={"Fill-ins: {{card.title}}, {{note}}, {{stage.<step id>}}."}><Textarea rows={3} value={stage.message ?? ""} maxLength={1000} onChange={event => update({ message: event.target.value })} aria-label="Comment on the issue" /></Field>
       <label className="flex items-center gap-2 text-body"><input type="checkbox" className="size-4 accent-primary" checked={stage.close !== false} onChange={event => update({ close: event.target.checked })} />Close the issue too (Linear: move it to done)</label>
     </>}
-    {stage.kind === "pull-request" && <Field label="When checks pass" hint="Merging needs a “Person decides” step before this one, and a person's approval of the card since it was built.">
+    {stage.kind === "pull-request" && <Field label="When checks pass" hint="Merging needs an “Ask someone” step before this one, and a person's approval of the card since it was built.">
       <select className={select} aria-label="When checks pass" value={stage.merge ?? ""} onChange={event => update({ merge: event.target.value === "" ? undefined : event.target.value as "squash" | "merge" | "rebase" })}>
         <option value="">Move on; a person merges</option><option value="squash">Merge (squash)</option><option value="merge">Merge (merge commit)</option><option value="rebase">Merge (rebase)</option>
       </select>
@@ -2290,7 +2290,7 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
 
   const selected = draft?.stages.find(s => s.id === zone);
   const panel = draft && selected && <ZonePanel key={selected.id} phone={phone || !!view.template} stage={selected} stages={draft.stages}
-    view={{ ...view, ...!drawing && editor && { kinds: editor.kinds }, start, flow: { ...view.flow, owner: draft.owner } }} csrf={csrf} apply={apply}
+    view={{ ...view, start, flow: { ...view.flow, owner: draft.owner } }} csrf={csrf} apply={apply}
     update={change => { setOutcome(null); updateStage(selected.id, change); }}
     pickKind={from => setLibrary({ from, change: true })}
     remove={() => remove([selected.id])} makeStart={() => setDraft({ ...draft, start: selected.id })} onClose={() => setZone(null)}>
@@ -2304,11 +2304,11 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
   </ZonePanel>;
   const change = (kind: BrowserFlowView["kinds"][number]) => {
     if (!selected || kind.kind === selected.kind) return;
-    setOutcome(null); updateStage(selected.id, { ...withKind(selected, kind, stages), ...!drawing && editor && !editor.isNamed(selected) && { title: kind.label } });
+    setOutcome(null); updateStage(selected.id, { ...withKind(selected, kind, stages), ...editor && !editor.isNamed(selected) && { title: kind.label } });
   };
-  /** What the library offers: the blocks that fit, in their own words. The drawing takes any. */
+  /** What the library offers: the blocks that fit. The drawing takes any. */
   const offered = (spot?: Spot, changing = false): BrowserFlowView => drawing || !editor ? view
-    : { ...view, stepGroups: editor.words.blockGroups ?? [], kinds: changing && selected ? editor.kindsFor(selected) : editor.kindsAt(spot) };
+    : { ...view, kinds: changing && selected ? editor.kindsFor(selected) : editor.kindsAt(spot) };
   const chain = (open: { add: (spot: Spot, from: HTMLElement) => void; word: (step: BrowserFlowStage, path: string, from: HTMLElement) => void }) => blocks && editor
     ? <blocks.default editor={editor} icons={KIND_ICONS} selected={zone} disabled={saving || !!view.editReadOnly} select={setZone} move={moveBlock} remove={id => remove([id])} {...open} />
     : noWords ? <div className="grid justify-items-start gap-2"><KNotice>{noWords}</KNotice><KButton label="Try again" onClick={() => void readWords()} /></div> : <p role="status">Opening steps…</p>;

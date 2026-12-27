@@ -89,7 +89,7 @@ export default function WorkflowStepEditor({ view, draft, selected, icons, chain
     </div>}
     <div ref={content} hidden={library !== null} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-4 [overflow-wrap:anywhere]">
       {(error || view.editReadOnly) && <div className="mb-3"><KNotice>{error ?? view.editReadOnly}</KNotice></div>}
-      {note}
+      {note && <div className="mb-3">{note}</div>}
       {selected ? <>
         {children}
         <div className="mt-3 flex flex-wrap gap-2 pb-[env(safe-area-inset-bottom)]">
