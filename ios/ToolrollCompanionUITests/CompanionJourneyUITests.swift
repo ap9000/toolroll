@@ -510,6 +510,11 @@ final class CompanionJourneyUITests: JourneyCase {
 
     private func openWorkflow(_ name: String) {
         tap("workflow.open")
+        pickWorkflow(name)
+    }
+
+    /// From the list, where leaving the steps goes back to.
+    private func pickWorkflow(_ name: String) {
         let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 20))
         row.tap()
@@ -691,6 +696,102 @@ final class CompanionJourneyUITests: JourneyCase {
         tap("workflow.mac")
         tap("Discard changes")
         waitFor("Open Toolroll → Workflows.")
+    }
+
+    /// Lets the Mac's `claude` stand-in answer (scripts/companion-e2e-claude.sh), or makes it wait.
+    private func claude(answers: Bool) throws {
+        let go = URL(fileURLWithPath: try XCTUnwrap(E2EMac.named("a").world)).appendingPathComponent("say-go")
+        if answers { try Data().write(to: go) } else if FileManager.default.fileExists(atPath: go.path) { try FileManager.default.removeItem(at: go) }
+    }
+
+    private func say(_ words: String) {
+        let box = workflowField("workflow.say")
+        box.tap()
+        box.typeText(words)
+    }
+
+    func test11jSayAWorkflowStep() throws {
+        launchLocked()
+        openLeadTab()
+        try claude(answers: false)
+        openWorkflow("Customer replies")
+        let before = blockOrder()
+        workflowShots("say-empty")
+        say("Tell the team what came in")
+        waitFor("Next step goes here")
+        workflowShots("say-typed")
+        tap("workflow.say.send")
+        waitFor("Thinking…")
+        workflowShots("say-thinking")
+        // Leaving while it thinks: the answer comes to nothing.
+        tap("Done")
+        tap("Discard changes")
+        try claude(answers: true)
+        pickWorkflow("Customer replies")
+        XCTAssertFalse(button("workflow.say.keep").waitForExistence(timeout: 3), "a late answer lands nowhere")
+        XCTAssertEqual(workflowField("workflow.say").value as? String, "Say what should happen next")
+
+        block("write").tap()
+        backToSteps()
+        say("Tell the team what came in")
+        tap("workflow.say.send")
+        waitFor("Priya was charged twice for order 42 and asks for one refund.")
+        // The newest request, which another journey may have started: it says whose it is, and is never called made up.
+        waitFor("’s request, “")
+        waitFor("Nothing was sent.")
+        XCTAssertEqual(blockOrder(), before, "nothing is in the workflow yet")
+        workflowShots("say-result")
+        tap("workflow.say.change")
+        workflowField("workflow.say").typeText("Shorter")
+        tap("workflow.say.send")
+        waitFor("Refund asked for order 42.")
+        tap("workflow.say.keep")
+        XCTAssertTrue(button("workflow.say.keep").waitForNonExistence(timeout: 10))
+        let new = blockOrder().filter { !before.contains($0) }
+        XCTAssertEqual(new.count, 2)
+        XCTAssertEqual(blockOrder().firstIndex(of: new[0]), before.firstIndex(of: "write").map { $0 + 1 }, "it goes after the block last opened")
+        XCTAssertTrue(button("workflow.step." + new[0]).label.contains("Uses AI · Not tried yet"))
+        XCTAssertTrue(button("workflow.step." + new[1]).label.contains("Fixed · Not tried yet"))
+        workflowShots("say-kept")
+
+        say("Tell the team in Slack")
+        tap("workflow.say.send")
+        waitFor("Which channel should it go to?")
+        workflowShots("say-question")
+        tap("#support")
+        waitFor("Slack isn’t connected to this project.")
+        XCTAssertEqual(workflowField("workflow.say").value as? String, "#support", "the words stay")
+        tap("workflow.say.dismiss")
+        let box = workflowField("workflow.say")
+        box.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        box.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 8) + "Email each customer")
+        tap("workflow.say.send")
+        waitFor("One block can’t send each person their own email.")
+        waitFor("“Email each customer”")
+        workflowShots("say-cant")
+        tap("workflow.say.dismiss")
+
+        tap("workflow.save")
+        waitFor("In your words")
+        tap("workflow.confirm")
+        XCTAssertTrue(app.staticTexts["workflow.success"].waitForExistence(timeout: 20))
+        tap("Done")
+        openWorkflow("Customer replies")
+        XCTAssertFalse(button("workflow.step." + new[1]).label.contains("Not tried yet"))
+        block(new[1]).tap()
+        waitFor("In your words")
+        waitFor("Tell the team what came in")
+
+        app.terminate()
+        launchLocked(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        openLeadTab()
+        openWorkflow("Customer replies")
+        say("Tell the team what came in")
+        tap("workflow.say.send")
+        XCTAssertTrue(button("workflow.say.keep").waitForExistence(timeout: 20))
+        workflowShots("say-largest")
+        tap("workflow.say.keep")
+        XCTAssertTrue(button("workflow.say.keep").waitForNonExistence(timeout: 10))
     }
 
     private func sendDirectJourney(_ text: String, action: String = "Send") {

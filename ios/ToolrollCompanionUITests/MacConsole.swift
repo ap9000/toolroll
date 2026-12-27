@@ -9,6 +9,8 @@ struct E2EMac: Decodable {
     let name: String
     let password: String
     let tasks: Tasks?
+    /// Its folder on this computer, which the Simulator shares.
+    let world: String?
 
     struct Tasks: Decodable {
         let reversible: String
