@@ -113,7 +113,8 @@ test("no source file walks \"/\" or /Volumes", () => {
     }
   };
   walk(root);
-  expect(offenders).toEqual([]);
+  // The one exception: on Linux, as root, the guard reads the names at the top and nothing below them (readOnlyWorld).
+  expect(offenders.map(one => one.replace(/:\d+:/, ":"))).toEqual(['toolroll-guard.ts: readdirSync("/"']);
   // The rule itself catches what it is for, on one line or several.
   const caught = (code: string) => [...code.matchAll(ROOT_WALK)].length > 0;
   for (const bad of ['readdirSync("/")', "readdirSync('/Volumes')", "opendirSync(`/Volumes/${drive}`)", 'statfsSync("/Volumes/DataDrive")', 'readdirSync(join("/", name))', "await readdir('/')",

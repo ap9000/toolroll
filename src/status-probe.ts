@@ -415,7 +415,8 @@ export function statusProbe(options: StatusProbeOptions & {
     let cwd: string;
     try { cwd = mkdtempSync(join(tmpdir(), "toolroll-status-")); } catch { return REFUSED; }
     try {
-      const start = ownStart(found, args, { cwd });
+      // runBoundedStatus gives it a session of its own, and time to finish when it is stopped.
+      const start = ownStart(found, args, { cwd, terminal: true });
       return await runBoundedStatus(start.file, start.args, { env: start.env, cwd, group: options.group, signal: options.signal, timeoutMs: deadline - Date.now(), maxBuffer: Math.min(runOptions?.maxBuffer ?? STATUS_MAX_BUFFER, STATUS_MAX_BUFFER) });
     } finally {
       rmSync(cwd, { recursive: true, force: true });

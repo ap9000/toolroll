@@ -231,8 +231,9 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
     const started = await host.start(ALEX, repo, "shell");
     const { seen, viewer } = watcher();
     host.attach(started.id, viewer);
-    host.input(started.id, "trap '' HUP; echo armed\n");
-    await until(() => seen.out.includes("armed"));
+    // The shell works the number out, so the terminal's echo of this line is not its answer.
+    host.input(started.id, "trap '' HUP; echo armed-$((6*7))\n");
+    await until(() => seen.out.includes("armed-42"));
     const at = Date.now();
     await host.close(started.id);
     expect(Date.now() - at).toBeGreaterThanOrEqual(250);

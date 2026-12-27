@@ -5,7 +5,6 @@
  * open hangs the plane in synchronous git. Every one now runs through a frozen read view on every git version: the
  * include is refused before git runs, every call is bounded, and the answer errs toward "no answer".
  */
-import { terminalDatabase } from "../terminal-database.js";
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,7 +12,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { run } from "../../src/exec.js";
-import { COPY_CONFIG, loadPtySpawn, TerminalHost } from "../../src/live-terminal.js";
+import { COPY_CONFIG, loadPtySpawn, TerminalHost, type PtySpawn } from "../../src/live-terminal.js";
 import { checkoutGitSync, lazyFetchSafeGit } from "../../src/teardown-git.js";
 import { readGit } from "../../src/task-base.js";
 import { gitIsAncestor } from "../../src/release-coverage.js";
@@ -23,6 +22,8 @@ let repo: string, head: string;
 const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
 const git = (...args: string[]) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-C", repo, ...args], { env, stdio: "pipe", encoding: "utf8" }).trim();
 
+/** A real terminal for a program that does nothing. Removing one is the subject, and git's own test images can't start the guard. */
+const spawn: PtySpawn = (...start) => loadPtySpawn()!(...start);
 beforeEach(() => {
   repo = realpathSync(mkdtempSync(join(tmpdir(), "so-direct-reads-")));
   git("init", "-q", "-b", "main");
@@ -52,7 +53,7 @@ describe.skipIf(process.platform === "win32")("an include naming a FIFO", () => 
 });
 
 test("removing a terminal keeps a copy Git refuses without running its filter", async () => {
-  const host = new TerminalHost({ spawn: loadPtySpawn()!, databaseFile: terminalDatabase(repo), worktreeRoot: join(repo, "live"), processes: () => new Map(),
+  const host = new TerminalHost({ spawn, worktreeRoot: join(repo, "live"), processes: () => new Map(),
     programs: { shell: { file: process.execPath, args: ["-e", ""] } }, env: () => ({ HOME: repo, PATH: process.env["PATH"] }) });
   try {
     const { id, worktree } = await host.start({ name: "owner", generation: 1 }, repo, "shell", undefined, undefined, { revision: head, task: "build", run: 1 });
@@ -76,7 +77,7 @@ test("removing a terminal keeps a copy Git refuses without running its filter", 
 });
 
 test("removing a terminal keeps hidden edits but allows an absent sparse file", async () => {
-  const host = new TerminalHost({ spawn: loadPtySpawn()!, databaseFile: terminalDatabase(repo), worktreeRoot: join(repo, "live"), processes: () => new Map(),
+  const host = new TerminalHost({ spawn, worktreeRoot: join(repo, "live"), processes: () => new Map(),
     programs: { shell: { file: process.execPath, args: ["-e", ""] } }, env: () => ({ HOME: repo, PATH: process.env["PATH"] }) });
   try {
     const { id, worktree } = await host.start({ name: "owner", generation: 1 }, repo, "shell", undefined, undefined, { revision: head, task: "build", run: 1 });
@@ -98,7 +99,7 @@ test("removing a terminal keeps hidden edits but allows an absent sparse file", 
 });
 
 test("removing a terminal keeps a commit that only its checked-out HEAD still names", async () => {
-  const host = new TerminalHost({ spawn: loadPtySpawn()!, databaseFile: terminalDatabase(repo), worktreeRoot: join(repo, "live"), processes: () => new Map(),
+  const host = new TerminalHost({ spawn, worktreeRoot: join(repo, "live"), processes: () => new Map(),
     programs: { shell: { file: process.execPath, args: ["-e", ""] } }, env: () => ({ HOME: repo, PATH: process.env["PATH"] }) });
   try {
     const { id, worktree } = await host.start({ name: "owner", generation: 1 }, repo, "shell", undefined, undefined, { revision: head, task: "build", run: 1 });

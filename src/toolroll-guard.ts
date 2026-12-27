@@ -30,7 +30,7 @@ export type GuardPaths = {
   agent?: string | null;
   /** A terminal the person opened: its agent uses their own sign-in, not a private copy. */
   personal?: boolean;
-  /** Starts as the leader of a terminal made for it alone, and keeps that terminal. */
+  /** Starts as the leader of a session made for it alone, a terminal's or none, and is ended by a signal to its group. */
   terminal?: boolean;
   /** Primary checkout, including when its Git data must not be writable. */
   primary?: string | null;
@@ -511,10 +511,10 @@ function backend() {
 const detach = ["-t", "-X", "-e",
   'syscall(147) != -1 or syscall(310, 0) == $$ or !open(my $t, "<", "/dev/tty") or die "toolroll: inherited terminal"; exec { $ARGV[0] } @ARGV; die "toolroll: guard unavailable";'];
 
-const RESET_HANGUP = ["/usr/bin/env", "--default-signal=HUP"];
-let hangup: boolean | null = null;
+const RESET_SIGNALS = ["/usr/bin/env", "--default-signal=HUP,TERM"];
+let resets: boolean | null = null;
 /** Whether this system's env can do it (coreutils 8.31, 2019). Without it a closed terminal's program ends at once. */
-const resetsHangup = (): boolean => hangup ??= spawnSync(RESET_HANGUP[0]!, [...RESET_HANGUP.slice(1), "true"], { env: {}, stdio: "ignore", timeout: 5_000 }).status === 0;
+const resetsSignals = (): boolean => resets ??= spawnSync(RESET_SIGNALS[0]!, [...RESET_SIGNALS.slice(1), "true"], { env: {}, stdio: "ignore", timeout: 5_000 }).status === 0;
 
 /** Whose sign-in each agent uses, by the name of its program. */
 const AGENTS: Readonly<Record<string, string>> = { claude: "claude", codex: "codex", gemini: "gemini", agy: "gemini", pi: "pi", grok: "grok" };
@@ -530,12 +530,12 @@ export function guardCommand(file: string, args: readonly string[], paths: Guard
     if (!guardAvailable()) return fail();
     const prefix = binary === sandbox ? ["-p", "(version 1)\n(allow default)\n" + seatbelt(layout)]
       : [...(paths.terminal ? [] : ["--new-session"]), ...spaceFor(layout.alone), ...mounts(layout), ...(paths.start === undefined ? [] : ["--chdir", paths.start]), "--"];
-    // Closing a terminal hangs up its whole group. bwrap itself must not end first and take the program with it, before
-    // the program has had its moment to save. Inside, the program hears the signal as usual.
-    const patient = binary === bwrap && paths.terminal === true && resetsHangup();
+    // The signal that ends it goes to its whole group. bwrap itself must not end first and take the program with it,
+    // before the program has had its moment to save. Inside, the program hears the signal as usual.
+    const patient = binary === bwrap && paths.terminal === true && resetsSignals();
     const command = binary === sandbox ? ["/usr/bin/perl", ...(paths.start === undefined ? detach : [...detach.slice(0, -1), 'chdir shift @ARGV or die "toolroll: no folder to start in"; ' + detach.at(-1)!, paths.start]), binary]
-      : patient ? ["/bin/sh", "-c", 'trap "" HUP; exec "$@"', "terminal", binary] : [binary];
-    return { file: command[0]!, args: [...command.slice(1), ...prefix, ...(patient ? RESET_HANGUP : []), file, ...args], env: {} as Record<string, string> };
+      : patient ? ["/bin/sh", "-c", 'trap "" HUP TERM; exec "$@"', "terminal", binary] : [binary];
+    return { file: command[0]!, args: [...command.slice(1), ...prefix, ...(patient ? RESET_SIGNALS : []), file, ...args], env: {} as Record<string, string> };
   } catch { return fail(); }
 }
 

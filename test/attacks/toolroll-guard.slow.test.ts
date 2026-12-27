@@ -135,10 +135,13 @@ test.runIf(process.platform === "darwin")("an app can't be opened outside the gu
   const opened = join(scratch(), "opened");
   write(join(app, "Contents/Info.plist"), `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
     <key>CFBundleExecutable</key><string>probe</string><key>CFBundleIdentifier</key><string>test.guard.probe</string>
-    <key>CFBundlePackageType</key><string>APPL</string><key>LSUIElement</key><true/></dict></plist>`);
+    <key>CFBundlePackageType</key><string>APPL</string><key>LSUIElement</key><true/>
+    <key>LSArchitecturePriority</key><array><string>arm64</string><string>x86_64</string></array></dict></plist>`);
+  // Without that, a Mac with Apple's own chip opens a script through Rosetta, which it may not have.
   chmodSync(write(join(app, "Contents/MacOS/probe"), `#!/bin/sh\necho opened > '${opened}'\n`), 0o755);
   // The probe has to work without the guard, or a refusal would prove nothing.
-  expect(spawnSync("/usr/bin/open", ["-n", "-g", app]).status).toBe(0);
+  const plain = spawnSync("/usr/bin/open", ["-n", "-g", app], { encoding: "utf8" });
+  expect(plain.status, plain.stderr).toBe(0);
   await expect.poll(() => existsSync(opened), { timeout: 15_000 }).toBe(true);
   rmSync(opened);
   expect(execute(paths, `

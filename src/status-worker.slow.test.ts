@@ -24,6 +24,9 @@ const calls = vi.hoisted(() => ({
   nativeStarts: 0,
   onAdmit: () => {},
   onTimeout: () => {},
+  /** The commands' groups as the console hears of them, and whether one started while another still ran. */
+  groups: [] as number[],
+  overlapped: false,
   local: new Int32Array(5),
   instrument(target: Record<string, unknown>, count: (index: number) => void, folder: () => string) {
     for (const [i, name] of ["accessSync", "lstatSync", "spawnSync", "statSync", "realpathSync"].entries()) {
@@ -96,6 +99,10 @@ vi.mock("node:child_process", async original => {
     worker.on("message", message => {
       if (message && typeof message === "object" && "kind" in message) {
         if (message.kind === "started") calls.nativeStarts++;
+        if (message.kind === "group" && "pid" in message && Number(message.pid) > 1) {
+          calls.overlapped ||= calls.groups.some(group => { try { process.kill(-group, 0); return true; } catch { return false; } });
+          calls.groups.push(Number(message.pid));
+        }
         if (message.kind === "admit") calls.onAdmit();
         if (message.kind === "result" && "answer" in message && (message.answer as StatusAnswer | null)?.value.timedOut) calls.onTimeout();
       }
@@ -164,6 +171,7 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","unused":"private-status-output"
   stub("codex", "#!/bin/sh -e\nexit 0\n");
   vi.stubEnv("PATH", calls.bin + ":" + process.env.PATH);
   calls.leaked = false;
+  calls.groups = []; calls.overlapped = false;
   calls.nativeStarts = 0;
   calls.onAdmit = () => {};
   calls.onTimeout = () => {};
@@ -370,11 +378,6 @@ test("filing retries after the worker reaps both timed-out commands before the c
   const early = join(calls.bin, "early");
   writeFileSync(early, "");
   stub("claude", `#!/bin/sh
-if [ -f '${dir}/last' ]; then
-  read -r last < '${dir}/last'
-  if kill -0 "$last" 2>/dev/null; then exit 1; fi
-fi
-echo $$ > '${dir}/last'
 echo "$*" >> '${dir}/runs'
 if [ -f '${early}' ]; then exec /usr/bin/tail -f '${dir}/runs'; fi
 echo '{"loggedIn":true,"authMethod":"claude.ai"}'
@@ -388,6 +391,8 @@ echo '{"loggedIn":true,"authMethod":"claude.ai"}'
   try {
     await expect.poll(async () => (await agents()).length, { timeout: 10_000 }).toBeGreaterThan(0);
     expect(timeouts).toBe(2);
+    expect(calls.groups).toHaveLength(2);
+    expect(calls.overlapped).toBe(false);
     expect(store.phaseConfig("installation", "build")).toBeNull();
     rmSync(early);
     await post("/tasks/add", { repo, title: "Fix the typo in the README" });
@@ -478,6 +483,9 @@ wait $!
     const pids = [Number(leader), Number(child)];
     expect(pids.every(pid => Number.isSafeInteger(pid) && pid > 1)).toBe(true);
     await expect.poll(() => pids.filter(alive), { timeout: 3_000 }).toEqual([]);
+    // Inside the guard on Linux those numbers are its own: the group as this computer knows it is gone too.
+    expect(calls.groups).toHaveLength(1);
+    await expect.poll(() => alive(-calls.groups[0]!), { timeout: 3_000 }).toBe(false);
     await expect.poll(() => existsSync(cwd!)).toBe(false);
     if (end === "timeout") expect(existsSync(join(dir, "term"))).toBe(true);
   });
