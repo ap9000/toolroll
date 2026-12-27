@@ -13,6 +13,9 @@ import { openStore } from "../store.js";
 import { workflowEdit, workflowProject } from "../workflow-edit.js";
 import { unreached } from "../flow-reach.js";
 import { STEP_GROUPS } from "../workflow-kinds.js";
+import { startBlock } from "../workflow-blocks.js";
+import type { FlowStageKind, TriggerConfig } from "../contracts/flow.js";
+import { STAGE_HANDOFFS, stageFieldsOf } from "../contracts/stage-output.js";
 import { ZonePanel } from "./views/flow-view.js";
 import { matchingSteps } from "./views/workflow-step-library.js";
 import { addStep, copyStep, lastStep, moveStep, startSpots, withoutStep, type Draft } from "./views/workflow-steps.js";
@@ -265,5 +268,53 @@ test("the Mac and iPhone apps are told which step each start begins in, and noth
     expect(summary.readOnly).toMatch(/Mac/);
     expect(summary.startSteps).toEqual([]);
     expect(Buffer.byteLength(JSON.stringify({ ok: true, result: summary }))).toBeLessThan(MAX_FRAME_PAYLOAD_BYTES);
+  } finally { store.close(); }
+});
+
+test("each start is one plain sentence, and a paused one says so", () => {
+  const said = (config: object) => startBlock(config as TriggerConfig, false).say;
+  for (const [schedule, words] of [["weekdays:09:00", "Every weekday at 9:00"], ["daily:14:30", "Every day at 14:30"], ["weekly:1:08:00", "Every Monday at 8:00"], ["every:120", "Every 2 hours"]] as const)
+    expect(said({ kind: "schedule", schedule, title: "Late orders" })).toBe(words);
+  expect(startBlock({ kind: "schedule", schedule: "daily:09:00", title: "Late orders" } as TriggerConfig, true)).toMatchObject({ gives: "Late orders", paused: true });
+  expect(startBlock({ kind: "schedule", schedule: "daily:09:00", title: "Orders {{date}}" } as TriggerConfig, false).gives).toBe("Request");
+  expect(said({ kind: "button", label: "Check orders" })).toBe("When someone presses “Check orders”");
+  expect(said({ kind: "email", sender: "sam@example.com", subject: null })).toBe("When an email arrives from sam@example.com");
+  expect(said({ kind: "chat", app: "slack" })).toBe("When someone writes in Slack");
+  expect(said({ kind: "github", watch: "issues", repo: "shop/app", label: "bug" })).toBe("When an issue labeled bug opens in shop/app");
+  expect(said({ kind: "linear", label: null, team: "Shop", state: "Ready" })).toBe("When a Linear issue in Shop moves to Ready");
+});
+
+test("the apps are told what each block hands on, and no hint shows a fill-in as it is saved", () => {
+  const kinds = (JSON.parse(readFileSync("test/fixtures/workflow-edit.json", "utf8")) as { kinds: { kind: FlowStageKind; block: { hands?: string[] }; fields: { hint?: string; advanced?: boolean }[] }[] }).kinds;
+  expect(kinds.length).toBe(Object.keys(STAGE_HANDOFFS).length);
+  for (const { kind, block, fields } of kinds) {
+    expect(block.hands, kind).toEqual(STAGE_HANDOFFS[kind] === null ? undefined : stageFieldsOf(kind));
+    for (const { hint } of fields) expect(hint ?? "", kind).not.toMatch(/[{}]|[Ff]ill-in/);
+  }
+  expect(kinds.flatMap(kind => kind.fields).filter(field => field.hint?.includes("Insert adds")).every(field => field.advanced)).toBe(true);
+});
+
+test("a workflow that only fits the phone without the blocks' own words can still be edited there", () => {
+  const store = openStore(":memory:"), now = new Date("2026-11-11T12:00:00Z"), repo = "/repos/Shop";
+  try {
+    const sam = addApprover(store, "sam", now);
+    if (!sam.ok) throw Error(sam.reason);
+    store.upsertProject(repo, "Shop", now);
+    const actor = verifyApproverStanding(store, "sam", store.accountOf("sam")!.generation, [repo], "personal");
+    if (!actor.ok) throw Error(actor.reason);
+    const id = store.createFlow({ repo, name: "Orders", by: "sam", definitionJson: JSON.stringify(FLOW_TEMPLATES[0]!.definition) }, now);
+    const open = (phone: boolean) => workflowEdit(store, actor.who, workflowProject(repo), String(id), phone, { dir: null, sortReady: false });
+    const size = (reply: unknown) => Buffer.byteLength(JSON.stringify({ ok: true, result: reply }));
+    expect(open(true).kinds.every(kind => kind.block)).toBe(true);
+    // Everyone who can decide is a choice in the reply, so a big team is what fills it.
+    for (let i = 0; i < 400 && size(open(false)) <= MAX_FRAME_PAYLOAD_BYTES; i++)
+      expect(addApprover(store, `someone-who-approves-at-the-shop-${i}`, now, { name: "sam", token: sam.token })).toMatchObject({ ok: true });
+    const reply = open(true);
+    expect(size(open(false))).toBeGreaterThan(MAX_FRAME_PAYLOAD_BYTES);
+    expect(reply.readOnly).toBeNull();
+    expect(reply.stages).toEqual(open(false).stages);
+    expect(reply.kinds.length).toBeGreaterThan(0);
+    expect(reply.kinds.some(kind => kind.block)).toBe(false);
+    expect(size(reply)).toBeLessThanOrEqual(MAX_FRAME_PAYLOAD_BYTES);
   } finally { store.close(); }
 });

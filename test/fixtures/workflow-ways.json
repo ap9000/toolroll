@@ -1,0 +1,93 @@
+{
+  "about": {
+    "event": "What happens at the step.",
+    "way": "The setting that then says where the request goes. A step of this kind never takes a way it has no row for. For a list, the answer picked.",
+    "when": "Only while this setting is, or isn't, one of these.",
+    "made": "What {{stage.<id>}} holds after it: its own words, why it didn't work, maybe nothing (a subagent needn't write), or none, which is filled in as a blank.",
+    "rests": "The request can't get past without a person, a clock or an agent's task. Without that, a round goes on with every pass.",
+    "empty": "Where the way leads nowhere: the request stays until a person moves it or its time limit does, it closes, nothing happens and it still waits for another event, or the first answer that leads somewhere is taken. null: can't be saved.",
+    "usual": "A judgement, and the one thing here the engine can't prove: this happens as a matter of course, so it counts as a way out of a round."
+  },
+  "kinds": {
+    "inbox": [
+      {"event": "a person moves it on", "way": "next", "made": "none", "rests": true, "empty": "stays", "usual": true},
+      {"event": "its time limit passes first", "way": "limit.to", "made": "none", "rests": true, "empty": "nothing", "usual": true}
+    ],
+    "task": [
+      {"event": "the work is done", "way": "next", "made": "own", "rests": true, "empty": "stays", "usual": true},
+      {"event": "the project's checks fail on it", "way": "onFail", "made": "why", "rests": true, "empty": "stays", "usual": false},
+      {"event": "the task fails or is cancelled", "way": "onFail", "made": "none", "rests": true, "empty": "stays", "usual": false}
+    ],
+    "report": [
+      {"event": "the report is done", "way": "next", "made": "own", "rests": true, "empty": "stays", "usual": true},
+      {"event": "the task fails or is cancelled", "way": "onFail", "made": "none", "rests": true, "empty": "stays", "usual": false}
+    ],
+    "approval": [
+      {"event": "a person approves", "way": "next", "made": "none", "rests": true, "empty": "closes", "usual": true},
+      {"event": "a subagent approves", "way": "next", "when": {"path": "subagent", "not": [null, ""]}, "made": "none", "rests": false, "empty": "closes", "usual": true},
+      {"event": "a person sends it back", "way": "onFail", "made": "none", "rests": true, "empty": "nothing", "usual": false},
+      {"event": "a subagent sends it back", "way": "onFail", "when": {"path": "subagent", "not": [null, ""]}, "made": "none", "rests": false, "empty": "nothing", "usual": false},
+      {"event": "its time limit passes first", "way": "limit.to", "made": "none", "rests": true, "empty": "nothing", "usual": true}
+    ],
+    "check": [
+      {"event": "it passes", "way": "next", "made": "own", "rests": false, "empty": "stays", "usual": true},
+      {"event": "it picks an answer", "way": "routes", "made": "own", "rests": false, "empty": null, "usual": true},
+      {"event": "it fails", "way": "onFail", "made": "why", "rests": false, "empty": "stays", "usual": true}
+    ],
+    "pull-request": [
+      {"event": "its checks pass", "way": "next", "made": "own", "rests": true, "empty": "stays", "usual": true},
+      {"event": "its checks fail", "way": "onFail", "made": "why", "rests": true, "empty": "stays", "usual": false},
+      {"event": "there is nothing to open one for", "way": "onFail", "made": "why", "rests": false, "empty": "stays", "usual": false}
+    ],
+    "update": [
+      {"event": "it is posted", "way": "next", "made": "own", "rests": false, "empty": "stays", "usual": true},
+      {"event": "it can't be posted", "way": "onFail", "made": "why", "rests": false, "empty": "stays", "usual": false}
+    ],
+    "notify": [
+      {"event": "it is posted", "way": "next", "made": "none", "rests": false, "empty": "stays", "usual": true}
+    ],
+    "sort": [
+      {"event": "it is sure", "way": "sort.answers", "made": "own", "rests": false, "empty": null, "usual": true},
+      {"event": "it isn't sure", "way": "onFail", "made": "own", "rests": false, "empty": "stays", "usual": true},
+      {"event": "it can't be asked", "way": "onFail", "made": "why", "rests": false, "empty": "stays", "usual": false}
+    ],
+    "draft": [
+      {"event": "it is written", "way": "next", "made": "own", "rests": false, "empty": "stays", "usual": true},
+      {"event": "it can't be written", "way": "onFail", "made": "why", "rests": false, "empty": "stays", "usual": false}
+    ],
+    "request": [
+      {"event": "it is answered", "way": "next", "made": "own", "rests": false, "empty": "stays", "usual": true},
+      {"event": "it is refused", "way": "onFail", "made": "why", "rests": false, "empty": "stays", "usual": false}
+    ],
+    "email": [
+      {"event": "it is sent", "way": "next", "made": "own", "rests": false, "empty": "stays", "usual": true},
+      {"event": "it can't be sent", "way": "onFail", "made": "why", "rests": false, "empty": "stays", "usual": false}
+    ],
+    "tool": [
+      {"event": "it answers", "way": "next", "made": "own", "rests": false, "empty": "stays", "usual": true},
+      {"event": "it fails", "way": "onFail", "made": "why", "rests": false, "empty": "stays", "usual": false}
+    ],
+    "wait": [
+      {"event": "a reply comes", "way": "next", "when": {"path": "wait.for", "not": ["time", "hours"]}, "made": "own", "rests": true, "empty": "nothing", "usual": true},
+      {"event": "no reply comes in time", "way": "onFail", "when": {"path": "wait.for", "not": ["time", "hours"]}, "made": "none", "rests": true, "empty": "stays", "usual": true},
+      {"event": "the time is over", "way": "next", "when": {"path": "wait.for", "is": ["time"]}, "made": "none", "rests": true, "empty": "stays", "usual": true},
+      {"event": "the clock is inside its hours", "way": "next", "when": {"path": "wait.for", "is": ["hours"]}, "made": "none", "rests": false, "empty": "stays", "usual": true}
+    ],
+    "subagent": [
+      {"event": "it picks an answer", "way": "routes", "made": "maybe", "rests": false, "empty": null, "usual": true},
+      {"event": "it is done", "way": "next", "when": {"path": "routes.0", "is": [null]}, "made": "maybe", "rests": false, "empty": "stays", "usual": true},
+      {"event": "it can't handle it", "way": "onFail", "made": "none", "rests": false, "empty": "stays", "usual": false}
+    ],
+    "send": [
+      {"event": "it is sent", "way": "next", "made": "own", "rests": false, "empty": "stays", "usual": true}
+    ],
+    "choose": [
+      {"event": "a person picks", "way": "options", "made": "none", "rests": true, "empty": "closes", "usual": true},
+      {"event": "a person replies instead", "way": "onFail", "made": "none", "rests": true, "empty": "answer", "usual": true},
+      {"event": "its time limit passes first", "way": "limit.to", "made": "none", "rests": true, "empty": "nothing", "usual": true}
+    ],
+    "done": [
+      {"event": "a request gets here", "way": null, "made": "none", "rests": false, "empty": "closes", "usual": true}
+    ]
+  }
+}
