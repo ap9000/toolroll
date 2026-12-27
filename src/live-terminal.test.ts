@@ -400,7 +400,9 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
         if (held && session !== undefined) table?.set(fakePid(7), { ppid: session.leader, uid: process.getuid!(), tty: "??", started: LATER });
         return table;
       } });
-    const fillers: ReturnType<NonNullable<typeof spawn>>[] = [];
+    // Plain terminals take the low devices, which every other program's terminals come and go on.
+    const plain = () => spawn!("/bin/cat", [], { cols: 80, rows: 24, cwd: dir, env: {} });
+    const fillers = Array.from({ length: 8 }, plain);
     try {
       const first = await own.start(ALEX, repo, "shell");
       const { seen, viewer } = watcher();
@@ -415,7 +417,7 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
       for (let tries = 0; second.tty !== tty && tries < 12; tries += 1) {
         await own.close(second.id);
         await own.remove(second.id);
-        const filler = spawn!("/bin/cat", [], { cols: 80, rows: 24, cwd: dir, env: {} });
+        const filler = plain();
         if (filler.tty === tty) filler.kill("SIGKILL"); else fillers.push(filler);
         second = await next();
       }
