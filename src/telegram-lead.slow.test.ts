@@ -20,7 +20,7 @@ import { createHash } from "node:crypto";
 import { cpSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LEAD_ASK_TTL_MS, openStore, type Store, type TelegramBinding } from "./store.js";
+import { CONTROL_WRITER_WAIT_MS, LEAD_ASK_TTL_MS, openStore, shortWriterWait, type Store, type TelegramBinding } from "./store.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { bridgePass, createTransport, followBridge, hashPairingCode, mintPairingCode, PAIRING_TTL_MS, saveBotToken, TOKEN_ENV, type TelegramTransport, type TelegramUpload } from "./telegram.js";
 import { ceilingDigestOf, verifyApproverStanding } from "./principal.js";
@@ -71,6 +71,7 @@ type SendFault = "throw" | "no-id" | { ok: false; description?: string; paramete
 function scriptedTransport() {
   const calls: { method: string; params: Record<string, unknown>; messageId: number | null; upload?: TelegramUpload }[] = [];
   const updates: unknown[][] = [];
+  let given: unknown[] = [];
   let nextMessageId = 100;
   const script = {
     /** Consulted before every sendMessage with the attempt count so far; a fault is recorded as an attempt, never as a send. */
@@ -84,7 +85,10 @@ function scriptedTransport() {
     if (method === "getUpdates") {
       calls.push({ method, params, messageId: null });
       const offset = Number(params["offset"] ?? 0);
-      return { ok: true, result: (updates.shift() ?? []).filter(update => Number((update as { update_id: number }).update_id) >= offset) };
+      // As Telegram does: what was given stays there to be given again until a later offset confirms it.
+      const unconfirmed = (batch: unknown[]) => batch.filter(update => Number((update as { update_id: number }).update_id) >= offset);
+      if (unconfirmed(given).length === 0) given = updates.shift() ?? [];
+      return { ok: true, result: unconfirmed(given) };
     }
     if (method === "sendMessageDraft" && script.draftFault !== null) {
       const fault = script.draftFault(params);
@@ -2800,6 +2804,73 @@ describe("Telegram conversation: the same chat, from the phone", () => {
       expect(script.texts().at(-1)).toBe("I couldn't answer that just now: Telegram didn't accept my reply. Ask again, or open the console.");
       store = openStore(file);
       expect(store.listTelegramConversations(BOT).at(-1)).toMatchObject({ state: "queued", outcome: "delivering" });
+    });
+
+    test("a message whose first write finds the database held is taken again at the next pass, not when its claim runs out", async () => {
+      shortWriterWait(store, 20);
+      answers.push({ text: "Here you are." });
+      script.updates.push([textUpdate(3, "what changed?")]);
+      let other: DatabaseSync | null = null;
+      // Reading the projects is what is awaited between the claim and the turn.
+      const busyOnce = async () => {
+        if (other === null && store.listTelegramConversations(BOT).some(one => one.state === "running")) {
+          other = new DatabaseSync(file);
+          other.exec("PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE");
+          const held = other;
+          setTimeout(() => { held.exec("COMMIT"); held.close(); }, 200);
+        }
+        return projects;
+      };
+      const first = await pass({ readProjects: busyOnce });
+      expect(first.ok && first.report.problems).toEqual(["telegram chat: database is locked"]);
+      expect(script.texts()).toEqual([]);
+      await pass({ readProjects: busyOnce });
+      expect(script.texts()).toEqual(["Here you are."]);
+      expect(requests).toHaveLength(1);
+    });
+
+    // The watch waits a quarter of a second at the database's write lock, then the step fails: another process holds it
+    // for longer, once, at exactly this point. (The clock stands still, so what only a later time would mend never is.)
+    test.each([
+      ["as the message arrives", "arrive", false], ["as its turn starts", "draft", false], ["as its answer is saved", "answer", false],
+      ["as the reply is refused", "sent", false], ["as the reply is sent", "sent", true],
+    ] as const)("the database is held by another process %s: the person still hears, once", async (_when, step, accepted) => {
+      stub();
+      await saveRepos(join(dir, "repos.json"), [repo]);
+      await initMain(repo);
+      const runnerToken = register(store, { name: "builder-1", host: "test", capacity: 9, repos: [repo], now: new Date() }).token;
+      store.close();
+      let held = 0, reached = 0;
+      const hold = (at: typeof step) => {
+        if (at !== step || reached++ > 0) return;
+        const other = new DatabaseSync(file);
+        other.exec("PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE");
+        held++;
+        setTimeout(() => { other.exec("COMMIT"); other.close(); }, CONTROL_WRITER_WAIT_MS + 150);
+      };
+      const wire: TelegramTransport = async (method, params, signal, upload) => {
+        const answer = await script.transport(method, params, signal, upload);
+        if (method === "getUpdates" && (answer.result as unknown[]).length > 0) hold("arrive");
+        if (method === "sendMessageDraft") hold("draft");
+        if (method === "sendMessage") hold("sent");
+        if (method === "getUpdates") await new Promise(resolve => setTimeout(resolve, 20));
+        return answer;
+      };
+      script.fault = params => accepted || String(params["text"]).startsWith("I couldn't") ? null : { ok: false, description: "Bad Request: message is too long" };
+      const answering: SubscriptionLeadRunner = async request => { const answer = await runner(request); hold("answer"); return answer; };
+      answers.push({ text: "Here is a long answer." });
+      script.updates.push([textUpdate(3, "and the one before?")]);
+      const observer = openStore(file);
+      const heard = () => accepted ? observer.listTelegramConversations(BOT).some(one => one.state === "done") : script.texts().some(text => text.startsWith("I couldn't"));
+      const lines: string[] = [];
+      expect(await runOperate("watch", ["--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", join(dir, "pool"), "--for", "20000", "--tick-every", "3600000", "--bridge-every", "3600000", "--reconcile-every", "3600000"],
+        line => lines.push(line), { databaseFile: file, now: new Date(), telegramTransport: wire, leadSeams: { subscriptionRunner: answering }, upSeams: quickFollower, shouldStop: heard })).toBe(EXIT.ok);
+      expect(held).toBe(1);
+      expect(heard(), lines.join("\n")).toBe(true);
+      observer.close();
+      expect(script.texts(), lines.join("\n")).toEqual([accepted ? "Here is a long answer." : "I couldn't answer that just now: Telegram didn't accept my reply. Ask again, or open the console."]);
+      // Asked once: an answer that was paid for is never asked for again.
+      expect(requests).toHaveLength(1);
     });
 
     test("under up, the service's own follower sends the reply while project watches run; no project loop touches the bot (c1)", async () => {

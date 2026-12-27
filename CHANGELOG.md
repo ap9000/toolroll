@@ -28,6 +28,8 @@ the older format.
   after it. If something is still working in its folder, the message says which process.
 - **Time to save on Linux.** When a terminal closes or a chat's agent is stopped, the programs in it get a moment to
   save before they are ended, as on a Mac.
+- **Telegram replies on a busy computer.** A message no longer waits minutes for its answer because the database was
+  in use for a moment, and a reply isn't sent twice for that reason.
 
 ### Action needed
 
