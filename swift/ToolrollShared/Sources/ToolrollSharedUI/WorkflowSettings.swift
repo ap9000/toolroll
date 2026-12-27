@@ -315,7 +315,9 @@ struct WorkflowSetting: View {
         case "time": clock
         case "toggle":
             toggle(isOn: Binding(get: { current == .bool(true) }, set: { value[path] = .bool($0) }))
-        case "choice": choices(field.options ?? [])
+        case "choice":
+            choices(field.options ?? [])
+            if path == "script" { ForEach(value.scriptGets, id: \.path) { gets($0) } }
         case "step": destination(path, label: field.label, empty: field.empty)
         case "duration": WorkflowDuration(label: field.label, minutes: minutes(path))
         case "percent": percent
@@ -395,6 +397,17 @@ struct WorkflowSetting: View {
             menu
             #endif
         }
+    }
+
+    /// The step keeps these when another script is chosen, so they are said where that is done.
+    private func gets(_ one: (path: String, said: String, take: String)) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(verbatim: one.said).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("workflow.gets." + one.path)
+            Spacer(minLength: 0)
+            Button("Take away") { value[one.path] = nil }.buttonStyle(.borderless)
+                .accessibilityLabel(Text(verbatim: one.take)).accessibilityIdentifier("workflow.take." + one.path)
+        }
+        .font(DesignTokens.typeFootnote)
     }
 
     private func choices(_ options: [WorkflowEdit.Field.Option]) -> some View {

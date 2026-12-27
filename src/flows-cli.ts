@@ -17,7 +17,7 @@ import { exportFlow, fetchFlowFile, FLOW_FILE_MAX_BYTES, FlowFileError, importFl
 import { describeStandingOrder } from './flow-schedule.js';
 import { STARTER_FLOWS, starterFlowOf, starterOf, startersFor, starterTerms, switchOnStarter } from './flow-starters.js';
 import { addFlowTriggerTo, checkFlowTriggerNow, describeTrigger, removeFlowTrigger, setFlowTriggerOn, triggerConfigOf, validateTriggerConfig, type TriggerIo, rawTakesDeliveries } from './flow-triggers.js';
-import { deciderOf, FLOW_KIND_WORDS, FLOW_TEMPLATES, flowDigest, flowFromSteps, flowTerms, stepsFor, usesSecret, type FlowDefinition, type FlowStage } from './flows.js';
+import { deciderOf, FLOW_KIND_WORDS, FLOW_TEMPLATES, flowDigest, flowFromSteps, flowTerms, scriptGets, stepsFor, usesSecret, type FlowDefinition, type FlowStage } from './flows.js';
 import { prepareUnattendedCandidates, activeUnattendedGrant, parseUnattendedAsk, revokeUnattended, signUnattended, unattendedViewOf, unattendedWords, untilWords, UNATTENDED_MAX_RUNS } from './flow-unattended.js';
 import { browserApprovalDigest, browserTerms, browserTermsOf, browserViewOf, revokeFlowBrowser, signFlowBrowser } from './flow-browser.js';
 import { MODE_MAX_DAYS } from './modes.js';
@@ -413,7 +413,8 @@ export async function runFlowsCommand(positional: readonly string[], flags: Flag
     if (stepsFile !== null) {
       const input = readJson(stepsFile, 'steps');
       if (!input.ok) return refuse(flow.repo, 'invalid-steps', input.message);
-      try { next = flowFromSteps(stepsFor(stepsOf(input.value), who), definition); }
+      // What a token's change would hand on is refused below, not dropped without a word.
+      try { next = flowFromSteps(stepsFor(stepsOf(input.value), who), definition, true); }
       catch (error) { return refuse(flow.repo, 'invalid-steps', error instanceof Error ? error.message : 'Those steps aren\'t a flow.'); }
     }
     const name = (text('name') ?? flow.name).replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 80) || flow.name;
@@ -484,7 +485,7 @@ export async function runFlowsCommand(positional: readonly string[], flags: Flag
     const words = describeTrigger(config, store);
     if (!flags.has('yes')) {
       const zone = definition.stages.find(one => one.id === (config.zone ?? definition.start))?.title ?? 'the first zone';
-      return preview(flow.repo, `Add a trigger to ${flow.name}`, [words, `Cards start in ${zone}.`, 'Work a card starts still waits for your usual approvals.'], { flowId: flow.id, trigger: config });
+      return preview(flow.repo, `Add a trigger to ${flow.name}`, [words, ...(config.kind === 'schedule' ? scriptGets(config) : []), `Cards start in ${zone}.`, 'Work a card starts still waits for your usual approvals.'], { flowId: flow.id, trigger: config });
     }
     // A trigger that takes deliveries mints an address: a credential act, a password typed for this command (never the
     // remembered login under Passwordless) (docs/plans/passwordless.md).

@@ -248,8 +248,12 @@ async function subagentStep(store: Store, flow: FlowRow, definition: FlowDefinit
     store.addSubagentEvent({ subagent: mate!.id, card: card.id, entry: card.entry, kind: "failed", said: `Couldn't take its turn on “${card.title}”: ${outcome.said}` }, now);
     if (stage.kind !== "approval") store.updateFlowCard(card.id, { waiting: outcome.said }, now);
   }
-  store.finishFlowStep(card.id, card.entry, outcome.state === "waiting" ? { state: "waiting", result: outcome.said, nextAt: outcome.nextAt ?? ASKED, ...kept }
-    : { state: outcome.state === "passed" ? "passed" : "failed", result: outcome.said, ...kept }, now);
+  store.transact(() => {
+    // The person may have answered already, while this turn was ending: then nobody is left to wake the card.
+    const answered = outcome.nextAt === ASKED && store.openSubagentQuestionOn(card.id, card.entry) === null;
+    store.finishFlowStep(card.id, card.entry, outcome.state === "waiting" ? { state: "waiting", result: outcome.said, nextAt: answered ? now.toISOString() : outcome.nextAt ?? ASKED, ...kept }
+      : { state: outcome.state === "passed" ? "passed" : "failed", result: outcome.said, ...kept }, now);
+  });
   return true;
 }
 

@@ -77,6 +77,13 @@ public enum WorkflowValue: Codable, Equatable, Sendable {
         for (key, value) in values { self[key] = value == .null ? nil : value }
     }
 
+    /// What a step gives its script, whichever script that is.
+    public var scriptGets: [(path: String, said: String, take: String)] {
+        let names = (self["secrets"]?.list ?? []).map(\.text).filter { !$0.isEmpty }
+        return (names.isEmpty ? [] : [("secrets", "It gets \(names.formatted(.list(type: .and).locale(Locale(identifier: "en")))).", "Take the secrets away")])
+            + (self["browser"] == .bool(true) ? [("browser", "It may start a browser.", "Take the browser away")] : [])
+    }
+
     public var id: String { self["id"]?.text ?? "" }
     public var title: String { self["title"]?.text ?? id }
     public var next: String? {

@@ -92,8 +92,8 @@ import { acceptAndCompleteAsOperator, assignmentOf } from "./assignment.js";
 import { getDecision, recordDecision, retireDecision } from "./project-memory.js";
 import { resumeTaskStop, taskControlOf } from "./task-control.js";
 import { addToolTo, catalogTool, projectToolsOf, removeToolFrom, toolCommandLine, validateToolSpec, type ToolSpec } from "./project-tools.js";
-import { deciderOf, FLOW_KIND_WORDS, flowDigest, flowReviewDetails, flowReviewLabel, flowTerms, replyTarget, validateFlowDefinition, type FlowDefinition, type FlowStage } from "./flows.js";
-import { saveScript, scriptDigest, validateScript } from "./flow-scripts.js";
+import { deciderOf, FLOW_KIND_WORDS, flowDigest, flowReviewDetails, flowReviewLabel, flowTerms, replyTarget, scriptGets, validateFlowDefinition, type FlowDefinition, type FlowStage } from "./flows.js";
+import { saveScript, scriptDigest, scriptGiven, validateScript } from "./flow-scripts.js";
 import { addCardToFlow, advanceFlows, cancelFlowCard, crossProjectProblem, decideFlowCard, flowCardHref, flowCardText, flowDefinitionOf, moveCardInFlow } from "./flow-engine.js";
 import { chooseFlowCard, flowPersonOf } from "./flow-send.js";
 import type { FlowCardRow, FlowRow, FlowTriggerRow } from "./store.js";
@@ -896,7 +896,8 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
         if (takesDeliveries(config)) throw Error("Webhook addresses are secrets, so they are set up on the flow's Triggers panel.");
         if (config.kind === "github") state["projectRemote"] = githubRepoOf(store, repo);
         request["trigger"] = config;
-        terms.push(`Starts cards from: ${flowReviewLabel(describeTrigger(config, store))}. Only what happens from now on counts.`);
+        if (config.kind === "schedule" && config.script !== undefined) state["triggerScript"] = store.flowScript(repo, config.script)?.digest ?? null;
+        terms.push(`Starts cards from: ${flowReviewLabel(describeTrigger(config, store))}. Only what happens from now on counts.`, ...(config.kind === "schedule" ? scriptGets(config) : []));
       }
       return { state, title: `Create the ${flowReviewLabel(name)} workflow in ${flowReviewLabel(project)}`, terms };
     },
@@ -937,8 +938,10 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
       if (elsewhere !== null) throw Error(elsewhere);
       if (!redrawn && name === flow.name) throw Error("That's the flow as it is now.");
       Object.assign(request, { name, definition });
+      const gifted = definition.stages.filter(one => scriptGets(one).length > 0);
       return {
-        state: { flow: flow.id, revision: flow.revision },
+        // What a script is given is agreed to for the script as it is now.
+        state: { flow: flow.id, revision: flow.revision, ...(gifted.length > 0 ? { scripts: scriptVersions(store, repo, { ...definition, stages: gifted }) } : {}) },
         title: `Change the ${flowReviewLabel(flow.name)} flow`,
         terms: [...(name !== flow.name ? [`Renames it to ${flowReviewLabel(name)}.`] : []), ...(redrawn ? flowTerms(definition, before) : [])],
       };
@@ -1079,6 +1082,7 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
         terms: [
           `${draft.name}: ${draft.about}`, draft.file === null ? draft.body : `Runs the project's file ${draft.file}`,
           `${language}, with no AI, for up to ${draft.timeoutMinutes} minutes, whenever a card reaches a zone that runs it (or a schedule does). It gets the card as data; what it prints is passed on.${current === null ? "" : ` Replaces version ${current.version} everywhere it's used.`}`,
+          ...scriptGiven(store, repo, draft.name).map(one => flowReviewLabel(one)),
         ],
       };
     },
@@ -1096,12 +1100,13 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
       if (takesDeliveries(config)) throw Error("Webhook addresses are secrets, so they are set up on the flow's Triggers panel. From chat, use a trigger that is checked every 2 minutes.");
       request["trigger"] = config;
       const zone = definition.stages.find(one => one.id === (config.zone ?? definition.start))?.title ?? "the first zone";
-      const terms = [describeTrigger(config, store), `Cards start in ${zone}.`];
+      const script = config.kind === "schedule" && config.script !== undefined ? config : null;
+      const terms = [describeTrigger(config, store), ...(script === null ? [] : scriptGets(script)), `Cards start in ${zone}.`];
       if (config.kind === "github" && config.from === "anyone") terms.push("Anyone who can open one there can write what the agent reads.");
       if (config.kind === "linear" && readLinearKey(configDirOf(store)) === null) terms.push("It needs a Linear API key, saved on the flow's Triggers panel (never in chat).");
       if (config.kind === "github" || config.kind === "linear") terms.push("Only what happens from now on counts; nothing already there is added.");
       terms.push("Work a card starts still waits for your usual approvals.");
-      return { state: { flow: flow.id, revision: flow.revision }, title: `Add a trigger to ${flow.name}`, terms };
+      return { state: { flow: flow.id, revision: flow.revision, ...(script?.secrets === undefined ? {} : { script: store.flowScript(flow.repo, script.script!)?.digest ?? null }) }, title: `Add a trigger to ${flow.name}`, terms };
     },
     run: ({ store, req, actor, now }) => {
       const flow = store.getFlow(Number(req["flow"]))!;

@@ -26,7 +26,10 @@ Add a **Run a script** zone and choose the script.
 - **Secrets:** save them on the zone's Secrets and tick the ones the script
   gets; it reads each as a variable of the same name. Their values never
   reach a card, a log or a page. A card waits, saying which, until they're
-  saved.
+  saved. When the Lead picks another script for the step, that one gets
+  them only if its card says so. When it changes what comes before the
+  step, the card names the secrets again, and says so when no person
+  approves the build, or chooses, before the step.
 
 ```python
 import json, sys
