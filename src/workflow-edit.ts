@@ -128,6 +128,11 @@ export function workflowEdit(store: Store, who: VerifiedApprover, project: strin
   } catch (error) {
     if (phone) return restricted();
     edit.readOnly = error instanceof Error && error.message !== changed ? error.message : "Check the workflow’s starts and project access.";
+    if (flow) edit.begins = store.flowTriggers(flow.id).map(row => {
+      const config = triggerConfigOf(row), from = config?.kind === "flow" ? store.getFlow(config.flow) : null;
+      return config && (config.kind !== "flow" || from && projects.includes(from.repo)) ? startBlock(config, row.state === "paused")
+        : { say: "When something you can’t open here happens", symbol: "bolt.fill", gives: "Request", ...config?.zone && { step: config.zone }, ...row.state === "paused" && { paused: true } };
+    });
   }
   return phone ? edit : withBlocks(edit);
 }

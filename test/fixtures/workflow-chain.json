@@ -200,6 +200,13 @@
    "outline": ["one","two","tell","+","Every weekday (paused):","late","+"],
    "notes": {},
    "warning": null,
-   "fillIns": {"tell":["the request","the request’s details","the address in the request","the latest note","the second draft","the first draft"]}}
+   "fillIns": {"tell":["the request","the request’s details","the address in the request","the latest note","the second draft","the first draft"]}},
+  {"name": "A block goes where its words are not always there yet",
+   "start": "look",
+   "stages": [{"id":"look","kind":"report","title":"Look","next":"write"},{"id":"write","kind":"draft","title":"Write","next":"ask"},{"id":"ask","kind":"approval","title":"Ask","next":"tell","onFail":"look"},{"id":"tell","kind":"notify","title":"Tell","next":null,"message":"{{stage.write}}"}],
+   "outline": ["look","write","ask (If sent back back to look)","tell","+"],
+   "notes": {},
+   "warning": null,
+   "adds": [["email","look",true],["email","write",true],["done","look",false],["done","tell",true]]}
  ]
 }

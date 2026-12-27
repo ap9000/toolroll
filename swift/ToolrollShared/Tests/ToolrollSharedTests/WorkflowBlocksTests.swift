@@ -175,7 +175,7 @@ struct WorkflowBlocksTests {
             struct Edit: Decodable { let remove, start: String?, set: [[WorkflowValue]]?, said: String? }
             struct Flow: Decodable {
                 let name, start: String, stages: [WorkflowValue], begins: WorkflowValue?, outline: [String], notes: [String: [String]]
-                let warning: String?, edits: [Edit]?, fillIns: [String: [String]]?
+                let warning: String?, edits: [Edit]?, fillIns: [String: [String]]?, adds: [[WorkflowValue]]?
             }
             let sentences: [Sentence], workflows: [Flow]
         }
@@ -199,6 +199,10 @@ struct WorkflowBlocksTests {
                     new.stages[index][set[1].text] = set[2]
                 }
                 #expect(outline.consequence(of: new) == change.said, what)
+            }
+            for add in one.adds ?? [] {
+                let kind = try #require(edit.kinds.first { $0.kind == add[0].text }), spot = try #require(outline.spots.first { $0.after == add[1].text })
+                #expect(outline.fits(kind, at: spot) == (add[2] == .bool(true)), "\(add)")
             }
             for (step, there) in one.fillIns ?? [:] { #expect(edit.fillIns(at: step, in: flow).map(\.words) == there, what) }
         }
