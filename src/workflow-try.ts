@@ -253,8 +253,8 @@ function shownOf({ kind, stage, address, sample }: { kind: Kind; stage: Stage; a
     }
   });
   return [...(asksIn(kind) ? [words("Question", String(stage["title"]))] : []), ...(sample ? [{ label: "Written for this example", text: sample }] : []), ...shown,
-    // Whoever may approve here answers buttons. That can't be set, so it is said.
-    ...(kind.kind === "choose" ? [{ label: "Who decides", text: "Anyone who can approve" }] : [])];
+    // Who answers buttons can't be set (flowPersonOf), so it is said.
+    ...(kind.kind === "choose" ? [{ label: "Who decides", text: "The request's owner, or the workflow's" }] : [])];
 }
 
 // ------------------------------------------------------------------ what Claude is asked

@@ -130,7 +130,7 @@ describe("who decides", () => {
       expect(decides(await world.say(said)), `${approver} for ${said}`).toBe(who);
     }
     world.claude({ blocks: [{ kind: "choose", title: "Refund it?", set: { options: '[{"label":"Yes"},{"label":"No"}]' } }] });
-    expect(decides(await world.say("Ask first"))).toBe("Anyone who can approve");
+    expect(decides(await world.say("Ask first"))).toBe("The request's owner, or the workflow's");
   });
   test("may be anyone where another approval here already is", async () => {
     world.close();

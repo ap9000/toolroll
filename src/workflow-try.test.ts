@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { answered, printed, sayWorld, SAY_NOW, type SayWorld } from "../test/say-world.js";
@@ -59,7 +59,7 @@ describe("a said step", () => {
     const long = "word ".repeat(390) + "last";
     for (const [block, shown] of [
       [{ kind: "report", set: { instructions: long } }, [{ label: "What the agent should do", text: long }]],
-      [{ kind: "choose", title: "Is it right?", set: { options: '[{"label":"Send"},{"label":"Refund"}]' } }, [{ label: "Question", text: "Is it right?" }, { label: "Buttons", text: "Send\nRefund" }, { label: "Who decides", text: "Anyone who can approve" }]],
+      [{ kind: "choose", title: "Is it right?", set: { options: '[{"label":"Send"},{"label":"Refund"}]' } }, [{ label: "Question", text: "Is it right?" }, { label: "Buttons", text: "Send\nRefund" }, { label: "Who decides", text: "The request's owner, or the workflow's" }]],
       [{ kind: "sort", set: { "sort.question": "Urgent?", "sort.answers": '[{"answer":"Yes","means":"Today"},{"answer":"No","means":"Later"}]' } },
         [{ label: "Question", text: "Urgent?" }, { label: "Answers", text: "Yes: Today\nNo: Later" }]],
     ] as const) {
@@ -159,6 +159,29 @@ describe("Claude's one turn", () => {
     world.claude({ blocks: [thanks] });
     expect(said(await world.say("Email them"))).toBe("Connect email in Settings first.");
   });
+});
+
+/** What both apps decode (WorkflowSayTests.swift), one of each state. */
+test("the replies the apps are tested with are the real ones", async () => {
+  const replies: Record<string, unknown> = {};
+  const keep = async (name: string, said: string, given: Parameters<typeof world.claude>[0]) => {
+    world.claude(given);
+    const reply = await world.say(said), ids = "blocks" in reply ? reply.blocks.map(one => String(one.stage["id"])) : [];
+    replies[name] = JSON.parse(ids.reduce((text, id, n) => text.replaceAll(id, `step-${n + 1}`), JSON.stringify({ ...reply, id: name })));
+  };
+  await keep("message", "Tell the team what came in", async () => {
+    const [first] = JSON.parse(world.calls.at(-1)!.prompt.split("data = ")[1]!).ids as string[];
+    return printed(answered({ blocks: [
+      { kind: "draft", set: { instructions: "Say in one line that {{card.title}} came in." }, sample: "Priya asks for a refund on order 42." },
+      { kind: "notify", set: { message: `{{stage.${first}}}` } },
+    ] }));
+  });
+  await keep("address", "Send it to https://hooks.shopworks.dev/in", { blocks: [{ kind: "request", set: { "request.method": "POST", "request.url": "https://hooks.shopworks.dev/in/orders", "request.body": '{"text":"{{card.title}}"}' } }] });
+  await keep("approval", "Ask first", { blocks: [{ kind: "approval", title: "Refund this customer?" }] });
+  await keep("choice", "Give me the choice", { blocks: [{ kind: "choose", title: "Refund it?", set: { options: '[{"label":"Yes"},{"label":"No"}]' } }] });
+  await keep("question", "Tell the team in Slack", { question: "Which channel should it go to?", options: ["#support", "#orders"] });
+  await keep("cant", "Email each customer", { why: "One block can’t send each person their own email." });
+  expect(replies).toEqual(JSON.parse(readFileSync("test/fixtures/workflow-say.json", "utf8")));
 });
 
 describe("an answer that can't be kept is never shown as a block", () => {

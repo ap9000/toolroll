@@ -220,7 +220,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
       if (url.pathname === "/engine/workflows/edit") {
         const edit = workflowEdit(store, person, url.searchParams.get("project") ?? "", url.searchParams.get("id") ?? "", false, stepSetup());
         if (who.authority !== "full") edit.readOnly = "Sign in fully to save changes.";
-        return sendJson(response, 200, edit);
+        return sendJson(response, 200, { ...edit, says: true });
       }
       const list = workflowList(store, person, url.searchParams.get("project") ?? undefined, Number(url.searchParams.get("offset")));
       for (const row of list.rows) if (row.id.startsWith("t-")) row.href = "/flows/new?edit=" + encodeURIComponent(row.id) + "&project=" + list.project;
