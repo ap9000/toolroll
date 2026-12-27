@@ -2840,7 +2840,12 @@ async function tickCommand(
 
   // Heartbeat rather than bare auth: a pass that is about to hold leases for
   // half an hour should also be on record as alive.
-  const auth = heartbeatRunner(store, runner, token, clock());
+  // On a watch's own loop it waits its turn at the write lock off that loop, as the watch's other writes do.
+  const beat = flags.has("incarnation") && context.offLoop !== true
+    ? await retryWriteOnBusy(store, () => heartbeatRunner(store, runner, token, clock()))
+    : { ok: true as const, value: heartbeatRunner(store, runner, token, clock()) };
+  if (!beat.ok) throw beat.error;
+  const auth = beat.value;
   if (!auth.ok) return fail(write, json, "tick", auth.reason, describeAuth(auth.reason, runner), EXIT.refused);
   if (updateAdmissionPaused(store.raw()) || updateActivationGated(dirname(context.databaseFile))) return fail(write, json, "tick", "updating", UPDATE_PAUSED, EXIT.refused);
 
@@ -7710,11 +7715,22 @@ async function runWatchLoop(args: {
   // The owner carries lifetime without changing the lease schema. Bounded watches cannot host automatic sweeps.
   const incarnation = `${runFor === null ? "toolroll-service:" : ""}${randomUUID()}`;
   const exactRepo = args.exactRepo === true || args.waitingForFolder !== undefined;
-  let lease = acquireWatchLeaseAuthed(
-    store,
-    { runner, token, repo, owner: incarnation, ttlMs: WATCH_LEASE_MS, exactRepo },
-    new Date(),
-  );
+  // The loop's first writes, the lease and the episode it opens (the night is a row, not "the last 24 hours": everything
+  // this watch does attributes to it by runner and window, and `brief --latest-watch` bounds itself to exactly it), are
+  // saved together and wait like every later write: off this event loop, while another process's commit is still
+  // reaching the disk. A lock that outlasts the wait is the busy failure it always was. A standalone watch has nothing
+  // that starts it again, so it keeps the ordinary connection's wait.
+  const takeLease = async (): Promise<ReturnType<typeof acquireWatchLeaseAuthed>> => {
+    const taken = await retryWriteOnBusy(store, () => store.transact(() => {
+      const now = new Date();
+      const got = acquireWatchLeaseAuthed(store, { runner, token, repo, owner: incarnation, ttlMs: WATCH_LEASE_MS, exactRepo }, now);
+      if (got.ok) store.startWatchEpisode({ repo, runner, incarnation }, now);
+      return got;
+    }), { budgetMs: args.serviceBridge === true ? WRITER_WAIT_MS : CONCURRENT_WRITER_WAIT_MS });
+    if (!taken.ok) throw taken.error;
+    return taken.value;
+  };
+  let lease = await takeLease();
   // Only expiry hands the lease over (store.acquireWatchLease): a predecessor still renewing keeps it, and the takeover
   // recovers its incarnation in the same transaction, exactly as a fresh `up` after a crash would.
   const waitUntil = Date.now() + (args.leaseWaitMs ?? 0);
@@ -7724,7 +7740,7 @@ async function runWatchLoop(args: {
     if (!saidWaiting) progress(`watch: ${repo} is still held by the previous worker until ${lease.until ?? "its lease lapses"}; taking it over then`);
     saidWaiting = true;
     await new Promise(resolve => setTimeout(resolve, 1_000));
-    lease = acquireWatchLeaseAuthed(store, { runner, token, repo, owner: incarnation, ttlMs: WATCH_LEASE_MS, exactRepo }, new Date());
+    lease = await takeLease();
   }
   if (!lease.ok) {
     return {
@@ -7746,10 +7762,6 @@ async function runWatchLoop(args: {
   // and which backend, observed, or a required policy that will refuse.
   for (const line of args.containmentLines?.(currentContainment()) ?? [`watch: ${describeContainment(currentContainment())}`]) progress(line);
 
-  // The night is a row, not "the last 24 hours": everything this watch does
-  // attributes to this episode by runner and window, and `brief
-  // --latest-watch` bounds itself to exactly it.
-  store.startWatchEpisode({ repo, runner, incarnation }, new Date());
   // A deploy's one chat line, "Toolroll <version> is live.", when this worker last ran an older version.
   try { notifyVersionLive(store, dirname(context.databaseFile), PACKAGE_VERSION, new Date()); } catch { /* A display fact; never blocks the worker. */ }
   recordRunnerVersion(dirname(context.databaseFile), runner, PACKAGE_VERSION, new Date());
