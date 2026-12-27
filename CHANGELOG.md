@@ -12,6 +12,7 @@ the older format.
 - **What unblocks the most, first.** For you in the Mac and iPhone apps shows linked tasks as one item, as the web does:
   the approval or failure they wait on leads, with the tasks behind it. Every badge counts them once.
 - **Secrets from Mac and iPhone.** Type /secret in a Direct Chat, or paste a key and choose Save it safely.
+- **1Password on secret cards.** On the web, Mac or iPhone, choose Use 1Password instead of typing the value.
 - **Workflows as blocks.** The web, Mac and iPhone show a workflow as a chain of blocks you add, move and fill in. A
   change that would send a blank, cut a block off or go round without an end says so first.
 - **Two people, one workflow.** On the web, saving after someone else keeps both changes and says what you both changed.
@@ -20,9 +21,13 @@ the older format.
 
 ### Fixed
 
+- **Model changes survive a restart.** One waiting for a Direct Chat reply is kept, or you’re asked to choose again.
+- **Unreadable waiting messages.** A Direct Chat says when a message waiting in it couldn’t be read or sent.
+- **No message sent twice.** Sending again in a Direct Chat after a lost connection no longer repeats the message.
 - **First start on a busy disk.** Starting Toolroll no longer says a project's builder stopped because the
   database is locked.
 - **Undo in Mac message boxes.** Command-Z works every time. After some launches it did nothing.
+- **Shortcuts on every keyboard.** Pasting pictures and terminal shortcuts on the Mac work with Russian and others.
 - **Text typed before connecting.** What you type on the Mac’s Home stays in the box when Toolroll starts.
 - **Switching accounts.** Switching accounts in the Mac app closes open confirmations.
 - **Words stay with their account.** In the Mac app, what you type stays with the account you typed it in.

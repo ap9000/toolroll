@@ -301,6 +301,10 @@ struct TerminalSurfaceProtocolTests {
         #expect(tv.handleKeyEquivalent(pasteEvent) == true)
         #expect(capturedInputs.joined().contains("pasted-from-test"))
 
+        capturedInputs.removeAll()
+        #expect(tv.handleKeyEquivalent(makeKeyEvent(characters: "v", charactersIgnoringModifiers: "\u{43C}", modifiers: [.command], keyCode: 9)))
+        #expect(capturedInputs.joined().contains("pasted-from-test"), "The V key of a Russian layout")
+
         let fontBefore = tv.currentFontSize
         let zoomIn = makeKeyEvent(characters: "=", charactersIgnoringModifiers: "=", modifiers: [.command], keyCode: 24)
         #expect(tv.handleKeyEquivalent(zoomIn) == true)
@@ -308,6 +312,9 @@ struct TerminalSurfaceProtocolTests {
         let zoomOut = makeKeyEvent(characters: "-", charactersIgnoringModifiers: "-", modifiers: [.command], keyCode: 27)
         #expect(tv.handleKeyEquivalent(zoomOut) == true)
         #expect(tv.currentFontSize == fontBefore)
+        #expect(tv.handleKeyEquivalent(makeKeyEvent(characters: "1", charactersIgnoringModifiers: "+", modifiers: [.command, .shift], keyCode: 18)))
+        #expect(tv.currentFontSize == fontBefore + 1.0, "Command-plus of a Swiss layout")
+        #expect(tv.handleKeyEquivalent(zoomOut))
 
         let cmdLeft = makeKeyEvent(characters: "", charactersIgnoringModifiers: "", modifiers: [.command], keyCode: 123)
         let cmdRight = makeKeyEvent(characters: "", charactersIgnoringModifiers: "", modifiers: [.command], keyCode: 124)
@@ -610,10 +617,10 @@ struct GhosttyTerminalSurfaceProtocolTests {
         return (window, view)
     }
 
-    private func key(_ window: NSWindow, _ value: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) -> NSEvent {
+    private func key(_ window: NSWindow, _ value: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = [], printed: String? = nil) -> NSEvent {
         NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
                          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                         context: nil, characters: value, charactersIgnoringModifiers: value, isARepeat: false,
+                         context: nil, characters: value, charactersIgnoringModifiers: printed ?? value, isARepeat: false,
                          keyCode: code)!
     }
 
@@ -721,6 +728,11 @@ struct GhosttyTerminalSurfaceProtocolTests {
         view.readPaste = { "plain-text" }
         #expect(view.performKeyEquivalent(with: key(window, "v", 9, .command)))
         #expect(target.sent == ["\u{1b}[200~plain-text\u{1b}[201~"])
+
+        target.sent.removeAll()
+        #expect(view.performKeyEquivalent(with: key(window, "v", 9, .command, printed: "\u{43C}")))
+        #expect(target.sent == ["\u{1b}[200~plain-text\u{1b}[201~"], "The V key of a Russian layout")
+        #expect(view.performKeyEquivalent(with: key(window, "1", 18, [.command, .shift], printed: "+")), "Command-plus of a Swiss layout")
 
         target.sent.removeAll()
         view.readPaste = { "line1\nline2" }

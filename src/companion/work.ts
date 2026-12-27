@@ -81,7 +81,7 @@ export interface CompanionWorkDeps {
 export const WORK_LIMITS = { device: { perMinute: 6, perHour: 60 }, account: { perMinute: 10, perHour: 120 } } as const;
 /** Pinning and putting away start no agent and can be undone, and people clear a list as fast as they can swipe.
  * Restoring a task can restart its work, so it keeps the write limits. */
-const FILING_LIMITS = { device: { perMinute: 120, perHour: 1_200 }, account: { perMinute: 240, perHour: 2_400 } } as const;
+export const FILING_LIMITS = { device: { perMinute: 120, perHour: 1_200 }, account: { perMinute: 240, perHour: 2_400 } } as const;
 /** Comments one send-back carries at most. */
 const REVISE_MAX_COMMENTS = 50;
 /** What a viewer is told instead. */

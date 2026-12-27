@@ -194,6 +194,47 @@ extension DirectChatSessionViewTests {
     }
 }
 
+extension DirectChatSessionViewTests {
+    @Test("A 1Password list and an answer that waits for it outlast every other call")
+    func onePasswordWaits() async throws {
+        let h = try Harness(timing: .init(connect: .seconds(2), call: .milliseconds(100), ping: .seconds(60))), source = LiveCompanionSource(client: h.client)
+        let listed = Signal(), saved = Signal()
+        await h.mac.set("chat.direct.secret", .gated(#"{"ok":true,"turnId":"\#(threadId)"}"#, saved))
+        await h.mac.set("chat.direct.secret.choices", .gated(#"{"ok":true,"choices":[{"id":"v/one","name":"Payments","vault":"Shop"}]}"#, listed))
+        await h.mac.set("never", .silent)
+        _ = try await h.connect()
+        let list = Task { try await source.directSecretChoices(threadId, turn: terminalId, secretCard: "card", item: nil) }
+        let answer = Task { try await source.directSecret(threadId, fields: ["turn": terminalId, "secretCard": "card", "destination": "1password", "secretRef": "v/one/key"]) }
+        try await waitUntil("both reached the Mac") { await h.mac.methods.count(where: { $0.hasPrefix("chat.direct.secret") }) == 2 }
+        await #expect(throws: CompanionRPCError.self) { _ = try await h.client.callRaw("never", params: ["a": "b"]) }
+        await listed.fire()
+        await saved.fire()
+        #expect(try await list.value == [DirectChatSecretChoice(id: "v/one", name: "Payments", vault: "Shop")])
+        try await answer.value
+
+        let sent = try #require(await h.mac.params.first { $0["secretCard"] != nil && $0["destination"] == nil })
+        #expect(sent == ["threadId": threadId, "turn": terminalId, "secretCard": "card"])
+        let refusals: [(Behavior, DirectSecretFailure)] = [
+            (.result(#"{"ok":false,"error":"That item is no longer in 1Password. Choose another."}"#), .gone),
+            (.error(code: "passkey_step_up_required", message: "Unlock"), .unlock), (.error(code: "rate_limited", message: "Wait"), .tooFast), (.error(code: "route_not_allowed", message: "No"), .noAnswer),
+        ]
+        for (reply, failure) in refusals {
+            await h.mac.set("chat.direct.secret.choices", reply)
+            await #expect(throws: failure) { try await source.directSecretChoices(threadId, turn: terminalId, secretCard: "card", item: "v/one") }
+        }
+        await h.mac.set("chat.direct.secret", .error(code: "rate_limited", message: "Wait"))
+        await #expect(throws: DirectSecretFailure.tooFast) { try await source.directSecret(threadId, fields: ["turn": terminalId, "secretCard": "card", "destination": "decline"]) }
+        // Cancel reaches the Mac, which then closes 1Password's question.
+        await h.mac.set("chat.direct.secret.choices", .silent)
+        let before = await h.mac.methods.count, left = Task { try await source.directSecretChoices(threadId, turn: terminalId, secretCard: "card", item: nil) }
+        try await waitUntil("the Mac is asked") { await h.mac.methods.count > before }
+        let cancels = await h.mac.cancels.count
+        left.cancel()
+        try await waitUntil("the Mac is told") { await h.mac.cancels.count > cancels }
+        await h.client.disconnect()
+    }
+}
+
 @Test("A passkey sheet counts as up until the app is in front again, and leaving the app ends it")
 func systemSheetSettlesWithTheScene() {
     var sheet = SystemSheet()

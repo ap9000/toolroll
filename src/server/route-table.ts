@@ -242,6 +242,7 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   "direct-chat.turbo": "direct-chat-send",
   "direct-chat.send": "direct-chat-send",
   "direct-chat.secret-choices": "direct-chat-send",
+  "direct-chat.queue": "direct-chat-send",
   "direct-chat.stop": "direct-chat-stop",
   "direct-chat.model": "direct-chat-manage",
   "direct-chat.delete": "direct-chat-manage",
@@ -954,6 +955,7 @@ post("tasks", "direct-chat.step", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/ste
 post("tasks", "direct-chat.turbo", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/turbo$`, { ...DIRECT_CHAT, jsonBody: true, scope: "step-up", sample: `/engine/direct-chats/${"a".repeat(32)}/turbo` });
 post("tasks", "direct-chat.send", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/messages$`, { ...DIRECT_CHAT, scope: "step-up", sample: `/engine/direct-chats/${"a".repeat(32)}/messages` });
 post("tasks", "direct-chat.secret-choices", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/secret-choices$`, { ...DIRECT_CHAT, scope: "step-up", sample: `/engine/direct-chats/${"a".repeat(32)}/secret-choices` });
+post("tasks", "direct-chat.queue", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/queue$`, { ...DIRECT_CHAT, scope: "step-up", sample: `/engine/direct-chats/${"a".repeat(32)}/queue` });
 post("tasks", "direct-chat.stop", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/stop$`, { ...DIRECT_CHAT, sample: `/engine/direct-chats/${"a".repeat(32)}/stop` });
 post("tasks", "direct-chat.model", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/model$`, { ...DIRECT_CHAT, sample: `/engine/direct-chats/${"a".repeat(32)}/model` });
 post("tasks", "direct-chat.delete", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/delete$`, { ...DIRECT_CHAT, sample: `/engine/direct-chats/${"a".repeat(32)}/delete` });

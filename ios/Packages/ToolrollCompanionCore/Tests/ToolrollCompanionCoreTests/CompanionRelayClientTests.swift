@@ -247,18 +247,31 @@ func dialHostedRefusalStands() async throws {
     #expect(h.box.requests.count == 1)
 }
 
-@Test("Anything unauthenticated going wrong on direct falls back to hosted and succeeds", arguments: [
+@Test("Anything unauthenticated going wrong on direct falls back to hosted and succeeds", .timeLimit(.minutes(1)), arguments: [
     SocketModeArg.garbageReply, .closeBeforeReply, .refused, .refusedRevoked, .stallBeforeReply, .stallHello,
 ])
 fileprivate func dialUnauthenticatedDirectFailureFallsBack(_ mode: SocketModeArg) async throws {
-    let h = try Harness(timing: .init(directHandshake: .milliseconds(150)))
+    let clock = ManualClock(), limit = Duration.milliseconds(150)
+    let h = try Harness(timing: .init(directHandshake: limit), clock: clock)
     h.box.answer("192.168.1.20", machineId: "m-1")
     h.box.setMode(.direct, mode.mode)
-    let started = ContinuousClock.now
-    let result = try await h.connectResult()
+    let dial = Task { try await h.connectResult() }
+    // The clock moves only for a stall, and only as far as the direct attempt's own limit: a fallback that waited for
+    // anything longer would never come.
+    switch mode {
+    case .stallBeforeReply:
+        try await clock.slept.until("the direct attempt is waiting for its reply") { clock.deadlines.contains { $0 <= limit } }
+        clock.advance(by: limit)
+    case .stallHello:
+        try await clock.slept.until("the direct hello is waiting for its answer") {
+            clock.deadlines.contains { $0 <= limit } && clock.deadlines.contains(CompanionRelayClient.Timing().hello)
+        }
+        clock.advance(by: limit)
+    default: break
+    }
+    let result = try await dial.outcome
     #expect(result.path == hostedRelay)
     #expect(await h.client.isConnected)
-    #expect(ContinuousClock.now - started < .seconds(3))
     let requests = h.box.requests
     #expect(requests.count == 2)
     #expect(requests.first?.url?.path == "/v1/direct")
@@ -324,27 +337,32 @@ func helloInvalidPathsKeepStored(_ json: String?) async throws {
     #expect(await h.client.isConnected)
 }
 
-@Test("A probe that doesn't answer within its timeout counts as unreachable")
+@Test("A probe that doesn't answer within its timeout counts as unreachable", .timeLimit(.minutes(1)))
 func slowProbeTimesOut() async throws {
+    let clock = ManualClock(), limit = Duration.milliseconds(50)
     let mac = try FakeMac()
     let box = SocketBox()
     let client = CompanionRelayClient(
-        timing: .init(probe: .milliseconds(50)),
+        timing: .init(probe: limit),
         healthProbe: { _, _ in
-            try? await Task.sleep(for: .seconds(10))
+            try? await clock.sleep(.seconds(10))
             return "m-1"
         },
-        sleep: { try await Task.sleep(for: $0) },
+        sleep: { try await clock.sleep($0) },
         socketFactory: { box.open($0, mac: mac) }
     )
-    let started = ContinuousClock.now
-    let result = try await client.connect(
-        record: await mac.record(), devicePsk: mac.devicePsk,
-        phoneNoisePriv: X25519KeyPair.generate().privateKey,
-        deviceRelayPriv: Curve25519.Signing.PrivateKey().rawRepresentation
-    )
-    #expect(result.path == hostedRelay)
-    #expect(ContinuousClock.now - started < .seconds(5))
+    let record = await mac.record()
+    let dial = Task {
+        try await client.connect(
+            record: record, devicePsk: mac.devicePsk,
+            phoneNoisePriv: X25519KeyPair.generate().privateKey,
+            deviceRelayPriv: Curve25519.Signing.PrivateKey().rawRepresentation
+        )
+    }
+    // Both direct paths' probes hang. The clock stops at their limit, long before either would answer.
+    try await clock.slept.until("both probes are waiting") { clock.deadlines == [limit, limit, .seconds(10), .seconds(10)] }
+    clock.advance(by: limit)
+    #expect(try await dial.outcome.path == hostedRelay)
 }
 
 // MARK: - Hello outcomes, re-entry, unknown frames, watch credit
@@ -382,15 +400,16 @@ fileprivate func helloErrorMapping(_ c: HelloCase) async throws {
     #expect(await h.client.isConnected == false)
 }
 
-@Test("A hello the Mac never answers runs out on its own deadline as unreachable")
+@Test("A hello the Mac never answers runs out on its own deadline as unreachable", .timeLimit(.minutes(1)))
 func helloOwnDeadline() async throws {
-    let h = try Harness(timing: .init(connect: .seconds(5), call: .seconds(30), hello: .milliseconds(100)))
+    let clock = ManualClock(), limit = Duration.milliseconds(100)
+    let h = try Harness(timing: .init(connect: .seconds(5), call: .seconds(30), hello: limit), clock: clock)
     await h.mac.holdNextHello()
-    let started = ContinuousClock.now
-    await #expect(throws: CompanionConnectionError.unreachable(.generic)) {
-        _ = try await h.connectResult(paths: [hostedRelay])
-    }
-    #expect(ContinuousClock.now - started < .seconds(5))
+    let dial = Task { try await h.connectResult(paths: [hostedRelay]) }
+    // The clock stops at the hello's own limit, so no longer one can have ended the attempt.
+    try await clock.slept.until("the hello is waiting for its answer") { clock.deadlines.contains(limit) }
+    clock.advance(by: limit)
+    await #expect(throws: CompanionConnectionError.unreachable(.generic)) { _ = try await dial.outcome }
     #expect(await h.client.isConnected == false)
 }
 
