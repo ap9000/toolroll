@@ -1,9 +1,13 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { BrowserFlowStage as Step, BrowserFlowView } from "../../browser-workspace.js";
+import { createLazyStyleLoader } from "../lazy-style.js";
 import { KButton, KInput, KNotice, KSelect } from "../ui/kit/index.js";
 import { StepLibrary } from "./workflow-step-library.js";
 import { lastStep, unreachedWords, type Draft } from "./workflow-steps.js";
+
+declare const __SO_WORKFLOW_STEP_EDITOR_CSS__: string | undefined;
+export const ensureStyles = createLazyStyleLoader(() => typeof __SO_WORKFLOW_STEP_EDITOR_CSS__ === "string" ? __SO_WORKFLOW_STEP_EDITOR_CSS__ : "", 3000);
 
 type Kind = BrowserFlowView["kinds"][number];
 type Props = {

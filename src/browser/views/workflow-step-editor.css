@@ -1,0 +1,12 @@
+/* The full-screen editor's controls: room for a finger, words a phone doesn't zoom into, one column. They load with the
+   editor, not with every page. */
+[data-workflow-editor] :is(button, summary, select, input:not([type=checkbox]), label:has(input[type=checkbox])) { min-height: 44px !important; }
+[data-workflow-editor] button { min-width: 44px !important; }
+[data-workflow-editor] .k-btn { white-space: nowrap !important; }
+[data-workflow-editor] :is(input, select, textarea) { min-width: 0 !important; }
+[data-workflow-editor] :is(input, select, textarea, .fl-kind) { font-size: 16px !important; }
+[data-workflow-editor] select { max-width: 100% !important; }
+[data-workflow-editor] textarea { max-height: 35dvh !important; }
+[data-workflow-editor] .grid { grid-template-columns: minmax(0, 1fr) !important; }
+[data-workflow-editor] .grid.grid-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+[data-workflow-editor] .border { border-width: 0 !important; }

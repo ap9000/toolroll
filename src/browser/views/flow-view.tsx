@@ -1617,7 +1617,7 @@ function usePhone(): boolean {
   return phone;
 }
 
-const WorkflowStepEditor = lazy(() => import("./workflow-step-editor.js"));
+const WorkflowStepEditor = lazy(() => import("./workflow-step-editor.js").then(async editor => { await editor.ensureStyles(); return editor; }));
 const StepLibraryPopover = lazy(() => import("./workflow-step-library.js"));
 const ZOOM = { min: 0.4, max: 2.5 } as const;
 const PHONE_ZONE_WIDTH = 300;
