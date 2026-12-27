@@ -170,6 +170,8 @@ export async function secretEntryJourney(w, install, { on, start, verified }) {
     await nowhere("in the chat it began");
   }
 
+  await withTrouble();
+
   // While the agent works a key is asked about before it is queued, and a card waits for the reply.
   await start("Run the long audit");
   const queued = key(), waiting = on.locator("[data-direct-chat-queued-followup]");
@@ -186,6 +188,100 @@ export async function secretEntryJourney(w, install, { on, start, verified }) {
 
   const kept = holding(install.root, hidden);
   if (kept.length) throw Error("A key is in " + kept.join(", "));
+
+  /** What a person wrote survives a card that can't load, a tab that keeps nothing, and a page that isn't ready. */
+  async function withTrouble() {
+    await on.setViewportSize({ width: 390, height: 844 });
+    const reads = /\/engine\/direct-chats\/[0-9a-f]{32}\?inline=1/, late = () => waitFor(on.getByText("Couldn’t show the card."), "why the card isn't here");
+    const problems = [];
+    const attempt = async (what, steps) => { try { await steps(); } catch (error) { problems.push(what + ": " + error.message.split("\n")[0]); } finally { await on.unroute(reads); } };
+    const cards = () => posts.filter(one => /prompt=%2Fsecret/.test(one)).length;
+    const newChat = async text => {
+      await on.goto(install.base + "/direct-chats");
+      await untilHydrated(on);
+      await on.fill("#dc-new-prompt", text);
+      await until("the agent to be ready", () => on.locator(".dc-start-btn").isEnabled(), { everyMs: 100 });
+      await on.locator(".dc-start-btn").click();
+      await waitFor(line.locator("button:focus"), "the choice");
+    };
+    await attempt("In a chat, the card can't load", async () => {
+      await start("Review the discount rules");
+      await settled();
+      const safe = key(), text = "Use " + safe + " to list customers";
+      hidden.push(safe);
+      posts.length = 0;
+      await send(text);
+      await waitFor(line.locator("button:focus"), "the choice");
+      await on.route(reads, route => route.abort("internetdisconnected"));
+      await on.keyboard.press("Enter");
+      await late();
+      if (await composer.inputValue() !== text) throw Error("The message left before its card was on screen");
+      await picture(line, "8-late");
+      await on.unroute(reads);
+      if (await line.isVisible()) await button(line, "Save it safely").click();
+      await waitFor(card.locator("input[type=password]:focus"), "the card, once it loads");
+      if (await field.inputValue() !== safe || await composer.inputValue() !== "Use STRIPE_KEY to list customers" || cards() !== 1) throw Error("The key, the message or a second card");
+      await button(card, "Not now").click();
+      await receipt("STRIPE_KEY · Declined");
+    });
+    await attempt("In a new chat, the card can't load and the tab keeps nothing", async () => {
+      const safe = key(), text = "Use " + safe + " to list customers";
+      hidden.push(safe);
+      posts.length = 0;
+      await newChat(text);
+      await on.route(reads, route => route.abort("internetdisconnected"));
+      await on.keyboard.press("Enter");
+      await late();
+      if (await on.locator("#dc-new-prompt").inputValue() !== text) throw Error("The message left before its card was on screen");
+      await on.unroute(reads);
+      await button(line, "Save it safely").click();
+      await waitFor(card.locator("input[type=password]:focus"), "the card, once it loads");
+      if (await field.inputValue() !== safe || cards() !== 1) throw Error("The key is gone, or there are two cards");
+      await on.evaluate(() => { Storage.prototype.setItem = () => { throw new DOMException("full", "QuotaExceededError"); }; });
+      await button(card, "Not now").click();
+      await waitFor(on.getByText("This browser can’t keep the rest"), "why the message is still here");
+      if (await on.locator("#dc-new-prompt").inputValue() !== "Use STRIPE_KEY to list customers") throw Error("The rest of the message is gone");
+      await Promise.all([on.waitForURL(/\/direct-chats\/[0-9a-f]{32}$/), on.locator(".dc-start-btn").click()]);
+      await waitFor(on.locator(".dc-turn").getByText("Use STRIPE_KEY to list customers"), "the message in the chat it began");
+      await settled();
+    });
+    await attempt("A name no card can take", async () => {
+      const before = await on.locator(".dc-turn").count(), long = Array.from({ length: 6 }, () => "K" + randomBytes(4).toString("hex").toUpperCase()).join("_");
+      hidden.push(long);
+      posts.length = 0;
+      await send("/secret NODE_OPTIONS");
+      await waitFor(on.getByText("Use a name like STRIPE_KEY: up to 40"), "why that name can't be used");
+      await send("/secret " + long);
+      await waitFor(on.getByText("Use a name like STRIPE_KEY: up to 40"), "why a long name can't be used");
+      if (posts.some(one => one.includes(long)) || await on.locator(".dc-turn").count() !== before) throw Error("A long token was sent, or a blank turn was made");
+      await nowhere("after a long name");
+      await composer.fill("");
+    });
+    await attempt("The page's plain form", async () => {
+      const chat = on.url(), safe = key(), text = "Use " + safe + " to list customers";
+      hidden.push(safe);
+      await composer.fill(text);
+      // Past the page's own handler, as a press before it is ready would go.
+      await on.evaluate(() => document.querySelector(".dc-composer-form").submit());
+      await waitFor(on.getByText("This looks like a key, so it wasn’t sent."), "why it wasn't sent");
+      const words = on.locator("#dc-unsent");
+      if (await words.inputValue() !== text || on.url().includes(safe) || (await on.title()).includes(safe)) throw Error("The words didn't come back, or the key is in the address or title");
+      await picture(on.locator(".dc-unsent"), "9-plain");
+      await untilHydrated(on);
+      await words.fill("List customers without a key");
+      await on.getByRole("button", { name: "Send", exact: true }).click();
+      await on.waitForURL(chat);
+      await waitFor(on.locator(".dc-turn").getByText("List customers without a key"), "the edited message in the chat");
+      await settled();
+      // A new chat can't start until its page is ready.
+      await on.route(/\/assets\/.*\.js/, route => route.abort());
+      await on.goto(install.base + "/direct-chats");
+      const ready = await on.locator(".dc-start-btn").first().isEnabled();
+      await on.unroute(/\/assets\/.*\.js/);
+      if (ready) throw Error("A new chat can start before the page can ask");
+    });
+    if (problems.length) throw Error(problems.join("; "));
+  }
 }
 
 /** Files under `folder` with any of `values`. The install is running, so one that goes meanwhile holds nothing. */
