@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { cleanTempDirs, FakeCustody, makeGitRepo, mkTempDir } from "../../src/agent-thread/_test-kit.js";
 import { DirectChatHost } from "../../src/agent-thread/direct-host.js";
 import { parkSecret } from "../../src/agent-thread/secret-request.js";
@@ -15,6 +15,7 @@ import { derivePasskeyUserHandle } from "../../src/companion/webauthn.js";
 import { addApprover } from "../../src/scope.js";
 import { openStore, recordDirectChatTools } from "../../src/store.js";
 import { makeTurnSpec } from "../claude-chat.js";
+import { fakeOp, idOf, VAULT } from "../fake-op.mjs";
 import { fakePid } from "../fake-pid.js";
 import { EngineWire, PairingPhone, PhoneSession } from "../companion-phone.js";
 import { enrollAndUnlock, simulatedPasskey } from "../webauthn-test-support.js";
@@ -70,7 +71,7 @@ test("only the unlocked paired owner answers once and a lost reply needs no valu
       const session = await PhoneSession.connect(device, EngineWire.open(engine, "device", device.deviceId));
       const hello = await session.call("device.hello", { features });
       expect(hello).toMatchObject({ ok: true });
-      expect(JSON.stringify(hello).includes("chat.direct.secret.entry.v1")).toBe(features.length > 0);
+      for (const more of ["entry", "onepassword"]) expect(JSON.stringify(hello).includes(`chat.direct.secret.${more}.v1`)).toBe(features.length > 0);
       return session;
     };
     const legacy = await connect([]);
@@ -102,6 +103,15 @@ test("only the unlocked paired owner answers once and a lost reply needs no valu
     expect(await answer()).toMatchObject({ ok: false, code: "not_found" });
     visible = true;
     expect(await answer({ ...params, secretCard: "0".repeat(32) })).toMatchObject({ result: { ok: false } });
+    // Cancel on the phone closes 1Password's question on the Mac.
+    const op = onePassword(value);
+    op.mode("hang");
+    const stream = session.nextStream, listing = session.open(method + ".choices", { threadId, turn, secretCard });
+    await vi.waitFor(() => expect(op.pid()).toBeGreaterThan(0));
+    process.kill(op.pid(), 0);
+    await session.cancel(stream);
+    await vi.waitFor(() => expect(() => process.kill(op.pid(), 0)).toThrow());
+    await listing;
     store.handle.prepare("UPDATE direct_chat_tool_delivery SET tools_json=json_set(tools_json,'$.secret.at',?)").run(new Date(0).toISOString());
     expect(await answer()).toMatchObject({ result: { ok: false } });
     store.handle.prepare("UPDATE direct_chat_tool_delivery SET tools_json=json_set(tools_json,'$.secret.at',?)").run(now.toISOString());
@@ -158,7 +168,15 @@ const uuid = () => { const h = id(); return `${h.slice(0, 8)}-${h.slice(8, 12)}-
 const letters = (n: number) => "a1B2" + randomBytes(n).toString("base64").replace(/[^A-Za-z0-9]/g, "k").slice(0, n - 4);
 const stripe = () => ["sk_", "live_", letters(28)].join("");
 
-const dirs: string[] = [];
+const dirs: string[] = [], title = "Payments provider", item = `${VAULT}/${idOf("payments")}`;
+/** The stand-in for `op`. The real one is never called. */
+function onePassword(value: string) {
+  const bin = mkTempDir(dirs);
+  vi.stubEnv("TOOLROLL_PATH_AS_GIVEN", "1");
+  vi.stubEnv("PATH", bin + ":" + process.env["PATH"]);
+  return fakeOp(bin, { value, items: [{ id: idOf("archive"), title: "Archive" }, { id: idOf("payments"), title }],
+    fields: [{ id: "username", type: "STRING", purpose: "USERNAME", label: "username", value: "sam" }, { id: "credential", type: "CONCEALED", label: "API key", value: "never-listed" }] });
+}
 type Reply = Record<string, unknown> & { pastedSecret?: { start: number; length: number; name?: string; sendAnyway: string } };
 let world: Awaited<ReturnType<typeof chatWorld>>;
 async function chatWorld() {
@@ -233,8 +251,63 @@ afterEach(async () => {
   world.host.close();
   await world.host.drainPendingCleanups();
   world.store.close();
+  vi.unstubAllEnvs();
   cleanTempDirs(dirs);
 });
+
+test("a phone chooses in 1Password for its own open card, sees names and never a value, and nothing keeps them", async () => {
+  const { send, call, last, settle, holds, launches, unlock, store, threadId, nextMinute } = world, value = letters(32), op = onePassword(value);
+  await unlock();
+  settle();
+  await send("/secret PAYMENTS_KEY");
+  const turn = await last(), card = { threadId, turn: turn.turnId, secretCard: turn.secretCard!["id"] }, ref = item + "/credential";
+  expect(turn.secretCard).toMatchObject({ onePassword: "Approve in 1Password on this computer" });
+  const list = (more = {}, connected?: null) => call("secret.choices", { ...card, ...more }, connected);
+
+  clearPasskeyLeases(store);
+  expect(await list()).toMatchObject({ code: "passkey_step_up_required" });
+  await unlock();
+  expect(await list({}, null)).toMatchObject({ code: "not_found" });
+  for (const more of [{ secretValue: value }, { destination: "run" }, { secretName: "OTHER" }]) expect(await list(more), JSON.stringify(more)).toMatchObject({ code: "invalid_params" });
+  for (const more of [{ secretCard: "0".repeat(32) }, { turn: "0".repeat(32) }]) expect(await list(more)).toMatchObject({ ok: false });
+  expect(op.calls()).toEqual([]);
+  nextMinute();
+  await unlock();
+
+  expect(await list()).toEqual({ ok: true, choices: [{ id: item, name: title, vault: "Shop" }, { id: `${VAULT}/${idOf("archive")}`, name: "Archive", vault: "Shop" }] });
+  expect(await list({ secretRef: item })).toEqual({ ok: true, choices: [{ id: ref, name: "API key" }] });
+  op.mode("signed-out");
+  expect(await list()).toEqual({ ok: false, error: expect.stringMatching(/isn’t signed in/) });
+  op.mode("ready");
+  nextMinute();
+
+  // The window can end while 1Password asks. Neither the names nor the value get out then.
+  await unlock();
+  for (const wait of [() => list(), () => call("secret", { ...card, destination: "run", secretRef: ref })]) {
+    op.mode("slow");
+    const waiting = wait();
+    await op.approve();
+    clearPasskeyLeases(store);
+    op.mode("ready");
+    expect(JSON.stringify(await waiting)).not.toContain(title);
+    await unlock();
+  }
+  expect([launches.length, (await last()).secretCard]).toMatchObject([1, { result: null }]);
+  expect(await call("secret", { ...card, destination: "run", secretRef: ref, secretValue: value })).toMatchObject({ ok: false });
+  expect(await call("secret", { ...card, destination: "run", secretRef: ref })).toMatchObject({ ok: true });
+  expect(launches.at(-1)!.env["TOOLROLL_TURN_VALUE"]).toBe(value);
+  expect([holds(value), holds("never-listed"), holds(title), holds("Archive")]).toEqual([[], [], ["a reply"], ["a reply"]]);
+}, 30_000);
+
+test("a 1Password list too long for the phone is refused in words", async () => {
+  const { send, call, last, settle, unlock, threadId } = world, op = onePassword(letters(32));
+  await unlock();
+  settle();
+  await send("/secret PAYMENTS_KEY");
+  op.stocks(Array.from({ length: 6000 }, (_, at) => ({ id: idOf("item" + String(at).padStart(5, "0").replace(/\d/g, d => "abcdefghij"[Number(d)]!)), title: "Item " + at })));
+  const turn = await last();
+  expect(await call("secret.choices", { threadId, turn: turn.turnId, secretCard: turn.secretCard!["id"] })).toEqual({ ok: false, error: expect.stringMatching(/too many items/) });
+}, 30_000);
 
 test("a key pasted on the phone is asked about before anything of it is written, and only that yes sends it", async () => {
   const { send, settle, holds, receipts, launches, unlock, threadId } = world, key = stripe();

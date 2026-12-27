@@ -23,6 +23,7 @@ const DEADLINE_MS = 45_000;
 const OUTPUT = 4 * 1024 * 1024;
 const WAITING = 3;
 
+export const TOO_MANY_ITEMS = "1Password has too many items to list here. Enter the value instead.";
 const issues = {
   missing: "1Password’s command-line tool isn’t on this computer.",
   signIn: "1Password’s command-line tool isn’t signed in. In the 1Password app, open Settings → Developer and turn on “Integrate with 1Password CLI”.",
@@ -31,7 +32,7 @@ const issues = {
   access: "1Password didn’t give access to that item.",
   token: "1Password didn’t accept its service account token. Save a new one in Settings → Integrations.",
   empty: "The 1Password service account can’t read any items. Add one to its vault, or create a service account that can read another vault.",
-  large: "1Password has too many items to list here. Enter the value instead.",
+  large: TOO_MANY_ITEMS,
   busy: "1Password is already waiting for an answer. Finish that first.",
   failed: "1Password couldn’t answer. Try again.",
 };
