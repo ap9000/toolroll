@@ -5,6 +5,7 @@ import ToolrollSharedUI
 enum WorkFilter: String, CaseIterable, Identifiable {
     case needsYou
     case running
+    case queued
     case done
     case archived
     case all
@@ -16,6 +17,7 @@ enum WorkFilter: String, CaseIterable, Identifiable {
         case .needsYou: return Vocabulary.Groups.you
         case .all: return "All"
         case .running: return "Running"
+        case .queued: return "Queued"
         case .archived: return "Archived"
         case .done: return Vocabulary.Groups.done
         }
@@ -26,6 +28,7 @@ enum WorkFilter: String, CaseIterable, Identifiable {
         case .needsYou: return "Needs"
         case .all: return "All"
         case .running: return "Running"
+        case .queued: return "Queued"
         case .archived: return "Archived"
         case .done: return Vocabulary.Groups.done
         }
@@ -36,6 +39,7 @@ enum WorkFilter: String, CaseIterable, Identifiable {
         case .needsYou: return .needsYou
         case .all: return .all
         case .running: return .running
+        case .queued: return .queued
         case .archived: return .archived
         case .done: return .completed
         }
@@ -72,6 +76,9 @@ struct WorkInboxView: View {
     @State private var pairedFromHere = false
     @State private var showAllMacs = false
     @State private var watchTarget: LiveWatchTarget?
+    /// Which "Up first" lists are open, and what is drawn while a finger is on the list.
+    @State private var folds = ForYouFolds()
+    @State private var held: InboxPage?
     @Environment(\.toolrollAppearance) private var appearance
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -135,6 +142,10 @@ struct WorkInboxView: View {
                 .listStyle(.insetGrouped)
                 .scrollContentBackground(.hidden)
                 .listSectionSpacing(.compact)
+                .modifier(HoldWhileScrolling(page: page.value, held: $held))
+                .onChange(of: appState.chatScope) { _, _ in folds = ForYouFolds() }
+                .onChange(of: "\(filter.rawValue)#\(appState.chatScope ?? "")#\(appState.workProject?.id ?? "")") { _, _ in held = nil }
+                .onChange(of: page.value?.groups?.groups ?? [], initial: true) { _, groups in folds.keep(groups) }
                 .animation(reduceMotion ? nil : .snappy(duration: 0.4), value: appState.needsCount)
                 .contentMargins(.top, 12, for: .scrollContent)
                 .contentMargins(.bottom, 12, for: .scrollContent)
@@ -203,6 +214,7 @@ struct WorkInboxView: View {
                                     Picker("Status", selection: $filter) {
                                         Text("Any status").tag(scope.wrappedValue)
                                         Text("Running").tag(WorkFilter.running)
+                                        Text("Queued").tag(WorkFilter.queued)
                                         Text("Finished").tag(WorkFilter.done)
                                         if appState.supportsLists { Text("Archived").tag(WorkFilter.archived) }
                                     }
@@ -659,6 +671,7 @@ struct WorkInboxView: View {
         var waiting = false
         var reviewAll = false
         let entries: [NeedsEntry]
+        var pinnedNeeds = 0
     }
 
     private func visibleSections(_ page: InboxPage) -> [WorkSection] {
@@ -704,10 +717,11 @@ struct WorkInboxView: View {
             if !entries.isEmpty { groups.append(WorkSection(name: section.id.rawValue, waiting: section.id == .decide, entries: entries)) }
         }
         if !pinned.isEmpty {
+            if groups.first?.waiting == true { groups[0].pinnedNeeds = waitingCount - groups[0].entries.count }
             let at = groups.first?.waiting == true ? 1 : 0
             groups.insert(WorkSection(name: "Pinned", entries: pinned), at: at)
         }
-        if waitingCount > 1 { groups[0].reviewAll = true }
+        if waitingCount > 1 { groups[0].reviewAll = page.groups == nil }
         return groups
     }
 
@@ -774,8 +788,57 @@ struct WorkInboxView: View {
         } preview: { EmptyView() })
     }
 
-    private func workSection(_ section: WorkSection) -> some View {
+    /// Linked tasks as one item each (ForYouView.swift), a section to a group.
+    private func upFirst(_ forYou: ForYou, rows: [WorkRow]) -> some View {
+        ForEach(forYou.groups, id: \.id) { group in
+            let first = group.id == forYou.groups.first?.id
+            Section {
+                ForEach(folds.items(group)) { item in
+                    ForYouItemView(item, of: group, lead: first, folds: $folds, act: { openTask(group.id) }, open: openLink)
+                        .listRowInsets(EdgeInsets(top: item == .head ? 14 : 4, leading: 16, bottom: item == .head ? 16 : 4, trailing: 16))
+                        .modifier(GroupedRowActions(app: appState, row: groupedRow(item, of: group, in: rows)) { openTask($0) } watch: { row, run in
+                            watchTarget = LiveWatchTarget(taskId: row.id, run: run, title: row.title)
+                        })
+                        .listRowBackground(ToolrollTheme.surface)
+                }
+            } header: {
+                if first {
+                    HStack {
+                        Text(verbatim: forYou.labels.first)
+                        Spacer()
+                        if appearance.swipeToDecide, forYou.count > 1 { reviewAll }
+                    }
+                }
+            }
+            .textCase(nil)
+        }
+    }
+
+    private func groupedRow(_ item: ForYouItem, of group: ForYouGroup, in rows: [WorkRow]) -> WorkRow? {
+        switch item {
+        case .head: rows.first { $0.id == group.id }
+        case .row(let one): rows.first { $0.id == one.id }
+        default: nil
+        }
+    }
+
+    private func openLink(_ link: EngineLink) {
+        switch link {
+        case .task(let id): openTask(id)
+        case .queued: filter = .queued
+        }
+    }
+
+    private var reviewAll: some View {
+        Button("Review all") { promptFocused = false; showDeck = true }
+            .font(.subheadline)
+            .textCase(nil)
+            .accessibilityIdentifier("work.openDeck")
+    }
+
+    private func workSection(_ section: WorkSection, below groups: ForYou?) -> some View {
         let entries = section.entries
+        let count = groups?.others(apart: section.pinnedNeeds, shown: entries.count) ?? entries.count
         let hasHeader = !section.name.isEmpty || section.waiting || (appearance.swipeToDecide && section.reviewAll)
         return Section {
             ForEach(entries) { entry in
@@ -792,20 +855,17 @@ struct WorkInboxView: View {
         } header: {
             if hasHeader {
                 HStack(spacing: 6) {
-                    Text(section.waiting ? "Needs you" : section.name)
+                    Text(section.waiting ? groups?.labels.other ?? "Needs you" : section.name)
                     if section.waiting {
-                        Text("\(entries.count)")
+                        Text("\(count)")
                             .monospacedDigit()
                             .foregroundStyle(ToolrollTheme.muted)
                             .contentTransition(.numericText(countsDown: true))
-                            .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: entries.count)
+                            .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: count)
                     }
                     Spacer()
                     if appearance.swipeToDecide && section.reviewAll {
-                        Button("Review all") { promptFocused = false; showDeck = true }
-                            .font(.subheadline)
-                            .textCase(nil)
-                            .accessibilityIdentifier("work.openDeck")
+                        reviewAll
                     }
                 }
             }
@@ -844,12 +904,12 @@ struct WorkInboxView: View {
     }
 
     private var isStatusNarrowed: Bool {
-        filter == .running || filter == .done || filter == .archived
+        filter == .running || filter == .queued || filter == .done || filter == .archived
     }
 
     private var moreMenuValue: String {
         guard !appState.isOffline else { return "" }
-        let status = filter == .archived ? "Archived" : filter == .running ? "Running" : filter == .done ? "Finished" : nil
+        let status = filter == .archived ? "Archived" : filter == .running ? "Running" : filter == .queued ? "Queued" : filter == .done ? "Finished" : nil
         let order = InboxTicket.ordered(filter.view) && appState.needsOrder != .newest ? appState.needsOrder.title : nil
         return [status, order].compactMap { $0 }.joined(separator: ", ")
     }
@@ -870,7 +930,7 @@ struct WorkInboxView: View {
     }
 
     private var statusFilterLine: some View {
-        let label = Text(filter == .archived ? "Archived" : filter == .running ? "Running only" : "Finished only")
+        let label = Text(filter == .archived ? "Archived" : filter == .running ? "Running only" : filter == .queued ? "Queued only" : "Finished only")
             .font(.footnote)
             .foregroundStyle(ToolrollTheme.muted)
         let clear = Button("Show all") { filter = .all }
@@ -895,9 +955,10 @@ struct WorkInboxView: View {
 
     @ViewBuilder
     private var content: some View {
-        if let value = page.value {
+        if let value = held ?? page.value {
             let sections = visibleSections(value)
-            if sections.isEmpty && value.next == nil && activeChats.isEmpty {
+            let groups = filter == .needsYou || filter == .all ? value.groups : nil
+            if sections.isEmpty && groups == nil && value.next == nil && activeChats.isEmpty {
                 if let failure = page.failure {
                     failedState(failure)
                 } else if page.phase == .loaded {
@@ -914,8 +975,9 @@ struct WorkInboxView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
+                if let groups { upFirst(groups, rows: value.rows) }
                 ForEach(sections, id: \.name) { section in
-                    workSection(section)
+                    workSection(section, below: groups)
                 }
                 if value.next != nil {
                     loadMore(failure: value.moreFailure)
@@ -1052,7 +1114,7 @@ struct WorkInboxView: View {
     }
 
     private var activeChats: [DirectChatSummary] {
-        guard !appState.isOffline, filter != .archived, filter != .done, appState.workProject == nil else { return [] }
+        guard !appState.isOffline, filter != .archived, filter != .done, filter != .queued, appState.workProject == nil else { return [] }
         let asking = Set(page.value?.otherNeeds.compactMap(\.turboThread) ?? [])
         return (appState.leadChat.directList ?? []).filter {
             !asking.contains($0.id) && !$0.readOnly && (($0.live?.status == .working && filter != .needsYou) || ($0.live?.status == .stuck && filter != .running))
@@ -1067,7 +1129,9 @@ struct WorkInboxView: View {
         let steps = appState.steps(row.id).value
         let tile = appState.liveTile(for: row.id)
         return HStack {
-            if row.kind == .running && filter != .archived {
+            if let waits = row.waitsFor, filter != .archived {
+                WaitingRow(row: row, waits: waits, steps: steps, tile: tile, offline: appState.isOffline, open: openTask)
+            } else if row.kind == .running && filter != .archived {
                 LiveThreadCard(card: ThreadCard(row, tile: tile), offline: appState.isOffline) { openTask(row.id) }
             } else {
                 Button { openTask(row.id) } label: {
@@ -1150,6 +1214,7 @@ struct WorkInboxView: View {
         case .needsYou: return "All caught up"
         case .all: return "No tasks yet"
         case .running: return "Nothing running"
+        case .queued: return "Nothing queued"
         case .archived: return "Nothing archived"
         case .done: return "Nothing finished yet"
         }
@@ -1161,6 +1226,7 @@ struct WorkInboxView: View {
             case .needsYou: return "Nothing is waiting on you in \(project.name)."
             case .all: return "No tasks in \(project.name)."
             case .running: return "Nothing is running in \(project.name)."
+            case .queued: return "Nothing is queued in \(project.name)."
             case .archived: return nil
             case .done: return "Nothing has finished in \(project.name)."
             }
@@ -1473,7 +1539,7 @@ struct WorkRowCard: View {
                     EmptyView()
                 } else if row.kind == .running && !paused && !offline && row.workStatus(steps: steps) == .live {
                     Text(verbatim: liveTile?.watchLine ?? summary).font(.footnote).foregroundStyle(ToolrollTheme.muted)
-                } else if (row.kind != .done && row.kind != .queued) || row.checkIssue(steps) != nil || row.problem != nil || row.waiting != nil {
+                } else if row.waitsFor == nil, (row.kind != .done && row.kind != .queued || row.checkIssue(steps) != nil || row.problem != nil || row.waiting != nil) {
                     Text(verbatim: summary)
                         .font(.footnote)
                         .foregroundStyle(row.workStatus(steps: steps) == .failed ? ToolrollTheme.danger : ToolrollTheme.muted)

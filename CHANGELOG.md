@@ -5,6 +5,13 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## Unreleased
+
+### New
+
+- **What unblocks the most, first.** For you in the Mac and iPhone apps shows linked tasks as one item, as the web does:
+  the approval or failure they wait on leads, with the tasks behind it. Every badge counts them once.
+
 ## 0.9.229 — 2026-12-26
 
 Agents can ask for a secret without it ever landing in the chat, and one look carries across every app.

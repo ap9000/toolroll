@@ -12,7 +12,7 @@ import { fileOverlapOf } from "./file-overlap.js";
 import { displayRuns, type DisplayRun } from "./run-model.js";
 import { closeSync, constants as fsConstants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
-import { agentSaidOf, movedToRoadmapOf, planProblemsOf, type Run, type Store, type TaskFamily } from "./store.js";
+import { agentSaidOf, movedToRoadmapOf, planProblemsOf, taskVersionLanded, type Run, type Store, type TaskFamily } from "./store.js";
 import { movedToRoadmapLabel } from "./move-to-roadmap.js";
 import { parseRoadmapItemId } from "./roadmap-types.js";
 import { codexOfflineDependencySuggestion, failedAttemptSentence, latestFinishedAttempt, stopSuggestionOf } from "./needs-you.js";
@@ -51,6 +51,8 @@ import { agentChoicesFor, routeOfTask } from "./agentconfig.js";
 import { cleanFindingText, findingFromWords, findingRowsOfFamily, FINDING_TEXT_LIMIT } from "./findings.js";
 import { FINDINGS_MAX } from "./contracts/review-findings.js";
 import { taskControlOf } from "./task-control.js";
+import { diagnoseTaskDispatch } from "./dispatch.js";
+import { taskWaits } from "./for-you.js";
 
 /** A run that is the task's delivered result (task-views.ts runIsTaskResult): a finished build or investigation. */
 const isResultRun = (run: Pick<Run, "role" | "finishedAt">): boolean => run.finishedAt !== null && (run.role === "builder" || run.role === "scout");
@@ -203,6 +205,7 @@ export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer =
     planStopped: movedMeta !== null ? null : planStoppedOf(store, current.id, ref?.id ?? null, plannerRuns),
     plan: movedMeta !== null ? null : planAskOf(store, current.id, current.state, ref, scope, live !== null, now),
     planQueued: movedMeta !== null ? false : planQueuedOf(store, current.state, ref, scope, live !== null, now),
+    ...(movedMeta === null && item?.status.token === "waiting-dependency" ? waitsForOf(store, current.id, now, access, canSee) : {}),
     approval: scope !== null && approved && scope.approvedBy !== null
       ? { by: scope.approvedBy, you: viewer !== null && scope.approvedBy === viewer, automatic: AUTOMATIC.has(String(scope.approvalBasis ?? "")) } : null,
     // A model pick (POST /t/<task>/route): the digest it binds to, the configured choices it may name, and one waiting.
@@ -234,6 +237,19 @@ export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer =
     ...(movedMeta === null ? {} : { movedToRoadmap: movedMeta }),
     room: `task:${encodeURIComponent(root.id)}`,
   };
+}
+
+/** What a waiting task waits for, in its row's own words (for-you.ts taskWaits). A task the reader can't see is never named. */
+function waitsForOf(store: Store, id: string, now: Date, access: WorkSummaryAccess, canSee: (repo: string | null) => boolean): Pick<StepCards, "waitsFor"> {
+  const edges = store.blockerEdges(id), dispatch = diagnoseTaskDispatch(store, id, now, access.repos);
+  // A follow-up waiting for its own parent has no link to name: its row's words stand.
+  if (dispatch?.blockerTaskId != null && !edges.some(one => one.blocker === dispatch.blockerTaskId)) return {};
+  const waitsFor = taskWaits(edges.map(({ blocker, untilLanded }) => {
+    // Whether it still holds this task up is read for every one, so a finished one never shows; its title only where it may be seen.
+    const ref = store.lookupRef(blocker), admitted = ref !== null && canSee(ref.repo), task = store.getTask(blocker);
+    return { id: blocker, title: admitted ? task?.title ?? null : null, state: task?.state ?? null, admitted, ...(untilLanded && !taskVersionLanded(store, blocker) ? { untilLanded: true } : {}) };
+  }));
+  return waitsFor === null ? {} : { waitsFor };
 }
 
 /** The builds of every version of a task, newest first (the current version's runs already read are reused). */

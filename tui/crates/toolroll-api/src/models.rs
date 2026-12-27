@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "9578f4d99fbcd1ed5acd50a73633f6cc02112a0be5a1f7875bdee477a2b9be77";
+    "19cba15035bddb6f7fb62e413802d393e505f3cc258a7f8108168ba510abd6de";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -958,6 +958,8 @@ pub struct StepCards {
     pub plan: Option<PlanAsk>,
     #[serde(default)]
     pub plan_queued: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits_for: Option<Vec<LinkedWords>>,
     pub approval: Option<Approval>,
     #[serde(default)]
     pub scope_digest: Option<String>,

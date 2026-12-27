@@ -295,6 +295,8 @@ export async function pushPass(
   report.retired += store.retirePushSubscriptionsOfOtherKeys(keys.fingerprint, clock());
   report.seeded = store.seedPushPairs(clock());
 
+  // Loaded here: the Work reads load this file's own importers first (companion/counts.ts).
+  const { phoneNeedsCount } = await import("./companion/counts.js");
   const pairs = store.claimPushPairs(owner, PUSH_CLAIM_TTL_MS, 32, clock());
   let sawAccepted = false;
   for (const pair of pairs) {
@@ -323,10 +325,9 @@ export async function pushPass(
       body = encryptPushPayload(
         subscription.p256dh,
         subscription.auth,
-        // The badge count rides every push: the same inbox classifier the
-        // console's own sidebar badge reads, unscoped (a phone has no
-        // project pane), computed at send time.
-        buildPushPayload(fenced.notificationRow, store.countInboxScoped(null, clock(), 100, null).count, release),
+        // The badge count rides every push, computed at send time: what this person's own Needs you shows, where linked
+        // tasks are one item.
+        buildPushPayload(fenced.notificationRow, phoneNeedsCount(store, subscription.approver, clock()), release),
       );
     } catch {
       // Off-curve or malformed subscriber material: the device, not us.
