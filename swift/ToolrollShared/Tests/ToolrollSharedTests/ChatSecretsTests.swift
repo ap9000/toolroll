@@ -135,3 +135,25 @@ func secretCardIsNamedFirst() async throws {
     #expect(entry.name.isEmpty)
     #expect(DirectSecretFailure("Use a name like STRIPE_KEY: up to 40 capital letters, numbers and underscores. Some names are taken by the agent.") == .name)
 }
+
+@Test("What is left of a key after an edit is still known, and other words are not")
+func partsOfAKey() {
+    let key = stripe(), body = letters(60), word = ["hunt", "er2"].joined()
+    var held = HeldKeys()
+    held.note("Check the totals")
+    #expect(held.isEmpty)
+    let left: [(String, [String])] = [
+        ("Use \(key) to list customers", [String(key.prefix(14)), String(key.suffix(8)), "x" + key.dropFirst(5).prefix(12) + "y"]),
+        (["-----BEGIN ", "PRIVATE KEY-----\n"].joined() + body, [String(body.suffix(20)), String(body.prefix(9))]),
+        ("/secret STRIPE_KEY " + word, [word, "Use " + word]),
+        ("https://shop:\(word)pass@db.internal/x", [word + "pass"]),
+    ]
+    for (text, parts) in left {
+        held = HeldKeys()
+        held.note(text)
+        #expect(held.mark(text))
+        for part in parts { #expect(held.mark(part), "\(text.prefix(12)) \(part.count)") }
+        #expect(!held.mark("Check the footer") && !held.mark("Use STRIPE_KEY to list customers"))
+        #expect(!String(reflecting: held).contains(key.prefix(8)) && !"\(held)".contains(word))
+    }
+}

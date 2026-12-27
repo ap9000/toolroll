@@ -87,7 +87,7 @@ final class LeadChatModel {
 
     /// A closed chat's box keeps no message that may hold a key.
     private func forgetKeys(of closed: [String]) {
-        for id in closed where book.drafts["direct:" + id].map(SecretText.mayHoldKey) == true { setDirectDraft("", thread: id) }
+        for id in closed where book.mayHoldKey("direct:" + id) { setDirectDraft("", thread: id) }
     }
 
     func openThread(_ page: ThreadPage, from origin: RootTab) {
@@ -1745,7 +1745,7 @@ final class LeadChatModel {
         let entry = ChatOutboxEntry(key: UUID().uuidString.lowercased(), threadKey: chat?.key ?? thread.key, text: text, createdAt: Date(),
                                     attachments: files.compactMap(\.uploaded))
         if !isWorking { asked = (entry.key, entry.createdAt) }
-        book.outbox.append(entry)
+        book.send(entry, from: thread.key)
         book.setDraft("", for: thread.key)
         appliedPageThread = nil
         let sentIds = files.map(\.id)
@@ -1766,7 +1766,7 @@ final class LeadChatModel {
         let entry = ChatOutboxEntry(key: UUID().uuidString.lowercased(), threadKey: chat?.key ?? thread.key, text: option, createdAt: Date(), attachments: [])
         answeredAsks[entry.key] = ask.turn
         if !isWorking { asked = (entry.key, entry.createdAt) }
-        book.outbox.append(entry)
+        book.send(entry)
         notice = nil
         sentCount += 1
         messageTick += 1
@@ -1776,12 +1776,12 @@ final class LeadChatModel {
 
     /// Retry after a refusal: a new tap, so a new key (the refused one is never reused).
     func retry(_ key: String) {
-        guard canRetry, let index = book.outbox.firstIndex(where: { $0.key == key }) else { return }
-        let old = book.outbox.remove(at: index)
-        let entry = ChatOutboxEntry(key: UUID().uuidString.lowercased(), threadKey: old.threadKey, text: old.text, createdAt: Date(), attachments: old.attachments)
+        guard canRetry, let old = book.outbox.first(where: { $0.key == key }), !old.isDropped else { return }
+        let entry = old.again(key: UUID().uuidString.lowercased(), at: Date())
+        book.outbox.removeAll { $0.key == key }
         answeredAsks[entry.key] = answeredAsks.removeValue(forKey: key)
         if !isWorking { asked = (entry.key, entry.createdAt) }
-        book.outbox.append(entry)
+        book.send(entry)
         sentCount += 1
         messageTick += 1
         flushSave()
@@ -1790,10 +1790,10 @@ final class LeadChatModel {
 
     /// Puts a refused message back in the composer to change it.
     func edit(_ key: String) {
-        guard let index = book.outbox.firstIndex(where: { $0.key == key }) else { return }
-        let old = book.outbox.remove(at: index)
+        guard let old = book.outbox.first(where: { $0.key == key }), !old.isDropped else { return }
         answeredAsks[key] = nil
         draft = old.text
+        book.takeBack(old, to: thread.key)
         // Its files go back in the composer as they are on the Mac (uploaded, not sent).
         for file in old.attachments {
             let preview = attachmentLoader.cached(file.id, variant: .full).map { PreparedAttachment(kind: file.kind, mime: file.mime, filename: file.filename, data: $0) }
@@ -1820,6 +1820,8 @@ final class LeadChatModel {
         inFlight.insert(key)
         defer { inFlight.remove(key) }
         book.outbox[index].attempts += 1
+        // Its words aren't saved. After a restart this says whether it may have gone out.
+        if entry.mayHoldKey { flushSave() }
         let target = ChatThread(key: entry.threadKey) ?? thread
         // This send belongs to this book's Mac: it goes out only while that Mac is on screen, and its answer lands only in
         // this book. An answer that comes after a switch is dropped; the send stays in its own book (saved on the

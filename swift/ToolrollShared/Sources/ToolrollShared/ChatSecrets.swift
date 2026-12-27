@@ -72,6 +72,8 @@ public final class ChatSecrets {
         public let request: String
         public let sendAnyway: String
         fileprivate let draft: String
+        /// Which message it was, files included. Any change makes another one, and changing it back doesn't undo that.
+        fileprivate let version: UUID?
 
         public var customMirror: Mirror { Mirror(self, children: []) }
     }
@@ -101,7 +103,7 @@ public final class ChatSecrets {
     public init() {}
 
     /// `draft`: the words in the box. `sent`: what went out for them, trimmed and with its files named after the words.
-    public func ask(_ pasted: PastedSecret, draft: String, sent: String, request: String) {
+    public func ask(_ pasted: PastedSecret, draft: String, version: UUID? = nil, sent: String, request: String) {
         let box = draft as NSString, message = sent as NSString, place = pasted.place
         let leading = sent.first?.isWhitespace == true ? 0
             : draft.unicodeScalars.prefix { $0.properties.isWhitespace }.reduce(0) { $0 + $1.utf16.count }
@@ -110,13 +112,15 @@ public final class ChatSecrets {
         let found = place.start >= 0 && place.length > 0 && said.upperBound <= message.length && mark.upperBound <= box.length
             && box.substring(with: mark).utf16.elementsEqual(message.substring(with: said).utf16)
         question = Question(words: pasted.words, name: place.name, mark: found ? mark : nil, sent: sent, request: request,
-                            sendAnyway: place.sendAnyway, draft: draft)
+                            sendAnyway: place.sendAnyway, draft: draft, version: version)
     }
 
     public func dismiss() { question = nil }
 
-    /// The question, while these are still the words it is about.
-    public func question(for draft: String) -> Question? { question.flatMap { $0.draft == draft ? $0 : nil } }
+    /// The question, while this is still the message it is about.
+    public func question(for draft: String, version: UUID? = nil) -> Question? {
+        question.flatMap { $0.draft == draft && $0.version == version ? $0 : nil }
+    }
 
     /// The words changed: the question was about other ones.
     public func edited(_ draft: String) {

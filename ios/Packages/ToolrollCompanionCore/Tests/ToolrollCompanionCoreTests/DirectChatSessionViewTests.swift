@@ -312,4 +312,60 @@ func aKeyIsNeverInASavedDraft() throws {
         let kept = store.load(machineId: "mac", deviceId: "phone")
         #expect(kept.drafts == ["direct:other": "Check the totals"] && kept.homeDraft == nil)
     }
+    // Part of a key, left after some of it was deleted, is no better.
+    book.setDraft("Use " + key, for: "direct:chat")
+    book.homeDraft = "Use " + key
+    for half in [key.prefix(30), key.prefix(14), key.suffix(20)].map(String.init) {
+        book.setDraft("Use " + half, for: "direct:chat")
+        book.homeDraft = half
+        try store.save(book)
+        #expect(store.load(machineId: "mac", deviceId: "phone").drafts == ["direct:other": "Check the totals"])
+        #expect(store.load(machineId: "mac", deviceId: "phone").homeDraft == nil)
+    }
+    book.moveHomeDraftToLead()
+    try store.save(book)
+    #expect(store.load(machineId: "mac", deviceId: "phone").drafts == ["direct:other": "Check the totals"])
+    book.setDraft("", for: "direct:chat")
+    book.setDraft("Use STRIPE_KEY", for: "direct:chat")
+    try store.save(book)
+    #expect(store.load(machineId: "mac", deviceId: "phone").drafts["direct:chat"] == "Use STRIPE_KEY")
+}
+
+@Test("A message with a key that waits to go out is not written down, and says so after a restart")
+func aKeyIsNeverInTheSavedOutbox() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("chat-keys-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = CompanionChatBookStore(directory: folder, tombstones: CompanionPairingTombstones()), key = madeUpKey()
+    func saved() throws -> String {
+        try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            .map { String(decoding: try Data(contentsOf: $0), as: UTF8.self) }.joined()
+    }
+    var book = CompanionChatBook(machineId: "mac", deviceId: "phone")
+    func entry(_ name: String, _ text: String, _ state: ChatOutboxEntry.State, attempts: Int) -> ChatOutboxEntry {
+        ChatOutboxEntry(key: name, threadKey: "lead", text: text, createdAt: Date(), state: state, attempts: attempts)
+    }
+    book.setDraft("Use " + key, for: "lead")
+    book.send(entry("waiting", "Use " + key, .sending, attempts: 0), from: "lead")
+    book.send(entry("tried", "Use " + key, .sending, attempts: 1), from: "lead")
+    book.send(entry("refused", "Use " + key, .notSent(reason: "Busy"), attempts: 1), from: "lead")
+    book.setDraft("Use " + key.prefix(30), for: "lead")
+    book.send(entry("half", "Use " + key.prefix(30), .sending, attempts: 0), from: "lead")
+    book.send(entry("plain", "Check the totals", .sending, attempts: 0), from: "lead")
+    book.setDraft("", for: "lead")
+    try store.save(book)
+    #expect(try !saved().contains(key.prefix(12)))
+    #expect(book.outbox.first?.text == "Use " + key, "It can still go out while the app runs")
+    let kept = store.load(machineId: "mac", deviceId: "phone").outbox
+    #expect(kept.map(\.key) == ["waiting", "tried", "refused", "half", "plain"])
+    #expect(kept.map(\.isDropped) == [true, true, true, true, false])
+    // One that was on its way may have arrived, so it isn't called unsent.
+    #expect(kept.map(\.state) == [.notSent(reason: ""), .unconfirmed, .notSent(reason: "Busy"), .notSent(reason: ""), .sending])
+    #expect(kept.first?.text == "This message may hold a key, so this iPhone didn’t keep it." && kept.last?.text == "Check the totals")
+
+    // A book an older version wrote is cleaned as it is read, on disk too.
+    let file = try #require(try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).first)
+    let older = try saved().replacingOccurrences(of: "Check the totals", with: "Use " + key)
+    try Data(older.utf8).write(to: file)
+    #expect(store.load(machineId: "mac", deviceId: "phone").outbox.last?.isDropped == true)
+    #expect(try !saved().contains(key))
 }

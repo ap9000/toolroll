@@ -963,8 +963,30 @@ public struct ChatOutboxEntry: Codable, Equatable, Sendable, Identifiable {
     public var attempts: Int
     /// What the message carries, already uploaded (the Mac's attachment ids, in order — part of the send's identity).
     public let attachments: [ChatOutboxAttachment]
+    /// Its words may have held a key, so they were never written down and went when the app did.
+    public private(set) var isDropped = false
+    /// What its box knew about keys in it. In memory only.
+    var keys = HeldKeys()
 
     public var id: String { key }
+    public var mayHoldKey: Bool { keys.mark(text) }
+
+    /// The same message for a new tap, under a new key.
+    public func again(key: String, at now: Date) -> ChatOutboxEntry {
+        var entry = ChatOutboxEntry(key: key, threadKey: threadKey, text: text, createdAt: now, attachments: attachments)
+        entry.keys = keys
+        return entry
+    }
+
+    /// What is written down in its place. A send that had started may have arrived, so it isn't called unsent.
+    var withoutText: ChatOutboxEntry {
+        var state = state
+        if state == .sending { state = attempts == 0 ? .notSent(reason: "") : .unconfirmed }
+        var kept = ChatOutboxEntry(key: key, threadKey: threadKey, text: "This message may hold a key, so this iPhone didn’t keep it.",
+                                   createdAt: createdAt, state: state, attempts: attempts)
+        kept.isDropped = true
+        return kept
+    }
 
     public init(key: String, threadKey: String, text: String, createdAt: Date, state: State = .sending, attempts: Int = 0,
                 attachments: [ChatOutboxAttachment] = []) {
@@ -977,7 +999,7 @@ public struct ChatOutboxEntry: Codable, Equatable, Sendable, Identifiable {
         self.attachments = attachments
     }
 
-    private enum CodingKeys: String, CodingKey { case key, threadKey, text, createdAt, state, attempts, attachments }
+    private enum CodingKeys: String, CodingKey { case key, threadKey, text, createdAt, state, attempts, attachments, isDropped }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -989,6 +1011,7 @@ public struct ChatOutboxEntry: Codable, Equatable, Sendable, Identifiable {
         attempts = (try? c.decodeIfPresent(Int.self, forKey: .attempts)) ?? 0
         // A book saved before attachments has none.
         attachments = (try? c.decodeIfPresent([ChatOutboxAttachment].self, forKey: .attachments)) ?? []
+        isDropped = (try? c.decodeIfPresent(Bool.self, forKey: .isDropped)) ?? false
     }
 
     /// Every id the send names, in order: shown files first, then the PDF pages that ride along.

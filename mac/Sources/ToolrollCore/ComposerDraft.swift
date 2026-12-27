@@ -1,5 +1,5 @@
 import Foundation
-import enum ToolrollShared.SecretText
+import struct ToolrollShared.HeldKeys
 
 public struct ComposerDraft: Sendable {
     public struct Submission: Sendable, Equatable {
@@ -9,6 +9,7 @@ public struct ComposerDraft: Sendable {
         public let key: String
         public let expectedPredecessor: String?
         public let leadSession: Int?
+        public let version: UUID
         fileprivate let destination: [String?]
     }
 
@@ -22,6 +23,8 @@ public struct ComposerDraft: Sendable {
     private var historyKey: String?
     private var stepping = false
     private var savable: [String: Bool] = [:]
+    private var keys = HeldKeys()
+    public private(set) var version = UUID()
 
     public var text: String {
         didSet {
@@ -30,10 +33,26 @@ public struct ComposerDraft: Sendable {
                     history.undo.append(oldValue)
                     history.redo.removeAll()
                 }
+                noteKeys()
                 edited()
                 persistHistory()
             }
         }
+    }
+
+    public var mayHoldKey: Bool { !keys.isEmpty }
+    public var textMayHoldKey: Bool { keys.mark(text) }
+
+    private mutating func noteKeys() {
+        let before = keys
+        keys.note(text)
+        if keys != before { savable = [:] }
+    }
+
+    private mutating func forgetKeys() {
+        keys = HeldKeys()
+        savable = [:]
+        noteKeys()
     }
 
     private mutating func persistHistory() {
@@ -53,8 +72,9 @@ public struct ComposerDraft: Sendable {
 
     private mutating func withoutKeys(_ all: History) -> History {
         var checked: [String: Bool] = [:]
+        let keys = keys
         func safe(_ words: String) -> Bool {
-            let answer = checked[words] ?? savable[words] ?? !SecretText.mayHoldKey(words)
+            let answer = checked[words] ?? savable[words] ?? !keys.mark(words)
             checked[words] = answer
             return answer
         }
@@ -70,6 +90,7 @@ public struct ComposerDraft: Sendable {
         text = rest
         history.undo = []
         history.redo = []
+        forgetKeys()
         persistHistory()
     }
 
@@ -79,6 +100,8 @@ public struct ComposerDraft: Sendable {
         historyKey = key
         guard switching || (text.isEmpty && attachments.isEmpty) else { persistHistory(); return }
         guard attachments.isEmpty else { return }
+        keys = HeldKeys()
+        savable = [:]
         var saved = History()
         if let data = UserDefaults.standard.data(forKey: key),
            let prior = try? JSONDecoder().decode(History.self, from: data),
@@ -116,12 +139,14 @@ public struct ComposerDraft: Sendable {
     public init(text: String = "", attachments: [ComposerAttachment] = []) {
         self.text = text
         self.attachments = attachments
+        keys.note(text)
     }
 
     public var isSending: Bool { sending != nil }
     public var isEmpty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty }
 
     private mutating func edited() {
+        version = UUID()
         delivered = false
         problem = nil
         retry = nil
@@ -166,7 +191,7 @@ public struct ComposerDraft: Sendable {
         }
         let sent = retry ?? Submission(text: text, attachments: attachments, run: run,
                                        key: DirectChatDateParser.makeHex32RequestId(), expectedPredecessor: turn,
-                                       leadSession: leadSession, destination: destination)
+                                       leadSession: leadSession, version: version, destination: destination)
         sending = sent
         return sent
     }
@@ -208,7 +233,7 @@ public struct ComposerDraft: Sendable {
             text = ""
             attachments = []
             history = History()
-            savable = [:]
+            forgetKeys()
             if let historyKey { UserDefaults.standard.removeObject(forKey: historyKey) }
             delivered = true
         }

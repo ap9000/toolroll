@@ -213,6 +213,28 @@ struct SecretEntryTests {
         nothingKept(key, store, sent: true)
     }
 
+    @Test("The question is about one message: its words and its files")
+    func questionIsForOneMessage() async throws {
+        let key = madeUpKey(), text = "Use " + key
+        let first = ComposerAttachment(kind: .folder, path: "/tmp/one", displayName: "one"), second = ComposerAttachment(kind: .folder, path: "/tmp/two", displayName: "two")
+        for change in ["add", "remove", "swap"] {
+            let (store, chat) = connected(key)
+            write(text, in: chat, store)
+            if change != "add" { store.chatReplyDrafts[chat]?.attachments = [first] }
+            store.sendChatMessage(threadId: chat)
+            try await until("the question") { store.pastedQuestion(in: chat) != nil }
+            store.chatReplyDrafts[chat]?.attachments = change == "remove" ? [] : change == "add" ? [first] : [second]
+            #expect(store.pastedQuestion(in: chat) == nil, "\(change)")
+            store.sendPastedAnyway(in: chat)
+            store.savePasted(in: chat)
+            store.chatReplyDrafts[chat]?.attachments = change == "add" ? [] : [first]
+            #expect(store.pastedQuestion(in: chat) == nil, "Changing it back doesn't bring the question back")
+            #expect(ChatEngine.with { $0.posts.count } == 1 && store.chatReplyDrafts[chat]?.isSending == false)
+            store.sendChatMessage(threadId: chat)
+            try await until("a question about this message") { store.pastedQuestion(in: chat) != nil }
+        }
+    }
+
     @Test("/secret opens a card, and what follows the name never leaves the box")
     func secretCommand() async throws {
         let value = id32()
@@ -391,6 +413,26 @@ struct SecretEntryTests {
         #expect(saved().contains("Check the totals") && !saved().contains(key))
         draft.stepHistory(redo: false)
         #expect(draft.text == "Use " + key && !saved().contains(key))
+        for length in [key.count - 1, 30, 20, 12] {
+            draft.text = "Use " + key.prefix(length)
+            #expect(!saved().contains(key.prefix(12)), "\(length) of its characters")
+        }
+        draft.text = "Check " + key.suffix(20)
+        #expect(!saved().contains(key.suffix(12)))
+        draft.text = "Check the footer"
+        #expect(saved().contains("Check the footer") && !saved().contains(key.prefix(12)) && !saved().contains(key.suffix(12)))
+        draft.stepHistory(redo: false)
+        draft.stepHistory(redo: false)
+        #expect(!saved().contains(key.prefix(12)))
+        for typed in ["/secret STRIPE_KEY hunter2", "https://shop:hunter2pass@db.internal/x"] {
+            draft.cutKey(leaving: "")
+            draft.text = typed
+            draft.text = typed.contains("pass") ? "hunter2pass" : "hunter2"
+            #expect(!saved().contains("hunter2"))
+        }
+        draft.cutKey(leaving: "Use STRIPE_KEY")
+        draft.text = "Use STRIPE_KEY now"
+        #expect(saved().contains("Use STRIPE_KEY now"))
         let older = #"{"text":"Use \#(key)","undo":["First","\#(key)"],"redo":[],"saved":\#(Date().timeIntervalSinceReferenceDate)}"#
         UserDefaults.standard.set(Data(older.utf8), forKey: name)
         var next = ComposerDraft()

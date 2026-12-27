@@ -30,7 +30,14 @@ public struct CompanionChatBook: Codable, Equatable, Sendable {
     public var machineId: String
     public var deviceId: String
     public var drafts: [String: String]
-    public var homeDraft: String?
+    public var homeDraft: String? {
+        didSet {
+            if let homeDraft { homeKeys.note(homeDraft) } else { homeKeys = HeldKeys() }
+        }
+    }
+    // The keys each box has held since it was last empty. Never written down.
+    private var draftKeys: [String: HeldKeys] = [:]
+    private var homeKeys = HeldKeys()
     // Local to this pairing. Keep the quoted lines and a digest, never a second copy of the patch.
     public private(set) var directQuotes: [String: [String: Data]]?
 
@@ -57,7 +64,25 @@ public struct CompanionChatBook: Codable, Equatable, Sendable {
         let key = ChatThread.lead.key
         let prior = drafts[key].map { $0 + "\n" } ?? ""
         setDraft(prior + homeDraft, for: key)
+        hold(homeKeys, in: key)
         self.homeDraft = nil
+    }
+
+    private enum CodingKeys: String, CodingKey { case v, machineId, deviceId, drafts, homeDraft, directQuotes, outbox, recents, chats }
+
+    /// Puts a message in the outbox, with what its box knew about keys in it.
+    public mutating func send(_ entry: ChatOutboxEntry, from box: String? = nil) {
+        var entry = entry
+        entry.keys.note(entry.text)
+        if let box, let held = draftKeys[box], held.mark(entry.text) { entry.keys.add(held) }
+        outbox.append(entry)
+    }
+
+    /// Takes a message back out to change it.
+    public mutating func takeBack(_ entry: ChatOutboxEntry, to box: String) {
+        outbox.removeAll { $0.key == entry.key }
+        setDraft(entry.text, for: box)
+        hold(entry.keys, in: box)
     }
 
     public var outbox: [ChatOutboxEntry]
@@ -89,15 +114,37 @@ public struct CompanionChatBook: Codable, Equatable, Sendable {
             let kept = quotes.filter { text.contains($0.key) }
             directQuotes?[String(threadKey.dropFirst(7))] = kept.isEmpty ? nil : kept
         }
-        if text.isEmpty { drafts.removeValue(forKey: threadKey) } else { drafts[threadKey] = text }
+        guard !text.isEmpty else {
+            drafts.removeValue(forKey: threadKey)
+            draftKeys.removeValue(forKey: threadKey)
+            return
+        }
+        drafts[threadKey] = text
+        var held = HeldKeys()
+        held.note(text)
+        hold(held, in: threadKey)
     }
 
-    /// What may be written down: a draft that may hold a key stays on screen and in memory only.
+    private mutating func hold(_ keys: HeldKeys, in box: String) {
+        if !keys.isEmpty { draftKeys[box, default: HeldKeys()].add(keys) }
+    }
+
+    public func mayHoldKey(_ threadKey: String) -> Bool {
+        drafts[threadKey].map { (draftKeys[threadKey] ?? HeldKeys()).mark($0) } == true
+    }
+
+    /// What may be written down: a draft or a waiting message that may hold a key stays on screen and in memory only.
     var withoutKeys: Self {
         var kept = self
-        kept.drafts = drafts.filter { !SecretText.mayHoldKey($0.value) }
-        kept.directQuotes = directQuotes?.mapValues { $0.filter { !SecretText.mayHoldKey($0.key) } }
-        if let homeDraft, SecretText.mayHoldKey(homeDraft) { kept.homeDraft = nil }
+        kept.drafts = drafts.filter { !mayHoldKey($0.key) }
+        if let directQuotes {
+            kept.directQuotes = Dictionary(uniqueKeysWithValues: directQuotes.map { thread, quotes in
+                let held = draftKeys["direct:" + thread] ?? HeldKeys()
+                return (thread, quotes.filter { !held.mark($0.key) })
+            })
+        }
+        if let homeDraft, homeKeys.mark(homeDraft) { kept.homeDraft = nil }
+        kept.outbox = outbox.map { $0.keys.mark($0.text) ? $0.withoutText : $0 }
         return kept
     }
 
@@ -187,7 +234,11 @@ public struct CompanionChatBookStore: Sendable {
         guard let book = try? decoder.decode(CompanionChatBook.self, from: data),
               book.v == CompanionChatBook.version, book.machineId == machineId, book.deviceId == deviceId
         else { return empty }
-        return book
+        // An older version may have written a key down.
+        let clean = book.withoutKeys
+        if clean.drafts != book.drafts || clean.homeDraft != book.homeDraft || clean.outbox != book.outbox
+            || clean.directQuotes != book.directQuotes { try? save(clean) }
+        return clean
     }
 
     /// Removes one pairing's book: its drafts, sends and cached conversations (the other Macs' stay).

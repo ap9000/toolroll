@@ -2848,7 +2848,7 @@ public final class WorkbenchStore {
         homeRequestID: String? = nil
     ) async -> String? {
         let fromHome = homeRequestID != nil
-        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = SecretText.plainLines(prompt).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else { return "Enter a message." }
         let chosenProvider = provider ?? defaultChatProvider
         let chosenModel = modelId ?? (provider == nil ? defaultChatModelId : chosenProvider.defaultModelId)
@@ -2976,7 +2976,7 @@ public final class WorkbenchStore {
             chatThreads.removeAll { $0.id == tempId }
             runningChatThreadIds.remove(tempId)
             let id = keepUnsent(chat, in: projName, text: trimmed, attachments: attachments)
-            secrets(in: id).ask(pasted, draft: trimmed, sent: initialPrompt, request: request)
+            secrets(in: id).ask(pasted, draft: trimmed, version: chatReplyDrafts[id]?.version, sent: initialPrompt, request: request)
             return nil
         } catch {
             let err = error.localizedDescription
@@ -3104,8 +3104,9 @@ public final class WorkbenchStore {
                 ensureDirectChatPolling()
                 await refreshDirectChatDetail(threadId: threadId)
             } catch let pasted as PastedSecret {
-                chatReplyDrafts[threadId]?.keep(sent)
-                secrets(in: threadId).ask(pasted, draft: sent.text, sent: prompt, request: request)
+                let unchanged = chatReplyDrafts[threadId]?.version == sent.version
+                chatReplyDrafts[threadId]?.keep(sent, problem: unchanged ? nil : pasted.words)
+                secrets(in: threadId).ask(pasted, draft: sent.text, version: sent.version, sent: prompt, request: request)
             } catch {
                 recordChatGitErrorIfRelevant(threadId: threadId, error: error.localizedDescription)
                 chatReplyDrafts[threadId]?.finish(sent, error: error.localizedDescription)

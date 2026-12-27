@@ -1013,7 +1013,8 @@ struct DirectChatView: View {
                     )
                     guard chat.admits(pairingTicket), scope == app.chatScope else { return }
                     if let pasted = PastedSecret(sent.reply) {
-                        secrets.ask(pasted, draft: draft, sent: message, request: sent.request)
+                        secrets.ask(pasted, draft: message, sent: message, request: sent.request)
+                        if draft != message { writeError = pasted.words }
                         return
                     }
                     if let card {

@@ -23,7 +23,8 @@ extension WorkbenchStore {
     }
 
     func pastedQuestion(in id: String) -> ChatSecrets.Question? {
-        secrets(in: id).question(for: chatReplyDrafts[id]?.text ?? "")
+        guard let draft = chatReplyDrafts[id] else { return nil }
+        return secrets(in: id).question(for: draft.text, version: draft.version)
     }
 
     func readyToSend(in id: String) -> Bool {
@@ -147,8 +148,8 @@ extension WorkbenchStore {
     func closedChat(_ id: String) {
         guard chatReplyDrafts[id]?.isSending != true else { return }
         chatSecrets[id]?.leave()
-        if let draft = chatReplyDrafts[id], SecretText.mayHoldKey(draft.text) {
-            chatReplyDrafts[id]?.cutKey(leaving: "")
+        if let draft = chatReplyDrafts[id], draft.mayHoldKey {
+            chatReplyDrafts[id]?.cutKey(leaving: draft.textMayHoldKey ? "" : draft.text)
             chatSecrets[id]?.dismiss()
         }
         if unsentChats[id] != nil, chatReplyDrafts[id]?.isEmpty != false {
