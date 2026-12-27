@@ -34,6 +34,7 @@ struct WorkflowEditor: View {
     @Environment(\.undoManager) private var undoManager
     @State private var undoTarget = NSObject()
     @FocusState private var onChain: Bool
+    @State private var arrowKeys = WorkflowArrows.Keys()
     @Environment(\.colorScheme) private var scheme
     #endif
 
@@ -116,13 +117,18 @@ struct WorkflowEditor: View {
             .frame(maxHeight: .infinity)
             .background(panel)
         }
-        .disabled(busy)
+        .modifier(WorkflowBusy(busy: busy))
         .background(colors.workflowCanvas(scheme))
         .frame(minWidth: 900, idealWidth: 1140, maxWidth: .infinity, minHeight: 560, idealHeight: 720, maxHeight: .infinity)
         .onDisappear { undoManager?.removeAllActions(withTarget: undoTarget) }
     }
 
     private var panel: Color { scheme == .light ? colors.surfaceCell : colors.surfaceContent }
+
+    private func arrows(_ press: @escaping (KeyPress) -> KeyPress.Result) -> WorkflowArrows.Keys {
+        arrowKeys.press = press
+        return arrowKeys
+    }
 
     /// Up and Down choose a block. With Option and Command they move it.
     private func key(_ press: KeyPress) -> KeyPress.Result {
@@ -143,7 +149,7 @@ struct WorkflowEditor: View {
         NavigationStack(path: $path) {
             canvas
                 .background(colors.surfaceWindow)
-                .disabled(busy)
+                .modifier(WorkflowBusy(busy: busy))
                 .navigationTitle(draft.name)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -255,9 +261,8 @@ struct WorkflowEditor: View {
                         #if os(iOS)
                         notices
                         #endif
-                        let actions = chainActions(outline)
                         WorkflowChain(edit: source, draft: draft, outline: outline, selected: selected, selectsStart: Self.onMacApp,
-                                      words: WorkflowWords(open: $word) { AnyView(wordPopover($0)) }, actions: actions,
+                                      words: WorkflowWords(open: $word) { AnyView(wordPopover($0)) }, actions: chainActions,
                                       width: min(max(space.size.width - 32, 120), 760))
                     }
                     .padding(.horizontal, 16).padding(.top, Self.onMacApp ? 4 : 12).padding(.bottom, 40)
@@ -272,7 +277,7 @@ struct WorkflowEditor: View {
         .focusable()
         .focusEffectDisabled()
         .focused($onChain)
-        .onKeyPress(keys: [.upArrow, .downArrow], phases: [.down, .repeat], action: key)
+        .modifier(WorkflowArrows(keys: arrows(key)))
         .onDeleteCommand {
             if editable, !busy, let selected { remove(selected) }
         }
@@ -285,7 +290,7 @@ struct WorkflowEditor: View {
     private static let onMacApp = false
     #endif
 
-    private func chainActions(_ outline: WorkflowOutline) -> WorkflowChainActions {
+    private var chainActions: WorkflowChainActions {
         WorkflowChainActions(editable: editable && !source.kinds.isEmpty, select: open, drop: { drag, spot in
             switch drag {
             case .kind(let id):
@@ -293,7 +298,7 @@ struct WorkflowEditor: View {
                 return add(kind, at: spot)
             case .step(let id): return move(id, to: spot)
             }
-        }, menu: { AnyView(menu($0, outline)) }, adding: $adding, library: { AnyView(library(at: $0)) },
+        }, menu: { AnyView(menu($0, WorkflowOutline(source, draft))) }, adding: $adding, library: { AnyView(library(at: $0)) },
            next: Self.onMacApp ? nil : source.spot(after: selected, in: draft))
     }
 
@@ -445,6 +450,7 @@ struct WorkflowEditor: View {
             ForEach(fields.indices, id: \.self) {
                 WorkflowSetting(field: fields[$0], value: binding(step), steps: ordered, stepID: step.id)
             }
+            .environment(\.workflowFillIns, WorkflowFillIns(edit: source, draft: draft, step: step.id))
         }
     }
 
@@ -457,6 +463,7 @@ struct WorkflowEditor: View {
     private func settings(_ step: WorkflowValue) -> some View {
         let binding = binding(step)
         let kind = source.kind(of: step)
+        let ordered = ordered
         let everyday = kind.map { blocks($0, step, advanced: false) } ?? []
         let details = kind.map { blocks($0, step, advanced: true) } ?? []
         let said = problem?.step == step.id ? problem : nil
@@ -474,7 +481,6 @@ struct WorkflowEditor: View {
         return ScrollViewReader { proxy in
             settingsPage {
                 let about = kind.map { $0.block?.does ?? $0.about } ?? ""
-                let codes = everyday.compactMap(\.hint).filter { $0.contains("{{") }
                 #if os(macOS)
                 WorkflowPanelHeading(tile: WorkflowTile(kind, side: 36), title: source.isNamed(step) ? step.title : kind?.name ?? step.title, about: about)
                 #endif
@@ -483,7 +489,7 @@ struct WorkflowEditor: View {
                     nameField(step)
                     if kind == nil { Text("Update Toolroll to edit this step.").foregroundStyle(.secondary) }
                 }
-                ForEach(everyday) { block in group(title: block.title, hint: block.hint.flatMap { codes.contains($0) ? nil : $0 }) { rows(block) } }
+                ForEach(everyday) { block in group(title: block.title, hint: block.hint) { rows(block) } }
                 if let kind {
                     group {
                         DisclosureGroup(isExpanded: Binding(get: { showDetails || failsInDetails }, set: { showDetails = $0 })) {
@@ -494,8 +500,6 @@ struct WorkflowEditor: View {
                                     rows(block)
                                     if let hint = block.hint { note(hint) }
                                 }
-                                // How to write a fill-in is for someone who opens Details.
-                                ForEach(codes, id: \.self) { note($0) }
                             }
                         } label: {
                             Text("Details")
@@ -527,6 +531,7 @@ struct WorkflowEditor: View {
                 }
             }
             .disabled(!editable || busy)
+            .environment(\.workflowFillIns, WorkflowFillIns(edit: source, draft: draft, step: step.id))
             .task(id: said?.said) {
                 if let failing { proxy.scrollTo(failing, anchor: .center) }
                 else if refused { proxy.scrollTo(Self.deleting) }
@@ -606,8 +611,10 @@ struct WorkflowEditor: View {
     @ViewBuilder private func moveMenu(_ step: WorkflowValue, _ outline: WorkflowOutline) -> some View {
         if source.canMove(step) {
             Menu("Move to") {
-                ForEach(outline.places(moving: step.id)) { spot in
-                    Button { move(step.id, to: spot) } label: { Text(verbatim: spot.after == nil ? "The start" : spot.label) }
+                WorkflowBlockMenu {
+                    AnyView(ForEach(outline.places(moving: step.id)) { spot in
+                        Button { move(step.id, to: spot) } label: { Text(verbatim: spot.after == nil ? "The start" : spot.label) }
+                    })
                 }
             }
         }
@@ -743,6 +750,23 @@ struct WorkflowEditor: View {
         }
     }
 }
+
+// Written inline, these tell every block that its surroundings changed each time a letter is typed, which in a workflow of
+// sixty blocks is most of the work. Here they say so only when it is true.
+private struct WorkflowBusy: ViewModifier {
+    let busy: Bool
+    func body(content: Content) -> some View { content.disabled(busy) }
+}
+
+#if os(macOS)
+private struct WorkflowArrows: ViewModifier {
+    @MainActor final class Keys { var press: (KeyPress) -> KeyPress.Result = { _ in .ignored } }
+    let keys: Keys
+    func body(content: Content) -> some View {
+        content.onKeyPress(keys: [.upArrow, .downArrow], phases: [.down, .repeat]) { keys.press($0) }
+    }
+}
+#endif
 
 extension View {
     func workflowLibrary<Library: View>(isPresented: Binding<Bool>, @ViewBuilder content: @escaping () -> Library) -> some View {

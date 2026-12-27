@@ -152,25 +152,28 @@ struct WorkflowSentenceView: View {
     @ViewBuilder private func piece(_ piece: Piece, _ blue: Color) -> some View {
         if let path = piece.path, let words {
             let word = WorkflowWord(step: step, path: path)
-            Button { words.open = word } label: {
-                Text(verbatim: piece.text).fontWeight(.semibold).foregroundStyle(blue)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .background {
-                        UnevenRoundedRectangle(topLeadingRadius: piece.first ? 3 : 0, bottomLeadingRadius: piece.first ? 3 : 0,
-                                               bottomTrailingRadius: piece.last ? 3 : 0, topTrailingRadius: piece.last ? 3 : 0)
-                            .fill(colors.tint.opacity(0.1))
-                            .padding(.trailing, piece.last ? -1 : -space).padding(.leading, piece.first ? -1 : 0)
-                    }
-                    .contentShape(Rectangle())
-                    .background {
-                        GeometryReader { Color.clear.preference(key: WordPlaces.self, value: [.init(word: word, at: $0.frame(in: .named(WordPlaces.space)))]) }
-                    }
+            let text = Text(verbatim: piece.text).fontWeight(.semibold).foregroundStyle(blue)
+                .fixedSize(horizontal: false, vertical: true)
+                .background {
+                    UnevenRoundedRectangle(topLeadingRadius: piece.first ? 3 : 0, bottomLeadingRadius: piece.first ? 3 : 0,
+                                           bottomTrailingRadius: piece.last ? 3 : 0, topTrailingRadius: piece.last ? 3 : 0)
+                        .fill(colors.tint.opacity(0.1))
+                        .padding(.trailing, piece.last ? -1 : -space).padding(.leading, piece.first ? -1 : 0)
+                }
+                .contentShape(Rectangle())
+                .background {
+                    GeometryReader { Color.clear.preference(key: WordPlaces.self, value: [.init(word: word, at: $0.frame(in: .named(WordPlaces.space)))]) }
+                }
+            // One control for the whole setting. A tap on the rest of its words is taken by the block, which knows where they are.
+            if piece.first {
+                Button { words.open = word } label: { text }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text(verbatim: parts[piece.part].text))
+                    .accessibilityHint("Changes this")
+                    .accessibilityIdentifier("workflow.word." + word.id)
+            } else {
+                text.accessibilityHidden(true)
             }
-            .buttonStyle(.plain)
-            .accessibilityHidden(!piece.first)
-            .accessibilityLabel(Text(verbatim: parts[piece.part].text))
-            .accessibilityHint("Changes this")
-            .accessibilityIdentifier("workflow.word." + word.id)
         } else {
             Text(verbatim: piece.text).fixedSize(horizontal: false, vertical: true).accessibilityHidden(true)
         }

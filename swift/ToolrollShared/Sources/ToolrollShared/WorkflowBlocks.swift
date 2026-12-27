@@ -68,6 +68,12 @@ extension WorkflowEdit {
         kind(of: step)?.block.flatMap { say($0, step)?.gives ?? $0.gives }
     }
 
+    /// Made once: a long workflow reads many sentences for every letter typed.
+    nonisolated(unsafe) private static let changeable = /\{([a-zA-Z.]+)(?:([=?])([^}]*))?\}/
+    nonisolated(unsafe) private static let ending = /[.:;!?](?=\s)/
+    nonisolated(unsafe) private static let opening = /^(\p{Lu}\p{Ll}+) (?=\S+ \S)/
+    nonisolated(unsafe) private static let site = /^https?:\/\/([^\/?#]*)/
+
     /// "ai" or "fixed". Nothing where a person or a clock decides.
     public func how(_ step: WorkflowValue) -> String? {
         guard let block = kind(of: step)?.block else { return nil }
@@ -87,7 +93,7 @@ extension WorkflowEdit {
         let text = named ? block.named ?? say?.text ?? block.name : say?.text ?? block.name
         var parts: [WorkflowSentence.Part] = []
         var rest = Substring(text)
-        while let match = rest.firstMatch(of: /\{([a-zA-Z.]+)(?:([=?])([^}]*))?\}/) {
+        while let match = rest.firstMatch(of: Self.changeable) {
             if match.range.lowerBound > rest.startIndex { parts.append(.init(text: String(rest[..<match.range.lowerBound]))) }
             let path = String(match.1), said = match.3.map(String.init) ?? ""
             let now = match.2 == "=" ? said : word(path, of: step, in: draft)
@@ -101,9 +107,9 @@ extension WorkflowEdit {
     /// "Check the receipt and note what is missing" reads as "Check" and the rest, which can be changed.
     private static func ownWords(_ text: String, _ path: String, _ draft: Draft, _ edit: WorkflowEdit) -> [WorkflowSentence.Part]? {
         guard let line = text.split(whereSeparator: \.isNewline).first(where: { !$0.allSatisfy(\.isWhitespace) }),
-              line.replacing(/\{\{[^}]*\}\}/, with: "").contains(where: \.isLetter) else { return nil }
+              Self.withoutFillIns(String(line)).contains(where: \.isLetter) else { return nil }
         let words = edit.plain(firstSentence(String(line)), draft)
-        if let match = words.firstMatch(of: /^(\p{Lu}\p{Ll}+) (?=\S+ \S)/) {
+        if let match = words.firstMatch(of: opening) {
             return [.init(text: String(match.1) + " "), .init(text: String(words[match.range.upperBound...]), path: path)]
         }
         return [.init(text: words, path: path)]
@@ -112,7 +118,7 @@ extension WorkflowEdit {
     private static func firstSentence(_ line: String) -> String {
         let line = line.trimmingCharacters(in: .whitespaces)
         var end = line.endIndex
-        for match in line.matches(of: /[.:;!?](?=\s)/) where line[..<match.range.lowerBound].split(separator: " ").count > 2 {
+        for match in line.matches(of: ending) where line[..<match.range.lowerBound].split(separator: " ").count > 2 {
             end = line[match.range] == "?" ? match.range.upperBound : match.range.lowerBound
             break
         }
@@ -144,7 +150,7 @@ extension WorkflowEdit {
             return shown.count > 1 ? shown.dropLast().joined(separator: ", ") + (names.count > 4 ? " and " : " or ") + shown.last! : shown.first ?? ""
         default:
             let text = now?.text ?? ""
-            if let match = text.firstMatch(of: /^https?:\/\/([^\/?#]*)/) { return String(match.1) }
+            if text.hasPrefix("http"), let match = text.firstMatch(of: Self.site) { return String(match.1) }
             // Instructions are long. A sentence says what they open with.
             let said = path == "instructions" ? text.split(whereSeparator: \.isNewline).first.map(String.init) ?? "" : text
             return Self.spoken(plain(said, draft), path)

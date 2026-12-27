@@ -7,36 +7,45 @@ struct WorkflowText: View {
     var long = false
     var max: Int?
     var identifier = ""
+    /// Toolroll fills this in when the step runs, so there is a menu of what to insert.
+    var fills = false
+    /// Under Details a fill-in shows as it is saved.
+    var raw = false
+    @Environment(\.workflowFillIns) private var fillIns
     @Environment(\.toolrollThemeColors) private var colors
-    #if os(iOS)
+    @Environment(\.self) private var environment
     @Environment(\.dynamicTypeSize) private var size
+    @State private var handle = WorkflowFillInHandle()
+    /// A text that has had several lines stays a growing field, so no break is hidden or lost.
+    @State private var lines = false
+    #if os(iOS)
     @FocusState private var focused: Bool
+    #endif
+
+    private var wraps: Bool { long || lines || text.contains(where: \.isNewline) || Self.onPhone && size.isAccessibilitySize }
+    #if os(iOS)
+    private static let onPhone = true
+    #else
+    private static let onPhone = false
     #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(verbatim: label).font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-            field
-            if let max, text.utf16.count > max {
-                Text("Use at most \(max) characters.").font(DesignTokens.typeFootnote).foregroundStyle(.red)
+            HStack(spacing: 8) {
+                Text(verbatim: label).font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                if fills, let fillIns {
+                    Spacer(minLength: 0)
+                    WorkflowInsertMenu(label: label, fillIns: fillIns, handle: handle)
+                }
             }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var field: some View {
-        #if os(iOS)
-        let wraps = long || size.isAccessibilitySize
-        #else
-        let wraps = long
-        #endif
-        return TextField("", text: $text, axis: wraps ? .vertical : .horizontal)
-            .textFieldStyle(.plain)
-            .multilineTextAlignment(.leading)
-            .lineLimit(wraps ? nil : 1)
-            .fixedSize(horizontal: false, vertical: wraps)
-            .foregroundStyle(.primary)
+            Group {
+                if fills, let fillIns {
+                    WorkflowFillInField(label: label, identifier: identifier, text: $text, style: style, fillIns: fillIns, handle: handle)
+                } else {
+                    field
+                }
+            }
             .frame(maxWidth: .infinity, alignment: .topLeading)
             #if os(macOS)
             .padding(8)
@@ -44,13 +53,36 @@ struct WorkflowText: View {
             .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: 8))
             #else
             .frame(minHeight: long ? 66 : 28, alignment: long ? .topLeading : .leading)
-            .focused($focused)
-            .onChange(of: text) { _, typed in
-                guard !long, typed.contains(where: \.isNewline) else { return }
-                text = typed.filter { !$0.isNewline }
-                focused = false
-            }
             #endif
+            if let max, text.utf16.count > max {
+                Text("Use at most \(max) characters.").font(DesignTokens.typeFootnote).foregroundStyle(.red)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var style: WorkflowFillInStyle {
+        .init(ink: ToolrollColor.mix(colors.tint, DesignTokens.textPrimary, 0.2, in: environment).resolve(in: environment),
+              fill: colors.tint.opacity(0.1).resolve(in: environment), raw: raw, long: long, spaced: !identifier.hasSuffix(".url"))
+    }
+
+    private var field: some View {
+        TextField("", text: Binding(get: { text }, set: { typed in
+            let kept = WorkflowTyping.kept(typed, was: text, long: long)
+            #if os(iOS)
+            if kept == text, typed != text { focused = false }
+            #endif
+            text = kept
+        }), axis: wraps ? .vertical : .horizontal)
+            .textFieldStyle(.plain)
+            .multilineTextAlignment(.leading)
+            .lineLimit(wraps ? nil : 1)
+            .fixedSize(horizontal: false, vertical: wraps)
+            .foregroundStyle(.primary)
+            #if os(iOS)
+            .focused($focused)
+            #endif
+            .onChange(of: text, initial: true) { _, text in if text.contains(where: \.isNewline) { lines = true } }
             .accessibilityLabel(Text(verbatim: label))
             .accessibilityIdentifier(identifier)
     }
@@ -211,7 +243,7 @@ private struct WorkflowPairFields: View {
                     WorkflowText(label: field.item?[part].label ?? field.label, text: Binding(
                         get: { pairs.rows.indices.contains(index) ? pairs.rows[index][part] : "" },
                         set: { text in edit { $0.set(text, row: index, part: part) } }
-                    ), max: field.item?[part].max)
+                    ), max: field.item?[part].max, fills: part == 1 && WorkflowFillIns.paths.contains(field.path), raw: true)
                 }
             }
         }
@@ -279,7 +311,7 @@ struct WorkflowSetting: View {
         switch field.input {
         case "text", "longText":
             WorkflowText(label: field.label, text: words(path), long: field.input == "longText", max: field.max,
-                         identifier: "workflow.field." + path)
+                         identifier: "workflow.field." + path, fills: WorkflowFillIns.paths.contains(path), raw: field.isAdvanced)
         case "time": clock
         case "toggle":
             toggle(isOn: Binding(get: { current == .bool(true) }, set: { value[path] = .bool($0) }))

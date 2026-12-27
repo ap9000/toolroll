@@ -33,12 +33,11 @@ struct WorkflowChain: View {
     let words: WorkflowWords?
     let actions: WorkflowChainActions
     let width: CGFloat
-    @State private var landing: String?
 
     static let startID = "start/"
 
     var body: some View {
-        let scene = Scene(edit: edit, draft: draft, selected: selected, words: words, actions: actions, landing: $landing)
+        let scene = Scene(edit: edit, draft: draft, selected: selected, words: words, actions: actions)
         VStack(alignment: .leading, spacing: 24) {
             VStack(alignment: .leading, spacing: WorkflowMetrics.gap) {
                 Landing(scene: scene, spot: outline.main.spot, joins: true) {
@@ -63,7 +62,6 @@ struct WorkflowChain: View {
         let selected: String?
         let words: WorkflowWords?
         let actions: WorkflowChainActions
-        @Binding var landing: String?
 
         func title(_ id: String) -> String {
             guard let step = draft.step(id) else { return "" }
@@ -85,12 +83,14 @@ struct WorkflowChain: View {
         @Environment(\.toolrollThemeColors) private var colors
         @Environment(\.dynamicTypeSize) private var size
         @Environment(\.accessibilityReduceMotion) private var still
+        /// Its own, so that a block carried past only draws the places it enters and leaves.
+        @State private var over = false
 
         var body: some View {
             if let spot, scene.actions.editable {
                 VStack(alignment: .leading, spacing: WorkflowMetrics.gap) {
                     above().zIndex(1)
-                    if scene.landing == spot.id {
+                    if over {
                         RoundedRectangle(cornerRadius: WorkflowMetrics.radius, style: .continuous).fill(colors.tint.opacity(0.16))
                             .frame(height: 44 + (joins ? WorkflowTab.height(size) : 0))
                             .accessibilityHidden(true)
@@ -98,12 +98,10 @@ struct WorkflowChain: View {
                 }
                 .contentShape(Rectangle())
                 .dropDestination(for: WorkflowDrag.self) { items, _ in
-                    scene.landing = nil
+                    over = false
                     return items.first.map { scene.actions.drop($0, spot) } ?? false
-                } isTargeted: { over in
-                    withAnimation(still ? nil : .easeOut(duration: DesignTokens.motionFast)) {
-                        if over { scene.landing = spot.id } else if scene.landing == spot.id { scene.landing = nil }
-                    }
+                } isTargeted: { new in
+                    withAnimation(still ? nil : .easeOut(duration: DesignTokens.motionFast)) { over = new }
                 }
             } else { above() }
         }
@@ -133,6 +131,42 @@ struct WorkflowChain: View {
         }
     }
 
+    /// One block and the place under it. In a long workflow only the ones that change are drawn again.
+    private struct Row: View, Equatable {
+        struct Shown: Equatable {
+            let step: WorkflowValue
+            let said: WorkflowSentence
+            let revision: Int
+            let asides: [WorkflowSentence]
+            let spot: WorkflowEdit.Spot?
+            let joined, narrow, tab, selected, editable: Bool
+            let open: WorkflowWord?
+        }
+        let shown: Shown
+        /// What it does goes to the editor, which answers from the draft as it is then.
+        let scene: Scene
+
+        nonisolated static func == (a: Self, b: Self) -> Bool { a.shown == b.shown }
+
+        var body: some View {
+            Landing(scene: scene, spot: shown.spot, joins: true) { block.contextMenu { menu } }
+        }
+
+        private var menu: some View { WorkflowBlockMenu { scene.actions.menu(shown.step) } }
+
+        @ViewBuilder private var block: some View {
+            let step = shown.step, kind = scene.edit.kind(of: step)
+            let card = WorkflowBlockCard(
+                tile: WorkflowTile(kind, side: WorkflowMetrics.tile), lines: [shown.said], name: shown.said.name, asides: shown.asides,
+                how: scene.edit.how(step), step: step.id, words: shown.editable ? scene.words : nil, joined: shown.joined, narrow: shown.narrow,
+                tab: shown.tab, selected: shown.selected, identifier: "workflow.step." + step.id,
+                tap: { scene.actions.select(step.id) }, actions: { menu })
+            if shown.editable, scene.edit.canMove(step) {
+                card.draggable(WorkflowDrag.step(step.id)) { WorkflowLift(kind: kind, words: shown.said.text) }
+            } else { card }
+        }
+    }
+
     private struct Links: View {
         let chain: WorkflowOutline.Chain
         let scene: Scene
@@ -144,11 +178,11 @@ struct WorkflowChain: View {
         var body: some View {
             ForEach(Array(chain.links.enumerated()), id: \.element.id) { index, link in
                 if let step = scene.draft.step(link.id) {
-                    Landing(scene: scene, spot: link.spot, joins: true) {
-                        block(step, link, joined: index > 0 ? chain.links[index - 1].spot != nil : joined, last: index == chain.links.count - 1)
-                    }
-                    .zIndex(Double(chain.links.count - index))
-                    .id(link.id)
+                    Row(shown: shown(step, link, joined: index > 0 ? chain.links[index - 1].spot != nil : joined, last: index == chain.links.count - 1),
+                        scene: scene)
+                        .equatable()
+                        .zIndex(Double(chain.links.count - index))
+                        .id(link.id)
                     if !link.ways.isEmpty { Ways(chains: link.ways, scene: scene, width: width).padding(.top, 14) }
                 }
             }
@@ -158,25 +192,17 @@ struct WorkflowChain: View {
             }
         }
 
-        private func block(_ step: WorkflowValue, _ link: WorkflowOutline.Link, joined: Bool, last: Bool) -> some View {
-            let kind = scene.edit.kind(of: step), said = scene.edit.sentence(of: step, in: scene.draft)
+        private func shown(_ step: WorkflowValue, _ link: WorkflowOutline.Link, joined: Bool, last: Bool) -> Row.Shown {
             let editable = scene.actions.editable
-            let card = WorkflowBlockCard(
-                tile: WorkflowTile(kind, side: WorkflowMetrics.tile), lines: [said], name: said.name,
+            return .init(
+                step: step, said: scene.edit.sentence(of: step, in: scene.draft), revision: scene.edit.revision,
                 asides: link.asides.map { aside in
                     .init(parts: [.init(text: aside.label + (aside.back ? ", goes back to " : ", goes to ")),
                                   .init(text: scene.title(aside.target), path: Scene.setting(aside.id))])
                 },
-                how: scene.edit.how(step), step: step.id, words: editable ? scene.words : nil, joined: joined, narrow: !Self.wide || width < 340,
-                tab: link.spot != nil && (!last || editable || chain.end != .open),
-                selected: scene.selected == step.id, identifier: "workflow.step." + step.id,
-                tap: { scene.actions.select(step.id) }, actions: { scene.actions.menu(step) })
-            return Group {
-                if editable, scene.edit.canMove(step) {
-                    card.draggable(WorkflowDrag.step(step.id)) { WorkflowLift(kind: kind, words: said.text) }
-                } else { card }
-            }
-            .contextMenu { scene.actions.menu(step) }
+                spot: link.spot, joined: joined, narrow: !Self.wide || width < 340, tab: link.spot != nil && (!last || editable || chain.end != .open),
+                selected: scene.selected == step.id, editable: editable,
+                open: scene.words?.open.flatMap { $0.step == step.id ? $0 : nil })
         }
 
         @ViewBuilder private var end: some View {
@@ -240,6 +266,13 @@ struct WorkflowChain: View {
             }
         }
     }
+}
+
+/// What a block can do, worked out when it is asked for.
+struct WorkflowBlockMenu: View {
+    let items: () -> AnyView
+    init(_ items: @escaping () -> AnyView) { self.items = items }
+    var body: some View { items() }
 }
 
 /// The block as it is carried.

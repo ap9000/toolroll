@@ -18,14 +18,20 @@ public enum WorkflowTextPiece: Equatable, Sendable {
 }
 
 extension WorkflowEdit {
+    nonisolated(unsafe) private static let fillIn = /\{\{\s*(card\.(?:title|description|email|source)|note|secret\.[A-Z][A-Z0-9_]*|stage\.[a-z0-9\-]+(?:\.(?:items|report))?)\s*\}\}/
+        .matchingSemantics(.unicodeScalar)
+    nonisolated(unsafe) private static let inBraces = /\{\{[^}]*\}\}/
+    nonisolated(unsafe) private static let ofStep = /\{\{\s*stage\.[^}]*\}\}/
+
+    static func withoutFillIns(_ text: String) -> String { text.contains("{{") ? text.replacing(inBraces, with: "") : text }
+
     /// The text and its fill-ins, in order. Joined again they are the same bytes. Anything else in braces, a misspelt
     /// fill-in or one of a step that is gone too, stays text so it can be seen and put right.
     public func pieces(of text: String, in draft: Draft) -> [WorkflowTextPiece] {
-        let fillIn = /\{\{\s*(card\.(?:title|description|email|source)|note|secret\.[A-Z][A-Z0-9_]*|stage\.[a-z0-9\-]+(?:\.(?:items|report))?)\s*\}\}/
-            .matchingSemantics(.unicodeScalar)
+        guard text.utf8.contains(UInt8(ascii: "{")) else { return [.text(text)] }
         var pieces: [WorkflowTextPiece] = []
         var from = text.startIndex
-        for match in text.matches(of: fillIn) {
+        for match in text.matches(of: Self.fillIn) {
             guard let words = words(for: String(match.1), in: draft) else { continue }
             if from < match.range.lowerBound { pieces.append(.text(String(text[from..<match.range.lowerBound]))) }
             pieces.append(.fillIn(.init(raw: String(match.0), words: words)))
@@ -51,13 +57,14 @@ extension WorkflowEdit {
             guard let stage = draft.step(id), let hands = kind(of: stage)?.block?.hands else { continue }
             found += ["stage." + id] + hands.map { "stage." + id + "." + $0 }
         }
+        let order = draft.ordered.map(\.id)
         return (["card.title", "card.description", "card.email", "note"] + found).compactMap { name in
-            words(for: name, in: draft).map { .init(raw: "{{" + name + "}}", words: $0) }
+            words(for: name, in: draft, order: order).map { .init(raw: "{{" + name + "}}", words: $0) }
         }
     }
 
     /// Nothing when it names a step that isn't there, or something that step doesn't hand on.
-    private func words(for name: String, in draft: Draft) -> String? {
+    private func words(for name: String, in draft: Draft, order: [String]? = nil) -> String? {
         let parts = name.split(separator: ".").map(String.init)
         switch name {
         case "card.title": return "the request"
@@ -71,7 +78,7 @@ extension WorkflowEdit {
             let part = parts.count > 2 ? parts[2] : nil
             if let part, let block = kind(of: step)?.block, block.hands?.contains(part) != true { return nil }
             let made = part == "items" ? "findings" : (part == nil ? "" : "whole ") + made(by: step)
-            return "the " + place(of: step, in: draft) + made + (isNamed(step) ? " from " + step.title : "")
+            return "the " + place(of: step, in: draft, order) + made + (isNamed(step) ? " from " + step.title : "")
         }
     }
 
@@ -82,13 +89,13 @@ extension WorkflowEdit {
     }
 
     /// "second" for the second of two steps that would read the same, in the order they stand.
-    private func place(of step: WorkflowValue, in draft: Draft) -> String {
+    private func place(of step: WorkflowValue, in draft: Draft, _ order: [String]?) -> String {
         let named = isNamed(step)
         func same(_ other: WorkflowValue) -> Bool {
             other["kind"] == step["kind"] && isNamed(other) == named && (!named || other.title == step.title)
         }
-        guard draft.stages.contains(where: { $0.id != step.id && same($0) }),
-              let index = draft.ordered.filter(same).firstIndex(where: { $0.id == step.id }) else { return "" }
+        let alike = Set(draft.stages.filter(same).map(\.id))
+        guard alike.count > 1, let index = (order ?? draft.ordered.map(\.id)).filter(alike.contains).firstIndex(of: step.id) else { return "" }
         let places = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"]
         return (places.indices.contains(index) ? places[index] : "no. \(index + 1)") + " "
     }
@@ -103,7 +110,8 @@ extension WorkflowEdit {
                 said += fillIn.words
                 afterFillIn = true
             case .text(let text):
-                let text = text.replacing(/\{\{\s*stage\.[^}]*\}\}/, with: "what an earlier step made").replacing(/\{\{[^}]*\}\}/, with: "a detail")
+                let text = !text.contains("{{") ? text
+                    : text.replacing(Self.ofStep, with: "what an earlier step made").replacing(Self.inBraces, with: "a detail")
                 if afterFillIn, text.first.map({ $0.isLetter || $0.isNumber }) == true { said += " " }
                 said += text
                 afterFillIn = false
