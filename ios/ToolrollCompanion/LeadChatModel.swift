@@ -57,19 +57,9 @@ final class LeadChatModel {
     @ObservationIgnored private var directAccess = DirectChatAccessCoordinator()
 
     var tab: RootTab = .work
-    var direct = DirectChat.Selection() {
-        didSet { if direct.id != oldValue.id { forgetKeys(of: [oldValue.id].compactMap { $0 }) } }
-    }
+    var direct = DirectChat.Selection()
     var usesTabs = false
-    var threadPath: [ThreadPage] = [] {
-        didSet {
-            guard threadPath != oldValue else { return }
-            forgetKeys(of: oldValue.compactMap { page in
-                if case .direct(let id) = page, !threadPath.contains(page) { return id }
-                return nil
-            })
-        }
-    }
+    var threadPath: [ThreadPage] = []
     var returnTab: RootTab = .threads
     var lastThread: ThreadPage?
     var directList: [DirectChatSummary]?
@@ -85,9 +75,21 @@ final class LeadChatModel {
     var directFailure: String?
     var reloadThreads = 0
 
-    /// A closed chat's box keeps no message that may hold a key.
-    private func forgetKeys(of closed: [String]) {
-        for id in closed where book.drafts["direct:" + id].map(SecretText.mayHoldKey) == true { setDirectDraft("", thread: id) }
+    /// What a chat's message box is waiting for or was told. It outlives the screen: an answer may come after someone left.
+    @MainActor @Observable final class DirectBox {
+        let secrets = ChatSecrets()
+        var error: String?
+        var busy = false
+        /// Bumped when your message has gone: the chat scrolls to it, unless you are reading further up.
+        var sent = 0
+    }
+    @ObservationIgnored private var directBoxes: [String: DirectBox] = [:]
+
+    func directBox(_ id: String) -> DirectBox {
+        if let known = directBoxes[id] { return known }
+        let new = DirectBox()
+        directBoxes[id] = new
+        return new
     }
 
     func openThread(_ page: ThreadPage, from origin: RootTab) {
@@ -147,6 +149,7 @@ final class LeadChatModel {
     }
 
     private func resetThreads() {
+        directBoxes = [:]
         direct.openLead()
         directAccess.reset()
         syncDirectAccessState()
@@ -1330,6 +1333,7 @@ final class LeadChatModel {
     /// Background: the socket closes; stop watching (what's shown stays).
     func background() {
         lifetime.setForeground(false)
+        for box in directBoxes.values { box.secrets.leave() }
         stopWatch()
         retryTask?.cancel()
         retryTask = nil

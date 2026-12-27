@@ -282,9 +282,8 @@ public struct AgentChatView: View {
         .modifier(CanvasPageSplit(store: store, pages: pages, scope: .thread(thread.id), running: isRunning,
                                   namespace: pageTransition, composer: $replyFocused,
                                   minWidth: store.chatMode(for: thread.id) == .split ? 621 : 380))
-        .onDisappear { store.chatHidden(thread.id) }
+        .onDisappear { store.leftChat(thread.id) }
         .onAppear {
-            store.chatShown(thread.id)
             if store.chatMode(for: thread.id) == .chat && paneFocused != false && thread.messages.last?.secretCard == nil {
                 replyFocused = true
             }

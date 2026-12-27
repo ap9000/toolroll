@@ -13,6 +13,7 @@ private final class ChatEngine: URLProtocol, @unchecked Sendable {
     struct State {
         var key = "", name: String? = "STRIPE_KEY", asks = true, cardShows = true
         var posts: [Post] = [], turns: [[String: Any]] = [], chat = id32()
+        var waits = false, waiting: [() -> Void] = [], refusal: String?, running = false
     }
     nonisolated(unsafe) static var state = State()
     static let lock = NSLock()
@@ -26,10 +27,28 @@ private final class ChatEngine: URLProtocol, @unchecked Sendable {
         var parts = URLComponents()
         parts.percentEncodedQuery = raw.replacingOccurrences(of: "+", with: "%20")
         let form = Dictionary((parts.queryItems ?? []).map { ($0.name, $0.value ?? "") }) { $1 }
-        let (status, reply) = Self.with { $0.answer(request.httpMethod == "POST", url.path, form, raw) }
-        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: reply))
-        client?.urlProtocolDidFinishLoading(self)
+        let post = request.httpMethod == "POST"
+        let (status, reply) = Self.with { $0.answer(post, url.path, form, raw) }
+        let data = try! JSONSerialization.data(withJSONObject: reply)
+        let finish = { [self] in
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+        let later = Self.with { state in
+            if post, state.waits { state.waiting.append(finish) }
+            return post && state.waits
+        }
+        if !later { finish() }
+    }
+
+    static func letGo() {
+        let waiting = with { state in
+            state.waits = false
+            defer { state.waiting = [] }
+            return state.waiting
+        }
+        waiting.forEach { $0() }
     }
 
     private static func body(of request: URLRequest) -> String {
@@ -47,6 +66,7 @@ private extension ChatEngine.State {
         guard path.hasPrefix("/engine/direct-chats") else { return (404, [:]) }
         if !post { return path.hasSuffix(chat) ? (200, detail) : (404, [:]) }
         posts.append(.init(path: path, form: form, raw: raw))
+        if let refusal { return (409, ["ok": false, "error": refusal]) }
         let prompt = form["prompt"] ?? "", turn = id32(), secret = prompt.hasPrefix("/secret")
         let spot = (prompt as NSString).range(of: key)
         if asks, form["askSecrets"] == "1", form["sendAnyway"] == nil, !key.isEmpty, spot.length > 0 {
@@ -71,15 +91,18 @@ private extension ChatEngine.State {
          "slashCommands": asks ? [["name": "secret", "usage": "", "description": "", "kind": "builtin"]] : [],
          "diff": ["changedFiles": [], "diffText": "", "dirty": false],
          "thread": ["id": chat, "title": "Totals", "project": "Shop", "branch": "totals", "provider": "claude", "modelId": "opus",
-                    "posture": ["summary": "", "detail": "", "sandboxed": false], "running": false, "changedFilesCount": 0,
+                    "posture": ["summary": "", "detail": "", "sandboxed": false], "running": running, "changedFilesCount": 0,
                     "mainDirtyFiles": [], "createdAt": "2026-12-26T12:00:00Z", "updatedAt": "2026-12-26T12:00:00Z"]]
     }
 }
 
 private struct OpenChat: View {
     let store: WorkbenchStore
+    var shown: (String?) -> Void = { _ in }
     var body: some View {
-        if let thread = store.selectedChatThread { AgentChatView(store: store, thread: thread).id(thread.id) }
+        if let thread = store.selectedChatThread {
+            AgentChatView(store: store, thread: thread).onAppear { shown(thread.id) }.id(thread.id)
+        }
     }
 }
 
@@ -123,10 +146,10 @@ struct SecretEntryTests {
                                        csrf: String(csrf), key: "", epoch: "", databasePath: "/nonexistent/orders.db", passwordSet: true, authMethod: .passwordSignIn)
     }
 
-    private func onScreen(_ store: WorkbenchStore) -> (NSWindow, NSView) {
+    private func onScreen(_ store: WorkbenchStore, shown: @escaping (String?) -> Void = { _ in }) -> (NSWindow, NSView) {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 860, height: 560), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let host = NSHostingView(rootView: OpenChat(store: store))
+        let host = NSHostingView(rootView: OpenChat(store: store, shown: shown))
         host.sizingOptions = []
         window.contentView = host
         window.orderFront(nil)
@@ -144,7 +167,7 @@ struct SecretEntryTests {
 
     private func write(_ text: String, in id: String, _ store: WorkbenchStore) {
         var draft = store.chatReplyDrafts[id] ?? ComposerDraft()
-        draft.restoreHistory(key: "test.secret-entry." + id)
+        draft.restoreHistory(key: store.draftHistoryKey("chat:" + id))
         draft.text = text
         store.chatReplyDrafts[id] = draft
     }
@@ -184,10 +207,6 @@ struct SecretEntryTests {
         #expect(store.chatReplyDrafts[chat]?.text.contains(key) == false)
         let posts = ChatEngine.with { $0.posts }
         #expect(posts.map { $0.form["prompt"] } == [text, "/secret STRIPE_KEY"] && !posts[1].raw.contains(key))
-
-        store.chatShown(chat)
-        store.chatHidden(chat)
-        #expect(store.secrets(in: chat).entry(for: turn.turnID ?? "")?.value == "")
     }
 
     @Test("Send anyway sends the same message and the same request with the engine's yes")
@@ -305,34 +324,218 @@ struct SecretEntryTests {
         try await until("the card") { store.chatReplyDrafts[chat]?.text == "Use STRIPE_KEY to list customers" }
         #expect(store.selectedChatThreadId == chat && !store.chatThreads.contains { $0.id == waiting })
         let turn = try #require(store.chatThreads.first { $0.id == chat }?.messages.last)
-        try await until("the new chat on screen") { store.chatViews[chat] == 1 && store.chatViews[waiting] == 0 }
         #expect(store.secrets(in: chat).entry(for: turn.turnID ?? "")?.value == key)
         let posts = ChatEngine.with { $0.posts }
         #expect(posts.map(\.path) == ["/engine/direct-chats", "/engine/direct-chats"] && posts[1].form["prompt"] == "/secret STRIPE_KEY")
         nothingKept(key, store)
     }
 
-    @Test("Closing a chat drops a message that holds a key, and an unsent chat with it")
-    func closedChat() async throws {
+    private final class Trip {
+        var shown: String?
+        let other = AgentChatThread(id: id32(), title: "Other", projectName: "Shop", branch: "other", provider: .claude, modelId: "opus", messages: [])
+    }
+
+    private func leaving(_ store: WorkbenchStore, _ chat: String, _ body: @MainActor (_ leave: @MainActor () async throws -> Void, _ back: @MainActor () async throws -> Void) async throws -> Void) async throws {
+        let trip = Trip()
+        store.chatThreads.append(trip.other)
+        store.selectChatThread(chat)
+        let (window, host) = onScreen(store) { trip.shown = $0 }
+        defer { window.close() }
+        func shows(_ id: String) async throws {
+            try await until("the chat on screen") {
+                host.layoutSubtreeIfNeeded()
+                return trip.shown == id
+            }
+        }
+        try await shows(chat)
+        try await body {
+            store.selectChatThread(trip.other.id)
+            try await shows(trip.other.id)
+            for _ in 0..<20 { await Task.yield() }
+        } _: {
+            store.selectChatThread(chat)
+            try await shows(chat)
+            for _ in 0..<20 { try await Task.sleep(for: .milliseconds(5)); host.layoutSubtreeIfNeeded() }
+        }
+    }
+
+    @Test("Leaving during a send keeps the message, and its question, error or success is there on return")
+    func leftWhileSending() async throws {
+        for outcome in ["question", "error", "success", "card"] {
+            let key = madeUpKey(), text = outcome == "error" || outcome == "success" ? "Read postgres://postgres:postgres@localhost:5432/app" : "Use " + key
+            let (store, chat) = connected(outcome == "success" ? "" : key)
+            try await leaving(store, chat) { leave, back in
+                write(text, in: chat, store)
+                if outcome == "card" {
+                    store.sendChatMessage(threadId: chat)
+                    try await until("the question") { store.pastedQuestion(in: chat) != nil }
+                }
+                ChatEngine.with { state in
+                    state.waits = true
+                    if outcome == "error" { state.refusal = "This chat is busy." }
+                }
+                store.sendChatMessage(threadId: chat)
+                try await until("the message at the engine") { ChatEngine.with { $0.posts.count } == (outcome == "card" ? 2 : 1) }
+                try await leave()
+                ChatEngine.letGo()
+                try await until("the answer") { store.chatReplyDrafts[chat]?.isSending == false }
+                if outcome == "card" { try await until("the card") { store.secrets(in: chat).expected == nil } }
+                try await back()
+                let draft = try #require(store.chatReplyDrafts[chat])
+                switch outcome {
+                case "question":
+                    #expect(draft.text == text && store.pastedQuestion(in: chat)?.words == "This looks like a key.")
+                case "error":
+                    #expect(draft.text == text && draft.problem == "This chat is busy.")
+                case "card":
+                    let turn = store.chatThreads.first { $0.id == chat }?.messages.last?.turnID ?? ""
+                    let entry = store.secrets(in: chat).entry(for: turn)
+                    #expect(draft.text == "Use STRIPE_KEY" && entry?.value == key)
+                    try await leave()
+                    try await until("the shown card to be wiped") { entry?.value == "" }
+                default:
+                    #expect(draft.isEmpty && draft.problem == nil)
+                }
+            }
+            nothingKept(key, store)
+        }
+    }
+
+    @Test("A queued message stays queued while its chat is closed, and goes out whole")
+    func leftWhileQueued() async throws {
+        let file = ComposerAttachment(kind: .folder, path: "/tmp/one", displayName: "one"), turn = id32()
+        for (files, holdsKey) in [([], true), ([file], true), ([file], false), ([], false)] as [([ComposerAttachment], Bool)] {
+            let key = madeUpKey(), text = holdsKey ? "Use " + key : "Set _authToken = getTokenFromEnvironment"
+            let (store, chat) = connected(key) { state in
+                state.running = true
+                state.turns = [["id": turn, "seq": 1, "userPrompt": "Go", "status": "running", "assistantText": "", "createdAt": "2026-12-26T12:00:00Z",
+                                "tools": [], "artifacts": []]]
+            }
+            try await leaving(store, chat) { leave, back in
+                try await until("the running reply") { store.chatThreads.first { $0.id == chat }?.messages.last?.isStreaming == true }
+                write(text, in: chat, store)
+                store.chatReplyDrafts[chat]?.attachments = files
+                store.sendChatMessage(threadId: chat)
+                #expect(store.chatReplyDrafts[chat]?.isQueued == true)
+                try await leave()
+                #expect(store.chatReplyDrafts[chat]?.isQueued == true && store.chatReplyDrafts[chat]?.text == text)
+                ChatEngine.with { state in
+                    state.running = false
+                    state.turns[0]["status"] = "completed"
+                }
+                await store.refreshDirectChatDetail(threadId: chat)
+                try await until("the message at the engine") { ChatEngine.with { !$0.posts.isEmpty } }
+                #expect(ChatEngine.with { $0.posts[0].form["prompt"]?.hasPrefix(text) } == true)
+                try await until("the answer") { store.chatReplyDrafts[chat]?.isSending == false }
+                try await back()
+                #expect((store.pastedQuestion(in: chat) != nil) == holdsKey && store.chatReplyDrafts[chat]?.isEmpty == !holdsKey)
+                #expect(store.chatReplyDrafts[chat]?.attachments == (holdsKey ? files : []))
+            }
+            nothingKept(key, store, sent: true)
+        }
+    }
+
+    @Test("Showing the terminal beside a chat, or closing the chat, leaves its message and question alone")
+    func leftWithAQuestion() async throws {
+        let key = madeUpKey(), text = "Use " + key
+        let (store, chat) = connected(key)
+        try await leaving(store, chat) { leave, back in
+            write(text, in: chat, store)
+            store.sendChatMessage(threadId: chat)
+            try await until("the question") { store.pastedQuestion(in: chat) != nil }
+            for mode in [ChatThreadViewMode.split, .terminal, .chat] {
+                store.chatThreadViewMode = mode
+                for _ in 0..<5 { try await Task.sleep(for: .milliseconds(5)) }
+                #expect(store.chatReplyDrafts[chat]?.text == text && store.pastedQuestion(in: chat) != nil)
+            }
+            try await leave()
+            try await back()
+            #expect(store.chatReplyDrafts[chat]?.text == text && store.pastedQuestion(in: chat) != nil)
+        }
+        nothingKept(key, store)
+    }
+
+    @Test("Windows line endings don't lose the safe choice")
+    func windowsLines() async throws {
+        let key = madeUpKey(), text = "Hi\r\nUse " + key + "\r\nto list customers"
+        let (store, chat) = connected(key)
+        write(text, in: chat, store)
+        store.sendChatMessage(threadId: chat)
+        try await until("the answer") { store.chatReplyDrafts[chat]?.isSending == false && ChatEngine.with { $0.posts.count } == 1 }
+        let question = try #require(store.pastedQuestion(in: chat))
+        #expect(question.mark.map { (store.chatReplyDrafts[chat]!.text as NSString).substring(with: $0) } == key)
+        store.savePasted(in: chat)
+        try await until("the card") { store.chatReplyDrafts[chat]?.text == "Hi\nUse STRIPE_KEY\nto list customers" }
+    }
+
+    @Test("A message that went out takes its key names with it")
+    func namesStartAgain() async throws {
+        let (store, chat) = connected()
+        for _ in 0..<2 {
+            let key = madeUpKey()
+            ChatEngine.with { $0.key = key }
+            write("Use " + key, in: chat, store)
+            store.sendChatMessage(threadId: chat)
+            try await until("the question") { store.pastedQuestion(in: chat) != nil }
+            store.savePasted(in: chat)
+            try await until("the card") { store.chatReplyDrafts[chat]?.text.contains(key) == false }
+            #expect(store.chatReplyDrafts[chat]?.text == "Use STRIPE_KEY")
+            store.sendChatMessage(threadId: chat)
+            try await until("the message to go") { store.chatReplyDrafts[chat]?.isEmpty == true }
+            try await until("the reply") { !store.runningChatThreadIds.contains(chat) }
+        }
+    }
+
+    @Test("A new chat that isn't sent stays with its message, goes when it is emptied, and can be deleted")
+    func unsentChat() async throws {
         let key = madeUpKey()
         let (store, chat) = connected(key)
-        write("Check the totals", in: chat, store)
-        store.chatShown(chat)
-        store.chatHidden(chat)
-        #expect(store.chatReplyDrafts[chat]?.text == "Check the totals")
-        write("Use " + key, in: chat, store)
-        store.chatShown(chat)
-        store.chatShown(chat)
-        store.chatHidden(chat)
-        #expect(store.chatReplyDrafts[chat]?.text == "Use " + key)
-        store.chatHidden(chat)
-        #expect(store.chatReplyDrafts[chat]?.isEmpty == true)
-        #expect(await store.startChatThread(prompt: "Use " + key, project: "Shop") == nil)
-        let waiting = try #require(store.selectedChatThreadId)
-        store.chatShown(waiting)
-        store.chatHidden(waiting)
-        try await until("the unsent chat to go") { !store.chatThreads.contains { $0.id == waiting } }
-        #expect(store.chatReplyDrafts[waiting] == nil)
+        for emptied in [true, false] {
+            #expect(await store.startChatThread(prompt: "Use " + key, project: "Shop") == nil)
+            let waiting = try #require(store.selectedChatThreadId)
+            try await until("the question") { store.pastedQuestion(in: waiting) != nil }
+            store.leftChat(waiting)
+            store.selectChatThread(chat)
+            store.leftChat(waiting)
+            #expect(store.chatReplyDrafts[waiting]?.text == "Use " + key && store.pastedQuestion(in: waiting) != nil)
+            if emptied {
+                store.chatReplyDrafts[waiting]?.text = ""
+                store.leftChat(waiting)
+            } else {
+                store.deleteChatThread(id: waiting)
+            }
+            #expect(!store.chatThreads.contains { $0.id == waiting } && store.chatReplyDrafts[waiting] == nil && store.unsentChats[waiting] == nil)
+        }
+        #expect(ChatEngine.with { $0.posts.count } == 2)
+    }
+
+    @Test("Another account starts without the last one's keys, and the same one keeps them", arguments: [false, true])
+    func anotherAccount(sending: Bool) async throws {
+        let key = madeUpKey(), text = "Use " + key
+        let (store, chat) = connected(key)
+        func connect(_ account: String) {
+            store.activeProfile = ConnectionProfile(name: "local", origin: "http://127.0.0.1:9", account: account, token: "", label: "", isDemo: false)
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [ChatEngine.self]
+            store.client = ToolrollClient(localSession: LocalSessionCredentials(
+                origin: "http://127.0.0.1:9", account: account, cookieHeader: "tr_s=a", csrf: "c", key: "k", epoch: "e",
+                databasePath: "/nonexistent/orders.db", passwordSet: true, authMethod: .passwordSignIn), session: URLSession(configuration: config))
+        }
+        connect("alice")
+        write(text, in: chat, store)
+        store.chatReplyDrafts["plain"] = ComposerDraft(text: "Check the totals")
+        ChatEngine.with { $0.waits = sending }
+        store.sendChatMessage(threadId: chat)
+        if sending { try await until("the message at the engine") { ChatEngine.with { $0.posts.count } == 1 } }
+        else { try await until("the question") { store.pastedQuestion(in: chat) != nil } }
+        connect("alice")
+        #expect(store.chatReplyDrafts[chat]?.text == text, "The engine only restarted")
+        connect("sam")
+        #expect(store.chatReplyDrafts[chat] == nil && store.chatSecrets.isEmpty)
+        #expect(store.chatReplyDrafts["plain"]?.text == "Check the totals")
+        ChatEngine.letGo()
+        for _ in 0..<40 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(store.chatReplyDrafts[chat] == nil && store.pastedQuestion(in: chat) == nil)
     }
 
     @Test("With a real engine: a pasted key in a new chat, a card that is named, and both saved",

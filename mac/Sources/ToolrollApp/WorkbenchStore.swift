@@ -189,7 +189,7 @@ public struct DirectChatAlert: Identifiable, Equatable, Sendable {
 @Observable
 public final class WorkbenchStore {
     public private(set) var profiles: [ConnectionProfile] = []
-    public private(set) var activeProfile: ConnectionProfile {
+    public internal(set) var activeProfile: ConnectionProfile {
         didSet {
             if oldValue != activeProfile { savedLogin.clear() }
             if oldValue.isDemo != activeProfile.isDemo {
@@ -406,7 +406,7 @@ public final class WorkbenchStore {
     public var chatReplyDrafts: [String: ComposerDraft] = [:]
     @ObservationIgnored var chatSecrets: [String: ChatSecrets] = [:]
     @ObservationIgnored var unsentChats: [String: UnsentChat] = [:]
-    @ObservationIgnored var chatViews: [String: Int] = [:]
+    @ObservationIgnored private var draftsOwner: String?
     public var taskSteerDrafts: [String: ComposerDraft] = [:]
     private var preZenSidebar: Bool = true
     private var preZenInspector: Bool = false
@@ -835,6 +835,7 @@ public final class WorkbenchStore {
                 resetPageDrafts(session: client == nil ? nil : activeProfile.token)
                 computerUse.reset()
                 cancelQueuedReplies()
+                if client != nil || activeProfile.isDemo { claimDrafts() }
             }
         }
     }
@@ -869,7 +870,10 @@ public final class WorkbenchStore {
             self.activeProfile = local
             self.client = nil
         }
-        if client != nil { resetPageDrafts(session: activeProfile.token) }
+        if client != nil {
+            resetPageDrafts(session: activeProfile.token)
+            claimDrafts()
+        }
         self.terminalStore.bindClient(self.client)
         computerUse.view.present = { [weak self] in
             guard let self else { return }
@@ -2756,6 +2760,12 @@ public final class WorkbenchStore {
         chatReplyDrafts.compactMap { id, draft in draft.isQueued && !id.hasPrefix("pending-") ? id : nil }
     }
 
+    private func claimDrafts() {
+        let owner = draftHistoryKey("")
+        if let draftsOwner, draftsOwner != owner { forgetKeys() }
+        draftsOwner = owner
+    }
+
     private func cancelQueuedReplies() {
         for id in chatReplyDrafts.keys where chatReplyDrafts[id]?.isQueued == true {
             chatReplyDrafts[id]?.failQueue("The connection changed. Review your message before retrying.")
@@ -3058,7 +3068,6 @@ public final class WorkbenchStore {
         }
 
         Task {
-            defer { if chatViews[threadId] == 0 { closedChat(threadId) } }
             var prompt = ""
             let request = anyway?.request ?? sent.key
             do {
@@ -3094,7 +3103,7 @@ public final class WorkbenchStore {
                     queueIfRunning: queueForTerminal,
                     sendAnyway: anyway?.sendAnyway
                 )
-                secrets(in: threadId).dismiss()
+                secrets(in: threadId).edited("")
                 chatReplyDrafts[threadId]?.finish(sent, error: nil)
                 guard self.client === client, !deletingChatThreadIds.contains(threadId) else { return }
                 if reply.queued == true {
@@ -3105,6 +3114,7 @@ public final class WorkbenchStore {
                 ensureDirectChatPolling()
                 await refreshDirectChatDetail(threadId: threadId)
             } catch let pasted as PastedSecret {
+                guard chatReplyDrafts[threadId] != nil else { return }
                 chatReplyDrafts[threadId]?.hold()
                 let unchanged = chatReplyDrafts[threadId]?.version == sent.version
                 chatReplyDrafts[threadId]?.keep(sent, problem: unchanged ? nil : pasted.words)
@@ -3257,6 +3267,7 @@ public final class WorkbenchStore {
             if selectedChatThreadId == id { selectedChatThreadId = nil }
             return
         }
+        if unsentChats[id] != nil { return forgetUnsent(id) }
         guard let client, isLocalSession else { return }
         guard !deletingChatThreadIds.contains(id) else { return }
 
@@ -4650,6 +4661,7 @@ public final class WorkbenchStore {
         directChatPollTask = nil
         isAutoConnectingLocal = false
         client = nil
+        forgetKeys()
         localSessionCookie = nil
         resetTerminalWorkspaceState(for: nil)
         selectedTaskId = nil

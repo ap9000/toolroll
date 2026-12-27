@@ -84,12 +84,30 @@ public enum CompanionSecretRedactor {
 
     /// True when `text` holds anything shaped like a password or key.
     public static func containsSecret(_ text: String) -> Bool {
-        let lines = text.split(omittingEmptySubsequences: true, whereSeparator: \.isNewline).map(String.init)
-        return ([text] + lines).contains { candidate in
-            let ascii = jsASCII(candidate)
-            let range = NSRange(ascii.startIndex..., in: ascii)
-            return patterns.contains { $0.firstMatch(in: ascii, range: range) != nil }
+        let ascii = jsASCII(text), all = NSRange(location: 0, length: ascii.utf8.count)
+        // This runs on every keystroke. A line break is a space here, so the whole text finds whatever a line of it would.
+        return patterns.contains { pattern in
+            // An address has no space in it, and looking for its scheme in every word is what takes long.
+            guard pattern == address else { return pattern.firstMatch(in: ascii, range: all) != nil }
+            return addressWords(in: ascii).contains { pattern.firstMatch(in: ascii, options: .withTransparentBounds, range: $0) != nil }
         }
+    }
+
+    private static let address = patterns[macPatterns.firstIndex { $0.source.contains(#":\/\/"#) }!]
+
+    /// The words with "://" in them. `ascii` has one byte for each of the text's UTF-16 units.
+    private static func addressWords(in ascii: String) -> [NSRange] {
+        let bytes = Array(ascii.utf8), slash = UInt8(ascii: "/")
+        var words: [NSRange] = [], start = 0, found = false
+        for (at, byte) in (bytes + [0x20]).enumerated() {
+            if byte == 0x20 {
+                if found { words.append(NSRange(location: start, length: at - start)) }
+                (start, found) = (at + 1, false)
+            } else if byte == slash, at >= start + 2, bytes[at - 1] == slash, bytes[at - 2] == UInt8(ascii: ":") {
+                found = true
+            }
+        }
+        return words
     }
 
     /// JavaScript's whitespace (`\s`), as UTF-16 units.
@@ -104,11 +122,11 @@ public enum CompanionSecretRedactor {
     /// folds a non-ASCII letter to ASCII, so this is exact; it also stops ICU's `(?i)` from folding ſ to S or the
     /// Kelvin sign to k. Masking is whole-field, so positions in this copy don't matter.
     public static func jsASCII(_ text: String) -> String {
-        let units = text.utf16.map { unit -> UInt16 in
-            if jsWhitespace.contains(unit) { return 0x20 }
-            return unit < 0x80 ? unit : 0x01
+        let bytes = text.utf16.map { unit -> UInt8 in
+            if unit < 0x80 { return (0x09...0x0D).contains(unit) ? 0x20 : UInt8(unit) }
+            return jsWhitespace.contains(unit) ? 0x20 : 0x01
         }
-        return String(decoding: units, as: UTF16.self)
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     /// `text` unchanged, or "[hidden]" for the whole field when any part of it looks like a password or key.

@@ -698,11 +698,32 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("LOYALTY_KEY · Declined")
 
         let text = "Use " + key + " to list customers \u{1F44B}"
+        func leaveAndReturn() {
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+            waitGone("matches to the cent")
+            app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Check the export totals")).firstMatch.tap()
+            XCTAssertTrue(message.waitForExistence(timeout: 20))
+        }
+        // Nothing is lost by leaving: not while the message is on its way, and not with the question open.
         sendDirectJourney(text)
-        waitFor("This looks like a key.")
+        leaveAndReturn()
         box(text)
+        waitFor("This looks like a key.")
+        leaveAndReturn()
+        box(text)
+        waitFor("This looks like a key.")
         XCTAssertFalse(button("Send").isEnabled)
         workflowShots((largest ? "largest-" : "") + "secret-entry-pasted")
+
+        // The app switcher shows the cover, not the message.
+        XCUIDevice.shared.press(.home)
+        let phone = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        func at(_ y: CGFloat) -> XCUICoordinate { phone.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: y)) }
+        at(0.999).press(forDuration: 0.1, thenDragTo: at(0.5), withVelocity: .slow, thenHoldForDuration: 1)
+        shot((largest ? "largest-" : "") + "secret-entry-app-switcher")
+        app.activate()
+        box(text)
+        waitFor("This looks like a key.")
         tap("Save it safely")
         XCTAssertTrue(field.waitForExistence(timeout: 30))
         box("Use STRIPE_KEY to list customers \u{1F44B}")

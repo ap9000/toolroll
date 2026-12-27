@@ -54,9 +54,6 @@ struct DirectChatView: View {
     @State private var authority = DirectChat.Authority()
     @State private var cachedSavedAt: Date?
     @State private var readError: String?
-    @State private var writeError: String?
-    @State private var busy = false
-    @State private var secrets = ChatSecrets()
     @Environment(\.dynamicTypeSize) private var dynamicType
     @State private var showingTurbo = false
     @State private var turboAction: TurboAction?
@@ -70,8 +67,6 @@ struct DirectChatView: View {
     @State private var scrollThrottler = ChatScrollThrottler()
     @State private var userScrolling = false
     @State private var prewarmTask: Task<Void, Never>?
-    /// Bumped when your message has gone: the chat scrolls to it, unless you are reading further up.
-    @State private var sentTick = 0
     @State private var changes = false
     @State private var visible = false
     @State private var showingTerminal = false
@@ -94,6 +89,9 @@ struct DirectChatView: View {
             _authority = State(initialValue: initialAuthority)
         }
     }
+
+    private var box: LeadChatModel.DirectBox { chat.directBox(id) }
+    private var secrets: ChatSecrets { box.secrets }
 
     private var rails: DirectChatGuardrails? {
         guard let rails = snapshot?.guardrails, rails.state != "off" else { return nil }
@@ -174,6 +172,7 @@ struct DirectChatView: View {
         .onAppear {
             visible = true
             hydrateCachedIfNeeded()
+            placeSecretCard()
             if let snapshot { prewarmMarkdown(for: snapshot) }
             if !app.isDemoMode, app.connection != .connected, !app.isOffline {
                 app.startBackgroundReconnect()
@@ -182,7 +181,6 @@ struct DirectChatView: View {
         }
         .onDisappear {
             visible = false
-            secrets.leave()
             authority.invalidate()
             scrollThrottler.cancel()
             prewarmTask?.cancel()
@@ -192,8 +190,11 @@ struct DirectChatView: View {
             if !isActive { authority.invalidate() }
         }
         .onChange(of: snapshot?.version) { _, _ in placeSecretCard() }
+        .onChange(of: box.sent) { _, _ in
+            placeSecretCard()
+            readLifecycle.requestRefresh()
+        }
         .onChange(of: phase) { _, newPhase in
-            if newPhase == .background { secrets.leave() }
             if newPhase == .background || (newPhase != .active && !app.presentingSystemUI) {
                 authority.invalidate()
             }
@@ -361,7 +362,7 @@ struct DirectChatView: View {
                 canAct: canAct(on: snapshot),
                 cachedSavedAt: cachedSavedAt,
                 readError: readError,
-                writeError: writeError ?? terminalError ?? (answerFailure == nil && !showingTurbo ? turboFailure?.message : nil),
+                writeError: box.error ?? terminalError ?? (answerFailure == nil && !showingTurbo ? turboFailure?.message : nil),
                 pending: rails?.governed == true ? rails?.pending ?? [] : [],
                 availableHeight: availableHeight,
                 turboBusy: turboAction != nil,
@@ -372,7 +373,7 @@ struct DirectChatView: View {
                 focusChanged: { composerFocused = $0 },
                 onRetryRead: { retryRead() },
                 secrets: secrets,
-                writing: busy,
+                writing: box.busy,
                 onSaveKey: savePasted,
                 onSendAnyway: { question in write(question.sent, anyway: question) },
                 onSend: { send($0) },
@@ -547,7 +548,7 @@ struct DirectChatView: View {
             context: currentAuthorityContext,
             connected: app.canRunActions,
             active: conversationActive,
-            busy: busy,
+            busy: box.busy,
             readError: readError,
             readOnly: value.chat.readOnly
         )
@@ -630,7 +631,7 @@ struct DirectChatView: View {
                                     }
                                     if turn.retryable == true && !turn.prompt.isEmpty && !value.chat.readOnly && turn.id == value.turns.last?.id && !value.held {
                                         Button("Try again") { write(turn.prompt, retry: true) }
-                                            .buttonStyle(ThemeButtonStyle(busy: busy)).disabled(!canAct(on: value) || value.running || value.held)
+                                            .buttonStyle(ThemeButtonStyle(busy: box.busy)).disabled(!canAct(on: value) || value.running || value.held)
                                     }
                                 } else {
                                     MessageReceipt(state: turn.receipt, agent: turn.agent ?? value.chat.agent)
@@ -748,7 +749,7 @@ struct DirectChatView: View {
                     proxy.scrollTo("end", anchor: .bottom)
                 }
             }
-            .onChange(of: sentTick) { _, _ in
+            .onChange(of: box.sent) { _, _ in
                 guard scrollFollow.state.noteUserSend() else { return }
                 scrollThrottler.reset()
                 proxy.scrollTo("end", anchor: .bottom)
@@ -801,7 +802,7 @@ struct DirectChatView: View {
               !app.isDemoMode, app.macFeatures?.contains(DirectChat.secretFeature) == true else { throw DirectSecretFailure.changed }
         func validate() throws {
             try Task.checkCancellation()
-            guard chat.admits(ticket), app.currentSession(mac) === session, !showingTerminal, !busy,
+            guard chat.admits(ticket), app.currentSession(mac) === session, !showingTerminal, !box.busy,
                   let current = snapshot, current.chat.id == id, current.turns.last?.turnId == turn.turnId,
                   current.turns.last?.secretCard == turn.secretCard,
                   authority.admitsDispatch(grant, current: currentAuthorityContext, connected: app.canRunActions,
@@ -829,8 +830,9 @@ struct DirectChatView: View {
                 guard !session.lockOwed else { throw DirectSecretFailure.unlock }
             }, validate: validate, send: {
                 asksAgain = true
-                busy = true
-                defer { busy = false }
+                let box = box
+                box.busy = true
+                defer { box.busy = false }
                 try await session.source.directSecret(id, fields: take())
             }, forgetWindow: { app.forgetApprovalsWindow(session, ticket: mac) },
                relock: { app.closeAskedWindow(session, ticket: mac) })
@@ -925,9 +927,9 @@ struct DirectChatView: View {
         let command = SecretText.command(text), message = command?.text ?? SecretText.plainLines(text)
         if message != text { setDraft(message) }
         guard let command else { return write(message) }
-        if app.isDemoMode { writeError = "Connect your Mac to add a secret." }
-        else if command.long { writeError = DirectSecretFailure.name.rawValue }
-        else if !asksAboutKeys { writeError = "Update Toolroll on your Mac to add a secret here." }
+        if app.isDemoMode { box.error = "Connect your Mac to add a secret." }
+        else if command.long { box.error = DirectSecretFailure.name.rawValue }
+        else if !asksAboutKeys { box.error = "Update Toolroll on your Mac to add a secret here." }
         else { openSecret(command.text, from: message) }
     }
 
@@ -964,7 +966,7 @@ struct DirectChatView: View {
                   context: currentAuthorityContext,
                   connected: app.canRunActions,
                   active: conversationActive,
-                  busy: busy,
+                  busy: box.busy,
                   readError: readError,
                   readOnly: current.chat.readOnly
               ),
@@ -985,10 +987,11 @@ struct DirectChatView: View {
                 throw ApprovalLocalRefusal("Conversation updated — check the latest messages and try again.")
             }
         }
-        busy = true
-        writeError = nil
+        let box = box, secrets = box.secrets
+        box.busy = true
+        box.error = nil
         Task {
-            defer { busy = false }
+            defer { box.busy = false }
             do {
                 if let message {
                     if !retry, card == nil, let quotes = chat.book.directQuotes?[id], !quotes.isEmpty {
@@ -998,7 +1001,7 @@ struct DirectChatView: View {
                         let checked = chat.book.checkingQuotes(in: message, thread: id, latest: latest)
                         if checked != message {
                             chat.setDirectDraft(checked, thread: id)
-                            writeError = "The diff changed. Review your message before sending."
+                            box.error = "The diff changed. Review your message before sending."
                             return
                         }
                     }
@@ -1015,14 +1018,14 @@ struct DirectChatView: View {
                     if let pasted = PastedSecret(sent.reply) {
                         chat.holdDirectDraft(id)
                         secrets.ask(pasted, draft: message, sent: message, request: sent.request)
-                        if draft != message { writeError = pasted.words }
+                        if draft != message { box.error = pasted.words }
                         return
                     }
                     if let card {
                         if let turn = sent.reply.turnId { secrets.opened(turn: turn, from: card.from, cut: card.cut) }
                         placeSecretCard()
                     } else if !retry, draft == message { setDraft("") }
-                    sentTick += 1
+                    box.sent += 1
                 } else {
                     try validateBeforeDispatch()
                     try await app.chatFetch(scope: scope) { [id] source in
@@ -1043,11 +1046,11 @@ struct DirectChatView: View {
                     authority.invalidate()
                     readLifecycle.noteRefusal(scope: scope)
                     readError = loadFailureMessage(error)
-                    writeError = nil
+                    box.error = nil
                 } else if let local = error as? ApprovalLocalRefusal {
-                    writeError = local.message
+                    box.error = local.message
                 } else {
-                    writeError = (error as? CompanionRPCError)?.message ?? loadFailureMessage(error)
+                    box.error = (error as? CompanionRPCError)?.message ?? loadFailureMessage(error)
                 }
             }
         }

@@ -16,6 +16,25 @@ private func pasted(_ key: String, in sent: String, name: String? = "STRIPE_KEY"
     return try #require(PastedSecret(reply))
 }
 
+@Test("Leaving before the card shows drops the card, not the key in the message")
+@MainActor func leavingBeforeTheCard() throws {
+    let key = stripe(), draft = "Use " + key, secrets = ChatSecrets()
+    secrets.ask(try pasted(key, in: draft), draft: draft, sent: draft, request: "r")
+    let cut = try #require(secrets.cut())
+    secrets.opened(turn: "t", from: draft, cut: cut)
+    let entry = secrets.entry(for: "t")
+    secrets.leave()
+    #expect(entry?.value == "")
+    #expect(secrets.shown(draft: draft) == nil, "The message keeps its key")
+    #expect(secrets.expected == nil && !secrets.awaits(draft) && secrets.entry(for: "t") == nil)
+    #expect(secrets.question(for: draft) != nil, "The safe choice is still there")
+
+    secrets.opened(turn: "u", from: draft, cut: cut)
+    #expect(secrets.shown(draft: draft) == "Use STRIPE_KEY")
+    secrets.leave()
+    #expect(secrets.entry(for: "u")?.value == "" && secrets.shown(draft: "Use STRIPE_KEY") == nil)
+}
+
 @Test("Only a name is read after /secret, as the Mac reads it")
 func secretCommandWords() {
     let value = letters(20), upper = ["AK", "IA", "Q3EGRZ7TWYDL2MNB"].joined()
@@ -86,9 +105,7 @@ func pastedKeyReachesItsCard() throws {
     #expect(cut.rest == "Use STRIPE_KEY and " + other)
     secrets.opened(turn: "one", from: draft, cut: cut)
     #expect(secrets.expected == "one" && secrets.entry(for: "one")?.value == key && secrets.entry(for: "two") == nil)
-    // Left before the card came: the key is gone from it, and asking again puts it back rather than opening another.
-    secrets.leave()
-    #expect(secrets.entry(for: "one")?.value == "" && secrets.question != nil)
+    // Asked again before the card came, it looks for the same one rather than opening another.
     #expect(secrets.awaits(draft) && secrets.entry(for: "one")?.value == key)
     #expect(secrets.shown(draft: draft) == cut.rest && secrets.question == nil && secrets.expected == nil && !secrets.awaits(draft))
     // The second key of the same kind gets a name of its own, of a length a card takes.
@@ -134,4 +151,30 @@ func secretCardIsNamedFirst() async throws {
     entry.leave()
     #expect(entry.name.isEmpty)
     #expect(DirectSecretFailure("Use a name like STRIPE_KEY: up to 40 capital letters, numbers and underscores. Some names are taken by the agent.") == .name)
+}
+
+@Test("The check that runs on every keystroke finds what a check of the text and each of its lines finds")
+func quickCheckFindsTheSame() {
+    func slow(_ text: String) -> Bool {
+        let lines = text.split(omittingEmptySubsequences: true, whereSeparator: \.isNewline).map(String.init)
+        return ([text] + lines).contains { one in
+            let ascii = CompanionSecretRedactor.jsASCII(one)
+            return CompanionSecretRedactor.patterns.contains { $0.firstMatch(in: ascii, range: NSRange(location: 0, length: ascii.utf16.count)) != nil }
+        }
+    }
+    let pieces = [stripe(), "sk_live_", "a1B2", "https", "://", "x+y", "shop", ":", "hunter2", "@", "db", "/", ".", " ", "\n", "\r\n", "\t", "\u{A0}", "\u{2028}",
+                  "\u{85}", "é", "\u{1F44B}", "\u{FEFF}", "_authToken", "=", "\"", "AKIA", "Q3EGRZ7TWYDL2MNB", "SecretAccessKey", letters(36), "-----BEGIN ",
+                  "PRIVATE KEY-----", "PuTTY-User-Key-File-", "2", "eyJ", "Check the totals"]
+    var found = 0
+    for _ in 0..<6000 {
+        let text = (0..<Int.random(in: 1...14)).map { _ in pieces.randomElement()! }.joined()
+        let expected = slow(text)
+        if expected { found += 1 }
+        #expect(CompanionSecretRedactor.containsSecret(text) == expected, "\(text.debugDescription)")
+    }
+    #expect(found > 500 && found < 5500)
+    for unit in UInt16.min...UInt16.max where !(0xD800...0xDFFF).contains(unit) {
+        let made = CompanionSecretRedactor.jsASCII(String(utf16CodeUnits: [unit], count: 1)).utf8.first
+        #expect(made == (CompanionSecretRedactor.jsWhitespace.contains(unit) ? 0x20 : unit < 0x80 ? UInt8(unit) : 1))
+    }
 }

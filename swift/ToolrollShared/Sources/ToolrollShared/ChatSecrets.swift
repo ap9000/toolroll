@@ -180,8 +180,11 @@ public final class ChatSecrets {
     /// What a card opened here starts with, or nil for one an agent asked for or someone opened elsewhere.
     public func entry(for turn: String) -> DirectSecretEntry? { card?.turn == turn ? card?.entry : nil }
 
-    /// The chat closed or the app was left: a key on its way to a card is gone. The box still has the message.
-    public func leave() { card?.entry.leave() }
+    /// The app was left: a key on a card is gone. A card that isn't on screen yet is dropped, so its message keeps the key.
+    public func leave() {
+        card?.entry.leave()
+        if card?.shown == false { card = nil }
+    }
 }
 
 extension ChatSecrets: CustomReflectable {

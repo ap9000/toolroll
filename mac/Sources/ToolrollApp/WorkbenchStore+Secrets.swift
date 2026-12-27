@@ -28,7 +28,12 @@ extension WorkbenchStore {
     }
 
     func readyToSend(in id: String) -> Bool {
-        guard let draft = chatReplyDrafts[id], !draft.isSending, !activeProfile.isDemo else { return true }
+        guard var draft = chatReplyDrafts[id], !draft.isSending, !activeProfile.isDemo else { return true }
+        let plain = SecretText.plainLines(draft.text)
+        if plain != draft.text {
+            draft.text = plain
+            chatReplyDrafts[id] = draft
+        }
         if pastedQuestion(in: id) != nil {
             savePasted(in: id)
             return false
@@ -87,6 +92,7 @@ extension WorkbenchStore {
                 ? Self.engineTooOld : "Claude and Codex chats can take a secret. This one can’t yet.")
         }
         let reply = try await client.sendDirectChatMessage(threadId: id, prompt: command, requestId: sent.key)
+        guard chatReplyDrafts[id] != nil else { return }
         guard let turn = reply.turnId else { throw ToolrollClientError.refused(Self.cardLate) }
         secrets(in: id).opened(turn: turn, from: sent.text, cut: cut)
         chatReplyDrafts[id]?.keep(sent)
@@ -110,6 +116,7 @@ extension WorkbenchStore {
         guard started.ok, let id = started.threadId, !id.isEmpty, let turn = started.turnId, !turn.isEmpty else {
             throw ToolrollClientError.refused(started.error ?? "Could not start chat.")
         }
+        guard chatReplyDrafts[tempId] != nil else { return }
         var draft = ComposerDraft()
         if cut != nil || SecretText.command(sent.text) != nil {
             draft = ComposerDraft(text: sent.text, attachments: sent.attachments)
@@ -135,28 +142,24 @@ extension WorkbenchStore {
             await showCard(in: id)
             if started.slashCommand?.command != "secret" { chatReplyDrafts[id]?.fail(Self.engineTooOld) }
         }
-        if selectedChatThreadId != id, chatViews[id, default: 0] == 0 { closedChat(id) }
     }
 
-    func chatShown(_ id: String) { chatViews[id, default: 0] += 1 }
-
-    func chatHidden(_ id: String) {
-        let left = max(0, chatViews[id, default: 0] - 1)
-        chatViews[id] = left
-        if left == 0 { closedChat(id) }
+    func leftChat(_ id: String) {
+        if selectedChatThreadId != id, unsentChats[id] != nil, chatReplyDrafts[id]?.isEmpty != false { forgetUnsent(id) }
     }
 
-    func closedChat(_ id: String) {
-        guard chatReplyDrafts[id]?.isSending != true else { return }
-        chatSecrets[id]?.leave()
-        if let draft = chatReplyDrafts[id], draft.heldKey {
-            chatReplyDrafts[id]?.cutKey(leaving: SecretText.mayHoldKey(draft.text) ? "" : draft.text)
-            chatSecrets[id]?.dismiss()
-        }
-        if unsentChats[id] != nil, chatReplyDrafts[id]?.isEmpty != false {
-            unsentChats[id] = nil
-            chatReplyDrafts[id] = nil
-            chatThreads.removeAll { $0.id == id }
-        }
+    func forgetUnsent(_ id: String) {
+        unsentChats[id] = nil
+        chatReplyDrafts[id] = nil
+        chatSecrets.removeValue(forKey: id)?.leave()
+        chatThreads.removeAll { $0.id == id }
+        if selectedChatThreadId == id { selectedChatThreadId = nil }
+    }
+
+    func forgetKeys() {
+        for id in unsentChats.keys { forgetUnsent(id) }
+        chatReplyDrafts = chatReplyDrafts.filter { !$0.value.heldKey }
+        for secrets in chatSecrets.values { secrets.leave() }
+        chatSecrets = [:]
     }
 }
