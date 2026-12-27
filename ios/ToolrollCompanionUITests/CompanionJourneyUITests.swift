@@ -1464,6 +1464,8 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("Exit 1")
         waitFor("AssertionError: expected '$1,204.04' to be '$1,204.05'")
         shot("43-check-output-open")
+        // Closed again: open, it pushes the screenshots under the buttons at the bottom.
+        check.tap()
         first.tap()
         waitFor("Done")
         shot("44-screenshot-full-screen")
