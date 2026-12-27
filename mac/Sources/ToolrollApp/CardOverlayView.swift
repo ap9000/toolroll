@@ -35,17 +35,6 @@ private struct OverlayIrreversibleConfirmation: Identifiable {
     let option: QuestionOption
 }
 
-private struct OverlayStepUpPrompt: Identifiable {
-    enum Kind {
-        case agentRequest(AgentRequest)
-    }
-    let id = UUID()
-    let kind: Kind
-    let title: String
-    let message: String
-    let confirmLabel: String
-}
-
 struct CardOverlayView: View {
     @Bindable var store: WorkbenchStore
     @Bindable var controller: CardOverlayController
@@ -66,7 +55,7 @@ struct CardOverlayView: View {
     @State private var transitionForward: Bool = true
     @State private var showRequestDetails: Bool = false
     @State private var confirmIrreversible: OverlayIrreversibleConfirmation? = nil
-    @State private var stepUpPrompt: OverlayStepUpPrompt? = nil
+    @State private var stepUpPrompt: PasswordRequest<AgentRequest>? = nil
 
     private var stack: [CardOverlayItem] {
         CardOverlayTargetPicker.buildStack(
@@ -179,20 +168,21 @@ struct CardOverlayView: View {
                 Text(pending.option.consequence.isEmpty ? "This choice cannot be undone once sent." : pending.option.consequence)
             }
         }
-        .sheet(item: $stepUpPrompt) { prompt in
+        .sheet(item: store.whileCurrent($stepUpPrompt)) { prompt in
             StepUpConfirmationSheet(
                 store: store,
-                title: prompt.title,
+                pressed: prompt.pressed,
+                title: plainRequestTitle(prompt.subject),
                 message: prompt.message,
-                confirmLabel: prompt.confirmLabel,
+                confirmLabel: "Allow",
                 onTouchID: store.isTouchIDEnabled ? {
-                    guard let pw = await store.unlockPasswordWithTouchID(reason: prompt.title) else {
+                    guard let pw = await store.unlockPasswordWithTouchID(reason: plainRequestTitle(prompt.subject)) else {
                         return "Cancelled."
                     }
-                    return await performStepUp(prompt.kind, password: pw)
+                    return await store.readAndApproveAgentRequest(prompt.subject, typedPassword: pw, on: prompt.pressed).problem
                 } : nil,
                 onSubmitPassword: { pw in
-                    await performStepUp(prompt.kind, password: pw)
+                    await store.readAndApproveAgentRequest(prompt.subject, typedPassword: pw, on: prompt.pressed).problem
                 }
             )
             .dismissSheetOnOutsideClick()
@@ -285,14 +275,6 @@ struct CardOverlayView: View {
             await answering.value
             actionBusy = false
             actionStatus = nil
-        }
-    }
-
-    private func performStepUp(_ kind: OverlayStepUpPrompt.Kind, password: String) async -> String? {
-        switch kind {
-        case .agentRequest(let req):
-            let res = await store.readAndApproveAgentRequest(req, typedPassword: password)
-            return res.ok ? nil : res.message
         }
     }
 
@@ -534,32 +516,18 @@ struct CardOverlayView: View {
 
                 Button {
                     guard !actionBusy else { return }
+                    let pressed = store.pressed
                     if store.requireApprovalConfirmation && !store.isTouchIDEnabled {
-                        stepUpPrompt = OverlayStepUpPrompt(
-                            kind: .agentRequest(req),
-                            title: plainRequestTitle(req),
-                            message: "Enter your password to allow this change.",
-                            confirmLabel: "Allow"
-                        )
+                        stepUpPrompt = PasswordRequest(subject: req, message: "Enter your password to allow this change.", pressed: pressed)
                         return
                     }
                     actionBusy = true
                     actionStatus = "Allowing…"
-                    let allowing = store.allowFromCard(req)
                     Task {
-                        let result = await allowing.value
+                        let reply = await store.readAndApproveAgentRequest(req, on: pressed)
                         actionBusy = false
-                        if !result.ok && WorkbenchStore.isStepUpRefusalMessage(result.message) {
-                            actionStatus = nil
-                            stepUpPrompt = OverlayStepUpPrompt(
-                                kind: .agentRequest(req),
-                                title: plainRequestTitle(req),
-                                message: result.message,
-                                confirmLabel: "Allow"
-                            )
-                        } else {
-                            actionStatus = result.ok ? nil : result.message
-                        }
+                        stepUpPrompt = store.passwordRequest(req, after: reply, on: pressed)
+                        actionStatus = stepUpPrompt == nil ? reply.problem : nil
                     }
                 } label: {
                     Text("Allow")

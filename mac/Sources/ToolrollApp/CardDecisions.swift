@@ -59,11 +59,6 @@ extension WorkbenchStore {
         return .accept(shown)
     }
 
-    func allowFromCard(_ request: AgentRequest) -> Task<(ok: Bool, message: String), Never> {
-        let pressed = client
-        return Task { client === pressed ? await readAndApproveAgentRequest(request) : (false, Self.reconnectedWords) }
-    }
-
     func answerFromCard(_ task: String, questionId: Int, optionId: String) -> Task<Void, Never> {
         fromCard(task) { await self.answerQuestion(questionId: questionId, optionId: optionId) }
     }

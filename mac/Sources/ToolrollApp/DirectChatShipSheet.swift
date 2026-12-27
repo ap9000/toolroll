@@ -10,7 +10,7 @@ public struct DirectChatShipSheet: View {
     @State private var goalDraft: String = ""
     @State private var didSeedDrafts: Bool = false
     @State private var showDetails: Bool = false
-    @State private var stepUpPrompt: String? = nil
+    @State private var stepUpPrompt: PasswordRequest<ChatShip>? = nil
 
     public init(store: WorkbenchStore) {
         self.store = store
@@ -81,24 +81,21 @@ public struct DirectChatShipSheet: View {
                 selectedMode = newPreview.mode
             }
         }
-        .sheet(isPresented: Binding(
-            get: { stepUpPrompt != nil },
-            set: { if !$0 { stepUpPrompt = nil } }
-        )) {
-            let shown = store.chatShip?.id
+        .sheet(item: store.whileCurrent($stepUpPrompt)) { prompt in
             StepUpConfirmationSheet(
                 store: store,
+                pressed: prompt.pressed,
                 title: "Confirm \(primaryButtonLabel.lowercased())",
-                message: stepUpPrompt ?? "Confirm to merge these changes.",
+                message: prompt.message,
                 confirmLabel: primaryButtonLabel,
                 onTouchID: store.isTouchIDEnabled ? {
                     guard let pw = await store.unlockPasswordWithTouchID(reason: "Confirm merging changes") else {
                         return "Cancelled."
                     }
-                    return await executeShip(shown, password: pw)
+                    return await executeShip(prompt.subject, password: pw).problem
                 } : nil,
                 onSubmitPassword: { pw in
-                    await executeShip(shown, password: pw)
+                    await executeShip(prompt.subject, password: pw).problem
                 }
             )
             .dismissSheetOnOutsideClick()
@@ -361,7 +358,8 @@ public struct DirectChatShipSheet: View {
     }
 
     private func submitShipTap() {
-        let shown = store.chatShip?.id
+        guard let shown = store.chatShip else { return }
+        let pressed = Pressed(client: shown.client)
         if selectedMode == "ship" && store.requireApprovalConfirmation {
             if store.isTouchIDEnabled {
                 Task {
@@ -369,39 +367,33 @@ public struct DirectChatShipSheet: View {
                     _ = await executeShip(shown, password: pw)
                 }
             } else {
-                stepUpPrompt = "Enter your password to merge these changes."
+                stepUpPrompt = PasswordRequest(subject: shown, message: "Enter your password to merge these changes.", pressed: pressed)
             }
             return
         }
 
         Task {
-            if let err = await executeShip(shown, password: ""),
-               WorkbenchStore.isStepUpRefusalMessage(err) {
-                stepUpPrompt = err
-            }
+            stepUpPrompt = store.passwordRequest(shown, after: await executeShip(shown, password: ""), on: pressed)
         }
     }
 
-    private func executeShip(_ shown: ChatShip.ID?, password: String) async -> String? {
-        guard store.chatShip?.id == shown else { return WorkbenchStore.reconnectedWords }
+    private func executeShip(_ shown: ChatShip, password: String) async -> ApprovalReply {
+        guard store.chatShip?.id == shown.id else { return .reconnected }
         if needsRepreview {
             await store.reloadChatShipPreview(
                 mode: selectedMode,
                 title: titleDraft,
                 goal: goalDraft
             )
-            guard store.chatShip?.id == shown else { return WorkbenchStore.reconnectedWords }
+            guard store.chatShip?.id == shown.id else { return .reconnected }
         }
-        let ok = await store.executeChatShip(
+        let reply = await store.executeChatShip(
             mode: selectedMode,
             title: titleDraft,
             goal: goalDraft,
             password: password
         )
-        if ok {
-            dismiss()
-            return nil
-        }
-        return store.chatShipError
+        if reply.problem == nil { dismiss() }
+        return reply
     }
 }
