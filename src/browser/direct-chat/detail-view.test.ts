@@ -193,6 +193,93 @@ test("while working: work is open, live row names actual step (never 'Working on
   expect(waiting?.textContent).toContain("Will be read next");
 });
 
+test("a message whose answer was lost keeps its id, also after a reload or once the reply ends, until its words change", async () => {
+  const requests: string[] = [];
+  let answer: () => Response = () => { throw new TypeError("Failed to fetch"); };
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (!url.endsWith("/messages")) return new Response("{}", { status: 503 });
+    requests.push(new URLSearchParams(String(init?.body)).get("request")!);
+    return answer();
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const turnOf = (status: "running" | "completed") => ({ id: "t1", status, statusLabel: "", userPrompt: "Check the totals", assistantText: "", errorText: null, createdAt: "2026-12-20T10:00:00.000Z", tools: [] });
+  const show = (running: boolean) => act(async () => root.render(createElement(DirectChatDetailView, {
+    view: baseView({ running, requestId: "2".repeat(32), turns: running ? [turnOf("running")] : [turnOf("completed")] }) })));
+  const box = () => host.querySelector<HTMLTextAreaElement>("#direct-chat-reply")!;
+  const write = (text: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box(), text);
+    box().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const send = () => act(async () => { box().form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+  await show(true);
+  await write("Also check refunds");
+  await send();
+  expect(host.textContent).toContain("Delivery isn’t confirmed");
+  answer = () => new Response("<h1>Bad gateway</h1>", { status: 502 });
+  await send();
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  // The page is opened again, and the reply it waited for is over.
+  await show(false);
+  expect(box().value).toBe("Also check refunds");
+  await send();
+  expect(new Set(requests).size).toBe(1);
+  expect(requests).toHaveLength(3);
+  await show(true);
+  await write("Also check refunds and fees");
+  await send();
+  expect(requests[3]).not.toBe(requests[0]);
+  // A plain no is an answer. The next try is a message of its own.
+  answer = () => Response.json({ ok: false, error: "Your access changed. Nothing was sent." }, { status: 403 });
+  await send();
+  answer = () => Response.json({ ok: true, threadId: THREAD_ID, turnId: "9".repeat(32), room: "r" });
+  await send();
+  expect(requests[4]).toBe(requests[3]);
+  expect(requests[5]).not.toBe(requests[4]);
+  expect(box().value).toBe("");
+  await write("Also check refunds and fees");
+  await send();
+  expect(new Set(requests.slice(5)).size).toBe(2);
+});
+
+test.each(["a turn of its own", "a turn with other messages", "the waiting messages"])("words that arrived in %s after a lost answer can be sent again as a new message", async where => {
+  const requests: string[] = [];
+  let answer: () => Response = () => { throw new TypeError("Failed to fetch"); };
+  let detail: (() => object) | null = null;
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    if (!url.endsWith("/messages")) return detail ? Response.json(detail()) : new Response("{}", { status: 503 });
+    requests.push(new URLSearchParams(String(init?.body)).get("request")!);
+    return answer();
+  }));
+  const turn = (id: string, userPrompt: string, requestId?: string) => ({ id, status: "completed" as const, statusLabel: "", ...(requestId ? { requestId } : {}), userPrompt, assistantText: "", errorText: null, createdAt: "2026-12-20T10:00:00.000Z", tools: [] });
+  const show = (more: Partial<BrowserDirectChatDetailView>) => act(async () => root.render(createElement(DirectChatDetailView, { view: baseView({ running: true, turns: [turn("t1", "Start")], ...more }) })));
+  const box = () => host.querySelector<HTMLTextAreaElement>("#direct-chat-reply")!;
+  const write = (text: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box(), text);
+    box().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const send = () => act(async () => { box().form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+  await show({});
+  await write("Continue");
+  if (where === "a turn of its own") {
+    await send();
+    expect(box().value).toBe("Continue");
+    await show({ turns: [turn("t1", "Start"), turn("t2", "Continue", requests[0])] });
+  } else {
+    // The page looks for itself as soon as the answer is lost.
+    detail = () => ({ turns: [turn("t1", "Start"), ...(where === "the waiting messages" ? [] : [turn("t2", "Check tax\n\nContinue")])], arrived: [requests[0]] });
+    await send();
+    await act(async () => { await vi.waitFor(() => expect(box().value).toBe("")); });
+  }
+  const first = requests[0]!;
+  expect(box().value).toBe("");
+  await write("Continue");
+  answer = () => Response.json({ ok: true, threadId: THREAD_ID, turnId: "9".repeat(32), room: "r" });
+  await send();
+  expect(requests).toHaveLength(2);
+  expect(requests[1]).not.toBe(first);
+});
+
 test("waiting follow-up shows Remove when host provides removeAction, and stopped turn shows 'You stopped this answer.'", async () => {
   const fetcher = vi.fn(async () => ({ ok: true, json: async () => ({ ok: true }) }));
   vi.stubGlobal("fetch", fetcher);

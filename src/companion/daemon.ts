@@ -66,7 +66,7 @@ import type { CompanionActionHandlers } from "./actions.js";
 import { cancelPhoneWork, PHONE_ORIGIN_GONE } from "./chat-origin.js";
 import type { CompanionChatHandlers } from "./chat.js";
 import type { CompanionRoadmapHandlers } from "./roadmap.js";
-import { DIRECT_ROUTES, SECRET_ENTRY_FEATURE, SECRET_FEATURE, SECRET_ONEPASSWORD_FEATURE, type CompanionDirectChat } from "./direct-chat.js";
+import { DIRECT_ROUTES, QUEUE_FEATURE, SECRET_ENTRY_FEATURE, SECRET_FEATURE, SECRET_ONEPASSWORD_FEATURE, type CompanionDirectChat } from "./direct-chat.js";
 import type { CompanionWorkHandlers } from "./work.js";
 import {
   activatePendingDevice,
@@ -1788,6 +1788,7 @@ export class CompanionDaemonEngine {
     if (this.handlers.canvas !== undefined && !features.includes(CANVAS_PAGE_FEATURE)) features.push(CANVAS_PAGE_FEATURE);
     if (this.handlers.canvas !== undefined && !features.includes(CANVAS_HISTORY_FEATURE)) features.push(CANVAS_HISTORY_FEATURE);
     if (this.directChat !== null && !features.includes("chat.direct.v1")) features.push("chat.direct.v1");
+    if (this.directChat !== null) features.push(QUEUE_FEATURE);
     if (secretCards) features.push(SECRET_FEATURE, SECRET_ENTRY_FEATURE, SECRET_ONEPASSWORD_FEATURE);
     if (this.directChat !== null && !features.includes("threads.live.v1")) features.push("threads.live.v1");
     if (this.work !== null && !features.includes(WORK_FEATURE)) features.push(WORK_FEATURE);

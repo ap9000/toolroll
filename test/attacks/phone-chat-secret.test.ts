@@ -345,6 +345,16 @@ test("a key pasted on the phone is asked about before anything of it is written,
   expect([receipts(), launches.length]).toEqual([1, 2]);
 }, 30_000);
 
+test("/secret says when the chat waits for a choice of agent", async () => {
+  const { host, send, settle, unlock, threadId } = world, pick = () => host.switchModel({ owner: "alex", threadId, provider: "claude", modelId: "opus" });
+  await unlock();
+  expect(pick()).toMatchObject({ ok: true, queued: true });
+  settle();
+  expect(await send("/secret PAYMENTS_KEY")).toEqual({ code: "refused", message: "Choose the agent for this chat first, then try again." });
+  expect(pick()).toMatchObject({ ok: true, queued: false });
+  expect(await send("/secret PAYMENTS_KEY")).toMatchObject({ ok: true });
+}, 30_000);
+
 test("a phone opens its own card with /secret, and what follows the name is dropped with nothing left of it", async () => {
   const { send, call, last, settle, holds, launches, unlock, store, threadId, nextMinute } = world, value = letters(32);
   await unlock();

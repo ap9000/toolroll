@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { request as httpRequest, type IncomingHttpHeaders, type Server } from "node:http";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
@@ -7,8 +8,9 @@ import { Worker } from "node:worker_threads";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { fakeOp, idOf, VAULT } from "../../test/fake-op.mjs";
 import { parkSecret } from "../agent-thread/secret-request.js";
-import { directChatDetailSchema, directChatSecretChoicesSchema, directChatStartedSchema, directChatsListSchema } from "../contracts/engine-api.js";
+import { directChatDetailSchema, directChatQueueChangedSchema, directChatSecretChoicesSchema, directChatStartedSchema, directChatsListSchema } from "../contracts/engine-api.js";
 import { createDemoSandbox } from "../demo.js";
+import { DirectChatHost } from "../agent-thread/direct-host.js";
 import type { CustodyIO, ProcessWitness, ProcRow, SignalResult } from "../agent-thread/custody.js";
 import { declareNewInstallSolo } from "../install-mode.js";
 import { addApprover } from "../scope.js";
@@ -828,5 +830,63 @@ describe("Direct Chat HTTP + SSE routes", () => {
     expect(detailRes.status).toBe(200);
     const detail = directChatDetailSchema.parse(JSON.parse(detailRes.body));
     expect(detail.queuedFollowUp).toMatchObject({ requestId: "4".repeat(32), prompt: "Second message while busy" });
+  });
+
+  test("what waits is read only when asked for, and its owner moves, edits and removes each message", async () => {
+    const world = await openDirectChatWorld();
+    worlds.push(world);
+    const { threadId } = JSON.parse((await world.post("/engine/direct-chats", { project: "payments-api", prompt: "Check payments", provider: "claude", request: "a".repeat(32) })).body) as { threadId: string };
+    const page = `/engine/direct-chats/${threadId}`, tax = "b".repeat(32), fees = "c".repeat(32);
+    const put = async (form: Record<string, string>) => { const res = await world.post(`${page}/queue`, form); return { status: res.status, body: directChatQueueChangedSchema.parse(JSON.parse(res.body)) }; };
+    for (const [request, prompt] of [[tax, "Check tax"], [fees, "Check fees"]] as const) await world.post(`${page}/messages`, { prompt, request, queueIfRunning: "1" });
+    expect(JSON.parse((await world.send(page, "GET", { cookie: world.cookie })).body)).not.toHaveProperty("queue");
+    const read = async () => directChatDetailSchema.parse(JSON.parse((await world.send(`${page}?queue=1`, "GET", { cookie: world.cookie })).body)).queue!;
+    const first = await read();
+    expect(JSON.parse((await world.send(`${page}?queue=1`, "GET", { cookie: world.cookie })).body)).toMatchObject({ arrived: ["a".repeat(32), tax, fees] });
+    expect(first).toMatchObject({ standard: "next", now: "none", held: null, items: [{ id: tax, text: "Check tax", from: "person", state: "waiting", canEdit: true }, { id: fees }] });
+
+    expect(await put({ act: "move", order: `${fees},${tax}`, revision: first.revision })).toMatchObject({ status: 200, body: { ok: true, queue: { items: [{ id: fees }, { id: tax }] } } });
+    expect(await put({ act: "edit", id: tax, text: "Check VAT", revision: first.revision })).toMatchObject({ status: 409, body: { ok: false, code: "stale", queue: { items: [{ id: fees }, { id: tax, text: "Check tax" }] } } });
+    const { revision } = await read(), key = ["sk", "live", randomBytes(14).toString("hex")].join("_"), edit = { act: "edit", id: tax, text: "Use " + key, askSecrets: "1", revision };
+    const asked = await put(edit);
+    expect(asked).toMatchObject({ status: 409, body: { ok: false, pastedSecret: { start: 4, length: key.length } } });
+    expect(JSON.stringify(asked.body)).not.toContain(key);
+    expect((await read()).items[1]).toMatchObject({ text: "Check tax" });
+    expect(await put({ ...edit, text: "Check VAT" })).toMatchObject({ status: 200, body: { queue: { items: [{ id: fees }, { text: "Check VAT" }] } } });
+    expect(await put({ act: "remove", id: fees, revision: (await read()).revision })).toMatchObject({ status: 200, body: { queue: { items: [{ id: tax }] } } });
+
+    const form = { act: "remove", id: tax, revision: (await read()).revision }, encoded = new URLSearchParams({ csrf: world.csrf, ...form }).toString(), type = { "content-type": "application/x-www-form-urlencoded" };
+    for (const refused of [
+      world.send(`${page}/queue?${encoded}`, "GET", { cookie: world.cookie }), world.send(`${page}/queue`, "POST", { ...type, authorization: `Bearer ${world.token}` }, encoded),
+      world.post(`${page}/queue`, { ...form, csrf: "0".repeat(64) }), world.post(`${page}/queue`, form, { origin: "http://127.0.0.1:1", "sec-fetch-site": "cross-site" }),
+      world.post(`${page}/queue`, form, { "x-forwarded-for": "100.64.0.1" }),
+    ]) expect((await refused).status).not.toBe(200);
+    expect((await read()).items).toHaveLength(1);
+  });
+
+  test("a waiting change of agent survives a restart, and is checked again before it is used", async () => {
+    const world = await openDirectChatWorld();
+    worlds.push(world);
+    const { threadId } = JSON.parse((await world.post("/engine/direct-chats", { project: "payments-api", prompt: "Check payments", provider: "claude", modelId: "sonnet", request: "a".repeat(32) })).body) as { threadId: string };
+    expect((await world.post(`/engine/direct-chats/${threadId}/model`, { provider: "claude", model: "opus" })).status).toBe(200);
+    const open = () => new DirectChatHost(world.store, { stateRoot: join(world.root, "dc-state"), custody: world.custody, bootId: () => "boot-http", locateBinary: () => "/fake/claude", testOnlyInProcessLaunch: true, spawnTurn: () => { throw Error("Nothing to start"); } });
+    const again = open();
+    try {
+      expect(again.queueOf(again.getThreadRecord("alex", threadId)!).switch).toMatchObject({ provider: "claude", modelId: "opus", held: null });
+      again.stopThread("alex", threadId);
+      expect(again.getThreadRecord("alex", threadId)).toMatchObject({ modelId: "opus" });
+      expect(again.queueOf(again.getThreadRecord("alex", threadId)!).switch).toBeNull();
+    } finally { again.close(); }
+    // The turn is over, so nobody is left to make this one.
+    const file = join(world.root, "dc-state", "direct-chat", "queued-follow-ups.json");
+    for (const [one, held] of [[{ provider: "claude", modelId: "haiku", effort: null, fromProvider: "claude" }, "Choose the agent again"], [{ provider: "nobody", modelId: "x", effort: null, fromProvider: "claude" }, null]] as const) {
+      writeFileSync(file, JSON.stringify({ switches: { [threadId]: one } }));
+      const late = open();
+      try {
+        const left = late.queueOf(late.getThreadRecord("alex", threadId)!).switch;
+        if (held) expect(left?.held).toContain(held); else expect(left).toBeNull();
+        expect(late.getThreadRecord("alex", threadId)).toMatchObject({ modelId: "opus" });
+      } finally { late.close(); }
+    }
   });
 });

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "19cba15035bddb6f7fb62e413802d393e505f3cc258a7f8108168ba510abd6de";
+    "7381e9af8b3582f717ee92729a5d3668a7739664c195da3567d3c6bdc90abff6";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -16,6 +16,7 @@ pub const CONTRACT_RESPONSES: &[&str] = &[
     "directChatAttached",
     "directChatDetail",
     "directChatMutated",
+    "directChatQueueChanged",
     "directChatSecretChoices",
     "directChatShipPreview",
     "directChatShipped",
@@ -2036,6 +2037,47 @@ pub struct DirectChatQueuedFollowUp {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DirectChatQueueItem {
+    pub id: String,
+    pub text: String,
+    pub from: String,
+    pub queued_at: String,
+    pub state: String,
+    pub can_edit: bool,
+    pub can_change: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectChatQueueHeld {
+    pub code: String,
+    pub words: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DirectChatQueueSwitch {
+    pub provider: String,
+    pub model_id: String,
+    pub effort: Option<String>,
+    pub held: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DirectChatQueue {
+    pub revision: String,
+    pub standard: String,
+    pub now: String,
+    pub items: Vec<DirectChatQueueItem>,
+    pub held: Option<DirectChatQueueHeld>,
+    pub resumes_at: Option<String>,
+    pub switch: Option<DirectChatQueueSwitch>,
+    pub unread: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DirectChatSlashCommand {
     pub name: String,
     pub usage: String,
@@ -2132,6 +2174,10 @@ pub struct DirectChatDetail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queued_follow_up: Option<DirectChatQueuedFollowUp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<DirectChatQueue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrived: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slash_commands: Option<Vec<DirectChatSlashCommand>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_capabilities: Option<DirectChatProviderCapabilities>,
@@ -2209,6 +2255,26 @@ pub enum DirectChatSecretChoices {
     Refused {
         ok: FalseOnly,
         error: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum DirectChatQueueChanged {
+    Ok {
+        ok: TrueOnly,
+        queue: DirectChatQueue,
+    },
+    #[serde(rename_all = "camelCase")]
+    Refused {
+        ok: FalseOnly,
+        error: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        queue: Option<DirectChatQueue>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pasted_secret: Option<DirectChatPastedSecret>,
     },
 }
 

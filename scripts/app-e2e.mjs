@@ -6781,7 +6781,7 @@ await journey("direct-chat", SCRIPTED, "Turbo mode asks before a risky step", []
     await ask("npm test");
     await pictures("paused", card);
     // Additional read-only display fixtures during the same wait. Never answer a substituted card.
-    const detailUrl = install.base + "/engine" + chat + "?inline=1";
+    const detailUrl = install.base + "/engine" + chat + "?inline=1&queue=1";
     const sample = await (await on.request.get(detailUrl)).json();
     const original = sample.guardrails.pending[0];
     const long = "git push origin " + "discount-".repeat(350) + "rounding";

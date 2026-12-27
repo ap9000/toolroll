@@ -20,7 +20,7 @@ import { openRouterChatModels } from "../agent-thread/openrouter-chat.js";
 import { directChatPickerProvider, geminiChatAllowed } from "../agent-thread/gemini-chat.js";
 import { readOpenRouterKey } from "../openrouter-key.js";
 import { cancelDirectChatShip, executeDirectChatShip, listDirectChatShips, previewDirectChatShip, type DirectChatShipMode, type DirectChatShipRow } from "../agent-thread/ship.js";
-import { checkEngineResponse, ENGINE_API_VERSION, type DirectChatAttached, type DirectChatMutated, type DirectChatShipped, type DirectChatShipPreviewRead, type DirectChatStarted, type EngineResponseName } from "../contracts/engine-api.js";
+import { checkEngineResponse, ENGINE_API_VERSION, type DirectChatAttached, type DirectChatMutated, type DirectChatQueueChanged, type DirectChatShipped, type DirectChatShipPreviewRead, type DirectChatStarted, type EngineResponseName } from "../contracts/engine-api.js";
 import { html } from "../html.js";
 import { fastOwnerMay, liveInstallOwner, ownerMode } from "../owner-mode.js";
 import { backgroundInstalled } from "../laptop-background.js";
@@ -41,6 +41,7 @@ const DIRECT_CHAT_HANDOFF_PATH = /^\/(?:api|engine)\/direct-chats\/([a-f0-9]{32}
 const DIRECT_CHAT_REWIND_PATH = /^\/(?:api|engine)\/direct-chats\/([a-f0-9]{32})\/(rewind|fork)$/;
 const ARTIFACT_PATH = /^\/engine\/direct-chats\/([a-f0-9]{32})\/artifacts\/([a-f0-9]{32})$/;
 const CHOICES_PATH = /^\/engine\/direct-chats\/([a-f0-9]{32})\/secret-choices$/;
+const QUEUE_PATH = /^\/engine\/direct-chats\/([a-f0-9]{32})\/queue$/;
 const PAGE_PATH = /^\/direct-chats\/([a-f0-9]{32})(?:\/(ship-review|ship|reply))?$/;
 const HEX32 = /^[0-9a-f]{32}$/;
 const STATUS_WORDS: Record<string, string> = { completed: "Finished", failed: "Failed", interrupted: "Stopped", stopped: "Stopped", running: "Working", queued: "Waiting" };
@@ -319,6 +320,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
       diff: { changedFiles: responseDiff.changedFiles, diffText: responseDiff.diffText, dirty: responseDiff.dirty, ...(responseDiff.unread === true ? { unread: true as const } : {}) },
       queuedSwitch: found.queuedSwitch,
       queuedFollowUp: found.queuedFollowUp ? { requestId: found.queuedFollowUp.requestId, prompt: found.queuedFollowUp.prompt, queuedAt: found.queuedFollowUp.queuedAt, held: found.queuedFollowUp.held ?? null } : null,
+      ...(ctx.url.searchParams.get("queue") === "1" ? { queue: host.queueOf(found.thread), arrived: host.arrived(found.thread.id) } : {}),
       ...(sessionView === null ? {} : { sessionView }),
       ...commandsFor(found.thread),
     }));
@@ -375,7 +377,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     const queueIfRunning = ctx.posted.get("queueIfRunning") === "1" || ctx.posted.get("queueIfRunning") === "true";
     const expected = ctx.posted.getAll("expectedPredecessor");
     if (expected.length > 1) return checked(ctx, 400, "directChatStarted", { ok: false, error: "Check the latest reply before sending your message." } satisfies DirectChatStarted);
-    const res = await host.sendMessage({ owner: a.who.name, threadId: a.threadId, requestId: ctx.posted.get("request") ?? "", prompt: ctx.posted.get("prompt") ?? "", queueIfRunning, typed: typedBy(ctx),
+    const res = await host.sendMessage({ owner: a.who.name, threadId: a.threadId, requestId: ctx.posted.get("request") ?? "", prompt: ctx.posted.get("prompt") ?? "", queueIfRunning, by: "person", typed: typedBy(ctx),
       stillAllowed: makeStillAllowed(ctx, a.who, "direct-chat-send", { threadId: a.threadId }),
       ...(expected[0] === undefined ? {} : { expectedPredecessor: expected[0] }) });
     if (!res.ok) return notStarted(ctx, res);
@@ -395,6 +397,18 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
       } satisfies DirectChatStarted);
     }
     return checked(ctx, 200, "directChatStarted", { ok: true, threadId: a.threadId, turnId: res.turn.id, room: `direct-chat:${a.threadId}`, ...(res.slashCommand ? { slashCommand: res.slashCommand } : {}) } satisfies DirectChatStarted);
+  }
+
+  /** Same rights as a send: the chat's owner, checked again when an edited message goes out. */
+  async function queue(ctx: HandlerContext): Promise<void> {
+    const a = admitJsonThread(ctx, "direct-chat-send", "directChatQueueChanged", { pattern: QUEUE_PATH });
+    if (!a) return;
+    const of = (name: string) => ctx.posted.get(name) ?? "", order = of("order");
+    const res = host.changeQueue({ owner: a.who.name, threadId: a.threadId, act: of("act"), revision: of("revision"), id: of("id"), text: of("text"),
+      order: order ? order.split(",", 200) : [], typed: typedBy(ctx), stillAllowed: makeStillAllowed(ctx, a.who, "direct-chat-send", { threadId: a.threadId }) });
+    if (res.ok) return checked(ctx, 200, "directChatQueueChanged", res satisfies DirectChatQueueChanged);
+    const { status, ...refused } = res;
+    return checked(ctx, status, "directChatQueueChanged", refused satisfies DirectChatQueueChanged);
   }
 
   async function stop(ctx: HandlerContext): Promise<void> {
@@ -691,6 +705,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
           queuedSwitch: queuedSwitch ? { provider: queuedSwitch.provider, pickerProvider: directChatPickerProvider(queuedSwitch.provider), providerLabel: directChatProviderLabel(queuedSwitch.provider), modelId: queuedSwitch.modelId, effort: queuedSwitch.effort, ...(queuedSwitch.held ? { held: queuedSwitch.held } : {}) } : null,
           queuedFollowUp: queuedFollowUp ? { requestId: queuedFollowUp.requestId, prompt: queuedFollowUp.prompt, queuedAt: queuedFollowUp.queuedAt, held: queuedFollowUp.held ?? null } : null,
           sessionView: deps.sessionViewOf?.(gate.who.name, thread.id) ?? null,
+          arrived: host.arrived(thread.id),
           running,
           isLegacy: thread.isLegacy,
           turns: turns.map((t, i) => {
@@ -734,7 +749,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     // Given back in a text field, an empty first line stays only when it ends with LF.
     const prompt = plainLines(ctx.posted.get("prompt") ?? ""), request = ctx.posted.get("request") ?? "";
     if (prompt.trim() === "") return pageRefusal(ctx, 400, "Write a reply first. Nothing was sent.");
-    const res = await host.sendMessage({ owner: a.who.name, threadId: a.threadId, requestId: request, prompt, typed: { ...typedBy(ctx), asks: true } });
+    const res = await host.sendMessage({ owner: a.who.name, threadId: a.threadId, requestId: request, prompt, by: "person", typed: { ...typedBy(ctx), asks: true } });
     // This form works without the page's script, so the choice comes on a page of its own. The words go back to the person who sent them, and nowhere else.
     if (!res.ok && res.pastedSecret) return pageRefusal(ctx, res.status, res.error.replace(/\.$/, "") + ", so it wasn’t sent. Take it out to send the rest, or open the chat and type /secret to add it.", { thread: a.threadId, text: prompt, request, sendAnyway: res.pastedSecret.sendAnyway });
     if (!res.ok) return pageRefusal(ctx, res.status, res.error);
@@ -815,7 +830,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
       "direct-chat.page-ship": pageShip, "direct-chat.page-ship-review-again": pageShipReviewAgain, "direct-chat.page-ship-done": pageShipDone,
       "direct-chat.page-reply": pageReply, "direct-chat.list": list, "direct-chat.detail": detail, "direct-chat.start": start,
       "direct-chat.steps": steps, "direct-chat.step": ctx => turboMutation(ctx), "direct-chat.turbo": ctx => turboMutation(ctx),
-      "direct-chat.send": send, "direct-chat.secret-choices": choices, "direct-chat.stop": stop, "direct-chat.model": switchModel, "direct-chat.delete": remove,
+      "direct-chat.send": send, "direct-chat.secret-choices": choices, "direct-chat.queue": queue, "direct-chat.stop": stop, "direct-chat.model": switchModel, "direct-chat.delete": remove,
       "direct-chat.artifact": artifact, "direct-chat.attach": attach, "direct-chat.apply-main": applyMain,
       "direct-chat.repair": repair, "direct-chat.ship-preview": shipPreview, "direct-chat.ship": ship, "direct-chat.ship-cancel": shipCancel,
       "api.direct-chats.handoff": ctx => handoff(ctx), "engine.direct-chats.handoff": ctx => handoff(ctx),
