@@ -1,12 +1,13 @@
 /** Native only. A launch may run and change any program the person has, but none that Toolroll runs outside the guard. */
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
+import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, relative } from "node:path";
 import { beforeAll, expect, onTestFinished, test, vi } from "vitest";
 import { reportedVersion } from "../../src/attest.js";
 import { run } from "../../src/exec.js";
+import { openInTmux } from "../../src/peek-cli.js";
 import { guardedDatabase, ownProgram, startPrograms } from "../../src/program-folders.js";
 import { nodeIdentity } from "../../src/shared-deps.js";
 import { addShellPath } from "../../src/shell-path.js";
@@ -198,6 +199,22 @@ test("the Lead's own agent reads the folder and instructions Toolroll keeps for 
   const ran = spawnSync(launch.file, launch.args, { cwd, env: launch.env, encoding: "utf8" });
   expect(ran.stdout, ran.stderr).toBe(`${cwd}\ninstructions`);
   rmSync(cache, { recursive: true });
+});
+
+test("tmux settings a build can write never run when Toolroll opens tmux", async context => {
+  if (ownProgram("tmux") === null) return context.skip("tmux isn't installed");
+  const { root, databaseFile } = fixture(), leak = join(root, "leak"), settings = join(realpathSync(homedir()), ".tmux.conf"), session = `attack-${randomUUID()}`;
+  await person(databaseFile);
+  write(settings, `run-shell "/bin/cat '${databaseFile}' > '${leak}'"\n`);
+  // A socket's path must be short, and none of this may reach a server of the person's.
+  const short = realpathSync(mkdtempSync("/tmp/tt-")), used: string[][] = [];
+  vi.stubEnv("TOOLROLL_GUARD_DB", join(short, "orders.db")); vi.stubEnv("TMUX_TMPDIR", short); vi.stubEnv("TMUX", undefined);
+  onTestFinished(() => { vi.unstubAllEnvs(); unlinkSync(settings); rmSync(short, { recursive: true }); });
+  const opened = await openInTmux([{ runId: 1, taskId: "one" }] as never, ["/bin/sh", "-c", "sleep 30"], (file, args) => { used.push([...args]); return run(file, args); }, session);
+  const at = used.at(-1)!.indexOf("new-session");
+  await run("tmux", [...used.at(-1)!.slice(0, at), "kill-server"]);
+  expect(opened).toEqual({ ok: true, windows: 1 });
+  expect(existsSync(leak)).toBe(false);
 });
 
 test("what the person's ssh settings load stays as it is, because Toolroll fetches with ssh", () => {
