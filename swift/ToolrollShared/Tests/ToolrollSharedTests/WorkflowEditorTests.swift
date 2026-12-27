@@ -403,13 +403,11 @@ private final class Carried: NSObject, NSDraggingInfo {
 @MainActor @Test func dictationKeepsTheFillInsRoundIt() throws {
     let field = try Field("Dear {{card.email}}, see {{stage.a}}")
     field.caret = 6
-    let mark = field.view.insertDictationResultPlaceholder()
-    print("ZZ placeholder", field.view.textStorage.string.unicodeScalars.map { String($0.value, radix: 16) }.joined(separator: " "), field.text, type(of: mark))
-    #expect(field.text == "Dear {{card.email}}, see {{stage.a}}")
+    let mark = field.view.insertDictationResultPlaceholder
+    #expect(field.count == 14 && field.text == "Dear {{card.email}}, see {{stage.a}}" && field.view.saved == field.text)
+    field.show()
     field.view.removeDictationResultPlaceholder(mark, willInsertResult: true)
-    print("ZZ removed", field.text, field.view.selectedRange)
     field.view.insertText(" and team")
-    print("ZZ said", field.text)
     #expect(field.text == "Dear {{card.email}} and team, see {{stage.a}}")
     // Words are put down as they are heard, and changed as more of them are.
     field.caret = field.count
@@ -418,7 +416,6 @@ private final class Carried: NSObject, NSDraggingInfo {
     field.view.unmarkText()
     if let start = field.view.position(from: field.view.endOfDocument, offset: -2), let range = field.view.textRange(from: start, to: field.view.endOfDocument) { field.view.replace(range, withText: "me") }
     field.event()
-    print("ZZ heard", field.text)
     #expect(field.text == "Dear {{card.email}} and team, see {{stage.a}} from me")
 }
 #endif

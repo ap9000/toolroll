@@ -101,7 +101,11 @@ extension NSAttributedString {
         var result = ""
         enumerateAttribute(.attachment, in: range ?? NSRange(location: 0, length: length)) { value, run, _ in
             let text = (string as NSString).substring(with: run)
-            guard let unit = value as? WorkflowFillInUnit else { result += text; return }
+            guard let unit = value as? WorkflowFillInUnit else {
+                // The system's own mark, where dictated words will go, is no part of the text.
+                result += value == nil ? text : text.replacingOccurrences(of: "\u{FFFC}", with: "")
+                return
+            }
             result += text.replacingOccurrences(of: "\u{FFFC}", with: words ? unit.fillIn.words : unit.fillIn.raw)
         }
         return result
@@ -139,6 +143,8 @@ final class WorkflowFillInView: PlatformTextView {
     private var kept = NSAttributedString()
     private var keptSelection = NSRange()
     private var refused = false
+    /// The system has put its mark where dictated words will go.
+    private var listening = false
     private var shownWidth: CGFloat = 0
 
     #if os(macOS)
@@ -160,7 +166,7 @@ final class WorkflowFillInView: PlatformTextView {
     func show(_ text: String, style: WorkflowFillInStyle, pieces: @escaping (String) -> [WorkflowTextPiece]) {
         self.style = style
         self.pieces = pieces
-        guard !composing else { return }
+        guard !composing, !listening else { return }
         let now = style.raw ? [.text(text)] : pieces(text)
         if saved != text || units.map(\.fillIn) != now.compactMap({ if case .fillIn(let one) = $0 { one } else { nil } }) {
             // The one a person just typed out stays as it is until they are done.
@@ -289,7 +295,7 @@ final class WorkflowFillInView: PlatformTextView {
 
     /// After every change, whoever made it.
     func noteChange() {
-        if !composing, store.lostUnits > kept.lostUnits {
+        if !composing, !listening, store.lostUnits > kept.lostUnits {
             // Something the system did, such as putting back cut text, dropped what a unit stands for.
             store.setAttributedString(kept)
             selection = keptSelection
@@ -297,7 +303,7 @@ final class WorkflowFillInView: PlatformTextView {
             refused = true
             return
         }
-        if !composing {
+        if !composing, !listening {
             kept = NSAttributedString(attributedString: store)
             keptSelection = selection
         }
@@ -384,6 +390,15 @@ final class WorkflowFillInView: PlatformTextView {
     override func insertText(_ text: String) {
         super.insertText(text)
         if text.hasSuffix("}") { finishTyped() }
+    }
+
+    override var insertDictationResultPlaceholder: Any {
+        listening = true
+        return super.insertDictationResultPlaceholder
+    }
+    override func removeDictationResultPlaceholder(_ placeholder: Any, willInsertResult: Bool) {
+        super.removeDictationResultPlaceholder(placeholder, willInsertResult: willInsertResult)
+        listening = false
     }
 
     override func copy(_ sender: Any?) { UIPasteboard.general.string = copied }
