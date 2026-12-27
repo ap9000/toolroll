@@ -178,12 +178,24 @@ struct AccountSwitchTests {
         store.isPhonePairSheetOpen = true
         store.isSharedBrowserSheetOpen = true
         store.selectedTaskId = "tax"
+        store.automationToResume = try JSONDecoder().decode(Automation.self, from: Data(#"{"id":7,"name":"Alice's flow","group":"paused","starts":"Daily","waiting":0,"inProgress":0,"triggers":[]}"#.utf8))
+        store.pendingDroppedFolderURL = URL(fileURLWithPath: "/tmp/alice")
+        store.pendingSendBackPrefill = "Alice's words"
+        store.waitingToOpenChatTerminal = [chat: .terminal]
+        store.bulkSelection = ["tax"]
+        (store.isCommandPaletteOpen, store.isNotificationBellOpen, store.isActivityOpen, store.isWorkflowListOpen) = (true, true, true, true)
         connect(store, as: account)
-        let open = [store.isChatShipSheetOpen, store.chatShipPreview != nil, store.chatDeleteConfirmationThread != nil, store.pendingCancel != nil,
+        let open = [store.automationToResume != nil, store.pendingDroppedFolderURL != nil, store.pendingSendBackPrefill != nil, !store.waitingToOpenChatTerminal.isEmpty,
+                    !store.bulkSelection.isEmpty, store.isCommandPaletteOpen, store.isNotificationBellOpen, store.isActivityOpen, store.isWorkflowListOpen,
+                    store.isChatShipSheetOpen, store.chatShipPreview != nil, store.chatDeleteConfirmationThread != nil, store.pendingCancel != nil,
                     store.pendingModelPick != nil, store.modelPickerTaskId != nil, store.modelPasswordPrompt != nil, store.isProjectSettingsOpen,
                     store.isForkSheetOpen, store.isNewLeadSheetOpen, store.isSetPasswordOpen, store.isPhonePairSheetOpen, store.isSharedBrowserSheetOpen,
                     store.selectedTaskId != nil]
         #expect(open == Array(repeating: account == "alice", count: open.count))
+        let new = WorkbenchStore(profileStore: ProfileStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)), demoMode: false)
+        (new.pendingDroppedFolderURL, new.isCommandPaletteOpen) = (URL(fileURLWithPath: "/tmp/shop"), true)
+        connect(new, as: account)
+        #expect(new.pendingDroppedFolderURL != nil && new.isCommandPaletteOpen, "The first connection keeps what is open")
     }
 
     @Test("The password window closes with the account and sends nothing", arguments: ["same", "alice", "sam"])
