@@ -77,6 +77,28 @@ describe("attack: a step gets a saved secret with a token", () => {
     expect(store.flowTriggers(flow()!.id)).toEqual([]);
   });
 
+  test("a script keeps its secret only where it ran: files it didn't have there are a person's to give", async () => {
+    const BUILD = { id: "build", title: "Build it", kind: "task", instructions: "{{card.title}}", next: "run" };
+    const change = (...more: Record<string, unknown>[]) => edit({ id: "call" }, ...more);
+    const where = () => stages().find(one => one.id === "run")!.runIn;
+    // From an empty folder to a copy of the project, said outright or by leaving it out.
+    expect(await change({ id: "run", runIn: "copy" })).toMatchObject(NEEDS_YOU);
+    expect(await change({ title: "Run it", kind: "check", script: "restock", secrets: ["CRM_KEY"] })).toMatchObject(NEEDS_YOU);
+    // An agent's work before it reaches nothing in an empty folder.
+    expect(await change(BUILD, { id: "run" })).toMatchObject({ ok: true });
+    expect(await change(BUILD, { id: "run", runIn: "copy" })).toMatchObject(NEEDS_YOU);
+    expect(where()).toBe("folder");
+    // Where a person let it run in a copy of the project, an agent's work can't come before it, by whichever way it leads there.
+    expect(await command(true, ["edit", String(flow()!.id)], steps({ id: "call" }, { id: "run", runIn: "copy" }))).toMatchObject({ ok: true });
+    expect(await change(BUILD, { id: "run" })).toMatchObject(NEEDS_YOU);
+    expect(await change({ id: "run", next: "later" }, { ...BUILD, id: "later", title: "Later", next: "call" })).toMatchObject(NEEDS_YOU);
+    expect(await change({ id: "run" }, { ...BUILD, next: "done" })).toMatchObject({ ok: true });
+    expect(await change({ ...BUILD, id: "build" }, { id: "run" })).toMatchObject(NEEDS_YOU);
+    // Fewer files are a token's to choose.
+    expect(await change({ id: "run", runIn: "folder" })).toMatchObject({ ok: true });
+    expect(where()).toBe("folder");
+  });
+
   test("what gives nothing more is still a token's to change", async () => {
     expect(await edit({ id: "call", url: "https://CRM.example:443/returns" }, { id: "run", title: "Restock" }, { title: "Ping", kind: "request", method: "POST", url: "https://other.example/ping", headers: {}, body: "hi" })).toMatchObject({ ok: true });
     expect(stages().map(one => one.title)).toEqual(["Ask", "Call", "Restock", "Ping", "Done"]);
