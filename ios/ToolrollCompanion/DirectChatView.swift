@@ -697,12 +697,12 @@ struct DirectChatView: View {
                                 if ProcessInfo.processInfo.arguments.contains("--sample-chat-keyboard") { ChatKeyboardProbe() }
                             }
                             #endif
-                        Color.clear.frame(height: 1).id("end")
+                        // Scrolled to, it leaves nothing below: stopping short of the end reads as the person scrolling up.
+                        Color.clear.frame(height: 9).id("end")
                     }
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 18)
-                .padding(.bottom, 8)
                 .containerRelativeFrame(.horizontal, alignment: .leading)
                 .modifier(ChatScrollContentProbe(coordinateSpaceName: "directChatScroll"))
             }

@@ -706,11 +706,17 @@ final class CompanionJourneyUITests: JourneyCase {
         }
         scrollBothWays()
         shot("50-direct-largest-running")
+        app.swipeDown()
+        let latest = app.buttons["chat.jumpToLatest"]
+        XCTAssertTrue(latest.waitForExistence(timeout: 10), "the arrow shows once you scroll up")
+        latest.tap()
+        XCTAssertTrue(latest.waitForNonExistence(timeout: 10))
         app.navigationBars.buttons.element(boundBy: 0).tap()
         sendDirectJourney("How is the export check going?")
         // Threads kept this chat open.
         app.tabBars.buttons["Threads"].tap()
         waitFor("matches to the cent")
+        XCTAssertFalse(latest.exists, "left at the end, the chat stays there while its answer grows")
         scrollBothWays()
         shot("51-direct-largest-finished")
     }
