@@ -673,7 +673,8 @@ export function flowFromSteps(input: unknown, previous: FlowDefinition | null = 
         : kind === "draft" ? step.instructions?.trim() || old?.instructions || DRAFT_DEFAULT
         : kind === "task" || kind === "report"
         ? step.instructions?.trim() || (old?.instructions && old.instructions !== defaultInstructions(kind, previous!.stages.slice(0, previous!.stages.indexOf(old))) ? old.instructions : defaultInstructions(kind, earlier))
-        : null,
+        // What a person said when they made it (workflow-try.ts).
+        : old?.instructions ?? null,
       planning: kind === "task" ? step.planning ?? old?.planning ?? "auto" : null,
       approver,
       ...(toOwner ? { toOwner: true as const } : {}),
@@ -982,7 +983,7 @@ export function flowTerms(definition: FlowDefinition, previous: FlowDefinition |
       if (stage.secrets?.length) lines.push("Uses saved secrets · " + stage.secrets.join(", "));
       for (const one of stage.routes ?? []) lines.push(route(one.answer, to(one.to)));
     }
-    if (stage.instructions && !["task", "report", "draft", "subagent"].includes(stage.kind)) lines.push("Instructions: " + plain(stage.instructions, "quoted"));
+    if (stage.instructions && !["task", "report", "draft", "subagent"].includes(stage.kind)) lines.push("In your words: " + plain(stage.instructions, "quoted"));
     if (stage.message && stage.kind !== "notify" && stage.kind !== "update") lines.push("Message: " + plain(stage.message, "quoted"));
     if (stage.limit !== undefined) lines.push(`After ${durationWords(stage.limit.minutes)} there: reminds ${stage.kind === "approval" ? "whoever decides" : "the card's owner"}${stage.limit.to === null ? "." : `, and moves it to ${to(stage.limit.to)}`}`);
     // Answer routes form one group. Keep them typed until the legacy text is assembled.
