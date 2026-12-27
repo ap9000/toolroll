@@ -218,3 +218,5 @@
   .so-work-filters input { font-size: 16px; }
   :is(.so-work-filters, .so-work-select-bar, .so-work-blocker) :is(.k-btn, summary, a) { min-height: 44px; }
 }
+/* A name inside a row is its own link, above the row's. */
+.so-waits a { position: relative; z-index: 1; }

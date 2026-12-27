@@ -2,7 +2,7 @@
  * (browser-shell.ts), and the app waits for them before it draws it (browser/lazy-views.tsx). One list for both. */
 import type { BrowserWorkspace } from "./browser-workspace.js";
 
-export const LAZY_PARTS = ["views", "more-views", "search", "task", "whats-new", "settings", "general", "appearance", "flows", "pages", "flow", "result", "agents-live", "team-chat", "chat", "roadmap", "roadmap-item", "decide-deck", "archive", "kit-gallery", "library", "library-item", "direct-chat"] as const;
+export const LAZY_PARTS = ["views", "more-views", "search", "task", "whats-new", "settings", "general", "appearance", "flows", "pages", "flow", "result", "agents-live", "team-chat", "chat", "roadmap", "roadmap-item", "decide-deck", "for-you", "archive", "kit-gallery", "library", "library-item", "direct-chat"] as const;
 export type LazyPart = (typeof LAZY_PARTS)[number];
 
 /** The views each split part draws (views/bundle.ts, more-views.ts, task-view.tsx, settings-view.tsx, flows-extra-view.tsx, pages-bundle.ts); the Flows
@@ -69,6 +69,7 @@ export function lazyPartsOf(page: Pick<BrowserWorkspace, "view" | "team"> & Part
     if (view.kind === "task-history-problem" && view.result != null) parts.push("result");
     if (view.kind === "agents" && view.live === true) parts.push("agents-live");
     if (view.kind === "work" && view.deck === true && view.swipeDecide === true) parts.push("decide-deck");
+    if (view.kind === "work" && view.forYou?.groups.length) parts.push("for-you");
   }
   if (page.result != null && !parts.includes("result")) parts.push("result");
   if (page.team) parts.push("team-chat");

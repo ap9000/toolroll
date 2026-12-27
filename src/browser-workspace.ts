@@ -331,6 +331,8 @@ export type BrowserTaskRow = {
   /** Work (S2a): what this waiting row asks, as Home said it (its ask, line, one act, an agent's question), on the very
    * row the list sends: Needs you is the page's own rows, never a second copy. */
   need?: BrowserHomeRow;
+  /** The tasks this one waits for, by name (for-you.ts): the pieces of one sentence, some of them links. */
+  waitsFor?: import('./for-you.js').LinkedWords;
 };
 /** One limit: a plan's usage window ("Claude · 5-hour, 48%") or a monthly budget ("shop · Budget, $4.20 of $10"). */
 type BrowserTaskGroup = WorkIndexGroup;
@@ -784,6 +786,8 @@ export type BrowserTaskView = {
   /** The status card; `statusCard` stands in when no assignment projection exists. */
   status: AssignmentCard | null;
   statusCard?: BrowserTaskStatusFallback | null;
+  /** While it waits for other tasks: which ones, by name, in place of the status sentence. */
+  waitsFor?: import('./for-you.js').LinkedWords;
   /** The approval ceremony or its updated terms when `approve` isn't shown. */
   approval: BrowserTaskApproval | null;
   /** Check again (a build Toolroll could not prove stopped from this computer), when the status asks for it. */
@@ -1958,8 +1962,10 @@ export type BrowserWorkView = {
   /** Each group's exact count, and the rows of it that are no task of the list (a held release, a flow card, a setup
    * step); the group's task rows are the list's own rows that carry `need`. */
   needs: { key: WorkNeedsGroup; label: string; count: number; rows: BrowserHomeRow[] }[];
-  /** Everything that waits on this person in view: tasks and the asks that aren't tasks. */
+  /** Every row that waits on this person in view: tasks and the asks that aren't tasks. */
   needsCount: number;
+  /** Linked tasks as one item, first (for-you.ts); absent when none are linked. Its `count` is then the figure shown. */
+  forYou?: import('./for-you.js').ForYouView;
   /** The project in view (a path) or every project (null), and its name ("All projects"). */
   project: string | null;
   projectName: string;

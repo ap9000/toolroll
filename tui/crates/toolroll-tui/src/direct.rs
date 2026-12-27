@@ -238,7 +238,11 @@ pub fn ask(chat: &DirectChatDetail) -> Option<Ask> {
         }
     }
     let turn = chat.turns.last()?;
-    let card = turn.secret_card.as_ref().filter(|c| c.result.is_none())?;
+    // A card without a name is named on the web, or by sending `/secret NAME` here.
+    let card = turn
+        .secret_card
+        .as_ref()
+        .filter(|c| c.result.is_none() && c.ask_name.is_none())?;
     Some(Ask::Secret(turn.id.clone(), card.clone()))
 }
 
@@ -998,12 +1002,16 @@ fn lay_out(chat: &DirectChatDetail, w: usize) -> Vec<(String, Say)> {
             );
         }
         // The one line an answered (or expired) secret request leaves.
-        if let Some((card, result)) = turn
-            .secret_card
-            .as_ref()
-            .and_then(|c| Some((c, c.result.as_ref()?)))
-        {
-            put(&mut out, &format!("{} · {result}", card.name), Say::Quiet);
+        if let Some(card) = turn.secret_card.as_ref() {
+            let name = Some(&card.name)
+                .filter(|n| !n.is_empty())
+                .unwrap_or(&card.label);
+            if let Some(result) = card.result.as_ref() {
+                put(&mut out, &format!("{name} · {result}"), Say::Quiet);
+            } else if card.ask_name.is_some() {
+                let words = "Name the secret, like /secret STRIPE_KEY";
+                put(&mut out, words, Say::Quiet);
+            }
         }
         if turn.status == "running" {
             let doing = turn.tools.iter().rev().find(|t| t.status == "running");

@@ -33,7 +33,7 @@ import { TEXT_LIMITS } from "../../text-limits.js";
 import { pausedWords } from "../../steer-status.js";
 import { fullWhen, shortWhen } from "../../when.js";
 import { threadWhen, whenTitle } from "./when.js";
-import { routineDetail, TaskDetails, TaskVitals, WithCode } from "./task-facts.js";
+import { LinkedWords, routineDetail, TaskDetails, TaskVitals, WithCode } from "./task-facts.js";
 import { ActivityLine, AlsoViewing, LivePlan, useLiveTask } from "../live-task.js";
 import { presenceSummary, useWorkspacePresence } from "../presence.js";
 import { TaskMultiplayerBar } from "../multiplayer-bar.js";
@@ -496,7 +496,7 @@ function StatusBox({ view, card, csrf, approved, watch = null, checksElsewhere =
         {!showNow && <span role={heading === "Building" && !buildWaiting(view) ? "status" : undefined}
           data-failure-reason={failed ? "" : undefined} data-build-progress={view.progress != null ? "" : undefined} data-build-stuck={stuck?.step}>
           {pausedLine !== null ? <span role="status" data-live-pause={pause!.state}>{pausedLine}</span> : card.status.headline === "Ready" && outcome ? outcome
-            : <WithCode text={card.status.sentence} />}
+            : view.waitsFor ? <LinkedWords words={view.waitsFor} /> : <WithCode text={card.status.sentence} />}
         </span>}
         {view.activity != null && <ActivityLine activity={view.activity} />}
         {failed && failure != null && <FailureEvidence failure={failure} />}

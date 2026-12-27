@@ -41,9 +41,9 @@ private func snapshot(label: String = "Studio Mac") throws -> CompanionSnapshot 
 
 // MARK: 1. Secret shapes: the Mac's list, with JavaScript's ASCII word boundaries
 
-@Test("The phone's secret patterns are the Mac's SECRET_PATTERNS, source for source (src/evidence.ts)")
+@Test("The phone's secret patterns are the Mac's SECRET_PATTERNS, source for source (src/secret-shapes.ts)")
 func macPatternsInSync() throws {
-    let text = try String(contentsOf: try repoFile("src/evidence.ts"), encoding: .utf8)
+    let text = try String(contentsOf: try repoFile("src/secret-shapes.ts"), encoding: .utf8)
     let start = try #require(text.range(of: "export const SECRET_PATTERNS"))
     let end = try #require(text.range(of: "];", range: start.upperBound..<text.endIndex))
     let block = text[start.upperBound..<end.lowerBound]

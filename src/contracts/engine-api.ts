@@ -241,6 +241,37 @@ export const waitingSchema = z.object({ retryAt: iso.nullable(), lastFailure: z.
   /** Whether the attempt that failed, and the one that comes next, is a build or a plan (the planner's own backoff). */
   attempt: z.enum(["build", "plan"]) });
 // (Null whenever a person's hold stands: engine-reads.ts waitingForTasks.)
+const linkSchema = z.object({ label: z.string(), href: z.string() });
+/** Linked tasks as one item (for-you.ts, which decides the grouping, order, counts and every sentence): draw it as it is. */
+export const forYouSchema = z.object({
+  /** The tab's number: a group is one item. `needsCount` stays the figure for a client that lists every row. */
+  count: z.number().int(),
+  /** The two section headings. */
+  labels: z.object({ first: z.string(), other: z.string() }),
+  /** In order, on the first page only (empty after it). */
+  groups: z.array(z.object({
+    id: z.string(), title: z.string(), href: z.string(), project: z.string().nullable(), at: iso,
+    kind: z.enum(["approve", "answer", "failed", "review", "other"]),
+    /** "Unblocks 2 approved tasks and 2 more."; null when nothing waits on it. */
+    sentence: z.string().nullable(),
+    action: linkSchema,
+    /** What it waits for itself while no one is needed there: "Offerings and checkout, building". */
+    before: z.object({ line: z.string(), href: z.string().nullable(), working: z.boolean() }).nullable(),
+    waiting: z.object({
+      count: z.number().int(), approved: z.number().int(),
+      /** Whether the list starts open. */
+      open: z.boolean(),
+      /** The row that opens and closes the list, in each state; null for one task, which is simply shown. */
+      labels: z.object({ open: z.string(), closed: z.string() }).nullable(),
+      /** Show this many rows, then `seeAll` for the rest. */
+      first: z.number().int(), seeAll: z.string().nullable(),
+      rows: z.array(z.object({ id: z.string(), title: z.string(), href: z.string(), line: z.string() })),
+      more: linkSchema.nullable(),
+    }).nullable(),
+  })),
+  /** Rows a group already shows, by id: leave them out of the list under "Other tasks". */
+  grouped: z.array(z.string()),
+});
 /** A Work row's group (work-index.ts WorkIndexGroup): a Needs-you ask, building, or everything else. */
 export const WORK_ROW_GROUPS = ["decide", "review", "unblock", "building", "rest"] as const;
 /** A Work row's status tone (workspace-ui.ts StatusTone). */
@@ -273,6 +304,8 @@ const workRowSchema = z.object({
   need: needRowSchema.nullable(),
   /** A queued task waiting to try again (waitingSchema); null for every other row. */
   waiting: waitingSchema.nullable(),
+  /** The tasks this one waits for, by name: the pieces of one sentence, some of them links. Absent when it waits for none. */
+  waitsFor: z.array(z.object({ text: z.string(), href: z.string().nullable() })).optional(),
   /** Put-away metadata when this row is archived (`?view=archived`). Absent on active rows. */
   archived: z.object({ by: z.string(), byKind: z.enum(["person", "tidy"]), reason: z.string(), at: iso }).optional(),
   /** Roadmap link metadata when this task was moved to the Roadmap. Absent on active/archived rows. */
@@ -285,6 +318,8 @@ export const workRowsSchema = z.object({
   project: z.string().nullable(),
   projectName: z.string(),
   needsCount: z.number().int(),
+  /** Linked tasks as one item; absent when none are linked. */
+  forYou: forYouSchema.optional(),
   /** The list's own groups in order (null: one plain list). */
   groups: z.array(z.object({ key: z.string(), label: z.string(), count: z.number().int() })).nullable(),
   rows: z.array(workRowSchema),
@@ -882,6 +917,8 @@ export const directChatTurnSchema = z.object({
     result: z.string().nullable(), local: z.string().nullable(), github: z.string().nullable(), replace: z.boolean().nullable(), reuse: z.string().nullable(),
     /** What to say while 1Password answers. Present only where this card can use 1Password. */
     onePassword: z.string().optional(),
+    /** The person opened it without a name. Ask for one first and send it as `secretName`. */
+    askName: z.literal(true).optional(),
   }).optional(),
   id: hex32,
   seq: z.number().int(),
@@ -1044,7 +1081,13 @@ export const directChatStartedSchema = z.discriminatedUnion("ok", [
       reviewPath: z.string().optional(),
     }).optional(),
   }),
-  z.object({ ok: z.literal(false), error: z.string(), code: z.string().optional() }),
+  z.object({
+    ok: z.literal(false), error: z.string(), code: z.string().optional(),
+    /** Only for a client that sent `askSecrets`. The message holds a key and nothing was sent or saved. `start` and
+     * `length` say where it is in `prompt`, in UTF-16 units. `name` is what to call it on a card, absent when a card
+     * can't take it. `sendAnyway` sends this exact message with this same `request`. */
+    pastedSecret: z.object({ start: z.number().int(), length: z.number().int(), name: z.string().optional(), sendAnyway: z.string() }).optional(),
+  }),
 ]);
 /** 1Password's items for one open card or, for an item's id, the fields to choose from. A field's id is
  * what the answer sends as `secretRef`. */

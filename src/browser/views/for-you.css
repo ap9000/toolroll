@@ -1,0 +1,29 @@
+/* Up first (for-you.tsx): one card per group of linked tasks. Flat rows, hairlines, nothing indented. */
+.so-fy .so-fy-card { overflow: clip; background: var(--tr-surface-cell); border-radius: var(--tr-radius-card); overflow-wrap: anywhere; }
+.so-fy .so-fy-card + .so-fy-card { margin-top: var(--tr-space-md); }
+.so-fy .so-fy-card :is(h3, p) { margin: 0; }
+.so-fy .so-fy-card .so-fy-head { display: grid; justify-items: start; gap: var(--tr-space-xs); padding: var(--tr-space-lg); }
+.so-fy .so-fy-card .so-fy-p { font: var(--tr-type-footnote); color: var(--tr-text-secondary); }
+.so-fy .so-fy-card .so-fy-t { display: flex; gap: var(--tr-space-sm); font: 600 17px/1.35 var(--tr-font-sans); color: var(--tr-text-primary); }
+.so-fy .so-fy-card .so-fy-t .so-glyph { flex: none; margin-top: 2px; }
+.so-fy .so-fy-card .so-fy-s { font: var(--tr-type-body); line-height: 1.4; color: var(--tr-text-secondary); }
+.so-fy .so-fy-card .so-fy-before { display: flex; align-items: center; gap: var(--tr-space-sm); margin-bottom: var(--tr-space-xs); }
+.so-fy .so-fy-card .so-fy-head a:not(.k-btn) { color: inherit; text-decoration: none; }
+.so-fy .so-fy-card .k-btn { margin-top: var(--tr-space-sm); }
+.so-fy .so-fy-card .so-fy-row { position: relative; display: grid; gap: 1px; padding: 10px 40px 10px var(--tr-space-lg); color: var(--tr-text-primary); text-decoration: none; }
+.so-fy .so-fy-card .so-fy-row::before { content: ""; position: absolute; inset: 0 0 auto var(--tr-space-lg); height: 1px; width: auto; border: 0; margin: 0; transform: none; background: var(--tr-separator); }
+.so-fy .so-fy-card .so-fy-row::after { content: ""; position: absolute; right: 18px; top: calc(50% - 4px); width: 6px; height: 6px; border: solid var(--tr-text-secondary); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+.so-fy .so-fy-card .so-fy-rt { font: var(--tr-type-headline); line-height: 1.4; }
+.so-fy .so-fy-card .so-fy-wait > .k-disclose { background: linear-gradient(var(--tr-separator), var(--tr-separator)) no-repeat right top / calc(100% - var(--tr-space-lg)) 1px; }
+/* The disclosure's own mark, moved to where the rows' chevrons are. */
+.so-fy .so-fy-card .so-fy-wait > .k-disclose > summary::before { order: 1; }
+.so-fy .so-fy-card .so-fy-wait > .k-disclose > summary { display: flex; justify-content: space-between; min-height: 44px; padding: 10px var(--tr-space-sm) 10px var(--tr-space-lg); font: var(--tr-type-body); line-height: 1.4; color: var(--tr-text-secondary); text-decoration: none; }
+.so-fy .so-fy-card .so-fy-wait .k-btn { margin: 0 0 var(--tr-space-sm) var(--tr-space-xs); }
+@media (hover: hover) and (pointer: fine) { .so-fy .so-fy-card .so-fy-row:hover, .so-fy .so-fy-card .so-fy-wait > .k-disclose > summary:hover { background: var(--tr-surface-raised); } }
+@media (max-width: 760px) {
+  .so-fy .so-fy-card .so-fy-head > .k-btn { justify-self: stretch; min-height: 44px; }
+  .so-fy .so-fy-card .so-fy-row { min-height: 44px; }
+}
+.k-sheet-b > .so-fy { padding: 0 var(--tr-space-lg) var(--tr-space-md); }
+.k-sheet-b > .so-fy .k-grp { padding-inline: 0; border: 0; font: 500 12.5px/1 var(--tr-font-sans); color: var(--tr-text-secondary); }
+.k-sheet-b > .so-fy .so-fy-card { background: var(--tr-surface-raised); }

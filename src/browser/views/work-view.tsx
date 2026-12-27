@@ -11,7 +11,7 @@
 import { FileOverlap } from "./file-overlap.js";
 import { ResultProof } from "../result-proof.js";
 import { useQuestionKeys } from "../shortcuts.js";
-import { createContext, Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { createContext, Fragment, memo, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import type { BrowserHomeAsk, BrowserHomeRow, BrowserTaskRow, BrowserTaskView, BrowserWorkspace, BrowserWorkView } from "../../browser-workspace.js";
 import { statusStateOf } from "../../design/kit.js";
 import { showListBadgeFor, updateWebAppBadge, useNotificationPreferences } from "../notifications.js";
@@ -31,11 +31,12 @@ import { HomeComposer } from "./home-composer.js";
 import { HomeApproval, SELECTION_SETTLE_MS } from "./home-approval.js";
 import { draftSession } from "../workspace-client.js";
 import { AgentReport } from "./agent-report.js";
+import type { ForYou as ForYouSlot } from "./for-you.js";
 import { ShellOverlay, useNeeds } from "../shell.js";
 import { RestoreAct, TaskBoard, ToolsMenu, usageSummary } from "./tasks-view.js";
-import { TaskVitals, WithCode } from "./task-facts.js";
+import { LinkedWords, TaskVitals, WithCode } from "./task-facts.js";
 import { keepNeedsOrder, NeedsOrderSelect, ORDER_WORDS, withNeedsOrder, workNeedGroups, type NeedsOrder } from "../needs-order.js";
-import { ON_SERVER, renderMatches, searchOf, useBrowserState, usePagePath } from "../render-env.js";
+import { HydrationMark, ON_SERVER, renderMatches, searchOf, useBrowserState, usePagePath } from "../render-env.js";
 
 const snoozeKey = (item: Item) => JSON.stringify([cardIdentity(item), item.title, item.chip, item.detail, item.home?.line, item.home?.plan, item.task?.status]);
 const batchEligible = (row: BrowserTaskRow | null | undefined) =>
@@ -327,7 +328,7 @@ function WorkNeedsCount({ workspace }: { workspace: BrowserWorkspace }) {
 // Unsent notes live for this signed-in Home view only. A different version never inherits feedback.
 const FeedbackDrafts = createContext<Map<string, string> | null>(null);
 
-export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkView; DecideDeck?: DecideDeckSlot; workspace?: BrowserWorkspace | null }) {
+export function WorkView({ view, DecideDeck, ForYou, workspace }: { view: BrowserWorkView; DecideDeck?: DecideDeckSlot; ForYou?: typeof ForYouSlot; workspace?: BrowserWorkspace | null }) {
   const csrf = useContext(FormToken);
   const [drafts] = useState(() => new Map<string, string>());
   const questions = useState<Answers>({});
@@ -416,23 +417,29 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
   const needle = triage ? query.trim().toLowerCase() : "";
   const asks = new Set(byTeam.flatMap(section => section.items.flatMap(item => item.home?.ask ?? [])));
   const blockers: Item[] = [];
+  // The task a link named (?task=), as the page's own address says it: the server's render and the browser's agree.
+  const named = searchOf(usePagePath()).get("task");
+  // Linked tasks lead as one item each. Choosing or filtering works on the plain rows, and on a plan only its group lists.
+  const plain = selecting || !!needle || !!ask || teamFilter !== "everyone";
+  const linked = !plain || !view.forYou ? view.forYou : triage ? { ...view.forYou, grouped: [], groups: view.forYou.groups.filter(one => one.before && (!ask || ask === "approve")
+    && `${one.id} ${one.title}`.toLowerCase().includes(needle) && matchesTeamFilter(one.id, teamFilter, presence)) } : undefined;
+  const grouped = new Set(linked?.grouped);
   const sections = byTeam.flatMap(section => {
     const visible = section.items.filter(item => {
       if (triage && ((snoozed.size > 0 && snoozed.has(snoozeKey(item))) || (ask && item.home?.ask !== ask))) return false;
       if (needle && ![item.id, item.title, item.detail, item.meta, item.home?.line].join(" ").toLowerCase().includes(needle)) return false;
       if (item.home?.blocker) { blockers.push(item); return false; }
+      if (grouped.has(item.id) && item.id !== named) return false;
       return true;
     });
     return visible.length ? [{ ...section, items: visible, count: needle || (triage && ask) ? visible.length : section.count - section.items.length + visible.length }] : [];
   });
   const items = sections.flatMap(section => section.items);
-  // The task a link named (?task=), as the page's own address says it: the server's render and the browser's agree.
-  const named = searchOf(usePagePath()).get("task");
   const cards = sections.filter(section => view.needs.some(group => group.key === section.key));
   const rest = sections.filter(section => !cards.includes(section));
   const leaving = departing && stillListed(rawSections, departing) ? departing.id : null;
   const leavingDecision = leaving && (departing?.home?.ask === "approve" || departing?.home?.ask === "answer");
-  const waiting = cards.flatMap(section => section.items).filter(item => item.id !== leaving);
+  const others = cards.flatMap(section => section.items), waiting = others.filter(item => item.id !== leaving);
   const [selected, setSelected] = useState<string | null>(named ?? waiting[0]?.id ?? null);
   // The latest choice, for a late answer: it must not move the person off a row they picked meanwhile.
   const selectedNow = useRef(selected);
@@ -517,9 +524,10 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
   const doneCount = view.list.tabs.find(one => one.key === "completed")?.count ?? 0;
   const errorCount = view.list.rows.filter(one => one.status.tone === "problem").length;
   const notifPrefs = useNotificationPreferences();
+  const needsCount = view.forYou?.count ?? view.needsCount;
   useEffect(() => {
-    updateWebAppBadge({ needs: view.needsCount, error: errorCount, working: runningCount, done: doneCount }, notifPrefs);
-  }, [view.needsCount, errorCount, runningCount, doneCount, notifPrefs]);
+    updateWebAppBadge({ needs: needsCount, error: errorCount, working: runningCount, done: doneCount }, notifPrefs);
+  }, [needsCount, errorCount, runningCount, doneCount, notifPrefs]);
   const current = view.list.tabs.find(tab => tab.active)?.key ?? "all";
   const deckOn = view.deck === true;
   const deckHref = view.project ? `/?project=${encodeURIComponent(view.project)}&view=deck` : "/?view=deck";
@@ -551,6 +559,8 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
   };
   const selectable = !deckOn && !board && view.list.canMoveToRoadmap === true && movableById.size > 0;
   const select = { label: selecting ? "Done selecting" : "Select", act: () => { setSelecting(!selecting); setPicked(new Set()); } };
+  // Under a group, a task opens in place once it is chosen, not by itself.
+  const upFirst = !!linked?.groups.length, inPlace = !upFirst || open;
   const home = !board && !deckOn && (current === "all" || current === "needs-you");
   const activeFilter = board ? "" : deckOn ? "deck" : current;
   const filters = segments.filter(one => one.key !== "needs-you" && one.key !== "all");
@@ -606,11 +616,11 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
       const checked = canPick && picked.has(item.id);
       const problemId = harnessProblemIdOf(item.id);
       const error = problemId === null ? undefined : dismissErrors[problemId];
-      return <div key={item.id} data-row={item.id} data-selected={item.id === shownId && !oneColumn ? "" : undefined}
+      return <div key={item.id} data-row={item.id} data-selected={item.id === shownId && !oneColumn && inPlace ? "" : undefined}
         className={`${item.id === leaving ? "so-ti-leave" : ""}${canPick ? " so-work-row-pick" : ""}`.trim() || undefined}
         onClick={event => {
           const target = event.target as HTMLElement;
-          if (target.closest("input, form, button")) return;
+          if (target.closest("input, form, button, .so-waits a")) return;
           if (canPick) {
             if (target.closest("a")) event.preventDefault();
             togglePick(item.id);
@@ -710,20 +720,22 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
               <KButton sm variant="ghost" label="Clear" onClick={() => { setPicked(new Set()); setSelecting(false); }} />
             </div>
           )}
+          {upFirst && ForYou && <Suspense><HydrationMark /><ForYou view={linked} lead={!inPlace} /></Suspense>}
           {view.empty ? <KEmpty title={view.empty.title} />
             : board ? <TaskBoard view={view.list} match={() => true} />
-            : sections.length === 0 && blockers.length > 0 ? null
+            : sections.length === 0 && (blockers.length > 0 || upFirst) ? null
             : sections.length === 0 && triage && (needle || ask || snoozed.size) ? <KEmpty title={needle || ask ? "No matches on this page." : "All visible tasks snoozed."} />
             : sections.length === 0 ? <KEmpty title={current === "needs-you" ? "Nothing needs you." : view.list.empty?.text ?? "Nothing here."}
               {...(view.list.empty?.action && current !== "needs-you" ? { action: <KLinkButton sm label={view.list.empty.action.label} href={view.list.empty.action.href} /> } : {})} />
             : <>
               {cards.length > 0 && <div className="so-work-stage" ref={stage}>
-                {active && !selecting && <WorkCards items={waiting} active={active} narrow={oneColumn} choose={pickCard} collapsed={collapsed} collapse={collapse}>
+                {active && !selecting && inPlace && <WorkCards items={waiting} active={active} narrow={oneColumn} choose={pickCard} collapsed={collapsed} collapse={collapse}>
                   {shown === active || oneColumn || drawer
                     ? <WorkPanel key={cardIdentity(active)} item={active} secure={workspace?.sensitive === true} onDone={done} onSettled={settled} onClose={null} />
                     : <><CardTitle item={active} /><KButton label="Show card" onClick={() => pickCard(active.id)} /></>}
                 </WorkCards>}
-                {(!oneColumn || selecting) && <div className="so-card-index">{cards.map(sectionView)}</div>}
+                {(!oneColumn || selecting || upFirst) && <div className="so-card-index">{(upFirst && !plain ? [{ key: "other", label: linked.labels.other, items: others,
+                  count: Math.max(others.length, linked.count - linked.groups.length - blockers.length - gone.size - snoozed.size) }] : cards).map(sectionView)}</div>}
               </div>}
               {rest.map(sectionView)}
             </>}
@@ -786,7 +798,8 @@ const WorkRowBody = memo(function WorkRowBody({ item, section, project, presence
   ].filter(Boolean).join(" · ");
   const quote = item.home?.agentQuote;
   const separator = !working && showWord ? " · " : "";
-  const description = !detail || item.home?.plan ? null
+  const description = item.task?.waitsFor ? <>{separator}<LinkedWords words={item.task.waitsFor} /></>
+    : !detail || item.home?.plan ? null
     : quote || !detail.includes("`") ? separator + detail : <>{separator}<WithCode text={detail} /></>;
   const action = item.home?.action ?? item.task?.need?.action ?? item.task?.action;
   const link = item.act === verbs.openResult && action ? action.href : item.href;
@@ -1008,7 +1021,7 @@ function TaskPanel({ item, kicker, onDone, onSettled }: { item: Item; kicker: (f
     {kicker(!result || resultSnapshotOf(read.workspace) !== null, changes ?? href)}
     <CardTitle item={item} title={view.title} status={status} facts={facts} />
     <FileOverlap line={view.activity?.now?.fileOverlap} />
-    {!item.home && state && <p className="so-open-chip" data-work-state><KChip word={state.headline} tone={toneOf(view)} /><span><WithCode text={state.sentence} /></span></p>}
+    {!item.home && state && <p className="so-open-chip" data-work-state><KChip word={state.headline} tone={toneOf(view)} /><span>{view.waitsFor ? <LinkedWords words={view.waitsFor} /> : <WithCode text={state.sentence} />}</span></p>}
     {!item.home && <TaskVitals details={view.details} extra={vitalsExtra} className="so-work-vitals" dataAttr="data-work-vitals" />}
     {outcome && (item.home || result) && <p className="so-open-x" data-work-outcome>{outcome}</p>}
     {run != null && shots.length > 0 && <CardPictures key={run} run={run} shots={shots} />}

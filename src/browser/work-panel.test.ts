@@ -996,3 +996,19 @@ test.each(["plan", "result"])("an interrupted %s read can be retried without min
   expect(minting()).toHaveLength(0);
   expect(posts()).toHaveLength(0);
 });
+
+test("a waiting task's panel names what it waits for by title, once", async () => {
+  const waiting = { ...listOf(0), tabs: [{ key: "queued", label: "Queued", href: "/?view=queued", count: 1, active: true }],
+    rows: [{ id: "search", title: "Search", href: "/t/search", project: "shop", age: "1h ago", status: { label: "Queued", tone: "neutral", token: "queued" }, word: { word: "Queued", tone: "" },
+      ask: null, chip: null, group: "rest", rank: 2, action: null, detail: "Waits for Listing page", waitsFor: [{ text: "Waits for ", href: null }, { text: "Listing page", href: "/t/listing-page" }], problem: null, notes: [] }] } as unknown as BrowserTasksView;
+  answer = call => json(workspaceOf(call.url.split("?")[0]!.slice(3), null, {}, {
+    title: "Search", waitsFor: [{ text: "Waits for ", href: null }, { text: "Listing page", href: "/t/listing-page" }],
+    status: { label: "Waiting", tone: "neutral", action: null, status: { headline: "Waiting for another task", sentence: "listing-page must finish before this task can start.", details: [] } },
+  } as unknown as Partial<BrowserTaskView>));
+  await mount({ ...homeOf([]), list: waiting });
+  await settle();
+  const state = pane().querySelector("[data-work-state]")!;
+  expect(state.textContent).toContain("Waits for Listing page");
+  expect(state.querySelector("a")?.getAttribute("href")).toBe("/t/listing-page");
+  expect(pane().textContent).not.toContain("listing-page must finish");
+});

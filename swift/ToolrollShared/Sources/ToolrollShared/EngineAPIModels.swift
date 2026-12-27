@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "ff0bab74c4da4662d81fe8b695cc2e041b04f8de430528b5cf689b4708d51d8a"
+    public static let engineContractDigest = "9578f4d99fbcd1ed5acd50a73633f6cc02112a0be5a1f7875bdee477a2b9be77"
     public static let engineAPIVersion = 1
 }
 
@@ -74,6 +74,14 @@ public enum TerminalViewing: String, OpenWireEnum {
 public enum TerminalControl: String, OpenWireEnum {
     case none
     case thisClient = "self"
+    case other
+}
+
+public enum ForYouKind: String, OpenWireEnum {
+    case approve
+    case answer
+    case failed
+    case review
     case other
 }
 
@@ -793,6 +801,124 @@ public struct LiveThreads: Codable, Equatable, Sendable {
     }
 }
 
+public struct ForYouLabels: Codable, Equatable, Sendable {
+    public let first: String
+    public let other: String
+
+    public init(first: String, other: String) {
+        self.first = first
+        self.other = other
+    }
+}
+
+public struct NeedAction: Codable, Equatable, Sendable {
+    public let label: String
+    public let href: String
+
+    public init(label: String, href: String) {
+        self.label = label
+        self.href = href
+    }
+}
+
+public struct ForYouBefore: Codable, Equatable, Sendable {
+    public let line: String
+    public let href: String?
+    public let working: Bool
+
+    public init(line: String, href: String? = nil, working: Bool) {
+        self.line = line
+        self.href = href
+        self.working = working
+    }
+}
+
+public struct ForYouWaitingLabels: Codable, Equatable, Sendable {
+    public let `open`: String
+    public let closed: String
+
+    public init(`open`: String, closed: String) {
+        self.`open` = `open`
+        self.closed = closed
+    }
+}
+
+public struct ForYouRow: Codable, Equatable, Sendable {
+    public let id: String
+    public let title: String
+    public let href: String
+    public let line: String
+
+    public init(id: String, title: String, href: String, line: String) {
+        self.id = id
+        self.title = title
+        self.href = href
+        self.line = line
+    }
+}
+
+public struct ForYouWaiting: Codable, Equatable, Sendable {
+    public let count: Int
+    public let approved: Int
+    public let `open`: Bool
+    public let labels: ForYouWaitingLabels?
+    public let first: Int
+    public let seeAll: String?
+    public let rows: [ForYouRow]
+    public let more: NeedAction?
+
+    public init(count: Int, approved: Int, `open`: Bool, labels: ForYouWaitingLabels? = nil, first: Int, seeAll: String? = nil, rows: [ForYouRow] = [], more: NeedAction? = nil) {
+        self.count = count
+        self.approved = approved
+        self.`open` = `open`
+        self.labels = labels
+        self.first = first
+        self.seeAll = seeAll
+        self.rows = rows
+        self.more = more
+    }
+}
+
+public struct ForYouGroup: Codable, Equatable, Sendable {
+    public let id: String
+    public let title: String
+    public let href: String
+    public let project: String?
+    public let at: String
+    public let kind: ForYouKind
+    public let sentence: String?
+    public let action: NeedAction
+    public let before: ForYouBefore?
+    public let waiting: ForYouWaiting?
+
+    public init(id: String, title: String, href: String, project: String? = nil, at: String, kind: ForYouKind, sentence: String? = nil, action: NeedAction, before: ForYouBefore? = nil, waiting: ForYouWaiting? = nil) {
+        self.id = id
+        self.title = title
+        self.href = href
+        self.project = project
+        self.at = at
+        self.kind = kind
+        self.sentence = sentence
+        self.action = action
+        self.before = before
+        self.waiting = waiting
+    }
+}
+
+public struct ForYou: Codable, Equatable, Sendable {
+    public let count: Int
+    public let labels: ForYouLabels
+    public let groups: [ForYouGroup]
+    public let grouped: [String]
+
+    public init(count: Int, labels: ForYouLabels, groups: [ForYouGroup] = [], grouped: [String] = []) {
+        self.count = count
+        self.labels = labels
+        self.groups = groups
+        self.grouped = grouped
+    }
+}
+
 public struct WorkGroup: Codable, Equatable, Sendable {
     public let key: String
     public let label: String
@@ -824,16 +950,6 @@ public struct WorkWord: Codable, Equatable, Sendable {
     public init(word: String, tone: WorkWordTone) {
         self.word = word
         self.tone = tone
-    }
-}
-
-public struct NeedAction: Codable, Equatable, Sendable {
-    public let label: String
-    public let href: String
-
-    public init(label: String, href: String) {
-        self.label = label
-        self.href = href
     }
 }
 
@@ -927,6 +1043,16 @@ public struct WorkWaiting: Codable, Equatable, Sendable {
     }
 }
 
+public struct LinkedWords: Codable, Equatable, Sendable {
+    public let text: String
+    public let href: String?
+
+    public init(text: String, href: String? = nil) {
+        self.text = text
+        self.href = href
+    }
+}
+
 public struct WorkRowArchived: Codable, Equatable, Sendable {
     public let by: String
     public let byKind: String
@@ -977,10 +1103,11 @@ public struct WorkRow: Codable, Equatable, Sendable, Identifiable {
     public let problem: String?
     public let need: NeedRow?
     public let waiting: WorkWaiting?
+    public let waitsFor: [LinkedWords]?
     public let archived: WorkRowArchived?
     public let movedToRoadmap: WorkRowMovedToRoadmap?
 
-    public init(fileOverlap: String? = nil, id: String, title: String, href: String, project: String? = nil, age: String, status: WorkStatus, word: WorkWord, ask: String? = nil, chip: String? = nil, group: WorkRowGroup, rank: Int, check: WorkCheck? = nil, landed: String? = nil, detail: String? = nil, problem: String? = nil, need: NeedRow? = nil, waiting: WorkWaiting? = nil, archived: WorkRowArchived? = nil, movedToRoadmap: WorkRowMovedToRoadmap? = nil) {
+    public init(fileOverlap: String? = nil, id: String, title: String, href: String, project: String? = nil, age: String, status: WorkStatus, word: WorkWord, ask: String? = nil, chip: String? = nil, group: WorkRowGroup, rank: Int, check: WorkCheck? = nil, landed: String? = nil, detail: String? = nil, problem: String? = nil, need: NeedRow? = nil, waiting: WorkWaiting? = nil, waitsFor: [LinkedWords]? = nil, archived: WorkRowArchived? = nil, movedToRoadmap: WorkRowMovedToRoadmap? = nil) {
         self.fileOverlap = fileOverlap
         self.id = id
         self.title = title
@@ -999,6 +1126,7 @@ public struct WorkRow: Codable, Equatable, Sendable, Identifiable {
         self.problem = problem
         self.need = need
         self.waiting = waiting
+        self.waitsFor = waitsFor
         self.archived = archived
         self.movedToRoadmap = movedToRoadmap
     }
@@ -1055,6 +1183,7 @@ public struct WorkRows: Codable, Equatable, Sendable {
     public let project: String?
     public let projectName: String
     public let needsCount: Int
+    public let forYou: ForYou?
     public let groups: [WorkGroup]?
     public let rows: [WorkRow]
     public let needs: [NeedGroup]
@@ -1063,11 +1192,12 @@ public struct WorkRows: Codable, Equatable, Sendable {
     public let spend: SpendSummary?
     public let limits: [ProviderLimit]?
 
-    public init(version: Int = 1, project: String? = nil, projectName: String, needsCount: Int, groups: [WorkGroup]? = nil, rows: [WorkRow] = [], needs: [NeedGroup] = [], next: String? = nil, room: String, spend: SpendSummary? = nil, limits: [ProviderLimit]? = nil) {
+    public init(version: Int = 1, project: String? = nil, projectName: String, needsCount: Int, forYou: ForYou? = nil, groups: [WorkGroup]? = nil, rows: [WorkRow] = [], needs: [NeedGroup] = [], next: String? = nil, room: String, spend: SpendSummary? = nil, limits: [ProviderLimit]? = nil) {
         self.version = version
         self.project = project
         self.projectName = projectName
         self.needsCount = needsCount
+        self.forYou = forYou
         self.groups = groups
         self.rows = rows
         self.needs = needs
@@ -2398,6 +2528,22 @@ public struct LeadWork: Codable, Equatable, Sendable {
     }
 }
 
+public struct CardUnblock: Codable, Equatable, Sendable {
+    public let line: String
+    public let title: String
+    public let project: String
+    public let label: String
+    public let path: String
+
+    public init(line: String, title: String, project: String, label: String, path: String) {
+        self.line = line
+        self.title = title
+        self.project = project
+        self.label = label
+        self.path = path
+    }
+}
+
 public struct CardComputer: Codable, Equatable, Sendable {
     public let name: String
     public let online: Bool
@@ -2417,12 +2563,14 @@ public struct CardProject: Codable, Equatable, Sendable {
     public let running: Int
     public let failed: Int
     public let queued: Int
+    public let ready: Int?
 
-    public init(name: String, running: Int, failed: Int, queued: Int) {
+    public init(name: String, running: Int, failed: Int, queued: Int, ready: Int? = nil) {
         self.name = name
         self.running = running
         self.failed = failed
         self.queued = queued
+        self.ready = ready
     }
 }
 
@@ -2430,14 +2578,18 @@ public struct CardActivity: Codable, Equatable, Sendable {
     public let running: Int
     public let failed: Int
     public let queued: Int
+    public let ready: Int?
+    public let unblock: CardUnblock?
     public let computers: [CardComputer]
     public let projects: [CardProject]
     public let idle: [String]
 
-    public init(running: Int, failed: Int, queued: Int, computers: [CardComputer] = [], projects: [CardProject] = [], idle: [String] = []) {
+    public init(running: Int, failed: Int, queued: Int, ready: Int? = nil, unblock: CardUnblock? = nil, computers: [CardComputer] = [], projects: [CardProject] = [], idle: [String] = []) {
         self.running = running
         self.failed = failed
         self.queued = queued
+        self.ready = ready
+        self.unblock = unblock
         self.computers = computers
         self.projects = projects
         self.idle = idle
@@ -3151,8 +3303,9 @@ public struct DirectChatSecretCard: Codable, Equatable, Sendable {
     public let replace: Bool?
     public let reuse: String?
     public let onePassword: String?
+    public let askName: Bool?
 
-    public init(id: String, name: String, label: String, why: String? = nil, chat: String, href: String, localSaved: Bool? = nil, replaceAt: String? = nil, result: String? = nil, local: String? = nil, github: String? = nil, replace: Bool? = nil, reuse: String? = nil, onePassword: String? = nil) {
+    public init(id: String, name: String, label: String, why: String? = nil, chat: String, href: String, localSaved: Bool? = nil, replaceAt: String? = nil, result: String? = nil, local: String? = nil, github: String? = nil, replace: Bool? = nil, reuse: String? = nil, onePassword: String? = nil, askName: Bool? = nil) {
         self.id = id
         self.name = name
         self.label = label
@@ -3167,6 +3320,7 @@ public struct DirectChatSecretCard: Codable, Equatable, Sendable {
         self.replace = replace
         self.reuse = reuse
         self.onePassword = onePassword
+        self.askName = askName
     }
 }
 
@@ -3502,6 +3656,20 @@ public struct DirectChatSlashReceipt: Codable, Equatable, Sendable {
     }
 }
 
+public struct DirectChatPastedSecret: Codable, Equatable, Sendable {
+    public let start: Int
+    public let length: Int
+    public let name: String?
+    public let sendAnyway: String
+
+    public init(start: Int, length: Int, name: String? = nil, sendAnyway: String) {
+        self.start = start
+        self.length = length
+        self.name = name
+        self.sendAnyway = sendAnyway
+    }
+}
+
 public struct DirectChatStartedResponse: Codable, Equatable, Sendable {
     public let ok: Bool
     public let threadId: String?
@@ -3512,8 +3680,9 @@ public struct DirectChatStartedResponse: Codable, Equatable, Sendable {
     public let slashCommand: DirectChatSlashReceipt?
     public let error: String?
     public let code: String?
+    public let pastedSecret: DirectChatPastedSecret?
 
-    public init(ok: Bool, threadId: String? = nil, turnId: String? = nil, room: String? = nil, queued: Bool? = nil, queuedFollowUp: DirectChatQueuedFollowUp? = nil, slashCommand: DirectChatSlashReceipt? = nil, error: String? = nil, code: String? = nil) {
+    public init(ok: Bool, threadId: String? = nil, turnId: String? = nil, room: String? = nil, queued: Bool? = nil, queuedFollowUp: DirectChatQueuedFollowUp? = nil, slashCommand: DirectChatSlashReceipt? = nil, error: String? = nil, code: String? = nil, pastedSecret: DirectChatPastedSecret? = nil) {
         self.ok = ok
         self.threadId = threadId
         self.turnId = turnId
@@ -3523,6 +3692,7 @@ public struct DirectChatStartedResponse: Codable, Equatable, Sendable {
         self.slashCommand = slashCommand
         self.error = error
         self.code = code
+        self.pastedSecret = pastedSecret
     }
 }
 
