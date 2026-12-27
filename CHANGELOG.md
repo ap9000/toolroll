@@ -33,6 +33,7 @@ the older format.
 - **New chats that can’t start.** The Mac’s New work box keeps your words and says why.
 - **Unsent text on the Mac.** New work and the Lead tab keep it when you quit. It’s deleted after a week.
 - **Signing in again on the Mac.** Unsent text is hidden until you sign in again, and none of it is lost.
+- **A password set elsewhere.** The Mac app stops asking you to set one, and offers Approve and build instead.
 - **Quotes in a request.** Where an app or web step sends JSON as text inside a setting, quotes in a request can no
   longer change the settings around it.
 - **Closed terminals on Linux.** A terminal you closed can be removed again when Toolroll's own programs started

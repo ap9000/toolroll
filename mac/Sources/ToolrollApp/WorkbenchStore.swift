@@ -4665,6 +4665,9 @@ public final class WorkbenchStore {
             pageDraftIdentity = identity
         }
         localSessionCookie = (name, value, creds.origin)
+        guard let set = creds.passwordSet, set != passwordSet else { return }
+        passwordSet = set
+        if approvalCard?.needsPasswordSet == true, let task = selectedTaskId { Task { await reviewSelectedPlan(task: task) } }
     }
 
     func adoptConnectedLocalSession(_ creds: LocalSessionCredentials, silent: Bool) async {

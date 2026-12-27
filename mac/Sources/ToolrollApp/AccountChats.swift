@@ -84,6 +84,10 @@ final class AccountChats {
     }
 }
 
+extension ApprovalCard {
+    var needsPasswordSet: Bool { problem == "Set a password to approve this." }
+}
+
 struct Sender {
     let client: ToolrollClient?
     let chats: AccountChats
