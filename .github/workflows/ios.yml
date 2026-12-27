@@ -1,17 +1,13 @@
 # Swift core tests and unsigned builds for the iPhone companion.
+#
+# `swift tests` is one of main's required checks, so it reports on every pull request: a path filter here would leave the
+# ones without a Swift change waiting for it for good. The scope job says what a change needs (scripts/ci-swift-scope.mjs,
+# the base revision's copy). A Mac job that isn't needed passes on Linux instead of being skipped, because a release accepts
+# no skipped check but its own app build (release.ts prChecksVerdict).
 name: iOS companion
 
 on:
   pull_request:
-    paths:
-      - "ios/**"
-      - "swift/**"
-      - "!ios/README.md"
-      - "!swift/README.md"
-      - "!ios/scripts/capture-ci-screenshots.sh"
-      - "test/fixtures/companion-*"
-      - "test/fixtures/companion-*/**"
-      - ".github/workflows/ios.yml"
   workflow_dispatch:
 
 permissions:
@@ -22,37 +18,84 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  scope:
+    name: swift tests · scope
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    outputs:
+      tests: ${{ steps.decide.outputs.tests }}
+      app: ${{ steps.decide.outputs.app }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ env.TESTED_SHA }}
+          # The diff from the merge base needs both histories.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          path: .trusted-base
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24.22"
+      # Everything runs for a pull request into another branch: GitHub keeps its checks when it is pointed at main later,
+      # and what lies between the two was never looked at. So it does until the base has the rule.
+      - name: What this change needs
+        id: decide
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ "$BASE_REF" != main ]; then echo "not a pull request into main; running everything"; printf '%s\n' tests=run app=run >> "$GITHUB_OUTPUT"; exit 0; fi
+          script=.trusted-base/scripts/ci-swift-scope.mjs
+          if [ ! -f "$script" ]; then echo "::warning::the base revision has no Swift rule yet; running everything"; printf '%s\n' tests=run app=run >> "$GITHUB_OUTPUT"; exit 0; fi
+          node "$script" decide --base "$BASE" --head "$TESTED_SHA" --root . | tee -a "$GITHUB_OUTPUT"
+
   priority:
+    needs: scope
     name: ios scheduling
     permissions:
       actions: read
     uses: ./.github/workflows/mac-priority.yml
+    with:
+      mac: ${{ needs.scope.outputs.tests }}
 
   # Keep the two existing Macs. Run both Debug builds serially after swift test
   # while app-build links Release on its own clean runner.
   core-tests:
-    needs: priority
+    needs: [scope, priority]
     if: ${{ !cancelled() }}
     name: Core tests (swift test)
-    runs-on: macos-latest
+    # Only a scope that said so takes the Mac away: one that failed leaves it.
+    runs-on: ${{ needs.scope.outputs.tests == 'skip' && 'ubuntu-24.04' || 'macos-latest' }}
     timeout-minutes: 40
     steps:
+      - name: No Swift change
+        if: ${{ needs.scope.outputs.tests == 'skip' }}
+        run: echo "Nothing in this change is built or read by the Swift tests, so they didn't run." | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        if: &tests ${{ needs.scope.outputs.tests != 'skip' }}
         with:
           persist-credentials: false
-      - &xcode
-        name: Toolchain
+      - name: Toolchain
         id: xcode
-        run: |
+        if: *tests
+        run: &toolchain |
           version="$(xcodebuild -version)"
           echo "$version"
           echo "version=$(tr -d '[:space:]' <<< "$version")" >> "$GITHUB_OUTPUT"
           swift --version
       - name: swift test
+        if: *tests
         working-directory: ios/Packages/ToolrollCompanionCore
         run: swift test
       - name: Restore SwiftPM downloads
-        if: &build-app ${{ !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-') && github.event.pull_request.head.repo.full_name == github.repository) }}
+        if: &build-app ${{ needs.scope.outputs.app != 'skip' && !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-') && github.event.pull_request.head.repo.full_name == github.repository) }}
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with: &downloads
           path: |
@@ -67,18 +110,45 @@ jobs:
         run: bash ios/scripts/build-ci.sh device "$RUNNER_TEMP/dd"
 
   app-build:
-    needs: priority
-    if: ${{ !cancelled() && !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-') && github.event.pull_request.head.repo.full_name == github.repository) }}
+    needs: [scope, priority]
+    # A release branch's app is built on the maintainer's Mac before the push; with no app change there is nothing to skip.
+    if: ${{ !cancelled() && (needs.scope.outputs.app == 'skip' || !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-') && github.event.pull_request.head.repo.full_name == github.repository)) }}
     name: App build (Simulator, unsigned)
-    runs-on: macos-latest
+    runs-on: ${{ needs.scope.outputs.app == 'skip' && 'ubuntu-24.04' || 'macos-latest' }}
     timeout-minutes: 40
     steps:
+      - name: No app change
+        if: ${{ needs.scope.outputs.app == 'skip' }}
+        run: echo "Nothing in this change goes into the iPhone app, so it wasn't built." | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        if: &app ${{ needs.scope.outputs.app != 'skip' }}
         with:
           persist-credentials: false
-      - *xcode
+      - name: Toolchain
+        id: xcode
+        if: *app
+        run: *toolchain
       - name: Restore SwiftPM downloads
+        if: *app
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with: *downloads
       - name: Release Simulator app and privacy checks
+        if: *app
         run: bash ios/scripts/build-ci.sh release "$RUNNER_TEMP/dd"
+
+  # The required one. GitHub reads a skipped required check as passed, and a cancelled run skips the jobs it hadn't
+  # started, so this always runs and takes nothing but a success.
+  swift-tests:
+    needs: [scope, core-tests]
+    if: ${{ always() }}
+    name: swift tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: The Swift tests passed, or nothing here needs them
+        env:
+          CORE: ${{ needs.core-tests.result }}
+          NEEDED: ${{ needs.scope.outputs.tests }}
+        run: |
+          if [ "$CORE" != success ]; then echo "::error::Core tests (swift test) ended as: ${CORE:-unknown}"; exit 1; fi
+          if [ "$NEEDED" = skip ]; then echo "No Swift change."; else echo "The Swift tests passed."; fi

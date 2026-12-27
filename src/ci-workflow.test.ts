@@ -7,7 +7,7 @@
  * are held here too: each way to get around them is one row.
  */
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
@@ -16,6 +16,7 @@ import { areaLanes, diffEntries, docsPath, parseNameStatus, releaseFilesOnly } f
 import { planWorkers } from "../scripts/ci-timings.mjs";
 import { runMetrics, renderMetrics } from "../scripts/ci-run-metrics.mjs";
 import { CI_REUSE_CHECKS } from "../scripts/ci-reuse.mjs";
+import { pullRequestPaths, swiftScope } from "../scripts/ci-swift-scope.mjs";
 import { pullRequestChanges, upgradeScope } from "../scripts/ci-upgrade-scope.mjs";
 import { laneVerdict, NATIVE_JOBS, NATIVE_WORKFLOW, standingRun } from "../scripts/ci-native-wait.mjs";
 import { parseRequired, PROOF_EVENTS, proofProblem } from "../scripts/release-verify.mjs";
@@ -92,7 +93,14 @@ const CI_METRICS_IF = "${{ github.event.workflow_run.event == 'pull_request' && 
 const VERIFY_INSTALL_IF = "${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && startsWith(github.event.workflow_run.head_branch, 'v')) }}";
 const MAIN_ONLY = "${{ github.ref == 'refs/heads/main' }}";
 const SCHEDULED_MAIN = "${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}";
-const IOS_BUILD = "${{ !cancelled() && !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-') && github.event.pull_request.head.repo.full_name == github.repository) }}";
+const IOS_BUILD = "${{ !cancelled() && (needs.scope.outputs.app == 'skip' || !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-') && github.event.pull_request.head.repo.full_name == github.repository)) }}";
+/** ios.yml's builds: its steps for a change to the apps, but on this repository's release branches. */
+const IOS_BUILD_STEP = "${{ needs.scope.outputs.app != 'skip' && !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-') && github.event.pull_request.head.repo.full_name == github.repository) }}";
+/** What ios.yml's scope decides for an event: only a pull request is ever spared. */
+const swiftNeeds = (event: Event) => event.kind === "pull_request" ? swiftScope(event.paths) : swiftScope(null);
+/** ios.yml's Mac jobs run on Linux, and pass there, for a change that needs no Mac. */
+const RUNNERS: Record<string, (event: Event) => string> = Object.fromEntries((["tests", "app"] as const).map(need =>
+  [`\${{ needs.scope.outputs.${need} == 'skip' && 'ubuntu-24.04' || 'macos-latest' }}`, (event: Event) => swiftNeeds(event)[need] ? "macos-latest" : "ubuntu-24.04"]));
 const CONDITIONS: Record<string, (event: Event) => boolean> = {
   "${{ always() }}": () => true,
   "${{ !cancelled() }}": () => true,
@@ -109,7 +117,7 @@ const CONDITIONS: Record<string, (event: Event) => boolean> = {
   [UPGRADE]: event => event.kind !== "pull_request" || upgradeScope(event.paths).run,
   // main-push.yml: the full CI whenever the merge commit isn't proven tested (these tests take it unproven).
   [UNPROVEN]: () => true,
-  [IOS_BUILD]: event => !(event.kind === "pull_request" && event.branch.toLowerCase().startsWith("release-") && !event.fork),
+  [IOS_BUILD]: event => !swiftNeeds(event).app || !(event.kind === "pull_request" && event.branch.toLowerCase().startsWith("release-") && !event.fork),
   [MAIN_ONLY]: event => event.kind === "schedule" || event.kind === "workflow_dispatch",
   [SCHEDULED_MAIN]: event => event.kind === "schedule",
   // GitHub's startsWith ignores case.
@@ -150,7 +158,7 @@ function checks(job: Job, id: string, event: Event, file: string): Check[] {
   const fill = (text: string, combo: Record<string, string>) => text.replace(/\$\{\{\s*matrix\.(\w+)\s*\}\}/g, (_, key: string) => combo[key] ?? "");
   // A matrix job whose name mentions no matrix value gets GitHub's suffix: "name (v1, v2)".
   const suffix = (combo: Record<string, string>) => Object.keys(matrix).length > 0 && !/\$\{\{\s*matrix\./.test(job.name ?? id) ? ` (${Object.values(combo).join(", ")})` : "";
-  return combos.map(combo => ({ name: fill(job.name ?? id, combo) + suffix(combo), runner: fill(job["runs-on"] ?? "", combo), runs, workflow: `.github/workflows/${file}` }));
+  return combos.map(combo => ({ name: fill(job.name ?? id, combo) + suffix(combo), runner: fill(RUNNERS[job["runs-on"] ?? ""]?.(event) ?? job["runs-on"] ?? "", combo), runs, workflow: `.github/workflows/${file}` }));
 }
 
 const MAC_INDEX = "${{ fromJSON(inputs.macos_lane == 'all' && '[1,2,3,4,5]' || '[1,2,3]') }}";
@@ -186,6 +194,8 @@ const JOURNEY_CHECKS = ["journeys · core (scripted)", "journeys · flows (scrip
 const JOURNEY_SCOPES = ["journeys · scope", "journeys app · scope"];
 /** Additional pull request checks outside the required release set. */
 const ADVISORY = ["journeys · app (scripted)", "upgrade path · scope", "upgrade path", GATE, "guard checks"];
+/** ios.yml: on every pull request, since main requires `swift tests`. */
+const SWIFT = ["swift tests", "swift tests · scope", "ios scheduling / Wait for Mac unit runners", "Core tests (swift test)", "App build (Simulator, unsigned)"];
 /** install-smoke.yml: advisory too, but only on pull requests that change what gets packed or installed. */
 const INSTALL_SMOKE_HOSTS = ["install smoke · ubuntu-24.04", "install smoke · macos-latest"];
 /** Its container lanes (scripts/container-smoke.sh): the first terminal start on the Linux machines people have. */
@@ -342,14 +352,14 @@ describe("the CI workflows", () => {
     // Node 22's joins still report (skipped) on every pull request under their written-out names; no release waits for them.
     const node22Joins = ["node 22 · ubuntu-latest", "node 22 · macos-latest"];
     expect(REQUIRED_PR_CHECKS.filter(name => name.startsWith("node 22"))).toEqual([]);
-    const all = [...REQUIRED_PR_CHECKS, ...shardNames("24"), ...ENGINE_24, ...shardNames("22"), ...ENGINE_22, ...node22Joins, LATEST, SCOPE, NATIVE_SCOPE, ...JOURNEY_SCOPES, ...NATIVE, ...ADVISORY].sort();
+    const all = [...REQUIRED_PR_CHECKS, ...shardNames("24"), ...ENGINE_24, ...shardNames("22"), ...ENGINE_22, ...node22Joins, LATEST, SCOPE, NATIVE_SCOPE, ...JOURNEY_SCOPES, ...NATIVE, ...ADVISORY, ...SWIFT].sort();
     const change = pr(["src/release.ts"]);
     // Skipped, Node 22's shards report once each, unexpanded (GitHub skips a matrix job before expanding it); the
     // required names are written out, so they report exactly.
     const skippedShards = [`node 22 · shard \${{ matrix.shard }}/${SHARDS.linux}`, `node 22 · macos shard \${{ matrix.shard }}/${SHARDS.darwin}`];
     expect(names(change)).toEqual([...all.filter(name => !shardNames("22").includes(name)), ...skippedShards].sort());
     // An ordinary pull request: Node 22 reports skipped (main's protection reads that as passing a merge; a release never).
-    expect(executed(change)).toEqual([...REQUIRED_PR_CHECKS.filter(name => !name.startsWith("node 22")), ...shardNames("24"), ...ENGINE_24, LATEST, SCOPE, NATIVE_SCOPE, ...JOURNEY_SCOPES, ...NATIVE, ...ADVISORY].sort());
+    expect(executed(change)).toEqual([...REQUIRED_PR_CHECKS.filter(name => !name.startsWith("node 22")), ...shardNames("24"), ...ENGINE_24, LATEST, SCOPE, NATIVE_SCOPE, ...JOURNEY_SCOPES, ...NATIVE, ...ADVISORY, ...SWIFT].sort());
     // The newest Node's SQLite checks run on every pull request, on the newest patch release, and are never required.
     expect((REQUIRED_PR_CHECKS as readonly string[]).includes(LATEST)).toBe(false);
     expect(workflow("ci.yml").jobs["node-latest"]?.steps?.find(step => step.uses?.startsWith("actions/setup-node@"))?.with).toMatchObject({ "node-version": "26", "check-latest": true });
@@ -481,9 +491,9 @@ describe("the CI workflows", () => {
     const skippedMacosShards = skippedMacosShardsName;
     expect(names(docs)).toEqual([...names(pr(["src/release.ts"])).filter(n => !macosShardNames("24").includes(n)), skippedMacosShards].sort());
     const linuxShards24 = shardNames("24").filter(s => !s.includes("macos"));
-    expect(executed(docs)).toEqual([...linuxShards24, "engine · linux-x64", "build · dist", "node 24 · ubuntu-latest", LATEST, SCOPE, NATIVE_SCOPE, ...JOURNEY_SCOPES, ...ADVISORY.filter(name => name !== "upgrade path" && name !== "journeys · app (scripted)")].sort());
+    expect(executed(docs)).toEqual([...linuxShards24, "engine · linux-x64", "build · dist", "node 24 · ubuntu-latest", LATEST, SCOPE, NATIVE_SCOPE, ...JOURNEY_SCOPES, ...ADVISORY.filter(name => name !== "upgrade path" && name !== "journeys · app (scripted)"), ...SWIFT].sort());
     const web = pr(["src/browser/ui/chat.tsx", "docs/plans/x.md"]);
-    expect(executed(web)).toEqual([...linuxShards24, "engine · linux-x64", "build · dist", "node 24 · ubuntu-latest", ...JOURNEY_CHECKS, LATEST, SCOPE, NATIVE_SCOPE, ...JOURNEY_SCOPES, ...WIRE, ...ADVISORY.filter(name => name !== "upgrade path")].sort());
+    expect(executed(web)).toEqual([...linuxShards24, "engine · linux-x64", "build · dist", "node 24 · ubuntu-latest", ...JOURNEY_CHECKS, LATEST, SCOPE, NATIVE_SCOPE, ...JOURNEY_SCOPES, ...WIRE, ...ADVISORY.filter(name => name !== "upgrade path"), ...SWIFT].sort());
     // One file beyond documentation, or a release branch, runs every lane.
     for (const event of [pr(["docs/a.md", "src/x.ts"]), pr(["docs/a.md"], "release-0.9.80"), pr(["docs/a.json"]), pr(["test/attacks/a.test.ts"])]) {
       expect(executed(event).filter(name => AREA.includes(name)).sort(), JSON.stringify(event)).toEqual([...AREA].sort());
@@ -557,7 +567,7 @@ describe("the CI workflows", () => {
       `upgrade-path.yml: upgrade ${UPGRADE}`,
       `tui-bundle.yml: binaries ${TUI_BINARIES_IF}`,
       `verify-install.yml: verify ${VERIFY_INSTALL_IF}`,
-      "ios.yml: core-tests ${{ !cancelled() }}", `ios.yml: app-build ${IOS_BUILD}`,
+      "ios.yml: core-tests ${{ !cancelled() }}", "ios.yml: swift-tests ${{ always() }}", `ios.yml: app-build ${IOS_BUILD}`,
       "mac-screenshots.yml: screenshots ${{ !cancelled() }}",
       ...RELEASE_PR_SKIP_JOBS.map(job => `${job} ${NOT_RELEASE_PR}`),
     ].sort());
@@ -1294,8 +1304,10 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
     for (const file of ["ios.yml", "mac-screenshots.yml"]) {
       const jobs = workflow(file).jobs;
       expect(jobs["priority"]).toMatchObject({ uses: "./.github/workflows/mac-priority.yml", permissions: { actions: "read" } });
-      for (const [id, job] of Object.entries(jobs).filter(([, job]) => job["runs-on"]?.startsWith("macos"))) {
-        expect(job.needs).toBe("priority");
+      const macs = Object.entries(jobs).filter(([, job]) => job["runs-on"]?.includes("macos"));
+      expect(macs).toHaveLength(file === "ios.yml" ? 2 : 1);
+      for (const [id, job] of macs) {
+        expect(job.needs).toEqual(file === "ios.yml" ? ["scope", "priority"] : "priority");
         expect(job.if).toBe(file === "ios.yml" && id === "app-build" ? IOS_BUILD : "${{ !cancelled() }}");
       }
     }
@@ -1319,23 +1331,85 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
     expect(poll).toContain("Date.parse(b.created_at) - Date.parse(a.created_at)");
     expect(wait.steps?.some(step => step.uses)).toBe(false);
     expect(wait.steps?.[0]?.env?.["HEAD_SHA"]).toBe("${{ github.event.pull_request.head.sha }}");
-    expect(wait.steps?.[0]?.if).toBe("${{ github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-') }}");
+    expect(wait.steps?.[0]?.if).toBe("${{ inputs.mac != 'skip' && github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-') }}");
+    expect(workflow("mac-priority.yml").on).toEqual({ workflow_call: { inputs: { mac: { description: expect.any(String), type: "string", default: "run" } } } });
   });
 
   test("only this repository's release pull requests skip the iPhone app build, and no pull request reports screenshots", () => {
     const excluded = ["docs/review.md", "ios/README.md", "swift/README.md", "ios/scripts/capture-ci-screenshots.sh"];
-    expect(triggered(workflow("ios.yml"), pr(excluded))).toBe(false);
+    const TESTS = "Core tests (swift test)", APP = "App build (Simulator, unsigned)";
+    const iphone = (event: Event) => Object.fromEntries(reported(event).filter(job => job.workflow === ".github/workflows/ios.yml").map(job => [job.name, job.runs ? job.runner : "skipped"]));
+    const always = { "swift tests": "ubuntu-24.04", "swift tests · scope": "ubuntu-24.04" };
+    // Nothing Swift: both still report, from Linux, on a release branch too. A release accepts no skip of the tests.
+    for (const paths of [excluded, ["src/evidence.ts"], ["test/fixtures/workflow-edit.json"], ["mac/Sources/ToolrollCore/LeadWork.swift"]]) {
+      for (const event of [pr(paths), release(paths)]) expect(iphone(event), JSON.stringify(event)).toMatchObject({ ...always, [TESTS]: "ubuntu-24.04", [APP]: "ubuntu-24.04" });
+    }
+    // A file only the tests read needs the tests, and no app.
+    for (const event of [pr(["src/secret-shapes.ts"]), release(["src/secret-shapes.ts"])]) expect(iphone(event)).toMatchObject({ ...always, [TESTS]: "macos-latest", [APP]: "ubuntu-24.04" });
     for (const path of ["ios/App.swift", "ios/Assets.xcassets/Icon.png", "ios/scripts/check-release-hooks.sh", "swift/Shared.swift",
       "test/fixtures/companion-wire.json", "test/fixtures/companion-a/x.json", ".github/workflows/ios.yml"]) {
-      expect(triggered(workflow("ios.yml"), pr([...excluded, path])), path).toBe(true);
-      const fork: Event = { kind: "pull_request", paths: [path], branch: "release-x", fork: true };
-      for (const [event, build] of [[pr([path]), true], [release([path]), false], [fork, true]] as const) {
-        const jobs = reported(event);
-        expect(jobs.map(job => job.name)).not.toContain("iOS Simulator screenshots");
-        expect(jobs.filter(job => job.workflow === ".github/workflows/ios.yml").map(job => [job.name, job.runs]).sort((left, right) => String(left[0]).localeCompare(String(right[0]))))
-          .toEqual([["App build (Simulator, unsigned)", build], ["Core tests (swift test)", true]]);
+      const paths = [...excluded, path], fork: Event = { kind: "pull_request", paths, branch: "release-x", fork: true };
+      for (const [event, build] of [[pr(paths), "macos-latest"], [release(paths), "skipped"], [fork, "macos-latest"]] as const) {
+        expect(reported(event).map(job => job.name)).not.toContain("iOS Simulator screenshots");
+        expect(iphone(event), path).toMatchObject({ ...always, [TESTS]: "macos-latest", [APP]: build });
       }
     }
+  });
+
+  test("every pull request reports `swift tests`, which passes only when the Swift tests did or nothing needs them", () => {
+    const ios = workflow("ios.yml"), join_ = ios.jobs["swift-tests"]!, scope = ios.jobs["scope"]!, core = ios.jobs["core-tests"]!;
+    expect(ios.on).toEqual({ pull_request: null, workflow_dispatch: null });
+    expect([join_.name, join_.if, join_.needs]).toEqual(["swift tests", "${{ always() }}", ["scope", "core-tests"]]);
+    const step = join_.steps![0]!;
+    expect(step.env).toEqual({ CORE: "${{ needs.core-tests.result }}", NEEDED: "${{ needs.scope.outputs.tests }}" });
+    const verdict = (CORE: string, NEEDED: string) => spawnSync("bash", ["-e", "-c", step.run!], { env: { PATH: process.env["PATH"], CORE, NEEDED } as unknown as NodeJS.ProcessEnv }).status;
+    // A scope that failed says nothing, and the tests ran on the Mac.
+    for (const needed of ["run", "skip", ""]) {
+      expect(verdict("success", needed)).toBe(0);
+      for (const core of ["failure", "cancelled", "skipped", ""]) expect(verdict(core, needed), `${core} ${needed}`).toBe(1);
+    }
+    // Only the scope's own word takes the tests away.
+    const TESTS_STEP = "${{ needs.scope.outputs.tests != 'skip' }}";
+    expect(core.steps?.find(one => one.run === "swift test")?.if).toBe(TESTS_STEP);
+    expect(core.steps?.filter(one => String(one.if).includes("== 'skip'")).map(one => one.run?.split(" ")[0])).toEqual(["echo"]);
+    // The rule is the base revision's, and nothing of the candidate's runs beside it. Without one, everything runs.
+    const decide = scope.steps!.find(one => one.id === "decide")!;
+    expect(decide.run).toContain("script=.trusted-base/scripts/ci-swift-scope.mjs");
+    expect(runsOf(scope).join("\n")).not.toMatch(/npm|\$\{\{/);
+    const scratch = mkdtempSync(join(tmpdir(), "scope-bootstrap-"));
+    try {
+      const decided = (BASE_REF: string) => {
+        const output = join(scratch, "output");
+        rmSync(output, { force: true });
+        const result = spawnSync("bash", ["-e", "-o", "pipefail", "-c", decide.run!], { cwd: scratch, encoding: "utf8", env: { PATH: process.env["PATH"], GITHUB_OUTPUT: output, BASE_REF, BASE: "a".repeat(40), TESTED_SHA: "b".repeat(40) } as unknown as NodeJS.ProcessEnv });
+        expect(result.status, result.stderr).toBe(0);
+        return readFileSync(output, "utf8");
+      };
+      expect(decided("main")).toBe("tests=run\napp=run\n");
+      // With a rule that spares everything: not on a pull request into another branch, whose checks outlive a new base.
+      mkdirSync(join(scratch, ".trusted-base/scripts"), { recursive: true });
+      writeFileSync(join(scratch, ".trusted-base/scripts/ci-swift-scope.mjs"), "console.log('tests=skip\\napp=skip');\n");
+      expect(decided("main")).toBe("tests=skip\napp=skip\n");
+      for (const other of ["lane/first-of-two", ""]) expect(decided(other)).toBe("tests=run\napp=run\n");
+      expect(decide.env).toMatchObject({ BASE_REF: "${{ github.base_ref }}" });
+    } finally { rmSync(scratch, { recursive: true, force: true }); }
+  });
+
+  test("the Swift rule: a diff that can't be read runs everything, and it knows every file the Swift tests read", () => {
+    for (const unread of [null, []]) expect(swiftScope(unread)).toMatchObject({ tests: true, app: true });
+    const git = (diff: string) => (args: string[]) => args[0] === "merge-base" ? "c".repeat(40) + "\n" : diff;
+    const [base, head] = ["a".repeat(40), "b".repeat(40)];
+    expect(pullRequestPaths(git("src/a.ts\0ios/a b.swift\0"), base, head)).toEqual(["src/a.ts", "ios/a b.swift"]);
+    expect(pullRequestPaths(git("src/a.ts\0ios/cut"), base, head)).toBeNull();
+    expect(pullRequestPaths(git(""), undefined, head)).toBeNull();
+    expect(pullRequestPaths(() => { throw new Error("no such commit"); }, base, head)).toBeNull();
+    // 2026-12-26: src/evidence.ts lost the key list a Swift test reads, and the change merged red.
+    const root = join(folder, "../.."), tests = join(root, "ios/Packages/ToolrollCompanionCore/Tests");
+    const text = readdirSync(tests, { recursive: true, encoding: "utf8" }).filter(name => name.endsWith(".swift")).map(name => readFileSync(join(tests, name), "utf8")).join("\n");
+    const read = [...[...text.matchAll(/repoFile\("([^"]+)"/g)].map(one => one[1]!), ...[...text.matchAll(/repoFixture\("([^"\\]+)/g)].map(one => `test/fixtures/${one[1]!}`),
+      ...[...text.matchAll(/appendingPathComponent\("(\w+\/[^"\\]+)/g)].map(one => one[1]!).filter(path => path !== "test/fixtures/" && existsSync(join(root, path.split("/")[0]!)))];
+    expect(read).toEqual(expect.arrayContaining(["src/secret-shapes.ts", "test/fixtures/companion-wire.json", "test/fixtures/engine-api/", "test/fixtures/companion-secrets.json"]));
+    expect(read.filter(path => !swiftScope([path]).tests)).toEqual([]);
   });
 
   test("only main's nightly app job saves SwiftPM downloads under the exact Xcode and iPhone lock file key", () => {
@@ -1366,9 +1440,9 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
     expect(Object.keys(nightly.on).sort()).toEqual(["schedule", "workflow_dispatch"]);
     expect(Object.keys(nightly.jobs).sort()).toEqual(["app-build", "screenshots"]);
     const core = ios["core-tests"]!, app = ios["app-build"]!, full = nightly.jobs["app-build"]!, shots = nightly.jobs["screenshots"]!;
-    expect(Object.keys(ios).sort()).toEqual(["app-build", "core-tests", "priority"]);
+    expect(Object.keys(ios).sort()).toEqual(["app-build", "core-tests", "priority", "scope", "swift-tests"]);
     for (const job of [core, app, full, shots]) {
-      expect(job["runs-on"]).toBe("macos-latest");
+      expect(RUNNERS[job["runs-on"]!]?.({ kind: "workflow_dispatch" }) ?? job["runs-on"]).toBe("macos-latest");
       expect(job.strategy).toBeUndefined();
       expect(JSON.stringify(job)).not.toContain("continue-on-error");
     }
@@ -1378,13 +1452,16 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
     expect(core.steps?.find(step => step.run === "swift test")).toMatchObject({ "working-directory": "ios/Packages/ToolrollCompanionCore" });
     const toolchain = core.steps!.find(step => step.id === "xcode")!.run;
     const command = (mode: string) => `bash ios/scripts/build-ci.sh ${mode} "$RUNNER_TEMP/dd"`;
-    expect(runsOf(core).filter(Boolean)).toEqual([toolchain, "swift test", command("debug"), command("device")]);
-    expect(runsOf(app).filter(Boolean)).toEqual([toolchain, command("release")]);
+    const note = (job: Job) => job.steps![0]!.run;
+    expect(runsOf(core).filter(Boolean)).toEqual([note(core), toolchain, "swift test", command("debug"), command("device")]);
+    expect(runsOf(app).filter(Boolean)).toEqual([note(app), toolchain, command("release")]);
     expect(runsOf(full).filter(Boolean)).toEqual([toolchain, command("debug"), command("release"), command("device")]);
-    expect(full.steps?.[0]).toEqual(app.steps?.[0]);
+    expect({ ...full.steps?.[0], if: undefined }).toEqual({ ...app.steps?.[1], if: undefined });
     // Without `!cancelled()`, so a step that fails still stops the ones after it.
-    for (const step of core.steps!) expect(step.if).toBe(step.run?.includes("build-ci.sh") || step.uses?.startsWith("actions/cache/") ? IOS_BUILD.replace("!cancelled() && ", "") : undefined);
-    expect(app.steps?.every(step => !step.if)).toBe(true);
+    const needed = (need: string) => `\${{ needs.scope.outputs.${need} != 'skip' }}`;
+    for (const step of core.steps!.slice(1)) expect(step.if).toBe(step.run?.includes("build-ci.sh") || step.uses?.startsWith("actions/cache/") ? IOS_BUILD_STEP : needed("tests"));
+    for (const step of app.steps!.slice(1)) expect(step.if).toBe(needed("app"));
+    for (const [job, need] of [[core, "tests"], [app, "app"]] as const) expect(job.steps![0]!.if).toBe(needed(need).replace("!=", "=="));
     expect(full.steps?.filter(step => step.if)).toEqual([expect.objectContaining({ uses: expect.stringMatching(/^actions\/cache\/save@/) })]);
     expect(JSON.stringify(ios)).not.toMatch(/screenshots|simctl/);
     const build = readFileSync(join(folder, "../../ios/scripts/build-ci.sh"), "utf8");
