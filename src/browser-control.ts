@@ -20,18 +20,18 @@ import { spawn } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 
 import { chromeLaunchArgs } from "./chrome-launch.js";
 import type { CredentialBroker, CredentialField } from "./credential-broker.js";
-import { BROWSER_APPS, browserApp } from "./program-folders.js";
+import { BROWSER_APPS } from "./program-folders.js";
 import { withoutProtectedEnv } from "./protected-storage.js";
 
 /** An installed Chrome or Chromium that no build can change (program-folders.ts): it runs outside the guard. */
 function findHeadlessBrowser(): string | null {
   const fixed = [
-    ...BROWSER_APPS.map(browserApp),
+    ...BROWSER_APPS.map(app => join(app, "Contents/MacOS", basename(app, ".app"))),
     "/usr/bin/chromium",
     "/usr/bin/chromium-browser",
     "/usr/bin/google-chrome",
@@ -282,7 +282,8 @@ async function launchChromeCdp(browserBin: string, profileDir: string, startUrl:
   // The profile holds the session's cookies: this account's alone.
   mkdirSync(profileDir, { recursive: true, mode: 0o700 });
   chmodSync(profileDir, 0o700);
-  const home = homedir();
+  // Its keychain on a Mac needs the person's own home. A Linux system's launcher would take options from there.
+  const home = process.platform === "darwin" ? homedir() : profileDir;
   const args = chromeLaunchArgs([
     "--headless=new",
     "--remote-debugging-pipe",
@@ -295,7 +296,7 @@ async function launchChromeCdp(browserBin: string, profileDir: string, startUrl:
   ], { ephemeral: false });
   const child = spawn(browserBin, args, {
     stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],
-    env: { ...withoutProtectedEnv(process.env), HOME: home }, // no 1Password session or chat token in the browser
+    env: { ...withoutProtectedEnv(process.env), HOME: home, ...(process.platform === "darwin" ? {} : { XDG_CONFIG_HOME: undefined }) }, // no 1Password session or chat token in the browser
   });
   const client = new PipeCdpClient(child.stdio[3] as Writable, child.stdio[4] as Readable);
   child.on("error", () => client.close());

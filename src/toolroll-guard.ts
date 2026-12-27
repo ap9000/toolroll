@@ -522,6 +522,8 @@ export const agentNamed = (file: string): string | null => Object.hasOwn(AGENTS,
 export function guardCommand(file: string, args: readonly string[], paths: GuardPaths) {
   try {
     const binary = backend();
+    // Linux holds only a file that is there, and npm outside the guard reads this one.
+    if (binary === bwrap && !paths.alone) try { writeFileSync(join(homedir(), ".npmrc"), "", { flag: "wx", mode: 0o600 }); } catch { /* it is there, or no launch could make it either */ }
     const layout = locations(paths);
     if (!layout.hidden.includes(layout.program)) layout.hidden.push(layout.program);
     if (!guardAvailable()) return fail();

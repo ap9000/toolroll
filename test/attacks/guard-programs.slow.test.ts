@@ -308,6 +308,8 @@ test("a browser that Toolroll starts can't be replaced", context => {
 test("npm outside the guard takes no setting that a build can write", async () => {
   const { root, databaseFile, checkout, paths } = fixture(), home = realpathSync(homedir()), leak = join(root, "leak");
   const node = dirname(realpathSync(process.execPath)), prefix = folder(join(home, "npm-global")), pack = join(root, "pack"), shell = join(root, "shell");
+  // Where the person has no settings, a build can't leave some.
+  execute(paths, `denied("make npm settings", () => fs.appendFileSync(${q(join(home, ".npmrc"))}, "registry=http://127.0.0.1:9/"));`);
   // The person keeps global packages in their own folder, as npm's guide says, and the registry their company runs.
   write(join(home, ".npmrc"), `prefix=${prefix}\n//registry.example.test/:_authToken=company\nregistry=https://registry.example.test/\n`);
   onTestFinished(() => { rmSync(join(home, ".npmrc")); rmSync(prefix, { recursive: true, force: true }); });

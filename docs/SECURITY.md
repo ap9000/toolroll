@@ -97,12 +97,16 @@ such a limit is refused. It never starts with wider access.
   system’s folders, a Homebrew’s and the running Node’s. All of that Homebrew
   except `var`, all of that Node install and Xcode are held, and for a Toolroll
   running as root the system’s own folders too. Global installs into them fail
-  inside a build.
-- What those programs load: Git’s, gh’s, npm’s and ssh’s settings are held, with
-  what your ssh settings include or run from elsewhere. tmux gets a
-  server of its own without your settings, and npm and cargo keep Toolroll’s
-  downloads in its state folder. A push and a clone run inside the guard,
-  because a project’s hooks run with them.
+  inside a build. The list is made once, when Toolroll starts. A version manager
+  installed by Homebrew is never on it: what it starts lies in your home folder.
+- On a Mac, the browsers Toolroll starts, for writing: Chrome, Brave, Chromium
+  and Edge in Applications.
+- What those programs load: Git’s, gh’s and npm’s settings are held. npm runs
+  from `/`, not from a project, and ignores the settings of a global folder you
+  moved elsewhere. tmux gets a server of its own without your settings, and npm
+  and cargo keep Toolroll’s downloads in its state folder.
+- ssh, a push and a clone run inside the guard. Your ssh settings can include
+  files and run programs from anywhere, and a project’s hooks run with a push.
 - Launches keep your whole PATH, in its order. Every agent runs inside the guard
   even when Toolroll starts it for itself, wherever it was installed: a build
   can write its settings, plugins and tool servers. So do your login shell,

@@ -88,16 +88,12 @@ function installOf(bin: string, home: string): Install[] {
 /** Where a Homebrew is. Root in a Linux container could make one appear, which only root would then have made. */
 const BREWS: readonly string[] = process.platform === "darwin" ? ["/opt/homebrew", "/usr/local"] : ["/usr/local", ...(process.getuid?.() === 0 ? [] : ["/home/linuxbrew/.linuxbrew"])];
 
-/** Apps that the person's account can replace: the browsers Toolroll starts, and its own. */
-const APPS = "/Applications/";
-export const BROWSER_APPS: readonly string[] = ["Google Chrome", "Brave Browser", "Chromium", "Microsoft Edge"];
-const HELD_APPS = process.platform === "darwin" ? [...BROWSER_APPS, "Toolroll"].map(name => `${APPS}${name}.app`) : [];
-/** Where a browser of this name is, if it is there. */
-export const browserApp = (name: string): string => `${APPS}${name}.app/Contents/MacOS/${name}`;
+/** The Mac browsers Toolroll starts outside the guard. The person's account can replace such an app, so no launch may. */
+export const BROWSER_APPS: readonly string[] = ["Google Chrome", "Brave Browser", "Chromium", "Microsoft Edge"].map(name => `/Applications/${name}.app`);
 
 /** What every launch leaves as it is: whatever Toolroll's own PATH leads to that the person's account could change. */
 export function heldInstalls(brews = BREWS, path = process.env["PATH"]): Install[] {
-  const home = resolvedPath(homedir()), found: Install[] = HELD_APPS.map(path => ({ path, open: [] }));
+  const home = resolvedPath(homedir()), found: Install[] = process.platform === "darwin" ? BROWSER_APPS.map(path => ({ path, open: [] })) : [];
   const add = (one: Install) => { if (!found.some(held => holds(held, one.path))) found.push(one); };
   // Under /usr/local only the folders Homebrew made are the person's.
   for (const root of brews.map(real)) if (root !== null && [root, join(root, "bin")].some(changeable)) add({ path: root, open: [join(root, "var")] });

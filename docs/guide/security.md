@@ -93,7 +93,7 @@ Toolroll's own files:
 | **Profiles of Chrome, Chromium, Edge, Brave, Arc, Firefox and Safari** | No | No |
 | **Its own checkout** | Yes | Yes |
 | **Shell startup files, login items, `~/.local/bin`, agent settings, the project's Git settings and hooks** | Yes | No |
-| **Programs Toolroll runs itself**: Homebrew and the Node running Toolroll | Yes | No |
+| **Programs Toolroll runs itself**: Homebrew, the Node running Toolroll and, on a Mac, Chrome, Brave, Chromium and Edge in Applications | Yes | No |
 | **The rest of your home folder and other projects** | Yes | Yes |
 | **The internet and local services** | Yes | Yes |
 
@@ -117,7 +117,11 @@ inside the guard with your whole PATH, so it finds every tool you have.
 - `toolroll peek --tmux` uses a tmux server of its own, without your tmux
   settings, and prints how to attach to it.
 - `gh`, `tmux`, `op` and `tailscale` have to come from Homebrew or your
-  system's package manager. Toolroll says so when it finds one elsewhere.
+  system's package manager. Toolroll says so when it finds one elsewhere. After
+  you install Homebrew itself, restart Toolroll.
+- When Toolroll reaches a remote over ssh, your ssh settings apply, but it
+  doesn't share connections (`ControlMaster`) or save a new host's key. Connect
+  to a new host once in a terminal.
 
 **Browser profiles are shut** because one that is signed in to Toolroll can act
 as you there. A build can still start a browser with a profile of its own.
