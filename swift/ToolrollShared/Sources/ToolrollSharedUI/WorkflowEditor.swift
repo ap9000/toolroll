@@ -290,8 +290,7 @@ struct WorkflowEditor: View {
             switch drag {
             case .kind(let id):
                 guard let kind = source.kinds.first(where: { $0.kind == id }) else { return false }
-                add(kind, at: spot)
-                return true
+                return add(kind, at: spot)
             case .step(let id): return move(id, to: spot)
             }
         }, menu: { AnyView(menu($0, outline)) }, adding: $adding, library: { AnyView(library(at: $0)) },
@@ -606,9 +605,8 @@ struct WorkflowEditor: View {
 
     @ViewBuilder private func moveMenu(_ step: WorkflowValue, _ outline: WorkflowOutline) -> some View {
         if source.canMove(step) {
-            let here = outline.place(of: step.id)
             Menu("Move to") {
-                ForEach(outline.spots.filter { $0.after != step.id && $0 != here }) { spot in
+                ForEach(outline.places(moving: step.id)) { spot in
                     Button { move(step.id, to: spot) } label: { Text(verbatim: spot.after == nil ? "The start" : spot.label) }
                 }
             }
@@ -642,25 +640,26 @@ struct WorkflowEditor: View {
     private func library(at spot: WorkflowEdit.Spot) -> some View {
         let spots = WorkflowOutline(source, draft).spots
         return WorkflowStepLibrary(source: source, spots: spots, spot: spots.first { $0.id == spot.id } ?? spot,
-                                   close: { adding = nil }) { kind, spot in add(kind, at: spot) }
+                                   fits: { [draft] in draft.takes($0, at: $1) }, close: { adding = nil }) { kind, spot in add(kind, at: spot) }
     }
 
     /// Without a place of its own, a block goes after the selected one.
-    private func add(_ kind: WorkflowEdit.Kind, at place: WorkflowEdit.Spot?) {
+    @discardableResult private func add(_ kind: WorkflowEdit.Kind, at place: WorkflowEdit.Spot?) -> Bool {
+        guard let spot = place ?? source.place(for: kind, after: selected, in: draft), draft.takes(kind, at: spot) else {
+            problem = WorkflowEditError(said: "Every way through already ends, so there is nowhere to add \(kind.name).")
+            return false
+        }
         let before = draft, back = selected, id = newID()
-        var spot = place ?? (selected == nil ? WorkflowOutline(source, draft).main.spot : source.spot(after: selected, in: draft))
-        // Finishing in the middle would cut off every block after it.
-        if kind.kind == "done" { spot = source.spot(after: nil, in: draft) }
-        draft.add(kind, id: id, after: spot?.after, link: spot?.link ?? "next")
+        draft.add(kind, id: id, after: spot.after, link: spot.link)
         selected = id
         undoable("Add block", back: back, before)
+        return true
     }
 
     @discardableResult private func move(_ id: String, to spot: WorkflowEdit.Spot) -> Bool {
-        guard let step = draft.step(id), source.canMove(step) else { return false }
+        guard let moved = WorkflowOutline(source, draft).moving(id, to: spot) else { return false }
         let before = draft
-        draft.move(id, from: WorkflowOutline(source, draft).place(of: id), to: spot)
-        guard draft != before else { return false }
+        draft = moved
         selected = id
         undoable("Move block", back: id, before)
         return true

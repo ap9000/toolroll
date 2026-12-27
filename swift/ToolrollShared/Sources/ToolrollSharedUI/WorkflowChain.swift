@@ -153,7 +153,7 @@ struct WorkflowChain: View {
                 }
             }
             end
-            if main, chain.end != .open, scene.actions.editable, let spot = scene.actions.next {
+            if main, !chain.takesMore, scene.actions.editable, let spot = scene.actions.next {
                 WorkflowAddRow(spot: spot, actions: scene.actions, main: true)
             }
         }
@@ -167,7 +167,7 @@ struct WorkflowChain: View {
                     .init(parts: [.init(text: aside.label + (aside.back ? ", goes back to " : ", goes to ")),
                                   .init(text: scene.title(aside.target), path: Scene.setting(aside.id))])
                 },
-                how: kind?.block?.how, step: step.id, words: editable ? scene.words : nil, joined: joined, narrow: !Self.wide || width < 340,
+                how: scene.edit.how(step), step: step.id, words: editable ? scene.words : nil, joined: joined, narrow: !Self.wide || width < 340,
                 tab: link.spot != nil && (!last || editable || chain.end != .open),
                 selected: scene.selected == step.id, identifier: "workflow.step." + step.id,
                 tap: { scene.actions.select(step.id) }, actions: { scene.actions.menu(step) })

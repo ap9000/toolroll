@@ -1,6 +1,7 @@
 /** Each kind of step as a block the Mac and iPhone draw: its plain name, one sentence and what it hands to the next.
  * The one source of these words. An app that reads a reply without them falls back to the kind's label. */
 import type { TriggerConfig } from "./contracts/flow.js";
+import { STAGE_HANDOFFS, stageFieldsOf } from "./contracts/stage-output.js";
 import { CHAT_APP_NAMES } from "./flow-triggers.js";
 import { FLOW_KIND_WORDS, type FlowStageKind } from "./flows.js";
 import { parseSchedule, WEEKDAYS } from "./flow-schedule.js";
@@ -15,6 +16,8 @@ export type StepBlock = {
   how?: "fixed" | "ai";
   /** What it hands on. */
   gives?: string;
+  /** What a later step can fill in from it: what it made, and these parts of it. Left out when it hands nothing on. */
+  hands?: string[];
   /** The first whose `when` holds. */
   say: Say[];
   /** Said instead once a person has named the step themselves. */
@@ -98,8 +101,11 @@ const STEP_BLOCKS: Partial<Record<FlowStageKind, StepBlock>> = {
     group: "more", color: "end", symbol: "flag.fill", say: [{ text: "Finish" }] },
 };
 
-/** A hint calls the other steps what the blocks are called. */
-const blockHint = (hint: string) => hint.replace(/\bthe card\b/g, "the request").replace(/\ba “([^”]+)” step\b/g, (words, label: string) => {
+/** A hint calls the other steps what the blocks are called. The apps have an Insert menu for the {{fill-ins}}. */
+const blockHint = (hint: string, everyday: boolean) => hint
+  .replace(/ ?(?:Use|Fill-ins include) \{\{.*/, everyday ? "" : " Insert adds the request, its details or what an earlier block made.").trim()
+  .replace("the host. Fill-ins can", "the site’s address. What you insert can").replace("with fill-ins inside its strings", "with what you insert inside its quotes").replace("the note there ({{note}})", "the latest note there")
+  .replace(/\bthe card\b/g, "the request").replace(/\ba “([^”]+)” step\b/g, (words, label: string) => {
   const kind = (Object.keys(STEP_BLOCKS) as FlowStageKind[]).find(one => FLOW_KIND_WORDS[one].label === label);
   const name = kind && STEP_BLOCKS[kind]?.name;
   return name ? `${/^[AEIOU]/.test(name) ? "an" : "a"} “${name}” block` : words;
@@ -111,9 +117,11 @@ export function withBlock<K extends { kind: FlowStageKind; fields: { path: strin
   if (!block) return kind;
   const said = [...block.say.map(one => one.text), block.named ?? ""].join().matchAll(/\{([a-zA-Z.]+)/g);
   const everyday = new Set([...[...said].map(one => one[1]), block.own, ...ALSO[kind.kind] ?? []]);
-  return { ...kind, block, fields: kind.fields.map(field => ({
-    ...field, ...(field.hint ? { hint: blockHint(field.hint) } : {}), ...(everyday.has(field.path) ? {} : { advanced: true }),
-  })) };
+  const hands = STAGE_HANDOFFS[kind.kind] === null ? {} : { hands: stageFieldsOf(kind.kind) };
+  return { ...kind, block: { ...block, ...hands }, fields: kind.fields.map(({ hint, ...field }) => {
+    const said = hint && blockHint(hint, everyday.has(field.path));
+    return { ...field, ...(said ? { hint: said } : {}), ...(everyday.has(field.path) ? {} : { advanced: true }) };
+  }) };
 }
 
 /** What sets the workflow off, in one sentence. Its full terms stay in `starts`. */

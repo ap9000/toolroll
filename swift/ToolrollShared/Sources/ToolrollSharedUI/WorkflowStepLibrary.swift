@@ -5,6 +5,7 @@ import ToolrollShared
 public struct WorkflowStepLibrary: View {
     private let source: WorkflowEdit
     private let spots: [WorkflowEdit.Spot]
+    private let fits: (WorkflowEdit.Kind, WorkflowEdit.Spot) -> Bool
     private let choose: (WorkflowEdit.Kind, WorkflowEdit.Spot?) -> Void
     private let close: () -> Void
     @State private var search = ""
@@ -13,11 +14,13 @@ public struct WorkflowStepLibrary: View {
     @Environment(\.toolrollThemeColors) private var colors
     @Environment(\.dynamicTypeSize) private var size
 
-    public init(source: WorkflowEdit, spots: [WorkflowEdit.Spot] = [], spot: WorkflowEdit.Spot? = nil, close: @escaping () -> Void,
+    public init(source: WorkflowEdit, spots: [WorkflowEdit.Spot] = [], spot: WorkflowEdit.Spot? = nil,
+                fits: @escaping (WorkflowEdit.Kind, WorkflowEdit.Spot) -> Bool = { _, _ in true }, close: @escaping () -> Void,
                 choose: @escaping (WorkflowEdit.Kind, WorkflowEdit.Spot?) -> Void) {
         self.source = source
         self.spots = spots
         _spot = State(initialValue: spot)
+        self.fits = fits
         self.choose = choose
         self.close = close
     }
@@ -35,7 +38,7 @@ public struct WorkflowStepLibrary: View {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
                 TextField("Find a block", text: $search).textFieldStyle(.plain).focused($searching)
                     .accessibilityIdentifier("workflow.search")
-                    .onSubmit { if let kind = WorkflowTrayGroup.all(source, matching: search).first?.kinds.first { pick(kind) } }
+                    .onSubmit { if let kind = groups.first?.kinds.first { pick(kind) } }
             }
             .padding(.horizontal, 8).frame(height: 32)
             .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd))
@@ -62,6 +65,11 @@ public struct WorkflowStepLibrary: View {
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
         #endif
+    }
+
+    /// The blocks that can go in this place. Finish can't go in front of another block.
+    private var groups: [WorkflowTrayGroup] {
+        WorkflowTrayGroup.all(source, matching: search) { kind in spot.map { fits(kind, $0) } ?? true }
     }
 
     /// The title says where the block goes, and is where to change it.
@@ -92,7 +100,7 @@ public struct WorkflowStepLibrary: View {
     }
 
     @ViewBuilder private var tiles: some View {
-        let groups = WorkflowTrayGroup.all(source, matching: search)
+        let groups = groups
         let column = GridItem(.flexible(), spacing: 8, alignment: .top)
         VStack(alignment: .leading, spacing: 8) {
             ForEach(groups) { group in

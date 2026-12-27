@@ -96,7 +96,7 @@ export function stepKinds(store: Store, repo: string, { projects = [], owners = 
     update: ["arrowshape.turn.up.left", { close: true, message: "Done: {{card.title}}" },
       text("message", "Comment on the issue", limits.flowMessage, true, "Use {{card.title}}, {{note}} or {{stage.<step id>}}."),
       { path: "close", label: "Close the issue too (Linear: move it to done)", input: "toggle" }],
-    notify: ["megaphone", { message: "{{card.title}}" }, text("message", "Message", limits.flowMessage)],
+    notify: ["megaphone", { message: "{{card.title}}" }, text("message", "Message", limits.flowMessage, true)],
     sort: ["arrow.triangle.branch", { next: null, sort: { question: "What kind of card is this?", answers: [{ answer: "Yes", means: "Yes", to: "" }, { answer: "No", means: "No", to: "" }], sureAt: 0.8, notes: [] } },
       text("sort.question", "Question", limits.flowSortQuestion),
       list("sort.answers", "Answers", 2, 12, "Add an answer", [answer, text("means", "What it means", limits.flowSortMeans), to]),

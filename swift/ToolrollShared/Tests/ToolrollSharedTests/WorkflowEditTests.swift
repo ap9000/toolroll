@@ -10,8 +10,11 @@ struct WorkflowEditTests {
     }
 
     private func move(_ id: String, by offset: Int, in flow: inout WorkflowEdit.Draft) throws {
-        let outline = WorkflowOutline(try WorkflowEdit.example("returns"), flow)
-        flow.move(id, from: outline.place(of: id), to: try #require(outline.place(moving: id, by: offset)))
+        let edit = try WorkflowEdit.example("returns")
+        for index in flow.stages.indices where flow.stages[index]["kind"] == nil { flow.stages[index]["kind"] = .string("notify") }
+        let outline = WorkflowOutline(edit, flow)
+        let spot = try #require(outline.place(moving: id, by: offset))
+        flow = try #require(outline.moving(id, to: spot))
     }
 
     @Test func opaqueStepsAndSelection() throws {
@@ -171,6 +174,7 @@ struct WorkflowEditTests {
         for kind in edit.kinds {
             #expect(kind.kind == "done" ? kind.group == nil : groups.contains { $0.id == kind.group })
             var flow = edit.draft
+            if kind.kind == "done" { flow.stages[0]["next"] = .null }
             flow.add(kind, id: "new", after: edit.stages[0].id)
             let step = try #require(flow.step("new"))
             #expect(step.title == kind.name && step["kind"] == .string(kind.kind))

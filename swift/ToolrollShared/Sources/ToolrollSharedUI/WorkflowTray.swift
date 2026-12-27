@@ -6,7 +6,7 @@ struct WorkflowTrayGroup: Identifiable {
     let id, label: String
     let kinds: [WorkflowEdit.Kind]
 
-    static func all(_ edit: WorkflowEdit, matching search: String) -> [Self] {
+    static func all(_ edit: WorkflowEdit, matching search: String, where fits: (WorkflowEdit.Kind) -> Bool = { _ in true }) -> [Self] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         let headings = edit.blockGroups ?? edit.groups ?? []
         let plain = edit.blockGroups != nil
@@ -16,7 +16,7 @@ struct WorkflowTrayGroup: Identifiable {
         }
         return (headings.isEmpty ? [(id: "all", label: "Blocks")] : headings.map { (id: $0.id, label: $0.label) }).compactMap { group in
             let kinds = edit.kinds.filter { kind in
-                (headings.isEmpty || heading(kind) == group.id) && (plain || kind.kind != "done")
+                (headings.isEmpty || heading(kind) == group.id) && (plain || kind.kind != "done") && fits(kind)
                     && (query.isEmpty || [group.label, kind.name, kind.label, kind.about, kind.needs ?? ""].contains { $0.localizedCaseInsensitiveContains(query) })
             }
             return kinds.isEmpty ? nil : Self(id: group.id, label: group.label, kinds: kinds)

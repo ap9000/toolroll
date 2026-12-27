@@ -202,8 +202,7 @@
           "path": "instructions",
           "label": "What the agent should do",
           "input": "longText",
-          "max": 8000,
-          "hint": "Use {{card.title}}, {{card.description}}, {{note}} for the latest send-back note, or {{stage.<step id>}} for an earlier report."
+          "max": 8000
         },
         {
           "path": "planning",
@@ -265,7 +264,8 @@
           {
             "text": "Build {instructions?something}"
           }
-        ]
+        ],
+        "hands": []
       }
     },
     {
@@ -282,8 +282,7 @@
           "path": "instructions",
           "label": "What the agent should do",
           "input": "longText",
-          "max": 8000,
-          "hint": "Use {{card.title}}, {{card.description}}, {{note}} for the latest send-back note, or {{stage.<step id>}} for an earlier report."
+          "max": 8000
         },
         {
           "path": "next",
@@ -319,6 +318,10 @@
           {
             "text": "Look into {instructions?something}"
           }
+        ],
+        "hands": [
+          "items",
+          "report"
         ]
       }
     },
@@ -366,7 +369,8 @@
           {
             "text": "Write {instructions?something}"
           }
-        ]
+        ],
+        "hands": []
       }
     },
     {
@@ -456,7 +460,8 @@
           {
             "text": "{subagent?A subagent} handles it: {instructions?what to do}"
           }
-        ]
+        ],
+        "hands": []
       }
     },
     {
@@ -585,7 +590,7 @@
           "label": "If they reply",
           "input": "step",
           "empty": "Where the first option goes",
-          "hint": "Their reply is the note there ({{note}}).",
+          "hint": "Their reply is the latest note there.",
           "advanced": true
         },
         {
@@ -644,7 +649,8 @@
           {
             "text": "Send the owner what the last step made"
           }
-        ]
+        ],
+        "hands": []
       }
     },
     {
@@ -807,7 +813,8 @@
           {
             "text": "Decide: {sort.question?which way to go}"
           }
-        ]
+        ],
+        "hands": []
       }
     },
     {
@@ -968,7 +975,8 @@
             "text": "Wait up to {wait.minutes?a while} for {wait.for=a reply}",
             "gives": "Reply"
           }
-        ]
+        ],
+        "hands": []
       }
     },
     {
@@ -1091,7 +1099,8 @@
           {
             "text": "Open a pull request and {merge=leave merging to a person}"
           }
-        ]
+        ],
+        "hands": []
       }
     },
     {
@@ -1109,8 +1118,7 @@
           "path": "message",
           "label": "Comment on the issue",
           "input": "longText",
-          "max": 1000,
-          "hint": "Use {{card.title}}, {{note}} or {{stage.<step id>}}."
+          "max": 1000
         },
         {
           "path": "close",
@@ -1159,7 +1167,8 @@
           {
             "text": "Reply where it came from: “{message?a message}” and {close=leave it open}"
           }
-        ]
+        ],
+        "hands": []
       }
     },
     {
@@ -1175,7 +1184,7 @@
         {
           "path": "message",
           "label": "Message",
-          "input": "text",
+          "input": "longText",
           "max": 1000
         },
         {
@@ -1238,8 +1247,7 @@
           "path": "email.body",
           "label": "Email",
           "input": "longText",
-          "max": 8000,
-          "hint": "Fill-ins include {{card.title}}, {{card.description}}, {{card.email}} and {{stage.<step id>}}."
+          "max": 8000
         },
         {
           "path": "next",
@@ -1274,7 +1282,8 @@
           {
             "text": "Email {email.to?someone}: “{email.subject?no subject yet}”"
           }
-        ]
+        ],
+        "hands": []
       }
     },
     {
@@ -1309,7 +1318,7 @@
           "label": "Arguments",
           "input": "longText",
           "max": 4000,
-          "hint": "JSON, with fill-ins inside its strings. Fill-ins include {{card.title}}, {{card.description}}, {{card.email}} and {{stage.<step id>}}.",
+          "hint": "JSON, with what you insert inside its quotes. Insert adds the request, its details or what an earlier block made.",
           "advanced": true
         },
         {
@@ -1345,7 +1354,8 @@
           {
             "text": "Use {tool.server?an app} to {tool.name?do something}"
           }
-        ]
+        ],
+        "hands": []
       }
     },
     {
@@ -1406,7 +1416,7 @@
           "label": "Address",
           "input": "text",
           "max": 2000,
-          "hint": "Write out the host. Fill-ins can go after it. Fill-ins include {{card.title}}, {{card.description}}, {{card.email}} and {{stage.<step id>}}."
+          "hint": "Write out the site’s address. What you insert can go after it."
         },
         {
           "path": "request.headers",
@@ -1436,7 +1446,6 @@
           "label": "What it sends",
           "input": "longText",
           "max": 8000,
-          "hint": "JSON is sent as JSON, with fill-ins inside its strings. Other text is sent as plain text.",
           "when": {
             "path": "request.method",
             "is": [
@@ -1445,6 +1454,7 @@
               "PATCH"
             ]
           },
+          "hint": "JSON is sent as JSON, with what you insert inside its quotes. Other text is sent as plain text.",
           "advanced": true
         },
         {
@@ -1498,7 +1508,8 @@
           {
             "text": "Send the details to {request.url?a web address}"
           }
-        ]
+        ],
+        "hands": []
       }
     },
     {
@@ -1619,7 +1630,8 @@
           {
             "text": "Run the {script?chosen} script"
           }
-        ]
+        ],
+        "hands": []
       }
     },
     {

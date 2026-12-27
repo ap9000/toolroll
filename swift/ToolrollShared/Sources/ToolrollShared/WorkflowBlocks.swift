@@ -10,6 +10,8 @@ extension WorkflowEdit {
         }
         public let name, does, group, symbol, color: String
         public let how, gives, named, own: String?
+        /// What later steps can use of what this one made: itself, and these parts of it. Missing when it hands nothing on.
+        public let hands: [String]?
         public let say: [Say]
     }
 
@@ -23,9 +25,9 @@ extension WorkflowEdit {
 
     /// Those that start at the first step. Any other is named where it comes in.
     public var firstBegins: [Begin] {
-        let begins = (begins ?? []).filter { $0.step == nil || $0.step == start }
-        return begins.isEmpty ? [Begin(say: startSteps?.isEmpty == false ? "When you start it" : starts,
-                                       symbol: "play.fill", gives: "Request", step: nil, paused: nil)] : begins
+        let first = (begins ?? []).filter { $0.step == nil || $0.step == start }
+        return first.isEmpty ? [Begin(say: begins != nil && startSteps?.isEmpty == false ? "When you start it" : starts,
+                                       symbol: "play.fill", gives: "Request", step: nil, paused: nil)] : first
     }
 }
 
@@ -58,14 +60,27 @@ extension WorkflowEdit {
         return !["", kind?.label, kind?.name].contains(step["title"]?.text ?? "")
     }
 
+    private func say(_ block: Block, _ step: WorkflowValue) -> Block.Say? {
+        block.say.first { say in say.when.map { $0.is.contains(step[$0.path] ?? .null) } ?? true } ?? block.say.last
+    }
+
+    func gives(_ step: WorkflowValue) -> String? {
+        kind(of: step)?.block.flatMap { say($0, step)?.gives ?? $0.gives }
+    }
+
+    /// "ai" or "fixed". Nothing where a person or a clock decides.
+    public func how(_ step: WorkflowValue) -> String? {
+        guard let block = kind(of: step)?.block else { return nil }
+        return block.how ?? (step["subagent"]?.text.isEmpty == false ? "ai" : nil)
+    }
+
     public func sentence(of step: WorkflowValue, in draft: Draft) -> WorkflowSentence {
         guard let block = kind(of: step)?.block else {
             let title = step["title"]?.text ?? ""
             return .init(parts: [.init(text: title.isEmpty ? kind(of: step)?.label ?? "Step" : title)])
         }
         let named = isNamed(step)
-        let say = block.say.first { say in say.when.map { $0.is.contains(step[$0.path] ?? .null) } ?? true } ?? block.say.last
-        let gives = say?.gives ?? block.gives
+        let say = say(block, step), gives = gives(step)
         if let own = block.own, let parts = Self.ownWords(step[own]?.text ?? "", own, draft, self) {
             return .init(parts: parts, name: named ? step.title : nil, gives: gives)
         }
@@ -130,8 +145,9 @@ extension WorkflowEdit {
         default:
             let text = now?.text ?? ""
             if let match = text.firstMatch(of: /^https?:\/\/([^\/?#]*)/) { return String(match.1) }
-            let line = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
-            return Self.spoken(plain(line, draft), path)
+            // Instructions are long. A sentence says what they open with.
+            let said = path == "instructions" ? text.split(whereSeparator: \.isNewline).first.map(String.init) ?? "" : text
+            return Self.spoken(plain(said, draft), path)
         }
     }
 
@@ -147,29 +163,6 @@ extension WorkflowEdit {
         let unit = length.unit == 1_440 ? "day" : length.unit == 60 ? "hour" : "minute"
         return length.amount + " " + unit + (length.amount == "1" ? "" : "s")
     }
-
-    /// Text with each fill-in said as what it stands for, cut to what a block has room for.
-    public func plain(_ text: String, _ draft: Draft, room: Int = 80) -> String {
-        let words = text.replacing(/\{\{\s*([^}]*?)\s*\}\}/) { match in
-            let parts = match.1.split(separator: ".").map(String.init)
-            switch (parts.first, parts.dropFirst().first) {
-            case ("card", "title"): return "the request"
-            case ("card", "description"): return "its details"
-            case ("card", "email"): return "the address in the request"
-            case ("card", let field?): return "the request’s " + field
-            case ("note", _): return "the latest note"
-            case ("secret", _): return "a saved key"
-            case ("stage", let id?):
-                guard let step = draft.step(id) else { return "what an earlier step made" }
-                let made = kind(of: step)?.block?.gives?.lowercased() ?? "result"
-                return "the " + (parts.count > 2 && parts[2] == "items" ? "findings" : made) + (isNamed(step) ? " from " + step.title : "")
-            default: return "a detail"
-            }
-        }.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        guard words.count > room else { return words }
-        let cut = words.prefix(room)
-        return String(cut[..<(cut.lastIndex(of: " ") ?? cut.endIndex)]).trimmingCharacters(in: .punctuationCharacters) + "…"
-    }
 }
 
 /// The draft as chains of blocks, the way both apps draw it. Every step is in it exactly once. A way that leads to a step
@@ -181,6 +174,8 @@ public struct WorkflowOutline: Sendable {
         /// What fills the space before its first block. A chain nothing leads to has none.
         public let spot: WorkflowEdit.Spot?
         public fileprivate(set) var links: [Link] = []
+        /// Whether it ends, or one of the ways it parts into does, where a block can still be added.
+        public var takesMore: Bool { end == .open || links.last?.ways.contains(where: \.takesMore) == true }
         public fileprivate(set) var end = End.open
     }
     public struct Link: Identifiable, Sendable {
@@ -317,11 +312,22 @@ public struct WorkflowOutline: Sendable {
     /// The place this block fills now. A way back to it is not one.
     public func place(of id: String) -> WorkflowEdit.Spot? { places[id] }
 
-    /// The places before and after the blocks either side of this one, for moving it a step at a time.
+    /// The draft with a block moved to this place, or nothing when it can't go there. Every way of moving one asks here.
+    public func moving(_ id: String, to spot: WorkflowEdit.Spot) -> WorkflowEdit.Draft? {
+        guard draft.step(id).map(edit.canMove) == true else { return nil }
+        var moved = draft
+        return moved.move(id, from: places[id], to: spot, begins: edit.beginSteps) ? moved : nil
+    }
+
+    /// Every other place this block can go, in the order they are read.
+    public func places(moving id: String) -> [WorkflowEdit.Spot] { spots.filter { moving(id, to: $0) != nil } }
+
+    /// The nearest place it can go above or below where it is.
     public func place(moving id: String, by offset: Int) -> WorkflowEdit.Spot? {
-        let spots = spots.filter { $0.after != id }
-        guard let here = places[id].flatMap({ place in spots.firstIndex(of: place) }), spots.indices.contains(here + offset) else { return nil }
-        return spots[here + offset]
+        let spots = spots
+        guard let here = places[id].flatMap({ place in spots.firstIndex(of: place) }) else { return nil }
+        let there = offset < 0 ? Array(spots[..<here].reversed()) : Array(spots[(here + 1)...])
+        return there.first { moving(id, to: $0) != nil }
     }
 }
 
@@ -330,14 +336,26 @@ extension WorkflowEdit {
     public func canMove(_ step: WorkflowValue) -> Bool {
         readOnly == nil && kind(of: step)?.acceptsNext == true && step.branches.isEmpty
     }
+
+    /// Steps something else sets off, besides the first.
+    var beginSteps: Set<String> { Set((begins ?? []).compactMap(\.step) + (startSteps ?? []).map(\.step)) }
+
+    /// Where a block picked without a place goes: after the chosen one, or first. One that ends its chain goes to an end
+    /// that is still open, and nowhere when there is none.
+    public func place(for kind: Kind, after id: String?, in draft: Draft) -> Spot? {
+        let outline = WorkflowOutline(self, draft)
+        let first = id == nil && (kind.acceptsNext || !kind.defaults.branches.isEmpty) ? outline.main.spot : spot(after: id, in: draft)
+        return ([first, spot(after: nil, in: draft)].compactMap { $0 } + outline.spots).first { draft.takes(kind, at: $0) }
+    }
 }
 
 extension WorkflowEdit.Draft {
     /// Takes a block out of its place and locks it in at another. What came before and after it meet, and every way back
-    /// to it still leads to it.
-    public mutating func move(_ id: String, from place: WorkflowEdit.Spot?, to spot: WorkflowEdit.Spot) {
-        guard let index = stages.firstIndex(where: { $0.id == id }), spot.after != id, spot.after != place?.after || spot.link != place?.link else { return }
-        let next = stages[index].next
+    /// to it still leads to it. Where that would leave a step nothing leads to any more, nothing changes: a place only the
+    /// block itself leads to can't be reached once it is lifted out.
+    mutating func move(_ id: String, from place: WorkflowEdit.Spot?, to spot: WorkflowEdit.Spot, begins: Set<String>) -> Bool {
+        guard let index = stages.firstIndex(where: { $0.id == id }), spot.after != id, spot != place else { return false }
+        let before = self, next = stages[index].next
         if let place { lead(place, to: next == place.after ? nil : next) }
         let target = spot.after.map { step($0)?[spot.link]?.text ?? "" } ?? start
         let onward = target == id ? next : target.isEmpty || target == "end" && step("end") == nil ? nil : target
@@ -345,6 +363,24 @@ extension WorkflowEdit.Draft {
         lead(spot, to: id)
         let moved = stages.remove(at: index)
         stages.insert(moved, at: spot.after.flatMap { after in stages.firstIndex { $0.id == after } }.map { $0 + 1 } ?? 0)
+        guard self != before, reached(begins).isSuperset(of: before.reached(begins)) else { self = before; return false }
+        return true
+    }
+
+    /// Whether a block can go here without cutting off what comes after. Only one that ends its chain can't always.
+    public func takes(_ kind: WorkflowEdit.Kind, at spot: WorkflowEdit.Spot) -> Bool {
+        kind.acceptsNext || !kind.defaults.branches.isEmpty || step(spot.after.map { step($0)?[spot.link]?.text ?? "" } ?? start) == nil
+    }
+
+    /// Every step a request can get to.
+    func reached(_ begins: Set<String>) -> Set<String> {
+        let steps = Dictionary(stages.map { ($0.id, $0) }) { first, _ in first }
+        var seen = Set<String>(), left = [start] + begins
+        while let id = left.popLast() {
+            guard let step = steps[id], seen.insert(id).inserted else { continue }
+            left += step.links.compactMap { step[$0]?.text }
+        }
+        return seen
     }
 
     private mutating func lead(_ spot: WorkflowEdit.Spot, to id: String?) {

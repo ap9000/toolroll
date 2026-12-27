@@ -265,15 +265,17 @@ public struct WorkflowEdit: Decodable, Sendable {
             return result
         }
 
-        public mutating func add(_ kind: Kind, id: String, after previous: String?, link: String = "next") {
-            guard !id.isEmpty, step(id) == nil else { return }
+        /// Nothing is added where it would cut off what comes after.
+        @discardableResult public mutating func add(_ kind: Kind, id: String, after previous: String?, link: String = "next") -> Bool {
+            let spot = Spot(after: previous.flatMap { step($0) }?.id, link: link, label: "")
+            guard !id.isEmpty, step(id) == nil, takes(kind, at: spot) else { return false }
             var value = kind.defaults
             value["id"] = .string(id)
             value["kind"] = .string(kind.kind)
             if value.title.isEmpty || value["title"] == nil { value["title"] = .string(kind.name) }
             if let previous, let index = stages.firstIndex(where: { $0.id == previous }) {
                 let target = stages[index][link] ?? .null
-                if target != .string("end") {
+                if target != .string("end") || step("end") != nil {
                     if !kind.acceptsNext, !value.branches.isEmpty {
                         if case .string(let next) = target, !next.isEmpty { value.lead(to: next) }
                     } else if kind.acceptsNext { value["next"] = target }
@@ -287,6 +289,7 @@ public struct WorkflowEdit: Decodable, Sendable {
                 start = id
                 stages.insert(value, at: 0)
             }
+            return true
         }
 
         /// A sort or a choice keeps its own answers, so nothing leads to its copy until someone points an answer there.

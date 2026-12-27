@@ -65,6 +65,7 @@ struct WorkflowBlocksTests {
         let groups = Set(try #require(edit.blockGroups).map(\.id))
         for kind in edit.kinds {
             var flow = edit.draft
+            if kind.kind == "done" { flow.stages[0]["next"] = .null }
             flow.add(kind, id: "new", after: edit.stages[0].id)
             let sentence = edit.sentence(of: try #require(flow.step("new")), in: flow)
             #expect(!sentence.text.isEmpty && !sentence.text.contains("{") && !sentence.text.contains("…"), "\(sentence.text)")
@@ -91,6 +92,22 @@ struct WorkflowBlocksTests {
         }
         #expect(old.sentence(of: old.stages[1], in: old.draft).text == "Triage")
         #expect(old.firstBegins.map(\.say) == [old.starts])
+        // One that starts further down doesn't hide how the first step starts.
+        let targeted = try engine { reply in
+            reply["begins"] = nil
+            reply["starts"] = .string("Weekdays at 09:00, or a button")
+            reply["startSteps"] = .array([.object(["step": .string("build"), "name": .string("A button")])])
+        }
+        #expect(targeted.firstBegins.map(\.say) == ["Weekdays at 09:00, or a button"])
+    }
+
+    @Test func aSubagentThatDecidesUsesAI() throws {
+        let edit = try engine()
+        let flow = try draft("""
+        {"id":"a","kind":"approval","title":"OK?","approver":null,"subagent":"nia"},{"id":"b","kind":"approval","title":"OK?","approver":null,"subagent":null},
+        {"id":"c","kind":"notify","title":"Tell"},{"id":"d","kind":"draft","title":"Write"}
+        """)
+        #expect(flow.stages.map { edit.how($0) } == ["ai", nil, "fixed", "ai"])
     }
 
     /// Indented lines for the ways out of the block above them.
@@ -165,21 +182,25 @@ struct WorkflowBlocksTests {
     @Test func aMovedBlockTakesItsNewPlaceAndNothingIsLost() throws {
         let edit = try engine()
         for step in edit.stages where edit.canMove(step) {
-            for spot in WorkflowOutline(edit, edit.draft).spots {
-                var flow = edit.draft
-                flow.move(step.id, from: WorkflowOutline(edit, flow).place(of: step.id), to: spot)
-                let after = WorkflowOutline(edit, flow), what: Comment = "\(step.id) to \(spot.label)"
+            let outline = WorkflowOutline(edit, edit.draft)
+            for spot in outline.spots {
+                let what: Comment = "\(step.id) to \(spot.label)"
+                guard let flow = outline.moving(step.id, to: spot) else {
+                    #expect(spot.after == step.id || spot == outline.place(of: step.id), what)
+                    continue
+                }
+                let after = WorkflowOutline(edit, flow)
                 #expect(after.loose.isEmpty, what)
                 #expect(Set(flow.stages.map(\.id)) == Set(edit.stages.map(\.id)), what)
                 for one in flow.stages { #expect(one.next != one.id, what) }
-                if spot.after == step.id { #expect(flow == edit.draft, what) }
-                else { #expect(after.place(of: step.id)?.id == spot.id, what) }
+                #expect(after.place(of: step.id)?.id == spot.id, what)
             }
         }
         var flow = edit.draft
         let outline = WorkflowOutline(edit, flow)
         #expect(outline.place(moving: "inbox", by: -1) == nil && outline.place(moving: "announce", by: 1) == nil)
-        flow.move("build", from: outline.place(of: "build"), to: try #require(outline.place(moving: "build", by: 1)))
+        let below = try #require(outline.place(moving: "build", by: 1))
+        flow = try #require(outline.moving("build", to: below))
         #expect(read(WorkflowOutline(edit, flow))
             == ["inbox", "triage", "go-ahead (If sent back back to inbox)", "review (If sent back to build)", "build", "announce", "done"])
         // An answer that led nowhere is filled by moving a block into it.
@@ -188,13 +209,182 @@ struct WorkflowBlocksTests {
         {"id":"b","kind":"choose","title":"B","next":null,"options":[{"label":"Yes","to":"end"},{"label":"No","to":"end"}]}
         """)
         let choice = WorkflowOutline(edit, flow)
-        flow.move("a", from: choice.place(of: "a"), to: try #require(choice.spots.last))
+        let no = try #require(choice.spots.last)
+        flow = try #require(choice.moving("a", to: no))
         #expect(flow.start == "b" && flow.step("b")?["options.1.to"] == .string("a") && flow.step("a")?["next"] == .null)
         #expect(!edit.canMove(try #require(flow.step("b"))))
         // A loop keeps going round.
         flow = try draft(#"{"id":"a","kind":"notify","title":"A","next":"b"},{"id":"b","kind":"notify","title":"B","next":"a"}"#)
         let loop = WorkflowOutline(edit, flow)
-        flow.move("a", from: loop.place(of: "a"), to: try #require(loop.spots.last))
+        let end = try #require(loop.spots.last)
+        flow = try #require(loop.moving("a", to: end))
         #expect(flow.start == "b" && flow.step("b")?.next == "a" && flow.step("a")?.next == "b")
+    }
+
+    @Test func aBlockIsNotMovedIntoAWayOnlyItLeadsTo() throws {
+        let edit = try engine()
+        for (kind, link) in [("approval", #""onFail":"c""#), ("task", #""onFail":"c""#), ("notify", #""limit":{"minutes":60,"to":"c"}"#)] {
+            let flow = try draft("""
+            {"id":"a","kind":"\(kind)","title":"A","next":"b",\(link)},{"id":"b","kind":"notify","title":"B","next":null},
+            {"id":"c","kind":"notify","title":"C","next":"d"},{"id":"d","kind":"notify","title":"D","next":null}
+            """)
+            let outline = WorkflowOutline(edit, flow)
+            for spot in outline.spots where ["c", "d"].contains(spot.after) { #expect(outline.moving("a", to: spot) == nil, "\(kind) \(spot.label)") }
+            let down = try #require(outline.place(moving: "a", by: 1))
+            #expect(down.after == "b" && outline.places(moving: "a").map(\.id) == ["b/next"])
+            let moved = try #require(outline.moving("a", to: down))
+            #expect(moved.start == "b" && moved.step("b")?.next == "a" && moved.step("a")?.next == nil)
+            #expect(WorkflowOutline(edit, moved).loose.isEmpty && WorkflowOutline(edit, moved).place(moving: "a", by: 1) == nil)
+        }
+        // The same block can go in once something else leads there too.
+        let shared = try draft("""
+        {"id":"a","kind":"task","title":"A","next":"b","onFail":"c"},{"id":"b","kind":"task","title":"B","next":null,"onFail":"c"},
+        {"id":"c","kind":"notify","title":"C","next":null}
+        """)
+        let outline = WorkflowOutline(edit, shared)
+        #expect(outline.places(moving: "a").contains { $0.after == "c" })
+    }
+
+    // Generated workflows
+
+    private struct Dice {
+        var state: UInt64
+        mutating func roll(_ sides: Int) -> Int {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            return Int((state >> 33) % UInt64(sides))
+        }
+    }
+
+    private func generated(_ seed: UInt64, edit: WorkflowEdit) throws -> WorkflowEdit.Draft {
+        var dice = Dice(state: seed)
+        let count = 2 + dice.roll(8)
+        let ids = (0..<count).map { $0 == 3 && seed % 5 == 0 ? "end" : "s\($0)" }
+        let kinds = ["notify", "notify", "draft", "task", "approval", "sort", "choose", "wait", "subagent", "done"]
+        // Mostly onward, sometimes back, sometimes nowhere.
+        func lead(_ index: Int) -> String {
+            switch dice.roll(6) {
+            case 0: ""
+            case 1: ids[dice.roll(count)]
+            default: index + 1 < count ? ids[index + 1 + dice.roll(min(3, count - index - 1))] : ""
+            }
+        }
+        let steps = ids.indices.map { index -> WorkflowValue in
+            let kind = kinds[dice.roll(kinds.count)]
+            var step = WorkflowValue.object(["id": .string(ids[index]), "kind": .string(kind), "title": .string("Step \(index)"), "next": .null, "onFail": .null])
+            func link(_ to: String) -> WorkflowValue { to.isEmpty ? .null : .string(to) }
+            if edit.kind(of: step)?.acceptsNext == true { step["next"] = link(lead(index)) }
+            if ["task", "approval", "sort", "wait"].contains(kind), dice.roll(2) == 0 { step["onFail"] = link(lead(index)) }
+            if kind != "done", dice.roll(4) == 0 { step["limit"] = .object(["minutes": .number(60), "to": link(lead(index))]) }
+            if kind == "wait" { step["wait"] = .object(["for": .string("reply"), "minutes": .number(60)]) }
+            func ways(_ label: String) -> WorkflowValue {
+                .array((0..<2 + dice.roll(2)).map { way in
+                    let to = lead(index)
+                    return .object([label: .string("Way \(way)"), "to": .string(to.isEmpty && label == "label" ? "end" : to)])
+                })
+            }
+            if kind == "sort" { step["sort"] = .object(["question": .string("Which?"), "answers": ways("answer")]) }
+            if kind == "choose" { step["options"] = ways("label") }
+            if kind == "subagent", dice.roll(2) == 0 { step["routes"] = ways("answer") }
+            return step
+        }
+        return WorkflowEdit.Draft(name: "Generated", owner: "sam", start: ids[0], stages: steps)
+    }
+
+    private func links(_ flow: WorkflowEdit.Draft) -> [String: String] {
+        var result = ["/start": flow.start]
+        for step in flow.stages {
+            for path in ["next", "onFail", "limit.to"] + step.branches.map(\.path) {
+                let to = step[path]?.text ?? ""
+                result[step.id + "/" + path] = flow.step(to) == nil ? "" : to
+            }
+        }
+        return result
+    }
+
+    private func reached(_ flow: WorkflowEdit.Draft, _ roots: [String]) -> Set<String> {
+        var leads: [String: Set<String>] = [:]
+        for (link, to) in links(flow) where !to.isEmpty { leads[String(link.prefix { $0 != "/" }), default: []].insert(to) }
+        var seen = Set([flow.start] + roots).intersection(flow.stages.map(\.id)), new = seen
+        while !new.isEmpty {
+            new = new.reduce(into: Set()) { $0.formUnion(leads[$1] ?? []) }.subtracting(seen)
+            seen.formUnion(new)
+        }
+        return seen
+    }
+
+    @Test func noMoveOrAddInAnyWorkflowCutsOffAStep() throws {
+        var moves = 0, refused = 0, adds = 0
+        for seed in 1...150 as ClosedRange<UInt64> {
+            let roots = seed % 3 == 0 ? ["s1"] : []
+            let edit = try engine { reply in
+                if !roots.isEmpty { reply["startSteps"] = .array([.object(["step": .string("s1"), "name": .string("A button")])]) }
+            }
+            let flow = try generated(seed, edit: edit), outline = WorkflowOutline(edit, flow)
+            let before = reached(flow, roots), was = links(flow)
+            for step in flow.stages where edit.canMove(step) {
+                let allowed = Set(outline.places(moving: step.id).map(\.id))
+                for spot in outline.spots {
+                    let what: Comment = "seed \(seed): \(step.id) to \(spot.id)"
+                    guard let moved = outline.moving(step.id, to: spot) else { refused += 1; #expect(!allowed.contains(spot.id), what); continue }
+                    moves += 1
+                    #expect(allowed.contains(spot.id), what)
+                    #expect(reached(moved, roots).isSuperset(of: before), what)
+                    #expect(moved.stages.count == flow.stages.count && Set(moved.stages.map(\.id)) == Set(flow.stages.map(\.id)), what)
+                    let place = outline.place(of: step.id)
+                    func key(_ spot: WorkflowEdit.Spot) -> String { spot.after.map { $0 + "/" + spot.link } ?? "/start" }
+                    let about = Set([step.id + "/next", key(spot)] + (place.map { [key($0)] } ?? []))
+                    let changed = Set(links(moved).filter { was[$0.key] != $0.value }.map(\.key))
+                    #expect(changed.isSubset(of: about), "\(what) changed \(changed.subtracting(about))")
+                }
+                for offset in [-1, 1] {
+                    if let spot = outline.place(moving: step.id, by: offset) { #expect(allowed.contains(spot.id), "seed \(seed): \(step.id) by \(offset)") }
+                }
+            }
+            for kind in edit.kinds where ["notify", "sort", "choose", "subagent", "done"].contains(kind.kind) {
+                for spot in outline.spots {
+                    var added = flow
+                    let what: Comment = "seed \(seed): \(kind.kind) at \(spot.id)"
+                    let done = added.add(kind, id: "new", after: spot.after, link: spot.link)
+                    #expect(done == flow.takes(kind, at: spot), what)
+                    guard done else { #expect(added == flow, what); continue }
+                    adds += 1
+                    if before.contains(spot.after ?? flow.start) || spot.after == nil { #expect(reached(added, roots).isSuperset(of: before.union(["new"])), what) }
+                    #expect(added.step(spot.after ?? "")?[spot.link]?.text ?? added.start == "new", what)
+                }
+            }
+        }
+        #expect(moves > 1_000 && refused > 200 && adds > 3_000, "\(moves) moves, \(refused) refused, \(adds) added")
+    }
+
+    @Test func finishGoesWhereItWasPointedAndNeverInFrontOfAStep() throws {
+        let edit = try engine()
+        let finish = try #require(edit.kinds.first { $0.kind == "done" })
+        var flow = try draft("""
+        {"id":"s","kind":"sort","title":"Sort","next":null,"sort":{"question":"?","answers":[{"answer":"Yes","to":"a"},{"answer":"No","to":"b"}]}},
+        {"id":"a","kind":"notify","title":"A","next":"f"},{"id":"f","kind":"done","title":"Finish"},{"id":"b","kind":"notify","title":"B","next":null}
+        """)
+        flow.start = "s"
+        let no = try #require(WorkflowOutline(edit, flow).spots.first { $0.after == "b" })
+        #expect(edit.place(for: finish, after: "a", in: flow) == no, "The only way still open")
+        #expect(edit.place(for: finish, after: nil, in: flow) == no)
+        let yes = try #require(WorkflowOutline(edit, flow).spots.first { $0.after == "a" })
+        #expect(!flow.takes(finish, at: yes))
+        #expect(flow.add(finish, id: "new", after: no.after, link: no.link) && flow.step("b")?.next == "new" && flow.step("a")?.next == "f")
+        #expect(edit.place(for: finish, after: "b", in: flow) == nil, "Every way ends already")
+        let message = try #require(edit.kinds.first { $0.kind == "notify" })
+        #expect(edit.place(for: message, after: "a", in: flow)?.after == "a")
+    }
+
+    @Test func aRowToAddOneMoreShowsOnlyWhereNoneIs() throws {
+        let edit = try engine()
+        func more(_ yes: String, _ no: String) throws -> Bool {
+            var flow = try draft("""
+            {"id":"a","kind":"sort","title":"Sort","next":null,"sort":{"question":"?","answers":[{"answer":"Yes","to":"\(yes)"},{"answer":"No","to":"\(no)"}]}},
+            {"id":"b","kind":"notify","title":"B","next":null},{"id":"f","kind":"done","title":"Finish"}
+            """)
+            flow.stages.removeAll { ![yes, no, "a"].contains($0.id) }
+            return WorkflowOutline(edit, flow).main.takesMore
+        }
+        #expect(try more("b", "f") && more("f", "") && !more("f", "f"))
     }
 }
