@@ -266,3 +266,29 @@ struct DirectChatSessionViewTests {
         }
     }
 }
+
+extension DirectChatSessionViewTests {
+    @Test func directSecretJourney() async throws {
+        let tid = threadId, turn = terminalId
+        let json = """
+        {"id":"\(turn)","seq":1,"userPrompt":"Check payments","assistantText":"","status":"completed",
+         "createdAt":"2026-12-20T12:00:00Z","tools":[],"artifacts":[],
+         "secretCard":{"id":"\(tid)","name":"PAYMENTS_KEY","label":"Payments key","chat":"Shop","href":""}}
+        """
+        let dto = try JSONDecoder().decode(DirectChatTurnDTO.self, from: Data(json.utf8))
+        let messages = AgentChatThread.messagesFromTurns([dto])
+        let reply = try #require(messages.last)
+        let card = try #require(reply.secretCard)
+        #expect(reply.turnID == turn && reply.text.isEmpty && messages.first?.secretCard == nil)
+        let server = StubServer { _, _ in
+            .json(200, #"{"ok":true,"threadId":"\#(tid)","turnId":"\#(tid)"}"#)
+        }
+        let client = localClient(server)
+        try await client.answerDirectSecret(threadId: tid, fields: ["turn": turn, "secretCard": card.id, "destination": "decline"])
+        let request = try #require(server.requests.first)
+        #expect(server.requests.count == 1 && request.method == "POST" && request.query == nil)
+        #expect(request.path == "/engine/direct-chats/\(tid)/messages")
+        #expect(request.header("x-toolroll-key") != nil && request.header("Cookie") != nil && request.header("Origin") != nil)
+        #expect(request.form["csrf"] != nil && request.form["secretValue"] == nil && request.form["prompt"] == nil)
+    }
+}

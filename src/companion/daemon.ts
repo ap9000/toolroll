@@ -66,7 +66,7 @@ import type { CompanionActionHandlers } from "./actions.js";
 import { cancelPhoneWork, PHONE_ORIGIN_GONE } from "./chat-origin.js";
 import type { CompanionChatHandlers } from "./chat.js";
 import type { CompanionRoadmapHandlers } from "./roadmap.js";
-import { DIRECT_ROUTES, type CompanionDirectChat } from "./direct-chat.js";
+import { DIRECT_ROUTES, SECRET_FEATURE, type CompanionDirectChat } from "./direct-chat.js";
 import type { CompanionWorkHandlers } from "./work.js";
 import {
   activatePendingDevice,
@@ -489,6 +489,7 @@ interface ActivePeerConn {
   unaryPacers: Map<number, UnaryResponsePacer>;
   watchStreams: Map<number, WatchEntry>;
   terminals?: TerminalConnection;
+  secretCards?: boolean;
   terminalId?: number;
   terminalValid: Map<number, () => boolean>;
   /** Each open stream's access fingerprint when its read began (accessSignature). */
@@ -1516,6 +1517,7 @@ export class CompanionDaemonEngine {
       }
       this.clearTimer(peer);
       peer.state = "authenticated";
+      peer.secretCards = this.directChat !== null && Array.isArray(params.features) && params.features.includes(SECRET_FEATURE);
       // Negotiate once per Noise session. Only a direct listener or an explicitly identified relay qualifies.
       if (this.terminals && Array.isArray(params.features) && params.features.includes(TERMINAL_FEATURE) &&
           (peer.link.relay || (peer.link.localNetwork !== undefined && !peer.link.pacing && !peer.link.maxPeers))) {
@@ -1687,7 +1689,7 @@ export class CompanionDaemonEngine {
           // console's address for Handoff.
           const paths = this.pathsOf();
           result = hello !== null && typeof hello === "object"
-            ? { ...hello, consoleUrl: this.consoleUrl(), ...(pathsAllowed(paths) ? { paths } : {}), ...this.helloFeatures(hello, principal) }
+            ? { ...hello, consoleUrl: this.consoleUrl(), ...(pathsAllowed(paths) ? { paths } : {}), ...this.helloFeatures(hello, principal, peer.secretCards) }
             : hello;
           break;
         }
@@ -1736,7 +1738,9 @@ export class CompanionDaemonEngine {
           const call = calls[method]
             ?? (r.canvas !== undefined && PAIRED_DEVICE_CANVAS_ROUTES.has(method) ? () => r.canvas!.call(p, method, params, pageSignal)
               : this.roadmap !== null && (PAIRED_DEVICE_ROADMAP_READ_ROUTES.has(method) || PAIRED_DEVICE_ROADMAP_WRITE_ROUTES.has(method)) ? () => this.roadmap!.call(p, method, params)
-                : this.directChat !== null && DIRECT_ROUTES.has(method) ? () => this.directChat!.call(p, method, params, peer.link.relay ?? null)
+                : this.directChat !== null && DIRECT_ROUTES.has(method) ? () => this.directChat!.call(p, method, params, peer.link.relay ?? null,
+                  peer.secretCards ? () => this.peers.get(peer.key) === peer && peer.state === "authenticated" &&
+                    peer.session !== null && !this.needsRekey(peer.session) : undefined)
                 : this.work !== null && PAIRED_DEVICE_WORK_ROUTES.has(method) ? () => this.work!.call(p, method, params)
                   : this.browser !== null && PAIRED_DEVICE_BROWSER_ROUTES.has(method) ? () => this.browser!.call(p, method, params)
                     : this.push !== null && method === "push.register.v1" ? () => this.push!.register(p, params)
@@ -1764,9 +1768,9 @@ export class CompanionDaemonEngine {
   }
 
   /** device.hello's `features`: what this Mac answers beyond Gate 1 (an older Mac sends none). */
-  private helloFeatures(hello: object, principal: PairedDevicePrincipal): { features: string[] } {
+  private helloFeatures(hello: object, principal: PairedDevicePrincipal, secretCards = false): { features: string[] } {
     const given = (hello as { features?: unknown }).features;
-    const features = Array.isArray(given) ? given.filter((one): one is string => typeof one === "string" && one !== TERMINAL_FEATURE) : [];
+    const features = Array.isArray(given) ? given.filter((one): one is string => typeof one === "string" && one !== TERMINAL_FEATURE && one !== SECRET_FEATURE) : [];
     if (this.terminals) features.push(TERMINAL_FEATURE);
     if (this.actions?.workflowList && !features.includes("workflows.v1")) features.push("workflows.v1");
     if (this.actions?.workflowOpen && !features.includes("workflows.v2")) features.push("workflows.v2");
@@ -1782,6 +1786,7 @@ export class CompanionDaemonEngine {
     if (this.handlers.canvas !== undefined && !features.includes(CANVAS_PAGE_FEATURE)) features.push(CANVAS_PAGE_FEATURE);
     if (this.handlers.canvas !== undefined && !features.includes(CANVAS_HISTORY_FEATURE)) features.push(CANVAS_HISTORY_FEATURE);
     if (this.directChat !== null && !features.includes("chat.direct.v1")) features.push("chat.direct.v1");
+    if (secretCards) features.push(SECRET_FEATURE);
     if (this.directChat !== null && !features.includes("threads.live.v1")) features.push("threads.live.v1");
     if (this.work !== null && !features.includes(WORK_FEATURE)) features.push(WORK_FEATURE);
     if (this.work !== null && !features.includes(WORK_V2_FEATURE)) features.push(WORK_V2_FEATURE);

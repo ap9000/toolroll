@@ -1,6 +1,10 @@
 import AppKit
 import SwiftUI
 import Testing
+import struct ToolrollShared.DirectChatSecretCard
+import class ToolrollShared.DirectSecretEntry
+import enum ToolrollShared.DirectSecretFailure
+@testable import ToolrollSharedUI
 @testable import ToolrollCore
 @testable import ToolrollApp
 
@@ -100,6 +104,48 @@ struct DirectChatSessionViewProof {
         if let dir = ProcessInfo.processInfo.environment["TOOLROLL_DUALUI_SHOTS"], !dir.isEmpty {
             let out = URL(fileURLWithPath: dir, isDirectory: true)
             try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+
+            for result in [nil, "This run only"] as [String?] {
+                let card = DirectChatSecretCard(id: terminalId, name: "PAYMENTS_KEY", label: "Payments key",
+                    why: "Check whether the payment service includes refunded orders in the export totals.",
+                    chat: "Check exports", href: "", result: result, local: "macOS Keychain", replace: false)
+                var sample = AgentChatThread(id: codexThreadId, title: "Check exports", projectName: "Shop", provider: .codex)
+                sample.messages = AgentChatThread.messagesFromTurns([
+                    DirectChatTurnDTO(id: claudeThreadId, seq: 1, userPrompt: "Check the export totals.", secretCard: card,
+                                      status: "completed", assistantText: "", createdAt: "2026-12-20T12:00:00Z")
+                ])
+                try renderBothAppearances(view: AgentChatView(store: store, thread: sample),
+                    size: CGSize(width: 1440, height: 900), stem: result == nil ? "synthetic-secret-request" : "synthetic-secret-receipt",
+                    directory: out)
+            }
+
+            let asked = DirectChatSecretCard(id: terminalId, name: "PAYMENTS_KEY", label: "Payments key",
+                why: "Check whether the payment service includes refunded orders in the export totals.",
+                chat: "Check exports", href: "", localSaved: true, local: "macOS Keychain", replace: false)
+            let choice = try #require(asked.choice(nil))
+            func ended(_ failure: DirectSecretFailure) async -> DirectSecretEntry {
+                let entry = DirectSecretEntry()
+                entry.value = UUID().uuidString
+                await entry.submit(choice, card: asked, turn: terminalId) { take in _ = try take(); throw failure }
+                return entry
+            }
+            let sending = DirectSecretEntry()
+            sending.value = UUID().uuidString
+            let (sent, went) = AsyncStream<Void>.makeStream(), (held, letGo) = AsyncStream<Void>.makeStream()
+            let task = sending.start(choice, card: asked, turn: terminalId) { take in
+                _ = try take()
+                went.yield()
+                for await _ in held { break }
+            }
+            for await _ in sent { break }
+            let states = [sending, await ended(.replaced), await ended(.unavailable), await ended(.recorded)]
+            try renderBothAppearances(
+                view: VStack(alignment: .leading, spacing: 20) {
+                    ForEach(states.indices, id: \.self) { DirectSecretView(card: asked, entry: states[$0]) }
+                }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).background(ToolrollPalette.codeBg),
+                size: CGSize(width: 560, height: 900), stem: "synthetic-secret-states", directory: out)
+            letGo.yield()
+            await task?.value
 
             store.queuedTerminalMessagesByThread[claudeThreadId] = "Also double-check edge cases with 0% discount"
             store.selectChatThread(claudeThreadId)

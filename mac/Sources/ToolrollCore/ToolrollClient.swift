@@ -810,6 +810,26 @@ public actor ToolrollClient {
         }
     }
 
+    public func answerDirectSecret(threadId: String, fields: [String: String]) async throws {
+        guard case .localSession(let local) = transport, Self.isHex32ThreadId(threadId),
+              Self.isHex32ThreadId(fields["turn"] ?? ""), Self.isHex32ThreadId(fields["secretCard"] ?? ""),
+              Set(fields.keys).isSubset(of: ["turn", "secretCard", "destination", "secretValue", "replace", "githubRepo"])
+        else { throw DirectSecretFailure.changed }
+        let base = try LocalConsoleConnector.validatedLoopbackOrigin(local.origin)
+        let body = Self.formEncoded([("csrf", local.csrf)] + fields.map { ($0.key, $0.value) })
+        var request = try makeRequest(path: "/engine/direct-chats/\(threadId)/messages", method: "POST",
+                                      body: Data(body.utf8), contentType: "application/x-www-form-urlencoded")
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        try Task.checkCancellation()
+        guard let (data, response) = try? await formResponse(request, fields: [], delegate: NoRedirectSessionDelegate.shared),
+              let http = response as? HTTPURLResponse, LocalConsoleConnector.matchesOrigin(http.url, expected: base),
+              let reply = try? decoder.decode(DirectChatStartedResponse.self, from: data)
+        else { throw DirectSecretFailure.unavailable }
+        guard http.statusCode == 200, reply.ok, reply.threadId == threadId, Self.isHex32ThreadId(reply.turnId ?? "")
+        else { throw DirectSecretFailure(reply.error) }
+    }
+
     public func fetchDirectChatDetail(
         threadId: String,
         diffScope: DiffScopeMode = .branch,
@@ -817,7 +837,7 @@ public actor ToolrollClient {
     ) async throws -> DirectChatDetailResponse {
         try await renewingStaleSession {
             let enc = threadId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? threadId
-            var query: [String] = []
+            var query = ["inline=1"]
             if diffScope == .turn {
                 query.append("scope=turn")
             }

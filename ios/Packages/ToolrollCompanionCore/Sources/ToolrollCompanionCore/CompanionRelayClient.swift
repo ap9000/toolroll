@@ -998,7 +998,8 @@ public actor CompanionRelayClient {
         }
         let hello: DeviceHello
         do {
-            hello = try await call("device.hello", params: acceptTerminals ? ["features": ["terminals.v1"]] : [:], as: DeviceHello.self, timeout: timing.hello, requireConfirmed: false)
+            let features = (acceptTerminals ? ["terminals.v1"] : []) + [DirectChat.secretFeature]
+            hello = try await call("device.hello", params: ["features": features], as: DeviceHello.self, timeout: timing.hello, requireConfirmed: false)
             if directHelloPending == gen { directHelloPending = nil }
         } catch {
             teardown(CompanionConnectionError.closed, ifGeneration: gen)
@@ -1136,8 +1137,17 @@ public actor CompanionRelayClient {
     ) async throws -> Data {
         let gen = generation
         guard session != nil, !requireConfirmed || confirmedGeneration == gen else { throw CompanionConnectionError.closed }
+        if method == "chat.direct.secret" {
+            guard liveSession?.hello.features?.contains(DirectChat.secretFeature) == true,
+                  openStreams < CompanionWire.maxStreams else { throw CompanionConnectionError.closed }
+            try Task.checkCancellation()
+        }
         let payload = try JSONEncoder().encode(RPCRequest(method: method, params: params))
         try await acquireSlot(generation: gen)
+        if method == "chat.direct.secret" {
+            guard generation == gen, isConnected else { throw CompanionConnectionError.closed }
+            try Task.checkCancellation()
+        }
         let streamId = allocateStreamId()
         let frames = try CompanionFrame.splitRequest(streamId: streamId, payload: payload)
         let callTimeout = timeout ?? timing.call
