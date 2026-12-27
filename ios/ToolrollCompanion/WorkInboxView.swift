@@ -794,7 +794,7 @@ struct WorkInboxView: View {
             Section {
                 ForEach(folds.items(group)) { item in
                     ForYouItemView(item, of: group, lead: first, folds: $folds, act: { openTask(group.id) }, open: openLink)
-                        .padding(.vertical, item == .head ? 6 : 0)
+                        .listRowInsets(EdgeInsets(top: item == .head ? 14 : 4, leading: 16, bottom: item == .head ? 16 : 4, trailing: 16))
                         .modifier(GroupedRowActions(app: appState, row: groupedRow(item, of: group, in: rows)) { openTask($0) } watch: { row, run in
                             watchTarget = LiveWatchTarget(taskId: row.id, run: run, title: row.title)
                         })

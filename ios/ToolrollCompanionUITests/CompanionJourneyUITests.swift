@@ -1315,7 +1315,8 @@ final class CompanionJourneyUITests: JourneyCase {
         approve.scrollIntoViewIfNeeded(in: app)
         shot("63-first-item-page")
         approve.tap()
-        waitFor("Approved", timeout: 30)
+        // The page goes on to the plan that leads next.
+        waitFor("Build “Card payments”?", timeout: 30)
 
         app.tabBars.buttons["For you"].tap()
         XCTAssertTrue(first.waitForNonExistence(timeout: 30), "an approved plan still asks")
