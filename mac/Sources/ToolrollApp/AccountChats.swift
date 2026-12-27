@@ -51,7 +51,14 @@ final class AccountChats {
     init(owner: WorkspaceIdentity? = nil) { self.owner = owner }
 
     func takeTyped(from earlier: AccountChats) {
-        (home, newWork, leadTab) = (earlier.home.moved(), earlier.newWork.moved(), earlier.leadTab.moved())
+        for box in [\AccountChats.home, \.newWork, \.leadTab] {
+            let typed = earlier[keyPath: box]
+            if self[keyPath: box].isEmpty {
+                self[keyPath: box] = typed.moved()
+            } else if !typed.isEmpty {
+                self[keyPath: box].add(typed)
+            }
+        }
     }
 
     func secrets(in id: String) -> ChatSecrets {

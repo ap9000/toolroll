@@ -31,6 +31,8 @@ the older format.
 - **Switching accounts.** Switching accounts in the Mac app closes open confirmations.
 - **Words stay with their account.** In the Mac app, what you type stays with the account you typed it in.
 - **New chats that can’t start.** The Mac’s New work box keeps your words and says why.
+- **Unsent text on the Mac.** New work and the Lead tab keep it when you quit. It’s deleted after a week.
+- **Signing in again on the Mac.** Unsent text is hidden until you sign in again, and none of it is lost.
 - **Quotes in a request.** Where an app or web step sends JSON as text inside a setting, quotes in a request can no
   longer change the settings around it.
 - **Closed terminals on Linux.** A terminal you closed can be removed again when Toolroll's own programs started

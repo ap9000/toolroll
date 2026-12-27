@@ -1537,7 +1537,7 @@ struct TerminalSessionStoreTests {
         let connectBody = String(connectTail[..<connectEnd])
         #expect(connectBody.contains("resetWorkspaceForPendingLocalSignIn("))
 
-        guard let resetStart = storeSource.range(of: "private func resetWorkspaceForPendingLocalSignIn(") else {
+        guard let resetStart = storeSource.range(of: "    func resetWorkspaceForPendingLocalSignIn(") else {
             Issue.record("Missing resetWorkspaceForPendingLocalSignIn in WorkbenchStore.swift")
             return
         }

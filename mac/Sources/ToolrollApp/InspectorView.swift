@@ -1123,6 +1123,7 @@ private struct LeadThreadView: View {
                         .font(.system(size: 12.5))
                         .foregroundStyle(ToolrollPalette.ink)
                         .focused($draftFocused)
+                        .draftHistory(store: store, thread: "lead-tab", focused: draftFocused, draft: store.leadTabDraft)
                         .onSubmit { send() }
 
                     if store.leadIsWorking {

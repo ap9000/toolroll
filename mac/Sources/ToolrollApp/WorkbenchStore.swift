@@ -419,6 +419,8 @@ public final class WorkbenchStore {
     public var leadTurnStartedAt: Date? = nil
     public var lastNotifiedTaskId: String? = nil
     private(set) var chats = AccountChats()
+    private var awaited: AccountChats?
+    var awaitsSignIn: Bool { awaited != nil }
     @ObservationIgnored private var neverClaimed = true
     var homeDraft: Binding<ComposerDraft> { draft(\.home) }
     var newWorkDraft: Binding<ComposerDraft> { draft(\.newWork) }
@@ -910,6 +912,9 @@ public final class WorkbenchStore {
             claimChats()
         }
         self.terminalStore.bindClient(self.client)
+        ComposerDraft.deleteOld()
+        NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+            .sink { _ in ComposerDraft.deleteOld() }.store(in: &computerEvents)
         computerUse.view.present = { [weak self] in
             guard let self else { return }
             viewPanel.update(self.computerUse.view, store: self)
@@ -2815,9 +2820,10 @@ public final class WorkbenchStore {
 
     func useChats(of owner: WorkspaceIdentity?) {
         guard owner == nil || owner != chats.owner else { return }
-        let next = AccountChats(owner: owner)
-        if neverClaimed, client != nil || owner != nil { next.takeTyped(from: chats) }
-        if !neverClaimed {
+        let back = owner != nil && owner == awaited?.owner ? awaited : nil, next = back ?? AccountChats(owner: owner)
+        awaited = nil
+        if back != nil || neverClaimed, client != nil || owner != nil { next.takeTyped(from: chats) }
+        if back == nil, !neverClaimed {
             isNewTaskSheetOpen = false
             isAddProjectSheetOpen = false
             isCommandPaletteOpen = false
@@ -2830,7 +2836,20 @@ public final class WorkbenchStore {
         neverClaimed = false
         chats = next
         VoiceDictationController.shared.accountChanged(in: self)
-        closeConfirmations()
+        if back == nil { closeConfirmations() }
+    }
+
+    private func awaitSignIn(of owner: WorkspaceIdentity) {
+        guard awaited?.owner != owner else { return }
+        if neverClaimed {
+            neverClaimed = false
+            awaited = AccountChats(owner: owner)
+            return closeConfirmations()
+        }
+        useChats(of: owner)
+        awaited = chats
+        chats = AccountChats()
+        VoiceDictationController.shared.accountChanged(in: self)
     }
 
     private func cancelQueuedReplies() {
@@ -4839,7 +4858,7 @@ public final class WorkbenchStore {
         return false
     }
 
-    private func resetWorkspaceForPendingLocalSignIn(_ descriptor: LocalConsoleDescriptor) {
+    func resetWorkspaceForPendingLocalSignIn(_ descriptor: LocalConsoleDescriptor) {
         savedLogin.clear()
         sseTask?.cancel()
         sseTask = nil
@@ -4857,8 +4876,8 @@ public final class WorkbenchStore {
         localSessionCookie = nil
         resetTerminalWorkspaceState(for: nil)
         selectedTaskId = nil
-        useChats(of: .local(descriptor.account, database: descriptor.databasePath, origin: descriptor.origin))
         selectedChatThreadId = nil
+        awaitSignIn(of: .local(descriptor.account, database: descriptor.databasePath, origin: descriptor.origin))
         workRowsResponse = WorkRowsResponse()
         archivedRows = []
         presence = PresenceSnapshot()

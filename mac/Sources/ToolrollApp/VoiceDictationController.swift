@@ -56,6 +56,7 @@ public final class VoiceDictationController {
     private var recognitionTask: SFSpeechRecognitionTask?
     private var audioEngine: AVAudioEngine?
     private var draftPrefix: String = ""
+    private var prefixHeldKey = false
     private var chats: AccountChats?
     private var activeSessionToken: UUID = UUID()
 
@@ -349,6 +350,7 @@ public final class VoiceDictationController {
     func beginDraft() {
         chats = store?.chats
         draftPrefix = box?.text.wrappedValue ?? chats?.home.text ?? ""
+        prefixHeldKey = box == nil && chats?.home.heldKey == true
     }
 
     func accountChanged(in store: WorkbenchStore) {
@@ -361,7 +363,7 @@ public final class VoiceDictationController {
         let trimmedPrefix = draftPrefix.trimmingCharacters(in: .whitespacesAndNewlines)
         let needsSpace = !draftPrefix.hasSuffix(" ") && !draftPrefix.hasSuffix("\n")
         let text = trimmedPrefix.isEmpty ? transcript : draftPrefix + (needsSpace ? " " : "") + transcript
-        if let box { box.text.wrappedValue = text } else { chats?.home.text = text }
+        if let box { box.text.wrappedValue = text } else { chats?.home.write(text, held: prefixHeldKey) }
     }
 
     private nonisolated static func authorizationHandler(_ continuation: CheckedContinuation<Bool, Never>) -> @Sendable (SFSpeechRecognizerAuthorizationStatus) -> Void {

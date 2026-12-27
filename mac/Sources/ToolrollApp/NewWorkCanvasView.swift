@@ -101,6 +101,7 @@ public struct NewWorkCanvasView: View {
                             .foregroundStyle(ToolrollPalette.ink)
                             .lineLimit(3...8)
                             .focused($promptFocused)
+                            .draftHistory(store: store, thread: "new-work", focused: promptFocused, draft: store.newWorkDraft)
                             .onSubmit {
                                 submit()
                             }

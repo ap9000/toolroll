@@ -24,8 +24,22 @@ public struct ComposerDraft: Sendable {
         var undo: [String] = []
         var redo: [String] = []
         var earlier: [String]?
-        var saved = Date()
+        var saved: Date
+
+        static func read(_ key: String) -> Saved? {
+            guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
+            if let kept = try? JSONDecoder().decode(Saved.self, from: data), Date().timeIntervalSince(kept.saved) < 7 * 86400 { return kept }
+            UserDefaults.standard.removeObject(forKey: key)
+            return nil
+        }
     }
+
+    public static let savedPrefix = "toolroll.draft."
+
+    public static func deleteOld() {
+        for key in UserDefaults.standard.dictionaryRepresentation().keys where key.hasPrefix(savedPrefix) { _ = Saved.read(key) }
+    }
+
     private struct Step {
         let text: String
         var heldKey: Bool
@@ -34,6 +48,7 @@ public struct ComposerDraft: Sendable {
     private var redo: [Step] = []
     private var earlier: [String] = []
     private var historyKey: String?
+    private var typed = Date()
     private var moving = false
     private var stepping = false
     public private(set) var heldKey = false
@@ -42,6 +57,7 @@ public struct ComposerDraft: Sendable {
     public var text: String {
         didSet {
             if text != oldValue {
+                typed = Date()
                 if !stepping {
                     undo.append(Step(text: oldValue, heldKey: heldKey))
                     redo.removeAll()
@@ -51,6 +67,12 @@ public struct ComposerDraft: Sendable {
                 persistHistory()
             }
         }
+    }
+
+    public mutating func write(_ next: String, held: Bool) {
+        if held { heldKey = true }
+        text = next
+        if held { hold() }
     }
 
     public mutating func hold() {
@@ -64,8 +86,8 @@ public struct ComposerDraft: Sendable {
         while undo.count > 40 || undo.reduce(0, { $0 + $1.text.utf8.count }) > 128_000 { undo.removeFirst() }
         guard let historyKey else { return }
         let waiting = earlier.filter { !SecretText.mayHoldKey($0) }
-        let kept = heldKey ? Saved(earlier: waiting)
-            : Saved(text: text, undo: undo.filter { !$0.heldKey }.map(\.text), redo: redo.filter { !$0.heldKey }.map(\.text), earlier: waiting)
+        let kept = heldKey ? Saved(earlier: waiting, saved: typed)
+            : Saved(text: text, undo: undo.filter { !$0.heldKey }.map(\.text), redo: redo.filter { !$0.heldKey }.map(\.text), earlier: waiting, saved: typed)
         if !heldKey || !waiting.isEmpty, let data = try? JSONEncoder().encode(kept) {
             UserDefaults.standard.set(data, forKey: historyKey)
         } else {
@@ -85,14 +107,15 @@ public struct ComposerDraft: Sendable {
         let switching = historyKey != nil && !moving
         if moving, let historyKey { UserDefaults.standard.removeObject(forKey: historyKey) }
         historyKey = key
-        var saved = Saved()
-        if let data = UserDefaults.standard.data(forKey: key),
-           let prior = try? JSONDecoder().decode(Saved.self, from: data),
-           Date().timeIntervalSince(prior.saved) < 7 * 86400 {
-            saved = prior
-        }
+        let saved = Saved.read(key) ?? Saved(saved: Date())
+        let held = ([saved.text] + saved.undo + saved.redo).contains(where: SecretText.mayHoldKey)
         guard switching || (text.isEmpty && attachments.isEmpty) else {
-            if moving { earlier = ((saved.earlier ?? []) + [saved.text]).filter { !$0.isEmpty && $0 != text } }
+            if moving, !held {
+                earlier = ((saved.earlier ?? []) + [saved.text]).filter { !$0.isEmpty && $0 != text }
+            } else {
+                undo = (saved.undo + [saved.text]).filter { !$0.isEmpty && $0 != text }.map { Step(text: $0, heldKey: held) } + undo
+                earlier = saved.earlier ?? []
+            }
             moving = false
             persistHistory()
             return
@@ -100,19 +123,24 @@ public struct ComposerDraft: Sendable {
         moving = false
         guard attachments.isEmpty else { return }
         earlier = saved.earlier ?? []
-        if saved.text.isEmpty, let last = earlier.popLast() { saved.text = last }
-        let held = ([saved.text] + saved.undo + saved.redo).contains(where: SecretText.mayHoldKey)
+        let kept = saved.text.isEmpty ? earlier.popLast() ?? "" : saved.text
         undo = saved.undo.map { Step(text: $0, heldKey: held) }
         redo = saved.redo.map { Step(text: $0, heldKey: held) }
-        step(to: Step(text: saved.text, heldKey: held))
+        step(to: Step(text: kept, heldKey: held || SecretText.mayHoldKey(kept)))
+        typed = saved.saved
         if UserDefaults.standard.object(forKey: key) != nil { persistHistory() }
     }
 
     public func moved() -> ComposerDraft {
         var next = ComposerDraft(text: text, attachments: attachments)
         (next.heldKey, next.undo, next.redo, next.earlier) = (heldKey, undo, redo, earlier)
-        (next.historyKey, next.moving) = (historyKey, true)
+        (next.historyKey, next.moving, next.typed) = (historyKey, true, typed)
         return next
+    }
+
+    public mutating func add(_ other: ComposerDraft) {
+        write([text, other.text].filter { !$0.isEmpty }.joined(separator: "\n\n"), held: other.heldKey)
+        attachments += other.attachments.filter { new in !attachments.contains { $0.path == new.path } }
     }
 
     private mutating func step(to next: Step) {

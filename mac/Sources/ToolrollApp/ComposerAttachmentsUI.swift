@@ -608,13 +608,13 @@ public func appendUniqueAttachments(
 }
 
 private struct DraftPlace: Equatable {
-    let key: String, account: UUID
+    let key: String?, account: UUID
 }
 
 extension WorkbenchStore {
     func draftHistoryKey(_ thread: String) -> String {
         let scope = [localDatabasePath ?? activeProfile.workspaceId ?? activeProfile.origin, activeProfile.account, thread]
-        return "toolroll.draft." + scope.map { "\($0.utf8.count):\($0)" }.joined()
+        return ComposerDraft.savedPrefix + scope.map { "\($0.utf8.count):\($0)" }.joined()
     }
 }
 
@@ -622,10 +622,10 @@ extension View {
     @MainActor
     func draftHistory(store: WorkbenchStore, thread: String, focused: Bool, draft: Binding<ComposerDraft>) -> some View {
         let profile = store.activeProfile
-        let key = store.draftHistoryKey(thread)
+        let key = profile.isDemo || store.awaitsSignIn ? nil : store.draftHistoryKey(thread)
         return self
             .onChange(of: DraftPlace(key: key, account: store.accountMark), initial: true) { _, place in
-                if !profile.isDemo { draft.wrappedValue.restoreHistory(key: place.key) }
+                if let key = place.key { draft.wrappedValue.restoreHistory(key: key) }
             }
             .background {
                 if focused {

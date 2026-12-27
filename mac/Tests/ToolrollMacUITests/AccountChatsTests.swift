@@ -216,4 +216,188 @@ struct AccountChatsTests {
         try await settle(host)
         #expect(field.stringValue == "Alice's words" && store.workDraftText == "Alice's words")
     }
+
+    private func signedOut(_ store: WorkbenchStore, _ account: String) {
+        store.resetWorkspaceForPendingLocalSignIn(.init(origin: "http://127.0.0.1:9", databasePath: root.appendingPathComponent("orders.db").path, account: account))
+    }
+
+    private func dates(_ key: String) -> Date? {
+        guard let data = UserDefaults.standard.data(forKey: key), let all = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let saved = all["saved"] as? Double else { return nil }
+        return Date(timeIntervalSinceReferenceDate: saved)
+    }
+
+    private func age(_ key: String, days: Double) throws {
+        let data = try #require(UserDefaults.standard.data(forKey: key))
+        var all = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        all["saved"] = Date().timeIntervalSinceReferenceDate - days * 86400
+        UserDefaults.standard.set(try JSONSerialization.data(withJSONObject: all), forKey: key)
+    }
+
+    @Test("Unsent text is there after quitting, only for its account, until it's sent, and never with a key", arguments: ["New work", "Lead tab"])
+    func quit(place: String) async throws {
+        defer { forget() }
+        func open(_ account: String) async throws -> (WorkbenchStore, Screen, ReferenceWritableKeyPath<AccountChats, ComposerDraft>) {
+            let store = launched()
+            await join(store, account)
+            store.inspectorTab = .lead
+            let screen = place == "New work" ? Screen(NewWorkCanvasView(store: store)) : Screen(InspectorView(store: store))
+            try await settle(screen.window.contentView)
+            return (store, screen, place == "New work" ? \.newWork : \.leadTab)
+        }
+        for (text, back) in [("Round the invoice", "Round the invoice"), ("Use " + key, "")] {
+            let (first, one, box) = try await open("alice")
+            first.chats[keyPath: box].text = text
+            one.close()
+            let (other, two, _) = try await open("sam")
+            #expect(other.chats[keyPath: box].text.isEmpty)
+            two.close()
+            let (next, three, _) = try await open("alice")
+            #expect(next.chats[keyPath: box].text == back)
+            next.chats[keyPath: box].text = "Check the totals"
+            let begun = next.chats[keyPath: box].begin(), attempt = try #require(begun)
+            next.chats[keyPath: box].finish(attempt, .sent)
+            three.close()
+            let (last, four, _) = try await open("alice")
+            #expect(last.chats[keyPath: box].text.isEmpty)
+            four.close()
+        }
+    }
+
+    @Test("Having to sign in again hides unsent text and loses none of it", arguments: ["Round the invoice", "a key"], ["alice", "sam"])
+    func signInAgain(words: String, account: String) async throws {
+        defer { forget() }
+        let store = launched(), text = words == "a key" ? "Use " + key : words
+        await join(store, "alice")
+        let (window, host) = try await onHome(store)
+        defer { window.close() }
+        store.workDraftText = text
+        store.chatReplyDrafts["c"] = ComposerDraft(text: text)
+        try await settle(host)
+        signedOut(store, "alice")
+        try await settle(host)
+        #expect(store.workDraftText.isEmpty && store.chatReplyDrafts.isEmpty)
+        signedOut(store, "alice")
+        store.workDraftText = "And the footer"
+        try await settle(host)
+        await join(store, account)
+        try await settle(host)
+        #expect(store.workDraftText == (account == "alice" ? text + "\n\nAnd the footer" : ""))
+        #expect(store.chatReplyDrafts["c"]?.text == (account == "alice" ? text : nil))
+        #expect(!saved(homeKey("alice")).contains(key))
+        await join(store, "alice")
+        try await settle(host)
+        #expect(account == "alice" || store.workDraftText == (words == "a key" ? "" : text))
+    }
+
+    @Test("After a restart that asks for the password, saved text waits for the sign-in")
+    func signInAfterQuitting() async throws {
+        defer { forget() }
+        save("Round the invoice", for: homeKey("alice"))
+        let store = launched()
+        let (window, host) = try await onHome(store)
+        defer { window.close() }
+        signedOut(store, "alice")
+        try await settle(host)
+        #expect(store.workDraftText.isEmpty)
+        store.workDraftText = "And the footer"
+        await join(store, "alice")
+        try await settle(host)
+        #expect(store.workDraftText == "And the footer" && saved(homeKey("alice")).contains("Round the invoice"))
+    }
+
+    @Test("Saved text is deleted a week after it was typed, for every account, and opening it doesn't start the week again")
+    func aWeek() throws {
+        defer { forget() }
+        let (old, recent) = (homeKey("gone"), homeKey("alice"))
+        for (key, days) in [(old, 7.1), (recent, 6.0)] {
+            save("Round the invoice", for: key)
+            try age(key, days: days)
+        }
+        _ = launched()
+        #expect(UserDefaults.standard.object(forKey: old) == nil && saved(recent).contains("Round the invoice"))
+        var draft = ComposerDraft()
+        draft.restoreHistory(key: recent)
+        let typed = try #require(dates(recent))
+        #expect(draft.text == "Round the invoice" && Date().timeIntervalSince(typed) > 5 * 86400)
+        draft.text = "Round the totals"
+        #expect(try Date().timeIntervalSince(#require(dates(recent))) < 60)
+    }
+
+    @Test("Words put in a box before its saved ones were read don't replace them: Undo has them")
+    func putFirst() {
+        defer { forget() }
+        save("Round the invoice", for: homeKey("alice"))
+        var draft = ComposerDraft(text: "Check the totals")
+        draft.restoreHistory(key: homeKey("alice"))
+        #expect(draft.text == "Check the totals")
+        draft.stepHistory(redo: false)
+        #expect(draft.text == "Round the invoice")
+    }
+
+    @Test("No write to disk ever holds a value, not even for a moment, however two drafts come together",
+          arguments: ["signed in again", "added", "added to", "dictated", "saved by an older version", "undone"])
+    func everyWrite(way: String) async throws {
+        defer { forget() }
+        let value = "hunter2" + UUID().uuidString.prefix(8), command = "/secret STRIPE_KEY " + value, home = homeKey("alice")
+        nonisolated(unsafe) var writes: [String] = []
+        save("Check the totals", for: home)
+        let watch = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: nil) { _ in
+            writes.append(UserDefaults.standard.data(forKey: home).map { String(decoding: $0, as: UTF8.self) } ?? "")
+        }
+        defer { NotificationCenter.default.removeObserver(watch) }
+        var draft = ComposerDraft()
+        draft.restoreHistory(key: home)
+        switch way {
+        case "signed in again", "dictated":
+            let store = launched()
+            await join(store, "alice")
+            let (window, host) = try await onHome(store)
+            defer { window.close() }
+            #expect(store.workDraftText == "Check the totals")
+            if way == "dictated" {
+                let voice = VoiceDictationController.shared
+                voice.bind(store: store)
+                defer { voice.teardown() }
+                store.workDraftText = command
+                store.workDraftText = value
+                voice.beginDraft()
+                store.workDraftText = ""
+                voice.applyTranscriptToDraft("round it")
+                #expect(store.workDraftText == value + " round it")
+            } else {
+                signedOut(store, "alice")
+                try await settle(host)
+                store.workDraftText = command
+                await join(store, "alice")
+                try await settle(host)
+                #expect(store.workDraftText == "Check the totals\n\n" + command)
+            }
+        case "added":
+            draft.add(ComposerDraft(text: command))
+            #expect(draft.text == "Check the totals\n\n" + command && draft.heldKey)
+        case "added to":
+            draft.text = command
+            draft.text = value
+            draft.add(ComposerDraft(text: "Round it"))
+            #expect(draft.text == value + "\n\nRound it" && draft.heldKey)
+        case "undone":
+            draft.add(ComposerDraft(text: command))
+            draft.text = ""
+            draft.stepHistory(redo: false)
+            draft.stepHistory(redo: true)
+            draft.stepHistory(redo: false)
+            #expect(draft.text.contains(value) && draft.heldKey)
+        default:
+            let older = #"{"text":"\#(value)","undo":["\#(command)"],"redo":[],"saved":\#(Date().timeIntervalSinceReferenceDate)}"#
+            UserDefaults.standard.set(Data(older.utf8), forKey: home)
+            writes = []
+            var moved = ComposerDraft(text: "Round it").moved()
+            moved.restoreHistory(key: home)
+            moved.text = "Round it up"
+            #expect(moved.text == "Round it up")
+        }
+        #expect(!writes.isEmpty)
+        #expect(!writes.contains { $0.contains(value) })
+    }
 }
