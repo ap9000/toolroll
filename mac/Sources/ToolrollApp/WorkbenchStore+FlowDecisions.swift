@@ -28,30 +28,34 @@ extension WorkbenchStore {
     }
 
     @discardableResult
-    public func decideFlow(_ session: FlowDecisionSession, decision: FlowDecision, note: String?, draft: String?) async -> Bool {
-        guard let client else { return false }
+    func decideFlow(_ session: FlowDecisionSession, decision: FlowDecision, note: String?, draft: String?, from sender: Sender) async -> Bool {
+        guard let client = still(sender)?.client else { return false }
         do {
             let said = try await client.decideFlowCard(flowId: session.flow.id, cardId: session.card.id, decision: decision, note: note, draft: draft)
+            guard still(sender) != nil else { return false }
             notice = WorkbenchNotice(kind: .info, message: said)
             flowDecision = nil
             await refreshWorkList()
             return true
         } catch {
+            guard still(sender) != nil else { return false }
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
             return false
         }
     }
 
     @discardableResult
-    public func chooseFlow(_ session: FlowDecisionSession, entry: Int, option: FlowDecisionCard.Choose.Option?, reply: String?) async -> Bool {
-        guard let client else { return false }
+    func chooseFlow(_ session: FlowDecisionSession, entry: Int, option: FlowDecisionCard.Choose.Option?, reply: String?, from sender: Sender) async -> Bool {
+        guard let client = still(sender)?.client else { return false }
         do {
             let said = try await client.chooseFlowCard(flowId: session.flow.id, cardId: session.card.id, entry: entry, option: option, reply: reply)
+            guard still(sender) != nil else { return false }
             notice = WorkbenchNotice(kind: .info, message: said)
             flowDecision = nil
             await refreshWorkList()
             return true
         } catch {
+            guard still(sender) != nil else { return false }
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
             return false
         }

@@ -69,7 +69,7 @@ public struct CommandPaletteView: View {
                                     paletteRow(item, isSelected: idx == selectedIndex)
                                         .id(idx)
                                         .onTapGesture {
-                                            Task { await store.executePaletteAction(item.action) }
+                                            Task { [sender = store.sender] in await store.executePaletteAction(item.action, from: sender) }
                                         }
                                 }
                             }
@@ -163,6 +163,6 @@ public struct CommandPaletteView: View {
         let results = results
         guard results.indices.contains(selectedIndex) else { return }
         let action = results[selectedIndex].action
-        Task { await store.executePaletteAction(action) }
+        Task { [sender = store.sender] in await store.executePaletteAction(action, from: sender) }
     }
 }

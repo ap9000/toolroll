@@ -388,7 +388,7 @@ struct LeadTranscript: View {
                                         text: waiting.message.text,
                                         wide: wide,
                                         delivery: waiting.delivery,
-                                        onRemove: waiting.isPending || store.activeProfile.isDemo ? nil : { Task { await store.removeQueuedLeadMessage(waiting.message.id) } }
+                                        onRemove: waiting.isPending || store.activeProfile.isDemo ? nil : { Task { [sender = store.sender] in await store.removeQueuedLeadMessage(waiting.message.id, from: sender) } }
                                     )
                                     .accessibilityIdentifier("lead.waiting.\(waiting.id)")
                                 }
@@ -562,7 +562,7 @@ struct LeadTranscript: View {
             canTakeBack: takeBack > 0,
             takeBackSecondsLeft: takeBack,
             isTakingBack: store.isTakingBackLeadMessage,
-            onTakeBack: { store.act { _ = await store.takeBackLeadMessage(messageId: message.id) } },
+            onTakeBack: { Task { [sender = store.sender] in _ = await store.takeBackLeadMessage(messageId: message.id, from: sender) } },
             onSelectAskOption: { option in
                 let sender = store.sender
                 Task { await store.sendLeadMessage(option, from: sender) }
@@ -582,8 +582,8 @@ struct LeadTranscript: View {
                     }
                 })
             },
-            onConfirmProposal: { card in store.act { await store.confirmLeadProposal(card) } },
-            onDismissProposal: { card in store.act { await store.dismissLeadProposal(card) } },
+            onConfirmProposal: { card in Task { [sender = store.sender] in await store.confirmLeadProposal(card, from: sender) } },
+            onDismissProposal: { card in Task { [sender = store.sender] in await store.dismissLeadProposal(card, from: sender) } },
             onOpenLink: { link in Task { await store.openLeadLink(link) } },
             askedAt: wide ? nil : askedAt(message)
         )

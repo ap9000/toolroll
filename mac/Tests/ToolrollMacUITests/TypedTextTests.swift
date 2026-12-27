@@ -1,6 +1,8 @@
 import AppKit
 import SwiftUI
 import Testing
+import struct ToolrollShared.AgentPreset
+import struct ToolrollShared.ReviewSuggestion
 @testable import ToolrollCore
 @testable import ToolrollApp
 
@@ -127,6 +129,110 @@ extension AccountSwitchTests {
         #expect(keys.takes(press, from: board) && pasted == 1)
     }
 
+    @Test("A button pressed in one account does nothing in another", arguments: ["alice", "sam"])
+    func pressesStay(account: String) async throws {
+        let steps: [String: Any] = [
+            "version": 1, "task": ["id": "tax", "title": "Tax", "state": "queued", "root": "tax"], "cards": [], "scopeDigest": "d",
+            "plan": ["source": "scope"], "retry": ["run": 7, "digest": "d"],
+        ]
+        let flow = #"{"flow":{"id":7,"name":"Ship","project":"Shop","href":"/flows/7"},"cards":[{"id":3,"title":"Copy","stage":"write","state":"waiting","canDecide":true}]}"#
+        let view = try JSONDecoder().decode(FlowDecisionView.self, from: Data(flow.utf8)), decision = FlowDecisionSession(flow: view.flow, card: view.cards[0])
+        let trigger: [String: Any] = ["id": 1, "kind": "schedule", "words": "Daily", "state": "on", "failures": 0, "canPress": false, "canCheck": true]
+        let daily = try JSONDecoder().decode(Automation.self, from: JSONSerialization.data(withJSONObject: ["id": 7, "name": "Daily", "group": "on", "starts": "Daily", "waiting": 0, "inProgress": 0, "triggers": [trigger]] as [String: Any]))
+        let row = WorkRow(id: "tax", title: "Tax", status: .finished, word: "Done"), card = LeadChatCard(id: 4, kind: "task", label: "Add task")
+        let rule = ToolrollClient.StandingDirectionDTO(id: "r1", scope: "global", text: "Keep cents", enabled: true, source: "user", createdAt: "", updatedAt: "")
+        let offer = ReviewSuggestion(provider: "claude", model: "opus", words: "Review", action: "Use"), preset = AgentPreset(agent: "claude", name: "Claude", words: "All", fields: ["build": "claude|opus"])
+        let session = LocalCliThread(provider: .claude, sessionId: "s1", title: "Tax", projectPath: nil, projectName: "Shop", branch: nil, filePath: "", updatedAt: .now)
+        let models: [String: Any] = ["version": 1, "canChange": true, "digest": "d", "roles": [[String: Any]](), "presets": [[String: Any]](), "reviewSuggestion": ["provider": "claude", "model": "opus", "words": "Review", "action": "Use"]]
+        let presses: [(String, @MainActor (WorkbenchStore, Sender) async -> Void)] = [
+            ("new lead", { _ = await $0.createTeamLead(name: "Shop", projects: ["shop"], from: $1) }),
+            ("workflow decision", { _ = await $0.decideFlow(decision, decision: .approve, note: "Fine", draft: nil, from: $1) }),
+            ("workflow answer", { _ = await $0.chooseFlow(decision, entry: 1, option: nil, reply: "Fine", from: $1) }),
+            ("bring in edits", { await $0.applyMainEditsToChat(threadId: "c", from: $1) }),
+            ("repair", { await $0.repairChatGitBinding(threadId: "c", from: $1) }),
+            ("cancel merge", { await $0.cancelChatShip(threadId: "c", shipId: "s", from: $1) }),
+            ("continue a session", { await $0.continueCliThreadAsTask(session, from: $1) }),
+            ("use a reviewer", { await $0.respondToReviewSuggestion(offer, digest: "d", dismiss: false, from: $1) }),
+            ("dismiss a reviewer", { await $0.respondToReviewSuggestion(offer, digest: "d", dismiss: true, from: $1) }),
+            ("model", { await $0.selectModel(value: "claude|opus", label: "Opus", forRoleKey: "build", from: $1) }),
+            ("preset", { await $0.applyModelPreset(preset, from: $1) }),
+            ("task model", { await $0.setTaskModel(taskId: "tax", roleKey: "build", value: "claude|opus", label: "Opus", from: $1) }),
+            ("task model later", { await $0.applyModelPick(ModelPick(taskId: "tax", phase: "build", value: "claude|opus", label: "Opus", sawDigest: "d"), when: "next-run", from: $1) }),
+            ("plan again", { await $0.planAgainSelectedTask(from: $1) }),
+            ("retry", { await $0.retrySelectedTask(from: $1) }),
+            ("next step", { await $0.handleOverviewNextStep(OverviewNextStep(id: "r", label: "Retry", description: "", kind: "retry"), taskId: "tax", from: $1) }),
+            ("hold", { await $0.holdOrResumeSelectedTask(from: $1) }),
+            ("pause", { await $0.pauseRun(taskId: "tax", runId: 7, from: $1) }),
+            ("resume", { await $0.resumeRun(taskId: "tax", runId: 7, from: $1) }),
+            ("pause this", { await $0.pauseOrResumeSelectedRun(from: $1) }),
+            ("stop", { await $0.stopSelectedTask(from: $1) }),
+            ("cancel", { await $0.cancelSelectedTask(from: $1) }),
+            ("cancel now", { await $0.confirmCancel(PendingCancel(taskId: "tax", title: "Tax", state: "queued", shownRun: nil, alsoArchive: false), from: $1) }),
+            ("archive", { await $0.archiveTask(row, from: $1) }),
+            ("archive some", { await $0.archiveTasks([row], from: $1) }),
+            ("restore", { await $0.performNoticeAction(.restore(taskId: "tax"), from: $1) }),
+            ("hand off", { await $0.executePaletteAction(.handOff(taskId: "tax", person: "kim"), from: $1) }),
+            ("apply result", { await $0.executePaletteAction(.promoteCandidate(taskId: "tax", candidateId: "c1"), from: $1) }),
+            ("pull request", { await $0.executePaletteAction(.openCandidatePr(taskId: "tax", candidateId: "c1"), from: $1) }),
+            ("ping", { await $0.executePaletteAction(.pingApproval(taskId: "tax"), from: $1) }),
+            ("new conversation", { await $0.newLeadConversation(from: $1) }),
+            ("confirm a card", { await $0.confirmLeadProposal(card, from: $1) }),
+            ("dismiss a card", { await $0.dismissLeadProposal(card, from: $1) }),
+            ("dismiss a problem", { await $0.dismissHarnessProblem(needId: "harness-problem:4", from: $1) }),
+            ("stop the Lead", { await $0.stopLeadTurn(from: $1) }),
+            ("reorder", { await $0.moveLeadMessage(1, to: 1, expected: [1, 2], from: $1) }),
+            ("remove", { await $0.removeQueuedLeadMessage(1, from: $1) }),
+            ("take back", { _ = await $0.takeBackLeadMessage(messageId: 1, from: $1) }),
+            ("switch a rule", { _ = await $0.toggleStandingDirection(rule, from: $1) }),
+            ("remove a rule", { _ = await $0.removeStandingDirection(rule, from: $1) }),
+            ("live commands", { _ = await $0.updateProjectLiveCommands(repoPath: "/tmp/shop", show: true, nonce: nil, password: "", from: $1) }),
+            ("network", { _ = await $0.updateProjectNetwork(repoPath: "/tmp/shop", open: true, localAny: false, hosts: "", password: "", from: $1) }),
+            ("at once", { _ = await $0.updateProjectConcurrency(repoPath: "/tmp/shop", concurrency: 2, from: $1) }),
+            ("pause a workflow", { await $0.toggleAutomation(daily, from: $1) }),
+            ("run a workflow", { await $0.runAutomationNow(daily, from: $1) }),
+            ("add a project", { await $0.addLocalProject(path: "/tmp/shop", from: $1) }),
+            ("drop a project", { await $0.confirmDroppedProjectFolder(URL(fileURLWithPath: "/tmp/shop"), from: $1) }),
+        ]
+        for (name, press) in presses {
+            let store = opened(["/t/tax/steps": steps, "/projects/open": ["ok": true, "words": "Added."], "/engine/projects": ["projects": []], "/engine/models": models, "/settings/models/check": ["ok": true]])
+            if name.hasSuffix("reviewer") { await store.refreshModelCatalog(); AccountEngine.with { $0.posts = [] } }
+            func show() throws {
+                store.leadChat = LeadChatResponse(leadName: "Lead", canSend: true, busy: true)
+                store.selectedTaskId = "tax"
+                let running = ["pause this", "stop"].contains(name) ? steps.merging(["live_run": 7]) { $1 } : steps
+                store.stepCards = try JSONDecoder().decode(StepCardsResponse.self, from: JSONSerialization.data(withJSONObject: running))
+            }
+            try show()
+            let sender = store.sender, pressed = Task { await press(store, sender) }
+            connect(store, as: account)
+            try show()
+            await pressed.value
+            let sent = AccountEngine.with { $0.posts.map(\.account) }, opened = store.pendingCancel != nil || store.pendingComposerDraft != nil
+            #expect(account == "alice" ? Set(sent) == ["alice"] || opened : sent.isEmpty && !opened, "\(name)")
+            #expect(account == "alice" || (store.notice == nil && store.busyLabel == nil && store.modelChangeError == nil), "\(name)")
+        }
+    }
+
+    @Test("A picture dropped on a box stays with that account", arguments: ["Home", "New work", "Lead tab"], ["alice", "sam"])
+    func pictureStays(screen name: String, account: String) async throws {
+        let store = opened(), chats = store.chats
+        store.leadChat = LeadChatResponse(leadName: "Lead", canSend: true)
+        store.inspectorTab = .lead
+        let screen = name == "Home" ? Screen(WorkHomeView(store: store)) : name == "New work" ? Screen(NewWorkCanvasView(store: store)) : Screen(InspectorView(store: store))
+        defer { screen.close() }
+        try await until("the box") { box(screen.window.contentView) != nil }
+        let target = try #require(screen.window.contentView), field = try #require(box(target))
+        let drop = Dropped(at: field.convert(NSPoint(x: field.bounds.midX, y: field.bounds.midY), to: nil), on: screen.window)
+        defer { drop.board.releaseGlobally() }
+        func places(_ view: NSView) -> [NSView] { (view.registeredDraggedTypes.isEmpty ? [] : [view]) + view.subviews.flatMap(places) }
+        let place = try #require(places(target).last { $0.draggingEntered(drop) != [] })
+        #expect(place.performDragOperation(drop))
+        connect(store, as: account)
+        let there = { chats.home.attachments.count + chats.newWork.attachments.count + chats.leadTab.attachments.count }
+        try await until("the picture") { there() == 1 }
+        #expect(account == "alice" || (store.workDraft.attachments + store.chats.newWork.attachments + store.chats.leadTab.attachments).isEmpty)
+    }
+
     @Test("A new chat that couldn't start keeps its words and says why")
     func newWorkKeepsItsWords() async throws {
         let store = opened()
@@ -236,4 +342,32 @@ extension AccountSwitchTests {
         }
         #expect(account == "alice" || (store.sharedBrowserError == nil && store.sharedBrowserStatus == nil && !store.sharedBrowserBusy))
     }
+}
+
+private final class Dropped: NSObject, NSDraggingInfo {
+    let board = NSPasteboard.withUniqueName(), point: NSPoint
+    weak var window: NSWindow?
+
+    init(at point: NSPoint, on window: NSWindow) {
+        (self.point, self.window) = (point, window)
+        super.init()
+        let picture = NSImage(size: NSSize(width: 4, height: 4), flipped: false) { NSColor.red.setFill(); $0.fill(); return true }
+        board.setData(picture.tiffRepresentation, forType: .tiff)
+    }
+
+    var draggingDestinationWindow: NSWindow? { window }
+    var draggingSourceOperationMask: NSDragOperation { .copy }
+    var draggingLocation: NSPoint { point }
+    var draggedImageLocation: NSPoint { point }
+    var draggedImage: NSImage? { nil }
+    var draggingPasteboard: NSPasteboard { board }
+    var draggingSource: Any? { nil }
+    var draggingSequenceNumber: Int { 1 }
+    var draggingFormation: NSDraggingFormation = .default
+    var animatesToDestination = false
+    var numberOfValidItemsForDrop = 1
+    var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    func resetSpringLoading() {}
+    func enumerateDraggingItems(options: NSDraggingItemEnumerationOptions, for view: NSView?, classes: [AnyClass], searchOptions: [NSPasteboard.ReadingOptionKey: Any], using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
 }

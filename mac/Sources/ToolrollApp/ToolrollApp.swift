@@ -204,11 +204,11 @@ struct ToolrollMacApp: App {
     private func archiveSelectedTask() {
         let picked = store.bulkSelectedRows
         if picked.count > 1 {
-            Task { await store.archiveTasks(picked) }
+            Task { [sender = store.sender] in await store.archiveTasks(picked, from: sender) }
             return
         }
         guard let row = store.selectedRow else { return }
-        Task { await store.archiveTask(row) }
+        Task { [sender = store.sender] in await store.archiveTask(row, from: sender) }
     }
 
     var body: some Scene {
@@ -254,7 +254,7 @@ struct ToolrollMacApp: App {
                 Button("New Conversation") {
                     ToolrollWindowCoordinator.shared.showMainWindow()
                     store.isSetupOpen = false
-                    Task { await store.newLeadConversation() }
+                    Task { [sender = store.sender] in await store.newLeadConversation(from: sender) }
                 }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
                 if store.teamLeads.canCreateLead {
