@@ -33,6 +33,8 @@ inside their strings.
 Secrets (an API token, say) are saved on the step under **Secrets** and used
 in headers as `{{secret.NAME}}`. They're kept in a private file on this
 computer, never shown again, and blanked if an answer echoes them back.
+A workflow that uses a saved secret is only a person's to change: an API token can
+start it, but not edit it.
 
 A 4xx answer takes the failure path; a 5xx or no answer is tried again
 (after 5, then 15 minutes). The answer is kept for later zones as

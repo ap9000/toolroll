@@ -18,6 +18,11 @@ the older format.
 - **Say the next step.** On Mac and iPhone, type or dictate what should happen next in a workflow. Claude makes the
   block, and you see it filled in from a real request. Nothing is sent, and nothing changes until you press Keep.
 
+### Changed
+
+- **Saved secrets need your yes.** An API token can't change a workflow that uses a saved secret. Make the change in
+  Workflows. Runs stay as they were.
+
 ### Fixed
 
 - **Model changes survive a restart.** One waiting for a Direct Chat reply is kept, or you’re asked to choose again.

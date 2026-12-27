@@ -29,6 +29,8 @@ export function useFlowPlane(label: string) {
   let printed = 0;
   const plane = {
     dir: "", repo: "",
+    /** The password alex signs with. */
+    password: "",
     get store(): Store { if (store === null) throw new Error("store used outside a test"); return store; },
     /** What happens to the project while a script runs (nothing, unless a test swaps a file). */
     whileRunning: () => {},
@@ -41,6 +43,7 @@ export function useFlowPlane(label: string) {
     store = openStore(join(plane.dir, "orders.db"));
     const alex = addApprover(store, "alex", T0);
     if (!alex.ok || !addApprover(store, "sam", T0, { name: "alex", token: alex.token }).ok) throw Error("account");
+    plane.password = alex.token;
     // Where no OS fence can be made (inside the plane's check, a runner without bubblewrap) an operator allows unconfined agents.
     if (NO_OS_FENCE) store.setUnfencedAgentsAllowed(true, "alex", T0);
     for (const phase of ["plan", "build", "review"]) store.setPhaseConfig("installation", phase, "claude", "sonnet", "test", T0);
