@@ -12,8 +12,9 @@ the older format.
 - **What unblocks the most, first.** For you in the Mac and iPhone apps shows linked tasks as one item, as the web does:
   the approval or failure they wait on leads, with the tasks behind it. Every badge counts them once.
 - **Secrets from Mac and iPhone.** Type /secret in a Direct Chat, or paste a key and choose Save it safely.
-- **Workflows as blocks.** The Mac and iPhone apps show a workflow as a chain of blocks you add, move and fill in. A
+- **Workflows as blocks.** The web, Mac and iPhone show a workflow as a chain of blocks you add, move and fill in. A
   change that would send a blank, cut a block off or go round without an end says so first.
+- **Two people, one workflow.** On the web, saving after someone else keeps both changes and says what you both changed.
 - **Say the next step.** On Mac and iPhone, type or dictate what should happen next in a workflow. Claude makes the
   block, and you see it filled in from a real request. Nothing is sent, and nothing changes until you press Keep.
 

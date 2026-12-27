@@ -63,6 +63,16 @@ a report, a draft, a sort, an API's answer). A research zone also fills
 each matters and its URL) and `{{stage.<zone id>.report}}` (the full report,
 up to 20,000 characters).
 
+## Editing as blocks
+
+**Edit flow** opens on **Blocks**: what starts the workflow, then each step as one sentence, joined by what it
+hands on. Press a word to change it there, or a block for all its settings. Drag a block, or press Alt with the
+arrow keys, to move it. **Drawing** shows the same steps on the canvas; both edit the same draft.
+
+A blank, a step that nothing leads to or a loop without an end is said on its block, and again before you save.
+Deleting a step says what else changes: where “If sent back” now leads, or another workflow that waits for it.
+If someone else saved meanwhile, their changes and yours are both kept, and nothing is saved until you look it over.
+
 ## Saying a step
 
 On Mac and iPhone, type or dictate the next step under a workflow’s blocks. Claude
