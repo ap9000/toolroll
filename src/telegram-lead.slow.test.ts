@@ -64,16 +64,16 @@ function heldElsewhere(file: string): void {
   other.exec("PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE");
   const letGo = () => { for (const spy of spies) spy.mockRestore(); other.exec("COMMIT"); other.close(); };
   let away = 0;
-  const watched = <T extends unknown[]>(real: (...args: T) => unknown) => function (this: unknown, ...args: T): unknown {
-    try { return real.apply(this, args); } catch (error) {
+  const watched = (real: unknown) => function (this: unknown, ...args: unknown[]): never {
+    try { return Reflect.apply(real as (...all: unknown[]) => never, this, args); } catch (error) {
       if (isDatabaseBusy(error) && ++away === 10) setImmediate(letGo);
       throw error;
     }
   };
-  const { exec } = DatabaseSync.prototype, { run } = StatementSync.prototype;
+  const exec = watched(Reflect.get(DatabaseSync.prototype, "exec")), run = watched(Reflect.get(StatementSync.prototype, "run"));
   const spies = [
-    vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(watched(exec) as typeof exec),
-    vi.spyOn(StatementSync.prototype, "run").mockImplementation(watched(run) as typeof run),
+    vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(exec),
+    vi.spyOn(StatementSync.prototype, "run").mockImplementation(run),
   ];
 }
 
