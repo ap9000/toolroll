@@ -138,6 +138,8 @@ public struct WorkflowEdit: Decodable, Sendable {
         public let options: [Option]?
         public let item: [Field]?
         public let min, max: Int?
+        public let advanced: Bool?
+        public var isAdvanced: Bool { advanced == true }
 
         public func visible(in value: WorkflowValue) -> Bool {
             guard let when else { return true }
@@ -159,10 +161,22 @@ public struct WorkflowEdit: Decodable, Sendable {
     }
 
     public func summary(of step: WorkflowValue) -> String {
+        if step["kind"]?.text == "skill", let skillName = step["skill.name"]?.text, !skillName.isEmpty {
+            let label = kind(of: step)?.fields
+                .first { $0.path == "skill.name" }?
+                .options?.first { $0.set["skill.name"]?.text == skillName }?.label ?? skillName
+            if let model = step["model"]?.text, !model.isEmpty {
+                let modelLabel = kind(of: step)?.fields
+                    .first { $0.path == "model" }?
+                    .options?.first { $0.set["model"]?.text == model }?.label ?? model
+                return "\(label) · \(modelLabel)"
+            }
+            return label
+        }
         for path in ["instructions", "message"] {
             for line in (step[path]?.text ?? "").split(whereSeparator: \.isNewline) {
-                let words = line.replacing(/\{\{[^}]*\}\}/, with: "")
-                if words.contains(where: \.isLetter) { return String(line) }
+                let words = line.replacing(/\{\{[^}]*\}\}/, with: "").trimmingCharacters(in: .whitespaces)
+                if words.contains(where: \.isLetter) { return words }
             }
         }
         return kind(of: step)?.about ?? ""

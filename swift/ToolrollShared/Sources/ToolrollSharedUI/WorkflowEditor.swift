@@ -26,6 +26,7 @@ struct WorkflowEditor: View {
     @State private var stale = false
     @State private var problem: WorkflowEditError?
     @State private var needsMac = false
+    @State private var showAdvanced = false
     #if os(macOS)
     @Environment(\.undoManager) private var undoManager
     @State private var undoTarget = NSObject()
@@ -33,7 +34,7 @@ struct WorkflowEditor: View {
 
     init(source: WorkflowEdit, offline: Bool, reload: WorkflowSheet.Open?, preview: @escaping WorkflowSheet.Preview,
          confirm: @escaping WorkflowSheet.Confirm, save: WorkflowSheet.Save?, onMac: (() -> Void)?,
-         start: (() -> Void)?, close: @escaping () -> Void, completed: @escaping (WorkflowResult) -> Void) {
+         start: (() -> Void)?, initialSelected: String? = nil, close: @escaping () -> Void, completed: @escaping (WorkflowResult) -> Void) {
         _source = State(initialValue: source)
         self.reload = reload
         self.offline = offline
@@ -45,7 +46,7 @@ struct WorkflowEditor: View {
         self.close = close
         self.completed = completed
         _draft = State(initialValue: source.draft)
-        _selected = State(initialValue: source.draft.ordered.first?.id)
+        _selected = State(initialValue: initialSelected ?? source.draft.ordered.first?.id)
     }
 
     private var changed: Bool { draft != source.draft }
@@ -326,9 +327,10 @@ struct WorkflowEditor: View {
         var hint: String?
     }
 
-    private func blocks(_ kind: WorkflowEdit.Kind, _ step: WorkflowValue) -> [Block] {
+    private func blocks(_ kind: WorkflowEdit.Kind, _ step: WorkflowValue, advanced: Bool = false) -> [Block] {
         var result: [Block] = []
-        for (id, field) in kind.fields.enumerated() where !["title", "kind"].contains(field.path) && field.visible(in: step) {
+        for (id, field) in kind.fields.enumerated()
+            where !["title", "kind"].contains(field.path) && field.visible(in: step) && field.isAdvanced == advanced {
             let list = field.input == "list"
             if !list, let last = result.last, last.title == nil, last.hint == nil {
                 result[result.count - 1].fields.append((id, field))
@@ -365,11 +367,14 @@ struct WorkflowEditor: View {
             draft.stages[i] = updated
         })
         let kind = source.kind(of: step)
-        let blocks = kind.map { self.blocks($0, step) } ?? []
+        let primaryBlocks = kind.map { self.blocks($0, step, advanced: false) } ?? []
+        let advancedBlocks = kind.map { self.blocks($0, step, advanced: true) } ?? []
+        let allBlocks = primaryBlocks + advancedBlocks
         let said = problem?.step == step.id ? problem : nil
         let failing = said?.path.flatMap { path in
-            blocks.flatMap(\.fields).first { path == $0.field.path || path.hasPrefix($0.field.path + ".") || path.hasPrefix($0.field.path + "[") }?.id
+            allBlocks.flatMap(\.fields).first { path == $0.field.path || path.hasPrefix($0.field.path + ".") || path.hasPrefix($0.field.path + "[") }?.id
         }
+        let failingIsAdvanced = failing != nil && advancedBlocks.flatMap(\.fields).contains { $0.id == failing }
         return ScrollViewReader { proxy in
             settingsPage {
                 group {
@@ -379,13 +384,37 @@ struct WorkflowEditor: View {
                     if let kind { kindButton(step, kind) }
                     else { Text("Update Toolroll to edit this step.").foregroundStyle(.secondary) }
                 }
-                ForEach(blocks) { block in
+                ForEach(primaryBlocks) { block in
                     group(title: block.title, hint: block.hint) {
                         ForEach(block.fields, id: \.id) { entry in
                             WorkflowSetting(field: entry.field, value: binding, steps: ordered, stepID: step.id)
                                 .id(entry.id)
                             if failing == entry.id, let said { warning(said.said) }
                         }
+                    }
+                }
+                if !advancedBlocks.isEmpty {
+                    group {
+                        DisclosureGroup("Advanced", isExpanded: Binding(
+                            get: { showAdvanced || failingIsAdvanced },
+                            set: { showAdvanced = $0 }
+                        )) {
+                            ForEach(advancedBlocks) { block in
+                                VStack(alignment: .leading, spacing: 8) {
+                                    if let title = block.title { heading(title).padding(.top, 4) }
+                                    ForEach(block.fields, id: \.id) { entry in
+                                        WorkflowSetting(field: entry.field, value: binding, steps: ordered, stepID: step.id)
+                                            .id(entry.id)
+                                        if failing == entry.id, let said { warning(said.said) }
+                                    }
+                                    if let hint = block.hint {
+                                        Text(verbatim: hint).font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+                            }
+                        }
+                        .accessibilityIdentifier("workflow.advanced")
                     }
                 }
                 if editable { group { actions(step) } }

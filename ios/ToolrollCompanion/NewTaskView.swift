@@ -1,6 +1,8 @@
 import Observation
 import SwiftUI
 import ToolrollCompanionCore
+import ToolrollShared
+import ToolrollSharedUI
 
 /// New task on the phone: the projects come from the Mac, the words are the person's (or a GitHub issue's or pull
 /// request's, read by the Mac's own gh), and the filing waits for its plan's approval, as the console's New task does.
@@ -118,12 +120,14 @@ struct NewTaskView: View {
     let onFiled: (TaskCreateResult) -> Void
     let onPromptFiled: (() -> Void)?
     @State private var model: NewTaskModel
+    @State private var selectedPresetId: String?
+    @State private var customizingPreset: WorkflowPresetSummary?
     @State private var showLink = false
     @State private var filedCount = 0
     @FocusState private var focus: Field?
     @Environment(\.dismiss) private var dismiss
 
-    init(appState: CompanionAppState, prompt: String = "", onPromptFiled: (() -> Void)? = nil,
+    init(appState: CompanionAppState, prompt: String = "", initialPresetId: String? = nil, onPromptFiled: (() -> Void)? = nil,
          onFiled: @escaping (TaskCreateResult) -> Void) {
         self.appState = appState
         self.onFiled = onFiled
@@ -134,6 +138,7 @@ struct NewTaskView: View {
         model.details = words.details
         model.project = appState.workProject?.id
         _model = State(initialValue: model)
+        _selectedPresetId = State(initialValue: initialPresetId)
     }
 
     enum Field: Hashable { case title, details, link }
@@ -192,6 +197,13 @@ struct NewTaskView: View {
         }
         .sensoryFeedback(.success, trigger: filedCount)
         .onAppear(perform: applyDebugFill)
+        .sheet(item: $customizingPreset) { _ in
+            WorkflowPresetEditorView(
+                source: WorkflowEdit.newFeatureExample(),
+                initialSelectedStepId: "grill-me",
+                close: { customizingPreset = nil }
+            )
+        }
     }
 
     private func finish(_ made: TaskCreateResult) {
@@ -229,7 +241,15 @@ struct NewTaskView: View {
                     words
                 }
                 if model.link == nil {
-                    planToggle
+                    WorkflowPresetPicker(
+                        selectedPresetId: $selectedPresetId,
+                        onCustomize: { preset in customizingPreset = preset }
+                    )
+                    .padding(14)
+                    .card()
+                    if selectedPresetId == nil {
+                        planToggle
+                    }
                     linkEntry
                 }
                 VStack(alignment: .leading, spacing: 6) {

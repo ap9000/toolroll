@@ -1,5 +1,7 @@
 import SwiftUI
 import ToolrollCore
+import ToolrollShared
+import ToolrollSharedUI
 
 public struct NewTaskSheet: View {
     @Bindable var store: WorkbenchStore
@@ -9,10 +11,18 @@ public struct NewTaskSheet: View {
     @State private var details: String = ""
     @State private var project: String = ""
     @State private var planFirst: Bool = true
+    @State private var selectedPresetId: String?
+    @State private var customizingPreset: WorkflowPresetSummary?
     @FocusState private var titleFocused: Bool
 
-    public init(store: WorkbenchStore) {
+    public init(store: WorkbenchStore, initialPresetId: String? = nil) {
         self.store = store
+        _selectedPresetId = State(initialValue: initialPresetId)
+    }
+
+    private var selectedPreset: WorkflowPresetSummary? {
+        guard let selectedPresetId else { return nil }
+        return WorkflowPresetSummary.builtInPresets.first { $0.id == selectedPresetId }
     }
 
     public var body: some View {
@@ -53,6 +63,11 @@ public struct NewTaskSheet: View {
                 }
             }
 
+            WorkflowPresetPicker(
+                selectedPresetId: $selectedPresetId,
+                onCustomize: { preset in customizingPreset = preset }
+            )
+
             VStack(alignment: .leading, spacing: 4) {
                 Text("Details (optional)")
                     .font(.system(size: 11, weight: .medium))
@@ -65,17 +80,19 @@ public struct NewTaskSheet: View {
                     .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
 
-            HStack(spacing: 8) {
-                Toggle("Plan first", isOn: $planFirst)
-                    .toggleStyle(.checkbox)
-                    .font(.system(size: 12))
-                    .foregroundStyle(ToolrollPalette.ink)
-                if planFirst {
-                    Text("Nothing is built until you approve its plan.")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(ToolrollPalette.muted)
+            if selectedPreset == nil {
+                HStack(spacing: 8) {
+                    Toggle("Plan first", isOn: $planFirst)
+                        .toggleStyle(.checkbox)
+                        .font(.system(size: 12))
+                        .foregroundStyle(ToolrollPalette.ink)
+                    if planFirst {
+                        Text("Nothing is built until you approve its plan.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(ToolrollPalette.muted)
+                    }
+                    Spacer()
                 }
-                Spacer()
             }
 
             if let problem = draft.problem {
@@ -90,7 +107,7 @@ public struct NewTaskSheet: View {
                 }
                 .buttonStyle(KitButtonStyle(.ghost))
 
-                Button(draft.isSending ? "Filing…" : draft.problem == nil ? "File task" : "Retry") {
+                Button(draft.isSending ? "Filing…" : draft.problem != nil ? "Retry" : selectedPreset.map { "Start \($0.name)" } ?? "File task") {
                     submit()
                 }
                 .buttonStyle(KitButtonStyle(.primary))
@@ -99,8 +116,15 @@ public struct NewTaskSheet: View {
         }
         .disabled(draft.isSending)
         .padding(20)
-        .frame(width: 480)
+        .frame(width: 520)
         .background(ToolrollPalette.paper)
+        .sheet(item: $customizingPreset) { _ in
+            WorkflowPresetEditorView(
+                source: WorkflowEdit.newFeatureExample(),
+                initialSelectedStepId: "grill-me",
+                close: { customizingPreset = nil }
+            )
+        }
         .onAppear {
             project = store.selectedProject ?? ""
             titleFocused = true
@@ -108,7 +132,10 @@ public struct NewTaskSheet: View {
     }
 
     private func submit() {
-        store.submitTaskDraft($draft, project: project.isEmpty ? nil : project, planFirst: planFirst,
-                              details: details.trimmingCharacters(in: .whitespacesAndNewlines))
+        let trimmedDetails = details.trimmingCharacters(in: .whitespacesAndNewlines)
+        let presetNote = selectedPreset.map { "Workflow preset: \($0.name) (\($0.steps.map(\.title).joined(separator: " → ")))" }
+        let combinedDetails = [presetNote, trimmedDetails.isEmpty ? nil : trimmedDetails].compactMap { $0 }.joined(separator: "\n\n")
+        store.submitTaskDraft($draft, project: project.isEmpty ? nil : project, planFirst: selectedPreset == nil ? planFirst : true,
+                              details: combinedDetails)
     }
 }
