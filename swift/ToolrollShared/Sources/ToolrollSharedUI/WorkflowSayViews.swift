@@ -45,13 +45,19 @@ struct WorkflowSayBox<Library: View>: View {
                 .accessibilityLabel("Pick a block")
                 .accessibilityIdentifier("workflow.say.pick")
                 .workflowLibrary(isPresented: $picking, content: library)
-                TextField(say.placeholder, text: $say.words, prompt: Text(verbatim: say.placeholder).foregroundStyle(DesignTokens.textSecondary), axis: .vertical)
+                TextField(say.placeholder, text: $say.words, prompt: prompt, axis: .vertical)
                     .textFieldStyle(.plain).font(DesignTokens.typeBody).lineLimit(1...6)
                     .focused($focused)
                     .frame(minHeight: Self.touch)
                     .accessibilityLabel(Text(verbatim: say.placeholder))
                     .accessibilityIdentifier("workflow.say")
                     #if os(macOS)
+                    .overlay(alignment: .leading) {
+                        if say.words.isEmpty {
+                            Text(verbatim: say.placeholder).font(DesignTokens.typeBody).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
+                                .allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
                     .onSubmit(send)
                     #endif
                 say.microphone($say.words).frame(minHeight: Self.touch)
@@ -63,6 +69,15 @@ struct WorkflowSayBox<Library: View>: View {
         .disabled(!enabled)
         .onChange(of: focused) { _, now in say.focused = now }
         .onChange(of: say.wanted) { focused = true }
+    }
+
+    /// A plain field on the Mac draws its prompt as dark as typed words, so there the box draws its own.
+    private var prompt: Text? {
+        #if os(macOS)
+        Text(verbatim: "")
+        #else
+        nil
+        #endif
     }
 
     private var go: some View {
