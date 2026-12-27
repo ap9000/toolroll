@@ -14,6 +14,10 @@ the older format.
 - **What a script gets.** Choose another script for a workflow step on the web or Mac, and it says at once which saved
   secrets that script gets and whether it may start a browser. Take them away right there.
 
+### Fixed
+
+- **Quick answers to a subagent.** Answer the moment it asks, and its card carries on. It could stay waiting for good.
+
 ## 0.9.253 — 2026-12-27
 
 Build workflows from blocks on the web, Mac and iPhone, and say the next step in your own words.

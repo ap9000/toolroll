@@ -248,6 +248,23 @@ test("a call outside its rules is refused and read back; a card that moved on is
   expect(store.getFlowCard(busy)?.stage).toBe("inbox");
 });
 
+test("an answer that comes while the turn that asked is still ending is picked up on the next pass", async () => {
+  setToolRules(store, mate, "shop", { refund_order: { use: "free", limit: { field: "amount", over: 50 } } }, "alex", T0, PROVED);
+  const card = cardFor("Refund my $400 order 1049"), read = store.flowStepRun.bind(store);
+  let answered = 0;
+  // The question is out and its step not parked yet: the person's tap lands here, from the console's own process.
+  store.flowStepRun = (...asked) => {
+    const question = store.openSubagentQuestionOn(card, 1);
+    if (question !== null && answerSubagentQuestion(store, question.id, { choice: "approve", text: null, by: "alex", via: "web" }, at(1)).ok) answered++;
+    return read(...asked);
+  };
+  await runFlowSteps(store, repo, at(1), io(turns({ action: "use_tool", tool: "shop.refund_order", input: '{"order": "1049", "amount": 400}', reason: "Damaged." })));
+  expect(answered).toBe(1);
+  await runFlowSteps(store, repo, at(2), io(turns({ action: "route", answer: "Refunded", text: "Refunded $400.", reason: "alex approved it." })));
+  expect(made()).toEqual([{ name: "refund_order", arguments: { order: "1049", amount: 400 } }]);
+  expect(store.getFlowCard(card)?.stage).toBe("done");
+});
+
 test("an approved call is made only if its rules still allow it when it's made", async () => {
   const card = cardFor("Refund my $90 order 1048");
   await runFlowSteps(store, repo, at(1), io(turns({ action: "use_tool", tool: "shop.refund_order", input: '{"order": "1048", "amount": 90}', reason: "Late." })));
