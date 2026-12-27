@@ -174,6 +174,8 @@ test("linked tasks count once everywhere, and the same on every view; the plain 
     store.saveScope({ taskId: id, goal: title, outOfScope: null, touches: [], acceptance: [], budgetMicrousd: null, proposedAt: T0.toISOString(), digest: `digest-${id}`, approvedAt: null, approvedBy: null, approvedDigest: null });
     for (const one of after) expect(store.addEdge(id, one)).toEqual({ ok: true });
   };
+  // A plan is only offered once it can be approved: an agent is chosen.
+  for (const phase of ["build", "plan", "review"] as const) store.setPhaseConfig("installation", phase, "claude", "sonnet", "test", T0);
   plan("listing", "Listing page", repoA);
   plan("search", "Search", repoA, ["listing"]);
   plan("export", "Export orders", repoB, ["listing"]);

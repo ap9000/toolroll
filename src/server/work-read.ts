@@ -258,8 +258,6 @@ export function readWork(store: Store, now: Date, job: WorkRead) {
   const linked = workForYou(store, now, access), grouping = (view === "all" || view === "needs-you") && !options.board && !options.deck;
   const forYou = state !== null ? null : forYouView(linked, { project, rows: needs.total, first: grouping && cursor === null,
     name: repo => project !== null || (access.repos?.length === 1) ? null : repo === null ? "Unplaced" : projectName(repo) });
-  // Another view (Queued, Ready, the board) keeps the same number and all of its own rows.
-  if (forYou !== null && !grouping) forYou.grouped = [];
   for (const group of forYou?.groups ?? []) {
     // The row's own act where it says more: a release's sheet, or a plan that can't take a yes yet.
     const act = asked.get(group.id)?.action;
@@ -271,7 +269,7 @@ export function readWork(store: Store, now: Date, job: WorkRead) {
     list.tabs = list.tabs.map(tab => tab.key === "needs-you" ? { ...tab, count: tab.count + moved } : tab);
   }
   const rows = list.rows.map(row => {
-    const need = asked.get(row.id), waitsFor = row.rank === 2 ? linked.waits.get(row.id) : undefined;
+    const need = asked.get(row.id), waitsFor = linked.waits.get(row.id);
     return { ...row, ...(waitsFor === undefined ? {} : { detail: waitsFor.map(one => one.text).join(""), waitsFor }), ...(need === undefined ? {} : { need }) };
   });
   const onRows = new Set(rows.flatMap(row => row.need === undefined ? [] : [row.id]));

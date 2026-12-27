@@ -9,7 +9,6 @@
  * another project". It reads two statements beyond the Work list's own, whatever the number of tasks, and one when
  * nothing waits.
  */
-import { authorityStandsSql } from "./approval-authority.js";
 import { oneLineOf } from "./plain-words.js";
 import { unmetEdgeSql, type Store } from "./store.js";
 import type { WorkSummaryAccess } from "./work-summary.js";
@@ -53,8 +52,10 @@ export type ForYouView = {
   grouped: string[];
 };
 
-type Group = Omit<ForYouGroup, "project"> & { repo: string | null; members: string[]; grouped: string[]; promoted: boolean };
+type Group = Omit<ForYouGroup, "project"> & { repo: string | null; grouped: string[]; promoted: boolean };
 export type ForYou = { groups: Group[];
+  /** Every group's head, in order; `groups` draws the first of them. */
+  heads: Head[];
   /** What each waiting task waits for, by family. */
   waits: Map<string, LinkedWords>;
   /** By project: how many items the grouped count differs from the Needs you rows by. */
@@ -65,18 +66,18 @@ const OPEN_MAX = 4;
 const FIRST_ROWS = 5;
 const ROWS_MAX = 20;
 const GROUPS_MAX = 20;
+/** Past this many links nothing is grouped: with some left out, a group could promise work that something else holds. */
 const EDGES_MAX = 4_000;
 const HIDDEN = "a task in another project";
 
+/** The unmet links of the tasks this person may see and hasn't put away. */
 const EDGES = `SELECT e.blocked,e.blocker,e.until_landed landed,d.id blocked_ref,r.id blocker_ref,r.repo,b.title,b.state
   FROM task_edge e JOIN task t ON t.id=e.blocked AND t.state='queued' JOIN task b ON b.id=e.blocker
   JOIN task_ref d ON d.backend='built-in' AND d.external_id=e.blocked
   LEFT JOIN task_ref r ON r.backend='built-in' AND r.external_id=e.blocker
-  WHERE ${unmetEdgeSql("e", "b")} ORDER BY e.blocked,e.blocker LIMIT ${EDGES_MAX}`;
-const TERMS = `SELECT t.id,root.title,r.plan,sc.task_id IS NOT NULL planned,
-    sc.approved_at IS NOT NULL AND sc.approved_by IS NOT NULL AND sc.approved_digest=sc.digest AND ${authorityStandsSql("sc", "r.repo", "$now")} approved
-  FROM json_each($ids) one JOIN task t ON t.id=one.key JOIN task root ON root.id=one.value
-  JOIN task_ref r ON r.backend='built-in' AND r.external_id=t.id LEFT JOIN task_scope sc ON sc.task_id=t.id`;
+  WHERE CASE WHEN d.repo IS NULL THEN $unplaced ELSE $all OR d.repo IN (SELECT value FROM json_each($repos)) END
+    AND NOT EXISTS(SELECT 1 FROM task_archive away WHERE away.task_ref=d.id) AND ${unmetEdgeSql("e", "b")} LIMIT ${EDGES_MAX + 1}`;
+const TITLES = "SELECT t.id,root.title FROM json_each($ids) one JOIN task t ON t.id=one.key JOIN task root ON root.id=one.value";
 
 const HEADS: Readonly<Record<string, ForYouKind>> = {
   "needs-approval": "approve", "waiting-decision": "answer", "ready-to-check": "review",
@@ -85,22 +86,30 @@ const HEADS: Readonly<Record<string, ForYouKind>> = {
 /** Asks one act answers for many tasks: Work already shows each once, with its own list. */
 const SHARED = new Set(["signed-out", "no-worker-online", "no-worker-registered", "storage-blocked"]);
 const ACTION: Readonly<Record<ForYouKind, string>> = { approve: "Review plan", answer: "Answer", failed: "Review failure", review: "Open result", other: "Open task" };
+const STANDING: Readonly<Record<WorkStateRow["standing"], string>> = { ready: "Approved", approved: "Approved", approval: "Needs approval", unready: "Plan isn't ready", plan: "No plan yet" };
 
-/** One thing a task waits for; a null name is a task this person can't see. */
-type Wait = { name: string | null; href: string | null; landing: boolean };
-type Standing = "approved" | "approval" | "plan";
-type Node = { row: WorkStateRow; title: string; standing: Standing; /** Visible blockers. */ after: Set<Node>; next: Set<Node>; waits: Wait[] };
+/** One thing a task waits for. */
+type Wait = { /** Null: a task this person can't see. */ name: string | null; href: string | null; landing: boolean;
+  /** It failed or was cancelled: only a person's decision frees what waits for it. */
+  dead: boolean;
+  /** The task itself, where the link is to its current version. */
+  node: Node | null };
+type Node = { row: WorkStateRow; title: string; after: Node[]; next: Node[]; waits: Wait[]; /** Its place in the walks below. */ at: number; low: number; seen: number };
+type Head = { node: Node; kind: ForYouKind; promoted: boolean; /** Other plans of its chain that will need a yes. */ also: Node[]; approved: number; total: number };
 
 const tasks = (count: number): string => count === 1 ? "1 task" : `${count} tasks`;
 const short = (title: string): string => oneLineOf(title, 80);
 const pathOf = (id: string): string => `/t/${encodeURIComponent(id)}`;
-/** Everything reachable from `from`, itself left out even around a cycle. */
-function reach(from: Node, by: "after" | "next"): Set<Node> {
-  const seen = new Set<Node>(), queue = [...from[by]];
+const isApproved = ({ row }: Node): boolean => row.standing === "ready" || row.standing === "approved";
+const age = (a: Node, b: Node): number => a.row.members[0]! - b.row.members[0]!;
+const older = (a: Node, b: Node): number => a.row.at.localeCompare(b.row.at) || age(a, b);
+/** Everything reachable from `from`, themselves left out even around a loop. */
+function reach(from: readonly Node[], by: "after" | "next"): Set<Node> {
+  const own = new Set(from), seen = new Set<Node>(), queue = from.flatMap(one => one[by]);
   for (let node = queue.pop(); node !== undefined; node = queue.pop()) {
-    if (node === from || seen.has(node)) continue;
+    if (own.has(node) || seen.has(node)) continue;
     seen.add(node);
-    queue.push(...node[by]);
+    for (const one of node[by]) queue.push(one);
   }
   return seen;
 }
@@ -119,43 +128,42 @@ function waitWords(waits: readonly Wait[]): LinkedWords {
   return [{ text: "Waits for ", href: null }, ...nameList(waits), ...(waits.every(one => one.landing) ? [{ text: " to land", href: null }] : [])];
 }
 
-function rowOf(node: Node, head: Node, failed: boolean): ForYouRow {
-  const { code } = node.row;
-  const state = code === "held" ? "On hold" : code === "waiting-decision" ? "Has a question"
-    : node.standing === "approved" ? "Approved" : node.standing === "approval" ? "Needs approval" : "No plan yet";
-  const onlyHead = node.waits.length === 1 && node.after.has(head);
-  const line = !onlyHead ? `${state}, after ${joined(nameList(node.waits))}` : state === "Approved" && !failed ? "Approved, starts next" : state;
+/** `starts`: once the head is dealt with, work that waits for it alone goes next. */
+function rowOf(node: Node, head: Node, starts: boolean): ForYouRow {
+  const { code, standing, held, needs } = node.row;
+  const dead = code === "terminal-dependency" ? node.waits.filter(one => one.dead && one.node !== head) : [];
+  const state = code === "held" ? "On hold" : code === "stopped" || code === "stopping" ? "Paused" : code === "waiting-decision" ? "Has a question"
+    : needs && code !== "terminal-dependency" ? "Needs you" : STANDING[standing];
+  const line = dead.length > 0 ? `Needs you, ${joined(nameList(dead))} didn't finish`
+    : node.waits.some(one => one.node !== head) ? `${state}, after ${joined(nameList(node.waits))}`
+    : starts && standing === "ready" && code === "waiting-dependency" && !held ? `${state}, starts next` : state;
   return { id: node.row.rootId, title: node.title, href: pathOf(node.row.rootId), line };
 }
 
-/** The order the work can happen in: a task follows everything listed that it waits for; ties go to the older task. */
+/** The order the work can happen in: oldest first, each after everything listed that it waits for. */
 function inOrder(nodes: ReadonlySet<Node>): Node[] {
-  const left = new Map([...nodes].map(node => [node, [...node.after].filter(one => nodes.has(one)).length]));
-  const older = (a: Node, b: Node) => a.row.members[0]! - b.row.members[0]!;
-  const out: Node[] = [];
-  let ready = [...nodes].filter(node => left.get(node) === 0).sort(older);
-  while (left.size > 0) {
-    // A cycle has no first task: take the oldest one left.
-    const node = ready.shift() ?? [...left.keys()].sort(older)[0]!;
-    if (!left.delete(node)) continue;
-    out.push(node);
-    const freed = [...node.next].filter(one => left.has(one) && left.set(one, left.get(one)! - 1).get(one) === 0);
-    if (freed.length > 0) ready = [...ready, ...freed].sort(older);
+  const out = new Set<Node>(), opened = new Set<Node>(), stack = [...nodes].sort((a, b) => age(b, a));
+  for (let node = stack.at(-1); node !== undefined; node = stack.at(-1)) {
+    const ahead = out.has(node) || opened.has(node) ? [] : node.after.filter(one => nodes.has(one) && !out.has(one) && !opened.has(one));
+    if (ahead.length === 0) { out.add(node); stack.pop(); continue; }
+    opened.add(node);
+    for (const one of ahead.sort((a, b) => age(b, a))) stack.push(one);
   }
-  return out;
+  return [...out];
 }
 
-function sentenceOf(kind: ForYouKind, count: number, approved: number, alone: boolean): string | null {
+function sentenceOf(kind: ForYouKind, count: number, approved: number, frees: boolean): string | null {
   if (count === 0) return null;
   const approvedTasks = `${approved} approved ${approved === 1 ? "task" : "tasks"}`;
   if (kind === "review") return `Result ready. ${tasks(count)} ${count === 1 ? "waits" : "wait"} on your review.`;
-  if (kind === "approve" && alone) return `Unblocks ${approved === 0 ? tasks(count) : approved === count ? approvedTasks : `${approvedTasks} and ${count - approved} more`}.`;
+  if (kind === "approve" && frees) return `Unblocks ${approved === 0 ? tasks(count) : approved === count ? approvedTasks : `${approvedTasks} and ${count - approved} more`}.`;
   const holding = `Holding up ${approved === 0 ? tasks(count) : approved === count ? approvedTasks : `${tasks(count)}, ${approved} approved`}.`;
   return `${kind === "failed" ? "Failed. " : kind === "answer" ? "Has a question. " : ""}${holding}`;
 }
 
-function beforeOf(head: Node, ahead: ReadonlySet<Node>): ForYouGroup["before"] {
+function beforeOf(head: Node): ForYouGroup["before"] {
   if (head.waits.length === 0) return null;
+  const ahead = reach([head], "after");
   const working = [...ahead].find(one => one.row.code === "running") ?? [...ahead].find(one => one.row.code === "reviewing");
   const next = working ?? inOrder(ahead)[0];
   if (next === undefined) {
@@ -164,24 +172,24 @@ function beforeOf(head: Node, ahead: ReadonlySet<Node>): ForYouGroup["before"] {
   }
   const { code } = next.row;
   const state = code === "running" ? "building" : code === "reviewing" ? "in review" : next.row.resultRun !== null ? "not on main yet"
-    : next.standing === "approved" ? "starts first" : "goes first";
+    : isApproved(next) ? "starts first" : "goes first";
   return { line: `${next.title}, ${state}`, href: pathOf(next.row.rootId), working: working !== undefined };
 }
 
-const EMPTY = (): ForYou => ({ groups: [], waits: new Map(), delta: new Map() });
+const EMPTY = (): ForYou => ({ groups: [], heads: [], waits: new Map(), delta: new Map() });
 
 /** `rows`: every family this person may see (work-index.ts workStateRows), read only when something waits. */
-export function forYouOf(store: Store, now: Date, access: WorkSummaryAccess, rows: () => readonly WorkStateRow[]): ForYou {
-  const edges = store.handle.prepare(EDGES).all();
-  if (edges.length === 0) return EMPTY();
-  const visible = (repo: unknown): boolean => repo == null ? access.principal === "operator" && access.includeUnplaced === true
-    : access.repos === null || access.repos.includes(String(repo));
+export function forYouOf(store: Store, access: WorkSummaryAccess, rows: () => readonly WorkStateRow[]): ForYou {
+  const unplaced = access.principal === "operator" && access.includeUnplaced === true;
+  const edges = store.handle.prepare(EDGES).all({ $all: Number(access.repos === null), $repos: JSON.stringify(access.repos ?? []), $unplaced: Number(unplaced) });
+  if (edges.length === 0 || edges.length > EDGES_MAX) return EMPTY();
+  const visible = (repo: unknown): boolean => repo == null ? unplaced : access.repos === null || access.repos.includes(String(repo));
   const families = new Map<number, WorkStateRow>();
   for (const row of rows()) for (const ref of row.members) families.set(ref, row);
   const nodes = new Map<string, Node>();
   const nodeOf = (row: WorkStateRow): Node => {
     let node = nodes.get(row.rootId);
-    if (node === undefined) nodes.set(row.rootId, node = { row, title: row.rootId, standing: "plan", after: new Set(), next: new Set(), waits: [] });
+    if (node === undefined) nodes.set(row.rootId, node = { row, title: row.rootId, after: [], next: [], waits: [], at: -1, low: -1, seen: -1 });
     return node;
   };
   const kept: { blocked: Node; blocker: Node | null; edge: Record<string, unknown> }[] = [];
@@ -191,29 +199,29 @@ export function forYouOf(store: Store, now: Date, access: WorkSummaryAccess, row
     if (row === undefined || row.taskId !== edge["blocked"] || row.code === "running") continue;
     const from = visible(edge["repo"]) ? families.get(Number(edge["blocker_ref"])) : undefined;
     if (from === row) continue;
-    kept.push({ blocked: nodeOf(row), blocker: from === undefined ? null : nodeOf(from), edge });
+    // Nor does the newest version answer for the one the link names: that one is only named.
+    kept.push({ blocked: nodeOf(row), blocker: from?.taskId === edge["blocker"] ? nodeOf(from!) : null, edge });
   }
   const ids = JSON.stringify(Object.fromEntries([...nodes.values()].map(({ row }) => [row.taskId, row.rootId])));
-  const terms = new Map(store.handle.prepare(TERMS).all({ $ids: ids, $now: now.toISOString() }).map(row => [String(row["id"]), row]));
-  for (const node of nodes.values()) {
-    const row = terms.get(node.row.taskId);
-    if (row === undefined) continue;
-    node.title = short(String(row["title"]));
-    node.standing = Number(row["approved"]) === 1 ? "approved" : Number(row["planned"]) === 1 && row["plan"] !== "requested" ? "approval" : "plan";
-  }
+  const titles = new Map(store.handle.prepare(TITLES).all({ $ids: ids }).map(row => [String(row["id"]), String(row["title"])]));
+  for (const node of nodes.values()) node.title = short(titles.get(node.row.taskId) ?? node.row.rootId);
+  kept.sort((a, b) => String(a.edge["blocker"]).localeCompare(String(b.edge["blocker"])));
   for (const { blocked, blocker, edge } of kept) {
-    const id = String(edge["blocker"]);
-    const landing = Number(edge["landed"]) === 1 && edge["state"] === "done";
+    const landing = Number(edge["landed"]) === 1 && edge["state"] === "done", dead = edge["state"] === "failed" || edge["state"] === "cancelled";
     if (blocker !== null) {
-      if (blocked.after.has(blocker)) continue;
-      blocked.after.add(blocker); blocker.next.add(blocked);
-      blocked.waits.push({ name: blocker.title, href: pathOf(blocker.row.rootId), landing });
-    } else if (visible(edge["repo"])) blocked.waits.push({ name: short(String(edge["title"])), href: pathOf(id), landing });
-    else if (!blocked.waits.some(one => one.name === null)) blocked.waits.push({ name: null, href: null, landing: false });
+      blocked.after.push(blocker); blocker.next.push(blocked);
+      blocked.waits.push({ name: blocker.title, href: pathOf(blocker.row.rootId), landing, dead, node: blocker });
+    } else if (visible(edge["repo"])) blocked.waits.push({ name: short(String(edge["title"])), href: pathOf(String(edge["blocker"])), landing, dead, node: null });
+    else {
+      const other = blocked.waits.find(one => one.name === null);
+      if (other === undefined) blocked.waits.push({ name: null, href: null, landing: false, dead, node: null }); else other.dead ||= dead;
+    }
   }
   const out = EMPTY();
-  for (const node of nodes.values()) if (node.waits.length > 0) out.waits.set(node.row.rootId, waitWords(node.waits));
-  out.groups = groupsOf([...nodes.values()]);
+  // Only a task whose links are what stop it says so: a retry, a pause or the Lead's own work has its own words.
+  for (const { row, waits } of nodes.values()) if (waits.length > 0 && row.code === "waiting-dependency" && !row.held && !row.leadClaim) out.waits.set(row.rootId, waitWords(waits));
+  out.heads = headsOf([...nodes.values()]);
+  out.groups = groupsOf(out.heads.slice(0, GROUPS_MAX));
   const add = (repo: string | null, by: number) => out.delta.set(repo, (out.delta.get(repo) ?? 0) + by);
   const taken = new Set<string>();
   for (const group of out.groups) {
@@ -223,63 +231,115 @@ export function forYouOf(store: Store, now: Date, access: WorkSummaryAccess, row
   return out;
 }
 
-function groupsOf(nodes: readonly Node[]): Group[] {
-  const older = (a: Node, b: Node) => a.row.at.localeCompare(b.row.at) || a.row.members[0]! - b.row.members[0]!;
-  // What needs this person now. A task whose blocker failed asks only that the blocker be fixed: the blocker says it.
-  const asks = nodes.filter(one => one.row.needs && !SHARED.has(one.row.code)).sort(older);
-  const asking = new Set(asks);
-  const pick = (from: readonly Node[], among: ReadonlySet<Node>): Node[] => from.filter(node => {
-    const later = reach(node, "next");
-    return [...reach(node, "after")].every(one => !among.has(one) || (later.has(one) && older(node, one) < 0));
-  });
-  const heads = pick(asks, asking).filter(one => one.next.size > 0);
-  // Nobody is needed ahead of the others: the next plan that will need a yes heads its chain, once per chain.
-  const seen = new Set<Node>();
-  const promoted: { head: Node; also: Node[] }[] = [];
+/** The tasks with each loop as one item (a lone task is its own), whatever is waited for first (Tarjan). */
+function loopsOf(nodes: readonly Node[]): Node[][] {
+  const out: Node[][] = [], open: Node[] = [], shut = new Set<Node>();
+  let count = 0;
+  const enter = (node: Node) => { node.at = node.low = count++; open.push(node); return { node, step: 0 }; };
   for (const start of nodes) {
-    if (seen.has(start)) continue;
-    const chain = new Set([start]);
-    for (const node of chain) for (const one of [...node.after, ...node.next]) chain.add(one);
-    for (const node of chain) seen.add(node);
-    const plans = [...chain].filter(one => one.row.code === "waiting-dependency" && one.standing === "approval" && !one.row.leadClaim
-      && ![...reach(one, "after")].some(ahead => ahead.row.needs)).sort(older);
-    const first = pick(plans, new Set(plans)).sort((a, b) => byWeight(weightOf(a), weightOf(b)) || older(a, b));
-    if (first[0] !== undefined) promoted.push({ head: first[0], also: first.slice(1) });
+    const path = start.at < 0 ? [enter(start)] : [];
+    for (let here = path.at(-1); here !== undefined; here = path.at(-1)) {
+      const { node } = here, ahead = node.after[here.step++];
+      if (ahead !== undefined) {
+        if (ahead.at < 0) path.push(enter(ahead));
+        else if (!shut.has(ahead)) node.low = Math.min(node.low, ahead.at);
+        continue;
+      }
+      path.pop();
+      const from = path.at(-1)?.node;
+      if (from !== undefined) from.low = Math.min(from.low, node.low);
+      if (node.low !== node.at) continue;
+      const loop = open.splice(open.lastIndexOf(node));
+      for (const one of loop) shut.add(one);
+      out.push(loop);
+    }
   }
-  const headed = new Map<Node, number>();
-  for (const head of heads) for (const one of reach(head, "next")) headed.set(one, (headed.get(one) ?? 0) + 1);
-  return [...heads.map(head => ({ head, also: null })), ...promoted].map(one => ({ ...one, weight: weightOf(one.head) }))
-    .sort((a, b) => byWeight(a.weight, b.weight) || older(a.head, b.head)).slice(0, GROUPS_MAX).map(({ head, also, weight }): Group => {
-      const { row } = head, below = reach(head, "next"), kind = also !== null ? "approve" : HEADS[row.code] ?? "other";
-      const listed = new Set([...below, ...(also ?? []).flatMap(one => [one, ...reach(one, "next")])]);
-      const ordered = inOrder(listed), count = ordered.length;
-      const rows = ordered.slice(0, ROWS_MAX).map(one => rowOf(one, head, kind === "failed"));
-      const href = pathOf(row.rootId), version = `${href}?version=${encodeURIComponent(row.taskId)}`;
-      return {
-        id: row.rootId, title: head.title, href, repo: row.repo, at: row.at, kind, promoted: also !== null,
-        sentence: sentenceOf(kind, weight.total, weight.approved, [...below].every(one => (headed.get(one) ?? 0) <= 1)),
-        action: { label: ACTION[kind], href: kind === "approve" ? `${version}#approve`
-          : kind === "review" && row.resultRun !== null ? taskLinkOf({ task: row.taskId, run: row.resultRun }) : version },
-        before: also !== null ? beforeOf(head, reach(head, "after")) : null,
-        waiting: count === 0 ? null : {
-          count, approved: ordered.filter(one => one.standing === "approved").length, open: count <= OPEN_MAX,
-          labels: count === 1 ? null : { open: also?.length ? "Also waiting" : "Waiting on this", closed: `Then ${rows[0]!.title} and ${count - 1} more` },
-          first: FIRST_ROWS, seeAll: count > FIRST_ROWS ? `See all ${count}` : null, rows,
-          more: count > rows.length ? { label: `${count - rows.length} more in Queued`, href: "/?scope=all&view=queued" } : null,
-        },
-        members: ordered.map(one => one.row.rootId),
-        grouped: [row.rootId, ...ordered.filter(one => one.row.needs && one.row.code === "terminal-dependency" && one.row.repo === row.repo).map(one => one.row.rootId)],
-      };
-    });
+  return out;
 }
 
-type Weight = { approved: number; total: number };
-function weightOf(head: Node): Weight {
-  const below = [...reach(head, "next")];
-  return { approved: below.filter(one => one.standing === "approved").length, total: below.length };
+/** What needs this person first: each ask with none ahead of it that holds up others, and, where no one is needed ahead,
+ * the next plan of a chain that will need a yes. Most approved work unblocked, then most tasks, then the oldest. */
+function headsOf(nodes: readonly Node[]): Head[] {
+  // A task whose blocker failed asks only that the blocker be fixed: the blocker says it.
+  const asks = (one: Node) => one.row.needs && !SHARED.has(one.row.code);
+  const plans = (one: Node) => one.row.code === "waiting-dependency" && one.row.standing === "approval" && !one.row.held && !one.row.leadClaim;
+  const found: Node[] = [], promoted: Node[] = [];
+  // At or ahead of each task: whether anything asks, needs a person at all, or is such a plan.
+  const met = new Map<Node, { ask: boolean; need: boolean; plan: boolean }>();
+  for (const loop of loopsOf(nodes)) {
+    const ahead = loop.flatMap(node => node.after.flatMap(one => met.get(one) ?? []));
+    const ask = ahead.some(one => one.ask), need = ahead.some(one => one.need) || loop.some(one => one.row.needs), plan = ahead.some(one => one.plan);
+    loop.sort(older);
+    const asker = loop.find(asks), planner = loop.find(plans);
+    if (asker !== undefined && !ask && asker.next.length > 0) found.push(asker);
+    if (planner !== undefined && !need && !plan) promoted.push(planner);
+    for (const node of loop) met.set(node, { ask: ask || asker !== undefined, need, plan: plan || planner !== undefined });
+  }
+  let walk = 0;
+  const weigh = (node: Node, isPromoted: boolean): Head => {
+    let approved = 0, total = 0;
+    const queue = [node];
+    node.seen = ++walk;
+    for (let from = queue.pop(); from !== undefined; from = queue.pop()) for (const one of from.next) {
+      if (one.seen === walk) continue;
+      one.seen = walk; total++; if (isApproved(one)) approved++;
+      queue.push(one);
+    }
+    return { node, kind: isPromoted ? "approve" : HEADS[node.row.code] ?? "other", promoted: isPromoted, also: [], approved, total };
+  };
+  const byWeight = (a: Head, b: Head) => b.approved - a.approved || b.total - a.total || older(a.node, b.node);
+  const heads = found.map(node => weigh(node, false)), chain = new Map<Node, Head>();
+  // One plan speaks for its chain: the heaviest, with the others in its list.
+  for (const head of promoted.map(node => weigh(node, true)).sort(byWeight)) {
+    const first = chain.get(head.node);
+    if (first !== undefined) { first.also.push(head.node); continue; }
+    heads.push(head);
+    const linked = [head.node];
+    chain.set(head.node, head);
+    for (const node of linked) for (const side of [node.after, node.next]) for (const one of side) if (!chain.has(one)) { chain.set(one, head); linked.push(one); }
+  }
+  return heads.sort(byWeight);
 }
-/** Most approved work unblocked, then most tasks. */
-const byWeight = (a: Weight, b: Weight): number => b.approved - a.approved || b.total - a.total;
+
+/** Whether a yes to these plans is all that `below` waits for: not another task, hold, missing key or unready plan. */
+function freesAll(heads: readonly Head[], below: ReadonlySet<Node>): boolean {
+  const own = new Set(heads.map(one => one.node));
+  return heads.every(one => one.kind === "approve" && one.node.waits.length === 0)
+    && [...below].every(({ row, waits }) => row.code === "waiting-dependency" && !row.held && row.standing !== "unready" && row.standing !== "approved"
+      && waits.every(one => !one.dead && one.node !== null && (own.has(one.node) || below.has(one.node))));
+}
+
+function actionOf({ node: { row }, kind }: Head): ForYouGroup["action"] {
+  const version = `${pathOf(row.rootId)}?version=${encodeURIComponent(row.taskId)}`;
+  return { label: ACTION[kind], href: kind === "approve" ? `${version}#approve`
+    : kind === "review" && row.resultRun !== null ? taskLinkOf({ task: row.taskId, run: row.resultRun }) : version };
+}
+
+function groupsOf(heads: readonly Head[]): Group[] {
+  const failures = new Set(heads.filter(one => one.kind === "failed").map(one => one.node));
+  return heads.map((head): Group => {
+    const { node, kind, also, promoted } = head, { row } = node, below = reach([node], "next");
+    const ordered = inOrder(also.length === 0 ? below : new Set([...below, ...also, ...reach(also, "next")])), count = ordered.length;
+    const starts = node.waits.length === 0 && kind !== "failed" && kind !== "other";
+    const rows = ordered.slice(0, ROWS_MAX).map(one => rowOf(one, node, starts));
+    // A task that needs a person only because of failures shown here, in its own project, is said by them. Every other
+    // task that needs a decision keeps its own row and its place in the count.
+    const said = (one: Node) => one.row.code === "terminal-dependency" && one.row.repo === row.repo
+      && one.waits.every(wait => !wait.dead || (wait.node !== null && failures.has(wait.node) && wait.node.row.repo === row.repo));
+    return {
+      id: row.rootId, title: node.title, href: pathOf(row.rootId), repo: row.repo, at: row.at, kind, promoted,
+      sentence: sentenceOf(kind, head.total, head.approved, freesAll([head], below)), action: actionOf(head),
+      before: promoted ? beforeOf(node) : null,
+      waiting: count === 0 ? null : {
+        count, approved: ordered.filter(isApproved).length, open: count <= OPEN_MAX,
+        labels: count === 1 ? null : { open: also.length > 0 ? "Also waiting" : "Waiting on this", closed: `Then ${rows[0]!.title} and ${count - 1} more` },
+        first: FIRST_ROWS, seeAll: count > FIRST_ROWS ? `See all ${count}` : null, rows,
+        more: count > rows.length ? { label: `${count - rows.length} more in Queued`, href: "/?scope=all&view=queued" } : null,
+      },
+      grouped: [row.rootId, ...(kind === "failed" ? ordered.filter(said).map(one => one.row.rootId) : [])],
+    };
+  });
+}
 
 /** The grouped figure's difference from the Needs you rows, for one project or all of them. */
 export function forYouDelta(read: ForYou, project: string | null): number {
@@ -287,33 +347,32 @@ export function forYouDelta(read: ForYou, project: string | null): number {
   return [...read.delta.values()].reduce((sum, one) => sum + one, 0);
 }
 
-/** One screen's groups; `rows` is what its ungrouped Needs you counts. Null when nothing is grouped. */
+/** One screen's groups; `rows` is what its ungrouped Needs you counts. Null when nothing is grouped. `first`: the screen
+ * draws them. Any other (a later page, Queued) keeps the number and all of its own rows. */
 export function forYouView(read: ForYou, screen: { project: string | null; rows: number; name: (repo: string | null) => string | null; first: boolean }): ForYouView | null {
   const groups = read.groups.filter(one => screen.project === null || one.repo === screen.project);
   if (groups.length === 0) return null;
   return {
     count: screen.rows + forYouDelta(read, screen.project), labels: { first: "Up first", other: "Other tasks" },
-    groups: screen.first ? groups.map(({ repo, members: _members, grouped: _grouped, promoted: _promoted, ...group }) => ({ ...group, project: screen.name(repo) })) : [],
-    grouped: [...new Set(groups.flatMap(one => one.grouped))],
+    groups: screen.first ? groups.map(({ repo, grouped: _grouped, promoted: _promoted, ...group }) => ({ ...group, project: screen.name(repo) })) : [],
+    grouped: screen.first ? [...new Set(groups.flatMap(one => one.grouped))] : [],
   };
 }
 
 /** The Lead's one line on why work isn't running, "1 approval unblocks 4 tasks", with the thing to open. */
 export function unblockLine(read: ForYou, repos: ReadonlySet<string>): { line: string; title: string; repo: string; action: { label: string; href: string } } | null {
-  const groups = read.groups.filter(one => one.repo !== null && repos.has(one.repo) && one.members.length > 0 && one.kind !== "other");
-  const first = groups[0];
+  const heads = read.heads.filter(({ node, kind, total }) => node.row.repo !== null && repos.has(node.row.repo) && total > 0 && kind !== "other");
+  const first = heads[0];
   if (first === undefined) return null;
-  const same = groups.filter(one => one.kind === first.kind), held = new Set(same.flatMap(one => one.members));
+  const same = heads.filter(one => one.kind === first.kind && one.promoted === first.promoted), held = reach(same.map(one => one.node), "next");
   const noun = { approve: "approval", answer: "question", failed: "failure", review: "result", other: "task" }[first.kind];
-  // Only approvals can promise it, and only when nothing else holds the same tasks up.
-  const frees = first.kind === "approve" && !groups.some(one => one.kind !== "approve" && one.members.some(id => held.has(id)));
-  const verb = frees ? "unblock" : "hold", one = same.length === 1;
-  return { line: `${same.length} ${noun}${one ? "" : "s"} ${verb}${one ? "s" : ""}${frees ? "" : " up"} ${tasks(held.size)}`, title: first.title, repo: first.repo!, action: first.action };
+  const frees = freesAll(same, held), verb = frees ? "unblock" : "hold", one = same.length === 1;
+  return { line: `${same.length} ${noun}${one ? "" : "s"} ${verb}${one ? "s" : ""}${frees ? "" : " up"} ${tasks(held.size)}`, title: first.node.title, repo: first.node.row.repo!, action: actionOf(first) };
 }
 
 /** What one task waits for, for its own page: the same words as its row. Null when nothing does. */
 export function taskWaits(blockers: readonly { id: string; title: string | null; admitted: boolean; state: string | null; untilLanded?: boolean }[]): LinkedWords | null {
-  const open = blockers.filter(one => one.state !== "done" || one.untilLanded === true);
-  return open.length === 0 ? null : waitWords(open.map(one => ({ name: one.admitted ? short(one.title ?? one.id) : null, href: one.admitted ? pathOf(one.id) : null,
-    landing: one.untilLanded === true && one.state === "done" })));
+  const open = blockers.filter(one => one.state !== "done" || one.untilLanded === true), hidden = open.find(one => !one.admitted);
+  return open.length === 0 ? null : waitWords(open.filter(one => one.admitted || one === hidden).map(one => ({ name: one.admitted ? short(one.title ?? one.id) : null, href: one.admitted ? pathOf(one.id) : null,
+    landing: one.admitted && one.untilLanded === true && one.state === "done", dead: false, node: null })));
 }

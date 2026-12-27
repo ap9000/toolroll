@@ -46,7 +46,7 @@ function groups(codes: Record<string, string> = {}, access = everything): ForYou
     const code = codes[row.rootId];
     return code === undefined ? row : { ...row, code, needs: needs.has(code), resultRun: code === "ready-to-check" ? 7 : null };
   });
-  return forYouOf(store, later, access, rows);
+  return forYouOf(store, access, rows);
 }
 const lines = (read: ForYou, at = 0) => read.groups[at]?.waiting?.rows.map(row => `${row.title}: ${row.line}`);
 const countOf = (read: ForYou, rows: number) => forYouView(read, { project: null, rows, name: () => null, first: true })?.count;
@@ -72,7 +72,7 @@ test("an unapproved plan heads the approved work behind it, as one item", () => 
 
 test("nothing is grouped, and nothing else is read, when no task waits for another", () => {
   task("alone", "approval");
-  const read = forYouOf(store, later, everything, () => { throw Error("read the whole list"); });
+  const read = forYouOf(store, everything, () => { throw Error("read the whole list"); });
   expect(read.groups).toEqual([]);
   expect(forYouView(read, { project: null, rows: 1, name: () => null, first: true })).toBeNull();
 });
@@ -82,9 +82,9 @@ test("while the first task builds, the next plan heads the group; with none left
   task("service-listings", "approval", ["listing-page"]);
   task("booking", "approved", ["service-listings"]);
   const read = groups({ "listing-page": "running" });
-  expect(read.groups[0]).toMatchObject({ id: "service-listings", kind: "approve", sentence: "Unblocks 1 approved task.",
+  expect(read.groups[0]).toMatchObject({ id: "service-listings", kind: "approve", sentence: "Holding up 1 approved task.",
     before: { line: "Listing page, building", href: "/t/listing-page", working: true }, waiting: { count: 1, labels: null } });
-  expect(lines(read)).toEqual(["Booking: Approved, starts next"]);
+  expect(lines(read)).toEqual(["Booking: Approved"]);
   // The promoted plan is on no Needs you row of its own, so it adds one.
   expect(countOf(read, 0)).toBe(1);
   // A question on another branch has nothing to do with this plan, and doesn't hide it.
@@ -188,11 +188,127 @@ test("hundreds of tasks: two statements, a bounded list, and each project's figu
   for (let at = 0; at < 300; at++) task(`step-${at}`, at % 2 ? "approved" : "approval", [at < 30 ? "head" : `step-${at - 30}`]);
   const rows = workStateRows(store, later, everything), prepared: string[] = [];
   const counted = Object.create(store, { handle: { value: { prepare: (sql: string) => { prepared.push(sql); return store.handle.prepare(sql); } } } }) as Store;
-  const read = forYouOf(counted, later, everything, () => rows);
+  const read = forYouOf(counted, everything, () => rows);
   expect(prepared).toHaveLength(2);
   expect(read.groups).toHaveLength(1);
   expect(read.groups[0]!.sentence).toBe("Unblocks 150 approved tasks and 150 more.");
   expect(read.groups[0]!.waiting).toMatchObject({ count: 300, open: false, first: 5, seeAll: "See all 300", more: { label: "280 more in Queued" } });
   expect(read.groups[0]!.waiting!.rows).toHaveLength(20);
   expect(workCountsByProject(store, later, everything).find(one => one.repo === SHOP)!.totals["needs-you"]).toBe(1);
+});
+
+const rowsOf = (read: ForYou, id: string) => read.groups.find(one => one.id === id)?.waiting?.rows.map(row => `${row.title}: ${row.line}`);
+const waitsOf = (read: ForYou, id: string) => read.waits.get(id)?.map(one => one.text).join("");
+const setState = (id: string, state: string) => store.raw().prepare("UPDATE task SET state=? WHERE id=?").run(state, id);
+
+test("a task that needs its own decision is never folded into another task's group", () => {
+  task("listing-page", "approval");
+  task("payments", "approved");
+  task("classified-api", "approved", [], OTHER);
+  task("checkout", "approved", ["listing-page", "payments"]);
+  task("emails", "approved", ["listing-page", "classified-api"]);
+  setState("payments", "cancelled");
+  setState("classified-api", "failed");
+  const mine: WorkSummaryAccess = { principal: "operator", repos: [SHOP] };
+  const read = groups({}, mine), rows = workStateRows(store, later, mine).filter(row => row.needs);
+  expect(rows.map(row => row.rootId).sort()).toEqual(["checkout", "emails", "listing-page"]);
+  expect(forYouView(read, { project: null, rows: rows.length, name: () => null, first: true })).toMatchObject({ count: 3, grouped: ["listing-page"] });
+  // Approving the plan doesn't start them, and their lines say why.
+  expect(read.groups[0]!.sentence).toBe("Holding up 2 approved tasks.");
+  expect(rowsOf(read, "listing-page")).toEqual(["Checkout: Needs you, Payments didn't finish", "Emails: Needs you, a task in another project didn't finish"]);
+  expect(unblockLine(read, new Set([SHOP]))?.line).toBe("1 approval holds up 2 tasks");
+});
+
+test("a task behind two failures is folded only while both failures are shown", () => {
+  task("search", "approved");
+  task("payments", "approved", [], OTHER);
+  task("checkout", "approved", ["search", "payments"]);
+  for (const id of ["search", "payments"]) setState(id, "failed");
+  const read = groups({ search: "failed", payments: "failed" });
+  expect(read.groups.map(one => one.id)).toEqual(["search", "payments"]);
+  // On the shop's own list the other project's failure isn't there to explain it.
+  expect(forYouView(read, { project: SHOP, rows: 2, name: () => null, first: true })).toMatchObject({ count: 2, grouped: ["search"] });
+});
+
+test("nothing is called approved, next or unblocked unless it is", () => {
+  task("listing-page", "approval");
+  for (const id of ["invalid", "unresolved", "paused", "keyless", "fine"]) task(id, "approved", ["listing-page"]);
+  const run = (sql: string, ...params: string[]) => store.raw().prepare(sql).run(...params);
+  run("UPDATE task_scope SET touches='nonsense' WHERE task_id='invalid'");
+  run("UPDATE task_scope SET profile_state='unresolved',unresolved_reason='Choose an agent' WHERE task_id='unresolved'");
+  run("UPDATE task_ref SET capability_requirements='[\"secret:STRIPE\"]' WHERE external_id='keyless'");
+  const read = groups({ paused: "stopped" });
+  expect(rowsOf(read, "listing-page")).toEqual(["Invalid: Plan isn't ready", "Unresolved: Plan isn't ready", "Paused: Paused", "Keyless: Approved", "Fine: Approved, starts next"]);
+  expect(read.groups[0]!.sentence).toBe("Holding up 5 tasks, 3 approved.");
+  expect(unblockLine(read, new Set([SHOP]))?.line).toBe("1 approval holds up 5 tasks");
+});
+
+test("a plan still behind a build, or behind work this person can't see, promises nothing", () => {
+  task("listing-page", "approved");
+  task("offerings", "approval", ["listing-page"]);
+  task("booking", "approved", ["offerings"]);
+  // Nor does it count work on another branch as held up by it.
+  task("reports", "approval", ["listing-page"]);
+  const read = groups({ "listing-page": "running" });
+  expect(read.groups[0]).toMatchObject({ id: "offerings", sentence: "Holding up 1 approved task." });
+  expect(rowsOf(read, "offerings")).toEqual(["Booking: Approved", "Reports: Needs approval, after Listing page"]);
+  expect(unblockLine(read, new Set([SHOP]))?.line).toBe("1 approval holds up 1 task");
+});
+
+test("a cancelled task heading a group starts nothing", () => {
+  task("listing-page", "approved");
+  task("booking", "approved", ["listing-page"]);
+  task("emails", "approved", ["booking"]);
+  setState("listing-page", "cancelled");
+  expect(rowsOf(groups(), "booking")).toEqual(["Emails: Approved"]);
+});
+
+test("a link to an earlier version of a task is never read as one to its newest", () => {
+  task("listing-page", "approval");
+  task("booking", "approved", ["listing-page"]);
+  setState("listing-page", "failed");
+  // The family's newest version is another task: approving that one doesn't free what waits for the failed first one.
+  const read = forYouOf(store, everything, () => workStateRows(store, later, everything).map(row => row.rootId === "listing-page"
+    ? { ...row, taskId: "listing-page-v2", code: "needs-approval", needs: true } : row));
+  expect(read.groups).toEqual([]);
+  expect(read.delta.size).toBe(0);
+});
+
+test("links of other projects and put-away tasks don't use up the limit", () => {
+  const add = store.raw().prepare("INSERT INTO task_edge(blocked,blocker,until_landed) VALUES(?,?,0)");
+  task("a-secret-head", "none", [], OTHER);
+  for (let at = 0; at < 70; at++) task(`a-secret-${at}`, "none", [], OTHER);
+  for (let at = 0; at < 70; at++) for (let ahead = 0; ahead < at; ahead++) add.run(`a-secret-${at}`, `a-secret-${ahead}`);
+  for (let at = 0; at < 70; at++) task(`a-shelved-${at}`, "none");
+  for (let at = 0; at < 70; at++) for (let ahead = 0; ahead < at; ahead++) add.run(`a-shelved-${at}`, `a-shelved-${ahead}`);
+  store.raw().prepare("INSERT INTO task_archive(task_ref,by,by_kind,rule,reason,at) SELECT id,'operator','person',NULL,'done with',? FROM task_ref WHERE external_id LIKE 'a-shelved-%'").run(T0.toISOString());
+  task("listing-page", "approval");
+  task("booking", "approved", ["listing-page"]);
+  expect(workForYou(store, later, { principal: "operator", repos: [SHOP] }).groups.map(one => one.id)).toEqual(["listing-page"]);
+});
+
+test("only a task that waits for tasks says so, and says a hidden one once", () => {
+  task("listing-page", "approval");
+  for (const id of ["paused", "waiting"]) task(id, "approved", ["listing-page"]);
+  const read = groups({ paused: "retry-scheduled" });
+  expect(read.waits.has("paused")).toBe(false);
+  expect(waitsOf(read, "waiting")).toBe("Waits for Listing page");
+  const hidden = { title: "Classified merger", admitted: false, state: "done", untilLanded: true };
+  expect(taskWaits([{ id: "one", ...hidden }, { id: "two", ...hidden, state: "queued" }])!.map(one => one.text).join("")).toBe("Waits for a task in another project");
+});
+
+test("hundreds of plans before one long chain; past the limit, the plain list with every task on its own", () => {
+  const add = store.raw().prepare("INSERT INTO task_edge(blocked,blocker,until_landed) VALUES(?,?,0)");
+  store.transact(() => {
+    for (let at = 0; at < 300; at++) { task(`step-${at}`, "none"); if (at > 0) add.run(`step-${at}`, `step-${at - 1}`); }
+    for (let at = 0; at < 300; at++) { task(`plan-${at}`, "none"); add.run("step-0", `plan-${at}`); }
+  });
+  const codes = Object.fromEntries(Array.from({ length: 300 }, (_, at) => [`plan-${at}`, "waiting-decision"]));
+  const read = groups(codes);
+  expect(read.groups).toHaveLength(20);
+  expect(read.groups[0]).toMatchObject({ id: "plan-0", waiting: { count: 300 } });
+  // The Lead's line counts every one of them, not the twenty drawn.
+  expect(unblockLine(read, new Set([SHOP]))?.line).toBe("300 questions hold up 300 tasks");
+  store.transact(() => { for (let at = 0; at < 90; at++) for (let ahead = 0; ahead < at - 1; ahead++) add.run(`step-${at}`, `step-${ahead}`); });
+  expect(groups(codes)).toMatchObject({ groups: [], heads: [] });
 });
