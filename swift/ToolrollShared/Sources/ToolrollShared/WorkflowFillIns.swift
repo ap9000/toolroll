@@ -18,10 +18,11 @@ public enum WorkflowTextPiece: Equatable, Sendable {
 }
 
 extension WorkflowEdit {
-    nonisolated(unsafe) private static let fillIn = /\{\{\s*(card\.(?:title|description|email|source)|note|secret\.[A-Z][A-Z0-9_]*|stage\.[a-z0-9\-]+(?:\.(?:items|report))?)\s*\}\}/
+    nonisolated(unsafe) private static let fillIn = /\{\{\s*(card\.(?:title|description|email|source)|note|stage\.[a-z0-9\-]+(?:\.(?:items|report))?)\s*\}\}/
         .matchingSemantics(.unicodeScalar)
     nonisolated(unsafe) private static let inBraces = /\{\{[^}]*\}\}/
-    nonisolated(unsafe) private static let ofStep = /\{\{\s*stage\.[^}]*\}\}/
+    nonisolated(unsafe) private static let ofStep = /\{\{\s*stage\.[a-z0-9\-]+(?:\.(?:items|report))?\s*\}\}/
+    nonisolated(unsafe) private static let ofTemplate = /\{\{\s*param\.[^}]*\}\}/
 
     static func withoutFillIns(_ text: String) -> String { text.contains("{{") ? text.replacing(inBraces, with: "") : text }
 
@@ -45,9 +46,7 @@ extension WorkflowEdit {
     public func fillIns(at step: String, in draft: Draft) -> [WorkflowFillIn] {
         var leads: [String: [String]] = [:]
         for stage in draft.stages {
-            for path in stage.links {
-                if case .string(let id) = stage[path], !id.isEmpty { leads[id, default: []].append(stage.id) }
-            }
+            for id in stage.links.compactMap(stage.target) { leads[id, default: []].append(stage.id) }
         }
         var before = leads[step] ?? [], seen: Set = [step], found: [String] = []
         while !before.isEmpty {
@@ -64,7 +63,7 @@ extension WorkflowEdit {
     }
 
     /// Nothing when it names a step that isn't there, or something that step doesn't hand on.
-    private func words(for name: String, in draft: Draft, order: [String]? = nil) -> String? {
+    func words(for name: String, in draft: Draft, order: [String]? = nil) -> String? {
         let parts = name.split(separator: ".").map(String.init)
         switch name {
         case "card.title": return "the request"
@@ -72,11 +71,12 @@ extension WorkflowEdit {
         case "card.email": return "the address in the request"
         case "card.source": return "where the request came from"
         case "note": return "the latest note"
-        case _ where parts[0] == "secret": return "a saved key"
         default:
             guard let step = draft.step(parts[1]) else { return nil }
             let part = parts.count > 2 ? parts[2] : nil
-            if let part, let block = kind(of: step)?.block, block.hands?.contains(part) != true { return nil }
+            if let block = kind(of: step)?.block {
+                guard let hands = block.hands, part.map(hands.contains) ?? true else { return nil }
+            }
             let made = part == "items" ? "findings" : (part == nil ? "" : "whole ") + made(by: step)
             return "the " + place(of: step, in: draft, order) + made + (isNamed(step) ? " from " + step.title : "")
         }
@@ -102,19 +102,30 @@ extension WorkflowEdit {
 
     /// Text with each fill-in said as what it stands for, on one line, cut to what a block has room for.
     public func plain(_ text: String, _ draft: Draft, room: Int = 80) -> String {
-        var said = "", afterFillIn = false
+        var said = "", afterFillIn = false, newLine = false
+        func add(_ words: String, fillIn: Bool = false) {
+            guard let first = words.first(where: { !$0.isWhitespace }) else { said += words; return }
+            func isWord(_ one: Character?) -> Bool { one.map { $0.isLetter || $0.isNumber } == true }
+            let last = said.last { !$0.isWhitespace }
+            if isWord(last), newLine || fillIn && afterFillIn {
+                // Lines and fill-ins that follow one another would run together.
+                while said.last?.isWhitespace == true { said.removeLast() }
+                said += first.isUppercase ? "… " : fillIn || afterFillIn ? ", " : " "
+            } else if newLine || fillIn && (isWord(said.last) || said.last == ":") || afterFillIn && isWord(words.first) { said += " " }
+            said += words
+            (afterFillIn, newLine) = (fillIn, false)
+        }
         for piece in pieces(of: text, in: draft) {
             switch piece {
-            case .fillIn(let fillIn):
-                if said.last.map({ $0.isLetter || $0.isNumber || $0 == ":" }) == true { said += " " }
-                said += fillIn.words
-                afterFillIn = true
+            case .fillIn(let fillIn): add(fillIn.words, fillIn: true)
             case .text(let text):
+                // What Toolroll doesn't fill in goes out as it is written, so it reads that way too.
                 let text = !text.contains("{{") ? text
-                    : text.replacing(Self.ofStep, with: "what an earlier step made").replacing(Self.inBraces, with: "a detail")
-                if afterFillIn, text.first.map({ $0.isLetter || $0.isNumber }) == true { said += " " }
-                said += text
-                afterFillIn = false
+                    : text.replacing(Self.ofStep, with: "what an earlier step made").replacing(Self.ofTemplate, with: "a detail")
+                for (index, line) in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).enumerated() {
+                    if index > 0 { newLine = true }
+                    add(String(line))
+                }
             }
         }
         let words = said.split(whereSeparator: \.isWhitespace).joined(separator: " ")

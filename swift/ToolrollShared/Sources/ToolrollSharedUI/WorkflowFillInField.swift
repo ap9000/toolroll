@@ -21,9 +21,6 @@ struct WorkflowFillIns {
     let draft: WorkflowEdit.Draft
     let step: String
 
-    /// The settings Toolroll fills in when the step runs.
-    static let paths: Set = ["instructions", "message", "request.url", "request.headers", "request.body", "email.to", "email.subject", "email.body", "tool.args"]
-
     func pieces(_ text: String) -> [WorkflowTextPiece] { edit.pieces(of: text, in: draft) }
     func offered() -> [WorkflowFillIn] { edit.fillIns(at: step, in: draft) }
 }
@@ -257,8 +254,10 @@ final class WorkflowFillInView: PlatformTextView {
     /// Text from outside, a copied one of ours too: each fill-in it knows becomes a unit.
     func insert(_ text: String) {
         let room = saved
-        let text = style.long || room.contains(where: \.isNewline) ? text : WorkflowTyping.kept(text, was: "", long: false)
-        put(made(style.raw ? [.text(text)] : pieces(text)), in: selection)
+        // A copied picture leaves a mark that would stand for a fill-in here.
+        let text = text.replacing("\u{FFFC}", with: "")
+        let kept = style.long || room.contains(where: \.isNewline) ? text : WorkflowTyping.kept(text, was: "", long: false)
+        put(made(style.raw ? [.text(kept)] : pieces(kept)), in: selection)
     }
 
     /// From the Insert menu.

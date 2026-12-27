@@ -24,8 +24,8 @@ extension WorkflowEdit {
     }
 
     /// Those that start at the first step. Any other is named where it comes in.
-    public var firstBegins: [Begin] {
-        let first = (begins ?? []).filter { $0.step == nil || $0.step == start }
+    public func firstBegins(in draft: Draft) -> [Begin] {
+        let first = (begins ?? []).filter { $0.step == nil || $0.step == draft.start }
         return first.isEmpty ? [Begin(say: begins != nil && startSteps?.isEmpty == false ? "When you start it" : starts,
                                        symbol: "play.fill", gives: "Request", step: nil, paused: nil)] : first
     }
@@ -177,6 +177,8 @@ public struct WorkflowOutline: Sendable {
     public struct Chain: Identifiable, Sendable {
         public let id: String
         public let label: String?
+        /// The label is what starts it.
+        public fileprivate(set) var starts = false
         /// What fills the space before its first block. A chain nothing leads to has none.
         public let spot: WorkflowEdit.Spot?
         public fileprivate(set) var links: [Link] = []
@@ -186,6 +188,8 @@ public struct WorkflowOutline: Sendable {
     }
     public struct Link: Identifiable, Sendable {
         public let id: String
+        /// What starts the workflow here, further down than the first step.
+        public fileprivate(set) var begins: [String] = []
         /// Right after this block. A block that parts into ways has none.
         public fileprivate(set) var spot: WorkflowEdit.Spot?
         public fileprivate(set) var asides: [Aside] = []
@@ -209,9 +213,12 @@ public struct WorkflowOutline: Sendable {
     /// Where a step goes when it fails or runs late, if that is somewhere the main chain never gets to.
     public private(set) var detours: [Chain] = []
     public private(set) var loose: [Chain] = []
+    /// What is wrong with the chain as it stands.
+    public let problems: [WorkflowEdit.Problem]
+    let sketches: [String: WorkflowSketch]
 
-    private let edit: WorkflowEdit
-    private let draft: WorkflowEdit.Draft
+    let edit: WorkflowEdit
+    let draft: WorkflowEdit.Draft
     private var drawn = Set<String>()
     /// Where the answers above lead first. Each is drawn under its own answer, not somewhere down another's chain.
     private var awaited = Set<String>()
@@ -221,6 +228,9 @@ public struct WorkflowOutline: Sendable {
     public init(_ edit: WorkflowEdit, _ draft: WorkflowEdit.Draft) {
         self.edit = edit
         self.draft = draft
+        let steps = draft.sketches(edit)
+        sketches = Dictionary(steps.map { ($0.step.id, $0) }) { first, _ in first }
+        problems = draft.problems(edit, steps)
         let first = WorkflowEdit.Spot(after: nil, link: "next", label: "First")
         main = Chain(id: first.id, label: nil, spot: first)
         // A phone's summary names the steps and leaves out where they lead, so nothing is said about that.
@@ -231,13 +241,20 @@ public struct WorkflowOutline: Sendable {
         main = chain(nil, first, draft.start, [])
         drawDetours()
         let left = draft.stages.map(\.id).filter { !drawn.contains($0) }
-        let ledTo = Set(left.flatMap { id in (draft.step(id)?.links ?? []).compactMap { draft.step(id)?[$0]?.text }.filter { $0 != id } })
-        for id in left.filter({ !ledTo.contains($0) }) + left where !drawn.contains(id) {
-            let begins = edit.begins?.filter { $0.step == id }.map(\.words) ?? []
-            let names = begins.isEmpty ? edit.startSteps?.filter { $0.step == id }.map(\.name) ?? [] : begins
-            loose.append(chain(names.isEmpty ? "Nothing leads here yet" : names.joined(separator: "\n"), nil, id, []))
+        let ledTo = Set(left.flatMap { id in draft.step(id).map { step in step.links.compactMap(step.target) }?.filter { $0 != id } ?? [] })
+        for id in left.filter({ !begins($0).isEmpty }) + left.filter({ !ledTo.contains($0) }) + left where !drawn.contains(id) {
+            let names = begins(id)
+            var chain = chain(names.isEmpty ? "Nothing leads here yet" : names.joined(separator: "\n"), nil, id, [])
+            chain.starts = !names.isEmpty
+            if chain.starts, !chain.links.isEmpty { chain.links[0].begins = [] }
+            loose.append(chain)
             drawDetours()
         }
+    }
+
+    private func begins(_ id: String) -> [String] {
+        let begins = edit.begins?.filter { $0.step == id }.map(\.words) ?? []
+        return begins.isEmpty ? edit.startSteps?.filter { $0.step == id }.map(\.name) ?? [] : begins
     }
 
     private mutating func drawDetours() {
@@ -249,10 +266,8 @@ public struct WorkflowOutline: Sendable {
 
     private mutating func chain(_ label: String?, _ spot: WorkflowEdit.Spot?, _ target: String, _ trail: Set<String>) -> Chain {
         var chain = Chain(id: spot?.id ?? "loose/" + target, label: label, spot: spot)
-        guard let step = draft.step(target) else {
-            chain.end = target == "end" && spot?.link.hasPrefix("options.") == true ? .closed : .open
-            return chain
-        }
+        if target == "end", spot?.link.hasPrefix("options.") == true { chain.end = .closed; return chain }
+        guard let step = draft.step(target) else { return chain }
         guard !awaited.contains(target), drawn.insert(target).inserted else {
             chain.end = trail.contains(target) ? .back(target) : .joins(target)
             return chain
@@ -264,11 +279,12 @@ public struct WorkflowOutline: Sendable {
             .init(after: target, link: link, label: "After " + title + (answer.map { " · " + $0 } ?? ""))
         }
         var link = Link(id: target)
+        if target != draft.start { link.begins = begins(target) }
         let goesOn = kind?.acceptsNext ?? step.branches.isEmpty
-        let first = Set(step.branches.map(\.target)).subtracting(drawn).subtracting(awaited)
+        let first = Set(step.branches.compactMap { step.target($0.path) }).subtracting(drawn).subtracting(awaited)
         awaited.formUnion(first)
         for branch in step.branches {
-            if first.contains(branch.target) { awaited.remove(branch.target) }
+            if let to = step.target(branch.path), first.contains(to) { awaited.remove(to) }
             link.ways.append(self.chain(branch.answer.isEmpty ? "No answer yet" : branch.answer, after(branch.path, branch.answer), branch.target, trail))
         }
         func text(_ path: String) -> String { step[path]?.text ?? "" }
@@ -322,7 +338,7 @@ public struct WorkflowOutline: Sendable {
     public func moving(_ id: String, to spot: WorkflowEdit.Spot) -> WorkflowEdit.Draft? {
         guard draft.step(id).map(edit.canMove) == true else { return nil }
         var moved = draft
-        return moved.move(id, from: places[id], to: spot, begins: edit.beginSteps) ? moved : nil
+        return moved.move(id, from: places[id], to: spot) && moved.problems(notIn: self).isEmpty ? moved : nil
     }
 
     /// Every other place this block can go, in the order they are read.
@@ -351,42 +367,24 @@ extension WorkflowEdit {
     public func place(for kind: Kind, after id: String?, in draft: Draft) -> Spot? {
         let outline = WorkflowOutline(self, draft)
         let first = id == nil && (kind.acceptsNext || !kind.defaults.branches.isEmpty) ? outline.main.spot : spot(after: id, in: draft)
-        return ([first, spot(after: nil, in: draft)].compactMap { $0 } + outline.spots).first { draft.takes(kind, at: $0) }
+        return ([first, spot(after: nil, in: draft)].compactMap { $0 } + outline.spots).first { outline.fits(kind, at: $0) }
     }
 }
 
 extension WorkflowEdit.Draft {
     /// Takes a block out of its place and locks it in at another. What came before and after it meet, and every way back
-    /// to it still leads to it. Where that would leave a step nothing leads to any more, nothing changes: a place only the
-    /// block itself leads to can't be reached once it is lifted out.
-    mutating func move(_ id: String, from place: WorkflowEdit.Spot?, to spot: WorkflowEdit.Spot, begins: Set<String>) -> Bool {
+    /// to it still leads to it. `WorkflowOutline.moving` says whether it may.
+    mutating func move(_ id: String, from place: WorkflowEdit.Spot?, to spot: WorkflowEdit.Spot) -> Bool {
         guard let index = stages.firstIndex(where: { $0.id == id }), spot.after != id, spot != place else { return false }
         let before = self, next = stages[index].next
         if let place { lead(place, to: next == place.after ? nil : next) }
-        let target = spot.after.map { step($0)?[spot.link]?.text ?? "" } ?? start
-        let onward = target == id ? next : target.isEmpty || target == "end" && step("end") == nil ? nil : target
+        let target = spot.after.map { step($0)?.target(spot.link) } ?? start
+        let onward = target == id ? next : target
         stages[index]["next"] = onward.map(WorkflowValue.string) ?? .null
         lead(spot, to: id)
         let moved = stages.remove(at: index)
         stages.insert(moved, at: spot.after.flatMap { after in stages.firstIndex { $0.id == after } }.map { $0 + 1 } ?? 0)
-        guard self != before, reached(begins).isSuperset(of: before.reached(begins)) else { self = before; return false }
-        return true
-    }
-
-    /// Whether a block can go here without cutting off what comes after. Only one that ends its chain can't always.
-    public func takes(_ kind: WorkflowEdit.Kind, at spot: WorkflowEdit.Spot) -> Bool {
-        kind.acceptsNext || !kind.defaults.branches.isEmpty || step(spot.after.map { step($0)?[spot.link]?.text ?? "" } ?? start) == nil
-    }
-
-    /// Every step a request can get to.
-    func reached(_ begins: Set<String>) -> Set<String> {
-        let steps = Dictionary(stages.map { ($0.id, $0) }) { first, _ in first }
-        var seen = Set<String>(), left = [start] + begins
-        while let id = left.popLast() {
-            guard let step = steps[id], seen.insert(id).inserted else { continue }
-            left += step.links.compactMap { step[$0]?.text }
-        }
-        return seen
+        return self != before
     }
 
     private mutating func lead(_ spot: WorkflowEdit.Spot, to id: String?) {

@@ -37,11 +37,11 @@ struct WorkflowChain: View {
     static let startID = "start/"
 
     var body: some View {
-        let scene = Scene(edit: edit, draft: draft, selected: selected, words: words, actions: actions)
+        let scene = Scene(edit: edit, draft: draft, notes: outline.notes, selected: selected, words: words, actions: actions)
         VStack(alignment: .leading, spacing: 24) {
             VStack(alignment: .leading, spacing: WorkflowMetrics.gap) {
                 Landing(scene: scene, spot: outline.main.spot, joins: true) {
-                    let begins = edit.firstBegins
+                    let begins = edit.firstBegins(in: draft)
                     WorkflowBlockCard(tile: WorkflowTile(symbol: begins[0].symbol, color: "start", side: WorkflowMetrics.tile),
                                       lines: begins.map { .init(parts: [.init(text: $0.words)], gives: $0.gives) },
                                       step: Self.startID, words: nil, tab: outline.main.spot != nil && (!outline.main.links.isEmpty || actions.editable),
@@ -59,6 +59,7 @@ struct WorkflowChain: View {
     fileprivate struct Scene {
         let edit: WorkflowEdit
         let draft: WorkflowEdit.Draft
+        let notes: [String: [String]]
         let selected: String?
         let words: WorkflowWords?
         let actions: WorkflowChainActions
@@ -138,6 +139,7 @@ struct WorkflowChain: View {
             let said: WorkflowSentence
             let revision: Int
             let asides: [WorkflowSentence]
+            let begins, notes: [String]
             let spot: WorkflowEdit.Spot?
             let joined, narrow, tab, selected, editable: Bool
             let open: WorkflowWord?
@@ -158,6 +160,7 @@ struct WorkflowChain: View {
             let step = shown.step, kind = scene.edit.kind(of: step)
             let card = WorkflowBlockCard(
                 tile: WorkflowTile(kind, side: WorkflowMetrics.tile), lines: [shown.said], name: shown.said.name, asides: shown.asides,
+                begins: shown.begins, notes: shown.notes,
                 how: scene.edit.how(step), step: step.id, words: shown.editable ? scene.words : nil, joined: shown.joined, narrow: shown.narrow,
                 tab: shown.tab, selected: shown.selected, identifier: "workflow.step." + step.id,
                 tap: { scene.actions.select(step.id) }, actions: { menu })
@@ -200,7 +203,7 @@ struct WorkflowChain: View {
                     .init(parts: [.init(text: aside.label + (aside.back ? ", goes back to " : ", goes to ")),
                                   .init(text: scene.title(aside.target), path: Scene.setting(aside.id))])
                 },
-                spot: link.spot, joined: joined, narrow: !Self.wide || width < 340, tab: link.spot != nil && (!last || editable || chain.end != .open),
+                begins: link.begins, notes: scene.notes[link.id] ?? [], spot: link.spot, joined: joined, narrow: !Self.wide || width < 340, tab: link.spot != nil && (!last || editable || chain.end != .open),
                 selected: scene.selected == step.id, editable: editable,
                 open: scene.words?.open.flatMap { $0.step == step.id ? $0 : nil })
         }
@@ -232,7 +235,7 @@ struct WorkflowChain: View {
 
         private func words(_ parts: [WorkflowSentence.Part]) -> some View {
             let words = scene.actions.editable ? scene.words : nil
-            return WorkflowSentenceView(parts: parts, step: chain.links.last?.id ?? chain.spot?.after ?? "", words: words)
+            return WorkflowSentenceView(parts: parts, step: chain.links.last?.id ?? chain.spot?.after ?? "", place: "end/" + chain.id, words: words)
                 .font(DesignTokens.typeCallout).foregroundStyle(.secondary)
                 .padding(.leading, WorkflowMetrics.pad)
                 #if os(iOS)

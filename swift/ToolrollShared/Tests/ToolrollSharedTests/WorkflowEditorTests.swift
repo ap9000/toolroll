@@ -187,6 +187,13 @@ import Testing
     #expect(raw.text == "{\"a\": \"{{card.title}}\"}" && raw.read == raw.text, "Details shows what is saved")
 }
 
+@MainActor @Test func aPastedPictureMarkIsLeftOutAndTheRestIsKept() throws {
+    let field = try Field("See {{stage.a}}")
+    field.caret = field.count
+    field.paste(" and \u{FFFC}{{note}}\u{FFFC} too")
+    #expect(field.text == "See {{stage.a}} and {{note}} too")
+}
+
 @MainActor @Test func aRenamedStepIsSaidAgainWithoutAChange() throws {
     let field = try Field("From {{stage.a}}")
     #if os(macOS)

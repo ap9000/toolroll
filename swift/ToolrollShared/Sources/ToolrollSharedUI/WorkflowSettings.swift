@@ -243,7 +243,7 @@ private struct WorkflowPairFields: View {
                     WorkflowText(label: field.item?[part].label ?? field.label, text: Binding(
                         get: { pairs.rows.indices.contains(index) ? pairs.rows[index][part] : "" },
                         set: { text in edit { $0.set(text, row: index, part: part) } }
-                    ), max: field.item?[part].max, fills: part == 1 && WorkflowFillIns.paths.contains(field.path), raw: true)
+                    ), max: field.item?[part].max, fills: part == 1 && WorkflowEdit.filled.contains(field.path), raw: true)
                 }
             }
         }
@@ -311,7 +311,7 @@ struct WorkflowSetting: View {
         switch field.input {
         case "text", "longText":
             WorkflowText(label: field.label, text: words(path), long: field.input == "longText", max: field.max,
-                         identifier: "workflow.field." + path, fills: WorkflowFillIns.paths.contains(path), raw: field.isAdvanced)
+                         identifier: "workflow.field." + path, fills: WorkflowEdit.filled.contains(path), raw: field.isAdvanced)
         case "time": clock
         case "toggle":
             toggle(isOn: Binding(get: { current == .bool(true) }, set: { value[path] = .bool($0) }))

@@ -28,6 +28,9 @@ struct WorkflowEditor: View {
     private enum Leaving { case close, reload, mac }
     @State private var leaving: Leaving?
     @State private var stale = false
+    /// An edit that makes something wrong, or saving with something wrong, said before it is done.
+    struct Asked { let title, said, button: String; var destructive = false; let go: () -> Void }
+    @State private var asked: Asked?
     @State private var problem: WorkflowEditError?
     @State private var needsMac = false
     #if os(macOS)
@@ -69,6 +72,7 @@ struct WorkflowEditor: View {
                 Button("Discard changes", role: .destructive) { go(way) }
                 Button("Keep editing", role: .cancel) {}
             }
+            .modifier(WorkflowAsks(asked: $asked, here: word == nil || Self.onMacApp))
             .onChange(of: draft) {
                 if !stale { problem = nil }
                 review = nil
@@ -191,6 +195,7 @@ struct WorkflowEditor: View {
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { self.word = nil } } }
             }
+            .modifier(WorkflowAsks(asked: $asked, here: true))
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
@@ -230,7 +235,11 @@ struct WorkflowEditor: View {
     }
 
     private var submitButton: some View {
-        Button { submit(nil) } label: {
+        Button {
+            if let said = WorkflowOutline(source, draft).warning {
+                asked = Asked(title: "Save it like this?", said: said, button: source.button) { submit(nil) }
+            } else { submit(nil) }
+        } label: {
             Text(verbatim: source.button)
                 #if os(macOS)
                 .lineLimit(1)
@@ -324,7 +333,7 @@ struct WorkflowEditor: View {
     private var startPage: some View {
         settingsPage {
             #if os(macOS)
-            WorkflowPanelHeading(tile: WorkflowTile(symbol: source.firstBegins[0].symbol, color: "start", side: 36), title: "How it starts", about: "")
+            WorkflowPanelHeading(tile: WorkflowTile(symbol: source.firstBegins(in: draft)[0].symbol, color: "start", side: 36), title: "How it starts", about: "")
             #endif
             group { starts }
             group { summary }
@@ -425,9 +434,21 @@ struct WorkflowEditor: View {
 
     private func binding(_ step: WorkflowValue) -> Binding<WorkflowValue> {
         Binding(get: { draft.step(step.id) ?? step }, set: { updated in
-            guard let i = draft.stages.firstIndex(where: { $0.id == step.id }) else { return }
-            draft.stages[i] = updated
+            guard let old = draft.step(step.id) else { return }
+            var new = draft
+            new.replace(updated)
+            // Only a change of where it leads can make another block's place wrong. Words are said on their own block.
+            guard !updated.leads(like: old) else { draft = new; return }
+            change(to: new, "Change where it goes?", "Change")
         })
+    }
+
+    /// Makes an edit. One that would make something wrong says what in a sentence first.
+    private func change(to new: WorkflowEdit.Draft, _ title: String, _ button: String, destructive: Bool = false,
+                        copying: (step: String, to: String)? = nil, _ then: @escaping () -> Void = {}) {
+        let make = { draft = new; then() }
+        guard let said = WorkflowOutline(source, draft).consequence(of: new, copying: copying) else { return make() }
+        asked = Asked(title: title, said: said, button: button, destructive: destructive, go: make)
     }
 
     private func nameField(_ step: WorkflowValue) -> some View {
@@ -585,10 +606,12 @@ struct WorkflowEditor: View {
             .accessibilityValue(Text(verbatim: kind.name))
             .accessibilityIdentifier("workflow.kind")
             .workflowLibrary(isPresented: $replacing) {
-                WorkflowStepLibrary(source: source, close: { replacing = false }) { kind, _ in
-                    guard let index = draft.stages.firstIndex(where: { $0.id == step.id }),
-                          kind.kind != step["kind"]?.text else { return }
-                    draft.stages[index] = source.replacingKind(of: step, with: kind)
+                let outline = WorkflowOutline(source, draft)
+                WorkflowStepLibrary(source: source, offers: { outline.offers($0, for: step) }, close: { replacing = false }) { kind, _ in
+                    guard kind.kind != step["kind"]?.text else { return }
+                    var new = draft
+                    new.replace(source.replacingKind(of: step, with: kind))
+                    change(to: new, "Change this block?", "Change")
                 }
             }
         }
@@ -645,14 +668,14 @@ struct WorkflowEditor: View {
     }
 
     private func library(at spot: WorkflowEdit.Spot) -> some View {
-        let spots = WorkflowOutline(source, draft).spots
+        let outline = WorkflowOutline(source, draft), spots = outline.spots
         return WorkflowStepLibrary(source: source, spots: spots, spot: spots.first { $0.id == spot.id } ?? spot,
-                                   fits: { [draft] in draft.takes($0, at: $1) }, close: { adding = nil }) { kind, spot in add(kind, at: spot) }
+                                   fits: { outline.fits($0, at: $1) }, close: { adding = nil }) { kind, spot in add(kind, at: spot) }
     }
 
     /// Without a place of its own, a block goes after the selected one.
     @discardableResult private func add(_ kind: WorkflowEdit.Kind, at place: WorkflowEdit.Spot?) -> Bool {
-        guard let spot = place ?? source.place(for: kind, after: selected, in: draft), draft.takes(kind, at: spot) else {
+        guard let spot = place ?? source.place(for: kind, after: selected, in: draft), WorkflowOutline(source, draft).fits(kind, at: spot) else {
             problem = WorkflowEditError(said: "Every way through already ends, so there is nowhere to add \(kind.name).")
             return false
         }
@@ -682,11 +705,14 @@ struct WorkflowEditor: View {
     private func newID() -> String { "step-" + UUID().uuidString.lowercased().prefix(8) }
 
     private func copy(_ id: String) {
-        let before = draft, new = newID()
-        draft.copy(id, id: new)
-        selected = new
-        path = []
-        undoable("Copy block", back: id, before)
+        let before = draft, copy = newID()
+        var new = draft
+        new.copy(id, id: copy)
+        change(to: new, "Copy this block?", "Copy", copying: (id, copy)) {
+            selected = copy
+            path = []
+            undoable("Copy block", back: id, before)
+        }
     }
 
     private func remove(_ id: String) {
@@ -697,10 +723,13 @@ struct WorkflowEditor: View {
             return
         }
         let successor = draft.step(id)?.next
-        draft.delete(id)
-        selected = successor.flatMap { draft.step($0)?.id } ?? ordered.first?.id
-        path = []
-        undoable("Delete block", back: id, before)
+        var new = draft
+        new.delete(id)
+        change(to: new, "Delete this block?", "Delete", destructive: true) {
+            selected = successor.flatMap { draft.step($0)?.id } ?? ordered.first?.id
+            path = []
+            undoable("Delete block", back: id, before)
+        }
     }
 
     private func undoable(_ name: String, back id: String?, _ before: WorkflowEdit.Draft) {
@@ -748,6 +777,18 @@ struct WorkflowEditor: View {
                 }
             }
         }
+    }
+}
+
+/// Asks before an edit goes through, over whatever is in front.
+private struct WorkflowAsks: ViewModifier {
+    @Binding var asked: WorkflowEditor.Asked?
+    let here: Bool
+    func body(content: Content) -> some View {
+        content.alert(asked?.title ?? "", isPresented: Binding(get: { here && asked != nil }, set: { if !$0, here { asked = nil } }), presenting: asked) { asked in
+            Button(asked.button, role: asked.destructive ? .destructive : nil, action: asked.go)
+            Button("Cancel", role: .cancel) {}
+        } message: { Text(verbatim: $0.said) }
     }
 }
 

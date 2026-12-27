@@ -45,7 +45,6 @@ struct WorkflowFillInTests {
             ("{{stage.a}}", "[the report]"),
             ("{{stage.a.items}}", "[the findings]"),
             ("{{stage.a.report}}", "[the whole report]"),
-            ("{{secret.SHOP_KEY}}", "[a saved key]"),
             ("{{card.title}}\nA reply is ready.\n\n{{stage.b}}\n", "[the request]\nA reply is ready.\n\n[the draft from Write the reply]\n"),
             ("{{card.title}}{{note}}", "[the request][the latest note]"),
             ("👩‍👩‍👧 {{card.title}} 🇫🇷\r\ncafe\u{301} {{note}}\u{301}", "👩‍👩‍👧 [the request] 🇫🇷\r\ncafe\u{301} [the latest note]\u{301}"),
@@ -58,7 +57,7 @@ struct WorkflowFillInTests {
 
     @Test func anythingElseInBracesStaysAsItWasWritten() throws {
         let flow = try flow()
-        for raw in ["{{card.titel}}", "{{Card.title}}", "{{stage.gone}}", "{{stage.a.all}}", "{{stage.b.items}}", "{{secret.shop}}", "{{param.name}}",
+        for raw in ["{{card.titel}}", "{{Card.title}}", "{{stage.gone}}", "{{stage.a.all}}", "{{stage.b.items}}", "{{secret.shop}}", "{{secret.SHOP_KEY}}", "{{stage.c}}", "{{param.name}}",
                     "{{}}", "{{ }}", "{{card.title}", "{card.title}}", "{{card title}}", "{{\n\n", "}}{{", "{\"a\": {\"b\": {}}}", "\u{FFFC}", ""] {
             #expect(shown(raw, flow) == raw)
             #expect(Array(edit.pieces(of: raw, in: flow).map(\.raw).joined().utf8) == Array(raw.utf8))
@@ -94,14 +93,17 @@ struct WorkflowFillInTests {
     @Test func aSentenceKeepsWordsApart() throws {
         let flow = try flow()
         for (raw, said) in [
-            ("{{card.title}}\nA reply is ready.", "the request A reply is ready."),
+            ("{{card.title}}\nA reply is ready.", "the request… A reply is ready."),
+            ("{{card.title}}\n{{note}}\nwaits for you.", "the request, the latest note, waits for you."),
+            ("Two lines.\nNo mark: \n{{note}}\nand one", "Two lines. No mark: the latest note, and one"),
+            ("Wrapped by\nhand", "Wrapped by hand"),
             ("{{card.title}}A reply", "the request A reply"),
-            ("Re:{{card.title}}", "Re: the request"), ("See{{card.title}}{{note}}", "See the request the latest note"),
+            ("Re:{{card.title}}", "Re: the request"), ("See{{card.title}}{{note}}", "See the request, the latest note"),
             ("({{card.title}}), “{{note}}”", "(the request), “the latest note”"),
         ] { #expect(edit.plain(raw, flow) == said) }
         var step = flow
         step.stages[3]["message"] = .string("{{card.title}}\nA reply is ready.")
-        #expect(edit.sentence(of: step.stages[3], in: step).text == "Post “the request A reply is ready.” to the project’s chat")
+        #expect(edit.sentence(of: step.stages[3], in: step).text == "Post “the request… A reply is ready.” to the project’s chat")
     }
 
     @Test func typingNeverLosesALineBreak() {

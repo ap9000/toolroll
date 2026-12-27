@@ -102,6 +102,15 @@ public enum WorkflowValue: Codable, Equatable, Sendable {
         }
     }
 
+    /// The step a way on names, if it names one. A choice's "end" closes the request, whatever a step may be called.
+    func target(_ path: String) -> String? {
+        guard case .string(let id) = self[path], !id.isEmpty, id != "end" || !path.hasPrefix("options.") else { return nil }
+        return id
+    }
+
+    /// Every way on from both goes to the same place.
+    public func leads(like other: Self) -> Bool { links.map { self[$0] } == other.links.map { other[$0] } }
+
     var links: [String] {
         ["next"] + branches.map(\.path) + ["onFail", "limit.to"]
     }
@@ -256,30 +265,24 @@ public struct WorkflowEdit: Decodable, Sendable {
             func visit(_ id: String) {
                 guard seen.insert(id).inserted, let value = step(id) else { return }
                 result.append(value)
-                for path in value.links {
-                    if case .string(let destination) = value[path] { visit(destination) }
-                }
+                for destination in value.links.compactMap(value.target) { visit(destination) }
             }
             visit(start)
             for stage in stages { visit(stage.id) }
             return result
         }
 
-        /// Nothing is added where it would cut off what comes after.
+        /// `WorkflowOutline.fits` says whether it may go here.
         @discardableResult public mutating func add(_ kind: Kind, id: String, after previous: String?, link: String = "next") -> Bool {
-            let spot = Spot(after: previous.flatMap { step($0) }?.id, link: link, label: "")
-            guard !id.isEmpty, step(id) == nil, takes(kind, at: spot) else { return false }
+            guard !id.isEmpty, step(id) == nil else { return false }
             var value = kind.defaults
             value["id"] = .string(id)
             value["kind"] = .string(kind.kind)
             if value.title.isEmpty || value["title"] == nil { value["title"] = .string(kind.name) }
             if let previous, let index = stages.firstIndex(where: { $0.id == previous }) {
-                let target = stages[index][link] ?? .null
-                if target != .string("end") || step("end") != nil {
-                    if !kind.acceptsNext, !value.branches.isEmpty {
-                        if case .string(let next) = target, !next.isEmpty { value.lead(to: next) }
-                    } else if kind.acceptsNext { value["next"] = target }
-                }
+                let next = stages[index].target(link)
+                if kind.acceptsNext { value["next"] = next.map(WorkflowValue.string) ?? .null }
+                else if let next, !value.branches.isEmpty { value.lead(to: next) }
                 stages[index][link] = .string(id)
                 stages.insert(value, at: index + 1)
             } else {
@@ -312,7 +315,7 @@ public struct WorkflowEdit: Decodable, Sendable {
             if start == id { start = next ?? stages.first?.id ?? "" }
             for index in stages.indices {
                 let target = next == stages[index].id ? nil : next
-                for path in stages[index].links where stages[index][path] == .string(id) {
+                for path in stages[index].links where stages[index].target(path) == id {
                     stages[index][path] = target.map(WorkflowValue.string) ?? (path.hasPrefix("options.") ? .string("end") : .null)
                 }
             }

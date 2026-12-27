@@ -6,6 +6,7 @@ public struct WorkflowStepLibrary: View {
     private let source: WorkflowEdit
     private let spots: [WorkflowEdit.Spot]
     private let fits: (WorkflowEdit.Kind, WorkflowEdit.Spot) -> Bool
+    private let offers: (WorkflowEdit.Kind) -> Bool
     private let choose: (WorkflowEdit.Kind, WorkflowEdit.Spot?) -> Void
     private let close: () -> Void
     @State private var search = ""
@@ -15,12 +16,14 @@ public struct WorkflowStepLibrary: View {
     @Environment(\.dynamicTypeSize) private var size
 
     public init(source: WorkflowEdit, spots: [WorkflowEdit.Spot] = [], spot: WorkflowEdit.Spot? = nil,
-                fits: @escaping (WorkflowEdit.Kind, WorkflowEdit.Spot) -> Bool = { _, _ in true }, close: @escaping () -> Void,
+                fits: @escaping (WorkflowEdit.Kind, WorkflowEdit.Spot) -> Bool = { _, _ in true },
+                offers: @escaping (WorkflowEdit.Kind) -> Bool = { _ in true }, close: @escaping () -> Void,
                 choose: @escaping (WorkflowEdit.Kind, WorkflowEdit.Spot?) -> Void) {
         self.source = source
         self.spots = spots
         _spot = State(initialValue: spot)
         self.fits = fits
+        self.offers = offers
         self.choose = choose
         self.close = close
     }
@@ -69,7 +72,7 @@ public struct WorkflowStepLibrary: View {
 
     /// The blocks that can go in this place. Finish can't go in front of another block.
     private var groups: [WorkflowTrayGroup] {
-        WorkflowTrayGroup.all(source, matching: search) { kind in spot.map { fits(kind, $0) } ?? true }
+        WorkflowTrayGroup.all(source, matching: search) { kind in spot.map { fits(kind, $0) } ?? offers(kind) }
     }
 
     /// The title says where the block goes, and is where to change it.

@@ -4,6 +4,8 @@ import ToolrollShared
 /// A setting opened from its own word in a sentence.
 struct WorkflowWord: Identifiable, Hashable {
     let step, path: String
+    /// Which line on the block it is in, when a line under the sentence opens the same setting. Only that word opens it.
+    var place = ""
     var id: String { step + "/" + path }
 }
 
@@ -108,6 +110,7 @@ struct WorkflowWords {
 struct WorkflowSentenceView: View {
     let parts: [WorkflowSentence.Part]
     let step: String
+    var place = ""
     /// Without it nothing can be changed, so nothing is blue.
     let words: WorkflowWords?
     @Environment(\.self) private var environment
@@ -144,14 +147,14 @@ struct WorkflowSentenceView: View {
         }
         #if os(macOS)
         .overlayPreferenceValue(WordPlaces.self) { places in
-            if let words { WordSetting(words: words, step: step, paths: parts.compactMap(\.path), places: places) }
+            if let words { WordSetting(words: words, here: parts.compactMap(\.path).map { WorkflowWord(step: step, path: $0, place: place) }, places: places) }
         }
         #endif
     }
 
     @ViewBuilder private func piece(_ piece: Piece, _ blue: Color) -> some View {
         if let path = piece.path, let words {
-            let word = WorkflowWord(step: step, path: path)
+            let word = WorkflowWord(step: step, path: path, place: place)
             let text = Text(verbatim: piece.text).fontWeight(.semibold).foregroundStyle(blue)
                 .fixedSize(horizontal: false, vertical: true)
                 .background {
@@ -185,8 +188,7 @@ struct WorkflowSentenceView: View {
 /// there are and where they stand, and what is being typed in has to stay open.
 private struct WordSetting: View {
     let words: WorkflowWords
-    let step: String
-    let paths: [String]
+    let here: [WorkflowWord]
     let places: [WordPlaces.Place]
     @State private var shown: WorkflowWord?
 
@@ -202,7 +204,7 @@ private struct WordSetting: View {
         }
         .allowsHitTesting(false)
         .onChange(of: words.open, initial: true) { _, open in
-            shown = open.flatMap { $0.step == step && paths.contains($0.path) ? $0 : nil }
+            shown = open.flatMap { here.contains($0) ? $0 : nil }
         }
     }
 }
@@ -325,6 +327,10 @@ struct WorkflowBlockCard<Actions: View>: View {
     let lines: [WorkflowSentence]
     var name: String?
     var asides: [WorkflowSentence] = []
+    /// What starts the workflow at this block.
+    var begins: [String] = []
+    /// What is wrong here, in plain words.
+    var notes: [String] = []
     var how: String?
     let step: String
     let words: WorkflowWords?
@@ -343,7 +349,7 @@ struct WorkflowBlockCard<Actions: View>: View {
     @Environment(\.toolrollThemeColors) private var colors
 
     private var spoken: String {
-        ([name].compactMap { $0 } + (lines + asides).map(\.text) + [howWords].compactMap { $0 }
+        (begins.map { "Also starts here: " + $0 } + [name].compactMap { $0 } + (lines + asides).map(\.text) + notes + [howWords].compactMap { $0 }
             + (tab ? [lines.first?.gives.map { "Hands on: " + $0 }].compactMap { $0 } : [])).joined(separator: ". ")
     }
     private var howWords: String? { how == "ai" ? "Uses AI" : how == "fixed" ? "Fixed" : nil }
@@ -383,18 +389,29 @@ struct WorkflowBlockCard<Actions: View>: View {
 
     private var said: some View {
         VStack(alignment: .leading, spacing: 4) {
+            ForEach(begins, id: \.self) { said($0, "arrow.turn.down.right", before: "Also starts here: ") }
             if let name {
                 Text(verbatim: name).font(DesignTokens.typeFootnote).foregroundStyle(.secondary).accessibilityHidden(true)
             }
             ForEach(lines.indices, id: \.self) { WorkflowSentenceView(parts: lines[$0].parts, step: step, words: words).fontWeight(.medium) }
             ForEach(asides.indices, id: \.self) {
-                WorkflowSentenceView(parts: asides[$0].parts, step: step, words: words)
+                WorkflowSentenceView(parts: asides[$0].parts, step: step, place: "aside.\($0)", words: words)
                     .font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
             }
+            ForEach(notes, id: \.self) { said($0, "exclamationmark.triangle") }
             if narrow, let howWords { howLabel(howWords) }
         }
         .font(DesignTokens.typeBody)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func said(_ words: String, _ symbol: String, before: String = "") -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Image(systemName: symbol).imageScale(.small)
+            Text(verbatim: before + words).fixedSize(horizontal: false, vertical: true)
+        }
+        .font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
+        .accessibilityHidden(true)
     }
 
     private func howLabel(_ words: String) -> some View {
