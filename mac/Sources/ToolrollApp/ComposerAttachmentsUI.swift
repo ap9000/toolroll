@@ -646,7 +646,7 @@ private struct UndoKeys: NSViewRepresentable {
 
         override func performKeyEquivalent(with event: NSEvent) -> Bool {
             let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
-            guard event.charactersIgnoringModifiers?.lowercased() == "z", flags == .command || flags == [.command, .shift] else { return false }
+            guard event.characters?.lowercased() == "z", flags == .command || flags == [.command, .shift] else { return false }
             if (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true { step(flags.contains(.shift)) }
             return true
         }

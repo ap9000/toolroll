@@ -120,9 +120,9 @@ struct ClientRequestTests {
                 } else {
                     _ = try await client.fileTask(title: sent.text, project: "/shop", body: "", planFirst: true, key: sent.key)
                 }
-                draft.finish(sent, error: nil)
+                draft.finish(sent, .sent)
             } catch {
-                draft.finish(sent, error: error.localizedDescription)
+                draft.finish(sent, .failed(error.localizedDescription))
             }
             #expect(draft.delivered == (session == 24))
         }
@@ -457,7 +457,7 @@ extension ClientRequestTests {
                                                        expectedPredecessor: sent.expectedPredecessor)
             Issue.record("An intervening reply must refuse the send")
         } catch {
-            draft.finish(sent, error: error.localizedDescription)
+            draft.finish(sent, .failed(error.localizedDescription))
         }
         #expect(server.requests.first?.form["expectedPredecessor"] == turn.id)
         #expect(draft.problem == "Another reply arrived." && draft.text == sent.text && !draft.isQueued)

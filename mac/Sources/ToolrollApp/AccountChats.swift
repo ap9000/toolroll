@@ -30,6 +30,8 @@ final class AccountChats {
     var selected: String?
     var running: Set<String> = []
     var home = ComposerDraft()
+    var newWork = ComposerDraft()
+    var leadTab = ComposerDraft()
     var drafts: [String: ComposerDraft] = [:]
     var taskSteerDrafts: [String: ComposerDraft] = [:]
     var fleetNotes: [String: String] = [:]
@@ -47,6 +49,10 @@ final class AccountChats {
     @ObservationIgnored private var secrets: [String: ChatSecrets] = [:]
 
     init(owner: WorkspaceIdentity? = nil) { self.owner = owner }
+
+    func takeTyped(from earlier: AccountChats) {
+        (home, newWork, leadTab) = (earlier.home.moved(), earlier.newWork.moved(), earlier.leadTab.moved())
+    }
 
     func secrets(in id: String) -> ChatSecrets {
         if let known = secrets[id] { return known }

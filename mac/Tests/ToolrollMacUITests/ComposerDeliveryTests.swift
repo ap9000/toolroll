@@ -77,7 +77,7 @@ struct ComposerDeliveryTests {
         let sent = try #require(attempt)
         CardOverlayView(store: store, controller: .shared).sendOverlayMessage()
         #expect(store.workDraftText == sent.text && store.workDraft.isSending)
-        store.workDraft.finish(sent, error: "Offline")
+        store.workDraft.finish(sent, .failed("Offline"))
         #expect(store.workDraftText == sent.text && !store.workDraft.delivered)
     }
 

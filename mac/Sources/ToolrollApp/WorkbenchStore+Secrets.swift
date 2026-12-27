@@ -87,13 +87,13 @@ extension WorkbenchStore {
         if self.chats === chats { await showCard(in: id) }
     }
 
-    func keepUnsent(_ chat: UnsentChat, in project: String, text: String, attachments: [ComposerAttachment]) -> String {
+    func keepUnsent(_ chat: UnsentChat, in project: String, text: String, attachments: [ComposerAttachment], chats: AccountChats) -> String {
         let id = "pending-\(DirectChatDateParser.makeHex32RequestId())"
-        chatThreads.insert(AgentChatThread(id: id, title: "New chat", projectName: project, branch: "", provider: chat.provider,
+        chats.threads.insert(AgentChatThread(id: id, title: "New chat", projectName: project, branch: "", provider: chat.provider,
                                            modelId: chat.modelId, posture: DirectChatPosture.defaultFor(chat.provider), messages: []), at: 0)
         chats.unsent[id] = chat
-        chatReplyDrafts[id] = ComposerDraft(text: SecretText.plainLines(text), attachments: attachments)
-        selectChatThread(id)
+        chats.drafts[id] = ComposerDraft(text: SecretText.plainLines(text), attachments: attachments)
+        if self.chats === chats { selectChatThread(id) }
         return id
     }
 
@@ -118,7 +118,7 @@ extension WorkbenchStore {
             }
         }
         if chats.drafts[tempId]?.heldKey == true, !draft.isEmpty { draft.hold() }
-        chats.drafts[tempId]?.finish(sent, error: nil)
+        chats.drafts[tempId]?.finish(sent, .sent)
         chats.started(id, from: tempId, draft: draft)
         await showStartedChat(id, for: tempId, selecting: chats.selected == tempId, in: chats, client: client)
         guard self.chats === chats, chats.secrets(in: id).expected != nil else { return }

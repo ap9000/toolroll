@@ -314,7 +314,7 @@ struct SecretEntryTests {
         let (store, chat) = connected(key)
         let (window, host) = onScreen(store)
         defer { window.close() }
-        #expect(await store.startChatThread(prompt: text, project: "Shop") == nil)
+        #expect(await store.startChatThread(prompt: text, project: "Shop") == .moved)
         let waiting = try #require(store.selectedChatThreadId)
         try await until("the question") { store.pastedQuestion(in: waiting) != nil }
         #expect(store.chatThreads.first?.id == waiting && store.chatThreads.first?.title == "New chat")
@@ -495,7 +495,7 @@ struct SecretEntryTests {
         let key = madeUpKey()
         let (store, chat) = connected(key)
         for emptied in [true, false] {
-            #expect(await store.startChatThread(prompt: "Use " + key, project: "Shop") == nil)
+            #expect(await store.startChatThread(prompt: "Use " + key, project: "Shop") == .moved)
             let waiting = try #require(store.selectedChatThreadId)
             try await until("the question") { store.pastedQuestion(in: waiting) != nil }
             store.leftChat(waiting)
@@ -656,7 +656,7 @@ struct SecretEntryTests {
             await store.refreshDirectChatDetail(threadId: chat)
         }
 
-        #expect(await store.startChatThread(prompt: "Use " + key + " to list customers \u{1F44B}", project: project, provider: .codex) == nil)
+        #expect(await store.startChatThread(prompt: "Use " + key + " to list customers \u{1F44B}", project: project, provider: .codex) == .moved)
         try await until("the question") { store.selectedChatThreadId.flatMap { store.pastedQuestion(in: $0) } != nil }
         try await picture("1-pasted")
         nothingKept(key, store)

@@ -293,7 +293,7 @@ struct AccountSwitchTests {
         AccountEngine.with { $0.replies["/engine/chat"] = ["leadName": account == "alice" ? "Alice's Lead" : "Sam's Lead"] }
         AccountEngine.letGo()
         await reading.value
-        #expect(account == "alice" || (store.leadChat.leadName != "Alice's Lead" && store.workDraftText.isEmpty && store.leadDraftSeed == nil && store.notice == nil))
+        #expect(account == "alice" || (store.leadChat.leadName != "Alice's Lead" && store.workDraftText.isEmpty && store.chats.leadTab.text.isEmpty && store.notice == nil))
         if kind == "take back" { #expect(mine.home.text == "Alice's words") }
     }
 }

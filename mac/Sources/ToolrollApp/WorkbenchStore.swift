@@ -317,7 +317,8 @@ public final class WorkbenchStore {
     public var projectSettingsTargetName: String? = nil
     public private(set) var projectSettingsSnapshot: ToolrollClient.ProjectSettingsSnapshot? = nil
     public private(set) var standingDirections: [ToolrollClient.StandingDirectionDTO] = []
-    public var isSharedBrowserSheetOpen: Bool = false
+    public var isSharedBrowserSheetOpen: Bool = false { didSet { sharedBrowserSender = isSharedBrowserSheetOpen ? sender : nil } }
+    @ObservationIgnored private var sharedBrowserSender: Sender?
     public private(set) var sharedBrowserState: ToolrollClient.SharedBrowserStateDTO? = nil
     public private(set) var sharedBrowserFrameData: Data? = nil
     public private(set) var sharedBrowserCredentials: ToolrollClient.SharedBrowserCredentialsDTO? = nil
@@ -418,9 +419,12 @@ public final class WorkbenchStore {
     public var lastNotifiedTaskId: String? = nil
     private(set) var chats = AccountChats()
     @ObservationIgnored private var neverClaimed = true
-    var homeDraft: Binding<ComposerDraft> {
+    var homeDraft: Binding<ComposerDraft> { draft(\.home) }
+    var newWorkDraft: Binding<ComposerDraft> { draft(\.newWork) }
+    var leadTabDraft: Binding<ComposerDraft> { draft(\.leadTab) }
+    private func draft(_ box: ReferenceWritableKeyPath<AccountChats, ComposerDraft>) -> Binding<ComposerDraft> {
         let chats = chats
-        return Binding(get: { chats.home }, set: { chats.home = $0 })
+        return Binding(get: { chats[keyPath: box] }, set: { chats[keyPath: box] = $0 })
     }
     public var chatReplyDrafts: [String: ComposerDraft] {
         get { chats.drafts }
@@ -1110,7 +1114,7 @@ public final class WorkbenchStore {
         isInspectorVisible = inspector
     }
 
-    private func leavePreviewForLocalWorkspace() {
+    func leavePreviewForLocalWorkspace() {
         guard activeProfile.isDemo else { return }
         activeProfile = ProfileStore.disconnectedLocalProfile()
         profiles = [activeProfile]
@@ -1118,6 +1122,7 @@ public final class WorkbenchStore {
         activeProject = nil
         selectedTaskId = nil
         useChats(of: nil)
+        neverClaimed = true
         workRowsResponse = WorkRowsResponse()
         leadChat = LeadChatResponse()
         agentsRead = AgentsReadResponse()
@@ -2810,9 +2815,15 @@ public final class WorkbenchStore {
     func useChats(of owner: WorkspaceIdentity?) {
         guard owner == nil || owner != chats.owner else { return }
         let next = AccountChats(owner: owner)
-        if neverClaimed, client != nil || owner != nil { next.home = chats.home.moved() }
+        if neverClaimed, client != nil || owner != nil { next.takeTyped(from: chats) }
         neverClaimed = false
+        if chats.owner != nil {
+            isNewTaskSheetOpen = false
+            isAddProjectSheetOpen = false
+            pendingComposerDraft = nil
+        }
         chats = next
+        VoiceDictationController.shared.accountChanged(in: self)
         closeConfirmations()
     }
 
@@ -2897,6 +2908,10 @@ public final class WorkbenchStore {
         showBackgroundServiceBanner = false
     }
 
+    func chatDestination(_ project: String?) -> [String?] {
+        ["chat", project, defaultChatProvider.rawValue, defaultChatModelId, defaultChatEffort]
+    }
+
     @discardableResult
     public func startChatThread(
         prompt: String,
@@ -2905,11 +2920,11 @@ public final class WorkbenchStore {
         modelId: String? = nil,
         effort: String? = nil,
         attachments: [ComposerAttachment] = [],
-        homeRequestID: String? = nil
-    ) async -> String? {
-        let fromHome = homeRequestID != nil
+        requestID: String? = nil,
+        fromHome: Bool = false
+    ) async -> SendOutcome {
         let trimmed = SecretText.plainLines(prompt).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || !attachments.isEmpty else { return "Enter a message." }
+        guard !trimmed.isEmpty || !attachments.isEmpty else { return .failed("Enter a message.") }
         let chosenProvider = provider ?? defaultChatProvider
         let chosenModel = modelId ?? (provider == nil ? defaultChatModelId : chosenProvider.defaultModelId)
         let allowedEfforts = directChatAvailableEfforts(provider: chosenProvider, modelId: chosenModel)
@@ -2940,13 +2955,13 @@ public final class WorkbenchStore {
             )
             chatThreads.insert(thread, at: 0)
             selectChatThread(thread.id)
-            return nil
+            return .sent
         }
 
         guard let client, isLocalSession else {
             let reason = directChatProblem ?? "Connect to your local Toolroll engine to start a chat."
-            if !fromHome { notice = WorkbenchNotice(kind: .refusal, message: reason) }
-            return reason
+            if requestID == nil { notice = WorkbenchNotice(kind: .refusal, message: reason) }
+            return .failed(reason)
         }
 
         let resolvedProject = localFolderPath(for: projName)
@@ -2956,11 +2971,11 @@ public final class WorkbenchStore {
 
         let chat = UnsentChat(project: resolvedProject, provider: chosenProvider, modelId: chosenModel, effort: chosenEffort)
         if SecretText.command(trimmed) != nil || SecretText.mayHoldKey(trimmed) {
-            sendChatMessage(threadId: keepUnsent(chat, in: projName, text: trimmed, attachments: attachments))
-            return nil
+            sendChatMessage(threadId: keepUnsent(chat, in: projName, text: trimmed, attachments: attachments, chats: chats))
+            return .moved
         }
         let composed = ComposerAttachmentStore.composeSubmission(text: trimmed, attachments: attachments)
-        let request = homeRequestID ?? DirectChatDateParser.makeHex32RequestId()
+        let request = requestID ?? DirectChatDateParser.makeHex32RequestId()
         let initialPrompt = composed.combinedMessage.isEmpty ? trimmed : composed.combinedMessage
         let firstLine = initialPrompt.components(separatedBy: .newlines).first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? initialPrompt
         let optimisticTitle = String(firstLine.prefix(64))
@@ -3022,7 +3037,7 @@ public final class WorkbenchStore {
                 do {
                     try await uploadImageAttachments(images, to: threadId, client: client)
                 } catch {
-                    if fromHome { return "Chat started. " + error.localizedDescription }
+                    if fromHome { return .failed("Chat started. " + error.localizedDescription) }
                     var draft = chats.drafts[tempId] ?? ComposerDraft()
                     draft.attachments.append(contentsOf: images)
                     draft.failQueue(error.localizedDescription)
@@ -3032,15 +3047,14 @@ public final class WorkbenchStore {
             if let draft = chats.drafts.removeValue(forKey: tempId) { chats.drafts[threadId] = draft }
             let wasSelected = chats.selected == tempId || (fromHome && chats.selected == nil && selectedTaskId == nil)
             await showStartedChat(threadId, for: tempId, selecting: wasSelected, in: chats, client: client)
-            return nil
+            return .sent
         } catch let pasted as PastedSecret {
             chats.threads.removeAll { $0.id == tempId }
             chats.running.remove(tempId)
-            guard self.chats === chats else { return nil }
-            let id = keepUnsent(chat, in: projName, text: trimmed, attachments: attachments)
+            let id = keepUnsent(chat, in: projName, text: trimmed, attachments: attachments, chats: chats)
             chats.drafts[id]?.hold()
             chats.secrets(in: id).ask(pasted, draft: trimmed, version: chats.drafts[id]?.version, sent: initialPrompt, request: request)
-            return nil
+            return .moved
         } catch {
             let err = error.localizedDescription
             if let idx = chats.threads.firstIndex(where: { $0.id == tempId }) {
@@ -3054,9 +3068,8 @@ public final class WorkbenchStore {
             }
             chats.running.remove(tempId)
             chats.drafts[tempId]?.failQueue(err)
-            guard self.chats === chats else { return nil }
-            if !fromHome { notice = WorkbenchNotice(kind: .refusal, message: err) }
-            return err
+            if requestID == nil, self.chats === chats { notice = WorkbenchNotice(kind: .refusal, message: err) }
+            return .failed(err)
         }
     }
 
@@ -3111,12 +3124,12 @@ public final class WorkbenchStore {
             chatThreads[idx].messages.append(AgentChatMessage(role: .user, text: composed.combinedMessage))
             chatThreads[idx].messages.append(AgentChatMessage(role: .assistant, text: "Demo reply recorded in isolated clone `\(chatThreads[idx].branch)`."))
             chatThreads[idx].updatedAt = Date()
-            chatReplyDrafts[threadId]?.finish(sent, error: nil)
+            chatReplyDrafts[threadId]?.finish(sent, .sent)
             return
         }
         let chats = chats, unsent = chats.unsent[threadId]
         guard let client, isLocalSession, unsent != nil || !threadId.hasPrefix("pending-") else {
-            chats.drafts[threadId]?.finish(sent, error: "Connect to your local Toolroll engine to send a message.")
+            chats.drafts[threadId]?.finish(sent, .failed("Connect to your local Toolroll engine to send a message."))
             return
         }
 
@@ -3157,7 +3170,7 @@ public final class WorkbenchStore {
                     sendAnyway: anyway?.sendAnyway
                 )
                 chats.secrets(in: threadId).edited("")
-                chats.drafts[threadId]?.finish(sent, error: nil)
+                chats.drafts[threadId]?.finish(sent, .sent)
                 guard self.client === client, self.chats === chats, !deletingChatThreadIds.contains(threadId) else { return }
                 if reply.queued == true {
                     chats.queuedTerminalMessagesByThread[threadId] = reply.queuedFollowUp?.prompt ?? prompt
@@ -3173,7 +3186,7 @@ public final class WorkbenchStore {
                 chats.secrets(in: threadId).ask(pasted, draft: sent.text, version: sent.version, sent: prompt, request: request)
             } catch {
                 if self.chats === chats { recordChatGitErrorIfRelevant(threadId: threadId, error: error.localizedDescription) }
-                chats.drafts[threadId]?.finish(sent, error: error.localizedDescription)
+                chats.drafts[threadId]?.finish(sent, .failed(error.localizedDescription))
             }
         }
     }
@@ -4698,6 +4711,9 @@ public final class WorkbenchStore {
         sharedBrowserState = nil
         sharedBrowserFrameData = nil
         sharedBrowserCredentials = nil
+        sharedBrowserError = nil
+        sharedBrowserStatus = nil
+        sharedBrowserBusy = false
         returnToLeadAfterProjectAdd = false
         selectedTaskId = nil
         approvalCard = nil
@@ -5884,9 +5900,9 @@ public final class WorkbenchStore {
             do {
                 guard self.client === sender.client else { throw ToolrollClientError.refused("The connection changed. Check the project and retry.") }
                 _ = try await fileTask(title: composed.title, project: project, body: details ?? composed.goal, planFirst: planFirst, key: sent.key, from: sender)
-                draft.wrappedValue.finish(sent, error: nil)
+                draft.wrappedValue.finish(sent, .sent)
             } catch {
-                draft.wrappedValue.finish(sent, error: error.localizedDescription)
+                draft.wrappedValue.finish(sent, .failed(error.localizedDescription))
             }
         }
     }
@@ -7138,9 +7154,9 @@ public final class WorkbenchStore {
             do {
                 guard let sender = still(pressed) else { throw ToolrollClientError.refused(Sender.accountChanged) }
                 try await deliverSteer(taskId: taskId, note: note, run: sent.run, key: sent.key, from: sender)
-                pressed.chats.taskSteerDrafts[taskId]?.finish(sent, error: nil)
+                pressed.chats.taskSteerDrafts[taskId]?.finish(sent, .sent)
             } catch {
-                pressed.chats.taskSteerDrafts[taskId]?.finish(sent, error: error.localizedDescription)
+                pressed.chats.taskSteerDrafts[taskId]?.finish(sent, .failed(error.localizedDescription))
             }
         }
     }
@@ -7397,7 +7413,7 @@ public final class WorkbenchStore {
     }
 
     @discardableResult
-    public func askLeadAboutCanvas(_ message: String) async -> String? {
+    public func askLeadAboutCanvas(_ message: String) async -> SendOutcome {
         openLeadCanvas()
         return await sendLeadMessage(message, from: sender)
     }
@@ -7574,19 +7590,19 @@ public final class WorkbenchStore {
               let sent = draft.wrappedValue.begin(destination: destination, leadSession: leadChat.session ?? 0) else { return nil }
         return Task { [sender] in
             guard self.client === sender.client else {
-                draft.wrappedValue.finish(sent, error: "The connection changed. Check the conversation and retry.")
+                draft.wrappedValue.finish(sent, .failed("The connection changed. Check the conversation and retry."))
                 return
             }
-            let problem = await sendLeadMessage(target, attachments: sent.attachments,
+            let outcome = await sendLeadMessage(target, attachments: sent.attachments,
                                                 homeRequestID: sent.key, draftSession: sent.leadSession, from: sender)
-            draft.wrappedValue.finish(sent, error: problem)
+            draft.wrappedValue.finish(sent, outcome)
         }
     }
 
     @discardableResult
-    func sendLeadMessage(_ text: String, attachments: [ComposerAttachment] = [], from sender: Sender) async -> String? {
+    func sendLeadMessage(_ text: String, attachments: [ComposerAttachment] = [], from sender: Sender) async -> SendOutcome {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || !attachments.isEmpty else { return nil }
+        guard !trimmed.isEmpty || !attachments.isEmpty else { return .failed("Enter a message.") }
         let baseMessage = trimmed.isEmpty
             ? ComposerAttachmentStore.composeSubmission(text: "", attachments: attachments).combinedMessage
             : trimmed
@@ -7595,7 +7611,7 @@ public final class WorkbenchStore {
     }
 
     private func sendLeadMessage(_ target: (path: String?, message: String), attachments: [ComposerAttachment],
-                                 homeRequestID: String?, draftSession: Int?, from sender: Sender) async -> String? {
+                                 homeRequestID: String?, draftSession: Int?, from sender: Sender) async -> SendOutcome {
         let (scopedProjectPath, baseMessage) = target
         busyLabel = "Sending to Lead…"
         defer { busyLabel = nil }
@@ -7606,9 +7622,9 @@ public final class WorkbenchStore {
             msgs.append(LeadMessage(id: nextId, role: "user", text: baseMessage, at: "now"))
             msgs.append(LeadMessage(id: nextId + 1, role: "assistant", text: "Demo mode: start local Toolroll (`toolroll up`) or connect a remote workspace (`⌘⇧P`) to chat with your real central Lead.", at: "now"))
             leadChat = LeadChatResponse(leadName: leadChat.leadName, canSend: true, busy: false, messages: msgs)
-            return nil
+            return .sent
         }
-        guard sender.client != nil else { return "Not connected to Toolroll." }
+        guard sender.client != nil else { return .failed("Not connected to Toolroll.") }
 
         let chats = sender.chats
         let startsAnswer = !leadIsWorking
@@ -7623,15 +7639,15 @@ public final class WorkbenchStore {
             if startsAnswer { chats.sendingLeadMessage = nil }
             if let pendingId { chats.pendingWaitingLeadMessages.removeAll { $0.id == pendingId } }
         }
-        let problem = await deliverLeadMessage(baseMessage, to: scopedProjectPath, attachments: attachments, from: sender,
+        let outcome = await deliverLeadMessage(baseMessage, to: scopedProjectPath, attachments: attachments, from: sender,
                                                homeRequestID: homeRequestID, draftSession: draftSession)
-        if problem != nil, startsAnswer, still(sender) != nil { leadTurnStartedAt = nil }
-        return problem
+        if outcome != .sent, startsAnswer, still(sender) != nil { leadTurnStartedAt = nil }
+        return outcome
     }
 
     private func deliverLeadMessage(_ baseMessage: String, to scopedProjectPath: String?, attachments: [ComposerAttachment],
-                                    from sender: Sender, homeRequestID: String?, draftSession: Int?) async -> String? {
-        guard let client = sender.client else { return "Not connected to Toolroll." }
+                                    from sender: Sender, homeRequestID: String?, draftSession: Int?) async -> SendOutcome {
+        guard let client = sender.client else { return .failed("Not connected to Toolroll.") }
         var attachmentIds: [String] = []
         var fallbackAttachments = attachments
         if !attachments.isEmpty {
@@ -7640,7 +7656,7 @@ public final class WorkbenchStore {
                 attachmentIds = upload.attachmentIds
                 fallbackAttachments = upload.endpointMissing ? attachments : upload.unuploaded
             } catch {
-                return error.localizedDescription
+                return .failed(error.localizedDescription)
             }
         }
 
@@ -7648,11 +7664,11 @@ public final class WorkbenchStore {
         do {
             imageUploads = try encodeLeadImages(from: fallbackAttachments)
         } catch {
-            return error.localizedDescription
+            return .failed(error.localizedDescription)
         }
         if UserDefaults.standard.bool(forKey: "toolroll.fullResolution"),
            imageUploads.count < fallbackAttachments.filter({ $0.kind == .image }).count {
-            return "Couldn’t attach every image. Choose up to four readable images."
+            return .failed("Couldn’t attach every image. Choose up to four readable images.")
         }
         var finalMessage = baseMessage
         if !fallbackAttachments.isEmpty && !finalMessage.contains("Attached context:") {
@@ -7672,7 +7688,7 @@ public final class WorkbenchStore {
                 requestId: homeRequestID ?? DirectChatDateParser.makeHex32RequestId()
             )
             let refreshed = try? await client.fetchLeadChat(project: scopedProjectPath)
-            guard self.client === client else { return nil }
+            guard self.client === client else { return .sent }
             if let refreshed {
                 leadChat = refreshed
                 if !refreshed.busy {
@@ -7681,11 +7697,11 @@ public final class WorkbenchStore {
                 }
             }
             startLeadBusyPollingIfNeeded()
-            return nil
+            return .sent
         } catch {
             let words = error.localizedDescription
             if homeRequestID == nil, self.client === client { notice = WorkbenchNotice(kind: .refusal, message: words) }
-            return words
+            return .failed(words)
         }
     }
 
@@ -7760,7 +7776,7 @@ public final class WorkbenchStore {
             liveLeadTurn = nil
             leadChat = LeadChatResponse(leadName: leadChat.leadName, canSend: true, busy: false, messages: msgs)
             leadDraft = restored
-            leadDraftSeed = restored
+            chats.leadTab.text = restored
             composerFocusTick &+= 1
             return true
         }
@@ -7772,9 +7788,9 @@ public final class WorkbenchStore {
             let reply = try await client.takeBackLeadMessage(messageId: messageId, project: projectScope)
             let restored = reply.restoredText ?? ""
             sender.chats.home.text = restored
+            sender.chats.leadTab.text = restored
             guard still(sender) != nil else { return true }
             liveLeadTurn = nil
-            leadDraftSeed = restored
             composerFocusTick &+= 1
             if let refreshed = try? await client.fetchLeadChat(project: resolvedProjectPath(for: selectedProject)), self.client === client {
                 leadChat = refreshed
@@ -7821,15 +7837,13 @@ public final class WorkbenchStore {
         if let url = URL(string: base + (path.hasPrefix("/") ? path : "/" + path)) { NSWorkspace.shared.open(url) }
     }
 
-    public var leadDraftSeed: String?
-
     public internal(set) var automations: AutomationsResponse?
     public var automationToResume: Automation?
 
     public func startAutomationWithLead() {
         openLeadCanvas()
         workDraftText = "Set up a workflow that runs every "
-        leadDraftSeed = "Set up a workflow that runs every "
+        chats.leadTab.text = "Set up a workflow that runs every "
     }
 
     public func openTaskInBrowser(taskId: String) {
@@ -7934,14 +7948,18 @@ public final class WorkbenchStore {
         }
     }
 
+    private var sharedBrowserClient: ToolrollClient? { sharedBrowserSender.flatMap(still)?.client }
+
     public func refreshSharedBrowser(silent: Bool = false) async {
-        guard !activeProfile.isDemo, let client else { return }
+        guard !activeProfile.isDemo, let client = sharedBrowserClient else { return }
+        let chats = chats
         if !silent { sharedBrowserError = nil }
         do {
             let next = try await client.fetchSharedBrowserState()
+            guard self.chats === chats else { return }
             sharedBrowserState = next
             if let active = next.activeSession {
-                if let frame = try? await client.fetchSharedBrowserFrame(session: active.id) {
+                if let frame = try? await client.fetchSharedBrowserFrame(session: active.id), self.chats === chats {
                     sharedBrowserFrameData = frame
                 }
             } else {
@@ -7949,7 +7967,7 @@ public final class WorkbenchStore {
                 sharedBrowserCredentials = nil
             }
         } catch {
-            if !silent {
+            if !silent, self.chats === chats {
                 sharedBrowserError = error.localizedDescription
             }
         }
@@ -7957,33 +7975,37 @@ public final class WorkbenchStore {
 
     public func openSharedBrowser(profile: String, url: String) async {
         let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let client else { return }
+        guard !trimmed.isEmpty, let client = sharedBrowserClient else { return }
+        let chats = chats
         sharedBrowserBusy = true
         sharedBrowserError = nil
         sharedBrowserStatus = nil
-        defer { sharedBrowserBusy = false }
+        defer { if self.chats === chats { sharedBrowserBusy = false } }
         do {
             _ = try await client.openSharedBrowser(profile: profile, url: trimmed, takeover: true)
+            guard self.chats === chats else { return }
             sharedBrowserStatus = "Opened page in shared browser."
             await refreshSharedBrowser(silent: true)
         } catch {
-            sharedBrowserError = error.localizedDescription
+            if self.chats === chats { sharedBrowserError = error.localizedDescription }
         }
     }
 
     public func toggleSharedBrowserTakeover() async {
-        guard let client, let active = sharedBrowserState?.activeSession else { return }
+        guard let client = sharedBrowserClient, let active = sharedBrowserState?.activeSession else { return }
+        let chats = chats
         let nextTakeover = !active.takeover
         sharedBrowserBusy = true
         sharedBrowserError = nil
         sharedBrowserStatus = nil
-        defer { sharedBrowserBusy = false }
+        defer { if self.chats === chats { sharedBrowserBusy = false } }
         do {
             _ = try await client.setSharedBrowserTakeover(
                 session: active.id,
                 active: nextTakeover,
                 reason: nextTakeover ? "Human took over from Mac" : nil
             )
+            guard self.chats === chats else { return }
             sharedBrowserStatus = nextTakeover
                 ? "You have control. Agents are paused on this browser."
                 : "Handed back to agent."
@@ -7994,7 +8016,7 @@ public final class WorkbenchStore {
                 sharedBrowserCredentials = nil
             }
         } catch {
-            sharedBrowserError = error.localizedDescription
+            if self.chats === chats { sharedBrowserError = error.localizedDescription }
         }
     }
 
@@ -8008,14 +8030,15 @@ public final class WorkbenchStore {
         key: String? = nil,
         url: String? = nil
     ) async {
-        guard let client, let active = sharedBrowserState?.activeSession else { return }
+        guard let client = sharedBrowserClient, let active = sharedBrowserState?.activeSession else { return }
+        let chats = chats
         guard active.takeover else {
             sharedBrowserError = "Take over the browser first before interacting."
             return
         }
         sharedBrowserBusy = true
         sharedBrowserError = nil
-        defer { sharedBrowserBusy = false }
+        defer { if self.chats === chats { sharedBrowserBusy = false } }
         do {
             _ = try await client.sendSharedBrowserInput(
                 session: active.id,
@@ -8028,53 +8051,60 @@ public final class WorkbenchStore {
                 key: key,
                 url: url
             )
+            guard self.chats === chats else { return }
             await refreshSharedBrowser(silent: true)
         } catch {
-            sharedBrowserError = error.localizedDescription
+            if self.chats === chats { sharedBrowserError = error.localizedDescription }
         }
     }
 
     public func loadSharedBrowserCredentials() async {
-        guard let client, let active = sharedBrowserState?.activeSession else {
+        guard let client = sharedBrowserClient, let active = sharedBrowserState?.activeSession else {
             sharedBrowserCredentials = nil
             return
         }
+        let chats = chats
         do {
-            sharedBrowserCredentials = try await client.fetchSharedBrowserCredentials(session: active.id)
+            let items = try await client.fetchSharedBrowserCredentials(session: active.id)
+            if self.chats === chats { sharedBrowserCredentials = items }
         } catch {
-            sharedBrowserError = error.localizedDescription
+            if self.chats === chats { sharedBrowserError = error.localizedDescription }
         }
     }
 
     public func fillSharedBrowserCredential(itemId: String, itemTitle: String, field: String) async {
-        guard let client, let active = sharedBrowserState?.activeSession else { return }
+        guard let client = sharedBrowserClient, let active = sharedBrowserState?.activeSession else { return }
+        let chats = chats
         sharedBrowserBusy = true
         sharedBrowserError = nil
         sharedBrowserStatus = nil
-        defer { sharedBrowserBusy = false }
+        defer { if self.chats === chats { sharedBrowserBusy = false } }
         do {
             let res = try await client.fillSharedBrowserCredential(session: active.id, itemId: itemId, field: field)
+            guard self.chats === chats else { return }
             sharedBrowserStatus = "Filled \(res.filled) from \(itemTitle) on \(res.origin)."
             await refreshSharedBrowser(silent: true)
         } catch {
-            sharedBrowserError = error.localizedDescription
+            if self.chats === chats { sharedBrowserError = error.localizedDescription }
         }
     }
 
     public func closeSharedBrowserSession() async {
-        guard let client, let active = sharedBrowserState?.activeSession else { return }
+        guard let client = sharedBrowserClient, let active = sharedBrowserState?.activeSession else { return }
+        let chats = chats
         sharedBrowserBusy = true
         sharedBrowserError = nil
         sharedBrowserStatus = nil
-        defer { sharedBrowserBusy = false }
+        defer { if self.chats === chats { sharedBrowserBusy = false } }
         do {
             _ = try await client.closeSharedBrowser(session: active.id)
+            guard self.chats === chats else { return }
             sharedBrowserFrameData = nil
             sharedBrowserCredentials = nil
             sharedBrowserStatus = "Closed shared browser session."
             await refreshSharedBrowser(silent: true)
         } catch {
-            sharedBrowserError = error.localizedDescription
+            if self.chats === chats { sharedBrowserError = error.localizedDescription }
         }
     }
 

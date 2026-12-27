@@ -1,6 +1,12 @@
 import Foundation
 import enum ToolrollShared.SecretText
 
+public enum SendOutcome: Equatable, Sendable {
+    case sent, moved, failed(String)
+
+    public var problem: String? { if case .failed(let words) = self { words } else { nil } }
+}
+
 public struct ComposerDraft: Sendable {
     public struct Submission: Sendable, Equatable {
         public let text: String
@@ -219,17 +225,18 @@ public struct ComposerDraft: Sendable {
 
     public mutating func fail(_ reason: String) { problem = reason }
 
-    public mutating func finish(_ sent: Submission, error: String?) {
+    public mutating func finish(_ sent: Submission, _ outcome: SendOutcome) {
         guard sending == sent else { return }
         sending = nil
         guard text == sent.text, attachments == sent.attachments else {
-            problem = error
+            problem = outcome.problem
             return
         }
-        if let error {
+        switch outcome {
+        case .failed(let words):
             retry = sent
-            problem = error
-        } else {
+            problem = words
+        case .sent, .moved:
             text = ""
             attachments = []
             undo = []

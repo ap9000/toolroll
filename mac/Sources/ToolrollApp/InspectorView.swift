@@ -1075,9 +1075,13 @@ private struct DiffLineRowView: View {
 
 private struct LeadThreadView: View {
     @Bindable var store: WorkbenchStore
-    @State private var draft = ComposerDraft()
     @State private var isDropTargeted: Bool = false
     @FocusState private var draftFocused: Bool
+
+    private var draft: ComposerDraft {
+        get { store.chats.leadTab }
+        nonmutating set { store.chats.leadTab = newValue }
+    }
 
     private var canSend: Bool {
         !draft.isSending && !draft.isEmpty && (store.leadChat.canSend || store.activeProfile.isDemo)
@@ -1112,9 +1116,7 @@ private struct LeadThreadView: View {
                         }
                     )
 
-                    TextField("Ask Lead or paste screenshot…", text: $draft.text)
-                        .onAppear { takeLeadDraftSeed() }
-                        .onChange(of: store.leadDraftSeed) { _, _ in takeLeadDraftSeed() }
+                    TextField("Ask Lead or paste screenshot…", text: store.leadTabDraft.text)
                         .textFieldStyle(.plain)
                         .font(.system(size: 12.5))
                         .foregroundStyle(ToolrollPalette.ink)
@@ -1154,12 +1156,6 @@ private struct LeadThreadView: View {
     }
 
     private func send() {
-        store.submitLeadDraft($draft)
-    }
-
-    private func takeLeadDraftSeed() {
-        guard let seed = store.leadDraftSeed else { return }
-        draft.text = seed
-        store.leadDraftSeed = nil
+        store.submitLeadDraft(store.leadTabDraft)
     }
 }

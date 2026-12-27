@@ -1131,12 +1131,11 @@ struct WorkHomeView: View {
         case .task:
             store.submitTaskDraft(store.homeDraft, project: project, planFirst: store.workDraftPlanFirst)
         case .chat:
-            let target = ["chat", project, store.defaultChatProvider.rawValue, store.defaultChatModelId, store.defaultChatEffort]
             let chats = store.chats
-            guard let sent = chats.home.begin(destination: target) else { return }
+            guard let sent = chats.home.begin(destination: store.chatDestination(project)) else { return }
             Task {
-                let problem = await store.startChatThread(prompt: sent.text, project: project, attachments: sent.attachments, homeRequestID: sent.key)
-                chats.home.finish(sent, error: problem)
+                let outcome = await store.startChatThread(prompt: sent.text, project: project, attachments: sent.attachments, requestID: sent.key, fromHome: true)
+                chats.home.finish(sent, outcome)
             }
         }
     }

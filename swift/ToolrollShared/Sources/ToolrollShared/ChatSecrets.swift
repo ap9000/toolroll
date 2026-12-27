@@ -105,8 +105,10 @@ public final class ChatSecrets {
     /// `draft`: the words in the box. `sent`: what went out for them, trimmed and with its files named after the words.
     public func ask(_ pasted: PastedSecret, draft: String, version: UUID? = nil, sent: String, request: String) {
         let box = draft as NSString, message = sent as NSString, place = pasted.place
-        let leading = sent.first?.isWhitespace == true ? 0
-            : draft.unicodeScalars.prefix { $0.properties.isWhitespace }.reduce(0) { $0 + $1.utf16.count }
+        func space(_ text: String) -> Int {
+            text.unicodeScalars.prefix { CharacterSet.whitespacesAndNewlines.contains($0) }.reduce(0) { $0 + $1.utf16.count }
+        }
+        let leading = space(draft) - space(sent)
         let said = NSRange(location: place.start, length: place.length)
         let mark = NSRange(location: place.start + leading, length: place.length)
         let found = place.start >= 0 && place.length > 0 && said.upperBound <= message.length && mark.upperBound <= box.length

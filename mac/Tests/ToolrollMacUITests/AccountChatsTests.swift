@@ -80,8 +80,8 @@ struct AccountChatsTests {
             switch sent {
             case "chat":
                 let begun = store.workDraft.begin(), attempt = try #require(begun)
-                let problem = await store.startChatThread(prompt: text, project: nil, homeRequestID: attempt.key)
-                store.workDraft.finish(attempt, error: problem)
+                let outcome = await store.startChatThread(prompt: text, project: nil, requestID: attempt.key, fromHome: true)
+                store.workDraft.finish(attempt, outcome)
                 #expect(store.workDraft.problem != nil)
             case "task":
                 await store.submitTaskDraft(store.homeDraft, project: nil, planFirst: true)?.value
@@ -97,7 +97,7 @@ struct AccountChatsTests {
             #expect(next.text == (text.contains(key) ? earlier : text))
 
             let begun = store.workDraft.begin(), attempt = try #require(begun)
-            store.workDraft.finish(attempt, error: nil)
+            store.workDraft.finish(attempt, .sent)
             #expect(store.workDraftText == earlier && (earlier.isEmpty || saved(home).contains(earlier)))
             #expect(!saved(home).contains(text) && !saved(home).contains(key))
         }
@@ -188,16 +188,16 @@ struct AccountChatsTests {
             editor.insertText(text, replacementRange: editor.selectedRange())
             try await settle(host)
         }
-        func undo(menu: Bool = false, redo: Bool = false) async throws {
+        func undo(menu: Bool = false, redo: Bool = false, printed: String = "z") async throws {
             let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: redo ? [.command, .shift] : .command, timestamp: 0, windowNumber: window.windowNumber,
-                                                      context: nil, characters: "z", charactersIgnoringModifiers: redo ? "Z" : "z", isARepeat: false, keyCode: 6))
+                                                      context: nil, characters: "z", charactersIgnoringModifiers: redo ? printed.uppercased() : printed, isARepeat: false, keyCode: 6))
             try await until("Undo to reach the box") { window.performKeyEquivalent(with: event) }
             if menu, let own = field.currentEditor()?.undoManager, own.canUndo { own.undo() }
             try await settle(host)
         }
         try await type("Alice's words")
         try await until("the words") { store.workDraftText == "Alice's words" }
-        try await undo()
+        try await undo(printed: "\u{44F}")
         try await until("the box to empty") { store.workDraftText.isEmpty && field.stringValue.isEmpty }
         try await undo(redo: true)
         try await until("the words again") { store.workDraftText == "Alice's words" }

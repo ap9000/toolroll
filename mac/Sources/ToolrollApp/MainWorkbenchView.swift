@@ -229,6 +229,7 @@ public struct MainWorkbenchView: View {
                             Task { await store.selectTask(taskId) }
                         }
                     )
+                    .id(store.accountMark)
                 } else if store.workspaceMode == .decide {
                     DecideDeckMacView(
                         controller: store.decideController, proofClient: store.client,
@@ -241,12 +242,15 @@ public struct MainWorkbenchView: View {
                             }
                         }
                     )
+                    .id(store.accountMark)
                 } else if store.workspaceMode == .fleet {
                     LiveFleetView(store: store)
                 } else if store.workspaceMode == .canvas {
                     CanvasWorkspaceView(store: store)
+                        .id(store.accountMark)
                 } else if store.workspaceMode == .automations {
                     AutomationsView(store: store)
+                        .id(store.accountMark)
                 } else if store.workspaceMode == .archive {
                     ArchiveView(store: store)
                 } else if store.workspaceMode == .workbench && (store.paneWorkspace.isSplit || store.selectedChatThread != nil || store.showingStandaloneTerminal || store.selectedCliThread != nil) {
@@ -266,6 +270,7 @@ public struct MainWorkbenchView: View {
                             homeOrOpening
                         } else {
                             TaskCockpitView(store: store)
+                                .id(store.accountMark)
                         }
                     }
                 } else if store.isComposingNewWork {
@@ -279,6 +284,7 @@ public struct MainWorkbenchView: View {
                 } else {
                     TerminalDropTarget(store: store, target: store.paneWorkspace.focusedPaneId) {
                         TaskCockpitView(store: store)
+                            .id(store.accountMark)
                     }
                 }
             }
@@ -287,6 +293,7 @@ public struct MainWorkbenchView: View {
         .workspaceBackground()
         .inspector(isPresented: $store.isInspectorVisible) {
             InspectorView(store: store)
+                .id(store.accountMark)
                 .inspectorColumnWidth(min: 320, ideal: 460, max: 860)
         }
         .navigationTitle(breadcrumbTitle)

@@ -62,7 +62,7 @@ func secretCommandWords() {
 func pastedKeyComesOut() throws {
     let around: [(String, String)] = [
         ("", ""), ("", "\nThen stop."), ("First line\nUse ", ""), ("Hi \u{1F44B}\u{1F3FD}\n\nUse ", " to list customers.\n\nThen stop.\n"),
-        ("\n\n   Use\n\t", "\n\n\n"), ("e\u{301}\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} ", "\u{1F3FD}!"),
+        ("\n\n   Use\n\t", "\n\n\n"), ("\u{200B}", ""), ("\u{200B} Use ", " to list customers."), ("e\u{301}\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} ", "\u{1F3FD}!"),
     ]
     for (before, after) in around {
         for ending in ["\n", "\r\n", "\r"] {
