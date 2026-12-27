@@ -2089,19 +2089,19 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
     } catch { setNoWords("The steps couldn’t be opened. Check your connection."); }
     return null;
   };
-  /** What putting two people's changes together did that neither asked for. Asked about before it is saved. */
+  /** What putting two people's changes together did, and what they both changed. Asked about before it is saved. */
   const [unseen, setUnseen] = useState<MergeNote[]>([]);
   /** Someone saved meanwhile: my changes are made to their version. Says so, and where we both changed the same thing. */
   const rebase = (from: Base, latest: Words, kit: Blocks) => {
     const mine = typed.current!, { draft: merged, both, notes } = kit.mergeDrafts(latest, from, mine, latest as unknown as Base);
     setBase({ ...drawingOf(latest as unknown as Base), revision: latest.revision });
     setDraft(merged);
-    setUnseen(before => [...before, ...notes]);
+    const told = [...both.length ? [{ said: `You both changed ${new Intl.ListFormat("en").format(both.map(one => `“${one}”`))}, and yours is kept.`, holds: () => true }] : [], ...notes];
+    setUnseen(before => [...before, ...told]);
     if (JSON.stringify(drawingOf(mine)) !== JSON.stringify(drawingOf(from))) {
-      const told = notes.map(one => one.said + " ").join(""), left = JSON.stringify(drawingOf(merged)) !== JSON.stringify(drawingOf(latest as unknown as Base));
-      setOutcome({ ok: false, said: left ? `Someone else changed this workflow, so it isn’t saved yet. Their changes and yours are both here now. ${
-        both.length ? `You both changed ${new Intl.ListFormat("en").format(both.map(one => `“${one}”`))}, and yours is kept. ` : ""}${told}Look it over, then save.`
-        : `Someone else changed this workflow. ${told}Nothing of yours is left to save.` });
+      const words = told.map(one => one.said + " ").join(""), left = JSON.stringify(drawingOf(merged)) !== JSON.stringify(drawingOf(latest as unknown as Base));
+      setOutcome({ ok: false, said: left ? `Someone else changed this workflow, so it isn’t saved yet. Their changes and yours are both here now. ${words}Look it over, then save.`
+        : `Someone else changed this workflow. ${words}Nothing of yours is left to save.` });
     }
   };
   // Read again when what starts it changes: the blocks say what does.
@@ -2127,7 +2127,7 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
         setSaving(false);
         warning = kit ? kit.blockEditor(read, typed.current).outline.warning : "The steps couldn’t be checked, so nobody knows whether something in them is missing.";
       }
-      const about = typed.current, said = [...unseen.filter(one => one.holds(about)).map(one => one.said), ...warning ? [warning] : []];
+      const about = typed.current, said = [...new Set([...unseen.filter(one => one.holds(about)).map(one => one.said), ...warning ? [warning] : []])];
       if (said.length) { setOutcome(null); setAsked({ about, said: said.join("\n\n") }); return; }
     }
     const draft = typed.current;

@@ -720,7 +720,12 @@ await journey("steps", SCRIPTED, "A workflow is edited as blocks: words changed 
     await button("Drawing").click();
     await page.locator('[data-zone="wait"]').waitFor();
     await button("Blocks").click();
+    // Typing on takes the message away. What we both changed is said again before it is saved.
+    await page.getByLabel("Workflow name").press("End");
+    await page.keyboard.type("!");
     await button("Save workflow").click();
+    await asks.getByText("You both changed “Send a new one”, and yours is kept.").waitFor();
+    await button("Save anyway").click();
     await button("Save workflow").waitFor({ state: "detached" });
     const kept = await saved(), of = key => kept.find(one => one.id === key);
     if (of("tell").message !== "Refund it today" || of("swap").message !== "Send a new one: {{stage.write}}" || of("kind").options[1].to !== "wait" || of("wait").next !== "swap") throw Error("Not both were saved: " + JSON.stringify(kept.map(one => [one.id, one.next, one.message])));
@@ -749,7 +754,7 @@ await journey("steps", SCRIPTED, "A workflow is edited as blocks: words changed 
     await page.getByLabel("Workflow name").fill("Late parcels");
     await button("Save workflow").click();
     await asks.getByText("The steps couldn’t be checked").waitFor();
-    if ((await flowView(id)).flow.name !== "Late orders") throw Error("It was saved unchecked");
+    if ((await flowView(id)).flow.name === "Late parcels") throw Error("It was saved unchecked");
     await page.unroute("**/engine/workflows/edit?*");
     // Another script is told what the step gives it, and that can be taken away there.
     for (const name of ["restock", "report"]) await post("scripts", { name, about: name, body: "echo ok", timeoutMinutes: "2", language: "shell" });
@@ -804,6 +809,7 @@ await journey("steps", SCRIPTED, "A workflow is edited as blocks: words changed 
     await page.getByText("You both changed “Tell the shop team”, and yours is kept.").waitFor();
     await pictures("conflict-phone");
     await button("Save workflow").click();
+    await button("Save anyway").click();
     await page.locator("[data-workflow-editor]").waitFor({ state: "detached" });
     const last = await saved();
     if (last.find(one => one.id === "tell").message !== "Refund it now" || last.find(one => one.id === "swap").next !== "finish") throw Error("The phone's changes weren't saved");
