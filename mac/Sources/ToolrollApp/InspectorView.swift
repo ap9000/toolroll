@@ -1126,7 +1126,7 @@ private struct LeadThreadView: View {
                         .onSubmit { send() }
 
                     if store.leadIsWorking {
-                        Button("Stop") { Task { await store.stopLeadTurn() } }
+                        Button("Stop") { Task { [sender = store.sender] in await store.stopLeadTurn(from: sender) } }
                             .buttonStyle(KitButtonStyle(.ghost, compact: true))
                             .disabled(!store.leadCanStop)
                     }
@@ -1149,8 +1149,9 @@ private struct LeadThreadView: View {
                 appendUniqueAttachments(incoming, to: &draft.attachments)
             }
             .onDrop(of: store.activeProfile.isDemo ? [] : ComposerDropHelper.acceptedTypes, isTargeted: $isDropTargeted) { providers in
-                ComposerDropHelper.handleDrop(providers: providers) { incoming in
-                    appendUniqueAttachments(incoming, to: &draft.attachments)
+                let box = store.leadTabDraft
+                return ComposerDropHelper.handleDrop(providers: providers) { incoming in
+                    appendUniqueAttachments(incoming, to: &box.wrappedValue.attachments)
                 }
             }
             .padding(10)

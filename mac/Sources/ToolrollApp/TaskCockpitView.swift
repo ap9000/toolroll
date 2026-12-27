@@ -474,7 +474,7 @@ public struct TaskCockpitView: View {
         Menu {
             ForEach(store.presence.accounts, id: \.self) { person in
                 Button {
-                    Task { await store.handOffTask(taskId: row.id, to: person) }
+                    Task { [sender = store.sender] in await store.handOffTask(taskId: row.id, to: person, from: sender) }
                 } label: {
                     HStack {
                         Text(person == store.presence.me ? "@\(person) (me)" : "@\(person)")
@@ -622,29 +622,29 @@ public struct TaskCockpitView: View {
                 Divider()
                 if store.stepCards?.planStopped?.again != nil || store.stepCards?.plan != nil {
                     Button("Plan Again") {
-                        Task { await store.planAgainSelectedTask() }
+                        Task { [sender = store.sender] in await store.planAgainSelectedTask(from: sender) }
                     }
                 }
                 if store.stepCards?.retry != nil {
                     Button("Retry Build") {
-                        Task { await store.retrySelectedTask() }
+                        Task { [sender = store.sender] in await store.retrySelectedTask(from: sender) }
                     }
                 }
                 if let liveRunId = store.stepCards?.liveRun {
                     let paused = store.isRunPaused(runId: liveRunId)
                     Button(paused ? "Resume Active Run" : "Pause Active Run") {
-                        Task { await store.pauseOrResumeSelectedRun() }
+                        Task { [sender = store.sender] in await store.pauseOrResumeSelectedRun(from: sender) }
                     }
                     Button("Stop Active Run") {
-                        Task { await store.stopSelectedTask() }
+                        Task { [sender = store.sender] in await store.stopSelectedTask(from: sender) }
                     }
                 }
                 Button(store.stepCards?.held != nil ? "Resume Task" : "Pause / Hold Task") {
-                    Task { await store.holdOrResumeSelectedTask() }
+                    Task { [sender = store.sender] in await store.holdOrResumeSelectedTask(from: sender) }
                 }
                 Divider()
                 Button("Cancel Task", role: .destructive) {
-                    Task { await store.cancelSelectedTask() }
+                    Task { [sender = store.sender] in await store.cancelSelectedTask(from: sender) }
                 }
             }
             Divider()
@@ -924,7 +924,7 @@ public struct TaskCockpitView: View {
                         if step.kind == "accept" {
                             acceptButton(row, label: step.label)
                         } else {
-                            Button(step.label) { Task { await store.handleOverviewNextStep(step, taskId: row.id) } }
+                            Button(step.label) { Task { [sender = store.sender] in await store.handleOverviewNextStep(step, taskId: row.id, from: sender) } }
                         }
                     }
                     .buttonStyle(KitButtonStyle(step.primary ? .primary : .ghost, compact: true))
@@ -1178,7 +1178,7 @@ public struct TaskCockpitView: View {
 
                         if store.stepCards?.plan != nil || store.stepCards?.planStopped?.again != nil {
                             Button("Replan") {
-                                Task { await store.planAgainSelectedTask() }
+                                Task { [sender = store.sender] in await store.planAgainSelectedTask(from: sender) }
                             }
                             .buttonStyle(KitButtonStyle(.ghost, compact: true))
                         }
@@ -1210,7 +1210,7 @@ public struct TaskCockpitView: View {
                     }
 
                 Button("Not now") {
-                    Task { await store.cancelSelectedTask() }
+                    Task { [sender = store.sender] in await store.cancelSelectedTask(from: sender) }
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
 
@@ -1279,7 +1279,7 @@ public struct TaskCockpitView: View {
                 .buttonStyle(KitButtonStyle(.primary, compact: true))
             } else {
                 Button("Ping phone") {
-                    Task { await store.pingApproval(taskId: taskId) }
+                    Task { [sender = store.sender] in await store.pingApproval(taskId: taskId, from: sender) }
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
 
@@ -2022,7 +2022,7 @@ public struct TaskCockpitView: View {
             HStack(spacing: 8) {
                 if stopped.again != nil {
                     Button("Retry") {
-                        Task { await store.planAgainSelectedTask() }
+                        Task { [sender = store.sender] in await store.planAgainSelectedTask(from: sender) }
                     }
                     .buttonStyle(KitButtonStyle(.primary, compact: true))
                 }
@@ -2031,7 +2031,7 @@ public struct TaskCockpitView: View {
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
                 Button("Discard") {
-                    Task { await store.cancelSelectedTask() }
+                    Task { [sender = store.sender] in await store.cancelSelectedTask(from: sender) }
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
             }
@@ -2108,12 +2108,12 @@ public struct TaskCockpitView: View {
             HStack(spacing: 8) {
                 if store.stepCards?.retry != nil {
                     Button("Retry") {
-                        Task { await store.retrySelectedTask() }
+                        Task { [sender = store.sender] in await store.retrySelectedTask(from: sender) }
                     }
                     .buttonStyle(KitButtonStyle(.primary, compact: true))
                 } else if store.stepCards?.plan != nil {
                     Button("Retry") {
-                        Task { await store.planAgainSelectedTask() }
+                        Task { [sender = store.sender] in await store.planAgainSelectedTask(from: sender) }
                     }
                     .buttonStyle(KitButtonStyle(.primary, compact: true))
                 }
@@ -2122,7 +2122,7 @@ public struct TaskCockpitView: View {
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
                 Button("Discard") {
-                    Task { await store.cancelSelectedTask() }
+                    Task { [sender = store.sender] in await store.cancelSelectedTask(from: sender) }
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
             }
@@ -2154,7 +2154,7 @@ public struct TaskCockpitView: View {
 
             HStack(spacing: 8) {
                 Button("Resume") {
-                    Task { await store.holdOrResumeSelectedTask() }
+                    Task { [sender = store.sender] in await store.holdOrResumeSelectedTask(from: sender) }
                 }
                 .buttonStyle(KitButtonStyle(.primary, compact: true))
                 Button("Open Live") {
@@ -2162,7 +2162,7 @@ public struct TaskCockpitView: View {
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
                 Button("Discard") {
-                    Task { await store.cancelSelectedTask() }
+                    Task { [sender = store.sender] in await store.cancelSelectedTask(from: sender) }
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
             }
@@ -2234,14 +2234,14 @@ public struct TaskCockpitView: View {
                     }
                 } else if candidate.promotedAt == nil {
                     Button("Apply to Task") {
-                        Task { await store.promoteCandidate(taskId: taskId, candidateId: candidate.id) }
+                        Task { [sender = store.sender] in await store.promoteCandidate(taskId: taskId, candidateId: candidate.id, from: sender) }
                     }
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
                 }
 
                 if candidate.canOpenPr {
                     Button("Open PR") {
-                        Task { await store.openCandidatePr(taskId: taskId, candidateId: candidate.id) }
+                        Task { [sender = store.sender] in await store.openCandidatePr(taskId: taskId, candidateId: candidate.id, from: sender) }
                     }
                     .buttonStyle(KitButtonStyle(.primary, compact: true))
                 }
@@ -2868,7 +2868,7 @@ public struct TaskCockpitView: View {
         let paused = store.isRunPaused(runId: runId)
         HStack(spacing: 6) {
             Button {
-                Task { await store.pauseOrResumeSelectedRun() }
+                Task { [sender = store.sender] in await store.pauseOrResumeSelectedRun(from: sender) }
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: paused ? "play.fill" : "pause.fill")
@@ -2881,7 +2881,7 @@ public struct TaskCockpitView: View {
             .help(paused ? "Resume paused build" : "Pause active build without stopping")
 
             Button(role: .destructive) {
-                Task { await store.stopSelectedTask() }
+                Task { [sender = store.sender] in await store.stopSelectedTask(from: sender) }
             } label: {
                 Label("Stop", systemImage: "stop.fill")
             }
@@ -3325,10 +3325,8 @@ public struct TaskCockpitView: View {
         store.chats.taskSteerDrafts[taskId]?.attachments ?? []
     }
 
-    private func addSteerAttachments(_ incoming: [ComposerAttachment], for taskId: String) {
-        var list = store.chats.taskSteerDrafts[taskId]?.attachments ?? []
-        appendUniqueAttachments(incoming, to: &list)
-        store.chats.taskSteerDrafts[taskId, default: ComposerDraft()].attachments = list
+    private func addSteerAttachments(_ incoming: [ComposerAttachment], for taskId: String, to chats: AccountChats) {
+        appendUniqueAttachments(incoming, to: &chats.taskSteerDrafts[taskId, default: ComposerDraft()].attachments)
     }
 
     private func removeSteerAttachment(_ id: UUID, for taskId: String) {
@@ -3360,7 +3358,7 @@ public struct TaskCockpitView: View {
                     demoMode: store.activeProfile.isDemo,
                     compact: true,
                     onAddAttachments: { incoming in
-                        addSteerAttachments(incoming, for: taskId)
+                        addSteerAttachments(incoming, for: taskId, to: store.chats)
                     },
                     onNoClipboardImage: {
                         store.notice = WorkbenchNotice(kind: .info, message: "No image found on the clipboard — copy a screenshot (⌘⌃⇧4) or image first.")
@@ -3434,11 +3432,12 @@ public struct TaskCockpitView: View {
         )
         .shadow(color: Color.black.opacity(0.08), radius: 10, y: 2)
         .onComposerPaste(isActive: !store.activeProfile.isDemo && steerFocused) { incoming in
-            addSteerAttachments(incoming, for: taskId)
+            addSteerAttachments(incoming, for: taskId, to: store.chats)
         }
         .onDrop(of: store.activeProfile.isDemo ? [] : ComposerDropHelper.acceptedTypes, isTargeted: $isComposerDropTargeted) { providers in
-            ComposerDropHelper.handleDrop(providers: providers) { incoming in
-                addSteerAttachments(incoming, for: taskId)
+            let chats = store.chats
+            return ComposerDropHelper.handleDrop(providers: providers) { incoming in
+                addSteerAttachments(incoming, for: taskId, to: chats)
             }
         }
         .padding(.horizontal, 16)

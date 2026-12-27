@@ -56,7 +56,7 @@ struct AutomationsView: View {
             titleVisibility: .visible,
             presenting: store.automationToResume
         ) { automation in
-            Button("Resume") { Task { await store.toggleAutomation(automation) } }
+            Button("Resume") { Task { [sender = store.sender] in await store.toggleAutomation(automation, from: sender) } }
             Button("Keep Paused", role: .cancel) { store.automationToResume = nil }
         } message: { _ in
             Text("It fell due while paused, so it may run once right away, under the terms you signed for it.")
@@ -163,7 +163,7 @@ struct AutomationRow: View {
             }
             if canAct {
                 if automation.runNowTrigger != nil && !automation.isPaused {
-                    Button("Run now") { Task { await store.runAutomationNow(automation) } }
+                    Button("Run now") { Task { [sender = store.sender] in await store.runAutomationNow(automation, from: sender) } }
                         .buttonStyle(KitButtonStyle(.ghost, compact: true))
                 }
                 if !automation.triggers.isEmpty {
@@ -180,7 +180,7 @@ struct AutomationRow: View {
         .contextMenu {
             if let edit { Button("Edit", action: edit) }
             if canAct, automation.runNowTrigger != nil, !automation.isPaused {
-                Button("Run Now") { Task { await store.runAutomationNow(automation) } }
+                Button("Run Now") { Task { [sender = store.sender] in await store.runAutomationNow(automation, from: sender) } }
             }
             if canAct, !automation.triggers.isEmpty {
                 Button(automation.isPaused ? "Resume" : "Pause") { toggle() }
@@ -199,7 +199,7 @@ struct AutomationRow: View {
         if automation.isPaused && automation.resumeRunsNow {
             store.automationToResume = automation
         } else {
-            Task { await store.toggleAutomation(automation) }
+            Task { [sender = store.sender] in await store.toggleAutomation(automation, from: sender) }
         }
     }
 

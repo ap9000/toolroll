@@ -160,7 +160,7 @@ public struct LocalCliThreadView: View {
         HStack(spacing: 8) {
             if !isRepoConnected, let path = thread.projectPath {
                 Button("Connect Repo") {
-                    Task { await store.addLocalProject(path: path) }
+                    Task { [sender = store.sender] in await store.addLocalProject(path: path, from: sender) }
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
                 .help("Add \(thread.projectName) to Toolroll")
@@ -194,7 +194,7 @@ public struct LocalCliThreadView: View {
             .help("Copy `\(thread.resumeCommand)` to resume in your terminal")
 
             Button {
-                Task { await store.continueCliThreadAsTask(thread) }
+                Task { [sender = store.sender] in await store.continueCliThreadAsTask(thread, from: sender) }
             } label: {
                 Label("Continue in Toolroll", systemImage: "arrow.right")
             }

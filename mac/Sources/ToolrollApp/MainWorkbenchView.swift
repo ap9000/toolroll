@@ -469,7 +469,7 @@ public struct MainWorkbenchView: View {
                     Task { await store.refreshChatDiff(threadId: thread.id) }
                 }
                 Button("Repair Git Workspace") {
-                    Task { await store.repairChatGitBinding(threadId: thread.id) }
+                    Task { [sender = store.sender] in await store.repairChatGitBinding(threadId: thread.id, from: sender) }
                 }
                 Divider()
                 Button("Delete Chat", role: .destructive) {

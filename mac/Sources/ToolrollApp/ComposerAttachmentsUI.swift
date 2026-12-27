@@ -205,9 +205,7 @@ private final class ComposerPasteMonitorBox: @unchecked Sendable {
             }
             guard !attachments.isEmpty else { return event }
             let callback = self.onAttachments
-            Task { @MainActor in
-                callback?(attachments)
-            }
+            MainActor.assumeIsolated { callback?(attachments) }
             return nil
         }
     }
