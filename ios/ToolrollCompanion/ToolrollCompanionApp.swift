@@ -46,6 +46,7 @@ struct ToolrollCompanionApp: App {
                 }
                 #endif
                 .onChange(of: scenePhase) { _, phase in
+                    appState.sceneChanged(inactive: phase == .inactive)
                     switch phase {
                     case .active:
                         Task { await appState.handleForeground() }

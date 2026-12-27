@@ -507,23 +507,78 @@ final class CompanionJourneyUITests: JourneyCase {
         }
     }
 
-    func test11dDirectChat() throws {
-        launchLocked()
+    private func sendDirectJourney(_ text: String, action: String = "Send") {
+        let field = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
+        XCTAssertTrue(field.waitForExistence(timeout: 20))
+        field.tap()
+        field.typeText(text)
+        tap(action)
+    }
+
+    private func startExportChat(systemSheet: Bool = false) {
+        launchLocked(systemSheet ? ["--soft-passkey-sheet"] : [])
         openLeadTab()
-        func send(_ text: String, action: String = "Send") {
-            let field = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
-            XCTAssertTrue(field.waitForExistence(timeout: 20))
-            field.tap()
-            field.typeText(text)
-            tap(action)
-        }
-        send("Ask Codex to check exports.")
+        sendDirectJourney("Ask Codex to check exports.")
         reveal("Start a chat with Codex", timeout: 45)
         tap("direct.prompt.more")
         waitFor("Explain any rounding differences.")
         shot("46-direct-card")
         tap("Start chat")
+        if systemSheet { answerPasskeySheet() }
         waitFor("I checked the rows.", timeout: 30)
+    }
+
+    /// iOS's own alert, standing in for the passkey sheet: it leaves the app inactive, and the passkey answers as it goes.
+    private func answerPasskeySheet() {
+        let answer = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Cancel"]
+        XCTAssertTrue(answer.waitForExistence(timeout: 20))
+        XCTAssertTrue(answer.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        answer.tap()
+        // A tap while the alert is still arriving is lost.
+        if !answer.waitForNonExistence(timeout: 5) { answer.tap() }
+        XCTAssertTrue(answer.waitForNonExistence(timeout: 10))
+    }
+
+    /// The typed value survives the passkey sheet, which leaves the app inactive, and never survives leaving the app.
+    func testDirectSecretCard() throws {
+        startExportChat(systemSheet: true)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        sendDirectJourney("How is the export check going? Check payments too.")
+        waitFor("Codex finished")
+        // Threads kept this conversation open. A row in the Lead chat moves as messages arrive.
+        app.tabBars.buttons["Threads"].tap()
+        let field = app.secureTextFields["Payments key"], save = button("Save securely")
+        XCTAssertTrue(field.waitForExistence(timeout: 20))
+        XCTAssertTrue(field.wait(for: \.isEnabled, toEqual: true, timeout: 20))
+        XCTAssertFalse(save.isEnabled)
+        XCTAssertFalse(element(containing: "Open this chat on the web").exists)
+        workflowShots("synthetic-secret-request")
+
+        field.tap()
+        field.typeText(UUID().uuidString)
+        XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        // Leaving wipes the field, and locks approvals on the Mac.
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(field.waitForExistence(timeout: 20))
+        XCTAssertTrue(field.wait(for: \.isEnabled, toEqual: true, timeout: 20))
+        XCTAssertFalse(save.isEnabled, "what was typed is gone after leaving the app")
+
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Destination'")).firstMatch.tap()
+        tap("This run only")
+        field.tap()
+        field.typeText(UUID().uuidString)
+        XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        save.tap()
+        answerPasskeySheet()
+        waitFor("PAYMENTS_KEY · This run only", timeout: 30)
+        waitFor("Checking refunds now.")
+        XCTAssertFalse(field.exists)
+        workflowShots("synthetic-secret-receipt")
+    }
+
+    func test11dDirectChat() throws {
+        startExportChat()
         XCTAssertFalse(element(containing: "matches to the cent").exists)
         let tabs = app.tabBars.buttons
         XCTAssertTrue(tabs["Threads"].isSelected)
@@ -565,7 +620,7 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("1 file changed")
         back.tap()
         waitFor("Codex is finished")
-        send("Ask Codex about refunds in that chat.")
+        sendDirectJourney("Ask Codex about refunds in that chat.")
         XCTAssertTrue(app.staticTexts["Ask Codex about refunds in that chat."].firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 10),
                       "Your own message comes into view when you send it")
         reveal("Can you check refunds separately?")
@@ -579,7 +634,7 @@ final class CompanionJourneyUITests: JourneyCase {
         XCTAssertTrue(tabs["Lead"].isSelected)
         receipt.tap()
         waitFor("Checking refunds now.")
-        send("Include the last two weeks.", action: "Queue message")
+        sendDirectJourney("Include the last two weeks.", action: "Queue message")
         waitFor("Sent to Codex")
         tap("Stop")
         waitFor("Stopped")

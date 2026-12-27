@@ -165,3 +165,94 @@ struct DirectChatSessionViewTests {
         #expect(review.approval.wording == "Open Claude terminal · Shop on Alex's Mac")
     }
 }
+
+extension DirectChatSessionViewTests {
+    @Test func directSecretRequiresNegotiatedConnection() async throws {
+        let json = """
+        {"id":1,"turnId":"\(terminalId)","prompt":"Check payments","reply":"","status":"completed","truncated":false,
+         "secretCard":{"id":"\(threadId)","name":"PAYMENTS_KEY","label":"Payments key","chat":"Shop","href":""}}
+        """
+        let turn = try JSONDecoder().decode(DirectTurn.self, from: Data(json.utf8))
+        let card = try #require(turn.secretCard)
+        let stable = try #require(turn.turnId)
+        #expect(stable == terminalId && turn.reply.isEmpty)
+        let params = ["turn": stable, "secretCard": card.id, "destination": "decline"]
+        let h = try Harness()
+        let source = LiveCompanionSource(client: h.client)
+        _ = try await h.connect()
+        await #expect(throws: DirectSecretFailure.self) { try await source.directSecret(threadId, fields: params) }
+        await h.client.disconnect()
+        await #expect(throws: DirectSecretFailure.self) { try await source.directSecret(threadId, fields: params) }
+        let methods = await h.mac.methods
+        #expect(!methods.contains("chat.direct.secret"))
+        await h.mac.set("chat.direct.secret", .result(#"{"ok":true,"turnId":"\#(threadId)"}"#))
+        _ = try await h.connect()
+        try await source.directSecret(threadId, fields: params)
+        let sent = await h.mac.params.last
+        #expect(sent?["turn"] == stable && sent?["secretCard"] == card.id && sent?["idempotencyKey"] == nil)
+        await h.client.disconnect()
+    }
+}
+
+@Test("A passkey sheet counts as up until the app is in front again, and leaving the app ends it")
+func systemSheetSettlesWithTheScene() {
+    var sheet = SystemSheet()
+    sheet.present()
+    sheet.sceneChanged(inactive: true)
+    sheet.answer()
+    #expect(sheet.isUp, "It answered, but it's still leaving the screen")
+    sheet.sceneChanged(inactive: false)
+    #expect(!sheet.isUp)
+    // One that never covered the app ends when it answers.
+    sheet.present()
+    sheet.answer()
+    #expect(!sheet.isUp)
+    // A second sheet over the first one's exit isn't ended by it.
+    sheet.present()
+    sheet.sceneChanged(inactive: true)
+    sheet.answer()
+    sheet.present()
+    sheet.sceneChanged(inactive: false)
+    #expect(sheet.isUp)
+}
+
+@Test("A secret answer asks for the passkey as this iPhone is set, leaves no window behind and is never sent twice")
+@MainActor
+func directSecretApprovalRules() async {
+    struct Case { var always = false, open = true, unlocks = true, refusal: DirectSecretFailure? = nil, steps: [String] }
+    let cases: [Case] = [
+        .init(steps: ["check", "send"]),
+        .init(open: false, steps: ["check", "passkey", "send"]),
+        .init(open: false, unlocks: false, refusal: .unlock, steps: ["check", "passkey"]),
+        .init(always: true, steps: ["check", "passkey", "send", "relock"]),
+        .init(always: true, unlocks: false, refusal: .unlock, steps: ["check", "passkey", "relock"]),
+        .init(always: true, refusal: .unavailable, steps: ["check", "passkey", "send", "relock"]),
+        .init(refusal: .unlock, steps: ["check", "send", "forget"]),
+        .init(refusal: .unavailable, steps: ["check", "send"]),
+    ]
+    for one in cases {
+        var steps: [String] = [], thrown: DirectSecretFailure?
+        do {
+            try await DirectChat.answerSecret(
+                alwaysAsk: one.always,
+                windowOpen: { steps.append("check"); return one.open },
+                unlock: { steps.append("passkey"); if !one.unlocks { throw CancellationError() } },
+                validate: {},
+                send: { steps.append("send"); if let refusal = one.refusal { throw refusal } },
+                forgetWindow: { steps.append("forget") },
+                relock: { steps.append("relock") }
+            )
+        } catch { thrown = error as? DirectSecretFailure }
+        #expect(steps == one.steps && thrown == one.refusal)
+    }
+    // The chat changed while the passkey was up: nothing is sent, and "Always ask" still closes what it opened.
+    var checks = 0, relocked = false
+    await #expect(throws: DirectSecretFailure.changed) {
+        try await DirectChat.answerSecret(
+            alwaysAsk: true, windowOpen: { false }, unlock: {},
+            validate: { checks += 1; if checks == 3 { throw DirectSecretFailure.changed } },
+            send: { Issue.record("Sent for a chat that changed") }, forgetWindow: {}, relock: { relocked = true }
+        )
+    }
+    #expect(relocked)
+}
