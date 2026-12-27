@@ -50,7 +50,9 @@ function compare(before: string, after: string) {
 }
 
 export function Changes({ base, current, option, paged = false }: {base: Detail["base"]; current: string; option: string; paged?: boolean}) {
-  const lines = useMemo(() => base?.state === "ok" || base?.state === "edit" ? compare(section(base.body, option), current) : [], [base, current, option]);
+  // By the words compared, not the object they came in: the same lines keep the reader's place when the page is drawn again.
+  const before = base?.state === "ok" || base?.state === "edit" ? base.body : null;
+  const lines = useMemo(() => before === null ? [] : compare(section(before, option), current), [before, current, option]);
   if (!base) return <div role="status" className="cv-loading">Reading changes…</div>;
   if (base.state === "unreadable") return <p role="status">Couldn’t read the last saved version.</p>;
   if (base.state === "none") return <p role="status">Nothing saved in git yet, so everything here is new.</p>;

@@ -7,25 +7,46 @@ the older format.
 
 ## Unreleased
 
-### New
-
-- **What unblocks the most, first.** For you in the Mac and iPhone apps shows linked tasks as one item, as the web does:
-  the approval or failure they wait on leads, with the tasks behind it. Every badge counts them once.
-- **Secrets from Mac and iPhone.** Type /secret in a Direct Chat, or paste a key and choose Save it safely.
-- **1Password on secret cards.** On the web, Mac or iPhone, choose Use 1Password instead of typing the value.
-- **Workflows as blocks.** The web, Mac and iPhone show a workflow as a chain of blocks you add, move and fill in. A
-  change that would send a blank, cut a block off or go round without an end says so first.
-- **Two people, one workflow.** On the web, saving after someone else keeps both changes and says what you both changed.
-- **Say the next step.** On the web, Mac and iPhone, say what should happen next in a workflow. Claude makes the
-  block, and you see it filled in from a real request. Nothing is sent, and nothing changes until you press Keep.
-
 ### Changed
 
 - **Agents work with fewer limits.** On Mac and Linux, builds can use your files, tools and the internet as you can.
   Toolroll's own data, sign-ins and settings stay closed to them. The security guide says what is open.
+
+### Fixed
+
+- **Time to save on Linux.** When a terminal closes or a chat's agent is stopped, the programs in it get a moment to
+  save before they are ended, as on a Mac.
+- **Removing a closed terminal.** A terminal you closed can be removed even when the next one was opened right away, or
+  the computer was too busy for a moment to list its programs. If it has to stay, the message says why.
+- **Telegram replies on a busy computer.** A message no longer waits minutes for its answer because the database was
+  in use for a moment, and a reply isn't sent twice for that reason.
+
+### Action needed
+
+- **Some approvals ask again.** Plans, workflows and releases approved with the old file or network limits stop and
+  ask before they go on. Approve each one again.
+
+## 0.9.230 — 2026-12-27
+
+Build workflows from blocks on the web, Mac and iPhone, and say the next step in your own words.
+
+### New
+
+- **Workflows as blocks.** The web, Mac and iPhone show a workflow as a chain of blocks you add, move and fill in. A
+  change that would send a blank, cut a block off or go round without an end says so first.
+- **Say the next step.** On the web, Mac and iPhone, say what should happen next in a workflow. Claude makes the
+  block, and you see it filled in from a real request. Nothing is sent, and nothing changes until you press Keep.
+- **Two people, one workflow.** On the web, saving after someone else keeps both changes and says what you both changed.
+- **What unblocks the most, first.** For you in the Mac and iPhone apps shows linked tasks as one item, as the web does:
+  the approval or failure they wait on leads, with the tasks behind it. Every badge counts them once.
+- **Secrets from Mac and iPhone.** Type /secret in a Direct Chat, or paste a key and choose Save it safely.
+- **1Password on secret cards.** On the web, Mac or iPhone, choose Use 1Password instead of typing the value.
+
+### Changed
+
 - **Saved secrets need your yes.** An API token can't change a workflow that uses a saved secret. Make the change in
   Workflows. Runs stay as they were.
-- **Steps run what you approved.** If a card's result changes after your approval, the card goes back and asks you again.
+- **Steps run what you approved.** If a card's result changes after your approval, the card asks you again.
   Code handed in from a computer reaches a step with a saved secret only after a person approves it.
 
 ### Fixed
@@ -49,17 +70,12 @@ the older format.
   longer change the settings around it.
 - **Closed terminals on Linux.** A terminal you closed can be removed again when Toolroll's own programs started
   after it. If something is still working in its folder, the message says which process.
-- **Time to save on Linux.** When a terminal closes or a chat's agent is stopped, the programs in it get a moment to
-  save before they are ended, as on a Mac.
-- **Removing a closed terminal.** A terminal you closed can be removed even when the next one was opened right away, or
-  the computer was too busy for a moment to list its programs. If it has to stay, the message says why.
-- **Telegram replies on a busy computer.** A message no longer waits minutes for its answer because the database was
-  in use for a moment, and a reply isn't sent twice for that reason.
+- **Large comparisons keep their place.** Next in a Page's history no longer jumps back to the start when the chat
+  updates.
 
 ### Action needed
 
-- **Some approvals ask again.** Plans, workflows and releases approved with the old file or network limits stop and
-  ask before they go on. Approve each one again.
+- **One more yes in workflows.** After the update, a card already past an approval with a build asks you once more.
 
 ## 0.9.229 — 2026-12-26
 
