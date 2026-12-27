@@ -25,7 +25,6 @@ import { updateRepos } from "./repos.js";
 import { DispatchCoordinator } from "./dispatch-worker.js";
 import { runOperate, EXIT } from "./operate.js";
 import { run as exec } from "./exec.js";
-import { WRITER_WAIT_MS } from "./loop-yield.js";
 import { CONTROL_WRITER_WAIT_MS, openStore, watchLeaseRow } from "./store.js";
 import { acquire, currentClaim } from "./claim.js";
 import { registerRunnerIfIdle } from "./runner.js";
@@ -33,6 +32,7 @@ import { recordDeferredProjectBlocked, requestDeferredProjectRetry } from "./def
 import { workerAdoptedIfApplicable, type RuntimeUpdateJournal } from "./toolroll-update.js";
 import type { Runner } from "./builder.js";
 import * as builders from "./builder.js";
+import { lockRefusals } from "../test/writer-race.js";
 import { childHosts, insertRepair } from "../test/child-host.js";
 import { OK, AGENT_SAID, registerRunner, concludeDone } from "../test/tick-kit.js";
 import { termsArgs } from "../test/approval-terms.js";
@@ -1024,13 +1024,13 @@ describe("self-healing: the watch survives a busy storm", () => {
     const reg = registerRunnerIfIdle(store, { name: "builder-1", host: "here", repos: [repo], now: new Date() });
     if (!reg.ok) throw new Error(reg.reason);
     const writer = new DatabaseSync(db);
-    let lockedAt: number | null = null;
+    let locked = false;
     const channel = memoryChannel("worker");
     channel.parent.onMessage(message => {
       // The engine is up and the project loops come next: from here their first write meets this lock.
-      if (message.type !== "engine-checkpoint" || lockedAt !== null) return;
+      if (message.type !== "engine-checkpoint" || locked) return;
       writer.exec("PRAGMA busy_timeout = 10000; BEGIN IMMEDIATE");
-      lockedAt = performance.now();
+      locked = true;
     });
     const running = runOperate("up", [], line => lines.push(line), {
       databaseFile: db, agentRunner: agent, loopRelaunchMs: 50,
@@ -1046,17 +1046,20 @@ describe("self-healing: the watch survives a busy storm", () => {
       },
     });
     const stopped = (): boolean => lines.some(line => /builder stopped \(database is locked/.test(line));
+    const refusals = lockRefusals();
+    const asks = () => refusals.all.filter(one => one.asked.includes("runWatchLoop"));
     try {
-      // Held well past one statement's own wait at the lock, or until the loop reports it.
-      await until(() => stopped() || (!restarted && lockedAt !== null && performance.now() - lockedAt > 4 * CONTROL_WRITER_WAIT_MS));
+      // Until the loop reports the lock or, still quiet, has asked again after one statement's own wait there would be over.
+      await until(() => stopped() || (!restarted && asks().length > 1 && asks().at(-1)!.at - asks()[0]!.at > CONTROL_WRITER_WAIT_MS));
       expect(stopped(), lines.join("\n")).toBe(restarted);
       if (stop) {
         // Stopped while it still waits: a clean end with the lock still held, nothing taken and nothing reported.
+        const asked = asks().length;
         channel.parent.stop(false);
         expect(await running, lines.join("\n")).toBe(EXIT.ok);
         expect(writer.isTransaction).toBe(true);
-        // By the stop, not because the wait itself ran out.
-        expect(performance.now() - lockedAt!).toBeLessThan(WRITER_WAIT_MS);
+        // Ended by the stop, not because the wait ran out: it never asked for the lock again.
+        expect(asks().length - asked).toBe(0);
         expect([stopped(), watchLeaseRow(store, "builder-1", repo)]).toEqual([false, null]);
         return;
       }
@@ -1065,6 +1068,7 @@ describe("self-healing: the watch survives a busy storm", () => {
       await until(() => store.latestWatchEpisode(repo) !== null);
       expect(stopped(), lines.join("\n")).toBe(restarted);
     } finally {
+      refusals.stop();
       writer.close();
       channel.parent.stop(false);
       expect(await running, lines.join("\n")).toBe(EXIT.ok);
@@ -1078,6 +1082,7 @@ describe("self-healing: the watch survives a busy storm", () => {
     const running = runOperate("watch", ["--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", pool, "--for", "120000", "--tick-every", "50"],
       line => lines.push(line), { databaseFile: db, agentRunner: agent, shouldStop: () => stop, watchHeartbeatMs: 50_000 }).finally(() => { done = true; });
     const other = openStore(db);
+    const refusals = lockRefusals();
     try {
       const ask = () => other.requestAcpCheck({ provider: "opencode", runner: "builder-1", model: "a/b", by: "alex" }, new Date());
       // A first check settled: the watch's passes are running, and they take checks.
@@ -1085,12 +1090,10 @@ describe("self-healing: the watch survives a busy storm", () => {
       await until(() => done || !["pending", "running"].includes(other.acpCheck(first)!.state));
       other.handle.exec("BEGIN IMMEDIATE");
       const check = ask();
-      // The pass under way gives up at the lock and says so. The next is due 50 ms later, and starts by waiting there.
-      let gaveUpAt: number | null = null;
-      await until(() => {
-        if (gaveUpAt === null && lines.some(line => /pass \d+ — database is locked/.test(line))) gaveUpAt = performance.now();
-        return done || (gaveUpAt !== null && performance.now() - gaveUpAt > 4 * CONTROL_WRITER_WAIT_MS);
-      });
+      // The pass under way gives up at the lock and says so; then the next one starts, by waiting there.
+      await until(() => done || lines.some(line => /pass \d+ — database is locked/.test(line)));
+      const before = refusals.all.length;
+      await until(() => done || refusals.all.slice(before).some(one => one.asked.includes("runWatchLoop") && !one.asked.includes("tickCommand")));
       expect(done, lines.join("\n")).toBe(false);
       stop = true;
       other.handle.exec("COMMIT");
@@ -1098,6 +1101,7 @@ describe("self-healing: the watch survives a busy storm", () => {
       expect(other.acpCheck(check)?.state).toBe("pending");
     } finally {
       stop = true;
+      refusals.stop();
       try { other.handle.exec("ROLLBACK"); } catch { /* committed above */ }
       await running;
       other.close();
