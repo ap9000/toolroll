@@ -14,6 +14,7 @@
  * Every paired-device call runs under `PairedDevicePrincipal` (`requestFromThisComputer === false`), never over loopback.
  */
 
+import { homedir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 import { readRuntimeUpdate } from "../toolroll-update.js";
@@ -32,6 +33,8 @@ import { approveReleaseCard, releaseApprovalCard, releaseTaskOf } from "../relea
 import { requestContext } from "../server/request-context.js";
 import { canvasProjectId } from "../canvas-reads.js";
 import { canvasIdKey } from "./canvas.js";
+import { keyStatus } from "../keys.js";
+import { EditProblem, workflowEdit } from "../workflow-edit.js";
 import { confirmWorkflow, onMac, previewWorkflow, workflowChallenge, workflowList, WorkflowFieldError } from "../workflow-start.js";
 import { decideFlowCard } from "../flow-engine.js";
 import { chooseFlowCard } from "../flow-send.js";
@@ -157,6 +160,7 @@ export interface CompanionActionHandlers {
   releaseApprove: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   /** A workflow card for this approver (flow-card.ts), and acting on it with a fresh passkey tap bound to it. */
   workflowList: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
+  workflowOpen: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   workflowPreview: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   workflowConfirm: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   flowCardRead: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
@@ -449,7 +453,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
     try { return work(); }
     catch (error) {
       if (error instanceof CompanionActionError) throw error;
-      if (error instanceof WorkflowFieldError) throw new CompanionActionError("invalid_params", JSON.stringify(error.feedback));
+      if (error instanceof WorkflowFieldError || error instanceof EditProblem) throw new CompanionActionError("invalid_params", JSON.stringify(error.feedback));
       if (error instanceof Error && error.message === onMac) throw new CompanionActionError("refused", onMac);
       throw new CompanionActionError("changed", "Couldn’t verify this workflow. Review it again.");
     }
@@ -1066,6 +1070,12 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         project = repo;
       }
       return workflowList(store, actor, project, Number.isSafeInteger(params["offset"]) ? Number(params["offset"]) : 0);
+    }),
+    workflowOpen: (principal, params) => workflowCall(() => {
+      const { project, id } = params;
+      if (typeof project !== "string" || typeof id !== "string") throw new CompanionActionError("invalid_params", "Choose a workflow.");
+      return workflowEdit(store, workflowActor(principal), project, id, true, { dir: runtime.options?.configDir ?? null,
+        sortReady: keyStatus("openrouter", runtime.options?.connectionHome ?? homedir()).set });
     }),
     workflowPreview: (principal, params) => workflowCall(() => previewWorkflow(store, workflowActor(principal), params["workflow"], now(), true)),
     workflowConfirm: (principal, params) => {

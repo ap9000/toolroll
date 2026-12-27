@@ -264,9 +264,15 @@ describe("the browser bundles", () => {
     expect(roadmapStyles[0]).toMatch(/^\/assets\/chunk-roadmap\.[0-9a-f]{64}\.css$/);
     expect(browserStylePaths(["roadmap-item"])).toEqual(roadmapStyles);
 
+    const flowStyles = browserStylePaths(["flow"]);
+    expect(flowStyles).toEqual([expect.stringMatching(/^\/assets\/chunk-flow-view\.[0-9a-f]{64}\.css$/)]);
+    expect(browserStylePaths(["flows"])).toEqual([]);
+
     const sheetCss = brotliDecompressSync((await get(base, browserAssetPath("workspace.css"), { "accept-encoding": "br" })).body).toString("utf8");
     expect(sheetCss).not.toContain(".rm-page");
     expect(sheetCss).not.toContain(".rm-board");
+    expect(sheetCss).not.toContain(".fl-step-h");
+    expect(sheetCss).not.toContain(".react-flow__");
 
     const rmAsset = await get(base, roadmapStyles[0]!, { "accept-encoding": "br" });
     expect([rmAsset.status, rmAsset.headers["content-encoding"], rmAsset.headers["content-type"], rmAsset.headers["cache-control"]]).toEqual([

@@ -107,6 +107,8 @@ export default function WorkflowPicker({ trigger, project, proposal, close, chan
   const start = () => read<WorkflowResult>("", result => { finish(result); changed?.(); },
     { step: "confirm", workflow: JSON.stringify(target()), digest: review!.digest, nonce: review!.nonce });
   const useRow = (item: WorkflowRow) => {
+    // A template opens on its steps, ready to change. Its name is one field there.
+    if (item.template && item.href && list?.canAct) return window.location.assign(item.href);
     const values = item.questions.map((_, i) => item.defaults[i] ?? "");
     pick(item); edit(values); fail("");
     if (list?.canAct && !item.questions.length) void preview(item, values);
@@ -180,11 +182,13 @@ export default function WorkflowPicker({ trigger, project, proposal, close, chan
           const group = rows.filter(item => item.template === template);
           return group.length ? <section key={String(template)}>
             {template && <h4>Templates</h4>}
-            {group.map(item => <button key={item.id} data-flow={item.href?.split("/").pop()}
-              className="wf-row" type="button" disabled={busy} onClick={() => useRow(item)}>
-              <span>{item.name}<span className="wf-secondary">{item.summary}</span></span>
-              <KIcon name="chevron" small />
-            </button>)}
+            {group.map(item => <div key={item.id} className="wf-line">
+              <button data-flow={item.href?.split("/").pop()} className="wf-row" type="button" disabled={busy} onClick={() => useRow(item)}>
+                <span>{item.name}<span className="wf-secondary">{item.summary}</span></span>
+                <KIcon name="chevron" small />
+              </button>
+              {!close && list.canAct && !template && item.href && <KLinkButton variant="ghost" sm label="Edit" aria-label={"Edit " + item.name} href={item.href + "?edit=1"} />}
+            </div>)}
           </section> : null;
         })}
         {list.more && <KButton disabled={busy} busy={busy && "More workflows"} label="More workflows" aria-label="More workflows" onClick={() => void load(list.project, list.offset)} />}

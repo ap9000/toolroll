@@ -1487,6 +1487,8 @@ export type BrowserFlowCard = {
 /** What starts cards in a flow on its own. */
 export type BrowserFlowTrigger = {
   id: number; kind: string; words: string; name: string; detail: string; zone: string; zoneId: string; state: "active" | "paused" | "removed";
+  /** It names no step of its own: its cards start wherever new ones do. */
+  followsStart?: true;
   status: string | null; statusAt: string | null; failing: boolean;
   /** Where the status points a person (a plane review's long waits: Needs you). */
   statusLink: BrowserLink | null;
@@ -1512,6 +1514,9 @@ export type BrowserStepUp = { label: string; fresh: boolean; confirmHref: string
 /** A flow's canvas: zones, cards, and what this person may change. */
 export type BrowserFlowView = {
   kind: "flow";
+  workflowProject?: string;
+  template?: { id: string; starts: string };
+  editReadOnly?: string;
   /** v100: signed in with the identity provider, a step-up is that sign-in (confirmed, or a link to confirm), not a password. */
   stepUp?: BrowserStepUp;
   flow: { id: number; name: string; project: string; revision: number; href: string; owner: string };
@@ -1571,7 +1576,9 @@ export type BrowserFlowView = {
   approvers: string[];
   /** The projects a Build zone may work in: the flow's own first, then others the viewer can reach. */
   projects?: { path: string; name: string }[];
-  kinds: { kind: BrowserFlowStage["kind"]; label: string; about: string }[];
+  /** What "Add step" offers, in groups (workflow-kinds.ts). */
+  stepGroups?: readonly { id: string; label: string }[];
+  kinds: { kind: BrowserFlowStage["kind"]; label: string; about: string; group?: string; needs?: string; defaults?: Partial<BrowserFlowStage> }[];
   colors: string[];
 };
 

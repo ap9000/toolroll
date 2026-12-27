@@ -5,6 +5,7 @@ import struct ToolrollRoadmapUI.ResultProofLine
 import enum ToolrollShared.ChatReplyWords
 import ToolrollSharedUI
 import struct ToolrollShared.HomeDecision
+import struct ToolrollShared.WorkflowEdit
 
 @MainActor
 func canStopFromKeyboard() -> Bool {
@@ -1149,8 +1150,12 @@ struct MacWorkflowSheet: View {
     let store: WorkbenchStore
     var project: String? = nil
     var card: LeadChatCard? = nil
+    var workflowID: String? = nil
+    var templatesOnly = false
+    @State private var editsWorkflows = false
     var close: (() -> Void)? = nil
     @State private var signedIn: Bool?
+    @State private var client: ToolrollClient?
     @Environment(\.dismiss) private var dismiss
 
     private func finish() {
@@ -1162,10 +1167,19 @@ struct MacWorkflowSheet: View {
         Group {
             if demo {
                 WorkflowSheet(proposal: card?.id, load: { _, _ in .example }, preview: { .example($0) },
-                              confirm: { input, _ in .example(input) }, close: close)
+                              confirm: { input, _ in .example(input) },
+                              openEdit: { _, id in try WorkflowEdit.example(id) }, save: { .example($0) },
+                              workflowID: workflowID, templatesOnly: templatesOnly, close: close)
             } else if signedIn == nil {
-                ProgressView().padding().task { signedIn = await store.client?.canConfirmWorkflow ?? false }
-            } else if let client = store.client, store.isLocalSession {
+                ProgressView().padding().task {
+                    client = store.client
+                    if card == nil {
+                        if workflowID != nil || templatesOnly { editsWorkflows = true }
+                        else { editsWorkflows = await client?.supportsWorkflowEditing() ?? false }
+                    }
+                    signedIn = await client?.canConfirmWorkflow ?? false
+                }
+            } else if let client, store.isLocalSession {
                 WorkflowSheet(project: store.resolvedProjectPath(for: project), proposal: card?.id,
                               load: { try await client.workflowList(project: $0, offset: $1) },
                               preview: { input in
@@ -1175,6 +1189,13 @@ struct MacWorkflowSheet: View {
                                   }
                               },
                               confirm: { try await client.workflowConfirm($0, review: $1) },
+                              openEdit: editsWorkflows ? { try await client.workflowOpen(project: $0, id: $1) } : nil,
+                              save: { input in
+                                  let result = try await client.workflowSave(input)
+                                  Task { await store.refreshAll() }
+                                  return result
+                              },
+                              workflowID: workflowID, templatesOnly: templatesOnly,
                               signIn: signedIn == false ? { finished in
                                   let session = store.pageSessionID
                                   return AnyView(SignInPasswordSheet(store: store, finished: { success in

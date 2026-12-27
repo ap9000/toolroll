@@ -47,6 +47,7 @@
  * The engine is deterministic and model-free: it runs in the worker's pass
  * beside builds, and no card ever skips an approval the task itself needs.
  */
+import { reachableWithout, selfLinks } from "./flow-reach.js";
 import { TEXT_LIMITS } from "./text-limits.js";
 import { createHash } from "node:crypto";
 import { projectName } from "./project.js";
@@ -87,6 +88,9 @@ export const FLOW_KIND_WORDS: Record<FlowStageKind, { label: string; about: stri
   choose: { label: "Person chooses", about: "Sends the card's owner what was done with 2 to 4 buttons you name, in their chat apps and here. Each leads to a zone or ignores the card; a reply instead goes where replies go, as the note." },
   done: { label: "Done", about: "The end of the flow." },
 };
+
+/** The same words for a person setting up a workflow: its zones are steps. */
+export const stepWords = (words: string) => words.replace(/\bflow\b/g, "workflow").replace(/\bzone(?=s?\b)/g, "step").replace(/\bZone(?=s?\b)/g, "Step");
 
 export const LANGUAGE_WORDS: Record<ScriptLanguage, string> = { shell: "Shell", python: "Python", node: "Node" };
 
@@ -367,18 +371,6 @@ export function validateFlowDefinition(input: unknown, options: { stored?: boole
   return read.value;
 }
 
-/** A drawing's refusal as the canvas shows it: each line as it is, after the name of the zone it is about, so a person
- * finds it on the canvas (`Build · stages[1].instructions: required`). */
-export function withZoneNames(lines: readonly string[], input: unknown): string {
-  const stages = isRecord(input) && Array.isArray(input["stages"]) ? input["stages"] : [];
-  return lines.map(line => {
-    const index = /^stages\[(\d+)\]/.exec(line)?.[1];
-    const stage = index === undefined ? undefined : stages[Number(index)];
-    const title = isRecord(stage) && typeof stage["title"] === "string" && stage["title"].trim() !== "" ? stage["title"].trim() : null;
-    return title === null ? line : `${title} · ${line}`;
-  }).join("\n");
-}
-
 /** The instructions 0.9.26 and earlier read from a saved zone: they re-check this length on every read, and a flow with a
  * longer one won't load. A saved zone keeps its first part under it, and the rest in `instructionsMore`, which they ignore. */
 export const FLOW_INSTRUCTIONS_STORED = 4000;
@@ -417,20 +409,6 @@ export function flowDefinitionFromStore(json: string): string {
     return { ...rest, instructions: `${typeof stage["instructions"] === "string" ? stage["instructions"] : ""}${instructionsMore as string}` };
   });
   return JSON.stringify({ ...(raw as object), stages: whole });
-}
-
-/** The zones a card can reach from `start` without passing through a zone `stop` picks (those zones aren't included). */
-export function reachableWithout(stages: readonly FlowStage[], start: string, stop: (stage: FlowStage) => boolean): Set<string> {
-  const seen = new Set<string>();
-  const queue = [start];
-  while (queue.length > 0) {
-    const id = queue.shift();
-    const stage = stages.find(one => one.id === id);
-    if (stage === undefined || seen.has(stage.id) || stop(stage)) continue;
-    seen.add(stage.id);
-    queue.push(...[stage.next, stage.onFail, stage.limit?.to ?? null, ...(stage.sort?.answers.map(one => one.to) ?? []), ...(stage.routes?.map(one => one.to) ?? []), ...choiceTargets(stage)].filter((one): one is string => one !== null));
-  }
-  return seen;
 }
 
 /** The zones a choose zone's options lead to (an option that ends the card leads to none). */
@@ -678,6 +656,9 @@ export function flowFromSteps(input: unknown, previous: FlowDefinition | null = 
         : kind === "choose" ? worker?.id ?? null
         // Red CI goes back to the build before it, carrying the failing check.
         : kind === "pull-request" ? [...earlier].reverse().find(one => one.kind === "task")?.id ?? null : null);
+    // A step list may still name a holding step as its own next: it moves no card on by itself.
+    const self = selfLinks({ id, kind, next, onFail }).find(way => old?.[way] !== id && !(way === "next" && kind === "inbox"));
+    if (self) throw new FlowContractError([`${at}.${self === "next" ? "next" : failKey}: can't lead back to the same step`]);
     // "owner": whoever owns the flow when the card arrives.
     const toOwner = kind === "approval" && (step.decider === undefined ? old?.toOwner === true : typeof step.decider === "string" && /^(owner|the owner|flow owner|the flow owner|the flow's owner)$/i.test(step.decider.trim()));
     const approver = kind !== "approval" || toOwner ? null

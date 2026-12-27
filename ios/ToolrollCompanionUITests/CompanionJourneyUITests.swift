@@ -465,6 +465,7 @@ final class CompanionJourneyUITests: JourneyCase {
         search.buttons.firstMatch.tap()
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         row.tap()
+        tap("workflow.start")
         let answer = app.descendants(matching: .any)["workflow.answer.0"].firstMatch
         XCTAssertTrue(answer.waitForExistence(timeout: 20))
         tap("workflow.review")
@@ -505,6 +506,87 @@ final class CompanionJourneyUITests: JourneyCase {
             tap("Done")
             XCTAssertTrue(card.waitForNonExistence(timeout: 20))
         }
+    }
+
+    private func openWorkflow(_ name: String) {
+        tap("workflow.open")
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        row.tap()
+        XCTAssertTrue(button("workflow.save").waitForExistence(timeout: 20))
+    }
+
+    private func workflowField(_ path: String) -> XCUIElement {
+        let field = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == %@ AND (elementType == %d OR elementType == %d)", path,
+            XCUIElement.ElementType.textField.rawValue, XCUIElement.ElementType.textView.rawValue
+        )).firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 20))
+        return field
+    }
+
+    private func backToSteps() {
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(button("workflow.save").waitForExistence(timeout: 10))
+    }
+
+    func test11iEditWorkflowSteps() throws {
+        launchLocked()
+        openLeadTab()
+        let extra = "Include the order number."
+        openWorkflow("Customer replies")
+        XCTAssertFalse(button("workflow.save").isEnabled)
+        workflowShots("workflow-steps")
+        tap("workflow.step.write")
+        let instructions = workflowField("workflow.field.instructions")
+        workflowShots("workflow-settings")
+        instructions.tap()
+        instructions.typeText(" " + extra)
+        let console = MacConsole(try E2EMac.named("a"))
+        try onMac {
+            try await console.signIn()
+            try await console.restartPhoneAccess()
+        }
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue((workflowField("workflow.field.instructions").value as? String)?.contains(extra) == true)
+        backToSteps()
+        tap("workflow.add")
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        waitFor("Agents")
+        workflowShots("workflow-library")
+        search.tap()
+        search.typeText("Message")
+        tap("workflow.kind.notify")
+        let name = workflowField("workflow.field.title")
+        name.tap()
+        name.typeText(" for the team")
+        backToSteps()
+        waitFor("Message for the team")
+        tap("Cancel")
+        tap("Keep editing")
+        tap("workflow.save")
+        waitFor("Changed")
+        waitFor("Added")
+        workflowShots("workflow-edit-review")
+        tap("workflow.confirm")
+        XCTAssertTrue(app.staticTexts["workflow.success"].waitForExistence(timeout: 20))
+        tap("Done")
+        openWorkflow("Customer replies")
+        waitFor("Message for the team")
+        tap("workflow.step.write")
+        let saved = workflowField("workflow.field.instructions")
+        XCTAssertTrue((saved.value as? String)?.contains(extra) == true)
+        saved.tap()
+        saved.typeText(" {{secret.shop}}")
+        backToSteps()
+        tap("workflow.save")
+        waitFor("This workflow needs a full review on your Mac.")
+        workflowShots("workflow-needs-mac")
+        tap("workflow.mac")
+        tap("Discard changes")
+        waitFor("Open Toolroll → Workflows.")
     }
 
     private func sendDirectJourney(_ text: String, action: String = "Send") {

@@ -10,6 +10,10 @@ public struct WorkflowList: Codable, Sendable {
         public let template: Bool
         public let questions, defaults: [String]
         public let detail: String?
+        public var workflowID: String {
+            let parts = id.split(separator: "-")
+            return parts.count == 2 && parts.allSatisfy({ Int($0) != nil }) ? String(parts[0]) : id
+        }
         public var answers: [String] { questions.indices.map { defaults.indices.contains($0) ? defaults[$0] : "" } }
     }
     public let projects: [Project]
@@ -28,7 +32,9 @@ public struct WorkflowList: Codable, Sendable {
 
     public static let example = WorkflowList(projects: [.init(id: "shop", name: "Shop")], project: "shop", rows: [
         Row(id: "returns", name: "Review returns", summary: "When you start it", state: "Ready", revision: 1,
-            template: false, questions: ["Which order?"], defaults: [], detail: "Check the receipt → Draft a reply → Ask for approval"),
+            template: false, questions: ["Which order?"], defaults: [], detail: "Check the receipt → Approve a refund?"),
+        Row(id: "t-returns", name: "Return requests", summary: "When you start it", state: "Template", revision: 1,
+            template: true, questions: [], defaults: [], detail: nil),
         Row(id: "tour", name: "Understand this project", summary: "When you start it", state: "Template", revision: 1,
             template: true, questions: [], defaults: [], detail: "Read the project and write a report.")
     ], more: false, offset: nil, canAct: true)
@@ -40,8 +46,19 @@ public struct WorkflowInput: Codable, Sendable, Equatable {
     public let revision: Int?
     public let answers: [String]?
     public let proposal: Int?
+    public let edit: WorkflowEdit.Draft?
+
+    public init(_ source: WorkflowEdit, draft: WorkflowEdit.Draft) {
+        project = source.project
+        id = source.id
+        revision = source.revision
+        edit = draft
+        answers = nil
+        proposal = nil
+    }
 
     public init(project: String, row: WorkflowList.Row, answers: [String]) {
+        edit = nil
         self.project = project
         id = row.id
         revision = row.revision
@@ -50,6 +67,7 @@ public struct WorkflowInput: Codable, Sendable, Equatable {
     }
 
     public init(proposal: Int) {
+        edit = nil
         self.proposal = proposal
         project = nil
         id = nil
@@ -77,6 +95,7 @@ public struct WorkflowReview: Codable, Sendable {
     public let title, project, button, digest, nonce: String
     public let lines: [String]
     public static func example(_ input: WorkflowInput) -> Self {
+        if let edit = input.edit { return WorkflowEdit.exampleReview(input, draft: edit) }
         let create = input.proposal != nil
         let tour = input.id == "tour"
         let steps = tour ? ["Write a report on entry points and tests."] :
@@ -102,7 +121,10 @@ public struct WorkflowResult: Codable, Sendable {
     public let said: String
     public let href: String?
     public static func example(_ input: WorkflowInput) -> Self {
-        Self(said: input.proposal == nil ? "Workflow started (demo)." : "Workflow created (demo).", href: nil)
+        if input.edit != nil {
+            return Self(said: input.id?.hasPrefix("t-") == true ? "Workflow created (demo)." : "Workflow saved (demo).", href: nil)
+        }
+        return Self(said: input.proposal == nil ? "Workflow started (demo)." : "Workflow created (demo).", href: nil)
     }
 }
 
