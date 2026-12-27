@@ -376,8 +376,8 @@ export function workflowTries({ store, clock, setup, phone, runner = run }: {
     const names = new Map(stages.map(one => [String(one["id"]), String(one["title"])]));
     const missing = (name: string) => `[what “${name}” made]`;
     const filled = Object.fromEntries([...names].map(([step, name]) => [step, missing(name)]));
-    const fresh = Object.fromEntries(made.map(one => [String(one.stage["id"]), one.sample || missing(String(one.stage["title"]))]));
-    const card = { ...example.card, outputs: { ...filled, ...outputs, ...fresh } };
+    const written = Object.fromEntries(made.map(one => [String(one.stage["id"]), one.sample || missing(String(one.stage["title"]))]));
+    const card = { ...example.card, outputs: { ...filled, ...outputs, ...written } };
     turns.push({ made: blocks });
     const reply: SaidReply = { id, state: "blocks", example: example.words, blocks: made.map(one => ({ stage: one.stage, shown: shownOf(one, card, places) })) };
     if (JSON.stringify(reply).length > SHOWN_MAX) return cant(unusable);
