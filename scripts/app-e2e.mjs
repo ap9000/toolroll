@@ -2111,6 +2111,8 @@ await journey("lead", SCRIPTED, "Pages in Lead replies open and return to the sa
       await until("both edits survived", () => readPolicy().body === human.replace("## Refunds", "Delivery on Friday.\n## Refunds"));
       // Until this reply is drawn, the last card is the previous reply's, which then shrinks and loses its Undo.
       await until("this reply's own card", async () => await slot.getAttribute("data-page-slot") !== previous);
+      // The saved reply draws its own card in place of the live one, which can go between finding it and measuring it.
+      await until("the card in the saved reply", () => slot.evaluate(el => !!el.closest("article[data-message-id]")));
       const undo = slot.getByRole("button", { name: "Undo", exact: true });
       await waitFor(undo, "Undo on this reply");
       await undo.scrollIntoViewIfNeeded();
