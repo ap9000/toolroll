@@ -1,6 +1,11 @@
 name: Mac runner priority
 on:
   workflow_call:
+    inputs:
+      mac:
+        description: "`skip` when the caller needs no Mac, so there is nothing to wait for"
+        type: string
+        default: run
 
 permissions:
   actions: read
@@ -12,7 +17,7 @@ jobs:
     timeout-minutes: 10
     steps:
       # Scheduling hint only. No checkout, no release evidence, no Mac runner held.
-      - if: ${{ github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-') }}
+      - if: ${{ inputs.mac != 'skip' && github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-') }}
         continue-on-error: true
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
