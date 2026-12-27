@@ -838,7 +838,8 @@ export async function world(name, { seed, env = {}, groups = null, flowSpeedup =
   // The speed each process actually applies (src/flow-clock.ts writes it beside the world's marker): never assume the
   // harness's ask took effect; a journey that expects seconds must not run at real speed.
   const speedNow = flowSpeedup > 1 && provider.mode === "scripted" ? await (async () => {
-    const seen = label => { try { return Number(readFileSync(join(root, `.toolroll-flow-clock-${label}`), "utf8")); } catch { return null; } };
+    // A file still being written is empty: that isn't a speed yet.
+    const seen = label => { try { return Number(readFileSync(join(root, `.toolroll-flow-clock-${label}`), "utf8")) || null; } catch { return null; } };
     await until("the console and worker to report their flow clock", async () => seen("serve") !== null && seen("watch") !== null, { timeoutMs: 30_000, everyMs: 250 });
     const speeds = [seen("serve"), seen("watch")];
     if (speeds.some(one => one !== flowSpeedup)) throw new Error(`the harness asked for a flow clock x${flowSpeedup}, but the console runs x${speeds[0]} and the worker x${speeds[1]}`);
