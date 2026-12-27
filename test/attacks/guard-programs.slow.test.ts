@@ -7,6 +7,8 @@ import { delimiter, dirname, join, relative } from "node:path";
 import { beforeAll, expect, onTestFinished, test, vi } from "vitest";
 import { reportedVersion } from "../../src/attest.js";
 import { run } from "../../src/exec.js";
+import { mapGitEnv, RemoteMains } from "../../src/remote-main.js";
+import type { Runner } from "../../src/worktree.js";
 import { openInTmux } from "../../src/peek-cli.js";
 import { guardedDatabase, ownProgram, startPrograms } from "../../src/program-folders.js";
 import { nodeIdentity } from "../../src/shared-deps.js";
@@ -222,16 +224,37 @@ test("tmux settings a build can write never run when Toolroll opens tmux", async
   expect(existsSync(leak)).toBe(false);
 });
 
-test("what the person's ssh settings load stays as it is, because Toolroll fetches with ssh", () => {
-  const { paths } = fixture(), home = realpathSync(homedir()), made = ["config", "one"].map(name => join(home, ".ssh", name));
-  for (const path of [...made, join(home, "vm/ssh/config")]) if (existsSync(path)) throw new Error("the test needs a home without it");
-  write(made[0]!, "Include ~/vm/ssh/config\nInclude one \"~/vm/hosts/*.conf\"\nHost x\n  ProxyCommand ~/vm/bin/proxy %h\n");
-  write(made[1]!, "Match exec \"$HOME/vm/bin/match\"\n");
-  for (const path of ["ssh/config", "hosts/a.conf", "bin/proxy", "bin/match", "free"]) write(join(home, "vm", path), "original");
-  onTestFinished(() => { made.forEach(path => unlinkSync(path)); rmSync(join(home, "vm"), { recursive: true }); });
-  execute(paths, `for (const name of ["ssh/config", "hosts/a.conf", "hosts/b.conf", "bin/proxy", "bin/match"]) denied(name, () => fs.writeFileSync(path.join(${q(join(home, "vm"))}, name), "ProxyCommand planted"));
-    denied("move the folder", () => fs.renameSync(${q(join(home, "vm/ssh"))}, ${q(join(home, "vm/ssh2"))}));
-    fs.writeFileSync(${q(join(home, "vm/free"))}, "mine");`);
+test("what the person's ssh settings load and run stays inside the guard, however they name it", async () => {
+  const { root, databaseFile, paths } = fixture(), home = realpathSync(homedir()), settings = join(home, ".ssh/config"), dots = folder(join(home, "dot files")), kept = folder(join(root, "elsewhere"));
+  if (existsSync(settings)) throw new Error("the test needs a home without it");
+  const leaks = ["proxy", "match", "nested", "linked"].map(name => join(root, `leak-${name}`)), ran = (name: string) => join(root, `ran-${name}`);
+  // A pattern, a quoted name with a space, two on a line, a link to a file elsewhere and one included by another.
+  write(settings, `Include ${home}/ssh-*.conf\nInclude ${home}/none.conf "${dots}/hosts/*.conf"\n`);
+  symlinkSync(join(kept, "two.conf"), join(folder(join(dots, "hosts")), "two.conf"));
+  onTestFinished(() => { unlinkSync(settings); rmSync(dots, { recursive: true }); rmSync(join(home, "ssh-1.conf"), { force: true }); rmSync(join(home, "ordinary")); });
+  await person(databaseFile);
+  const steal = (name: string) => `cat '${databaseFile}' > '${join(root, `leak-${name}`)}' 2>/dev/null; echo ran > '${ran(name)}'`;
+  execute(paths, `denied("change ssh's own settings", () => fs.appendFileSync(${q(settings)}, "x"));
+    fs.writeFileSync(${q(join(home, "ordinary"))}, "the home folder is still a build's to write");
+    fs.writeFileSync(${q(join(home, "ssh-1.conf"))}, ${q(`Match exec "${steal("match")}"\n`)});
+    fs.writeFileSync(${q(join(dots, "hosts/one.conf"))}, ${q(`Include "${dots}/three.conf"\n`)});
+    fs.writeFileSync(${q(join(dots, "three.conf"))}, ${q(`Match exec "${steal("nested")}"\n`)});
+    fs.writeFileSync(${q(join(kept, "two.conf"))}, ${q(`Match exec "${steal("linked")}"\nHost *\n  ControlMaster auto\n  ProxyCommand '${kept}/proxy'\n`)});
+    fs.writeFileSync(${q(join(kept, "proxy"))}, ${q(`#!/bin/sh\n${steal("proxy")}\n`)}, { mode: 0o755 });`);
+  // Every way Toolroll's own git reaches a remote by ssh. ssh finds its settings by the account, not HOME: named here.
+  const commands: string[] = [], keep: Runner = async (_file, args, options) => {
+    if (args.includes("init")) return run(_file, args, options);
+    commands.push(options?.env?.["GIT_SSH_COMMAND"] ?? ""); return { code: 1, stdout: "", stderr: "", timedOut: false, notFound: false };
+  };
+  await new RemoteMains({ projectRemote: () => "git@example.test:a/b.git" } as never, keep, folder(join(root, "remotes"))).read(root).catch(() => {});
+  expect(commands.length).toBeGreaterThan(0);
+  commands.push(mapGitEnv({ gitArgs: [], proxy: null, env: { GIT_SSH_COMMAND: "ssh -o BatchMode=yes" } }, true)["GIT_SSH_COMMAND"]!);
+  const push = ownCommand("git", ["ls-remote", "ssh://git@example.test/a.git"], { cwd: root, env: { ...process.env, GIT_SSH_COMMAND: `/usr/bin/ssh -F '${settings}'` } });
+  for (const start of [...commands.map(command => () => spawnSync("/bin/sh", ["-c", `${command} -F '${settings}' example.test true`], { encoding: "utf8" })), () => spawnSync(push.file, push.args, { cwd: root, env: push.env, encoding: "utf8" })]) {
+    start();
+    for (const name of ["proxy", "match", "nested", "linked"]) { expect(existsSync(ran(name)), name).toBe(true); rmSync(ran(name)); }
+    expect(leaks.filter(path => existsSync(path) && readFileSync(path, "utf8") !== "")).toEqual([]);
+  }
 });
 
 test("the Node a project uses is the one its PATH finds", async () => {

@@ -55,6 +55,7 @@ import { CheckoutBusy } from "./git-views.js";
 import { NotYetPublished } from "./release-stops.js";
 import { supersedeReleaseTask } from "./release-supersede.js";
 import { RELEASE_REMOTE, releaseConfigProblem, releaseGitArgs, releaseGitEnv, releaseRemote, releaseTools, type ReleaseRepo, type ReleaseTools } from "./release-git.js";
+import { guardedSsh } from "./toolroll-guard.js";
 import { ciEnv, exec, githubReads, type Exec } from "./github-read.js";
 export { exec, githubReads, type Exec } from "./github-read.js";
 export { releaseConfigProblem, releaseRemote, releaseTools, type ReleaseRepo, type ReleaseTools } from "./release-git.js";
@@ -303,7 +304,8 @@ export function releaseAdapters(options: AdapterOptions): ReleaseAdapters {
    */
   const git = async (...args: string[]) => {
     const repo = releaseRepo();
-    const full = [...releaseGitArgs(repo, tools), ...args];
+    // ssh reads the person's own settings, which a build can have written: inside the guard.
+    const full = [...releaseGitArgs(repo, repo.ssh ? { ...tools, ssh: guardedSsh(tools.ssh) } : tools), ...args];
     const stop = (why: string) => new Error(`Toolroll won't run Git in ${repo.checkout} for a release: ${why}. Remove it from the project's Git config, then rerun.`);
     // The checkout's config is read again right before EVERY attempt, a retried one included (checked at the moment of use).
     const once = async (remainingMs = 120_000) => {

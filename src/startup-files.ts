@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { PI_AGENT } from "./acp-agents.js";
 
@@ -21,23 +21,6 @@ function strayPackages(home: string): string[] {
   const found = [".node_modules", ".node_libraries", "node_modules"].map(name => join(home, name));
   for (let at = dirname(resolvedPath(process.execPath)); at.startsWith(home + "/"); at = dirname(at)) found.push(join(at, "node_modules"));
   return found;
-}
-/** What the person's ssh settings load or run from elsewhere, because Toolroll's own fetches use ssh. */
-function sshNames(home: string, file = join(home, ".ssh/config"), seen = new Set<string>()): string[] {
-  if (seen.has(file) || seen.size > 32) return [];
-  seen.add(file);
-  let text: string;
-  try { text = readFileSync(file, "utf8"); } catch { return []; }
-  return text.split("\n").flatMap(line => {
-    const [, word = "", rest = ""] = /^\s*(include|match|proxycommand|knownhostscommand|localcommand)[\s=]+(.*)$/i.exec(line) ?? [];
-    const include = word.toLowerCase() === "include";
-    return (rest.match(/[^\s"']+/g) ?? []).map(path => path.replace(/^(?:~|%d|\$\{?HOME\}?)(?=\/)/, home)).map(path => include && !isAbsolute(path) ? join(home, ".ssh", path) : path)
-      .filter(path => path.startsWith(home + "/")).flatMap(path => {
-        // A pattern takes in whatever is put in its folder.
-        const plain = path.split(/[*?[]/)[0]!, name = plain === path ? path : dirname(plain + "x");
-        return [name, ...(include && plain === path ? sshNames(home, path, seen) : [])];
-      });
-  });
 }
 /** Settings that make an agent's next start run something (hooks, tool servers, extensions). Held whichever agent starts:
  * builds and chats have settings of their own. Claude alone must save its account, in the file that also names its tool servers. */
@@ -86,5 +69,5 @@ export function startupFiles(home: string, config: string, agent: string | null,
   // Where the person moved a program's settings to, and Toolroll's own programs read them.
   const moved = ["GIT_CONFIG_GLOBAL", "GH_CONFIG_DIR", "NPM_CONFIG_USERCONFIG", "npm_config_userconfig"].flatMap(name => process.env[name] ?? []).filter(path => isAbsolute(path) && resolve(path).startsWith(home + "/"));
   const paths = names.flatMap(name => [join(home, name), ...(name.startsWith(".config/") && isAbsolute(config) ? [join(config, name.slice(".config/".length))] : [])]);
-  return [...new Set([...paths, ...moved, ...strayPackages(home), ...sshNames(home)].flatMap(path => namesOf(resolve(path))))].sort();
+  return [...new Set([...paths, ...moved, ...strayPackages(home)].flatMap(path => namesOf(resolve(path))))].sort();
 }

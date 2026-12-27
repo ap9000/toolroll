@@ -7,7 +7,7 @@
 import { accessSync, constants as fsConstants, statSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 import { HARDENED_GIT_ARGS } from "./agent-fence.js";
-import { TEARDOWN_FLAGS } from "./teardown-git.js";
+import { resolveGitExecutable, TEARDOWN_FLAGS } from "./teardown-git.js";
 
 /**
  * The release's repository as Toolroll records it (docs/plans/chat-management.md §0a.2), never as the gate checkout
@@ -43,7 +43,8 @@ export function releaseTools(path: string = process.env["PATH"] ?? ""): ReleaseT
   };
   const system = ["/usr/bin", "/bin", ...path.split(delimiter)];
   return {
-    git: find("git", system) ?? "/usr/bin/git",
+    // Never the Mac's stand-in, which looks the real one up in a list that builds share (program-folders.ts developer).
+    git: resolveGitExecutable(find("git", system) ?? "/usr/bin/git"),
     gh: find("gh", path.split(delimiter)) ?? "/usr/bin/gh",
     ssh: find("ssh", ["/usr/bin", "/bin"]) ?? "/usr/bin/ssh",
   };

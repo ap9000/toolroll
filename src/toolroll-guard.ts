@@ -1,7 +1,8 @@
 /** Paths supplied by the supervisor, before changing HOME or TOOLROLL_DB for a child.
  * Never take one from the command line, checkout metadata or child environment. */
 import { spawnSync } from "node:child_process";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -545,6 +546,10 @@ export type OwnProgram = {
   terminal?: boolean;
 };
 type OwnStart = OwnProgram & { cwd?: string | undefined; env?: Readonly<Record<string, string | undefined>> | undefined };
+/** A shared connection keeps its socket in `~/.ssh`, which nothing in the guard may write, and ssh gives up without it. */
+const NO_SOCKET = ["-o", "ControlMaster=no"];
+/** As git would start it: by the person's own setting, if they have one. */
+const THEIR_SSH = `ssh_as_set() { eval "$(git config core.sshCommand || echo '"\${GIT_SSH:-ssh}"') ${NO_SOCKET.join(" ")} \\"\\$@\\""; }; ssh_as_set`;
 /** Set only by a test's setup: most tests run where no guard can start, such as inside a build. */
 const UNGUARDED = Symbol.for("toolroll.test.unguarded");
 /**
@@ -556,7 +561,9 @@ export function ownCommand(file: string, args: readonly string[], options: OwnSt
   const env = Object.fromEntries(Object.entries(personEnv({ ...options.env ?? process.env })).filter((one): one is [string, string] => one[1] !== undefined));
   if (process.platform === "win32" || (globalThis as Record<symbol, unknown>)[UNGUARDED] === true) return { file, args: [...args], env };
   // These two act with the person's GitHub sign-in on what Toolroll says, so they are Toolroll's own.
-  const program = file.includes("/") ? resolve(options.cwd ?? process.cwd(), file) : ["git", "gh"].includes(file) ? ownProgram(file) : locateProgram(file, env["PATH"]);
+  const github = ["git", "gh"].includes(file);
+  if (github) env["GIT_SSH_COMMAND"] = env["GIT_SSH_COMMAND"] === undefined ? THEIR_SSH : [env["GIT_SSH_COMMAND"], ...NO_SOCKET].join(" ");
+  const program = file.includes("/") ? resolve(options.cwd ?? process.cwd(), file) : github ? ownProgram(file) : locateProgram(file, env["PATH"]);
   // Not found, as a start says it, and nothing that appears there in the meantime runs.
   if (program === null || !exists(program)) return { file: join("/var/empty", basename(file)), args: [...args], env };
   const databaseFile = guardedDatabase();
@@ -566,6 +573,26 @@ export function ownCommand(file: string, args: readonly string[], options: OwnSt
     // Anywhere else it may write already.
     session: cwd !== null && !inputs.includes(cwd) && [tmpdir(), dirname(databaseFile)].map(resolvedPath).some(root => cwd !== root && within(cwd, root)) ? [cwd] : [],
     inputs, runFolders: { root: tmpdir(), own: folder } }), env };
+}
+
+const quoted = (word: string) => `'${word.replace(/'/g, "'\\''")}'`;
+/** What ssh, and what it starts, gets of an environment that git may have filled with sign-ins. */
+const SSH_ENV = ["HOME", "PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "SSH_AUTH_SOCK"];
+/**
+ * The command by which git outside the guard starts ssh inside it. The person's ssh settings can include files and run
+ * programs from anywhere in their home folder, so a build may have written those. Git takes a single command, and this
+ * one is long, so it is kept in a file of Toolroll's. `plain` is used where nothing is guarded.
+ */
+export function guardedSsh(plain = "ssh"): string {
+  const ssh = ownProgram("ssh") ?? "/usr/bin/ssh", made = ownCommand(ssh, NO_SOCKET);
+  if (made.file === ssh) return plain;
+  const env = SSH_ENV.flatMap(name => made.env[name] === undefined ? [] : [quoted(`${name}=${made.env[name]}`)]);
+  // Git asks for its newer protocol by a variable.
+  const text = `#!/bin/sh\nexec /usr/bin/env -i ${env.join(" ")} GIT_PROTOCOL="$GIT_PROTOCOL" ${[made.file, ...made.args].map(quoted).join(" ")} "$@"\n`;
+  const folder = ownCache("ssh"), file = join(folder, "ssh"), next = join(folder, `next-${randomBytes(6).toString("hex")}`);
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  writeFileSync(next, text, { mode: 0o700 }); renameSync(next, file);
+  return quoted(file);
 }
 
 /** How the person's npm installs an agent for everyone: Toolroll's own npm, when it is that one, writes where no guarded
