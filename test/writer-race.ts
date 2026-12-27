@@ -27,6 +27,25 @@ export async function raceWrite(store: Store, run: () => Promise<unknown>, ready
   return elapsed;
 }
 
+/** Each write transaction another connection's lock refused on this thread, with the functions that asked for it: a test
+ * waits for the refusal it means instead of a length of time. */
+export function lockRefusals(): { all: { at: number; asked: string }[]; stop: () => void } {
+  const all: { at: number; asked: string }[] = [];
+  const exec = Reflect.get(DatabaseSync.prototype, "exec") as (this: DatabaseSync, sql: string) => void;
+  DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string): void {
+    try { exec.call(this, sql); } catch (error) {
+      if (isDatabaseBusy(error) && sql.startsWith("BEGIN IMMEDIATE")) {
+        const limit = Error.stackTraceLimit;
+        Error.stackTraceLimit = 60;
+        all.push({ at: performance.now(), asked: new Error("asked by").stack ?? "" });
+        Error.stackTraceLimit = limit;
+      }
+      throw error;
+    }
+  };
+  return { all, stop: () => { DatabaseSync.prototype.exec = exec; } };
+}
+
 /** How long this thread's statements waited on another writer's lock, in the time SQLite was told to wait. A slow or
  * busy machine stretches elapsed time, never this. */
 export function lockWaits(store: Store): { total: () => number; stop: () => void } {
