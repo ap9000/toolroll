@@ -7,10 +7,13 @@ public struct DirectSecretView: View {
     let session: AnyHashable
     let read: AnyHashable?
     let enabled: Bool
+    private let mine: Bool
     let refresh: @MainActor () async -> Void
     let send: @MainActor (@MainActor () throws -> [String: String]) async throws -> Void
     @State private var entry: DirectSecretEntry
     @State private var checking = false
+    /// A card just opened here hasn't put its person in the field yet.
+    @State private var waiting = true
     @FocusState private var editing: Bool
     @Environment(\.undoManager) private var undoManager
     @State private var suspendedUndo: UndoManager?
@@ -32,32 +35,36 @@ public struct DirectSecretView: View {
 
     /// `session` is the connection the answer would go over: a new one wipes what was typed. `read` identifies the
     /// latest confirmed read of this chat, or nil while there is none: it settles an answer nobody heard back about.
+    /// `opened`: what a card its person just opened here starts with. The place to type is then ready for them.
     public init(card: DirectChatSecretCard, turn: String, session: AnyHashable, read: AnyHashable?, enabled: Bool,
-                refresh: @escaping @MainActor () async -> Void,
+                opened: DirectSecretEntry? = nil, refresh: @escaping @MainActor () async -> Void,
                 send: @escaping @MainActor (@MainActor () throws -> [String: String]) async throws -> Void) {
-        self.init(card: card, turn: turn, session: session, read: read, enabled: enabled, entry: DirectSecretEntry(),
-                  refresh: refresh, send: send)
+        self.init(card: card, turn: turn, session: session, read: read, enabled: enabled, entry: opened ?? DirectSecretEntry(),
+                  mine: opened != nil, refresh: refresh, send: send)
     }
 
     init(card: DirectChatSecretCard, turn: String = "", session: AnyHashable = 0, read: AnyHashable? = nil, enabled: Bool = true,
-         entry: DirectSecretEntry, refresh: @escaping @MainActor () async -> Void = {},
+         entry: DirectSecretEntry, mine: Bool = false, refresh: @escaping @MainActor () async -> Void = {},
          send: @escaping @MainActor (@MainActor () throws -> [String: String]) async throws -> Void = { _ in }) {
         self.card = card
         self.turn = turn
         self.session = session
         self.read = read
         self.enabled = enabled
+        self.mine = mine
         self.refresh = refresh
         self.send = send
         _entry = State(initialValue: entry)
     }
 
     private var outcome: String? { entry.result ?? card.result }
+    /// A card declined before it had a name keeps its label.
+    private var title: Text { card.name.isEmpty ? Text(verbatim: card.label) : Text(verbatim: card.name).monospaced() }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: DesignTokens.spaceSm) {
             if let outcome {
-                (Text(verbatim: card.name).monospaced() + Text(verbatim: " · " + outcome))
+                (title + Text(verbatim: " · " + outcome))
                     .font(.callout).lineLimit(typeSize.isAccessibilitySize ? nil : 1).truncationMode(.middle)
                     .focusable().focused($receiptFocused).accessibilityFocused($spoken)
                 if entry.problem == .recorded { message(.recorded) }
@@ -66,7 +73,8 @@ public struct DirectSecretView: View {
                     if entry.unconfirmed || entry.problem == .recorded {
                         unsettled
                     } else if let choice = card.choice(entry.selected) {
-                        question(choice).disabled(!enabled || entry.busy)
+                        Group { if choice == .naming { naming } else { question(choice) } }
+                            .disabled(!enabled || entry.busy || entry.named)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -97,6 +105,15 @@ public struct DirectSecretView: View {
             entry.clear()
             // A save the Mac had started ended without an answer.
             if last.result != nil && next.result == nil { entry.reopen() }
+            // Named here, it goes on with the value.
+            if last.askName == true && next.askName != true && next.choice(nil)?.needsValue == true && entry.named {
+                Task { @MainActor in editing = true }
+            }
+        }
+        .onChange(of: enabled, initial: true) { _, allowed in
+            guard allowed, mine, waiting else { return }
+            waiting = false
+            if entry.value.isEmpty, card.choice(nil).map({ $0.needsValue || $0 == .naming }) == true { editing = true }
         }
         .onChange(of: read) { _, next in if next != nil && card.result == nil { entry.reopen() } }
         .onChange(of: session) { _, _ in entry.leave() }
@@ -162,6 +179,42 @@ public struct DirectSecretView: View {
         }
     }
 
+    private var naming: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.spaceSm) {
+            Text("Name the secret").font(.headline)
+            field(TextField("", text: $entry.name, prompt: Text(verbatim: "STRIPE_KEY")))
+                .focused($editing)
+                .accessibilityLabel(Text("Name the secret"))
+                .privacySensitive()
+                #if os(iOS)
+                .textInputAutocapitalization(.characters)
+                #endif
+                .onSubmit { submit(.naming) }
+            if let problem = entry.problem { message(problem) }
+            ViewThatFits(in: .horizontal) {
+                HStack { buttons(.naming) }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading) { buttons(.naming) }
+            }
+        }
+    }
+
+    private func field(_ input: some View) -> some View {
+        input
+            .autocorrectionDisabled()
+            #if os(iOS)
+            .textContentType(nil)
+            .frame(minHeight: DesignTokens.targetTouch)
+            #else
+            .frame(minHeight: DesignTokens.targetDesktop)
+            #endif
+            .textFieldStyle(.plain)
+            .padding(.horizontal, DesignTokens.spaceSm)
+            .background(colors.surfaceCell, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm))
+            #if os(iOS)
+            .opacity(phase == .active ? 1 : 0)
+            #endif
+    }
+
     private func question(_ choice: DirectSecretChoice) -> some View {
         VStack(alignment: .leading, spacing: DesignTokens.spaceSm) {
             heading
@@ -172,26 +225,15 @@ public struct DirectSecretView: View {
             }
             if choice.needsValue {
                 let revision = entry.revision
-                SecureField("", text: Binding(get: { entry.value }, set: { if revision == entry.revision && !entry.busy { entry.value = $0 } }))
+                field(SecureField("", text: Binding(get: { entry.value }, set: { if revision == entry.revision && !entry.busy { entry.value = $0 } })))
                     .focused($editing)
                     .id(revision)
                     .accessibilityLabel(Text(verbatim: card.label))
                     .privacySensitive()
-                    .autocorrectionDisabled()
                     #if os(iOS)
                     .textInputAutocapitalization(.never)
-                    .textContentType(nil)
-                    .frame(minHeight: DesignTokens.targetTouch)
-                    #else
-                    .frame(minHeight: DesignTokens.targetDesktop)
                     #endif
                     .textSelection(.disabled)
-                    .textFieldStyle(.plain)
-                    .padding(.horizontal, DesignTokens.spaceSm)
-                    .background(colors.surfaceCell, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm))
-                    #if os(iOS)
-                    .opacity(phase == .active ? 1 : 0)
-                    #endif
                     .onSubmit { submit(choice) }
             }
             if let problem = entry.problem { message(problem) }
@@ -227,7 +269,7 @@ public struct DirectSecretView: View {
         Button("Not now") { submit(.decline) }
             .buttonStyle(ThemeButtonStyle(.secondary, plain: true, expand: false, busy: declining))
         Button(choice.needsValue ? "Save securely" : "Continue") { submit(choice) }
-            .buttonStyle(ThemeButtonStyle(expand: false, busy: entry.busy && !declining))
-            .disabled(choice.needsValue && entry.value.isEmpty)
+            .buttonStyle(ThemeButtonStyle(expand: false, busy: (entry.busy || entry.named) && !declining))
+            .disabled(choice == .naming ? entry.name.isEmpty : choice.needsValue && entry.value.isEmpty)
     }
 }

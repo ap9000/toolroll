@@ -158,7 +158,7 @@ public protocol CompanionDataSource: Sendable {
     func directRead(_ id: String, version: String?) async throws -> DirectRead
     func directDiff(_ id: String) async throws -> DirectDiff
     func directStart(card: Int, stamp: String, key: String) async throws -> String
-    func directSend(_ id: String, message: String, key: String) async throws -> String
+    func directSend(_ id: String, message: String, key: String, asking: DirectChat.Asking?) async throws -> DirectChatStartedResponse
     func directStop(_ id: String) async throws
     func directTerminalChallenge(_ id: String) async throws -> PhoneTerminalReview
     func directTerminalCommit(review: PhoneTerminalReview, assertion: WebAuthnAssertion, wait: Bool) async throws -> DirectTerminalStartResult
@@ -1706,8 +1706,8 @@ public struct DemoCompanionSource: CompanionDataSource {
         try await DemoDirectChatBook.shared.read(id, version: version)
     }
 
-    public func directSend(_ id: String, message: String, key: String) async throws -> String {
-        try await DemoDirectChatBook.shared.send(id, message: message)
+    public func directSend(_ id: String, message: String, key: String, asking: DirectChat.Asking?) async throws -> DirectChatStartedResponse {
+        DirectChatStartedResponse(ok: true, threadId: try await DemoDirectChatBook.shared.send(id, message: message))
     }
 
     public func directStop(_ id: String) async throws { await DemoDirectChatBook.shared.stopTurbo(id) }

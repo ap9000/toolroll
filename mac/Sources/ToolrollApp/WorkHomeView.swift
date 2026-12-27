@@ -200,16 +200,16 @@ struct WorkHomeView: View {
                             ForEach(Array(waiting.enumerated()), id: \.element.id) { index, message in
                                 HStack {
                                     LeadWaitingMessage(message: message)
-                                    Button("Earlier") { Task { await store.moveLeadMessage(message.id, to: index - 1, expected: ids) } }
+                                    Button("Earlier") { Task { [sender = store.sender] in await store.moveLeadMessage(message.id, to: index - 1, expected: ids, from: sender) } }
                                         .disabled(index == 0)
-                                    Button("Later") { Task { await store.moveLeadMessage(message.id, to: index + 1, expected: ids) } }
+                                    Button("Later") { Task { [sender = store.sender] in await store.moveLeadMessage(message.id, to: index + 1, expected: ids, from: sender) } }
                                         .disabled(index + 1 == ids.count)
                                 }
                                 .contentShape(Rectangle())
                                 .draggable("toolroll-queue-\(message.id)")
                                 .dropDestination(for: String.self) { items, _ in
                                     guard let id = ids.first(where: { items == ["toolroll-queue-\($0)"] }) else { return false }
-                                    Task { await store.moveLeadMessage(id, to: index, expected: ids) }
+                                    Task { [sender = store.sender] in await store.moveLeadMessage(id, to: index, expected: ids, from: sender) }
                                     return true
                                 }
                             }
@@ -397,7 +397,7 @@ struct WorkHomeView: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 165), spacing: 8)], alignment: .leading, spacing: 8) {
                 ForEach(candidates) { repo in
                     Button {
-                        Task { await store.addLocalProject(path: repo.path) }
+                        Task { [sender = store.sender] in await store.addLocalProject(path: repo.path, from: sender) }
                     } label: {
                         HStack(spacing: 7) {
                             Image(systemName: "plus.circle.fill")
@@ -437,7 +437,7 @@ struct WorkHomeView: View {
                     folderURL: droppedFolder,
                     existingProjectName: store.registeredProjectName(forFolderURL: droppedFolder),
                     onConfirm: {
-                        Task { await store.confirmDroppedProjectFolder(droppedFolder) }
+                        Task { [sender = store.sender] in await store.confirmDroppedProjectFolder(droppedFolder, from: sender) }
                     },
                     onAttachAsContext: {
                         store.attachDroppedFolderAsContext(droppedFolder)
@@ -498,7 +498,7 @@ struct WorkHomeView: View {
                 if store.showLeadConversation, store.leadIsWorking {
                     Button {
                         guard canStopFromKeyboard() else { return }
-                        Task { await store.stopLeadTurn() }
+                        Task { [sender = store.sender] in await store.stopLeadTurn(from: sender) }
                     } label: {
                         Image(systemName: "stop.fill").font(.callout)
                             .frame(width: 32, height: 32)
@@ -539,14 +539,15 @@ struct WorkHomeView: View {
             appendUniqueAttachments(incoming, to: &store.workDraftAttachments)
         }
         .onDrop(of: store.activeProfile.isDemo ? [] : ComposerDropHelper.acceptedTypes, isTargeted: $isComposerDropTargeted) { providers in
-            ComposerDropHelper.handleDrop(
+            let box = store.homeDraft, sender = store.sender
+            return ComposerDropHelper.handleDrop(
                 providers: providers,
                 onFolderDropped: { folderURL in
-                    guard !store.activeProfile.isDemo else { return }
+                    guard store.still(sender) != nil, !store.activeProfile.isDemo else { return }
                     store.pendingDroppedFolderURL = folderURL
                 },
                 onAttachments: { incoming in
-                    appendUniqueAttachments(incoming, to: &store.workDraftAttachments)
+                    appendUniqueAttachments(incoming, to: &box.wrappedValue.attachments)
                 }
             )
         }
@@ -680,7 +681,7 @@ struct WorkHomeView: View {
                 Menu("Found on this Mac (\(store.unconnectedGitRepos.count))") {
                     ForEach(store.unconnectedGitRepos.prefix(20)) { repo in
                         Button(repo.branch.map { "\(repo.name) (\($0))" } ?? repo.name) {
-                            Task { await store.addLocalProject(path: repo.path) }
+                            Task { [sender = store.sender] in await store.addLocalProject(path: repo.path, from: sender) }
                         }
                     }
                 }
@@ -1103,7 +1104,7 @@ struct WorkHomeView: View {
             }
             if canDismiss {
                 Button("Dismiss") {
-                    Task { await store.dismissHarnessProblem(needId: need.id) }
+                    Task { [sender = store.sender] in await store.dismissHarnessProblem(needId: need.id, from: sender) }
                 }
                 .buttonStyle(KitButtonStyle())
                 .padding([.horizontal, .bottom], 16)
@@ -1127,15 +1128,15 @@ struct WorkHomeView: View {
         let project = activeProject
         switch currentGear {
         case .lead:
-            if store.submitLeadDraft($store.workDraft, project: project) != nil { store.openLeadCanvas() }
+            if store.submitLeadDraft(store.homeDraft, project: project) != nil { store.openLeadCanvas() }
         case .task:
-            store.submitTaskDraft($store.workDraft, project: project, planFirst: store.workDraftPlanFirst)
+            store.submitTaskDraft(store.homeDraft, project: project, planFirst: store.workDraftPlanFirst)
         case .chat:
-            let target = ["chat", project, store.defaultChatProvider.rawValue, store.defaultChatModelId, store.defaultChatEffort]
-            guard let sent = store.workDraft.begin(destination: target) else { return }
+            let sender = store.sender, chats = sender.chats
+            guard let sent = chats.home.begin(destination: store.chatDestination(project)) else { return }
             Task {
-                let problem = await store.startChatThread(prompt: sent.text, project: project, attachments: sent.attachments, homeRequestID: sent.key)
-                store.workDraft.finish(sent, error: problem)
+                let outcome = await store.startChatThread(prompt: sent.text, project: project, attachments: sent.attachments, requestID: sent.key, fromHome: true, from: sender)
+                chats.home.finish(sent, outcome)
             }
         }
     }
@@ -1248,7 +1249,7 @@ struct MacWorkflowSheet: View {
                                       finished(success)
                                   }))
                               } : nil,
-                              dismissDraft: card.map { draft in { _ = Task { await store.dismissLeadProposal(draft) } } }, close: close)
+                              dismissDraft: card.map { draft in { _ = Task { [sender = store.sender] in await store.dismissLeadProposal(draft, from: sender) } } }, close: close)
             } else {
                 VStack {
                     Text("Sign in on the Mac running Toolroll to use workflows.")

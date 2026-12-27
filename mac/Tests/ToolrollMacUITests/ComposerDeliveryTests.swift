@@ -77,7 +77,7 @@ struct ComposerDeliveryTests {
         let sent = try #require(attempt)
         CardOverlayView(store: store, controller: .shared).sendOverlayMessage()
         #expect(store.workDraftText == sent.text && store.workDraft.isSending)
-        store.workDraft.finish(sent, error: "Offline")
+        store.workDraft.finish(sent, .failed("Offline"))
         #expect(store.workDraftText == sent.text && !store.workDraft.delivered)
     }
 
@@ -149,9 +149,9 @@ struct ComposerDeliveryTests {
     @Test("Demo steering cannot acknowledge a note")
     func demoSteering() async {
         let store = workbench(demo: true)
-        store.taskSteerDrafts["tax"] = ComposerDraft(text: "Keep cents")
+        store.chats.taskSteerDrafts["tax"] = ComposerDraft(text: "Keep cents")
         await store.submitSteerDraft(taskId: "tax")?.value
-        let draft = store.taskSteerDrafts["tax"]
+        let draft = store.chats.taskSteerDrafts["tax"]
         #expect(draft?.delivered == false && draft?.problem != nil && draft?.text == "Keep cents")
     }
 

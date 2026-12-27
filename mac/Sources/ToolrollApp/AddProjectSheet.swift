@@ -104,7 +104,7 @@ public struct AddProjectSheet: View {
                                     Button {
                                         store.isAddProjectSheetOpen = false
                                         dismiss()
-                                        Task { await store.addLocalProject(path: repo.path) }
+                                        Task { [sender = store.sender] in await store.addLocalProject(path: repo.path, from: sender) }
                                     } label: {
                                         HStack(spacing: 8) {
                                             Image(systemName: "folder")
@@ -272,7 +272,7 @@ public struct AddProjectSheet: View {
         guard !name.isEmpty else { return }
         isWorking = true
         errorText = nil
-        let target = URL(fileURLWithPath: parentFolder).appendingPathComponent(name, isDirectory: true)
+        let target = URL(fileURLWithPath: parentFolder).appendingPathComponent(name, isDirectory: true), sender = store.sender
 
         Task {
             do {
@@ -280,7 +280,7 @@ public struct AddProjectSheet: View {
                 try await runGit(["init", "-b", "main"], in: target.path)
                 isWorking = false
                 store.isAddProjectSheetOpen = false
-                await store.addLocalProject(path: target.path)
+                await store.addLocalProject(path: target.path, from: sender)
                 dismiss()
             } catch {
                 errorText = error.localizedDescription
@@ -299,7 +299,7 @@ public struct AddProjectSheet: View {
             return
         }
         let repoSlug = URL(string: raw)?.deletingPathExtension().lastPathComponent ?? "cloned-repo"
-        let target = URL(fileURLWithPath: parentFolder).appendingPathComponent(repoSlug, isDirectory: true)
+        let target = URL(fileURLWithPath: parentFolder).appendingPathComponent(repoSlug, isDirectory: true), sender = store.sender
         isWorking = true
         errorText = nil
 
@@ -308,7 +308,7 @@ public struct AddProjectSheet: View {
                 try await runGit(["clone", "--no-recurse-submodules", "--", raw, target.path], in: parentFolder, timeout: 600, forwardSSHAgent: true)
                 isWorking = false
                 store.isAddProjectSheetOpen = false
-                await store.addLocalProject(path: target.path)
+                await store.addLocalProject(path: target.path, from: sender)
                 dismiss()
             } catch {
                 errorText = error.localizedDescription

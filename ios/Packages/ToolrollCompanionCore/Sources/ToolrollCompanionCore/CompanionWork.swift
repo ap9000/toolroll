@@ -456,7 +456,8 @@ public enum WorkAction: Hashable, Sendable {
     case pause(task: String, run: Int)
     case liveResume(task: String, run: Int)
     case directStart(card: Int, stamp: String)
-    case directSend(thread: String, message: String)
+    /// `stamp`: the message's digest. Its words may hold a key, so they aren't kept while an answer is awaited.
+    case directSend(thread: String, stamp: String)
     case cardConfirm(card: Int)
     case cardDismiss(card: Int)
     /// Settling an approval card whose passkey act went through.

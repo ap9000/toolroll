@@ -148,8 +148,8 @@ struct SetupSections: View {
             Spacer()
             Button(connectingRepoPath == repo.path ? "Connecting…" : "Connect") {
                 connectingRepoPath = repo.path
-                Task {
-                    await store.addLocalProject(path: repo.path)
+                Task { [sender = store.sender] in
+                    await store.addLocalProject(path: repo.path, from: sender)
                     connectingRepoPath = nil
                 }
             }
@@ -203,8 +203,8 @@ struct AgentsSection: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(offer.words).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     HStack {
-                        Button(offer.action) { Task { await store.respondToReviewSuggestion(offer, digest: digest, dismiss: false) } }
-                        Button("Dismiss") { Task { await store.respondToReviewSuggestion(offer, digest: digest, dismiss: true) } }
+                        Button(offer.action) { Task { [sender = store.sender] in await store.respondToReviewSuggestion(offer, digest: digest, dismiss: false, from: sender) } }
+                        Button("Dismiss") { Task { [sender = store.sender] in await store.respondToReviewSuggestion(offer, digest: digest, dismiss: true, from: sender) } }
                             .buttonStyle(.link)
                     }
                 }

@@ -158,11 +158,11 @@ struct ModelRoleMenu: View {
                         ForEach(choice.models) { option in
                             Button {
                                 let value = option.formValue(forProvider: choice.provider)
-                                Task {
+                                Task { [sender = store.sender] in
                                     if let taskId {
-                                        await store.setTaskModel(taskId: taskId, roleKey: role.key, value: value, label: option.label)
+                                        await store.setTaskModel(taskId: taskId, roleKey: role.key, value: value, label: option.label, from: sender)
                                     } else {
-                                        await store.selectModel(value: value, label: option.label, forRoleKey: role.key)
+                                        await store.selectModel(value: value, label: option.label, forRoleKey: role.key, from: sender)
                                     }
                                     if store.modelPasswordPrompt == nil && store.modelChangeError == nil { onSuccess() }
                                 }
@@ -402,8 +402,8 @@ public struct ModelPickerPopover: View {
                 Menu("Set all roles from a preset") {
                     ForEach(store.modelsRead.presets) { preset in
                         Button {
-                            Task {
-                                await store.applyModelPreset(preset)
+                            Task { [sender = store.sender] in
+                                await store.applyModelPreset(preset, from: sender)
                                 if store.modelPasswordPrompt == nil && store.modelChangeError == nil { onDismiss() }
                             }
                         } label: {
@@ -474,18 +474,18 @@ public struct ModelPickerPopover: View {
         }
     }
 
-    private func apply(value: String, label: String) async {
+    private func apply(value: String, label: String, from sender: Sender) async {
         if let taskId {
-            await store.setTaskModel(taskId: taskId, roleKey: targetRoleKey, value: value, label: label)
+            await store.setTaskModel(taskId: taskId, roleKey: targetRoleKey, value: value, label: label, from: sender)
         } else {
-            await store.selectModel(value: value, label: label, forRoleKey: targetRoleKey)
+            await store.selectModel(value: value, label: label, forRoleKey: targetRoleKey, from: sender)
         }
     }
 
     private func applyModelEntry(_ entry: FlatModelEntry) {
         guard store.modelPasswordPrompt == nil, taskId != nil || store.modelsRead.canChange else { return }
-        Task {
-            await apply(value: entry.formValue, label: entry.option.label)
+        Task { [sender = store.sender] in
+            await apply(value: entry.formValue, label: entry.option.label, from: sender)
             if store.modelPasswordPrompt == nil && store.modelChangeError == nil {
                 onDismiss()
             }

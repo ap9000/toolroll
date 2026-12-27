@@ -89,14 +89,12 @@ struct ScreenFocusLightboxView: View {
         )
         askProblem = nil
         isAsking = true
+        let sender = store.sender
         Task {
-            let problem = await store.askLeadAboutCanvas(message)
+            let outcome = await store.askLeadAboutCanvas(message, from: sender)
             isAsking = false
-            if let problem {
-                askProblem = problem
-            } else {
-                taskPrompt = ""
-            }
+            askProblem = outcome.problem
+            if outcome == .sent { taskPrompt = "" }
         }
     }
 
@@ -1942,7 +1940,7 @@ struct ScreenFocusLightboxView: View {
                     .buttonStyle(.plain)
                 } else if pin.canSubmit {
                     Button(pin.kind == .options ? "Request options" : "Create task") {
-                        Task { await store.submitPins([pin], grouping: .perPin, planFirst: planFirst) }
+                        Task { [sender = store.sender] in await store.submitPins([pin], grouping: .perPin, planFirst: planFirst, from: sender) }
                     }
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
                     .disabled(store.filingCanvasPins)

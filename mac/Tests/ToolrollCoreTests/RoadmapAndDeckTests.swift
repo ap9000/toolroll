@@ -230,25 +230,31 @@ struct RoadmapAndDeckTests {
         #expect(controller.undoCoordinator.canUndo == true)
         #expect(controller.statusLine?.contains("⌘Z to undo") == true)
 
+        func moves(_ count: Int) async throws -> [[String: Any]] {
+            let end = ContinuousClock.now + .seconds(10)
+            while true {
+                let bodies = server.requests
+                    .filter { $0.method == "POST" && $0.path == "/engine/roadmap/items/rm-1/move" }
+                    .compactMap { try? JSONSerialization.jsonObject(with: Data($0.body.utf8)) as? [String: Any] }
+                if bodies.count >= count {
+                    try #require(bodies.count == count)
+                    return bodies
+                }
+                try #require(ContinuousClock.now < end, "Only \(bodies.count) of \(count) moves were sent")
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+
         let didUndo = controller.undoCoordinator.undo()
         #expect(didUndo == true)
-        try await Task.sleep(for: .milliseconds(80))
-
-        let moveBodies = server.requests
-            .filter { $0.method == "POST" && $0.path == "/engine/roadmap/items/rm-1/move" }
-            .compactMap { try? JSONSerialization.jsonObject(with: Data($0.body.utf8)) as? [String: Any] }
-        #expect(moveBodies.count == 2)
+        let moveBodies = try await moves(2)
         #expect(moveBodies[0]["columnId"] as? String == "next_up")
         #expect(moveBodies[1]["columnId"] as? String == "inbox")
 
         #expect(controller.undoCoordinator.canRedo == true)
         let didRedo = controller.undoCoordinator.redo()
         #expect(didRedo == true)
-        try await Task.sleep(for: .milliseconds(80))
-        let moveBodiesAfterRedo = server.requests
-            .filter { $0.method == "POST" && $0.path == "/engine/roadmap/items/rm-1/move" }
-            .compactMap { try? JSONSerialization.jsonObject(with: Data($0.body.utf8)) as? [String: Any] }
-        #expect(moveBodiesAfterRedo.count == 3)
+        let moveBodiesAfterRedo = try await moves(3)
         #expect(moveBodiesAfterRedo[2]["columnId"] as? String == "next_up")
     }
 

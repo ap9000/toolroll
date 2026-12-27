@@ -1,20 +1,21 @@
 import { randomBytes } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test } from "vitest";
-import { cleanTempDirs, mkTempDir } from "../../src/agent-thread/_test-kit.js";
+import { afterEach, beforeEach, expect, test } from "vitest";
+import { cleanTempDirs, FakeCustody, makeGitRepo, mkTempDir } from "../../src/agent-thread/_test-kit.js";
 import { DirectChatHost } from "../../src/agent-thread/direct-host.js";
 import { parkSecret } from "../../src/agent-thread/secret-request.js";
 import { createCompanionActions } from "../../src/companion/actions.js";
 import { CompanionDaemonEngine } from "../../src/companion/daemon.js";
 import { createCompanionDirectChat } from "../../src/companion/direct-chat.js";
-import { setPasskeyApprovalWindowMinutes } from "../../src/companion/passkey-gate.js";
+import { clearPasskeyLeases, setPasskeyApprovalWindowMinutes } from "../../src/companion/passkey-gate.js";
 import type { CompanionReadRuntime } from "../../src/companion/reads.js";
-import { revokePairedDeviceRecord } from "../../src/companion/store.js";
+import { activatePendingDevice, loadOrCreateCompanionHostKeys, revokePairedDeviceRecord, savePendingDevice } from "../../src/companion/store.js";
 import { derivePasskeyUserHandle } from "../../src/companion/webauthn.js";
 import { addApprover } from "../../src/scope.js";
 import { openStore, recordDirectChatTools } from "../../src/store.js";
 import { makeTurnSpec } from "../claude-chat.js";
+import { fakePid } from "../fake-pid.js";
 import { EngineWire, PairingPhone, PhoneSession } from "../companion-phone.js";
 import { enrollAndUnlock, simulatedPasskey } from "../webauthn-test-support.js";
 
@@ -67,7 +68,9 @@ test("only the unlocked paired owner answers once and a lost reply needs no valu
     const phone = await pair(owner);
     const connect = async (features: string[], device = phone) => {
       const session = await PhoneSession.connect(device, EngineWire.open(engine, "device", device.deviceId));
-      expect(await session.call("device.hello", { features })).toMatchObject({ ok: true });
+      const hello = await session.call("device.hello", { features });
+      expect(hello).toMatchObject({ ok: true });
+      expect(JSON.stringify(hello).includes("chat.direct.secret.entry.v1")).toBe(features.length > 0);
       return session;
     };
     const legacy = await connect([]);
@@ -148,3 +151,161 @@ test("only the unlocked paired owner answers once and a lost reply needs no valu
     cleanTempDirs(dirs);
   }
 });
+
+const id = () => randomBytes(16).toString("hex");
+const uuid = () => { const h = id(); return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20)}`; };
+// Made while the test runs, so no key shape is ever committed.
+const letters = (n: number) => "a1B2" + randomBytes(n).toString("base64").replace(/[^A-Za-z0-9]/g, "k").slice(0, n - 4);
+const stripe = () => ["sk_", "live_", letters(28)].join("");
+
+const dirs: string[] = [];
+type Reply = Record<string, unknown> & { pastedSecret?: { start: number; length: number; name?: string; sendAnyway: string } };
+let world: Awaited<ReturnType<typeof chatWorld>>;
+async function chatWorld() {
+  const root = mkTempDir(dirs), repo = makeGitRepo(root), store = openStore(join(root, "state.db")), now = new Date(), custody = new FakeCustody();
+  const launches: { env: NodeJS.ProcessEnv; written: string }[] = [], replies: unknown[] = [];
+  const owner = addApprover(store, "alex", now);
+  if (!owner.ok) throw Error();
+  loadOrCreateCompanionHostKeys(store.handle, now);
+  const identity = store.workspaceIdentity(), generation = store.accountOf("alex")!.generation;
+  const phone = { kind: "paired-device" as const, deviceId: "iphone", accountName: "alex", workspaceId: identity.id, recoveryGeneration: identity.recoveryGeneration, requestFromThisComputer: false as const };
+  savePendingDevice(store.handle, { ...phone, deviceName: "Phone", phoneStaticPub: Buffer.alloc(32, 1), deviceRelayPub: Buffer.alloc(32, 2),
+    devicePsk: Buffer.alloc(32, 3), accountGeneration: generation, createdAt: now.toISOString() });
+  expect(activatePendingDevice(store, phone.deviceId, now)).toBe("activated");
+  setPasskeyApprovalWindowMinutes(store, 15);
+  let minutes = 0;
+  const clock = () => new Date(now.getTime() + minutes * 60_000);
+  const host = new DirectChatHost(store, { stateRoot: join(root, "chats"), custody, now: clock, bootId: () => "boot", locateBinary: () => "/fake/agent",
+    cliFence: async () => ({ plan: {
+      launch: { kind: "build", fence: ["/denied-for-test"], fenceGrants: { readOnly: [], readable: [], lookup: [] }, confinement: "required" },
+      temp: mkTempDir(dirs, "so-net-"), policy: { version: 1, mode: "allowlist", hosts: [], loopback: "proxy-only" } as never, socketRoots: [],
+    } }) as never,
+    chatTurnCommand: path => ({ file: "/fake/node", args: ["chat-turn", "--spec", path] }),
+    spawnTurn: input => {
+      launches.push({ env: input.env, written: readFileSync(input.args.at(-1)!, "utf8") });
+      const pid = fakePid(700 + launches.length);
+      custody.add(pid, pid, "turn-" + pid);
+      return { pid, pgid: pid, startIdentity: "turn-" + pid };
+    } });
+  const runtime = { store, clock, managedRepos: () => [repo], visible: (path: string | null) => path === repo };
+  const direct = createCompanionDirectChat({ runtime, host, onMutated: () => {} });
+  const unlock = () => enrollAndUnlock(createCompanionActions({ runtime: runtime as CompanionReadRuntime, workspaceLabel: () => "Shop" }), phone, simulatedPasskey(), derivePasskeyUserHandle(phone.workspaceId, "alex"));
+  /** Every answer is kept, a refusal too: none may repeat a value. */
+  const call = async (method: string, params: Record<string, unknown>, connected: (() => boolean) | null = () => true): Promise<Reply> => {
+    try {
+      const reply = await direct.call(phone, "chat.direct." + method, params, null, connected ?? undefined);
+      replies.push(reply);
+      return reply;
+    } catch (error) {
+      const { code, message } = error as { code: string; message: string };
+      replies.push({ code, message });
+      return { code, message };
+    }
+  };
+  const settle = () => {
+    const at = clock().toISOString();
+    store.handle.prepare("UPDATE direct_chat_turn SET status='completed', finished_at=? WHERE status='running'").run(at);
+    store.handle.prepare("UPDATE direct_chat_custody SET settled_at=? WHERE settled_at IS NULL").run(at);
+  };
+  const started = await host.createThread({ owner: "alex", localGeneration: null, accountGeneration: generation, requestId: id(), repo, provider: "claude", prompt: "List customers" });
+  if (!started.ok) throw Error(started.error);
+  const threadId = started.thread.id;
+  const send = (message: string, more: Record<string, unknown> = {}, connected?: null) =>
+    call("send", { threadId, message, idempotencyKey: uuid(), askSecrets: true, ...more }, connected);
+  const last = async () => ((await call("read", { threadId }))["turns"] as { turnId?: string; prompt: string; secretCard?: Record<string, unknown> }[]).at(-1)!;
+  /** Everything Toolroll wrote or answered: every row, every file under its folder, every reply. */
+  const holds = (value: string) => {
+    const found = store.handle.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(one => String(one["name"]))
+      .filter(name => JSON.stringify(store.handle.prepare(`SELECT * FROM "${name}"`).all(), (_k, v) => typeof v === "bigint" ? String(v) : v).includes(value));
+    for (const file of readdirSync(root, { recursive: true, encoding: "utf8" })) {
+      const path = join(root, file);
+      if (lstatSync(path).isFile() && readFileSync(path).includes(value)) found.push(file);
+    }
+    return JSON.stringify(replies).includes(value) ? [...found, "a reply"] : found;
+  };
+  const receipts = () => Number(store.handle.prepare("SELECT count(*) AS n FROM device_idempotency WHERE method='chat.direct.send'").get()!["n"]);
+  /** A phone may write only so many times a minute. */
+  const nextMinute = () => { minutes++; };
+  return { store, nextMinute, host, launches, threadId, call, send, last, settle, holds, receipts, unlock };
+}
+beforeEach(async () => { world = await chatWorld(); });
+afterEach(async () => {
+  world.host.close();
+  await world.host.drainPendingCleanups();
+  world.store.close();
+  cleanTempDirs(dirs);
+});
+
+test("a key pasted on the phone is asked about before anything of it is written, and only that yes sends it", async () => {
+  const { send, settle, holds, receipts, launches, unlock, threadId } = world, key = stripe();
+  settle();
+  // Locked, hidden or an app that can't show the choice: refused as before, and nothing is kept.
+  expect(await send("Use " + key)).toMatchObject({ code: "passkey_step_up_required" });
+  await unlock();
+  expect(await send("Use " + key, { askSecrets: undefined })).toMatchObject({ code: "secret_in_message" });
+  expect(await send("Use " + key, {}, null)).toMatchObject({ code: "secret_in_message" });
+  // The place is in the message as it was sent, once its line endings are settled: spaces around it, two-unit letters and all.
+  for (const [before, after] of [["Use ", " to list customers"], ["  \r\n\u{1F44B}\u{1F3FD} First\r\nUse ", "\r\nThen stop.  "]] as const) {
+    const said = before.replaceAll("\r\n", "\n"), reply = await send(before + key + after);
+    expect(reply).toEqual({ ok: false, error: "This looks like a key.",
+      pastedSecret: { start: said.length, length: key.length, name: "STRIPE_KEY", sendAnyway: expect.stringMatching(/^[0-9a-f]{64}$/) } });
+  }
+  expect(await send("See https://deploy:" + letters(12) + "@builds.internal/x")).toMatchObject({ error: "This link has a password in it.", pastedSecret: { name: "SERVICE_URL" } });
+  expect([receipts(), launches.length, holds(key)]).toEqual([0, 1, []]);
+
+  const text = "Use " + key + " to list customers", idempotencyKey = uuid();
+  const { sendAnyway } = (await send(text, { idempotencyKey })).pastedSecret!;
+  // The yes is for this text, this chat and this one message.
+  for (const [message, more] of [[text, {}], [text + "!", { idempotencyKey }], [text, { idempotencyKey, sendAnyway: "0".repeat(64) }]] as const)
+    expect((await send(message, { sendAnyway, ...more })).pastedSecret, JSON.stringify(Object.keys(more))).toBeDefined();
+  expect([receipts(), launches.length, holds(key)]).toEqual([0, 1, []]);
+  const sent = await send(text, { idempotencyKey, sendAnyway });
+  expect(sent).toMatchObject({ ok: true, threadId });
+  expect(await send(text, { idempotencyKey, sendAnyway })).toMatchObject({ ok: true, threadId, replayed: true });
+  expect([receipts(), launches.length]).toEqual([1, 2]);
+}, 30_000);
+
+test("a phone opens its own card with /secret, and what follows the name is dropped with nothing left of it", async () => {
+  const { send, call, last, settle, holds, launches, unlock, store, threadId, nextMinute } = world, value = letters(32);
+  await unlock();
+  // Still working: said in words the phone can show.
+  expect(await send("/secret PAYMENTS_KEY " + value)).toEqual({ code: "refused", message: "Wait for the reply to finish, then try again." });
+  settle();
+  const long = "A_".repeat(30) + "B";
+  for (const name of ["NODE_OPTIONS", long]) expect(await send("/secret " + name)).toMatchObject({ code: "refused", message: expect.stringMatching(/^Use a name like STRIPE_KEY/) });
+  expect(holds(long)).toEqual([]);
+  // An app that can't draw the card opens none.
+  for (const reply of [await send("/secret PAYMENTS_KEY " + value, { askSecrets: undefined }), await send("/secret PAYMENTS_KEY " + value, {}, null)]) expect(reply).toMatchObject({ code: "refused" });
+  expect((await last()).secretCard).toBeUndefined();
+
+  const idempotencyKey = uuid(), opened = await send("/secret PAYMENTS_KEY " + value, { idempotencyKey });
+  const turn = await last();
+  expect(turn).toMatchObject({ prompt: "", secretCard: { name: "PAYMENTS_KEY", result: null } });
+  expect(opened).toMatchObject({ ok: true, threadId, turnId: turn.turnId });
+  // A lost reply finds the same card.
+  expect(await send("/secret PAYMENTS_KEY " + value, { idempotencyKey })).toMatchObject({ turnId: turn.turnId, replayed: true });
+  expect(await send("/secret PAYMENTS_KEY " + letters(32), { idempotencyKey })).toMatchObject({ turnId: turn.turnId });
+  // Not a trace: the value on its own, or a digest that would confirm a guess.
+  const { createHash } = await import("node:crypto");
+  const digest = createHash("sha256").update(JSON.stringify(["chat.direct.send", threadId, "/secret PAYMENTS_KEY " + value, undefined, null])).digest("hex");
+  expect([holds(value), holds(digest), launches.length]).toEqual([[], [], 1]);
+  const card = { threadId, turn: turn.turnId, secretCard: turn.secretCard!["id"] };
+  expect(await call("secret", { ...card, destination: "run", secretValue: value })).toMatchObject({ ok: true });
+  expect([launches.at(-1)!.env["TOOLROLL_TURN_VALUE"], launches.at(-1)!.written.includes(value), holds(value)]).toEqual([value, false, []]);
+  settle();
+
+  nextMinute();
+  // Without a name the card takes one first, and never a value.
+  await send("/secret " + value);
+  const asking = await last(), ask = { threadId, turn: asking.turnId, secretCard: asking.secretCard!["id"] };
+  expect(asking.secretCard).toMatchObject({ name: "", askName: true });
+  for (const form of [{ destination: "run", secretValue: value }, { secretName: value }, { secretName: stripe() }, { secretName: "OTHER_KEY", secretValue: value }, { secretName: "OTHER_KEY", secretCard: "0".repeat(32) }])
+    expect(await call("secret", { ...ask, ...form }), JSON.stringify(Object.keys(form))).toMatchObject({ ok: false });
+  clearPasskeyLeases(store);
+  nextMinute();
+  expect(await call("secret", { ...ask, secretName: "OTHER_KEY" })).toMatchObject({ code: "passkey_step_up_required" });
+  await unlock();
+  expect(await call("secret", { ...ask, secretName: "OTHER_KEY" })).toMatchObject({ ok: true, turnId: asking.turnId });
+  expect((await last()).secretCard).toMatchObject({ id: ask.secretCard, name: "OTHER_KEY", result: null });
+  expect([holds(value), launches.length]).toEqual([[], 2]);
+}, 30_000);

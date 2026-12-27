@@ -18,15 +18,15 @@ final class AccountEngine: URLProtocol, @unchecked Sendable {
     override func stopLoading() {}
     override func startLoading() {
         let url = request.url!, account = request.value(forHTTPHeaderField: "Cookie")?.components(separatedBy: "tr_s=").last ?? "", raw = body()
+        let reply = Self.with { $0.replies[url.path] }
         let finish = { [self] in
-            let reply = Self.with { $0.replies[url.path] }
             let data = (reply?["html"] as? String).map { Data($0.utf8) } ?? (try! JSONSerialization.data(withJSONObject: reply ?? [:]))
             client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: reply == nil ? 404 : reply?["status"] as? Int ?? 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: data)
             client?.urlProtocolDidFinishLoading(self)
         }
         let held = Self.with { state in
-            if request.httpMethod == "POST" { state.posts.append((url.path, account, raw)) }
+            if request.httpMethod != "GET" { state.posts.append((url.path, account, raw)) }
             if state.holds == url.path { state.waiting.append(finish) }
             return state.holds == url.path
         }
@@ -207,5 +207,93 @@ struct AccountSwitchTests {
         if account != "same" { connect(store, as: account) }
         try await until("the answer") { account == "same" ? !sent.isEmpty : window.attachedSheet == nil }
         #expect(sent == (account == "same" ? [typed] : []) && field.stringValue.isEmpty)
+    }
+
+    @Test("The Lead goes on after a project is added only for the person who asked", arguments: ["alice", "sam"])
+    func leadGoesOn(account: String) async throws {
+        let store = opened()
+        AccountEngine.with {
+            $0.replies = ["/projects/open": ["ok": true, "words": "Added."], "/engine/projects": ["projects": []], "/chat": ["ok": true], "/engine/chat": ["leadName": "Lead"]]
+            $0.holds = "/engine/projects"
+        }
+        store.leadChat = LeadChatResponse(canSend: true, messages: [LeadMessage(id: 1, role: "user", text: "Fix Alice's totals", at: "now")])
+        await store.openLeadLink(LeadChatLink(label: "Add a project", href: "/projects"))
+        let asked = store.chats
+        let adding = Task { await store.addLocalProject(path: "/tmp/shop", from: store.sender) }
+        try await until("the project") { store.activeProject == "shop" }
+        connect(store, as: account)
+        AccountEngine.with { $0.replies["/engine/projects"] = ["projects": [["name": "shop", "path": "/tmp/shop"]]] }
+        AccountEngine.letGo()
+        await adding.value
+        #expect(sentBy("/chat") == (account == "alice" ? ["alice"] : []))
+        #expect((asked.pendingLeadResumePrompt == nil) == (account == "alice"))
+        #expect(store.chats.pendingLeadResumePrompt == nil && !store.workDraftText.contains("Alice"))
+    }
+
+    @Test("A task note goes only through the account it was written in", arguments: ["alice", "sam"])
+    func noteStays(account: String) async throws {
+        let store = opened()
+        AccountEngine.with { $0.replies = ["/t/tax/steer": ["ok": true, "words": "Saved."]] }
+        store.chats.taskSteerDrafts["tax"] = ComposerDraft(text: "Keep cents")
+        let written = store.chats, send = store.submitSteerDraft(taskId: "tax")
+        connect(store, as: account)
+        await send?.value
+        #expect(sentBy("/t/tax/steer") == (account == "alice" ? ["alice"] : []))
+        #expect(written.taskSteerDrafts["tax"]?.text == (account == "alice" ? "" : "Keep cents"))
+        #expect(account == "alice" || store.chats.taskSteerDrafts.isEmpty)
+    }
+
+    @Test("Archiving several tasks stops when the account changes", arguments: ["alice", "sam"])
+    func archiveStops(account: String) async throws {
+        let store = opened()
+        AccountEngine.with { ($0.holds, $0.replies) = ("/t/a/archive", ["/t/a/archive": ["ok": true, "words": "Archived."], "/t/b/archive": ["ok": true, "words": "Archived."]]) }
+        let rows = ["a", "b"].map { WorkRow(id: $0, title: "Alice's " + $0, status: .finished, word: "Done") }
+        let archiving = Task { await store.archiveTasks(rows, from: store.sender) }
+        try await until("the first") { sentBy("/t/a/archive").count == 1 }
+        connect(store, as: account)
+        AccountEngine.letGo()
+        await archiving.value
+        #expect(sentBy("/t/b/archive") == (account == "alice" ? ["alice"] : []))
+        #expect((store.notice == nil) == (account == "sam"))
+    }
+
+    @Test("Pausing a workflow with several triggers stops when the account changes", arguments: ["alice", "sam"])
+    func workflowStops(account: String) async throws {
+        let store = opened()
+        AccountEngine.with { ($0.holds, $0.replies) = ("/flows/7/triggers/1/pause", ["/flows/7/triggers/1/pause": ["ok": true], "/flows/7/triggers/2/pause": ["ok": true]]) }
+        let trigger = { (id: Int) in ["id": id, "kind": "schedule", "words": "Daily", "state": "on", "failures": 0, "canPress": false, "canCheck": true] as [String: Any] }
+        let flow: [String: Any] = ["id": 7, "name": "Alice's flow", "group": "on", "starts": "Daily", "waiting": 0, "inProgress": 0, "triggers": [trigger(1), trigger(2)]]
+        let automation = try JSONDecoder().decode(Automation.self, from: JSONSerialization.data(withJSONObject: flow))
+        let pausing = Task { await store.toggleAutomation(automation, from: store.sender) }
+        try await until("the first") { sentBy("/flows/7/triggers/1/pause").count == 1 }
+        connect(store, as: account)
+        AccountEngine.letGo()
+        await pausing.value
+        #expect(sentBy("/flows/7/triggers/2/pause") == (account == "alice" ? ["alice"] : []))
+        #expect((store.notice == nil) == (account == "sam"))
+    }
+
+    @Test("What one account's Lead answers late never shows in another", arguments: ["alice", "sam"], ["read", "take back", "stop"])
+    func lateLead(account: String, kind: String) async throws {
+        let store = opened()
+        store.leadChat = LeadChatResponse(leadName: "Alice's Lead", canSend: true, busy: true)
+        let path = ["read": "/engine/chat", "take back": "/engine/chat/take-back", "stop": "/chat/mate/stop"][kind]!
+        AccountEngine.with { $0.replies = [path: ["ok": true, "restoredText": "Alice's words"]].merging(["/engine/chat": ["leadName": "Alice's Lead"]]) { $1 } }
+        AccountEngine.with { $0.holds = path }
+        let mine = store.chats
+        let reading = Task {
+            switch kind {
+            case "read": await store.refreshLeadChat()
+            case "take back": _ = await store.takeBackLeadMessage(messageId: 1, from: store.sender)
+            default: await store.stopLeadTurn(from: store.sender)
+            }
+        }
+        try await until("the request") { AccountEngine.with { !$0.waiting.isEmpty } }
+        connect(store, as: account)
+        AccountEngine.with { $0.replies["/engine/chat"] = ["leadName": account == "alice" ? "Alice's Lead" : "Sam's Lead"] }
+        AccountEngine.letGo()
+        await reading.value
+        #expect(account == "alice" || (store.leadChat.leadName != "Alice's Lead" && store.workDraftText.isEmpty && store.chats.leadTab.text.isEmpty && store.notice == nil))
+        if kind == "take back" { #expect(mine.home.text == "Alice's words") }
     }
 }

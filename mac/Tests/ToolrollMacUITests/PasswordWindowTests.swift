@@ -5,7 +5,7 @@ import Testing
 @testable import ToolrollApp
 
 @MainActor
-private final class Screen {
+final class Screen {
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
 
     init(_ view: some View) {
@@ -118,7 +118,7 @@ extension AccountSwitchTests {
     @Test("Changing a model asks for the password only on the connection where it was chosen", arguments: ["same", "alice", "sam"], ["choosing", "typing"])
     func modelPassword(account: String, moment: String) async throws {
         let store = opened(["/settings/models/agent": ["status": 400, "outcome": "refused", "words": "Enter your password again."]])
-        let choose = { Task { await store.selectModel(value: "claude|opus", label: "Opus", forRoleKey: "build") } }
+        let choose = { Task { [sender = store.sender] in await store.selectModel(value: "claude|opus", label: "Opus", forRoleKey: "build", from: sender) } }
         if moment == "choosing" { AccountEngine.with { $0.holds = "/settings/models/agent" } }
         let choosing = choose()
         if moment == "choosing" { try await until("the request") { AccountEngine.with { !$0.waiting.isEmpty } } } else { await choosing.value }

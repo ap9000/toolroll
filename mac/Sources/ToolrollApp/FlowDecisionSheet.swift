@@ -81,11 +81,11 @@ struct FlowDecisionSheet: View {
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Spacer()
-                Button("Send back") { send { await store.decideFlow(session, decision: .sendBack, note: note, draft: nil) } }
+                Button("Send back") { send { await store.decideFlow(session, decision: .sendBack, note: note, draft: nil, from: $0) } }
                     .buttonStyle(KitButtonStyle(.ghost))
                 Button("Approve") {
                     let edited = card.draft != nil && draft != card.draft?.text ? draft : nil
-                    send { await store.decideFlow(session, decision: .approve, note: note, draft: edited) }
+                    send { await store.decideFlow(session, decision: .approve, note: note, draft: edited, from: $0) }
                 }
                 .buttonStyle(KitButtonStyle(.primary))
                 .keyboardShortcut(.defaultAction)
@@ -100,7 +100,7 @@ struct FlowDecisionSheet: View {
                 }
                 ForEach(choose.options) { option in
                     Button {
-                        send { await store.chooseFlow(session, entry: choose.entry, option: option, reply: nil) }
+                        send { await store.chooseFlow(session, entry: choose.entry, option: option, reply: nil, from: $0) }
                     } label: {
                         Text(option.label)
                             .font(.system(size: 13, weight: .medium))
@@ -149,7 +149,7 @@ struct FlowDecisionSheet: View {
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Spacer()
-                Button("Send") { send { await store.chooseFlow(session, entry: choose.entry, option: nil, reply: note) } }
+                Button("Send") { send { await store.chooseFlow(session, entry: choose.entry, option: nil, reply: note, from: $0) } }
                     .buttonStyle(KitButtonStyle(.primary))
                     .keyboardShortcut(.defaultAction)
                     .disabled(note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -171,10 +171,10 @@ struct FlowDecisionSheet: View {
         }
     }
 
-    private func send(_ act: @escaping () async -> Bool) {
+    private func send(_ act: @escaping (Sender) async -> Bool) {
         sending = true
-        Task {
-            let done = await act()
+        Task { [sender = store.sender] in
+            let done = await act(sender)
             sending = false
             if done { dismiss() }
         }
