@@ -453,6 +453,8 @@ private struct IPadSidebar: View {
         }
         .background(ToolrollTheme.paper.ignoresSafeArea())
         .environment(\.showsStaleData, appState.isOffline)
+        .onChange(of: appState.chatScope) { _, _ in folds = ForYouFolds() }
+        .onChange(of: page.value?.groups?.groups ?? [], initial: true) { _, groups in folds.keep(groups) }
         .refreshable {
             guard !appState.isTerminal else { return }
             await appState.loadInbox(filter.view)
@@ -642,14 +644,15 @@ private struct IPadSidebar: View {
                 if appState.isOffline, let saved = appState.lastUpdated {
                     SectionLabel("Saved · \(saved.formatted(date: .omitted, time: .shortened))").padding(.horizontal, 4).padding(.top, 4)
                 }
-                if let groups { upFirst(groups, others: shown.filter { $0.kind.isNeedsYou }.count + value.otherNeeds.count) }
-                if filter == .needsYou {
-                    ForEach(NeedsEntry.sorted(tasks: shown, asks: value.otherNeeds, order: appState.needsOrder)) { entry in
-                        switch entry {
-                        case .task(let row): taskRow(row, diff: appState.diff(row.id).value)
-                        case .ask(let need): NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:), onDecide: appState.openFlowDecision)
-                        }
+                if let groups {
+                    let sections = value.sections(needsOnly: filter == .needsYou, order: appState.needsOrder, unifiedDeck: true)
+                    upFirst(groups, others: sections.first { $0.id == .decide }?.entries.count ?? 0)
+                    ForEach(sections) { section in
+                        if section.id != .decide { SectionLabel(section.id.rawValue).padding(.horizontal, 4).padding(.top, 10) }
+                        entries(section.entries)
                     }
+                } else if filter == .needsYou {
+                    entries(NeedsEntry.sorted(tasks: shown, asks: value.otherNeeds, order: appState.needsOrder))
                 } else {
                     ForEach(shown) { row in taskRow(row, diff: appState.diff(row.id).value) }
                     ForEach(value.otherNeeds) { need in NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:), onDecide: appState.openFlowDecision) }
@@ -672,6 +675,15 @@ private struct IPadSidebar: View {
         }
     }
 
+    private func entries(_ entries: [NeedsEntry]) -> some View {
+        ForEach(entries) { entry in
+            switch entry {
+            case .task(let row): taskRow(row, diff: appState.diff(row.id).value)
+            case .ask(let need): NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:), onDecide: appState.openFlowDecision)
+            }
+        }
+    }
+
     /// Linked tasks as one item each (ForYouView.swift), then the name of the rest.
     @ViewBuilder
     private func upFirst(_ forYou: ForYou, others: Int) -> some View {
@@ -690,7 +702,6 @@ private struct IPadSidebar: View {
                 }
             }
         }
-        .onChange(of: forYou.groups, initial: true) { _, groups in folds.keep(groups) }
         let count = forYou.others(apart: 0, shown: others)
         if count > 0 { SectionLabel("\(forYou.labels.other) \(count)").padding(.horizontal, 4).padding(.top, 10) }
     }

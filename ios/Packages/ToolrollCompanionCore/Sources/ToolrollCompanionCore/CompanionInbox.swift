@@ -39,7 +39,9 @@ public struct InboxPage: Equatable, Sendable, Codable {
 
     /// The rows waiting on the person in the order the list shows them: each group's first task, then the rest.
     public var waitingRows: [WorkRow] {
-        let heads = (groups?.groups ?? []).compactMap { group in rows.first { $0.id == group.id } }
+        // A group can lead with a task its page doesn't list as waiting (its plan sits behind a build): it is still one of
+        // the things to do, so it is a row here too.
+        let heads = (groups?.groups ?? []).map { group in rows.first { $0.id == group.id && $0.kind.isNeedsYou } ?? WorkRow(leading: group) }
         return heads + otherRows.filter { $0.rank == 0 }
     }
 
@@ -252,6 +254,16 @@ public enum RowKind: Equatable, Sendable {
 public extension WorkRows {
     /// What needs the person, linked tasks counted once: the figure every badge shows.
     var askingCount: Int { forYou?.count ?? needsCount }
+}
+
+extension WorkRow {
+    init(leading group: ForYouGroup) {
+        let failed = group.kind == .failed
+        self.init(id: group.id, title: group.title, href: group.href, project: group.project, age: "",
+                  status: WorkStatus(label: group.action.label, tone: failed ? .problem : .attention, token: ""),
+                  word: WorkWord(word: group.action.label, tone: failed ? .failed : .needs),
+                  group: failed ? .unblock : group.kind == .review ? .review : .decide, rank: 0, detail: group.sentence)
+    }
 }
 
 public extension WorkRow {

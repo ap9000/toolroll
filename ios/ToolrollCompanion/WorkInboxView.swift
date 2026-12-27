@@ -143,6 +143,7 @@ struct WorkInboxView: View {
                 .scrollContentBackground(.hidden)
                 .listSectionSpacing(.compact)
                 .modifier(HoldWhileScrolling(page: page.value, held: $held))
+                .onChange(of: appState.chatScope) { _, _ in folds = ForYouFolds() }
                 .onChange(of: "\(filter.rawValue)#\(appState.chatScope ?? "")#\(appState.workProject?.id ?? "")") { _, _ in held = nil }
                 .onChange(of: page.value?.groups?.groups ?? [], initial: true) { _, groups in folds.keep(groups) }
                 .animation(reduceMotion ? nil : .snappy(duration: 0.4), value: appState.needsCount)

@@ -35,10 +35,28 @@ func surfacesFollowTheGroups() throws {
     let glance = CompanionGlance(snapshot: snapshot, showTitles: true)
     #expect(glance.needsCount == 3)
     #expect(glance.needs.map(\.taskId) == ["broken", "next", "alone"])
-    #expect(needs.waitingRows.map(\.id) == ["broken", "alone"])
+    #expect(needs.waitingRows.map(\.id) == ["broken", "next", "alone"])
     // An older Mac's page counts and lists as before.
     let plain = CompanionSnapshot(machineId: "m", deviceId: "d", savedAt: Date(), workspaceLabel: "Studio Mac", needsCount: 1, inbox: ["needs-you": InboxPage(firstPage: page(needs.rows))])
     #expect(CompanionGlance(snapshot: plain, showTitles: true).needsCount == 3)
+}
+
+@Test("With only All loaded every surface still counts and lists linked tasks once, and never a task that waits on nothing")
+func onlyAllLoaded() throws {
+    let record = PairedWorkspaceRecord(workspaceId: "w", workspaceLabel: "Studio Mac", machineId: "m", paths: [], macStaticPubBase64Url: "", deviceId: "d",
+                                       recoveryGeneration: "0", pairedAt: Date())
+    let rows = [row("alone", rank: 0), row("broken", rank: 0), row("repeats", rank: 0), row("late-repeat", rank: 0), row("next", rank: 2), row("tail", rank: 2)]
+    for view in [["all"], ["needs-you"], ["needs-you", "all"]] {
+        let kept = view.first == "all" ? rows : rows.filter { $0.rank == 0 }
+        let snapshot = CompanionSnapshot(machineId: "m", deviceId: "d", savedAt: Date(), workspaceLabel: "Studio Mac", needsCount: 3,
+                                         inbox: Dictionary(uniqueKeysWithValues: view.map { ($0, InboxPage(firstPage: page($0 == "all" ? rows : kept, forYou: forYou))) }))
+        let glance = CompanionGlance(snapshot: snapshot, showTitles: true)
+        #expect(glance.needsCount == 3 && glance.needs.map(\.taskId) == ["broken", "next", "alone"])
+        let mac = PairedMac(id: "mac", record: record, label: nil, keyPrefix: "", lastUsedAt: Date())
+        let summary = try #require(CompanionMacSummaries.make(macs: [mac], snapshots: [mac.id: snapshot], reach: [mac.id: .reachable]).first)
+        #expect(summary.needsCount == 3 && summary.needs.map(\.id) == ["broken", "next", "alone"])
+        #expect(summary.needs.allSatisfy { $0.kind.isNeedsYou })
+    }
 }
 
 @Test("A waiting task says what it waits for in place of Queued")

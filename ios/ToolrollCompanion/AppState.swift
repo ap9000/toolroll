@@ -3139,11 +3139,10 @@ final class CompanionAppState {
     // MARK: Decision card actions
 
     private var orderedWaitingTaskIds: [String] {
-        let rawRows = inbox(.needsYou).value?.rows
-            ?? inbox(.all).value?.rows
-            ?? Array(cache.rows.values)
+        let page = inbox(.needsYou).value ?? inbox(.all).value
+        let rawRows = page?.rows ?? Array(cache.rows.values)
         // Linked tasks first, once each, as For you leads with them.
-        let grouped = inbox(.needsYou).value?.groups
+        let grouped = page?.groups
         let held = Set(grouped?.grouped ?? [])
         let first = (grouped?.groups ?? []).map(\.id)
         let waitingRows = rawRows.filter { $0.kind.isNeedsYou && !held.contains($0.id) && !demoDoneTasks.contains($0.id) }

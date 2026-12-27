@@ -192,16 +192,13 @@ extension CompanionGlance {
         let allPage = snapshot.inbox[WorkView.all.rawValue]
         let donePage = snapshot.inbox[WorkView.completed.rawValue]
 
-        let grouped = needsPage?.groups
-        var needs = (grouped?.groups ?? []).map { Self.item($0, showTitles: showTitles) }
-        needs += (needsPage?.otherRows ?? []).map { Self.item($0, showTitles: showTitles) }
-        needs += (needsPage?.otherNeeds ?? []).map { Self.item($0, showTitles: showTitles) }
-        if needsPage == nil {
-            // Only the All view was loaded: its rows that wait on a person.
-            needs = (allPage?.rows ?? []).filter { $0.rank == 0 }.map { Self.item($0, showTitles: showTitles) }
-        }
+        // Only the All view was loaded: its groups, and its rows that wait on a person.
+        let source = needsPage ?? allPage
+        var needs = (source?.groups?.groups ?? []).map { Self.item($0, showTitles: showTitles) }
+        needs += (source?.otherRows ?? []).filter { needsPage != nil || $0.rank == 0 }.map { Self.item($0, showTitles: showTitles) }
+        needs += (source?.otherNeeds ?? []).map { Self.item($0, showTitles: showTitles) }
         // The Mac's own figure once it groups linked tasks: its rows can be more than the things to do.
-        let needsCount = needsPage?.forYou.map { snapshot.needsCount ?? $0.count } ?? max(snapshot.needsCount ?? 0, needsPage == nil ? needs.count : (needsPage?.rows.count ?? 0) + (needsPage?.otherNeeds.count ?? 0))
+        let needsCount = source?.forYou.map { snapshot.needsCount ?? $0.count } ?? max(snapshot.needsCount ?? 0, needsPage == nil ? needs.count : (needsPage?.rows.count ?? 0) + (needsPage?.otherNeeds.count ?? 0))
 
         let runningRows = runningPage?.rows ?? (allPage?.rows ?? []).filter { $0.rank == 1 }
         let running = runningRows.map { Self.item($0, showTitles: showTitles) }

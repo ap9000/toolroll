@@ -498,13 +498,14 @@ public enum CompanionMacSummaries {
             }
             let needsPage = snapshot.inbox[WorkView.needsYou.rawValue]
             let allPage = snapshot.inbox[WorkView.all.rawValue]
-            let needs = needsPage?.waitingRows ?? (allPage?.rows ?? []).filter { $0.rank == 0 }
-            let other = needsPage?.otherNeeds ?? []
+            let source = needsPage ?? allPage
+            let needs = source?.waitingRows ?? []
+            let other = source?.otherNeeds ?? []
             let running = snapshot.inbox[WorkView.running.rawValue]?.rows.filter { $0.rank == 1 }
                 ?? (allPage?.rows ?? []).filter { $0.rank == 1 }
             return CompanionMacSummary(
                 id: mac.id, label: mac.displayLabel, reach: state, savedAt: snapshot.savedAt,
-                needsCount: needsPage?.forYou.map { snapshot.needsCount ?? $0.count } ?? max(snapshot.needsCount ?? 0, needs.count + other.count),
+                needsCount: source?.forYou.map { snapshot.needsCount ?? $0.count } ?? max(snapshot.needsCount ?? 0, needs.count + other.count),
                 runningCount: running.count,
                 needs: Array(needs.prefix(maxRows)), otherNeeds: Array(other.prefix(maxRows))
             )
