@@ -30,6 +30,8 @@ export type WorkflowEdit = {
   start: string; stages: (StepSummary & Partial<FlowDefinition["stages"][number]>)[]; groups: readonly { id: string; label: string }[]; kinds: (StepKind & { block?: StepBlock })[];
   /** What sets it off, each in one sentence, and where the blocks are listed. An app from before them reads the rest. */
   begins?: StartBlock[]; blockGroups?: typeof BLOCK_GROUPS;
+  /** Other workflows that start when a request gets to a step here. Left out for a phone. */
+  waiting?: { step: string; name: string }[];
 };
 
 const staleWorkflow = "Someone else changed this workflow. Reload to see their changes, then make yours again.";
@@ -116,6 +118,7 @@ export function workflowEdit(store: Store, who: VerifiedApprover, project: strin
     edit.begins = drawing.exact.starts.map(s => startBlock(s.config, s.state === "paused"));
     edit.startSteps = drawing.exact.starts.flatMap(({ config }) => config.zone
       ? [{ step: config.zone, name: startName({ kind: config.kind, name: triggerHeadline(config, store).name }) }] : []);
+    if (!phone && flow) edit.waiting = waitingFor(store, flow.id, projects);
     const fits = (reply: WorkflowEdit) => !phone || Buffer.byteLength(JSON.stringify({ ok: true, result: reply })) <= MAX_FRAME_PAYLOAD_BYTES;
     if (phone && (unsafeOnPhone(edit) || !fits(edit) ||
       !phoneReviewFits({ title: flowReviewLabel(name), project: edit.projectName, lines: drawing.lines, button: edit.button }))) return restricted();
@@ -125,9 +128,20 @@ export function workflowEdit(store: Store, who: VerifiedApprover, project: strin
   } catch (error) {
     if (phone) return restricted();
     edit.readOnly = error instanceof Error && error.message !== changed ? error.message : "Check the workflow’s starts and project access.";
+    if (flow) edit.begins = store.flowTriggers(flow.id).map(row => {
+      const config = triggerConfigOf(row), from = config?.kind === "flow" ? store.getFlow(config.flow) : null;
+      return config && (config.kind !== "flow" || from && projects.includes(from.repo)) ? startBlock(config, row.state === "paused")
+        : { say: "When something you can’t open here happens", symbol: "bolt.fill", gives: "Request", ...config?.zone && { step: config.zone }, ...row.state === "paused" && { paused: true } };
+    });
   }
   return phone ? edit : withBlocks(edit);
 }
+
+/** Only those in projects this person can open are named. */
+const waitingFor = (store: Store, id: number, projects: readonly string[]) => store.listFlows(projects).flatMap(other => store.flowTriggers(other.id).flatMap(row => {
+  const config = row.kind === "flow" && row.state === "active" ? triggerConfigOf(row) : null;
+  return config?.kind === "flow" && config.flow === id ? [{ step: config.when, name: other.name }] : [];
+}));
 
 const withBlocks = (edit: WorkflowEdit): WorkflowEdit =>
   ({ ...edit, blockGroups: BLOCK_GROUPS, kinds: edit.kinds.map(withBlock) });

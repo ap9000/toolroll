@@ -1,0 +1,212 @@
+{
+ "about": {
+  "sentences": "What a block says, with stars round what can be changed, the step's own name where the sentence leaves it out, and what it hands on. A step “look”, a report named Triage, comes with each.",
+  "workflows": "`outline` is the chain, read down: a way out is indented under the block it leaves. `notes` is what is wrong, on its own block, and `warning` what is said before it is saved.",
+  "edits": "What an edit makes wrong that wasn't, or null. An edit removes a step, sets settings or makes another step the first.",
+  "readers": "src/workflow-chain.test.ts, for the web and the engine, and WorkflowProblemTests.swift, for the Mac and iPhone."
+ },
+ "sentences": [
+  {"step":{"id":"a","kind":"report","title":"First look","instructions":"Investigate this request in the repository and write a short triage: what, where."},"said":"Investigate *this request in the repository and write a short triage*","name":"First look","gives":"Report"},
+  {"step":{"id":"a","kind":"task","title":"Build","instructions":"{{card.title}}\n\nNotes:\n{{stage.look}}"},"said":"Build *the request*","name":null,"gives":"Result"},
+  {"step":{"id":"a","kind":"task","title":"Fix it","instructions":""},"said":"Build *something*","name":"Fix it","gives":"Result"},
+  {"step":{"id":"a","kind":"draft","title":"Write something","instructions":"Sum up {{stage.look}} for the team."},"said":"Sum *up the report from Triage for the team*","name":null,"gives":"Draft"},
+  {"step":{"id":"a","kind":"notify","title":"Send a message","message":"{{card.title}}{{stage.look}}\nWho can take these, today or tomorrow, and what would each of them need from us before they begin?"},"said":"Post “*the request, the report from Triage… Who can take these, today or tomorrow, and…*” to the project’s chat","name":null,"gives":"Message"},
+  {"step":{"id":"a","kind":"approval","title":"Go ahead?","approver":null,"toOwner":true},"said":"Ask *the owner*: *Go ahead?*","name":null,"gives":"Approval"},
+  {"step":{"id":"a","kind":"approval","title":"Ask someone","approver":null},"said":"Ask *anyone who can approve* to approve","name":null,"gives":"Approval"},
+  {"step":{"id":"a","kind":"choose","title":"Person chooses","options":[{"label":"Refund","to":"end"},{"label":"Ask","to":"end"}]},"said":"Ask the owner to choose *Refund or Ask*","name":null,"gives":"Answer"},
+  {"step":{"id":"a","kind":"sort","title":"Sort","sort":{"question":"Is it damaged?","answers":[]}},"said":"Decide: *Is it damaged?*","name":null,"gives":"Answer"},
+  {"step":{"id":"a","kind":"wait","title":"Wait","wait":{"for":"reply","minutes":4320}},"said":"Wait up to *3 days* for *a reply*","name":null,"gives":"Reply"},
+  {"step":{"id":"a","kind":"wait","title":"Wait","wait":{"for":"time","minutes":90}},"said":"Wait *90 minutes*","name":null,"gives":"Request"},
+  {"step":{"id":"a","kind":"wait","title":"Night","wait":{"for":"hours","minutes":0,"from":"22:00","to":"06:00"}},"said":"Wait until it’s between *22:00* and *6:00*","name":"Night","gives":"Request"},
+  {"step":{"id":"a","kind":"notify","title":"Tell the team","message":"Shipped: {{card.title}}"},"said":"Post “*Shipped: the request*” to the project’s chat","name":"Tell the team","gives":"Message"},
+  {"step":{"id":"a","kind":"email","title":"Send email","email":{"to":"{{card.email}}","subject":"Re: {{card.title}}","body":"Hi"}},"said":"Email *the address in the request*: “*Re: the request*”","name":null,"gives":"Email"},
+  {"step":{"id":"a","kind":"request","title":"Web request","request":{"method":"POST","url":"https://api.example.com/v1/orders?id={{card.title}}","headers":{},"body":"{}"}},"said":"Send the details to *api.example.com*","name":null,"gives":"Answer"},
+  {"step":{"id":"a","kind":"request","title":"Web request","request":{"method":"GET","url":"https://"}},"said":"Get what’s at *a web address*","name":null,"gives":"Answer"},
+  {"step":{"id":"a","kind":"tool","title":"Use a tool","tool":{"server":"Notion","name":"create_page","args":"{}"}},"said":"Use *Notion* to *create page*","name":null,"gives":"Answer"},
+  {"step":{"id":"a","kind":"check","title":"Run a script","script":"check-stock"},"said":"Run the *check stock* script","name":null,"gives":"Result"},
+  {"step":{"id":"a","kind":"update","title":"Reply","message":"Done: {{card.title}}","close":false},"said":"Reply where it came from: “*Done: the request*” and *leave it open*","name":null,"gives":"Reply"},
+  {"step":{"id":"a","kind":"pull-request","title":"Pull request","merge":"squash"},"said":"Open a pull request and *merge it* when its checks pass","name":null,"gives":"Pull request"},
+  {"step":{"id":"a","kind":"done","title":"Done"},"said":"Finish","name":null,"gives":null}
+ ],
+ "workflows": [
+  {"name": "Answers become chains, and ways back are said",
+   "start": "a",
+   "stages": [
+    {"id":"a","kind":"sort","title":"Sort","next":null,"onFail":"ask","sort":{"question":"?","answers":[{"answer":"Late","to":"tell"},{"answer":"Damaged","to":"ask"},{"answer":"Other","to":""}]}},
+    {"id":"tell","kind":"notify","title":"Tell","next":"done"},
+    {"id":"ask","kind":"approval","title":"OK?","next":"tell","onFail":"later","limit":{"minutes":1440,"to":"nag"}},
+    {"id":"later","kind":"inbox","title":"Later","next":"a"},
+    {"id":"nag","kind":"notify","title":"Nag","next":null},
+    {"id":"done","kind":"done","title":"Done","next":null},
+    {"id":"alone","kind":"notify","title":"Alone","next":"done"}
+   ],
+   "outline": ["a (If it isn't sure to ask)","  Late:","  tell","  done","  Damaged:","  ask (After 1 day to nag)","    Approved:","    joins tell","    Sent back:","    later","    back to a","  Other:","  +","OK? · After 1 day:","nag","+","Nothing leads here yet:","alone","joins done"],
+   "notes": {},
+   "warning": "“Alone”: Nothing leads here yet."},
+  {"name": "A round is said where it closes",
+   "start": "sort",
+   "stages": [
+    {"id":"sort","kind":"sort","title":"Sort","next":null,"sort":{"question":"?","answers":[{"answer":"Damaged","to":"end"},{"answer":"Late","to":"tell"},{"answer":"Lost","to":"sorry"}]}},
+    {"id":"tell","kind":"notify","title":"Tell team","next":"sorry","message":"{{stage.sorry}}"},
+    {"id":"sorry","kind":"draft","title":"Write apology","next":"tell"},
+    {"id":"end","kind":"done","title":"Finish","next":null},
+    {"id":"alone","kind":"notify","title":"Alone","next":null}
+   ],
+   "outline": ["sort","  Damaged:","  end","  Late:","  tell","  joins sorry","  Lost:","  sorry","  joins tell","Nothing leads here yet:","alone","+"],
+   "notes": {"tell":["This uses the draft from Write apology, which isn’t made on every way here, so it can be missing."],"sorry":["This goes round and never reaches an end. Choose another step to go on to."]},
+   "warning": "“Tell team”: This uses the draft from Write apology, which isn’t made on every way here, so it can be missing.\n\n“Write apology”: This goes round and never reaches an end. Choose another step to go on to.\n\n“Alone”: Nothing leads here yet."},
+  {"name": "Words that are missing",
+   "start": "ask",
+   "stages": [
+    {"id":"ask","kind":"approval","title":"Ask someone","next":"tell","onFail":"tell"},
+    {"id":"tell","kind":"notify","title":"Tell","next":"late","message":"{{stage.ask}} {{stage.gone}} {{stage.late}}"},
+    {"id":"late","kind":"draft","title":"Write something","next":null}
+   ],
+   "outline": ["ask (If sent back to tell)","tell","late","+"],
+   "notes": {"ask":["This goes to “Tell” both when it is approved and when it is sent back."],"tell":["This takes words from “Ask someone”, which makes none, so they will be missing.","This takes words from a block that is gone, so they will be missing.","This uses the draft before it is made, so it will be missing."]},
+   "warning": "“Ask someone”: This goes to “Tell” both when it is approved and when it is sent back.\n\n“Tell”: This takes words from “Ask someone”, which makes none, so they will be missing.\n\n2 more need putting right."},
+  {"name": "What an edit would make wrong",
+   "start": "write",
+   "stages": [
+    {"id":"write","kind":"draft","title":"Write something","next":"ask"},
+    {"id":"ask","kind":"approval","title":"Ask someone","next":"mail","onFail":"write"},
+    {"id":"mail","kind":"email","title":"Send an email","next":"sort","email":{"to":"a@b.co","subject":"Hi","body":"{{stage.write}}"}},
+    {"id":"sort","kind":"sort","title":"Which kind?","next":null,"sort":{"question":"?","answers":[{"answer":"One","to":"tell"},{"answer":"Two","to":"last"}]}},
+    {"id":"tell","kind":"notify","title":"Tell","next":null},
+    {"id":"last","kind":"done","title":"Finish","next":null}
+   ],
+   "outline": ["write","ask (If sent back back to write)","mail","sort","  One:","  tell","  +","  Two:","  last"],
+   "notes": {},
+   "warning": null,
+   "edits": [
+    {"remove":"write","start":"ask","set":[["ask","onFail",null]],"said":"“Send an email” uses the draft, which will be missing."},
+    {"remove":"sort","set":[["mail","next",null]],"said":"Nothing will lead to “Tell” and “Finish”."},
+    {"remove":"tell","set":[["sort","sort.answers.0.to",""]],"said":null},
+    {"set":[["ask","onFail","mail"]],"said":"“Ask someone” will go to “Send an email” both when it is approved and when it is sent back."},
+    {"set":[["mail","next","ask"]],"said":"Nothing will lead to “Which kind?”, “Tell” and “Finish”. “Write something”, “Ask someone” and “Send an email” will go round and never reach an end."},
+    {"start":"ask","said":"“Send an email” uses the draft, which will sometimes be missing."}
+   ]},
+  {"name": "A workflow that is already wrong can still be edited",
+   "start": "a",
+   "stages": [
+    {"id":"a","kind":"notify","title":"A","next":"b","message":"{{stage.gone}}"},
+    {"id":"b","kind":"notify","title":"B","next":"c"},
+    {"id":"c","kind":"notify","title":"C","next":"a"}
+   ],
+   "outline": ["a","b","c","back to a"],
+   "notes": {"a":["This takes words from a block that is gone, so they will be missing."],"c":["This goes round and never reaches an end. Choose another step to go on to."]},
+   "warning": "“A”: This takes words from a block that is gone, so they will be missing.\n\n“C”: This goes round and never reaches an end. Choose another step to go on to.",
+   "edits": [
+    {"remove":"b","set":[["a","next","c"]],"said":null},
+    {"set":[["c","next",null]],"said":null}
+   ]},
+  {"name": "A step called end is not where a choice closes",
+   "start": "pick",
+   "stages": [
+    {"id":"pick","kind":"choose","title":"Pick","next":null,"options":[{"label":"Go","to":"tell"},{"label":"Ignore","to":"end"}]},
+    {"id":"tell","kind":"notify","title":"Tell","next":"end"},
+    {"id":"end","kind":"notify","title":"End","next":null}
+   ],
+   "outline": ["pick","  Go:","  tell","  end","  +","  Ignore:","  ends"],
+   "notes": {},
+   "warning": null},
+  {"name": "Nothing is taken from a way that never makes it",
+   "start": "mail",
+   "stages": [
+    {"id":"mail","kind":"email","title":"Ask","next":"wait","email":{"to":"a@b.co","subject":"Hi","body":"Well?"}},
+    {"id":"wait","kind":"wait","title":"Wait for a reply","next":"post","wait":{"for":"reply","minutes":60},"onFail":"nudge"},
+    {"id":"post","kind":"notify","title":"Tell the team","next":null,"message":"They said: {{stage.wait}}"},
+    {"id":"nudge","kind":"email","title":"Nudge","next":null,"email":{"to":"a@b.co","subject":"Hi","body":"Still there?"}}
+   ],
+   "outline": ["mail","wait (If no reply to nudge)","post","+","Wait for a reply · If no reply:","nudge","+"],
+   "notes": {},
+   "warning": null,
+   "fillIns": {"nudge":["the request","the request’s details","the address in the request","the latest note","the email from Ask"],"post":["the request","the request’s details","the address in the request","the latest note","the reply from Wait for a reply","the email from Ask"]},
+   "edits": [
+    {"set":[["nudge","email.body","They said: {{stage.wait}}"]],"said":"“Nudge” uses the reply from Wait for a reply, which will be missing."},
+    {"set":[["wait","wait.for","time"]],"said":"Nothing will lead to “Nudge”. “Tell the team” uses the reply from Wait for a reply, which will be missing."}
+   ]},
+  {"name": "A round that keeps failing",
+   "start": "save",
+   "stages": [
+    {"id":"tell","kind":"notify","title":"Tell failed","next":"save","message":"It failed"},
+    {"id":"save","kind":"request","title":"Save","next":"mail","request":{"method":"GET","url":"https://a.co","headers":{},"body":null},"onFail":"tell"},
+    {"id":"mail","kind":"email","title":"Mail","next":null,"email":{"to":"a@b.co","subject":"Hi","body":"Hi"}}
+   ],
+   "outline": ["save (If it fails to tell)","mail","+","Save · If it fails:","tell","joins save"],
+   "notes": {"save":["If it fails, this goes round and comes straight back, again and again. Put a wait or a person on the way."]},
+   "warning": "“Save”: If it fails, this goes round and comes straight back, again and again. Put a wait or a person on the way.",
+   "edits": [
+    {"set":[["save","onFail",null]],"said":"Nothing will lead to “Tell failed”."}
+   ]},
+  {"name": "Inside its hours a wait doesn't wait",
+   "start": "save",
+   "stages": [
+    {"id":"mid","kind":"wait","title":"Night","next":"save","wait":{"for":"hours","minutes":0,"from":"08:00","to":"18:00"}},
+    {"id":"save","kind":"request","title":"Save","next":null,"request":{"method":"GET","url":"https://a.co","headers":{},"body":null},"onFail":"mid"}
+   ],
+   "outline": ["save (If it fails to mid)","+","Save · If it fails:","mid","joins save"],
+   "notes": {"save":["If it fails, this goes round and comes straight back, again and again. Put a wait or a person on the way."]},
+   "warning": "“Save”: If it fails, this goes round and comes straight back, again and again. Put a wait or a person on the way.",
+   "edits": [
+    {"set":[["save","onFail",null],["mid","wait",{"for":"time","minutes":60}]],"said":"Nothing will lead to “Night”."}
+   ]},
+  {"name": "A reply that leads nowhere isn't taken, so the round goes on",
+   "start": "write",
+   "stages": [
+    {"id":"write","kind":"draft","title":"Write","next":"mail"},
+    {"id":"mail","kind":"email","title":"Mail","next":"last","email":{"to":"a@b.co","subject":"Hi","body":"Hi"}},
+    {"id":"last","kind":"wait","title":"Wait","next":null,"wait":{"for":"reply","minutes":60},"onFail":"write"}
+   ],
+   "outline": ["write","mail","last (If no reply back to write)","+"],
+   "notes": {"last":["This goes round and never reaches an end. Choose another step to go on to."]},
+   "warning": "“Wait”: This goes round and never reaches an end. Choose another step to go on to.",
+   "edits": [
+    {"set":[["last","next","write"],["last","onFail",null]],"said":null}
+   ]},
+  {"name": "Only the ways a step takes count",
+   "start": "maya",
+   "stages": [
+    {"id":"maya","kind":"subagent","title":"Maya","next":"b","subagent":"maya","routes":[{"answer":"Yes","to":"a"}]},
+    {"id":"a","kind":"notify","title":"A","next":null},
+    {"id":"b","kind":"notify","title":"B","next":null}
+   ],
+   "outline": ["maya","  Yes:","  a","  +","Nothing leads here yet:","b","+"],
+   "notes": {},
+   "warning": "“B”: Nothing leads here yet."},
+  {"name": "A text that says whichever ran is left alone",
+   "start": "sort",
+   "stages": [
+    {"id":"sort","kind":"sort","title":"Sort","next":null,"sort":{"question":"?","answers":[{"answer":"A","to":"x"},{"answer":"B","to":"y"}]}},
+    {"id":"x","kind":"draft","title":"X","next":"tell"},
+    {"id":"y","kind":"draft","title":"Y","next":"tell"},
+    {"id":"tell","kind":"notify","title":"Tell","next":null,"message":"{{stage.x}}{{stage.y}}"}
+   ],
+   "outline": ["sort","  A:","  x","  tell","  +","  B:","  y","  joins tell"],
+   "notes": {},
+   "warning": null,
+   "edits": [
+    {"set":[["tell","message","{{stage.x}}"]],"said":"“Tell” uses the draft from X, which will sometimes be missing."}
+   ]},
+  {"name": "Two that read the same are told apart, and a start is said where it comes in",
+   "start": "one",
+   "stages": [
+    {"id":"one","kind":"draft","title":"Write something","next":"two"},
+    {"id":"two","kind":"draft","title":"Write something","next":"tell"},
+    {"id":"tell","kind":"notify","title":"Tell","next":null,"message":"{{stage.two}}"},
+    {"id":"late","kind":"notify","title":"Late","next":null}
+   ],
+   "begins": [{"say":"When a card is added","symbol":"tray.fill","gives":"Request"},{"say":"Every weekday","symbol":"alarm.fill","gives":"Request","step":"late","paused":true}],
+   "outline": ["one","two","tell","+","Every weekday (paused):","late","+"],
+   "notes": {},
+   "warning": null,
+   "fillIns": {"tell":["the request","the request’s details","the address in the request","the latest note","the second draft","the first draft"]}},
+  {"name": "A block goes where its words are not always there yet",
+   "start": "look",
+   "stages": [{"id":"look","kind":"report","title":"Look","next":"write"},{"id":"write","kind":"draft","title":"Write","next":"ask"},{"id":"ask","kind":"approval","title":"Ask","next":"tell","onFail":"look"},{"id":"tell","kind":"notify","title":"Tell","next":null,"message":"{{stage.write}}"}],
+   "outline": ["look","write","ask (If sent back back to look)","tell","+"],
+   "notes": {},
+   "warning": null,
+   "adds": [["email","look",true],["email","write",true],["done","look",false],["done","tell",true]]}
+ ]
+}

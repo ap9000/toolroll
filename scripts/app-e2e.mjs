@@ -4197,7 +4197,7 @@ await journey("mail", SCRIPTED, "Follow-ups: a card emails someone and waits; th
     // Edit flow is in the flow's More menu.
     await page.locator("[data-flow-menu]:visible").first().click();
     await page.click('.k-menu button:has-text("Edit workflow")');
-    await page.locator('[data-zone="wait"]').click({ position: { x: 24, y: 14 } });
+    await page.locator('[data-edit-step="wait"]').click();
     await page.waitForSelector('[data-flow-zone-panel="wait"]');
     await shot("wait-zone-settings");
     await page.click('button:has-text("Discard")');
