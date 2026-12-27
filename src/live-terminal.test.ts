@@ -536,7 +536,7 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
 
   // Linux only: there Toolroll's own engine hides its working directory from everyone.
   test.skipIf(process.platform !== "linux")("another program's process that hides its folder never keeps a terminal's worktree", async () => {
-    const plain = new TerminalHost({ spawn: spawn!, worktreeRoot: join(dir, "elsewhere"), closeGraceMs: 300, programs: { shell: { file: "/bin/sh", args: [] } }, env: () => ({ PATH: process.env["PATH"] ?? "", HOME: dir }) });
+    const plain = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, "elsewhere"), closeGraceMs: 300, programs: { shell: { file: "/bin/sh", args: [] } }, env: () => ({ PATH: process.env["PATH"] ?? "", HOME: dir }) });
     const started = await plain.start(ALEX, repo, "shell");
     // From here a new process is listed as newer than the terminal: `ps` gives a start up to two seconds early.
     await waitUntil(() => Date.parse(execFileSync("/bin/sh", ["-c", "ps -o lstart= -p $$"], { encoding: "utf8" })) >= Date.parse(started.startedAt));
