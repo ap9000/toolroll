@@ -1,6 +1,5 @@
 {
   "message": {
-    "id": "message",
     "state": "blocks",
     "example": "Using Priya’s request, “Refund for order 42?”",
     "blocks": [
@@ -18,7 +17,9 @@
           },
           {
             "label": "What Claude should write",
-            "text": "Say in one line that Refund for order 42? came in."
+            "path": "instructions",
+            "text": "Say in one line that Refund for order 42? came in.",
+            "saved": "Say in one line that {{card.title}} came in."
           }
         ]
       },
@@ -33,14 +34,16 @@
         "shown": [
           {
             "label": "Message",
-            "text": "Priya asks for a refund on order 42."
+            "path": "message",
+            "text": "Priya asks for a refund on order 42.",
+            "saved": "{{stage.step-1}}"
           }
         ]
       }
-    ]
+    ],
+    "id": "message"
   },
   "address": {
-    "id": "address",
     "state": "blocks",
     "example": "Using Priya’s request, “Refund for order 42?”",
     "blocks": [
@@ -60,41 +63,36 @@
         "shown": [
           {
             "label": "Method",
+            "path": "request.method",
             "text": "POST"
           },
           {
             "label": "Address",
+            "path": "request.url",
             "text": "https://hooks.shopworks.dev/in/orders",
+            "note": "Claude added “/orders”. Check it before you keep this.",
             "parts": [
               {
-                "text": "https://hooks.shopworks.dev"
+                "text": "https://hooks.shopworks.dev/in"
               },
               {
-                "text": "/"
-              },
-              {
-                "text": "in"
-              },
-              {
-                "text": "/"
-              },
-              {
-                "text": "orders",
+                "text": "/orders",
                 "added": true
               }
-            ],
-            "note": "You didn’t say “orders”. Claude added it."
+            ]
           },
           {
             "label": "text",
-            "text": "Refund for order 42?"
+            "path": "request.body.text",
+            "text": "Refund for order 42?",
+            "saved": "{{card.title}}"
           }
         ]
       }
-    ]
+    ],
+    "id": "address"
   },
   "approval": {
-    "id": "approval",
     "state": "blocks",
     "example": "Using Priya’s request, “Refund for order 42?”",
     "blocks": [
@@ -109,18 +107,20 @@
         "shown": [
           {
             "label": "Question",
+            "path": "title",
             "text": "Refund this customer?"
           },
           {
             "label": "Who decides",
+            "path": "approver",
             "text": "The workflow's owner, in their chat app"
           }
         ]
       }
-    ]
+    ],
+    "id": "approval"
   },
   "choice": {
-    "id": "choice",
     "state": "blocks",
     "example": "Using Priya’s request, “Refund for order 42?”",
     "blocks": [
@@ -145,10 +145,12 @@
         "shown": [
           {
             "label": "Question",
+            "path": "title",
             "text": "Refund it?"
           },
           {
             "label": "Buttons",
+            "path": "options",
             "text": "Yes\nNo"
           },
           {
@@ -157,24 +159,25 @@
           }
         ]
       }
-    ]
+    ],
+    "id": "choice"
   },
   "question": {
-    "id": "question",
     "state": "question",
     "said": "Which channel should it go to?",
     "options": [
       "#support",
       "#orders"
-    ]
+    ],
+    "id": "question"
   },
   "cant": {
-    "id": "cant",
     "state": "cant",
     "said": "One block can’t send each person their own email.",
     "offers": [
       "report",
       "task"
-    ]
+    ],
+    "id": "cant"
   }
 }

@@ -22,9 +22,9 @@ const DRAFT_TIMEOUT_MS = 180_000;
 export const DRAFT_CHARS = TEXT_LIMITS.stageOutput;
 
 export type DraftCard = { title: string; description: string | null; note: string | null; outputs: Record<string, string>; source: { label: string } | null };
-type DraftRequest = { model: string; prompt: string; timeoutMs: number };
+type DraftRequest = { model: string; prompt: string; timeoutMs: number; signal?: AbortSignal };
 /** v105: `costUsd` is what the CLI said the draft cost (a plan covers it; a key pays it). */
-type DraftAnswer = { ok: true; text: string; ms: number; costUsd?: number } | { ok: false; said: string };
+type DraftAnswer = { ok: true; text: string; ms: number; costUsd?: number } | { ok: false; said: string; costUsd?: number };
 /** Runs one draft; injectable so tests never spend a subscription turn. */
 export type DraftRunner = (request: DraftRequest) => Promise<DraftAnswer>;
 
@@ -74,15 +74,15 @@ export function claudeDraftRunner(runner: CommandRunner = run): DraftRunner {
       const started = Date.now();
       const result = await runner("claude", [
         "-p", "--output-format", "json", ...CLAUDE_NO_TOOLS_ARGS, ...claudeModelArgs(request.model),
-      ], { cwd: dir, stdin: request.prompt, timeoutMs: request.timeoutMs, maxBuffer: 256 * 1024, env: { ...CLAUDE_ONE_SHOT_CACHE_ENV }, omitEnv: ALL_CREDENTIAL_ENV, processGroup: true });
+      ], { cwd: dir, stdin: request.prompt, timeoutMs: request.timeoutMs, maxBuffer: 256 * 1024, env: { ...CLAUDE_ONE_SHOT_CACHE_ENV }, omitEnv: ALL_CREDENTIAL_ENV, processGroup: true, ...(request.signal ? { signal: request.signal } : {}) });
       if (result.notFound) return { ok: false, said: "Claude isn't installed on this computer." };
       if (result.timedOut) return { ok: false, said: "Claude took too long to write the draft." };
-      const body = claudeJsonBody(result.stdout, 256 * 1024);
+      const body = claudeJsonBody(result.stdout, 256 * 1024), reported = body?.["total_cost_usd"];
+      const cost = typeof reported === "number" && Number.isFinite(reported) && reported >= 0 ? { costUsd: reported } : {};
       if (result.code !== 0 || body === null || body["is_error"] === true || body["subtype"] !== "success" || typeof body["result"] !== "string") {
-        return { ok: false, said: CLAUDE_SIGNED_OUT.test(`${result.stdout}${result.stderr}`) ? "Claude isn't signed in on this computer." : "Claude couldn't write the draft." };
+        return { ok: false, said: CLAUDE_SIGNED_OUT.test(`${result.stdout}${result.stderr}`) ? "Claude isn't signed in on this computer." : "Claude couldn't write the draft.", ...cost };
       }
-      const cost = body["total_cost_usd"];
-      return { ok: true, text: body["result"], ms: Date.now() - started, ...(typeof cost === "number" && Number.isFinite(cost) && cost >= 0 ? { costUsd: cost } : {}) };
+      return { ok: true, text: body["result"], ms: Date.now() - started, ...cost };
     });
 }
 

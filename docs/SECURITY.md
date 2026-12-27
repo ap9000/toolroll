@@ -12,10 +12,12 @@ A separate checkout keeps edits apart. The OS sandbox limits what code can do.
   mislead an agent. A build controls its output, dependencies, scripts, symlinks,
   Git files and anything else it can write. None can grant access, choose the
   trusted repository or prove who approved an action.
-- **A step made from words is a proposal.** Claude reads a real request to
-  write it, so [where the step goes](../src/workflow-destinations.ts) must come
-  from the person’s words or the workflow’s own steps. Nothing runs. Keeping
-  and saving it stay with the person.
+- **A step made from words is a proposal.** The turn that writes it
+  [never sees a request](../src/workflow-ask.ts), an app’s answer or an
+  earlier step’s result. Text written for the example is only shown.
+  [Where the step goes](../src/workflow-destinations.ts) must come from the
+  person’s words or the workflow’s own steps, and anything Claude added to
+  an address is marked. Nothing runs. Keeping it stays with the person.
 - **Trust the installed service, its private records and the OS.** Resolve
   paths against those records. Recheck identity, project access, action and
   exact terms at use. Check and write together. Refuse missing, changed or
