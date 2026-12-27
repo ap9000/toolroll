@@ -306,7 +306,8 @@ final class WorkflowFillInView: PlatformTextView {
         changed(saved)
     }
 
-    private func copyOut(_ range: NSRange) -> String { store.workflowText(in: range) }
+    /// What copying takes: the chosen text as it is saved.
+    var copied: String { store.workflowText(in: selection) }
 
     #if os(macOS)
     private let undoing = UndoManager()
@@ -327,7 +328,7 @@ final class WorkflowFillInView: PlatformTextView {
     override var writablePasteboardTypes: [NSPasteboard.PasteboardType] { [.string] }
     override var readablePasteboardTypes: [NSPasteboard.PasteboardType] { [.string] }
     override func writeSelection(to pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
-        pasteboard.setString(copyOut(selection), forType: .string)
+        pasteboard.setString(copied, forType: .string)
     }
     override func readSelection(from pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
         guard let text = pasteboard.string(forType: .string) else { return false }
@@ -385,7 +386,7 @@ final class WorkflowFillInView: PlatformTextView {
         if text.hasSuffix("}") { finishTyped() }
     }
 
-    override func copy(_ sender: Any?) { UIPasteboard.general.string = copyOut(selection) }
+    override func copy(_ sender: Any?) { UIPasteboard.general.string = copied }
     override func cut(_ sender: Any?) {
         copy(sender)
         deleteBackward()

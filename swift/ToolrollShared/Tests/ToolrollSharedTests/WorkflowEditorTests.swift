@@ -81,13 +81,12 @@ import Testing
     func type(_ text: String) { for one in text { view.insertText(String(one)) } }
     func delete() { view.deleteBackward() }
     func cut() -> String {
-        view.cut(nil)
-        return UIPasteboard.general.string ?? ""
+        let text = view.copied
+        view.deleteBackward()
+        return text
     }
-    func paste(_ text: String) {
-        UIPasteboard.general.string = text
-        view.paste(nil)
-    }
+    /// The journey uses the real pasteboard, which a test without an app has to wait for.
+    func paste(_ text: String) { view.insert(text) }
     var spoken: String? { view.accessibilityValue }
     #endif
 }
