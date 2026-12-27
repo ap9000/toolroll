@@ -9,6 +9,7 @@ import enum ToolrollShared.CanvasNote
 import class ToolrollShared.CanvasPageDraftStore
 import enum ToolrollShared.ChatImageLimits
 import class ToolrollShared.ChatSecrets
+import struct ToolrollShared.ForYouFolds
 import struct ToolrollShared.NotificationChannelSettings
 import struct ToolrollShared.NotificationStatePreferences
 import struct ToolrollShared.PastedSecret
@@ -370,6 +371,10 @@ public final class WorkbenchStore {
 
     public var isSetupOpen: Bool = false
     public var isSettledExpanded: Bool = false
+    var forYouFolds = ForYouFolds()
+    var isQueueOpen = false
+    private(set) var openingTaskId: String?
+    @ObservationIgnored private var rowsIdentity: WorkspaceIdentity?
     public private(set) var archivedRows: [WorkRow] = []
     public var isArchivedExpanded: Bool = false
     public var bulkSelection: Set<String> = []
@@ -382,7 +387,10 @@ public final class WorkbenchStore {
     public private(set) var localCliThreads: [LocalCliThread] = []
     public var selectedCliThreadId: String? = nil
     public var pendingComposerDraft: String? = nil
-    public var workDraft = ComposerDraft()
+    public var workDraft: ComposerDraft {
+        get { chats.home }
+        _modify { yield &chats.home }
+    }
     public var workDraftText: String {
         get { workDraft.text }
         set { workDraft.text = newValue }
@@ -449,12 +457,12 @@ public final class WorkbenchStore {
     public var canGoBack: Bool { !backStack.isEmpty }
     public var canGoForward: Bool { !forwardStack.isEmpty }
 
-    public private(set) var workRowsResponse: WorkRowsResponse = WorkRowsResponse()
+    public internal(set) var workRowsResponse: WorkRowsResponse = WorkRowsResponse()
     public private(set) var presence: PresenceSnapshot = PresenceSnapshot()
     public private(set) var agentsRead: AgentsReadResponse = AgentsReadResponse()
     public private(set) var modelsRead: ModelsReadResponse = ModelsReadResponse()
-    public private(set) var selectedTaskId: String?
-    public private(set) var stepCards: StepCardsResponse?
+    public internal(set) var selectedTaskId: String?
+    public internal(set) var stepCards: StepCardsResponse?
     public private(set) var taskResult: TaskResultResponse? = nil
     private var detailRead: UUID?
     var loadingResult: Bool { detailRead != nil }
@@ -843,6 +851,7 @@ public final class WorkbenchStore {
                 turboSending.removeAll()
                 detailVersions.removeAll()
                 resetPageDrafts(session: client == nil ? nil : activeProfile.token)
+                forgetRowsOfAnotherWorkspace()
                 computerUse.reset()
                 cancelQueuedReplies()
                 claimChats()
@@ -1097,12 +1106,11 @@ public final class WorkbenchStore {
         selectedProject = nil
         activeProject = nil
         selectedTaskId = nil
-        selectedChatThreadId = nil
+        useChats(of: nil)
         workRowsResponse = WorkRowsResponse()
         leadChat = LeadChatResponse()
         agentsRead = AgentsReadResponse()
         modelsRead = ModelsReadResponse()
-        chatThreads = []
         chatThreadDiffs = [:]
         resetTerminalWorkspaceState(for: nil)
     }
@@ -2055,7 +2063,9 @@ public final class WorkbenchStore {
     }
 
     public var filteredRows: [WorkRow] {
-        workRowsResponse.rows.filter { row in
+        let above = forYou.map { Set(waitingRows.map(\.id)).union($0.grouped) } ?? []
+        return workRowsResponse.rows.filter { row in
+            if above.contains(row.id) { return false }
             if let proj = selectedProject, row.project != proj {
                 return false
             }
@@ -2081,16 +2091,19 @@ public final class WorkbenchStore {
     }
 
     public var waitingRows: [WorkRow] {
-        workRowsResponse.rows.filter { ($0.rank == 0 || $0.status == .needs || $0.need != nil) && matchesSearch($0) }
+        workRowsResponse.rows.filter { $0.isWaiting && matchesSearch($0) }
     }
 
-    private func rowsInOrder(_ client: ToolrollClient) async -> WorkRowsResponse? {
+    func rowsInOrder(_ client: ToolrollClient) async -> WorkRowsResponse? {
         let order = needsOrder
-        guard let rows = try? await client.fetchWorkRows(order: order), order == needsOrder else { return nil }
+        guard let rows = try? await client.fetchWorkRows(order: order), self.client === client, order == needsOrder else { return nil }
         return rows
     }
 
-    public var needsRows: [WorkRow] { needsOrder.sorted(waitingRows.filter { $0.status == .needs }) { $0.need?.at } }
+    public var needsRows: [WorkRow] {
+        guard let forYou else { return needsOrder.sorted(waitingRows.filter { $0.status == .needs }) { $0.need?.at } }
+        return forYou.groups.map(headRow) + otherWaitingRows
+    }
     public var runningRows: [WorkRow] { filteredRows.filter { $0.status == .running } }
     public var queuedRows: [WorkRow] { filteredRows.filter { $0.status == .queued } }
     public var failedRows: [WorkRow] { filteredRows.filter { $0.status == .failed } }
@@ -2508,12 +2521,18 @@ public final class WorkbenchStore {
 
     func dockBadgeCount(for rows: [WorkRow]) -> Int {
         var total = 0
-        if notificationPreferences.needsYou.appBadge {
-            total += turboNeeds.count
-            total += rows.filter { $0.displayTone == .needs }.count + pendingAgentRequests.count
-        }
-        if notificationPreferences.error.appBadge {
-            total += rows.filter { $0.displayTone == .failed }.count
+        if let forYou = workRowsResponse.forYou {
+            let failed = failedNeeds(forYou, in: rows)
+            if notificationPreferences.needsYou.appBadge { total += max(0, forYou.count - failed) + pendingAgentRequests.count }
+            if notificationPreferences.error.appBadge { total += failed }
+        } else {
+            if notificationPreferences.needsYou.appBadge {
+                total += turboNeeds.count
+                total += rows.filter { $0.displayTone == .needs }.count + pendingAgentRequests.count
+            }
+            if notificationPreferences.error.appBadge {
+                total += rows.filter { $0.displayTone == .failed }.count
+            }
         }
         if notificationPreferences.done.appBadge {
             total += rows.filter { $0.displayTone == .finished }.count
@@ -2529,7 +2548,7 @@ public final class WorkbenchStore {
     }
 
     public var notificationBellBadgeCount: Int {
-        needsRows.count + turboNeeds.count + pendingAgentRequests.count + directChatAlerts.filter { !$0.isRead }.count
+        (workRowsResponse.forYou?.count ?? waitingEverywhere.count + turboNeeds.count) + pendingAgentRequests.count + directChatAlerts.filter { !$0.isRead }.count
     }
 
     public func markDirectChatAlertRead(_ id: String) {
@@ -2618,6 +2637,7 @@ public final class WorkbenchStore {
             if selectedChatThreadId == nil, let project = activeProject ?? selectedProject ?? allProjects.first {
                 try? await refreshDirectChatPicker(project: project)
             }
+            guard self.client === client else { return }
             let existingById = Dictionary(uniqueKeysWithValues: chatThreads.map { ($0.id, $0) })
             let pendingThreads = chatThreads.filter { $0.id.hasPrefix("pending-") && !deletingChatThreadIds.contains($0.id) }
             let serverThreads = list.threads
@@ -2772,7 +2792,10 @@ public final class WorkbenchStore {
 
     private func claimChats() {
         guard client != nil || activeProfile.isDemo else { return }
-        let owner = workspaceIdentity
+        useChats(of: workspaceIdentity)
+    }
+
+    func useChats(of owner: WorkspaceIdentity?) {
         if owner == nil || owner != chats.owner { chats = AccountChats(owner: owner) }
     }
 
@@ -4174,12 +4197,13 @@ public final class WorkbenchStore {
     }
 
     public var needsCount: Int {
-        max(workRowsResponse.needsCount, workRowsResponse.rows.filter { $0.status == .needs }.count + turboNeeds.count)
+        workRowsResponse.forYou?.count
+            ?? max(workRowsResponse.needsCount, workRowsResponse.rows.filter { $0.status == .needs }.count + turboNeeds.count)
     }
 
     public var selectedRow: WorkRow? {
         guard let id = selectedTaskId else { return nil }
-        return workRowsResponse.rows.first(where: { $0.id == id }) ?? archivedRows.first(where: { $0.id == id })
+        return workRowsResponse.rows.first(where: { $0.id == id }) ?? archivedRows.first(where: { $0.id == id }) ?? heldUpRow(id)
     }
 
     public var selectedTaskOwner: String? {
@@ -4591,7 +4615,25 @@ public final class WorkbenchStore {
         return WorkspaceIdentity(account: activeProfile.account, install: isLocalSession ? ToolrollClient.installPath(known) : known, origin: activeProfile.origin)
     }
 
+    private func forgetRowsOfAnotherWorkspace() {
+        let identity = workspaceIdentity
+        defer { rowsIdentity = identity }
+        guard client != nil, identity == nil || identity != rowsIdentity else { return }
+        workRowsResponse = WorkRowsResponse()
+        archivedRows = []
+    }
+
+    private func resetForYou() {
+        isQueueOpen = false
+        forYouFolds = ForYouFolds()
+        openingTaskId = nil
+        stepCards = nil
+        backStack = []
+        forwardStack = []
+    }
+
     private func resetTerminalWorkspaceState(for nextClient: ToolrollClient?) {
+        resetForYou()
         terminalStore.reset(for: nextClient)
         terminalsAwaitingReconnect.removeAll()
         drawerFocused = false
@@ -4681,6 +4723,7 @@ public final class WorkbenchStore {
         localSessionCookie = nil
         resetTerminalWorkspaceState(for: nil)
         selectedTaskId = nil
+        useChats(of: WorkspaceIdentity(account: descriptor.account, install: ToolrollClient.installPath(descriptor.databasePath), origin: descriptor.origin))
         selectedChatThreadId = nil
         approvalCard = nil
         workRowsResponse = WorkRowsResponse()
@@ -4744,6 +4787,7 @@ public final class WorkbenchStore {
             isLocalSession = false
             localDatabasePath = nil
             client = nil
+            useChats(of: nil)
             useSampleWorkspace()
         }
         syncRoadmapAndDecideClient()
@@ -4933,7 +4977,9 @@ public final class WorkbenchStore {
         selectedDiffRunId = nil
         pendingTaskReviewComments = []
         approvalCard = nil
+        openingTaskId = client == nil ? nil : taskId
         await loadSelectedTaskDetails(taskId: taskId)
+        if openingTaskId == taskId { openingTaskId = nil }
         restartSSE()
     }
 
@@ -6926,11 +6972,12 @@ public final class WorkbenchStore {
         updateDockBadge(for: rows)
 
         let hadBaseline = !lastKnownTaskStatuses.isEmpty
+        let repeated = Set(workRowsResponse.forYou?.grouped ?? []).subtracting(workRowsResponse.forYou?.groups.map(\.id) ?? [])
         for row in rows {
             let current = row.displayTone
             let prev = lastKnownTaskStatuses[row.id]
             lastKnownTaskStatuses[row.id] = current
-            guard hadBaseline, prev != current else { continue }
+            guard hadBaseline, prev != current, !repeated.contains(row.id) else { continue }
             if current == .needs {
                 newlyNeedsYouBounceCounts[row.id, default: 0] += 1
             }
@@ -8113,8 +8160,7 @@ public final class WorkbenchStore {
         }
         if pending != pendingAgentRequests {
             pendingAgentRequests = pending
-            let needsTotal = workRowsResponse.rows.filter { $0.status == .needs }.count + pending.count
-            DesktopNotifier.shared.updateDockBadge(needsCount: needsTotal)
+            updateDockBadge(for: workRowsResponse.rows)
         }
     }
 

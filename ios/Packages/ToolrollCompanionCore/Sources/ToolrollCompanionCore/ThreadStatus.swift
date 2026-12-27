@@ -181,7 +181,7 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
         steps = active ? (tile?.stepStates ?? []).map { ThreadStep(title: nil, state: $0) } : []
         signal = active ? RelativeTime.date(tile?.signalAt) : nil
         retryAt = RelativeTime.date(row.waiting?.retryAt)
-        activity = active ? tile?.activity : Self.waitReason(row.status.token)
+        activity = active ? tile?.activity : row.waitsFor?.words ?? Self.waitReason(row.status.token)
         switch kind {
         case .decide, .review: status = .asking
         case .unblock: status = row.workStatus(steps: nil) == .failed ? .stuck : .asking
@@ -193,7 +193,7 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
         if let progress = ThreadLive.progress(steps), tile?.isPaused != true {
             summary = "\(agent), \(progress)"
         } else {
-            let word = kind == .queued ? "Hasn’t started" : tile?.isPaused == true && kind == .running ? "Paused" : kind.word(for: row)
+            let word = kind == .queued && row.waitsFor == nil ? "Hasn’t started" : tile?.isPaused == true && kind == .running ? "Paused" : kind.word(for: row)
             summary = agent == "Agent" ? word : "\(agent) · \(word)"
         }
     }

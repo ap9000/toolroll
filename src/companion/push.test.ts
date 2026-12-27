@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { captureRunLiveDetail, openStore, type Store } from "../store.js";
+import { workIndexPage } from "../work-index.js";
 import { attemptKeyOf, ingestStatus, recordAgentTurn } from "../agent-board.js";
 import { addApprover } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
@@ -571,6 +572,15 @@ describe("PresenceHold -> APNs Alert -> Silent Withdrawal -> Live Activity -> Au
       expect(JSON.parse(requests[3]!.body).aps["content-state"]).toMatchObject({
         needsCount: 1, topNeedsYou: true, topTaskId: "t-failed", runningCount: 1,
       });
+      // A task that only waits for the failed one is no second thing to do: the activity says what the phone's list says.
+      nowRef.value += 2_000;
+      store.createTask({ id: "t-waits", title: "Waits for it" }, new Date(nowRef.value));
+      store.placeTask(store.refFor("built-in", "t-waits").id, repo);
+      expect(store.addEdge("t-waits", "t-failed")).toEqual({ ok: true });
+      await sync();
+      expect(workIndexPage(store, new Date(nowRef.value), { principal: "operator", repos: [repo] }, { limit: 1 }).totals["needs-you"]).toBe(2);
+      expect(JSON.parse(requests.at(-1)!.body).aps["content-state"]).toMatchObject({ needsCount: 1, topTaskId: "t-failed" });
+      requests.length = 4;
       admitted = [];
       nowRef.value += 2_000;
       await sync();

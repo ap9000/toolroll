@@ -539,9 +539,11 @@ struct SecretEntryTests {
                         write(text, in: chat, store)
                         store.sendChatMessage(threadId: chat)
                     }
+                    store.workDraft = ComposerDraft(text: text, attachments: [ComposerAttachment(kind: .folder, path: "/shop", displayName: "shop")])
                     try await until("the message at the engine") { ChatEngine.with { $0.posts.count } == 1 }
                     let same = account == "alice"
                     connect(store, as: account)
+                    #expect(store.workDraftText == (same ? text : ""))
                     if same, !fresh { #expect(store.chatReplyDrafts[chat]?.text == text, "The engine only restarted") }
                     ChatEngine.letGo()
                     for _ in 0..<40 { try await Task.sleep(for: .milliseconds(5)) }
@@ -557,6 +559,23 @@ struct SecretEntryTests {
                     nothingKept(key, store, sent: same && outcome == "success")
                 }
             }
+        }
+    }
+
+    @Test("A sign-in for the same account finds its messages, and the demo or another account doesn't")
+    func signInAgain() async throws {
+        let text = "Use " + madeUpKey()
+        for demo in [false, true] {
+            let (store, chat) = connected()
+            connect(store, as: "alice")
+            write(text, in: chat, store)
+            store.workDraftText = text
+            store.client = nil
+            store.useChats(of: WorkspaceIdentity(account: "alice", install: ToolrollClient.installPath("/nonexistent/orders.db"), origin: "http://127.0.0.1:9"))
+            #expect(store.chatReplyDrafts[chat]?.text == text && store.workDraftText == text)
+            if demo { await store.switchProfile(name: "demo") }
+            else { store.useChats(of: WorkspaceIdentity(account: "sam", install: ToolrollClient.installPath("/nonexistent/orders.db"), origin: "http://127.0.0.1:9")) }
+            #expect(!store.chatReplyDrafts.values.contains { $0.text == text } && store.workDraftText != text)
         }
     }
 

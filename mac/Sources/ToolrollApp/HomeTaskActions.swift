@@ -21,6 +21,7 @@ struct HomeTaskActions: View {
     let client: ToolrollClient
     let row: WorkRow
     let visible: Bool
+    var lead = true
     @State private var review = HomePlanReview()
     @State private var question: StepQuestion?
     @State private var confirming = false
@@ -59,7 +60,7 @@ struct HomeTaskActions: View {
                         }
                     }
                 }
-                .buttonStyle(KitButtonStyle(.primary))
+                .buttonStyle(KitButtonStyle(lead ? .primary : .ghost))
                 .sheet(isPresented: $confirming) {
                     StepUpConfirmationSheet(store: store, title: "Confirm approval",
                         message: "\(row.title) · Version \(digest.prefix(12))", confirmLabel: "Approve and build",
@@ -76,7 +77,7 @@ struct HomeTaskActions: View {
                 Button(loading ? "Loading…" : answering ? "Answer" : "Review plan") {
                     Task { await read() }
                 }
-                .buttonStyle(KitButtonStyle(.primary))
+                .buttonStyle(KitButtonStyle(lead ? .primary : .ghost))
             }
             if let problem { Text(verbatim: problem).foregroundStyle(ToolrollPalette.danger) }
         }

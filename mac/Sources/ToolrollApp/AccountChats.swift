@@ -20,6 +20,7 @@ final class AccountChats {
     var threads: [AgentChatThread] = []
     var selected: String?
     var running: Set<String> = []
+    var home = ComposerDraft()
     var drafts: [String: ComposerDraft] = [:]
     @ObservationIgnored var unsent: [String: UnsentChat] = [:]
     @ObservationIgnored private var secrets: [String: ChatSecrets] = [:]

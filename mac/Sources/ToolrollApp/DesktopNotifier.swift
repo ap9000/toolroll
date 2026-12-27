@@ -27,7 +27,7 @@ public final class DesktopNotifier: NSObject, @preconcurrency UNUserNotification
     }
 
     public func updateDockBadge(count: Int) {
-        NSApp.dockTile.badgeLabel = count > 0 ? "\(count)" : nil
+        NSApplication.shared.dockTile.badgeLabel = count > 0 ? "\(count)" : nil
     }
 
     public func notify(taskId: String, title: String, subtitle: String, body: String, playSound: Bool = true) {
