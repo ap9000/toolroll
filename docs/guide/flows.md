@@ -10,7 +10,7 @@ work moving through them. Open **Flows**, then **Edit flow** to draw.
 | Holding | Cards wait until someone moves them. |
 | Build | An agent does the work as an ordinary task, with its approvals and checks. |
 | Research | An agent investigates and writes a report; no code changes. |
-| Person decides | Someone approves, or sends the card back with a note. |
+| Person decides | Someone approves, or sends the card back with a note. The steps after it use the result they approved; if that changes, the card comes back and asks again. |
 | Run a script | One of the project's scripts (Python, Node or shell) runs with the card, with no AI. What it prints is passed on, and it can pick where the card goes. See [Code in flows](code.md). |
 | Pull request | Opens a pull request for the card's built result (Projects → Pull requests must be on) and waits for CI. Green moves the card on; red takes the failure path with the failing check named, back to the build as a revision. Its **When checks pass** setting can merge (squash by default), only after a Person decides zone approved the card. |
 | Sort | Jev picks where the card goes, in under a second. |

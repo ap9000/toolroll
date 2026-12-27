@@ -77,7 +77,7 @@ function yesOf(store: Store, definition: FlowDefinition, card: FlowCardRow): Yes
   // Every move is one event and one visit: the event at `entry` is the one that left visit `entry`.
   for (let entry = events.length - 1; entry > 0; entry--) {
     const event = events[entry]!;
-    if (kindOf(event.fromStage) === "task" || kindOf(event.toStage) === "task" || event.outcome === "sent-back") return null;
+    if (kindOf(event.fromStage) === "task" || event.outcome === "sent-back") return null;
     if (event.outcome === "approved" || (event.outcome === "moved" && event.actor !== "flow" && kindOf(event.fromStage) === "choose")) {
       return { stage: event.fromStage!, by: event.actor, person: event.authority === "person", entry };
     }
@@ -89,7 +89,9 @@ function yesOf(store: Store, definition: FlowDefinition, card: FlowCardRow): Yes
 export type StepResult = { ok: true; result: AskedResult | null | undefined; person: boolean } | { ok: false; back: Yes };
 export function resultForStep(store: Store, definition: FlowDefinition, card: FlowCardRow, now: Date): StepResult {
   const yes = yesOf(store, definition, card), result = cardResult(store, card, now);
-  if (yes === null || yes.stage === card.stage) return { ok: true, result, person: false };
+  // A build that is under way was filed on that yes already; what it makes is the next result.
+  const building = card.task !== null && definition.stages.find(one => one.id === card.stage)?.kind === "task";
+  if (yes === null || yes.stage === card.stage || building) return { ok: true, result, person: false };
   const asked = askedOf(store, card.id, yes.entry, yes.stage);
   // A yes from before results were kept is asked for again, when there is a result to look at.
   if (asked === undefined ? result !== undefined : result === null || !same(asked, result)) return { ok: false, back: yes };

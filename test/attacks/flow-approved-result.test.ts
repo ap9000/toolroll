@@ -33,7 +33,7 @@ const HOLD = { id: "hold", title: "Hold", kind: "wait", waitFor: "time", wait: "
 const SHIP = { id: "ship", title: "Ship it", kind: "check", script: "ship", runIn: "copy", secrets: ["SHIP_KEY"] };
 const AGAIN = "The result changed after you approved it. Look again.";
 
-let store: Store, repo: string, evidence: string, token: { id: string; token: string }, server: Server | null, clock: Date, runs: { commit: string; total: string }[];
+let store: Store, repo: string, evidence: string, token: { id: string; token: string }, server: Server | null, clock: Date, runs: { commit: string; total: string }[], called: number;
 const git = (...args: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" }).trim();
 const minutes = (count: number) => at(count * 60_000);
 
@@ -54,11 +54,14 @@ function built(task: string, total: string, now: Date): string {
   storeEvidence(store, evidence, run, "terminal-diff", "diff.patch", Buffer.from(git("diff", `${base}..${head}`) + "\n"), "git diff (exit 0)", now, { captureStatus: "ok" });
   return head;
 }
-/** With the token: code from a computer, in place of the result. */
-async function handIn(now: Date): Promise<string> {
+async function served(now: Date): Promise<string> {
   clock = now;
   server ??= createDecisionServer({ store, configDir: plane.dir, evidenceRoot: evidence, repos: [repo], clock: () => clock, terminalHost: null });
-  const origin = server.listening ? `http://127.0.0.1:${(server.address() as { port: number }).port}` : await listenLocal(server);
+  return server.listening ? `http://127.0.0.1:${(server.address() as { port: number }).port}` : await listenLocal(server);
+}
+/** With the token: code from a computer, in place of the result. */
+async function handIn(now: Date): Promise<string> {
+  const origin = await served(now);
   const { id, recoveryGeneration } = store.workspaceIdentity();
   // The terminal's own request: fetch adds headers of a browser, which this door refuses.
   const post = (path: string, body: unknown) => new Promise<Record<string, unknown>>((done, fail) => {
@@ -95,7 +98,7 @@ const revised = async (now: Date): Promise<string> => {
 async function pass(now: Date): Promise<void> {
   advanceFlows(store, repo, now, { evidenceRoot: evidence });
   await runFlowSteps(store, repo, now, {
-    gh: exec, git: exec, fetch, dir: plane.dir, scratch: join(plane.dir, "scratch"), base: "main", evidenceRoot: evidence, fenceAvailable: () => true,
+    gh: exec, git: exec, fetch: async () => { called++; return new Response("ok"); }, dir: plane.dir, scratch: join(plane.dir, "scratch"), base: "main", evidenceRoot: evidence, fenceAvailable: () => true,
     shell: async (_file: string, _args: readonly string[], options: { cwd: string; env?: Record<string, string> }) => {
       runs.push({ commit: options.env?.["FLOW_COMMIT"] ?? "", total: existsSync(join(options.cwd, "total.txt")) ? readFileSync(join(options.cwd, "total.txt"), "utf8").trim() : "" });
       return { code: 0, stdout: "shipped", stderr: "", timedOut: false, notFound: false };
@@ -119,6 +122,7 @@ beforeEach(() => {
   evidence = join(plane.dir, "evidence");
   server = null;
   runs = [];
+  called = 0;
   git("init", "-q", "-b", "main");
   writeFileSync(join(repo, "total.txt"), "100\n");
   git("add", ".");
@@ -163,14 +167,19 @@ describe("attack: another result after the yes", () => {
     expect(say(card, minutes(7))).toMatchObject({ ok: false, message: cardOf(card).waiting });
   });
 
-  test("a pull request opens for no other result", async () => {
+  test.each([
+    { id: "after", title: "Pull request", kind: "pull-request" },
+    { id: "after", title: "Tell them", kind: "request", method: "POST", url: "https://ship.example/ready", headers: { authorization: "Bearer {{secret.SHIP_KEY}}" }, body: "{{stage.build}}" },
+    { id: "after", title: "Send to me", kind: "send" },
+    { id: "after", title: "Build more", kind: "task", instructions: "Go on from {{stage.build}}" },
+  ])("$title: does nothing with another result", async step => {
     built(TASK, "107", T0);
-    const card = await carded(BUILD, CHECK, HOLD, { id: "pull", title: "Pull request", kind: "pull-request" });
+    const card = await carded(BUILD, CHECK, step);
     expect(say(card, minutes(3))).toMatchObject({ ok: true });
-    await handIn(minutes(10));
-    for (const minute of [70, 71]) await pass(minutes(minute));
-    expect(store.pendingPublications()).toEqual([]);
+    await handIn(minutes(4));
+    await pass(minutes(5));
     expect(cardOf(card).stage).toBe("check");
+    expect([store.pendingPublications(), called, store.flowSends(card).filter(one => one.stage === "after"), store.listTasks().map(one => one.id)]).toEqual([[], 0, [], [TASK]]);
   });
 
   test("a choice is a yes to what it showed", async () => {
@@ -201,6 +210,22 @@ test("attack: another result while the question is open: the yes a person had in
   expect(say(card, minutes(14), shown)).toMatchObject({ ok: false });
   expect(notices().filter(one => one.startsWith("The result changed while it waited. Look again."))).toHaveLength(1);
   expect(runs).toEqual([]);
+});
+
+test("attack: a page left open answers only the visit it shows", async () => {
+  built(TASK, "107", T0);
+  const card = await carded(BUILD, CHECK, SHIP), shown = cardOf(card).entry;
+  await handIn(minutes(10));
+  for (const minute of [11, 12]) await pass(minutes(minute));
+  const origin = await served(minutes(13)), path = `/flows/${cardOf(card).flow}`;
+  const cookie = (await fetch(`${origin}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: plane.password }), redirect: "manual" })).headers.getSetCookie().map(one => one.split(";")[0]!).join("; ");
+  const page = await (await fetch(`${origin}${path}`, { headers: { cookie } })).text();
+  const csrf = (/"csrf":"([^"]+)"/.exec(page) ?? /name="csrf" value="([^"]+)"/.exec(page))![1]!;
+  const press = async (entry: Record<string, string>) => await (await fetch(`${origin}${path}/cards/${card}/decide`, { method: "POST", headers: { cookie, accept: "application/json" }, body: new URLSearchParams({ csrf, decision: "approve", ...entry }) })).json() as { ok: boolean; said: string };
+  expect(await press({ entry: String(shown) })).toMatchObject({ ok: false });
+  expect(await press({})).toEqual({ ok: false, said: "That card came back since. Open it again to decide." });
+  expect(cardOf(card).stage).toBe("check");
+  expect(await press({ entry: String(cardOf(card).entry) })).toMatchObject({ ok: true });
 });
 
 describe("attack: no approval in the workflow", () => {

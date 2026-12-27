@@ -22,6 +22,8 @@ the older format.
 
 - **Saved secrets need your yes.** An API token can't change a workflow that uses a saved secret. Make the change in
   Workflows. Runs stay as they were.
+- **Steps run what you approved.** If a card's result changes after your approval, the card goes back and asks you again.
+  Code handed in from a computer reaches a step with a saved secret only after a person approves it.
 
 ### Fixed
 
