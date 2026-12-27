@@ -119,6 +119,8 @@ private struct OpenChat: View {
 @MainActor
 @Suite("Secrets in the Mac message box", .serialized)
 struct SecretEntryTests {
+    private let install = "/nonexistent/" + UUID().uuidString + "/orders.db"
+
     private func connected(_ key: String = "", _ set: (inout ChatEngine.State) -> Void = { _ in }) -> (WorkbenchStore, String) {
         let chat = ChatEngine.with { state in
             state = .init()
@@ -131,9 +133,11 @@ struct SecretEntryTests {
         let store = WorkbenchStore(profileStore: ProfileStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)),
                                    demoMode: false)
         store.isLocalSession = true
+        store.activeProfile = ConnectionProfile(name: "local", origin: "http://127.0.0.1:9", account: "alice", token: "", label: "", isDemo: false)
+        store.localDatabasePath = install
         store.client = ToolrollClient(localSession: LocalSessionCredentials(
             origin: "http://127.0.0.1:9", account: "alice", cookieHeader: "tr_s=a", csrf: "c", key: "k", epoch: "e",
-            databasePath: "/nonexistent/orders.db", passwordSet: true, authMethod: .passwordSignIn), session: URLSession(configuration: config))
+            databasePath: install, passwordSet: true, authMethod: .passwordSignIn), session: URLSession(configuration: config))
         store.chatThreads = [AgentChatThread(id: chat, title: "Totals", projectName: "Shop", branch: "totals", provider: .claude, modelId: "opus", messages: [])]
         return (store, chat)
     }
@@ -153,7 +157,7 @@ struct SecretEntryTests {
         let csrf = try #require(page.firstMatch(of: /name="csrf" value="([0-9a-f]+)"/)?.1)
         let cookies = session.configuration.httpCookieStorage?.cookies(for: root) ?? []
         return LocalSessionCredentials(origin: engine.url, account: engine.name, cookieHeader: cookies.map { $0.name + "=" + $0.value }.joined(separator: "; "),
-                                       csrf: String(csrf), key: "", epoch: "", databasePath: "/nonexistent/orders.db", passwordSet: true, authMethod: .passwordSignIn)
+                                       csrf: String(csrf), key: "", epoch: "", databasePath: install, passwordSet: true, authMethod: .passwordSignIn)
     }
 
     private func onScreen(_ store: WorkbenchStore, shown: @escaping (String?) -> Void = { _ in }) -> (NSWindow, NSView) {
@@ -521,12 +525,12 @@ struct SecretEntryTests {
 
     private func connect(_ store: WorkbenchStore, as account: String) {
         store.activeProfile = ConnectionProfile(name: "local", origin: "http://127.0.0.1:9", account: account, token: "", label: "", isDemo: false)
-        store.localDatabasePath = "/nonexistent/orders.db"
+        store.localDatabasePath = install
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [ChatEngine.self]
         store.client = ToolrollClient(localSession: LocalSessionCredentials(
             origin: "http://127.0.0.1:9", account: account, cookieHeader: "tr_s=a", csrf: "c", key: "k", epoch: "e",
-            databasePath: "/nonexistent/orders.db", passwordSet: true, authMethod: .passwordSignIn), session: URLSession(configuration: config))
+            databasePath: install, passwordSet: true, authMethod: .passwordSignIn), session: URLSession(configuration: config))
     }
 
     @Test("A late reply to one account's message never reaches the next account")
@@ -629,10 +633,10 @@ struct SecretEntryTests {
             write(text, in: chat, store)
             store.workDraftText = text
             store.client = nil
-            store.useChats(of: .local("alice", database: "/nonexistent/orders.db", origin: "http://127.0.0.1:9"))
+            store.useChats(of: .local("alice", database: install, origin: "http://127.0.0.1:9"))
             #expect(store.chatReplyDrafts[chat]?.text == text && store.workDraftText == text)
             if demo { await store.switchProfile(name: "demo") }
-            else { store.useChats(of: .local("sam", database: "/nonexistent/orders.db", origin: "http://127.0.0.1:9")) }
+            else { store.useChats(of: .local("sam", database: install, origin: "http://127.0.0.1:9")) }
             #expect(!store.chatReplyDrafts.values.contains { $0.text == text } && store.workDraftText != text)
         }
     }

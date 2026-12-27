@@ -500,8 +500,8 @@ function CardPanel({ card, view, csrf, apply, onAllowBrowser }: { card: BrowserF
       <Label htmlFor="flow-note" className="text-body">{stage?.title ?? "Decision"}: approve, or send it back</Label>
       <Textarea id="flow-note" value={note} onChange={event => setNote(event.target.value)} placeholder="What should change? (needed to send it back)" rows={3} />
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" disabled={busy || (card.draft !== null && draftText.trim() === "")} onClick={() => void act(`${base}/decide`, { decision: "approve", note, ...(card.draft === null ? {} : { draft: draftText }) })}>{NEEDS.card.action.label}</Button>
-        {stage?.onFail !== null && stage?.onFail !== undefined && <Button size="sm" variant="secondary" disabled={busy || note.trim() === ""} onClick={() => void act(`${base}/decide`, { decision: "send-back", note })}>Send back</Button>}
+        <Button size="sm" disabled={busy || (card.draft !== null && draftText.trim() === "")} onClick={() => void act(`${base}/decide`, { decision: "approve", entry: String(card.entry), note, ...(card.draft === null ? {} : { draft: draftText }) })}>{NEEDS.card.action.label}</Button>
+        {stage?.onFail !== null && stage?.onFail !== undefined && <Button size="sm" variant="secondary" disabled={busy || note.trim() === ""} onClick={() => void act(`${base}/decide`, { decision: "send-back", entry: String(card.entry), note })}>Send back</Button>}
       </div>
     </div>}
     {view.canEdit && card.state === "active" && <div className="flex flex-col gap-2">
@@ -1630,6 +1630,7 @@ const WorkflowStepEditor = lazy(() => import("./workflow-step-editor.js"));
 const StepLibraryPopover = lazy(() => import("./workflow-step-library.js"));
 const loadBlocks = () => import("./workflow-blocks.js");
 type Blocks = Awaited<ReturnType<typeof loadBlocks>>;
+type Saying = InstanceType<Blocks["Saying"]>;
 type Base = Draft & { revision: number };
 /** Fails when it takes too long, so a page never waits for good. */
 const inTime = <T,>(asked: Promise<T>): Promise<T> => Promise.race([asked, new Promise<never>((_, fail) => { window.setTimeout(() => fail(Error("Too slow")), 20_000); })]);
@@ -2003,6 +2004,8 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
   const [blocks, setBlocks] = useState<Blocks | null>(null);
   const [words, setWords] = useState<Words | null>(null);
   const [noWords, setNoWords] = useState("");
+  // What is said for the next step outlives the chain: a phone shows one step at a time.
+  const [saying, setSaying] = useState<Saying | null>(null);
   const [mode, setMode] = useState<"blocks" | "drawing">("blocks");
   const leaving = useRef(false);
   const [zone, setZone] = useState<string | null>(null);
@@ -2061,18 +2064,18 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
     window.history.replaceState(window.history.state, "", url);
     if (view.canEdit && !view.editReadOnly && !view.template) startEditing();
   }, []);
-  const stopEditing = () => { setUnseen([]); setDraft(null); setEditing(false); setZone(null); };
+  const stopEditing = () => { saying?.reset(); setSaying(null); setUnseen([]); setDraft(null); setEditing(false); setZone(null); };
   const discard = () => {
-    if (saving || dirty && !window.confirm("Discard changes?")) return;
+    if (saving || (dirty || saying?.holds) && !window.confirm("Discard changes?")) return;
     if (view.template) { leaving.current = true; window.location.assign("/flows"); return; }
     setOutcome(null); stopEditing();
   };
   useEffect(() => {
-    if (!dirty) return;
-    const leave = (event: BeforeUnloadEvent) => { if (leaving.current) return; event.preventDefault(); event.returnValue = true; };
+    if (!dirty && !saying) return;
+    const leave = (event: BeforeUnloadEvent) => { if (leaving.current || !dirty && !saying?.holds) return; event.preventDefault(); event.returnValue = true; };
     window.addEventListener("beforeunload", leave);
     return () => window.removeEventListener("beforeunload", leave);
-  }, [dirty]);
+  }, [dirty, saying]);
   const typed = useRef(draft);
   typed.current = draft;
   /** What the engine says of the workflow as it is saved now. */
@@ -2083,6 +2086,17 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
       const [kit, response] = await inTime(Promise.all([loadBlocks(), fetch(`/engine/workflows/edit?${asked}`, { credentials: "same-origin", headers: { accept: "application/json" }, signal: AbortSignal.timeout(20_000) })]));
       await kit.ensureStyles();
       setBlocks(kit);
+      setSaying(now => now ?? new kit.Saying({
+        post: async asked => {
+          const response = await fetch("/engine/workflows", { method: "POST", credentials: "same-origin", headers: keyed({ accept: "application/json" }), signal: AbortSignal.timeout(20_000),
+            body: new URLSearchParams({ csrf, act: "say", workflow: JSON.stringify(asked) }) });
+          const reply = await response.json();
+          if (!response.ok) throw new kit.SayRefused(reply.path ?? "", reply.said ?? "That didn’t go through.");
+          return reply;
+        },
+        stale: () => catchUp.current(),
+        pause: () => new Promise(done => { window.setTimeout(done, 1000); }),
+      }));
       const data = await response.json() as Words & { said?: string };
       if (response.ok) { setWords(data); return data; }
       setNoWords(data.said ?? "The steps couldn’t be opened.");
@@ -2104,6 +2118,8 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
         : `Someone else changed this workflow. ${words}Nothing of yours is left to save.` });
     }
   };
+  const catchUp = useRef(async () => false);
+  catchUp.current = async () => { const latest = await readWords(); if (latest) rebase(base, latest, await loadBlocks()); return latest !== null; };
   // Read again when what starts it changes: the blocks say what does.
   const startsNow = live.map(one => `${one.id} ${one.state} ${one.words} ${one.zoneId}`).join();
   useEffect(() => {
@@ -2127,7 +2143,9 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
         setSaving(false);
         warning = kit ? kit.blockEditor(read, typed.current).outline.warning : "The steps couldn’t be checked, so nobody knows whether something in them is missing.";
       }
-      const about = typed.current, said = [...new Set([...unseen.filter(one => one.holds(about)).map(one => one.said), ...warning ? [warning] : []])];
+      const about = typed.current, said = [...new Set([...saying?.state.phase.is === "made" ? ["The new step isn’t kept yet, so it won’t be saved."] : [],
+        ...view.template && saying?.holds && saying.state.phase.is !== "made" ? ["The step you’re saying isn’t in it yet, and saving opens the new workflow without it."] : [],
+        ...unseen.filter(one => one.holds(about)).map(one => one.said), ...warning ? [warning] : []])];
       if (said.length) { setOutcome(null); setAsked({ about, said: said.join("\n\n") }); return; }
     }
     const draft = typed.current;
@@ -2139,18 +2157,17 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
     if (result.ok) setUnseen([]);
     if (result.ok && result.href) { leaving.current = true; window.location.replace(result.href); return; }
     if (!result.ok && result.path === "revision" && !view.template) {
-      const latest = await readWords();
-      if (latest) rebase(base, latest, await loadBlocks());
-      else setOutcome({ ok: false, said: "Someone else changed this workflow, so it isn’t saved. Your changes are still here. Try again to add them to theirs." });
+      if (!await catchUp.current()) setOutcome({ ok: false, said: "Someone else changed this workflow, so it isn’t saved. Your changes are still here. Try again to add them to theirs." });
       setSaving(false);
       return;
     }
     setSaving(false);
     // What was typed while it was on its way stays open, on top of what this save made. The view may already show
     // someone else's newer save: the next one is then refused, not laid over theirs.
-    if (result.ok && JSON.stringify(typed.current) !== JSON.stringify(draft)) {
+    const more = JSON.stringify(typed.current) !== JSON.stringify(draft);
+    if (result.ok && (more || saying?.holds)) {
       setBase({ ...draft, revision: result.revision ?? base.revision });
-      apply({ ...result, said: "Saved. Changes made since then aren’t saved yet." });
+      apply({ ...result, said: more ? "Saved. Changes made since then aren’t saved yet." : "Saved. The step you’re saying is still here." });
       return;
     }
     apply(result);
@@ -2168,6 +2185,7 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
     const id = slug(kind.label, new Set(draft.stages.map(one => one.id))), chosen = draft.stages.find(s => s.id === zone && s.kind !== "done");
     const place = spot ?? editor?.placeFor(kind, chosen?.id ?? null);
     const next = drawing ? blocks.addStep(draft, kind, id, chosen ?? lastStep(draft, order)) : place && editor!.add(kind, id, place);
+    if (!next && spot?.after && !draft.stages.some(s => s.id === spot.after)) { setOutcome({ ok: false, said: "That place in the workflow is gone. Pick another." }); return; }
     if (!next) { setOutcome({ ok: false, said: `Every way through already ends, so there is nowhere to add “${kind.label}”.` }); return; }
     setDraft(next); setZone(id); setOutcome(null);
   };
@@ -2333,7 +2351,11 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
   const offered = (spot?: Spot, changing = false): BrowserFlowView => drawing || !editor ? view
     : { ...view, kinds: changing && selected ? editor.kindsFor(selected) : editor.kindsAt(spot) };
   const chain = (open: { add: (spot: Spot, from: HTMLElement) => void; word: (step: BrowserFlowStage, path: string, from: HTMLElement) => void }) => blocks && editor
-    ? <blocks.default editor={editor} icons={KIND_ICONS} selected={zone} disabled={saving || !!view.editReadOnly} select={setZone} move={moveBlock} remove={id => remove([id])} {...open} />
+    ? <blocks.default editor={editor} icons={KIND_ICONS} selected={zone} disabled={saving || !!view.editReadOnly} select={setZone} move={moveBlock} remove={id => remove([id])} {...open}
+      say={saying && words?.says && !words.readOnly && !view.editReadOnly ? { saying, workflow: () => ({ project: words.project, id: words.id, revision: base.revision, edit: draft }), keep: (next, ids) => {
+        setDraft(next); setOutcome(null);
+        if (!phone && !view.template) setZone(ids.at(-1)!);
+      } } : undefined} />
     : noWords ? <div className="grid justify-items-start gap-2"><KNotice>{noWords}</KNotice><KButton label="Try again" onClick={() => void readWords()} /></div> : <p role="status">Opening steps…</p>;
   const setting = (step: string, path: string) => { const found = blocks && editor?.find(step); return found && blocks.wordField(editor!, found, path)
     ? { label: blocks.wordField(editor!, found, path)!.label, body: <blocks.WordSetting editor={editor!} step={found} path={path} change={next => { setOutcome(null); updateStage(step, next); }} /> } : null; };

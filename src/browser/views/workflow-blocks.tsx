@@ -1,13 +1,16 @@
 /** A workflow as a chain of blocks: what starts it, then each block with one plain sentence, joined by what it hands on.
  * The words in a sentence that can be changed are buttons. Side by side where there is room, one below the other on a phone.
  * Opened only for editing, with its own stylesheet (scripts/browser-build.mjs). */
-import { useId, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import type { BrowserFlowStage as Step } from "../../browser-workspace.js";
 import { chosenIs, fillInsAt, firstBegins, get, isFilled, plainText, set, spotId, targetOf, type Chain, type ChainField, type Link, type Spot } from "../../workflow-chain.js";
 import { createLazyStyleLoader } from "../lazy-style.js";
 import { KButton, KIcon, KInput, KSelect, KSwitchInput, KTextarea } from "../ui/kit/index.js";
 import { cn } from "../ui/index.js";
 import type { BlockEditor } from "./workflow-block-edits.js";
+import { SayBox, SayCard, saySpot, type SayProps } from "./workflow-say.js";
+import { silent } from "./workflow-saying.js";
+export { Saying, SayRefused } from "./workflow-saying.js";
 export { addStep, blockEditor } from "./workflow-block-edits.js";
 export { mergeDrafts } from "./workflow-merge.js";
 
@@ -23,15 +26,19 @@ type Props = {
   /** Moves it to a place, or one place up or down. */
   move: (step: Step, to: Spot | -1 | 1) => void;
   remove: (id: string) => void;
+  /** Where the next step is said, when the engine takes words. */
+  say?: SayProps | undefined;
 };
+
+const noSay = { subscribe: () => () => undefined, now: () => silent };
 
 /** A setting that is changed right at its word. A list and a time limit need the block's own settings. */
 export const wordField = (editor: BlockEditor, step: Step, path: string): ChainField | undefined => path === "title"
   ? { path, label: "Name", input: "text", max: 60 }
   : editor.words.kinds.find(k => k.kind === step.kind)?.fields.find(f => f.path === path && !["list", "limit"].includes(f.input) && (!f.when || f.when.is.includes(get(step, f.when.path))));
 
-export default function WorkflowBlocks({ editor, icons, selected, disabled, select, word, add, move, remove }: Props) {
-  const { words, draft, outline, find, nameOf } = editor, hint = useId(), root = useRef<HTMLDivElement>(null);
+export default function WorkflowBlocks({ editor, icons, selected, disabled, select, word, add, move, remove, say }: Props) {
+  const { words, draft, outline, find, nameOf, kinds } = editor, hint = useId(), root = useRef<HTMLDivElement>(null);
   const [drag, setDrag] = useState<{ step: Step; places: Set<string>; over?: string } | null>(null);
   // A moved block can be drawn in another chain. Focus goes along.
   const follow = useRef<string | null>(null);
@@ -40,6 +47,34 @@ export default function WorkflowBlocks({ editor, icons, selected, disabled, sele
     follow.current = null;
     if (id) root.current?.querySelector<HTMLElement>(`[data-edit-step="${CSS.escape(id)}"]`)?.focus();
   }, [draft]);
+  const saying = say?.saying, state = useSyncExternalStore(saying?.subscribe ?? noSay.subscribe, saying?.now ?? noSay.now, noSay.now), [inBox, setInBox] = useState(false);
+  const spot = say && saySpot(editor, state, selected), { phase } = state;
+  // An answer belongs where it was asked for. Once that is gone it is refused, not put somewhere else.
+  const lost = (phase.is === "made" || phase.is === "asks") && !!state.spot && !outline.spots.some(one => spotId(one) === spotId(state.spot!));
+  const placed = useMemo(() => phase.is === "made" && spot && !lost ? editor.placing(phase.blocks.map(one => one.stage), spot) : null, [editor, phase, spot, lost]);
+  // A block is only shown to keep where it can be kept, also when the workflow changes around it.
+  const gone = lost ? "Its place in the workflow is gone. Say it again." : placed && "refused" in placed ? placed.refused : null;
+  useEffect(() => { if (gone) saying?.refuse(gone); }, [gone]);
+  const send = () => { if (say && spot) void say.saying.send(spot, say.workflow); };
+  const pick = (from: HTMLElement) => { if (spot) add(spot, from); };
+  const keep = (next: BlockEditor["draft"], ids: string[]) => {
+    for (const id of ids) saying!.untried.add(id);
+    saying!.reset();
+    follow.current = ids.at(-1)!;
+    say!.keep(next, ids);
+  };
+  /** Nothing did it as said, so this kind gets the words to work from. */
+  const offer = (name: string) => {
+    const kind = kinds.find(one => one.kind === name)!;
+    let n = 1;
+    while (find(`said-${n}`)) n++;
+    const stage = { ...kind.defaults, id: `said-${n}`, kind: name, title: kind.label, instructions: state.said }, fits = spot && editor.placing([stage], spot);
+    if (fits && "draft" in fits) keep(fits.draft, [stage.id]); else if (fits) saying!.refuse(fits.refused);
+  };
+  /** What became of the words, in the place the step goes. */
+  const slot = (at: Spot | null) => saying && spot && at && spotId(at) === spotId(spot) && (phase.is !== "writing" || inBox || state.words.trim() !== "")
+    ? <SayCard saying={saying} state={state} editor={editor} icons={icons} placed={placed && "draft" in placed ? placed.draft : null} disabled={disabled} offer={offer} pick={pick}
+      answer={words => { saying.write(words); send(); }} keep={() => { if (placed && "draft" in placed && phase.is === "made") keep(placed.draft, phase.blocks.map(one => String(one.stage["id"]))); }} /> : null;
   const keys = (event: KeyboardEvent, step: Step) => {
     const by = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
     const all = [...root.current!.querySelectorAll<HTMLElement>("[data-edit-step]")], here = all.indexOf(event.currentTarget as HTMLElement);
@@ -68,11 +103,12 @@ export default function WorkflowBlocks({ editor, icons, selected, disabled, sele
     {more && !disabled && <button type="button" className="wb-insert" aria-label={`Add step here, ${spot.label.toLowerCase()}`} onClick={event => add(spot, event.currentTarget)}><KIcon name="plus" small /></button>}
   </div>;
 
+  const marks = (id: string, how?: string) => [how === "ai" ? "Uses AI" : how === "fixed" ? "Fixed" : "", saying?.untried.has(id) ? "Not tried yet" : ""].filter(Boolean);
   const block = (link: Link, last: boolean) => {
     const step = find(link.id)!, kind = words.kinds.find(k => k.kind === step.kind), said = editor.sentence(step), notes = outline.notes.get(step.id) ?? [];
     const how = kind?.block?.how ?? (step.subagent ? "ai" : undefined), name = said.name;
     const spoken = [name, said.parts.map(one => one.text).join(""), ...link.asides.map(one => `${one.label}, ${one.back ? "goes back to" : "goes to"} ${nameOf(find(one.to)!)}`),
-      ...link.begins.map(one => "Also starts here: " + one), ...notes, how === "ai" ? "Uses AI" : how === "fixed" ? "Fixed" : null, said.gives && "Hands on: " + said.gives].filter(Boolean).join(". ");
+      ...link.begins.map(one => "Also starts here: " + one), ...notes, ...marks(step.id, how), said.gives && "Hands on: " + said.gives].filter(Boolean).join(". ");
     return <li key={link.id} className="wb-item" {...landing(link.spot)}>
       <div className={cn("wb-block", notes.length > 0 && "wrong")} data-block={step.id} data-selected={selected === step.id || undefined} data-color={kind?.block?.color ?? "end"}
         draggable={!disabled && editor.canMove(step)} onDragEnd={() => setDrag(null)}
@@ -87,10 +123,11 @@ export default function WorkflowBlocks({ editor, icons, selected, disabled, sele
           {link.asides.map(one => <p key={one.path} className="wb-small">{one.label}, {one.back ? "goes back to " : "goes to "}{parts(step, [{ text: nameOf(find(one.to)!), path: one.path }])}</p>)}
           {notes.map(one => <p key={one} className="wb-note"><KIcon name="alert" small /><span>{one}</span></p>)}
         </div>
-        {how && <span className="wb-how" aria-hidden="true">{how === "ai" ? "Uses AI" : "Fixed"}</span>}
+        {marks(step.id, how).length > 0 && <span className="wb-how" aria-hidden="true">{marks(step.id, how).join(" · ")}</span>}
       </div>
       {link.ways.length > 0 && <div className="wb-ways">{link.ways.map(lane)}</div>}
       {joint(link.spot, said.gives, !last)}
+      {slot(link.spot)}
     </li>;
   };
   const end = (chain: Chain) => {
@@ -105,7 +142,7 @@ export default function WorkflowBlocks({ editor, icons, selected, disabled, sele
   const line = (chain: Chain) => <>{chain.links.length > 0 && <ol className="wb-chain">{chain.links.map((link, i) => block(link, i === chain.links.length - 1))}</ol>}{end(chain)}</>;
   const lane = (chain: Chain) => <section key={chain.id} className="wb-lane" aria-label={chain.label ?? ""}>
     <h4 className="wb-label" {...landing(chain.spot)}><span aria-hidden="true">↳ </span>{chain.label}</h4>
-    <div>{line(chain)}</div>
+    <div>{slot(chain.spot)}{line(chain)}</div>
   </section>;
   return <div ref={root} className="wb" data-blocks="">
     <p id={hint} className="sr-only">The arrow keys go through the blocks. With Alt they move this one. Delete removes it.</p>
@@ -114,10 +151,12 @@ export default function WorkflowBlocks({ editor, icons, selected, disabled, sele
         <div className="wb-block" data-color="start" data-begins=""><span className="wb-tile" aria-hidden="true"><KIcon name="bolt" /></span>
           <div className="wb-said">{firstBegins(words, draft).map(one => <p key={one}>{one}</p>)}</div></div>
         {joint(outline.main.spot, words.begins?.find(one => !one.step || one.step === draft.start)?.gives ?? "Request", outline.main.links.length > 0)}
+        {slot(outline.main.spot)}
       </div>
       {line(outline.main)}
     </div>
     {[...outline.detours, ...outline.loose].map(lane)}
+    {saying && spot && <div className="wb-box" onFocus={() => setInBox(true)} onBlur={() => setInBox(false)}><SayBox saying={saying} state={state} disabled={disabled} send={send} pick={pick} /></div>}
   </div>;
 }
 

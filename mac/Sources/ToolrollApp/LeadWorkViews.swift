@@ -529,9 +529,8 @@ struct LeadTranscript: View {
             messageRow(message, keys: keys, delivery: deliveries[message.id], takeBack: 0)
         }
         if let refs = message.pageRefs {
-            LeadPageRows(refs, window: $window, inactive: !store.sseConnected || pages.open, undo: { page in
-                guard let client = store.client else { throw CancellationError() }
-                try await client.undoReplyPage(page)
+            LeadPageRows(refs, window: $window, inactive: !store.sseConnected || pages.open, undo: { [sender = store.sender] page in
+                try await store.undoReplyPage(page, from: sender)
             }) { page in
                 let id = "reply-\(page.id)"
                 Button {

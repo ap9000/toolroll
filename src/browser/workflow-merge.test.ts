@@ -33,6 +33,19 @@ test("setting by setting, each change is kept, and where both changed one mine i
   expect([renamed.both.toSorted(), renamed.draft.name, renamed.draft.owner, renamed.draft.start]).toEqual([["the first step", "the name", "the owner"], "Mine", "lee", "ask"]);
 });
 
+test("a script and what it is given are one person's, so neither gives a secret to the other's script", () => {
+  const base = flow(step("ship", "check", null, { script: "count.sh", runIn: "folder" }));
+  const given = change(base, "ship", { secrets: ["SHOP_KEY"], browser: true }), swapped = change(base, "ship", { script: "send.sh", title: "Send" });
+  for (const [mine, theirs, script, secrets] of [[given, swapped, "count.sh", ["SHOP_KEY"]], [swapped, given, "send.sh", undefined]] as const) {
+    const { draft, both } = merge(base, mine, theirs);
+    expect([find(draft, "ship")!.script, find(draft, "ship")!.secrets, find(draft, "ship")!.browser]).toEqual([script, secrets, secrets && true]);
+    expect(both).toEqual([find(mine, "ship")!.title]);
+  }
+  // Only one of them changed it: that change is taken, and nothing is asked.
+  const { draft, both } = merge(base, change(base, "ship", { title: "Count" }), given);
+  expect([find(draft, "ship"), both]).toEqual([{ ...find(given, "ship"), title: "Count" }, []]);
+});
+
 test("a deleted step stays deleted when the other only shifted it, and says why it is back when they changed it", () => {
   const base = chain(), gone = without(base, "count"), shifted = change(base, "count", { zone: { x: 40, y: 40, w: 260, h: 220, color: "slate" } });
   for (const merged of [merge(base, gone, shifted), merge(base, shifted, gone)]) {

@@ -23,6 +23,8 @@
  *             unset fields are "" ([] for options), and an object `input` is written as JSON.
  *   draft     { text }                       sizing { size, risky, reason }      reviewer { findings }
  *   memory    { positive, negative, gaps }   scout  { report } or { decision }
+ *   step      a said workflow step's answer (src/workflow-ask.ts): { blocks: [{ kind, title, set: { path: value } }] },
+ *             { question, options }, { app } or { why }. `{{stage.$1}}` is what its first block makes.
  *   planner   { plan: { goal, acceptance, … } } (any field left out comes from the task's title) or { question }:
  *             written to the nonce-bound PLAN or PARK file the brief names, and nothing else changes.
  *   builder   { files: { path: text }, status, conclusion } or { park: { question, options, … } }: the files are
@@ -238,7 +240,7 @@ export function turnsOf(entries) {
 
 // ------------------------------------------------------------------ the stand-in
 
-export const ROLES = ["lead", "subagent", "draft", "sizing", "reviewer", "memory", "scout", "planner", "builder", "thread", "chat"];
+export const ROLES = ["lead", "subagent", "draft", "step", "sizing", "reviewer", "memory", "scout", "planner", "builder", "thread", "chat"];
 const DONE_FILE = /write ONE file named exactly (STANDING-ORDERS-DONE-[0-9a-f]{16}\.json)/;
 const PLAN_FILE = /`(STANDING-ORDERS-PLAN-[0-9a-f]{16}\.json)`/;
 /** A planner's correction turn (planner.ts plannerRepairBrief) names its files bare: "Rewrite <file> and remove <file>". */
@@ -293,6 +295,7 @@ export function roleOf(call, prompt) {
   if (props.size && props.risky) return "sizing";
   if (props.findings) return "reviewer";
   if (props.calls && props.text) return /You are auditing one past session/.test(prompt) ? "memory" : "lead";
+  if (props.answer && props.blocks) return "step";
   if (props.kind) return "scout";
   if (/You are a PLANNER/.test(prompt) || PLAN_FILE.test(prompt) || PLAN_REPAIR.test(prompt)) return "planner";
   if (DONE_FILE.test(prompt)) return "builder";
@@ -475,6 +478,12 @@ async function perform(role, answer, context) {
       for (const key of ["delayMs", "fail", "mcp"]) delete value[key];
       if (typeof value.input !== "string") value.input = JSON.stringify(value.input);
       return { value, mcp };
+    }
+    case "step": {
+      const { blocks = [], question = "", options = [], app = "", why = "" } = answer;
+      const [first] = JSON.parse(prompt.split("\n\ndata = ").at(-1)).ids;
+      return { value: { answer: blocks.length ? "blocks" : question ? "question" : app ? "app" : "cant", question, options, app, why,
+        blocks: blocks.map(({ kind, title = "", set = {} }) => ({ kind, title, settings: Object.entries(set).map(([path, value]) => ({ path, value: value.replaceAll("stage.$1", "stage." + first) })) })) }, mcp };
     }
     case "draft": return { text: String(answer.text ?? ""), mcp };
     case "sizing": return { value: { size: answer.size ?? "small", risky: answer.risky ?? false, reason: answer.reason ?? "Scripted." }, mcp };

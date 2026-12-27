@@ -27,12 +27,12 @@ import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Runner } from "./backend.js";
 import { approvedCommandShell, redactSecretAssignments, SETUP_ENV_ALLOWLIST, SETUP_ENV_DENYLIST } from "./builder.js";
-import { assignmentOf } from "./assignment.js";
+import { handedInHold, NEWER_COMING, resultForStep, sendToLook } from "./flow-approved.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import { flowCardHref, flowDefinitionOf } from "./flow-engine.js";
 import { cardFollowers, notifyPeople } from "./flow-people.js";
 import { LINEAR_URL, readLinearKey } from "./flow-triggers.js";
-import { cardEmailOf, fillFlowText, type FlowDefinition, type FlowStage } from "./flows.js";
+import { cardEmailOf, fillFlowText, stageUsesSecret, type FlowDefinition, type FlowStage } from "./flows.js";
 import { JEV_MODEL, askJev, readJevAnswers, sortLog, sortRequest, sortState, sortWords } from "./flow-sort.js";
 import { claudeDraftRunner, DRAFT_CHARS, DRAFT_TIMEOUT, draftPrompt, wholeDraft, type DraftRunner } from "./flow-draft.js";
 import { overruns, passOn, TEXT_LIMITS, writeWithin } from "./text-limits.js";
@@ -114,15 +114,22 @@ export async function runFlowSteps(store: Store, repo: string, now: Date, io: St
     if (stage === undefined) continue;
     // A card whose task is put away (v145) runs nothing — no step, subagent turn or pull request — until it's restored.
     if (cardTaskArchived(store, card.id)) continue;
+    // What a yes was about is what this step gets (flow-approved.ts): changed since, the card goes back and asks again.
+    const step = resultForStep(store, known.definition!, card);
+    if (!step.ok) { if (sendToLook(store, known.definition!, card, step.back, now)) pass.ran++; continue; }
     // v92: a subagent's turn — a zone it handles, or a decision it staffs (a person decides when it's paused or gone).
     if (stage.kind === "subagent" || (stage.kind === "approval" && stage.subagent !== undefined)) {
       await subagentStep(store, known.flow, known.definition!, stage, card, now, io, pass);
       continue;
     }
+    // What needs the card's own build: a newer version that can still finish is waited for, never passed over.
+    const here = card.primaryTask !== null && store.lookupRef(card.primaryTask)?.repo === repo;
+    const copies = stage.kind === "check" && (stage.runIn ?? "copy") === "copy" && here;
+    if ((copies || stage.kind === "pull-request") && step.build.coming) { if (card.waiting !== NEWER_COMING) store.updateFlowCard(card.id, { waiting: NEWER_COMING }, now); continue; }
     // A pull request: opened for the card's result, then CI decides where it goes (flow-pull-request.ts).
     if (stage.kind === "pull-request") {
       try {
-        if (await pullRequestStep(store, known.flow, known.definition!, stage, card, now, { gh: io.gh, ...(io.evidenceRoot === undefined ? {} : { evidenceRoot: io.evidenceRoot }) })) pass.ran++;
+        if (await pullRequestStep(store, known.flow, known.definition!, stage, card, here ? step.build.result?.run ?? null : null, now, { gh: io.gh, ...(io.evidenceRoot === undefined ? {} : { evidenceRoot: io.evidenceRoot }) })) pass.ran++;
       } catch (error) {
         pass.problems.push(`flow card ${card.id}: ${error instanceof Error ? error.message : "the pull request step couldn't run"}`);
       }
@@ -131,6 +138,9 @@ export async function runFlowSteps(store: Store, repo: string, now: Date, io: St
     if (!(["check", "update", "sort", "draft", "request", "email", "tool"] as const).includes(stage.kind as "check")) continue;
     // Each wait below says why on the card (written only when it changes) and the card is looked at again next pass.
     const wait = (waiting: string): true => { if (card.waiting !== waiting) store.updateFlowCard(card.id, { waiting }, now); return true; };
+    // Code handed in from someone's computer meets a saved secret only after a person looked at it.
+    const unseen = stageUsesSecret(stage) && !step.person ? handedInHold(store, known.definition!, card, stage) : null;
+    if (unseen !== null && wait(unseen)) continue;
     // Email and tools wait, saying why, until what they need is set up.
     const setup = stage.kind === "email" && !sendingReady(io.dir) ? "Email isn't set up yet. Add your mail server or a Google account in Settings → Email."
       : stage.kind === "tool" ? toolWaiting(store, stage, repo) : null;
@@ -166,7 +176,7 @@ export async function runFlowSteps(store: Store, repo: string, now: Date, io: St
     let outcome: Outcome;
     const started = Date.now();
     try {
-      outcome = stage.kind === "check" ? await runCheck(store, known.flow, stage, script!, card, now, io)
+      outcome = stage.kind === "check" ? await runCheck(store, known.flow, stage, script!, card, copies ? step.build.result?.head ?? null : null, io)
         : stage.kind === "sort" ? await sortCard(known.definition!, stage, card, key!, io)
         : stage.kind === "draft" ? await draftCard(store, known.definition!, stage, card, io, repo, now)
         : stage.kind === "request" ? await runRequest(stage, card, repo, io)
@@ -346,11 +356,8 @@ async function sortCard(definition: FlowDefinition, stage: FlowStage, card: Flow
  * a copy of the card's work (after the project's setup), inside the agents' fence. What it prints is
  * the step's result; a last "goto:" line picks one of the zone's answers.
  */
-async function runCheck(store: Store, flow: FlowRow, stage: FlowStage, script: FlowScriptRow, card: FlowCardRow, now: Date, io: StepIo): Promise<Outcome> {
-  const task = card.primaryTask ?? card.task;
+async function runCheck(store: Store, flow: FlowRow, stage: FlowStage, script: FlowScriptRow, card: FlowCardRow, commit: string | null, io: StepIo): Promise<Outcome> {
   const copy = (stage.runIn ?? "copy") === "copy";
-  const receipt = !copy || task === null ? null : assignmentOf(store, task, now, { principal: "operator", repos: [flow.repo] }, io.evidenceRoot)?.receipt ?? null;
-  const commit = receipt?.head ?? null;
   const where = !copy ? "" : commit === null ? ` on ${io.base}` : ` on commit ${commit.slice(0, 7)}`;
   // The secrets it names, from the flow's saved ones: a missing one is said, never run without.
   const saved = readFlowSecrets(io.dir, flow.repo);

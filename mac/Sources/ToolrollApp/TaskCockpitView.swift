@@ -1214,7 +1214,7 @@ public struct TaskCockpitView: View {
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
 
-                if card.problem == "Set a password to approve this." {
+                if card.needsPasswordSet {
                     Button("Set password…") {
                         store.openSetPassword()
                     }

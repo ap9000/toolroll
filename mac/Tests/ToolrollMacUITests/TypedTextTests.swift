@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import Testing
 import struct ToolrollShared.AgentPreset
+import struct ToolrollShared.LeadPage
 import struct ToolrollShared.ReviewSuggestion
 @testable import ToolrollCore
 @testable import ToolrollApp
@@ -144,6 +145,10 @@ extension AccountSwitchTests {
         let offer = ReviewSuggestion(provider: "claude", model: "opus", words: "Review", action: "Use"), preset = AgentPreset(agent: "claude", name: "Claude", words: "All", fields: ["build": "claude|opus"])
         let session = LocalCliThread(provider: .claude, sessionId: "s1", title: "Tax", projectPath: nil, projectName: "Shop", branch: nil, filePath: "", updatedAt: .now)
         let models: [String: Any] = ["version": 1, "canChange": true, "digest": "d", "roles": [[String: Any]](), "presets": [[String: Any]](), "reviewSuggestion": ["provider": "claude", "model": "opus", "words": "Review", "action": "Use"]]
+        var page = try #require(LeadPage.examples.first)
+        page.undo = UUID().uuidString
+        let undoable = page
+        let browsing = try JSONDecoder().decode(ToolrollClient.SharedBrowserStateDTO.self, from: Data(#"{"profiles":[],"onePasswordAvailable":false,"activeSession":{"id":"b1","profile":"default","url":"http://a","origin":"http://a","title":"A","width":1,"height":1,"takeover":true,"updatedAt":"now"}}"#.utf8))
         let presses: [(String, @MainActor (WorkbenchStore, Sender) async -> Void)] = [
             ("new lead", { _ = await $0.createTeamLead(name: "Shop", projects: ["shop"], from: $1) }),
             ("workflow decision", { _ = await $0.decideFlow(decision, decision: .approve, note: "Fine", draft: nil, from: $1) }),
@@ -192,6 +197,13 @@ extension AccountSwitchTests {
             ("run a workflow", { await $0.runAutomationNow(daily, from: $1) }),
             ("add a project", { await $0.addLocalProject(path: "/tmp/shop", from: $1) }),
             ("drop a project", { await $0.confirmDroppedProjectFolder(URL(fileURLWithPath: "/tmp/shop"), from: $1) }),
+            ("undo a page", { try? await $0.undoReplyPage(undoable, from: $1) }),
+            ("open a chat's terminal", { [chat] in await $0.openDirectChatTerminal(threadId: chat, from: $1) }),
+            ("browser open", { await $0.openSharedBrowser(profile: "default", url: "http://a", from: $1) }),
+            ("browser take over", { await $0.toggleSharedBrowserTakeover(from: $1) }),
+            ("browser click", { await $0.sendSharedBrowserInput(kind: "click", x: 0, y: 0, from: $1) }),
+            ("browser fill", { await $0.fillSharedBrowserCredential(itemId: "i", itemTitle: "Shop", field: "password", from: $1) }),
+            ("browser end", { await $0.closeSharedBrowserSession(from: $1) }),
         ]
         for (name, press) in presses {
             let store = opened(["/t/tax/steps": steps, "/projects/open": ["ok": true, "words": "Added."], "/engine/projects": ["projects": []], "/engine/models": models, "/settings/models/check": ["ok": true]])
@@ -199,6 +211,8 @@ extension AccountSwitchTests {
             func show() throws {
                 store.leadChat = LeadChatResponse(leadName: "Lead", canSend: true, busy: true)
                 store.selectedTaskId = "tax"
+                (store.isSetupOpen, store.isSharedBrowserSheetOpen, store.sharedBrowserState) = (false, true, browsing)
+                store.terminalStore.bindClient(store.client)
                 let running = ["pause this", "stop"].contains(name) ? steps.merging(["live_run": 7]) { $1 } : steps
                 store.stepCards = try JSONDecoder().decode(StepCardsResponse.self, from: JSONSerialization.data(withJSONObject: running))
             }
@@ -207,7 +221,7 @@ extension AccountSwitchTests {
             connect(store, as: account)
             try show()
             await pressed.value
-            let sent = AccountEngine.with { $0.posts.map(\.account) }, opened = store.pendingCancel != nil || store.pendingComposerDraft != nil
+            let sent = AccountEngine.with { $0.posts.map(\.account) }, opened = store.pendingCancel != nil || store.pendingComposerDraft != nil || store.pendingTerminalStart != nil
             #expect(account == "alice" ? Set(sent) == ["alice"] || opened : sent.isEmpty && !opened, "\(name)")
             #expect(account == "alice" || (store.notice == nil && store.busyLabel == nil && store.modelChangeError == nil), "\(name)")
         }
@@ -325,8 +339,9 @@ extension AccountSwitchTests {
         if moment == "press" {
             await store.refreshSharedBrowser()
             #expect(store.sharedBrowserState?.activeSession?.id == "b1")
-            let open = Task { await store.openSharedBrowser(profile: "default", url: "http://a") }
-            let type = Task { await store.sendSharedBrowserInput(kind: "type", text: typed) }
+            let sender = store.sender
+            let open = Task { await store.openSharedBrowser(profile: "default", url: "http://a", from: sender) }
+            let type = Task { await store.sendSharedBrowserInput(kind: "type", text: typed, from: sender) }
             connect(store, as: account)
             await open.value
             await type.value

@@ -14,7 +14,6 @@
  */
 import { createHash } from "node:crypto";
 import type { Runner } from "./backend.js";
-import { assignmentOf } from "./assignment.js";
 import { cardFollowers, notifyPeople } from "./flow-people.js";
 import type { FlowDefinition, FlowStage } from "./flows.js";
 import { adoptPublishedPullRequest } from "./publish.js";
@@ -44,7 +43,7 @@ export function approvedSinceBuild(store: Store, definition: FlowDefinition, car
 }
 
 /** One pass of a Pull request zone for one card. Returns whether it changed anything. */
-export async function pullRequestStep(store: Store, flow: FlowRow, definition: FlowDefinition, stage: FlowStage, card: FlowCardRow, now: Date, io: PullRequestIo): Promise<boolean> {
+export async function pullRequestStep(store: Store, flow: FlowRow, definition: FlowDefinition, stage: FlowStage, card: FlowCardRow, runId: number | null, now: Date, io: PullRequestIo): Promise<boolean> {
   const titleOf = (id: string | null) => definition.stages.find(one => one.id === id)?.title ?? "another zone";
   // Every write after GitHub answers re-proves, in its own transaction, that the card's work wasn't put away meanwhile
   // (v145): a put away that committed first leaves the card where it is, saying nothing to anyone.
@@ -82,10 +81,7 @@ export async function pullRequestStep(store: Store, flow: FlowRow, definition: F
 
   // With no failure path, a card that didn't pass waits for a person to move it (a move is a fresh visit).
   if (stage.onFail === null && card.waiting !== null && card.waiting.endsWith(" Fix it, then move the card to try again.")) return false;
-  const task = card.primaryTask;
-  const receipt = task === null ? null : assignmentOf(store, task, now, { principal: "operator", repos: [flow.repo] }, io.evidenceRoot)?.receipt ?? null;
-  if (receipt === null) return failed("There's no built result on this card to open a pull request for.");
-  const runId = receipt.runId;
+  if (runId === null) return failed("There's no built result on this card to open a pull request for.");
   let publication = store.publicationForRun(runId);
   if (publication === null || pullRequestFollowOf(store, publication.id) === null) {
     if (publication === null) {
