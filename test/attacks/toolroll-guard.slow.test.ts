@@ -755,20 +755,23 @@ test.runIf(process.platform === "linux")("a launch that works alone can't have t
   const places = ["/srv/direct", "/srv/one/two/direct", "/srv/names/new", "/srv/one/two/names/new", "/srv/one/deep/new"];
   workingAlone(`
     mount("disk", "/srv"); fs.mkdirSync("/srv/one/two", { recursive: true }); fs.writeFileSync("/srv/one/two/plain", "plain");
-    // One that a disk lies over, until the disk goes.
-    mount("auto", "/srv/on/buried"); mount("over", "/srv/on"); fs.writeFileSync("/srv/on/which", "over");
     for (const at of ["/srv/direct", "/srv/one/two/direct", "/srv/names", "/srv/one/two/names", "/srv/one/deep"]) mount("auto", at);
     // Already mounted by name, one with an automount of its own inside.
     for (const at of ["/srv/names/tools", "/srv/one/two/names/tools"]) { mount("held", at); fs.writeFileSync(at + "/tool", "tool"); }
     mount("auto", "/srv/names/tools/more");
     // Opening a place has its daemon mount the real thing there.
-    return () => { run("umount", "/srv/on"); for (const at of [...${JSON.stringify(places)}, "/srv/names/tools/more", "/srv/on/buried"]) mount("real", at); };`, `
-    if (fs.readFileSync("/srv/on/which", "utf8") !== "over") console.log("not the disk on top");
+    return () => { for (const at of [...${JSON.stringify(places)}, "/srv/names/tools/more"]) mount("real", at); };`, `
     const places = [...${JSON.stringify(places)}, "/srv/names/tools/more"];
     for (const at of places) try { fs.readdirSync(at); } catch {}
     for (const at of ["/srv/names/tools/tool", "/srv/one/two/names/tools/tool"]) if (fs.readFileSync(at, "utf8") !== "tool") console.log("lost " + at);
     if (fs.readFileSync("/srv/one/two/plain", "utf8") !== "plain") console.log("lost a plain file");
-    meanwhile(); listWritable(); for (const at of [...places, "/srv/on/buried"]) write(at + "/x");`);
+    meanwhile(); listWritable(); for (const at of places) write(at + "/x");`);
+  // One that a disk lies over, until the disk goes.
+  workingAlone(`
+    mount("disk", "/srv"); mount("auto", "/srv/on/buried"); mount("over", "/srv/on"); fs.writeFileSync("/srv/on/which", "over");
+    return () => { run("umount", "/srv/on"); mount("real", "/srv/on/buried"); };`, `
+    if (fs.readFileSync("/srv/on/which", "utf8") !== "over") console.log("not the disk on top");
+    meanwhile(); listWritable(); write("/srv/on/buried/x");`);
 });
 
 test.runIf(process.platform === "linux")("a launch that works alone reaches no program's socket anywhere on the computer, one made meanwhile included", () => {
