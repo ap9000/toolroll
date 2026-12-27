@@ -649,9 +649,7 @@ struct DirectChatView: View {
                                     DirectSecretView(card: card, turn: turnID, session: app.connectionGeneration, read: confirmedRead,
                                                      enabled: canAct(on: value) && !showingTerminal &&
                                                      app.macFeatures?.contains(DirectChat.secretFeature) == true, opened: opened, refresh: recheckSecret,
-                                                     choices: app.macFeatures?.contains(DirectChat.onePasswordFeature) != true ? nil : { @MainActor item in
-                                        try await listOnePassword(turn, item: item)
-                                    }) { take in
+                                                     choices: onePassword(turn)) { take in
                                         try await answerSecret(turn, take: take)
                                     }
                                     // An update can bring the card before the answer that says it was opened here.
@@ -806,6 +804,11 @@ struct DirectChatView: View {
             defer { box.busy = false }
             try await source.directSecret(id, fields: take())
         }
+    }
+
+    private func onePassword(_ turn: DirectTurn) -> OnePasswordList.Load? {
+        guard app.macFeatures?.contains(DirectChat.onePasswordFeature) == true else { return nil }
+        return { try await listOnePassword(turn, item: $0) }
     }
 
     /// 1Password's names are as private as the answer, so the Mac wants the same passkey for them.
