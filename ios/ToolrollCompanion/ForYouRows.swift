@@ -44,24 +44,31 @@ struct WaitingRow: View {
     let steps: StepCards?
     let tile: LiveFleetTile?
     let offline: Bool
+    var chevron = true
     let open: (String) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Button { open(row.id) } label: {
-                WorkRowCard(row: row, steps: steps, diff: nil, liveTile: tile, offline: offline)
+        HStack {
+            VStack(alignment: .leading, spacing: -1) {
+                Button { open(row.id) } label: {
+                    WorkRowCard(row: row, steps: steps, diff: nil, liveTile: tile, offline: offline)
+                }
+                .buttonStyle(.plain)
+                WaitsForText(waits, open: open)
+                    .font(.footnote)
+                    .foregroundStyle(ToolrollTheme.muted)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, Self.text)
+                    .padding(.bottom, 5)
+                    .contentShape(Rectangle())
+                    .onTapGesture { open(row.id) }
             }
-            .buttonStyle(.plain)
-            WaitsForText(waits, open: open)
-                .font(.footnote)
-                .foregroundStyle(ToolrollTheme.muted)
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, 59)
-                .padding(.bottom, 5)
-                .contentShape(Rectangle())
-                .onTapGesture { open(row.id) }
+            if chevron { Image(systemName: "chevron.right").foregroundStyle(.tertiary).accessibilityHidden(true) }
         }
     }
+
+    /// Where WorkRowCard's words start: its face and the space after it.
+    private static let text: CGFloat = 59
 }

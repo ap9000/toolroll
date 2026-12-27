@@ -706,7 +706,7 @@ private struct IPadSidebar: View {
         let tile = appState.liveTile(for: row.id)
         return Group {
             if let waits = row.waitsFor {
-                WaitingRow(row: row, waits: waits, steps: steps, tile: tile, offline: appState.isOffline, open: openTask)
+                WaitingRow(row: row, waits: waits, steps: steps, tile: tile, offline: appState.isOffline, chevron: false, open: openTask)
             } else {
                 Button { openTask(row.id) } label: {
                     WorkRowCard(row: row, steps: steps, diff: diff, liveTile: tile, offline: appState.isOffline, notificationPreferences: appState.notificationPreferences)
