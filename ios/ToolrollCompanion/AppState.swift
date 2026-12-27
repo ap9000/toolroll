@@ -187,7 +187,14 @@ final class CompanionAppState {
     }
     /// A sheet or system prompt is up (the scanner, the camera or Local Network prompt): the privacy cover stays off
     /// while inactive, so it doesn't hide them.
-    var presentingSystemUI = false
+    var presentingSystemUI: Bool {
+        get { systemSheet.isUp }
+        set { if newValue { systemSheet.present() } else { systemSheet.answer() } }
+    }
+    private var systemSheet = SystemSheet()
+
+    /// The scene became active, inactive or background: an answered system sheet stops counting once it has settled.
+    func sceneChanged(inactive: Bool) { systemSheet.sceneChanged(inactive: inactive) }
 
     /// Gate 2 passkey status for this Mac workspace (ADR 0005).
     private(set) var passkeyStatus: PasskeyStatus?
@@ -3647,11 +3654,24 @@ final class CompanionAppState {
     private func relockAfterLeaving(_ session: MacSession, ticket: MacSessions.Ticket?) async {
         guard !isDemoMode, !isDebugFrozen, !session.retired else { return }
         session.lockOwed = true
-        if isCurrent(ticket, session) {
-            passkeyStatus = passkeyStatus?.with(freshUntil: nil)
-            if case .unlocked = approvalsAccess { approvalsAccess = nil }
-        }
+        forgetApprovalsWindow(session, ticket: ticket)
         await sessions.payOwedLock(session) { try await $0.source.passkeyLock().confirmsLocked }
+    }
+
+    /// The Mac says the approvals window kept here is closed: forget it, so the next act asks for the passkey.
+    func forgetApprovalsWindow(_ session: MacSession, ticket: MacSessions.Ticket?) {
+        guard isCurrent(ticket, session) else { return }
+        passkeyStatus = passkeyStatus?.with(freshUntil: nil)
+        if case .unlocked = approvalsAccess { approvalsAccess = nil }
+    }
+
+    /// "Always ask on this iPhone": an act that needed a window on its Mac closes it again as soon as it's done. The lock
+    /// is owed at once, so nothing rides the window meanwhile.
+    func closeAskedWindow(_ session: MacSession, ticket: MacSessions.Ticket?) {
+        guard !session.retired else { return }
+        session.lockOwed = true
+        forgetApprovalsWindow(session, ticket: ticket)
+        Task { await sessions.payOwedLock(session) { try await $0.source.passkeyLock().confirmsLocked } }
     }
 
     // MARK: Unpair
