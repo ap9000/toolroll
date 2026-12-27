@@ -397,6 +397,18 @@ final class WorkflowFillInView: PlatformTextView {
         get { store.workflowText(words: true) }
         set {}
     }
+
+    /// VoiceOver starts typing where it touches: at the caret, which rests at the end. Left alone it touches the field's
+    /// very corner, and with no margin round the text that can miss it.
+    override var accessibilityActivationPoint: CGPoint {
+        get {
+            let caret = caretRect(for: selectedTextRange?.end ?? endOfDocument)
+            let inside = bounds.insetBy(dx: 1, dy: min(bounds.height, Self.bodyFont.lineHeight) / 2)
+            let point = CGPoint(x: min(max(caret.midX, inside.minX), inside.maxX), y: min(max(caret.midY, inside.minY), inside.maxY))
+            return UIAccessibility.convertToScreenCoordinates(CGRect(origin: point, size: .zero), in: self).origin
+        }
+        set {}
+    }
     #endif
 }
 
@@ -417,7 +429,7 @@ struct WorkflowFillInField {
     @MainActor private func update(_ view: WorkflowFillInView) {
         let text = $text
         view.changed = { if text.wrappedValue != $0 { text.wrappedValue = $0 } }
-        view.isEditable = enabled
+        if view.isEditable != enabled { view.isEditable = enabled }
         view.show(self.text, style: style, pieces: fillIns.pieces)
         handle.view = view
     }
@@ -477,6 +489,10 @@ extension WorkflowFillInField: UIViewRepresentable {
     @MainActor final class Coordinator: NSObject, UITextViewDelegate {
         func textViewDidChange(_ view: UITextView) { (view as? WorkflowFillInView)?.noteChange() }
 
+        // A unit is words, not a picture to copy or save. Without these a press on it is a press on the text.
+        func textView(_ view: UITextView, primaryActionFor item: UITextItem, defaultAction: UIAction) -> UIAction? { nil }
+        func textView(_ view: UITextView, menuConfigurationFor item: UITextItem, defaultMenu: UIMenu) -> UITextItem.MenuConfiguration? { nil }
+
         func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
             guard text == "\n", let view = view as? WorkflowFillInView, !view.style.long, !view.saved.contains(where: \.isNewline) else { return true }
             view.resignFirstResponder()
@@ -501,7 +517,11 @@ struct WorkflowInsertMenu: View {
                 })
             }
         } label: {
-            Label("Insert", systemImage: "plus").labelStyle(.titleAndIcon).font(DesignTokens.typeFootnote).foregroundStyle(.tint)
+            HStack(spacing: 4) {
+                Image(systemName: "plus").imageScale(.small).accessibilityHidden(true)
+                Text("Insert")
+            }
+                .font(DesignTokens.typeFootnote).foregroundStyle(.tint)
                 #if os(iOS)
                 .frame(minWidth: DesignTokens.targetTouch, minHeight: DesignTokens.targetTouch, alignment: .trailing)
                 #endif
@@ -511,6 +531,8 @@ struct WorkflowInsertMenu: View {
         .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain).tint(.accentColor)
         #else
         .buttonStyle(.borderless)
+        // The touch area reaches into the card's own margin, so the label stays at its usual height.
+        .padding(.top, -12)
         #endif
         .fixedSize()
         .opacity(enabled ? 1 : 0)

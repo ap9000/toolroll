@@ -31,7 +31,7 @@ struct WorkflowText: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(verbatim: label).font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
                     .accessibilityHidden(true)
                 if fills, let fillIns {
