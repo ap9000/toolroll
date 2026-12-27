@@ -17,6 +17,11 @@ the older format.
 - **Agents work with fewer limits.** On Mac and Linux, builds can use your files, tools and the internet as you can.
   Toolroll's own data, sign-ins and settings stay closed to them. The security guide says what is open.
 
+### Fixed
+
+- **First start on a busy disk.** Starting Toolroll no longer says a project's builder stopped because the
+  database is locked.
+
 ### Action needed
 
 - **Some approvals ask again.** Plans, workflows and releases approved with the old file or network limits stop and
