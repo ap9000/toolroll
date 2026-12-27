@@ -597,8 +597,8 @@ final class CompanionJourneyUITests: JourneyCase {
         tap(action)
     }
 
-    private func startExportChat(systemSheet: Bool = false) {
-        launchLocked(systemSheet ? ["--soft-passkey-sheet"] : [])
+    private func startExportChat(systemSheet: Bool = false, launching extra: [String] = []) {
+        launchLocked((systemSheet ? ["--soft-passkey-sheet"] : []) + extra)
         openLeadTab()
         sendDirectJourney("Ask Codex to check exports.")
         reveal("Start a chat with Codex", timeout: 45)
@@ -686,6 +686,8 @@ final class CompanionJourneyUITests: JourneyCase {
         tap("Send")
         waitFor("Codex is finished")
         shot("47b-lead-finished")
+        // Your message went to the top, so scroll up to the card. Under the title bar it counts as hittable, but the bar takes the tap.
+        for _ in 0..<3 where entry.frame.minY < app.navigationBars.firstMatch.frame.maxY { app.swipeDown(velocity: .slow) }
         entry.tap()
         waitFor("matches to the cent")
         XCTAssertFalse(element(containing: "Compare totals").exists, "A finished turn has no active plan")
@@ -702,6 +704,11 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("1 file changed")
         back.tap()
         waitFor("Codex is finished")
+        // You scrolled up to the card, and a message sent from there leaves you there: go back to the end first.
+        let latest = app.buttons["chat.jumpToLatest"]
+        XCTAssertTrue(latest.waitForExistence(timeout: 10), "the arrow is still there when you come back")
+        latest.tap()
+        XCTAssertTrue(latest.waitForNonExistence(timeout: 10))
         sendDirectJourney("Ask Codex about refunds in that chat.")
         XCTAssertTrue(app.staticTexts["Ask Codex about refunds in that chat."].firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 10),
                       "Your own message comes into view when you send it")
@@ -717,6 +724,8 @@ final class CompanionJourneyUITests: JourneyCase {
         receipt.tap()
         waitFor("Checking refunds now.")
         sendDirectJourney("Include the last two weeks.", action: "Queue message")
+        XCTAssertTrue(app.staticTexts["Include the last two weeks."].firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 10),
+                      "Your own message comes into view in a Direct Chat too")
         waitFor("Sent to Codex")
         tap("Stop")
         waitFor("Stopped")
@@ -762,6 +771,39 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("Message")
         waitGone("1 file changed")
         waitFor("Choose the webhook retry policy")
+    }
+
+    /// A Direct Chat at the largest text size, scrolled both ways while its turn runs and once it is finished: the app still answers.
+    func test11eDirectChatScrollsAtTheLargestText() throws {
+        startExportChat(launching: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        func scrollBothWays() {
+            for _ in 0..<3 {
+                for _ in 0..<2 { app.swipeUp() }
+                for _ in 0..<3 { app.swipeDown() }
+                app.swipeUp()
+            }
+            // A frozen app never opens this.
+            tap("Chat options")
+            XCTAssertTrue(button("Copy iPhone link").waitForExistence(timeout: 10), "the app still answers after scrolling")
+            tap("Copy iPhone link")
+        }
+        scrollBothWays()
+        shot("50-direct-largest-running")
+        app.swipeDown()
+        let latest = app.buttons["chat.jumpToLatest"]
+        XCTAssertTrue(latest.waitForExistence(timeout: 10), "the arrow shows once you scroll up")
+        latest.tap()
+        XCTAssertTrue(latest.waitForNonExistence(timeout: 10))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        sendDirectJourney("How is the export check going?")
+        // Threads kept this chat open.
+        app.tabBars.buttons["Threads"].tap()
+        // On screen, not only there: rows out of sight exist too.
+        let answer = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "matches to the cent")).firstMatch
+        XCTAssertTrue(answer.wait(for: \.isHittable, toEqual: true, timeout: 20), "left at the end, the chat stays there while its answer grows")
+        XCTAssertFalse(latest.exists)
+        scrollBothWays()
+        shot("51-direct-largest-finished")
     }
 
     func openSettings() {
