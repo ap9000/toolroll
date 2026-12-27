@@ -65,13 +65,14 @@ export type ForYou = { groups: Group[];
 const OPEN_MAX = 4;
 const FIRST_ROWS = 5;
 const ROWS_MAX = 20;
+/** Of each project, so its number is the same on its own screen as in every other. */
 const GROUPS_MAX = 20;
 /** Past this many links nothing is grouped: with some left out, a group could promise work that something else holds. */
 const EDGES_MAX = 4_000;
 const HIDDEN = "a task in another project";
 
 /** The unmet links of the tasks this person may see and hasn't put away. */
-const EDGES = `SELECT e.blocked,e.blocker,e.until_landed landed,d.id blocked_ref,r.id blocker_ref,r.repo,b.title,b.state
+const EDGES = `SELECT e.blocked,e.blocker,e.until_landed landed,d.id blocked_ref,d.repo blocked_repo,r.id blocker_ref,r.repo,b.title,b.state
   FROM task_edge e JOIN task t ON t.id=e.blocked AND t.state='queued' JOIN task b ON b.id=e.blocker
   JOIN task_ref d ON d.backend='built-in' AND d.external_id=e.blocked
   LEFT JOIN task_ref r ON r.backend='built-in' AND r.external_id=e.blocker
@@ -179,14 +180,26 @@ function beforeOf(head: Node): ForYouGroup["before"] {
 
 const EMPTY = (): ForYou => ({ groups: [], heads: [], waits: new Map(), delta: new Map() });
 
-/** `rows`: every family this person may see (work-index.ts workStateRows), read only when something waits. */
-export function forYouOf(store: Store, access: WorkSummaryAccess, rows: () => readonly WorkStateRow[]): ForYou {
+/** Those of `edges` that a task of `project` is linked to, however far and in either direction, whoever may see what is between. */
+function linkedTo(project: string, edges: Record<string, unknown>[]): Record<string, unknown>[] {
+  const sides = new Map<unknown, Record<string, unknown>[]>(), found = new Set<Record<string, unknown>>();
+  for (const edge of edges) for (const id of [edge["blocked"], edge["blocker"]]) { const own = sides.get(id); if (own === undefined) sides.set(id, [edge]); else own.push(edge); }
+  for (const edge of edges) if (edge["blocked_repo"] === project || edge["repo"] === project) found.add(edge);
+  for (const edge of found) for (const id of [edge["blocked"], edge["blocker"]]) { for (const one of sides.get(id) ?? []) found.add(one); sides.delete(id); }
+  return edges.filter(edge => found.has(edge));
+}
+
+/** `rows`: every family of the projects it is given (work-index.ts workStateRows), read only when something waits.
+ * `project`: only that project's groups and waits are wanted, so only the projects its links reach are read. */
+export function forYouOf(store: Store, access: WorkSummaryAccess, rows: (within: WorkSummaryAccess) => readonly WorkStateRow[], project: string | null = null): ForYou {
   const unplaced = access.principal === "operator" && access.includeUnplaced === true;
-  const edges = store.handle.prepare(EDGES).all({ $all: Number(access.repos === null), $repos: JSON.stringify(access.repos ?? []), $unplaced: Number(unplaced) });
-  if (edges.length === 0 || edges.length > EDGES_MAX) return EMPTY();
+  const every = store.handle.prepare(EDGES).all({ $all: Number(access.repos === null), $repos: JSON.stringify(access.repos ?? []), $unplaced: Number(unplaced) });
+  const edges = every.length > EDGES_MAX ? [] : project === null ? every : linkedTo(project, every);
+  if (edges.length === 0) return EMPTY();
   const visible = (repo: unknown): boolean => repo == null ? unplaced : access.repos === null || access.repos.includes(String(repo));
+  const reached = project === null ? access.repos : [...new Set(edges.flatMap(edge => [edge["blocked_repo"], edge["repo"]]).filter(repo => repo != null && visible(repo)).map(String))].sort();
   const families = new Map<number, WorkStateRow>();
-  for (const row of rows()) for (const ref of row.members) families.set(ref, row);
+  for (const row of rows({ ...access, repos: reached } as WorkSummaryAccess)) for (const ref of row.members) families.set(ref, row);
   const nodes = new Map<string, Node>();
   const nodeOf = (row: WorkStateRow): Node => {
     let node = nodes.get(row.rootId);
@@ -222,7 +235,8 @@ export function forYouOf(store: Store, access: WorkSummaryAccess, rows: () => re
   // Only a task whose links are what stop it says so: a retry, a pause or the Lead's own work has its own words.
   for (const { row, waits } of nodes.values()) if (waits.length > 0 && row.code === "waiting-dependency" && !row.held && !row.leadClaim) out.waits.set(row.rootId, waitWords(waits));
   out.heads = headsOf([...nodes.values()]);
-  out.groups = groupsOf(out.heads.slice(0, GROUPS_MAX));
+  const shown = new Map<string | null, number>();
+  out.groups = groupsOf(out.heads.filter(({ node: { row: { repo } } }) => { const at = shown.get(repo) ?? 0; shown.set(repo, at + 1); return at < GROUPS_MAX; }));
   const add = (repo: string | null, by: number) => out.delta.set(repo, (out.delta.get(repo) ?? 0) + by);
   const taken = new Set<string>();
   for (const group of out.groups) {

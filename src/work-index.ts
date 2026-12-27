@@ -939,10 +939,11 @@ export function workCountsByProject(store: Store, now: Date, access: WorkSummary
 export function groupedCounts(counts: WorkProjectCounts[], read: ForYou): WorkProjectCounts[] {
   return read.delta.size === 0 ? counts : counts.map(one => ({ ...one, totals: { ...one.totals, 'needs-you': one.totals['needs-you'] + (read.delta.get(one.repo) ?? 0) } }));
 }
-/** For you's groups for this person, read once per request while nothing changes. `families`: workStateRows, where the caller has just read them. */
-export function workForYou(store: Store, now: Date, access: WorkSummaryAccess, families?: readonly WorkStateRow[]): ForYou {
-  const compute = () => forYouOf(store, access, () => families ?? workStateRows(store, now, access));
-  return workReadsOf(store)?.value(`for-you\u0000${pageKey(access, {}, 'states')}`, compute) ?? compute();
+/** For you's groups for this person, read once per request while nothing changes. `families`: workStateRows,
+ * where the caller has just read them. `project`: the one project whose groups and waits are wanted. */
+export function workForYou(store: Store, now: Date, access: WorkSummaryAccess, { families, project = null }: { families?: readonly WorkStateRow[]; project?: string | null } = {}): ForYou {
+  const compute = () => forYouOf(store, access, within => families ?? workStateRows(store, now, within), project);
+  return workReadsOf(store)?.value(`for-you\u0000${pageKey(access, { project }, 'states')}`, compute) ?? compute();
 }
 function projectCounts(store: Store, now: Date, access: WorkSummaryAccess): WorkProjectCounts[] {
   const reads = workReadsOf(store);

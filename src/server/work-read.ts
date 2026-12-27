@@ -255,7 +255,8 @@ export function readWork(store: Store, now: Date, job: WorkRead) {
     if (need?.ask === "approve" && plan) need.plan = plan;
   }
   // Linked tasks as one item (for-you.ts). The rows stay as they were: a client that draws the groups leaves theirs out.
-  const linked = workForYou(store, now, access), grouping = (view === "all" || view === "needs-you") && !options.board && !options.deck;
+  // The app's poll of one project shows only its own; the page also counts every project (below).
+  const linked = workForYou(store, now, access, { project: job.rows ? project : null }), grouping = (view === "all" || view === "needs-you") && !options.board && !options.deck;
   const forYou = state !== null ? null : forYouView(linked, { project, rows: needs.total, first: grouping && cursor === null,
     name: repo => project !== null || (access.repos?.length === 1) ? null : repo === null ? "Unplaced" : projectName(repo) });
   for (const group of forYou?.groups ?? []) {

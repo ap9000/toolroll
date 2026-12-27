@@ -221,7 +221,7 @@ export function readActivity(reader: CardReader, computersQuery: CardQuery, proj
   const access = { principal: "operator" as const, repos: [...byRepo.keys()], viewer: reader.who.name };
   const families = workStateRows(store, now, access), ready = new Map<string, number>();
   for (const one of families) if (one.repo !== null && READY_CODES.has(one.code)) ready.set(one.repo, (ready.get(one.repo) ?? 0) + 1);
-  const unblock = unblockLine(workForYou(store, now, access, families));
+  const unblock = unblockLine(workForYou(store, now, access, { families }));
   if (unblock !== null) activity.unblock = { line: clean(unblock.line), title: clean(unblock.title), project: projectName(unblock.repo), label: unblock.action.label, path: unblock.action.href };
   const rank = (p: { failed: number; running: number; queued: number }) => p.failed ? 0 : p.running ? 1 : p.queued ? 2 : 3;
   const seen = [...byRepo.values()].sort((a, b) => rank(a) - rank(b));

@@ -305,6 +305,46 @@ test("only a task that waits for tasks says so, and says a hidden one once", () 
   expect(taskWaits([{ id: "one", ...hidden }, { id: "two", ...hidden, state: "queued" }])!.map(one => one.text).join("")).toBe("Waits for a task in another project");
 });
 
+test("one project's own read says exactly what the whole read says of it, and reads only the projects its links reach", () => {
+  const repos = [SHOP, OTHER, resolve("for-you-third"), resolve("for-you-alone")];
+  // Links in every direction among the first three; the fourth has its own.
+  const pick = (seed: number, of: number) => (seed * 7919 + 104_729) % of;
+  for (let at = 0; at < 90; at++) {
+    const mine = at % 6 === 5 ? 3 : pick(at, 3), plan = (["approved", "approval", "none"] as const)[pick(at + 3, 3)]!;
+    const after = [pick(at * 3, 90), pick(at * 5 + 1, 90)].filter(one => one < at && (one % 6 === 5) === (mine === 3) && one % 11 !== 0);
+    task(`task-${at}`, plan, [...new Set(after)].map(one => `task-${one}`), repos[mine]!);
+  }
+  task("own-plan", "approval", [], repos[3]!);
+  task("own-next", "approved", ["own-plan"], repos[3]!);
+  for (const at of [4, 13, 20]) setState(`task-${at}`, at === 20 ? "cancelled" : "failed");
+  for (const access of [everything, { principal: "operator", repos: [repos[0]!, repos[2]!, repos[3]!] } as WorkSummaryAccess]) {
+    const whole = workForYou(store, later, access);
+    expect(whole.groups.length).toBeGreaterThan(2);
+    for (const project of access.repos ?? repos) {
+      const within: (readonly string[] | null)[] = [];
+      const own = forYouOf(store, access, one => { within.push(one.repos); return workStateRows(store, later, one); }, project);
+      const screen = (read: ForYou) => forYouView(read, { project, rows: 50, name: repo => repo, first: true });
+      expect(screen(own), project).toEqual(screen(whole));
+      const mine = new Set(workStateRows(store, later, { ...access, repos: [project] }).map(row => row.rootId));
+      const waits = (read: ForYou) => [...read.waits].filter(([id]) => mine.has(id)).sort(([a], [b]) => a.localeCompare(b));
+      expect(waits(own), project).toEqual(waits(whole));
+      expect(within).toEqual([expect.not.arrayContaining(project === repos[3] ? repos.slice(0, 3) : [repos[3]])]);
+    }
+  }
+  // Nothing linked to it: no family is read at all.
+  task("lonely", "approval", [], resolve("for-you-lonely"));
+  expect(forYouOf(store, everything, () => { throw Error("read families"); }, resolve("for-you-lonely")).groups).toEqual([]);
+});
+
+test("each project keeps its own first twenty groups, so its number is the same on every screen", () => {
+  for (const [repo, name] of [[SHOP, "shop"], [OTHER, "other"]] as const) for (let at = 0; at < 22; at++) {
+    task(`${name}-${at}`, "approval", [], repo);
+    task(`${name}-${at}-next`, "approved", [`${name}-${at}`], repo);
+  }
+  const whole = workForYou(store, later, everything);
+  for (const repo of [SHOP, OTHER]) expect(whole.groups.filter(one => one.repo === repo)).toHaveLength(20);
+});
+
 test("hundreds of plans before one long chain; past the limit, the plain list with every task on its own", () => {
   const add = store.raw().prepare("INSERT INTO task_edge(blocked,blocker,until_landed) VALUES(?,?,0)");
   store.transact(() => {
