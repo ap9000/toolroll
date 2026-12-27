@@ -1,0 +1,33 @@
+/** The figures a phone shows outside its app (its icon's badge and its Live Activity): the ones its own list shows,
+ * where linked tasks are one item (for-you.ts). Apart from push.ts, which store.ts loads before the Work reads exist. */
+import { forYouView } from "../for-you.js";
+import { otherAsks } from "../server/work-read.js";
+import type { Store } from "../store.js";
+import { workCountsByProject, workForYou, type WorkIndexPage } from "../work-index.js";
+
+/** What needs this person: only what their account may open counts. */
+export function phoneNeedsCount(store: Store, accountName: string, now: Date): number {
+  const account = store.accountOf(accountName), limited = account?.projects ?? null;
+  const access = { principal: "operator" as const, repos: limited === null ? null : [...limited], includeUnplaced: limited === null, viewer: accountName };
+  const tasks = workCountsByProject(store, now, access).reduce((sum, one) => sum + one.totals["needs-you"], 0);
+  if (account?.role !== "approver") return tasks;
+  const flows = store.listProjects().map(one => one.path).filter(repo => store.accountCanAccess(accountName, repo));
+  const asks = otherAsks(store, now, { access, project: null, asks: { name: accountName, phone: true, managed: [], flows, steps: null, blocked: [] } });
+  const problems = (asks.harnessProblems ?? []).filter(one => one.repo === null || store.accountCanAccess(accountName, one.repo));
+  return tasks + asks.held.length + asks.flows.length + (asks.turbo?.length ?? 0) + problems.length;
+}
+
+type Asking = { count: number; top: string | null };
+const asking = new WeakMap<WorkIndexPage, Asking>();
+/** How linked tasks change a page's Needs you figure, in exactly the projects that page covers, and the task its list
+ * leads with. The console hands over the same page until something changes, so this is read once for each. */
+export function groupedNeeds(store: Store, accountName: string, page: WorkIndexPage, now: Date): Asking {
+  let read = asking.get(page);
+  if (read === undefined) {
+    const repos = page.projects.flatMap(one => one.repo === null ? [] : [one.repo]), rows = page.totals["needs-you"];
+    const linked = workForYou(store, now, { principal: "operator", repos, includeUnplaced: page.projects.some(one => one.repo === null), viewer: accountName });
+    const view = forYouView(linked, { project: null, rows, name: () => null, first: true });
+    asking.set(page, read = { count: view?.count ?? rows, top: view?.groups[0]?.id ?? null });
+  }
+  return read;
+}

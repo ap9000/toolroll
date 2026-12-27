@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "9578f4d99fbcd1ed5acd50a73633f6cc02112a0be5a1f7875bdee477a2b9be77"
+    public static let engineContractDigest = "19cba15035bddb6f7fb62e413802d393e505f3cc258a7f8108168ba510abd6de"
     public static let engineAPIVersion = 1
 }
 
@@ -1663,6 +1663,7 @@ public struct StepCards: Codable, Equatable, Sendable {
     public let planStopped: StepPlanStopped?
     public let plan: PlanAsk?
     public let planQueued: Bool?
+    public let waitsFor: [LinkedWords]?
     public let approval: StepApproval?
     public let scopeDigest: String?
     public let agentChoices: TaskAgentChoices?
@@ -1680,7 +1681,7 @@ public struct StepCards: Codable, Equatable, Sendable {
     public let question: StepQuestion?
     public let steer: StepSteer?
 
-    public init(fileOverlap: String? = nil, version: Int = 1, task: StepTask, chain: StepChain, headline: String? = nil, liveRun: Int? = nil, latestRun: Int? = nil, familyBuilds: [Int]? = nil, models: [StepModel]? = nil, cards: [StepCard]? = nil, review: StepReview? = nil, shell: StepShell? = nil, failure: StepFailure? = nil, waiting: StepWaiting? = nil, held: StepHeld? = nil, retry: StepRetry? = nil, planStopped: StepPlanStopped? = nil, plan: PlanAsk? = nil, planQueued: Bool? = nil, approval: StepApproval? = nil, scopeDigest: String? = nil, agentChoices: TaskAgentChoices? = nil, pendingAgentChange: PendingAgentChange? = nil, landing: StepLanding? = nil, check: WorkCheck? = nil, runChecks: RunChecksOffer? = nil, behindMain: BehindMain? = nil, findings: [StepFinding]? = nil, stopped: StepStopped? = nil, movedToRoadmap: StepMovedToRoadmap? = nil, room: String? = nil, passkey: StepPasskeyHints? = nil, finish: StepFinish? = nil, question: StepQuestion? = nil, steer: StepSteer? = nil) {
+    public init(fileOverlap: String? = nil, version: Int = 1, task: StepTask, chain: StepChain, headline: String? = nil, liveRun: Int? = nil, latestRun: Int? = nil, familyBuilds: [Int]? = nil, models: [StepModel]? = nil, cards: [StepCard]? = nil, review: StepReview? = nil, shell: StepShell? = nil, failure: StepFailure? = nil, waiting: StepWaiting? = nil, held: StepHeld? = nil, retry: StepRetry? = nil, planStopped: StepPlanStopped? = nil, plan: PlanAsk? = nil, planQueued: Bool? = nil, waitsFor: [LinkedWords]? = nil, approval: StepApproval? = nil, scopeDigest: String? = nil, agentChoices: TaskAgentChoices? = nil, pendingAgentChange: PendingAgentChange? = nil, landing: StepLanding? = nil, check: WorkCheck? = nil, runChecks: RunChecksOffer? = nil, behindMain: BehindMain? = nil, findings: [StepFinding]? = nil, stopped: StepStopped? = nil, movedToRoadmap: StepMovedToRoadmap? = nil, room: String? = nil, passkey: StepPasskeyHints? = nil, finish: StepFinish? = nil, question: StepQuestion? = nil, steer: StepSteer? = nil) {
         self.fileOverlap = fileOverlap
         self.version = version
         self.task = task
@@ -1700,6 +1701,7 @@ public struct StepCards: Codable, Equatable, Sendable {
         self.planStopped = planStopped
         self.plan = plan
         self.planQueued = planQueued
+        self.waitsFor = waitsFor
         self.approval = approval
         self.scopeDigest = scopeDigest
         self.agentChoices = agentChoices
