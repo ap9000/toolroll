@@ -281,8 +281,9 @@ public struct LeadScrollFollow: Equatable, Sendable {
         if !following { newReply = true }
     }
 
+    /// The end still on screen has no arrow to tap, so sending goes there too.
     public mutating func noteUserSend() -> Bool {
-        guard following else { return false }
+        guard following || !endOffScreen else { return false }
         resume()
         return true
     }

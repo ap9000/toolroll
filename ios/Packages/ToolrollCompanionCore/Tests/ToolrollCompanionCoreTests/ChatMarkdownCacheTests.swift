@@ -367,6 +367,49 @@ func noteUserSendRespectsReadingPosition() {
     #expect(follow.showsJumpButton)
 }
 
+@Test("A message sent a nudge above the end comes into view, with or without the keyboard; one sent from further up doesn't move you")
+func sendingFromJustAboveTheEnd() {
+    func nudged(to offset: Double) -> ChatScrollFollowState {
+        var follow = ChatScrollFollowState()
+        _ = follow.observe(ChatScrollMetrics(contentOffsetY: 1400, contentHeight: 2000, viewportHeight: 600), userScrolling: false)
+        _ = follow.observe(ChatScrollMetrics(contentOffsetY: offset, contentHeight: 2000, viewportHeight: 600), userScrolling: true)
+        return follow
+    }
+
+    // 12 pt up: too little for the arrow, so there would be nothing to tap.
+    var near = nudged(to: 1388)
+    #expect(!near.followingBottom && !near.showsJumpButton)
+    #expect(near.noteUserSend() == true)
+    #expect(near.followingBottom)
+
+    // The keyboard covers 252 pt more. The person hasn't moved.
+    var typing = nudged(to: 1388)
+    _ = typing.observe(ChatScrollMetrics(contentOffsetY: 1388, contentHeight: 2000, viewportHeight: 348), userScrolling: false)
+    #expect(typing.noteUserSend() == true)
+
+    // 40 pt up, the arrow shows: they stay, also while typing and once the keyboard has gone.
+    var up = nudged(to: 1360)
+    #expect(up.showsJumpButton)
+    #expect(up.noteUserSend() == false)
+    _ = up.observe(ChatScrollMetrics(contentOffsetY: 1360, contentHeight: 2000, viewportHeight: 348), userScrolling: false)
+    #expect(up.noteUserSend() == false)
+    _ = up.observe(ChatScrollMetrics(contentOffsetY: 1360, contentHeight: 2000, viewportHeight: 600), userScrolling: false)
+    #expect(up.showsJumpButton)
+    #expect(up.noteUserSend() == false)
+
+    // Under a question just asked, the room for its answer shrinks with the view: 200 pt up is still 200 pt up.
+    var room = nudged(to: 1200)
+    _ = room.observe(ChatScrollMetrics(contentOffsetY: 1200, contentHeight: 2000, viewportHeight: 348), userScrolling: false)
+    _ = room.observe(ChatScrollMetrics(contentOffsetY: 1200, contentHeight: 1748, viewportHeight: 348), userScrolling: false)
+    #expect(room.noteUserSend() == false)
+
+    // An answer grew below a nudge: the end is out of sight, and the arrow is there.
+    var grown = nudged(to: 1388)
+    _ = grown.observe(ChatScrollMetrics(contentOffsetY: 1388, contentHeight: 2200, viewportHeight: 600), userScrolling: false)
+    #expect(grown.showsJumpButton)
+    #expect(grown.noteUserSend() == false)
+}
+
 @Test("Jump button shows only when the end is genuinely off screen and never oscillates with a bottom inset")
 func jumpButtonShowsOnlyWhenEndOffScreen() {
     var follow = ChatScrollFollowState()

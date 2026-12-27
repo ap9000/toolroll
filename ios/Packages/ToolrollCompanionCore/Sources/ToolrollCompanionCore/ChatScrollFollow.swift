@@ -56,6 +56,10 @@ public struct ChatScrollFollowState: Equatable, Sendable {
     public private(set) var endOffScreen = false
     /// Shows the jump-to-latest / "New reply" button only when reading away from an off-screen end.
     public var showsJumpButton: Bool { !followingBottom && endOffScreen }
+    /// The end is on screen, or would be without the keyboard: too close for the jump button to show.
+    private var endInReach = true
+    /// How much of the view the keyboard took while the conversation stayed as it was.
+    private var covered = 0.0
     private var lastMetrics: ChatScrollMetrics?
     /// Highest non-rubber-banded `contentOffsetY` observed while pinned near the bottom. Used to detect slow
     /// multi-frame upward drags (including on iOS 17 where scroll-phase callbacks do not exist) before crossing 80 pt.
@@ -85,6 +89,14 @@ public struct ChatScrollFollowState: Equatable, Sendable {
         let near = gap <= Self.bottomThreshold
         let atBottom = gap <= Self.catchUpThreshold
         let clampedOffset = min(metrics.contentOffsetY, metrics.bottomOffsetY)
+        if let previous {
+            let shrink = previous.viewportHeight - metrics.viewportHeight
+            let grown = metrics.contentHeight - previous.contentHeight
+            if shrink < 0 || abs(grown) <= 1 { covered = max(0, covered + shrink) }
+            // Room kept for an answer shrinks with the view: that part no longer hides the end.
+            covered = max(0, covered + min(0, grown))
+        }
+        endInReach = gap - covered <= Self.offScreenThreshold
         defer { endOffScreen = !followingBottom && !atBottom && gap > Self.offScreenThreshold }
 
         let heightGrew = previous.map { metrics.contentHeight > $0.contentHeight + 1 } ?? false
@@ -202,10 +214,10 @@ public struct ChatScrollFollowState: Equatable, Sendable {
         return !userScrolling
     }
 
-    /// Handles the person sending a message. Returns `true` only when already following the end,
-    /// so sending never scrolls someone away from earlier messages they are reading.
+    /// Handles the person sending a message. Returns `true` when following the end or within reach of it, where no jump
+    /// button shows; sending never scrolls someone away from earlier messages they are reading.
     public mutating func noteUserSend() -> Bool {
-        guard followingBottom else { return false }
+        guard followingBottom || endInReach else { return false }
         jumpToBottom()
         return true
     }
@@ -224,6 +236,8 @@ public struct ChatScrollFollowState: Equatable, Sendable {
         followingBottom = true
         newReply = false
         endOffScreen = false
+        endInReach = true
+        covered = 0
         lastMetrics = nil
         pinnedOffsetY = nil
         jumpingToBottom = false
