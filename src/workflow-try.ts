@@ -22,7 +22,7 @@ import { run } from "./exec.js";
 import { recipientsOf } from "./flow-actions.js";
 import { claudeDraftRunner, DRAFT_TIMEOUT, draftPrompt } from "./flow-draft.js";
 import { draftModel } from "./flow-steps.js";
-import { cardEmailOf, durationWords, fillFlowText, fillJson, type FlowDefinition, type FlowStage } from "./flows.js";
+import { cardEmailOf, durationWords, filledAs, fillFlowText, fillJson, jsonText, type FlowDefinition, type FlowStage } from "./flows.js";
 import { isRecord } from "./is-record.js";
 import type { VerifiedApprover } from "./principal.js";
 import { projectToolsOf } from "./project-tools.js";
@@ -94,6 +94,9 @@ function set(value: Stage, path: string, to: unknown): void {
 
 const lines = (text: string) => plainLines(text).replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029]/g, " ").trim();
 const seen = (field: Field, stage: Stage) => !field.when || field.when.is.includes(get(stage, field.when.path));
+
+/** A step with each text that is JSON read, however deep, and made into what `as` says. */
+const inJson = (value: unknown, as: (read: unknown) => unknown): unknown => fillJson(value, one => { const read = jsonText(one); return read ? as(inJson(read, as)) : one; });
 
 /** An approval or a choice, named by what it asks. */
 const asksIn = (kind: Kind) => kind.kind === "approval" || kind.kind === "choose";
@@ -207,7 +210,7 @@ function shownOf(kind: Kind, stage: Stage, sample: string | null, card: Example[
   const short = { ...card, title: clip(card.title, FILLED_MAX), description: clip(card.description ?? "", FILLED_MAX), note: clip(card.note ?? "", FILLED_MAX),
     outputs: Object.fromEntries(Object.entries(card.outputs).map(([step, made]) => [step, clip(made, FILLED_MAX)])) };
   const words = (label: string, path: string, value: string, encode?: (value: string) => string): Shown => {
-    const { parts, ...filled } = places.filled(value, short, encode), text = safe(filled.text);
+    const { parts, ...filled } = places.filled(value, short, encode ?? filledAs(value)), text = safe(filled.text);
     return { label, path, ...filled, text, ...(parts && text === filled.text ? { parts } : {}), ...(filled.text === value ? {} : { saved: value }) };
   };
   const shown = kind.fields.flatMap((field): Shown[] => {
@@ -305,7 +308,8 @@ export function workflowTries({ store, clock, setup, phone, runner = run }: {
       if (!kind || !one) return cant(unusable);
       if (kind.needs) return cant(kind.needs);
       // What is shown is what is kept, so nothing in it may be something that is never shown.
-      if (JSON.stringify(fillJson(one, safe)) !== JSON.stringify(one)) return cant("This step has something in it that looks like a key or a password. Say it without, then add it under Details.");
+      // Read as it is sent, too: an escape in JSON can hide a key.
+      if ([one, inJson(one, read => read), inJson(one, read => JSON.stringify(read))].some(all => JSON.stringify(fillJson(all, safe)) !== JSON.stringify(all))) return cant("This step has something in it that looks like a key or a password. Say it without, then add it under Details.");
       const checked = places.check(one);
       if ("refused" in checked) return cant(checked.refused);
       if (kind.kind === "tool") {
@@ -348,7 +352,7 @@ export function workflowTries({ store, clock, setup, phone, runner = run }: {
   async function answer(job: Job, who: VerifiedApprover, repo: string): Promise<Reply> {
     const { ask, turns } = job, kinds = kindsOf(repo), stages = ask.workflow.edit.stages as Stage[], used = new Set(stages.map(one => one["id"]));
     const ids = [0, 1].map(() => { for (;;) { const id = "step-" + randomBytes(4).toString("hex"); if (!used.has(id)) return id; } });
-    const model = draftModel(store), apps = projectToolsOf(store, repo).map(tool => ({ name: tool.name, does: tool.lastTest?.ok ? tool.lastTest.tools : [] }));
+    const model = draftModel(store), apps = projectToolsOf(store, repo).map(tool => ({ name: tool.name, does: tool.lastTest?.ok ? tool.lastTest.tools.filter(name => /^[\w./-]{1,64}$/.test(name)) : [] }));
     const prompt = firstTurn({ turns, workflow: ask.workflow.edit.name, ids, before: before(stages, ask.after), kinds, apps });
     const said = await turn(repo, model, claude({ model, prompt, timeoutMs: TIMEOUT_MS, signal: job.stop.signal }));
     if (!said.ok) return cant(/installed|signed in|usage limit/.test(said.said) ? said.said + " Your words are still here." : "Claude didn’t answer. Try again.");

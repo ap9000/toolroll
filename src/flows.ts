@@ -440,6 +440,24 @@ export function fillJson(value: unknown, fill: (text: string) => unknown): unkno
   return value;
 }
 
+/** The object or list a text is when it reads as JSON, else null: what is sent as text may be read again by who gets it. */
+export function jsonText(text: string): object | null {
+  if (!/^\s*[[{]/.test(text)) return null;
+  try { return JSON.parse(text) as object; } catch { return null; }
+}
+const withinJson = (text: string): number => {
+  const read = jsonText(text);
+  let deepest = 0;
+  if (read !== null) fillJson(read, one => { if (one.includes("{{")) deepest = Math.max(deepest, withinJson(one)); });
+  return read === null ? 0 : 1 + deepest;
+};
+/** How a value is written where this text is filled in. In JSON that is itself text it is escaped, once for each level, so
+ * it can't end the quotes it stands in. That changes only quotes, backslashes and control characters. */
+export function filledAs(text: string): (value: string) => string {
+  const deep = text.includes("{{") ? withinJson(text) : 0;
+  return value => { for (let level = 0; level < deep; level++) value = JSON.stringify(value).slice(1, -1); return value; };
+}
+
 /** Fill a zone's text from the card: title, description, the latest note and earlier zones' reports. */
 export function fillFlowText(template: string, card: FlowFillCard, encode: (value: string) => string = value => value): string {
   return template.replace(FILLED, (_match, key: string, stage: string | undefined) => encode(fillOne(key, stage, card))).trim();

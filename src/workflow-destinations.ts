@@ -8,7 +8,8 @@
  *  (c) exactly what a step of this workflow has in the same place already: the same setting of the same app, an email's To,
  *      or a web request's host.
  * Anything else is refused with the reason. A setting of an app is one of these unless it is known to hold words, whatever
- * its type, and so is a setting's name that isn't a plain one, and each value after the "?" of a web address.
+ * its type, and so is a setting's name that isn't a plain one, and each value after the "?" of a web address. JSON written
+ * as text in a setting is read as settings too, because who gets it may do the same.
  *
  * But for (a), a fill-in never says where something goes, not even in part, and not because another step has it: when the
  * step runs, a stranger's request would choose the repo, the folder or the page.
@@ -19,7 +20,7 @@
 import { hasDisguisedText } from "./decision.js";
 import { ADDRESS } from "./email-settings.js";
 import { recipientsOf } from "./flow-actions.js";
-import { fillFlowText, flowReviewLabel } from "./flows.js";
+import { fillFlowText, flowReviewLabel, jsonText } from "./flows.js";
 import { isRecord } from "./is-record.js";
 
 export type Stage = Record<string, unknown>;
@@ -42,8 +43,8 @@ export function quote(text: string, most = 80): string {
 const HOST = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?::\d{1,5})?$/;
 /** One a reader takes for a site or a computer with nothing before it. "acme" alone, or in "acme/website", is a name. */
 const written = (host: string) => /\.[a-z][a-z0-9-]*(?::\d+)?$|^(?:localhost|\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?$/.test(host);
-/** Whether it reads as a web address, with its protocol or, where the host shows it is one, without. */
-const addressed = (text: string) => { const bare = WebAddress.read("https://" + text); return text.includes("//") || bare !== null && written(bare.host); };
+/** Whether a reader takes it for an address: slashes, or a host in any letters, also after the "#" or "@" of a channel. */
+const addressed = (text: string) => text.includes("//") || /^[#@]*[^\s/?#@]+\.\p{L}[\p{L}\p{N}-]*(?::\d+)?(?:[/?#]|$)/u.test(text) || written(text.replace(/^[#@]+/, "").replace(/[/?#].*$/s, "").toLowerCase());
 /** "." or ".." between slashes: the parser walks up the path, so it isn't the one that reads there. */
 const STEPS_UP = /\/(?:\.|%2e){1,2}(?=[/?#]|$)/i;
 
@@ -82,7 +83,8 @@ class Said {
   constructor(texts: readonly string[]) {
     this.text = texts.join("\n").toLowerCase();
     this.words = new Set(this.text.match(/[\p{L}\p{N}]+/gu));
-    for (const token of texts.join("\n").split(/[\s"'“”‘’<>()[\]{},;|`]+/).map(one => one.replace(/^[.:!?]+|[.:!?]+$/g, ""))) {
+    for (const token of texts.join("\n").split(/[\s"'“”‘’<>()[\]{},;|`]+/).map(one => one.replace(/^[.:!?]+|(?<![.:!?])[.:!?]+$/g, ""))) {
+      if (!token) continue;
       this.whole.add(token);
       if (ADDRESS.test(token)) this.emails.add(token.toLowerCase());
       const bare = !token.includes("://"), address = WebAddress.read(bare ? "https://" + token : token);
@@ -119,14 +121,16 @@ export function readObject(text: unknown): Stage | null {
   try { const read: unknown = JSON.parse(text); return isRecord(read) ? read : null; } catch { return null; }
 }
 
-/** An app's settings one value at a time, and their names. `free` while every name on the way to it holds words. */
+/** An app's settings one value at a time, and their names, and the settings again with what `visit` makes of each. `free`
+ * while every name on the way to it holds words. */
 type Setting = { place: string; key: string; value: unknown; free: boolean };
-function settings(value: unknown, place: string, visit: (one: Setting) => void, name: (place: string, name: string) => void, key = "", free = true): void {
-  if (Array.isArray(value) && value.length > 0) for (const one of value) settings(one, place, visit, name, key, free);
-  else if (isRecord(value) && Object.keys(value).length > 0) for (const [one, inner] of Object.entries(value)) {
+function settings(value: unknown, place: string, visit: (one: Setting) => unknown, name: (place: string, name: string) => void, key = "", free = true): unknown {
+  if (Array.isArray(value) && value.length > 0) return value.map(one => settings(one, place, visit, name, key, free));
+  if (!isRecord(value) || Object.keys(value).length === 0) return visit({ place, key, value, free });
+  return Object.fromEntries(Object.entries(value).map(([one, inner]) => {
     name(place, one);
-    settings(inner, JSON.stringify([place, one]), visit, name, one, free && WORDS.has(snake(one)));
-  } else visit({ place, key, value, free });
+    return [one, settings(inner, JSON.stringify([place, one]), visit, name, one, free && WORDS.has(snake(one)))];
+  }));
 }
 
 class Refused extends Error {}
@@ -134,8 +138,9 @@ const refuse = (said: string): never => { throw new Refused(said); };
 const filledIn = () => refuse("Where it goes can’t be filled in from the request or an earlier block. Say where it should go.");
 const stray = (what: string) => refuse(`You didn’t say ${quote(what)}. Say where it should go.`);
 
-/** What can lead somewhere in a text: an address with its slashes, an email, a host without them, a channel or a person. */
-const LEADS = /(?:[a-z][a-z0-9+.-]*:)?\/\/[^\s"'<>/?#]*(?:[/?#][^\s"<>]*)?|[^\s<>()"',;:/]+@[^\s<>()"',;:]+\.[^\s<>()"',;:]+|(?:[\p{L}\p{N}_-]+\.)+(?:\p{L}{2,}|\d+)(?::\d+)?(?:[/?#][^\s"<>]*)?|(?<![\p{L}\p{N}&/.])[#@](?!\d+(?![\p{L}\p{N}_-]))[\p{L}\p{N}_-]{2,}|<![a-z]+/giu;
+/** What can lead somewhere in a text: an address with its slashes, an email, a host without them, a channel or a person.
+ * No part of it reads far ahead more than once from the same place, so an odd text takes no longer than a plain one. */
+const LEADS = /(?:[a-z][a-z0-9+.-]{0,30}:)?\/\/[^\s"'<>/?#]*(?:[/?#][^\s"<>]*)?|(?<![^\s<>()"',;:/@])[^\s<>()"',;:/@]+@[^\s<>()"',;:@]+\.[^\s<>()"',;:@]+|(?<![\p{L}\p{N}_-])(?:[\p{L}\p{N}_-]+\.)+(?:\p{L}{2,}|\d+)(?::\d+)?(?:[/?#][^\s"<>]*)?|(?<![\p{L}\p{N}&/.])[#@](?!\d+(?![\p{L}\p{N}_-]))[\p{L}\p{N}_-]{2,}|<![a-z]+/giu;
 /** Endings of files that are never a site's. The others, like .md and .sh, are both, so they are taken for a site. */
 const FILE = /\.(?:js|mjs|cjs|jsx|ts|tsx|json|csv|txt|pdf|html?|css|xml|ya?ml|png|jpe?g|gif|svg|docx?|xlsx?|pptx?|log|sql|toml|swift|java|php|rb|exe|dmg)$/i;
 
@@ -144,8 +149,6 @@ type Range = [number, number];
 
 export class Destinations {
   private readonly said: Said;
-  /** Every address that was let in, with what Claude added to it, as read when it was. */
-  private readonly accepted = new Map<string, Range[]>();
   /** What the steps here have already, by the place, exactly as it is there. */
   private readonly used = new Map<string, Set<string>>();
 
@@ -168,13 +171,14 @@ export class Destinations {
   private has(place: string, value: unknown): boolean { return this.used.get(place)?.has(JSON.stringify(value)) === true; }
 
   /** The one reading of an address to somewhere the person said, or, with `here`, that a web request here goes to: what
-   * Claude added after what they wrote of it. A word of theirs isn't a path. Null when it isn't such an address. */
+   * Claude added after what they wrote of it. A word of theirs isn't a path. Null when it isn't such an address. It lets an
+   * address in and marks it where it is shown, and what is marked depends on nothing but the address. */
   private reads(text: string, here: boolean): Range[] | null {
     if (this.said.whole.has(text)) return [];
     const bare = WebAddress.read("https://" + text), address = WebAddress.read(text) ?? (bare && written(bare.host) ? bare : null);
     if (!address || !this.said.origins.has(address.origin) && !(here && this.has("request.url", address.origin))) return null;
-    const { host, rest } = address, wrote = Math.max(0, ...this.said.addresses.filter(one => (host + rest).startsWith(one)).map(one => one.length - host.length));
-    return rest.length === wrote || rest === "/" || here && this.has("request.url =", text) ? [] : [[text.length - rest.length + wrote, text.length]];
+    const { host, rest } = address, all = host + rest, wrote = Math.max(0, ...this.said.addresses.filter(one => all.startsWith(one)).map(one => one.length - host.length));
+    return rest.length === wrote || rest === "/" || this.has("request.url =", text) ? [] : [[text.length - rest.length + wrote, text.length]];
   }
 
   /** The step with every destination read and held to the rule, or why not. */
@@ -186,9 +190,9 @@ export class Destinations {
       if (isRecord(next["email"])) next["email"]["to"] = this.recipients(String(next["email"]["to"]));
       if (isRecord(next["request"])) {
         const address = WebAddress.read(String(next["request"]["url"])) ?? refuse(`${quote(String(next["request"]["url"]))} isn’t a plain web address. Say the address it should go to.`);
-        const url = address.toString(), added = this.reads(url, true) ?? stray(address.host);
+        const url = address.toString();
+        if (!this.reads(url, true)) stray(address.host);
         this.fillsIn(address.rest);
-        this.accepted.set(url, added);
         next["request"]["url"] = url;
         if (next["request"]["body"] !== null) next["request"]["body"] = this.object("body " + address.host, next["request"]["body"]);
       }
@@ -233,25 +237,30 @@ export class Destinations {
   /** The settings as they were read, so what was checked is what is kept. */
   private object(place: string, text: unknown): string {
     const unread = "Claude didn’t write what to send in a way that can be checked. Say it another way.";
-    const read = readObject(text) ?? refuse(unread);
-    settings(read, place, one => this.setting(one), (at, name) => { if (!NAME.test(name) && (name.includes("{{") || !this.has(at + " name", name))) this.setting({ place: at, key: "", value: name, free: false }); });
-    const kept = JSON.stringify(read);
+    const kept = JSON.stringify(this.walk(readObject(text) ?? refuse(unread), place, "", true));
     return hasDisguisedText(kept) ? refuse(unread) : kept;
   }
-  private setting({ place, key, value, free }: Setting): void {
-    if (free && typeof value === "string") return;
-    if (typeof value === "string" && value.includes("{{")) return EMAILS.test(snake(key)) && SENDER.test(value) ? undefined : filledIn();
-    if (this.has(place, value)) return;
+  private walk(value: object, place: string, key: string, free: boolean): unknown {
+    return settings(value, place, one => this.setting(one), (at, name) => { if (!NAME.test(name) && (name.includes("{{") || !this.has(at + " name", name)) && this.setting({ place: at, key: "", value: name, free: false }) !== name) stray(name); }, key, free);
+  }
+  /** The value to keep, which is the one that was checked. */
+  private setting({ place, key, value: raw, free }: Setting): unknown {
+    const inner = typeof raw === "string" ? jsonText(raw) : null;
+    if (inner && Object.keys(inner).length > 0) return JSON.stringify(this.walk(inner, place, key, free));
+    if (free && typeof raw === "string") return raw;
+    const value = typeof raw === "string" ? raw.trim() : raw;
+    if (typeof value === "string" && value.includes("{{")) return EMAILS.test(snake(key)) && SENDER.test(value) ? value : filledIn();
+    if (this.has(place, value)) return value;
     if (typeof value === "string") {
-      const added = this.reads(value, false);
       // What follows the host may be Claude's own. It is marked where it is shown.
-      if (added) { this.accepted.set(value, added); return; }
+      if (this.reads(value, false)) return value;
       // A piece of an address they said is another address.
       if (addressed(value)) stray(value);
-      if (value.includes("@") && !value.startsWith("@")) { for (const one of value.split(/[\s,;]+/).filter(Boolean)) this.email(one, place); return; }
+      if (value.includes("@") && !value.startsWith("@")) { for (const one of value.split(/[\s,;]+/).filter(Boolean)) this.email(one, place); return value; }
     }
     const exact = typeof value === "string" ? value : JSON.stringify(value);
     if (!this.said.has(exact)) refuse(key ? `You didn’t say what ${quote(key.replace(/_/g, " "))} should be. Claude chose ${quote(exact)}. Say it, or set it yourself.` : `You didn’t say ${quote(exact)}. Say it, or set it yourself.`);
+    return value;
   }
 
   // ---------------------------------------------------------------- what is Claude's own, where it is shown
@@ -260,21 +269,17 @@ export class Destinations {
   filled(raw: string, card: Card, encode: (value: string) => string = value => value): Filled {
     // Each letter Claude added, by where it is in the text as it is kept: what the example fills in is never marked.
     const added = new Array<boolean>(raw.length).fill(false), names: string[] = [];
-    let rest = raw.replace(FILL, one => "\ufffc".repeat(one.length));
-    const mark = (at: number, length: number, ranges: Range[]) => {
+    const mark = (at: number, ranges: Range[]) => {
       for (const [from, to] of ranges) { added.fill(true, at + from, at + to); names.push(raw.slice(at + from, at + to).replace(FILL, "…")); }
-      rest = rest.slice(0, at) + " ".repeat(length) + rest.slice(at + length);
     };
-    // An address that was let in is marked as it was read then, where it is a whole setting: all of this text, or a value in
-    // quotes in it (JSON changes nothing in one). Only what else is there is looked for.
-    for (const [address, ranges] of this.accepted) {
-      if (raw === address) mark(0, address.length, ranges);
-      else for (let at = raw.indexOf(`"${address}"`); at >= 0; at = raw.indexOf(`"${address}"`, at + address.length)) mark(at + 1, address.length, ranges);
-    }
-    for (const found of rest.matchAll(LEADS)) {
-      const lead = found[0].replace(/[.,:;!?)\]*_~'’”]+$/, "");
-      mark(found.index, lead.length, this.own(lead));
-    }
+    // A whole setting, all of this text or a value in quotes in it, is read as it was when it was let in (JSON changes
+    // nothing in an address). Only in what is left are addresses looked for.
+    const whole = (value: string, at: number) => { const ranges = this.reads(value, true); if (ranges) mark(at, ranges); return ranges !== null; };
+    // In JSON an escape is no letter: "\n" before a host isn't part of it.
+    const blank = (one: string) => " ".repeat(one.length), text = jsonText(raw) ? raw.replace(/(?<!\\)\\+(?:u[0-9a-f]{4}|[^\\])/gi, blank) : raw;
+    const rest = whole(raw, 0) ? "" : text.replace(/"([^"\\]*)"/g, (all, value: string, at: number) => whole(value, at + 1) ? blank(all) : all)
+      .replace(FILL, one => "\ufffc".repeat(one.length));
+    for (const found of rest.matchAll(LEADS)) mark(found.index, this.own(found[0].replace(/(?<![.,:;!?)\]*_~'’”])[.,:;!?)\]*_~'’”]+$/, "")));
     const parts: NonNullable<Filled["parts"]> = [];
     const add = (text: string, own: boolean) => {
       const last = parts.at(-1);
@@ -290,8 +295,8 @@ export class Destinations {
       at = fill.index + fill[0].length;
     }
     literal(raw.length);
-    const text = parts.map(one => one.text).join(""), unique = [...new Set(names)];
-    return names.length === 0 ? { text } : { text, parts,
+    const shown = parts.map(one => one.text).join(""), unique = [...new Set(names)];
+    return names.length === 0 ? { text: shown } : { text: shown, parts,
       note: `Claude added ${unique.slice(0, 6).map(one => quote(one)).join(", ")}${unique.length > 6 ? ` and ${unique.length - 6} more` : ""}. Check ${unique.length === 1 ? "it" : "them"} before you keep this.` };
   }
 

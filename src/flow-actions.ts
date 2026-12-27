@@ -20,7 +20,7 @@
  */
 import { redactSecretAssignments } from "./builder.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
-import { fillFlowText, fillJson, type FlowStage } from "./flows.js";
+import { filledAs, fillFlowText, fillJson, type FlowStage } from "./flows.js";
 import { googleAccessToken, googleConnected } from "./google-mail.js";
 import { ADDRESS, readEmailSettings, type EmailSettings } from "./email-settings.js";
 import { readFlowSecrets, scrubSecrets } from "./flow-secrets.js";
@@ -71,7 +71,7 @@ export async function runRequest(stage: FlowStage, card: FlowCardRow, repo: stri
     let parsed: unknown = undefined;
     try { parsed = JSON.parse(request.body); } catch { parsed = undefined; }
     if (parsed !== undefined && typeof parsed === "object" && parsed !== null) {
-      body = JSON.stringify(fillJson(parsed, one => fillFlowText(one, text)));
+      body = JSON.stringify(fillJson(parsed, one => fillFlowText(one, text, filledAs(one))));
       if (!Object.keys(headers).some(one => one.toLowerCase() === "content-type")) headers["content-type"] = "application/json";
     } else {
       body = fillFlowText(request.body, text);
@@ -195,7 +195,7 @@ export async function useTool(store: Store, stage: FlowStage, card: FlowCardRow,
   const tool = projectToolsOf(store, repo).find(one => one.name === call.server);
   if (tool === undefined) return { state: "retry", said: `There's no tool called ${call.server} in this project.` };
   const text = { title: card.title, description: card.description, note: card.note, outputs: card.outputs };
-  const args = fillJson(JSON.parse(call.args), one => fillFlowText(one, text)) as Record<string, unknown>;
+  const args = fillJson(JSON.parse(call.args), one => fillFlowText(one, text, filledAs(one))) as Record<string, unknown>;
   const values = readToolSecrets(repo, tool.name, io.toolHome);
   const answer = await (io.callTool ?? ((spec, secrets, name, given) => callProjectTool(spec, secrets, name, given, { timeoutMs: 120_000, omitEnv: ALL_CREDENTIAL_ENV,
     server: toolServerFor(store, repo, { ...(io.toolHome === undefined ? {} : { home: io.toolHome }), ...(io.fenceAvailable === undefined ? {} : { available: io.fenceAvailable }) }) })))(tool.spec, values, call.name, args);
