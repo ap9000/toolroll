@@ -14,6 +14,7 @@ import { projectName } from "./project.js";
 import type { FlowRow, Store } from "./store.js";
 import { TEXT_LIMITS as limits } from "./text-limits.js";
 import { STEP_GROUPS, stepKinds, type StepKind, type StepSetup } from "./workflow-kinds.js";
+import { BLOCK_GROUPS, startBlock, withBlock, type StartBlock, type StepBlock } from "./workflow-blocks.js";
 import { unsafeOnPhone } from "./workflow-secrets.js";
 import { changed, manualStart, onMac, workflowDrawing, type WorkflowReviewRow } from "./workflow-terms.js";
 
@@ -26,7 +27,9 @@ type StepSummary = Pick<FlowDefinition["stages"][number], "id" | "title" | "kind
 export type WorkflowEdit = {
   project: string; projectName: string; id: string; revision: number; template: boolean; name: string; owner: string;
   owners: { value: string; label: string }[]; starts: string; startSteps: { step: string; name: string }[]; button: string; readOnly: string | null;
-  start: string; stages: (StepSummary & Partial<FlowDefinition["stages"][number]>)[]; groups: readonly { id: string; label: string }[]; kinds: StepKind[];
+  start: string; stages: (StepSummary & Partial<FlowDefinition["stages"][number]>)[]; groups: readonly { id: string; label: string }[]; kinds: (StepKind & { block?: StepBlock })[];
+  /** What sets it off, each in one sentence, and where the blocks are listed. An app from before them reads the rest. */
+  begins?: StartBlock[]; blockGroups?: typeof BLOCK_GROUPS;
 };
 
 const staleWorkflow = "Someone else changed this workflow. Reload to see their changes, then make yours again.";
@@ -100,7 +103,7 @@ export function workflowEdit(store: Store, who: VerifiedApprover, project: strin
     start: definition.start, stages: flow ? definition.stages : structuredClone(definition.stages), groups: STEP_GROUPS, kinds: stepKinds(store, repo, { projects, owners, phone, setup }) };
   const restricted = () => {
     if (unsafeOnPhone([name, owner, edit.projectName])) throw Error(onMac);
-    return { ...edit, readOnly: onMac, starts: "See starts on your Mac", startSteps: [], groups: [], kinds: [], owners: [],
+    return { ...edit, readOnly: onMac, starts: "See starts on your Mac", startSteps: [], begins: [], groups: [], kinds: [], owners: [],
       stages: definition.stages.map(({ id, kind, title }) => ({ id, kind, title: unsafeOnPhone(title) ? "Step" : title })) };
   };
   try {
@@ -110,17 +113,24 @@ export function workflowEdit(store: Store, who: VerifiedApprover, project: strin
     if (phone) checkPhoneSource(drawing);
     const starts = drawing.exact.starts.map(s => (s.state === "paused" ? "Paused · " : "") + describeTrigger(s.config, store));
     edit.starts = starts.join("\n") || manualStart;
+    edit.begins = drawing.exact.starts.map(s => startBlock(s.config, s.state === "paused"));
     edit.startSteps = drawing.exact.starts.flatMap(({ config }) => config.zone
       ? [{ step: config.zone, name: startName({ kind: config.kind, name: triggerHeadline(config, store).name }) }] : []);
-    if (phone && (unsafeOnPhone(edit) ||
-      Buffer.byteLength(JSON.stringify({ ok: true, result: edit })) > MAX_FRAME_PAYLOAD_BYTES ||
+    const fits = (reply: WorkflowEdit) => !phone || Buffer.byteLength(JSON.stringify({ ok: true, result: reply })) <= MAX_FRAME_PAYLOAD_BYTES;
+    if (phone && (unsafeOnPhone(edit) || !fits(edit) ||
       !phoneReviewFits({ title: flowReviewLabel(name), project: edit.projectName, lines: drawing.lines, button: edit.button }))) return restricted();
+    // The blocks' own words are the same for every workflow. One that only fits without them is still edited, not summed up.
+    const drawn = withBlocks(edit);
+    if (fits(drawn)) return drawn;
   } catch (error) {
     if (phone) return restricted();
     edit.readOnly = error instanceof Error && error.message !== changed ? error.message : "Check the workflow’s starts and project access.";
   }
-  return edit;
+  return phone ? edit : withBlocks(edit);
 }
+
+const withBlocks = (edit: WorkflowEdit): WorkflowEdit =>
+  ({ ...edit, blockGroups: BLOCK_GROUPS, kinds: edit.kinds.map(withBlock) });
 
 /** A refusal in the words of the field a person sees: "Build · What the agent should do is required". */
 function invalid(store: Store, repo: string, input: unknown, issue: { path: string; line: string }): never {

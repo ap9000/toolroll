@@ -13,7 +13,7 @@
     }
   ],
   "starts": "When you start it",
- "startSteps": [],
+  "startSteps": [],
   "button": "Create workflow",
   "readOnly": null,
   "start": "inbox",
@@ -202,8 +202,7 @@
           "path": "instructions",
           "label": "What the agent should do",
           "input": "longText",
-          "max": 8000,
-          "hint": "Use {{card.title}}, {{card.description}}, {{note}} for the latest send-back note, or {{stage.<step id>}} for an earlier report."
+          "max": 8000
         },
         {
           "path": "planning",
@@ -228,26 +227,46 @@
                 "planning": "skip"
               }
             }
-          ]
+          ],
+          "advanced": true
         },
         {
           "path": "next",
           "label": "Then",
           "input": "step",
-          "empty": "Wait here"
+          "empty": "Wait here",
+          "advanced": true
         },
         {
           "path": "onFail",
           "label": "If it fails",
           "input": "step",
-          "empty": "Wait here"
+          "empty": "Wait here",
+          "advanced": true
         },
         {
           "path": "limit",
           "label": "Time limit",
-          "input": "limit"
+          "input": "limit",
+          "advanced": true
         }
-      ]
+      ],
+      "block": {
+        "name": "Build something",
+        "does": "An agent does the work as a task, with your usual approvals and checks.",
+        "group": "make",
+        "color": "make",
+        "symbol": "hammer.fill",
+        "how": "ai",
+        "gives": "Result",
+        "own": "instructions",
+        "say": [
+          {
+            "text": "Build {instructions?something}"
+          }
+        ],
+        "hands": []
+      }
     },
     {
       "kind": "report",
@@ -263,27 +282,48 @@
           "path": "instructions",
           "label": "What the agent should do",
           "input": "longText",
-          "max": 8000,
-          "hint": "Use {{card.title}}, {{card.description}}, {{note}} for the latest send-back note, or {{stage.<step id>}} for an earlier report."
+          "max": 8000
         },
         {
           "path": "next",
           "label": "Then",
           "input": "step",
-          "empty": "Wait here"
+          "empty": "Wait here",
+          "advanced": true
         },
         {
           "path": "onFail",
           "label": "If it fails",
           "input": "step",
-          "empty": "Wait here"
+          "empty": "Wait here",
+          "advanced": true
         },
         {
           "path": "limit",
           "label": "Time limit",
-          "input": "limit"
+          "input": "limit",
+          "advanced": true
         }
-      ]
+      ],
+      "block": {
+        "name": "Look something up",
+        "does": "An agent looks into it and writes a report. Nothing is changed.",
+        "group": "get",
+        "color": "get",
+        "symbol": "magnifyingglass",
+        "how": "ai",
+        "gives": "Report",
+        "own": "instructions",
+        "say": [
+          {
+            "text": "Look into {instructions?something}"
+          }
+        ],
+        "hands": [
+          "items",
+          "report"
+        ]
+      }
     },
     {
       "kind": "draft",
@@ -300,20 +340,38 @@
           "label": "What Claude should write",
           "input": "longText",
           "max": 8000,
-          "hint": "Claude reads the card and what earlier steps said. Put a “Person decides” step next to read and edit it first."
+          "hint": "Claude reads the request and what earlier steps said. Put an “Ask someone” block next to read and edit it first."
         },
         {
           "path": "next",
           "label": "Then",
           "input": "step",
-          "empty": "Wait here"
+          "empty": "Wait here",
+          "advanced": true
         },
         {
           "path": "limit",
           "label": "Time limit",
-          "input": "limit"
+          "input": "limit",
+          "advanced": true
         }
-      ]
+      ],
+      "block": {
+        "name": "Write something",
+        "does": "AI writes a reply, a summary or a note. Nothing is sent until a later block sends it.",
+        "group": "make",
+        "color": "make",
+        "symbol": "text.alignleft",
+        "how": "ai",
+        "gives": "Draft",
+        "own": "instructions",
+        "say": [
+          {
+            "text": "Write {instructions?something}"
+          }
+        ],
+        "hands": []
+      }
     },
     {
       "kind": "subagent",
@@ -359,32 +417,52 @@
               "input": "step"
             }
           ],
-          "hint": "It picks one, and writes what the next steps send. With none, it moves the card on to “Then”."
+          "hint": "It picks one, and writes what the next steps send. With none, it moves the request on to “Then”.",
+          "advanced": true
         },
         {
           "path": "reply",
           "label": "Answer whoever asked",
           "input": "toggle",
-          "hint": "What it writes goes back to the person who added the card, in their chat app."
+          "hint": "What it writes goes back to the person who added the request, in their chat app.",
+          "advanced": true
         },
         {
           "path": "next",
           "label": "Then",
           "input": "step",
-          "empty": "Wait here"
+          "empty": "Wait here",
+          "advanced": true
         },
         {
           "path": "onFail",
           "label": "If it can't handle it",
           "input": "step",
-          "empty": "Wait here"
+          "empty": "Wait here",
+          "advanced": true
         },
         {
           "path": "limit",
           "label": "Time limit",
-          "input": "limit"
+          "input": "limit",
+          "advanced": true
         }
-      ]
+      ],
+      "block": {
+        "name": "Hand to a subagent",
+        "does": "One of your subagents reads the request and handles it within its rules.",
+        "group": "make",
+        "color": "make",
+        "symbol": "person.fill",
+        "how": "ai",
+        "gives": "Answer",
+        "say": [
+          {
+            "text": "{subagent?A subagent} handles it: {instructions?what to do}"
+          }
+        ],
+        "hands": []
+      }
     },
     {
       "kind": "approval",
@@ -407,7 +485,8 @@
                 "approver": null,
                 "toOwner": true,
                 "subagent": null
-              }
+              },
+              "say": "the owner"
             },
             {
               "label": "Anyone who can approve",
@@ -415,7 +494,8 @@
                 "approver": null,
                 "toOwner": false,
                 "subagent": null
-              }
+              },
+              "say": "anyone who can approve"
             },
             {
               "label": "sam",
@@ -431,20 +511,37 @@
           "path": "next",
           "label": "Then",
           "input": "step",
-          "empty": "Wait here"
+          "empty": "Wait here",
+          "advanced": true
         },
         {
           "path": "onFail",
           "label": "If sent back",
           "input": "step",
-          "empty": "Can't be sent back"
+          "empty": "Can't be sent back",
+          "advanced": true
         },
         {
           "path": "limit",
           "label": "Time limit",
-          "input": "limit"
+          "input": "limit",
+          "advanced": true
         }
-      ]
+      ],
+      "block": {
+        "name": "Ask someone",
+        "does": "A person approves, or sends it back with a note.",
+        "group": "send",
+        "color": "ask",
+        "symbol": "person.fill.questionmark",
+        "gives": "Approval",
+        "named": "Ask {approver?someone}: {title}",
+        "say": [
+          {
+            "text": "Ask {approver?someone} to approve"
+          }
+        ]
+      }
     },
     {
       "kind": "choose",
@@ -493,14 +590,30 @@
           "label": "If they reply",
           "input": "step",
           "empty": "Where the first option goes",
-          "hint": "Their reply is the note there ({{note}})."
+          "hint": "Their reply is the latest note there.",
+          "advanced": true
         },
         {
           "path": "limit",
           "label": "Time limit",
-          "input": "limit"
+          "input": "limit",
+          "advanced": true
         }
-      ]
+      ],
+      "block": {
+        "name": "Ask with buttons",
+        "does": "Shows the owner what was done, with a button for each answer.",
+        "group": "send",
+        "color": "ask",
+        "symbol": "hand.tap.fill",
+        "gives": "Answer",
+        "named": "Ask the owner: {title}",
+        "say": [
+          {
+            "text": "Ask the owner to choose {options?an answer}"
+          }
+        ]
+      }
     },
     {
       "kind": "send",
@@ -514,14 +627,31 @@
           "path": "next",
           "label": "Then",
           "input": "step",
-          "empty": "Wait here"
+          "empty": "Wait here",
+          "advanced": true
         },
         {
           "path": "limit",
           "label": "Time limit",
-          "input": "limit"
+          "input": "limit",
+          "advanced": true
         }
-      ]
+      ],
+      "block": {
+        "name": "Send the result",
+        "does": "Sends the owner what the last step made, in their chat app.",
+        "group": "send",
+        "color": "send",
+        "symbol": "tray.and.arrow.up.fill",
+        "how": "fixed",
+        "gives": "Result",
+        "say": [
+          {
+            "text": "Send the owner what the last step made"
+          }
+        ],
+        "hands": []
+      }
     },
     {
       "kind": "sort",
@@ -590,7 +720,8 @@
           "input": "percent",
           "min": 50,
           "max": 99,
-          "hint": "Below this, the card takes the not-sure path."
+          "hint": "Below this, the request takes the not-sure path.",
+          "advanced": true
         },
         {
           "path": "sort.notes",
@@ -653,20 +784,38 @@
                 ]
               }
             }
-          ]
+          ],
+          "advanced": true
         },
         {
           "path": "onFail",
           "label": "If it isn't sure",
           "input": "step",
-          "empty": "Wait here for a person"
+          "empty": "Wait here for a person",
+          "advanced": true
         },
         {
           "path": "limit",
           "label": "Time limit",
-          "input": "limit"
+          "input": "limit",
+          "advanced": true
         }
-      ]
+      ],
+      "block": {
+        "name": "Go different ways",
+        "does": "AI reads the request and picks the way it goes. When it isn’t sure, the request goes where you say.",
+        "group": "choose",
+        "color": "choose",
+        "symbol": "arrow.triangle.branch",
+        "how": "ai",
+        "gives": "Answer",
+        "say": [
+          {
+            "text": "Decide: {sort.question?which way to go}"
+          }
+        ],
+        "hands": []
+      }
     },
     {
       "kind": "wait",
@@ -765,7 +914,8 @@
               "reply"
             ]
           },
-          "empty": "Wait here"
+          "empty": "Wait here",
+          "advanced": true
         },
         {
           "path": "next",
@@ -778,7 +928,8 @@
               "time"
             ]
           },
-          "empty": "Wait here"
+          "empty": "Wait here",
+          "advanced": true
         },
         {
           "path": "onFail",
@@ -790,9 +941,43 @@
               "reply"
             ]
           },
-          "empty": "Stay here for a person"
+          "empty": "Stay here for a person",
+          "advanced": true
         }
-      ]
+      ],
+      "block": {
+        "name": "Wait",
+        "does": "Waits for a reply, for a while, or for set hours, then goes on.",
+        "group": "choose",
+        "color": "choose",
+        "symbol": "clock.fill",
+        "gives": "Request",
+        "say": [
+          {
+            "when": {
+              "path": "wait.for",
+              "is": [
+                "time"
+              ]
+            },
+            "text": "Wait {wait.minutes?a while}"
+          },
+          {
+            "when": {
+              "path": "wait.for",
+              "is": [
+                "hours"
+              ]
+            },
+            "text": "Wait until it’s between {wait.from} and {wait.to}"
+          },
+          {
+            "text": "Wait up to {wait.minutes?a while} for {wait.for=a reply}",
+            "gives": "Reply"
+          }
+        ],
+        "hands": []
+      }
     },
     {
       "kind": "inbox",
@@ -806,14 +991,29 @@
           "path": "next",
           "label": "Then",
           "input": "step",
-          "empty": "Wait here"
+          "empty": "Wait here",
+          "advanced": true
         },
         {
           "path": "limit",
           "label": "Time limit",
-          "input": "limit"
+          "input": "limit",
+          "advanced": true
         }
-      ]
+      ],
+      "block": {
+        "name": "Hold for a person",
+        "does": "Requests wait here until a person moves them on.",
+        "group": "choose",
+        "color": "choose",
+        "symbol": "hand.raised.fill",
+        "gives": "Request",
+        "say": [
+          {
+            "text": "Hold until someone moves it on"
+          }
+        ]
+      }
     },
     {
       "kind": "pull-request",
@@ -853,26 +1053,55 @@
               }
             }
           ],
-          "hint": "Merging needs a “Person decides” step before this one, and a person's approval of the card since it was built."
+          "hint": "Merging needs an “Ask someone” block before this one, and a person's approval of the request since it was built."
         },
         {
           "path": "next",
           "label": "Then",
           "input": "step",
-          "empty": "Wait here"
+          "empty": "Wait here",
+          "advanced": true
         },
         {
           "path": "onFail",
           "label": "If checks fail",
           "input": "step",
-          "empty": "Wait here"
+          "empty": "Wait here",
+          "advanced": true
         },
         {
           "path": "limit",
           "label": "Time limit",
-          "input": "limit"
+          "input": "limit",
+          "advanced": true
         }
-      ]
+      ],
+      "block": {
+        "name": "Open a pull request",
+        "does": "Opens a pull request for what was built and waits for its checks.",
+        "group": "more",
+        "color": "make",
+        "symbol": "arrow.triangle.pull",
+        "how": "fixed",
+        "gives": "Pull request",
+        "say": [
+          {
+            "when": {
+              "path": "merge",
+              "is": [
+                "squash",
+                "merge",
+                "rebase"
+              ]
+            },
+            "text": "Open a pull request and {merge=merge it} when its checks pass"
+          },
+          {
+            "text": "Open a pull request and {merge=leave merging to a person}"
+          }
+        ],
+        "hands": []
+      }
     },
     {
       "kind": "update",
@@ -889,8 +1118,7 @@
           "path": "message",
           "label": "Comment on the issue",
           "input": "longText",
-          "max": 1000,
-          "hint": "Use {{card.title}}, {{note}} or {{stage.<step id>}}."
+          "max": 1000
         },
         {
           "path": "close",
@@ -901,20 +1129,47 @@
           "path": "next",
           "label": "Then",
           "input": "step",
-          "empty": "Wait here"
+          "empty": "Wait here",
+          "advanced": true
         },
         {
           "path": "onFail",
           "label": "If it fails",
           "input": "step",
-          "empty": "Wait here"
+          "empty": "Wait here",
+          "advanced": true
         },
         {
           "path": "limit",
           "label": "Time limit",
-          "input": "limit"
+          "input": "limit",
+          "advanced": true
         }
-      ]
+      ],
+      "block": {
+        "name": "Reply where it came from",
+        "does": "Answers where the request came from: a comment on its issue, or a reply in its chat.",
+        "group": "send",
+        "color": "send",
+        "symbol": "arrowshape.turn.up.left.fill",
+        "how": "fixed",
+        "gives": "Reply",
+        "say": [
+          {
+            "when": {
+              "path": "close",
+              "is": [
+                true
+              ]
+            },
+            "text": "Reply where it came from: “{message?a message}” and {close=close it}"
+          },
+          {
+            "text": "Reply where it came from: “{message?a message}” and {close=leave it open}"
+          }
+        ],
+        "hands": []
+      }
     },
     {
       "kind": "notify",
@@ -929,21 +1184,37 @@
         {
           "path": "message",
           "label": "Message",
-          "input": "text",
+          "input": "longText",
           "max": 1000
         },
         {
           "path": "next",
           "label": "Then",
           "input": "step",
-          "empty": "Wait here"
+          "empty": "Wait here",
+          "advanced": true
         },
         {
           "path": "limit",
           "label": "Time limit",
-          "input": "limit"
+          "input": "limit",
+          "advanced": true
         }
-      ]
+      ],
+      "block": {
+        "name": "Send a message",
+        "does": "Posts a message to the project’s chat.",
+        "group": "send",
+        "color": "send",
+        "symbol": "paperplane.fill",
+        "how": "fixed",
+        "gives": "Message",
+        "say": [
+          {
+            "text": "Post “{message?a message}” to the project’s chat"
+          }
+        ]
+      }
     },
     {
       "kind": "email",
@@ -976,27 +1247,44 @@
           "path": "email.body",
           "label": "Email",
           "input": "longText",
-          "max": 8000,
-          "hint": "Fill-ins include {{card.title}}, {{card.description}}, {{card.email}} and {{stage.<step id>}}."
+          "max": 8000
         },
         {
           "path": "next",
           "label": "Then",
           "input": "step",
-          "empty": "Wait here"
+          "empty": "Wait here",
+          "advanced": true
         },
         {
           "path": "onFail",
           "label": "If it fails",
           "input": "step",
-          "empty": "Wait here"
+          "empty": "Wait here",
+          "advanced": true
         },
         {
           "path": "limit",
           "label": "Time limit",
-          "input": "limit"
+          "input": "limit",
+          "advanced": true
         }
-      ]
+      ],
+      "block": {
+        "name": "Send an email",
+        "does": "Sends an email from your address.",
+        "group": "send",
+        "color": "send",
+        "symbol": "envelope.fill",
+        "how": "fixed",
+        "gives": "Email",
+        "say": [
+          {
+            "text": "Email {email.to?someone}: “{email.subject?no subject yet}”"
+          }
+        ],
+        "hands": []
+      }
     },
     {
       "kind": "tool",
@@ -1030,26 +1318,45 @@
           "label": "Arguments",
           "input": "longText",
           "max": 4000,
-          "hint": "JSON, with fill-ins inside its strings. Fill-ins include {{card.title}}, {{card.description}}, {{card.email}} and {{stage.<step id>}}."
+          "hint": "JSON, with what you insert inside its quotes. Insert adds the request, its details or what an earlier block made.",
+          "advanced": true
         },
         {
           "path": "next",
           "label": "Then",
           "input": "step",
-          "empty": "Wait here"
+          "empty": "Wait here",
+          "advanced": true
         },
         {
           "path": "onFail",
           "label": "If it fails",
           "input": "step",
-          "empty": "Wait here"
+          "empty": "Wait here",
+          "advanced": true
         },
         {
           "path": "limit",
           "label": "Time limit",
-          "input": "limit"
+          "input": "limit",
+          "advanced": true
         }
-      ]
+      ],
+      "block": {
+        "name": "Use a connected app",
+        "does": "Uses one of this project’s connected apps, like Slack or Notion.",
+        "group": "get",
+        "color": "get",
+        "symbol": "square.grid.2x2.fill",
+        "how": "fixed",
+        "gives": "Answer",
+        "say": [
+          {
+            "text": "Use {tool.server?an app} to {tool.name?do something}"
+          }
+        ],
+        "hands": []
+      }
     },
     {
       "kind": "request",
@@ -1101,14 +1408,15 @@
                 "request.method": "DELETE"
               }
             }
-          ]
+          ],
+          "advanced": true
         },
         {
           "path": "request.url",
           "label": "Address",
           "input": "text",
           "max": 2000,
-          "hint": "Write out the host. Fill-ins can go after it. Fill-ins include {{card.title}}, {{card.description}}, {{card.email}} and {{stage.<step id>}}."
+          "hint": "Write out the site’s address. What you insert can go after it."
         },
         {
           "path": "request.headers",
@@ -1130,14 +1438,14 @@
               "input": "text",
               "max": 500
             }
-          ]
+          ],
+          "advanced": true
         },
         {
           "path": "request.body",
           "label": "What it sends",
           "input": "longText",
           "max": 8000,
-          "hint": "JSON is sent as JSON, with fill-ins inside its strings. Other text is sent as plain text.",
           "when": {
             "path": "request.method",
             "is": [
@@ -1145,26 +1453,64 @@
               "PUT",
               "PATCH"
             ]
-          }
+          },
+          "hint": "JSON is sent as JSON, with what you insert inside its quotes. Other text is sent as plain text.",
+          "advanced": true
         },
         {
           "path": "next",
           "label": "Then",
           "input": "step",
-          "empty": "Wait here"
+          "empty": "Wait here",
+          "advanced": true
         },
         {
           "path": "onFail",
           "label": "If it fails",
           "input": "step",
-          "empty": "Wait here"
+          "empty": "Wait here",
+          "advanced": true
         },
         {
           "path": "limit",
           "label": "Time limit",
-          "input": "limit"
+          "input": "limit",
+          "advanced": true
         }
-      ]
+      ],
+      "block": {
+        "name": "Use a web address",
+        "does": "Gets something from a web address, or sends the details there, and keeps the answer.",
+        "group": "get",
+        "color": "get",
+        "symbol": "globe",
+        "how": "fixed",
+        "gives": "Answer",
+        "say": [
+          {
+            "when": {
+              "path": "request.method",
+              "is": [
+                "GET"
+              ]
+            },
+            "text": "Get what’s at {request.url?a web address}"
+          },
+          {
+            "when": {
+              "path": "request.method",
+              "is": [
+                "DELETE"
+              ]
+            },
+            "text": "Delete what’s at {request.url?a web address}"
+          },
+          {
+            "text": "Send the details to {request.url?a web address}"
+          }
+        ],
+        "hands": []
+      }
     },
     {
       "kind": "check",
@@ -1201,13 +1547,15 @@
                 "runIn": "copy"
               }
             }
-          ]
+          ],
+          "advanced": true
         },
         {
           "path": "browser",
           "label": "Starts a browser",
           "input": "toggle",
-          "hint": "Playwright's Chromium runs only once a person allows browser use for this workflow."
+          "hint": "Playwright's Chromium runs only once a person allows browser use for this workflow.",
+          "advanced": true
         },
         {
           "path": "routes",
@@ -1229,7 +1577,8 @@
               "input": "step"
             }
           ],
-          "hint": "If its last line is “goto: answer”, the card goes where that answer leads."
+          "hint": "If its last line is “goto: answer”, the request goes where that answer leads.",
+          "advanced": true
         },
         {
           "path": "secrets",
@@ -1245,26 +1594,45 @@
               "input": "text",
               "max": 64
             }
-          ]
+          ],
+          "advanced": true
         },
         {
           "path": "next",
           "label": "Then",
           "input": "step",
-          "empty": "Wait here"
+          "empty": "Wait here",
+          "advanced": true
         },
         {
           "path": "onFail",
           "label": "If it fails",
           "input": "step",
-          "empty": "Wait here"
+          "empty": "Wait here",
+          "advanced": true
         },
         {
           "path": "limit",
           "label": "Time limit",
-          "input": "limit"
+          "input": "limit",
+          "advanced": true
         }
-      ]
+      ],
+      "block": {
+        "name": "Run a script",
+        "does": "Runs one of this project’s scripts. No AI.",
+        "group": "more",
+        "color": "get",
+        "symbol": "gearshape.fill",
+        "how": "fixed",
+        "gives": "Result",
+        "say": [
+          {
+            "text": "Run the {script?chosen} script"
+          }
+        ],
+        "hands": []
+      }
     },
     {
       "kind": "done",
@@ -1275,7 +1643,42 @@
         "next": null,
         "onFail": null
       },
-      "fields": []
+      "fields": [],
+      "block": {
+        "name": "Finish",
+        "does": "The end of the workflow.",
+        "group": "more",
+        "color": "end",
+        "symbol": "flag.fill",
+        "say": [
+          {
+            "text": "Finish"
+          }
+        ]
+      }
+    }
+  ],
+  "begins": [],
+  "blockGroups": [
+    {
+      "id": "get",
+      "label": "Get"
+    },
+    {
+      "id": "choose",
+      "label": "Choose"
+    },
+    {
+      "id": "make",
+      "label": "Make"
+    },
+    {
+      "id": "send",
+      "label": "Ask and send"
+    },
+    {
+      "id": "more",
+      "label": "More"
     }
   ]
 }
