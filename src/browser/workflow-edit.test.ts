@@ -18,7 +18,8 @@ import type { FlowStageKind, TriggerConfig } from "../contracts/flow.js";
 import { STAGE_HANDOFFS, stageFieldsOf } from "../contracts/stage-output.js";
 import { ZonePanel } from "./views/flow-view.js";
 import { matchingSteps } from "./views/workflow-step-library.js";
-import { addStep, copyStep, lastStep, moveStep, startSpots, withoutStep, type Draft } from "./views/workflow-steps.js";
+import { addStep, blockEditor, mergeDrafts, moveStep, type Words } from "./views/workflow-block-edits.js";
+import { copyStep, lastStep, startSpots, withoutStep, type Draft } from "./views/workflow-steps.js";
 
 // Observe data read by the controls, independent of their layout, text and styling.
 test("the web settings read every field described to native clients, and only those fields", () => {
@@ -150,7 +151,7 @@ test("a new step of any kind goes on to what came after, never back or to itself
   const sorts = drawn(step("sort", "sort", null, { sort: { question: "?", answers: [{ answer: "Yes", means: "", to: "a" }, { answer: "No", means: "", to: "b" }], sureAt: 0.8, notes: [] } }),
     step("a", "inbox", null, { zone: place(320, 0) }), step("b", "inbox", null, { zone: place(320, 280) }));
   for (const kind of kinds.filter(one => one.kind !== "done")) for (const [branch, to] of [[0, "a"], [1, "b"]] as const) {
-    const next = addStep(sorts, kind as never, "added", sorts.stages[0], branch);
+    const next = addStep(sorts, kind as never, "added", sorts.stages[0], `sort.answers.${branch}.to`);
     expect(get(next, "sort").sort!.answers.map(one => one.to)).toEqual(branch ? ["a", "added"] : ["added", "b"]);
     expect(ways(get(next, "added")).filter(([way, on]) => on !== null && way !== "Ignore").map(([, on]) => on)).toContain(to);
     apart(next);
@@ -202,11 +203,16 @@ test("a copied step follows the one it was made from, with its settings, and goe
 });
 
 test("moving a step takes its place on the canvas too", () => {
-  const from = returns(), next = moveStep(from, from.stages, get(from, "stock"), 1)!;
+  const after = (id: string) => ({ after: id, link: "next", label: "" });
+  const from = returns(), next = moveStep(from, "stock", after("decide"), after("tell"))!;
   expect(next.stages.map(one => one.id)).toEqual(["new", "look", "decide", "tell", "stock", "done"]);
   expect(get(next, "tell").zone).toMatchObject({ x: 600, y: 280 });
   expect(get(next, "stock").zone).toMatchObject({ x: 300, y: 280 });
-  expect(moveStep(next, next.stages, get(next, "stock"), -1)).toEqual(from);
+  expect(moveStep(next, "stock", after("tell"), after("decide"))).toEqual(from);
+  // Further away it goes in between, and covers nothing.
+  const far = moveStep(from, "tell", after("stock"), { after: null, link: "next", label: "" })!;
+  expect([far.start, get(far, "tell").next, get(far, "stock").next]).toEqual(["tell", "new", "done"]);
+  apart(far);
 });
 
 test("a new step sits in line between its neighbours, and what starts cards covers none of them", () => {
@@ -316,5 +322,91 @@ test("a workflow that only fits the phone without the blocks' own words can stil
     expect(reply.kinds.length).toBeGreaterThan(0);
     expect(reply.kinds.some(kind => kind.block)).toBe(false);
     expect(size(reply)).toBeLessThanOrEqual(MAX_FRAME_PAYLOAD_BYTES);
+  } finally { store.close(); }
+});
+
+/** The engine's words for a workflow with these steps, and what the editor makes of it. */
+function editing(use: (open: (draft: Draft, more?: Partial<Words>) => ReturnType<typeof blockEditor>) => void) {
+  const store = openStore(":memory:"), now = new Date("2026-11-11T12:00:00Z"), repo = "/repos/shop";
+  try {
+    addApprover(store, "sam", now); store.upsertProject(repo, "shop", now);
+    const actor = verifyApproverStanding(store, "sam", store.accountOf("sam")!.generation, [repo], "personal");
+    if (!actor.ok) throw Error(actor.reason);
+    const words = { ...workflowEdit(store, actor.who, workflowProject(repo), "t-coding", false, { dir: null, sortReady: false }), begins: [], startSteps: [] };
+    use((draft, more = {}) => blockEditor({ ...words, ...more }, draft));
+  } finally { store.close(); }
+}
+
+test("a block goes only where it cuts nothing off, and Finish only where nothing follows", () => editing(open => {
+  const editor = open(returns()), kind = (name: string) => editor.kinds.find(one => one.kind === name)!, at = (after: string) => editor.outline.spots.find(spot => spot.after === after)!;
+  expect(kind("approval").label).toBe("Ask someone");
+  expect(editor.add(kind("done"), "end", at("look"))).toBeNull();
+  expect(editor.kindsAt(at("look")).map(one => one.kind)).not.toContain("done");
+  expect(editor.kindsFor(get(returns(), "look")).map(one => one.kind)).not.toContain("done");
+  const asks = editor.add(kind("sort"), "sort", at("look"))!;
+  expect(get(asks, "sort").sort!.answers.map(one => one.to)).toEqual(["decide", "decide"]);
+  // An email reads out a draft's words only where a draft has been made.
+  const writes = open(drawn(step("tell", "notify", "write"), step("write", "draft", null, { zone: place(300, 0) })));
+  const mail = (after: string) => get(writes.add(kind("email"), "mail", writes.outline.spots.find(spot => spot.after === after)!)!, "mail").email!.body;
+  expect([mail("tell"), mail("write")]).toEqual(["", "{{stage.write}}"]);
+  // Picked without a place it follows the chosen block, or goes to the end that is open.
+  expect(writes.placeFor(kind("notify"), "tell")!.after).toBe("tell");
+  expect(writes.placeFor(kind("notify"), null)!.after).toBe("write");
+  expect(editor.placeFor(kind("done"), null)).toBeUndefined();
+  // Up and down take the nearest place that works, and there is none past an end.
+  expect(writes.nudge(get(writes.draft, "write"), -1)!.start).toBe("write");
+  expect(writes.nudge(get(writes.draft, "write"), 1)).toBeNull();
+}));
+
+test("deleting a step says what else it changes, and who waits for it", () => editing(open => {
+  const waiting = [{ step: "look", name: "Refunds" }, { step: "tell", name: "Other" }];
+  const from = drawn(step("look", "draft", "ask", { title: "Write it" }), step("ask", "approval", "tell", { title: "Ask someone", onFail: "look" }),
+    step("tell", "notify", null, { title: "Tell the team", message: "{{stage.look}}" }));
+  const editor = open(from, { waiting });
+  expect(editor.deleted(["look"], withoutStep(from, from.stages[0]!))).toEqual(["“Tell the team” uses the draft from Write it, which will be missing.",
+    "If sent back on “Ask someone” now leads nowhere.", "The workflow “Refunds” starts when a request gets here. It won’t start this way any more."]);
+  expect(editor.deleted(["ask"], withoutStep(from, from.stages[1]!))).toEqual([]);
+  const picks = drawn(step("pick", "choose", null, { options: [{ label: "Fix", to: "fix" }, { label: "Go", to: "go" }] }), step("fix", "notify", "go"), step("go", "notify", null));
+  expect(open(picks).deleted(["fix"], withoutStep(picks, picks.stages[1]!))).toEqual(["“Fix” on “pick” now goes to “go”."]);
+}));
+
+test("when two people change a workflow, both changes are kept", () => {
+  const base = returns(), change = (draft: Draft, id: string, more: Partial<BrowserFlowStage>): Draft => ({ ...draft, stages: draft.stages.map(one => one.id === id ? { ...one, ...more } : one) });
+  const theirs = { ...change(change(base, "tell", { message: "Theirs", title: "Tell" }), "look", { instructions: "Theirs" }), owner: "maya" };
+  const mine = { ...change(change(base, "tell", { message: "Mine" }), "decide", { onFail: null }), name: "Refunds" };
+  const { draft, both } = mergeDrafts(base, mine, theirs);
+  expect(both).toEqual(["tell"]);
+  expect([draft.name, draft.owner, get(draft, "tell").message, get(draft, "tell").title, get(draft, "look").instructions, get(draft, "decide").onFail]).toEqual(["Refunds", "maya", "Mine", "Tell", "Theirs", null]);
+  // So are the name, the owner and the first step, when both changed them.
+  const renamed = mergeDrafts(base, { ...base, name: "Mine", owner: "lee", start: "look" }, { ...base, name: "Theirs", owner: "maya", start: "decide" });
+  expect([renamed.both.toSorted(), renamed.draft.name, renamed.draft.owner, renamed.draft.start]).toEqual([["the first step", "the name", "the owner"], "Mine", "lee", "look"]);
+  // Nothing of mine: theirs as it is. The same change twice is no conflict.
+  expect(mergeDrafts(base, base, theirs)).toEqual({ draft: theirs, both: [] });
+  expect(mergeDrafts(base, theirs, theirs).both).toEqual([]);
+  // A step one of us deleted goes, unless the other changed it. A way to a step that went leads nowhere.
+  const without = withoutStep(base, get(base, "stock"));
+  expect(mergeDrafts(base, base, without).draft.stages.map(one => one.id)).not.toContain("stock");
+  const kept = mergeDrafts(base, change(base, "stock", { title: "Count" }), without);
+  expect([kept.both, get(kept.draft, "stock").title]).toEqual([["Count"], "Count"]);
+  const added = mergeDrafts(base, change({ ...base, stages: [...base.stages, step("new-one", "notify", "stock")] }, "tell", { next: "new-one" }), without).draft;
+  expect(get(added, "new-one").next).toBeNull();
+  expect(get(added, "tell").next).toBe("new-one");
+});
+
+test("who waits for a step is told on the web only, and only from projects the person can open", () => {
+  const store = openStore(":memory:"), now = new Date("2026-11-11T12:00:00Z");
+  try {
+    addApprover(store, "sam", now);
+    for (const name of ["shop", "secret"]) store.upsertProject("/repos/" + name, name, now);
+    const actor = verifyApproverStanding(store, "sam", store.accountOf("sam")!.generation, ["/repos/shop"], "personal");
+    if (!actor.ok) throw Error(actor.reason);
+    const flow = (repo: string, name: string) => store.createFlow({ repo, name, by: "sam", definitionJson: JSON.stringify({ version: 1, start: "look", stages: [step("look", "inbox", null)] }) }, now);
+    const watched = flow("/repos/shop", "Returns");
+    const waits = (repo: string, name: string) => store.addFlowTrigger({ flow: flow(repo, name), kind: "flow", configJson: JSON.stringify({ kind: "flow", flow: watched, when: "look", zone: null }), hookHash: null, cursor: null, nextAt: null, by: "sam" }, now);
+    waits("/repos/shop", "Refunds"); waits("/repos/secret", "Hidden");
+    store.updateFlowTrigger(waits("/repos/shop", "Stopped"), { state: "paused" }, now);
+    const read = (phone: boolean) => workflowEdit(store, actor.who, workflowProject("/repos/shop"), String(watched), phone, { dir: null, sortReady: false }).waiting;
+    expect(read(false)).toEqual([{ step: "look", name: "Refunds" }]);
+    expect(read(true)).toBeUndefined();
   } finally { store.close(); }
 });

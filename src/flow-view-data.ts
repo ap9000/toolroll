@@ -32,6 +32,7 @@ import { deciderOf, FLOW_COLORS, type FlowStage } from "./flows.js";
 import { nightlyHealthWords } from "./nightly-check.js";
 import { scaledMs } from "./flow-clock.js";
 import { projectName } from "./project.js";
+import { workflowProject } from "./workflow-edit.js";
 import type { FlowCardRow, FlowRow, FlowTriggerRow, Store, SubagentQuestionRow } from "./store.js";
 
 /** One trigger's few words: a button's press, else its headline (what the Flows list and the Mac app both show). */
@@ -298,7 +299,7 @@ export function flowView(store: Store, flow: FlowRow, viewer: { name: string; ap
     };
   });
   return {
-    kind: "flow",
+    kind: "flow", workflowProject: workflowProject(flow.repo),
     flow: { id: flow.id, name: flow.name, project: projectName(flow.repo), revision: flow.revision, href: `/flows/${flow.id}`, owner: flow.owner },
     chatHref: `/chat?draft=${encodeURIComponent(`In the ${flow.name} flow, `)}`,
     triggers,

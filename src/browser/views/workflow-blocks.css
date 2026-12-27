@@ -1,0 +1,53 @@
+/* A workflow as blocks (workflow-blocks.tsx), loaded with the editor. The doubled attribute outranks the scoped preflight. */
+[data-blocks][data-blocks].wb { display: grid; align-content: start; gap: var(--tr-space-2xl); max-width: 860px; min-width: 0; margin: 0 auto; width: 100%; font-size: 13px; line-height: 1.45; }
+[data-blocks][data-blocks] .wb-chain { display: grid; min-width: 0; }
+[data-blocks][data-blocks] .wb-item { min-width: 0; border-radius: var(--tr-radius-card); }
+[data-blocks][data-blocks] .wb-block { position: relative; display: flex; align-items: flex-start; gap: var(--tr-space-md); padding: var(--tr-space-md); border-radius: var(--tr-radius-card); background: var(--tr-surface-field); }
+[data-blocks][data-blocks] .wb-block[data-selected] { box-shadow: 0 0 0 2px var(--tr-tint-action); }
+[data-blocks][data-blocks] .wb-block[draggable="true"] .wb-open { cursor: grab; }
+/* The block itself is the button. Its words that can be changed lie over it. */
+[data-blocks][data-blocks] .wb-open { position: absolute; inset: 0; border-radius: inherit; }
+[data-blocks][data-blocks] .wb-open:focus-visible { outline: 2px solid var(--tr-tint-action); outline-offset: 2px; }
+[data-blocks][data-blocks] .wb-tile { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--tr-radius-md); background: var(--tr-text-muted); color: var(--tr-surface-cell); pointer-events: none; }
+[data-blocks][data-blocks] .wb-tile svg { width: 15px; height: 15px; }
+[data-blocks][data-blocks] [data-color="start"] .wb-tile { background: var(--tr-presence-4); }
+[data-blocks][data-blocks] [data-color="get"] .wb-tile { background: var(--tr-presence-1); }
+[data-blocks][data-blocks] [data-color="choose"] .wb-tile { background: var(--tr-presence-6); }
+[data-blocks][data-blocks] [data-color="make"] .wb-tile { background: var(--tr-presence-2); }
+[data-blocks][data-blocks] [data-color="ask"] .wb-tile { background: var(--tr-presence-3); }
+[data-blocks][data-blocks] [data-color="send"] .wb-tile { background: var(--tr-presence-5); }
+[data-blocks][data-blocks] .wb-said { position: relative; flex: 1; display: grid; gap: var(--tr-space-xs); min-width: 0; padding-top: 4px; font-weight: 500; overflow-wrap: anywhere; pointer-events: none; }
+[data-blocks][data-blocks] .wb-small, [data-blocks][data-blocks] .wb-how { color: var(--tr-text-secondary); font-size: 12px; font-weight: 400; }
+[data-blocks][data-blocks] .wb-how { position: relative; flex: none; padding-top: 5px; pointer-events: none; }
+[data-blocks][data-blocks] .wb-word { cursor: pointer; pointer-events: auto; margin: 0 -2px; padding: 1px 2px; border-radius: 3px; background: var(--tr-tint-soft); color: var(--tr-tint-action); font-weight: 600; text-align: start; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+[data-blocks][data-blocks] .wb-word:focus-visible { outline: 2px solid var(--tr-tint-action); outline-offset: 1px; }
+[data-blocks][data-blocks] .wb-note { display: flex; align-items: flex-start; gap: 6px; font-size: 12px; font-weight: 400; }
+[data-blocks][data-blocks] .wb-note svg { flex: none; margin-top: 2px; }
+/* What a block hands on hangs from it into the next one. */
+[data-blocks][data-blocks] .wb-joint { position: relative; display: flex; align-items: center; min-height: 26px; padding: 0 var(--tr-space-md) 0 36px; }
+[data-blocks][data-blocks] .wb-gives { padding: 2px 12px 4px; border-radius: 0 0 var(--tr-radius-md) var(--tr-radius-md); background: var(--tr-surface-field); color: var(--tr-text-secondary); font-size: 12px; font-weight: 600; align-self: flex-start; }
+[data-blocks][data-blocks] .wb-insert { display: none; }
+@media (hover: hover) and (pointer: fine) {
+  [data-blocks][data-blocks] .wb-insert { display: grid; place-items: center; width: 24px; height: 24px; margin-left: var(--tr-space-sm); border-radius: 50%; color: var(--tr-tint-action); opacity: 0; transition: opacity var(--tr-motion-fast) var(--tr-ease-out); }
+  [data-blocks][data-blocks] .wb-item:hover > .wb-joint .wb-insert, [data-blocks][data-blocks] .wb-insert:focus-visible { opacity: 1; background: var(--tr-tint-soft); }
+}
+[data-blocks][data-blocks] [data-over]:not(.wb-label) > .wb-joint, [data-blocks][data-blocks] .wb-label[data-over] { background: var(--tr-tint-soft); border-radius: var(--tr-radius-md); box-shadow: 0 0 0 2px var(--tr-tint-action); }
+/* As many side by side as each still has room for a sentence. */
+[data-blocks][data-blocks] .wb-ways { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr)); gap: var(--tr-space-lg); margin-top: var(--tr-space-lg); }
+[data-blocks][data-blocks] .wb-lane { display: grid; align-content: start; gap: 6px; min-width: 0; }
+[data-blocks][data-blocks] .wb-label { padding: 2px var(--tr-space-md); color: var(--tr-text-secondary); font-size: 12px; font-weight: 600; white-space: pre-line; }
+[data-blocks][data-blocks] .wb-end { padding: 2px var(--tr-space-md); color: var(--tr-text-secondary); font-size: 12px; }
+[data-blocks][data-blocks] .k-btn { justify-self: start; }
+.wb-setting { display: grid; gap: var(--tr-space-sm); padding: 0 var(--tr-space-md) var(--tr-space-md); min-width: 0; }
+.wb-setting .wb-length { display: grid; grid-template-columns: 1fr 1fr; gap: var(--tr-space-sm); }
+.wb-setting .k-note { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  [data-blocks][data-blocks].wb { font-size: 16px; }
+  [data-blocks][data-blocks] .wb-tile { width: 34px; height: 34px; }
+  [data-blocks][data-blocks] :is(.wb-small, .wb-how, .wb-note, .wb-gives, .wb-label, .wb-end) { font-size: 13px; }
+  [data-blocks][data-blocks] .wb-block { flex-wrap: wrap; }
+  [data-blocks][data-blocks] .wb-how { width: 100%; padding: 0 0 0 46px; margin-top: calc(-1 * var(--tr-space-sm)); }
+  [data-blocks][data-blocks] .wb-ways { grid-template-columns: minmax(0, 1fr); padding-left: var(--tr-space-lg); }
+  .wb-setting { padding: 0; }
+}
+@media (prefers-reduced-motion: reduce) { [data-blocks][data-blocks] .wb-insert { transition: none; } }

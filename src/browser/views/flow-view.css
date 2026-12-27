@@ -134,8 +134,12 @@
 [data-workflow-editor] .grid.grid-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
 [data-workflow-editor] .border { border-width: 0 !important; }
 
+/* Asked before a workflow with something wrong is saved. */
+.fl-ask { display: grid; gap: var(--tr-space-sm); padding: var(--tr-space-md); border-radius: var(--tr-radius-card); background: var(--tr-surface-field); font-size: 13px; }
+.fl-ask:focus { outline: none; }
+
 /* Editing: the drawing's own top bar. */
-:is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-edit-tb .fl-name { max-width: 260px; font-weight: 600; }
+:is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-edit-tb .fl-name { max-width: 200px; font-weight: 600; }
 :is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-owner { display: inline-flex; align-items: center; gap: 6px; }
 :is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-owner .k-note { margin: 0; }
 
