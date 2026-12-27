@@ -625,13 +625,24 @@ export async function finishLanded(store: Store, pool: WorktreePool, git: Git, r
   const started = performance.now();
   const steps: LandedStep[] = [];
   const touched = new Set<number>();
+  // One commit for many notes: each commit waits for the disk, and thousands of them in a row are as many chances of a
+  // slow one holding the loop.
+  const notes: [why: string | null, id: number][] = [];
+  const saveNotes = () => {
+    if (notes.length === 0) return;
+    const save = store.handle.prepare("UPDATE landed_cleanup_item SET why = ?, done_at = NULL WHERE id = ? AND state = 'pending'");
+    store.transact(() => { for (const [why, id] of notes) save.run(why, id); });
+    notes.length = 0;
+  };
   const mark = (item: Item, state: "pending" | "done" | "kept", why: string | null) => {
     // An item that still waits for the same reason is already recorded so: no write (and no wait at SQLite's lock).
     if (state === "pending" && why === item.why) return;
+    // Why an item waits is only a note, saved with others (saveNotes); what was removed or kept is recorded at once.
+    if (state === "pending") { notes.push([why, item.id]); return; }
     store.handle.prepare("UPDATE landed_cleanup_item SET state = ?, why = ?, done_at = ? WHERE id = ? AND state = 'pending'")
-      .run(state, why, state === "pending" ? null : now().toISOString(), item.id);
+      .run(state, why, now().toISOString(), item.id);
     // Only an item that left `pending` can finish its teardown (settle).
-    if (state !== "pending") touched.add(item.cleanup);
+    touched.add(item.cleanup);
   };
   const source = (item: Item) => item.actor === LANDED_ACTOR ? "work" as const : "request" as const;
   let settled = 0;
@@ -646,6 +657,7 @@ export async function finishLanded(store: Store, pool: WorktreePool, git: Git, r
     // while no other process holds the write lock. A lock held past the wait ends the pass before this item's git runs
     // (nothing removed, nothing half-recorded); the next pass resumes here (resumeAt).
     if (!(await writerFree(store, WRITER_WAIT_MS))) { ranOut = true; break; }
+    if (notes.length >= NOTES_AT_ONCE) saveNotes();
     if (options.budgetMs !== undefined) resumeAt.set(cursorKey, item);
     const step = (outcome: LandedStep["outcome"], why: string | null) => {
       steps.push({ kind: item.kind, repo: item.repo, target: item.target, taskId: item.taskId, outcome, why });
@@ -672,9 +684,14 @@ export async function finishLanded(store: Store, pool: WorktreePool, git: Git, r
     step(outcome.outcome, outcome.why);
   }
   if (!ranOut) resumeAt.delete(cursorKey);
+  // Left out while another process holds the write lock: a later pass finds the reason again.
+  if (notes.length > 0 && await writerFree(store, WRITER_WAIT_MS)) saveNotes();
   for (const cleanup of touched) store.transact(() => settle(store, cleanup, now().toISOString()));
   return steps;
 }
+
+/** How many "still waits" notes one commit saves. */
+const NOTES_AT_ONCE = 200;
 
 /** Where a budgeted finishLanded pass stopped (the last item it started), per project and teardown set: the next pass
  * starts after it. In this process only: a new process starts from the oldest, as before. */
