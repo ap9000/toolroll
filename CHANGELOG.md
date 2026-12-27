@@ -20,6 +20,7 @@ the older format.
 
 ### Fixed
 
+- **No message sent twice.** Sending again in a Direct Chat after a lost connection no longer repeats the message.
 - **First start on a busy disk.** Starting Toolroll no longer says a project's builder stopped because the
   database is locked.
 - **Undo in Mac message boxes.** Command-Z works every time. After some launches it did nothing.

@@ -484,6 +484,8 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
   const placed = useRef<string[]>([]);
   const [pasted, setPasted] = useState<{ found: Pasted; sent: string; request: string } | null>(null);
   const [opened, setOpened] = useState<{ turn: string; value: string; leaves?: { from: string; rest: string; name: string | null } } | null>(null);
+  /** Sent, and nobody said whether it arrived. The same words go again under the same id, so they can't arrive twice. */
+  const unanswered = useRef<{ prompt: string; request: string } | null>(null);
   const cardLate = useRef(false);
   const commentYes = useRef<{ request: string; sendAnyway: string }>(null);
   const slashMenuRef = useRef<HTMLDivElement>(null);
@@ -547,6 +549,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
         setDraft({ text: "" });
       } else {
         setDraft({ text: row.text, ...restoreHistory(row, 20000) });
+        if (row.submitted) unanswered.current = { prompt: row.submittedPrompt ?? row.text, request: row.submitted };
       }
     } catch { /* Keep the in-memory draft. */ }
   }, [draftKey, state.turns]);
@@ -1128,7 +1131,8 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
     setQueuing(true);
     if (!commentRequest) setSendError(null);
     try {
-      const request = commentRequest ?? yes?.request ?? makeHex32RequestId();
+      const again = unanswered.current?.prompt === promptToSend ? unanswered.current.request : null;
+      const request = commentRequest ?? yes?.request ?? again ?? makeHex32RequestId();
       const anyway = yes ?? (commentYes.current?.request === request ? commentYes.current : null);
       const body = new URLSearchParams({
         csrf,
@@ -1138,6 +1142,10 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
         askSecrets: "1",
         ...(anyway ? { sendAnyway: anyway.sendAnyway } : {}),
       });
+      if (!commentRequest) {
+        unanswered.current = { prompt: promptToSend, request };
+        try { keepText(draftKey, { ...draft, submitted: request, submittedPrompt: promptToSend }); } catch { /* This page still knows it. */ }
+      }
       const res = await fetch(`/engine/direct-chats/${encodeURIComponent(state.id)}/messages`, {
         method: "POST",
         credentials: "same-origin",
@@ -1151,6 +1159,10 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
         queuedFollowUp?: { requestId?: string; prompt: string; queuedAt: string; held?: string | null; removeAction?: string | null };
         pastedSecret?: Omit<Pasted, "words">;
       } | null;
+      if (data && !commentRequest) {
+        unanswered.current = null;
+        if (!data.ok) try { keepText(draftKey, draft); } catch { /* Keep the in-memory draft. */ }
+      }
       if (data?.pastedSecret && commentRequest) {
         commentYes.current = { request, sendAnyway: data.pastedSecret.sendAnyway };
         return "A comment looks like it holds a key. Take it out, or send again to send it anyway.";
@@ -1173,7 +1185,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
       void refreshDetail();
       return null;
     } catch {
-      return "Delivery isn’t confirmed. Check the chat before trying again.";
+      return "Delivery isn’t confirmed. Try again. It won’t arrive twice.";
     } finally {
       setQueuing(false);
     }
@@ -1236,7 +1248,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
       else void openSecret(secret.name, "", asked, "");
       return;
     }
-    if (state.running || terminalOpen || mayHoldSecret(livePrompt)) {
+    if (state.running || terminalOpen || mayHoldSecret(livePrompt) || unanswered.current?.prompt === livePrompt) {
       event.preventDefault();
       void queueFollowUp(livePrompt).then(setSendError);
       return;
