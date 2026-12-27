@@ -25,10 +25,9 @@ export const startName = ({ kind, name }: { kind: string; name: string }): strin
 export const startsThere = (from: { kind: string; name: string }, where: string): string =>
   `${startName(from)} starts ${where}. Under Starts, remove it or choose another step first.`;
 
-/** The ways on that lead a step straight back to itself. Two are harmless: waiting again when no reply comes, and a
- * holding step's, which moves no card on by itself. */
+/** The ways on that lead a step straight back to itself. Waiting again when no reply comes is the one that makes sense. */
 export const selfLinks = (stage: Pick<Links, "id" | "next" | "onFail"> & { kind: string }): ("next" | "onFail")[] =>
-  (["next", "onFail"] as const).filter(path => stage[path] === stage.id && !(path === "onFail" && stage.kind === "wait") && stage.kind !== "inbox");
+  (["next", "onFail"] as const).filter(path => stage[path] === stage.id && !(path === "onFail" && stage.kind === "wait"));
 
 /** The steps nothing leads to, from the first step or from where a trigger starts. */
 export function unreached<S extends Links>(stages: readonly S[], starts: readonly (string | null | undefined)[]): S[] {

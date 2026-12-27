@@ -656,7 +656,8 @@ export function flowFromSteps(input: unknown, previous: FlowDefinition | null = 
         : kind === "choose" ? worker?.id ?? null
         // Red CI goes back to the build before it, carrying the failing check.
         : kind === "pull-request" ? [...earlier].reverse().find(one => one.kind === "task")?.id ?? null : null);
-    const self = selfLinks({ id, kind, next, onFail }).find(way => old?.[way] !== id);
+    // A step list may still name a holding step as its own next: it moves no card on by itself.
+    const self = selfLinks({ id, kind, next, onFail }).find(way => old?.[way] !== id && !(way === "next" && kind === "inbox"));
     if (self) throw new FlowContractError([`${at}.${self === "next" ? "next" : failKey}: can't lead back to the same step`]);
     // "owner": whoever owns the flow when the card arrives.
     const toOwner = kind === "approval" && (step.decider === undefined ? old?.toOwner === true : typeof step.decider === "string" && /^(owner|the owner|flow owner|the flow owner|the flow's owner)$/i.test(step.decider.trim()));
