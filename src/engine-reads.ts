@@ -245,8 +245,9 @@ function waitsForOf(store: Store, id: string, now: Date, access: WorkSummaryAcce
   // A follow-up waiting for its own parent has no link to name: its row's words stand.
   if (dispatch?.blockerTaskId != null && !edges.some(one => one.blocker === dispatch.blockerTaskId)) return {};
   const waitsFor = taskWaits(edges.map(({ blocker, untilLanded }) => {
-    const ref = store.lookupRef(blocker), admitted = ref !== null && canSee(ref.repo), task = admitted ? store.getTask(blocker) : null;
-    return { id: blocker, title: task?.title ?? null, state: task?.state ?? null, admitted, ...(admitted && untilLanded && !taskVersionLanded(store, blocker) ? { untilLanded: true } : {}) };
+    // Whether it still holds this task up is read for every one, so a finished one never shows; its title only where it may be seen.
+    const ref = store.lookupRef(blocker), admitted = ref !== null && canSee(ref.repo), task = store.getTask(blocker);
+    return { id: blocker, title: admitted ? task?.title ?? null : null, state: task?.state ?? null, admitted, ...(untilLanded && !taskVersionLanded(store, blocker) ? { untilLanded: true } : {}) };
   }));
   return waitsFor === null ? {} : { waitsFor };
 }

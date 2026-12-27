@@ -170,6 +170,20 @@ describe("the phone's reads, as its account", () => {
     expect(JSON.stringify([page, await reads.taskSteps(principal, { task: "t-behind-hidden" })])).not.toContain("t-hidden");
   });
 
+  test("a finished task in a project this account can't see holds nothing up, and is never named; one still to land does, unnamed", async () => {
+    for (const id of ["t-plan", "t-both", "t-landing"]) place(id, repo);
+    for (const [id, title] of [["t-gone", "Quiet merger"], ["t-unlanded", "Quiet layoffs"]] as const) {
+      place(id, hidden);
+      store.handle.prepare("UPDATE task SET title = ?, state = 'done' WHERE id = ?").run(title, id);
+    }
+    for (const [task, on, options] of [["t-both", "t-plan", {}], ["t-both", "t-gone", {}], ["t-landing", "t-unlanded", { untilLanded: true }]] as const) expect(store.addEdge(task, on, options)).toEqual({ ok: true });
+    const both = await reads.taskSteps(principal, { task: "t-both" }), landing = await reads.taskSteps(principal, { task: "t-landing" });
+    expect(both).toMatchObject({ waitsFor: [{ text: "Waits for ", href: null }, { text: "Work t-plan", href: "/t/t-plan" }] });
+    expect(landing).toMatchObject({ waitsFor: [{ text: "Waits for ", href: null }, { text: "a task in another project", href: null }] });
+    const sent = JSON.stringify([both, landing, await reads.workRows(principal, {}), await reads.workRows(principal, { view: "queued" })]);
+    for (const secret of ["t-gone", "Quiet merger", "t-unlanded", "Quiet layoffs", hidden]) expect(sent).not.toContain(secret);
+  });
+
   test("standing is proved before and after a read: a phone retired while the read runs gets standing_revoked", async () => {
     const getRun = store.getRun.bind(store);
     vi.spyOn(store, "getRun").mockImplementationOnce(id => { revokePairedDeviceRecord(store.handle, "dev_bea", new Date(), "removed"); return getRun(id); });
