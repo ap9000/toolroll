@@ -381,7 +381,7 @@ const FILL_IN = /\{\{\s*(card\.(?:title|description|email|source)|note|stage\.[a
 type Piece = { raw: string; words: string | null };
 /** The text and its fill-ins, in order. Joined again they are the same. Anything else in braces stays text, a fill-in of a
  * step that is gone too, so it can be seen and put right. */
-function piecesOf(words: ChainWords, said: string, draft: ChainDraft): Piece[] {
+export function piecesOf(words: ChainWords, said: string, draft: ChainDraft): Piece[] {
   const pieces: Piece[] = [];
   let from = 0;
   for (const match of said.matchAll(FILL_IN)) {

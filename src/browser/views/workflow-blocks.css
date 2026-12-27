@@ -38,6 +38,28 @@
 [data-blocks][data-blocks] .wb-label { padding: 2px var(--tr-space-md); color: var(--tr-text-secondary); font-size: 12px; font-weight: 600; white-space: pre-line; }
 [data-blocks][data-blocks] .wb-end { padding: 2px var(--tr-space-md); color: var(--tr-text-secondary); font-size: 12px; }
 [data-blocks][data-blocks] .k-btn { justify-self: start; }
+[data-workflow-editor] { --wb-page: var(--tr-surface-window); }
+/* Saying the next step: the box stays in reach under the chain, and the answer is in the step's place. */
+[data-blocks][data-blocks] .wb-box { position: sticky; bottom: 0; z-index: 2; padding: var(--tr-space-sm) 0 var(--tr-space-md); background: var(--wb-page, var(--tr-surface-cell)); }
+[data-blocks][data-blocks] .wb-slot { margin-bottom: var(--tr-space-sm); background: var(--tr-tint-soft); color: var(--tr-tint-action); font-weight: 600; }
+[data-workflow-editor] .wb-box.wb-box.wb-box { bottom: calc(-1 * var(--tr-space-lg)); }
+/* Clear of the box when it is scrolled to. */
+[data-blocks][data-blocks] :is(.wb-slot, .wb-answer) { scroll-margin-bottom: 120px; }
+[data-blocks][data-blocks] .wb-answer .k-btn-tinted { background: var(--wb-page, var(--tr-surface-cell)); }
+[data-blocks][data-blocks] .wb-answer { display: grid; margin-bottom: var(--tr-space-sm); }
+[data-blocks][data-blocks] .wb-row { display: flex; align-items: flex-start; gap: var(--tr-space-md); min-width: 0; }
+[data-blocks][data-blocks] .wb-answer .wb-said { pointer-events: auto; }
+[data-blocks][data-blocks] .wb-answer .k-btn { justify-self: stretch; }
+[data-blocks][data-blocks] .wb-answer .wb-row .k-btn { flex: none; }
+[data-blocks][data-blocks] .wb-thinking { display: flex; align-items: center; gap: var(--tr-space-sm); }
+[data-blocks][data-blocks] .wb-choice { display: grid; grid-template-columns: 1fr 1fr; gap: var(--tr-space-sm); }
+[data-blocks][data-blocks] .wb-shown { display: grid; gap: var(--tr-space-sm); min-width: 0; padding: var(--tr-space-md); border-radius: var(--tr-radius-md); background: var(--wb-page, var(--tr-surface-cell)); }
+[data-blocks][data-blocks] .wb-shown dl { display: grid; gap: 10px; margin: 0; }
+[data-blocks][data-blocks] .wb-shown details dl { margin-top: var(--tr-space-sm); }
+[data-blocks][data-blocks] .wb-shown dt { color: var(--tr-text-secondary); font-size: 12px; }
+[data-blocks][data-blocks] .wb-shown dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+[data-blocks][data-blocks] .wb-shown ins { font-weight: 600; text-decoration: underline; }
+[data-blocks][data-blocks] .wb-fill { padding: 1px 2px; border-radius: 3px; background: var(--tr-tint-soft); }
 .wb-setting { display: grid; gap: var(--tr-space-sm); padding: 0 var(--tr-space-md) var(--tr-space-md); min-width: 0; }
 .wb-setting .wb-length { display: grid; grid-template-columns: 1fr 1fr; gap: var(--tr-space-sm); }
 .wb-setting .wb-gets { display: flex; align-items: center; justify-content: space-between; gap: var(--tr-space-sm); margin: 0; overflow-wrap: anywhere; }
@@ -50,5 +72,7 @@
   [data-blocks][data-blocks] .wb-how { width: 100%; padding: 0 0 0 46px; margin-top: calc(-1 * var(--tr-space-sm)); }
   [data-blocks][data-blocks] .wb-ways { grid-template-columns: minmax(0, 1fr); padding-left: var(--tr-space-lg); }
   .wb-setting { padding: 0; }
+  [data-blocks][data-blocks] .wb-box :is(.k-composer-plus, .k-send) { width: var(--tr-target-touch); height: var(--tr-target-touch); }
+  [data-blocks][data-blocks] .wb-box .k-composer-ta { min-height: var(--tr-target-touch); }
 }
 @media (prefers-reduced-motion: reduce) { [data-blocks][data-blocks] .wb-insert { transition: none; } }

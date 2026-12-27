@@ -6,15 +6,19 @@ import { makeRoom, withKind, type Draft, type StepKind } from "./workflow-steps.
 
 /** Add a step after another, or first. It takes over where that step led, and sits between them on the canvas. `link` is the
  * way of that step it goes on. After a sort or a choice that is, unless given, the first answer with nowhere to go, the
- * first that leads to a step, or the first. */
-export function addStep(draft: Draft, kind: StepKind, id: string, after?: Step, link?: string): Draft {
+ * first that leads to a step, or the first. `said`: its settings as the engine made them from someone's words. */
+export function addStep(draft: Draft, kind: StepKind, id: string, after?: Step, link?: string, said?: Partial<Step>): Draft {
   const choices = after?.options ?? after?.sort?.answers;
   if (after && link === undefined) link = !choices ? "next" : `${after.options ? "options" : "sort.answers"}.${
     [choices.findIndex(row => !row.to), choices.findIndex((_, i) => after.sort || targetOf(after, `options.${i}.to`)), 0].find(i => i >= 0)}.to`;
   const to = after ? targetOf(after, link!) : draft.start;
   const { zone, stages } = makeRoom(draft.stages, kind.kind, after, draft.stages.find(s => s.id === to && s !== after));
-  const added = withKind({ id, title: kind.label, kind: "inbox", zone, instructions: null, planning: null, approver: null, message: null, close: null,
-    script: null, sort: null, next: to, onFail: null }, kind, draft.stages);
+  const blank: Step = { id, title: kind.label, kind: "inbox", zone, instructions: null, planning: null, approver: null, message: null, close: null,
+    script: null, sort: null, next: to, onFail: null };
+  // As the engine tried it (workflow-try.ts placed): each answer goes on, and a button nothing follows closes the request.
+  const lead = <T extends { to: string }>(rows: T[], none = "") => rows.map((row, i) => ({ ...row, to: to && (i === 0 || !row.to) ? to : row.to || none }));
+  const added: Step = !said ? withKind(blank, kind, draft.stages) : { ...blank, ...said, id, zone, next: said.options || said.sort ? null : to,
+    ...said.options && { options: lead(said.options, "end") }, ...said.sort && { sort: { ...said.sort, answers: lead(said.sort.answers) } } };
   if (!after) return { ...draft, start: id, stages: [added, ...stages] };
   return { ...draft, stages: stages.flatMap(s => s.id === after.id ? [set(s, link!, id), added] : [s]) };
 }
@@ -42,7 +46,7 @@ export function moveStep(draft: Draft, id: string, from: Spot | undefined, to: S
 // ---- The chain of blocks: every edit goes only where it makes nothing wrong ----
 
 /** What the engine says of a workflow being edited, with the other workflows that start when a request gets to a step. */
-export type Words = WorkflowEdit & { waiting?: { step: string; name: string }[] };
+export type Words = WorkflowEdit & { says?: boolean };
 export type BlockEditor = ReturnType<typeof blockEditor>;
 
 export function blockEditor(words: Words, draft: Draft) {
@@ -66,8 +70,22 @@ export function blockEditor(words: Words, draft: Draft) {
     const moved = canMove(step) ? moveStep(draft, step.id, outline.places.get(step.id), spot) : null;
     return moved && !newProblems(words, outline.problems, moved).length ? moved : null;
   };
+  /** The draft with these said steps put in one after the other, or why they can't be. The rules are an added block's own. */
+  const placing = (stages: readonly Record<string, unknown>[], at: Spot): { draft: Draft } | { refused: string } => {
+    let now = draft, line = outline, spot = at;
+    for (const stage of stages as unknown as Step[]) {
+      const kind = kinds.find(k => k.kind === stage.kind), after = now.stages.find(s => s.id === spot.after);
+      if (!kind) return { refused: "Update Toolroll to use this step." };
+      if (now.stages.some(s => s.id === stage.id) || !line.spots.some(one => spotId(one) === spotId(spot))) return { refused: "Its place in the workflow is gone. Say it again." };
+      const next = addStep(now, kind, stage.id, after, spot.link, stage), about = { added: stage.id, beside: [spot.after, after ? targetOf(after, spot.link) : now.start] };
+      if (newProblems(words, line.problems, next, about).length) return { refused: consequenceOf(words, now, next, about) || "It doesn’t fit here." };
+      [now, line] = [next, outlineOf(words, next)];
+      spot = line.spots.find(one => one.after === stage.id) ?? { after: stage.id, link: "next", label: "" };
+    }
+    return { draft: now };
+  };
   return {
-    words, draft, outline, kinds, nameOf, add, canMove, move, find,
+    words, draft, outline, placing, kinds, nameOf, add, canMove, move, find,
     isNamed: (step: Step) => isNamed(words, step),
     /** What can go at a place, or anywhere. */
     kindsAt: (spot?: Spot) => kinds.filter(kind => spot ? add(kind, "/new", spot) : outline.spots.some(one => add(kind, "/new", one))),
