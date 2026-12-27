@@ -54,6 +54,8 @@ import { projectName } from "./project.js";
 import { cardReference, type SourceLike } from "./task-source.js";
 import { parseContract, readVersioned, type ContractIssue, type ContractResult } from "./contracts/contract.js";
 import { stageReferenceProblems } from "./contracts/stage-output.js";
+import { WORKFLOW_PRESETS } from "./workflow-presets.js";
+import { builtinSkillOf } from "./builtin-skills-catalog.js";
 import {
   CHOICES_MAX, CHOICES_MIN, FLOW_ALIASES, FLOW_COLORS, FLOW_DEFINITION_VERSION, FLOW_END, FLOW_MERGE_METHODS, FLOW_STAGE_KINDS, flowDefinitionSchema, flowStepsSchema,
   HEADERS_MAX, legacySubagentStep, LONGEST_WAIT_MINUTES, savedFlowDefinitionSchema, SCRIPT_LANGUAGES, SCRIPT_NAME, sortKeyOf, SURE_AT_MAX, SURE_AT_MIN, ZONE_ID,
@@ -86,6 +88,7 @@ export const FLOW_KIND_WORDS: Record<FlowStageKind, { label: string; about: stri
   subagent: { label: "Subagent handles it", about: "A subagent reads the card, decides where it goes within its rules, and writes what the next zones send. When its rules say to ask, it asks you first." },
   send: { label: "Send to me", about: "Sends the card's owner what the step before produced: its summary, links and any screenshots, in each chat app they use and on the card. Then moves on." },
   choose: { label: "Person chooses", about: "Sends the card's owner what was done with 2 to 4 buttons you name, in their chat apps and here. Each leads to a zone or ignores the card; a reply instead goes where replies go, as the note." },
+  skill: { label: "Skill", about: "Runs a version-pinned modular skill inside the thread with reusable native cards and hands off its locked outputs to later steps." },
   done: { label: "Done", about: "The end of the flow." },
 };
 
@@ -224,6 +227,28 @@ function canonicalStage(input: unknown, index: number): unknown {
   const method = (["GET", "POST", "PUT", "PATCH", "DELETE"] as const).includes(request["method"] as "GET") ? request["method"] as string : "POST";
   const email = isRecord(stage["email"]) ? stage["email"] : {};
   const tool = isRecord(stage["tool"]) ? stage["tool"] : {};
+  const rawSkill = isRecord(stage["skill"]) ? stage["skill"] : typeof stage["skill"] === "string" ? { name: stage["skill"] } : {};
+  const canonicalSkill = () => {
+    const name = said(rawSkill["name"]);
+    const version = said(rawSkill["version"]);
+    const inputs = isRecord(rawSkill["inputs"])
+      ? Object.fromEntries(Object.entries(rawSkill["inputs"]).flatMap(([k, v]) => { const val = said(v); return val === null ? [] : [[k, val]]; }))
+      : undefined;
+    const outputs = Array.isArray(rawSkill["outputs"])
+      ? rawSkill["outputs"].filter((one): one is string => typeof one === "string" && one.trim() !== "")
+      : undefined;
+    const primitives = Array.isArray(rawSkill["primitives"])
+      ? rawSkill["primitives"].filter((one): one is string => typeof one === "string" && one.trim() !== "")
+      : undefined;
+    return {
+      name,
+      ...(version !== null ? { version } : {}),
+      ...(inputs && Object.keys(inputs).length > 0 ? { inputs } : {}),
+      ...(outputs && outputs.length > 0 ? { outputs } : {}),
+      ...(primitives && primitives.length > 0 ? { primitives } : {}),
+    };
+  };
+  const model = (kind === "task" || kind === "report" || kind === "draft" || kind === "skill") && given(stage["model"]) && stage["model"] !== "" ? said(stage["model"]) : undefined;
   return {
     id: stage["id"], title: said(stage["title"]), kind,
     zone: { x: coordinate(zone["x"], -20000, 20000, index * 320), y: coordinate(zone["y"], -20000, 20000, 0), w: coordinate(zone["w"], 220, 1200, 280), h: coordinate(zone["h"], 160, 1600, 360), color: FLOW_COLORS.includes(zone["color"] as FlowColor) ? zone["color"] : "slate" },
@@ -249,7 +274,9 @@ function canonicalStage(input: unknown, index: number): unknown {
     ...(kind === "subagent" && routes !== undefined ? { routes } : {}),
     ...(kind === "subagent" && stage["reply"] === true ? { reply: true } : {}),
     ...(kind === "choose" ? { options: Array.isArray(stage["options"]) ? stage["options"].map(one => { const row = isRecord(one) ? one : {}; return { label: said(row["label"]), to: said(row["to"]) }; }) : given(stage["options"]) ? stage["options"] : [] } : {}),
+    ...(kind === "skill" ? { skill: canonicalSkill() } : {}),
     ...(kind === "task" && given(stage["repo"]) && stage["repo"] !== "" ? { repo: said(stage["repo"]) } : {}),
+    ...(model !== undefined && model !== null ? { model } : {}),
     ...(limit === undefined ? {} : { limit }),
     next: kind === "sort" || kind === "choose" ? null : said(stage["next"]),
     onFail: said(stage["onFail"]),
@@ -427,8 +454,8 @@ export function flowDigest(definition: FlowDefinition): string {
   return createHash("sha256").update(JSON.stringify({ start: definition.start, terms })).digest("hex").slice(0, 32);
 }
 
-/** {{stage.<id>}} is an earlier zone's output; a report zone also fills {{stage.<id>.items}} and {{stage.<id>.report}}. */
-const FILLED = /\{\{\s*(card\.title|card\.description|card\.email|card\.source|note|stage\.([a-z0-9-]+(?:\.(?:items|report))?))\s*\}\}/g;
+/** {{stage.<id>}} is an earlier zone's output; report and skill zones also fill typed handoff fields. */
+const FILLED = /\{\{\s*(card\.title|card\.description|card\.email|card\.source|note|stage\.([a-z0-9-]+(?:\.(?:items|report|brief|decisions|chosenOption|canvasPage|findings|verdict|approvalDigest|artifact))?))\s*\}\}/g;
 /** `source` (v126): where the card came from, when an outside event's delivery made it ({{card.source}}). */
 type FlowFillCard = { title: string; description: string | null; note: string | null; outputs: Record<string, string>; source?: SourceLike | null };
 
@@ -529,7 +556,7 @@ function fillOne(key: string, stage: string | undefined, card: FlowFillCard): st
   }
 }
 
-const KIND_COLORS: Record<FlowStageKind, FlowColor> = { inbox: "slate", task: "blue", report: "violet", approval: "amber", check: "blue", "pull-request": "blue", update: "green", notify: "green", sort: "violet", draft: "violet", request: "blue", email: "green", tool: "blue", wait: "slate", subagent: "violet", send: "green", choose: "amber", done: "green" };
+const KIND_COLORS: Record<FlowStageKind, FlowColor> = { inbox: "slate", task: "blue", report: "violet", approval: "amber", check: "blue", "pull-request": "blue", update: "green", notify: "green", sort: "violet", draft: "violet", request: "blue", email: "green", tool: "blue", wait: "slate", subagent: "violet", send: "green", choose: "amber", skill: "violet", done: "green" };
 /** A step id as the lead may write it (sort_by_hand, Sort-By-Hand) in the one form zones use. */
 const idOf = (value: string) => value.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32);
 const slugOf = (title: string) => title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 28) || "zone";
@@ -668,6 +695,7 @@ export function flowFromSteps(input: unknown, previous: FlowDefinition | null = 
       // A kept step on our default instructions gets the default again, so it reads any research step added before it.
       instructions: kind === "subagent" ? step.instructions?.trim() || old?.instructions || "Read the card and decide what happens next."
         : kind === "draft" ? step.instructions?.trim() || old?.instructions || DRAFT_DEFAULT
+        : kind === "skill" ? step.instructions?.trim() || old?.instructions || null
         : kind === "task" || kind === "report"
         ? step.instructions?.trim() || (old?.instructions && old.instructions !== defaultInstructions(kind, previous!.stages.slice(0, previous!.stages.indexOf(old))) ? old.instructions : defaultInstructions(kind, earlier))
         : null,
@@ -696,7 +724,30 @@ export function flowFromSteps(input: unknown, previous: FlowDefinition | null = 
       ...(kind === "subagent" ? step.routes !== undefined ? routesOf(step.routes) : old?.routes === undefined ? {} : { routes: old.routes } : {}),
       ...(kind === "subagent" && (step.reply ?? old?.reply) === true ? { reply: true as const } : {}),
       ...(kind === "choose" ? { options: choicesFromStep(step, old?.options ?? null, at, find) } : {}),
+      ...(kind === "skill" ? (() => {
+        const raw = step.skill;
+        const skillName = typeof raw === "string" ? raw.trim() : raw?.name?.trim() || old?.skill?.name || "grill-me";
+        const builtin = builtinSkillOf(skillName);
+        if (typeof raw === "object" && raw !== null) {
+          return {
+            skill: {
+              name: skillName,
+              ...(raw.version !== undefined ? { version: raw.version } : builtin ? { version: builtin.version } : old?.skill?.version ? { version: old.skill.version } : {}),
+              ...(raw.inputs !== undefined ? { inputs: raw.inputs } : old?.skill?.inputs ? { inputs: old.skill.inputs } : {}),
+              ...(raw.outputs !== undefined ? { outputs: raw.outputs } : builtin ? { outputs: [...builtin.metadata.outputs] } : old?.skill?.outputs ? { outputs: old.skill.outputs } : {}),
+              ...(raw.primitives !== undefined ? { primitives: raw.primitives } : builtin ? { primitives: [...builtin.metadata.uiPrimitives] } : old?.skill?.primitives ? { primitives: old.skill.primitives } : {}),
+            },
+          };
+        }
+        return {
+          skill: {
+            name: skillName,
+            ...(builtin ? { version: builtin.version, outputs: [...builtin.metadata.outputs], primitives: [...builtin.metadata.uiPrimitives] } : old?.skill?.name === skillName ? { ...(old.skill.version ? { version: old.skill.version } : {}), ...(old.skill.inputs ? { inputs: old.skill.inputs } : {}), ...(old.skill.outputs ? { outputs: old.skill.outputs } : {}), ...(old.skill.primitives ? { primitives: old.skill.primitives } : {}) } : {}),
+          },
+        };
+      })() : {}),
       ...(kind === "task" && (step.repo ?? old?.repo ?? "").trim() !== "" ? { repo: (step.repo ?? old?.repo ?? "").trim() } : {}),
+      ...((kind === "task" || kind === "report" || kind === "draft" || kind === "skill") && (step.model ?? old?.model ?? "").trim() !== "" ? { model: (step.model ?? old?.model ?? "").trim() } : {}),
       ...(() => {
         // "If no reply" on a choice is where it moves once the reminder comes.
         const asked = kind === "choose" && step.thenMoveTo === undefined && typeof step.ifNoReply === "string" ? { ...step, thenMoveTo: step.ifNoReply } : step;
@@ -708,7 +759,7 @@ export function flowFromSteps(input: unknown, previous: FlowDefinition | null = 
   });
   // {{stage.<ref>}} in a step's words names a step as the lead wrote it (draftReply, Draft reply):
   // it is rewritten to that step's id, the same way the steps themselves are named.
-  const refs = (text: string) => text.replace(/\{\{\s*stage\.([A-Za-z0-9_ -]{1,60}?)(\.items|\.report)?\s*\}\}/g, (whole, ref: string, part: string | undefined) => {
+  const refs = (text: string) => text.replace(/\{\{\s*stage\.([A-Za-z0-9_ -]{1,60}?)(\.(?:items|report|brief|decisions|chosenOption|canvasPage|findings|verdict|approvalDigest|artifact))?\s*\}\}/g, (whole, ref: string, part: string | undefined) => {
     const hit = drafts.find(one => one.id === ref) ?? drafts.find(one => one.id === idOf(ref) || one.id.replace(/-/g, "") === idOf(ref).replace(/-/g, "") || one.title.toLowerCase() === ref.trim().toLowerCase());
     return hit === undefined ? whole : `{{stage.${hit.id}${part ?? ""}}}`;
   });
@@ -860,6 +911,7 @@ const REVIEW_JOBS: Record<FlowStageKind, string> = {
   subagent: "Asks an agent to handle the request",
   send: "Sends the result to the owner",
   choose: "Asks the owner to choose",
+  skill: "Runs a modular skill in the thread",
   done: "Ends the run",
 };
 
@@ -932,6 +984,7 @@ export function flowTerms(definition: FlowDefinition, previous: FlowDefinition |
     }
     if (stage.kind === "task" && stage.planning !== "auto") lines.push(stage.planning === "required" ? "Plans first." : "Builds without a plan.");
     if (stage.kind === "task" && stage.repo !== undefined) lines.push(`Builds in project: ${flowReviewLabel(projectName(stage.repo))}`);
+    if ((stage.kind === "task" || stage.kind === "report" || stage.kind === "draft") && stage.model !== undefined) lines.push(`Model: ${flowReviewLabel(stage.model)}`);
     if (stage.kind === "draft") lines.push(`Claude writes: ${plain(stage.instructions ?? "")}`, then(stage.next));
     else if (stage.kind === "request" && stage.request !== undefined) {
       const headers = Object.entries(stage.request.headers).map(([key, value]) => `${fieldName(key)}: ${plain(value, "header")}`);
@@ -955,6 +1008,15 @@ export function flowTerms(definition: FlowDefinition, previous: FlowDefinition |
     else if (stage.kind === "choose") lines.push(`Sends the card's owner (or the ${exact ? "workflow" : "flow"}'s) what the step before produced, and asks them to choose:`,
       ...(stage.options ?? []).map(one => route(one.label, one.to === FLOW_END ? "ignores the card." : to(one.to))),
       `Or a reply with what they'd change → ${replyTarget(stage) === null ? "not possible." : to(replyTarget(stage))}`);
+    else if (stage.kind === "skill" && stage.skill !== undefined) {
+      const version = stage.skill.version ? ` (${stage.skill.version})` : "";
+      lines.push(`Runs skill ${flowReviewLabel(stage.skill.name)}${version} in the thread.`);
+      if (stage.model) lines.push(`Model: ${flowReviewLabel(stage.model)}`);
+      if (stage.instructions) lines.push(`Guidance: ${plain(stage.instructions)}`);
+      if (stage.skill.outputs && stage.skill.outputs.length > 0) lines.push(`Hands off: ${stage.skill.outputs.join(", ")}`);
+      lines.push(then(stage.next));
+      if (stage.onFail !== null) lines.push(`If sent back → ${to(stage.onFail)}`);
+    }
     else if (stage.kind === "update") lines.push(`Comments on the issue the card came from: ${plain(stage.message ?? "", "quoted")}${stage.close === true ? "\nThen closes it (Linear: moves it to done)." : ""}`, then(stage.next), ...(stage.onFail === null ? [] : [`If it can't → ${to(stage.onFail)}`]));
     else if (stage.kind === "sort" && stage.sort !== null) {
       const percent = stage.sort.sureAt * 100;
@@ -1321,6 +1383,12 @@ export const FLOW_TEMPLATES: readonly { id: string; label: string; about: string
       ],
     },
   },
+  ...WORKFLOW_PRESETS.map(preset => ({
+    id: preset.id,
+    label: preset.name,
+    about: preset.about,
+    definition: preset.definition,
+  })),
   {
     id: "blank",
     label: "Blank flow",

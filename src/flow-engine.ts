@@ -23,6 +23,7 @@ import { readVerifiedReport, scanForSecrets } from "./evidence.js";
 import { cardFollowers, notifyPeople } from "./flow-people.js";
 import { DRAFT_CHARS, wholeDraft } from "./flow-draft.js";
 import { chooseStep, flowPersonOf, sendStep } from "./flow-send.js";
+import { ensureSkillStepSession } from "./skill-step-runtime.js";
 import { parseSoul, subagentLabel } from "./subagents.js";
 import type { FlowCardRow, FlowRow, Store, SubagentRow } from "./store.js";
 import { cardTaskArchived, taskArchived } from "./task-archive.js";
@@ -225,6 +226,10 @@ function advanceCard(store: Store, flow: FlowRow, definition: FlowDefinition | n
     case "choose":
       // The same, with the zone's options as buttons: the card waits for the person's choice (chooseFlowCard).
       chooseStep(store, flow, definition, stage, card, now, options.evidenceRoot);
+      return;
+    case "skill":
+      // Version-pinned modular skill step running interactively inside the thread.
+      ensureSkillStepSession(store, flow, definition, stage, card, now);
       return;
     case "task":
     case "report":

@@ -40,7 +40,7 @@ test("the web settings read every field described to native clients, and only th
           const current = Reflect.get(target, key, receiver);
           if (typeof key !== "string" || !prefix && ["id", "kind", "title", "zone"].includes(key)) return current;
           const path = prefix + key;
-          if (["sort", "wait", "email", "request", "tool"].includes(path) && current) return track(current, path + ".");
+          if (["sort", "wait", "email", "request", "tool", "skill"].includes(path) && current) return track(current, path + ".");
           seen.add(path);
           if (Array.isArray(current)) return current.map(item => typeof item === "object" ? track(item, path + ".") : item);
           return current;

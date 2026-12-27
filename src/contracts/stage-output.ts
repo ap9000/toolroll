@@ -23,12 +23,32 @@ export const stageHandoffSchema = z.strictObject({
   text: z.string().describe("{{stage.<id>}}: what the zone produced, whole up to TEXT_LIMITS.stageOutput characters; a longer one says where it is kept whole."),
   items: z.string().optional().describe("{{stage.<id>.items}}: what a research zone found, as a numbered list (title, why, link)."),
   report: z.string().optional().describe("{{stage.<id>.report}}: a research zone's whole report (REPORT_FILL_LIMIT)."),
+  brief: z.string().optional().describe("{{stage.<id>.brief}}: locked Requirements Brief artifact from a skill step like grill-me."),
+  decisions: z.string().optional().describe("{{stage.<id>.decisions}}: structured decisions recorded by an interactive skill step."),
+  chosenOption: z.string().optional().describe("{{stage.<id>.chosenOption}}: chosen UX/design option from a picker skill step like mock-abc."),
+  canvasPage: z.string().optional().describe("{{stage.<id>.canvasPage}}: linked Toolroll Canvas Page slug from a design skill step."),
+  findings: z.string().optional().describe("{{stage.<id>.findings}}: triaged review findings from a review skill step."),
+  verdict: z.string().optional().describe("{{stage.<id>.verdict}}: review triage outcome (approved or fixes requested)."),
+  approvalDigest: z.string().optional().describe("{{stage.<id>.approvalDigest}}: signed approval digest from a launch gate skill step."),
+  artifact: z.string().optional().describe("{{stage.<id>.artifact}}: generic locked artifact output from any custom skill step."),
 });
 
 export type StageHandoff = z.infer<typeof stageHandoffSchema>;
 export type StageField = Exclude<keyof StageHandoff, "text">;
 
 const words = stageHandoffSchema.pick({ text: true });
+const reportHandoff = stageHandoffSchema.pick({ text: true, items: true, report: true });
+const skillHandoff = stageHandoffSchema.pick({
+  text: true,
+  brief: true,
+  decisions: true,
+  chosenOption: true,
+  canvasPage: true,
+  findings: true,
+  verdict: true,
+  approvalDigest: true,
+  artifact: true,
+});
 
 /**
  * What each zone kind hands on, or null when it hands nothing on (it holds, asks, messages or ends). A sort hands on its
@@ -36,8 +56,8 @@ const words = stageHandoffSchema.pick({ text: true });
  * Send to me zone what it sent.
  */
 export const STAGE_HANDOFFS = {
-  inbox: null, task: words, report: stageHandoffSchema, approval: null, check: words, "pull-request": words, update: words, notify: null,
-  sort: words, draft: words, request: words, email: words, tool: words, wait: words, subagent: words, send: words, choose: null, done: null,
+  inbox: null, task: words, report: reportHandoff, approval: null, check: words, "pull-request": words, update: words, notify: null,
+  sort: words, draft: words, request: words, email: words, tool: words, wait: words, subagent: words, send: words, choose: null, skill: skillHandoff, done: null,
 } as const satisfies Record<FlowStageKind, z.ZodObject | null>;
 
 /** The extra `{{stage.<id>.<field>}}` fields a zone kind hands on. */
@@ -124,6 +144,9 @@ function templateFields(stage: FlowStage): { path: string; text: string }[] {
   }
   if (stage.email !== undefined) { add("email.to", stage.email.to); add("email.subject", stage.email.subject); add("email.body", stage.email.body); }
   if (stage.tool !== undefined) add("tool.args", stage.tool.args);
+  if (stage.skill?.inputs !== undefined) {
+    for (const [key, value] of Object.entries(stage.skill.inputs)) add(`skill.inputs.${key}`, value);
+  }
   return fields;
 }
 
@@ -141,6 +164,11 @@ function stageReferenceProblem(definition: FlowDefinition, reference: string): s
   if (stage === undefined) return `${reference} is not available: there's no zone called ${zone === "" ? "(none)" : zone}`;
   if (STAGE_HANDOFFS[stage.kind] === null) return `${reference} is not available: ${stage.title} hands nothing on`;
   if (field === "") return null;
+  if (stage.kind === "skill" && stage.skill?.outputs && stage.skill.outputs.length > 0) {
+    if (stage.skill.outputs.includes(field)) return null;
+    const offered = [`{{stage.${zone}}}`, ...stage.skill.outputs.map(one => `{{stage.${zone}.${one}}}`)];
+    return `${reference} is not available (${stage.title} hands on ${offered.length === 1 ? offered[0] : `${offered.slice(0, -1).join(", ")} and ${offered.at(-1)}`})`;
+  }
   const fields = stageFieldsOf(stage.kind);
   if ((fields as string[]).includes(field)) return null;
   const offered = [`{{stage.${zone}}}`, ...fields.map(one => `{{stage.${zone}.${one}}}`)];

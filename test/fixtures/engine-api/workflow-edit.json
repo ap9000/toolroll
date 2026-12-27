@@ -187,6 +187,119 @@
   ],
   "kinds": [
     {
+      "kind": "skill",
+      "label": "Skill",
+      "about": "Runs a version-pinned modular skill inside the thread with reusable native cards and hands off its locked outputs to later steps.",
+      "symbol": "sparkles",
+      "group": "agents",
+      "defaults": {
+        "skill": {
+          "name": "grill-me",
+          "version": "builtin:18c751193bfb7544",
+          "outputs": [
+            "brief",
+            "decisions"
+          ],
+          "primitives": [
+            "question-card",
+            "live-spec"
+          ]
+        }
+      },
+      "fields": [
+        {
+          "path": "skill.name",
+          "label": "Skill",
+          "input": "choice",
+          "options": [
+            {
+              "label": "Grill Me",
+              "set": {
+                "skill.name": "grill-me",
+                "skill.version": "builtin:18c751193bfb7544",
+                "skill.outputs": [
+                  "brief",
+                  "decisions"
+                ],
+                "skill.primitives": [
+                  "question-card",
+                  "live-spec"
+                ]
+              }
+            },
+            {
+              "label": "Mock A / B / C",
+              "set": {
+                "skill.name": "mock-abc",
+                "skill.version": "builtin:129efaa5e45ca9fb",
+                "skill.outputs": [
+                  "chosenOption",
+                  "canvasPage"
+                ],
+                "skill.primitives": [
+                  "ab-picker",
+                  "live-spec"
+                ]
+              }
+            },
+            {
+              "label": "Review",
+              "set": {
+                "skill.name": "review-triage",
+                "skill.version": "builtin:6b3172b06f531591",
+                "skill.outputs": [
+                  "findings",
+                  "verdict"
+                ],
+                "skill.primitives": [
+                  "diff-triage",
+                  "screenshot-gallery"
+                ]
+              }
+            },
+            {
+              "label": "Launch",
+              "set": {
+                "skill.name": "launch-gate",
+                "skill.version": "builtin:b8aef73a6204e7f7",
+                "skill.outputs": [
+                  "approvalDigest"
+                ],
+                "skill.primitives": [
+                  "screenshot-gallery",
+                  "approval-gate"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "path": "instructions",
+          "label": "Extra guidance (optional)",
+          "input": "longText",
+          "max": 8000,
+          "hint": "Optional focus or constraints for this skill. Earlier locked outputs flow in automatically."
+        },
+        {
+          "path": "next",
+          "label": "Then",
+          "input": "step",
+          "empty": "Wait here"
+        },
+        {
+          "path": "onFail",
+          "label": "If sent back",
+          "input": "step",
+          "empty": "Wait here"
+        },
+        {
+          "path": "limit",
+          "label": "Time limit",
+          "input": "limit"
+        }
+      ]
+    },
+    {
       "kind": "task",
       "label": "Build",
       "about": "An agent does the work as a task, with the usual approvals and checks.",
@@ -202,7 +315,7 @@
           "label": "What the agent should do",
           "input": "longText",
           "max": 8000,
-          "hint": "Use {{card.title}}, {{card.description}}, {{note}} for the latest send-back note, or {{stage.<step id>}} for an earlier report."
+          "hint": "Describe the outcome in plain words. Card details and earlier step outputs are included automatically."
         },
         {
           "path": "planning",
@@ -263,7 +376,7 @@
           "label": "What the agent should do",
           "input": "longText",
           "max": 8000,
-          "hint": "Use {{card.title}}, {{card.description}}, {{note}} for the latest send-back note, or {{stage.<step id>}} for an earlier report."
+          "hint": "Describe the outcome in plain words. Card details and earlier step outputs are included automatically."
         },
         {
           "path": "next",
@@ -296,10 +409,10 @@
       "fields": [
         {
           "path": "instructions",
-          "label": "What Claude should write",
+          "label": "What the agent should write",
           "input": "longText",
           "max": 8000,
-          "hint": "Claude reads the card and what earlier steps said. Put a “Person decides” step next to read and edit it first."
+          "hint": "Reads the card and what earlier steps said. Add a “Person decides” step next to read and edit it first."
         },
         {
           "path": "next",
@@ -889,7 +1002,7 @@
           "label": "Comment on the issue",
           "input": "longText",
           "max": 1000,
-          "hint": "Use {{card.title}}, {{note}} or {{stage.<step id>}}."
+          "hint": "Card details and earlier step outputs fill in automatically."
         },
         {
           "path": "close",
@@ -976,7 +1089,7 @@
           "label": "Email",
           "input": "longText",
           "max": 8000,
-          "hint": "Fill-ins include {{card.title}}, {{card.description}}, {{card.email}} and {{stage.<step id>}}."
+          "hint": "Card details and outputs from earlier steps fill in automatically."
         },
         {
           "path": "next",
@@ -1029,7 +1142,8 @@
           "label": "Arguments",
           "input": "longText",
           "max": 4000,
-          "hint": "JSON, with fill-ins inside its strings. Fill-ins include {{card.title}}, {{card.description}}, {{card.email}} and {{stage.<step id>}}."
+          "hint": "JSON arguments passed to the tool. Card details and outputs from earlier steps fill in automatically.",
+          "advanced": true
         },
         {
           "path": "next",
@@ -1107,7 +1221,7 @@
           "label": "Address",
           "input": "text",
           "max": 2000,
-          "hint": "Write out the host. Fill-ins can go after it. Fill-ins include {{card.title}}, {{card.description}}, {{card.email}} and {{stage.<step id>}}."
+          "hint": "Write out the host. Card details and outputs from earlier steps fill in automatically."
         },
         {
           "path": "request.headers",
@@ -1129,14 +1243,15 @@
               "input": "text",
               "max": 500
             }
-          ]
+          ],
+          "advanced": true
         },
         {
           "path": "request.body",
           "label": "What it sends",
           "input": "longText",
           "max": 8000,
-          "hint": "JSON is sent as JSON, with fill-ins inside its strings. Other text is sent as plain text.",
+          "hint": "JSON is sent as JSON; other text is sent as plain text.",
           "when": {
             "path": "request.method",
             "is": [
@@ -1144,7 +1259,8 @@
               "PUT",
               "PATCH"
             ]
-          }
+          },
+          "advanced": true
         },
         {
           "path": "next",
@@ -1244,7 +1360,8 @@
               "input": "text",
               "max": 64
             }
-          ]
+          ],
+          "advanced": true
         },
         {
           "path": "next",

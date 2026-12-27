@@ -26,6 +26,8 @@ export const TEXT_LIMITS = {
   /** Who decides a "Person decides" zone (a sign-in name), and the subagent who works a zone, as written. */
   flowDecider: 64,
   flowSubagent: 40,
+  /** Optional per-step model choice (e.g. "claude:claude-sonnet-4-6" or live catalog id). */
+  flowModel: 120,
   /** A Build zone's other project: its path. */
   flowRepo: 1_000,
   /** A script's or subagent's answer, a choice's button, a Sort zone's answer and what it means, its question, and a score's level. */

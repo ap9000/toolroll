@@ -34,9 +34,13 @@ import { requestContext } from "../server/request-context.js";
 import { canvasProjectId } from "../canvas-reads.js";
 import { canvasIdKey } from "./canvas.js";
 import { keyStatus } from "../keys.js";
-import { EditProblem, workflowEdit } from "../workflow-edit.js";
+import { EditProblem, workflowEdit, workflowProject } from "../workflow-edit.js";
 import { confirmWorkflow, onMac, previewWorkflow, workflowChallenge, workflowList, WorkflowFieldError } from "../workflow-start.js";
-import { decideFlowCard } from "../flow-engine.js";
+import { listAvailableSkills } from "../builtin-skills.js";
+import { WORKFLOW_PRESETS } from "../workflow-presets.js";
+import { liveStepModelOptions } from "../workflow-kinds.js";
+import { applySkillStepAction, ensureSkillStepSession, readSkillStepSession, SkillStepError } from "../skill-step-runtime.js";
+import { decideFlowCard, flowDefinitionOf } from "../flow-engine.js";
 import { chooseFlowCard } from "../flow-send.js";
 import { flowTextHash, phoneFlowCard, phoneFlowCardWire, type PhoneFlowCard } from "./flow-card.js";
 import { verifiedAuthor, type Store } from "../store.js";
@@ -161,6 +165,9 @@ export interface CompanionActionHandlers {
   /** A workflow card for this approver (flow-card.ts), and acting on it with a fresh passkey tap bound to it. */
   workflowList: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   workflowOpen: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
+  workflowPresets?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
+  workflowSkillRead?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
+  workflowSkillAct?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   workflowPreview: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   workflowConfirm: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   flowCardRead: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
@@ -1076,6 +1083,53 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       if (typeof project !== "string" || typeof id !== "string") throw new CompanionActionError("invalid_params", "Choose a workflow.");
       return workflowEdit(store, workflowActor(principal), project, id, true, { dir: runtime.options?.configDir ?? null,
         sortReady: keyStatus("openrouter", runtime.options?.connectionHome ?? homedir()).set });
+    }),
+    workflowPresets: (principal, params) => workflowCall(() => {
+      const actor = workflowActor(principal);
+      const projectParam = typeof params["project"] === "string" ? params["project"] : undefined;
+      const repo = actor.repos.find(r => workflowProject(r) === projectParam || r === projectParam) ?? actor.repos[0] ?? null;
+      return {
+        project: repo ? workflowProject(repo) : null,
+        presets: WORKFLOW_PRESETS.map(({ id, templateId, name, tagline, about, symbol, steps }) => ({ id, templateId, name, tagline, about, symbol, steps })),
+        skills: repo ? listAvailableSkills(store, repo) : [],
+        models: repo ? liveStepModelOptions(store, repo) : [],
+      };
+    }),
+    workflowSkillRead: (principal, params) => workflowCall(() => {
+      const actor = workflowActor(principal);
+      const flowId = Number(params["flow"]), cardId = Number(params["card"]);
+      if (!Number.isSafeInteger(flowId) || !Number.isSafeInteger(cardId)) throw new CompanionActionError("invalid_params", "Specify flow and card.");
+      const flow = store.getFlow(flowId);
+      if (!flow || flow.state !== "active" || !actor.repos.includes(flow.repo)) throw new CompanionActionError("not_found", "Workflow not found.");
+      const definition = flowDefinitionOf(flow);
+      const card = store.getFlowCard(cardId);
+      if (!definition || !card || card.flow !== flow.id) throw new CompanionActionError("not_found", "Card not found.");
+      const stage = definition.stages.find(s => s.id === card.stage);
+      if (!stage || stage.kind !== "skill") return { session: null };
+      const existing = readSkillStepSession(card);
+      const session = existing ?? store.transact(() => {
+        const fresh = store.getFlowCard(cardId);
+        return fresh && fresh.state === "active" && fresh.stage === stage.id ? ensureSkillStepSession(store, flow, definition, stage, fresh, now()) : null;
+      });
+      return { session };
+    }),
+    workflowSkillAct: (principal, params) => workflowCall(() => {
+      const actor = workflowActor(principal);
+      const flowId = Number(params["flow"]), cardId = Number(params["card"]);
+      if (!Number.isSafeInteger(flowId) || !Number.isSafeInteger(cardId)) throw new CompanionActionError("invalid_params", "Specify flow and card.");
+      const flow = store.getFlow(flowId);
+      if (!flow || flow.state !== "active" || !actor.repos.includes(flow.repo)) throw new CompanionActionError("not_found", "Workflow not found.");
+      const definition = flowDefinitionOf(flow);
+      if (!definition) throw new CompanionActionError("invalid_params", "This workflow cannot be read.");
+      try {
+        return applySkillStepAction(store, flow, definition, cardId, actor.name, params["action"], now());
+      } catch (err) {
+        if (err instanceof SkillStepError) {
+          const code = err.code === "not-found" ? "not_found" : err.code === "stale" || err.code === "digest-mismatch" ? "changed" : "invalid_params";
+          throw new CompanionActionError(code, err.message);
+        }
+        throw err;
+      }
     }),
     workflowPreview: (principal, params) => workflowCall(() => previewWorkflow(store, workflowActor(principal), params["workflow"], now(), true)),
     workflowConfirm: (principal, params) => {

@@ -1401,9 +1401,11 @@ type BrowserFailure = { kind?: "requirement" | "check" | "reason"; /** The store
 type BrowserRunChecks = { action: string; level: "quick" | "full"; returnTo: string };
 /** One zone on a flow's canvas: its step, where it leads, and where it sits. */
 export type BrowserFlowStage = {
-  id: string; title: string; kind: "inbox" | "task" | "report" | "approval" | "check" | "pull-request" | "update" | "notify" | "sort" | "draft" | "request" | "email" | "tool" | "wait" | "subagent" | "send" | "choose" | "done";
+  id: string; title: string; kind: "inbox" | "task" | "report" | "approval" | "check" | "pull-request" | "update" | "notify" | "sort" | "draft" | "request" | "email" | "tool" | "wait" | "subagent" | "send" | "choose" | "skill" | "done";
   zone: { x: number; y: number; w: number; h: number; color: string };
   instructions: string | null; planning: "auto" | "required" | "skip" | null; approver: string | null; message: string | null;
+  skill?: { name: string; version?: string | null | undefined; inputs?: Record<string, string> | undefined; outputs?: string[] | undefined; primitives?: string[] | undefined } | undefined;
+  model?: string | undefined;
   /** An approval zone the flow's owner decides. */
   toOwner?: boolean;
   /** v87: a web request, an email, a project tool call. */
