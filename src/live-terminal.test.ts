@@ -11,6 +11,8 @@ import { readFileSync } from "node:fs";
 import { fakePid } from "../test/fake-pid.js";
 import { createRequire } from "node:module";
 import { CLOSE_GRACE_MS, dropPendingInput, MIRROR_PAUSE_CHARS, VIEWER_PAUSE_BYTES, resolveLoginShell, takeOverAgentEnvironment, trustedPath, loadPtySpawn, MAX_PENDING_INPUT, membersOf, parseTerminalFrame, pendingInputOf, readProcessTable, ScreenMirror, TerminalHost, type ProcessTable, type PtySpawn, type TerminalControl, type TerminalLedger } from "./live-terminal.js";
+import { resolveEngineBinary } from "./engine-launch.js";
+import { folderOf, hiddenOrphan, hiddenOrphanUnderSubreaper, over, parentOf, waitUntil, type OrphanFacts } from "../test/hidden-orphan.js";
 import { INSIDE_FENCE } from "../test/inside-fence.js";
 
 const ALEX = { name: "alex", generation: 1 };
@@ -527,6 +529,40 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
     } finally { mover.kill("SIGKILL"); }
     await until(() => gone(mover.pid!));
     await host.remove(started.id);
+  });
+
+  // Linux only: there Toolroll's own engine hides its working directory from everyone.
+  test.skipIf(process.platform !== "linux")("another program's process that hides its folder never keeps a terminal's worktree", async () => {
+    const plain = new TerminalHost({ spawn: spawn!, worktreeRoot: join(dir, "elsewhere"), closeGraceMs: 300, programs: { shell: { file: "/bin/sh", args: [] } }, env: () => ({ PATH: process.env["PATH"] ?? "", HOME: dir }) });
+    const started = await plain.start(ALEX, repo, "shell");
+    // From here a new process is listed as newer than the terminal: `ps` gives a start up to two seconds early.
+    await waitUntil(() => Date.parse(execFileSync("/bin/sh", ["-c", "ps -o lstart= -p $$"], { encoding: "utf8" })) >= Date.parse(started.startedAt));
+    // A worker started again after the terminal opened, and the engine it keeps: in a session of its own, saying so once its folder is hidden.
+    const worker = spawnChild(process.execPath, ["-e", `const engine = require("node:child_process").spawn(process.argv[1], ["serve"], { cwd: "/", detached: true, stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
+      engine.stdio[4].once("data", () => console.log(engine.pid));`, resolveEngineBinary()!], { stdio: ["ignore", "pipe", "inherit"] });
+    let engine = 0;
+    try {
+      engine = Number(await new Promise(resolve => worker.stdout!.once("data", resolve)));
+      expect([folderOf(engine), parentOf(engine)]).toEqual(["EACCES", worker.pid]);
+      await plain.close(started.id);
+      expect(plain.get(started.id)).toMatchObject({ cleanup: "clean" });
+      await plain.remove(started.id);
+      expect(existsSync(started.worktree)).toBe(false);
+      expect(over(engine)).toBe(false);
+    } finally {
+      if (engine > 0) process.kill(engine, "SIGKILL");
+      worker.kill("SIGKILL");
+      await plain.stop();
+    }
+  });
+
+  test.skipIf(process.platform !== "linux")("a terminal's own daemon that hides its folder, its parents gone, keeps the worktree until it ends, whoever adopted it", async () => {
+    const own = (facts: OrphanFacts) => ({ folder: "EACCES", cleanup: "uncertain", refused: expect.stringContaining(`may still be running in this terminal's worktree (process ${facts.pid})`), alive: true, kept: true, removedOnceGone: true });
+    const orphan = await hiddenOrphan(dir, repo);
+    expect(orphan).toMatchObject(own(orphan));
+    mkdirSync(join(dir, "under"));
+    const { subreaper, facts } = await hiddenOrphanUnderSubreaper(join(dir, "under"), repo);
+    expect(facts).toMatchObject({ ...own(facts), adopter: subreaper });
   });
 
   test("an unreadable list of who works in the worktree is uncertain", async () => {

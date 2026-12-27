@@ -102,7 +102,13 @@ public enum WorkflowValue: Codable, Equatable, Sendable {
         }
     }
 
-    fileprivate var links: [String] {
+    /// The step a way on names, if it names one. A choice's "end" closes the request, whatever a step may be called.
+    func target(_ path: String) -> String? {
+        guard case .string(let id) = self[path], !id.isEmpty, id != "end" || !path.hasPrefix("options.") else { return nil }
+        return id
+    }
+
+    var links: [String] {
         ["next"] + branches.map(\.path) + ["onFail", "limit.to"]
     }
 }
@@ -122,12 +128,18 @@ public struct WorkflowEdit: Decodable, Sendable {
         public let group, needs: String?
         public let defaults: WorkflowValue
         public let fields: [Field]
+        /// Missing from an older Toolroll, whose steps read by their labels.
+        public let block: Block?
+        public var name: String { block?.name ?? label }
         public var acceptsNext: Bool { fields.contains { $0.path == "next" } }
     }
     public struct Spot: Identifiable, Hashable, Sendable {
         public let after: String?
         public let link, label: String
         public var id: String { (after ?? "") + "/" + link }
+        /// The same place whatever it is called.
+        public static func == (a: Self, b: Self) -> Bool { a.id == b.id }
+        public func hash(into hasher: inout Hasher) { hasher.combine(id) }
     }
     public struct Field: Decodable, Sendable {
         public struct Condition: Decodable, Sendable {
@@ -136,6 +148,7 @@ public struct WorkflowEdit: Decodable, Sendable {
         }
         public struct Option: Decodable, Sendable {
             public let label: String
+            public let say: String?
             public let set: [String: WorkflowValue]
             public func matches(_ item: WorkflowValue) -> Bool {
                 func value(_ raw: WorkflowValue?) -> WorkflowValue { raw == .bool(false) ? .null : raw ?? .null }
@@ -148,6 +161,8 @@ public struct WorkflowEdit: Decodable, Sendable {
         public let options: [Option]?
         public let item: [Field]?
         public let min, max: Int?
+        public let advanced: Bool?
+        public var isAdvanced: Bool { advanced == true }
 
         public func visible(in value: WorkflowValue) -> Bool {
             guard let when else { return true }
@@ -165,6 +180,8 @@ public struct WorkflowEdit: Decodable, Sendable {
     public let stages: [WorkflowValue]
     /// Missing from an older Toolroll, which refuses on Save instead.
     public let startSteps: [StartStep]?
+    public let begins: [Begin]?
+    public let blockGroups: [Group]?
 
     public func refusal(deleting id: String) -> String? {
         startSteps?.first { $0.step == id }.map { $0.name + " starts here. On the web, remove it or have it start in another step first." }
@@ -187,8 +204,7 @@ public struct WorkflowEdit: Decodable, Sendable {
     public func spots(in draft: Draft) -> [Spot] {
         [Spot(after: nil, link: "next", label: "First")] + draft.ordered.flatMap { step in
             let branches = step.branches
-            let continues = kind(of: step)?.acceptsNext ?? branches.isEmpty
-            return (continues ? [Spot(after: step.id, link: "next", label: "After " + step.title)] : []) + branches.map {
+            return (takes("next", step) ? [Spot(after: step.id, link: "next", label: "After " + step.title)] : []) + branches.map {
                 Spot(after: step.id, link: $0.path, label: "After " + step.title + " · " + $0.answer)
             }
         }
@@ -223,6 +239,7 @@ public struct WorkflowEdit: Decodable, Sendable {
             }
         }
         result["kind"] = .string(kind.kind)
+        if !isNamed(step) { result["title"] = .string(kind.name) }
         if result["limit.to"] != nil, kind.fields.first(where: { $0.path == "limit" })?.empty == nil {
             result["limit.to"] = .null
         }
@@ -244,37 +261,34 @@ public struct WorkflowEdit: Decodable, Sendable {
             func visit(_ id: String) {
                 guard seen.insert(id).inserted, let value = step(id) else { return }
                 result.append(value)
-                for path in value.links {
-                    if case .string(let destination) = value[path] { visit(destination) }
-                }
+                for destination in value.links.compactMap(value.target) { visit(destination) }
             }
             visit(start)
             for stage in stages { visit(stage.id) }
             return result
         }
 
-        public mutating func add(_ kind: Kind, id: String, after previous: String?, link: String = "next") {
-            guard !id.isEmpty, step(id) == nil else { return }
+        /// `WorkflowOutline.fits` says whether it may go here.
+        @discardableResult public mutating func add(_ kind: Kind, id: String, after previous: String?, link: String = "next") -> Bool {
+            guard !id.isEmpty, step(id) == nil else { return false }
             var value = kind.defaults
             value["id"] = .string(id)
             value["kind"] = .string(kind.kind)
-            if value.title.isEmpty || value["title"] == nil { value["title"] = .string(kind.label) }
+            if value.title.isEmpty || value["title"] == nil { value["title"] = .string(kind.name) }
             if let previous, let index = stages.firstIndex(where: { $0.id == previous }) {
-                let target = stages[index][link] ?? .null
-                if target != .string("end") {
-                    if !kind.acceptsNext, !value.branches.isEmpty {
-                        if case .string(let next) = target, !next.isEmpty { value.lead(to: next) }
-                    } else { value["next"] = target }
-                }
+                let next = stages[index].target(link)
+                if kind.acceptsNext { value["next"] = next.map(WorkflowValue.string) ?? .null }
+                else if let next, !value.branches.isEmpty { value.lead(to: next) }
                 stages[index][link] = .string(id)
                 stages.insert(value, at: index + 1)
             } else {
                 if !kind.acceptsNext, !value.branches.isEmpty {
                     if !start.isEmpty { value.lead(to: start) }
-                } else { value["next"] = start.isEmpty ? .null : .string(start) }
+                } else if kind.acceptsNext { value["next"] = start.isEmpty ? .null : .string(start) }
                 start = id
                 stages.insert(value, at: 0)
             }
+            return true
         }
 
         /// A sort or a choice keeps its own answers, so nothing leads to its copy until someone points an answer there.
@@ -297,45 +311,10 @@ public struct WorkflowEdit: Decodable, Sendable {
             if start == id { start = next ?? stages.first?.id ?? "" }
             for index in stages.indices {
                 let target = next == stages[index].id ? nil : next
-                for path in stages[index].links where stages[index][path] == .string(id) {
+                for path in stages[index].links where stages[index].target(path) == id {
                     stages[index][path] = target.map(WorkflowValue.string) ?? (path.hasPrefix("options.") ? .string("end") : .null)
                 }
             }
-        }
-
-        private func pair(_ id: String, by offset: Int) -> (Int, Int, Int?)? {
-            guard offset == -1 || offset == 1 else { return nil }
-            let path = ordered
-            guard let index = path.firstIndex(where: { $0.id == id }), path.indices.contains(index + offset) else { return nil }
-            let first = min(index, index + offset)
-            let a = path[first], b = path[first + 1]
-            guard a.next == b.id, a.branches.isEmpty, b.branches.isEmpty else { return nil }
-            var previous: Int?
-            for i in stages.indices {
-                for key in stages[i].links {
-                    if stages[i][key] == .string(a.id) {
-                        guard key == "next", previous == nil, first > 0, stages[i].id == path[first - 1].id else { return nil }
-                        previous = i
-                    }
-                    if stages[i][key] == .string(b.id), key != "next" || stages[i].id != a.id { return nil }
-                }
-            }
-            guard (previous == nil ? start == a.id : start != a.id), start != b.id,
-                  let left = stages.firstIndex(where: { $0.id == a.id }),
-                  let right = stages.firstIndex(where: { $0.id == b.id }) else { return nil }
-            return (left, right, previous)
-        }
-
-        public func canMove(_ id: String, by offset: Int) -> Bool { pair(id, by: offset) != nil }
-
-        public mutating func move(_ id: String, by offset: Int) {
-            guard let (a, b, previous) = pair(id, by: offset) else { return }
-            let left = stages[a], right = stages[b]
-            if let previous { stages[previous]["next"] = .string(right.id) }
-            else { start = right.id }
-            stages[a]["next"] = right["next"] ?? .null
-            stages[b]["next"] = .string(left.id)
-            stages.swapAt(a, b)
         }
     }
 }

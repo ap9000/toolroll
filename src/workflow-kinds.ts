@@ -10,9 +10,11 @@ import { labelOf } from "./subagent-admin.js";
 import { TEXT_LIMITS as limits } from "./text-limits.js";
 
 type Patch = Record<string, unknown>;
-type Choice = { label: string; set: Patch };
+/** `say` is the choice inside a block's sentence, where its label is too long to read. */
+type Choice = { label: string; set: Patch; say?: string };
 type WorkflowField = {
   path: string; label: string; hint?: string; empty?: string; min?: number; max?: number;
+  advanced?: boolean;
   input: "text" | "longText" | "choice" | "toggle" | "step" | "duration" | "limit" | "time" | "percent" | "list";
   options?: Choice[]; item?: WorkflowField[]; add?: string; when?: { path: string; is: unknown[] };
 };
@@ -32,7 +34,7 @@ const GROUP_OF: Record<Exclude<FlowStageKind, "done">, (typeof STEP_GROUPS)[numb
 export type StepSetup = { dir: string | null; sortReady: boolean };
 export type StepKind = { kind: FlowStageKind; label: string; about: string; symbol: string; group?: string; needs?: string; defaults: Patch; fields: WorkflowField[] };
 
-const option = (label: string, set: Patch): Choice => ({ label, set });
+const option = (label: string, set: Patch, say?: string): Choice => ({ label, set, ...(say ? { say } : {}) });
 const choice = (path: string, label: string, options: Choice[]): WorkflowField => ({ path, label, input: "choice", options });
 const text = (path: string, label: string, max: number, long = false, hint?: string): WorkflowField =>
   ({ path, label, input: long ? "longText" : "text", max, ...(hint ? { hint } : {}) });
@@ -55,8 +57,8 @@ export function stepKinds(store: Store, repo: string, { projects = [], owners = 
   const tools = projectToolsOf(store, repo);
   const firstTool = tools[0];
   const firstFunction = (tool: typeof firstTool) => tool?.lastTest?.ok ? tool.lastTest.tools[0] ?? "" : "";
-  const decider = (label: string, approver: string | null, toOwner: boolean, subagent: string | null = null) =>
-    option(label, { approver, toOwner, subagent });
+  const decider = (label: string, approver: string | null, toOwner: boolean, subagent: string | null = null, say?: string) =>
+    option(label, { approver, toOwner, subagent }, say);
   const wait = (input: WorkflowField["input"], path: string, label: string, ...is: string[]): WorkflowField =>
     ({ path, label, input, when: { path: "wait.for", is } });
   // Missing setup is said on the row. The step can still be added first.
@@ -77,8 +79,8 @@ export function stepKinds(store: Store, repo: string, { projects = [], owners = 
       choice("planning", "Plan first?", [option("Let Toolroll decide", { planning: "auto" }), option("Always plan first", { planning: "required" }), option("Build directly", { planning: "skip" })])],
     report: ["magnifyingglass", { instructions: "{{card.title}}\n\n{{card.description}}" }, instructions],
     approval: ["person.crop.circle.badge.checkmark", { toOwner: true }, choice("approver", "Who decides", [
-      ...mates.map(m => decider(labelOf(m) + " (subagent), handing hard ones to the workflow's owner", null, true, m.handle)),
-      decider("The workflow's owner, in their chat app", null, true), decider("Anyone who can approve", null, false),
+      ...mates.map(m => decider(labelOf(m) + " (subagent), handing hard ones to the workflow's owner", null, true, m.handle, labelOf(m))),
+      decider("The workflow's owner, in their chat app", null, true, null, "the owner"), decider("Anyone who can approve", null, false, null, "anyone who can approve"),
       ...owners.map(o => decider(o.label, o.value, false)),
     ])],
     check: ["terminal", { script: scripts[0]?.name ?? null, runIn: "folder" },
@@ -94,7 +96,7 @@ export function stepKinds(store: Store, repo: string, { projects = [], owners = 
     update: ["arrowshape.turn.up.left", { close: true, message: "Done: {{card.title}}" },
       text("message", "Comment on the issue", limits.flowMessage, true, "Use {{card.title}}, {{note}} or {{stage.<step id>}}."),
       { path: "close", label: "Close the issue too (Linear: move it to done)", input: "toggle" }],
-    notify: ["megaphone", { message: "{{card.title}}" }, text("message", "Message", limits.flowMessage)],
+    notify: ["megaphone", { message: "{{card.title}}" }, text("message", "Message", limits.flowMessage, true)],
     sort: ["arrow.triangle.branch", { next: null, sort: { question: "What kind of card is this?", answers: [{ answer: "Yes", means: "Yes", to: "" }, { answer: "No", means: "No", to: "" }], sureAt: 0.8, notes: [] } },
       text("sort.question", "Question", limits.flowSortQuestion),
       list("sort.answers", "Answers", 2, 12, "Add an answer", [answer, text("means", "What it means", limits.flowSortMeans), to]),

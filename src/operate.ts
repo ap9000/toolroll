@@ -7559,7 +7559,9 @@ const WATCH_HEARTBEAT_MS = RUNNER_HEARTBEAT_MS;
  * lost its lease or its credential stops admitting work immediately.
  */
 type WatchLoopResult =
-  | { ok: true; ticks: number; built: number; broke: number; incarnation: string }
+  | { ok: true; ticks: number; built: number; broke: number; incarnation: string;
+      /** Stopped before it took the project's lease: nothing ran, and there is nothing to hand back. */
+      neverHeld?: true }
   | { ok: false; reason: "watch-busy" | "lease-lost" | "reconciliation-failed" | "loop-failed" | "shutdown-failed"; detail: string; ticks: number; built: number; broke: number;
       /** lease-lost: what the last renewal proved (runner.ts WatchRenewal), or "error" when it failed some other way. */
       lost?: WatchRenewalRefusal | "error";
@@ -7739,7 +7741,7 @@ async function runWatchLoop(args: {
     if (workerStopping()) return null;
     throw taken.error;
   };
-  const neverStarted = { ok: true as const, ticks: 0, built: 0, broke: 0, incarnation };
+  const neverStarted = { ok: true as const, ticks: 0, built: 0, broke: 0, incarnation, neverHeld: true as const };
   let lease = await takeLease();
   if (lease === null) return neverStarted;
   // Only expiry hands the lease over (store.acquireWatchLease): a predecessor still renewing keeps it, and the takeover
@@ -9212,7 +9214,10 @@ async function watchCommand(
       broke: result.broke,
     });
   }
-  return succeed(write, json, "watch", { ticks: result.ticks, built: result.built, broke: result.broke, incarnation: result.incarnation }, () => [
+  const { neverHeld } = result;
+  return succeed(write, json, "watch", { ticks: result.ticks, built: result.built, broke: result.broke, incarnation: result.incarnation }, () => neverHeld === true ? [
+    `Stopped before the watch on ${repo} began. Nothing ran.`,
+  ] : [
     `Watched ${repo} for ${Math.round((Date.now() - startedAt) / 1000)}s: ${result.ticks} pass(es), ${result.built} with work, ${result.broke} broke.`,
     "The lease is handed back; cron or the next watch may take it.",
   ]);

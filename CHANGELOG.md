@@ -11,11 +11,15 @@ the older format.
 
 - **What unblocks the most, first.** For you in the Mac and iPhone apps shows linked tasks as one item, as the web does:
   the approval or failure they wait on leads, with the tasks behind it. Every badge counts them once.
+- **Workflows as blocks.** The Mac and iPhone apps show a workflow as a chain of blocks you add, move and fill in. A
+  change that would send a blank, cut a block off or go round without an end says so first.
 
 ### Fixed
 
 - **First start on a busy disk.** Starting Toolroll no longer says a project's builder stopped because the
   database is locked.
+- **Closed terminals on Linux.** A terminal you closed can be removed again when Toolroll's own programs started
+  after it. If something is still working in its folder, the message says which process.
 
 ## 0.9.229 — 2026-12-26
 
