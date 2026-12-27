@@ -374,7 +374,8 @@ export function forYouView(read: ForYou, screen: { project: string | null; rows:
   };
 }
 
-/** The Lead's one line on why work isn't running, "1 approval unblocks 4 tasks", with the thing to open. */
+/** The Lead's one line on why work isn't running, "1 approval unblocks 4 tasks", with the thing to open: "Listing page, 1 of 2"
+ * when the line counts more than its button leads to. */
 export function unblockLine(read: ForYou): { line: string; title: string; repo: string; action: { label: string; href: string } } | null {
   const heads = read.heads.filter(({ node, kind, total }) => node.row.repo !== null && total > 0 && kind !== "other");
   const first = heads[0];
@@ -382,7 +383,7 @@ export function unblockLine(read: ForYou): { line: string; title: string; repo: 
   const same = heads.filter(one => one.kind === first.kind && one.promoted === first.promoted), held = reach(same.map(one => one.node), "next");
   const noun = { approve: "approval", answer: "question", failed: "failure", review: "result", other: "task" }[first.kind];
   const frees = freesAll(same, held), verb = frees ? "unblock" : "hold", one = same.length === 1;
-  return { line: `${same.length} ${noun}${one ? "" : "s"} ${verb}${one ? "s" : ""}${frees ? "" : " up"} ${tasks(held.size)}`, title: first.node.title, repo: first.node.row.repo!, action: actionOf(first) };
+  return { line: `${same.length} ${noun}${one ? "" : "s"} ${verb}${one ? "s" : ""}${frees ? "" : " up"} ${tasks(held.size)}`, title: one ? first.node.title : `${first.node.title}, 1 of ${same.length}`, repo: first.node.row.repo!, action: actionOf(first) };
 }
 
 /** What one task waits for, for its own page: the same words as its row. Null when nothing does. */

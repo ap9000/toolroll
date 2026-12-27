@@ -139,7 +139,8 @@ test("a task behind two plans is in both groups and names both; neither promises
   expect(lines(read)).toEqual(["Checkout: Approved, after Listing page and Payments"]);
   expect(countOf(read, 2)).toBe(2);
   expect(read.waits.get("checkout")).toEqual([{ text: "Waits for ", href: null }, { text: "Listing page", href: "/t/listing-page" }, { text: " and ", href: null }, { text: "Payments", href: "/t/payments" }]);
-  expect(unblockLine(read)?.line).toBe("2 approvals unblock 1 task");
+  // The button leads through one of them, so its name says which.
+  expect(unblockLine(read)).toMatchObject({ line: "2 approvals unblock 1 task", title: "Listing page, 1 of 2" });
 });
 
 test("a cycle ends: the oldest task heads it, once", () => {
