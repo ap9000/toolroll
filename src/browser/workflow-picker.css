@@ -74,7 +74,8 @@
   align-items: center;
   gap: 12px;
   box-sizing: border-box;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   height: auto;
   /* The drawer scales from 96% on entry. Keep the hit area above 52px throughout. */
   min-height: 56px;
@@ -91,7 +92,11 @@
   cursor: pointer;
   white-space: normal;
 }
-[data-workflow-picker] .wf-row + .wf-row { border-top: 1px solid var(--tr-separator); }
+.wf-line { position: relative; display: flex; align-items: center; }
+/* Edit sits before the row's chevron, so every chevron lines up. */
+.wf-line > .k-btn { position: absolute; inset-inline-end: 24px; }
+.wf-row:not(:only-child) > span { flex: 1; padding-inline-end: 64px; }
+.wf-line + .wf-line { border-top: 1px solid var(--tr-separator); }
 [data-workflow-picker] .wf-row:hover { background: var(--tr-selection); }
 [data-workflow-picker] .wf-row:focus-visible { outline: 2px solid var(--tr-tint-action); outline-offset: 2px; }
 .wf-row > span { min-width: 0; overflow-wrap: anywhere; }

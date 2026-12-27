@@ -81,12 +81,11 @@ import "./pages.css";
 import "./flows.css";
 import "./coding.css";
 import "./settings.css";
-import "@xyflow/react/dist/style.css";
-import "./flow-view.css";
 import "./agents.css";
 import "./home.css";
 import "./work.css";
-// roadmap.css builds as its own lazy CSS chunk (scripts/browser-build.mjs LAZY_STYLES), loaded only on /roadmap and /roadmap/:id.
+// roadmap.css and flow-view.css build as lazy CSS chunks of their own (scripts/browser-build.mjs LAZY_STYLES), loaded only
+// on the Roadmap pages and a workflow's own page.
 
 /** The task page's Result tab: the result view's own component, one per result run (its answers and drafts are that run's). */
 const taskResult: ResultSlot = (selected, csrf, current, beforeDecision) => <SelectedResult key={`${selected.taskId}:${selected.build ?? ""}`} selected={selected} csrf={csrf} inTask={{ current }} beforeDecision={beforeDecision} />;

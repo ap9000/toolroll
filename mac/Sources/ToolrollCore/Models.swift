@@ -424,6 +424,11 @@ public struct AutomationsResponse: Codable, Sendable, Equatable {
         self.canAct = canAct
         self.automations = automations
     }
+
+    public static let demo = AutomationsResponse(automations: [
+        Automation(id: 1, name: "Review returns", project: "Shop", group: "on", starts: "When you start it", nextAt: nil,
+                   waiting: 0, inProgress: 0, trouble: nil, triggers: []),
+    ])
 }
 
 public struct WorkGroupSummary: Codable, Sendable, Equatable {

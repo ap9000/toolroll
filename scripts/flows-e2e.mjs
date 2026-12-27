@@ -39,7 +39,7 @@ import { checkedEnv, flag, keyedHeaders, kitSave, groupList, mailSink, option, R
 const GROUPS = {
   build: { journeys: 4, real: 3, shared: 1, about: "The lead saves a script and draws a flow from plain words, and a card goes all the way through a real build" },
   lead: { journeys: 5, real: 2, shared: 1, about: "The lead draws a sorting flow and a reply-and-approve flow from plain words" },
-  steps: { journeys: 4, real: 1, shared: 1, about: "Jev sorts through OpenRouter, a Draft step writes with the lead's agent, and web request, email and tool steps reach outside" },
+  steps: { journeys: 5, real: 1, shared: 1, about: "Steps are added, copied, moved, deleted and brought back, Jev sorts through OpenRouter, a Draft step writes with the lead's agent, and web request, email and tool steps reach outside" },
   triggers: { journeys: 10, real: 1, shared: 1, about: "A failing script and Insights, a script that waits for browser use until a person allows it, then a public form, a webhook, GitHub, a schedule, mentions, and the lead on where flows break" },
 };
 /** Not a group: the checks every group has (the first-run setup; the kit adds the browser-error check). */
@@ -250,6 +250,18 @@ await journey("lead", SCRIPTED, pickerJourney, [draftJourney], async () => {
       await page.keyboard.press("Escape");
       await sheet.waitFor({ state: "hidden" });
       if (await composer.locator("textarea").inputValue() !== draft) throw Error("The composer changed");
+      // A template opens on its steps, not on a question about its name.
+      await composer.getByRole("button", { name: "Workflow", exact: true }).click();
+      await sheet.getByRole("button", { name: /^Coding workflow/ }).click();
+      const editor = page.locator("[data-workflow-editor]");
+      await editor.locator('[data-edit-step="build"]').waitFor();
+      await editor.getByLabel("Workflow name").fill("Fix returns " + size.width);
+      await shot("workflow-template-" + size.width);
+      await editor.getByRole("button", { name: "Create workflow", exact: true }).click();
+      await page.waitForURL(/\/flows\/\d+$/);
+      if (rows("SELECT id FROM flow WHERE name = 'Fix returns " + size.width + "'").length !== 1) throw Error("Expected one workflow from the template");
+      await page.goto(base + "/");
+      if (await composer.locator("textarea").inputValue() !== draft) throw Error("Opening a template lost the draft");
     }
   } finally { await page.setViewportSize(original); }
 });
@@ -399,6 +411,167 @@ await journey("steps", SCRIPTED, "A Draft step writes a reply with Claude, and t
   const posted = rows(`SELECT body FROM notification WHERE kind = 'flow-message' ORDER BY id DESC LIMIT 1`)[0]?.body ?? "";
   if (!posted.startsWith(edited)) throw new Error(`what was posted isn't the owner's version: ${posted.slice(0, 200)}`);
   const run = rows(`SELECT kind, state, result, duration_ms FROM flow_step_run WHERE card = ${card.id} AND kind = 'draft'`)[0];
+  // Replace the last message from a phone, keeping the earlier step, its settings and its links.
+  const original = page.viewportSize();
+  const editor = page.locator("[data-workflow-editor]");
+  const edit = async () => {
+    await page.locator("[data-flow-menu]:visible").first().click();
+    await page.locator(".k-menu").getByRole("button", { name: "Edit workflow" }).click();
+  };
+  const action = name => editor.getByRole("button", { name, exact: true }).click();
+  const step = key => editor.locator(`[data-edit-step="${key}"]`);
+  const instructions = editor.getByLabel("What Claude should write");
+  const checkFit = async () => {
+    const problem = await editor.evaluate(el => {
+      if (el.scrollWidth > innerWidth || el.getBoundingClientRect().height < innerHeight - 1) return "The editor does not fit";
+      for (const field of el.querySelectorAll("input, select, textarea, button")) {
+        const box = field.getBoundingClientRect();
+        if (!box.width) continue;
+        if (box.right > innerWidth + 1 || box.left < -1) return "Off-screen control";
+        if (field.matches("input, select, textarea") && parseFloat(getComputedStyle(field).fontSize) < 16) return "Small field";
+        if (!field.matches("[type=checkbox]") && box.height < 44) return "Small tap target";
+      }
+    });
+    if (problem) throw Error(problem);
+  };
+  try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(base + "/flows/" + id);
+    await edit();
+    await step("reply").click();
+    await instructions.fill("");
+    await action("Done");
+    await action("Save workflow");
+    await editor.getByRole("alert").waitFor();
+    await instructions.waitFor();
+    if (await instructions.inputValue()) throw Error("A failed save replaced the draft");
+    await checkFit();
+    await shot("workflow-step-error-phone");
+    const words = "Confirm the refund and tell the customer when to expect it. Preserve the original order number.";
+    await instructions.fill(words + "\n" + "Use the date on the receipt. ".repeat(80));
+    await checkFit();
+    await instructions.fill(words);
+    for (const colorScheme of ["light", "dark"]) {
+      await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+      await page.waitForFunction(scheme => getComputedStyle(document.documentElement).colorScheme === scheme, colorScheme);
+      await shot("workflow-step-phone-" + colorScheme);
+    }
+    await action("Done");
+    await step("post").click();
+    await action("Add step");
+    // The library: groups, a search, and what a kind still needs. Done is the end, so it isn't offered.
+    const option = kind => page.locator(`[data-step-library] [data-step-kind="${kind}"]`);
+    // Focus goes into it, and Escape gives it back to the button that opened it.
+    const focused = (what, wanted) => until(what, () => page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.textContent?.trim()).then(name => name === wanted));
+    await focused("focus to reach the step library", "Search steps");
+    await page.keyboard.press("Escape");
+    await focused("focus to return to Add step", "Add step");
+    await page.keyboard.press("Enter");
+    await option("email").getByText("Connect email in Settings first.").waitFor();
+    if (await option("done").count()) throw Error("Done was offered as a step");
+    if (await editor.evaluate(el => el.scrollWidth > innerWidth || [...el.querySelectorAll("[role=option]")].some(row => row.getBoundingClientRect().height < 44))) throw Error("The step library doesn't fit");
+    await shot("workflow-library-phone");
+    await editor.getByLabel("Search steps").fill("send to");
+    await option("send").click();
+    await focused("focus to reach the new step", "Edit step");
+    await editor.getByLabel("Step name").fill("Send the summary");
+    await editor.getByRole("button", { name: "What happens here: Send to me" }).click();
+    await focused("focus to reach the step library", "Search steps");
+    await option("send").click();
+    await focused("focus to return to the kind", "What happens here: Send to me");
+    await action("Done");
+    await step("post").click();
+    await action("Delete step");
+    await step("send-to-me").click();
+    await action("Move up");
+    await step("send-to-me").click();
+    await action("Move down");
+    await checkFit();
+    await shot("workflow-edit-phone");
+    await action("Save workflow");
+    await editor.waitFor({ state: "detached" });
+    await page.reload();
+    await edit();
+    await step("send-to-me").getByText("Send the summary").waitFor();
+    if (await step("post").count()) throw Error("The deleted step came back");
+    await step("reply").click();
+    if (await instructions.inputValue() !== words) throw Error("The new instructions were lost");
+    await action("Done");
+    await action("Discard");
+    const editedSteps = (await flowView(id)).stages;
+    if (editedSteps.find(s => s.id === "check")?.next !== "send-to-me" || editedSteps.find(s => s.id === "send-to-me")?.next !== "done"
+      || editedSteps.find(s => s.id === "reply")?.zone.x !== 300) throw Error("Editing lost a link or moved the drawing");
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.locator('[data-zone="reply"]').waitFor();
+    await edit();
+    await page.locator('[data-zone="send-to-me"]').click({ position: { x: 24, y: 14 } });
+    await page.locator('[data-flow-zone-panel="send-to-me"]').waitFor();
+    await shot("workflow-step-desktop");
+    // A popover at a desk, worked from the keyboard: the new step goes after the selected one, linked, with its settings open.
+    await page.getByRole("button", { name: "Add step", exact: true }).click();
+    await page.locator("#step-library").getByLabel("Search steps").waitFor();
+    await shot("workflow-library-desktop");
+    await page.keyboard.type("agents");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await page.locator('[data-flow-zone-panel="research"]').waitFor();
+    await focused("focus to return to Add step", "Add step");
+    await page.getByRole("button", { name: "What happens here: Research" }).click();
+    await option("sort").click();
+    await page.getByLabel(/^Where Yes goes$/).waitFor();
+    if (await page.getByLabel(/^Where Yes goes$/).inputValue() !== "done") throw Error("A new sort lost the way on");
+    await page.getByRole("button", { name: "Delete step" }).click();
+    await page.getByRole("button", { name: "Fit" }).click();
+    await page.locator('[data-zone="send-to-me"]').click({ position: { x: 24, y: 14 } });
+    // A step nothing leads to is named, until something does.
+    const lost = page.getByText("Nothing leads to Send the summary.");
+    await page.locator('[data-zone="check"]').click({ position: { x: 24, y: 14 } });
+    await page.getByLabel("Then", { exact: true }).selectOption("done");
+    await lost.waitFor();
+    await shot("workflow-unreached-desktop");
+    await page.getByLabel("Then", { exact: true }).selectOption("send-to-me");
+    await lost.waitFor({ state: "detached" });
+    await page.locator('[data-zone="send-to-me"]').click({ position: { x: 24, y: 14 } });
+    await page.getByRole("button", { name: "Delete step" }).click();
+    // What is typed while a save is on its way is kept, and saved next.
+    let arrived, release;
+    const saving = new Promise(done => { arrived = done; }), held = new Promise(done => { release = done; });
+    await page.route("**/flows/*/save", async route => { arrived(); await held; await route.continue(); }, { times: 1 });
+    await page.getByRole("button", { name: "Save workflow" }).click();
+    await saving;
+    await page.getByLabel("Workflow name").fill("Replies, checked");
+    release();
+    await page.getByText("Changes made since then aren’t saved yet.").waitFor();
+    if (await page.getByLabel("Workflow name").inputValue() !== "Replies, checked") throw Error("Typing during a save was lost");
+    await page.getByRole("button", { name: "Save workflow" }).click();
+    await page.getByLabel("Workflow name").waitFor({ state: "detached" });
+    await until("the newer name to be saved too", async () => (await flowView(id)).flow.name === "Replies, checked");
+    // Someone else saves right after this save commits, so its reply already shows theirs. What was typed since can't replace it.
+    await edit();
+    let answered;
+    const replying = new Promise(done => { answered = done; });
+    await page.route("**/flows/*/save", async route => {
+      const response = await route.fetch(), reply = await response.json(), { flow, start, stages } = reply.view;
+      const theirs = await page.request.post(`${base}/flows/${id}/save`, { form: { csrf, name: "Theirs", owner: flow.owner, revision: String(flow.revision), definition: JSON.stringify({ version: 1, start, stages }) },
+        headers: await keyedHeaders(page, { accept: "application/json", origin: base }) });
+      if (!theirs.ok()) throw Error("The other save didn't go through");
+      await page.getByLabel("Workflow name").fill("Mine, later");
+      await route.fulfill({ response, json: { ...reply, view: (await theirs.json()).view } });
+      answered();
+    }, { times: 1 });
+    await page.getByLabel("Workflow name").fill("Mine");
+    await page.getByRole("button", { name: "Save workflow" }).click();
+    await replying;
+    await page.getByText("Changes made since then aren’t saved yet.").waitFor();
+    await page.getByRole("button", { name: "Save workflow" }).click();
+    await page.getByText("Someone else changed this workflow.").waitFor();
+    if ((await flowView(id)).flow.name !== "Theirs") throw Error("A later save replaced someone else's");
+    if (await page.getByLabel("Workflow name").inputValue() !== "Mine, later") throw Error("A refused save lost what was typed");
+    await until("deleting on desktop to relink the preceding step", async () => (await flowView(id)).stages.find(s => s.id === "check")?.next === "done");
+  } finally {
+    await page.emulateMedia({ colorScheme: null, reducedMotion: null });
+    await page.setViewportSize(original);
+  }
   return { draft: draft.slice(0, 200), seconds: Math.round(run.duration_ms / 100) / 10, result: run.result };
 });
 
@@ -425,6 +598,125 @@ await journey("lead", REAL_MODEL, "The lead drafts a reply-and-approve flow from
   if (sends === undefined || !/\{\{\s*stage\.[a-z0-9-]+\s*\}\}/.test(sends.message ?? "")) problems.push(`the step after the decision doesn't send the draft: ${JSON.stringify(sends?.message)}`);
   if (problems.length > 0) throw new Error(`${problems.join("; ")}: ${JSON.stringify(view.stages.map(one => [one.title, one.kind, one.next, one.toOwner ?? one.approver, one.message]))}`);
   return { steps: view.stages.map(one => `${one.title} (${one.kind})`) };
+});
+
+await journey("steps", SCRIPTED, "Steps are found by name, added in line, copied, moved from the keyboard, deleted and brought back, at a desk and on a phone", ["Sign in and turn the lead chat on (first-run setup)"], async () => {
+  await page.goto(`${base}/flows/new/blank`);
+  const csrf = await page.locator('input[name="csrf"]').first().inputValue();
+  await page.fill('form[data-gallery-use] input[name="name"]', "Returns");
+  await Promise.all([page.waitForNavigation(), page.click('form[data-gallery-use] button[value="create"]')]);
+  const id = Number(/\/flows\/(\d+)/.exec(page.url())[1]);
+  const { flow } = await flowView(id);
+  const at = (key, title, kind, x, y, next, more = {}) => ({ id: key, title, kind, zone: { x, y, w: 260, h: 220, color: "slate" }, instructions: null, planning: null, approver: null, message: null, close: null, script: null, sort: null, next, onFail: null, ...more });
+  const drawing = { version: 1, start: "new", stages: [at("new", "New returns", "inbox", 0, 0, "look"), at("look", "Look into it", "report", 300, 0, "decide", { instructions: "Find the order." }),
+    at("decide", "Refund it?", "approval", 600, 0, "stock", { toOwner: true, onFail: "look" }), at("stock", "Update the stock count", "notify", 600, 280, "tell", { message: "Count it" }),
+    at("tell", "Tell the shop team", "notify", 300, 280, "done", { message: "Refunded" }), at("done", "Done", "done", 0, 280, null)] };
+  const post = async (path, form) => { const answer = await page.request.post(`${base}/flows/${id}/${path}`, { form: { csrf, ...form }, headers: await keyedHeaders(page, { accept: "application/json", origin: base }) }); if (!answer.ok()) throw Error(`${path}: ${await answer.text()}`); };
+  await post("save", { name: "Returns", owner: "alex", revision: String(flow.revision), definition: JSON.stringify(drawing) });
+  await post("triggers", { trigger: JSON.stringify({ kind: "button", label: "Report a return", zone: "look" }) });
+  const original = page.viewportSize();
+  const panel = key => page.locator(`[data-flow-zone-panel="${key}"]`);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const zones = () => page.locator("[data-zone]").evaluateAll(all => all.map(el => { const { x, y, width, height } = el.getBoundingClientRect(); return { id: el.dataset.zone, x, y, right: x + width, bottom: y + height }; }));
+  // Nothing in the drawing, the box that starts cards included, sits on a step; and the selected step is in sight.
+  const tidy = async (what, selected) => {
+    let problem;
+    await until(`the canvas to settle once ${what}`, async () => {
+      const all = await zones(), starts = await page.locator("[data-trigger-group]").evaluate(el => { const { x, y, width, height } = el.getBoundingClientRect(); return { id: "Starts cards", x, y, right: x + width, bottom: y + height }; });
+      const on = [...all, starts].flatMap(a => all.filter(b => a.id !== b.id && a.x < b.right - 1 && b.x < a.right - 1 && a.y < b.bottom - 1 && b.y < a.bottom - 1).map(b => `${a.id} covers ${b.id}`));
+      const room = await page.locator(".react-flow").boundingBox(), bar = await page.locator(".fl-zoom").boundingBox(), one = all.find(z => z.id === selected);
+      problem = on[0] ?? (selected && (!one || one.x < room.x || one.right > room.x + room.width || one.y < room.y || one.bottom > bar.y) ? selected + " is hidden" : undefined);
+      return !problem;
+    }, { timeoutMs: 5_000, everyMs: 100, seen: () => problem });
+  };
+  const linked = async wanted => { const { stages, start } = await flowView(id), path = []; for (let s = stages.find(one => one.id === start); s; s = stages.find(one => one.id === s.next)) { if (path.includes(s.id)) throw Error("Cards go round: " + path.join(" → ") + " → " + s.id); path.push(s.id); } if (path.join() !== wanted) throw Error(`the steps lead ${path.join()}, not ${wanted}`); };
+  try {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    // One press from the list of workflows to its steps.
+    await page.goto(base + "/flows");
+    await page.getByRole("link", { name: /^Edit Returns/ }).first().click();
+    await button("Save workflow").waitFor();
+    if (new URL(page.url()).search) throw Error("The address still asks to edit");
+    await tidy("opened");
+    for (const key of ["decide", "stock"]) { await page.locator(`[data-zone="${key}"]`).click({ position: { x: 24, y: 14 } }); await panel(key).waitFor(); await tidy("selected", key); }
+    // Return takes the step called what was typed, and it goes between the two.
+    await button("Add step").click();
+    await page.getByLabel("Search steps").fill("wait");
+    await page.keyboard.press("Enter");
+    await panel("wait").waitFor();
+    if (await page.getByLabel("When they reply").inputValue() !== "tell") throw Error("The new step doesn't go on to what came next");
+    await tidy("added", "wait");
+    await shot("workflow-added-desktop");
+    // Moved from the keyboard, focus stays on the way to move it again.
+    await button("Move up").focus();
+    await page.keyboard.press("Enter");
+    await until("the step to move up", async () => await page.getByLabel("When they reply").inputValue() === "stock");
+    if (!await page.evaluate(() => document.activeElement?.hasAttribute("data-move-step"))) throw Error("Moving a step lost focus");
+    await tidy("moved", "wait");
+    await button("Move down").click();
+    await page.locator('[data-zone="stock"]').click({ position: { x: 24, y: 14 } });
+    await button("Copy step").click();
+    await panel("update-the-stock-count").waitFor();
+    if (await page.getByLabel("Step name").inputValue() !== "Update the stock count copy" || await page.getByLabel("Message", { exact: true }).inputValue() !== "Count it") throw Error("The copy isn't the same step");
+    await tidy("copied", "update-the-stock-count");
+    await shot("workflow-copied-desktop");
+    // Where something starts cards it says so at once, and nothing goes. It lines up with the canvas under it.
+    await button("Fit").click();
+    await page.locator('[data-zone="look"]').click({ position: { x: 24, y: 14 } });
+    await button("Delete step").click();
+    const refusal = page.getByText("The “Report a return” button starts here. Under Starts, remove it or choose another step first.");
+    await refusal.waitFor();
+    await panel("look").waitFor();
+    const [said, canvas] = [await page.locator(".fl-said").locator("> *").first().boundingBox(), await page.locator(".fl-vp").boundingBox()];
+    if (Math.abs(said.x - canvas.x) > 1) throw Error(`the refusal starts at ${said.x}, the canvas at ${canvas.x}`);
+    await shot("workflow-delete-refused-desktop");
+    // Deleted from the keyboard on the canvas, and brought back.
+    await button("Fit").click();
+    await page.locator('[data-zone="tell"]').click({ position: { x: 24, y: 14 } });
+    await page.keyboard.press("Delete");
+    await page.getByText("Deleted Tell the shop team.").waitFor();
+    await page.locator('[data-zone="tell"]').waitFor({ state: "detached" });
+    await shot("workflow-deleted-desktop");
+    await button("Undo").click();
+    await panel("tell").waitFor();
+    if (await page.getByLabel("Then", { exact: true }).inputValue() !== "done" || await button("Undo").count()) throw Error("Undo didn't bring the step back as it was");
+    await button("Save workflow").click();
+    await button("Save workflow").waitFor({ state: "detached" });
+    await linked("new,look,decide,stock,update-the-stock-count,wait,tell,done");
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(base + "/flows");
+    await page.getByRole("link", { name: /^Edit Returns/ }).first().click();
+    const editor = page.locator("[data-workflow-editor]"), row = key => editor.locator(`[data-edit-step="${key}"]`);
+    await row("decide").click();
+    // Long choices stop short of the arrow at the end of the field.
+    if (parseFloat(await editor.getByLabel("Who decides").evaluate(el => getComputedStyle(el).paddingRight)) < 28) throw Error("A choice runs under its arrow");
+    await button("Done").click();
+    await row("tell").click();
+    await button("Copy step").click();
+    await panel("tell-the-shop-team").waitFor();
+    await button("Done").click();
+    await row("look").click();
+    await button("Delete step").click();
+    await refusal.waitFor();
+    await button("Done").click();
+    await row("wait").click();
+    await button("Delete step").click();
+    await editor.getByText("Deleted Wait.").waitFor();
+    await row("wait").waitFor({ state: "detached" });
+    await shot("workflow-deleted-phone");
+    await button("Undo").click();
+    await row("wait").waitFor();
+    await row("wait").click();
+    await button("Delete step").click();
+    // Undo goes once anything else changes.
+    await editor.getByLabel("Workflow name").fill("Returns desk");
+    await button("Undo").waitFor({ state: "detached" });
+    await button("Save workflow").click();
+    await editor.waitFor({ state: "detached" });
+    await linked("new,look,decide,stock,update-the-stock-count,tell,tell-the-shop-team,done");
+  } finally { await page.setViewportSize(original); }
+  return { flow: id };
 });
 
 await journey("steps", SCRIPTED, "Web request, email and tool steps reach outside for real: a web server, a mail server and an MCP tool", ["Sign in and turn the lead chat on (first-run setup)"], async () => {
