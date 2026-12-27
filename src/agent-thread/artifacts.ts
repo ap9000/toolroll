@@ -1,6 +1,6 @@
 /** Safe image/attachment sniffing, storage, and workspace artifact capture for `agent-thread`. */
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, extname, isAbsolute, join, relative } from "node:path";
 import type { Store } from "../store.js";
 import { assertManagedClonePath } from "./git-workspace.js";
@@ -80,6 +80,23 @@ export function saveDirectChatArtifact(store: Store, input: {
   store.handle.prepare("INSERT INTO direct_chat_artifact (id, thread_id, turn_id, kind, filename, mime_type, byte_size, sha256, storage_path, source_path, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
     .run(id, input.threadId, input.turnId, input.kind, safeName, resolvedMime, input.bytes.length, sha256, storageRel, sourcePath, createdAt);
   return { ok: true, cloneRelativePath, artifact: { id, threadId: input.threadId, turnId: input.turnId, kind: input.kind, filename: safeName, mimeType: resolvedMime, byteSize: input.bytes.length, sha256, storagePath: storageRel, sourcePath, createdAt } };
+}
+
+/** Removes the files of a message that won't be sent, unless another message in the chat names them. */
+export function dropUnusedAttachments(store: Store, input: { stateRoot: string; threadId: string; clonePath: string; left: string; waiting: string }): void {
+  const managed = assertManagedClonePath(input.stateRoot, input.clonePath);
+  for (const { id, kind, turnId, sourcePath, storagePath } of listArtifactsForThread(store, input.threadId)) {
+    if (kind !== "attachment" || turnId !== null || !sourcePath || !/^\.toolroll-attachments\/[^/]+$/.test(sourcePath) || !input.left.includes(sourcePath) || input.waiting.includes(sourcePath)
+      || store.handle.prepare("SELECT 1 FROM direct_chat_turn WHERE thread_id = ? AND instr(user_prompt, ?) > 0 LIMIT 1").get(input.threadId, sourcePath)) continue;
+    const kept = join(input.stateRoot, "direct-chat", "attachments", input.threadId);
+    if (storagePath === join("attachments", input.threadId, basename(storagePath))) rmSync(join(kept, basename(storagePath)), { force: true });
+    // The agent can write to its copy, so the folder must still be the one Toolroll made.
+    try {
+      const folder = managed.ok ? join(managed.realClone, ".toolroll-attachments") : "";
+      if (folder && realpathSync(folder) === folder) rmSync(join(folder, basename(sourcePath)), { force: true });
+    } catch { /* Already gone, or not a file. */ }
+    store.handle.prepare("DELETE FROM direct_chat_artifact WHERE id = ? AND thread_id = ?").run(id, input.threadId);
+  }
 }
 
 export const listArtifactsForThread = (store: Store, threadId: string): DirectChatArtifactRow[] =>

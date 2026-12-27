@@ -20,6 +20,7 @@ the older format.
 
 ### Fixed
 
+- **Model changes survive a restart.** One waiting for a Direct Chat reply is kept, or you’re asked to choose again.
 - **No message sent twice.** Sending again in a Direct Chat after a lost connection no longer repeats the message.
 - **First start on a busy disk.** Starting Toolroll no longer says a project's builder stopped because the
   database is locked.

@@ -50,7 +50,7 @@ export async function dispatchDirectCard(store: Store, host: DirectChatHost | nu
     : starting ? host.createThread({ ...common, localGeneration, accountGeneration: who.generation, repo: card.repo,
       provider: String(req["provider"]) as DirectChatProvider, modelId: String(req["model"] ?? ""),
       ...(typeof req["effort"] === "string" ? { effort: req["effort"] } : {}) })
-    : host.sendMessage({ ...common, threadId: String(req["chat"]), queueIfRunning: via === "phone" });
+    : host.sendMessage({ ...common, threadId: String(req["chat"]), by: "lead", queueIfRunning: via === "phone" });
   // The web has no durable key to try again with, so its card settles on a throw. The phone's stays open for the same tap.
   const sent = via === "web" ? await Promise.resolve(asked).catch(() => unstarted) : await asked;
   // Record the host's answer even if the caller can no longer receive it. The phone checks access

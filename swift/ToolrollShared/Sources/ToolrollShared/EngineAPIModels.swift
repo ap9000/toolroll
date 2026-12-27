@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "19cba15035bddb6f7fb62e413802d393e505f3cc258a7f8108168ba510abd6de"
+    public static let engineContractDigest = "436474b7109326144cdf4592f4047126f3cc28e30fd8f5e7f0f9d42cdbbeb325"
     public static let engineAPIVersion = 1
 }
 
@@ -3492,6 +3492,72 @@ public struct DirectChatQueuedFollowUp: Codable, Equatable, Sendable {
     }
 }
 
+public struct DirectChatQueueItem: Codable, Equatable, Sendable {
+    public let id: String
+    public let text: String
+    public let from: String
+    public let queuedAt: String
+    public let state: String
+    public let canEdit: Bool
+    public let canChange: Bool
+
+    public init(id: String, text: String, from: String, queuedAt: String, state: String, canEdit: Bool, canChange: Bool) {
+        self.id = id
+        self.text = text
+        self.from = from
+        self.queuedAt = queuedAt
+        self.state = state
+        self.canEdit = canEdit
+        self.canChange = canChange
+    }
+}
+
+public struct DirectChatQueueHeld: Codable, Equatable, Sendable {
+    public let code: String
+    public let words: String
+
+    public init(code: String, words: String) {
+        self.code = code
+        self.words = words
+    }
+}
+
+public struct DirectChatQueueSwitch: Codable, Equatable, Sendable {
+    public let provider: String
+    public let modelId: String
+    public let effort: String?
+    public let held: String?
+
+    public init(provider: String, modelId: String, effort: String? = nil, held: String? = nil) {
+        self.provider = provider
+        self.modelId = modelId
+        self.effort = effort
+        self.held = held
+    }
+}
+
+public struct DirectChatQueue: Codable, Equatable, Sendable {
+    public let revision: String
+    public let standard: String
+    public let now: String
+    public let items: [DirectChatQueueItem]
+    public let held: DirectChatQueueHeld?
+    public let resumesAt: String?
+    public let `switch`: DirectChatQueueSwitch?
+    public let unread: String?
+
+    public init(revision: String, standard: String, now: String, items: [DirectChatQueueItem] = [], held: DirectChatQueueHeld? = nil, resumesAt: String? = nil, `switch`: DirectChatQueueSwitch? = nil, unread: String? = nil) {
+        self.revision = revision
+        self.standard = standard
+        self.now = now
+        self.items = items
+        self.held = held
+        self.resumesAt = resumesAt
+        self.`switch` = `switch`
+        self.unread = unread
+    }
+}
+
 public struct DirectChatSlashCommand: Codable, Equatable, Sendable {
     public let name: String
     public let usage: String
@@ -3620,11 +3686,12 @@ public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
     public let diff: DirectChatDiff
     public let sessionView: SessionView?
     public let queuedFollowUp: DirectChatQueuedFollowUp?
+    public let queue: DirectChatQueue?
     public let slashCommands: [DirectChatSlashCommand]?
     public let providerCapabilities: DirectChatProviderCapabilities?
     public let guardrails: DirectChatGuardrails?
 
-    public init(version: Int = 1, room: String, thread: DirectChatSummary, turns: [DirectChatTurn] = [], attachments: [DirectChatArtifact] = [], ships: [DirectChatShipSummary] = [], diff: DirectChatDiff, sessionView: SessionView? = nil, queuedFollowUp: DirectChatQueuedFollowUp? = nil, slashCommands: [DirectChatSlashCommand]? = nil, providerCapabilities: DirectChatProviderCapabilities? = nil, guardrails: DirectChatGuardrails? = nil) {
+    public init(version: Int = 1, room: String, thread: DirectChatSummary, turns: [DirectChatTurn] = [], attachments: [DirectChatArtifact] = [], ships: [DirectChatShipSummary] = [], diff: DirectChatDiff, sessionView: SessionView? = nil, queuedFollowUp: DirectChatQueuedFollowUp? = nil, queue: DirectChatQueue? = nil, slashCommands: [DirectChatSlashCommand]? = nil, providerCapabilities: DirectChatProviderCapabilities? = nil, guardrails: DirectChatGuardrails? = nil) {
         self.version = version
         self.room = room
         self.thread = thread
@@ -3634,6 +3701,7 @@ public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
         self.diff = diff
         self.sessionView = sessionView
         self.queuedFollowUp = queuedFollowUp
+        self.queue = queue
         self.slashCommands = slashCommands
         self.providerCapabilities = providerCapabilities
         self.guardrails = guardrails
@@ -3719,6 +3787,22 @@ public struct DirectChatSecretChoicesResponse: Codable, Equatable, Sendable {
         self.ok = ok
         self.choices = choices
         self.error = error
+    }
+}
+
+public struct DirectChatQueueChangedResponse: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let queue: DirectChatQueue?
+    public let error: String?
+    public let code: String?
+    public let pastedSecret: DirectChatPastedSecret?
+
+    public init(ok: Bool, queue: DirectChatQueue? = nil, error: String? = nil, code: String? = nil, pastedSecret: DirectChatPastedSecret? = nil) {
+        self.ok = ok
+        self.queue = queue
+        self.error = error
+        self.code = code
+        self.pastedSecret = pastedSecret
     }
 }
 

@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { fakePid } from "../../test/fake-pid.js";
@@ -6,6 +7,7 @@ import { PersonalQueue } from "../lead-queue.js";
 import { createCompanionChat } from "./chat.js";
 import { withActor } from "../actor.js";
 import { FakeCustody, cleanTempDirs, makeGitRepo, mkTempDir } from "../agent-thread/_test-kit.js";
+import { followUp } from "../agent-thread/chat-queue.js";
 import { DirectChatHost, writeDirectChatLogFixture } from "../agent-thread/direct-host.js";
 import { makeTurnSpec } from "../../test/claude-chat.js";
 import { changeTurbo,recordStep } from "../turbo.js";
@@ -857,7 +859,7 @@ test("messages queued while the terminal is busy show as waiting on chat.direct.
     sendMessage: async ({ requestId, prompt }) => ({
       ok: true,
       queued: true,
-      queuedFollowUp: { owner: "alex", requestId, prompt, queuedAt: now.toISOString() },
+      queuedFollowUp: followUp({ owner: "alex", parts: [{ requestId, prompt, queuedAt: now.toISOString() }], held: null }),
     }),
   });
   const dual = createCompanionDirectChat({ runtime: runtime(), host, onMutated: () => {}, sessionViews, terminalAccess: fakeAccess });
@@ -1023,4 +1025,36 @@ test("createDecisionServer wires sessionViews, terminalAccess, and workspaceLabe
     await new Promise<void>(resolve => server.close(() => resolve()));
     srvStore.close();
   }
+});
+
+test("the phone changes what waits with the same rights as its send, and never sees or loses words it can't show", async () => {
+  await unlock();
+  const threadId = String((await call("start", draft()))["threadId"]);
+  await call("send", { threadId, message: "Check tax", idempotencyKey: key(61) });
+  await call("send", { threadId, message: "Read session_id=abc123def in the log", idempotencyKey: key(62) });
+  await call("start", draft("Check refunds", threadId));
+  expect(await call("read", { threadId })).not.toHaveProperty("queue");
+  type Queue = { revision: string; items: { id: string; text: string }[] };
+  const read = async () => (await call("read", { threadId, queue: true }))["queue"] as Queue;
+  const { revision, items: [tax, log, lead] } = await read();
+  expect((await read()).items).toMatchObject([{ text: "Check tax", from: "person", canEdit: true }, { text: "Read [private] in the log", canEdit: false, canChange: true }, { text: "Check refunds", from: "lead", canEdit: false }]);
+  expect(JSON.stringify(await read())).not.toContain("abc123def");
+  expect(await call("queue", { threadId, act: "edit", id: tax!.id, text: "Check VAT", revision })).toMatchObject({ ok: true, queue: { items: [{ text: "Check VAT" }, {}, {}] } });
+  expect(await call("queue", { threadId, act: "edit", id: lead!.id, text: "Mine now", revision: (await read()).revision })).toMatchObject({ ok: false, code: "not-yours" });
+  expect(await call("queue", { threadId, act: "move", order: [lead!.id, tax!.id, log!.id], revision })).toMatchObject({ ok: false, code: "stale", queue: { items: [{ text: "Check VAT" }, {}, {}] } });
+  const later = (await read()).revision, secret = ["sk", "live", randomBytes(14).toString("hex")].join("_"), withKey = { threadId, act: "edit", id: tax!.id, text: "Use " + secret, revision: later };
+  await expect(call("queue", withKey)).rejects.toMatchObject({ code: "secret_in_message" });
+  const asked = await direct.call(phone, "chat.direct.queue", { ...withKey, askSecrets: true }, null, () => true);
+  expect(asked).toMatchObject({ ok: false, pastedSecret: { start: 4 } });
+  expect(JSON.stringify(asked)).not.toContain(secret);
+
+  const remove = { threadId, act: "remove", id: tax!.id, revision: later };
+  for (const kind of ["lead", "token", "model"]) await expect(direct.call({ ...phone, kind } as PairedDevicePrincipal, "chat.direct.queue", remove)).rejects.toThrow();
+  visible = false;
+  await expect(call("queue", remove)).rejects.toMatchObject({ code: "not_found" });
+  visible = true;
+  clearPasskeyLeases(store);
+  await expect(call("queue", remove)).rejects.toMatchObject({ code: "passkey_step_up_required" });
+  await unlock();
+  expect(await call("queue", remove)).toMatchObject({ ok: true, queue: { items: [{ id: log!.id }, { id: lead!.id }] } });
 });

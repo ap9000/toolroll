@@ -17,6 +17,7 @@ import { activeRemote } from "../remote-run.js";
 import { parseReviewDiff } from "../result-projection.js";
 import { countsWritesOf, dataVersionThisTurn, writesSoFar } from "../sqlite-telemetry.js";
 import type { LeadProposal } from "../store.js";
+import type { DirectChatQueue } from "../contracts/engine-api.js";
 import { canvasIdKey } from "./canvas.js";
 import type { PairedDevicePrincipal as Phone } from "./daemon.js";
 import { checkPasskeyAction, consumePasskeyAction, renewPasskeyLease, verifyPasskeyLease } from "./passkey-gate.js";
@@ -25,7 +26,7 @@ import { digest, TerminalRefusal, type TerminalAccess } from "./terminal-access.
 import { buildActionChallenge, PASSKEY_RP_ID, type WebAuthnAssertionPayload } from "./webauthn.js";
 import { TOO_MANY_ITEMS } from "../agent-thread/onepassword.js";
 import { plainLines, secretCommand } from "../secret-shapes.js";
-import { noSecrets, WORK_LIMITS } from "./work.js";
+import { FILING_LIMITS, noSecrets, WORK_LIMITS } from "./work.js";
 
 export const SECRET_FEATURE = "chat.direct.secret.v1";
 /** `/secret`, and asking about a key in a message (`askSecrets`). */
@@ -34,12 +35,15 @@ export const SECRET_ENTRY_FEATURE = "chat.direct.secret.entry.v1";
 const LOOK_LIMITS = { device: { perMinute: 30, perHour: 300 }, account: { perMinute: 60, perHour: 600 } } as const;
 /** `secretRef`, and choosing it with `chat.direct.secret.choices`. */
 export const SECRET_ONEPASSWORD_FEATURE = "chat.direct.secret.onepassword.v1";
+/** What waits in a chat, each message on its own, and changing it. */
+export const QUEUE_FEATURE = "chat.direct.queue.v1";
 export const DIRECT_ROUTES = new Set([
   "chat.direct.list",
   "chat.direct.read",
   "chat.direct.diff",
   "chat.direct.start",
   "chat.direct.send",
+  "chat.direct.queue",
   "chat.direct.secret", "chat.direct.secret.choices",
   "chat.direct.steps", "chat.direct.step", "chat.direct.turbo",
   "chat.direct.stop",
@@ -88,6 +92,11 @@ function phonePatch(patch: string) {
   });
   const failedPatch = boundedPatch(lines.join("\n"));
   return { failedPatch, truncated: truncated || failedPatch.endsWith(DIFF_CUT) };
+}
+/** What waits, as this phone may see it. Words it can't show whole can't be edited here: saving them would lose the rest. */
+function phoneQueue(queue: DirectChatQueue): DirectChatQueue {
+  return { ...queue, held: queue.held && { ...queue.held, words: holdReason(queue.held.words) }, switch: queue.switch && { ...queue.switch, held: queue.switch.held && "The agent couldn't switch models." },
+    items: queue.items.map(one => { const text = phoneChatText(one.text, 16000); return { ...one, text, canEdit: one.canEdit && text === one.text }; }) };
 }
 // Host failures can contain paths and process details. Only send a known explanation.
 function holdReason(held: string) {
@@ -220,6 +229,8 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
   const { store, clock } = runtime;
   const { admit, canSee, visibleRepos } = directAccess(runtime);
   const limits = new ActLimits(WORK_LIMITS), looks = new ActLimits(LOOK_LIMITS);
+  // Changing what waits starts no agent, and people clear and sort a list quickly.
+  const queueLimits = new ActLimits(FILING_LIMITS);
   const inFlight = new Map<string, Promise<Record<string, unknown>>>();
   const pendingTerminalReviews = new Map<string, PendingDirectTerminalReview>();
   const terminalQueued = new Map<string, { requestId: string; prompt: string; queuedAt: string }>();
@@ -299,7 +310,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
     return { requestId: queued.requestId, requestIds: [queued.requestId], prompt: queued.prompt, queuedAt: queued.queuedAt, held: null as string | null };
   }
   function take(p: Phone, from = limits) {
-    if (from.take(p.deviceId, p.accountName, clock().getTime()) !== "ok") refuse("rate_limited", "Too many requests. Wait a minute.");
+    if (from.take(p.deviceId, p.accountName, clock().getTime()) !== "ok") refuse("rate_limited", "Wait a moment, then try again.");
   }
   function unlocked(p: Phone, repo: string) {
     if (!verifyPasskeyLease(store, { accountName: p.accountName, repo, proof: { kind: "lease", deviceId: p.deviceId }, now: clock() }).ok)
@@ -411,7 +422,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
   // A proposal can settle after its turn is saved. Reuse only the last version, and only
   // when both the in-memory inputs and the database are unchanged. Never cache chat text.
   let previous: { key: string; tag: string } | undefined;
-  async function read(p: Phone, route: string | null, t: DirectChatThreadRow, version: string | null, connected?: () => boolean) {
+  async function read(p: Phone, route: string | null, t: DirectChatThreadRow, version: string | null, connected?: () => boolean, asksQueue = false) {
     const latest = () => store.handle.prepare(`SELECT id, status, byte_offset, created_at, stop_requested_at, finished_at,
       substr(error_text,1,500) AS error FROM direct_chat_turn WHERE thread_id = ? ORDER BY seq DESC LIMIT 1`).get(t.id);
     let last = latest();
@@ -449,7 +460,8 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       return card && { ...card, chat: head.title };
     };
     const latestCard = turnId ? cardFor(turnId) : undefined;
-    const inputs = [inline, latestCard, rails, head, t.updatedAt, last, running, queued, [...carried], host.switchedFrom(t.id), sv ?? null];
+    const waits = asksQueue ? phoneQueue(host.queueOf(t)) : undefined;
+    const inputs = [inline, latestCard, rails, head, waits, t.updatedAt, last, running, queued, [...carried], host.switchedFrom(t.id), sv ?? null];
     const db = store.handle;
     const revision = countsWritesOf(db) ? dataVersionThisTurn(db, true) : null;
     const key = revision === null ? null : sha256(JSON.stringify([t.owner, inputs, revision, writesSoFar()]));
@@ -477,6 +489,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       waitingOrigin: queued ? originFor(queued.requestIds ?? [queued.requestId]) : null,
       waiting: queued ? phoneChatText(queued.prompt, 16000) : null, held: !!queued?.held,
       holdReason: queued?.held ? holdReason(queued.held) : null, earlier: false,
+      ...(waits ? { queue: waits } : {}),
       ...(sv ? { sessionView: sv } : {}) };
     const rows = store.handle.prepare(`SELECT id, request_id, switched_from_provider, seq, status, substr(user_prompt,1,16001) AS prompt, substr(assistant_text,1,40001) AS reply,
       substr(error_text,1,500) AS error FROM direct_chat_turn WHERE thread_id=? ORDER BY seq DESC LIMIT 41`).all(t.id);
@@ -764,9 +777,31 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       if (result.ok) renewPasskeyLease(store, { deviceId: p.deviceId, accountName: who.name, now: clock() });
       return result;
     }
+    if (target && method === "chat.direct.queue") {
+      onlyKeys(params, ["threadId", "act", "revision", "id", "text", "order", "askSecrets", "sendAnyway"]);
+      const check = (phase?: "queued") => {
+        admit(p);
+        if (thread(p, id).repo !== target.repo) unavailable();
+        if (phase !== "queued") unlocked(p, target.repo);
+      };
+      check();
+      take(p, queueLimits);
+      const of = (field: string) => stringOf(params, field, false) ?? "", text = of("text"), order = params["order"] ?? [];
+      if (!Array.isArray(order) || order.length > 100 || !order.every(one => typeof one === "string")) return refuse("invalid_params", "Invalid order.");
+      // Only an app that can ask about a key may be asked.
+      const typed = params["askSecrets"] === true && connected?.() ? { asks: true, anyway: of("sendAnyway") } : undefined;
+      if (!typed) noSecrets(text);
+      const done = host.changeQueue({ owner: who.name, threadId: id, act: of("act"), revision: of("revision"), id: of("id"), text, order, ...(typed ? { typed } : {}),
+        stillAllowed: phase => { try { check(phase); return true; } catch { return false; } } });
+      check();
+      if (!done.ok) return { ok: false, error: done.error, ...(done.code ? { code: done.code } : {}), ...(done.queue ? { queue: phoneQueue(done.queue) } : {}), ...(done.pastedSecret ? { pastedSecret: done.pastedSecret } : {}) };
+      onMutated();
+      renewPasskeyLease(store, { deviceId: p.deviceId, accountName: who.name, now: clock() });
+      return { ok: true, queue: phoneQueue(done.queue) };
+    }
     if (target && !send) {
-      onlyKeys(params, method === "chat.direct.read" ? ["threadId", "version"] : ["threadId"]);
-      if (method === "chat.direct.read") return read(p, route, target, stringOf(params, "version", false), connected);
+      onlyKeys(params, method === "chat.direct.read" ? ["threadId", "version", "queue"] : ["threadId"]);
+      if (method === "chat.direct.read") return read(p, route, target, stringOf(params, "version", false), connected, params["queue"] === true);
       if (method === "chat.direct.diff") return diff(target);
       const stopped = host.stopThread(who.name, id);
       if (!stopped.ok) refuse("refused", "Couldn't stop this reply. Try again.");
@@ -805,7 +840,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
     const prior = receipts.replay(p, key, method, hash);
     if (prior?.["threadId"]) return { ...prior, threadId: thread(p, String(prior["threadId"])).id, replayed: true };
     if (prior?.["refused"]) refuse("refused", "The agent couldn't take this message.");
-    const said = { owner: who.name, threadId: id, requestId, prompt: message, ...(typed ? { typed } : {}) };
+    const said = { owner: who.name, threadId: id, requestId, prompt: message, by: "person" as const, ...(typed ? { typed } : {}) };
     const asked = send ? host.secretRefusal(said) : null;
     // Nothing of the message is written down before its person answers.
     if (asked?.pastedSecret) return { ok: false, error: asked.error, pastedSecret: { ...asked.pastedSecret, start: asked.pastedSecret.start + written.length - written.trimStart().length } };
