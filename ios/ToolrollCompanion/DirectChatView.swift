@@ -2,6 +2,7 @@ import os
 import SwiftUI
 import ToolrollCompanionCore
 import ToolrollSharedUI
+import enum ToolrollShared.DirectSecretFailure
 
 @MainActor
 private final class DemoDirectTerminalLineBuffer {
@@ -115,6 +116,11 @@ struct DirectChatView: View {
 
     private var currentAuthorityContext: DirectChat.Authority.Context? {
         authority.currentContext(pairing: scope == app.chatScope ? scope : nil, connectionGeneration: app.connectionGeneration)
+    }
+
+    /// Which confirmed read of the Mac the chat on screen comes from, or nil while it's a saved copy.
+    private var confirmedRead: UInt64? {
+        authority.isAuthoritative(for: currentAuthorityContext) ? authority.grant?.context.readRevision : nil
     }
 
     private enum DirectRowItem: Identifiable {
@@ -559,8 +565,8 @@ struct DirectChatView: View {
         var items: [DirectRowItem] = []
         items.reserveCapacity(value.turns.count * 2)
         for turn in value.turns {
-            items.append(.prompt(turn))
-            if !turn.reply.isEmpty {
+            if !turn.prompt.isEmpty || turn.problem != nil || turn.stoppedByUser { items.append(.prompt(turn)) }
+            if !turn.reply.isEmpty || turn.secretCard != nil {
                 let isStreamingTail = value.running && turn.id == lastTurnID
                 items.append(.reply(turn, streaming: isStreamingTail))
             }
@@ -594,10 +600,13 @@ struct DirectChatView: View {
                         switch entry {
                         case .prompt(let turn):
                             VStack(alignment: .trailing, spacing: 6) {
-                                if let origin = turn.origin {
-                                    Text(origin).font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                                // Toolroll's own follow-up to a decision has no words of yours, only what became of it.
+                                if !turn.prompt.isEmpty {
+                                    if let origin = turn.origin {
+                                        Text(origin).font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                                    }
+                                    row(turn.prompt, role: .operatorRole, number: turn.id)
                                 }
-                                row(turn.prompt, role: .operatorRole, number: turn.id)
                                 if turn.stoppedByUser {
                                     Text("Stopped").font(.footnote).foregroundStyle(ToolrollTheme.muted)
                                 } else if let problem = turn.problem {
@@ -611,7 +620,7 @@ struct DirectChatView: View {
                                         }
                                         .frame(minHeight: 44)
                                     }
-                                    if turn.retryable == true && !value.chat.readOnly && turn.id == value.turns.last?.id && !value.held {
+                                    if turn.retryable == true && !turn.prompt.isEmpty && !value.chat.readOnly && turn.id == value.turns.last?.id && !value.held {
                                         Button("Try again") { write(turn.prompt, retry: true) }
                                             .buttonStyle(ThemeButtonStyle(busy: busy)).disabled(!canAct(on: value) || value.running || value.held)
                                     }
@@ -619,11 +628,21 @@ struct DirectChatView: View {
                                     MessageReceipt(state: turn.receipt, agent: turn.agent ?? value.chat.agent)
                                 }
                             }
-                            .frame(maxWidth: .infinity, alignment: .trailing)
+                            .frame(maxWidth: .infinity, alignment: turn.prompt.isEmpty ? .leading : .trailing)
                             .id(entry.id)
                         case .reply(let turn, let streaming):
                             VStack(alignment: .leading, spacing: 8) {
-                                row(turn.reply, role: .assistant, number: turn.id, agent: turn.agent, streaming: streaming)
+                                if !turn.reply.isEmpty {
+                                    row(turn.reply, role: .assistant, number: turn.id, agent: turn.agent, streaming: streaming)
+                                }
+                                if let card = turn.secretCard, let turnID = turn.turnId {
+                                    DirectSecretView(card: card, turn: turnID, session: app.connectionGeneration, read: confirmedRead,
+                                                     enabled: canAct(on: value) && !showingTerminal &&
+                                                     app.macFeatures?.contains(DirectChat.secretFeature) == true, refresh: recheckSecret) { take in
+                                        try await answerSecret(turn, take: take)
+                                    }
+                                    .id(card.id)
+                                }
                                 if turn.truncated { Text("Part of this message is too long to show.").font(.footnote) }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -703,7 +722,9 @@ struct DirectChatView: View {
             .modifier(UserScrollTracker(isScrolling: $userScrolling))
             .modifier(EndOvershootFix { proxy.scrollTo("end", anchor: .bottom) })
             .scrollDismissesKeyboard(.interactively)
-            .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
+            .simultaneousGesture(TapGesture().onEnded {
+                if value.turns.last?.secretCard == nil || value.turns.last?.secretCard?.result != nil { dismissKeyboard() }
+            })
             .onChange(of: userScrolling) { _, scrolling in
                 if scrolling { scrollThrottler.cancel() }
             }
@@ -762,6 +783,57 @@ struct DirectChatView: View {
             }
             throw error
         }
+    }
+
+    private func answerSecret(_ turn: DirectTurn, take: @MainActor () throws -> [String: String]) async throws {
+        let mac = app.sessionTicket()
+        guard let session = app.currentSession(mac), let ticket = chat.ticket(), let grant = authority.grant,
+              !app.isDemoMode, app.macFeatures?.contains(DirectChat.secretFeature) == true else { throw DirectSecretFailure.changed }
+        func validate() throws {
+            try Task.checkCancellation()
+            guard chat.admits(ticket), app.currentSession(mac) === session, !showingTerminal, !busy,
+                  let current = snapshot, current.chat.id == id, current.turns.last?.turnId == turn.turnId,
+                  current.turns.last?.secretCard == turn.secretCard,
+                  authority.admitsDispatch(grant, current: currentAuthorityContext, connected: app.canRunActions,
+                                           active: conversationActive, readError: readError, readOnly: current.chat.readOnly)
+            else { throw DirectSecretFailure.changed }
+        }
+        // Once an answer went out, or the chat moved on under it, the next read says what became of the request. A passkey
+        // sheet that was only dismissed changes nothing here, so what was typed stays.
+        var asksAgain = false
+        defer {
+            if asksAgain, chat.admits(ticket), app.currentSession(mac) === session {
+                authority.invalidate()
+                readLifecycle.requestRefresh()
+            }
+        }
+        do {
+            try await DirectChat.answerSecret(alwaysAsk: app.alwaysAsk, windowOpen: {
+                let owed = session.lockOwed
+                guard await app.windowSafe(session), !owed, app.approvalsUnlockedUntil(now: Date()) != nil else { return false }
+                // The kept window may have ended on the Mac, and the value can only be taken once.
+                await app.refreshPasskeyStatus()
+                return app.approvalsUnlockedUntil(now: Date()) != nil
+            }, unlock: {
+                try await app.unlockApprovalsNow(ticket: mac, session: session)
+                guard !session.lockOwed else { throw DirectSecretFailure.unlock }
+            }, validate: validate, send: {
+                asksAgain = true
+                busy = true
+                defer { busy = false }
+                try await session.source.directSecret(id, fields: take())
+            }, forgetWindow: { app.forgetApprovalsWindow(session, ticket: mac) },
+               relock: { app.closeAskedWindow(session, ticket: mac) })
+        } catch DirectSecretFailure.changed {
+            asksAgain = true
+            throw DirectSecretFailure.changed
+        }
+    }
+
+    /// "Check again" on an answer nobody heard back about: reconnect if needed, then read the chat afresh.
+    private func recheckSecret() async {
+        if app.connection != .connected, !(await app.reconnect(quiet: false)) { return }
+        retryRead()
     }
 
     private func performTurbo(_ action: TurboAction) {

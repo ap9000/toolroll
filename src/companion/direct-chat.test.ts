@@ -9,6 +9,7 @@ import { FakeCustody, cleanTempDirs, makeGitRepo, mkTempDir } from "../agent-thr
 import { DirectChatHost, writeDirectChatLogFixture } from "../agent-thread/direct-host.js";
 import { makeTurnSpec } from "../../test/claude-chat.js";
 import { changeTurbo,recordStep } from "../turbo.js";
+import { parkSecret } from "../agent-thread/secret-request.js";
 import { dispatchDirectCard, settleInterruptedDirectCards } from "../direct-chat-card.js";
 import { prepareSharedAction } from "../chat-actions.js";
 import { confirmLeadProposal, dismissLeadProposal } from "../lead-doors.js";
@@ -21,7 +22,7 @@ import { canvasProjectId } from "../canvas-reads.js";
 import { canvasIdKey } from "./canvas.js";
 import type { ServerRuntime } from "../server/runtime.js";
 import { addApprover } from "../scope.js";
-import { openStore, type Store } from "../store.js";
+import { openStore, recordDirectChatTools, type Store } from "../store.js";
 import { createCompanionActions } from "./actions.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
 import { createCompanionDirectChat, directThreadRoom, type CompanionDirectChat, type CompanionDirectChatSessionViews } from "./direct-chat.js";
@@ -109,6 +110,47 @@ test("a paired owner can deny a step, pause while locked and resume only with se
   await expect(call("turbo",{threadId,action:"resume"})).rejects.toMatchObject({code:"passkey_step_up_required"});
   await unlock();
   expect(await call("turbo",{threadId,action:"resume"})).toMatchObject({ok:true});
+});
+
+test("a secret card is read and answered against its own turn, and its follow-up is never sent as an empty message", async () => {
+  const { threadId, turnId } = makeTurnSpec({ store, repo, stateRoot: mkTempDir(dirs), binary: "/fake/claude", prompt: "Check payments" });
+  const project = makeGitRepo(mkTempDir(dirs));
+  writeFileSync(join(project, ".gitignore"), ".env\n");
+  writeFileSync(join(project, ".env"), "PAYMENTS_KEY=''\n");
+  store.handle.prepare("UPDATE direct_chat_thread SET repo=?").run(project);
+  direct = createCompanionDirectChat({ host, onMutated: () => {},
+    runtime: { ...runtime(), visible: r => r === project, managedRepos: () => [project] } });
+  const later = "d".repeat(32);
+  const ask = (turn: string, ignored: boolean) => {
+    const scope = { threadId, turnId: turn, person: "alex", repo: project, agent: "claude" };
+    recordDirectChatTools(store, scope, '{"tools":[]}', now);
+    expect(parkSecret(store, scope, { name: "PAYMENTS_KEY", label: "Payments key" }, now, undefined, ignored)).toMatch(/^End this turn/);
+    store.handle.prepare("UPDATE direct_chat_turn SET status='completed', finished_at=? WHERE id=?").run(now.toISOString(), turn);
+    store.handle.prepare("UPDATE direct_chat_custody SET settled_at=? WHERE turn_id=?").run(now.toISOString(), turn);
+  };
+  ask(turnId, false);
+  // The read is waiting on the first card's local facts when the next turn finishes with a card of its own.
+  const reading = direct.call(phone, "chat.direct.read", { threadId }, null, () => true);
+  store.handle.prepare(`INSERT INTO direct_chat_turn (id, thread_id, seq, user_prompt, log_path, stderr_path, status, created_at)
+    VALUES (?, ?, 2, 'Check refunds', '', '', 'running', ?)`).run(later, threadId, now.toISOString());
+  store.handle.prepare("INSERT INTO direct_chat_custody (turn_id) VALUES (?)").run(later);
+  ask(later, true);
+  expect(await reading).toMatchObject({ turns: [{ secretCard: { result: "Expired" } }, { turnId: later, secretCard: { result: null, replace: true, reuse: "Project .env" } }] });
+
+  store.handle.prepare("UPDATE direct_chat_turn SET status='failed', user_prompt='', error_text='Connection lost' WHERE id=?").run(later);
+  expect(await call("read", { threadId })).toMatchObject({ turns: [{}, { prompt: "", problem: expect.any(String), retryable: false }] });
+
+  // A slow save can outlive the approvals window. The phone still hears that its answer was taken.
+  store.handle.prepare("UPDATE direct_chat_turn SET status='completed', error_text=NULL WHERE id=?").run(later);
+  await unlock();
+  host.sendMessage = async () => {
+    clearPasskeyLeases(store);
+    return { ok: true, created: true, turn: host.getThread("alex", threadId)!.turns[1]! };
+  };
+  const open = await direct.call(phone, "chat.direct.read", { threadId }, null, () => true) as { turns: { secretCard: { id: string } }[] };
+  const answer = { threadId, turn: later, secretCard: open.turns[1]!.secretCard.id, destination: "decline" };
+  expect(await direct.call(phone, "chat.direct.secret", answer, null, () => true)).toMatchObject({ ok: true });
+  await expect(direct.call(phone, "chat.direct.secret", answer, null, () => true)).rejects.toMatchObject({ code: "passkey_step_up_required" });
 });
 
 test("Lead returns the complete saved proposal and a dedicated action, never a plain card tap", async () => {
