@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "436474b7109326144cdf4592f4047126f3cc28e30fd8f5e7f0f9d42cdbbeb325";
+    "7381e9af8b3582f717ee92729a5d3668a7739664c195da3567d3c6bdc90abff6";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -2175,6 +2175,8 @@ pub struct DirectChatDetail {
     pub queued_follow_up: Option<DirectChatQueuedFollowUp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue: Option<DirectChatQueue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrived: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slash_commands: Option<Vec<DirectChatSlashCommand>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

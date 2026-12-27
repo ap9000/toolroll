@@ -1,7 +1,7 @@
 /** What waits in a Direct Chat: two writers, whose words may change, and a queue file nobody can vouch for. */
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { FakeCustody, cleanTempDirs, makeGitRepo, mkTempDir } from "../../src/agent-thread/_test-kit.js";
 import { DirectChatHost } from "../../src/agent-thread/direct-host.js";
 import { addApprover } from "../../src/scope.js";
@@ -17,11 +17,13 @@ async function world() {
   for (const name of ["alex", "sam"]) addApprover(store, name, NOW);
   const state = join(root, "state"), file = join(state, "direct-chat", "queued-follow-ups.json");
   const pids: number[] = [];
+  let now = NOW, broken = false;
   let log = "";
   const open = () => {
     const host = new DirectChatHost(store, {
-      testOnlyInProcessLaunch: true, stateRoot: state, now: () => NOW, custody, bootId: () => "boot-1", locateBinary: () => "/fake/claude",
+      testOnlyInProcessLaunch: true, stateRoot: state, now: () => now, custody, bootId: () => "boot-1", locateBinary: () => "/fake/claude",
       spawnTurn: ({ logPath }) => {
+        if (broken) throw Error("No agent");
         mkdirSync(dirname(logPath), { recursive: true });
         writeFileSync(logPath, "", { mode: 0o600 });
         log = logPath;
@@ -46,7 +48,7 @@ async function world() {
     at.changeQueue({ owner: "alex", threadId: id, act, revision: at.queueOf(thread).revision, stillAllowed, ...args });
   const settle = (at = host) => { appendFileSync(log, JSON.stringify({ type: "result", is_error: false, result: "Done." }) + "\n"); custody.kill(pids.at(-1)!); at.reconcileRunningTurns(); };
   const said = (at = host) => at.getThread("alex", id)!.turns.map(one => one.userPrompt);
-  return { store, state, file, host, open, id, thread, pids, wait, change, settle, said };
+  return { store, state, file, host, open, id, thread, pids, wait, change, settle, said, later: (ms: number) => { now = new Date(now.getTime() + ms); }, breaks: (yes: boolean) => { broken = yes; } };
 }
 
 test("a change and the next turn: whichever came first stands, and the other is told", async () => {
@@ -152,6 +154,9 @@ test.each<[string, (id: string) => string]>([
   ["a message without words", id => JSON.stringify({ [id]: saved({ parts: [part("1"), part("2", { prompt: 7 })] }) })],
   ["thousands of messages", id => JSON.stringify({ [id]: saved({ parts: Array.from({ length: 5_000 }, (_, n) => ({ ...part("1"), requestId: n.toString(16).padStart(32, "0") })) }) })],
   ["far too large", id => JSON.stringify({ [id]: saved({ prompt: "x".repeat(9_000_000) }) })],
+  ["empty", () => ""],
+  ["cut off before it names a chat", () => '{"'],
+  ["laid out by a newer version", id => JSON.stringify({ version: 3, chats: { [id]: { messages: ["Delete the table"] } } })],
   ["not a time", id => JSON.stringify({ [id]: saved({ queuedAt: "soon" }) })],
 ])("a queue file that is %s is never sent, and the chat says so", async (_name, text) => {
   const w = await world();
@@ -162,14 +167,75 @@ test.each<[string, (id: string) => string]>([
   w.settle(host);
   await host.drainPendingCleanups();
   expect(host.queueOf(w.thread)).toMatchObject({ items: [], unread: expect.stringContaining("wasn’t sent") });
+  // Apps that don't ask for the list show it where a held message would be.
+  expect(host.getThread("alex", w.id)!.queuedFollowUp).toMatchObject({ prompt: "A message Toolroll couldn’t read", held: expect.stringContaining("Write it again") });
+  expect(w.open().queueOf(w.thread).unread).toBeTruthy();
+  expect(readFileSync(w.file + ".unread", "utf8")).toBe(text(w.id));
   const sent = await host.sendMessage({ owner: "alex", threadId: w.id, requestId: hex("2"), prompt: "Go on", by: "person" });
   expect(sent).toMatchObject({ ok: true });
   expect(w.said(host)).toEqual(["Start", "Go on"]);
-  expect(w.open().queueOf(w.thread).unread).toBeTruthy();
-  expect(readFileSync(w.file + ".unread", "utf8")).toBe(text(w.id));
-  expect(w.change("dismiss", {}, host)).toMatchObject({ ok: true, queue: { unread: null } });
   expect(w.open().queueOf(w.thread).unread).toBeNull();
   expect(readdirSync(dirname(w.file)).filter(name => name.includes("unread"))).toEqual([]);
+});
+
+test("words that can't be read are kept until they're copied, and the copy goes after a day", async () => {
+  const w = await world(), text = JSON.stringify({ [w.id]: { ...saved(), v: 99 } });
+  w.host.close();
+  mkdirSync(w.file + ".unread", { recursive: true });
+  writeFileSync(w.file, text);
+  const host = w.open();
+  expect(host.queueOf(w.thread).unread).toBeTruthy();
+  expect(await w.wait("2", "Go on", "person", host)).toMatchObject({ ok: false, error: expect.stringContaining("wasn’t sent") });
+  expect(host.queueOf(w.thread).items).toEqual([]);
+  expect(readFileSync(w.file, "utf8")).toBe(text);
+  rmSync(w.file + ".unread", { recursive: true });
+  expect(await w.wait("2", "Go on", null, host)).toMatchObject({ ok: true, queued: true });
+  expect(readFileSync(w.file + ".unread", "utf8")).toBe(text);
+  const later = w.open();
+  later.startPolling(20);
+  w.later(23 * 3_600_000);
+  await vi.waitFor(() => expect(later.queueOf(w.thread).items).toHaveLength(1));
+  expect(existsSync(w.file + ".unread")).toBe(true);
+  w.later(2 * 3_600_000);
+  await vi.waitFor(() => expect(existsSync(w.file + ".unread")).toBe(false), { timeout: 5_000 });
+});
+
+test("a message whose agent didn't start still waits after a restart", async () => {
+  const w = await world();
+  await w.wait("1", "Check tax");
+  await w.wait("2", "Check fees");
+  w.host.close();
+  const host = w.open();
+  w.settle(host);
+  await host.drainPendingCleanups();
+  const send = (n: string, prompt: string) => host.sendMessage({ owner: "alex", threadId: w.id, requestId: hex(n), prompt, by: "person" });
+  w.breaks(true);
+  expect(await send("1", "Check tax")).toMatchObject({ ok: false, status: 500 });
+  w.breaks(false);
+  expect(host.queueOf(w.thread).items).toMatchObject([{ text: "Check tax", canEdit: true }, { text: "Check fees" }]);
+  expect(await send("3", "Go on")).toMatchObject({ ok: true });
+  expect(w.said(host).at(-1)).toBe("Check tax\n\nCheck fees\n\nGo on");
+});
+
+test("41 messages from an older file wait like any other", async () => {
+  const w = await world();
+  w.host.close();
+  mkdirSync(dirname(w.file), { recursive: true });
+  writeFileSync(w.file, JSON.stringify({ [w.id]: saved({ parts: Array.from({ length: 41 }, (_, n) => ({ ...part("1"), requestId: n.toString(16).padStart(32, "0") })) }) }));
+  const { items, held, unread } = w.open().queueOf(w.thread);
+  expect([items.length, held?.code, unread]).toEqual([41, "restarted", null]);
+});
+
+test("a message that can't be saved isn't taken", async () => {
+  const w = await world();
+  w.host.close();
+  mkdirSync(dirname(w.file), { recursive: true });
+  const chats = Array.from({ length: 7 }, (_, n) => [String(n).repeat(32), saved({ prompt: "x".repeat(580_000), parts: [part("1", { prompt: "x".repeat(580_000) })] })]);
+  writeFileSync(w.file, JSON.stringify(Object.fromEntries(chats)));
+  const host = w.open(), before = readFileSync(w.file, "utf8").length;
+  expect(await w.wait("2", "y".repeat(200_000), "person", host)).toMatchObject({ ok: false, status: 409, error: expect.stringContaining("wasn’t sent") });
+  expect(host.queueOf(w.thread).items).toEqual([]);
+  expect(readFileSync(w.file, "utf8")).toHaveLength(before);
 });
 
 test("an older file is held with its words, and nothing in it counts as the person's own", async () => {

@@ -1054,6 +1054,8 @@ export const directChatDetailSchema = z.object({
   sessionView: sessionViewSchema.optional(),
   queuedFollowUp: directChatQueuedFollowUpSchema.nullable().optional(),
   queue: directChatQueueSchema.optional(),
+  /** The request ids this chat already has, sent with `queue`. A client whose answer was lost learns here that its message arrived. */
+  arrived: z.array(hex32).optional(),
   slashCommands: z.array(directChatSlashCommandSchema).optional(),
   providerCapabilities: providerCapabilitiesSchema.optional(),
   guardrails: directChatGuardrailsSchema.nullish(),

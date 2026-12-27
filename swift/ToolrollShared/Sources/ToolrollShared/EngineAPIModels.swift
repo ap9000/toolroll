@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "436474b7109326144cdf4592f4047126f3cc28e30fd8f5e7f0f9d42cdbbeb325"
+    public static let engineContractDigest = "7381e9af8b3582f717ee92729a5d3668a7739664c195da3567d3c6bdc90abff6"
     public static let engineAPIVersion = 1
 }
 
@@ -3687,11 +3687,12 @@ public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
     public let sessionView: SessionView?
     public let queuedFollowUp: DirectChatQueuedFollowUp?
     public let queue: DirectChatQueue?
+    public let arrived: [String]?
     public let slashCommands: [DirectChatSlashCommand]?
     public let providerCapabilities: DirectChatProviderCapabilities?
     public let guardrails: DirectChatGuardrails?
 
-    public init(version: Int = 1, room: String, thread: DirectChatSummary, turns: [DirectChatTurn] = [], attachments: [DirectChatArtifact] = [], ships: [DirectChatShipSummary] = [], diff: DirectChatDiff, sessionView: SessionView? = nil, queuedFollowUp: DirectChatQueuedFollowUp? = nil, queue: DirectChatQueue? = nil, slashCommands: [DirectChatSlashCommand]? = nil, providerCapabilities: DirectChatProviderCapabilities? = nil, guardrails: DirectChatGuardrails? = nil) {
+    public init(version: Int = 1, room: String, thread: DirectChatSummary, turns: [DirectChatTurn] = [], attachments: [DirectChatArtifact] = [], ships: [DirectChatShipSummary] = [], diff: DirectChatDiff, sessionView: SessionView? = nil, queuedFollowUp: DirectChatQueuedFollowUp? = nil, queue: DirectChatQueue? = nil, arrived: [String]? = nil, slashCommands: [DirectChatSlashCommand]? = nil, providerCapabilities: DirectChatProviderCapabilities? = nil, guardrails: DirectChatGuardrails? = nil) {
         self.version = version
         self.room = room
         self.thread = thread
@@ -3702,6 +3703,7 @@ public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
         self.sessionView = sessionView
         self.queuedFollowUp = queuedFollowUp
         self.queue = queue
+        self.arrived = arrived
         self.slashCommands = slashCommands
         self.providerCapabilities = providerCapabilities
         self.guardrails = guardrails

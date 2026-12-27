@@ -128,6 +128,7 @@ type EngineDetailPayload = {
   }>;
   attachments?: BrowserDirectChatArtifact[];
   slashCommands?: BrowserDirectChatDetailView["slashCommands"];
+  arrived?: string[];
   ships?: Array<{
     mode: "ship" | "keep-branch";
     branch: string;
@@ -263,6 +264,7 @@ function mergeEngineDetail(
     diff: nextDiff,
     ships: nextShips,
     queuedSwitch: nextQueuedSwitch,
+    ...(data.arrived ? { arrived: data.arrived } : {}),
     ...(nextQueuedFollowUp !== undefined ? { queuedFollowUp: nextQueuedFollowUp } : {}),
     ...(nextSlashCommands !== undefined ? { slashCommands: nextSlashCommands } : {}),
     ...(nextSessionView !== undefined ? { sessionView: nextSessionView } : {}),
@@ -486,6 +488,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
   const [opened, setOpened] = useState<{ turn: string; value: string; leaves?: { from: string; rest: string; name: string | null } } | null>(null);
   /** Sent, and nobody said whether it arrived. The same words go again under the same id, so they can't arrive twice. */
   const unanswered = useRef<{ prompt: string; request: string } | null>(null);
+  const sending = useRef<string | null>(null);
   const cardLate = useRef(false);
   const commentYes = useRef<{ request: string; sendAnyway: string }>(null);
   const slashMenuRef = useRef<HTMLDivElement>(null);
@@ -539,20 +542,23 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
   // Restore draft from sessionStorage and clear once the submitted request appears in turns.
   useEffect(() => {
     try {
+      // The chat has it, so the same words typed later are a new message.
+      const arrived = (id: string) => id !== sending.current && (state.arrived?.includes(id) === true || state.turns.some(t => t.requestId === id));
+      if (unanswered.current && arrived(unanswered.current.request)) unanswered.current = null;
       const row = keptText(draftKey) as (TextDraft & { submitted?: string; submittedPrompt?: string }) | null;
       if (typeof row?.text !== "string" || row.text.length > 20000) return;
-      if (row.submitted && state.turns.some(t => t.requestId === row.submitted && (
-        directPrompt(t.userPrompt) === directPrompt(row.text)
-        || (typeof row.submittedPrompt === "string" && directPrompt(t.userPrompt) === directPrompt(row.submittedPrompt))
-      ))) {
+      // A turn can hold other messages too. One with the same id and other words isn't this message.
+      const turn = state.turns.find(t => t.requestId === row.submitted);
+      const said = (words: string) => !turn || `\n\n${directPrompt(turn.userPrompt)}\n\n`.includes(`\n\n${directPrompt(words)}\n\n`);
+      if (row.submitted && arrived(row.submitted) && (said(row.text) || said(row.submittedPrompt ?? row.text))) {
         keepText(draftKey, null);
         setDraft({ text: "" });
       } else {
         setDraft({ text: row.text, ...restoreHistory(row, 20000) });
-        if (row.submitted) unanswered.current = { prompt: row.submittedPrompt ?? row.text, request: row.submitted };
+        if (row.submitted && !arrived(row.submitted)) unanswered.current = { prompt: row.submittedPrompt ?? row.text, request: row.submitted };
       }
     } catch { /* Keep the in-memory draft. */ }
-  }, [draftKey, state.turns]);
+  }, [draftKey, state.turns, state.arrived]);
 
   const saveDraft = useCallback((next: TextDraft) => {
     setDraft(next);
@@ -618,7 +624,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
     const controller = new AbortController();
     refreshAbortRef.current = controller;
     try {
-      const res = await fetch(`/engine/direct-chats/${encodeURIComponent(state.id)}?inline=1`, {
+      const res = await fetch(`/engine/direct-chats/${encodeURIComponent(state.id)}?inline=1&queue=1`, {
         credentials: "same-origin",
         cache: "no-store",
         headers: { accept: "application/json" },
@@ -843,7 +849,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
   });
 
   // Gentle fallback poll while a turn runs, a terminal drives, or a switch/follow-up waits.
-  const fastSessionPoll = terminalOpen || waitingToOpenTerminal || sessionView?.switchingToTerminal === true || state.queuedFollowUp != null;
+  const fastSessionPoll = terminalOpen || waitingToOpenTerminal || sessionView?.switchingToTerminal === true || (state.queuedFollowUp != null && !state.queuedFollowUp.held);
   useEffect(() => {
     if (!HEX32_RE.test(state.id) || (!state.running && !fastSessionPoll)) return;
     const timer = window.setInterval(() => {
@@ -1143,6 +1149,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
         ...(anyway ? { sendAnyway: anyway.sendAnyway } : {}),
       });
       if (!commentRequest) {
+        sending.current = request;
         unanswered.current = { prompt: promptToSend, request };
         try { keepText(draftKey, { ...draft, submitted: request, submittedPrompt: promptToSend }); } catch { /* This page still knows it. */ }
       }
@@ -1172,6 +1179,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
         return null;
       }
       if (!res.ok || !data?.ok) {
+        if (!data) void refreshDetail();
         return data?.error ?? "Couldn’t send that follow-up. Try again.";
       }
       if (commentRequest && prevThreadIdRef.current !== state.id) return null;
@@ -1185,8 +1193,11 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
       void refreshDetail();
       return null;
     } catch {
+      // It may have arrived.
+      void refreshDetail();
       return "Delivery isn’t confirmed. Try again. It won’t arrive twice.";
     } finally {
+      sending.current = null;
       setQueuing(false);
     }
   }

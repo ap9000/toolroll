@@ -840,6 +840,7 @@ describe("Direct Chat HTTP + SSE routes", () => {
     expect(JSON.parse((await world.send(page, "GET", { cookie: world.cookie })).body)).not.toHaveProperty("queue");
     const read = async () => directChatDetailSchema.parse(JSON.parse((await world.send(`${page}?queue=1`, "GET", { cookie: world.cookie })).body)).queue!;
     const first = await read();
+    expect(JSON.parse((await world.send(`${page}?queue=1`, "GET", { cookie: world.cookie })).body)).toMatchObject({ arrived: ["a".repeat(32), tax, fees] });
     expect(first).toMatchObject({ standard: "next", now: "none", held: null, items: [{ id: tax, text: "Check tax", from: "person", state: "waiting", canEdit: true }, { id: fees }] });
 
     expect(await put({ act: "move", order: `${fees},${tax}`, revision: first.revision })).toMatchObject({ status: 200, body: { ok: true, queue: { items: [{ id: fees }, { id: tax }] } } });

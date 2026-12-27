@@ -95,8 +95,9 @@ function phonePatch(patch: string) {
 }
 /** What waits, as this phone may see it. Words it can't show whole can't be edited here: saving them would lose the rest. */
 function phoneQueue(queue: DirectChatQueue): DirectChatQueue {
+  let left = 200_000;
   return { ...queue, held: queue.held && { ...queue.held, words: holdReason(queue.held.words) }, switch: queue.switch && { ...queue.switch, held: queue.switch.held && "The agent couldn't switch models." },
-    items: queue.items.map(one => { const text = phoneChatText(one.text, 16000); return { ...one, text, canEdit: one.canEdit && text === one.text }; }) };
+    items: queue.items.map(one => { const text = phoneChatText(one.text, Math.min(16000, left)); left -= text.length; return { ...one, text, canEdit: one.canEdit && text === one.text }; }) };
 }
 // Host failures can contain paths and process details. Only send a known explanation.
 function holdReason(held: string) {
@@ -105,6 +106,8 @@ function holdReason(held: string) {
   if (held.startsWith("Toolroll restarted")) return "Toolroll restarted before this message went out.";
   if (held.startsWith("Your queued agent switch")) return "The agent couldn't switch models.";
   if (held.includes("Your access changed")) return "Your access changed before this message went out.";
+  // Apps add "It goes out with your next message."
+  if (held.startsWith("Toolroll couldn’t read")) return "Toolroll couldn’t read a message, so it wasn’t sent. Write it again.";
   if (held.startsWith("The agent hit an error")) return "The agent stopped with an error.";
   return "The agent couldn't take this message.";
 }
@@ -787,7 +790,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       check();
       take(p, queueLimits);
       const of = (field: string) => stringOf(params, field, false) ?? "", text = of("text"), order = params["order"] ?? [];
-      if (!Array.isArray(order) || order.length > 100 || !order.every(one => typeof one === "string")) return refuse("invalid_params", "Invalid order.");
+      if (!Array.isArray(order) || order.length > 200 || !order.every(one => typeof one === "string")) return refuse("invalid_params", "Invalid order.");
       // Only an app that can ask about a key may be asked.
       const typed = params["askSecrets"] === true && connected?.() ? { asks: true, anyway: of("sendAnyway") } : undefined;
       if (!typed) noSecrets(text);
@@ -862,7 +865,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
         ? await dispatchDirectCard(store, host, who, row.id, clock(), { authority: "full", via: "phone", deviceId: p.deviceId }, requestId, null, check)
         : await host.sendMessage({ ...said, queueIfRunning: true,
           stillAllowed: phase => { try { check(phase); return true; } catch { return false; } } });
-      if (send && result.ok && "queued" in result && result.queued && result.queuedFollowUp && host.queuedFollowUpShown(id) === null) {
+      if (send && result.ok && "queued" in result && result.queued && result.queuedFollowUp && !host.queuedFollowUpShown(id)?.requestIds.length) {
         terminalQueued.set(id, {
           requestId: result.queuedFollowUp.requestId,
           prompt: result.queuedFollowUp.prompt,

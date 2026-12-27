@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, copyFileSync, fstatSync, mkdirSync, openSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, fstatSync, mkdirSync, openSync, readSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { DirectChatQueue } from "../contracts/engine-api.js";
 import { INTERRUPTED_QUEUE } from "./claude-recovery.js";
@@ -46,10 +46,16 @@ export type QueueChange = { act: "edit" | "remove"; id: string; text?: string } 
 export const STOPPED_QUEUE = "You stopped the agent before your queued message went out. It goes out with your next message.";
 export const RESTARTED_QUEUE = "Toolroll restarted before your queued message went out. It goes out with your next message.";
 export const FAILED_QUEUE = "The agent hit an error before your queued message went out. It goes out with your next message.";
-const UNREAD = "Toolroll couldn’t read a message that was waiting here. It wasn’t sent.";
+/** Shown where the message would be. */
+export const UNREAD_MESSAGE = "A message Toolroll couldn’t read";
+const UNREAD = "Toolroll couldn’t read a message that was waiting here, so it wasn’t sent. Write it again.";
+const MAYBE_UNREAD = "Toolroll couldn’t read its waiting messages. If one was waiting here, it wasn’t sent. Write it again.";
 const SAVE_FAILED = "Couldn’t save that. Nothing changed.";
 
 const VERSION = 2, HEX32 = /^[0-9a-f]{32}$/;
+const COPY_KEPT = 24 * 3_600_000, NOTICE_KEPT = 7 * COPY_KEPT;
+/** An older Toolroll set no limits, so more is read than is taken. */
+const READ_MESSAGES = 200, READ_CHAT = 1024 * 1024;
 const MAX_MESSAGES = 20, MAX_CHAT = 256 * 1024, MAX_FILE = 8 * 1024 * 1024;
 const record = (v: unknown): Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {};
 const no = (status: number, code: string, error: string): No => ({ ok: false, status, code, error });
@@ -74,7 +80,7 @@ function entryOf(raw: unknown): Entry | null {
     if (typeof id !== "string" || !HEX32.test(id) || typeof text !== "string" || typeof at !== "string" || !Number.isFinite(Date.parse(at))) return null;
     read.push({ requestId: id, prompt: text, queuedAt: at, ...(row["requiresAdmission"] === true ? { requiresAdmission: true } : {}), ...(by === "person" || by === "lead" ? { by } : {}) });
   }
-  if (read.length > MAX_MESSAGES * 2 || size(read) > MAX_CHAT * 2 || new Set(read.map(one => one.requestId)).size !== read.length) return null;
+  if (read.length > READ_MESSAGES || size(read) > READ_CHAT || new Set(read.map(one => one.requestId)).size !== read.length) return null;
   return { owner, parts: read, held: held as string | null | undefined ?? null };
 }
 
@@ -93,17 +99,21 @@ export function followUp({ owner, parts, held }: Entry): DirectChatQueuedFollowU
 export class ChatQueue {
   private entries = new Map<string, Entry>();
   private switches = new Map<string, DirectChatQueuedSwitch>();
-  /** Chats with something here that couldn't be read. The file as it was found is kept beside this one until they are all put away. */
-  private unread = new Set<string>();
+  /** Chats with something here that couldn't be read, or `maybe`. The file as it was found is copied beside this one first. */
+  private unread = new Map<string, { at: string; maybe?: true }>();
+  private uncopied = false;
+  private copyEnds: number | null = null;
   private readonly live = new WeakMap<QueuedPart, Live>();
   private readonly madeHere = new WeakSet<DirectChatQueuedSwitch>();
   private readonly taken = new Map<string, DirectChatQueuedFollowUp>();
   private loaded = false;
-  private bytes = 0;
 
   constructor(private readonly file: string, private readonly facts: {
     ownerOf: (thread: string) => string | null;
-    /** Whether a turn already has this message. */
+    /** Chats used lately. */
+    recent: () => string[];
+    now: () => Date;
+    /** Whether a turn that started already has this message. */
     went: (thread: string, request: string) => boolean;
   }) {}
 
@@ -113,49 +123,74 @@ export class ChatQueue {
     let text = "", good = false;
     try {
       const fd = openSync(this.file, "r");
+      let bytes = 0;
       try {
-        this.bytes = fstatSync(fd).size;
-        const read = Buffer.alloc(Math.min(this.bytes, MAX_FILE));
+        bytes = fstatSync(fd).size;
+        const read = Buffer.alloc(Math.min(bytes, MAX_FILE));
         text = read.toString("utf8", 0, readSync(fd, read));
       } finally { closeSync(fd); }
-      const saved: unknown = JSON.parse(text);
-      good = this.bytes <= MAX_FILE && (Object.keys(record(saved)).length > 0 || text.trim() === "{}");
-      const { unread, switches, ...chats } = record(good ? saved : null);
-      for (const id of Array.isArray(unread) ? unread : []) if (HEX32.test(String(id))) this.unread.add(String(id));
-      const known = this.unread.size;
-      for (const [id, raw] of Object.entries(chats)) {
-        if (!HEX32.test(id)) continue;
-        const entry = entryOf(raw);
-        if (entry) this.entries.set(id, entry); else this.unread.add(id);
+      const saved = record(JSON.parse(text)), { unread, switches, ...chats } = saved;
+      // Another layout is a newer Toolroll's. None of it is guessed at.
+      good = bytes <= MAX_FILE && text.trimStart().startsWith("{") && Object.keys(chats).every(id => HEX32.test(id));
+      if (good) {
+        for (const [id, raw] of Object.entries(record(unread))) {
+          const { at, maybe } = record(raw);
+          if (HEX32.test(id) && typeof at === "string" && this.facts.now().getTime() - Date.parse(at) < NOTICE_KEPT) this.unread.set(id, { at, ...(maybe === true ? { maybe } : {}) });
+        }
+        for (const [id, raw] of Object.entries(chats)) {
+          const entry = entryOf(raw);
+          if (entry) this.entries.set(id, entry); else this.missed(id);
+        }
+        for (const [id, raw] of Object.entries(record(switches))) {
+          const one = switchOf(raw);
+          if (HEX32.test(id) && one) this.switches.set(id, one);
+        }
       }
-      for (const [id, raw] of Object.entries(record(switches))) {
-        const one = switchOf(raw);
-        if (HEX32.test(id) && one) this.switches.set(id, one);
-      }
-      if (good && this.unread.size === known) return;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      good = (error as NodeJS.ErrnoException).code === "ENOENT";
     }
-    // Nothing of a broken file is used. Each chat it names says so.
-    if (!good) for (const [, id] of text.matchAll(/"([0-9a-f]{32})"\s*:\s*\{/g)) this.unread.add(id!);
-    this.putAside();
-    this.save();
+    if (!good) {
+      // Each chat it names says so. It may have held more, so chats used lately say it may have.
+      for (const id of this.facts.recent()) this.missed(id, true);
+      let named = 0;
+      for (const [, id] of text.matchAll(/"([0-9a-f]{32})"\s*:\s*[[{]/g)) if (++named > 1_000) break; else if (this.facts.ownerOf(id!) !== null) this.missed(id!);
+    }
+    try { this.copyEnds ??= statSync(this.copy).mtimeMs + COPY_KEPT; } catch { /* There is no copy. */ }
+    if (this.uncopied) this.save();
   }
-  private putAside(): void { try { copyFileSync(this.file, this.file + ".unread"); } catch { /* Best effort. */ } }
+  private get copy(): string { return this.file + ".unread"; }
+  /** Something here can't be read. Its text stays on disk until it is copied. */
+  private missed(thread: string, maybe = false): void {
+    this.unread.set(thread, { at: this.facts.now().toISOString(), ...(maybe ? { maybe } : {}) });
+    this.uncopied = true;
+  }
   private save(): boolean {
     const chats = [...this.entries].map(([id, entry]) => [id, { v: VERSION, ...followUp(entry) }] as const);
-    const text = JSON.stringify({ ...Object.fromEntries(chats), ...(this.unread.size ? { unread: [...this.unread] } : {}),
+    const text = JSON.stringify({ ...Object.fromEntries(chats), ...(this.unread.size ? { unread: Object.fromEntries(this.unread) } : {}),
       ...(this.switches.size ? { switches: Object.fromEntries(this.switches) } : {}) });
     if (Buffer.byteLength(text) > MAX_FILE) return false;
     try {
+      if (this.uncopied) {
+        // Without a copy, the file is all there is of those words. It isn't replaced.
+        copyFileSync(this.file, this.copy);
+        utimesSync(this.copy, this.facts.now(), this.facts.now());
+        this.copyEnds = this.facts.now().getTime() + COPY_KEPT;
+        this.uncopied = false;
+      }
       mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
       const tmp = `${this.file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
       writeFileSync(tmp, text, { mode: 0o600 });
       renameSync(tmp, this.file);
-      this.bytes = Buffer.byteLength(text);
-      if (this.unread.size === 0) rmSync(this.file + ".unread", { force: true });
       return true;
     } catch { return false; /* Kept in memory; the next save tries again. */ }
+  }
+  /** The copy can hold words a person has removed since, so it isn't kept for long. */
+  tidy(): void {
+    this.load();
+    if (this.copyEnds !== null && this.facts.now().getTime() >= this.copyEnds) this.dropCopy();
+  }
+  private dropCopy(): void {
+    try { rmSync(this.copy, { force: true }); this.copyEnds = null; } catch { /* The next look tries again. */ }
   }
   private put(thread: string, entry: Entry | null): void {
     if (entry && entry.parts.length > 0) this.entries.set(thread, entry); else this.entries.delete(thread);
@@ -166,8 +201,8 @@ export class ChatQueue {
     if (!entry) return null;
     if (this.facts.ownerOf(thread) !== entry.owner) {
       this.entries.delete(thread);
-      this.unread.add(thread);
-      this.putAside();
+      this.missed(thread);
+      this.save();
       return null;
     }
     // A restart can leave a sent batch in the queue file. Never attach it to a new message.
@@ -185,14 +220,15 @@ export class ChatQueue {
 
   /** A new message joins the others instead of replacing them. */
   add(thread: string, owner: string, part: QueuedPart, live: Live): { ok: true; queued: DirectChatQueuedFollowUp } | No {
-    const entry = this.entry(thread) ?? { owner, parts: [], held: null };
-    if (entry.parts.length >= MAX_MESSAGES) return no(409, "full", `${MAX_MESSAGES} messages are already waiting. Remove one, or wait for the reply.`);
-    if (size(entry.parts) + part.prompt.length > MAX_CHAT || this.bytes + 4 * part.prompt.length > MAX_FILE) return no(409, "full", "Too much is already waiting. Wait for the reply, then send this.");
+    const before = this.entry(thread), entry = before ?? { owner, parts: [], held: null };
+    if (entry.parts.length >= MAX_MESSAGES) return no(409, "full", `${entry.parts.length} messages are already waiting. Remove one, or wait for the reply.`);
+    if (size(entry.parts) + part.prompt.length > MAX_CHAT) return no(409, "full", "Too much is already waiting. Wait for the reply, then send this.");
     this.live.set(part, live);
     const next = { ...entry, parts: [...entry.parts, part] };
     this.put(thread, next);
-    this.save();
-    return { ok: true, queued: followUp(next) };
+    if (this.save()) return { ok: true, queued: followUp(next) };
+    this.put(thread, before);
+    return no(409, "unsaved", "Toolroll couldn’t save this message, so it wasn’t sent. Wait for the reply, then send it.");
   }
   hold(thread: string, words: string): void {
     const entry = this.entry(thread);
@@ -225,7 +261,8 @@ export class ChatQueue {
   clear(thread: string): void {
     this.load();
     this.taken.delete(thread);
-    if ([this.entries.delete(thread), this.unread.delete(thread)].some(Boolean)) this.save();
+    if (this.entries.delete(thread)) this.save();
+    this.dismiss(thread);
   }
 
   switchFor(thread: string): DirectChatQueuedSwitch | null { this.load(); return this.switches.get(thread) ?? null; }
@@ -268,7 +305,7 @@ export class ChatQueue {
       if (change.act === "remove") parts = before!.parts.filter(one => one !== part);
       else {
         if (part.by !== "person") return no(403, "not-yours", "You didn’t write this message. You can move or remove it.");
-        if (size(before!.parts) - part.prompt.length + text.length > MAX_CHAT) return no(409, "full", "That’s too long to wait here. Shorten it.");
+        if (text.length > part.prompt.length && size(before!.parts) - part.prompt.length + text.length > MAX_CHAT) return no(409, "full", "That’s too long to wait here. Shorten it.");
         // The new words are this sign-in's. A message from before a restart still waits for the person.
         const live = this.live.get(part), next: QueuedPart = { ...part, prompt: text };
         if (live) this.live.set(next, { afterStopTurnId: live.afterStopTurnId, ...(allowed ? { allowed } : {}) });
@@ -284,9 +321,23 @@ export class ChatQueue {
   /** The person has seen that something here couldn't be read. */
   dismiss(thread: string): { ok: true; left: string } | No {
     this.load();
-    if (!this.unread.delete(thread) || this.save()) return { ok: true, left: "" };
-    this.unread.add(thread);
+    const mark = this.unread.get(thread);
+    if (!mark) return { ok: true, left: "" };
+    this.unread.delete(thread);
+    if (this.save()) {
+      if (this.unread.size === 0) this.dropCopy();
+      return { ok: true, left: "" };
+    }
+    this.unread.set(thread, mark);
     return no(500, "unsaved", SAVE_FAILED);
+  }
+
+  /** What to say about words that couldn't be read. */
+  notice(thread: string): { at: string; words: string } | null {
+    this.load();
+    const mark = this.unread.get(thread);
+    if (!mark || this.facts.now().getTime() - Date.parse(mark.at) >= NOTICE_KEPT) return null;
+    return { at: mark.at, words: mark.maybe ? MAYBE_UNREAD : UNREAD };
   }
 
   view(thread: string): Pick<DirectChatQueue, "revision" | "items" | "held" | "unread"> {
@@ -297,6 +348,6 @@ export class ChatQueue {
         canEdit: state !== "sending" && part.by === "person", canChange: state !== "sending" };
     });
     const revision = createHash("sha256").update(JSON.stringify([items, words])).digest("hex").slice(0, 32);
-    return { revision, items, held: words === null ? null : { code: heldCode(words), words }, unread: this.unread.has(thread) ? UNREAD : null };
+    return { revision, items, held: words === null ? null : { code: heldCode(words), words }, unread: this.notice(thread)?.words ?? null };
   }
 }

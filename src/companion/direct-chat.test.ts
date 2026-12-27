@@ -1058,3 +1058,18 @@ test("the phone changes what waits with the same rights as its send, and never s
   await unlock();
   expect(await call("queue", remove)).toMatchObject({ ok: true, queue: { items: [{ id: log!.id }, { id: lead!.id }] } });
 });
+
+test("the phone shows a waiting message Toolroll couldn't read until the person writes again", async () => {
+  await unlock();
+  const threadId = String((await call("start", draft()))["threadId"]);
+  host.close();
+  mkdirSync(join(host.stateRoot, "direct-chat"), { recursive: true });
+  writeFileSync(join(host.stateRoot, "direct-chat", "queued-follow-ups.json"), JSON.stringify({ [threadId]: { v: 99, words: "Check tax" } }));
+  host = new DirectChatHost(store, { stateRoot: host.stateRoot, custody, bootId: () => "boot-1", testOnlyInProcessLaunch: true, spawnTurn: () => { throw Error("unexpected launch"); }, locateBinary: () => "/fake/codex" });
+  direct = connect();
+  const read = await call("read", { threadId });
+  expect(read).toMatchObject({ waiting: "A message Toolroll couldn’t read", held: true, holdReason: "Toolroll couldn’t read a message, so it wasn’t sent. Write it again." });
+  expect(JSON.stringify(read)).not.toContain("Check tax");
+  await call("send", { threadId, message: "Check tax", idempotencyKey: key(71) });
+  expect(await call("read", { threadId })).toMatchObject({ waiting: "Check tax", held: false });
+});

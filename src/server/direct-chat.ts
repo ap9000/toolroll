@@ -320,7 +320,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
       diff: { changedFiles: responseDiff.changedFiles, diffText: responseDiff.diffText, dirty: responseDiff.dirty, ...(responseDiff.unread === true ? { unread: true as const } : {}) },
       queuedSwitch: found.queuedSwitch,
       queuedFollowUp: found.queuedFollowUp ? { requestId: found.queuedFollowUp.requestId, prompt: found.queuedFollowUp.prompt, queuedAt: found.queuedFollowUp.queuedAt, held: found.queuedFollowUp.held ?? null } : null,
-      ...(ctx.url.searchParams.get("queue") === "1" ? { queue: host.queueOf(found.thread) } : {}),
+      ...(ctx.url.searchParams.get("queue") === "1" ? { queue: host.queueOf(found.thread), arrived: host.arrived(found.thread.id) } : {}),
       ...(sessionView === null ? {} : { sessionView }),
       ...commandsFor(found.thread),
     }));
@@ -405,7 +405,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     if (!a) return;
     const of = (name: string) => ctx.posted.get(name) ?? "", order = of("order");
     const res = host.changeQueue({ owner: a.who.name, threadId: a.threadId, act: of("act"), revision: of("revision"), id: of("id"), text: of("text"),
-      order: order ? order.split(",", 100) : [], typed: typedBy(ctx), stillAllowed: makeStillAllowed(ctx, a.who, "direct-chat-send", { threadId: a.threadId }) });
+      order: order ? order.split(",", 200) : [], typed: typedBy(ctx), stillAllowed: makeStillAllowed(ctx, a.who, "direct-chat-send", { threadId: a.threadId }) });
     if (res.ok) return checked(ctx, 200, "directChatQueueChanged", res satisfies DirectChatQueueChanged);
     const { status, ...refused } = res;
     return checked(ctx, status, "directChatQueueChanged", refused satisfies DirectChatQueueChanged);
@@ -705,6 +705,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
           queuedSwitch: queuedSwitch ? { provider: queuedSwitch.provider, pickerProvider: directChatPickerProvider(queuedSwitch.provider), providerLabel: directChatProviderLabel(queuedSwitch.provider), modelId: queuedSwitch.modelId, effort: queuedSwitch.effort, ...(queuedSwitch.held ? { held: queuedSwitch.held } : {}) } : null,
           queuedFollowUp: queuedFollowUp ? { requestId: queuedFollowUp.requestId, prompt: queuedFollowUp.prompt, queuedAt: queuedFollowUp.queuedAt, held: queuedFollowUp.held ?? null } : null,
           sessionView: deps.sessionViewOf?.(gate.who.name, thread.id) ?? null,
+          arrived: host.arrived(thread.id),
           running,
           isLegacy: thread.isLegacy,
           turns: turns.map((t, i) => {

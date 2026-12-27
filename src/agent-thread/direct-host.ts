@@ -5,7 +5,7 @@ import { askedSecret, openSecretCard, pastedSecret, type Refused, type Typed } f
 import { withdrawSteps } from "../turbo.js";
 import { threadUsage } from "./thread-usage.js";
 import { DIFF_CUT, chatPatch, failedTurnPatches, saveTurnDiff } from "./turn-patch.js";
-import { ChatQueue, FAILED_QUEUE, RESTARTED_QUEUE, STOPPED_QUEUE, type DirectChatQueuedFollowUp, type DirectChatQueuedSwitch, type QueueChange, type Sender } from "./chat-queue.js";
+import { ChatQueue, FAILED_QUEUE, RESTARTED_QUEUE, STOPPED_QUEUE, UNREAD_MESSAGE, type DirectChatQueuedFollowUp, type DirectChatQueuedSwitch, type QueueChange, type Sender } from "./chat-queue.js";
 import { carriedByThread, carriedRequest, CLAUDE_INTERRUPTED, forgetCarriedSince, INTERRUPTED_QUEUE, recordCarriedRequest } from "./claude-recovery.js";
 /** Direct Chat Host: isolated-clone multi-provider threads, turn custody & log tailing. */
 import { HANDOFF_HOLD, quarantined } from "../checkout-hold.js";
@@ -420,7 +420,10 @@ export class DirectChatHost {
     this.managedRepos = seams.managedRepos;
     this.queue = new ChatQueue(join(seams.stateRoot, "direct-chat", "queued-follow-ups.json"), {
       ownerOf: thread => { const row = this.qGet("SELECT owner FROM direct_chat_thread WHERE id = ?", thread); return row ? String(row["owner"]) : null; },
-      went: (thread, request) => this.turnForRequest(thread, request) !== null,
+      recent: () => this.qAll("SELECT id FROM direct_chat_thread WHERE archived_at IS NULL AND is_legacy = 0 AND updated_at >= ? ORDER BY updated_at DESC LIMIT 50", new Date(this.now().getTime() - 7 * 86_400_000).toISOString()).map(row => String(row["id"])),
+      now: () => this.now(),
+      // Its pins go when its agent didn't start, and then the message still waits.
+      went: (thread, request) => { const turn = this.carriedTurn(thread, request); return turn !== undefined && this.reloadTurn(turn) !== null; },
     });
     this.store = store; this.stateRoot = seams.stateRoot; this.now = seams.now ?? (() => new Date());
     this.custody = seams.custody ?? defaultCustodyIO(); this.bootId = seams.bootId ?? (() => currentBootId());
@@ -485,7 +488,7 @@ export class DirectChatHost {
       // A store closed under a running host (shutdown order, a test's teardown) ends polling instead of throwing.
       if (this.store.isClosed) { this.close(); return; }
       this.pollTicks += 1;
-      if (this.pollTicks % custodyEvery === 0) this.reconcileRunningTurns(); else this.drainRunningTurnLogs();
+      if (this.pollTicks % custodyEvery === 0) { this.reconcileRunningTurns(); this.queue.tidy(); } else this.drainRunningTurnLogs();
     }, intervalMs);
     this.pollTimer.unref?.();
   }
@@ -969,7 +972,8 @@ export class DirectChatHost {
       // A card answers only in the sign-in its chat began with.
       if (who.generation !== chat.accountGeneration) return no(409, "Your sign-in changed since this chat began. Start a new chat to add a secret.");
       if (this.sessionViewHook?.isTerminalDriving(chat.id) || this.sessionViewHook?.isSwitchingToTerminal?.(chat.id)) return no(409, "Close the terminal, then try again.");
-      if (this.isTurnRunning(chat.id) || this.queue.going(chat.id) || this.pendingSwitch(chat)) return no(409, "Wait for the reply to finish, then try again.");
+      if (this.isTurnRunning(chat.id) || this.queue.going(chat.id)) return no(409, "Wait for the reply to finish, then try again.");
+      if (this.pendingSwitch(chat)) return no(409, "Choose the agent for this chat first, then try again.");
       if (this.queue.messages(chat.id)) return no(409, "Send your queued message first, then try again.");
       const turn = this.recordLocalTurn(chat, input.requestId, "", "", bootId);
       openSecretCard(this.store, chat, turn.id, name, ignored, this.now());
@@ -1109,6 +1113,7 @@ export class DirectChatHost {
         { requestId: input.requestId, prompt: trimmed, queuedAt: this.now().toISOString(), ...(input.stillAllowed ? { requiresAdmission: true } : {}), ...(input.by ? { by: input.by } : {}) },
         { afterStopTurnId: activeTurn && activeTurn["stop_requested_at"] != null ? String(activeTurn["id"]) : null, ...(input.stillAllowed ? { allowed: input.stillAllowed } : {}) });
       if (!added.ok) return added;
+      if (input.by === "person" && !existing) this.queue.dismiss(thread.id);
       this.touchAndNotify(thread.id);
       return { ok: true, queued: true, queuedFollowUp: added.queued };
     }
@@ -1120,8 +1125,8 @@ export class DirectChatHost {
     }
     // A message held back from an earlier turn (it stopped or failed first) goes out ahead of this one. It stays queued
     // until the turn carrying it is written (ChatQueue.sent), so a refused or repeated send never loses it.
-    const held = thread !== null && input.carry === undefined && !this.isTurnRunning(thread.id) ? this.queuedFollowUpShown(thread.id) : null;
-    if (thread !== null && held !== null && held.held !== null && held.held !== undefined && input.prompt.trim() !== "") {
+    const held = thread !== null && input.carry === undefined && !this.isTurnRunning(thread.id) ? this.waitingHere(thread.id) : null;
+    if (thread !== null && held?.held && input.prompt.trim() !== "") {
       const dup = this.turnForRequest(thread.id, input.requestId);
       if (dup !== null) return { ok: true, turn: dup, created: false };
       // A retry of a message that is itself held sends the held messages once, not that one twice.
@@ -1490,6 +1495,8 @@ export class DirectChatHost {
     // under a live turn.
     if (turnSkills.dir !== null && acp === null && cli === null) this.turnSkillDirs.set(turnId, turnSkills.dir);
     this.qRun("UPDATE direct_chat_turn SET pid = ?, start_identity = ?, pgid = ? WHERE id = ?", launched.pid, launched.startIdentity, launched.pgid, turnId);
+    // The notice was on screen, and it asks for the message again. One behind held messages wasn't.
+    if (input.by === "person" && !input.carry) this.queue.dismiss(thread.id);
     this.touchAndNotify(thread.id, turnId);
     return { ok: true, turn: this.reloadTurn(turnId)!, created: true };
   }
@@ -2479,10 +2486,21 @@ export class DirectChatHost {
    * The queue as the page shows it: one that is neither riding a running turn nor on its way out was left behind (Toolroll
    * restarted before it went out), so it is held and goes out with the next message.
    */
-  queuedFollowUpShown(threadId: string, running?: boolean): DirectChatQueuedFollowUp | null {
+  private waitingHere(threadId: string, running?: boolean): DirectChatQueuedFollowUp | null {
     const queued = this.queue.messages(threadId);
-    if (queued !== null) return queued.held || (running ?? this.isTurnRunning(threadId)) || this.queue.going(threadId) ? queued : { ...queued, held: RESTARTED_QUEUE };
-    return this.sessionViewHook?.queuedFollowUp?.(threadId) ?? null;
+    return queued === null || queued.held || (running ?? this.isTurnRunning(threadId)) || this.queue.going(threadId) ? queued : { ...queued, held: RESTARTED_QUEUE };
+  }
+  /** For showing only: what waits here or in a live terminal, or that something here couldn't be read. */
+  queuedFollowUpShown(threadId: string, running?: boolean): DirectChatQueuedFollowUp | null {
+    const queued = this.waitingHere(threadId, running) ?? this.sessionViewHook?.queuedFollowUp?.(threadId);
+    if (queued) return queued;
+    const notice = this.queue.notice(threadId);
+    return notice && { owner: "", requestId: "0".repeat(32), prompt: UNREAD_MESSAGE, queuedAt: notice.at, requestIds: [], parts: [], held: notice.words };
+  }
+  /** The request ids this chat already has: its latest turns, what they carried, and what waits. */
+  arrived(threadId: string): string[] {
+    return [...new Set([...this.qAll("SELECT request_id FROM direct_chat_turn WHERE thread_id = ? AND request_id IS NOT NULL ORDER BY seq DESC LIMIT 200", threadId).map(row => String(row["request_id"])),
+      ...this.carriedRequests(threadId).slice(-200).map(([request]) => request), ...(this.queue.messages(threadId)?.requestIds ?? [])])];
   }
   /** What waits in this chat, for a client that shows and changes it. A live terminal keeps its own list, which can only be read. */
   queueOf(thread: DirectChatThreadRow): DirectChatQueue {
