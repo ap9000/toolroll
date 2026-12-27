@@ -9,7 +9,7 @@ import { KButton, KIcon, KInput, KSelect, KSwitchInput, KTextarea } from "../ui/
 import { cn } from "../ui/index.js";
 import type { BlockEditor } from "./workflow-block-edits.js";
 import { SayBox, SayCard, saySpot, type SayProps } from "./workflow-say.js";
-import { fresh } from "./workflow-saying.js";
+import { silent } from "./workflow-saying.js";
 export { Saying, SayRefused } from "./workflow-saying.js";
 export { addStep, blockEditor } from "./workflow-block-edits.js";
 export { mergeDrafts } from "./workflow-merge.js";
@@ -30,7 +30,7 @@ type Props = {
   say?: SayProps | undefined;
 };
 
-const noSay = { subscribe: () => () => undefined, now: () => fresh };
+const noSay = { subscribe: () => () => undefined, now: () => silent };
 
 /** A setting that is changed right at its word. A list and a time limit need the block's own settings. */
 export const wordField = (editor: BlockEditor, step: Step, path: string): ChainField | undefined => path === "title"

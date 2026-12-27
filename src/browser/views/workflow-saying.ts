@@ -12,7 +12,7 @@ export class SayRefused extends Error { constructor(readonly path: string, said:
 
 const LONGEST = 1_000, LOST_READS = 20;
 const writing: Phase = { is: "writing" };
-export const fresh: SayState = { words: "", said: "", phase: writing, problem: null, spot: null };
+export const silent: SayState = { words: "", said: "", phase: writing, problem: null, spot: null };
 
 type Engine = {
   post: (asked: Record<string, unknown>) => Promise<SaidReply>;
@@ -22,13 +22,13 @@ type Engine = {
 };
 
 export class Saying {
-  state = fresh;
+  state = silent;
   /** Blocks kept from here that no request has been through. */
   readonly untried = new Set<string>();
   private earlier: string | undefined;
   /** Only the newest turn may answer. */
   private turn = 0;
-  private before: Pick<SayState, "phase" | "said"> = fresh;
+  private before: Pick<SayState, "phase" | "said"> = silent;
   private readonly told = new Set<() => void>();
   constructor(private readonly engine: Engine) {}
 
@@ -87,7 +87,7 @@ export class Saying {
   stop() { if (this.state.phase.is === "thinking") { this.turn++; this.back(); } }
 
   /** Lets go of the answer. What is in the box stays. */
-  dismiss() { this.turn++; this.earlier = undefined; this.put({ ...fresh, words: this.state.words }); }
+  dismiss() { this.turn++; this.earlier = undefined; this.put({ ...silent, words: this.state.words }); }
 
-  reset() { this.dismiss(); this.put(fresh); }
+  reset() { this.dismiss(); this.put(silent); }
 }
