@@ -35,6 +35,7 @@ import { canvasProjectId } from "../canvas-reads.js";
 import { canvasIdKey } from "./canvas.js";
 import { keyStatus } from "../keys.js";
 import { EditProblem, workflowEdit } from "../workflow-edit.js";
+import { workflowTries } from "../workflow-try.js";
 import { confirmWorkflow, onMac, previewWorkflow, workflowChallenge, workflowList, WorkflowFieldError } from "../workflow-start.js";
 import { decideFlowCard } from "../flow-engine.js";
 import { chooseFlowCard } from "../flow-send.js";
@@ -162,6 +163,7 @@ export interface CompanionActionHandlers {
   workflowList: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   workflowOpen: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   workflowPreview: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
+  workflowSay: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   workflowConfirm: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   flowCardRead: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   flowCardDecide: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
@@ -287,6 +289,8 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
    * passkey binding is the boundary's { verb, taskId, sawDigest } (scope digest only), and CI sits outside the scope
    * digest, so release.approve also requires the card digest it is sent to be the one this challenge was issued for. */
   const releaseChallenges = new Map<string, { cardDigest: string; taskId: string; accountName: string; deviceId: string; expiresAtMs: number }>();
+  const stepSetup = () => ({ dir: runtime.options?.configDir ?? null, sortReady: keyStatus("openrouter", runtime.options?.connectionHome ?? homedir()).set });
+  const tries = workflowTries({ store, clock: () => now(), setup: stepSetup, phone: true });
   const pruneReleaseChallenges = (t: Date): void => {
     for (const [k, r] of releaseChallenges.entries()) if (t.getTime() > r.expiresAtMs) releaseChallenges.delete(k);
   };
@@ -1074,9 +1078,9 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
     workflowOpen: (principal, params) => workflowCall(() => {
       const { project, id } = params;
       if (typeof project !== "string" || typeof id !== "string") throw new CompanionActionError("invalid_params", "Choose a workflow.");
-      return workflowEdit(store, workflowActor(principal), project, id, true, { dir: runtime.options?.configDir ?? null,
-        sortReady: keyStatus("openrouter", runtime.options?.connectionHome ?? homedir()).set });
+      return workflowEdit(store, workflowActor(principal), project, id, true, stepSetup());
     }),
+    workflowSay: (principal, params) => workflowCall(() => tries.say(workflowActor(principal), params["say"])),
     workflowPreview: (principal, params) => workflowCall(() => previewWorkflow(store, workflowActor(principal), params["workflow"], now(), true)),
     workflowConfirm: (principal, params) => {
       const proof = liveProofOf(principal, params);

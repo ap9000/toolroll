@@ -15,6 +15,8 @@ the older format.
 - **1Password on secret cards.** On the web, Mac or iPhone, choose Use 1Password instead of typing the value.
 - **Workflows as blocks.** The Mac and iPhone apps show a workflow as a chain of blocks you add, move and fill in. A
   change that would send a blank, cut a block off or go round without an end says so first.
+- **Say the next step.** On Mac and iPhone, type or dictate what should happen next in a workflow. Claude makes the
+  block, and you see it filled in from a real request. Nothing is sent, and nothing changes until you press Keep.
 
 ### Fixed
 
@@ -26,6 +28,8 @@ the older format.
 - **Switching accounts.** Switching accounts in the Mac app closes open confirmations.
 - **Words stay with their account.** In the Mac app, what you type stays with the account you typed it in.
 - **New chats that can’t start.** The Mac’s New work box keeps your words and says why.
+- **Quotes in a request.** Where an app or web step sends JSON as text inside a setting, quotes in a request can no
+  longer change the settings around it.
 - **Closed terminals on Linux.** A terminal you closed can be removed again when Toolroll's own programs started
   after it. If something is still working in its folder, the message says which process.
 

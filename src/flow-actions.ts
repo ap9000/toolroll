@@ -20,7 +20,7 @@
  */
 import { redactSecretAssignments } from "./builder.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
-import { fillFlowText, fillJson, type FlowStage } from "./flows.js";
+import { filledAs, fillFlowText, fillJson, type FlowStage } from "./flows.js";
 import { googleAccessToken, googleConnected } from "./google-mail.js";
 import { ADDRESS, readEmailSettings, type EmailSettings } from "./email-settings.js";
 import { readFlowSecrets, scrubSecrets } from "./flow-secrets.js";
@@ -71,10 +71,10 @@ export async function runRequest(stage: FlowStage, card: FlowCardRow, repo: stri
     let parsed: unknown = undefined;
     try { parsed = JSON.parse(request.body); } catch { parsed = undefined; }
     if (parsed !== undefined && typeof parsed === "object" && parsed !== null) {
-      body = JSON.stringify(fillJson(parsed, one => fillFlowText(one, text)));
+      body = JSON.stringify(fillJson(parsed, one => fillFlowText(one, text, filledAs(one))));
       if (!Object.keys(headers).some(one => one.toLowerCase() === "content-type")) headers["content-type"] = "application/json";
     } else {
-      body = fillFlowText(request.body, text);
+      body = fillFlowText(request.body, text, filledAs(request.body));
       if (!Object.keys(headers).some(one => one.toLowerCase() === "content-type")) headers["content-type"] = "text/plain; charset=utf-8";
     }
   }
@@ -150,6 +150,11 @@ export const sendThroughServer: MailSender = async (settings, mail) => {
 /** The thread a card's conversation is in (v91): the latest message, the chain, and everyone in it. */
 export type MailThread = { inReplyTo: string; references: string[]; people: Set<string> };
 
+/** Who an email goes to: the plain addresses in it, at most ten. A name beside one, or anything else, is left out. */
+export function recipientsOf(to: string): string[] {
+  return [...new Set(to.split(/[\s,;]+/).filter(one => ADDRESS.test(one)))].slice(0, 10);
+}
+
 /** `repo`: the flow's project, which an email's safe version names (never its path). */
 export async function sendEmail(stage: FlowStage, card: FlowCardRow, io: { dir: string | null; mail?: MailSender; fetch?: typeof fetch }, thread: MailThread | null = null, repo: string | null = null): Promise<ActionOutcome> {
   const account = await sendingAccount(io.dir, io.fetch ?? fetch);
@@ -157,7 +162,7 @@ export async function sendEmail(stage: FlowStage, card: FlowCardRow, io: { dir: 
   const settings = account.settings;
   const text = { title: card.title, description: card.description, note: card.note, outputs: card.outputs };
   const email = stage.email!;
-  const to = [...new Set(fillFlowText(email.to, text).split(/[\s,;]+/).map(one => one.trim()).filter(one => ADDRESS.test(one)))].slice(0, 10);
+  const to = recipientsOf(fillFlowText(email.to, text));
   if (to.length === 0) return { state: "failed", said: "There's no one to send it to: the card has no email address." };
   const subject = clip(fillFlowText(email.subject, text).replace(/[\r\n]+/g, " "), 200);
   const body = clip(fillFlowText(email.body, text), 20_000);
@@ -190,7 +195,7 @@ export async function useTool(store: Store, stage: FlowStage, card: FlowCardRow,
   const tool = projectToolsOf(store, repo).find(one => one.name === call.server);
   if (tool === undefined) return { state: "retry", said: `There's no tool called ${call.server} in this project.` };
   const text = { title: card.title, description: card.description, note: card.note, outputs: card.outputs };
-  const args = fillJson(JSON.parse(call.args), one => fillFlowText(one, text)) as Record<string, unknown>;
+  const args = fillJson(JSON.parse(call.args), one => fillFlowText(one, text, filledAs(one))) as Record<string, unknown>;
   const values = readToolSecrets(repo, tool.name, io.toolHome);
   const answer = await (io.callTool ?? ((spec, secrets, name, given) => callProjectTool(spec, secrets, name, given, { timeoutMs: 120_000, omitEnv: ALL_CREDENTIAL_ENV,
     server: toolServerFor(store, repo, { ...(io.toolHome === undefined ? {} : { home: io.toolHome }), ...(io.fenceAvailable === undefined ? {} : { available: io.fenceAvailable }) }) })))(tool.spec, values, call.name, args);

@@ -341,6 +341,8 @@ struct WorkflowBlockCard<Actions: View>: View {
     /// Its own tab, and what it says.
     var tab = false
     var selected = false
+    /// Kept from someone's words just now.
+    var untried = false
     let identifier: String
     let tap: () -> Void
     @ViewBuilder let actions: () -> Actions
@@ -359,7 +361,10 @@ struct WorkflowBlockCard<Actions: View>: View {
         if tab, let gives = lines.first?.gives { said.append("Hands on: " + gives) }
         return said.joined(separator: ". ")
     }
-    private var howWords: String? { how == "ai" ? "Uses AI" : how == "fixed" ? "Fixed" : nil }
+    private var howWords: String? {
+        let words = [how == "ai" ? "Uses AI" : how == "fixed" ? "Fixed" : nil, untried ? "Not tried yet" : nil].compactMap { $0 }
+        return words.isEmpty ? nil : words.joined(separator: " · ")
+    }
 
     var body: some View {
         let drop = WorkflowTab.height(size)
@@ -368,7 +373,7 @@ struct WorkflowBlockCard<Actions: View>: View {
         layout {
             tile
             said
-            if !narrow, let howWords { howLabel(howWords) }
+            if !narrow, let howWords { howLabel(howWords).fixedSize() }
         }
         .padding(WorkflowMetrics.pad)
         .padding(.top, joined ? drop : 0)
@@ -421,15 +426,7 @@ struct WorkflowBlockCard<Actions: View>: View {
         .accessibilityHidden(true)
     }
 
-    private func howLabel(_ words: String) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: how == "ai" ? "sparkles" : "checkmark.seal.fill").imageScale(.small)
-                .foregroundStyle(how == "ai" ? WorkflowTile.color("make") : DesignTokens.textSecondary)
-            Text(verbatim: words).fixedSize()
-        }
-        .font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
-        .accessibilityHidden(true)
-    }
+    private func howLabel(_ words: String) -> some View { WorkflowHow(how: how, after: words).accessibilityHidden(true) }
 }
 
 /// What the Mac's side panel is about.
