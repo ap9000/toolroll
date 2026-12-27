@@ -9,6 +9,7 @@ struct WorkflowEditor: View {
     let confirm: WorkflowSheet.Confirm
     let save: WorkflowSheet.Save?
     @Environment(\.toolrollThemeColors) private var colors
+    @Environment(\.accessibilityReduceMotion) private var still
     /// Where the block being chosen will go.
     @State private var adding: WorkflowEdit.Spot?
     @State private var word: WorkflowWord?
@@ -134,7 +135,7 @@ struct WorkflowEditor: View {
         }
         let order = WorkflowOutline(source, draft).order
         let index = (selected.flatMap { order.firstIndex(of: $0) } ?? -1) + by
-        selected = index < 0 ? nil : order[min(index, order.count - 1)]
+        selected = index < 0 || order.isEmpty ? nil : order[min(index, order.count - 1)]
         return .handled
     }
     #else
@@ -269,7 +270,7 @@ struct WorkflowEditor: View {
                     .frame(maxWidth: .infinity)
                 }
                 .onChange(of: selected) { _, id in
-                    if let id { withAnimation(.easeOut(duration: DesignTokens.motionQuick)) { proxy.scrollTo(id) } }
+                    if let id { withAnimation(still ? nil : .easeOut(duration: DesignTokens.motionQuick)) { proxy.scrollTo(id) } }
                 }
             }
         }

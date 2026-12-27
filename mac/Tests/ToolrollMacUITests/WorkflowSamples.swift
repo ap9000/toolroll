@@ -3,7 +3,6 @@ import ToolrollSharedUI
 import struct ToolrollShared.WorkflowEdit
 import enum ToolrollShared.WorkflowValue
 
-/// Made-up workflows, read with the engine's own words for each kind (test/fixtures/workflow-edit.json).
 @MainActor
 enum WorkflowSamples {
     static func sheet(_ name: String) -> AnyView {
