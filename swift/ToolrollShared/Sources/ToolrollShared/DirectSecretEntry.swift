@@ -120,6 +120,9 @@ public enum DirectSecretFailure: String, Error {
 /// What the person is typing, for as long as it takes to send it once. The value lives only here, in memory.
 @MainActor @Observable
 public final class DirectSecretEntry {
+    /// Seconds for an answer or a list. 1Password gives a person 45 to approve it.
+    nonisolated public static let patience = 90.0
+
     public var value = ""
     /// What a card opened without a name is to be called. Someone may paste the value here by mistake, so it is kept no longer.
     public var name = ""
