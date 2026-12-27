@@ -890,20 +890,17 @@ const REVIEW_JOBS: Record<FlowStageKind, string> = {
 /** Where a web request goes, read by the parser that opens it. One it can't read is only the same as itself. */
 const originOf = (url: string): string => { try { return new URL(url).origin; } catch { return url; } };
 
-/** What each script and address gets, and for a script which files it runs beside: none, the project's, or also an agent's work. */
-function gifts({ stages }: FlowDefinition): [gift: string, files: 0 | 1 | 2][] {
-  const built = new Set(stages.filter(one => one.kind === "task").flatMap(one => [...reachableWithout(stages, one.id, () => false)]));
-  return stages.flatMap(one => one.kind === "check"
-    ? (one.secrets ?? []).map((name): [string, 0 | 1 | 2] => [`${one.script} ${name}`, (one.runIn ?? "copy") === "folder" ? 0 : built.has(one.id) ? 2 : 1])
-    : Object.values(one.request?.headers ?? {}).flatMap(text => [...text.matchAll(HEADER_FILLS)].flatMap((found): [string, 0][] => found[3] === undefined ? [] : [[`${originOf(one.request!.url)} ${found[3]}`, 0]])));
+/** Whether `next` gives a script or an address a saved secret that `before` didn't give that same script or address. */
+export function givesMore(next: FlowDefinition, before: FlowDefinition | null): boolean {
+  const gifts = (drawing: FlowDefinition | null) => (drawing?.stages ?? []).flatMap(one => one.kind === "check" ? (one.secrets ?? []).map(name => `${one.script} ${name}`)
+    : Object.values(one.request?.headers ?? {}).flatMap(text => [...text.matchAll(HEADER_FILLS)].flatMap(found => found[3] === undefined ? [] : [`${originOf(one.request!.url)} ${found[3]}`])));
+  const had = new Set(gifts(before));
+  return gifts(next).some(one => !had.has(one));
 }
 
-/** Whether `next` gives a script or an address a saved secret that `before` didn't give that same script or address, or
- * lets a script that has one run beside files it didn't have there. */
-export function givesMore(next: FlowDefinition, before: FlowDefinition | null): boolean {
-  const had = before === null ? [] : gifts(before);
-  return gifts(next).some(([gift, files]) => !had.some(one => one[0] === gift && one[1] >= files));
-}
+/** Whether a script gets a saved secret beside a copy of the work. Every step before it, and every way to it, then says
+ * whose work that is, so the whole workflow is only a person's to change. */
+export const secretInCopy = (drawing: FlowDefinition): boolean => drawing.stages.some(one => one.kind === "check" && one.runIn !== "folder" && (one.secrets ?? []).length > 0);
 
 /** What confirming a new or changed flow means, in the canvas's words: each step's job and path, what changed, and that the usual approvals still apply. */
 export function flowTerms(definition: FlowDefinition, previous: FlowDefinition | null, exact = false,

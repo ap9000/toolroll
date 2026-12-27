@@ -17,7 +17,7 @@ import { exportFlow, fetchFlowFile, FLOW_FILE_MAX_BYTES, FlowFileError, importFl
 import { describeStandingOrder } from './flow-schedule.js';
 import { STARTER_FLOWS, starterFlowOf, starterOf, startersFor, starterTerms, switchOnStarter } from './flow-starters.js';
 import { addFlowTriggerTo, checkFlowTriggerNow, describeTrigger, removeFlowTrigger, setFlowTriggerOn, triggerConfigOf, validateTriggerConfig, type TriggerIo, rawTakesDeliveries } from './flow-triggers.js';
-import { deciderOf, FLOW_KIND_WORDS, FLOW_TEMPLATES, flowDigest, flowFromSteps, flowTerms, givesMore, stepsFor, type FlowDefinition, type FlowStage } from './flows.js';
+import { deciderOf, FLOW_KIND_WORDS, FLOW_TEMPLATES, flowDigest, flowFromSteps, flowTerms, givesMore, secretInCopy, stepsFor, type FlowDefinition, type FlowStage } from './flows.js';
 import { prepareUnattendedCandidates, activeUnattendedGrant, parseUnattendedAsk, revokeUnattended, signUnattended, unattendedViewOf, unattendedWords, untilWords, UNATTENDED_MAX_RUNS } from './flow-unattended.js';
 import { browserApprovalDigest, browserTerms, browserTermsOf, browserViewOf, revokeFlowBrowser, signFlowBrowser } from './flow-browser.js';
 import { MODE_MAX_DAYS } from './modes.js';
@@ -182,6 +182,7 @@ export async function runFlowsCommand(positional: readonly string[], flags: Flag
   // Nobody approves what a machine credential does here, so it gives a script or an address nothing a person didn't give it,
   // and lets no script run that waits for a person.
   const ungiven = (project: string) => refuse(project, 'person-required', 'Only a person gives a script or a web address a saved secret. Open Workflows in Toolroll and make this change there, or leave the secret out. Nothing was changed.');
+  const persons = (project: string) => refuse(project, 'person-required', 'This workflow gives a script a saved secret, so a person changes it. Open Workflows in Toolroll and make this change there. Nothing was changed.');
   const waiting = (project: string) => refuse(project, 'person-required', 'This script waits for a person. Open Workflows in Toolroll and approve it on the Scripts panel. Nothing was changed.');
   const settle = (project: string) => { try { advanceFlows(store, project, context.clock(), { evidenceRoot: context.evidenceRoot }); } catch { /* the next worker pass retries */ } };
   const preview = (project: string | null, title: string, terms: string[], extra: Record<string, unknown>) =>
@@ -418,7 +419,10 @@ export async function runFlowsCommand(positional: readonly string[], flags: Flag
     if (!redrawn && name === flow.name) return fail('no-change', 'That\'s the flow as it is now.');
     const elsewhere = crossProjectProblem(store, next, flow, who);
     if (elsewhere !== null) return refuse(flow.repo, 'invalid-steps', elsewhere);
-    if (givesMore(next, definition) && personMethod(flow.repo) === null) return ungiven(flow.repo);
+    if (personMethod(flow.repo) === null) {
+      if (secretInCopy(definition) || secretInCopy(next)) return persons(flow.repo);
+      if (givesMore(next, definition)) return ungiven(flow.repo);
+    }
     if (!flags.has('yes')) return preview(flow.repo, `Change the ${flow.name} flow`, [...(name === flow.name ? [] : [`Renames it to ${name}.`]), ...(redrawn ? flowTerms(next, definition) : [])], { flowId: flow.id, revision: flow.revision, definition: next });
     if (!store.saveFlow(flow.id, { name, definitionJson: JSON.stringify(next), sawRevision: flow.revision, by: who }, now)) return refuse(flow.repo, 'stale', 'Someone else changed this flow. Look again, then make yours.');
     record(flow.repo, 'accepted', `flow #${flow.id}`);
@@ -432,6 +436,8 @@ export async function runFlowsCommand(positional: readonly string[], flags: Flag
     const named = text('zone');
     const stage = named === null ? null : definition.stages.find(one => one.id === named.trim() || one.title.toLowerCase() === named.trim().toLowerCase()) ?? null;
     if (named !== null && stage === null) return refuse(flow.repo, 'unknown-zone', `This flow has no zone called ${named}.`);
+    // Starting it where it starts is no change; past the steps before the script is.
+    if (stage !== null && stage.id !== definition.start && secretInCopy(definition) && personMethod(flow.repo) === null) return persons(flow.repo);
     const added = addCardToFlow(store, flow, { title, description: text('description'), stage: stage?.id ?? null }, who, now);
     if (!added.ok) return refuse(flow.repo, 'invalid-card', added.message);
     record(flow.repo, 'accepted', `flow #${flow.id} card #${added.card}`);
@@ -475,7 +481,10 @@ export async function runFlowsCommand(positional: readonly string[], flags: Flag
     let config: ReturnType<typeof validateTriggerConfig>;
     try { config = validateTriggerConfig(input.value, { store, flow, definition, actor: who }); }
     catch (error) { return refuse(flow.repo, 'invalid-trigger', error instanceof Error ? error.message : 'That trigger isn\'t valid.'); }
-    if (config.kind === 'schedule' && (config.secrets ?? []).length > 0 && personMethod(flow.repo) === null) return ungiven(flow.repo);
+    if (personMethod(flow.repo) === null) {
+      if (secretInCopy(definition)) return persons(flow.repo);
+      if (config.kind === 'schedule' && (config.secrets ?? []).length > 0) return ungiven(flow.repo);
+    }
     const words = describeTrigger(config, store);
     if (!flags.has('yes')) {
       const zone = definition.stages.find(one => one.id === (config.zone ?? definition.start))?.title ?? 'the first zone';
@@ -507,6 +516,7 @@ export async function runFlowsCommand(positional: readonly string[], flags: Flag
     settle(flow.repo);
     return checked.ok ? ok({ applied: true, triggerId: trigger.id, said: checked.said }, [checked.said]) : fail('check-failed', checked.said);
   }
+  if (action === 'trigger resume' && secretInCopy(definition) && personMethod(flow.repo) === null) return persons(flow.repo);
   if (action === 'trigger remove') removeFlowTrigger(store, trigger, now, context.configDir, who);
   else setFlowTriggerOn(store, trigger, action !== 'trigger pause', now, who);
   record(flow.repo, 'accepted', `flow #${flow.id} trigger #${trigger.id}`);

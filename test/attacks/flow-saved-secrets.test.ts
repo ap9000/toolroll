@@ -1,8 +1,9 @@
 /**
  * Attack: with a token, give a workflow's step a saved secret for an address or a script it wasn't given for. Guard: a
  * pair of (address, secret) or (script, secret) that the saved workflow doesn't have yet is a person's to add
- * (givesMore in src/flows.ts, held at the write in src/flows-cli.ts), and so is letting a script run that waits for
- * approval.
+ * (givesMore in src/flows.ts), a workflow whose script gets a secret in a copy of the work is a person's to change at
+ * all (secretInCopy there), and so is letting a script run that waits for approval. Held at the write in
+ * src/flows-cli.ts.
  */
 import { beforeEach, describe, expect, test } from "vitest";
 import { mintApiToken } from "../../src/api-tokens.js";
@@ -27,9 +28,10 @@ type Answer = { ok: boolean; reason?: string; message?: string };
 const flags = (options: Record<string, string>) => Object.entries(options).flatMap(([name, value]) => ["--" + name, value]);
 
 /** A person's API token, over the same road as `toolroll connect` and the command endpoint. */
-async function remote(argv: string[], options: Record<string, string>): Promise<Answer> {
+const remote = (argv: string[], options: Record<string, string>) => tokenOnly([...argv, "--yes"], options);
+async function tokenOnly(argv: string[], options: Record<string, string>): Promise<Answer> {
   const said: string[] = [];
-  await runOperateAs(["flows", ...argv, ...flags(options), "--yes", "--json"], { principal, store, files: Object.fromEntries(files), write: line => said.push(line), options: { now: T0 } });
+  await runOperateAs(["flows", ...argv, ...flags(options), "--json"], { principal, store, files: Object.fromEntries(files), write: line => said.push(line), options: { now: T0 } });
   return JSON.parse(said.join("")) as Answer;
 }
 /** The command itself: `person` signs in with their own password, the other is a token's. */
@@ -77,26 +79,41 @@ describe("attack: a step gets a saved secret with a token", () => {
     expect(store.flowTriggers(flow()!.id)).toEqual([]);
   });
 
-  test("a script keeps its secret only where it ran: files it didn't have there are a person's to give", async () => {
-    const BUILD = { id: "build", title: "Build it", kind: "task", instructions: "{{card.title}}", next: "run" };
-    const change = (...more: Record<string, unknown>[]) => edit({ id: "call" }, ...more);
-    const where = () => stages().find(one => one.id === "run")!.runIn;
-    // From an empty folder to a copy of the project, said outright or by leaving it out.
-    expect(await change({ id: "run", runIn: "copy" })).toMatchObject(NEEDS_YOU);
-    expect(await change({ title: "Run it", kind: "check", script: "restock", secrets: ["CRM_KEY"] })).toMatchObject(NEEDS_YOU);
+  test("a workflow whose script gets a secret in a copy of the work is only a person's to change", async () => {
+    const BUILD = { id: "build", title: "Build it", kind: "task", instructions: "{{card.title}}", next: "check" };
+    const CHECK = { id: "check", title: "Check it", kind: "approval", next: "run" };
+    const id = String(flow()!.id), PERSONS = { ok: false, reason: "person-required", message: expect.stringContaining("This workflow gives a script a saved secret, so a person changes it") };
+    const person = async (...more: Record<string, unknown>[]) => { expect(await command(true, ["edit", id], steps(...more))).toMatchObject({ ok: true }); };
+    // From an empty folder to a copy, said outright or by leaving it out.
+    const { runIn: _, ...COPY } = RUN;
+    expect(await edit({ id: "call" }, { id: "run", runIn: "copy" })).toMatchObject(PERSONS);
+    expect(await edit({ id: "call" }, { ...COPY, id: "again", title: "Again" })).toMatchObject(PERSONS);
     // An agent's work before it reaches nothing in an empty folder.
-    expect(await change(BUILD, { id: "run" })).toMatchObject({ ok: true });
-    expect(await change(BUILD, { id: "run", runIn: "copy" })).toMatchObject(NEEDS_YOU);
-    expect(where()).toBe("folder");
-    // Where a person let it run in a copy of the project, an agent's work can't come before it, by whichever way it leads there.
-    expect(await command(true, ["edit", String(flow()!.id)], steps({ id: "call" }, { id: "run", runIn: "copy" }))).toMatchObject({ ok: true });
-    expect(await change(BUILD, { id: "run" })).toMatchObject(NEEDS_YOU);
-    expect(await change({ id: "run", next: "later" }, { ...BUILD, id: "later", title: "Later", next: "call" })).toMatchObject(NEEDS_YOU);
-    expect(await change({ id: "run" }, { ...BUILD, next: "done" })).toMatchObject({ ok: true });
-    expect(await change({ ...BUILD, id: "build" }, { id: "run" })).toMatchObject(NEEDS_YOU);
-    // Fewer files are a token's to choose.
-    expect(await change({ id: "run", runIn: "folder" })).toMatchObject({ ok: true });
-    expect(where()).toBe("folder");
+    expect(await edit({ id: "call" }, BUILD, CHECK, { id: "run" })).toMatchObject({ ok: true });
+    await person(BUILD, CHECK, { id: "run", runIn: "copy" });
+    const drawn = store.getFlow(Number(id))!;
+    const changes: Record<string, unknown>[][] = [
+      // The approval between the build and the script taken out, led past, or given to someone else.
+      [{ id: "build", next: "run" }, { id: "run" }], [{ id: "build", next: "run" }, { id: "check" }, { id: "run" }], [{ id: "build" }, { id: "check", decider: "sam" }, { id: "run" }],
+      // Another build before it, other words for a step, an empty folder, and the first of two edits: the script taken out.
+      [{ ...BUILD, id: "more", title: "More", next: "build" }, { id: "build" }, { id: "check" }, { id: "run" }], [{ id: "build", instructions: "Something else" }, { id: "check" }, { id: "run" }],
+      [{ id: "build" }, { id: "check" }, { id: "run", runIn: "folder" }], [{ id: "build" }, { id: "check" }],
+    ];
+    for (const one of changes) expect(await edit(...one)).toMatchObject(PERSONS);
+    expect(await remote(["edit", id], { name: "Other" })).toMatchObject(PERSONS);
+    // Nor is another way in, past the steps before the script.
+    expect(await remote(["trigger", "add", id, JSON.stringify({ kind: "button", label: "Go", zone: "run" })], {})).toMatchObject(PERSONS);
+    expect(await command(true, ["trigger", "add", id, JSON.stringify({ kind: "schedule", schedule: "daily 09:00", title: "Go" })], {})).toMatchObject({ ok: true });
+    const [trigger] = store.flowTriggers(Number(id)), turn = (to: string) => tokenOnly(["trigger", to, id, String(trigger!.id)], {});
+    expect(await turn("pause")).toMatchObject({ ok: true });
+    expect(await turn("resume")).toMatchObject(PERSONS);
+    expect(store.getFlowTrigger(trigger!.id)!.state).toBe("paused");
+    expect(await tokenOnly(["card", "add", id], { title: "Go", zone: "run" })).toMatchObject(PERSONS);
+    expect(store.getFlow(Number(id))).toEqual(drawn);
+    expect(store.flowCards(Number(id), true)).toEqual([]);
+    // Starting it where it starts is no change.
+    expect(await tokenOnly(["card", "add", id], { title: "Go" })).toMatchObject({ ok: true });
+    expect(await tokenOnly(["card", "approve", id, "1"], {})).toMatchObject({ ok: false, reason: "step-up" });
   });
 
   test("what gives nothing more is still a token's to change", async () => {

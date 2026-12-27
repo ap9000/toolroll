@@ -20,8 +20,8 @@ the older format.
 
 ### Changed
 
-- **Saved secrets need your yes.** A workflow step that gets a saved secret for a new address or script needs a person:
-  open Workflows and make the change there. Workflows you already have run as before.
+- **Saved secrets need your yes.** An API token can't give a workflow step a saved secret for a new address or script, or
+  change a workflow whose script gets one in a copy of the work. Make the change in Workflows. Runs stay as they were.
 
 ### Fixed
 
