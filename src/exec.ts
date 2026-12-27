@@ -989,6 +989,8 @@ export function run(file: string, args: readonly string[], options: RunOptions =
               resolve({ result: { ...refusedResult(new ContainmentRefusal(NEVER_STARTED_REASON)), stderr }, transient: false });
               return;
             }
+            // The command as it was asked for: the guard's own around it says nothing to a person.
+            if (guarded && error.message.startsWith("Command failed:")) error.message = `Command failed: ${[file, ...args].join(" ")}`;
             const described = describeFailure(error as ExecError, stdout, stderr);
             const result = idleTimedOut && !described.notFound && (error as ExecError).code !== MAX_BUFFER_ERROR
               ? { ...described, code: TIMEOUT_CODE, timedOut: true }

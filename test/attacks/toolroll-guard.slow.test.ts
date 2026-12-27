@@ -16,6 +16,7 @@ import { toolServerFor } from "../../src/project-tools.js";
 import { register } from "../../src/runner.js";
 import { openStore } from "../../src/store.js";
 import { GUARD_REFUSAL, guardAvailable, guardCommand, guardRestrictions, NEVER_STARTED, NEVER_STARTED_REASON, type GuardPaths } from "../../src/toolroll-guard.js";
+import { personEnv } from "../../src/program-folders.js";
 import { startupFiles } from "../../src/startup-files.js";
 import { toolrollPackageRoot } from "../../src/trust-repair.js";
 import { WorktreePool } from "../../src/worktree.js";
@@ -974,6 +975,14 @@ test.runIf(process.platform === "linux")("a check that the guard couldn't start 
     const failed = await run("/bin/sh", ["-c", `echo '${NEVER_STARTED_REASON}' >&2; kill -USR2 $$`], { ...options, processGroup });
     expect(failed).toMatchObject({ code: 140 });
     expect(neverRan(failed)).toBe(false);
+    // To the whole group, which the launch's first process can be in, by one that then fails in its own way.
+    for (const alone of [false, true]) {
+      const loud = await run("/bin/sh", ["-c", 'trap "" USR2; echo "1 test failed"; kill -USR2 0; exit 1'], { ...options, guard: { ...paths, alone }, processGroup });
+      expect(loud).toMatchObject({ code: 1, stdout: "1 test failed\n" });
+      expect(neverRan(loud)).toBe(false);
+      // What it ignores is not passed on to the program.
+      expect(neverRan(await run("/bin/sh", ["-c", "kill -USR2 0; sleep 5"], { ...options, guard: { ...paths, alone }, processGroup }))).toBe(false);
+    }
   }
   expect(neverRan(await run(join(scratch(), "nothing"), [], options))).toBe(true);
 });
@@ -985,6 +994,14 @@ test.runIf(process.platform === "darwin")("a check can't pass for one that never
     expect(neverRan(failed)).toBe(false);
     expect(failed.code).not.toBe(0);
   }
+});
+
+test("a failed command is named as it was asked for, and what a shell loads from its environment stays outside", async () => {
+  const { paths } = fixture();
+  const env = { "BASH_FUNC_[%%": "() { touch loaded; }", SHELLOPTS: "xtrace", PS4: "$(touch loaded)", KEPT: "yes" };
+  const failed = await run("/bin/sh", ["-c", "exit 3"], { cwd: scratch(), guard: paths, confinement: "required" });
+  expect(failed).toMatchObject({ code: 3, stderr: "Command failed: /bin/sh -c exit 3" });
+  expect(personEnv(env)).toEqual({ PS4: env.PS4, KEPT: "yes" });
 });
 
 test.skipIf(process.platform !== "linux")("a launch ended through its group: its program hears it, nothing outlasts it, and nothing is added to what it says", async () => {

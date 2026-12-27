@@ -45,7 +45,7 @@ const OWN_SECRET = /^TOOLROLL_(?:REMOTE_TOKEN|SESSION_SECRET)$/;
 /** The environment of every program inside the guard, whoever starts it: with the person's PATH, so it finds each tool
  * they have, and without a token of Toolroll's, a chat or vault variable, or what makes a program load other code. */
 export function personEnv<T extends Record<string, string | undefined>>(env: T): T {
-  const kept = Object.entries(withoutProtectedEnv(env)).filter(([name]) => name !== PERSON_PATH && name !== GUARD_DB && !TELEGRAM_TOKEN_ENVS.includes(name) && !OWN_SECRET.test(name) && !/^(?:LD_|DYLD_)/.test(name));
+  const kept = Object.entries(withoutProtectedEnv(env)).filter(([name]) => name !== PERSON_PATH && name !== GUARD_DB && !TELEGRAM_TOKEN_ENVS.includes(name) && !OWN_SECRET.test(name) && !/^(?:LD_|DYLD_|BASH_FUNC_|SHELLOPTS$)/.test(name));
   return { ...Object.fromEntries(kept), ...(env["PATH"] === undefined ? {} : { PATH: personPath(env) }) } as unknown as T;
 }
 
