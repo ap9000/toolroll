@@ -37,6 +37,7 @@ const FIXTURES: Record<string, EngineResponseName> = {
   "models.json": "models",
   "lead-chat.json": "leadChat",
   "work-rows-every-kind.json": "workRows",
+  "work-rows-for-you.json": "workRows",
   "term-state.json": "termState",
   "term-started.json": "termStarted",
   "term-start-refused.json": "termStarted",

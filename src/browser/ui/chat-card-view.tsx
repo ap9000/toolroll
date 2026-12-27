@@ -60,6 +60,7 @@ function Activity({ activity, asOf }: { activity: CardActivity; asOf: string }) 
   };
   return <div className="tc-activity so-native-region">
     <div><h3>{activity.running} running</h3>{counts(activity)}</div>
+    {activity.unblock && <div className="tc-unblock"><strong>{activity.unblock.line}</strong>{activity.unblock.title}<a className="k-link" href={activity.unblock.path}>{activity.unblock.label}</a></div>}
     {activity.computers.length > 0 && <div className="tc-group">
       {activity.computers.map((one, index) => {
         const { name, online, running, capacity } = one, load = computerLoad(one);

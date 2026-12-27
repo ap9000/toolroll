@@ -2,9 +2,12 @@ import type { CardActivity } from "./contracts/chat-card.js";
 import { shortAge } from "./when.js";
 
 /** Both web renderers and the text fallback use the same order and omit zero counts. */
-export function activitySummary({ failed, running, queued }: Pick<CardActivity, "failed" | "running" | "queued">, headline = false) {
-  const failure = failed ? `${failed} failed` : "";
-  const rest = [!headline && running ? `${running} running` : "", queued ? `${queued} queued` : ""].filter(Boolean).join(", ");
+export function activitySummary({ failed, running, queued, ready, unblock }: Pick<CardActivity, "failed" | "running" | "queued" | "ready" | "unblock">, headline = false) {
+  const some = (count: number, word: string) => count ? `${count} ${word}` : "";
+  const failure = some(failed, "failed");
+  // Work that can't start is waiting, never queued. The headline leaves that to the line that says what for.
+  const rest = [headline ? "" : some(running, "running"), ready === undefined ? some(queued, "queued") : some(ready, "ready to start"),
+    headline && unblock ? "" : some(queued - (ready ?? queued), "waiting")].filter(Boolean).join(", ");
   return { failure, detail: (failure && rest ? headline ? " · " : ", " : "") + rest };
 }
 
