@@ -565,10 +565,20 @@ public actor ToolrollClient {
         repeat {
             let page = try await send(try makeRequest(path: Self.workRowsPath(view: "needs-you", order: order, cursor: cursor)), as: WorkRowsResponse.self)
             waiting += page.rows
-            cursor = page.next.flatMap { URLComponents(string: $0)?.queryItems?.first { $0.name == "cursor" }?.value }
+            cursor = Self.cursor(of: page)
         } while cursor != nil && waiting.count < Self.waitingMax
         let seen = Set(waiting.map(\.id))
         return first.withRows(waiting + first.rows.filter { $0.rank != 0 && !seen.contains($0.id) })
+    }
+
+    /// The tasks waiting in the queue, a page at a time.
+    public func fetchQueuedRows(cursor: String? = nil) async throws -> (rows: [WorkRow], next: String?) {
+        let page = try await send(try makeRequest(path: Self.workRowsPath(view: "queued", order: .newest, cursor: cursor)), as: WorkRowsResponse.self)
+        return (page.rows, Self.cursor(of: page))
+    }
+
+    private static func cursor(of page: WorkRowsResponse) -> String? {
+        page.next.flatMap { URLComponents(string: $0)?.queryItems?.first { $0.name == "cursor" }?.value }
     }
 
     static let waitingMax = 2_000

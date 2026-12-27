@@ -147,7 +147,7 @@ public struct ForYouItemView: View {
 
     private func glyph(_ tone: WorkTone) -> some View {
         StatusGlyph(tone, animate: tone == .live)
-            .alignmentGuide(.firstTextBaseline) { $0[.bottom] - $0.height * 0.16 }
+            .alignmentGuide(.firstTextBaseline) { $0[.bottom] - $0.height * 0.22 }
     }
 }
 

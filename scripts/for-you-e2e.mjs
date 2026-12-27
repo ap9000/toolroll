@@ -11,6 +11,8 @@ if (option("--journeys", null) !== SCRIPTED) throw Error("Run with --journeys sc
 if (!option("--output", null)) process.argv.push("--output", "evidence/for-you");
 /** `--today`: only take the pictures of these states, on a build without the groups. */
 const today = process.argv.includes("--today");
+/** `--reads`: also save what the Mac and iPhone apps read in each state, for their own pictures. */
+const reads = process.argv.includes("--reads");
 const w = await world("for-you");
 await w.check("Linked tasks lead with what unblocks them, in every state", [], async () => {
   const { base, auth, cli, page, repo, until } = w;
@@ -28,6 +30,10 @@ await w.check("Linked tasks lead with what unblocks them, in every state", [], a
     cli(["task", "approve", id, "--yes", "--digest", shown.scope.digest, "--terms", shown.approvalTerms, ...auth]);
   };
   const pictures = async (name, only = screens) => {
+    if (reads) for (const [read, path] of [["work", "/work/rows"], ["steps", "/t/service-listings/steps"], ["chat", "/engine/chat"]]) {
+      const answer = await w.page.evaluate(async at => { const got = await fetch(at, { headers: { accept: "application/json" } }); return `${got.status}\n${await got.text()}`; }, path);
+      writeFileSync(join(w.out, `${name}-${read}.json`), answer.slice(answer.indexOf("\n") + 1));
+    }
     for (const [on, size] of only) for (const colorScheme of ["light", "dark"]) {
       await on.emulateMedia({ colorScheme });
       await assertNoHorizontalOverflow(on, name);

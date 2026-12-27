@@ -40,6 +40,7 @@ public struct MainWorkbenchView: View {
             }
         }
 
+        .sheet(isPresented: $store.isQueueOpen) { QueuedTasksSheet(store: store).dismissSheetOnOutsideClick() }
         .sheet(isPresented: $store.isNewTaskSheetOpen) {
             NewTaskSheet(store: store)
                 .dismissSheetOnOutsideClick()

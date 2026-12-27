@@ -8,6 +8,7 @@ import ToolrollCore
 import enum ToolrollShared.CanvasNote
 import class ToolrollShared.CanvasPageDraftStore
 import enum ToolrollShared.ChatImageLimits
+import struct ToolrollShared.ForYouFolds
 import struct ToolrollShared.NotificationChannelSettings
 import struct ToolrollShared.NotificationStatePreferences
 import struct ToolrollShared.ReviewSuggestion
@@ -367,6 +368,10 @@ public final class WorkbenchStore {
 
     public var isSetupOpen: Bool = false
     public var isSettledExpanded: Bool = false
+    /// Which "Up first" lists are open, kept while a task is on screen.
+    var forYouFolds = ForYouFolds()
+    var isQueueOpen = false
+    var linkedTaskId: String?
     public private(set) var archivedRows: [WorkRow] = []
     public var isArchivedExpanded: Bool = false
     public var bulkSelection: Set<String> = []
@@ -442,12 +447,12 @@ public final class WorkbenchStore {
     public var canGoBack: Bool { !backStack.isEmpty }
     public var canGoForward: Bool { !forwardStack.isEmpty }
 
-    public private(set) var workRowsResponse: WorkRowsResponse = WorkRowsResponse()
+    public internal(set) var workRowsResponse: WorkRowsResponse = WorkRowsResponse()
     public private(set) var presence: PresenceSnapshot = PresenceSnapshot()
     public private(set) var agentsRead: AgentsReadResponse = AgentsReadResponse()
     public private(set) var modelsRead: ModelsReadResponse = ModelsReadResponse()
-    public private(set) var selectedTaskId: String?
-    public private(set) var stepCards: StepCardsResponse?
+    public internal(set) var selectedTaskId: String?
+    public internal(set) var stepCards: StepCardsResponse?
     public private(set) var taskResult: TaskResultResponse? = nil
     private var detailRead: UUID?
     var loadingResult: Bool { detailRead != nil }
@@ -2034,8 +2039,11 @@ public final class WorkbenchStore {
         return Set(fromTasks + fromConsole).sorted()
     }
 
+    /// The rows below what waits on you: with groups, never one that is already up there.
     public var filteredRows: [WorkRow] {
-        workRowsResponse.rows.filter { row in
+        let above = forYou.map { Set(waitingRows.map(\.id)).union($0.grouped) } ?? []
+        return workRowsResponse.rows.filter { row in
+            if above.contains(row.id) { return false }
             if let proj = selectedProject, row.project != proj {
                 return false
             }
@@ -2070,7 +2078,11 @@ public final class WorkbenchStore {
         return rows
     }
 
-    public var needsRows: [WorkRow] { needsOrder.sorted(waitingRows.filter { $0.status == .needs }) { $0.need?.at } }
+    /// What waits on you, in the order it is drawn: each group's first task, then the rest. Without groups, today's list.
+    public var needsRows: [WorkRow] {
+        guard let forYou else { return needsOrder.sorted(waitingRows.filter { $0.status == .needs }) { $0.need?.at } }
+        return forYou.groups.map(headRow) + otherWaitingRows
+    }
     public var runningRows: [WorkRow] { filteredRows.filter { $0.status == .running } }
     public var queuedRows: [WorkRow] { filteredRows.filter { $0.status == .queued } }
     public var failedRows: [WorkRow] { filteredRows.filter { $0.status == .failed } }
@@ -2488,12 +2500,19 @@ public final class WorkbenchStore {
 
     func dockBadgeCount(for rows: [WorkRow]) -> Int {
         var total = 0
-        if notificationPreferences.needsYou.appBadge {
-            total += turboNeeds.count
-            total += rows.filter { $0.displayTone == .needs }.count + pendingAgentRequests.count
-        }
-        if notificationPreferences.error.appBadge {
-            total += rows.filter { $0.displayTone == .failed }.count
+        if let forYou = workRowsResponse.forYou {
+            // The same total as everywhere else, less the kind of it that is turned off.
+            let failed = failedNeeds(forYou, in: rows)
+            if notificationPreferences.needsYou.appBadge { total += max(0, forYou.count - failed) + pendingAgentRequests.count }
+            if notificationPreferences.error.appBadge { total += failed }
+        } else {
+            if notificationPreferences.needsYou.appBadge {
+                total += turboNeeds.count
+                total += rows.filter { $0.displayTone == .needs }.count + pendingAgentRequests.count
+            }
+            if notificationPreferences.error.appBadge {
+                total += rows.filter { $0.displayTone == .failed }.count
+            }
         }
         if notificationPreferences.done.appBadge {
             total += rows.filter { $0.displayTone == .finished }.count
@@ -2509,7 +2528,7 @@ public final class WorkbenchStore {
     }
 
     public var notificationBellBadgeCount: Int {
-        needsRows.count + turboNeeds.count + pendingAgentRequests.count + directChatAlerts.filter { !$0.isRead }.count
+        (workRowsResponse.forYou?.count ?? needsRows.count + turboNeeds.count) + pendingAgentRequests.count + directChatAlerts.filter { !$0.isRead }.count
     }
 
     public func markDirectChatAlertRead(_ id: String) {
@@ -4103,12 +4122,13 @@ public final class WorkbenchStore {
     }
 
     public var needsCount: Int {
-        max(workRowsResponse.needsCount, workRowsResponse.rows.filter { $0.status == .needs }.count + turboNeeds.count)
+        workRowsResponse.forYou?.count
+            ?? max(workRowsResponse.needsCount, workRowsResponse.rows.filter { $0.status == .needs }.count + turboNeeds.count)
     }
 
     public var selectedRow: WorkRow? {
         guard let id = selectedTaskId else { return nil }
-        return workRowsResponse.rows.first(where: { $0.id == id }) ?? archivedRows.first(where: { $0.id == id })
+        return workRowsResponse.rows.first(where: { $0.id == id }) ?? archivedRows.first(where: { $0.id == id }) ?? heldUpRow(id)
     }
 
     public var selectedTaskOwner: String? {
@@ -6850,11 +6870,13 @@ public final class WorkbenchStore {
         updateDockBadge(for: rows)
 
         let hadBaseline = !lastKnownTaskStatuses.isEmpty
+        // A task that only waits on a failure says nothing of its own: the failure's one notification does.
+        let repeated = Set(workRowsResponse.forYou?.grouped ?? []).subtracting(workRowsResponse.forYou?.groups.map(\.id) ?? [])
         for row in rows {
             let current = row.displayTone
             let prev = lastKnownTaskStatuses[row.id]
             lastKnownTaskStatuses[row.id] = current
-            guard hadBaseline, prev != current else { continue }
+            guard hadBaseline, prev != current, !repeated.contains(row.id) else { continue }
             if current == .needs {
                 newlyNeedsYouBounceCounts[row.id, default: 0] += 1
             }
@@ -8037,8 +8059,7 @@ public final class WorkbenchStore {
         }
         if pending != pendingAgentRequests {
             pendingAgentRequests = pending
-            let needsTotal = workRowsResponse.rows.filter { $0.status == .needs }.count + pending.count
-            DesktopNotifier.shared.updateDockBadge(needsCount: needsTotal)
+            updateDockBadge(for: workRowsResponse.rows)
         }
     }
 

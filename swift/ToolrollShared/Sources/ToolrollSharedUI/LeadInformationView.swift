@@ -142,11 +142,9 @@ private struct WorkInProgress: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: unblock.line).font(DesignTokens.typeHeadline)
                     Text(verbatim: unblock.title).foregroundStyle(.secondary)
-                    Button(unblock.label) { open(ChatCardButton(label: unblock.label, path: unblock.path)) }
-                        .buttonStyle(ThemeButtonStyle(.secondary, expand: false))
+                    InformationButton(label: unblock.label) { open(ChatCardButton(label: unblock.label, path: unblock.path)) }
                         .accessibilityLabel("\(unblock.label), \(unblock.title)")
                         .accessibilityIdentifier("lead-unblock")
-                        .padding(.top, 4)
                 }
             }
             if !activity.computers.isEmpty {

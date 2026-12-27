@@ -620,7 +620,7 @@ private struct ToolrollMenuBarContent: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(store.activeProfile.displayTitle)
                 .font(.system(size: 12, weight: .semibold))
-            Text(!store.turboNeeds.isEmpty ? "Needs you (\(store.needsCount))" : store.needsCount > 0 ? "\(store.needsCount) task(s) need your approval" : "Inbox clear")
+            Text(!store.turboNeeds.isEmpty || store.forYou != nil && store.needsCount > 0 ? "Needs you (\(store.needsCount))" : store.needsCount > 0 ? "\(store.needsCount) task(s) need your approval" : "Inbox clear")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
             if AutoUpdater.shared.hasUpdate || AutoUpdater.shared.newerService != nil {
@@ -636,7 +636,7 @@ private struct ToolrollMenuBarContent: View {
                 }
             }
             ForEach(store.needsRows.prefix(5)) { row in
-                Button("Needs you: \(row.title)") {
+                Button(store.forYou == nil ? "Needs you: \(row.title)" : row.title) {
                     showMain()
                     Task { await store.selectTask(row.id) }
                 }

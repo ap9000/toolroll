@@ -219,6 +219,8 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
     public let need: NeedRow?
     public private(set) var fileOverlap: String?
     public let archived: WorkRowArchived?
+    /// What it waits for, in the engine's words. The tasks it names are links.
+    public let waitsFor: [LinkedWords]?
     public let check: WorkCheck?
     public let movedToRoadmap: WorkRowMovedToRoadmap?
 
@@ -239,7 +241,8 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
         need: NeedRow? = nil,
         archived: WorkRowArchived? = nil,
         check: WorkCheck? = nil,
-        movedToRoadmap: WorkRowMovedToRoadmap? = nil
+        movedToRoadmap: WorkRowMovedToRoadmap? = nil,
+        waitsFor: [LinkedWords]? = nil
     ) {
         self.id = id
         self.title = title
@@ -258,6 +261,7 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
         self.archived = archived
         self.check = check
         self.movedToRoadmap = movedToRoadmap
+        self.waitsFor = waitsFor
     }
 
     private struct WireWord: Decodable {
@@ -272,7 +276,7 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, href, project, age, status, word, ask, chip, group, rank, detail, problem, need, archived, fileOverlap, check, movedToRoadmap
+        case id, title, href, project, age, status, word, ask, chip, group, rank, detail, problem, need, archived, fileOverlap, check, movedToRoadmap, waitsFor
     }
 
     public init(from decoder: Decoder) throws {
@@ -293,6 +297,7 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
         archived = try? c.decodeIfPresent(WorkRowArchived.self, forKey: .archived)
         check = try c.decodeIfPresent(WorkCheck.self, forKey: .check)
         movedToRoadmap = try? c.decodeIfPresent(WorkRowMovedToRoadmap.self, forKey: .movedToRoadmap)
+        waitsFor = try? c.decodeIfPresent([LinkedWords].self, forKey: .waitsFor)
 
         let wire = try? c.decode(WireStatus.self, forKey: .status)
         if let sObj = wire {
@@ -456,6 +461,7 @@ public struct WorkRowsResponse: Codable, Sendable, Equatable {
     public var needs: [WorkNeedGroup] = []
     public var next: String? = nil
     public var limits: [ProviderLimit]? = nil
+    public var forYou: ForYou? = nil
 
     enum CodingKeys: String, CodingKey {
         case version
@@ -465,7 +471,7 @@ public struct WorkRowsResponse: Codable, Sendable, Equatable {
         case rows
         case room
         case spend
-        case groups, needs, next, limits
+        case groups, needs, next, limits, forYou
     }
 
     public init(
@@ -504,6 +510,7 @@ public struct WorkRowsResponse: Codable, Sendable, Equatable {
         needs = (try? c.decodeIfPresent([WorkNeedGroup].self, forKey: .needs)) ?? []
         next = try? c.decodeIfPresent(String.self, forKey: .next)
         limits = try? c.decodeIfPresent([ProviderLimit].self, forKey: .limits)
+        forYou = try? c.decodeIfPresent(ForYou.self, forKey: .forYou)
     }
 
     private enum CamelKeys: String, CodingKey {
@@ -928,6 +935,7 @@ public struct PlanStopped: Codable, Sendable, Equatable {
 public struct StepCardsResponse: Codable, Sendable, Equatable {
     public let version: Int
     public private(set) var fileOverlap: String?
+    public private(set) var waitsFor: [LinkedWords]?
     public let task: StepTaskSummary
     public let headline: String?
     public let liveRun: Int?
@@ -949,7 +957,7 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
     public let movedToRoadmap: StepMovedToRoadmap?
 
     enum CodingKeys: String, CodingKey {
-        case version, task, headline, cards, review, finish, fileOverlap, failure, plan, retry, held, question, models, scopeDigest, agentChoices, pendingAgentChange, check, movedToRoadmap
+        case version, task, headline, cards, review, finish, fileOverlap, failure, plan, retry, held, question, models, scopeDigest, agentChoices, pendingAgentChange, check, movedToRoadmap, waitsFor
         case liveRun = "live_run"
         case latestRun = "latest_run"
         case planStopped = "plan_stopped"
@@ -976,7 +984,8 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
         held: TaskHold? = nil,
         question: TaskQuestion? = nil,
         check: WorkCheck? = nil,
-        movedToRoadmap: StepMovedToRoadmap? = nil
+        movedToRoadmap: StepMovedToRoadmap? = nil,
+        waitsFor: [LinkedWords]? = nil
     ) {
         self.version = version
         self.task = task
@@ -997,6 +1006,7 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
         self.question = question
         self.check = check
         self.movedToRoadmap = movedToRoadmap
+        self.waitsFor = waitsFor
     }
 
     public init(from decoder: Decoder) throws {
@@ -1026,6 +1036,7 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
         question = try? c.decodeIfPresent(TaskQuestion.self, forKey: .question)
         check = try c.decodeIfPresent(WorkCheck.self, forKey: .check)
         movedToRoadmap = try? c.decodeIfPresent(StepMovedToRoadmap.self, forKey: .movedToRoadmap)
+        waitsFor = try? c.decodeIfPresent([LinkedWords].self, forKey: .waitsFor)
     }
 
     public func modelLabel(forPhase phase: String) -> String? {
@@ -2283,6 +2294,7 @@ extension WorkRowsResponse {
         copy.needs = needs
         copy.next = next
         copy.limits = limits
+        copy.forYou = forYou
         return copy
     }
 }

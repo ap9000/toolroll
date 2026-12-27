@@ -1,6 +1,7 @@
 import SwiftUI
 import ToolrollCore
 import ToolrollSharedUI
+import struct ToolrollShared.ForYouGroup
 
 public struct InboxSidebarView: View {
     @Bindable var store: WorkbenchStore
@@ -142,17 +143,23 @@ public struct InboxSidebarView: View {
                         || (store.selectedProject == nil && store.sidebarSearch.isEmpty)
                 }
                 let turboIDs = Set(turbo.compactMap(\.turboThreadId))
-                let needsCount = store.needsRows.count + needsChats.count + turbo.count
+                let asks = store.forYou == nil ? [] : store.otherAsks
+                let needsCount = (store.forYou?.count ?? store.needsRows.count + turbo.count) + needsChats.count
                 if needsCount > 0 {
                     Section {
                         ForEach(turbo, id: \.id) { need in TurboNeedRow(store: store, need: need) }
                         ForEach(needsChats) { chat in chatThreadRow(chat) }
-                        ForEach(store.needsRows) { row in activeRow(row) }
+                        ForEach(store.needsRows) { row in
+                            SidebarHoverPeekTaskRow(store: store, row: row, group: store.group(for: row.id))
+                        }
+                        ForEach(asks, id: \.id) { ask in
+                            NeedAskRow(need: ask) { store.openWorkHome() }
+                        }
                     } header: {
                         HStack {
                             SidebarCountHeader(title: "Needs you", count: needsCount)
                             Spacer()
-                            if store.needsRows.count > 1 { NeedsOrderMenu(order: $store.needsOrder) }
+                            if (store.forYou == nil ? store.needsRows : store.otherWaitingRows).count > 1 { NeedsOrderMenu(order: $store.needsOrder) }
                         }
                     }
                 }
@@ -769,6 +776,8 @@ struct NeedsOrderMenu: View {
 private struct SidebarHoverPeekTaskRow: View {
     @Bindable var store: WorkbenchStore
     let row: WorkRow
+    /// The "Up first" group this task heads: its line says why it leads.
+    var group: ForYouGroup?
 
     @State private var isPeeking: Bool = false
     @State private var hoverTask: Task<Void, Never>? = nil
@@ -822,6 +831,12 @@ private struct SidebarHoverPeekTaskRow: View {
                     Spacer()
                 }
                 .padding(.leading, showsGlyph ? 23 : 0)
+                if let line = group?.before?.line ?? group?.sentence ?? row.waitsFor?.words {
+                    Text(verbatim: line).font(.footnote)
+                        .foregroundStyle(isSelected ? ToolrollPalette.ink : ToolrollPalette.muted)
+                        .lineLimit(2).multilineTextAlignment(.leading)
+                        .padding(.leading, showsGlyph ? 23 : 0)
+                }
                 if let overlap = row.fileOverlap {
                     Text(verbatim: overlap).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
@@ -837,7 +852,7 @@ private struct SidebarHoverPeekTaskRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(row.title), \(row.word)\(row.check == nil ? "" : ", " + row.checkSummary(steps: nil).label)")
+        .accessibilityLabel("\(row.title), \(group?.before?.line ?? group?.sentence ?? row.waitsFor?.words ?? row.word)\(row.check == nil ? "" : ", " + row.checkSummary(steps: nil).label)")
         .accessibilityValue(row.fileOverlap ?? "")
         .accessibilityHint("Opens the task. More actions in its context menu.")
         .contextMenu { TaskRowMenuItems(store: store, row: row) }
@@ -874,6 +889,28 @@ private struct SidebarHoverPeekTaskRow: View {
         if isPeeking {
             isPeeking = false
         }
+    }
+}
+
+/// Something waiting on you that is no task: Work has its card.
+struct NeedAskRow: View {
+    let need: NeedRow
+    let open: () -> Void
+
+    var body: some View {
+        Button(action: open) {
+            VStack(alignment: .leading, spacing: 2.5) {
+                Text(verbatim: [need.title, need.line, need.ask, need.reason].compactMap { $0 }.first { !$0.isEmpty } ?? "Waiting on you")
+                    .font(.body).foregroundStyle(ToolrollPalette.ink).lineLimit(2)
+                WorkMetadata(nil, project: need.project, age: need.age, monochrome: true).foregroundStyle(ToolrollPalette.muted)
+            }
+            .multilineTextAlignment(.leading)
+            .padding(.horizontal, 9).padding(.vertical, 6.5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .toolrollHoverSurface(cornerRadius: 7, isSelected: false)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 
