@@ -349,8 +349,15 @@ struct WorkflowBlockCard<Actions: View>: View {
     @Environment(\.toolrollThemeColors) private var colors
 
     private var spoken: String {
-        (begins.map { "Also starts here: " + $0 } + [name].compactMap { $0 } + (lines + asides).map(\.text) + notes + [howWords].compactMap { $0 }
-            + (tab ? [lines.first?.gives.map { "Hands on: " + $0 }].compactMap { $0 } : [])).joined(separator: ". ")
+        var said: [String] = []
+        for one in begins { said.append("Also starts here: " + one) }
+        if let name { said.append(name) }
+        said += lines.map(\.text)
+        said += asides.map(\.text)
+        said += notes
+        if let howWords { said.append(howWords) }
+        if tab, let gives = lines.first?.gives { said.append("Hands on: " + gives) }
+        return said.joined(separator: ". ")
     }
     private var howWords: String? { how == "ai" ? "Uses AI" : how == "fixed" ? "Fixed" : nil }
 

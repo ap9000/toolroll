@@ -19,6 +19,8 @@ the older format.
 - **First start on a busy disk.** Starting Toolroll no longer says a project's builder stopped because the
   database is locked.
 - **Switching accounts.** Switching accounts in the Mac app closes open confirmations.
+- **Closed terminals on Linux.** A terminal you closed can be removed again when Toolroll's own programs started
+  after it. If something is still working in its folder, the message says which process.
 
 ## 0.9.229 — 2026-12-26
 
