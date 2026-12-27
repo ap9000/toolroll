@@ -15,7 +15,7 @@ public struct LeadInformationView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let activity = card.activity {
-                WorkInProgress(activity: activity)
+                WorkInProgress(activity: activity, open: open)
             } else {
                 Text(verbatim: card.title).font(.headline).accessibilityAddTraits(.isHeader)
                 ForEach(card.blocks.indices, id: \.self) { index in
@@ -127,6 +127,7 @@ public struct LeadInformationView: View {
 
 private struct WorkInProgress: View {
     let activity: CardActivity
+    let open: (ChatCardButton) -> Void
     @Environment(\.dynamicTypeSize) private var type
     @ScaledMetric(relativeTo: .body) private var minimumNameWidth = 80
     @State private var expanded = false
@@ -135,8 +136,17 @@ private struct WorkInProgress: View {
         VStack(alignment: .leading, spacing: 26) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("\(activity.running) running").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                if activity.failed > 0 || activity.queued > 0 {
-                    counts(activity.failed, nil, activity.queued)
+                if !(activity.counts.failure + activity.counts.detail).isEmpty { counts(activity.counts) }
+            }
+            if let unblock = activity.unblock {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: unblock.line).font(DesignTokens.typeHeadline)
+                    Text(verbatim: unblock.title).foregroundStyle(.secondary)
+                    Button(unblock.label) { open(ChatCardButton(label: unblock.label, path: unblock.path)) }
+                        .buttonStyle(ThemeButtonStyle(.secondary, expand: false))
+                        .accessibilityLabel("\(unblock.label), \(unblock.title)")
+                        .accessibilityIdentifier("lead-unblock")
+                        .padding(.top, 4)
                 }
             }
             if !activity.computers.isEmpty {
@@ -150,7 +160,7 @@ private struct WorkInProgress: View {
                 VStack(alignment: .leading, spacing: 14) {
                     ForEach(activity.projects.indices, id: \.self) { index in
                         let project = activity.projects[index]
-                        row(project.name, counts(project.failed, project.running, project.queued))
+                        row(project.name, counts(project.counts))
                             .accessibilityElement(children: .combine)
                     }
                     if !activity.idle.isEmpty { idleProjects }
@@ -177,13 +187,10 @@ private struct WorkInProgress: View {
         }
     }
 
-    private func counts(_ failed: Int, _ running: Int?, _ queued: Int) -> Text {
-        var value = AttributedString(failed > 0 ? "\(failed) failed" : "")
+    private func counts(_ counts: CardCounts) -> Text {
+        var value = AttributedString(counts.failure)
         value.foregroundColor = .red
-        let rest = [running.flatMap { $0 > 0 ? "\($0) running" : nil }, queued > 0 ? "\(queued) queued" : nil]
-            .compactMap { $0 }.joined(separator: ", ")
-        let separator = failed > 0 && !rest.isEmpty ? (running == nil ? " · " : ", ") : ""
-        value.append(AttributedString(separator + rest))
+        value.append(AttributedString(counts.detail))
         return Text(value).foregroundColor(.secondary)
     }
 
