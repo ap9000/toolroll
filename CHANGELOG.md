@@ -13,6 +13,11 @@ the older format.
   the approval or failure they wait on leads, with the tasks behind it. Every badge counts them once.
 - **Secrets from Mac and iPhone.** Type /secret in a Direct Chat, or paste a key and choose Save it safely.
 
+### Fixed
+
+- **First start on a busy disk.** Starting Toolroll no longer says a project's builder stopped because the
+  database is locked.
+
 ## 0.9.229 — 2026-12-26
 
 Agents can ask for a secret without it ever landing in the chat, and one look carries across every app.
