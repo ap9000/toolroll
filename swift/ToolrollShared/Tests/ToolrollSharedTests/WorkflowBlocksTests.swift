@@ -168,6 +168,43 @@ struct WorkflowBlocksTests {
         #expect(WorkflowOutline(begins, flow).loose.map(\.label) == ["When someone presses “Again” (paused)"])
     }
 
+    /// The web and the engine say it from src/workflow-chain.ts, held to the same table.
+    @Test func theAppsSayWhatTheWebSays() throws {
+        struct Table: Decodable {
+            struct Sentence: Decodable { let step: WorkflowValue, said: String, name, gives: String? }
+            struct Edit: Decodable { let remove, start: String?, set: [[WorkflowValue]]?, said: String? }
+            struct Flow: Decodable {
+                let name, start: String, stages: [WorkflowValue], begins: WorkflowValue?, outline: [String], notes: [String: [String]]
+                let warning: String?, edits: [Edit]?, fillIns: [String: [String]]?
+            }
+            let sentences: [Sentence], workflows: [Flow]
+        }
+        let table = try JSONDecoder().decode(Table.self, from: engineFixture("../workflow-chain")), edit = try engine()
+        for one in table.sentences {
+            let look = WorkflowValue.object(["id": .string("look"), "title": .string("Triage"), "kind": .string("report"), "instructions": .string("x")])
+            let sentence = edit.sentence(of: one.step, in: .init(name: "", owner: "", start: "a", stages: [one.step, look]))
+            #expect(starred(sentence) == one.said && sentence.name == one.name && sentence.gives == one.gives, "\(one.said)")
+        }
+        for one in table.workflows {
+            let edit = try engine { if let begins = one.begins { $0["begins"] = begins } }, what: Comment = "\(one.name)"
+            let flow = WorkflowEdit.Draft(name: "", owner: "", start: one.start, stages: one.stages), outline = WorkflowOutline(edit, flow)
+            #expect(read(outline) == one.outline, what)
+            #expect(outline.notes == one.notes && outline.warning == one.warning, what)
+            for change in one.edits ?? [] {
+                var new = flow
+                new.start = change.start ?? new.start
+                new.stages.removeAll { $0.id == change.remove }
+                for set in change.set ?? [] {
+                    let index = try #require(new.stages.firstIndex { $0.id == set[0].text })
+                    new.stages[index][set[1].text] = set[2]
+                }
+                #expect(outline.consequence(of: new) == change.said, what)
+            }
+            for (step, there) in one.fillIns ?? [:] { #expect(edit.fillIns(at: step, in: flow).map(\.words) == there, what) }
+        }
+        #expect(table.sentences.count > 20 && table.workflows.count > 12)
+    }
+
     @Test func aSummaryListsItsStepsAndSaysNothingAboutWhereTheyLead() throws {
         let edit = try engine { reply in
             for key in ["groups", "kinds", "begins"] { reply[key] = .array([]) }
