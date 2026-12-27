@@ -3335,6 +3335,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
         };
         let reads = 0;
         on.on("request", req => { if (new URL(req.url()).pathname === "/settings/models/menus") reads++; });
+        await on.route("**/settings/models/menus?*", route => route.fulfill({ status: 503, body: "Unavailable" }), { times: 1 });
         const response = await on.goto(url);
         const source = await response.text();
         if (!source.includes('data-model-step="single"') || !source.includes("Choose a model")) throw Error("Missing empty Single row on first paint");
@@ -3342,7 +3343,6 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
         await requireMode("Single", 1);
         if (reads || await editor.locator('[type="submit"]').count()) throw Error("Eager menus or a clean save bar");
         await inspectModels(on, name + "-empty");
-        await on.route("**/settings/models/menus?*", route => route.fulfill({ status: 503, body: "Unavailable" }), { times: 1 });
         await model("single").click();
         const retry = dialog.getByRole("button", { name: "Try again" });
         await retry.waitFor();

@@ -177,11 +177,11 @@ await w.check("Answer and approve the same Needs you cards on two devices", [], 
   const other = "statement-export";
   cli(["task", "add", "Export statement dates", "--id", other, "--repo", repo, ...auth]);
   cli(["task", "scope", other, "--goal", "Include the date on exported statements.", "--acceptance", "Each statement includes its date|check", ...auth]);
-  await phone.goto(home + "&task=" + other + "&confirm=plan");
-  await phone.locator(`[data-card="${other}"] [data-home-ready] [data-approval-mode="password"]`).click();
   const pending = base + "/t/" + other + "/approve";
   const drop = Promise.withResolvers();
   await phone.route(pending, async route => { await drop.promise; await route.abort(); }, { times: 1 });
+  await phone.goto(home + "&task=" + other + "&confirm=plan");
+  await phone.locator(`[data-card="${other}"] [data-home-ready] [data-approval-mode="password"]`).click();
   const posting = phone.waitForRequest(pending);
   const note = "Keep the zero in exports too.";
   try {
