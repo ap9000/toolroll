@@ -264,15 +264,15 @@ final class WorkflowFillInView: PlatformTextView {
     /// From the Insert menu.
     func insert(_ fillIn: WorkflowFillIn) {
         let range = selection, text = store.string as NSString
-        func word(at index: Int) -> Bool {
+        func touches(_ index: Int, _ marks: String) -> Bool {
             guard style.spaced, !style.raw, text.length > index, index >= 0 else { return false }
             let one = text.character(at: index)
-            return one == unitCharacter || UnicodeScalar(one).map(CharacterSet.alphanumerics.contains) ?? true
+            return one == unitCharacter || UnicodeScalar(one).map { CharacterSet.alphanumerics.contains($0) || marks.unicodeScalars.contains($0) } ?? true
         }
         let new = NSMutableAttributedString()
-        if word(at: range.location - 1) { new.append(NSAttributedString(string: " ", attributes: plain)) }
+        if touches(range.location - 1, ".,:;!?)") { new.append(NSAttributedString(string: " ", attributes: plain)) }
         new.append(made(style.raw ? [.text(fillIn.raw)] : [.fillIn(fillIn)]))
-        if word(at: NSMaxRange(range)) { new.append(NSAttributedString(string: " ", attributes: plain)) }
+        if touches(NSMaxRange(range), "(") { new.append(NSAttributedString(string: " ", attributes: plain)) }
         put(new, in: range)
     }
 

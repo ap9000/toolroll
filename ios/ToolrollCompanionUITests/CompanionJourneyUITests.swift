@@ -578,13 +578,26 @@ final class CompanionJourneyUITests: JourneyCase {
         let order = blockOrder()
         let new = try XCTUnwrap(order.first { !before.contains($0) }, "the new block is in the chain")
         XCTAssertEqual(order.firstIndex(of: new), order.firstIndex(of: "write").map { $0 + 1 }, "it goes after the block it was added to")
+        let said = "the request\nA reply is ready: the draft from Write the reply"
         tap("workflow.word." + new + "/message")
         let message = workflowField("workflow.field.message")
         message.tap()
-        message.typeText("A reply is ready.")
+        XCTAssertEqual(message.value as? String, "the request", "a fill-in reads as words")
+        message.typeText("\nA reply is ready:")
+        for _ in 0..<2 {
+            tap("workflow.insert")
+            tap("the draft from Write the reply")
+            XCTAssertEqual(message.value as? String, said)
+            // One press takes the whole of it out, and it goes back in from the menu.
+            message.typeText(XCUIKeyboardKey.delete.rawValue)
+            XCTAssertEqual(message.value as? String, "the request\nA reply is ready: ")
+        }
+        tap("workflow.insert")
+        workflowShots("workflow-insert")
+        tap("the draft from Write the reply")
         workflowShots("workflow-word")
         tap("Done")
-        waitFor("A reply is ready.")
+        waitFor("the request A reply is ready: the draft from Write the reply")
         // The subject's word is right under this one on the next line.
         let address = app.buttons["workflow.word.send/email.to"]
         if !address.isHittable { address.scrollIntoViewIfNeeded(in: app) }
@@ -618,6 +631,9 @@ final class CompanionJourneyUITests: JourneyCase {
         tap("Done")
         openWorkflow("Customer replies")
         waitFor("Message for the team")
+        tap("workflow.word." + new + "/message")
+        XCTAssertEqual(workflowField("workflow.field.message").value as? String, said, "every word and line break was saved")
+        tap("Done")
         block("write").tap()
         let saved = workflowField("workflow.field.instructions")
         XCTAssertTrue((saved.value as? String)?.contains(extra) == true)

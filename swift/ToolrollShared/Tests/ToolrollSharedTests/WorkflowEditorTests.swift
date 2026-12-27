@@ -155,20 +155,20 @@ import Testing
     let request = try #require(offered.first), reply = try #require(offered.last)
     field.caret = 3
     field.view.insert(request)
-    #expect(field.text == "Re:{{card.title}} order", "Apart from the word it would touch")
+    #expect(field.text == "Re: {{card.title}} order", "Apart from the words beside it")
     field.type("!")
-    #expect(field.text == "Re:{{card.title}} !order")
-    field.caret = 4
+    #expect(field.text == "Re: {{card.title}} !order")
+    field.caret = 5
     field.event()
     field.view.insert(reply)
     field.event()
-    #expect(field.text == "Re:{{card.title}} {{stage.a}} !order")
+    #expect(field.text == "Re: {{card.title}} {{stage.a}} !order")
     field.view.undoManager?.undo()
-    #expect(field.text == "Re:{{card.title}} !order")
+    #expect(field.text == "Re: {{card.title}} !order")
     // Typed out by hand it is the same thing.
     field.caret = field.count
     field.type(" {{note}}")
-    #expect(field.text == "Re:{{card.title}} !order {{note}}" && field.read == "Re:the request !order the latest note")
+    #expect(field.text == "Re: {{card.title}} !order {{note}}" && field.read == "Re: the request !order the latest note")
     field.type("{{nope}}")
     #expect(field.read.hasSuffix("{{nope}}") && field.text.hasSuffix("{{nope}}"))
     // One line stays one, and an address gets no spaces.
