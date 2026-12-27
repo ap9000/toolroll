@@ -531,6 +531,11 @@ test("what Claude added is named whole in settings with line breaks", async () =
   }
 });
 
+test("what Claude added is marked in the right place after an emoji", async () => {
+  world.claude({ blocks: [tool({ text: "\u{1F600}\u{1F600}\u{1F600} nobody.example" })] });
+  expect(added(await world.say("Post it in Slack"))).toEqual(["nobody.example"]);
+});
+
 test("a key written with escapes is refused like any other", async () => {
   const key = "\\u0041KIAIOSFODNN7EXAMPLE".replace("EXAMPLE", "QRSTUVW");
   for (const args of [`{"text":"Use ${key}"}`, `{"${key}":"Hi"}`, `{"text":["Use ${key}"]}`, JSON.stringify({ text: `{"text":"Use ${key}"}` })]) {

@@ -49,7 +49,7 @@ const addressed = (text: string) => text.includes("//") || /^[#@]*[^\s/?#@]+\.\p
 const STEPS_UP = /\/(?:\.|%2e){1,2}(?=[/?#]|$)/i;
 
 /** A web address read once, by the parser that opens it. This is what is checked, kept and later sent. */
-export class WebAddress {
+class WebAddress {
   private constructor(readonly protocol: string, readonly host: string, readonly rest: string) {}
 
   /** Null for anything but a plain http(s) address whose host is written out as the parser reads it. */
@@ -270,7 +270,7 @@ export class Destinations {
   /** A text of the block filled in from an example, with everything that leads somewhere and nobody said marked. */
   filled(raw: string, card: Card, encode: (value: string) => string = value => value): Filled {
     // Each letter Claude added, by where it is in the text as it is kept: what the example fills in is never marked.
-    const added = new Array<boolean>(raw.length).fill(false), names: string[] = [];
+    const added = Array.from({ length: raw.length }, () => false), names: string[] = [];
     const mark = (at: number, ranges: Range[]) => {
       for (const [from, to] of ranges) { added.fill(true, at + from, at + to); names.push(raw.slice(at + from, at + to).replace(FILL, "…")); }
     };
