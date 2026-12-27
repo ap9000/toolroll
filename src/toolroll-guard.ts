@@ -531,15 +531,17 @@ export const NEVER_STARTED = "SIGUSR2";
 /** Only on Linux: on a Mac a program is the launch's own first process, and could end itself that way. */
 export const saysNeverStarted = (signal: NodeJS.Signals | null | undefined): boolean => process.platform === "linux" && signal === NEVER_STARTED;
 export const NEVER_STARTED_REASON = "Toolroll’s guard couldn’t start this program, so it never ran.";
+/** The realtime signals, which Node has no names for: an ending by one must not read as a program's own. */
+const REALTIME = Array.from({ length: 31 }, (_, at) => 34 + at);
 /** `$0` is the filter a quiet launch reads. The exit codes and signals of what did run are passed on as they were. */
-const starting = (filter: boolean, patient: boolean) => `${patient ? 'trap "" HUP TERM USR2; ' : ""}for toolroll_try in 1 2; do toolroll_said=; toolroll_code=1
+const starting = (filter: boolean, patient: boolean) => `${patient ? `trap "" HUP TERM USR2 ${REALTIME.join(" ")}; ` : ""}for toolroll_try in 1 2; do toolroll_said=; toolroll_code=1
 { toolroll_said=$(exec "$@" 8>&1 >&7 7>&-); toolroll_code=$?; } 7>&1${filter ? ' 9<"$0"' : ""}
 case $toolroll_said in *exit-code*) exit $toolroll_code;; esac
 [ $toolroll_code -gt 128 ] && kill -$((toolroll_code - 128)) $$
 [ $toolroll_code = 1 ] || exit $toolroll_code
 done; echo "${NEVER_STARTED_REASON}" >&2; trap - USR2; kill -USR2 $$; exit 126`;
 
-const RESET_SIGNALS = ["/usr/bin/env", "--default-signal=HUP,TERM,USR2"];
+const RESET_SIGNALS = ["/usr/bin/env", `--default-signal=HUP,TERM,USR2,${REALTIME.join(",")}`];
 let resets: boolean | null = null;
 /** Whether this system's env can do it (coreutils 8.31, 2019). Without it a closed terminal's program ends at once. */
 const resetsSignals = (): boolean => resets ??= spawnSync(RESET_SIGNALS[0]!, [...RESET_SIGNALS.slice(1), "true"], { env: {}, stdio: "ignore", timeout: 5_000 }).status === 0;

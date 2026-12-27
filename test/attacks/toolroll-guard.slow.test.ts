@@ -980,6 +980,9 @@ test.runIf(process.platform === "linux")("a check that the guard couldn't start 
       const loud = await run("/bin/sh", ["-c", 'trap "" USR2; echo "1 test failed"; kill -USR2 0; exit 1'], { ...options, guard: { ...paths, alone }, processGroup });
       expect(loud).toMatchObject({ code: 1, stdout: "1 test failed\n" });
       expect(neverRan(loud)).toBe(false);
+      for (const signal of [34, 40, 64]) {
+        expect(await run("/bin/sh", ["-c", `trap "" ${signal}; kill -${signal} 0; exit 1`], { ...options, guard: { ...paths, alone }, processGroup })).toMatchObject({ code: 1 });
+      }
       // What it ignores is not passed on to the program.
       expect(neverRan(await run("/bin/sh", ["-c", "kill -USR2 0; sleep 5"], { ...options, guard: { ...paths, alone }, processGroup }))).toBe(false);
     }
