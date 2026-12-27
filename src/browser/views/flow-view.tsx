@@ -24,6 +24,12 @@ import { Badge, Button, Input, Label, Textarea, cn } from "../ui/index.js";
 import { KActs, KApprove, KButton, KIcon, openOverlay, KChip, KCount, KDisclose, KDock, KEmpty, KField, KGroup, KInput, KLinkButton, KNotice, KOverlay, KPageHeader, KRow, KSeg, KSelect, KSlots, KStatus, useKMenu } from "../ui/kit/index.js";
 import { keyed } from "../mutation-key.js";
 import { renderMatches, renderNow, renderNowMs, renderZone, useBrowserState } from "../render-env.js";
+import { createLazyStyleLoader } from "../lazy-style.js";
+
+/** Injected by scripts/browser-build.mjs (`LAZY_STYLES["flow-view"]`); empty in SSR and tests. */
+declare const __SO_FLOW_VIEW_CSS__: string | undefined;
+/** The drawing's stylesheet, attached before this page first renders in place (lazy-views.tsx). */
+export const ensureStyles = createLazyStyleLoader(() => (typeof __SO_FLOW_VIEW_CSS__ === "string" ? __SO_FLOW_VIEW_CSS__ : ""), 3000);
 
 /** A person's initials in a small circle, the same colour for the same name everywhere. */
 function Face({ name, size = "sm" }: { name: string; size?: "sm" | "md" }) {
@@ -1617,7 +1623,7 @@ function usePhone(): boolean {
   return phone;
 }
 
-const WorkflowStepEditor = lazy(() => import("./workflow-step-editor.js").then(async editor => { await editor.ensureStyles(); return editor; }));
+const WorkflowStepEditor = lazy(() => import("./workflow-step-editor.js"));
 const StepLibraryPopover = lazy(() => import("./workflow-step-library.js"));
 const ZOOM = { min: 0.4, max: 2.5 } as const;
 const PHONE_ZONE_WIDTH = 300;

@@ -30,7 +30,7 @@ for (const [name, file] of [["__SO_MODEL_STEPS__", "model-steps"], ["__SO_MODEL_
 const LAZY_STYLES = {
   canvas: { source: "src/browser/canvas/canvas.css", parts: [], define: "__SO_CANVAS_CSS__" },
   "workflow-picker": { source: "src/browser/workflow-picker.css", parts: [], define: "__SO_WORKFLOW_PICKER_CSS__" },
-  "workflow-step-editor": { source: "src/browser/views/workflow-step-editor.css", parts: [], define: "__SO_WORKFLOW_STEP_EDITOR_CSS__" },
+  "flow-view": { source: "src/browser/views/flow-view.css", parts: ["flow"], define: "__SO_FLOW_VIEW_CSS__" },
   "kit-gallery": { source: "src/browser/views/kit-gallery.css", parts: ["kit-gallery"], define: "__SO_KIT_GALLERY_CSS__" },
   library: { source: "src/browser/views/library.css", parts: ["library", "library-item"], define: "__SO_LIBRARY_CSS__" },
   roadmap: { source: "src/browser/views/roadmap.css", parts: ["roadmap", "roadmap-item"], define: "__SO_ROADMAP_CSS__" },
