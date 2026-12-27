@@ -403,10 +403,11 @@ public final class WorkbenchStore {
     var sendingLeadMessage: LeadMessage? = nil
     var pendingWaitingLeadMessages: [LeadPendingMessage] = []
     public var lastNotifiedTaskId: String? = nil
-    public var chatReplyDrafts: [String: ComposerDraft] = [:]
-    @ObservationIgnored var chatSecrets: [String: ChatSecrets] = [:]
-    @ObservationIgnored var unsentChats: [String: UnsentChat] = [:]
-    @ObservationIgnored private var draftsOwner: String?
+    private(set) var chats = AccountChats()
+    public var chatReplyDrafts: [String: ComposerDraft] {
+        get { chats.drafts }
+        _modify { yield &chats.drafts }
+    }
     public var taskSteerDrafts: [String: ComposerDraft] = [:]
     private var preZenSidebar: Bool = true
     private var preZenInspector: Bool = false
@@ -482,7 +483,7 @@ public final class WorkbenchStore {
     public var isSetPasswordOpen: Bool = false
     public private(set) var setPasswordBusy: Bool = false
     public var setPasswordProblem: String? = nil
-    public private(set) var localDatabasePath: String? = nil
+    public internal(set) var localDatabasePath: String? = nil
     public private(set) var pendingAgentRequests: [AgentRequest] = []
     public private(set) var resolvingAgentRequestId: String? = nil
     public private(set) var isTouchIDAvailable: Bool = TouchIDVault.isAuthenticationAvailable()
@@ -515,9 +516,18 @@ public final class WorkbenchStore {
     public private(set) var isRefreshingUsage: Bool = false
     public private(set) var lastUsageRefreshAt: Date? = nil
     private var didAutoRefreshUsage: Bool = false
-    public internal(set) var chatThreads: [AgentChatThread] = []
-    public var selectedChatThreadId: String? = nil
-    public private(set) var runningChatThreadIds: Set<String> = []
+    public internal(set) var chatThreads: [AgentChatThread] {
+        get { chats.threads }
+        _modify { yield &chats.threads }
+    }
+    public var selectedChatThreadId: String? {
+        get { chats.selected }
+        _modify { yield &chats.selected }
+    }
+    public private(set) var runningChatThreadIds: Set<String> {
+        get { chats.running }
+        _modify { yield &chats.running }
+    }
     var turboSending: Set<String> = []
     var demoStepHistory: [String: [TurboStep]] = [:]
     @ObservationIgnored private var detailVersions: [String: Int] = [:]
@@ -810,7 +820,7 @@ public final class WorkbenchStore {
     private let profileStore: ProfileStore
     private let preferences: UserDefaults
     private let pageDraftDirectory: URL
-    private var pageDraftIdentity: (account: String, install: String, origin: String)?
+    private var pageDraftIdentity: WorkspaceIdentity?
     private(set) var pageDrafts: CanvasPageDraftStore?
     private(set) var pageSessionID = UUID()
     @ObservationIgnored var pageReturnPosition: (key: String, offset: CGFloat)?
@@ -835,7 +845,7 @@ public final class WorkbenchStore {
                 resetPageDrafts(session: client == nil ? nil : activeProfile.token)
                 computerUse.reset()
                 cancelQueuedReplies()
-                if client != nil || activeProfile.isDemo { claimDrafts() }
+                claimChats()
             }
         }
     }
@@ -872,7 +882,7 @@ public final class WorkbenchStore {
         }
         if client != nil {
             resetPageDrafts(session: activeProfile.token)
-            claimDrafts()
+            claimChats()
         }
         self.terminalStore.bindClient(self.client)
         computerUse.view.present = { [weak self] in
@@ -2760,10 +2770,10 @@ public final class WorkbenchStore {
         chatReplyDrafts.compactMap { id, draft in draft.isQueued && !id.hasPrefix("pending-") ? id : nil }
     }
 
-    private func claimDrafts() {
-        let owner = draftHistoryKey("")
-        if let draftsOwner, draftsOwner != owner { forgetKeys() }
-        draftsOwner = owner
+    private func claimChats() {
+        guard client != nil || activeProfile.isDemo else { return }
+        let owner = workspaceIdentity
+        if owner == nil || owner != chats.owner { chats = AccountChats(owner: owner) }
     }
 
     private func cancelQueuedReplies() {
@@ -2915,6 +2925,7 @@ public final class WorkbenchStore {
         let firstLine = initialPrompt.components(separatedBy: .newlines).first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? initialPrompt
         let optimisticTitle = String(firstLine.prefix(64))
 
+        let chats = chats
         let tempId = "pending-\(DirectChatDateParser.makeHex32RequestId())"
         let optimisticThread = AgentChatThread(
             id: tempId,
@@ -2972,62 +2983,64 @@ public final class WorkbenchStore {
                     try await uploadImageAttachments(images, to: threadId, client: client)
                 } catch {
                     if fromHome { return "Chat started. " + error.localizedDescription }
-                    var draft = chatReplyDrafts[tempId] ?? ComposerDraft()
+                    var draft = chats.drafts[tempId] ?? ComposerDraft()
                     draft.attachments.append(contentsOf: images)
                     draft.failQueue(error.localizedDescription)
-                    chatReplyDrafts[tempId] = draft
+                    chats.drafts[tempId] = draft
                 }
             }
-            if let draft = chatReplyDrafts.removeValue(forKey: tempId) { chatReplyDrafts[threadId] = draft }
-            let wasSelected = selectedChatThreadId == tempId || (fromHome && selectedChatThreadId == nil && selectedTaskId == nil)
-            await showStartedChat(threadId, for: tempId, selecting: wasSelected, client: client)
+            if let draft = chats.drafts.removeValue(forKey: tempId) { chats.drafts[threadId] = draft }
+            let wasSelected = chats.selected == tempId || (fromHome && chats.selected == nil && selectedTaskId == nil)
+            await showStartedChat(threadId, for: tempId, selecting: wasSelected, in: chats, client: client)
             return nil
         } catch let pasted as PastedSecret {
-            chatThreads.removeAll { $0.id == tempId }
-            runningChatThreadIds.remove(tempId)
+            chats.threads.removeAll { $0.id == tempId }
+            chats.running.remove(tempId)
+            guard self.chats === chats else { return nil }
             let id = keepUnsent(chat, in: projName, text: trimmed, attachments: attachments)
-            chatReplyDrafts[id]?.hold()
-            secrets(in: id).ask(pasted, draft: trimmed, version: chatReplyDrafts[id]?.version, sent: initialPrompt, request: request)
+            chats.drafts[id]?.hold()
+            chats.secrets(in: id).ask(pasted, draft: trimmed, version: chats.drafts[id]?.version, sent: initialPrompt, request: request)
             return nil
         } catch {
             let err = error.localizedDescription
-            if let idx = chatThreads.firstIndex(where: { $0.id == tempId }) {
-                chatThreads[idx].running = false
-                chatThreads[idx].lastStatus = "failed"
-                if let mIdx = chatThreads[idx].messages.lastIndex(where: { $0.role == .assistant }) {
-                    chatThreads[idx].messages[mIdx].isStreaming = false
-                    chatThreads[idx].messages[mIdx].isError = true
-                    chatThreads[idx].messages[mIdx].text = err
+            if let idx = chats.threads.firstIndex(where: { $0.id == tempId }) {
+                chats.threads[idx].running = false
+                chats.threads[idx].lastStatus = "failed"
+                if let mIdx = chats.threads[idx].messages.lastIndex(where: { $0.role == .assistant }) {
+                    chats.threads[idx].messages[mIdx].isStreaming = false
+                    chats.threads[idx].messages[mIdx].isError = true
+                    chats.threads[idx].messages[mIdx].text = err
                 }
             }
-            runningChatThreadIds.remove(tempId)
-            chatReplyDrafts[tempId]?.failQueue(err)
+            chats.running.remove(tempId)
+            chats.drafts[tempId]?.failQueue(err)
+            guard self.chats === chats else { return nil }
             if !fromHome { notice = WorkbenchNotice(kind: .refusal, message: err) }
             return err
         }
     }
 
-    func showStartedChat(_ threadId: String, for tempId: String, selecting: Bool, client: ToolrollClient) async {
-        chatThreads.removeAll { $0.id == tempId }
-        runningChatThreadIds.remove(tempId)
-        runningChatThreadIds.insert(threadId)
+    func showStartedChat(_ threadId: String, for tempId: String, selecting: Bool, in chats: AccountChats, client: ToolrollClient) async {
+        chats.threads.removeAll { $0.id == tempId }
+        chats.running.remove(tempId)
+        chats.running.insert(threadId)
 
         if let detail = try? await client.fetchDirectChatDetail(threadId: threadId) {
             let realThread = AgentChatThread(detail: detail)
-            chatThreads.removeAll { $0.id == threadId }
-            chatThreads.insert(realThread, at: 0)
+            chats.threads.removeAll { $0.id == threadId }
+            chats.threads.insert(realThread, at: 0)
             chatThreadDiffs[threadId] = AgentChatGitDiff(dto: detail.diff)
             if realThread.running {
-                runningChatThreadIds.insert(threadId)
+                chats.running.insert(threadId)
             } else {
-                runningChatThreadIds.remove(threadId)
+                chats.running.remove(threadId)
             }
-        } else {
+        } else if self.chats === chats {
             await refreshDirectChats()
         }
 
         if selecting {
-            selectedChatThreadId = threadId
+            chats.selected = threadId
             restartSSE()
         }
         ensureDirectChatPolling()
@@ -3061,9 +3074,9 @@ public final class WorkbenchStore {
             chatReplyDrafts[threadId]?.finish(sent, error: nil)
             return
         }
-        let unsent = unsentChats[threadId]
+        let chats = chats, unsent = chats.unsent[threadId]
         guard let client, isLocalSession, unsent != nil || !threadId.hasPrefix("pending-") else {
-            chatReplyDrafts[threadId]?.finish(sent, error: "Connect to your local Toolroll engine to send a message.")
+            chats.drafts[threadId]?.finish(sent, error: "Connect to your local Toolroll engine to send a message.")
             return
         }
 
@@ -3076,9 +3089,9 @@ public final class WorkbenchStore {
                     prompt = anyway?.sent ?? ComposerAttachmentStore.composeSubmission(
                         text: SecretText.plainLines(sent.text), attachments: sent.attachments).combinedMessage
                     return try await startUnsent(unsent, in: threadId, sent: sent, prompt: secret ?? prompt, request: request,
-                                                 anyway: anyway, cut: cut, client: client)
+                                                 anyway: anyway, cut: cut, chats: chats, client: client)
                 }
-                if let secret { return try await openSecretCard(in: threadId, sent: sent, command: secret, cut: cut, client: client) }
+                if let secret { return try await openSecretCard(in: threadId, sent: sent, command: secret, cut: cut, chats: chats, client: client) }
                 if let anyway {
                     prompt = anyway.sent
                 } else {
@@ -3103,25 +3116,24 @@ public final class WorkbenchStore {
                     queueIfRunning: queueForTerminal,
                     sendAnyway: anyway?.sendAnyway
                 )
-                secrets(in: threadId).edited("")
-                chatReplyDrafts[threadId]?.finish(sent, error: nil)
-                guard self.client === client, !deletingChatThreadIds.contains(threadId) else { return }
+                chats.secrets(in: threadId).edited("")
+                chats.drafts[threadId]?.finish(sent, error: nil)
+                guard self.client === client, self.chats === chats, !deletingChatThreadIds.contains(threadId) else { return }
                 if reply.queued == true {
                     queuedTerminalMessagesByThread[threadId] = reply.queuedFollowUp?.prompt ?? prompt
                 } else {
-                    runningChatThreadIds.insert(threadId)
+                    chats.running.insert(threadId)
                 }
                 ensureDirectChatPolling()
                 await refreshDirectChatDetail(threadId: threadId)
             } catch let pasted as PastedSecret {
-                guard chatReplyDrafts[threadId] != nil else { return }
-                chatReplyDrafts[threadId]?.hold()
-                let unchanged = chatReplyDrafts[threadId]?.version == sent.version
-                chatReplyDrafts[threadId]?.keep(sent, problem: unchanged ? nil : pasted.words)
-                secrets(in: threadId).ask(pasted, draft: sent.text, version: sent.version, sent: prompt, request: request)
+                chats.drafts[threadId]?.hold()
+                let unchanged = chats.drafts[threadId]?.version == sent.version
+                chats.drafts[threadId]?.keep(sent, problem: unchanged ? nil : pasted.words)
+                chats.secrets(in: threadId).ask(pasted, draft: sent.text, version: sent.version, sent: prompt, request: request)
             } catch {
-                recordChatGitErrorIfRelevant(threadId: threadId, error: error.localizedDescription)
-                chatReplyDrafts[threadId]?.finish(sent, error: error.localizedDescription)
+                if self.chats === chats { recordChatGitErrorIfRelevant(threadId: threadId, error: error.localizedDescription) }
+                chats.drafts[threadId]?.finish(sent, error: error.localizedDescription)
             }
         }
     }
@@ -3267,7 +3279,7 @@ public final class WorkbenchStore {
             if selectedChatThreadId == id { selectedChatThreadId = nil }
             return
         }
-        if unsentChats[id] != nil { return forgetUnsent(id) }
+        if chats.unsent[id] != nil { return chats.forgetUnsent(id) }
         guard let client, isLocalSession else { return }
         guard !deletingChatThreadIds.contains(id) else { return }
 
@@ -4513,10 +4525,10 @@ public final class WorkbenchStore {
         }
         let name = String(creds.cookieHeader[..<eq])
         let value = String(creds.cookieHeader[creds.cookieHeader.index(after: eq)...])
-        let install = ToolrollClient.installPath(creds.databasePath)
-        if pageDrafts == nil || pageDraftIdentity?.account != creds.account || pageDraftIdentity?.install != install || pageDraftIdentity?.origin != creds.origin {
+        let identity = WorkspaceIdentity(account: creds.account, install: ToolrollClient.installPath(creds.databasePath), origin: creds.origin)
+        if pageDrafts == nil || pageDraftIdentity != identity {
             resetPageDrafts(session: value)
-            pageDraftIdentity = (creds.account, install, creds.origin)
+            pageDraftIdentity = identity
         }
         localSessionCookie = (name, value, creds.origin)
     }
@@ -4572,6 +4584,11 @@ public final class WorkbenchStore {
         self.notice = silent ? nil : WorkbenchNotice(kind: .info, message: "Connected to Local Toolroll at \(creds.origin) as \(creds.account).")
         await refreshAll()
         restartSSE()
+    }
+
+    private var workspaceIdentity: WorkspaceIdentity? {
+        guard client != nil, let known = isLocalSession ? localDatabasePath : activeProfile.workspaceId, !known.isEmpty else { return nil }
+        return WorkspaceIdentity(account: activeProfile.account, install: isLocalSession ? ToolrollClient.installPath(known) : known, origin: activeProfile.origin)
     }
 
     private func resetTerminalWorkspaceState(for nextClient: ToolrollClient?) {
@@ -4661,7 +4678,6 @@ public final class WorkbenchStore {
         directChatPollTask = nil
         isAutoConnectingLocal = false
         client = nil
-        forgetKeys()
         localSessionCookie = nil
         resetTerminalWorkspaceState(for: nil)
         selectedTaskId = nil

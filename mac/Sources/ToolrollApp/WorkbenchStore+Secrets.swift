@@ -4,23 +4,11 @@ import class ToolrollShared.ChatSecrets
 import enum ToolrollShared.DirectSecretFailure
 import enum ToolrollShared.SecretText
 
-struct UnsentChat {
-    let project: String
-    let provider: AgentChatProvider
-    let modelId: String
-    let effort: String
-}
-
 extension WorkbenchStore {
     private static let cardLate = "Couldn’t show the card. Your message is still here. Try again."
     private static let engineTooOld = "Update Toolroll to add a secret here."
 
-    func secrets(in id: String) -> ChatSecrets {
-        if let known = chatSecrets[id] { return known }
-        let new = ChatSecrets()
-        chatSecrets[id] = new
-        return new
-    }
+    func secrets(in id: String) -> ChatSecrets { chats.secrets(in: id) }
 
     func pastedQuestion(in id: String) -> ChatSecrets.Question? {
         guard let draft = chatReplyDrafts[id] else { return nil }
@@ -72,11 +60,12 @@ extension WorkbenchStore {
     private func showCard(in id: String) async {
         await refreshDirectChatDetail(threadId: id)
         placeSecretCard(in: id)
-        if chatSecrets[id]?.expected != nil { chatReplyDrafts[id]?.fail(Self.cardLate) }
+        if secrets(in: id).expected != nil { chatReplyDrafts[id]?.fail(Self.cardLate) }
     }
 
     func placeSecretCard(in id: String) {
-        guard let secrets = chatSecrets[id], let turn = secrets.expected,
+        let secrets = secrets(in: id)
+        guard let turn = secrets.expected,
               chatThreads.first(where: { $0.id == id })?.messages.contains(where: { $0.turnID == turn && $0.secretCard != nil }) == true,
               let rest = secrets.shown(draft: chatReplyDrafts[id]?.text ?? "") else { return }
         chatReplyDrafts[id]?.cutKey(leaving: rest)
@@ -84,7 +73,7 @@ extension WorkbenchStore {
     }
 
     func openSecretCard(in id: String, sent: ComposerDraft.Submission, command: String, cut: ChatSecrets.Cut?,
-                        client: ToolrollClient) async throws {
+                        chats: AccountChats, client: ToolrollClient) async throws {
         let detail = try await client.fetchDirectChatDetail(threadId: id)
         guard detail.slashCommands?.contains(where: { $0.name == "secret" }) == true else {
             let provider = AgentChatThread(detail: detail).provider
@@ -92,36 +81,33 @@ extension WorkbenchStore {
                 ? Self.engineTooOld : "Claude and Codex chats can take a secret. This one can’t yet.")
         }
         let reply = try await client.sendDirectChatMessage(threadId: id, prompt: command, requestId: sent.key)
-        guard chatReplyDrafts[id] != nil else { return }
         guard let turn = reply.turnId else { throw ToolrollClientError.refused(Self.cardLate) }
-        secrets(in: id).opened(turn: turn, from: sent.text, cut: cut)
-        chatReplyDrafts[id]?.keep(sent)
-        await showCard(in: id)
+        chats.secrets(in: id).opened(turn: turn, from: sent.text, cut: cut)
+        chats.drafts[id]?.keep(sent)
+        if self.chats === chats { await showCard(in: id) }
     }
 
     func keepUnsent(_ chat: UnsentChat, in project: String, text: String, attachments: [ComposerAttachment]) -> String {
         let id = "pending-\(DirectChatDateParser.makeHex32RequestId())"
         chatThreads.insert(AgentChatThread(id: id, title: "New chat", projectName: project, branch: "", provider: chat.provider,
                                            modelId: chat.modelId, posture: DirectChatPosture.defaultFor(chat.provider), messages: []), at: 0)
-        unsentChats[id] = chat
+        chats.unsent[id] = chat
         chatReplyDrafts[id] = ComposerDraft(text: SecretText.plainLines(text), attachments: attachments)
         selectChatThread(id)
         return id
     }
 
     func startUnsent(_ chat: UnsentChat, in tempId: String, sent: ComposerDraft.Submission, prompt: String, request: String,
-                     anyway: ChatSecrets.Question?, cut: ChatSecrets.Cut?, client: ToolrollClient) async throws {
+                     anyway: ChatSecrets.Question?, cut: ChatSecrets.Cut?, chats: AccountChats, client: ToolrollClient) async throws {
         let started = try await client.startDirectChat(project: chat.project, prompt: prompt, provider: chat.provider, modelId: chat.modelId,
                                                        effort: chat.effort, requestId: request, sendAnyway: anyway?.sendAnyway)
         guard started.ok, let id = started.threadId, !id.isEmpty, let turn = started.turnId, !turn.isEmpty else {
             throw ToolrollClientError.refused(started.error ?? "Could not start chat.")
         }
-        guard chatReplyDrafts[tempId] != nil else { return }
         var draft = ComposerDraft()
         if cut != nil || SecretText.command(sent.text) != nil {
             draft = ComposerDraft(text: sent.text, attachments: sent.attachments)
-            secrets(in: tempId).opened(turn: turn, from: sent.text, cut: cut)
-            chatSecrets[id] = chatSecrets[tempId]
+            chats.secrets(in: tempId).opened(turn: turn, from: sent.text, cut: cut)
         } else {
             let images = sent.attachments.filter { $0.kind == .image }
             do {
@@ -131,35 +117,16 @@ extension WorkbenchStore {
                 draft.fail(error.localizedDescription)
             }
         }
-        if chatReplyDrafts[tempId]?.heldKey == true, !draft.isEmpty { draft.hold() }
-        chatReplyDrafts[tempId]?.finish(sent, error: nil)
-        chatReplyDrafts[tempId] = nil
-        chatReplyDrafts[id] = draft
-        chatSecrets[tempId] = nil
-        unsentChats[tempId] = nil
-        await showStartedChat(id, for: tempId, selecting: selectedChatThreadId == tempId, client: client)
-        if chatSecrets[id]?.expected != nil {
-            await showCard(in: id)
-            if started.slashCommand?.command != "secret" { chatReplyDrafts[id]?.fail(Self.engineTooOld) }
-        }
+        if chats.drafts[tempId]?.heldKey == true, !draft.isEmpty { draft.hold() }
+        chats.drafts[tempId]?.finish(sent, error: nil)
+        chats.started(id, from: tempId, draft: draft)
+        await showStartedChat(id, for: tempId, selecting: chats.selected == tempId, in: chats, client: client)
+        guard self.chats === chats, chats.secrets(in: id).expected != nil else { return }
+        await showCard(in: id)
+        if started.slashCommand?.command != "secret" { chats.drafts[id]?.fail(Self.engineTooOld) }
     }
 
     func leftChat(_ id: String) {
-        if selectedChatThreadId != id, unsentChats[id] != nil, chatReplyDrafts[id]?.isEmpty != false { forgetUnsent(id) }
-    }
-
-    func forgetUnsent(_ id: String) {
-        unsentChats[id] = nil
-        chatReplyDrafts[id] = nil
-        chatSecrets.removeValue(forKey: id)?.leave()
-        chatThreads.removeAll { $0.id == id }
-        if selectedChatThreadId == id { selectedChatThreadId = nil }
-    }
-
-    func forgetKeys() {
-        for id in unsentChats.keys { forgetUnsent(id) }
-        chatReplyDrafts = chatReplyDrafts.filter { !$0.value.heldKey }
-        for secrets in chatSecrets.values { secrets.leave() }
-        chatSecrets = [:]
+        if selectedChatThreadId != id, chats.unsent[id] != nil, chatReplyDrafts[id]?.isEmpty != false { chats.forgetUnsent(id) }
     }
 }

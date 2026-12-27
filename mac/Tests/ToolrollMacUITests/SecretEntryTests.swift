@@ -504,38 +504,60 @@ struct SecretEntryTests {
             } else {
                 store.deleteChatThread(id: waiting)
             }
-            #expect(!store.chatThreads.contains { $0.id == waiting } && store.chatReplyDrafts[waiting] == nil && store.unsentChats[waiting] == nil)
+            #expect(!store.chatThreads.contains { $0.id == waiting } && store.chatReplyDrafts[waiting] == nil && store.chats.unsent[waiting] == nil)
         }
         #expect(ChatEngine.with { $0.posts.count } == 2)
     }
 
-    @Test("Another account starts without the last one's keys, and the same one keeps them", arguments: [false, true])
-    func anotherAccount(sending: Bool) async throws {
-        let key = madeUpKey(), text = "Use " + key
-        let (store, chat) = connected(key)
-        func connect(_ account: String) {
-            store.activeProfile = ConnectionProfile(name: "local", origin: "http://127.0.0.1:9", account: account, token: "", label: "", isDemo: false)
-            let config = URLSessionConfiguration.ephemeral
-            config.protocolClasses = [ChatEngine.self]
-            store.client = ToolrollClient(localSession: LocalSessionCredentials(
-                origin: "http://127.0.0.1:9", account: account, cookieHeader: "tr_s=a", csrf: "c", key: "k", epoch: "e",
-                databasePath: "/nonexistent/orders.db", passwordSet: true, authMethod: .passwordSignIn), session: URLSession(configuration: config))
+    private func connect(_ store: WorkbenchStore, as account: String) {
+        store.activeProfile = ConnectionProfile(name: "local", origin: "http://127.0.0.1:9", account: account, token: "", label: "", isDemo: false)
+        store.localDatabasePath = "/nonexistent/orders.db"
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ChatEngine.self]
+        store.client = ToolrollClient(localSession: LocalSessionCredentials(
+            origin: "http://127.0.0.1:9", account: account, cookieHeader: "tr_s=a", csrf: "c", key: "k", epoch: "e",
+            databasePath: "/nonexistent/orders.db", passwordSet: true, authMethod: .passwordSignIn), session: URLSession(configuration: config))
+    }
+
+    @Test("A late reply to one account's message never reaches the next account")
+    func anotherAccount() async throws {
+        for fresh in [false, true] {
+            for outcome in ["question", "error", "success", "card"] {
+                for account in ["alice", "sam"] {
+                    let key = madeUpKey(), text = outcome == "card" ? "/secret STRIPE_KEY" : "Use " + key
+                    let (store, chat) = connected(outcome == "success" ? "" : key)
+                    let old = store.chatThreads
+                    connect(store, as: "alice")
+                    store.chatThreads = old
+                    ChatEngine.with { state in
+                        state.waits = true
+                        if outcome == "error" { state.refusal = "This chat is busy." }
+                    }
+                    if fresh {
+                        Task { await store.startChatThread(prompt: text, project: "Shop") }
+                    } else {
+                        write(text, in: chat, store)
+                        store.sendChatMessage(threadId: chat)
+                    }
+                    try await until("the message at the engine") { ChatEngine.with { $0.posts.count } == 1 }
+                    let same = account == "alice"
+                    connect(store, as: account)
+                    if same, !fresh { #expect(store.chatReplyDrafts[chat]?.text == text, "The engine only restarted") }
+                    ChatEngine.letGo()
+                    for _ in 0..<40 { try await Task.sleep(for: .milliseconds(5)) }
+                    let kept = store.chatReplyDrafts.values.filter { !$0.isEmpty }
+                    if same {
+                        #expect(kept.allSatisfy { !$0.isSending }, "\(outcome)")
+                        if outcome == "question" { #expect(kept.first?.text == text && store.chatReplyDrafts.keys.contains { store.pastedQuestion(in: $0) != nil }) }
+                        if outcome == "error", !fresh { #expect(kept.first?.problem == "This chat is busy.") }
+                    } else {
+                        #expect(kept.isEmpty && store.chatThreads.isEmpty && store.selectedChatThreadId == nil, "\(outcome) \(fresh)")
+                        #expect(!store.chatReplyDrafts.keys.contains { store.pastedQuestion(in: $0) != nil || store.secrets(in: $0).expected != nil })
+                    }
+                    nothingKept(key, store, sent: same && outcome == "success")
+                }
+            }
         }
-        connect("alice")
-        write(text, in: chat, store)
-        store.chatReplyDrafts["plain"] = ComposerDraft(text: "Check the totals")
-        ChatEngine.with { $0.waits = sending }
-        store.sendChatMessage(threadId: chat)
-        if sending { try await until("the message at the engine") { ChatEngine.with { $0.posts.count } == 1 } }
-        else { try await until("the question") { store.pastedQuestion(in: chat) != nil } }
-        connect("alice")
-        #expect(store.chatReplyDrafts[chat]?.text == text, "The engine only restarted")
-        connect("sam")
-        #expect(store.chatReplyDrafts[chat] == nil && store.chatSecrets.isEmpty)
-        #expect(store.chatReplyDrafts["plain"]?.text == "Check the totals")
-        ChatEngine.letGo()
-        for _ in 0..<40 { try await Task.sleep(for: .milliseconds(5)) }
-        #expect(store.chatReplyDrafts[chat] == nil && store.pastedQuestion(in: chat) == nil)
     }
 
     @Test("With a real engine: a pasted key in a new chat, a card that is named, and both saved",
