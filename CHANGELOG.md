@@ -16,6 +16,7 @@ the older format.
 
 - **First start on a busy disk.** Starting Toolroll no longer says a project's builder stopped because the
   database is locked.
+- **Switching accounts.** Switching accounts in the Mac app closes open confirmations.
 
 ## 0.9.229 — 2026-12-26
 

@@ -141,6 +141,11 @@ struct CardOverlayView: View {
         .onChange(of: controller.openSessionId) { _, _ in
             syncOpeningState()
         }
+        .onChange(of: store.accountMark) {
+            syncOpeningState()
+            confirmIrreversible = nil
+            stepUpPrompt = nil
+        }
         .onChange(of: stack.map(\.id)) { _, ids in
             if let current = controller.currentItemId, !ids.contains(current) {
                 transitionForward = true
@@ -275,9 +280,9 @@ struct CardOverlayView: View {
         guard !actionBusy else { return }
         actionBusy = true
         actionStatus = "Sending answer…"
+        let answering = store.answerFromCard(rowId, questionId: questionId, optionId: optionId)
         Task {
-            await store.selectTask(rowId, recordHistory: false)
-            await store.answerQuestion(questionId: questionId, optionId: optionId)
+            await answering.value
             actionBusy = false
             actionStatus = nil
         }
@@ -286,8 +291,7 @@ struct CardOverlayView: View {
     private func performStepUp(_ kind: OverlayStepUpPrompt.Kind, password: String) async -> String? {
         switch kind {
         case .agentRequest(let req):
-            let terms = await store.networkRequestTerms(for: req)
-            let res = await store.approveAgentRequest(req, terms: terms, typedPassword: password)
+            let res = await store.readAndApproveAgentRequest(req, typedPassword: password)
             return res.ok ? nil : res.message
         }
     }
@@ -541,9 +545,9 @@ struct CardOverlayView: View {
                     }
                     actionBusy = true
                     actionStatus = "Allowing…"
+                    let allowing = store.allowFromCard(req)
                     Task {
-                        let terms = await store.networkRequestTerms(for: req)
-                        let result = await store.approveAgentRequest(req, terms: terms)
+                        let result = await allowing.value
                         actionBusy = false
                         if !result.ok && WorkbenchStore.isStepUpRefusalMessage(result.message) {
                             actionStatus = nil
@@ -715,9 +719,9 @@ struct CardOverlayView: View {
         guard !note.isEmpty, !actionBusy else { return }
         actionBusy = true
         actionStatus = "Sending back…"
+        let sending = store.sendBackFromCard(row.id, note: note)
         Task {
-            await store.selectTask(row.id, recordHistory: false)
-            await store.sendBackSelectedResult(note: note)
+            await sending.value
             sendBackNote = ""
             showSendBackField = false
             actionBusy = false

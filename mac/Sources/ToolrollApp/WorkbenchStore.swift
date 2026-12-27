@@ -74,6 +74,12 @@ public struct WorkbenchNotice: Equatable, Sendable {
     public var action: NoticeAction? = nil
 }
 
+struct ChatShip: Identifiable {
+    let id = UUID()
+    let threadId: String
+    let client: ToolrollClient?
+}
+
 public struct ModelPick: Equatable, Sendable, Identifiable {
     public var id: String { taskId }
     public let taskId: String
@@ -187,7 +193,7 @@ public struct DirectChatAlert: Identifiable, Equatable, Sendable {
 @Observable
 public final class WorkbenchStore {
     public private(set) var profiles: [ConnectionProfile] = []
-    public private(set) var activeProfile: ConnectionProfile {
+    public internal(set) var activeProfile: ConnectionProfile {
         didSet {
             if oldValue != activeProfile { savedLogin.clear() }
             if oldValue.isDemo != activeProfile.isDemo {
@@ -202,7 +208,7 @@ public final class WorkbenchStore {
             refreshTouchIDState()
         }
     }
-    public private(set) var isLocalSession: Bool = false
+    public internal(set) var isLocalSession: Bool = false
     public private(set) var sseConnected: Bool = false
     public private(set) var isLoading: Bool = false
     public internal(set) var busyLabel: String?
@@ -481,7 +487,7 @@ public final class WorkbenchStore {
     public var isSetPasswordOpen: Bool = false
     public private(set) var setPasswordBusy: Bool = false
     public var setPasswordProblem: String? = nil
-    public private(set) var localDatabasePath: String? = nil
+    public internal(set) var localDatabasePath: String? = nil
     public private(set) var pendingAgentRequests: [AgentRequest] = []
     public private(set) var resolvingAgentRequestId: String? = nil
     public private(set) var isTouchIDAvailable: Bool = TouchIDVault.isAuthenticationAvailable()
@@ -533,7 +539,8 @@ public final class WorkbenchStore {
     public var isChatThreadsExpanded: Bool = true
     public var chatDeleteConfirmationThread: AgentChatThread? = nil
     public var isChatShipSheetOpen: Bool = false
-    public private(set) var chatShipThreadId: String? = nil
+    private(set) var chatShip: ChatShip?
+    public var chatShipThreadId: String? { chatShip?.threadId }
     public private(set) var chatShipPreview: DirectChatShipPreview? = nil
     public private(set) var isLoadingChatShipPreview: Bool = false
     public private(set) var isExecutingChatShip: Bool = false
@@ -828,7 +835,8 @@ public final class WorkbenchStore {
         }
     }
 
-    private(set) var client: ToolrollClient? {
+    private(set) var accountMark = UUID()
+    var client: ToolrollClient? {
         didSet {
             if oldValue !== client {
                 if oldValue != nil { savedLogin.clear() }
@@ -3369,15 +3377,23 @@ public final class WorkbenchStore {
     }
 
     public func openChatShipSheet(threadId: String) async {
-        chatShipThreadId = threadId
+        chatShip = ChatShip(threadId: threadId, client: client)
         chatShipError = nil
         chatShipPreview = nil
         isChatShipSheetOpen = true
         await reloadChatShipPreview(mode: nil, title: nil, goal: nil)
     }
 
+    private func closeChatShip() {
+        isChatShipSheetOpen = false
+        chatShip = nil
+        chatShipPreview = nil
+        chatShipError = nil
+    }
+
     public func reloadChatShipPreview(mode: String?, title: String?, goal: String?) async {
-        guard let threadId = chatShipThreadId else { return }
+        guard let shown = chatShip else { return }
+        let threadId = shown.threadId
         isLoadingChatShipPreview = true
         chatShipError = nil
         defer { isLoadingChatShipPreview = false }
@@ -3407,7 +3423,7 @@ public final class WorkbenchStore {
             return
         }
 
-        guard let client, isLocalSession else {
+        guard let client = shown.client, isLocalSession else {
             chatShipError = "Connect to your local Toolroll engine to ship."
             return
         }
@@ -3418,16 +3434,19 @@ public final class WorkbenchStore {
                 title: title,
                 goal: goal
             )
+            guard chatShip?.id == shown.id else { return }
             chatShipPreview = preview
             chatGitBindingErrors.removeValue(forKey: threadId)
         } catch {
+            guard chatShip?.id == shown.id else { return }
             recordChatGitErrorIfRelevant(threadId: threadId, error: error.localizedDescription)
             chatShipError = error.localizedDescription
         }
     }
 
     public func executeChatShip(mode: String, title: String, goal: String, password: String) async -> Bool {
-        guard let threadId = chatShipThreadId, let preview = chatShipPreview else { return false }
+        guard let shown = chatShip, let preview = chatShipPreview else { return false }
+        let threadId = shown.threadId
         isExecutingChatShip = true
         chatShipError = nil
         defer { isExecutingChatShip = false }
@@ -3454,11 +3473,15 @@ public final class WorkbenchStore {
             return true
         }
 
-        guard let client, isLocalSession else {
+        guard shown.client === self.client else {
+            closeChatShip()
+            notice = WorkbenchNotice(kind: .refusal, message: Self.reconnectedWords)
+            return false
+        }
+        guard let client = shown.client, isLocalSession else {
             chatShipError = "Connect to your local Toolroll engine to ship."
             return false
         }
-        let pw = password
         do {
             let res = try await client.executeDirectChatShip(
                 threadId: threadId,
@@ -3466,8 +3489,9 @@ public final class WorkbenchStore {
                 termsDigest: preview.termsDigest,
                 title: title,
                 goal: goal,
-                password: pw.isEmpty ? nil : pw
+                password: password.isEmpty ? nil : password
             )
+            guard chatShip?.id == shown.id else { return res.ok }
             if !res.ok {
                 if res.code == "terms_changed" {
                     await reloadChatShipPreview(mode: mode, title: title, goal: goal)
@@ -3482,11 +3506,12 @@ public final class WorkbenchStore {
             isChatShipSheetOpen = false
             notice = WorkbenchNotice(kind: .info, message: res.said ?? "Shipped.")
             await refreshDirectChatDetail(threadId: threadId)
-            if let rows = await rowsInOrder(client) {
+            if let rows = await rowsInOrder(client), self.client === client {
                 workRowsResponse = rows
             }
             return true
         } catch {
+            guard chatShip?.id == shown.id else { return false }
             recordChatGitErrorIfRelevant(threadId: threadId, error: error.localizedDescription)
             chatShipError = error.localizedDescription
             return false
@@ -3590,6 +3615,12 @@ public final class WorkbenchStore {
         repoPath: String,
         command: String,
         password: String
+    ) async -> (ok: Bool, stepUpRequired: Bool, message: String) {
+        await approveProjectWorktreeSetupWithStepUp(repoPath: repoPath, command: command, password: password, using: client)
+    }
+
+    private func approveProjectWorktreeSetupWithStepUp(
+        repoPath: String, command: String, password: String, using client: ToolrollClient?
     ) async -> (ok: Bool, stepUpRequired: Bool, message: String) {
         let cleanCmd = command.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanCmd.isEmpty else {
@@ -4432,6 +4463,7 @@ public final class WorkbenchStore {
         guard password.count >= 8 else { setPasswordProblem = "Use at least 8 characters."; return false }
         guard password == again else { setPasswordProblem = "The two passwords don't match. Type them again."; return false }
         guard let client else { setPasswordProblem = "Toolroll isn't connected. Run `toolroll up`, then try again."; return false }
+        let pressed = accountMark
         setPasswordBusy = true
         defer { setPasswordBusy = false }
         sseTask?.cancel()
@@ -4454,7 +4486,7 @@ public final class WorkbenchStore {
             return false
         }
         var touchMsg = ""
-        if saveToTouchID && isTouchIDAvailable {
+        if saveToTouchID && isTouchIDAvailable && accountMark == pressed {
             let saved = enableTouchID(password: password)
             if saved.ok {
                 touchMsg = " \(touchIDLabel) approvals enabled."
@@ -4547,6 +4579,41 @@ public final class WorkbenchStore {
         guard client != nil, identity == nil || identity != rowsIdentity else { return }
         workRowsResponse = WorkRowsResponse()
         archivedRows = []
+        closeConfirmations()
+    }
+
+    private func closeConfirmations() {
+        accountMark = UUID()
+        pendingAgentRequests = []
+        closeChatShip()
+        chatDeleteConfirmationThread = nil
+        pendingCancel = nil
+        pendingModelPick = nil
+        cancelModelChange()
+        modelPickerTaskId = nil
+        modelPickerSteps = nil
+        isProjectSettingsOpen = false
+        projectSettingsSnapshot = nil
+        flowDecision = nil
+        pendingTerminalStart = nil
+        pendingEndTerminalId = nil
+        isForkSheetOpen = false
+        isNewLeadSheetOpen = false
+        isSetPasswordOpen = false
+        isPhonePairSheetOpen = false
+        isSharedBrowserSheetOpen = false
+        sharedBrowserState = nil
+        sharedBrowserFrameData = nil
+        sharedBrowserCredentials = nil
+        returnToLeadAfterProjectAdd = false
+        selectedTaskId = nil
+        approvalCard = nil
+        notice = nil
+    }
+
+    func act(_ work: @escaping @MainActor () async -> Void) {
+        let pressed = client
+        Task { if client === pressed { await work() } }
     }
 
     private func resetForYou() {
@@ -4648,9 +4715,8 @@ public final class WorkbenchStore {
         client = nil
         localSessionCookie = nil
         resetTerminalWorkspaceState(for: nil)
-        selectedTaskId = nil
+        closeConfirmations()
         selectedChatThreadId = nil
-        approvalCard = nil
         workRowsResponse = WorkRowsResponse()
         archivedRows = []
         presence = PresenceSnapshot()
@@ -4712,6 +4778,7 @@ public final class WorkbenchStore {
             isLocalSession = false
             localDatabasePath = nil
             client = nil
+            closeConfirmations()
             useSampleWorkspace()
         }
         syncRoadmapAndDecideClient()
@@ -8106,6 +8173,13 @@ public final class WorkbenchStore {
         return snap.networkRequests.first { $0.id == request.id && $0.repo == request.repo }
     }
 
+    func readAndApproveAgentRequest(_ request: AgentRequest, typedPassword: String? = nil) async -> (ok: Bool, message: String) {
+        let pressed = client
+        let terms = await networkRequestTerms(for: request)
+        guard client === pressed else { return (false, Self.reconnectedWords) }
+        return await approveAgentRequest(request, terms: terms, typedPassword: typedPassword)
+    }
+
     public func approveAgentRequest(_ request: AgentRequest, terms: AgentNetworkRequestTerms?, typedPassword: String? = nil) async -> (ok: Bool, message: String) {
         guard let dbPath = resolvedLocalDatabasePath else {
             return (false, "No local Toolroll database connected.")
@@ -8156,7 +8230,7 @@ public final class WorkbenchStore {
             }
         case .worktreeSetup:
             let cmd = request.params.command ?? ""
-            let setupResult = await approveProjectWorktreeSetupWithStepUp(repoPath: request.repo, command: cmd, password: password)
+            let setupResult = await approveProjectWorktreeSetupWithStepUp(repoPath: request.repo, command: cmd, password: password, using: boundClient)
             if setupResult.stepUpRequired {
                 return (false, setupResult.message)
             }
