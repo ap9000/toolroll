@@ -18,7 +18,7 @@ import { TEXT_LIMITS } from "./text-limits.js";
 import { withActor } from "./actor.js";
 import { flowCardHref, flowDefinitionOf, revisionWithNote, type FlowDecision } from "./flow-engine.js";
 import { itemPlug, itemSource } from "./flow-items.js";
-import { askAgain, askedAbout, cardBuild, decidingAuthority, NEWER_COMING, staleAnswer, visitStands } from "./flow-approved.js";
+import { askAgain, askedAbout, asksAgain, cardBuild, decidingAuthority, NEWER_COMING, staleAnswer, visitStands } from "./flow-approved.js";
 import { withStageHandoff } from "./contracts/stage-output.js";
 import { flowSendForStore, readFlowChoiceAnswer, readFlowSendPayload, type FlowChoiceAnswer, type FlowSendContent, type FlowSendItem, type FlowSendLink } from "./contracts/flow-send.js";
 import { notifyPeople } from "./flow-people.js";
@@ -238,6 +238,8 @@ export function chooseFlowCard(store: Store, input: FlowChoiceAnswer & { actor: 
   if (visit === null) return { ok: false, message: "That card has moved on since; nothing was changed." };
   const { stage, definition, person } = visit;
   if (person !== input.actor) return { ok: false, message: `Only ${person} chooses here.` };
+  // An answer that names no visit can't be for a result that changed since it was asked.
+  if (answer.value.entry === undefined && asksAgain(store, card)) return { ok: false, message: "The result changed. Reload the page or update the app, then choose again." };
   const titleOf = (id: string) => definition.stages.find(one => one.id === id)?.title ?? id;
   const ledger = (outcome: "chosen" | "ignored" | "replied", said: string) => store.recordAction({ at: now.toISOString(), actor: input.actor, repo: flow.repo, taskId: card.primaryTask, runId: null,
     action: "flow choice", outcome, source: "request", detail: `${flow.name} · card ${card.id} · ${stage.title}: ${said} · via ${input.where || "Toolroll"}` });

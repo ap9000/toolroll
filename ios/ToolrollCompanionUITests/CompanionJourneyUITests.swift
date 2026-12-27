@@ -1448,6 +1448,7 @@ final class CompanionJourneyUITests: JourneyCase {
     func test17ResultEvidenceAndDraftSurvivesRestart() throws {
         launchLocked()
         openTask("Show totals in the payouts list")
+        tap("Checks and screenshots")
         let first = waitFor("Screenshot: Payouts before", timeout: 30)
         XCTAssertTrue(element(containing: "Screenshot: Payouts after").exists, "both screenshots are listed")
         // Why it failed is said once, in words, with the act that fits: Accept would only be refused.
@@ -1455,7 +1456,7 @@ final class CompanionJourneyUITests: JourneyCase {
         XCTAssertTrue(element(containing: "the total rounds half up").exists, "the failing test is named")
         XCTAssertTrue(button("Send back to fix").exists)
         XCTAssertFalse(button("Accept result").exists, "a failed check can't be accepted")
-        let check = waitFor("Check output")
+        let check = waitFor("Project check — Failed (exit 1)")
         shot("42-result-evidence")
         check.scrollIntoViewIfNeeded(in: app)
         check.tap()
@@ -1488,6 +1489,7 @@ final class CompanionJourneyUITests: JourneyCase {
         launchLocked()
         openTask("Show totals in the payouts list")
         // The evidence loads above the files and moves them down, under the dock.
+        tap("Checks and screenshots")
         waitFor("Screenshot: Payouts before")
         app.swipeUp()
         let again = element(containing: "totals.ts")
