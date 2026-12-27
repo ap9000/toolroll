@@ -41,7 +41,7 @@ async function model(scripts: Record<string, Call[][]>) {
         const name = /SCRIPT:([\w-]+)/.exec(JSON.stringify(item["type"] === "message" || item["type"] === "agent_message" ? item : ""))?.[1];
         if (name !== undefined && item["role"] !== "assistant") { at = index; script = scripts[name] ?? []; }
       });
-      const done = input.slice(at).filter(item => /_output$/.test(String(item["type"])));
+      const done = input.slice(at).filter(item => String(item["type"]).endsWith("_output"));
       for (const item of done) outputs.push(JSON.stringify(item["output"] ?? item["tools"]));
       let step = 0, answered = done.length;
       while (step < script.length && answered >= script[step]!.length) answered -= script[step++]!.length;
