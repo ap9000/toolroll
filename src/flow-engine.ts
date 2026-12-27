@@ -20,7 +20,7 @@ import { revisionSourceOf } from "./result-review.js";
 import { readVerifiedReport, scanForSecrets } from "./evidence.js";
 import { cardFollowers, flowPeople, notifyPeople } from "./flow-people.js";
 import { DRAFT_CHARS, wholeDraft } from "./flow-draft.js";
-import { askAgain, askedAgain, decidingAuthority, NEWER_COMING, resultForStep, sendToLook, staleAnswer, visitStands } from "./flow-approved.js";
+import { askAgain, askedAbout, decidingAuthority, NEWER_COMING, resultForStep, sendToLook, staleAnswer, visitStands } from "./flow-approved.js";
 import { chooseStep, flowPersonOf, sendStep } from "./flow-send.js";
 import { parseSoul, subagentLabel } from "./subagents.js";
 import type { FlowCardRow, FlowRow, Store, SubagentRow } from "./store.js";
@@ -103,7 +103,7 @@ function advanceCard(store: Store, flow: FlowRow, definition: FlowDefinition | n
     return;
   }
   // What a yes was about is what the steps after it get: a card whose result changed since goes back and asks again.
-  const step = resultForStep(store, definition, card, now);
+  const step = resultForStep(store, definition, card);
   if (!step.ok) { if (sendToLook(store, definition, card, step.back, now)) outcome.moved++; return; }
   const onward = (result: "ok" | "fail", note?: string | null, task?: string | null): void => {
     const to = result === "ok" ? stage.next : stage.onFail;
@@ -210,16 +210,16 @@ function advanceCard(store: Store, flow: FlowRow, definition: FlowDefinition | n
         // A named decider hears it alone; "anyone who approves" pages everyone who can.
         // With a draft in front of it, the decision carries the draft itself: it can be read (and answered) where it arrives.
         const draft = draftFor(definition, stage);
-        const text = draft === null ? undefined : card.outputs[draft.id], again = askedAgain(store, card, null);
-        const people = decider === null && again !== null ? flowPeople(store, flow.repo) : [], asked = decider ?? (people.length === 1 ? people[0]! : null);
+        const text = draft === null ? undefined : card.outputs[draft.id], about = askedAbout(store, card, null);
+        const people = decider === null && about !== "" ? flowPeople(store, flow.repo) : [], asked = decider ?? (people.length === 1 ? people[0]! : null);
         store.enqueueNotification({
           dedupeKey: `flow-decide:${card.id}:${card.entry}`, kind: "flow-decision", pushClass: "attention", ...(decider === null ? {} : { recipient: decider }),
           subject: (handoff !== null ? `${handoff.label}: ${card.title} needs ${decider === null ? "a decision" : `${decider}'s decision`}` : `${flow.name}: ${card.title} needs ${decider === null ? "a decision" : `${decider}'s decision`}`).slice(0, 200),
-          body: `${again === null ? "" : `${askedAgain(store, card, asked)}\n\n`}${handoff === null ? "" : `${handoff.said}\n\n`}${text === undefined ? `${stage.title}: approve it, or send it back with a note.`
+          body: `${about === "" ? "" : `${askedAbout(store, card, asked)}\n\n`}${handoff === null ? "" : `${handoff.said}\n\n`}${text === undefined ? `${stage.title}: approve it, or send it back with a note.`
             : `${stage.title}: approve this draft to send it as written, edit it, or send it back with a note.\n\n${text}`}`,
           link: flowCardHref(flow.id, card.id), source: { project: flow.repo },
         }, now);
-        store.updateFlowCard(card.id, { waiting: `${again === null ? "" : `${again} `}Waiting for ${who} to approve or send it back` }, now);
+        store.updateFlowCard(card.id, { waiting: `${about === "" ? "" : `${about} `}Waiting for ${who} to approve or send it back` }, now);
       }
       return;
     }

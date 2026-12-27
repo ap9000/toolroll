@@ -56,7 +56,7 @@ const sendShape = {
 };
 
 /** The build result a visit asks its person about: its run and commit. */
-const askedResultSchema = z.strictObject({ run: z.int().min(1), head: z.string().nullable() });
+const askedResultSchema = z.strictObject({ run: z.int().min(1), head: z.string() });
 export type AskedResult = z.infer<typeof askedResultSchema>;
 
 const flowChoiceOptionSchema = z.strictObject({ choice: z.int().min(0), label: z.string() });

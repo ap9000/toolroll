@@ -59,6 +59,14 @@ async function served(now: Date): Promise<string> {
   server ??= createDecisionServer({ store, configDir: plane.dir, evidenceRoot: evidence, repos: [repo], clock: () => clock, terminalHost: null });
   return server.listening ? `http://127.0.0.1:${(server.address() as { port: number }).port}` : await listenLocal(server);
 }
+/** A later attempt at the task that ends without a commit. */
+function failed(now: Date): void {
+  const ref = store.lookupRef(TASK)!.id, authority = store.routeAuthorityFor(ref, "builder");
+  if (!authority?.ok) throw Error("route");
+  const run = store.startRun({ taskRef: ref, leaseId: "l-again", runner: "worker-1", branch: "toolroll/again", worktree: "/pool/again", route: authority.stamp, now });
+  store.finishRun(run, { outcome: "failed", committed: false, now });
+  store.setTaskState(TASK, "failed", now);
+}
 /** With the token: code from a computer, in place of the result. */
 async function handIn(now: Date): Promise<string> {
   const origin = await served(now);
@@ -156,15 +164,24 @@ describe("attack: another result after the yes", () => {
     expect(second).not.toBe(first);
   });
 
-  test("a revision that isn't built: never the project's main branch in its place", async () => {
-    built(TASK, "107", T0);
-    const card = await carded(BUILD, CHECK, SHIP);
+  test("a revision that isn't built: the step waits for it, never on main, and goes on when it's cancelled", async () => {
+    const first = built(TASK, "107", T0), card = await carded(BUILD, CHECK, SHIP);
     expect(say(card, minutes(3))).toMatchObject({ ok: true });
-    await revise(minutes(4));
+    const task = await revise(minutes(4));
     for (const minute of [5, 6]) await pass(minutes(minute));
     expect(runs).toEqual([]);
-    expect(cardOf(card)).toMatchObject({ stage: "check", waiting: "A newer version of this result isn't finished. You're asked when it is." });
-    expect(say(card, minutes(7))).toMatchObject({ ok: false, message: cardOf(card).waiting });
+    expect(cardOf(card)).toMatchObject({ stage: "ship", waiting: "A newer version of this result is still being made." });
+    store.setTaskState(task, "cancelled", minutes(7));
+    await pass(minutes(8));
+    expect(runs).toEqual([{ commit: first, total: "107" }]);
+  });
+
+  test("a later attempt that fails: what was approved runs, never main", async () => {
+    const first = built(TASK, "107", T0), card = await carded(BUILD, CHECK, HOLD, SHIP);
+    expect(say(card, minutes(3))).toMatchObject({ ok: true });
+    failed(minutes(5));
+    for (const minute of [70, 71]) await pass(minutes(minute));
+    expect(runs).toEqual([{ commit: first, total: "107" }]);
   });
 
   test.each([
@@ -212,20 +229,72 @@ test("attack: another result while the question is open: the yes a person had in
   expect(runs).toEqual([]);
 });
 
-test("attack: a page left open answers only the visit it shows", async () => {
-  built(TASK, "107", T0);
-  const card = await carded(BUILD, CHECK, SHIP), shown = cardOf(card).entry;
-  await handIn(minutes(10));
-  for (const minute of [11, 12]) await pass(minutes(minute));
-  const origin = await served(minutes(13)), path = `/flows/${cardOf(card).flow}`;
-  const cookie = (await fetch(`${origin}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: plane.password }), redirect: "manual" })).headers.getSetCookie().map(one => one.split(";")[0]!).join("; ");
-  const page = await (await fetch(`${origin}${path}`, { headers: { cookie } })).text();
-  const csrf = (/"csrf":"([^"]+)"/.exec(page) ?? /name="csrf" value="([^"]+)"/.exec(page))![1]!;
-  const press = async (entry: Record<string, string>) => await (await fetch(`${origin}${path}/cards/${card}/decide`, { method: "POST", headers: { cookie, accept: "application/json" }, body: new URLSearchParams({ csrf, decision: "approve", ...entry }) })).json() as { ok: boolean; said: string };
-  expect(await press({ entry: String(shown) })).toMatchObject({ ok: false });
-  expect(await press({})).toEqual({ ok: false, said: "That card came back since. Open it again to decide." });
-  expect(cardOf(card).stage).toBe("check");
-  expect(await press({ entry: String(cardOf(card).entry) })).toMatchObject({ ok: true });
+describe("attack: a page left open", () => {
+  /** The console's own door, signed in as alex. */
+  async function pressing(card: number, now: Date): Promise<(fields: Record<string, string>) => Promise<{ ok: boolean; said: string }>> {
+    const origin = await served(now), path = `/flows/${cardOf(card).flow}`;
+    const cookie = (await fetch(`${origin}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: plane.password }), redirect: "manual" })).headers.getSetCookie().map(one => one.split(";")[0]!).join("; ");
+    const page = await (await fetch(`${origin}${path}`, { headers: { cookie } })).text();
+    const csrf = (/"csrf":"([^"]+)"/.exec(page) ?? /name="csrf" value="([^"]+)"/.exec(page))![1]!;
+    return async fields => await (await fetch(`${origin}${path}/cards/${card}/decide`, { method: "POST", headers: { cookie, accept: "application/json" }, body: new URLSearchParams({ csrf, decision: "approve", ...fields }) })).json() as { ok: boolean; said: string };
+  }
+
+  test("answers only the visit it shows", async () => {
+    built(TASK, "107", T0);
+    const card = await carded(BUILD, CHECK, SHIP), shown = cardOf(card).entry;
+    await handIn(minutes(10));
+    for (const minute of [11, 12]) await pass(minutes(minute));
+    const press = await pressing(card, minutes(13));
+    expect(await press({ entry: String(shown) })).toMatchObject({ ok: false });
+    // An older Mac app names no visit.
+    expect(await press({})).toEqual({ ok: false, said: "The result changed. Update the Mac app, or approve in the browser." });
+    expect(cardOf(card).stage).toBe("check");
+    expect(await press({ entry: String(cardOf(card).entry) })).toMatchObject({ ok: true });
+  });
+
+  test("an older Mac app still approves a card that was sent back and built again", async () => {
+    built(TASK, "107", T0);
+    const card = await carded(BUILD, CHECK, SHIP), press = await pressing(card, minutes(3));
+    expect(await press({ decision: "send-back", note: "Make it 108" })).toMatchObject({ ok: true });
+    const task = cardOf(card).task!;
+    expect(approve(store, task, "alex", minutes(4), store.getScope(task)!.digest, plane.password)).toMatchObject({ ok: true });
+    built(task, "108", minutes(5));
+    for (const minute of [6, 7]) await pass(minutes(minute));
+    expect(cardOf(card).stage).toBe("check");
+    expect(await press({})).toMatchObject({ ok: true });
+  });
+});
+
+describe("a build without a result doesn't hold its card", () => {
+  const CHECKED = { ...BUILD, ifFails: "Check it" }, { ifFails: _none, ...LAST } = CHECK;
+  test.each(["cancelled", "failed"] as const)("%s: the person is asked, and can answer", async state => {
+    if (state === "failed") failed(T0); else store.setTaskState(TASK, state, T0);
+    const card = await carded(CHECKED, LAST);
+    expect(cardOf(card)).toMatchObject({ stage: "check", waiting: "Waiting for alex to approve or send it back" });
+    expect(notices()).toHaveLength(1);
+    expect(say(card, minutes(3))).toMatchObject({ ok: true });
+  });
+
+  test("a failed build's script runs, as drawn", async () => {
+    failed(T0);
+    await carded({ ...BUILD, ifFails: "Ship it" }, SHIP);
+    await pass(minutes(3));
+    expect(runs).toEqual([{ commit: "", total: "100" }]);
+  });
+
+  test.each<[string, () => Promise<void>]>([
+    ["a cancelled revision", async () => { store.setTaskState(await revise(minutes(3)), "cancelled", minutes(5)); }],
+    ["a failed attempt", async () => { failed(minutes(5)); }],
+  ])("%s: the question says it is about the result before it", async (_, attempt) => {
+    const first = built(TASK, "107", T0), card = await carded(BUILD, CHECK, SHIP);
+    store.updateFlowCard(card, { waiting: null }, minutes(3));
+    await attempt();
+    for (const minute of [6, 7]) await pass(minutes(minute));
+    expect(cardOf(card)).toMatchObject({ stage: "check", waiting: "The newest attempt made no result, so this is about the one before it. Waiting for alex to approve or send it back" });
+    expect(say(card, minutes(8))).toMatchObject({ ok: true });
+    await pass(minutes(9));
+    expect(runs).toEqual([{ commit: first, total: "107" }]);
+  });
 });
 
 describe("attack: no approval in the workflow", () => {
@@ -236,6 +305,15 @@ describe("attack: no approval in the workflow", () => {
     for (const minute of [70, 71]) await pass(minutes(minute));
     expect(runs).toEqual([]);
     expect(cardOf(card)).toMatchObject({ stage: "ship", waiting: "Someone handed in code for this result, and Ship it uses a saved secret. Add an approval step before it, then move the card there." });
+  });
+
+  test("with one a time limit led past, the card is moved there, not a new one added", async () => {
+    built(TASK, "107", T0);
+    const card = await carded(BUILD, CHECK, SHIP);
+    await handIn(minutes(10));
+    store.moveFlowCard(card, { to: "ship", outcome: "moved", actor: "flow" }, minutes(40));
+    await pass(minutes(41));
+    expect(cardOf(card)).toMatchObject({ stage: "ship", waiting: "Someone handed in code for this result, and Ship it uses a saved secret. Move the card to a step that asks for approval." });
   });
 
   test("a step without one, and a build's own result, go on as drawn", async () => {

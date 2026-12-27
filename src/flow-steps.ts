@@ -27,7 +27,7 @@ import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Runner } from "./backend.js";
 import { approvedCommandShell, redactSecretAssignments, SETUP_ENV_ALLOWLIST, SETUP_ENV_DENYLIST } from "./builder.js";
-import { handedIn, resultForStep, sendToLook } from "./flow-approved.js";
+import { handedInHold, NEWER_COMING, resultForStep, sendToLook } from "./flow-approved.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import { flowCardHref, flowDefinitionOf } from "./flow-engine.js";
 import { cardFollowers, notifyPeople } from "./flow-people.js";
@@ -115,17 +115,21 @@ export async function runFlowSteps(store: Store, repo: string, now: Date, io: St
     // A card whose task is put away (v145) runs nothing — no step, subagent turn or pull request — until it's restored.
     if (cardTaskArchived(store, card.id)) continue;
     // What a yes was about is what this step gets (flow-approved.ts): changed since, the card goes back and asks again.
-    const step = resultForStep(store, known.definition!, card, now);
+    const step = resultForStep(store, known.definition!, card);
     if (!step.ok) { if (sendToLook(store, known.definition!, card, step.back, now)) pass.ran++; continue; }
     // v92: a subagent's turn — a zone it handles, or a decision it staffs (a person decides when it's paused or gone).
     if (stage.kind === "subagent" || (stage.kind === "approval" && stage.subagent !== undefined)) {
       await subagentStep(store, known.flow, known.definition!, stage, card, now, io, pass);
       continue;
     }
+    // What needs the card's own build: a newer version that can still finish is waited for, never passed over.
+    const here = card.primaryTask !== null && store.lookupRef(card.primaryTask)?.repo === repo;
+    const copies = stage.kind === "check" && (stage.runIn ?? "copy") === "copy" && here;
+    if ((copies || stage.kind === "pull-request") && step.build.coming) { if (card.waiting !== NEWER_COMING) store.updateFlowCard(card.id, { waiting: NEWER_COMING }, now); continue; }
     // A pull request: opened for the card's result, then CI decides where it goes (flow-pull-request.ts).
     if (stage.kind === "pull-request") {
       try {
-        if (await pullRequestStep(store, known.flow, known.definition!, stage, card, now, { gh: io.gh, ...(io.evidenceRoot === undefined ? {} : { evidenceRoot: io.evidenceRoot }) })) pass.ran++;
+        if (await pullRequestStep(store, known.flow, known.definition!, stage, card, here ? step.build.result?.run ?? null : null, now, { gh: io.gh, ...(io.evidenceRoot === undefined ? {} : { evidenceRoot: io.evidenceRoot }) })) pass.ran++;
       } catch (error) {
         pass.problems.push(`flow card ${card.id}: ${error instanceof Error ? error.message : "the pull request step couldn't run"}`);
       }
@@ -135,9 +139,8 @@ export async function runFlowSteps(store: Store, repo: string, now: Date, io: St
     // Each wait below says why on the card (written only when it changes) and the card is looked at again next pass.
     const wait = (waiting: string): true => { if (card.waiting !== waiting) store.updateFlowCard(card.id, { waiting }, now); return true; };
     // Code handed in from someone's computer meets a saved secret only after a person looked at it.
-    if (stageUsesSecret(stage) && !step.person && handedIn(store, card) && wait(`Someone handed in code for this result, and ${stage.title} uses a saved secret. Add an approval step before it, then move the card there.`)) continue;
-    const copies = stage.kind === "check" && (stage.runIn ?? "copy") === "copy" && card.primaryTask !== null && store.lookupRef(card.primaryTask)?.repo === repo;
-    if (copies && step.result === null && wait(`${stage.title} waits for the newest version of this card's build.`)) continue;
+    const unseen = stageUsesSecret(stage) && !step.person ? handedInHold(store, known.definition!, card, stage) : null;
+    if (unseen !== null && wait(unseen)) continue;
     // Email and tools wait, saying why, until what they need is set up.
     const setup = stage.kind === "email" && !sendingReady(io.dir) ? "Email isn't set up yet. Add your mail server or a Google account in Settings → Email."
       : stage.kind === "tool" ? toolWaiting(store, stage, repo) : null;
@@ -173,7 +176,7 @@ export async function runFlowSteps(store: Store, repo: string, now: Date, io: St
     let outcome: Outcome;
     const started = Date.now();
     try {
-      outcome = stage.kind === "check" ? await runCheck(store, known.flow, stage, script!, card, copies ? step.result?.head ?? null : null, io)
+      outcome = stage.kind === "check" ? await runCheck(store, known.flow, stage, script!, card, copies ? step.build.result?.head ?? null : null, io)
         : stage.kind === "sort" ? await sortCard(known.definition!, stage, card, key!, io)
         : stage.kind === "draft" ? await draftCard(store, known.definition!, stage, card, io, repo, now)
         : stage.kind === "request" ? await runRequest(stage, card, repo, io)

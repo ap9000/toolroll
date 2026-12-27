@@ -18,7 +18,7 @@ import { TEXT_LIMITS } from "./text-limits.js";
 import { withActor } from "./actor.js";
 import { flowCardHref, flowDefinitionOf, revisionWithNote, type FlowDecision } from "./flow-engine.js";
 import { itemPlug, itemSource } from "./flow-items.js";
-import { askAgain, askedAgain, cardResult, decidingAuthority, NEWER_COMING, staleAnswer, visitStands } from "./flow-approved.js";
+import { askAgain, askedAbout, cardBuild, decidingAuthority, NEWER_COMING, staleAnswer, visitStands } from "./flow-approved.js";
 import { withStageHandoff } from "./contracts/stage-output.js";
 import { flowSendForStore, readFlowChoiceAnswer, readFlowSendPayload, type FlowChoiceAnswer, type FlowSendContent, type FlowSendItem, type FlowSendLink } from "./contracts/flow-send.js";
 import { notifyPeople } from "./flow-people.js";
@@ -156,7 +156,7 @@ function keep(store: Store, flow: FlowRow, definition: FlowDefinition, stage: Fl
   const read = kept === null ? null : readFlowSend(kept.contentJson);
   if (kept !== null && read !== null) return { content: read, person: kept.person, fresh: false };
   const content = flowSendContent(store, flow, definition, stage, card, now, evidenceRoot);
-  const fresh = store.recordFlowSend({ card: card.id, entry: card.entry, stage: stage.id, person, contentJson: flowSendForStore(content, stage.kind === "choose" ? cardResult(store, card, now) ?? null : undefined) }, now);
+  const fresh = store.recordFlowSend({ card: card.id, entry: card.entry, stage: stage.id, person, contentJson: flowSendForStore(content, stage.kind === "choose" ? cardBuild(store, card).result : undefined) }, now);
   return { content, person, fresh };
 }
 
@@ -192,7 +192,7 @@ export function chooseStep(store: Store, flow: FlowRow, definition: FlowDefiniti
   if (card.waiting !== waiting) store.updateFlowCard(card.id, { waiting }, now);
   if (!fresh) return;
   enqueue(store, flow, card, person, content, { key: `flow-choose:${card.id}:${card.entry}`, kind: "flow-decision", attention: true,
-    subject: `${flow.name}: ${content.title}`, body: [askedAgain(store, card, person), flowChooseBody(content)].filter(one => one !== null).join("\n\n") }, now);
+    subject: `${flow.name}: ${content.title}`, body: [askedAbout(store, card, person), flowChooseBody(content)].filter(one => one !== "").join("\n\n") }, now);
 }
 
 /** The words above a choice's buttons: what was done, then what to do. */

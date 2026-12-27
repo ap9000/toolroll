@@ -8,27 +8,34 @@ import { flowAskedForStore, readFlowAsked, type AskedResult } from "./contracts/
 import type { FlowDefinition, FlowStage } from "./flows.js";
 import { activeRemote } from "./remote-run.js";
 import type { FlowCardRow, Store } from "./store.js";
-import { taskWorkSummaryOf } from "./work-summary.js";
 
 /** Who is answering, from trusted context (approval policy §1.7). */
 export const decidingAuthority = () => currentActor()?.lead === true ? "lead" as const : activeRemote() !== null ? "remote" as const : "person" as const;
 
 /** The runner a build made from code handed in from someone's computer is recorded under (candidate-materialize.ts). */
 export const PROMOTED_BY = "candidate-promotion";
-/** What a card says while a newer version of its result isn't finished. */
-export const NEWER_COMING = "A newer version of this result isn't finished. You're asked when it is.";
+/** What a card says while a newer version of its result can still finish. */
+export const NEWER_COMING = "A newer version of this result is still being made.";
+const OLDER_STANDS = "The newest attempt made no result, so this is about the one before it.";
 const CHANGED = "The result changed";
-const same = (one: AskedResult | null | undefined, other: AskedResult | null | undefined) => (one?.run ?? null) === (other?.run ?? null) && (one?.head ?? null) === (other?.head ?? null);
+const same = (one: AskedResult | null, other: AskedResult | null) => one?.run === other?.run && one?.head === other?.head;
 const asks = (stage: FlowStage | undefined) => stage?.kind === "approval" || stage?.kind === "choose";
 
-/** The card's build as it stands now, in its newest version: null while that isn't finished, undefined for a card with no
- * build to look at (none was filed, or a person marked its task done). */
-export function cardResult(store: Store, card: FlowCardRow, now: Date): AskedResult | null | undefined {
+/** The versions of a card's build, newest first; none for a card nothing was built for. */
+function versionsOf(store: Store, card: FlowCardRow) {
   const repo = card.primaryTask === null ? null : store.lookupRef(card.primaryTask)?.repo ?? null;
-  const family = repo === null ? null : store.taskFamilyOf(card.primaryTask!, [repo], false);
-  if (family === null) return undefined;
-  const run = taskWorkSummaryOf(store, family.current.id, now, { principal: "operator", repos: [repo!] })?.resultRunId ?? null;
-  return run === null ? (family.current.state === "done" ? undefined : null) : { run, head: store.getRun(run)?.headRevision ?? null };
+  return repo === null ? [] : [...store.taskFamilyOf(card.primaryTask!, [repo], false)?.versions ?? []].reverse();
+}
+
+/** A card's build as it stands: the newest commit it made (null: none), whether a newer one can still finish, and whether
+ * a newer attempt ended without one. */
+export type CardBuild = { result: AskedResult | null; coming: boolean; older: boolean };
+export function cardBuild(store: Store, card: FlowCardRow): CardBuild {
+  const versions = versionsOf(store, card), newest = versions[0];
+  const attempts = versions.flatMap(one => store.runsFor(one.refId).filter(run => run.role === "builder" && run.finishedAt !== null));
+  const made = attempts.find(run => (run.outcome === "built" || run.outcome === "no-change") && run.headRevision !== null);
+  return { result: made === undefined ? null : { run: made.id, head: made.headRevision! }, coming: newest?.state === "queued" || newest?.state === "running",
+    older: made !== undefined && (made !== attempts[0] || (made.taskRef !== newest!.refId && newest!.state !== "done")) };
 }
 
 /** The result a visit asked about, as it was kept; undefined when it kept none. */
@@ -39,16 +46,16 @@ function askedOf(store: Store, card: number, entry: number, stage: string): Aske
 
 /**
  * A visit that asks a person, looked at before it asks and again as they answer: `ask` when the result is the one it is
- * about (kept the first time), `coming` while a newer version isn't finished, `changed` when it asks about another.
+ * about (kept the first time), `coming` while a newer version can still finish, `changed` when it asks about another.
  */
 export function visitStands(store: Store, card: FlowCardRow, stage: FlowStage, person: string, now: Date): "ask" | "coming" | "changed" {
-  const result = cardResult(store, card, now), asked = askedOf(store, card.id, card.entry, stage.id);
-  if (result === null) return "coming";
+  const { result, coming } = cardBuild(store, card), asked = askedOf(store, card.id, card.entry, stage.id);
+  if (coming) return "coming";
   if (asked !== undefined) return same(asked, result) ? "ask" : "changed";
   // Not kept yet: whoever opened the card since it came here saw this result only if it was finished by then.
-  const finished = result === undefined ? null : store.getRun(result.run)?.finishedAt ?? null, came = store.flowCardEnteredAt(card.id);
+  const finished = result === null ? null : store.getRun(result.run)?.finishedAt ?? null, came = store.flowCardEnteredAt(card.id);
   if (finished !== null && came !== null && finished > came) return "changed";
-  if (stage.kind === "approval") store.recordFlowSend({ card: card.id, entry: card.entry, stage: stage.id, person, contentJson: flowAskedForStore(result ?? null) }, now);
+  if (stage.kind === "approval") store.recordFlowSend({ card: card.id, entry: card.entry, stage: stage.id, person, contentJson: flowAskedForStore(result) }, now);
   return "ask";
 }
 
@@ -60,11 +67,16 @@ export function askAgain(store: Store, card: FlowCardRow, to: string, by: string
   return store.moveFlowCard(card.id, { to, outcome: "moved", actor: "flow", historyNote: `${CHANGED} ${by === null ? "while it waited" : `after ${by} approved it`}. Look again.`, expectEntry: card.entry }, now);
 }
 
-/** Why this visit asks again, to its person; null on a first ask. */
-export function askedAgain(store: Store, card: FlowCardRow, person: string | null): string | null {
+/** Whether this visit asks again because the result changed. */
+export function asksAgain(store: Store, card: FlowCardRow): boolean {
   const last = store.flowEvents(card.id).at(-1);
-  if (last === undefined || last.actor !== "flow" || last.note?.startsWith(CHANGED) !== true) return null;
-  return person === null ? last.note : toPerson(last.note, person);
+  return last !== undefined && last.actor === "flow" && last.note?.startsWith(CHANGED) === true;
+}
+/** What a person should know about the result before they answer: why it's asked again, and that a newer attempt made
+ * none. Empty on an ordinary first ask. */
+export function askedAbout(store: Store, card: FlowCardRow, person: string | null): string {
+  const note = asksAgain(store, card) ? store.flowEvents(card.id).at(-1)!.note! : null;
+  return [...(note === null ? [] : [person === null ? note : toPerson(note, person)]), ...(cardBuild(store, card).older ? [OLDER_STANDS] : [])].join(" ");
 }
 /** The same words, read by the one who approved it. */
 export const toPerson = (said: string, person: string): string => said.replace(`${CHANGED} after ${person} approved`, `${CHANGED} after you approved`);
@@ -85,30 +97,35 @@ function yesesOf(store: Store, definition: FlowDefinition, card: FlowCardRow): Y
   return found;
 }
 
-/** What a step may use: the card's result, and whether a person said yes to exactly it. `back` when the yes was about another one. */
-export type StepResult = { ok: true; result: AskedResult | null | undefined; person: boolean } | { ok: false; back: Yes };
-export function resultForStep(store: Store, definition: FlowDefinition, card: FlowCardRow, now: Date): StepResult {
-  const yeses = yesesOf(store, definition, card), yes = yeses[0], result = cardResult(store, card, now);
+/** What a step may use: the card's result, and whether a person said yes to exactly it. `back` when the yes was about
+ * another one; without it, a newer version can still finish and the step waits for that. */
+export type StepResult = { ok: true; build: CardBuild; person: boolean } | { ok: false; back: Yes | null };
+export function resultForStep(store: Store, definition: FlowDefinition, card: FlowCardRow): StepResult {
+  const yeses = yesesOf(store, definition, card), yes = yeses[0], build = cardBuild(store, card);
   // A build that is under way was filed on that yes already; what it makes is the next result.
   const building = card.task !== null && definition.stages.find(one => one.id === card.stage)?.kind === "task";
-  if (yes === undefined || yes.stage === card.stage || building) return { ok: true, result, person: false };
+  if (yes === undefined || yes.stage === card.stage || building) return { ok: true, build, person: false };
+  if (build.coming) return { ok: false, back: null };
   const askedAt = (one: Yes) => askedOf(store, card.id, one.entry, one.stage), asked = askedAt(yes);
+  const isResult = (one: AskedResult | null | undefined) => one !== undefined && same(one, build.result);
   // A yes from before results were kept is asked for again, when there is a result to look at.
-  if (asked === undefined ? result !== undefined : result === null || !same(asked, result)) return { ok: false, back: yes };
-  return { ok: true, result, person: yeses.some(one => one.person && same(askedAt(one), result)) };
+  if (asked === undefined ? build.result !== null : !isResult(asked)) return { ok: false, back: yes };
+  return { ok: true, build, person: yeses.some(one => one.person && isResult(askedAt(one))) };
 }
 
-/** Send a card whose result changed back to where it was approved. Without that step in the drawing it waits, saying so. */
-export function sendToLook(store: Store, definition: FlowDefinition, card: FlowCardRow, back: Yes, now: Date): boolean {
+/** Send a card whose result changed back to where it was approved. Without that step in the drawing, or while a newer
+ * version can still finish, it waits, saying so. */
+export function sendToLook(store: Store, definition: FlowDefinition, card: FlowCardRow, back: Yes | null, now: Date): boolean {
+  if (back === null) { if (card.waiting !== NEWER_COMING) store.updateFlowCard(card.id, { waiting: NEWER_COMING }, now); return false; }
   if (asks(definition.stages.find(one => one.id === back.stage))) return askAgain(store, card, back.stage, back.by, now);
   const waiting = `${CHANGED} after ${back.by} approved it. Move the card to a step that asks for approval.`;
   if (card.waiting !== waiting) store.updateFlowCard(card.id, { waiting }, now);
   return false;
 }
 
-/** Whether the card's work holds code someone handed in from their own computer. */
-export function handedIn(store: Store, card: FlowCardRow): boolean {
-  const repo = card.primaryTask === null ? null : store.lookupRef(card.primaryTask)?.repo ?? null;
-  const family = repo === null ? null : store.taskFamilyOf(card.primaryTask!, [repo], false);
-  return family !== null && [family.root, family.current, ...family.versions].some(one => store.runsFor(one.refId).some(run => run.runner === PROMOTED_BY));
+/** What holds a step with a saved secret from code someone handed in from their own computer: a person looks at it first.
+ * Null when nobody did hand any in. */
+export function handedInHold(store: Store, definition: FlowDefinition, card: FlowCardRow, stage: FlowStage): string | null {
+  if (!versionsOf(store, card).some(one => store.runsFor(one.refId).some(run => run.runner === PROMOTED_BY))) return null;
+  return `Someone handed in code for this result, and ${stage.title} uses a saved secret. ${definition.stages.some(asks) ? "Move the card to a step that asks for approval." : "Add an approval step before it, then move the card there."}`;
 }
