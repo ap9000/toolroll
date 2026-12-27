@@ -119,7 +119,6 @@ struct DirectChatSessionViewProof {
                     directory: out)
             }
 
-            // Every state of the card, with a stand-in value that is gone before anything is drawn.
             let asked = DirectChatSecretCard(id: terminalId, name: "PAYMENTS_KEY", label: "Payments key",
                 why: "Check whether the payment service includes refunded orders in the export totals.",
                 chat: "Check exports", href: "", localSaved: true, local: "macOS Keychain", replace: false)

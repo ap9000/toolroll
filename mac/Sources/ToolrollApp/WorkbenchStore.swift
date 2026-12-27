@@ -2651,7 +2651,6 @@ public final class WorkbenchStore {
         ensureDirectChatPolling()
     }
 
-    /// True once a read of the chat was applied.
     @discardableResult
     public func refreshDirectChatDetail(threadId: String) async -> Bool {
         if activeProfile.isDemo {
@@ -2738,7 +2737,6 @@ public final class WorkbenchStore {
         if await refreshDirectChatDetail(threadId: threadId) { settledReads[threadId, default: 0] += 1 }
     }
 
-    /// Reads of a chat started after an act in it, so what they show includes what became of the act.
     private(set) var settledReads: [String: Int] = [:]
 
     func refreshTurboNeeds() async {
