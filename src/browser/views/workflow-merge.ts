@@ -11,6 +11,9 @@ export type Merged = { draft: Draft; both: string[]; notes: MergeNote[] };
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 /** The settings that lead somewhere. Each is one person's, whole, so no link is made up of two. */
 const LEADS = ["next", "onFail", "limit", "options", "routes", "sort"] as const;
+/** A script and what it is given. They are one person's too, so nobody's secret goes to a script they didn't see. */
+const GIVEN = ["script", "secrets", "browser", "runIn"] as const;
+const given = (step: Step) => GIVEN.map(key => step[key] ?? null);
 const leadsTo = (step: Step, key: string) => linksOf(step).filter(path => path === key || path.startsWith(key + ".")).map(path => targetOf(step, path));
 const nowhere = (path: string) => path.startsWith("options.") ? "end" : /\.\d+\./.test(path) ? "" : null;
 /** What a step does, without its place in the drawing or where it leads. */
@@ -76,8 +79,11 @@ function joinDrafts(words: Pick<ChainWords, "kinds">, base: Saved, mine: Saved, 
     const zone = was && same(my.zone, was.zone) ? their.zone : my.zone;
     if (!was || my.kind !== their.kind) return [{ ...(whole && !same(my, their) ? (both.add(my.title), my) : pick(was && { ...was, zone }, { ...my, zone }, { ...their, zone }, my.title)!), zone }];
     const keys = [...new Set([...Object.keys(their), ...Object.keys(my)])] as (keyof Step)[];
+    const apart = !same(given(my), given(their)) && !same(given(my), given(was)) && !same(given(their), given(was));
+    if (apart) both.add(my.title);
     return [Object.fromEntries(keys.map(key => {
       if (key === "zone") return [key, zone];
+      if (apart && (GIVEN as readonly string[]).includes(key)) return [key, my[key]];
       if (whole && (LEADS as readonly string[]).includes(key) && !same(leadsTo(my, key), leadsTo(their, key))) {
         if (!same(leadsTo(their, key), leadsTo(was, key))) order.add(quoted(my));
         return [key, my[key]];
