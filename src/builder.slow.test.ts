@@ -4339,6 +4339,22 @@ describe("the proof (Priority 2): a missing or malformed proof never destroys co
     expect(log).not.toContain("project dependencies were still unavailable");
   });
 
+  test("a check whose program never started isn't a failed check", async () => {
+    claimIt();
+    approveScope();
+    store.setVerifyCommand({ repo: REPO, command: "npm test", timeoutMs: 5_000, approvedBy: "alex", recoverySetupDigest: null }, T0);
+    const said = "Toolroll’s guard couldn’t start this program, so it never ran.";
+    const result: ExecResult = { ...OK, code: 126, stderr: `bwrap: Can't find source path\n${said}`, containment: { refused: said } };
+    const never = request({ agent: agentWithProof(soundProof), verify: async () => result });
+    await build(store, never);
+    const run = never.runId as number, log = checkLogFor(run);
+    expect(store.runCheckFor(run)).toMatchObject({ status: "not-run", exitCode: null });
+    expect(store.proofVerdictFor(run)).toMatchObject({ verdict: "short", reasons: ["the approved verification command could not be run"] });
+    expect(log).toContain("(exit 126 · could not start)");
+    expect(log).toContain(said);
+    expect(fullCheckGate(store, run, T0)).toMatchObject({ state: "not-run", message: expect.stringContaining("couldn't run") });
+  });
+
   test.each([
     { name: "a program that exists (npm) exiting 127 with the shell's line", command: "npm test", code: 127, stdout: "", stderr: "sh: vitest: command not found" },
     { name: "the missing program after assertions ran", command: `sh -c ${MISSING_PROGRAM}`, code: 127, stdout: "1 test failed\n", stderr: MISSING_LINE },

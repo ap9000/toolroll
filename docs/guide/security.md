@@ -158,6 +158,10 @@ checkout whose config includes a file or names a command.
 - On Linux, a build can add a startup or agent settings file that wasn't there
   when it started. Nor can Linux close a browser profile that is first made
   while a build runs.
+- On Linux, a settings file in the home folder that is replaced while an agent
+  works is no longer closed to that agent. The same goes for the project's
+  `.git/config` when an agent works in the project's own folder. Toolroll's own
+  files stay closed.
 
 Each run records how it was guarded. For research, Canvas and browser control,
 Toolroll starts Chrome separately with Chrome's sandbox enabled. See

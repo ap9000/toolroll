@@ -12,7 +12,7 @@ import { formatLiveBudgetStatus, type AgentBudgetClock } from "./agent-limits.js
 import type { EffortLevel } from "./contracts/provider.js";
 import { APPROVE_AGAIN } from "./launch-access.js";
 import { personEnv } from "./program-folders.js";
-import { guardCommand, GUARD_REFUSAL, agentNamed as agentOf, ownCommand, type GuardPaths, type OwnProgram } from "./toolroll-guard.js";
+import { guardCommand, GUARD_REFUSAL, NEVER_STARTED, NEVER_STARTED_REASON, agentNamed as agentOf, ownCommand, type GuardPaths, type OwnProgram } from "./toolroll-guard.js";
 import { linuxFenceAvailable, macosFenceAvailable, sandboxedSpawn, type FenceGrants } from "./agent-fence.js";
 import { isLeadTokenEnvName, withoutLeadTokenEnv } from "./names.js";
 import { execFile, execFileSync, spawn } from "node:child_process";
@@ -65,6 +65,10 @@ export type ExecResult = {
 export type ContainmentOutcome =
   | { refused: string }
   | { backend: ContainmentBackendId; id: string; empty: boolean };
+
+/** Whether the command never ran at all: there is no such program, or what holds it couldn't start it. Its code then says
+ * nothing about the command. */
+export const neverRan = (result: ExecResult): boolean => result.notFound || result.containment !== undefined && "refused" in result.containment;
 
 /** Shell convention for "could not be executed": the refusal before any target ran. */
 export const CONTAINMENT_REFUSED_CODE = 126;
@@ -484,7 +488,12 @@ function spawnContained(
     throw new SpawnCustodyFailure(child, error);
   }
   const attached = launch === null || child.pid === undefined ? Promise.resolve<AttachOutcome>({ ok: true }) : launch.attach(child);
-  return { child, container, attached };
+  // The guard's own word that nothing ran reads like every other refusal.
+  const started = new Promise<AttachOutcome>(resolve => {
+    void attached.then(outcome => { if (!outcome.ok) resolve(outcome); });
+    child.once("exit", (_code, signal) => resolve(held && signal === NEVER_STARTED ? { ok: false, detail: NEVER_STARTED_REASON } : { ok: true }));
+  });
+  return { child, container, attached: started };
 }
 
 /**
@@ -938,8 +947,9 @@ export function run(file: string, args: readonly string[], options: RunOptions =
   try { wrapped = confined(file, args, { ...options, cwd, temp: childEnv?.["TMPDIR"], env: childEnv }); }
   catch (error) {
     if (!(error instanceof ContainmentRefusal)) throw error;
-    return Promise.resolve({ code: CONTAINMENT_REFUSED_CODE, stdout: "", stderr: error.message, timedOut: false, notFound: false, containment: { refused: error.message } });
+    return Promise.resolve(refusedResult(error));
   }
+  const guarded = isHeld(file, options);
   return retryTransientSpawn(
     () =>
       new Promise<SpawnAttempt>(resolve => {
@@ -962,7 +972,7 @@ export function run(file: string, args: readonly string[], options: RunOptions =
             encoding: "utf8",
             shell: false,
             windowsHide: true,
-            env: withSandboxEnv(childEnv, wrapped.env, isHeld(file, options), options.guard?.ownPrograms),
+            env: withSandboxEnv(childEnv, wrapped.env, guarded, options.guard?.ownPrograms),
           },
           (error, stdout, rawStderr) => {
             if (hardKill !== undefined) clearTimeout(hardKill);
@@ -973,6 +983,10 @@ export function run(file: string, args: readonly string[], options: RunOptions =
             const stderr = heldOutput ? `${rawStderr}\n${PIPES_HELD_NOTE}`.trim() : rawStderr;
             if (error === null) {
               resolve({ result: { code: 0, stdout, stderr, timedOut: false, notFound: false, ...(heldOutput ? { heldOutput: true } : {}) }, transient: false });
+              return;
+            }
+            if (guarded && (error as ExecError).signal === NEVER_STARTED) {
+              resolve({ result: { ...refusedResult(new ContainmentRefusal(NEVER_STARTED_REASON)), stderr }, transient: false });
               return;
             }
             const described = describeFailure(error as ExecError, stdout, stderr);

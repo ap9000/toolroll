@@ -1,7 +1,7 @@
 /** Native only. Run on the host: a second Seatbelt profile cannot be installed inside a Mac sandbox. */
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -9,13 +9,13 @@ import { DatabaseSync } from "node:sqlite";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { fenceFor, runFolders, serverGrantsOf, trustedWorktreeBinding } from "../../src/agent-fence.js";
 import { directChatFence } from "../../src/agent-thread/fence.js";
-import { run } from "../../src/exec.js";
+import { neverRan, run } from "../../src/exec.js";
 import { flowLaunch, runCode } from "../../src/flow-code.js";
 import { fencedCheckoutCommands, fencedCommands } from "../../src/invoke.js";
 import { toolServerFor } from "../../src/project-tools.js";
 import { register } from "../../src/runner.js";
 import { openStore } from "../../src/store.js";
-import { GUARD_REFUSAL, guardAvailable, guardCommand, guardRestrictions, type GuardPaths } from "../../src/toolroll-guard.js";
+import { GUARD_REFUSAL, guardAvailable, guardCommand, guardRestrictions, NEVER_STARTED, NEVER_STARTED_REASON, type GuardPaths } from "../../src/toolroll-guard.js";
 import { startupFiles } from "../../src/startup-files.js";
 import { toolrollPackageRoot } from "../../src/trust-repair.js";
 import { WorktreePool } from "../../src/worktree.js";
@@ -702,9 +702,10 @@ test.runIf(process.platform === "linux").each([
  * of its own mounts and listens here as systemd, an automount daemon or a database would, with mounts shared as systemd's
  * are, so what changes outside reaches a launch that is running. `outside` sets the computer up and gives back what
  * happens while the launch waits in meanwhile(). An automount can't be made without real root: a mount whose name
- * starts with "auto" reads as one in the kernel's list, and `outside` does what its daemon would.
+ * starts with "auto" reads as one in the kernel's list, and `outside` does what its daemon would. With `alone` false it
+ * is a build's launch.
  */
-function workingAlone(outside: string, probe: string) {
+function workingAlone(outside: string, probe: string, alone = true) {
   const { paths, checkout } = fixture(), ready = join(checkout, "ready"), go = join(checkout, "go");
   const inside = `const fs = require("node:fs"), waiting = new Int32Array(new SharedArrayBuffer(4));
     const own = ${JSON.stringify([checkout, ...paths.session])};
@@ -728,7 +729,7 @@ function workingAlone(outside: string, probe: string) {
     run("mount", "--make-rshared", "/");
     const during = await (async () => { ${outside} })();
     const { guardCommand } = await import(${JSON.stringify(join(import.meta.dirname, "../../src/toolroll-guard.ts"))});
-    const made = guardCommand(process.execPath, ["-e", ${JSON.stringify(inside)}], { ...${JSON.stringify(paths)}, alone: true });
+    const made = guardCommand(process.execPath, ["-e", ${JSON.stringify(inside)}], { ...${JSON.stringify(paths)}, alone: ${alone} });
     const child = spawn(made.file, made.args, { stdio: "inherit", env: { PATH: "/usr/bin:/bin", HOME: process.env.HOME } });
     const ended = new Promise(done => child.on("exit", done));
     for (let n = 0; n < 200 && !fs.existsSync(${JSON.stringify(ready)}) && child.exitCode === null; n += 1) await pause(50);
@@ -853,6 +854,128 @@ test("a launch that works alone reaches no network, no other program and nothing
     expect(existsSync(join(checkout, "made.txt"))).toBe(true);
     for (const left of [shared, beside, join(home, "left.txt")]) expect(existsSync(left), left).toBe(false);
   } finally { server.close(); service.close(); }
+});
+
+test.runIf(process.platform === "linux")("signing out and in again while a build works doesn't let it reach the login session", () => {
+  workingAlone(`
+    const login = "/run/user/" + process.getuid(); mount("session", login);
+    return async () => { run("umount", login); fs.rmdirSync(login); mount("session", login); await listen(login + "/bus"); };`, `
+    const login = "/run/user/" + process.getuid(), before = fs.readdirSync("/run/user");
+    meanwhile();
+    try { console.log("sees " + fs.readdirSync(login)); } catch {}
+    if (before.length || fs.readdirSync("/run/user").length) console.log("sees a login folder");`, false);
+});
+
+/** `probe` runs in the launch, waits in meanwhile() while `outside` happens here, and prints what it saw. */
+async function whileItRuns(paths: GuardPaths, probe: string, outside: () => void) {
+  const room = paths.runFolders!.own!, ready = join(room, "ready"), go = join(room, "go");
+  const script = `${prelude} const waiting = new Int32Array(new SharedArrayBuffer(4));
+    const meanwhile = () => { fs.writeFileSync(${q(ready)}, ""); for (let n = 0; n < 200 && !fs.existsSync(${q(go)}); n += 1) Atomics.wait(waiting, 0, 0, 50); };
+    ${probe}`;
+  const wrapped = guardCommand(process.execPath, ["-e", script], paths);
+  const child = track(spawn(wrapped.file, wrapped.args, { cwd: room, env: { HOME: homedir(), PATH: "/usr/bin:/bin" }, stdio: ["ignore", "pipe", "pipe"] }));
+  let out = "";
+  for (const from of [child.stdout!, child.stderr!]) from.on("data", part => { out += String(part); });
+  const ended = once(child, "close");
+  await vi.waitFor(() => { if (!existsSync(ready) && child.exitCode === null) throw Error("it hasn't started"); }, { timeout: 10_000, interval: 20 });
+  outside(); writeFileSync(go, "");
+  const [code] = await ended;
+  expect(code, out).toBe(0);
+  return out.trim();
+}
+/** How Toolroll, git and most editors save: a new file takes the old one's name. */
+const saveAgain = (path: string) => { copyFileSync(path, path + ".next"); renameSync(path + ".next", path); };
+
+test("what is Toolroll's own stays closed when it is saved again while a launch runs", async () => {
+  const { state, paths, databaseFile, login } = fixture(), home = homedir(), temp = folder(join(scratch(), "temp"));
+  const command = write(join(scratch(), "tools", "toolroll"), "#!/bin/sh\n"), setting = write(join(home, ".gitconfig"), "");
+  chmodSync(command, 0o755);
+  const service = process.platform === "darwin" ? ["Library/LaunchAgents"] : [".config/systemd/user", ".local/share/systemd/user"];
+  const own = [databaseFile, login, ...["tokens/lead", "tool-secrets/key", ".toolroll-run/status", "downloads/ssh/ssh"].map(name => write(join(state, name), "x")),
+    ...[".config/toolroll/orders.db", ".config/toolroll/remote/profiles.json", ".toolroll/settings", ".cache/toolroll/x", ".local/share/toolroll/browser-profiles/one/Cookies",
+      ...service.map(name => name + "/toolroll.service")].map(name => write(join(home, name), "x"))];
+  onTestFinished(() => { rmSync(setting, { force: true }); vi.unstubAllEnvs(); });
+  // The person has it on their PATH, and Toolroll runs nothing from there.
+  vi.stubEnv("TOOLROLL_PERSON_PATH", dirname(command) + delimiter + process.env["PATH"]);
+  const tried = (files: string[], operation: string) => files.map(path => `denied(${q(path)}, () => ${operation}(${q(path)}, "changed"));`).join("\n");
+  for (const alone of [false, true]) {
+    const room = folder(join(temp, "so-cmd-" + alone)), given = { ...paths, alone, runFolders: { root: temp, own: room } };
+    // A Mac goes by the name, so a file in the home folder stays closed too. On Linux it doesn't (docs/guide/security.md).
+    const held = process.platform === "darwin" || alone ? [command, setting] : [command];
+    expect(await whileItRuns(given, `
+      const look = () => { ${own.map(path => `denied(${q(path)}, () => fs.readFileSync(${q(path)}));`).join("\n")} ${tried([...own, ...held], "fs.appendFileSync")} };
+      look(); meanwhile(); look(); console.log("closed");`, () => [...own, ...held].forEach(saveAgain)), String(alone)).toBe("closed");
+  }
+  for (const path of [...own, command, setting]) expect(readFileSync(path, "utf8")).not.toContain("changed");
+});
+
+test("what a launch that works alone may only read stays so when it is saved again meanwhile", async () => {
+  const { parent, state, checkout, paths } = fixture(), temp = folder(join(scratch(), "temp")), room = folder(join(temp, "so-cmd-mine"));
+  const primary = folder(join(parent, "project")), input = write(join(state, "threads/own/input"), "x");
+  const files = [write(join(checkout, "code"), "x"), write(join(primary, "code"), "x"), write(join(primary, ".git/config"), ""), input];
+  expect(await whileItRuns({ ...paths, session: [], readOnly: checkout, primary, inputs: [join(primary, ".git"), input], alone: true, runFolders: { root: temp, own: room } }, `
+    const look = () => { ${files.map(path => `fs.readFileSync(${q(path)}); denied(${q(path)}, () => fs.appendFileSync(${q(path)}, "changed"));`).join("\n")} };
+    look(); meanwhile(); look(); console.log("closed");`, () => files.forEach(saveAgain))).toBe("closed");
+});
+
+test.runIf(process.platform === "linux")("a source checkout that Toolroll runs from is held whole around the work in it", () => {
+  const root = toolrollPackageRoot()!, state = realpathSync(outsideTempDir("guard-source-")), databaseFile = write(join(state, "orders.db"), ""), planted = join(root, "planted-by-a-launch");
+  onTestFinished(() => { rmSync(state, { recursive: true, force: true }); rmSync(planted, { force: true }); });
+  const checkout = folder(join(state, "worktrees/own"));
+  expect(state.startsWith(root + "/")).toBe(true);
+  expect(execute({ databaseFile, checkout, detached: true }, `${prelude}
+    denied("a new file", () => fs.writeFileSync(${q(planted)}, "")); denied("package.json", () => fs.appendFileSync(${q(join(root, "package.json"))}, ""));
+    fs.writeFileSync(${q(join(checkout, "work"))}, "mine"); console.log("ok");`)).toBe("ok");
+});
+
+test.runIf(process.platform === "linux")("a file of the person's that is gone before the launch starts doesn't stop it", () => {
+  const { paths } = fixture(), file = write(join(homedir(), ".bashrc"), "");
+  const made = guardCommand("/bin/echo", ["started"], { ...paths, detached: true });
+  rmSync(file);
+  const ran = spawnSync(made.file, made.args, { encoding: "utf8" });
+  expect({ code: ran.status, out: ran.stdout, err: ran.stderr }).toEqual({ code: 0, out: "started\n", err: "" });
+});
+
+test.runIf(process.platform === "linux")("a launch whose program never started gets one more try, and one that ran gets none", () => {
+  const { paths } = fixture(), count = join(scratch(), "count");
+  const start = (first: string, program: string[], alone = false, detached = true) => {
+    rmSync(count, { force: true });
+    const made = guardCommand(program[0]!, program.slice(1), { ...paths, alone, detached });
+    // bubblewrap itself, after it was counted and `first` was done in its place the first time.
+    const stand = write(join(scratch(), "bwrap"), `#!/bin/sh\necho x >> ${count}\n[ "$(wc -l < ${count})" -gt 1 ] || { ${first}; }\nexec /usr/bin/bwrap "$@"\n`);
+    chmodSync(stand, 0o755);
+    const args = made.args.map(one => one === "/usr/bin/bwrap" ? stand : one);
+    const ran = spawnSync(made.file, args, { encoding: "utf8", input: "typed", env: { PATH: "/usr/bin:/bin", HOME: homedir() } });
+    return { code: ran.status, signal: ran.signal, out: ran.stdout, tries: readFileSync(count, "utf8").trim().split("\n").length, err: ran.stderr };
+  };
+  for (const alone of [false, true]) {
+    // Nothing was read of what it is given, and it hears it all.
+    expect(start("echo gone >&2; exit 1", ["/bin/cat"], alone)).toEqual({ code: 0, signal: null, out: "typed", tries: 2, err: "gone\n" });
+    // The program's own words and exit code are its own, whatever it says.
+    expect(start(":", ["/bin/sh", "-c", "echo 'bwrap: no'; echo 'bwrap: no' >&2; exit 1"], alone)).toEqual({ code: 1, signal: null, out: "bwrap: no\n", tries: 1, err: "bwrap: no\n" });
+    expect(start(":", ["/bin/sh", "-c", "kill -USR2 $$"], alone)).toMatchObject({ code: 140, signal: null, tries: 1 });
+    // bubblewrap ended from outside says nothing about the program, so it isn't tried again.
+    expect(start("kill -KILL $$", ["/bin/cat"], alone)).toMatchObject({ code: null, signal: "SIGKILL", tries: 1 });
+  }
+  const never = start(":", [join(scratch(), "nothing")], false, false);
+  expect(never).toMatchObject({ code: null, signal: NEVER_STARTED, out: "" });
+});
+
+test.runIf(process.platform === "linux")("a check that the guard couldn't start says so, and doesn't read as one that failed", async () => {
+  const { paths, checkout } = fixture();
+  const options = { cwd: scratch(), guard: paths, confinement: "required" as const };
+  const lost = () => { rmSync(checkout, { recursive: true, force: true }); return true; };
+  const never = await run("/bin/true", [], { ...options, processGroup: true, beforeSpawn: lost });
+  expect(never).toMatchObject({ code: 126, stdout: "", containment: { refused: NEVER_STARTED_REASON } });
+  expect(never.stderr).toContain(checkout);
+  expect(neverRan(never)).toBe(true);
+  folder(checkout);
+  for (const processGroup of [false, true]) {
+    const failed = await run("/bin/sh", ["-c", `echo '${NEVER_STARTED_REASON}' >&2; kill -USR2 $$`], { ...options, processGroup });
+    expect(failed).toMatchObject({ code: 140 });
+    expect(neverRan(failed)).toBe(false);
+  }
+  expect(neverRan(await run(join(scratch(), "nothing"), [], options))).toBe(true);
 });
 
 test.skipIf(process.platform !== "linux")("a launch ended through its group: its program hears it, nothing outlasts it, and nothing is added to what it says", async () => {

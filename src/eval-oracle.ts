@@ -28,7 +28,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkLaunchRoot, runFolders } from "./agent-fence.js";
 import { programEnv } from "./program-folders.js";
 import { GUARD_REFUSAL } from "./toolroll-guard.js";
-import { OVERFLOW_CODE, run } from "./exec.js";
+import { neverRan, OVERFLOW_CODE, run } from "./exec.js";
 import { readNoFollow } from "./eval-gate.js";
 import { drainPipesAfterExit } from "./pipes-after-exit.js";
 
@@ -71,7 +71,7 @@ const fencedGradeRunner: GradeRunner = async ({ databaseFile, cwd, stdin, timeou
     envAllowlist: ["PATH"], env: { HOME: cwd, TMPDIR: cwd },
     guard: { databaseFile, alone: true, ownPrograms: true, runFolders: runFolders(cwd), hidden: deny }, confinement: "required",
   });
-  if (result.code === 126 && result.stderr.includes(GUARD_REFUSAL)) throw Error(GUARD_REFUSAL);
+  if (neverRan(result)) throw Error(GUARD_REFUSAL);
   return result;
 };
 

@@ -164,20 +164,17 @@ function homeTools(home: string): string[] {
     try { return [checked(path, "reserved")]; } catch { return lstatSync(path).isFile() ? [checked(path, "file")] : []; }
   });
 }
-/** The person's login session, whose service manager would start a program outside the guard. On a server nobody has
- * signed in to it isn't there, and no launch can make it: cover the folder it would appear in. */
-function loginFolder(): string[] {
-  const all = "/run/user", own = all + "/" + process.getuid!();
-  return exists(own) ? [own] : exists(all) ? [all] : [];
-}
+/** The person's login session, whose service manager would start a program outside the guard. Covered by the folder it
+ * appears in: signing out removes the session's own, with any cover on it, and signing in again makes a new one. */
+const LOGINS = "/run/user";
 
 /** The `toolroll` command and app the person starts: another program under that name would run outside the guard. */
 function commandNames(): string[] {
   const names = personPath().split(delimiter).filter(dir => isAbsolute(dir) && isFolder(dir)).flatMap(dir => NAMES.map(name => join(resolve(dir), name)));
   // A Mac can also hold a name that isn't there, so nothing takes its place earlier on the PATH.
   if (process.platform === "darwin") return [...names, "/Applications/Toolroll.app"];
-  // Linux can't hold a link, which is how npm installs the command, so it holds the folder the link is in.
-  return names.filter(exists).flatMap(name => lstatSync(name).isSymbolicLink() ? [name, resolvedPath(dirname(name))] : [name]);
+  // Linux can't hold a link, which is how npm installs the command, nor a file that is replaced. It holds their folder.
+  return names.filter(exists).flatMap(name => [name, resolvedPath(dirname(name))]);
 }
 
 function locations(paths: GuardPaths) {
@@ -201,7 +198,7 @@ function locations(paths: GuardPaths) {
   const roots = [state, ...[...homes.flatMap(root => NAMES.flatMap(name => [join(root, "." + name), join(root, ".config", name)])), ...NAMES.map(name => join(config, name))].map(follow), ...caches];
   // Read once: a sign-in between two looks must not leave the folder neither covered nor left out.
   // One that works alone gets an empty /run (mounts), with no login folder in it to cover.
-  const login = process.platform === "linux" && !paths.alone ? loginFolder() : [];
+  const login = process.platform === "linux" && !paths.alone && exists(LOGINS) ? [LOGINS] : [];
   const freshRun = process.platform === "linux" && login.length === 0 && exists("/run/systemd/system");
   const services = process.platform === "darwin"
     ? [follow(join(home, "Library/LaunchAgents"))]
@@ -311,6 +308,11 @@ function locations(paths: GuardPaths) {
   const mine = [...work, ...own];
   const installs = heldInstalls().filter(one => ![home, state, ...runRoots].some(root => within(root, one.path) && !one.open.some(open => within(root, open))))
     .map(one => ({ ...one, open: [...one.open, ...mine.filter(root => root !== one.path && within(root, one.path))] }));
+  // On Linux a file that Git replaces is no longer held by itself, so a source checkout is held whole around the work in
+  // it, unless it is itself the project.
+  if (process.platform === "linux" && program !== pkg && ![...runRoots, ...gitFolders(paths)].some(path => within(path, pkg)) && !work.some(path => within(pkg, path))) {
+    installs.push({ path: pkg, open: mine.filter(path => within(path, pkg)) });
+  }
   const metadata = (paths.lookup ?? []).map(settled).filter(path => within(path, join(state, "worktrees")))
     .map(path => checked(path, "input"));
   const fixed = distinct([...persistence(home, config, paths), ...links, ...commandNames().flatMap(namesOf)
@@ -402,7 +404,10 @@ function mounts({ hidden, exceptions, immutable, fixed, installs, gits, inPlace,
     : [".git", ...gits.map(dir => basename(dir))].includes(basename(dirname(p))) && ["hooks", "modules"].includes(basename(p)) && exists(dirname(p))
       || basename(dirname(p)) === ".config" && basename(p) === "git")];
   const hold = (p: string) => {
-    args.push(...readOnly(p));
+    // A file or folder in the home folder may be gone again by the time it is mounted, and is then like one that never
+    // was there. Anything else must be: the launch stops.
+    const optional = !alone && fixed.includes(p) && !gits.some(dir => within(p, dir)) && !(basename(dirname(p)) === ".config" && basename(p) === "git") && !installs.some(one => one.path === p);
+    args.push(...optional ? ["--ro-bind-try", p, p] : readOnly(p));
     if (!alone) for (const open of installs.find(one => one.path === p)?.open ?? []) if (lstatSync(open, { throwIfNoEntry: false })?.isDirectory()) args.push("--bind", open, open);
   };
   // Under systemd, a sign-in during the run would make /run/user, and the new mount would reach this one. Without the
@@ -519,6 +524,19 @@ function backend() {
 const detach = ["-t", "-X", "-e",
   'syscall(147) != -1 or syscall(310, 0) == $$ or !open(my $t, "<", "/dev/tty") or die "toolroll: inherited terminal"; exec { $ARGV[0] } @ARGV; die "toolroll: guard unavailable";'];
 
+/** How a launch on Linux ends when the guard couldn't start its program: by this signal, which nothing inside it can send
+ * its first process. bubblewrap says what a program returned, so where it ended by itself and says nothing, none ran.
+ * What it mounts can change under it (a file replaced, a disk that comes or goes), so it gets a second try. */
+export const NEVER_STARTED = "SIGUSR2";
+export const NEVER_STARTED_REASON = "Toolroll’s guard couldn’t start this program, so it never ran.";
+/** `$0` is the filter a quiet launch reads. The exit codes and signals of what did run are passed on as they were. */
+const starting = (filter: boolean, patient: boolean) => `${patient ? 'trap "" HUP TERM; ' : ""}for toolroll_try in 1 2; do toolroll_said=; toolroll_code=1
+{ toolroll_said=$(exec "$@" 8>&1 >&7 7>&-); toolroll_code=$?; } 7>&1${filter ? ' 9<"$0"' : ""}
+case $toolroll_said in *exit-code*) exit $toolroll_code;; esac
+[ $toolroll_code -gt 128 ] && kill -$((toolroll_code - 128)) $$
+[ $toolroll_code = 1 ] || exit $toolroll_code
+done; echo "${NEVER_STARTED_REASON}" >&2; kill -USR2 $$; exit 126`;
+
 const RESET_SIGNALS = ["/usr/bin/env", "--default-signal=HUP,TERM"];
 let resets: boolean | null = null;
 /** Whether this system's env can do it (coreutils 8.31, 2019). Without it a closed terminal's program ends at once. */
@@ -552,9 +570,7 @@ export function guardCommand(file: string, args: readonly string[], paths: Guard
     const prefix = binary === sandbox ? ["-p", "(version 1)\n(allow default)\n" + seatbelt(layout)]
       : [...(quiet ? ["--seccomp", "9"] : []), ...(ownSession ? [] : ["--new-session"]), ...(patient ? ["--as-pid-1"] : []), ...quiet ? spaceOf(quiet.start) : openWorld(), ...mounts(layout, quiet), ...(paths.start === undefined ? [] : ["--chdir", paths.start]), "--"];
     const command = binary === sandbox ? ["/usr/bin/perl", ...(paths.start === undefined ? detach : [...detach.slice(0, -1), 'chdir shift @ARGV or die "toolroll: no folder to start in"; ' + detach.at(-1)!, paths.start]), binary]
-      // Without the filter to open, the shell ends there.
-      : quiet ? ["/bin/sh", "-c", 'exec 9< "$0" || exit 126; exec "$@"', keptFilter(paths.databaseFile), binary]
-      : patient ? ["/bin/sh", "-c", 'trap "" HUP TERM; exec "$@"', "terminal", binary] : [binary];
+      : ["/bin/sh", "-c", starting(quiet !== null, patient), quiet ? keptFilter(paths.databaseFile) : "toolroll", binary, "--json-status-fd", "8"];
     return { file: command[0]!, args: [...command.slice(1), ...prefix, ...(patient ? [...RESET_SIGNALS, "/bin/sh", "-c", FIRST, paths.terminal ? "terminal" : "agent"] : []), file, ...args], env: {} as Record<string, string> };
   } catch { return fail(); }
 }
@@ -685,7 +701,10 @@ export function guardCheck(): { ok: boolean; said: string } {
     const args = binary === sandbox
       ? ["-p", "(version 1)(allow default)" + seatbelt({ hidden: [target], exceptions: [], immutable: [], work: [], fixed: [], installs: [], gits: [], inPlace: false, entry: null, own: [], runRoots: [], metadata: [], freshRun: false, keychain: false, alone: false }), ...check]
       : [...namespace, "--tmpfs", "/etc", "--", ...check];
-    const ran = spawnSync(binary, args, { env: {}, stdio: ["ignore", "ignore", "pipe"], encoding: "utf8", timeout: 750 });
+    const start = () => spawnSync(binary, args, { env: {}, stdio: ["ignore", "ignore", "pipe"], encoding: "utf8", timeout: 750 });
+    let ran = start();
+    // A disk that comes or goes meanwhile stops bubblewrap (NEVER_STARTED).
+    if (binary === bwrap && ran.status === 1) ran = start();
     return { ok: ready = ran.status === 0, said: ran.stderr ?? "" };
   } catch { return { ok: false, said: "" }; }
 }

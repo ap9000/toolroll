@@ -144,7 +144,10 @@ check.
 Docker service, tmux server, local SSH server or another open app that accepts
 commands may still act with its own access to Toolroll files. On Linux a build
 can add a startup or agent settings file that did not exist when it started and
-read a browser profile first made while it runs. It can also change what a
+read a browser profile first made while it runs. A settings file in the home
+folder that is replaced while an agent works is no longer closed to that agent,
+nor is the project’s `.git/config` when an agent works in the project’s own
+folder. Toolroll’s own files stay closed. A build can also change what a
 startup file of yours loads from somewhere else in your home folder. A Claude
 build can add a tool server to your own Claude, because Claude saves its account
 in the same file. Toolroll’s own Claude runs load it only inside the guard. A build can change your other
