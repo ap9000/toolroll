@@ -1201,7 +1201,14 @@ struct MacWorkflowSheet: View {
     var close: (() -> Void)? = nil
     @State private var signedIn: Bool?
     @State private var client: ToolrollClient?
+    @State private var say: WorkflowSay?
     @Environment(\.dismiss) private var dismiss
+
+    private static func saying(_ client: ToolrollClient) -> WorkflowSay {
+        WorkflowSay(ask: { try await client.workflowSay($0) }, read: { try await client.workflowSay($0) },
+                    microphone: { AnyView(VoiceBoxButton(text: $0)) }, listening: { AnyView(VoiceListeningPill()) },
+                    quiet: { VoiceDictationController.shared.stopListening() })
+    }
 
     private func finish() {
         if let close { close() } else { dismiss() }
@@ -1218,6 +1225,7 @@ struct MacWorkflowSheet: View {
             } else if signedIn == nil {
                 ProgressView().padding().task {
                     client = store.client
+                    say = client.map(Self.saying)
                     if card == nil {
                         if workflowID != nil || templatesOnly { editsWorkflows = true }
                         else { editsWorkflows = await client?.supportsWorkflowEditing() ?? false }
@@ -1234,13 +1242,17 @@ struct MacWorkflowSheet: View {
                                   }
                               },
                               confirm: { try await client.workflowConfirm($0, review: $1) },
-                              openEdit: editsWorkflows ? { try await client.workflowOpen(project: $0, id: $1) } : nil,
+                              openEdit: editsWorkflows ? {
+                                  let edit = try await client.workflowOpen(project: $0, id: $1)
+                                  say?.available = edit.says == true
+                                  return edit
+                              } : nil,
                               save: { input in
                                   let result = try await client.workflowSave(input)
                                   Task { await store.refreshAll() }
                                   return result
                               },
-                              workflowID: workflowID, templatesOnly: templatesOnly,
+                              say: say, workflowID: workflowID, templatesOnly: templatesOnly,
                               signIn: signedIn == false ? { finished in
                                   let session = store.pageSessionID
                                   return AnyView(SignInPasswordSheet(store: store, finished: { success in

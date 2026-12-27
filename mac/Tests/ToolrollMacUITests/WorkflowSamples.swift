@@ -1,5 +1,7 @@
 import SwiftUI
-import ToolrollSharedUI
+@testable import ToolrollApp
+@testable import ToolrollSharedUI
+import struct ToolrollShared.WorkflowSaid
 import struct ToolrollShared.WorkflowEdit
 import enum ToolrollShared.WorkflowValue
 
@@ -11,9 +13,25 @@ enum WorkflowSamples {
                                      openEdit: { _, _ in try edit.get() }, save: { .example($0) }, workflowID: "returns"))
     }
 
+    static func saying(_ words: String, reply name: String? = nil, sent: Bool = true) -> AnyView {
+        let edit = Result { try sample("chain") }
+        let reply = Result { try JSONDecoder().decode([String: WorkflowSaid].self, from: fixture("workflow-say")) }
+        let say = WorkflowSay(ask: { _ in try name.flatMap { try reply.get()[$0] } ?? .init(id: "1", answer: .working) }, read: { _ in .init(id: "1", answer: .working) },
+                              pause: { try? await Task.sleep(for: .seconds(60)) }, microphone: { AnyView(VoiceBoxButton(text: $0)) })
+        return AnyView(WorkflowSheet(load: { _, _ in .example }, preview: { .example($0) }, confirm: { input, _ in .example(input) }, openEdit: { _, _ in
+            let edit = try edit.get()
+            say.words = words
+            if sent, let spot = edit.spot(after: "get", in: edit.draft) { say.send(at: spot) { (edit, edit.draft) } }
+            return edit
+        }, save: { .example($0) }, say: say, workflowID: "returns"))
+    }
+
+    private static func fixture(_ name: String) throws -> Data {
+        try Data(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../test/fixtures/\(name).json").standardizedFileURL)
+    }
+
     private static func sample(_ name: String) throws -> WorkflowEdit {
-        let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../test/fixtures/workflow-edit.json")
-        var reply = try JSONDecoder().decode(WorkflowValue.self, from: Data(contentsOf: folder.standardizedFileURL))
+        var reply = try JSONDecoder().decode(WorkflowValue.self, from: fixture("workflow-edit"))
         for (key, value) in ["id": "returns", "project": "shop", "button": "Save"] { reply[key] = .string(value) }
         reply["template"] = .bool(false)
         let own = try JSONDecoder().decode(WorkflowValue.self, from: Data(samples[name]!.utf8))
