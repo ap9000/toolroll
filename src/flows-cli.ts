@@ -12,7 +12,7 @@ import { resolve } from 'node:path';
 import { envelopeJson } from './envelope.js';
 import { addCardToFlow, advanceFlows, crossProjectProblem, decideFlowCard, flowDefinitionOf } from './flow-engine.js';
 import { chooseFlowCard } from './flow-send.js';
-import { saveScript, scriptDigest, scriptIsGiven, validateScript } from './flow-scripts.js';
+import { flowUsesSecret, saveScript, scheduleUsesSecret, scriptDigest, scriptMeetsSecret, validateScript } from './flow-scripts.js';
 import { exportFlow, fetchFlowFile, FLOW_FILE_MAX_BYTES, FlowFileError, importFlow, parseFlowFile, planFlowImport, type FetchLike } from './flow-share.js';
 import { describeStandingOrder } from './flow-schedule.js';
 import { STARTER_FLOWS, starterFlowOf, starterOf, startersFor, starterTerms, switchOnStarter } from './flow-starters.js';
@@ -182,7 +182,7 @@ export async function runFlowsCommand(positional: readonly string[], flags: Flag
   // Nobody approves what a machine credential does here, so what uses a saved secret is only a person's to change, and no
   // script runs that waits for a person.
   const persons = (project: string) => refuse(project, 'person-required', 'This workflow uses a saved secret, so a person changes it. Open Workflows in Toolroll and make this change there. Nothing was changed.');
-  const ungiven = (project: string) => refuse(project, 'person-required', 'This script is given a saved secret, so a person changes it. Open Workflows in Toolroll and change it on the Scripts panel. Nothing was changed.');
+  const ungiven = (project: string) => refuse(project, 'person-required', 'This script runs in a workflow that uses a saved secret, so a person changes it. Open Workflows in Toolroll and change it on the Scripts panel. Nothing was changed.');
   const waiting = (project: string) => refuse(project, 'person-required', 'This script waits for a person. Open Workflows in Toolroll and approve it on the Scripts panel. Nothing was changed.');
   const settle = (project: string) => { try { advanceFlows(store, project, context.clock(), { evidenceRoot: context.evidenceRoot }); } catch { /* the next worker pass retries */ } };
   const preview = (project: string | null, title: string, terms: string[], extra: Record<string, unknown>) =>
@@ -272,7 +272,7 @@ export async function runFlowsCommand(positional: readonly string[], flags: Flag
         try { draft = validateScript(script); } catch { return saveScript(store, project, script, who, now); }
         const current = store.flowScript(project, draft.name);
         if (current !== null && current.held !== null) return waiting;
-        if (current?.digest !== scriptDigest(draft) && scriptIsGiven(store, project, draft.name)) return ungiven;
+        if (current?.digest !== scriptDigest(draft) && scriptMeetsSecret(store, project, draft.name)) return ungiven;
       }
       return saveScript(store, project, script, who, now);
     });
@@ -404,8 +404,7 @@ export async function runFlowsCommand(positional: readonly string[], flags: Flag
   }
   if (definition === null) return refuse(flow.repo, 'unreadable', 'This flow\'s drawing can\'t be read. Save it again from the editor.');
 
-  const gets = (config: ReturnType<typeof triggerConfigOf>) => config?.kind === 'schedule' && (config.secrets ?? []).length > 0;
-  const secret = usesSecret(definition) || store.flowTriggers(flow.id).some(one => gets(triggerConfigOf(one)));
+  const secret = flowUsesSecret(store, flow);
 
   if (action === 'edit') {
     const stepsFile = text('steps');
@@ -481,7 +480,7 @@ export async function runFlowsCommand(positional: readonly string[], flags: Flag
     let config: ReturnType<typeof validateTriggerConfig>;
     try { config = validateTriggerConfig(input.value, { store, flow, definition, actor: who }); }
     catch (error) { return refuse(flow.repo, 'invalid-trigger', error instanceof Error ? error.message : 'That trigger isn\'t valid.'); }
-    if ((secret || gets(config)) && personMethod(flow.repo) === null) return persons(flow.repo);
+    if ((secret || scheduleUsesSecret(config)) && personMethod(flow.repo) === null) return persons(flow.repo);
     const words = describeTrigger(config, store);
     if (!flags.has('yes')) {
       const zone = definition.stages.find(one => one.id === (config.zone ?? definition.start))?.title ?? 'the first zone';

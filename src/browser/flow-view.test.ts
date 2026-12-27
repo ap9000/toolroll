@@ -15,7 +15,7 @@ const view = (waiting: string, live: string): BrowserFlowView => ({
   start: definition.start, stages: definition.stages, selectedCard: null, live, canEdit: false, approvers: [], kinds: [], colors: [],
   unattended: { active: null, canSign: false, problem: "Only an approver can change this.", maxDays: 7, scheduled: false, terms: { head: [], rules: [] }, schedules: [], schedulesDigest: "d0" },
   browser: null,
-  cards: [{ id: 1, title: "Fix checkout rounding", description: null, stage: "build", state: "active", waiting,
+  cards: [{ id: 1, entry: 1, title: "Fix checkout rounding", description: null, stage: "build", state: "active", waiting,
     task: { id: "checkout", href: "/t/checkout" }, createdBy: "alex", updatedAt: "2026-10-07T17:00:00Z", canDecide: false,
     outputs: [], history: [], source: null, owner: null, watchers: [], watching: false, mine: false, comments: [], sorted: null, draft: null }],
 });

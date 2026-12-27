@@ -52,6 +52,15 @@ struct ClientRequestTests {
         #expect(requests[2].form["workflow"]?.contains(#""stop":true"#) == true)
     }
 
+    @Test("An approval names the visit it was shown")
+    func decideNamesItsVisit() async throws {
+        let server = StubServer { _, _ in .json(200, #"{"ok":true,"said":"Approved."}"#) }
+        let (local, _) = client(server)
+        _ = try await local.decideFlowCard(flowId: 3, cardId: 6, entry: 4, decision: .approve, note: nil, draft: nil)
+        let sent = try #require(server.requests.last)
+        #expect(sent.path == "/flows/3/cards/6/decide" && sent.form["decision"] == "approve" && sent.form["entry"] == "4")
+    }
+
     @Test("Remote appearance reads and saves through the bound console")
     func remoteAppearance() async throws {
         let server = StubServer { _, _ in

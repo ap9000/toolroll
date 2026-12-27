@@ -8,6 +8,7 @@ import { browserViewOf } from "./flow-browser.js";
 import { flowDefinitionOf, draftFor, NO_REPLY_MOVE_ON } from "./flow-engine.js";
 import { describeStandingOrder } from "./flow-schedule.js";
 import { flowInsights, troubleWords } from "./flow-insights.js";
+import { toPerson } from "./flow-approved.js";
 import { flowChoiceAt, flowPersonOf, readFlowSend, type FlowSendContent } from "./flow-send.js";
 import { parseSortDecision, sortChip } from "./flow-sort.js";
 import { flowSecretNames, readEmailSettings, sendingReady } from "./flow-actions.js";
@@ -235,8 +236,8 @@ export function flowView(store: Store, flow: FlowRow, viewer: { name: string; ap
       } catch { handoff = null; }
     }
     const asker = asked === null || asked.state !== "open" ? null : store.getSubagent(asked.subagent);
-    const latest = store.flowSends(card.id)[0] ?? null;
-    const sentContent = latest === null ? null : readFlowSend(latest.contentJson);
+    // The newest one with something to show: a "Person decides" visit keeps only which result it is about.
+    const { latest, sentContent } = store.flowSends(card.id).map(one => ({ latest: one, sentContent: readFlowSend(one.contentJson) })).find(one => one.sentContent !== null) ?? { latest: null, sentContent: null };
     const own = new Set([`/flows/${flow.id}?card=${card.id}`, ...(task === null ? [] : [`/t/${encodeURIComponent(task)}`])]);
     const sentView = (content: FlowSendContent) => ({ title: content.from === undefined ? "What was done" : `From ${content.from}`, summary: content.summary,
       links: content.links.map(one => ({ label: one.label, href: "url" in one ? one.url : one.path })).filter(one => !own.has(one.href)),
@@ -244,10 +245,10 @@ export function flowView(store: Store, flow: FlowRow, viewer: { name: string; ap
         image: item.shot === null || content.shots === null ? null : { src: `/r/${content.shots.run}/evidence/${item.shot}`, caption: itemCaption(index + 1, item) } })) }) });
     const browserWait = browserWaitOn(card, stage, browser);
     return {
-      id: card.id, title: card.title, description: card.description, stage: card.stage, state: card.state,
+      id: card.id, entry: card.entry, title: card.title, description: card.description, stage: card.stage, state: card.state,
       waiting: card.state === "active" && card.task !== null && (stage?.kind === "task" || stage?.kind === "report")
         ? canReadTask ? flowCardTaskLine(store, card.task, taskRepo!, now, secretsFor(taskRepo!)) : "Task unavailable"
-        : browserWait ? card.waiting!.replace(/ Approve it with: toolroll flows browser \d+ on$/, "") : card.waiting,
+        : browserWait ? card.waiting!.replace(/ Approve it with: toolroll flows browser \d+ on$/, "") : card.waiting === null ? null : toPerson(card.waiting, viewer.name),
       ...(browserWait ? { browserWait: true as const } : {}),
       task: task === null ? null : { id: task, href: `/t/${encodeURIComponent(task)}`,
         ...(() => {

@@ -12,8 +12,8 @@ import { createHash } from "node:crypto";
 import { scanForSecrets } from "./evidence.js";
 import { flowDefinitionOf } from "./flow-engine.js";
 import { triggerConfigOf } from "./flow-triggers.js";
-import { SCRIPT_LANGUAGES, SCRIPT_NAME, type ScriptLanguage } from "./flows.js";
-import type { Store } from "./store.js";
+import { SCRIPT_LANGUAGES, SCRIPT_NAME, usesSecret, type ScriptLanguage } from "./flows.js";
+import type { FlowRow, Store } from "./store.js";
 
 export type ScriptDraft = { name: string; about: string; body: string; timeoutMinutes: number; language: ScriptLanguage; file: string | null };
 
@@ -42,10 +42,17 @@ export function validateScript(input: { name?: unknown; about?: unknown; body?: 
 export const scriptDigest = (draft: Pick<ScriptDraft, "body" | "timeoutMinutes"> & Partial<Pick<ScriptDraft, "language" | "file">>) =>
   createHash("sha256").update((draft.language ?? "shell") === "shell" && (draft.file ?? null) === null ? `${draft.body}\0${draft.timeoutMinutes}` : `${draft.body}\0${draft.timeoutMinutes}\0${draft.language}\0${draft.file ?? ""}`).digest("hex").slice(0, 32);
 
-/** Whether a step or a schedule in the project gives this script a saved secret. */
-export const scriptIsGiven = (store: Store, repo: string, name: string): boolean => store.listFlows([repo]).some(flow =>
-  flowDefinitionOf(flow)?.stages.some(one => one.kind === "check" && one.script === name && (one.secrets ?? []).length > 0) === true
-  || store.flowTriggers(flow.id).map(triggerConfigOf).some(one => one?.kind === "schedule" && one.script === name && (one.secrets ?? []).length > 0));
+/** Whether a schedule gives its script a saved secret. */
+export const scheduleUsesSecret = (config: ReturnType<typeof triggerConfigOf>): boolean => config?.kind === "schedule" && (config.secrets ?? []).length > 0;
+/** Whether a workflow uses a saved secret: in a step, or in a schedule of its own. */
+export const flowUsesSecret = (store: Store, flow: FlowRow): boolean => {
+  const drawing = flowDefinitionOf(flow);
+  return (drawing !== null && usesSecret(drawing)) || store.flowTriggers(flow.id).some(one => scheduleUsesSecret(triggerConfigOf(one)));
+};
+/** Whether a workflow in the project that uses a saved secret runs this script: in any step, or on a schedule. */
+export const scriptMeetsSecret = (store: Store, repo: string, name: string): boolean => store.listFlows([repo]).some(flow => flowUsesSecret(store, flow)
+  && (flowDefinitionOf(flow)?.stages.some(one => one.kind === "check" && one.script === name) === true
+    || store.flowTriggers(flow.id).map(triggerConfigOf).some(one => one?.kind === "schedule" && one.script === name)));
 
 export type ScriptSaved = { ok: true; said: string; version: number } | { ok: false; message: string };
 

@@ -25,6 +25,7 @@ import { EditProblem, saveCanvas, saveWorkflowEdit, workflowEdit, workflowProjec
 import { LIMITS } from "../decision.js";
 import { run as execRun } from "../exec.js";
 import { setFlowSecret } from "../flow-actions.js";
+import { asksAgain } from "../flow-approved.js";
 import { addCardToFlow, advanceFlows, cancelFlowCard, decideFlowCard, flowDefinitionOf, moveCardInFlow } from "../flow-engine.js";
 import { starterOf, startersFor } from "../flow-starters.js";
 import { BLANK, GALLERY, GALLERY_GROUPS, galleryAdmitsAnyone, galleryDefaults, galleryDiagram, galleryTemplateOf, galleryToolsOf, OUTDATED_COMMANDS, previewGallery, SEND_RESULT, sendsAlready, useGalleryTemplate, type GalleryAnswers, type GalleryPreview, type GalleryTemplate, type GalleryTool } from "../flow-gallery.js";
@@ -857,7 +858,10 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
       if (decision === null) return answer(400, { ok: false, said: "Approve it or send it back." });
       const note = (body.get("note") ?? "").trim() || null;
       if (note !== null && note.length > LIMITS.note) return answer(400, { ok: false, said: `Keep the note to ${LIMITS.note.toLocaleString("en-US")} characters; this is ${note.length.toLocaleString("en-US")}.` });
-      const decided = decideFlowCard(store, { card: target.id, decision, note, actor: who.name, repos: projects, evidenceRoot, draft: body.get("draft"), where: "the console" }, now);
+      // The visit the page showed. An older app names none: its yes can't be for a result that changed since it was asked.
+      const named = /^[1-9][0-9]{0,9}$/.test(body.get("entry") ?? "") ? Number(body.get("entry")) : null;
+      if (named === null && decision === "approve" && asksAgain(store, target)) return answer(409, { ok: false, said: "The result changed. Update the Mac app, or approve in the browser." });
+      const decided = decideFlowCard(store, { card: target.id, ...(named === null ? {} : { entry: named }), decision, note, actor: who.name, repos: projects, evidenceRoot, draft: body.get("draft"), where: "the console" }, now);
       return decided.ok ? settle(decided.said) : answer(409, { ok: false, said: decided.message });
     }
     if (verb === "choose") {
