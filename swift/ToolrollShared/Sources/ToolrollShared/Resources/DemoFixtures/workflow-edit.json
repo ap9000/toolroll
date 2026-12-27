@@ -65,7 +65,7 @@
   "kinds": [
     {
       "kind": "task",
-      "block": {"name": "Build something", "group": "make", "color": "make", "symbol": "hammer.fill", "how": "ai", "gives": "Result", "own": "instructions", "say": [{"text": "Build {instructions?something}"}]},
+      "block": {"name": "Build something", "does": "An agent does the work as a task, with your usual approvals and checks.", "group": "make", "color": "make", "symbol": "hammer.fill", "how": "ai", "gives": "Result", "own": "instructions", "say": [{"text": "Build {instructions?something}"}]},
       "label": "Build",
       "about": "An agent does the work as a task, with the usual approvals and checks.",
       "symbol": "hammer",
@@ -96,7 +96,7 @@
     },
     {
       "kind": "report",
-      "block": {"name": "Look something up", "group": "get", "color": "get", "symbol": "magnifyingglass", "how": "ai", "gives": "Report", "own": "instructions", "say": [{"text": "Look into {instructions?something}"}]},
+      "block": {"name": "Look something up", "does": "An agent looks into it and writes a report. Nothing is changed.", "group": "get", "color": "get", "symbol": "magnifyingglass", "how": "ai", "gives": "Report", "own": "instructions", "say": [{"text": "Look into {instructions?something}"}]},
       "label": "Research",
       "about": "An agent investigates and writes a report. No code changes.",
       "symbol": "magnifyingglass",
@@ -117,7 +117,7 @@
     },
     {
       "kind": "draft",
-      "block": {"name": "Write something", "group": "make", "color": "make", "symbol": "text.alignleft", "how": "ai", "gives": "Draft", "own": "instructions", "say": [{"text": "Write {instructions?something}"}]},
+      "block": {"name": "Write something", "does": "AI writes a reply, a summary or a note. Nothing is sent until a later block sends it.", "group": "make", "color": "make", "symbol": "text.alignleft", "how": "ai", "gives": "Draft", "own": "instructions", "say": [{"text": "Write {instructions?something}"}]},
       "label": "Draft",
       "about": "Claude writes a reply, summary or note from the card in seconds. Nothing is sent until a later step sends it.",
       "symbol": "pencil",
@@ -137,7 +137,7 @@
     },
     {
       "kind": "subagent",
-      "block": {"name": "Hand to a subagent", "group": "make", "color": "make", "symbol": "person.fill", "how": "ai", "gives": "Answer", "say": [{"text": "{subagent?A subagent} handles it: {instructions?what to do}"}]},
+      "block": {"name": "Hand to a subagent", "does": "One of your subagents reads the request and handles it within its rules.", "group": "make", "color": "make", "symbol": "person.fill", "how": "ai", "gives": "Answer", "say": [{"text": "{subagent?A subagent} handles it: {instructions?what to do}"}]},
       "label": "Subagent handles it",
       "about": "A subagent reads the card, decides where it goes within its rules, and writes what the next steps send. When its rules say to ask, it asks you first.",
       "symbol": "person",
@@ -177,7 +177,7 @@
     },
     {
       "kind": "approval",
-      "block": {"name": "Ask someone", "group": "send", "color": "ask", "symbol": "person.fill.questionmark", "gives": "Approval", "named": "Ask {approver?someone}: {title}", "say": [{"text": "Ask {approver?someone} to approve"}]},
+      "block": {"name": "Ask someone", "does": "A person approves, or sends it back with a note.", "group": "send", "color": "ask", "symbol": "person.fill.questionmark", "gives": "Approval", "named": "Ask {approver?someone}: {title}", "say": [{"text": "Ask {approver?someone} to approve"}]},
       "label": "Person decides",
       "about": "Someone approves, or sends it back with a note.",
       "symbol": "person.crop.circle.badge.checkmark",
@@ -204,7 +204,7 @@
     },
     {
       "kind": "choose",
-      "block": {"name": "Ask with buttons", "group": "send", "color": "ask", "symbol": "hand.tap.fill", "gives": "Answer", "named": "Ask the owner: {title}", "say": [{"text": "Ask the owner to choose {options?an answer}"}]},
+      "block": {"name": "Ask with buttons", "does": "Shows the owner what was done, with a button for each answer.", "group": "send", "color": "ask", "symbol": "hand.tap.fill", "gives": "Answer", "named": "Ask the owner: {title}", "say": [{"text": "Ask the owner to choose {options?an answer}"}]},
       "label": "Person chooses",
       "about": "Sends the card's owner what was done with 2 to 4 buttons you name, in their chat apps and here. Each leads to a step or ignores the card; a reply instead goes where replies go, as the note.",
       "symbol": "signpost.right",
@@ -235,7 +235,7 @@
     },
     {
       "kind": "send",
-      "block": {"name": "Send the result", "group": "send", "color": "send", "symbol": "tray.and.arrow.up.fill", "how": "fixed", "gives": "Result", "say": [{"text": "Send the owner what the last step made"}]},
+      "block": {"name": "Send the result", "does": "Sends the owner what the last step made, in their chat app.", "group": "send", "color": "send", "symbol": "tray.and.arrow.up.fill", "how": "fixed", "gives": "Result", "say": [{"text": "Send the owner what the last step made"}]},
       "label": "Send to me",
       "about": "Sends the card's owner what the step before produced: its summary, links and any screenshots, in each chat app they use and on the card. Then moves on.",
       "symbol": "paperplane",
@@ -248,7 +248,7 @@
     },
     {
       "kind": "sort",
-      "block": {"name": "Go different ways", "group": "choose", "color": "choose", "symbol": "arrow.triangle.branch", "how": "ai", "gives": "Answer", "say": [{"text": "Decide: {sort.question?which way to go}"}]},
+      "block": {"name": "Go different ways", "does": "AI reads the request and picks the way it goes. When it isn’t sure, the request goes where you say.", "group": "choose", "color": "choose", "symbol": "arrow.triangle.branch", "how": "ai", "gives": "Answer", "say": [{"text": "Decide: {sort.question?which way to go}"}]},
       "label": "Sort",
       "about": "Jev reads the card in under a second and sends it where its answer leads. Cards it isn't sure about take the not-sure path.",
       "symbol": "arrow.triangle.branch",
@@ -321,7 +321,7 @@
     },
     {
       "kind": "wait",
-      "block": {"name": "Wait", "group": "choose", "color": "choose", "symbol": "clock.fill", "gives": "Request", "say": [{"when": {"path": "wait.for", "is": ["time"]}, "text": "Wait {wait.minutes?a while}"}, {"when": {"path": "wait.for", "is": ["hours"]}, "text": "Wait until it’s between {wait.from} and {wait.to}"}, {"text": "Wait up to {wait.minutes?a while} for {wait.for=a reply}", "gives": "Reply"}]},
+      "block": {"name": "Wait", "does": "Waits for a reply, for a while, or for set hours, then goes on.", "group": "choose", "color": "choose", "symbol": "clock.fill", "gives": "Request", "say": [{"when": {"path": "wait.for", "is": ["time"]}, "text": "Wait {wait.minutes?a while}"}, {"when": {"path": "wait.for", "is": ["hours"]}, "text": "Wait until it’s between {wait.from} and {wait.to}"}, {"text": "Wait up to {wait.minutes?a while} for {wait.for=a reply}", "gives": "Reply"}]},
       "label": "Wait",
       "about": "Waits for a reply to the card's email, or for a set time. A reply moves the card on; if none comes in time, it takes the no-reply path.",
       "symbol": "hourglass",
@@ -375,7 +375,7 @@
     },
     {
       "kind": "inbox",
-      "block": {"name": "Hold for a person", "group": "choose", "color": "choose", "symbol": "hand.raised.fill", "gives": "Request", "say": [{"text": "Hold until someone moves it on"}]},
+      "block": {"name": "Hold for a person", "does": "Requests wait here until a person moves them on.", "group": "choose", "color": "choose", "symbol": "hand.raised.fill", "gives": "Request", "say": [{"text": "Hold until someone moves it on"}]},
       "label": "Holding",
       "about": "Cards wait here until someone moves them.",
       "symbol": "tray",
@@ -388,7 +388,7 @@
     },
     {
       "kind": "pull-request",
-      "block": {"name": "Open a pull request", "group": "more", "color": "make", "symbol": "arrow.triangle.pull", "how": "fixed", "gives": "Pull request", "say": [{"when": {"path": "merge", "is": ["squash", "merge", "rebase"]}, "text": "Open a pull request and {merge=merge it} when its checks pass"}, {"text": "Open a pull request and {merge=leave merging to a person}"}]},
+      "block": {"name": "Open a pull request", "does": "Opens a pull request for what was built and waits for its checks.", "group": "more", "color": "make", "symbol": "arrow.triangle.pull", "how": "fixed", "gives": "Pull request", "say": [{"when": {"path": "merge", "is": ["squash", "merge", "rebase"]}, "text": "Open a pull request and {merge=merge it} when its checks pass"}, {"text": "Open a pull request and {merge=leave merging to a person}"}]},
       "label": "Pull request",
       "about": "Opens a pull request for the card's built result and waits for CI. Green moves it on; red takes the failure path with the failing check named. It can merge once checks pass, only after a person approved.",
       "symbol": "arrow.triangle.pull",
@@ -414,7 +414,7 @@
     },
     {
       "kind": "update",
-      "block": {"name": "Reply where it came from", "group": "send", "color": "send", "symbol": "arrowshape.turn.up.left.fill", "how": "fixed", "gives": "Reply", "say": [{"when": {"path": "close", "is": [true]}, "text": "Reply where it came from: “{message?a message}” and {close=close it}"}, {"text": "Reply where it came from: “{message?a message}” and {close=leave it open}"}]},
+      "block": {"name": "Reply where it came from", "does": "Answers where the request came from: a comment on its issue, or a reply in its chat.", "group": "send", "color": "send", "symbol": "arrowshape.turn.up.left.fill", "how": "fixed", "gives": "Reply", "say": [{"when": {"path": "close", "is": [true]}, "text": "Reply where it came from: “{message?a message}” and {close=close it}"}, {"text": "Reply where it came from: “{message?a message}” and {close=leave it open}"}]},
       "label": "Update where it came from",
       "about": "Comments on the GitHub or Linear issue the card came from (and can close it), or answers in the chat thread it came from. Other cards pass straight through.",
       "symbol": "arrowshape.turn.up.left",
@@ -436,7 +436,7 @@
     },
     {
       "kind": "notify",
-      "block": {"name": "Send a message", "group": "send", "color": "send", "symbol": "paperplane.fill", "how": "fixed", "gives": "Message", "say": [{"text": "Post “{message?a message}” to the project’s chat"}]},
+      "block": {"name": "Send a message", "does": "Posts a message to the project’s chat.", "group": "send", "color": "send", "symbol": "paperplane.fill", "how": "fixed", "gives": "Message", "say": [{"text": "Post “{message?a message}” to the project’s chat"}]},
       "label": "Message",
       "about": "Posts a message to the project's chat, then moves on.",
       "symbol": "megaphone",
@@ -450,7 +450,7 @@
     },
     {
       "kind": "email",
-      "block": {"name": "Send an email", "group": "send", "color": "send", "symbol": "envelope.fill", "how": "fixed", "gives": "Email", "say": [{"text": "Email {email.to?someone}: “{email.subject?no subject yet}”"}]},
+      "block": {"name": "Send an email", "does": "Sends an email from your address.", "group": "send", "color": "send", "symbol": "envelope.fill", "how": "fixed", "gives": "Email", "say": [{"text": "Email {email.to?someone}: “{email.subject?no subject yet}”"}]},
       "label": "Send email",
       "about": "Sends an email from your address in Settings → Email. {{card.email}} is the first email address the card mentions.",
       "symbol": "envelope",
@@ -474,7 +474,7 @@
     },
     {
       "kind": "tool",
-      "block": {"name": "Use a connected app", "group": "get", "color": "get", "symbol": "square.grid.2x2.fill", "how": "fixed", "gives": "Answer", "say": [{"text": "Use {tool.server?an app} to {tool.name?do something}"}]},
+      "block": {"name": "Use a connected app", "does": "Uses one of this project’s connected apps, like Slack or Notion.", "group": "get", "color": "get", "symbol": "square.grid.2x2.fill", "how": "fixed", "gives": "Answer", "say": [{"text": "Use {tool.server?an app} to {tool.name?do something}"}]},
       "label": "Use a tool",
       "about": "Calls one of the project's tools (its connected MCP servers), like posting to Slack or adding a page to Notion.",
       "symbol": "wrench",
@@ -502,7 +502,7 @@
     },
     {
       "kind": "request",
-      "block": {"name": "Use a web address", "group": "get", "color": "get", "symbol": "globe", "how": "fixed", "gives": "Answer", "say": [{"when": {"path": "request.method", "is": ["GET"]}, "text": "Get what’s at {request.url?a web address}"}, {"when": {"path": "request.method", "is": ["DELETE"]}, "text": "Delete what’s at {request.url?a web address}"}, {"text": "Send the details to {request.url?a web address}"}]},
+      "block": {"name": "Use a web address", "does": "Gets something from a web address, or sends the details there, and keeps the answer.", "group": "get", "color": "get", "symbol": "globe", "how": "fixed", "gives": "Answer", "say": [{"when": {"path": "request.method", "is": ["GET"]}, "text": "Get what’s at {request.url?a web address}"}, {"when": {"path": "request.method", "is": ["DELETE"]}, "text": "Delete what’s at {request.url?a web address}"}, {"text": "Send the details to {request.url?a web address}"}]},
       "label": "Web request",
       "about": "Calls an address on the web, like an API, with the card's details, and keeps what it answers. If it fails, the card takes its failure path.",
       "symbol": "globe",
@@ -562,7 +562,7 @@
     },
     {
       "kind": "check",
-      "block": {"name": "Run a script", "group": "more", "color": "get", "symbol": "gearshape.fill", "how": "fixed", "gives": "Result", "say": [{"text": "Run the {script?chosen} script"}]},
+      "block": {"name": "Run a script", "does": "Runs one of this project’s scripts. No AI.", "group": "more", "color": "get", "symbol": "gearshape.fill", "how": "fixed", "gives": "Result", "say": [{"text": "Run the {script?chosen} script"}]},
       "label": "Run a script",
       "about": "Runs one of the project's scripts (shell, Python or Node) with no AI. It gets the card; what it prints is passed on, and it can pick where the card goes next. If it fails, the card takes its failure path.",
       "symbol": "terminal",
@@ -619,7 +619,7 @@
     },
     {
       "kind": "done",
-      "block": {"name": "Finish", "group": "more", "color": "end", "symbol": "flag.fill", "say": [{"text": "Finish"}]},
+      "block": {"name": "Finish", "does": "The end of the workflow.", "group": "more", "color": "end", "symbol": "flag.fill", "say": [{"text": "Finish"}]},
       "label": "Done",
       "about": "The end of the flow.",
       "symbol": "flag",

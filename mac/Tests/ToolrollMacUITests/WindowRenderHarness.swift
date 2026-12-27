@@ -54,8 +54,12 @@ func renderWindowsForReview() async throws {
         ("main", CGSize(width: 1440, height: 900), { AnyView(MainWorkbenchView(store: $0)) }, { _ in }),
         ("roadmap", CGSize(width: 1100, height: 820), { s in AnyView(RoadmapWorkspaceView(controller: s.roadmapController, onSelectItem: { _ in }, onToggleInspector: {}, onOpenCommandPalette: {}, onOpenTask: { _ in }).background(ToolrollPalette.ground)) }, { _ in }),
         ("workflows", CGSize(width: 460, height: 560), { AnyView(MacWorkflowSheet(store: $0)) }, { _ in }),
-        ("workflow-editor", CGSize(width: 860, height: 660), { AnyView(MacWorkflowSheet(store: $0, workflowID: "returns")) }, { _ in }),
-        ("workflow-steps", CGSize(width: 380, height: 480), { _ in
+        ("workflow-editor", CGSize(width: 1140, height: 720), { AnyView(MacWorkflowSheet(store: $0, workflowID: "returns")) }, { _ in }),
+        ("workflow-chain", CGSize(width: 1140, height: 760), { _ in WorkflowSamples.sheet("chain") }, { _ in }),
+        ("workflow-answers", CGSize(width: 1280, height: 900), { _ in WorkflowSamples.sheet("answers") }, { _ in }),
+        ("workflow-answers-narrow", CGSize(width: 900, height: 1500), { _ in WorkflowSamples.sheet("answers") }, { _ in }),
+        ("workflow-long", CGSize(width: 1140, height: 1700), { _ in WorkflowSamples.sheet("long") }, { _ in }),
+        ("workflow-steps", CGSize(width: 400, height: 480), { _ in
             let edit = try! WorkflowEdit.example("returns")
             return AnyView(WorkflowStepLibrary(source: edit, spots: edit.spots(in: edit.draft),
                                                spot: edit.spot(after: "receipt", in: edit.draft),

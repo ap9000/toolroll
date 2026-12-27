@@ -61,14 +61,24 @@ struct WorkflowLine<Control: View>: View {
     @ViewBuilder let control: () -> Control
     @Environment(\.dynamicTypeSize) private var size
 
-    var body: some View {
-        let layout = size.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 12))
-        layout {
+    private func row(stacked: Bool) -> some View {
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
             Text(verbatim: label).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
                 .layoutPriority(2).accessibilityHidden(true)
-            if !size.isAccessibilitySize { Spacer(minLength: 0) }
+            if !stacked { Spacer(minLength: 0) }
             control().labelsHidden().layoutPriority(1)
+        }
+    }
+
+    var body: some View {
+        Group {
+            #if os(macOS)
+            // In the narrow side panel, a long choice goes under its label.
+            ViewThatFits(in: .horizontal) { row(stacked: false); row(stacked: true) }
+            #else
+            row(stacked: size.isAccessibilitySize)
+            #endif
         }
         .padding(.vertical, size.isAccessibilitySize ? 12 : 0)
         .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)

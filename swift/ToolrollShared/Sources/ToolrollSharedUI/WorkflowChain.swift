@@ -162,7 +162,7 @@ struct WorkflowChain: View {
                     .init(parts: [.init(text: aside.label + (aside.back ? ", goes back to " : ", goes to ")),
                                   .init(text: scene.title(aside.target), path: Scene.setting(aside.id))])
                 },
-                how: kind?.block?.how, step: step.id, words: editable ? scene.words : nil, joined: joined,
+                how: kind?.block?.how, step: step.id, words: editable ? scene.words : nil, joined: joined, narrow: !Self.wide || width < 340,
                 tab: link.spot != nil && (!last || editable || chain.end != .open),
                 selected: scene.selected == step.id, identifier: "workflow.step." + step.id,
                 tap: { scene.actions.select(step.id) }, actions: { scene.actions.menu(step) })
@@ -189,6 +189,12 @@ struct WorkflowChain: View {
             }
             .padding(.top, last == nil && !joined ? 0 : tabRoom)
         }
+
+        #if os(macOS)
+        private static let wide = true
+        #else
+        private static let wide = false
+        #endif
 
         @Environment(\.dynamicTypeSize) private var size
         private var tabRoom: CGFloat { WorkflowTab.height(size) + 4 }
@@ -230,6 +236,7 @@ struct WorkflowChain: View {
 private struct WorkflowLift: View {
     let kind: WorkflowEdit.Kind?
     let words: String
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.toolrollThemeColors) private var colors
 
     var body: some View {
@@ -239,7 +246,7 @@ private struct WorkflowLift: View {
         }
         .padding(WorkflowMetrics.pad)
         .frame(maxWidth: 300, alignment: .leading)
-        .background(colors.surfaceCell, in: RoundedRectangle(cornerRadius: WorkflowMetrics.radius, style: .continuous))
+        .background(colors.workflowBlock(scheme), in: RoundedRectangle(cornerRadius: WorkflowMetrics.radius, style: .continuous))
     }
 }
 

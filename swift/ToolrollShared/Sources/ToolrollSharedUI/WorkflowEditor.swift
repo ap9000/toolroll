@@ -33,6 +33,7 @@ struct WorkflowEditor: View {
     @Environment(\.undoManager) private var undoManager
     @State private var undoTarget = NSObject()
     @FocusState private var onChain: Bool
+    @Environment(\.colorScheme) private var scheme
     #endif
 
     init(source: WorkflowEdit, offline: Bool, reload: WorkflowSheet.Open?, preview: @escaping WorkflowSheet.Preview,
@@ -90,7 +91,7 @@ struct WorkflowEditor: View {
     private var layout: some View {
         HStack(spacing: 0) {
             if editable {
-                WorkflowTray(edit: source) { add($0, at: nil) }.frame(width: 208).background(colors.surfaceCell)
+                WorkflowTray(edit: source) { add($0, at: nil) }.frame(width: 212).background(panel)
             }
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 8) {
@@ -112,13 +113,15 @@ struct WorkflowEditor: View {
             }
             .frame(width: 292)
             .frame(maxHeight: .infinity)
-            .background(colors.surfaceCell)
+            .background(panel)
         }
         .disabled(busy)
-        .background(colors.surfaceWindow)
+        .background(colors.workflowCanvas(scheme))
         .frame(minWidth: 900, idealWidth: 1140, maxWidth: .infinity, minHeight: 560, idealHeight: 720, maxHeight: .infinity)
         .onDisappear { undoManager?.removeAllActions(withTarget: undoTarget) }
     }
+
+    private var panel: Color { scheme == .light ? colors.surfaceCell : colors.surfaceContent }
 
     /// Up and Down choose a block. With Option and Command they move it.
     private func key(_ press: KeyPress) -> KeyPress.Result {
@@ -475,7 +478,8 @@ struct WorkflowEditor: View {
         }
         return ScrollViewReader { proxy in
             settingsPage {
-                let about = kind.map { source.plain($0.about, draft, room: 400) } ?? ""
+                let about = kind.map { $0.block?.does ?? $0.about } ?? ""
+                let codes = everyday.compactMap(\.hint).filter { $0.contains("{{") }
                 #if os(macOS)
                 WorkflowPanelHeading(tile: WorkflowTile(kind, side: 36), title: source.isNamed(step) ? step.title : kind?.name ?? step.title, about: about)
                 #endif
@@ -484,7 +488,7 @@ struct WorkflowEditor: View {
                     nameField(step)
                     if kind == nil { Text("Update Toolroll to edit this step.").foregroundStyle(.secondary) }
                 }
-                ForEach(everyday) { block in group(title: block.title, hint: block.hint) { rows(block) } }
+                ForEach(everyday) { block in group(title: block.title, hint: block.hint.flatMap { codes.contains($0) ? nil : $0 }) { rows(block) } }
                 if let kind {
                     group {
                         DisclosureGroup(isExpanded: Binding(get: { showDetails || failsInDetails }, set: { showDetails = $0 })) {
@@ -493,11 +497,10 @@ struct WorkflowEditor: View {
                                 ForEach(details) { block in
                                     if let title = block.title { heading(title).padding(.top, 4) }
                                     rows(block)
-                                    if let hint = block.hint {
-                                        Text(verbatim: hint).font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
-                                            .fixedSize(horizontal: false, vertical: true)
-                                    }
+                                    if let hint = block.hint { note(hint) }
                                 }
+                                // How to write a fill-in is for someone who opens Details.
+                                ForEach(codes, id: \.self) { note($0) }
                             }
                         } label: { Text("Details") }
                         .accessibilityIdentifier("workflow.details")
@@ -505,7 +508,19 @@ struct WorkflowEditor: View {
                 }
                 if editable {
                     group {
+                        #if os(macOS)
+                        HStack(spacing: 8) {
+                            if step["kind"] != .string("done") {
+                                Button("Copy") { copy(step.id) }.accessibilityIdentifier("workflow.copy")
+                            }
+                            moveMenu(step, WorkflowOutline(source, draft)).fixedSize()
+                            Spacer()
+                            Button("Delete", role: .destructive) { remove(step.id) }.accessibilityIdentifier("workflow.delete")
+                        }
+                        .padding(.top, 8)
+                        #else
                         actions(step, WorkflowOutline(source, draft))
+                        #endif
                         if refused, let said { warning(said.said).id(Self.deleting) }
                     }
                 }
@@ -516,6 +531,10 @@ struct WorkflowEditor: View {
                 else if refused { proxy.scrollTo(Self.deleting) }
             }
         }
+    }
+
+    private func note(_ words: String) -> some View {
+        Text(verbatim: words).font(DesignTokens.typeFootnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder private func detailRows<Rows: View>(@ViewBuilder _ rows: () -> Rows) -> some View {
@@ -579,13 +598,18 @@ struct WorkflowEditor: View {
                         .accessibilityIdentifier(offset < 0 ? "workflow.moveUp" : "workflow.moveDown")
                 }
             }
+            moveMenu(step, outline).workflowAction()
+        }
+    }
+
+    @ViewBuilder private func moveMenu(_ step: WorkflowValue, _ outline: WorkflowOutline) -> some View {
+        if source.canMove(step) {
             let here = outline.place(of: step.id)
             Menu("Move to") {
                 ForEach(outline.spots.filter { $0.after != step.id && $0 != here }) { spot in
                     Button { move(step.id, to: spot) } label: { Text(verbatim: spot.after == nil ? "The start" : spot.label) }
                 }
             }
-            .workflowAction()
         }
     }
 

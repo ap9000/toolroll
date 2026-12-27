@@ -112,7 +112,7 @@ struct WorkflowSentenceView: View {
     let words: WorkflowWords?
     @Environment(\.self) private var environment
     @Environment(\.toolrollThemeColors) private var colors
-    @ScaledMetric(relativeTo: .body) private var space = 4.0
+    @ScaledMetric(relativeTo: .body) private var space = WorkflowMetrics.space
 
     private struct Piece { let text: String; let part: Int; let path: String?; let first, last: Bool }
 
@@ -181,6 +181,7 @@ struct WorkflowSentenceView: View {
 struct WorkflowTab: View {
     let gives: String?
     let color: Color
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.toolrollThemeColors) private var colors
     @Environment(\.dynamicTypeSize) private var size
 
@@ -194,8 +195,8 @@ struct WorkflowTab: View {
         .frame(height: Self.height(size))
         .background {
             let shape = UnevenRoundedRectangle(bottomLeadingRadius: 8, bottomTrailingRadius: 8, style: .continuous)
-            shape.fill(colors.surfaceCell).padding(.top, -4)
-                .background { shape.inset(by: -WorkflowMetrics.gap).fill(colors.surfaceWindow).padding(.top, WorkflowMetrics.gap) }
+            shape.fill(colors.workflowBlock(scheme)).padding(.top, -4)
+                .background { shape.inset(by: -WorkflowMetrics.gap).fill(colors.workflowCanvas(scheme)).padding(.top, WorkflowMetrics.gap) }
         }
         .accessibilityHidden(true)
     }
@@ -214,15 +215,36 @@ struct WorkflowTab: View {
     }
 }
 
+extension ThemeColors {
+    /// On the Mac the window and a cell can be the same white, so a block stands on a field's gray in light and is lifted in dark.
+    func workflowCanvas(_ scheme: ColorScheme) -> Color {
+        #if os(macOS)
+        scheme == .light ? surfaceField : surfaceWindow
+        #else
+        surfaceWindow
+        #endif
+    }
+
+    func workflowBlock(_ scheme: ColorScheme) -> Color {
+        #if os(macOS)
+        composerFill(scheme)
+        #else
+        surfaceCell
+        #endif
+    }
+}
+
 enum WorkflowMetrics {
     static let gap: CGFloat = 3
     static let pad: CGFloat = 12
     static let radius = DesignTokens.radiusCard
     #if os(macOS)
     static let tile: CGFloat = 28
+    static let space = 3.5
     static let indent: CGFloat = 36
     #else
     static let tile: CGFloat = 34
+    static let space = 4.5
     static let indent: CGFloat = 40
     #endif
 }
@@ -238,6 +260,8 @@ struct WorkflowBlockCard<Actions: View>: View {
     let words: WorkflowWords?
     /// The block above hangs its tab into this one.
     var joined = false
+    /// Too narrow for "Uses AI" beside the sentence, so it goes under it.
+    var narrow = true
     /// Its own tab, and what it says.
     var tab = false
     var selected = false
@@ -245,6 +269,7 @@ struct WorkflowBlockCard<Actions: View>: View {
     let tap: () -> Void
     @ViewBuilder let actions: () -> Actions
     @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.toolrollThemeColors) private var colors
 
     private var spoken: String {
@@ -260,15 +285,13 @@ struct WorkflowBlockCard<Actions: View>: View {
         layout {
             tile
             said
-            #if os(macOS)
-            if let howWords { howLabel(howWords) }
-            #endif
+            if !narrow, let howWords { howLabel(howWords) }
         }
         .padding(WorkflowMetrics.pad)
         .padding(.top, joined ? drop : 0)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
-            shape.fill(colors.surfaceCell)
+            shape.fill(colors.workflowBlock(scheme))
                 .accessibilityElement()
                 .accessibilityLabel(Text(verbatim: spoken))
                 .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
@@ -298,9 +321,7 @@ struct WorkflowBlockCard<Actions: View>: View {
                 WorkflowSentenceView(parts: asides[$0].parts, step: step, words: words)
                     .font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
             }
-            #if os(iOS)
-            if let howWords { howLabel(howWords) }
-            #endif
+            if narrow, let howWords { howLabel(howWords) }
         }
         .font(DesignTokens.typeBody)
         .frame(maxWidth: .infinity, alignment: .leading)

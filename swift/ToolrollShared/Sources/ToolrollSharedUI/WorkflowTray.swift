@@ -104,11 +104,11 @@ struct WorkflowTray: View {
         }
         .padding(.horizontal, 8).padding(.vertical, 6)
         .frame(minHeight: 34)
-        .background(picked == kind.kind ? AnyShapeStyle(colors.tint.opacity(0.16)) : AnyShapeStyle(colors.surfaceWindow),
+        .background(picked == kind.kind ? AnyShapeStyle(colors.tint.opacity(0.16)) : AnyShapeStyle(colors.surfaceField),
                     in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
         .contentShape(Rectangle())
         .onTapGesture { add(kind) }
-        .help(edit.plain(kind.about, edit.draft, room: 400))
+        .help(kind.block?.does ?? kind.about)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { add(kind) }

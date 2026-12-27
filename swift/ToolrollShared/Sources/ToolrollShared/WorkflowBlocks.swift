@@ -8,7 +8,7 @@ extension WorkflowEdit {
             public let when: Field.Condition?
             public let gives: String?
         }
-        public let name, group, symbol, color: String
+        public let name, does, group, symbol, color: String
         public let how, gives, named, own: String?
         public let say: [Say]
     }
@@ -162,7 +162,7 @@ extension WorkflowEdit {
             case ("stage", let id?):
                 guard let step = draft.step(id) else { return "what an earlier step made" }
                 let made = kind(of: step)?.block?.gives?.lowercased() ?? "result"
-                return "the " + (parts.count > 2 && parts[2] == "items" ? "findings" : made) + " from " + step.title
+                return "the " + (parts.count > 2 && parts[2] == "items" ? "findings" : made) + (isNamed(step) ? " from " + step.title : "")
             default: return "a detail"
             }
         }.split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -212,6 +212,8 @@ public struct WorkflowOutline: Sendable {
     private let edit: WorkflowEdit
     private let draft: WorkflowEdit.Draft
     private var drawn = Set<String>()
+    /// Where the answers above lead first. Each is drawn under its own answer, not somewhere down another's chain.
+    private var awaited = Set<String>()
     private var places: [String: WorkflowEdit.Spot] = [:]
     private var later: [(spot: WorkflowEdit.Spot, target: String, label: String)] = []
 
@@ -245,7 +247,7 @@ public struct WorkflowOutline: Sendable {
             chain.end = target == "end" && spot?.link.hasPrefix("options.") == true ? .closed : .open
             return chain
         }
-        guard drawn.insert(target).inserted else {
+        guard !awaited.contains(target), drawn.insert(target).inserted else {
             chain.end = trail.contains(target) ? .back(target) : .joins(target)
             return chain
         }
@@ -257,7 +259,10 @@ public struct WorkflowOutline: Sendable {
         }
         var link = Link(id: target)
         let goesOn = kind?.acceptsNext ?? step.branches.isEmpty
+        let first = Set(step.branches.map(\.target)).subtracting(drawn).subtracting(awaited)
+        awaited.formUnion(first)
         for branch in step.branches {
+            if first.contains(branch.target) { awaited.remove(branch.target) }
             link.ways.append(self.chain(branch.answer.isEmpty ? "No answer yet" : branch.answer, after(branch.path, branch.answer), branch.target, trail))
         }
         func text(_ path: String) -> String { step[path]?.text ?? "" }
@@ -267,7 +272,7 @@ public struct WorkflowOutline: Sendable {
             let label = !step.branches.isEmpty ? "Otherwise" : asks ? "Approved" : nil
             let on = self.chain(label, after("next", label), text("next"), trail)
             if !step.branches.isEmpty { link.ways.append(on) }
-            else if asks, !drawn.contains(text("onFail")) {
+            else if asks, !drawn.contains(text("onFail")), !awaited.contains(text("onFail")) {
                 link.ways = [on, self.chain("Sent back", after("onFail", "Sent back"), text("onFail"), trail)]
             } else {
                 link.spot = after("next")

@@ -118,13 +118,21 @@ public struct WorkflowStepLibrary: View {
             .fixedSize(horizontal: false, vertical: true)
             .padding(12)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(colors.surfaceCell, in: RoundedRectangle(cornerRadius: WorkflowMetrics.radius, style: .continuous))
+            .background(Self.fill(colors), in: RoundedRectangle(cornerRadius: WorkflowMetrics.radius, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
-        .accessibilityHint(Text(verbatim: source.plain(kind.about, source.draft, room: 400)))
+        .accessibilityHint(Text(verbatim: kind.block?.does ?? kind.about))
         .accessibilityIdentifier("workflow.kind." + kind.kind)
+    }
+
+    private static func fill(_ colors: ThemeColors) -> Color {
+        #if os(macOS)
+        colors.surfaceField
+        #else
+        colors.surfaceCell
+        #endif
     }
 
     private func pick(_ kind: WorkflowEdit.Kind) {

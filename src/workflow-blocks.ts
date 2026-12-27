@@ -8,7 +8,8 @@ import { parseSchedule, WEEKDAYS } from "./flow-schedule.js";
 /** `{path}` is a setting a person can change, `{path=words}` says it in these words, `{path?words}` is said while it is empty. */
 type Say = { text: string; when?: { path: string; is: unknown[] }; gives?: string };
 export type StepBlock = {
-  name: string; group: (typeof BLOCK_GROUPS)[number]["id"]; symbol: string;
+  /** What it does, for the panel beside it. */
+  name: string; does: string; group: (typeof BLOCK_GROUPS)[number]["id"]; symbol: string;
   color: "get" | "choose" | "make" | "ask" | "send" | "end";
   /** Runs the same way each time, or an agent does it. Left out where neither is so: a person decides, or it waits. */
   how?: "fixed" | "ai";
@@ -36,47 +37,65 @@ const ALSO: Partial<Record<FlowStageKind, string[]>> = { sort: ["sort.answers"],
 
 /** A kind left out here still works: it reads by its label, with a plain tile, under More. */
 const STEP_BLOCKS: Partial<Record<FlowStageKind, StepBlock>> = {
-  report: { name: "Look something up", group: "get", color: "get", symbol: "magnifyingglass", how: "ai", gives: "Report",
+  report: { name: "Look something up", does: "An agent looks into it and writes a report. Nothing is changed.",
+    group: "get", color: "get", symbol: "magnifyingglass", how: "ai", gives: "Report",
     own: "instructions", say: [{ text: "Look into {instructions?something}" }] },
-  tool: { name: "Use a connected app", group: "get", color: "get", symbol: "square.grid.2x2.fill", how: "fixed", gives: "Answer",
+  tool: { name: "Use a connected app", does: "Uses one of this project’s connected apps, like Slack or Notion.",
+    group: "get", color: "get", symbol: "square.grid.2x2.fill", how: "fixed", gives: "Answer",
     say: [{ text: "Use {tool.server?an app} to {tool.name?do something}" }] },
-  request: { name: "Use a web address", group: "get", color: "get", symbol: "globe", how: "fixed", gives: "Answer", say: [
+  request: { name: "Use a web address", does: "Gets something from a web address, or sends the details there, and keeps the answer.",
+    group: "get", color: "get", symbol: "globe", how: "fixed", gives: "Answer", say: [
     { when: method("GET"), text: "Get what’s at {request.url?a web address}" },
     { when: method("DELETE"), text: "Delete what’s at {request.url?a web address}" },
     { text: "Send the details to {request.url?a web address}" }] },
-  sort: { name: "Go different ways", group: "choose", color: "choose", symbol: "arrow.triangle.branch", how: "ai", gives: "Answer",
+  sort: { name: "Go different ways", does: "AI reads the request and picks the way it goes. When it isn’t sure, the request goes where you say.",
+    group: "choose", color: "choose", symbol: "arrow.triangle.branch", how: "ai", gives: "Answer",
     say: [{ text: "Decide: {sort.question?which way to go}" }] },
-  wait: { name: "Wait", group: "choose", color: "choose", symbol: "clock.fill", gives: "Request", say: [
+  wait: { name: "Wait", does: "Waits for a reply, for a while, or for set hours, then goes on.",
+    group: "choose", color: "choose", symbol: "clock.fill", gives: "Request", say: [
     { when: waits("time"), text: "Wait {wait.minutes?a while}" },
     { when: waits("hours"), text: "Wait until it’s between {wait.from} and {wait.to}" },
     { text: "Wait up to {wait.minutes?a while} for {wait.for=a reply}", gives: "Reply" }] },
-  inbox: { name: "Hold for a person", group: "choose", color: "choose", symbol: "hand.raised.fill", gives: "Request",
+  inbox: { name: "Hold for a person", does: "Requests wait here until a person moves them on.",
+    group: "choose", color: "choose", symbol: "hand.raised.fill", gives: "Request",
     say: [{ text: "Hold until someone moves it on" }] },
-  draft: { name: "Write something", group: "make", color: "make", symbol: "text.alignleft", how: "ai", gives: "Draft",
+  draft: { name: "Write something", does: "AI writes a reply, a summary or a note. Nothing is sent until a later block sends it.",
+    group: "make", color: "make", symbol: "text.alignleft", how: "ai", gives: "Draft",
     own: "instructions", say: [{ text: "Write {instructions?something}" }] },
-  task: { name: "Build something", group: "make", color: "make", symbol: "hammer.fill", how: "ai", gives: "Result",
+  task: { name: "Build something", does: "An agent does the work as a task, with your usual approvals and checks.",
+    group: "make", color: "make", symbol: "hammer.fill", how: "ai", gives: "Result",
     own: "instructions", say: [{ text: "Build {instructions?something}" }] },
-  subagent: { name: "Hand to a subagent", group: "make", color: "make", symbol: "person.fill", how: "ai", gives: "Answer",
+  subagent: { name: "Hand to a subagent", does: "One of your subagents reads the request and handles it within its rules.",
+    group: "make", color: "make", symbol: "person.fill", how: "ai", gives: "Answer",
     say: [{ text: "{subagent?A subagent} handles it: {instructions?what to do}" }] },
-  approval: { name: "Ask someone", group: "send", color: "ask", symbol: "person.fill.questionmark", gives: "Approval",
+  approval: { name: "Ask someone", does: "A person approves, or sends it back with a note.",
+    group: "send", color: "ask", symbol: "person.fill.questionmark", gives: "Approval",
     named: "Ask {approver?someone}: {title}", say: [{ text: "Ask {approver?someone} to approve" }] },
-  choose: { name: "Ask with buttons", group: "send", color: "ask", symbol: "hand.tap.fill", gives: "Answer",
+  choose: { name: "Ask with buttons", does: "Shows the owner what was done, with a button for each answer.",
+    group: "send", color: "ask", symbol: "hand.tap.fill", gives: "Answer",
     named: "Ask the owner: {title}", say: [{ text: "Ask the owner to choose {options?an answer}" }] },
-  notify: { name: "Send a message", group: "send", color: "send", symbol: "paperplane.fill", how: "fixed", gives: "Message",
+  notify: { name: "Send a message", does: "Posts a message to the project’s chat.",
+    group: "send", color: "send", symbol: "paperplane.fill", how: "fixed", gives: "Message",
     say: [{ text: "Post “{message?a message}” to the project’s chat" }] },
-  email: { name: "Send an email", group: "send", color: "send", symbol: "envelope.fill", how: "fixed", gives: "Email",
+  email: { name: "Send an email", does: "Sends an email from your address.",
+    group: "send", color: "send", symbol: "envelope.fill", how: "fixed", gives: "Email",
     say: [{ text: "Email {email.to?someone}: “{email.subject?no subject yet}”" }] },
-  send: { name: "Send the result", group: "send", color: "send", symbol: "tray.and.arrow.up.fill", how: "fixed", gives: "Result",
+  send: { name: "Send the result", does: "Sends the owner what the last step made, in their chat app.",
+    group: "send", color: "send", symbol: "tray.and.arrow.up.fill", how: "fixed", gives: "Result",
     say: [{ text: "Send the owner what the last step made" }] },
-  update: { name: "Reply where it came from", group: "send", color: "send", symbol: "arrowshape.turn.up.left.fill", how: "fixed", gives: "Reply", say: [
+  update: { name: "Reply where it came from", does: "Answers where the request came from: a comment on its issue, or a reply in its chat.",
+    group: "send", color: "send", symbol: "arrowshape.turn.up.left.fill", how: "fixed", gives: "Reply", say: [
     { when: { path: "close", is: [true] }, text: "Reply where it came from: “{message?a message}” and {close=close it}" },
     { text: "Reply where it came from: “{message?a message}” and {close=leave it open}" }] },
-  "pull-request": { name: "Open a pull request", group: "more", color: "make", symbol: "arrow.triangle.pull", how: "fixed", gives: "Pull request", say: [
+  "pull-request": { name: "Open a pull request", does: "Opens a pull request for what was built and waits for its checks.",
+    group: "more", color: "make", symbol: "arrow.triangle.pull", how: "fixed", gives: "Pull request", say: [
     { when: { path: "merge", is: ["squash", "merge", "rebase"] }, text: "Open a pull request and {merge=merge it} when its checks pass" },
     { text: "Open a pull request and {merge=leave merging to a person}" }] },
-  check: { name: "Run a script", group: "more", color: "get", symbol: "gearshape.fill", how: "fixed", gives: "Result",
+  check: { name: "Run a script", does: "Runs one of this project’s scripts. No AI.",
+    group: "more", color: "get", symbol: "gearshape.fill", how: "fixed", gives: "Result",
     say: [{ text: "Run the {script?chosen} script" }] },
-  done: { name: "Finish", group: "more", color: "end", symbol: "flag.fill", say: [{ text: "Finish" }] },
+  done: { name: "Finish", does: "The end of the workflow.",
+    group: "more", color: "end", symbol: "flag.fill", say: [{ text: "Finish" }] },
 };
 
 /** A kind with its block. Settings its sentence doesn't name are for Details. */

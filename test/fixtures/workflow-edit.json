@@ -254,6 +254,7 @@
       ],
       "block": {
         "name": "Build something",
+        "does": "An agent does the work as a task, with your usual approvals and checks.",
         "group": "make",
         "color": "make",
         "symbol": "hammer.fill",
@@ -307,6 +308,7 @@
       ],
       "block": {
         "name": "Look something up",
+        "does": "An agent looks into it and writes a report. Nothing is changed.",
         "group": "get",
         "color": "get",
         "symbol": "magnifyingglass",
@@ -353,6 +355,7 @@
       ],
       "block": {
         "name": "Write something",
+        "does": "AI writes a reply, a summary or a note. Nothing is sent until a later block sends it.",
         "group": "make",
         "color": "make",
         "symbol": "text.alignleft",
@@ -443,6 +446,7 @@
       ],
       "block": {
         "name": "Hand to a subagent",
+        "does": "One of your subagents reads the request and handles it within its rules.",
         "group": "make",
         "color": "make",
         "symbol": "person.fill",
@@ -521,6 +525,7 @@
       ],
       "block": {
         "name": "Ask someone",
+        "does": "A person approves, or sends it back with a note.",
         "group": "send",
         "color": "ask",
         "symbol": "person.fill.questionmark",
@@ -592,6 +597,7 @@
       ],
       "block": {
         "name": "Ask with buttons",
+        "does": "Shows the owner what was done, with a button for each answer.",
         "group": "send",
         "color": "ask",
         "symbol": "hand.tap.fill",
@@ -628,6 +634,7 @@
       ],
       "block": {
         "name": "Send the result",
+        "does": "Sends the owner what the last step made, in their chat app.",
         "group": "send",
         "color": "send",
         "symbol": "tray.and.arrow.up.fill",
@@ -790,6 +797,7 @@
       ],
       "block": {
         "name": "Go different ways",
+        "does": "AI reads the request and picks the way it goes. When it isn’t sure, the request goes where you say.",
         "group": "choose",
         "color": "choose",
         "symbol": "arrow.triangle.branch",
@@ -932,6 +940,7 @@
       ],
       "block": {
         "name": "Wait",
+        "does": "Waits for a reply, for a while, or for set hours, then goes on.",
         "group": "choose",
         "color": "choose",
         "symbol": "clock.fill",
@@ -986,6 +995,7 @@
       ],
       "block": {
         "name": "Hold for a person",
+        "does": "Requests wait here until a person moves them on.",
         "group": "choose",
         "color": "choose",
         "symbol": "hand.raised.fill",
@@ -1060,6 +1070,7 @@
       ],
       "block": {
         "name": "Open a pull request",
+        "does": "Opens a pull request for what was built and waits for its checks.",
         "group": "more",
         "color": "make",
         "symbol": "arrow.triangle.pull",
@@ -1129,6 +1140,7 @@
       ],
       "block": {
         "name": "Reply where it came from",
+        "does": "Answers where the request came from: a comment on its issue, or a reply in its chat.",
         "group": "send",
         "color": "send",
         "symbol": "arrowshape.turn.up.left.fill",
@@ -1182,6 +1194,7 @@
       ],
       "block": {
         "name": "Send a message",
+        "does": "Posts a message to the project’s chat.",
         "group": "send",
         "color": "send",
         "symbol": "paperplane.fill",
@@ -1251,6 +1264,7 @@
       ],
       "block": {
         "name": "Send an email",
+        "does": "Sends an email from your address.",
         "group": "send",
         "color": "send",
         "symbol": "envelope.fill",
@@ -1321,6 +1335,7 @@
       ],
       "block": {
         "name": "Use a connected app",
+        "does": "Uses one of this project’s connected apps, like Slack or Notion.",
         "group": "get",
         "color": "get",
         "symbol": "square.grid.2x2.fill",
@@ -1455,6 +1470,7 @@
       ],
       "block": {
         "name": "Use a web address",
+        "does": "Gets something from a web address, or sends the details there, and keeps the answer.",
         "group": "get",
         "color": "get",
         "symbol": "globe",
@@ -1593,6 +1609,7 @@
       ],
       "block": {
         "name": "Run a script",
+        "does": "Runs one of this project’s scripts. No AI.",
         "group": "more",
         "color": "get",
         "symbol": "gearshape.fill",
@@ -1617,6 +1634,7 @@
       "fields": [],
       "block": {
         "name": "Finish",
+        "does": "The end of the workflow.",
         "group": "more",
         "color": "end",
         "symbol": "flag.fill",

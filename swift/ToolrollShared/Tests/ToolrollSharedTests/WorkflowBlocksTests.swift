@@ -137,6 +137,11 @@ struct WorkflowBlocksTests {
             "OK? · After 1 day:", "nag", "+",
             "Nothing leads here yet:", "alone", "joins done",
         ])
+        let shared = try draft("""
+        {"id":"a","title":"A","kind":"sort","sort":{"answers":[{"answer":"One","to":"b"},{"answer":"Two","to":"c"}]}},
+        {"id":"b","title":"B","kind":"notify","next":"c"},{"id":"c","title":"C","kind":"done","next":null}
+        """)
+        #expect(read(WorkflowOutline(edit, shared)) == ["a", "  One:", "  b", "  joins c", "  Two:", "  c"], "Each answer's first step is under it")
         let begins = try engine { reply in
             reply["begins"] = .array([.object(["say": .string("Every weekday at 9:00"), "symbol": .string("alarm.fill"), "gives": .string("Orders")]),
                                       .object(["say": .string("When someone presses “Again”"), "symbol": .string("hand.tap.fill"), "gives": .string("Request"),
