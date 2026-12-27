@@ -3,7 +3,9 @@
  * in its own child process of the installed binary. Everything is throwaway and the world's own — its database, its
  * repository made from the case's fixture, its worktrees, its approver and worker — driven through the installed CLI
  * exactly as a person's project is (the real-model pilot's choreography, scripts/pilot.mjs). The world never learns
- * the plane's database: every command names the world's own (`--db`).
+ * the plane's database: every command names the world's own (`--db`). Setup's commands go through the CLI's own entry
+ * (cli.ts main) in this process, which has it loaded already: a start each would spend most of setup loading the same
+ * code again. The worker is a process of its own.
  *
  * Its builds run under the project's own fence, with the installed eval set (the hidden checks) and anything else the
  * runner names out of reach (TOOLROLL_EVAL_HIDDEN; `project sandbox --read-deny` on Windows), and every provider dispatch takes a slot of the runner's
@@ -18,6 +20,7 @@ import { fileURLToPath } from "node:url";
 import { run } from "./exec.js";
 import { EVAL_HIDDEN_ENV } from "./eval-gate.js";
 import { USE_TOOLROLL_GUARD } from "./launch-access.js";
+import { startPrograms } from "./program-folders.js";
 import { EVALS_ROOT, worldSecret, type EvalCase } from "./evals.js";
 
 /** The installed CLI, as the world's commands run it (the sources under a test). */
@@ -45,14 +48,19 @@ export async function runEvalWorld(one: EvalCase, input: { worldDir: string; dat
   const repo = join(worldDir, "repo"), pool = join(worldDir, "pool");
   const hidden = [EVALS_ROOT.replace(/\/$/, ""), ...input.deny].map(path => existsSync(path) ? realpathSync(path) : path);
   const cli = evalCliEntry();
-  const say = async (argv: string[], timeoutMs = 120_000): Promise<Record<string, unknown>> => {
-    const result = await run(cli.file, [...cli.args, ...argv, "--db", databaseFile, "--json"], { cwd: worldDir, timeoutMs, maxBuffer: 4 * 1024 * 1024 });
+  const say = async (argv: string[]): Promise<Record<string, unknown>> => {
+    const { main } = await import("./cli.js");
+    const said: string[] = [];
+    const code = await main([...argv, "--db", databaseFile, "--json"], line => { said.push(line); });
     let body: Record<string, unknown> = {};
-    try { body = JSON.parse(result.stdout) as Record<string, unknown>; } catch { /* below */ }
-    if (result.code !== 0 || body["ok"] === false) throw new Error(`${argv.slice(0, 2).join(" ")}: ${String(body["message"] ?? result.stderr).slice(0, 300)}`);
+    try { body = JSON.parse(said.join("\n")) as Record<string, unknown>; } catch { /* below */ }
+    if (code !== 0 || body["ok"] === false) throw new Error(`${argv.slice(0, 2).join(" ")}: ${String(body["message"] ?? said.join(" ")).slice(0, 300)}`);
     return body;
   };
   try {
+    // As every command's own start does, for a caller that isn't the CLI: programs come only from folders no build can
+    // write, and the guard protects this world's database.
+    await startPrograms(["evals", "--db", databaseFile]);
     mkdirSync(repo, { recursive: true });
     for (const [path, body] of Object.entries(one.fixture)) writeNew(join(repo, ...path.split("/")), body);
     // The worker later commits the agent's changes through checkoutGit. Keep the world's synthetic identity in its
