@@ -31,8 +31,10 @@ export type GuardPaths = {
   agent?: string | null;
   /** A terminal the person opened: its agent uses their own sign-in, not a private copy. */
   personal?: boolean;
-  /** Starts as the leader of a session made for it alone, a terminal's or none, and is ended by a signal to its group. */
+  /** Starts as the leader of a terminal's own session, and is ended by closing it. */
   terminal?: boolean;
+  /** Starts as the leader of a session of its own with no terminal, and is ended by a signal to its group. */
+  detached?: boolean;
   /** Primary checkout, including when its Git data must not be writable. */
   primary?: string | null;
   /** A private clone's separate Git folder. */
@@ -513,7 +515,7 @@ function backend() {
 }
 
 // Start a session before exec on macOS. Keep a session leader's own PTY, but never
-// inherit the console's controlling terminal. Linux uses bwrap --new-session, except in a terminal of its own.
+// inherit the console's controlling terminal. Linux uses bwrap --new-session, except in a session of its own.
 const detach = ["-t", "-X", "-e",
   'syscall(147) != -1 or syscall(310, 0) == $$ or !open(my $t, "<", "/dev/tty") or die "toolroll: inherited terminal"; exec { $ARGV[0] } @ARGV; die "toolroll: guard unavailable";'];
 
@@ -521,6 +523,13 @@ const RESET_SIGNALS = ["/usr/bin/env", "--default-signal=HUP,TERM"];
 let resets: boolean | null = null;
 /** Whether this system's env can do it (coreutils 8.31, 2019). Without it a closed terminal's program ends at once. */
 const resetsSignals = (): boolean => resets ??= spawnSync(RESET_SIGNALS[0]!, [...RESET_SIGNALS.slice(1), "true"], { env: {}, stdio: "ignore", timeout: 5_000 }).status === 0;
+
+// The first process of a launch that is given time to end. Everything in the launch ends with it, and bwrap only after
+// that, so nothing of it is left once bwrap is gone. A signal to the group is for the program: this one waits for it. When
+// a terminal closes it waits for the jobs its shell left too, as each has heard the close; what outlasts the grace is
+// killed from outside. A program that ends on its own takes its jobs with it. How it ended is only in the exit code, not
+// said by this shell where the program writes its errors.
+const FIRST = 'trap "toolroll_closed=$0" HUP; trap : TERM; exec 9>&2 2>/dev/null; (exec "$@" 2>&9 9>&-); toolroll_code=$?; [ $toolroll_code = 129 ] && toolroll_closed=$0; while [ "$toolroll_closed" = terminal ] && set -- /proc/[0-9]* && [ $# -gt 1 ]; do sleep 0.05; done; exit $toolroll_code';
 
 /** Whose sign-in each agent uses, by the name of its program. */
 const AGENTS: Readonly<Record<string, string>> = { claude: "claude", codex: "codex", gemini: "gemini", agy: "gemini", pi: "pi", grok: "grok" };
@@ -535,16 +544,18 @@ export function guardCommand(file: string, args: readonly string[], paths: Guard
     if (!layout.hidden.includes(layout.program)) layout.hidden.push(layout.program);
     if (!guardAvailable()) return fail();
     const quiet = binary === bwrap && layout.alone ? quietWorld(layout.hidden) : null;
-    const prefix = binary === sandbox ? ["-p", "(version 1)\n(allow default)\n" + seatbelt(layout)]
-      : [...(quiet ? ["--seccomp", "9"] : []), ...(paths.terminal ? [] : ["--new-session"]), ...quiet ? spaceOf(quiet.start) : openWorld(), ...mounts(layout, quiet), ...(paths.start === undefined ? [] : ["--chdir", paths.start]), "--"];
     // The signal that ends it goes to its whole group. bwrap itself must not end first and take the program with it,
-    // before the program has had its moment to save. Inside, the program hears the signal as usual.
-    const patient = binary === bwrap && !quiet && paths.terminal === true && resetsSignals();
+    // before the program has had its moment to save. Inside, the program hears the signal as usual, so it stays in the
+    // session it was given: nothing reaches the console's terminal from there.
+    const patient = binary === bwrap && !quiet && (paths.terminal === true || paths.detached === true) && resetsSignals();
+    const ownSession = patient || paths.terminal === true;
+    const prefix = binary === sandbox ? ["-p", "(version 1)\n(allow default)\n" + seatbelt(layout)]
+      : [...(quiet ? ["--seccomp", "9"] : []), ...(ownSession ? [] : ["--new-session"]), ...(patient ? ["--as-pid-1"] : []), ...quiet ? spaceOf(quiet.start) : openWorld(), ...mounts(layout, quiet), ...(paths.start === undefined ? [] : ["--chdir", paths.start]), "--"];
     const command = binary === sandbox ? ["/usr/bin/perl", ...(paths.start === undefined ? detach : [...detach.slice(0, -1), 'chdir shift @ARGV or die "toolroll: no folder to start in"; ' + detach.at(-1)!, paths.start]), binary]
       // Without the filter to open, the shell ends there.
       : quiet ? ["/bin/sh", "-c", 'exec 9< "$0" || exit 126; exec "$@"', keptFilter(paths.databaseFile), binary]
       : patient ? ["/bin/sh", "-c", 'trap "" HUP TERM; exec "$@"', "terminal", binary] : [binary];
-    return { file: command[0]!, args: [...command.slice(1), ...prefix, ...(patient ? RESET_SIGNALS : []), file, ...args], env: {} as Record<string, string> };
+    return { file: command[0]!, args: [...command.slice(1), ...prefix, ...(patient ? [...RESET_SIGNALS, "/bin/sh", "-c", FIRST, paths.terminal ? "terminal" : "agent"] : []), file, ...args], env: {} as Record<string, string> };
   } catch { return fail(); }
 }
 

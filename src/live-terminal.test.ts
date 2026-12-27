@@ -345,6 +345,21 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
     } finally { await slow.stop(); }
   });
 
+  test.skipIf(INSIDE_FENCE)("a job that saves as its terminal closes gets the whole grace, though the shell is gone at once", async () => {
+    const slow = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, "saving"), closeGraceMs: CLOSE_GRACE_MS, processes: ownProcesses, programs: { shell: { file: "/bin/sh", args: [] } }, env: () => ({ PATH: process.env["PATH"] ?? "", HOME: dir }) });
+    try {
+      const started = await slow.start(ALEX, repo, "shell");
+      const { seen, viewer } = watcher();
+      slow.attach(started.id, viewer);
+      // Beside it, one that never leaves on its own: it is ended when the grace is over, and with it the terminal.
+      slow.input(started.id, `(trap '' HUP; while :; do sleep 0.1; done) & (trap 'sleep 1; echo saved > saved.txt; exit' HUP; echo armed-$((6*7)); while :; do sleep 0.1; done) &\n`);
+      await until(() => seen.out.includes("armed-42"));
+      await slow.close(started.id);
+      expect(readFileSync(join(started.worktree, "saved.txt"), "utf8")).toBe("saved\n");
+      expect(slow.get(started.id)).toMatchObject({ cleanup: "clean" });
+    } finally { await slow.stop(); }
+  });
+
   // A real process stands in for "someone else's": the injected table says what the sweep sees of it. Never signalled.
   type Inner = { sessions: Map<string, { leader: number; tty: string | null }> };
   const bystander = () => spawnChild("/bin/sleep", ["30"], { stdio: "ignore" });

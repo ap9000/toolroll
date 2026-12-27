@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { launchOf } from "./acp-attest.js";
-import type { AcpControl } from "./exec.js";
+import { ACP_SHUTDOWN_MS, type AcpControl } from "./exec.js";
 import { linuxFenceAvailable, macosFenceAvailable } from "./agent-fence.js";
 import { acquire } from "./claim.js";
 import { invokeAgent, type InvokeResult } from "./invoke.js";
@@ -95,11 +95,11 @@ function check(): void {
  * (session/close's answer, then EOF, then SIGTERM, then SIGKILL), each in seconds rather than the plane's own. */
 const SHUTDOWN_MS = { close: 1_000, eof: 2_000, term: 1_000 };
 const PIPES_AFTER_EXIT_MS = 1_000;
-function run(mode: string, extra: { idleTimeoutMs?: number; timeoutMs?: number; onControl?: (control: AcpControl) => void; handshakeMs?: number } = {}): Promise<InvokeResult> {
+function run(mode: string, extra: { idleTimeoutMs?: number; timeoutMs?: number; onControl?: (control: AcpControl) => void; handshakeMs?: number; shutdownMs?: { close: number; eof: number; term: number } } = {}): Promise<InvokeResult> {
   const env = { FAKE_ACP: mode, FAKE_ACP_LOG: join(worktree, ".agent.log"), FAKE_ACP_RAN: join(worktree, ".ran") };
   return invokeAgent(store, runId, SPEC, ASK, {
     keyHome: home, env, idleTimeoutMs: extra.idleTimeoutMs ?? 20_000, timeoutMs: extra.timeoutMs ?? 60_000,
-    acp: { prompt: "", model: "", expect: null, shutdownMs: SHUTDOWN_MS, pipesAfterExitMs: PIPES_AFTER_EXIT_MS, ...(extra.onControl === undefined ? {} : { onControl: extra.onControl }), ...(extra.handshakeMs === undefined ? {} : { handshakeMs: extra.handshakeMs }) },
+    acp: { prompt: "", model: "", expect: null, shutdownMs: extra.shutdownMs ?? SHUTDOWN_MS, pipesAfterExitMs: PIPES_AFTER_EXIT_MS, ...(extra.onControl === undefined ? {} : { onControl: extra.onControl }), ...(extra.handshakeMs === undefined ? {} : { handshakeMs: extra.handshakeMs }) },
   });
 }
 const ran = () => existsSync(join(worktree, ".ran"));
@@ -266,8 +266,15 @@ describe.skipIf(!FENCED)("an ACP agent through the gateway, inside the fence", (
     const result = await run("ignore-term");
     if (result.kind !== "ran") throw new Error(JSON.stringify(result));
     expect(result.outcome.code).toBe(0);
-    // On Linux the agent runs under the sandbox runtime's own processes, which end at the SIGTERM and take it with them.
-    expect(result.outcome.acp?.exit?.how).toBe(process.platform === "linux" ? "term" : "kill");
+    expect(result.outcome.acp?.exit?.how).toBe("kill");
+  }, 30_000);
+
+  test("an agent told to stop gets its moment to save, with the product's own times", async () => {
+    check();
+    const result = await run("save-on-term", { shutdownMs: ACP_SHUTDOWN_MS });
+    if (result.kind !== "ran") throw new Error(JSON.stringify(result));
+    expect(readFileSync(join(worktree, "saved.txt"), "utf8")).toBe("saved\n");
+    expect(result.outcome).toMatchObject({ code: 0, acp: { exit: { how: "term" } } });
   }, 30_000);
 
   test("an agent that never answers initialize is stopped by the handshake deadline", async () => {

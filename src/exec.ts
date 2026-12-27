@@ -334,7 +334,7 @@ const isHeld = (file: string, bag: Bounds) => ownOf(file, bag) !== undefined || 
  * confinement is required and that no sandbox here can wrap is refused (ContainmentRefusal): nothing runs, and nothing
  * falls back to running it unwrapped.
  */
-export function confined(file: string, args: readonly string[], bag: Bounds & { cwd?: string | undefined; temp?: string | undefined; env?: Record<string, string | undefined> | undefined }): { file: string; args: string[]; env: Record<string, string> } {
+export function confined(file: string, args: readonly string[], bag: Bounds & { cwd?: string | undefined; temp?: string | undefined; env?: Record<string, string | undefined> | undefined; /** It is spawned detached, as the leader of a session of its own. */ detached?: boolean }): { file: string; args: string[]; env: Record<string, string> } {
   const own = ownOf(file, bag);
   if (own) {
     if (bag.guard || bag.fence || bag.fenceGrants) throw new ContainmentRefusal(GUARD_REFUSAL);
@@ -346,12 +346,12 @@ export function confined(file: string, args: readonly string[], bag: Bounds & { 
   // together some other way, and would run bare wherever no OS fence applies. Nothing runs.
   if (bag.guard) {
     if (bag.confinement !== "required" || bag.fence || bag.fenceGrants) throw new ContainmentRefusal(GUARD_REFUSAL);
-    try { return guardCommand(file, args, bag.guard); }
+    try { return guardCommand(file, args, { ...bag.guard, ...(bag.detached ? { detached: true } : {}) }); }
     catch { throw new ContainmentRefusal(GUARD_REFUSAL); }
   }
   if ((fence.length > 0 || bag.fenceGrants?.guard) && bag.confinement !== "required") throw new ContainmentRefusal("This process was given a fence that isn't marked required, so it was not started.");
   if (fence.length > 0 && (macosFenceAvailable() || linuxFenceAvailable())) {
-    try { return sandboxedSpawn(file, args, fence, bag.fenceGrants); }
+    try { return sandboxedSpawn(file, args, fence, bag.detached && bag.fenceGrants?.guard ? { ...bag.fenceGrants, guard: { ...bag.fenceGrants.guard, detached: true } } : bag.fenceGrants); }
     catch (error) {
       if (error instanceof Error && error.message === APPROVE_AGAIN) throw new ContainmentRefusal(APPROVE_AGAIN);
       if (bag.fenceGrants?.guard) throw new ContainmentRefusal(GUARD_REFUSAL);
@@ -417,7 +417,7 @@ function spawnContained(
 ): ContainedSpawn {
   // The agent fence wraps the target itself (sandbox-exec then execs it, same pid).
   const held = isHeld(file, bag);
-  const sandboxed = confined(file, args, { ...bag, cwd: spawnOptions.cwd, temp: spawnOptions.env?.["TMPDIR"], env: spawnOptions.env });
+  const sandboxed = confined(file, args, { ...bag, cwd: spawnOptions.cwd, temp: spawnOptions.env?.["TMPDIR"], env: spawnOptions.env, detached: spawnOptions.detached });
   ({ file, args } = sandboxed);
   spawnOptions = { ...spawnOptions, env: withSandboxEnv(spawnOptions.env, sandboxed.env, held, bag.guard?.ownPrograms) };
   // The policy refusal comes first: nothing is reserved, recorded or

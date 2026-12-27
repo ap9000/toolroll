@@ -218,6 +218,28 @@ describe("Claude background work (item 5)", () => {
     }
   });
 
+  test("chat-turn.ts gives an agent it stops its moment to save", async () => {
+    const root = tempDir("dc-bg-save-"), repo = makeGitRepo(root), stateRoot = join(root, "state");
+    const store = openStore(join(root, "state", "orders.db"));
+    const saved = join(repo, "saved.txt");
+    const fakeClaude = makeFakeClaude(root, `
+      import { writeFileSync } from "node:fs";
+      process.on("SIGTERM", () => setTimeout(() => { writeFileSync(${JSON.stringify(saved)}, "saved"); process.exit(0); }, 1_000));
+      writeFileSync(${JSON.stringify(join(repo, "armed.txt"))}, "");
+      setInterval(() => {}, 10_000);
+    `);
+    const stop = new AbortController();
+    const armed = setInterval(() => { if (existsSync(join(repo, "armed.txt"))) stop.abort(); }, 20);
+    try {
+      const { specPath } = makeTurnSpec({ store, stateRoot, repo, binary: fakeClaude, prompt: "Save when stopped" });
+      await runChatTurn(specPath, () => {}, { signal: stop.signal });
+      expect(readFileSync(saved, "utf8")).toBe("saved");
+    } finally {
+      clearInterval(armed);
+      store.close();
+    }
+  });
+
   test("direct-host keeps turn running on first result while background work is pending, shows sanitized progress, keeps both answers, and counts cumulative budget once", async () => {
     const root = tempDir("dc-bg-host-"), repo = makeGitRepo(root), store = openStore(join(root, "state", "orders.db"));
     const at = T0.toISOString();

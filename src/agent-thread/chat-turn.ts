@@ -355,7 +355,7 @@ export async function runChatTurn(
     else {
       const fenceGrants = withChatTools(turn.fence.fenceGrants, tools);
       if (turn.temp !== null) Object.assign(env, tempEnv(turn.temp), { CLAUDE_CODE_TMPDIR: turn.temp });
-      launch = confined(turn.binary, argv, { fence: turn.fence.fence, fenceGrants, confinement: "required", cwd: turn.cwd, ...(turn.temp === null ? {} : { temp: turn.temp }) });
+      launch = confined(turn.binary, argv, { fence: turn.fence.fence, fenceGrants, confinement: "required", detached: true, cwd: turn.cwd, ...(turn.temp === null ? {} : { temp: turn.temp }) });
     }
   } catch (error) {
     confineMs = Math.round(performance.now() - tConfine);

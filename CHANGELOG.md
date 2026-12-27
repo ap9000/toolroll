@@ -26,6 +26,8 @@ the older format.
 - **Switching accounts.** Switching accounts in the Mac app closes open confirmations.
 - **Closed terminals on Linux.** A terminal you closed can be removed again when Toolroll's own programs started
   after it. If something is still working in its folder, the message says which process.
+- **Time to save on Linux.** When a terminal closes or a chat's agent is stopped, the programs in it get a moment to
+  save before they are ended, as on a Mac.
 
 ### Action needed
 

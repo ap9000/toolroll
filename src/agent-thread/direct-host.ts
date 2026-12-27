@@ -377,7 +377,7 @@ function appendHostTiming(dir: string, fields: Record<string, string | number>):
 
 function defaultSpawnTurn(custody: CustodyIO, input: { binary: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv; logPath: string; stderrPath: string; fence?: DirectChatTurnFence }) {
   const launch = input.fence === undefined ? { file: input.binary, args: input.args, env: {} as Record<string, string> }
-    : confined(input.binary, input.args, { fence: input.fence.launch.fence, fenceGrants: input.fence.launch.fenceGrants, confinement: input.fence.launch.confinement, cwd: input.cwd, temp: input.fence.temp });
+    : confined(input.binary, input.args, { fence: input.fence.launch.fence, fenceGrants: input.fence.launch.fenceGrants, confinement: input.fence.launch.confinement, detached: true, cwd: input.cwd, temp: input.fence.temp });
   mkdirSync(dirname(input.logPath), { recursive: true, mode: 0o700 });
   const outFd = openSync(input.logPath, "a", 0o600), errFd = openSync(input.stderrPath, "a", 0o600);
   try {

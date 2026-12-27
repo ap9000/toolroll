@@ -1,5 +1,5 @@
 /** Native only. Run on the host: a second Seatbelt profile cannot be installed inside a Mac sandbox. */
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { createServer } from "node:net";
@@ -681,7 +681,7 @@ test.runIf(process.platform === "linux").each([
     let made = false; try { fs.mkdirSync(${q(own)}, { recursive: true }); fs.writeFileSync(${q(join(own, "mine"))}, "x"); made = true; } catch {}
     console.log(JSON.stringify({ seen, made }));`;
   // Only root adds to a real /run. Inside this stand-in for the computer, what root owns looks like nobody's: say again whose it is.
-  const script = `import { spawnSync } from "node:child_process"; import fs, { existsSync, writeFileSync } from "node:fs"; import { syncBuiltinESMExports } from "node:module";
+  const script = `import { spawn, spawnSync } from "node:child_process"; import fs, { existsSync, writeFileSync } from "node:fs"; import { syncBuiltinESMExports } from "node:module";
     for (const name of ["lstatSync", "statSync"]) { const real = fs[name]; fs[name] = (...given) => { const found = real(...given); if (found?.uid === 65534) found.uid = 0; return found; }; }
     syncBuiltinESMExports();
     const { guardCommand } = await import(${JSON.stringify(guard)});
@@ -853,4 +853,34 @@ test("a launch that works alone reaches no network, no other program and nothing
     expect(existsSync(join(checkout, "made.txt"))).toBe(true);
     for (const left of [shared, beside, join(home, "left.txt")]) expect(existsSync(left), left).toBe(false);
   } finally { server.close(); service.close(); }
+});
+
+test.skipIf(process.platform !== "linux")("a launch ended through its group: its program hears it, nothing outlasts it, and nothing is added to what it says", async () => {
+  const { paths, checkout } = fixture();
+  const program = `require("node:child_process").spawn("/bin/sh", ["-c", "trap '' TERM; exec sleep 60"], { stdio: "ignore" });
+    process.on("SIGTERM", () => setTimeout(() => { console.log("heard"); console.error("its own words"); process.exitCode = 3; process.exit(); }, 300));
+    setInterval(() => {}, 1000); console.log("ready");`;
+  const start = (file: string, args: string[]) => {
+    const wrapped = guardCommand(file, args, { ...paths, detached: true });
+    const child = track(spawn(wrapped.file, wrapped.args, { cwd: checkout, detached: true, env: { HOME: homedir(), PATH: "/usr/bin:/bin" }, stdio: ["ignore", "pipe", "pipe"] }));
+    let out = "", err = "";
+    child.stdout!.on("data", part => { out += String(part); });
+    child.stderr!.on("data", part => { err += String(part); });
+    return { child, said: () => ({ out, err }) };
+  };
+  const patient = start(process.execPath, ["-e", program]);
+  await once(patient.child.stdout!, "data");
+  const closed = once(patient.child, "close");
+  process.kill(-patient.child.pid!, "SIGTERM");
+  const [code] = await once(patient.child, "exit");
+  // The one that ignored the signal went with the program: by the time the launch has ended, its group is empty.
+  expect(() => process.kill(-patient.child.pid!, 0)).toThrow(/ESRCH/);
+  await closed;
+  expect({ code, ...patient.said() }).toEqual({ code: 3, out: "ready\nheard\n", err: "its own words\n" });
+  // One that has nothing to save ends at once, as a program ended by that signal.
+  const plain = start("/bin/sh", ["-c", "echo ready; exec sleep 60"]);
+  await once(plain.child.stdout!, "data");
+  process.kill(-plain.child.pid!, "SIGTERM");
+  const [ended] = await once(plain.child, "close");
+  expect({ code: ended, ...plain.said() }).toEqual({ code: 143, out: "ready\n", err: "" });
 });

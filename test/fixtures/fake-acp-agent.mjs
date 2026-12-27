@@ -3,7 +3,7 @@
 // ok | stall | quiet-exit | wrong-version | refuse-model | descendant | slow (holds the prompt until cancelled or killed)
 // | double-answer (a second, conflicting answer with no newline, then exit) | pipe-holder (a stray in its group keeps
 // stdout open) | escaped-pipe-holder (the same, in a group of its own) | ignore-term (answers, then ignores EOF and
-// SIGTERM) | silent-init (never answers initialize) | permission (asks to run a command, then finishes) | bad-permission
+// SIGTERM) | save-on-term (answers, ignores EOF, and needs a second after SIGTERM to write saved.txt) | silent-init (never answers initialize) | permission (asks to run a command, then finishes) | bad-permission
 // (asks with two options under one id) | wait-go (finishes once a file named "go" appears in its working directory,
 // first calling its first offered tool's broker and writing the status to broker.status).
 // With no FAKE_ACP it reads the prompt instead (Direct Chat hands an agent no environment of the test's): "sleep 120",
@@ -136,6 +136,10 @@ process.stdin.on("data", chunk => {
         writeFileSync(join(cwd, "stray.pid"), String(stray.pid));
       }
       if (mode === "ignore-term") { process.on("SIGTERM", () => {}); process.stdin.removeAllListeners("end"); setInterval(() => {}, 1000); }
+      if (mode === "save-on-term") {
+        process.on("SIGTERM", () => setTimeout(() => { writeFileSync(join(cwd, "saved.txt"), "saved\n"); process.exit(0); }, 1000));
+        process.stdin.removeAllListeners("end"); setInterval(() => {}, 1000);
+      }
       if (mode === "descendant") {
         const child = spawn("sleep", ["300"], { stdio: "ignore" });
         writeFileSync(join(cwd, "descendant.pid"), String(child.pid));
