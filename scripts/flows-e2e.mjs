@@ -39,7 +39,7 @@ import { checkedEnv, flag, keyedHeaders, kitSave, groupList, mailSink, option, R
 const GROUPS = {
   build: { journeys: 4, real: 3, shared: 1, about: "The lead saves a script and draws a flow from plain words, and a card goes all the way through a real build" },
   lead: { journeys: 5, real: 2, shared: 1, about: "The lead draws a sorting flow and a reply-and-approve flow from plain words" },
-  steps: { journeys: 6, real: 1, shared: 1, about: "A workflow is edited as blocks, steps are added, copied, moved, deleted and brought back, Jev sorts through OpenRouter, a Draft step writes with the lead's agent, and web request, email and tool steps reach outside" },
+  steps: { journeys: 7, real: 1, shared: 1, about: "A workflow is edited as blocks, the next step is said, steps are added, copied, moved, deleted and brought back, Jev sorts through OpenRouter, a Draft step writes with the lead's agent, and web request, email and tool steps reach outside" },
   triggers: { journeys: 10, real: 1, shared: 1, about: "A failing script and Insights, a script that waits for browser use until a person allows it, then a public form, a webhook, GitHub, a schedule, mentions, and the lead on where flows break" },
 };
 /** Not a group: the checks every group has (the first-run setup; the kit adds the browser-error check). */
@@ -807,6 +807,84 @@ await journey("steps", SCRIPTED, "A workflow is edited as blocks: words changed 
     await page.locator("[data-workflow-editor]").waitFor({ state: "detached" });
     const last = await saved();
     if (last.find(one => one.id === "tell").message !== "Refund it now" || last.find(one => one.id === "swap").next !== "finish") throw Error("The phone's changes weren't saved");
+  } finally { await page.emulateMedia({ colorScheme: null }); await page.setViewportSize(original); }
+  return { flow: id };
+});
+
+await journey("steps", SCRIPTED, "The next step is said, asked about, shown filled in from a real request, changed and kept, at a desk and on a phone; nothing changes before Keep", ["Sign in and turn the lead chat on (first-run setup)"], async () => {
+  const { id, post } = await drawn("Late parcels", [at("new", "New requests", "inbox", 0, 0, "ask"), at("ask", "Refund it?", "approval", 300, 0, "done", { toOwner: true }), at("done", "Done", "done", 600, 0, null)]);
+  await post("cards", { title: "Parcel 42 is late", description: "Where is parcel 42? priya@example.com" });
+  const before = JSON.stringify((await flowView(id)).stages), original = page.viewportSize(), button = name => page.getByRole("button", { name, exact: true });
+  const box = page.locator("#workflow-say-text"), card = is => page.locator(`[data-say="${is}"]`), order = () => page.locator("[data-edit-step]").evaluateAll(all => all.map(one => one.dataset.editStep));
+  script({ role: "step", when: [/Tell the team/], unless: [/Shop team/], times: 1, hold: true, answer: { question: "Who should hear about it?", options: ["Shop team", "Everyone"] } });
+  script({ role: "step", when: [/Shop team/], unless: [/Say thanks/], times: 1, answer: { blocks: [{ kind: "notify", set: { message: "Late: {{card.title}}" } }] } },
+    { role: "step", when: [/Say thanks/], times: 1, answer: { blocks: [{ kind: "draft", set: { instructions: "Thank them for {{card.title}}." } }, { kind: "notify", set: { message: "{{stage.$1}}" } }] } },
+    { role: "draft", when: [/Thank them/], answer: { text: "Thanks for telling us about parcel 42." } },
+    { role: "step", when: [/Email each customer/], times: 1, answer: { why: "One block can’t send each person their own email." } });
+  const pictures = async name => {
+    for (const colorScheme of ["light", "dark"]) {
+      await page.emulateMedia({ colorScheme });
+      if (await page.evaluate(() => [document.documentElement, document.querySelector("[data-blocks]")].some(one => one && one.scrollWidth > one.clientWidth + 1))) throw Error(`${name} is wider than the screen`);
+      await shot(`say-${name}-${colorScheme}`);
+    }
+    await page.emulateMedia({ colorScheme: null });
+  };
+  try {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(`${base}/flows/${id}?edit=1`);
+    await page.locator('[data-edit-step="new"]').click({ position: { x: 8, y: 8 } });
+    await box.fill("Tell the team");
+    // Its place shows while it is being said: right after the chosen block.
+    await card("place").waitFor();
+    if (!await page.locator('.wb-item:has([data-block="new"]) [data-say]').count()) throw Error("The next step doesn't go after the chosen block");
+    await pictures("place-desktop");
+    await page.keyboard.press("Enter");
+    await card("thinking").waitFor();
+    await pictures("thinking-desktop");
+    // Stopped, the words are back.
+    await button("Stop").click();
+    if (await box.inputValue() !== "Tell the team") throw Error("Stopping lost the words");
+    script({ role: "step", when: [/Tell the team/], unless: [/Shop team/], times: 1, answer: { question: "Who should hear about it?", options: ["Shop team", "Everyone"] } });
+    await box.press("Enter");
+    await card("asks").getByText("Who should hear about it?").waitFor();
+    await pictures("asks-desktop");
+    await button("Shop team").click();
+    await card("made").getByText("Late: Parcel 42 is late").waitFor();
+    await card("made").getByText("Using Priya’s request, “Parcel 42 is late”. Nothing was sent.").waitFor();
+    await button("Change something").click();
+    if (!await box.evaluate(el => el === document.activeElement)) throw Error("Change something doesn't go to the box");
+    await box.fill("Say thanks in it");
+    await page.keyboard.press("Enter");
+    await card("made").getByText("Thanks for telling us about parcel 42.").first().waitFor();
+    await card("made").getByText("How it is saved").first().click();
+    await pictures("made-desktop");
+    if ((await order()).join() !== "new,ask,done" || JSON.stringify((await flowView(id)).stages) !== before) throw Error("Something changed before Keep");
+    await button("Keep").click();
+    await card("made").waitFor({ state: "detached" });
+    const kept = await order();
+    if (kept.length !== 5 || kept[0] !== "new" || kept[3] !== "ask") throw Error("The steps were kept elsewhere: " + kept);
+    if (await page.evaluate(() => document.activeElement?.dataset.editStep) !== kept[2]) throw Error("Keeping lost focus");
+    if (await page.getByText("Not tried yet").count() !== 2) throw Error("The new blocks don't say they weren't tried");
+    await pictures("kept-desktop");
+    await button("Save workflow").click();
+    await button("Save workflow").waitFor({ state: "detached" });
+    const stages = (await flowView(id)).stages, one = key => stages.find(s => s.id === key);
+    if (one("new").next !== kept[1] || one(kept[1]).next !== kept[2] || one(kept[2]).next !== "ask" || one(kept[2]).message !== `{{stage.${kept[1]}}}`) throw Error("Not saved as said: " + JSON.stringify(stages));
+
+    // What can't be done offers a block with the same words, on a phone.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${base}/flows/${id}?edit=1`);
+    await box.fill("Email each customer");
+    await pictures("place-phone");
+    await button("Send").click();
+    await card("cant").getByText("One block can’t send each person their own email.").waitFor();
+    if (await box.inputValue() !== "Email each customer") throw Error("The words are gone");
+    await pictures("cant-phone");
+    await button("Look something up").click();
+    await card("cant").waitFor({ state: "detached" });
+    await button("Save workflow").click();
+    await page.locator("[data-workflow-editor]").waitFor({ state: "detached" });
+    if ((await flowView(id)).stages.find(s => s.kind === "report")?.instructions !== "Email each customer") throw Error("The words didn't go into the block");
   } finally { await page.emulateMedia({ colorScheme: null }); await page.setViewportSize(original); }
   return { flow: id };
 });

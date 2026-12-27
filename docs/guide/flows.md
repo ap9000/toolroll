@@ -75,7 +75,7 @@ If someone else saved meanwhile, their changes and yours are both kept, and noth
 
 ## Saying a step
 
-On Mac and iPhone, type or dictate the next step under a workflow’s blocks. Claude
+Type the next step under a workflow’s blocks, or dictate it on Mac and iPhone. Claude
 writes the block from your words and the workflow’s own steps, never from a request.
 Toolroll then fills it in from the newest request, so you can keep it or change it.
 
