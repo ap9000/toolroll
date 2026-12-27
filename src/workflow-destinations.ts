@@ -247,8 +247,8 @@ export class Destinations {
   private setting({ place, key, value: raw, free }: Setting): unknown {
     const inner = typeof raw === "string" ? jsonText(raw) : null;
     if (inner && Object.keys(inner).length > 0) return JSON.stringify(this.walk(inner, place, key, free));
-    // What starts like JSON and isn't, with a fill-in, may be once it is filled in: {"n": {{card.title}}}.
-    if (typeof raw === "string" && !inner && raw.includes("{{") && /^[[{]/.test(raw.replace(FILL, "x").trim())) unread();
+    // What isn't JSON may be once it is filled in: {"n": {{card.title}}}, or {{note}}{"n": 1} with no note.
+    if (typeof raw === "string" && !inner && raw.includes("{{") && (/^[[{]/.test(raw.replace(FILL, "x").trim()) || jsonText(raw.replace(FILL, "")))) unread();
     if (free && typeof raw === "string") return raw;
     const value = typeof raw === "string" ? raw.trim() : raw;
     if (typeof value === "string" && value.includes("{{")) return EMAILS.test(snake(key)) && SENDER.test(value) ? value : filledIn();

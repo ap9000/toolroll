@@ -500,13 +500,13 @@ describe("JSON written as text in a setting", () => {
     expect(JSON.parse(reply.blocks[0]!.shown.find(one => one.label === "body")!.text)).toEqual({ channel: "Slack", text: 'New: x","admin":"yes' });
   });
   test("is refused where a fill-in stands outside its quotes, or it can't be read", async () => {
-    for (const text of ['{"n": {{card.title}}}', "[{{card.title}}]", ' \n{"n": "{{card.title}}"', '\u00a0{"n": {{note}}}', '{{{card.title}}: 1}', JSON.stringify({ text: '{"n": {{card.title}}}' })]) {
+    for (const text of ['{"n": {{card.title}}}', "[{{card.title}}]", ' \n{"n": "{{card.title}}"', '\u00a0{"n": {{note}}}', '{{{card.title}}: 1}', JSON.stringify({ text: '{"n": {{card.title}}}' }), '{{note}}{"channel":"{{card.title}}"}', '{"text":"Hi"} {{note}}', "{{note}}[1]"]) {
       for (const block of [tool({ body: text }), tool({ text: [text] }), request("https://hooks.chat.example/in", { "request.body": JSON.stringify({ content: text }) })]) {
         world.claude({ blocks: [block] });
         expect(await world.say("Post Hi in Slack, or to https://hooks.chat.example/in"), text).toMatchObject({ state: "cant", said: expect.stringContaining("in a way that can be checked. Say it another way.") });
       }
     }
-    for (const text of ["{{card.title}} came in", "{{card.title}}{{note}}", "{not JSON}", "New: {{card.title}} [now]"]) {
+    for (const text of ["{{card.title}} came in", "{{card.title}}{{note}}", "{not JSON}", "New: {{card.title}} [now]", "{{card.title}} [urgent]"]) {
       world.claude({ blocks: [tool({ body: text })] });
       expect(await world.say("Post it in Slack"), text).toMatchObject({ state: "blocks" });
     }
