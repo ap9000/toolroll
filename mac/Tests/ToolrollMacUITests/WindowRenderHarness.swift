@@ -58,6 +58,7 @@ func renderWindowsForReview() async throws {
         ("workflow-chain", CGSize(width: 1140, height: 760), { _ in WorkflowSamples.sheet("chain") }, { _ in }),
         ("workflow-answers", CGSize(width: 1280, height: 900), { _ in WorkflowSamples.sheet("answers") }, { _ in }),
         ("workflow-answers-narrow", CGSize(width: 900, height: 1500), { _ in WorkflowSamples.sheet("answers") }, { _ in }),
+        ("workflow-wrong", CGSize(width: 1140, height: 760), { _ in WorkflowSamples.sheet("wrong") }, { _ in }),
         ("workflow-long", CGSize(width: 1140, height: 1700), { _ in WorkflowSamples.sheet("long") }, { _ in }),
         ("workflow-steps", CGSize(width: 400, height: 480), { _ in
             let edit = try! WorkflowEdit.example("returns")

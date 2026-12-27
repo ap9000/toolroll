@@ -326,6 +326,7 @@ final class WorkflowFillInView: PlatformTextView {
 
     override var writablePasteboardTypes: [NSPasteboard.PasteboardType] { [.string] }
     override var readablePasteboardTypes: [NSPasteboard.PasteboardType] { [.string] }
+    override var acceptableDragTypes: [NSPasteboard.PasteboardType] { [.string] }
     override func writeSelection(to pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
         pasteboard.setString(copied, forType: .string)
     }

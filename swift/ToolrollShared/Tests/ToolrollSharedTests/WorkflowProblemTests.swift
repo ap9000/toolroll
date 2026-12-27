@@ -98,7 +98,7 @@ struct WorkflowProblemTests {
         """, start: "ask")
         #expect(WorkflowOutline(edit, rest).notes == [
             "ask": ["This goes to “Tell” both when it is approved and when it is sent back."],
-            "tell": ["This takes words from “Ask someone”, which makes none, so they will be missing.", "The block this takes words from is gone, so they will be missing.",
+            "tell": ["This takes words from “Ask someone”, which makes none, so they will be missing.", "This takes words from a block that is gone, so they will be missing.",
                      "This uses the draft before it is made, so it will be missing."],
         ])
         #expect(WorkflowOutline(edit, edit.draft).notes.isEmpty && WorkflowOutline(edit, edit.draft).warning == nil)

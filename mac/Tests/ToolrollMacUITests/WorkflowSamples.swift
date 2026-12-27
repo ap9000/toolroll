@@ -43,6 +43,17 @@ enum WorkflowSamples {
         {"id":"look","kind":"inbox","title":"For a person","next":"sort","onFail":null},
         {"id":"done","kind":"done","title":"Done","next":null,"onFail":null}]}
         """#,
+        "wrong": #"""
+        {"name":"Damaged orders","start":"sort","starts":"Email arriving in the inbox, and a check on weekdays","begins":[{"say":"When an email arrives","symbol":"envelope.fill","gives":"Email"},
+        {"say":"Every weekday at 9:00","symbol":"alarm.fill","gives":"Orders","step":"mail"}],"stages":[
+        {"id":"sort","kind":"sort","title":"What happened?","next":null,"onFail":null,"sort":{"question":"What happened to the order?","sureAt":0.8,"notes":[],"answers":[
+          {"answer":"Damaged","means":"Broken","to":"ok"},{"answer":"Late","means":"Late","to":"tell"}]}},
+        {"id":"ok","kind":"approval","title":"Refund this customer?","approver":null,"toOwner":true,"next":"mail","onFail":"mail"},
+        {"id":"mail","kind":"email","title":"Send email","email":{"to":"{{card.email}}","subject":"Your order","body":"{{stage.write}}"},"next":"write","onFail":null},
+        {"id":"write","kind":"draft","title":"Write something","instructions":"Write an apology.","next":null,"onFail":null},
+        {"id":"tell","kind":"notify","title":"Send a message","message":"{{card.title}} is late","next":"sorry","onFail":null},
+        {"id":"sorry","kind":"draft","title":"Write apology","instructions":"Say sorry for the delay.","next":"tell","onFail":null}]}
+        """#,
         "long": #"""
         {"name":"Weekly shop report","start":"a1",\#(weekday),"stages":[
         {"id":"a1","kind":"tool","title":"Use a tool","tool":{"server":"Notion","name":"find_pages","args":"{}"},"next":"a2","onFail":"fix"},

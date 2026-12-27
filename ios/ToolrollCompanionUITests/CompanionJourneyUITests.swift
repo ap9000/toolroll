@@ -609,7 +609,7 @@ final class CompanionJourneyUITests: JourneyCase {
         app.menuItems["Paste"].tap()
         XCTAssertEqual(message.value as? String, said)
         tap("Done")
-        waitFor("the request A reply is ready: the draft from Write the reply")
+        waitFor("the request… A reply is ready: the draft from Write the reply")
         // The subject's word is right under this one on the next line.
         let address = app.buttons["workflow.word.send/email.to"]
         if !address.isHittable { address.scrollIntoViewIfNeeded(in: app) }
@@ -646,6 +646,33 @@ final class CompanionJourneyUITests: JourneyCase {
         tap("workflow.word." + new + "/message")
         XCTAssertEqual(workflowField("workflow.field.message").value as? String, said, "every word and line break was saved")
         app.navigationBars["Message"].buttons["Done"].tap()
+        // What an edit would make wrong is said before it is done. After that it is said on the block, and before saving.
+        for answer in ["Cancel", "Change"] {
+            tap("workflow.word.check/onFail")
+            tap("If sent back")
+            tap("Email it")
+            waitFor("“Check the reply” will go to “Email it” both when it is approved and when it is sent back.")
+            if answer == "Change" { workflowShots("workflow-asks") }
+            app.alerts.buttons[answer].tap()
+            app.navigationBars["If sent back"].buttons["Done"].tap()
+            XCTAssertEqual(app.buttons["workflow.word.check/onFail"].label, answer == "Change" ? "Email it" : "Write the reply")
+        }
+        waitFor("This goes to “Email it” both when it is approved and when it is sent back.")
+        workflowShots("workflow-note")
+        block("write").tap()
+        tap("workflow.details")
+        tap("workflow.kind")
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        XCTAssertTrue(button("workflow.kind.report").waitForExistence(timeout: 10))
+        search.tap()
+        search.typeText("Finish")
+        waitFor("No matching blocks.")
+        search.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 6) + "Hold")
+        tap("workflow.kind.inbox")
+        waitFor("uses the draft from Write the reply, which will be missing.")
+        app.alerts.buttons["Cancel"].tap()
+        XCTAssertEqual(button("workflow.kind").value as? String, "Write something")
+        backToSteps()
         block("write").tap()
         let saved = workflowField("workflow.field.instructions")
         XCTAssertTrue((saved.value as? String)?.contains(extra) == true)
@@ -653,6 +680,8 @@ final class CompanionJourneyUITests: JourneyCase {
         saved.typeText(" {{secret.shop}}")
         backToSteps()
         tap("workflow.save")
+        waitFor("Save it like this?")
+        app.alerts.buttons["Save"].tap()
         waitFor("This workflow needs a full review on your Mac.")
         workflowShots("workflow-needs-mac")
         tap("workflow.mac")

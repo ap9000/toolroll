@@ -230,7 +230,7 @@ extension WorkflowEdit {
         case .sameAnswer(let id): "This goes to \(draft.step(id).map(quoted) ?? "one step") both when it is approved and when it is sent back."
         case .empty(let name, let why):
             switch why {
-            case .gone: "The block this takes words from is gone, so they will be missing."
+            case .gone: "This takes words from a block that is gone, so they will be missing."
             case .nothing: "This takes words from \(source(name, in: draft)), which makes none, so they will be missing."
             case .before: "This uses \(words(for: name, in: draft) ?? "words") before it is made, so it will be missing."
             case .sometimes: "This uses \(words(for: name, in: draft) ?? "words"), which isn’t made on every way here, so it can be missing."

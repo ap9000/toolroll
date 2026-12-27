@@ -277,4 +277,148 @@ private struct TypedSentence: View {
         #expect(window.childWindows?.first { $0.isVisible } === first && typed.open != nil, "after “\(words)”")
     }
 }
+
+private struct SharedSetting: View {
+    @ObservedObject var typed: Typed
+    var body: some View {
+        VStack(spacing: 60) {
+            ForEach(["sentence", "end"], id: \.self) { place in
+                WorkflowSentenceView(parts: [.init(text: "Goes on to "), .init(text: place, path: "next")], step: "a", place: place,
+                                     words: WorkflowWords(open: $typed.open) { _ in AnyView(Text("Setting").frame(width: 200, height: 60)) })
+            }
+        }
+        .workflowTaps(nil)
+        .frame(width: 400, height: 200)
+    }
+}
+
+@MainActor @Test func twoWordsForOneSettingOpenItOnce() async throws {
+    let edit = try JSONDecoder().decode(WorkflowEdit.self, from: engineFixture("../workflow-edit"))
+    let typed = Typed(edit, edit.draft)
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 200), styleMask: [.borderless], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    let host = NSHostingView(rootView: SharedSetting(typed: typed))
+    window.contentView = host
+    window.orderBack(nil)
+    defer { window.childWindows?.forEach { $0.close() }; window.close() }
+    func shown(turns: Int = 400, _ ready: ([NSWindow]) -> Bool) async -> [NSWindow] {
+        for _ in 0..<turns where !ready(window.childWindows?.filter(\.isVisible) ?? []) {
+            host.layoutSubtreeIfNeeded()
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return window.childWindows?.filter(\.isVisible) ?? []
+    }
+    _ = await shown { _ in host.fittingSize.width > 0 }
+    var beside: [CGFloat] = []
+    for place in ["sentence", "end"] {
+        typed.open = WorkflowWord(step: "a", path: "next", place: place)
+        #expect(await shown { !$0.isEmpty }.count == 1)
+        let windows = await shown(turns: 40) { $0.count > 1 }
+        #expect(windows.count == 1 && typed.open?.place == place)
+        beside += windows.map(\.frame.minY)
+        typed.open = nil
+        #expect(await shown(\.isEmpty).isEmpty)
+    }
+    #expect(Set(beside).count == 2, "Each opens beside the word that was clicked")
+}
+
+private final class Carried: NSObject, NSDraggingInfo {
+    let view: NSTextView, board: NSPasteboard, at: NSPoint
+    init(_ view: NSTextView, _ board: NSPasteboard, at: NSPoint) { self.view = view; self.board = board; self.at = at }
+    var draggingPasteboard: NSPasteboard { board }
+    var draggingLocation: NSPoint { at }
+    var draggingDestinationWindow: NSWindow? { view.window }
+    var draggingSourceOperationMask: NSDragOperation { .copy }
+    var draggedImageLocation: NSPoint { at }
+    var draggedImage: NSImage? { nil }
+    var draggingSource: Any? { nil }
+    var draggingSequenceNumber: Int { 3 }
+    var draggingFormation = NSDraggingFormation.default
+    var animatesToDestination = false
+    var numberOfValidItemsForDrop = 1
+    var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    func resetSpringLoading() {}
+    func enumerateDraggingItems(options: NSDraggingItemEnumerationOptions, for view: NSView?, classes: [AnyClass], searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+                                using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+}
+
+@MainActor @Test func aDroppedTextKeepsItsFillIns() throws {
+    for (to, dropped) in [(0, "to {{stage.a}} ab {{note}} cd"), (3, "ab to {{stage.a}} {{note}} cd"), (5, "ab {{note}} to {{stage.a}} cd")] {
+        let field = try Field("ab {{note}} cd")
+        field.view.updateDragTypeRegistration()
+        let board = NSPasteboard(name: .init("workflow-carried"))
+        board.clearContents()
+        board.setString("to {{stage.a}} ", forType: .string)
+        let place = field.view.firstRect(forCharacterRange: NSRange(location: to, length: 0), actualRange: nil)
+        let info = Carried(field.view, board, at: field.window.convertPoint(fromScreen: NSPoint(x: place.minX, y: place.midY)))
+        #expect(field.view.draggingEntered(info) == .copy && field.view.prepareForDragOperation(info) && field.view.performDragOperation(info))
+        field.view.concludeDragOperation(info)
+        field.event()
+        #expect(field.text == dropped && field.view.saved == dropped)
+        for _ in 0..<4 where field.view.undoManager?.canUndo == true { field.view.undoManager?.undo() }
+        #expect(field.text == "ab {{note}} cd")
+    }
+}
+#endif
+
+#if os(iOS)
+@MainActor @Test func undoGoesBackOneStepAtATimeWhoeverMadeThem() throws {
+    var dice: UInt64 = 7
+    func roll(_ sides: Int) -> Int { dice = dice &* 6364136223846793005 &+ 1442695040888963407; return Int((dice >> 33) % UInt64(sides)) }
+    for round in 0..<60 {
+        let field = try Field("Dear {{card.email}}, see {{stage.a}} now")
+        let original = field.text
+        var states = [original], did: [String] = []
+        for _ in 0..<8 {
+            field.caret = roll(field.count + 1)
+            switch roll(5) {
+            case 0: field.type("abc"); did.append("type")
+            case 1: field.view.insert(field.edit.fillIns(at: "b", in: field.draft)[roll(3)]); did.append("insert")
+            case 2: field.paste("x {{note}} y"); did.append("paste")
+            case 3: field.delete(); did.append("delete")
+            default:
+                field.select(0, roll(field.count + 1))
+                field.delete()
+                did.append("cut")
+            }
+            field.event()
+            states.append(field.text)
+        }
+        let last = field.text
+        var steps = 0
+        while field.view.undoManager?.canUndo == true, steps < 40 {
+            field.view.undoManager?.undo()
+            field.event()
+            steps += 1
+            #expect(field.view.saved == field.text && !field.text.contains("\u{FFFC}"), "round \(round) \(did)")
+        }
+        #expect(field.text == original, "round \(round) \(did) undid to \(field.text)")
+        steps = 0
+        while field.view.undoManager?.canRedo == true, steps < 40 { field.view.undoManager?.redo(); field.event(); steps += 1 }
+        #expect(field.text == last, "round \(round) \(did) redid to \(field.text)")
+    }
+}
+
+@MainActor @Test func dictationKeepsTheFillInsRoundIt() throws {
+    let field = try Field("Dear {{card.email}}, see {{stage.a}}")
+    field.caret = 6
+    let mark = field.view.insertDictationResultPlaceholder()
+    print("ZZ placeholder", field.view.textStorage.string.unicodeScalars.map { String($0.value, radix: 16) }.joined(separator: " "), field.text, type(of: mark))
+    #expect(field.text == "Dear {{card.email}}, see {{stage.a}}")
+    field.view.removeDictationResultPlaceholder(mark, willInsertResult: true)
+    print("ZZ removed", field.text, field.view.selectedRange)
+    field.view.insertText(" and team")
+    print("ZZ said", field.text)
+    #expect(field.text == "Dear {{card.email}} and team, see {{stage.a}}")
+    // Words are put down as they are heard, and changed as more of them are.
+    field.caret = field.count
+    field.view.setMarkedText(" fro", selectedRange: NSRange(location: 4, length: 0))
+    field.view.setMarkedText(" from us", selectedRange: NSRange(location: 8, length: 0))
+    field.view.unmarkText()
+    if let start = field.view.position(from: field.view.endOfDocument, offset: -2), let range = field.view.textRange(from: start, to: field.view.endOfDocument) { field.view.replace(range, withText: "me") }
+    field.event()
+    print("ZZ heard", field.text)
+    #expect(field.text == "Dear {{card.email}} and team, see {{stage.a}} from me")
+}
 #endif
