@@ -11,6 +11,7 @@ the older format.
 
 - **What unblocks the most, first.** For you in the Mac and iPhone apps shows linked tasks as one item, as the web does:
   the approval or failure they wait on leads, with the tasks behind it. Every badge counts them once.
+- **Secrets from Mac and iPhone.** Type /secret in a Direct Chat, or paste a key and choose Save it safely.
 - **Workflows as blocks.** The Mac and iPhone apps show a workflow as a chain of blocks you add, move and fill in. A
   change that would send a blank, cut a block off or go round without an end says so first.
 - **Say the next step.** On Mac and iPhone, type or dictate what should happen next in a workflow. Claude makes the
@@ -20,7 +21,11 @@ the older format.
 
 - **First start on a busy disk.** Starting Toolroll no longer says a project's builder stopped because the
   database is locked.
+- **Undo in Mac message boxes.** Command-Z works every time. After some launches it did nothing.
+- **Text typed before connecting.** What you type on the Mac’s Home stays in the box when Toolroll starts.
 - **Switching accounts.** Switching accounts in the Mac app closes open confirmations.
+- **Words stay with their account.** In the Mac app, what you type stays with the account you typed it in.
+- **New chats that can’t start.** The Mac’s New work box keeps your words and says why.
 - **Closed terminals on Linux.** A terminal you closed can be removed again when Toolroll's own programs started
   after it. If something is still working in its folder, the message says which process.
 

@@ -66,7 +66,7 @@ import type { CompanionActionHandlers } from "./actions.js";
 import { cancelPhoneWork, PHONE_ORIGIN_GONE } from "./chat-origin.js";
 import type { CompanionChatHandlers } from "./chat.js";
 import type { CompanionRoadmapHandlers } from "./roadmap.js";
-import { DIRECT_ROUTES, SECRET_FEATURE, type CompanionDirectChat } from "./direct-chat.js";
+import { DIRECT_ROUTES, SECRET_ENTRY_FEATURE, SECRET_FEATURE, type CompanionDirectChat } from "./direct-chat.js";
 import type { CompanionWorkHandlers } from "./work.js";
 import {
   activatePendingDevice,
@@ -1770,7 +1770,7 @@ export class CompanionDaemonEngine {
   /** device.hello's `features`: what this Mac answers beyond Gate 1 (an older Mac sends none). */
   private helloFeatures(hello: object, principal: PairedDevicePrincipal, secretCards = false): { features: string[] } {
     const given = (hello as { features?: unknown }).features;
-    const features = Array.isArray(given) ? given.filter((one): one is string => typeof one === "string" && one !== TERMINAL_FEATURE && one !== SECRET_FEATURE) : [];
+    const features = Array.isArray(given) ? given.filter((one): one is string => typeof one === "string" && one !== TERMINAL_FEATURE && one !== SECRET_FEATURE && one !== SECRET_ENTRY_FEATURE) : [];
     if (this.terminals) features.push(TERMINAL_FEATURE);
     if (this.actions?.workflowList && !features.includes("workflows.v1")) features.push("workflows.v1");
     if (this.actions?.workflowOpen && !features.includes("workflows.v2")) features.push("workflows.v2");
@@ -1787,7 +1787,7 @@ export class CompanionDaemonEngine {
     if (this.handlers.canvas !== undefined && !features.includes(CANVAS_PAGE_FEATURE)) features.push(CANVAS_PAGE_FEATURE);
     if (this.handlers.canvas !== undefined && !features.includes(CANVAS_HISTORY_FEATURE)) features.push(CANVAS_HISTORY_FEATURE);
     if (this.directChat !== null && !features.includes("chat.direct.v1")) features.push("chat.direct.v1");
-    if (secretCards) features.push(SECRET_FEATURE);
+    if (secretCards) features.push(SECRET_FEATURE, SECRET_ENTRY_FEATURE);
     if (this.directChat !== null && !features.includes("threads.live.v1")) features.push("threads.live.v1");
     if (this.work !== null && !features.includes(WORK_FEATURE)) features.push(WORK_FEATURE);
     if (this.work !== null && !features.includes(WORK_V2_FEATURE)) features.push(WORK_V2_FEATURE);

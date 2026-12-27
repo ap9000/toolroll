@@ -150,8 +150,8 @@ struct ChatMessageRow: View {
                     }
                     OperatorBubble(text: entry.text, status: liveRowFollows ? nil : DeliveryWords.of(entry.state))
                         .contextMenu {
-                            textMenu(entry.text)
-                            if entry.isRefused {
+                            if !entry.isDropped { textMenu(entry.text) }
+                            if entry.isRefused, !entry.isDropped {
                                 Button { onRetry(entry.key) } label: { Label("Retry", systemImage: "arrow.clockwise") }
                                     .disabled(!canRetry)
                                 Button { onEdit(entry.key) } label: { Label("Edit", systemImage: "pencil") }
@@ -160,14 +160,14 @@ struct ChatMessageRow: View {
                                 Button(role: .destructive) { onRemove(entry.key) } label: { Label("Remove", systemImage: "trash") }
                             }
                         }
-                    if entry.isRefused {
+                    if entry.isRefused, !entry.isDropped {
                         CardActionRow {
                             Button("Edit") { onEdit(entry.key) }.buttonStyle(ThemeButtonStyle(.secondary))
                             Button("Retry") { onRetry(entry.key) }
                                 .disabled(!canRetry)
                                 .accessibilityHint("Sends this message again")
                         }
-                    } else if entry.state == .unconfirmed {
+                    } else if entry.isRefused || entry.state == .unconfirmed {
                         Button("Remove") { onRemove(entry.key) }.buttonStyle(ThemeButtonStyle(.stop))
                     }
                 }

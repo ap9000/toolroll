@@ -148,9 +148,9 @@ struct ClientRequestTests {
                 } else {
                     _ = try await client.fileTask(title: sent.text, project: "/shop", body: "", planFirst: true, key: sent.key)
                 }
-                draft.finish(sent, error: nil)
+                draft.finish(sent, .sent)
             } catch {
-                draft.finish(sent, error: error.localizedDescription)
+                draft.finish(sent, .failed(error.localizedDescription))
             }
             #expect(draft.delivered == (session == 24))
         }
@@ -424,7 +424,7 @@ struct ClientRequestTests {
         #expect(started.ok == true)
         #expect(started.threadId == tid)
         expectFormAct(server.requests[1], path: "/engine/direct-chats", fields: [
-            ("project", "/repo"), ("prompt", "Hi"), ("provider", "claude"), ("model", "opus"), ("request", reqId),
+            ("project", "/repo"), ("prompt", "Hi"), ("provider", "claude"), ("model", "opus"), ("request", reqId), ("askSecrets", "1"),
         ])
 
         let del = try await client.deleteDirectChat(threadId: tid)
@@ -485,7 +485,7 @@ extension ClientRequestTests {
                                                        expectedPredecessor: sent.expectedPredecessor)
             Issue.record("An intervening reply must refuse the send")
         } catch {
-            draft.finish(sent, error: error.localizedDescription)
+            draft.finish(sent, .failed(error.localizedDescription))
         }
         #expect(server.requests.first?.form["expectedPredecessor"] == turn.id)
         #expect(draft.problem == "Another reply arrived." && draft.text == sent.text && !draft.isQueued)

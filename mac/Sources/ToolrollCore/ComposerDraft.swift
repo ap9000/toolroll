@@ -1,4 +1,11 @@
 import Foundation
+import enum ToolrollShared.SecretText
+
+public enum SendOutcome: Equatable, Sendable {
+    case sent, moved, failed(String)
+
+    public var problem: String? { if case .failed(let words) = self { words } else { nil } }
+}
 
 public struct ComposerDraft: Sendable {
     public struct Submission: Sendable, Equatable {
@@ -8,72 +15,122 @@ public struct ComposerDraft: Sendable {
         public let key: String
         public let expectedPredecessor: String?
         public let leadSession: Int?
+        public let version: UUID
         fileprivate let destination: [String?]
     }
 
-    private struct History: Codable, Sendable {
+    private struct Saved: Codable {
         var text = ""
         var undo: [String] = []
         var redo: [String] = []
+        var earlier: [String]?
         var saved = Date()
     }
-    private var history = History()
+    private struct Step {
+        let text: String
+        var heldKey: Bool
+    }
+    private var undo: [Step] = []
+    private var redo: [Step] = []
+    private var earlier: [String] = []
     private var historyKey: String?
+    private var moving = false
     private var stepping = false
+    public private(set) var heldKey = false
+    public private(set) var version = UUID()
 
     public var text: String {
         didSet {
             if text != oldValue {
                 if !stepping {
-                    history.undo.append(oldValue)
-                    history.redo.removeAll()
+                    undo.append(Step(text: oldValue, heldKey: heldKey))
+                    redo.removeAll()
                 }
+                if text.isEmpty { heldKey = false } else if !heldKey, SecretText.mayHoldKey(text) { hold() }
                 edited()
                 persistHistory()
             }
         }
     }
 
+    public mutating func hold() {
+        heldKey = !text.isEmpty
+        undo = undo.map { Step(text: $0.text, heldKey: true) }
+        redo = redo.map { Step(text: $0.text, heldKey: true) }
+        persistHistory()
+    }
+
     private mutating func persistHistory() {
-        history.text = text
-        history.saved = Date()
-        while history.undo.count > 40 || history.undo.reduce(0, { $0 + $1.utf8.count }) > 128_000 {
-            history.undo.removeFirst()
-        }
+        while undo.count > 40 || undo.reduce(0, { $0 + $1.text.utf8.count }) > 128_000 { undo.removeFirst() }
         guard let historyKey else { return }
-        if let data = try? JSONEncoder().encode(history) {
+        let waiting = earlier.filter { !SecretText.mayHoldKey($0) }
+        let kept = heldKey ? Saved(earlier: waiting)
+            : Saved(text: text, undo: undo.filter { !$0.heldKey }.map(\.text), redo: redo.filter { !$0.heldKey }.map(\.text), earlier: waiting)
+        if !heldKey || !waiting.isEmpty, let data = try? JSONEncoder().encode(kept) {
             UserDefaults.standard.set(data, forKey: historyKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: historyKey)
         }
+    }
+
+    public mutating func cutKey(leaving rest: String) {
+        text = rest
+        undo = []
+        redo = []
+        persistHistory()
     }
 
     public mutating func restoreHistory(key: String) {
         guard historyKey != key, !isSending, !isQueued, retry == nil else { return }
-        let switching = historyKey != nil
+        let switching = historyKey != nil && !moving
+        if moving, let historyKey { UserDefaults.standard.removeObject(forKey: historyKey) }
         historyKey = key
-        guard switching || (text.isEmpty && attachments.isEmpty) else { persistHistory(); return }
-        guard attachments.isEmpty else { return }
-        var saved = History()
+        var saved = Saved()
         if let data = UserDefaults.standard.data(forKey: key),
-           let prior = try? JSONDecoder().decode(History.self, from: data),
+           let prior = try? JSONDecoder().decode(Saved.self, from: data),
            Date().timeIntervalSince(prior.saved) < 7 * 86400 {
             saved = prior
         }
-        history = saved
+        guard switching || (text.isEmpty && attachments.isEmpty) else {
+            if moving { earlier = ((saved.earlier ?? []) + [saved.text]).filter { !$0.isEmpty && $0 != text } }
+            moving = false
+            persistHistory()
+            return
+        }
+        moving = false
+        guard attachments.isEmpty else { return }
+        earlier = saved.earlier ?? []
+        if saved.text.isEmpty, let last = earlier.popLast() { saved.text = last }
+        let held = ([saved.text] + saved.undo + saved.redo).contains(where: SecretText.mayHoldKey)
+        undo = saved.undo.map { Step(text: $0, heldKey: held) }
+        redo = saved.redo.map { Step(text: $0, heldKey: held) }
+        step(to: Step(text: saved.text, heldKey: held))
+        if UserDefaults.standard.object(forKey: key) != nil { persistHistory() }
+    }
+
+    public func moved() -> ComposerDraft {
+        var next = ComposerDraft(text: text, attachments: attachments)
+        (next.heldKey, next.undo, next.redo, next.earlier) = (heldKey, undo, redo, earlier)
+        (next.historyKey, next.moving) = (historyKey, true)
+        return next
+    }
+
+    private mutating func step(to next: Step) {
         stepping = true
-        text = saved.text
+        heldKey = next.heldKey
+        text = next.text
         stepping = false
     }
 
-    public mutating func stepHistory(redo: Bool) {
+    public mutating func stepHistory(redo forward: Bool) {
         guard !isSending, !isQueued else { return }
-        stepping = true
-        defer { stepping = false }
-        if redo, let next = history.redo.popLast() {
-            history.undo.append(text)
-            text = next
-        } else if !redo, let previous = history.undo.popLast() {
-            history.redo.append(text)
-            text = previous
+        let now = Step(text: text, heldKey: heldKey)
+        if forward, let next = redo.popLast() {
+            undo.append(now)
+            step(to: next)
+        } else if !forward, let previous = undo.popLast() {
+            redo.append(now)
+            step(to: previous)
         }
     }
     public var attachments: [ComposerAttachment] { didSet { if attachments != oldValue { edited() } } }
@@ -88,12 +145,14 @@ public struct ComposerDraft: Sendable {
     public init(text: String = "", attachments: [ComposerAttachment] = []) {
         self.text = text
         self.attachments = attachments
+        heldKey = SecretText.mayHoldKey(text)
     }
 
     public var isSending: Bool { sending != nil }
     public var isEmpty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty }
 
     private mutating func edited() {
+        version = UUID()
         delivered = false
         problem = nil
         retry = nil
@@ -138,7 +197,7 @@ public struct ComposerDraft: Sendable {
         }
         let sent = retry ?? Submission(text: text, attachments: attachments, run: run,
                                        key: DirectChatDateParser.makeHex32RequestId(), expectedPredecessor: turn,
-                                       leadSession: leadSession, destination: destination)
+                                       leadSession: leadSession, version: version, destination: destination)
         sending = sent
         return sent
     }
@@ -158,21 +217,35 @@ public struct ComposerDraft: Sendable {
         return nil
     }
 
-    public mutating func finish(_ sent: Submission, error: String?) {
+    public mutating func keep(_ sent: Submission, problem: String? = nil) {
+        guard sending == sent else { return }
+        sending = nil
+        self.problem = problem
+    }
+
+    public mutating func fail(_ reason: String) { problem = reason }
+
+    public mutating func finish(_ sent: Submission, _ outcome: SendOutcome) {
         guard sending == sent else { return }
         sending = nil
         guard text == sent.text, attachments == sent.attachments else {
-            problem = error
+            problem = outcome.problem
             return
         }
-        if let error {
+        switch outcome {
+        case .failed(let words):
             retry = sent
-            problem = error
-        } else {
+            problem = words
+        case .sent, .moved:
             text = ""
             attachments = []
-            history = History()
-            if let historyKey { UserDefaults.standard.removeObject(forKey: historyKey) }
+            undo = []
+            redo = []
+            if let last = earlier.popLast() {
+                step(to: Step(text: last, heldKey: SecretText.mayHoldKey(last)))
+            } else if let historyKey {
+                UserDefaults.standard.removeObject(forKey: historyKey)
+            }
             delivered = true
         }
     }

@@ -89,14 +89,12 @@ struct ScreenFocusLightboxView: View {
         )
         askProblem = nil
         isAsking = true
+        let sender = store.sender
         Task {
-            let problem = await store.askLeadAboutCanvas(message)
+            let outcome = await store.askLeadAboutCanvas(message, from: sender)
             isAsking = false
-            if let problem {
-                askProblem = problem
-            } else {
-                taskPrompt = ""
-            }
+            askProblem = outcome.problem
+            if outcome == .sent { taskPrompt = "" }
         }
     }
 

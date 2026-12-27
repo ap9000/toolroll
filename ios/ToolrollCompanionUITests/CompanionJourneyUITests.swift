@@ -864,6 +864,97 @@ final class CompanionJourneyUITests: JourneyCase {
         workflowShots("synthetic-secret-receipt")
     }
 
+    /// A card this person opens themselves: named here, and with a key that was in a message.
+    func testDirectSecretEntry() throws {
+        // TEST_RUNNER_E2E_LARGEST=1 takes the same pictures at the largest text.
+        let largest = ProcessInfo.processInfo.environment["E2E_LARGEST"] != nil
+        startExportChat(launching: largest ? ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] : [])
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        sendDirectJourney("How is the export check going?")
+        waitFor("Codex finished")
+        app.tabBars.buttons["Threads"].tap()
+        waitFor("matches to the cent")
+        let message = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
+        func box(_ text: String) {
+            expectation(for: NSPredicate(format: "value == %@", text), evaluatedWith: message)
+            waitForExpectations(timeout: 20)
+        }
+        let half = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+        let typed = half + String(half.reversed()), key = ["sk", "live", typed].joined(separator: "_")
+
+        // What follows the name is dropped before anything is sent.
+        sendDirectJourney("/secret " + typed)
+        let name = app.textFields["Name the secret"]
+        XCTAssertTrue(name.waitForExistence(timeout: 30))
+        XCTAssertFalse(message.value as? String == "/secret", "The command leaves the box once its card is there")
+        XCTAssertFalse(button("Continue").isEnabled)
+        workflowShots((largest ? "largest-" : "") + "secret-entry-name")
+        name.tap()
+        name.typeText("NODE_OPTIONS")
+        tap("Continue")
+        waitFor("Use a name like STRIPE_KEY")
+        name.tap()
+        name.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 12) + "LOYALTY_KEY")
+        tap("Continue")
+        let field = app.secureTextFields["Secret"], save = button("Save securely")
+        XCTAssertTrue(field.waitForExistence(timeout: 30))
+        waitFor("LOYALTY_KEY")
+        tap("Not now")
+        waitFor("LOYALTY_KEY · Declined")
+
+        let text = "Use " + key + " to list customers \u{1F44B}"
+        // Other journeys leave chats of the same name, so this one is known by the card it was asked for.
+        func leaveAndReturn() {
+            let back = app.navigationBars.buttons.element(boundBy: 0)
+            let rows = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label ENDSWITH %@", "Check the export totals", "finished"))
+            for index in 0..<4 {
+                back.tap()
+                waitGone("matches to the cent")
+                let row = rows.element(boundBy: index)
+                for _ in 0..<12 where !(row.exists && row.isHittable) { app.swipeUp(velocity: .slow) }
+                row.tap()
+                XCTAssertTrue(message.waitForExistence(timeout: 20))
+                if element(containing: "LOYALTY_KEY · Declined").waitForExistence(timeout: 5) { return }
+            }
+            XCTFail("The chat isn't in the list")
+        }
+        // Nothing is lost by leaving: not while the message is on its way, and not with the question open.
+        sendDirectJourney(text)
+        leaveAndReturn()
+        box(text)
+        waitFor("This looks like a key.")
+        leaveAndReturn()
+        box(text)
+        waitFor("This looks like a key.")
+        XCTAssertFalse(button("Send").isEnabled)
+        workflowShots((largest ? "largest-" : "") + "secret-entry-pasted")
+
+        // The app switcher shows the cover, not the message.
+        XCUIDevice.shared.press(.home)
+        let phone = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        func at(_ y: CGFloat) -> XCUICoordinate { phone.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: y)) }
+        at(0.999).press(forDuration: 0.1, thenDragTo: at(0.5), withVelocity: .slow, thenHoldForDuration: 1)
+        shot((largest ? "largest-" : "") + "secret-entry-app-switcher")
+        app.activate()
+        box(text)
+        waitFor("This looks like a key.")
+        tap("Save it safely")
+        XCTAssertTrue(field.waitForExistence(timeout: 30))
+        box("Use STRIPE_KEY to list customers \u{1F44B}")
+        XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 20), "The card came with the key in it")
+        // iOS leaves a masked field's dots out of screenshots.
+        XCTAssertEqual((field.value as? String)?.count, key.count)
+        XCTAssertFalse(app.debugDescription.contains(typed), "The key is on screen")
+        workflowShots((largest ? "largest-" : "") + "secret-entry-card")
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Destination'")).firstMatch.tap()
+        tap("This run only")
+        save.tap()
+        waitFor("STRIPE_KEY · This run only", timeout: 30)
+        waitFor("Checking refunds now.")
+        XCTAssertFalse(app.debugDescription.contains(typed), "The key is on screen")
+        workflowShots((largest ? "largest-" : "") + "secret-entry-receipt")
+    }
+
     func test11dDirectChat() throws {
         startExportChat()
         XCTAssertFalse(element(containing: "matches to the cent").exists)

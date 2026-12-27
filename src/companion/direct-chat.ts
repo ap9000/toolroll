@@ -23,9 +23,12 @@ import { checkPasskeyAction, consumePasskeyAction, renewPasskeyLease, verifyPass
 import { listActiveAccountPasskeys, savePasskeyChallenge, settleDeviceIdempotency } from "./store.js";
 import { digest, TerminalRefusal, type TerminalAccess } from "./terminal-access.js";
 import { buildActionChallenge, PASSKEY_RP_ID, type WebAuthnAssertionPayload } from "./webauthn.js";
+import { plainLines, secretCommand } from "../secret-shapes.js";
 import { noSecrets, WORK_LIMITS } from "./work.js";
 
 export const SECRET_FEATURE = "chat.direct.secret.v1";
+/** `/secret`, and asking about a key in a message (`askSecrets`). */
+export const SECRET_ENTRY_FEATURE = "chat.direct.secret.entry.v1";
 export const DIRECT_ROUTES = new Set([
   "chat.direct.list",
   "chat.direct.read",
@@ -738,7 +741,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       };
       check();
       take(p);
-      const fields = ["turn", "secretCard", "destination", "secretValue", "replace", "githubRepo"];
+      const fields = ["turn", "secretCard", "secretName", "destination", "secretValue", "replace", "githubRepo"];
       if (Object.keys(params).some(k => k !== "threadId" && !fields.includes(k))) refuse("invalid_params", "Use the card in this chat.");
       const form = new URLSearchParams();
       for (const field of fields) if (field in params) form.set(field, stringOf(params, field, true)!);
@@ -758,7 +761,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       if (!stopped.ok) refuse("refused", "Couldn't stop this reply. Try again.");
       return { threadId: id };
     }
-    onlyKeys(params, start ? ["card", "stamp", "idempotencyKey"] : ["threadId", "message", "idempotencyKey"]);
+    onlyKeys(params, start ? ["card", "stamp", "idempotencyKey"] : ["threadId", "message", "idempotencyKey", "askSecrets", "sendAnyway"]);
     const key = idempotencyKeyOf(params);
     const requestId = sha256(JSON.stringify([p.deviceId, key])).slice(0, 32);
     const cardId = params["card"];
@@ -766,9 +769,13 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
     const row = start ? store.getLeadProposal(Number(cardId)) : null;
     const action = row?.kind === "action" ? sharedActionPayload(row.payload) : null;
     const repo = target?.repo ?? action?.repo ?? unavailable();
-    const message = send ? stringOf(params, "message", true)!.trim() : "";
+    // Only an app that draws the card here may be asked about a key, or open a card of its own.
+    const typed = send && params["askSecrets"] === true && connected?.() ? { asks: true, anyway: stringOf(params, "sendAnyway", false) ?? undefined } : undefined;
+    const written = send ? plainLines(stringOf(params, "message", true)!) : "", secret = secretCommand(written);
+    // Whatever followed the name may be the value. It goes before anything is kept, a digest of it included.
+    const message = secret && !secret.long ? secret.name ? "/secret " + secret.name : "/secret" : written.trim();
     if (send && (!message || message.length > 16000)) refuse("invalid_params", "Write a message of up to 16,000 characters.");
-    noSecrets(message);
+    if (!typed) noSecrets(message);
     const stamp = start ? stringOf(params, "stamp", true) : null;
     const hash = sha256(JSON.stringify([method, id, message, cardId, stamp]));
     function check(phase?: "queued") {
@@ -785,8 +792,13 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
     }
     check();
     const prior = receipts.replay(p, key, method, hash);
-    if (prior?.["threadId"]) return { threadId: thread(p, String(prior["threadId"])).id, replayed: true };
+    if (prior?.["threadId"]) return { ...prior, threadId: thread(p, String(prior["threadId"])).id, replayed: true };
     if (prior?.["refused"]) refuse("refused", "The agent couldn't take this message.");
+    const said = { owner: who.name, threadId: id, requestId, prompt: message, ...(typed ? { typed } : {}) };
+    const asked = send ? host.secretRefusal(said) : null;
+    // Nothing of the message is written down before its person answers.
+    if (asked?.pastedSecret) return { ok: false, error: asked.error, pastedSecret: { ...asked.pastedSecret, start: asked.pastedSecret.start + written.length - written.trimStart().length } };
+    if (asked) refuse("refused", asked.error);
     const active = inFlight.get(requestId);
     if (active) { const answer = await active; check(); return answer; }
     const dispatch = async () => {
@@ -802,7 +814,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       check();
       const result = row && action
         ? await dispatchDirectCard(store, host, who, row.id, clock(), { authority: "full", via: "phone", deviceId: p.deviceId }, requestId, null, check)
-        : await host.sendMessage({ owner: who.name, threadId: id, requestId, prompt: message, queueIfRunning: true,
+        : await host.sendMessage({ ...said, queueIfRunning: true,
           stillAllowed: phase => { try { check(phase); return true; } catch { return false; } } });
       if (send && result.ok && "queued" in result && result.queued && result.queuedFollowUp && host.queuedFollowUpShown(id) === null) {
         terminalQueued.set(id, {
@@ -817,12 +829,15 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
         refuse("refused", "This card is still waiting. Refresh the conversation and try again.");
       }
       if (!result.ok && send) check();
-      const value = result.ok ? { threadId: "threadId" in result ? result.threadId : id } : { refused: true };
+      const value = result.ok ? { ...(typed ? { ok: true } : {}), threadId: "threadId" in result ? result.threadId : id,
+        ...(secret && "turn" in result ? { turnId: result.turn.id } : {}) } : { refused: true };
       // Save the host's result before refusing a phone that lost access during launch.
       // Removing a pairing deletes its receipts, and this update never recreates them.
       settleDeviceIdempotency(store.handle, p.deviceId, key, "completed", JSON.stringify({ kind: "ok", value }), clock());
       onMutated();
       check();
+      // A card that couldn't be opened says why in fixed words of its own.
+      if (!result.ok && secret && typed && "error" in result) refuse("refused", result.error);
       if (!result.ok) refuse("refused", start ? "The chat card couldn't be used. Refresh the conversation." : "The agent couldn't take this message.");
       renewPasskeyLease(store, { deviceId: p.deviceId, accountName: who.name, now: clock() });
       return value;

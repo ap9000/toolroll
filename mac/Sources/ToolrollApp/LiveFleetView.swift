@@ -104,7 +104,6 @@ public struct FleetPeekCard: View {
 
 public struct LiveFleetView: View {
     @Bindable var store: WorkbenchStore
-    @State private var steerDrafts: [String: String] = [:]
 
     public init(store: WorkbenchStore) {
         self.store = store
@@ -177,14 +176,18 @@ public struct LiveFleetView: View {
                                 store: store,
                                 tile: tile,
                                 steerDraft: Binding(
-                                    get: { steerDrafts[tile.id] ?? "" },
-                                    set: { steerDrafts[tile.id] = $0 }
+                                    get: { store.chats.fleetNotes[tile.id] ?? "" },
+                                    set: { store.chats.fleetNotes[tile.id] = $0 }
                                 ),
                                 onSubmitSteer: { note in
                                     let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
                                     guard !trimmed.isEmpty, !tile.taskId.isEmpty else { return }
-                                    steerDrafts[tile.id] = ""
-                                    Task { await store.steerTask(taskId: tile.taskId, note: trimmed) }
+                                    let sender = store.sender, chats = sender.chats
+                                    store.act {
+                                        chats.fleetNotes[tile.id] = ""
+                                        let sent = await store.steerTask(taskId: tile.taskId, note: trimmed, from: sender)
+                                        if !sent, chats.fleetNotes[tile.id] == "" { chats.fleetNotes[tile.id] = trimmed }
+                                    }
                                 }
                             )
                         }

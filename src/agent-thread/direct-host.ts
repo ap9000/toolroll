@@ -952,6 +952,17 @@ export class DirectChatHost {
     return this.turnForRequest(threadId, requestId)?.userPrompt.includes(text) === true
       || (queued !== null && queuedParts(queued).some(one => one.requestId === requestId && one.prompt === text));
   }
+  private pastedIn(thread: DirectChatThreadRow | null, input: DirectMessageInput): Refused | null {
+    if (thread === null || thread.isLegacy || input.carry) return null;
+    const pasted = pastedSecret(this.pastedSeal, input.typed, { owner: input.owner, chat: thread.id, requestId: input.requestId, text: input.prompt },
+      this.chatTurnCommand !== null && hasSecretCards(thread.provider));
+    return pasted && !this.alreadyTook(thread.id, input) ? pasted : null;
+  }
+  /** What sendMessage would say about a key in this message, for a door that writes something of its own down before it sends. */
+  secretRefusal(asked: DirectMessageInput): Refused | null {
+    const input = { ...asked, prompt: plainLines(asked.prompt) }, command = askedSecret(input.prompt);
+    return command ? "error" in command ? command : null : this.pastedIn(this.getThreadRecord(input.owner, input.threadId), input);
+  }
   /** `/secret` from a person: a card on a turn of its own. Text an agent wrote or a queue carried opens nothing. */
   private async openSecret(input: DirectMessageInput, thread: DirectChatThreadRow | null, name: string | null) {
     const no = (status: number, error: string): Refused => ({ ok: false, status, error });
@@ -997,11 +1008,8 @@ export class DirectChatHost {
     }
     const command = askedSecret(input.prompt);
     if (command) return "error" in command ? command : this.openSecret(input, thread, command.name);
-    if (thread !== null && !thread.isLegacy && !input.carry) {
-      const pasted = pastedSecret(this.pastedSeal, input.typed, { owner: input.owner, chat: thread.id, requestId: input.requestId, text: input.prompt },
-        this.chatTurnCommand !== null && hasSecretCards(thread.provider));
-      if (pasted && !this.alreadyTook(thread.id, input)) return pasted;
-    }
+    const pasted = this.pastedIn(thread, input);
+    if (pasted) return pasted;
     // A client holding its own draft must never have it re-queued behind another turn.
     if (input.expectedPredecessor !== undefined && (input.queueIfRunning || !HEX32.test(input.expectedPredecessor))) {
       return { ok: false, status: 400, error: "Check the latest reply before sending your message." };

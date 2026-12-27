@@ -75,6 +75,23 @@ final class LeadChatModel {
     var directFailure: String?
     var reloadThreads = 0
 
+    /// What a chat's message box is waiting for or was told. It outlives the screen: an answer may come after someone left.
+    @MainActor @Observable final class DirectBox {
+        let secrets = ChatSecrets()
+        var error: String?
+        var busy = false
+        /// Bumped when your message has gone: the chat scrolls to it, unless you are reading further up.
+        var sent = 0
+    }
+    @ObservationIgnored private var directBoxes: [String: DirectBox] = [:]
+
+    func directBox(_ id: String) -> DirectBox {
+        if let known = directBoxes[id] { return known }
+        let new = DirectBox()
+        directBoxes[id] = new
+        return new
+    }
+
     func openThread(_ page: ThreadPage, from origin: RootTab) {
         direct.openLead()
         returnTab = origin
@@ -132,6 +149,7 @@ final class LeadChatModel {
     }
 
     private func resetThreads() {
+        directBoxes = [:]
         direct.openLead()
         directAccess.reset()
         syncDirectAccessState()
@@ -522,8 +540,7 @@ final class LeadChatModel {
         get { book.homeDraft ?? "" }
         set {
             ensureBook()
-            book.homeDraft = newValue.isEmpty ? nil : newValue
-            scheduleSave()
+            saveDraft { $0.homeDraft = newValue.isEmpty ? nil : newValue }
         }
     }
 
@@ -539,10 +556,9 @@ final class LeadChatModel {
         get { book.drafts[thread.key] ?? "" }
         set {
             ensureBook()
-            book.setDraft(newValue, for: thread.key)
             appliedPageThread = nil
             if notice != nil { notice = nil }
-            scheduleSave()
+            saveDraft { $0.setDraft(newValue, for: thread.key) }
         }
     }
 
@@ -701,9 +717,10 @@ final class LeadChatModel {
 
     func setDirectDraft(_ text: String, thread: String, quote: String? = nil, diff: DirectDiff? = nil) {
         ensureBook()
-        book.setDraft(text, for: "direct:" + thread)
-        if let quote, let diff { book.rememberQuote(quote, diff: diff, thread: thread) }
-        scheduleSave()
+        saveDraft {
+            $0.setDraft(text, for: "direct:" + thread)
+            if let quote, let diff { $0.rememberQuote(quote, diff: diff, thread: thread) }
+        }
     }
 
     func sendDirect(
@@ -711,21 +728,28 @@ final class LeadChatModel {
         thread: String,
         scope: String?,
         pairingTicket: CompanionSessionFence.Ticket? = nil,
+        asking: DirectChat.Asking? = nil,
+        request: String? = nil,
         validateBeforeDispatch: @escaping @MainActor @Sendable () throws -> Void = {}
-    ) async throws {
+    ) async throws -> (reply: DirectChatStartedResponse, request: String) {
         guard let app, app.chatScope == scope, scope == bookIdentity else { throw CompanionMacRoutingError.notActive }
         let owner = cardOwner(app)
         if let pairingTicket, !fence.admits(pairingTicket) { throw CompanionMacRoutingError.notActive }
         let checkTicket = pairingTicket ?? owner.book
         try validateBeforeDispatch()
+        let action = WorkAction.directSend(thread: thread, stamp: DirectChat.messageStamp(message))
+        // The Mac's yes for a message with a key in it is for the request it was asked with.
+        if let request { owner.keys.restore(action, key: request) }
+        let sent: (reply: DirectChatStartedResponse, request: String)
         do {
-            let _: String = try await unlockedWrite(.directSend(thread: thread, message: message), app: app, owner: owner, ridesWindow: true) { key in
+            sent = try await unlockedWrite(action, app: app, owner: owner, ridesWindow: true) { key in
                 // Revalidate right after any asynchronous passkey unlock or lock settlement, and again right before wire dispatch.
                 try validateBeforeDispatch()
-                return try await app.chatFetch(scope: scope) { source in
+                let reply = try await app.chatFetch(scope: scope) { source in
                     try await MainActor.run { try validateBeforeDispatch() }
-                    return try await source.directSend(thread, message: message, key: key)
+                    return try await source.directSend(thread, message: message, key: key, asking: asking)
                 }
+                return (reply, key)
             }
         } catch {
             // Revalidate pairing ownership before propagating any RPC error so a switched Mac cannot be purged.
@@ -737,6 +761,7 @@ final class LeadChatModel {
         guard fence.admits(checkTicket), app.isCurrent(owner.session), app.chatScope == scope else {
             throw CompanionMacRoutingError.notActive
         }
+        return sent
     }
 
     func confirmCard(_ cardId: Int) {
@@ -1308,6 +1333,7 @@ final class LeadChatModel {
     /// Background: the socket closes; stop watching (what's shown stays).
     func background() {
         lifetime.setForeground(false)
+        for box in directBoxes.values { box.secrets.leave() }
         stopWatch()
         retryTask?.cancel()
         retryTask = nil
@@ -1722,7 +1748,7 @@ final class LeadChatModel {
         let entry = ChatOutboxEntry(key: UUID().uuidString.lowercased(), threadKey: chat?.key ?? thread.key, text: text, createdAt: Date(),
                                     attachments: files.compactMap(\.uploaded))
         if !isWorking { asked = (entry.key, entry.createdAt) }
-        book.outbox.append(entry)
+        book.send(entry, from: thread.key)
         book.setDraft("", for: thread.key)
         appliedPageThread = nil
         let sentIds = files.map(\.id)
@@ -1743,7 +1769,7 @@ final class LeadChatModel {
         let entry = ChatOutboxEntry(key: UUID().uuidString.lowercased(), threadKey: chat?.key ?? thread.key, text: option, createdAt: Date(), attachments: [])
         answeredAsks[entry.key] = ask.turn
         if !isWorking { asked = (entry.key, entry.createdAt) }
-        book.outbox.append(entry)
+        book.send(entry)
         notice = nil
         sentCount += 1
         messageTick += 1
@@ -1753,12 +1779,12 @@ final class LeadChatModel {
 
     /// Retry after a refusal: a new tap, so a new key (the refused one is never reused).
     func retry(_ key: String) {
-        guard canRetry, let index = book.outbox.firstIndex(where: { $0.key == key }) else { return }
-        let old = book.outbox.remove(at: index)
-        let entry = ChatOutboxEntry(key: UUID().uuidString.lowercased(), threadKey: old.threadKey, text: old.text, createdAt: Date(), attachments: old.attachments)
+        guard canRetry, let old = book.outbox.first(where: { $0.key == key }), !old.isDropped else { return }
+        let entry = old.again(key: UUID().uuidString.lowercased(), at: Date())
+        book.outbox.removeAll { $0.key == key }
         answeredAsks[entry.key] = answeredAsks.removeValue(forKey: key)
         if !isWorking { asked = (entry.key, entry.createdAt) }
-        book.outbox.append(entry)
+        book.send(entry)
         sentCount += 1
         messageTick += 1
         flushSave()
@@ -1767,10 +1793,10 @@ final class LeadChatModel {
 
     /// Puts a refused message back in the composer to change it.
     func edit(_ key: String) {
-        guard let index = book.outbox.firstIndex(where: { $0.key == key }) else { return }
-        let old = book.outbox.remove(at: index)
+        guard let old = book.outbox.first(where: { $0.key == key }), !old.isDropped else { return }
         answeredAsks[key] = nil
         draft = old.text
+        book.takeBack(old, to: thread.key)
         // Its files go back in the composer as they are on the Mac (uploaded, not sent).
         for file in old.attachments {
             let preview = attachmentLoader.cached(file.id, variant: .full).map { PreparedAttachment(kind: file.kind, mime: file.mime, filename: file.filename, data: $0) }
@@ -1797,6 +1823,8 @@ final class LeadChatModel {
         inFlight.insert(key)
         defer { inFlight.remove(key) }
         book.outbox[index].attempts += 1
+        // Its words aren't saved. After a restart this says whether it may have gone out.
+        if entry.heldKey { flushSave() }
         let target = ChatThread(key: entry.threadKey) ?? thread
         // This send belongs to this book's Mac: it goes out only while that Mac is on screen, and its answer lands only in
         // this book. An answer that comes after a switch is dropped; the send stays in its own book (saved on the
@@ -1949,6 +1977,18 @@ final class LeadChatModel {
             directAccess.reset()
             syncDirectAccessState()
         }
+    }
+
+    /// The Mac found a key this phone doesn't know by its shape.
+    func holdDirectDraft(_ thread: String) {
+        if book.drafts["direct:" + thread] != nil { saveDraft { $0.hold("direct:" + thread) } }
+    }
+
+    /// What was saved of a box goes at once when it holds something like a key.
+    private func saveDraft(_ change: (inout CompanionChatBook) -> Void) {
+        let held = book.held
+        change(&book)
+        if book.held == held { scheduleSave() } else { flushSave() }
     }
 
     private func scheduleSave() {

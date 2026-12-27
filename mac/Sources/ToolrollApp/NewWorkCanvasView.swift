@@ -13,7 +13,6 @@ public struct NewWorkCanvasView: View {
         var id: String { rawValue }
     }
 
-    @State private var composer = ComposerDraft()
     @State private var mode: ComposeMode = .chat
     @State private var isWorkspaceWide: Bool = false
     @State private var isModelPickerOpen: Bool = false
@@ -23,6 +22,11 @@ public struct NewWorkCanvasView: View {
 
     public init(store: WorkbenchStore) {
         self.store = store
+    }
+
+    private var composer: ComposerDraft {
+        get { store.chats.newWork }
+        nonmutating set { store.chats.newWork = newValue }
     }
 
     private var resolvedProject: String? {
@@ -89,7 +93,7 @@ public struct NewWorkCanvasView: View {
 
                             TextField(
                                 promptPlaceholder,
-                                text: $composer.text,
+                                text: store.newWorkDraft.text,
                                 axis: .vertical
                             )
                             .textFieldStyle(.plain)
@@ -557,16 +561,17 @@ public struct NewWorkCanvasView: View {
         let project = resolvedProject
         switch mode {
         case .chat:
-            let prompt = composer.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            let files = composer.attachments
-            composer = ComposerDraft()
-            Task { await store.startChatThread(prompt: prompt, project: project, attachments: files) }
+            let draft = store.newWorkDraft, sender = store.sender
+            guard let sent = draft.wrappedValue.begin(destination: store.chatDestination(project)) else { return }
+            Task {
+                draft.wrappedValue.finish(sent, await store.startChatThread(prompt: sent.text, project: project, attachments: sent.attachments, requestID: sent.key, from: sender))
+            }
         case .askLead:
             store.isInspectorVisible = true
             store.inspectorTab = .lead
-            store.submitLeadDraft($composer, project: project)
+            store.submitLeadDraft(store.newWorkDraft, project: project)
         case .planFirst, .justCode:
-            store.submitTaskDraft($composer, project: project, planFirst: mode == .planFirst)
+            store.submitTaskDraft(store.newWorkDraft, project: project, planFirst: mode == .planFirst)
         }
     }
 }

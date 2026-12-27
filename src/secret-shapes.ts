@@ -85,7 +85,9 @@ function keyIn(kind: string, text: string, match: RegExpExecArray): SecretSpot |
   if (kind === "password-in-url") {
     const [, user = "", password = ""] = /\/\/([^:]*):([^@]*)@/.exec(found) ?? [];
     if (SLOT.test(password) || password.toLowerCase() === user.toLowerCase()) return null;
-    return { kind, start: from, end: from + /^[^\s"'`<>)\]},;]*/.exec(text.slice(from))![0].length };
+    // Words around a link may close it, but only after its password: a bracket in there is the password's own.
+    const host = from + found.length;
+    return { kind, start: from, end: host + /^[^\s"'`<>)\]},;]*/.exec(text.slice(host))![0].length };
   }
   // An assignment: the value alone.
   const value = kind === "aws-secret-key" ? /[A-Za-z0-9/+]{40}$/.exec(found)?.[0]

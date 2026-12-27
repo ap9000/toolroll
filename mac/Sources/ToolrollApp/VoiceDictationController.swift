@@ -56,6 +56,7 @@ public final class VoiceDictationController {
     private var recognitionTask: SFSpeechRecognitionTask?
     private var audioEngine: AVAudioEngine?
     private var draftPrefix: String = ""
+    private var chats: AccountChats?
     private var activeSessionToken: UUID = UUID()
 
     private init() {
@@ -323,7 +324,7 @@ public final class VoiceDictationController {
             return
         }
 
-        draftPrefix = box?.text.wrappedValue ?? store?.leadDraft ?? ""
+        beginDraft()
         liveTranscript = ""
         recognitionRequest = request
         audioEngine = engine
@@ -345,11 +346,22 @@ public final class VoiceDictationController {
         recognitionTask = recognizer.recognitionTask(with: request, resultHandler: Self.resultHandler(owner: self, token: token))
     }
 
-    func heard(_ transcript: String, after prefix: String) {
-        let trimmedPrefix = prefix.trimmingCharacters(in: .whitespacesAndNewlines)
-        let needsSpace = !prefix.hasSuffix(" ") && !prefix.hasSuffix("\n")
-        let text = trimmedPrefix.isEmpty ? transcript : prefix + (needsSpace ? " " : "") + transcript
-        if let box { box.text.wrappedValue = text } else { store?.leadDraft = text }
+    func beginDraft() {
+        chats = store?.chats
+        draftPrefix = box?.text.wrappedValue ?? chats?.home.text ?? ""
+    }
+
+    func accountChanged(in store: WorkbenchStore) {
+        guard self.store === store else { return }
+        stopListening()
+        chats = nil
+    }
+
+    func applyTranscriptToDraft(_ transcript: String) {
+        let trimmedPrefix = draftPrefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        let needsSpace = !draftPrefix.hasSuffix(" ") && !draftPrefix.hasSuffix("\n")
+        let text = trimmedPrefix.isEmpty ? transcript : draftPrefix + (needsSpace ? " " : "") + transcript
+        if let box { box.text.wrappedValue = text } else { chats?.home.text = text }
     }
 
     private nonisolated static func authorizationHandler(_ continuation: CheckedContinuation<Bool, Never>) -> @Sendable (SFSpeechRecognizerAuthorizationStatus) -> Void {
@@ -376,7 +388,7 @@ public final class VoiceDictationController {
                 guard let self = owner, self.activeSessionToken == token else { return }
                 if let text, !text.isEmpty {
                     self.liveTranscript = text
-                    self.heard(text, after: self.draftPrefix)
+                    self.applyTranscriptToDraft(text)
                 }
                 if isFinal || hasError {
                     if self.isListening {
