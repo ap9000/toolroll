@@ -8,7 +8,7 @@ import { builtinSkillOf } from "./builtin-skills-catalog.js";
 import type { FlowColor, FlowDefinition, FlowStage, FlowStageKind, FlowZone } from "./contracts/flow.js";
 import type { SkillUIPrimitive } from "./contracts/skill-primitives.js";
 
-export type WorkflowPresetStepSummary = {
+type WorkflowPresetStepSummary = {
   id: string;
   title: string;
   kind: FlowStageKind;
@@ -92,7 +92,7 @@ const newFeatureDefinition: FlowDefinition = {
         "Investigate the codebase, existing patterns, constraints, and edge cases for this feature. Write a concise brief with concrete file paths.\n\nRequest: {{card.title}}\n{{card.description}}",
       next: "grill-me",
     }),
-    skillStage("grill-me", "Grill Me", "grill-me", zone(320, 0, "amber"), {
+    skillStage("grill-me", "Grill Me", "grill-me", zone(320, 0, "violet"), {
       instructions: "Interrogate requirements one decision at a time and build a crisp Requirements Brief.",
       inputs: { research: "{{stage.research}}" },
       next: "mock-abc",
@@ -109,7 +109,7 @@ const newFeatureDefinition: FlowDefinition = {
       planning: "auto",
       next: "review",
     }),
-    skillStage("review", "Review", "review-triage", zone(960, 400, "amber"), {
+    skillStage("review", "Review", "review-triage", zone(960, 400, "violet"), {
       instructions: "Run a cross-model review of the diff and captures against the locked Requirements Brief.",
       inputs: { brief: "{{stage.grill-me.brief}}" },
       next: "launch",
@@ -140,7 +140,7 @@ const bugFixDefinition: FlowDefinition = {
       planning: "skip",
       next: "review",
     }),
-    skillStage("review", "Review", "review-triage", zone(640, 0, "amber"), {
+    skillStage("review", "Review", "review-triage", zone(640, 0, "violet"), {
       instructions: "Inspect the fix and regression test for edge cases and side effects.",
       next: "launch",
       onFail: "fix",
@@ -159,7 +159,7 @@ const refactorDefinition: FlowDefinition = {
   version: 1,
   start: "grill-me",
   stages: [
-    skillStage("grill-me", "Scope & Risks", "grill-me", zone(0, 0, "amber"), {
+    skillStage("grill-me", "Scope & Risks", "grill-me", zone(0, 0, "violet"), {
       instructions: "Lock invariants, boundaries, and acceptable blast radius before touching code.",
       next: "refactor",
     }),
@@ -169,7 +169,7 @@ const refactorDefinition: FlowDefinition = {
       planning: "required",
       next: "review",
     }),
-    skillStage("review", "Review", "review-triage", zone(640, 0, "amber"), {
+    skillStage("review", "Review", "review-triage", zone(640, 0, "violet"), {
       instructions: "Verify zero behavior regressions and clean module boundaries.",
       inputs: { brief: "{{stage.grill-me.brief}}" },
       next: "launch",

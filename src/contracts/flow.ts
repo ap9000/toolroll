@@ -259,12 +259,8 @@ const STEP_FIELDS = {
   repo: short("flowRepo"),
   /** Optional per-step model picked from the live model list. */
   model: short("flowModel"),
-  /** Modular skill step configuration: skill name, optional pinned version, typed inputs/outputs, and UI primitives. */
+  /** Modular skill step configuration: skill name or full version/IO/primitives object. */
   skill: z.union([flowSkillSchema.shape.name, flowSkillSchema]),
-  skillVersion: flowSkillSchema.shape.version,
-  skillInputs: flowSkillSchema.shape.inputs,
-  skillOutputs: flowSkillSchema.shape.outputs,
-  primitives: flowSkillSchema.shape.primitives,
   next: ref,
   ifFails: ref,
   ifNotSure: ref,
@@ -295,7 +291,7 @@ const STEP_KINDS = {
   subagent: ["subagent", "instructions", "routes", "reply", "next", "ifFails", "remindAfter"],
   send: ["next", "ifFails", "remindAfter"],
   choose: ["options", "ifReplied", "remindAfter", "ifNoReply", "thenMoveTo"],
-  skill: ["skill", "skillVersion", "skillInputs", "skillOutputs", "primitives", "instructions", "model", "next", "ifFails", "remindAfter"],
+  skill: ["skill", "instructions", "model", "next", "ifFails", "remindAfter"],
   done: [],
 } as const satisfies Record<FlowStageKind, readonly StepField[]>;
 

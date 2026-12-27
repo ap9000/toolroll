@@ -256,8 +256,8 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
         if (!stage || stage.kind !== "skill") return sendJson(response, 200, { session: null });
         const existing = readSkillStepSession(card);
         const session = existing ?? store.transact(() => {
-          const fresh = store.getFlowCard(cardId);
-          return fresh && fresh.state === "active" && fresh.stage === stage.id ? ensureSkillStepSession(store, flow, definition, stage, fresh, clock()) : null;
+          const current = store.getFlowCard(cardId);
+          return current && current.state === "active" && current.stage === stage.id ? ensureSkillStepSession(store, flow, definition, stage, current, clock()) : null;
         });
         return sendJson(response, 200, { session });
       }

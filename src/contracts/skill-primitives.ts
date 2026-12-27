@@ -24,17 +24,17 @@ export const SKILL_UI_PRIMITIVES = [
 export type SkillUIPrimitive = (typeof SKILL_UI_PRIMITIVES)[number];
 
 /** Lowercase hyphenated skill identifier (same rule as project-skills.ts). */
-export const SKILL_SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const SKILL_SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 /** Version pin for a skill: either a 64-hex package digest or a built-in pin like `builtin:a1b2c3d4e5f60718`. */
-export const SKILL_VERSION_PIN = /^(?:[a-f0-9]{64}|builtin:[a-f0-9]{16})$/;
+const SKILL_VERSION_PIN = /^(?:[a-f0-9]{64}|builtin:[a-f0-9]{16})$/;
 
 /** Typed I/O key name (camelCase or hyphen/underscore identifier). */
-export const SKILL_IO_KEY = /^[a-zA-Z][a-zA-Z0-9_-]{0,39}$/;
+const SKILL_IO_KEY = /^[a-zA-Z][a-zA-Z0-9_-]{0,39}$/;
 
 /** Maximum counts per skill step config. */
-export const SKILL_IO_MAX = 12;
-export const SKILL_PRIMITIVES_MAX = SKILL_UI_PRIMITIVES.length;
+const SKILL_IO_MAX = 12;
+const SKILL_PRIMITIVES_MAX = SKILL_UI_PRIMITIVES.length;
 
 /** Plain text without control characters. */
 const PLAIN = /^[^\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]*$/;
@@ -66,11 +66,9 @@ export const flowSkillSchema = z.strictObject({
   primitives: z.array(z.enum(SKILL_UI_PRIMITIVES)).max(SKILL_PRIMITIVES_MAX).optional(),
 });
 
-export type FlowSkillConfig = z.infer<typeof flowSkillSchema>;
-
 // ------------------------------------------------------------------ runtime thread step session
 
-export const skillQuestionChoiceSchema = z.strictObject({
+const skillQuestionChoiceSchema = z.strictObject({
   id: z.string().min(1).max(40),
   label: z.string().min(1).max(80),
   summary: z.string().max(240).optional(),
@@ -78,7 +76,7 @@ export const skillQuestionChoiceSchema = z.strictObject({
   consequence: z.string().max(240).optional(),
 });
 
-export const skillQuestionAnswerSchema = z.strictObject({
+const skillQuestionAnswerSchema = z.strictObject({
   choiceId: z.string().min(1).max(40).nullable(),
   customText: z.string().max(1_000).nullable(),
   decidedForMe: z.boolean(),
@@ -86,7 +84,7 @@ export const skillQuestionAnswerSchema = z.strictObject({
   answeredAt: z.string().min(1).max(40),
 });
 
-export const skillQuestionSchema = z.strictObject({
+const skillQuestionSchema = z.strictObject({
   id: z.string().min(1).max(40),
   prompt: z.string().min(1).max(400),
   context: z.string().max(600).optional(),
@@ -97,19 +95,19 @@ export const skillQuestionSchema = z.strictObject({
   answer: skillQuestionAnswerSchema.nullable(),
 });
 
-export const skillQuestionCardPayloadSchema = z.strictObject({
+const skillQuestionCardPayloadSchema = z.strictObject({
   currentIndex: z.int().min(0),
   questions: z.array(skillQuestionSchema).min(1).max(12),
 });
 
-export const skillLiveSpecSectionSchema = z.strictObject({
+const skillLiveSpecSectionSchema = z.strictObject({
   id: z.string().min(1).max(40),
   heading: z.string().min(1).max(100),
   body: z.string().max(4_000),
   status: z.enum(["pending", "draft", "locked"]),
 });
 
-export const skillLiveSpecPayloadSchema = z.strictObject({
+const skillLiveSpecPayloadSchema = z.strictObject({
   title: z.string().min(1).max(120),
   subtitle: z.string().max(200).optional(),
   sections: z.array(skillLiveSpecSectionSchema).max(16),
@@ -121,7 +119,7 @@ export const skillLiveSpecPayloadSchema = z.strictObject({
   nextStepTitle: z.string().max(80).nullable(),
 });
 
-export const skillABOptionSchema = z.strictObject({
+const skillABOptionSchema = z.strictObject({
   id: z.string().min(1).max(20),
   badge: z.string().min(1).max(16),
   title: z.string().min(1).max(100),
@@ -132,7 +130,7 @@ export const skillABOptionSchema = z.strictObject({
   previewHint: z.string().max(240).optional(),
 });
 
-export const skillABPickerPayloadSchema = z.strictObject({
+const skillABPickerPayloadSchema = z.strictObject({
   pageSlug: z.string().max(120).nullable(),
   title: z.string().min(1).max(120),
   prompt: z.string().min(1).max(300),
@@ -141,7 +139,7 @@ export const skillABPickerPayloadSchema = z.strictObject({
   locked: z.boolean(),
 });
 
-export const skillDiffFindingSchema = z.strictObject({
+const skillDiffFindingSchema = z.strictObject({
   id: z.string().min(1).max(40),
   title: z.string().min(1).max(140),
   severity: z.enum(["high", "medium", "low"]),
@@ -151,7 +149,7 @@ export const skillDiffFindingSchema = z.strictObject({
   decision: z.enum(["pending", "accept", "fix", "dismiss"]),
 });
 
-export const skillDiffTriagePayloadSchema = z.strictObject({
+const skillDiffTriagePayloadSchema = z.strictObject({
   summary: z.string().min(1).max(400),
   filesChanged: z.int().min(0),
   additions: z.int().min(0),
@@ -159,13 +157,13 @@ export const skillDiffTriagePayloadSchema = z.strictObject({
   findings: z.array(skillDiffFindingSchema).max(40),
 });
 
-export const skillApprovalCheckSchema = z.strictObject({
+const skillApprovalCheckSchema = z.strictObject({
   name: z.string().min(1).max(120),
   status: z.enum(["passed", "failed", "running", "pending"]),
   detail: z.string().max(240).optional(),
 });
 
-export const skillApprovalGatePayloadSchema = z.strictObject({
+const skillApprovalGatePayloadSchema = z.strictObject({
   outcome: z.string().min(1).max(160),
   summary: z.string().min(1).max(600),
   facts: z.array(z.strictObject({ label: z.string().min(1).max(60), value: z.string().min(1).max(200) })).max(12),
@@ -177,7 +175,7 @@ export const skillApprovalGatePayloadSchema = z.strictObject({
   digest: z.string().min(1).max(80),
 });
 
-export const skillScreenshotCaptureSchema = z.strictObject({
+const skillScreenshotCaptureSchema = z.strictObject({
   id: z.string().min(1).max(40),
   device: z.enum(["mac", "iphone", "web"]),
   viewport: z.string().min(1).max(40),
@@ -187,13 +185,13 @@ export const skillScreenshotCaptureSchema = z.strictObject({
   capturedAt: z.string().max(40),
 });
 
-export const skillScreenshotGalleryPayloadSchema = z.strictObject({
+const skillScreenshotGalleryPayloadSchema = z.strictObject({
   title: z.string().min(1).max(120),
   captures: z.array(skillScreenshotCaptureSchema).max(24),
 });
 
 /** Metadata only — secret values are never stored or echoed in workflow/thread session JSON. */
-export const skillSecretInputPayloadSchema = z.strictObject({
+const skillSecretInputPayloadSchema = z.strictObject({
   secretName: z.string().min(1).max(64),
   label: z.string().min(1).max(120),
   why: z.string().min(1).max(300),

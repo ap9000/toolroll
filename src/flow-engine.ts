@@ -27,6 +27,7 @@ import type { FlowCardRow, FlowRow, Store, SubagentRow } from "./store.js";
 import { cardTaskArchived, taskArchived } from "./task-archive.js";
 import { withStageHandoff, type StageHandoff } from "./contracts/stage-output.js";
 import { ensureSkillStepSession } from "./skill-step-runtime.js";
+import type { WorkflowPreset } from "./workflow-presets.js";
 
 export type FlowAdvance = { moved: number; filed: string[]; problems: string[] };
 
@@ -433,6 +434,43 @@ export function addCardToFlow(store: Store, flow: FlowRow, input: { title: unkno
   // Whoever adds a card follows it; owning it is a separate, deliberate step.
   store.setFlowCardWatcher(card, actor, true, now);
   return { ok: true, said: `Card added to ${zoneWords(stage.title)}`, card };
+}
+
+/**
+ * Start a workflow run for a chosen task preset inside the caller's existing store transaction.
+ * Reuses an active workflow of the same preset name in `repo` (or creates it from the preset definition),
+ * adds a card for the task, and initializes its skill session immediately when the starting stage is a skill step.
+ */
+export function startPresetWorkflow(
+  store: Store,
+  input: { repo: string; preset: WorkflowPreset; title: string; description?: string | null },
+  actor: string,
+  now: Date,
+): { flowId: number; cardId: number; href: string } | null {
+  const existing = store.listFlows([input.repo]).find(f => f.state === "active" && f.name === input.preset.name);
+  const flowId = existing?.id ?? store.createFlow({
+    repo: input.repo,
+    name: input.preset.name,
+    definitionJson: JSON.stringify(input.preset.definition),
+    by: actor,
+  }, now);
+  const flow = store.getFlow(flowId);
+  if (!flow) return null;
+  const cleanTitle = input.title.replace(/[\r\n\t]+/g, " ").trim().slice(0, TEXT_LIMITS.flowCardTitle);
+  const cleanDescription = input.description ? input.description.trim().slice(0, TEXT_LIMITS.flowCardDescription) : null;
+  const added = addCardToFlow(store, flow, {
+    title: cleanTitle || input.preset.name,
+    description: cleanDescription && cleanDescription !== "" ? cleanDescription : null,
+    stage: null,
+  }, actor, now);
+  if (!added.ok) return null;
+  const definition = flowDefinitionOf(flow);
+  const card = store.getFlowCard(added.card);
+  const startStage = definition?.stages.find(s => s.id === (card?.stage ?? definition.start));
+  if (definition && card && startStage?.kind === "skill") {
+    ensureSkillStepSession(store, flow, definition, startStage, card, now);
+  }
+  return { flowId: flow.id, cardId: added.card, href: flowCardHref(flow.id, added.card) };
 }
 
 /** Move a card to another zone of its flow by hand; the zone's step runs on the next pass. */

@@ -148,12 +148,7 @@ public struct NewTaskSheet: View {
 
     private func submit() {
         let trimmed = details.trimmingCharacters(in: .whitespacesAndNewlines)
-        let presetNote: String = {
-            guard let selectedPresetId, let preset = presets.first(where: { $0.id == selectedPresetId }) else { return "" }
-            return "Workflow preset: \(preset.name) (\(preset.steps.map(\.title).joined(separator: " → ")))"
-        }()
-        let combined = [trimmed, presetNote].filter { !$0.isEmpty }.joined(separator: "\n\n")
         store.submitTaskDraft($draft, project: project.isEmpty ? nil : project, planFirst: planFirst,
-                              details: combined)
+                              details: trimmed, preset: selectedPresetId)
     }
 }

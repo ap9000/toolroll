@@ -7,14 +7,13 @@ import {
   BUILTIN_SKILLS,
   builtinSkillOf,
   parseSkillManifestMetadata,
-  type BuiltinSkill,
 } from "./builtin-skills-catalog.js";
 import type { SavedSkill } from "./contracts/project-skills.js";
 import type { SkillUIPrimitive } from "./contracts/skill-primitives.js";
 import { effectiveSkillsForRepo } from "./project-skills.js";
 import type { Store } from "./store.js";
 
-export { BUILTIN_SKILLS, builtinSkillOf, parseSkillManifestMetadata, type BuiltinSkill };
+export { BUILTIN_SKILLS, builtinSkillOf, parseSkillManifestMetadata };
 
 export type AvailableWorkflowSkill = {
   name: string;

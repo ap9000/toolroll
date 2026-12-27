@@ -757,10 +757,10 @@ export function flowFromSteps(input: unknown, previous: FlowDefinition | null = 
           const obj = typeof step.skill === "object" && step.skill !== null ? step.skill : null;
           const name = typeof step.skill === "string" ? step.skill.trim() : (obj?.name ?? old?.skill?.name ?? "grill-me");
           const builtin = builtinSkillOf(name);
-          const version = step.skillVersion ?? obj?.version ?? old?.skill?.version ?? builtin?.version ?? null;
-          const inputs = step.skillInputs ?? obj?.inputs ?? old?.skill?.inputs;
-          const outputs = step.skillOutputs ?? obj?.outputs ?? old?.skill?.outputs ?? (builtin ? [...builtin.metadata.outputs] : undefined);
-          const primitives = step.primitives ?? obj?.primitives ?? old?.skill?.primitives ?? (builtin ? [...builtin.metadata.uiPrimitives] : undefined);
+          const version = obj?.version ?? old?.skill?.version ?? builtin?.version ?? null;
+          const inputs = obj?.inputs ?? old?.skill?.inputs;
+          const outputs = obj?.outputs ?? old?.skill?.outputs ?? (builtin ? [...builtin.metadata.outputs] : undefined);
+          const primitives = obj?.primitives ?? old?.skill?.primitives ?? (builtin ? [...builtin.metadata.uiPrimitives] : undefined);
           return {
             name,
             ...(version !== undefined ? { version } : {}),

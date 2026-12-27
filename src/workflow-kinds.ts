@@ -33,13 +33,13 @@ const GROUP_OF: Record<Exclude<FlowStageKind, "done">, (typeof STEP_GROUPS)[numb
   "pull-request": "connect", update: "connect", notify: "connect", email: "connect", tool: "connect", request: "connect", check: "connect",
 };
 /** A live model option from the project's active model catalog (never hardcoded presets). */
-export type StepModelOption = { value: string; label: string };
+type StepModelOption = { value: string; label: string };
 /** What this computer has set up already: the config folder, whether an OpenRouter key is saved, and live model options. */
 export type StepSetup = { dir: string | null; sortReady: boolean; models?: readonly StepModelOption[] };
 export type StepKind = { kind: FlowStageKind; label: string; about: string; symbol: string; group?: string; needs?: string; defaults: Patch; fields: WorkflowField[] };
 
 /** Build live per-step model options dynamically from the project's available models (zero hardcoded model presets). */
-export function liveStepModelOptions(store: Store, repo: string): StepModelOption[] {
+function liveStepModelOptions(store: Store, repo: string): StepModelOption[] {
   const seen = new Set<string>();
   const out: StepModelOption[] = [];
   for (const m of chatModels(store, repo)) {

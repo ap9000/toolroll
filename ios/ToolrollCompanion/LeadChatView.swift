@@ -317,6 +317,21 @@ struct LeadChatView: View {
     /// The files Files may offer: PDFs, text, Markdown, JSON and logs.
     private static let fileTypes: [UTType] = [.pdf, .plainText, .json, .text] + [UTType(filenameExtension: "md"), UTType(filenameExtension: "log")].compactMap { $0 }
 
+    private func openWorkflowRun(_ href: String) {
+        if href.hasPrefix("/t/") {
+            let taskId = String(href.dropFirst(3)).split(separator: "?").first.map(String.init) ?? ""
+            if !taskId.isEmpty {
+                path.append(.task(taskId))
+                return
+            }
+        }
+        Task {
+            if let error = await appState.openFlowDecision(href: href) {
+                appState.notice = error
+            }
+        }
+    }
+
     private var navigation: some View {
         NavigationStack(path: $path) {
             content
@@ -348,9 +363,7 @@ struct LeadChatView: View {
                 }
                 if chat.thread == .lead {
                     ToolbarItem(placement: .topBarTrailing) {
-                        PhoneWorkflowToolbarButton(app: appState) { href in
-                            Task { _ = await appState.openFlowDecision(href: href) }
-                        }
+                        PhoneWorkflowToolbarButton(app: appState, onOpenRun: openWorkflowRun)
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) { PagesButton(app: appState) }
@@ -483,7 +496,7 @@ struct LeadChatView: View {
         .alert(chat.alert ?? "", isPresented: Binding(get: { chat.alert != nil }, set: { if !$0 { chat.alert = nil } })) { Button("OK") {} }
         .sheet(isPresented: $showCardSettings) { SettingsView(appState: appState, initialPage: cardSettings) }
         .sheet(isPresented: $showWorkflows) {
-            PhoneWorkflowSheet(app: appState, onMac: { openCardPage("/flows") })
+            PhoneWorkflowSheet(app: appState, onMac: { openCardPage("/flows") }, onOpenRun: openWorkflowRun)
         }
         .sheet(isPresented: $showNewLead) {
             NewLeadSheet(projects: chat.teamLeads?.projects ?? []) { name, projects in
@@ -740,6 +753,11 @@ struct LeadChatView: View {
             }
         }
         Section {
+            if chat.thread == .lead && (appState.editsWorkflows || appState.macFeatures?.contains("workflows.v1") == true) {
+                Button { dismissKeyboard(); showWorkflows = true } label: {
+                    Label("Workflows", systemImage: "arrow.triangle.branch")
+                }
+            }
             Button { dismissKeyboard(); showThreads = true } label: {
                 Label("Lead Model and Projects…", systemImage: "slider.horizontal.3")
             }

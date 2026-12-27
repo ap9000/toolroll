@@ -1122,8 +1122,8 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       if (!stage || stage.kind !== "skill") return { session: null };
       const existing = readSkillStepSession(card);
       const session = existing ?? store.transact(() => {
-        const fresh = store.getFlowCard(cardId);
-        return fresh && fresh.state === "active" && fresh.stage === stage.id ? ensureSkillStepSession(store, flow, definition, stage, fresh, now()) : null;
+        const current = store.getFlowCard(cardId);
+        return current && current.state === "active" && current.stage === stage.id ? ensureSkillStepSession(store, flow, definition, stage, current, now()) : null;
       });
       return { session };
     }),

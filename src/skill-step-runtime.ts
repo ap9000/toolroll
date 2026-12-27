@@ -27,7 +27,7 @@ import { fillFlowText } from "./flows.js";
 import type { FlowCardRow, FlowRow, Store } from "./store.js";
 
 /** Reserved key in `flow_card.outputs` storing the active skill step's JSON session state. */
-export const SKILL_SESSION_KEY = "__skill_session";
+const SKILL_SESSION_KEY = "__skill_session";
 
 export class SkillStepError extends Error {
   constructor(

@@ -1395,6 +1395,7 @@ struct PhoneWorkflowSheet: View {
     var dismissDraft: (() -> Void)? = nil
     var onOpenRun: ((String) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openRoute) private var openRoute
     @State private var say: WorkflowSay
 
     init(app: CompanionAppState, proposal: Int? = nil, onMac: @escaping () -> Void,
@@ -1418,7 +1419,15 @@ struct PhoneWorkflowSheet: View {
                       openEdit: app.editsWorkflows ? { try await app.workflowOpen($0, $1) } : nil, say: app.saysWorkflows ? say : nil,
                       dismissDraft: dismissDraft,
                       onOpenRun: onOpenRun ?? { href in
-                          Task { _ = await app.openFlowDecision(href: href) }
+                          if href.hasPrefix("/t/") {
+                              let taskId = String(href.dropFirst(3)).split(separator: "?").first.map(String.init) ?? ""
+                              if !taskId.isEmpty { openRoute(.task(taskId)); return }
+                          }
+                          Task {
+                              if let error = await app.openFlowDecision(href: href) {
+                                  app.notice = error
+                              }
+                          }
                       })
             .onChange(of: app.canvasSession) { _, _ in dismiss() }
     }

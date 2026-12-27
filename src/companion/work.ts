@@ -38,6 +38,7 @@ import { fileReadGithubItem, parseGithubRef, readGithubItem, type ImportDeps } f
 import type { VerifiedApprover } from "../principal.js";
 import { projectName } from "../project.js";
 import { fileTaskProposal } from "../proposal.js";
+import { startPresetWorkflow } from "../flow-engine.js";
 import { workflowPresetOf } from "../workflow-presets.js";
 import { createResultRevision } from "../result-actions.js";
 import { approvalOf } from "../scope.js";
@@ -282,9 +283,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       const now = runtime.clock();
       // Without reading code first, the words are the terms to approve (the title, when there is no description), so
       // the filing lands at its approval as the console's Build offer does; with it, the planner writes them.
-      const baseGoal = description !== "" ? description : planFirst ? "" : title;
-      const presetNote = preset !== null ? `Workflow preset: ${preset.name} (${preset.steps.map(s => s.title).join(" → ")})` : "";
-      const goal = baseGoal !== "" && presetNote !== "" ? `${baseGoal}\n\n${presetNote}` : baseGoal !== "" ? baseGoal : presetNote;
+      const goal = description !== "" ? description : planFirst ? "" : title;
       const filed = fileTaskProposal(store, {
         title, repo,
         ...(goal === "" ? {} : { goal, acceptance: [{ id: "c1", statement: PHONE_ACCEPTANCE, how: null, evidence: ["manual-review"] }] }),
@@ -292,8 +291,19 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
         filedVia: "phone", filedBy: { name: actor, kind: "person" as const }, admittedRepos: [repo],
       }, now);
       if (!filed.ok) return refuse(filed.reason === "backlog-full" ? "backlog_full" : "not_filed", filed.message);
-      store.recordAction({ at: now.toISOString(), actor, repo, taskId: filed.id, runId: null, action: "task filed from iPhone", outcome: "filed", source: "work", detail: `device ${principal.deviceId}${preset ? ` · preset ${preset.id}` : ""}` });
-      return { task: filed.id, title, planning: planningOf(filed.id), ...(preset ? { preset: preset.id } : {}) };
+      const started = preset !== null
+        ? startPresetWorkflow(store, { repo, preset, title, description: description || null }, actor, now)
+        : null;
+      store.recordAction({
+        at: now.toISOString(), actor, repo, taskId: filed.id, runId: null,
+        action: "task filed from iPhone", outcome: "filed", source: "work",
+        detail: `device ${principal.deviceId}${started ? ` · preset ${preset!.id} flow #${started.flowId} card #${started.cardId}` : ""}`,
+      });
+      return {
+        task: filed.id, title, planning: planningOf(filed.id),
+        ...(preset !== null ? { preset: preset.id } : {}),
+        ...(started !== null ? { flow: started.flowId, card: started.cardId, flowHref: started.href } : {}),
+      };
     });
   }
 
