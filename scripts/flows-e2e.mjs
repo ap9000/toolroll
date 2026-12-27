@@ -39,7 +39,7 @@ import { checkedEnv, flag, keyedHeaders, kitSave, groupList, mailSink, option, R
 const GROUPS = {
   build: { journeys: 4, real: 3, shared: 1, about: "The lead saves a script and draws a flow from plain words, and a card goes all the way through a real build" },
   lead: { journeys: 5, real: 2, shared: 1, about: "The lead draws a sorting flow and a reply-and-approve flow from plain words" },
-  steps: { journeys: 7, real: 1, shared: 1, about: "A workflow is edited as blocks, the next step is said, steps are added, copied, moved, deleted and brought back, Jev sorts through OpenRouter, a Draft step writes with the lead's agent, and web request, email and tool steps reach outside" },
+  steps: { journeys: 8, real: 1, shared: 1, about: "A workflow is edited as blocks, the next step is said, steps are added, copied, moved, deleted and brought back, Jev sorts through OpenRouter, a Draft step writes with the lead's agent, and web request, email and tool steps reach outside" },
   triggers: { journeys: 10, real: 1, shared: 1, about: "A failing script and Insights, a script that waits for browser use until a person allows it, then a public form, a webhook, GitHub, a schedule, mentions, and the lead on where flows break" },
 };
 /** Not a group: the checks every group has (the first-run setup; the kit adds the browser-error check). */
