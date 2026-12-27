@@ -49,6 +49,13 @@ struct CompanionUpdateTests {
         #expect(WhatsNewAvailability(features: []) == .unsupported)
     }
 
+    @Test("Every feature a Mac names is kept, the last one too")
+    func keepsEveryFeature() throws {
+        let named = (1...60).map { "\"feature\($0).v1\"" }.joined(separator: ",")
+        let hello = try JSONDecoder().decode(DeviceHello.self, from: Data(#"{"workspaceId":"w","deviceId":"d","features":[\#(named),"whats-new.v1"]}"#.utf8))
+        #expect(WhatsNewAvailability(features: hello.features) == .available)
+    }
+
     @Test("UpdateSheetModel derives actions and emphasis cleanly and picks exact attemptId per action")
     func sheetModelActionsAndAttemptIds() {
         let waiting = UpdateStatus(

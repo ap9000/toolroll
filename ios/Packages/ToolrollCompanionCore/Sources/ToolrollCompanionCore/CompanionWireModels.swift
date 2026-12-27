@@ -46,7 +46,7 @@ public struct DeviceHello: Codable, Equatable, Sendable {
         deviceId = try c.decode(String.self, forKey: .deviceId)
         paths = (try? c.decodeIfPresent([CompanionPath].self, forKey: .paths)) ?? nil
         consoleUrl = (try? c.decodeIfPresent(String.self, forKey: .consoleUrl)) ?? nil
-        features = ((try? c.decodeIfPresent([String].self, forKey: .features)) ?? nil).map { Array($0.prefix(32)) }
+        features = ((try? c.decodeIfPresent([String].self, forKey: .features)) ?? nil).map { Array($0.prefix(256)) }
     }
 
     public var servesChat: Bool { features?.contains(ChatLimits.feature) == true }
