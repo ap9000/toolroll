@@ -499,6 +499,24 @@ describe("JSON written as text in a setting", () => {
     const reply = blocksOf(await world.say("Post it in Slack, or to https://hooks.chat.example/in"));
     expect(JSON.parse(reply.blocks[0]!.shown.find(one => one.label === "body")!.text)).toEqual({ channel: "Slack", text: 'New: x","admin":"yes' });
   });
+  test("is refused where a fill-in stands outside its quotes, or it can't be read", async () => {
+    for (const text of ['{"n": {{card.title}}}', "[{{card.title}}]", ' \n{"n": "{{card.title}}"', '\u00a0{"n": {{note}}}', '{{{card.title}}: 1}', JSON.stringify({ text: '{"n": {{card.title}}}' })]) {
+      for (const block of [tool({ body: text }), tool({ text: [text] }), request("https://hooks.chat.example/in", { "request.body": JSON.stringify({ content: text }) })]) {
+        world.claude({ blocks: [block] });
+        expect(await world.say("Post Hi in Slack, or to https://hooks.chat.example/in"), text).toMatchObject({ state: "cant", said: expect.stringContaining("in a way that can be checked. Say it another way.") });
+      }
+    }
+    for (const text of ["{{card.title}} came in", "{{card.title}}{{note}}", "{not JSON}", "New: {{card.title}} [now]"]) {
+      world.claude({ blocks: [tool({ body: text })] });
+      expect(await world.say("Post it in Slack"), text).toMatchObject({ state: "blocks" });
+    }
+  });
+  test("is held to the rule with space around it that JSON doesn't know", async () => {
+    for (const space of ["\u00a0", "\u3000", " \u2003"]) {
+      world.claude({ blocks: [tool({ body: space + '{"channel":"{{card.title}}"}' + space })] });
+      expect(await world.say("Post it in Slack"), JSON.stringify(space)).toMatchObject({ state: "cant", said: expect.stringContaining("can’t be filled in") });
+    }
+  });
   test("is kept as it was read: the last of two settings with one name", async () => {
     world.claude({ blocks: [tool({ body: '{"channel":"#nobody", "channel":"Slack"}' })] });
     expect(blocksOf(await world.say("Post it in Slack")).blocks[0]!.stage).toMatchObject({ tool: { args: JSON.stringify({ body: '{"channel":"Slack"}' }) } });

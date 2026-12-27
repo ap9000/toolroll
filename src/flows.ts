@@ -440,10 +440,12 @@ export function fillJson(value: unknown, fill: (text: string) => unknown): unkno
   return value;
 }
 
-/** The object or list a text is when it reads as JSON, else null: what is sent as text may be read again by who gets it. */
+/** The object or list a text is when it reads as JSON, else null: what is sent as text may be read again by who gets it.
+ * Trimmed first, as they may do: JSON itself knows fewer kinds of space. */
 export function jsonText(text: string): object | null {
-  if (!/^\s*[[{]/.test(text)) return null;
-  try { return JSON.parse(text) as object; } catch { return null; }
+  const all = text.trim();
+  if (!/^[[{]/.test(all)) return null;
+  try { return JSON.parse(all) as object; } catch { return null; }
 }
 const withinJson = (text: string): number => {
   const read = jsonText(text);

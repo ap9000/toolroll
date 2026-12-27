@@ -19,7 +19,9 @@ A separate checkout keeps edits apart. The OS sandbox limits what code can do.
   person’s words or the workflow’s own steps, and anything Claude added to
   an address is marked. A request fills in the sender’s address, never
   another destination. In JSON written as text inside a setting, what is
-  filled in is escaped, so it stays in its quotes. Nothing runs. Keeping it stays with the person.
+  filled in is escaped, so it stays in its quotes. In a step you write
+  yourself, put a fill-in in JSON inside quotes: `"{{card.title}}"`.
+  Without them it isn’t escaped. Nothing runs. Keeping it stays with the person.
 - **Trust the installed service, its private records and the OS.** Resolve
   paths against those records. Recheck identity, project access, action and
   exact terms at use. Check and write together. Refuse missing, changed or

@@ -74,7 +74,7 @@ export async function runRequest(stage: FlowStage, card: FlowCardRow, repo: stri
       body = JSON.stringify(fillJson(parsed, one => fillFlowText(one, text, filledAs(one))));
       if (!Object.keys(headers).some(one => one.toLowerCase() === "content-type")) headers["content-type"] = "application/json";
     } else {
-      body = fillFlowText(request.body, text);
+      body = fillFlowText(request.body, text, filledAs(request.body));
       if (!Object.keys(headers).some(one => one.toLowerCase() === "content-type")) headers["content-type"] = "text/plain; charset=utf-8";
     }
   }

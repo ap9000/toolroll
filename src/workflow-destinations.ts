@@ -136,6 +136,7 @@ function settings(value: unknown, place: string, visit: (one: Setting) => unknow
 class Refused extends Error {}
 const refuse = (said: string): never => { throw new Refused(said); };
 const filledIn = () => refuse("Where it goes can’t be filled in from the request or an earlier block. Say where it should go.");
+const unread = () => refuse("Claude didn’t write what to send in a way that can be checked. Say it another way.");
 const stray = (what: string) => refuse(`You didn’t say ${quote(what)}. Say where it should go.`);
 
 /** What can lead somewhere in a text: an address with its slashes, an email, a host without them, a channel or a person.
@@ -236,9 +237,8 @@ export class Destinations {
 
   /** The settings as they were read, so what was checked is what is kept. */
   private object(place: string, text: unknown): string {
-    const unread = "Claude didn’t write what to send in a way that can be checked. Say it another way.";
-    const kept = JSON.stringify(this.walk(readObject(text) ?? refuse(unread), place, "", true));
-    return hasDisguisedText(kept) ? refuse(unread) : kept;
+    const kept = JSON.stringify(this.walk(readObject(text) ?? unread(), place, "", true));
+    return hasDisguisedText(kept) ? unread() : kept;
   }
   private walk(value: object, place: string, key: string, free: boolean): unknown {
     return settings(value, place, one => this.setting(one), (at, name) => { if (!NAME.test(name) && (name.includes("{{") || !this.has(at + " name", name)) && this.setting({ place: at, key: "", value: name, free: false }) !== name) stray(name); }, key, free);
@@ -247,6 +247,8 @@ export class Destinations {
   private setting({ place, key, value: raw, free }: Setting): unknown {
     const inner = typeof raw === "string" ? jsonText(raw) : null;
     if (inner && Object.keys(inner).length > 0) return JSON.stringify(this.walk(inner, place, key, free));
+    // What starts like JSON and isn't, with a fill-in, may be once it is filled in: {"n": {{card.title}}}.
+    if (typeof raw === "string" && !inner && raw.includes("{{") && /^[[{]/.test(raw.replace(FILL, "x").trim())) unread();
     if (free && typeof raw === "string") return raw;
     const value = typeof raw === "string" ? raw.trim() : raw;
     if (typeof value === "string" && value.includes("{{")) return EMAILS.test(snake(key)) && SENDER.test(value) ? value : filledIn();

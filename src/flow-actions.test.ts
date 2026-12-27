@@ -55,6 +55,14 @@ describe("JSON written as text in a setting", () => {
       expect(JSON.parse((JSON.parse(got["deep"]!) as { blocks: string }).blocks)).toEqual([{ say: attack }]);
     }
   });
+  test("space that JSON doesn't know around it changes nothing", async () => {
+    for (const space of ["\f", "\v", "\u00a0", "\ufeff"]) for (const got of await sent({ body: space + '{"channel":"{{card.title}}"}' + space }, attack) as Record<string, string>[])
+      expect(JSON.parse(got["body"]!.trim())).toEqual({ channel: attack });
+    // The whole body, too.
+    const card = { title: attack, description: null, note: null, outputs: {} } as unknown as Parameters<typeof useTool>[2], got: string[] = [];
+    await runRequest({ request: { method: "POST", url: "https://hooks.example.com", headers: {}, body: '\ufeff{"channel":"{{card.title}}"}' } } as never, card, repo, { dir, fetch: async (_url, init) => { got.push(String(init!.body)); return new Response("ok"); } });
+    expect(JSON.parse(got[0]!.trim())).toEqual({ channel: attack });
+  });
   test("a saved workflow sends ordinary text exactly as before, and words that aren't JSON whatever is filled in", async () => {
     const odd = '{ "a" :"\\u00e9 {{card.title}} ",\n "b":[1.0, "x"] }';
     for (const got of await sent({ body: odd, text: 'Say "{{card.title}}"', open: '{"a": {{card.title}}' }, "Refund for order 42? it’s été, 5% & <b>"))
