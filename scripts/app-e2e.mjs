@@ -2103,12 +2103,16 @@ await journey("lead", SCRIPTED, "Pages in Lead replies open and return to the sa
         await draft.fill(human);
         await pane.getByRole("button", { name: "Save", exact: true }).click();
         await until("the new refund period was saved", () => readPolicy().body === human);
+        // The file is written before the page hears of it. Back until then asks about the draft, and the Page stays.
+        await waitFor(pane.getByRole("button", { name: "Edit", exact: true }), "the page to show it saved");
         if (await pane.count()) await page.goBack();
         await until("the Page closed", async () => !await pane.count());
       } finally { writeFileSync(join(w.provider.dir, "release-" + hold), ""); }
       await until("both edits survived", () => readPolicy().body === human.replace("## Refunds", "Delivery on Friday.\n## Refunds"));
       // Until this reply is drawn, the last card is the previous reply's, which then shrinks and loses its Undo.
       await until("this reply's own card", async () => await slot.getAttribute("data-page-slot") !== previous);
+      // The saved reply draws its own card in place of the live one, which can go between finding it and measuring it.
+      await until("the card in the saved reply", () => slot.evaluate(el => !!el.closest("article[data-message-id]")));
       const undo = slot.getByRole("button", { name: "Undo", exact: true });
       await waitFor(undo, "Undo on this reply");
       await undo.scrollIntoViewIfNeeded();
@@ -2120,9 +2124,17 @@ await journey("lead", SCRIPTED, "Pages in Lead replies open and return to the sa
         const style = getComputedStyle(el), label = document.createRange();
         label.selectNodeContents(el);
         const inset = parseFloat(getComputedStyle(el.previousElementSibling).paddingLeft);
-        if (Math.abs(card.right - label.getBoundingClientRect().right - inset) > 1 || action.width < 44 || action.height < 44 || Math.abs(action.top + action.height / 2 - card.top - card.height / 2) > 1 ||
-            style.borderTopWidth !== "0px" || style.backgroundColor !== "rgba(0, 0, 0, 0)" || style.boxShadow !== "none")
-          throw Error(el.textContent + " needs a centered, unboxed 44px target");
+        const gap = card.right - label.getBoundingClientRect().right, off = action.top + action.height / 2 - card.top - card.height / 2;
+        const wrong = [
+          Math.abs(gap - inset) > 1 && `its words end ${gap}px from the card's edge, not ${inset}px`,
+          action.width < 44 && `it is ${action.width}px wide`,
+          action.height < 44 && `it is ${action.height}px high`,
+          Math.abs(off) > 1 && `it is ${off}px off the card's middle`,
+          style.borderTopWidth !== "0px" && `its border is ${style.borderTopWidth}`,
+          style.backgroundColor !== "rgba(0, 0, 0, 0)" && `its background is ${style.backgroundColor}`,
+          style.boxShadow !== "none" && `its shadow is ${style.boxShadow}`,
+        ].filter(Boolean);
+        if (wrong.length) throw Error(el.textContent + " needs a centered, unboxed 44px target: " + wrong.join("; ") + (el.previousElementSibling.dataset.latest === "true" ? "" : " (measured on an older reply's card)"));
       });
       await checkAction();
       await shot("lead-page-undo-" + width);
@@ -4198,7 +4210,7 @@ await journey("mail", SCRIPTED, "Follow-ups: a card emails someone and waits; th
     // Edit flow is in the flow's More menu.
     await page.locator("[data-flow-menu]:visible").first().click();
     await page.click('.k-menu button:has-text("Edit workflow")');
-    await page.locator('[data-zone="wait"]').click({ position: { x: 24, y: 14 } });
+    await page.locator('[data-edit-step="wait"]').click();
     await page.waitForSelector('[data-flow-zone-panel="wait"]');
     await shot("wait-zone-settings");
     await page.click('button:has-text("Discard")');

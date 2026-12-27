@@ -59,6 +59,7 @@ public struct FlowDecisionCard: Decodable, Equatable, Sendable, Identifiable {
     }
 
     public let id: Int
+    public let entry: Int?
     public let title: String
     public let description: String?
     public let stage: String
@@ -99,8 +100,9 @@ extension ToolrollClient {
         try await send(try makeRequest(path: "/flows/\(flowId)?format=json"), as: FlowDecisionView.self)
     }
 
-    public func decideFlowCard(flowId: Int, cardId: Int, decision: FlowDecision, note: String?, draft: String?) async throws -> String {
+    public func decideFlowCard(flowId: Int, cardId: Int, entry: Int?, decision: FlowDecision, note: String?, draft: String?) async throws -> String {
         var fields: [(String, String)] = [("decision", decision.rawValue)]
+        if let entry { fields.append(("entry", String(entry))) }
         if let note, !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { fields.append(("note", note)) }
         if let draft { fields.append(("draft", draft)) }
         return try await sendFormAct(path: "/flows/\(flowId)/cards/\(cardId)/decide", fields: fields,

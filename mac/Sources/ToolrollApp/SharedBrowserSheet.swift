@@ -88,7 +88,7 @@ public struct SharedBrowserSheet: View {
 
             if let session = activeSession {
                 Button {
-                    Task { await store.toggleSharedBrowserTakeover() }
+                    Task { [sender = store.sender] in await store.toggleSharedBrowserTakeover(from: sender) }
                 } label: {
                     Text(session.takeover ? "Hand back" : "Take over")
                         .font(.system(size: 12, weight: .semibold))
@@ -110,7 +110,7 @@ public struct SharedBrowserSheet: View {
                 onePasswordMenu(session: session)
 
                 Button {
-                    Task { await store.closeSharedBrowserSession() }
+                    Task { [sender = store.sender] in await store.closeSharedBrowserSession(from: sender) }
                 } label: {
                     Text("End Session")
                         .font(.system(size: 12, weight: .medium))
@@ -184,30 +184,33 @@ public struct SharedBrowserSheet: View {
                         ForEach(creds.items) { item in
                             Menu("\(item.title) · \(item.vault)") {
                                 Button("Fill Username") {
-                                    Task {
+                                    Task { [sender = store.sender] in
                                         await store.fillSharedBrowserCredential(
                                             itemId: item.id,
                                             itemTitle: item.title,
-                                            field: "username"
+                                            field: "username",
+                                            from: sender
                                         )
                                     }
                                 }
                                 Button("Fill Password") {
-                                    Task {
+                                    Task { [sender = store.sender] in
                                         await store.fillSharedBrowserCredential(
                                             itemId: item.id,
                                             itemTitle: item.title,
-                                            field: "password"
+                                            field: "password",
+                                            from: sender
                                         )
                                     }
                                 }
                                 if item.hasOtp {
                                     Button("Fill One-Time Code") {
-                                        Task {
+                                        Task { [sender = store.sender] in
                                             await store.fillSharedBrowserCredential(
                                                 itemId: item.id,
                                                 itemTitle: item.title,
-                                                field: "otp"
+                                                field: "otp",
+                                                from: sender
                                             )
                                         }
                                     }
@@ -256,13 +259,13 @@ public struct SharedBrowserSheet: View {
             if let session = activeSession {
                 HStack(spacing: 4) {
                     navButton("chevron.left", disabled: !session.takeover) {
-                        await store.sendSharedBrowserInput(kind: "back")
+                        await store.sendSharedBrowserInput(kind: "back", from: $0)
                     }
                     navButton("chevron.right", disabled: !session.takeover) {
-                        await store.sendSharedBrowserInput(kind: "forward")
+                        await store.sendSharedBrowserInput(kind: "forward", from: $0)
                     }
                     navButton("arrow.clockwise", disabled: !session.takeover) {
-                        await store.sendSharedBrowserInput(kind: "reload")
+                        await store.sendSharedBrowserInput(kind: "reload", from: $0)
                     }
                 }
             }
@@ -275,11 +278,11 @@ public struct SharedBrowserSheet: View {
                 .frame(height: 28)
                 .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .onSubmit {
-                    Task { await store.openSharedBrowser(profile: selectedProfile, url: urlDraft) }
+                    Task { [sender = store.sender] in await store.openSharedBrowser(profile: selectedProfile, url: urlDraft, from: sender) }
                 }
 
             Button {
-                Task { await store.openSharedBrowser(profile: selectedProfile, url: urlDraft) }
+                Task { [sender = store.sender] in await store.openSharedBrowser(profile: selectedProfile, url: urlDraft, from: sender) }
             } label: {
                 Text(activeSession == nil ? "Open" : "Go")
                     .font(.system(size: 12, weight: .semibold))
@@ -295,9 +298,9 @@ public struct SharedBrowserSheet: View {
         .padding(.vertical, 10)
     }
 
-    private func navButton(_ systemName: String, disabled: Bool, action: @escaping () async -> Void) -> some View {
+    private func navButton(_ systemName: String, disabled: Bool, action: @escaping (Sender) async -> Void) -> some View {
         Button {
-            Task { await action() }
+            Task { [sender = store.sender] in await action(sender) }
         } label: {
             Image(systemName: systemName)
                 .font(.system(size: 11, weight: .semibold))
@@ -374,8 +377,8 @@ public struct SharedBrowserSheet: View {
                                         guard fitted.width > 0, fitted.height > 0 else { return }
                                         let normX = min(1, max(0, (value.location.x - fitted.minX) / fitted.width))
                                         let normY = min(1, max(0, (value.location.y - fitted.minY) / fitted.height))
-                                        Task {
-                                            await store.sendSharedBrowserInput(kind: "click", x: normX, y: normY)
+                                        Task { [sender = store.sender] in
+                                            await store.sendSharedBrowserInput(kind: "click", x: normX, y: normY, from: sender)
                                         }
                                     }
                             )
@@ -431,14 +434,14 @@ public struct SharedBrowserSheet: View {
                 .disabled(textDraft.isEmpty || store.sharedBrowserBusy)
 
             Button("Enter") {
-                Task { await store.sendSharedBrowserInput(kind: "key", key: "Enter") }
+                Task { [sender = store.sender] in await store.sendSharedBrowserInput(kind: "key", key: "Enter", from: sender) }
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
             .disabled(store.sharedBrowserBusy)
 
             Button("Tab") {
-                Task { await store.sendSharedBrowserInput(kind: "key", key: "Tab") }
+                Task { [sender = store.sender] in await store.sendSharedBrowserInput(kind: "key", key: "Tab", from: sender) }
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -453,8 +456,8 @@ public struct SharedBrowserSheet: View {
         guard !value.isEmpty else { return }
         let isSecure = secureDraft
         textDraft = ""
-        Task {
-            await store.sendSharedBrowserInput(kind: "type", text: value, secure: isSecure)
+        Task { [sender = store.sender] in
+            await store.sendSharedBrowserInput(kind: "type", text: value, secure: isSecure, from: sender)
         }
     }
 

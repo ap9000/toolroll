@@ -18,6 +18,7 @@ import { TEXT_LIMITS } from "./text-limits.js";
 import { withActor } from "./actor.js";
 import { flowCardHref, flowDefinitionOf, revisionWithNote, type FlowDecision } from "./flow-engine.js";
 import { itemPlug, itemSource } from "./flow-items.js";
+import { askAgain, askedAbout, cardBuild, decidingAuthority, NEWER_COMING, staleAnswer, visitStands } from "./flow-approved.js";
 import { withStageHandoff } from "./contracts/stage-output.js";
 import { flowSendForStore, readFlowChoiceAnswer, readFlowSendPayload, type FlowChoiceAnswer, type FlowSendContent, type FlowSendItem, type FlowSendLink } from "./contracts/flow-send.js";
 import { notifyPeople } from "./flow-people.js";
@@ -155,7 +156,7 @@ function keep(store: Store, flow: FlowRow, definition: FlowDefinition, stage: Fl
   const read = kept === null ? null : readFlowSend(kept.contentJson);
   if (kept !== null && read !== null) return { content: read, person: kept.person, fresh: false };
   const content = flowSendContent(store, flow, definition, stage, card, now, evidenceRoot);
-  const fresh = store.recordFlowSend({ card: card.id, entry: card.entry, stage: stage.id, person, contentJson: flowSendForStore(content) }, now);
+  const fresh = store.recordFlowSend({ card: card.id, entry: card.entry, stage: stage.id, person, contentJson: flowSendForStore(content, stage.kind === "choose" ? cardBuild(store, card).result : undefined) }, now);
   return { content, person, fresh };
 }
 
@@ -183,12 +184,15 @@ export function sendStep(store: Store, flow: FlowRow, definition: FlowDefinition
 
 /** A "Person chooses" visit: the same content with the zone's options, to the person once; the card waits for their choice. */
 export function chooseStep(store: Store, flow: FlowRow, definition: FlowDefinition, stage: FlowStage, card: FlowCardRow, now: Date, evidenceRoot?: string): void {
+  const stands = visitStands(store, card, stage, flowPersonOf(card, flow), now);
+  if (stands === "changed") { askAgain(store, card, stage.id, null, now); return; }
+  if (stands === "coming") { if (card.waiting !== NEWER_COMING) store.updateFlowCard(card.id, { waiting: NEWER_COMING }, now); return; }
   const { content, person, fresh } = keep(store, flow, definition, stage, card, now, evidenceRoot);
   const waiting = `Waiting for ${person} to choose`;
   if (card.waiting !== waiting) store.updateFlowCard(card.id, { waiting }, now);
   if (!fresh) return;
   enqueue(store, flow, card, person, content, { key: `flow-choose:${card.id}:${card.entry}`, kind: "flow-decision", attention: true,
-    subject: `${flow.name}: ${content.title}`, body: flowChooseBody(content) }, now);
+    subject: `${flow.name}: ${content.title}`, body: [askedAbout(store, card, person), flowChooseBody(content)].filter(one => one !== "").join("\n\n") }, now);
 }
 
 /** The words above a choice's buttons: what was done, then what to do. */
@@ -250,8 +254,10 @@ export function chooseFlowCard(store: Store, input: FlowChoiceAnswer & { actor: 
       });
       return closed ? { ok: true, said: "Ignored. The card is closed." } : { ok: false, message: "That card has moved on since; nothing was changed." };
     }
+    const stands = visitStands(store, card, stage, person, now);
+    if (stands !== "ask") return { ok: false, message: staleAnswer(stands) };
     const moved = store.transact(() => {
-      if (!store.moveFlowCard(card.id, { to: option.to, outcome: "moved", actor: input.actor, historyNote: `Chose “${option.label}”${via(input.where)}`, expectEntry: card.entry }, now)) return false;
+      if (!store.moveFlowCard(card.id, { to: option.to, outcome: "moved", actor: input.actor, historyNote: `Chose “${option.label}”${via(input.where)}`, expectEntry: card.entry, authority: decidingAuthority() }, now)) return false;
       store.retireFlowChoices(card.id, card.entry, now);
       ledger("chosen", `“${option.label}”`);
       return true;

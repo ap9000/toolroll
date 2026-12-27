@@ -608,24 +608,28 @@ public func appendUniqueAttachments(
 }
 
 private struct DraftPlace: Equatable {
-    let key: String, account: UUID
+    let key: String?, account: UUID
 }
 
 extension WorkbenchStore {
+    static func draftHistoryStart(_ place: String, _ account: String) -> String {
+        ComposerDraft.savedPrefix + [place, account].map { "\($0.utf8.count):\($0)" }.joined()
+    }
+
+    var savesDrafts: Bool { client != nil && !activeProfile.isDemo && activeProfile != ProfileStore.disconnectedLocalProfile() }
+
     func draftHistoryKey(_ thread: String) -> String {
-        let scope = [localDatabasePath ?? activeProfile.workspaceId ?? activeProfile.origin, activeProfile.account, thread]
-        return "toolroll.draft." + scope.map { "\($0.utf8.count):\($0)" }.joined()
+        Self.draftHistoryStart(localDatabasePath ?? activeProfile.workspaceId ?? activeProfile.origin, activeProfile.account) + "\(thread.utf8.count):\(thread)"
     }
 }
 
 extension View {
     @MainActor
     func draftHistory(store: WorkbenchStore, thread: String, focused: Bool, draft: Binding<ComposerDraft>) -> some View {
-        let profile = store.activeProfile
-        let key = store.draftHistoryKey(thread)
+        let key = store.savesDrafts ? store.draftHistoryKey(thread) : nil
         return self
             .onChange(of: DraftPlace(key: key, account: store.accountMark), initial: true) { _, place in
-                if !profile.isDemo { draft.wrappedValue.restoreHistory(key: place.key) }
+                if let key = place.key { draft.wrappedValue.restoreHistory(key: key) }
             }
             .background {
                 if focused {

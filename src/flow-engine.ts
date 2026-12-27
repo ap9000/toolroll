@@ -6,8 +6,6 @@
  * waits for people. See flows.ts for what each zone does.
  */
 import { assignmentOf } from "./assignment.js";
-import { currentActor } from "./actor.js";
-import { activeRemote } from "./remote-run.js";
 import { diagnoseTaskDispatch } from "./dispatch.js";
 import { passOn, TEXT_LIMITS } from "./text-limits.js";
 import { scaledMs } from "./flow-clock.js";
@@ -20,8 +18,9 @@ import { sealFlowFilingUnderGrant } from "./plan-auto.js";
 import { requestResultChanges } from "./result-actions.js";
 import { revisionSourceOf } from "./result-review.js";
 import { readVerifiedReport, scanForSecrets } from "./evidence.js";
-import { cardFollowers, notifyPeople } from "./flow-people.js";
+import { cardFollowers, flowPeople, notifyPeople } from "./flow-people.js";
 import { DRAFT_CHARS, wholeDraft } from "./flow-draft.js";
+import { askAgain, askedAbout, decidingAuthority, NEWER_COMING, resultForStep, sendToLook, staleAnswer, visitStands } from "./flow-approved.js";
 import { chooseStep, flowPersonOf, sendStep } from "./flow-send.js";
 import { parseSoul, subagentLabel } from "./subagents.js";
 import type { FlowCardRow, FlowRow, Store, SubagentRow } from "./store.js";
@@ -103,6 +102,9 @@ function advanceCard(store: Store, flow: FlowRow, definition: FlowDefinition | n
     if (store.moveFlowCard(card.id, { to: definition.start, outcome: "moved", actor: "flow", note: null, expectEntry: card.entry }, now)) outcome.moved++;
     return;
   }
+  // What a yes was about is what the steps after it get: a card whose result changed since goes back and asks again.
+  const step = resultForStep(store, definition, card);
+  if (!step.ok) { if (sendToLook(store, definition, card, step.back, now)) outcome.moved++; return; }
   const onward = (result: "ok" | "fail", note?: string | null, task?: string | null): void => {
     const to = result === "ok" ? stage.next : stage.onFail;
     if (to === null) {
@@ -189,6 +191,9 @@ function advanceCard(store: Store, flow: FlowRow, definition: FlowDefinition | n
     case "approval": {
       const decider = deciderOf(stage, flow);
       const who = decider ?? "an approver";
+      const stands = visitStands(store, card, stage, decider ?? flow.owner, now);
+      if (stands === "changed") { if (askAgain(store, card, stage.id, null, now)) outcome.moved++; return; }
+      if (stands === "coming") { if (card.waiting !== NEWER_COMING) store.updateFlowCard(card.id, { waiting: NEWER_COMING }, now); return; }
       // v92: a zone an active subagent staffs is its to decide first (the step pass runs it). A person hears
       // about the card only when the subagent hands it over, can't decide, or is paused or gone.
       // v102: on a protected project a subagent never decides; the person does.
@@ -201,19 +206,20 @@ function advanceCard(store: Store, flow: FlowRow, definition: FlowDefinition | n
         return;
       }
       const handoff = handed && mate !== null ? handoffWords(mate, turn!) : null;
-      if (card.waiting === null || (mate !== null && card.waiting === `${subagentName(mate)} is deciding`)) {
+      if (card.waiting === null || card.waiting === NEWER_COMING || (mate !== null && card.waiting === `${subagentName(mate)} is deciding`)) {
         // A named decider hears it alone; "anyone who approves" pages everyone who can.
         // With a draft in front of it, the decision carries the draft itself: it can be read (and answered) where it arrives.
         const draft = draftFor(definition, stage);
-        const text = draft === null ? undefined : card.outputs[draft.id];
+        const text = draft === null ? undefined : card.outputs[draft.id], about = askedAbout(store, card, null);
+        const people = decider === null && about !== "" ? flowPeople(store, flow.repo) : [], asked = decider ?? (people.length === 1 ? people[0]! : null);
         store.enqueueNotification({
           dedupeKey: `flow-decide:${card.id}:${card.entry}`, kind: "flow-decision", pushClass: "attention", ...(decider === null ? {} : { recipient: decider }),
           subject: (handoff !== null ? `${handoff.label}: ${card.title} needs ${decider === null ? "a decision" : `${decider}'s decision`}` : `${flow.name}: ${card.title} needs ${decider === null ? "a decision" : `${decider}'s decision`}`).slice(0, 200),
-          body: `${handoff === null ? "" : `${handoff.said}\n\n`}${text === undefined ? `${stage.title}: approve it, or send it back with a note.`
+          body: `${about === "" ? "" : `${askedAbout(store, card, asked)}\n\n`}${handoff === null ? "" : `${handoff.said}\n\n`}${text === undefined ? `${stage.title}: approve it, or send it back with a note.`
             : `${stage.title}: approve this draft to send it as written, edit it, or send it back with a note.\n\n${text}`}`,
           link: flowCardHref(flow.id, card.id), source: { project: flow.repo },
         }, now);
-        store.updateFlowCard(card.id, { waiting: `Waiting for ${who} to approve or send it back` }, now);
+        store.updateFlowCard(card.id, { waiting: `${about === "" ? "" : `${about} `}Waiting for ${who} to approve or send it back` }, now);
       }
       return;
     }
@@ -496,6 +502,9 @@ export function decideFlowCard(store: Store, input: { card: number; decision: "a
   const ledger = (outcome: "approved" | "sent-back") => store.recordAction({ at: now.toISOString(), actor: input.actor, repo: flow.repo, taskId: card.primaryTask, runId: null,
     action: "flow decision", outcome, source: "request", detail: `${flow.name} · card ${card.id} · ${stage.title}${input.subagent === undefined ? "" : ` · subagent ${input.subagent}`} · via ${input.where ?? "Toolroll"}` });
   if (input.decision === "approve") {
+    // Only the result this visit asked about is approved: one that changed since is looked at first.
+    const stands = visitStands(store, card, stage, decider ?? input.actor, now);
+    if (stands !== "ask") return { ok: false, message: staleAnswer(stands) };
     // An edited draft replaces the one Claude wrote, so the steps after this send what the person approved.
     const draft = draftFor(definition, stage);
     // A person's edit over the draft limit is refused with it, never cut. (A subagent's was asked once to shorten and is kept whole.)
@@ -512,7 +521,7 @@ export function decideFlowCard(store: Store, input: { card: number; decision: "a
       return { ok: true, said: "Approved. The card is done." };
     }
     // Who decided, from trusted context (approval policy §1.7): only a person's approval lets a Pull request zone merge.
-    const authority = input.subagent !== undefined ? "subagent" as const : currentActor()?.lead === true ? "lead" as const : activeRemote() !== null ? "remote" as const : "person" as const;
+    const authority = input.subagent !== undefined ? "subagent" as const : decidingAuthority();
     if (!store.moveFlowCard(card.id, { to: stage.next, outcome: "approved", actor: input.actor, note: input.note, expectEntry: card.entry, authority }, now)) return { ok: false, message: "That card has moved on since; nothing was changed." };
     ledger("approved");
     const title = definition.stages.find(one => one.id === stage.next)?.title ?? stage.next;

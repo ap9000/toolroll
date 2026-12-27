@@ -165,6 +165,7 @@ export async function runOracle(input: { databaseFile?: string | null; caseDir: 
   const child = spawn(entry.file, entry.args, { stdio: ["pipe", "pipe", "ignore"], env, detached: true });
   let stdout = "";
   child.stdout.on("data", (chunk: Buffer) => { if (stdout.length < 16 * 1024) stdout += chunk.toString("utf8"); });
+  child.stdin.on("error", () => { /* it stopped reading: its exit decides */ });
   child.stdin.end(`${JSON.stringify({ databaseFile: input.databaseFile, caseDir: input.caseDir, inputDir: input.inputDir, timeoutMs: input.timeoutMs, deny: input.deny ?? [] })}\n`);
   const code = await new Promise<number | null>(done => {
     const timer = setTimeout(() => {

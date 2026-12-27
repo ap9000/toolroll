@@ -10,7 +10,7 @@ work moving through them. Open **Flows**, then **Edit flow** to draw.
 | Holding | Cards wait until someone moves them. |
 | Build | An agent does the work as an ordinary task, with its approvals and checks. |
 | Research | An agent investigates and writes a report; no code changes. |
-| Person decides | Someone approves, or sends the card back with a note. |
+| Person decides | Someone approves, or sends the card back with a note. The steps after it use the result they approved; if that changes, the card comes back and asks again. |
 | Run a script | One of the project's scripts (Python, Node or shell) runs with the card, with no AI. What it prints is passed on, and it can pick where the card goes. See [Code in flows](code.md). |
 | Pull request | Opens a pull request for the card's built result (Projects → Pull requests must be on) and waits for CI. Green moves the card on; red takes the failure path with the failing check named, back to the build as a revision. Its **When checks pass** setting can merge (squash by default), only after a Person decides zone approved the card. |
 | Sort | Jev picks where the card goes, in under a second. |
@@ -63,9 +63,19 @@ a report, a draft, a sort, an API's answer). A research zone also fills
 each matters and its URL) and `{{stage.<zone id>.report}}` (the full report,
 up to 20,000 characters).
 
+## Editing as blocks
+
+**Edit flow** opens on **Blocks**: what starts the workflow, then each step as one sentence, joined by what it
+hands on. Press a word to change it there, or a block for all its settings. Drag a block, or press Alt with the
+arrow keys, to move it. **Drawing** shows the same steps on the canvas; both edit the same draft.
+
+A blank, a step that nothing leads to or a loop without an end is said on its block, and again before you save.
+Deleting a step says what else changes: where “If sent back” now leads, or another workflow that waits for it.
+If someone else saved meanwhile, their changes and yours are both kept, and nothing is saved until you look it over.
+
 ## Saying a step
 
-On Mac and iPhone, type or dictate the next step under a workflow’s blocks. Claude
+Type the next step under a workflow’s blocks, or dictate it on Mac and iPhone. Claude
 writes the block from your words and the workflow’s own steps, never from a request.
 Toolroll then fills it in from the newest request, so you can keep it or change it.
 

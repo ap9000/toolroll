@@ -10,6 +10,7 @@ import class ToolrollShared.CanvasPageDraftStore
 import enum ToolrollShared.ChatImageLimits
 import class ToolrollShared.ChatSecrets
 import struct ToolrollShared.ForYouFolds
+import struct ToolrollShared.LeadPage
 import struct ToolrollShared.NotificationChannelSettings
 import struct ToolrollShared.NotificationStatePreferences
 import struct ToolrollShared.PastedSecret
@@ -319,7 +320,7 @@ public final class WorkbenchStore {
     public private(set) var standingDirections: [ToolrollClient.StandingDirectionDTO] = []
     public var isSharedBrowserSheetOpen: Bool = false { didSet { sharedBrowserSender = isSharedBrowserSheetOpen ? sender : nil } }
     @ObservationIgnored private var sharedBrowserSender: Sender?
-    public private(set) var sharedBrowserState: ToolrollClient.SharedBrowserStateDTO? = nil
+    public internal(set) var sharedBrowserState: ToolrollClient.SharedBrowserStateDTO? = nil
     public private(set) var sharedBrowserFrameData: Data? = nil
     public private(set) var sharedBrowserCredentials: ToolrollClient.SharedBrowserCredentialsDTO? = nil
     public private(set) var sharedBrowserBusy: Bool = false
@@ -418,6 +419,7 @@ public final class WorkbenchStore {
     public var leadTurnStartedAt: Date? = nil
     public var lastNotifiedTaskId: String? = nil
     private(set) var chats = AccountChats()
+    private var awaited: AccountChats?
     @ObservationIgnored private var neverClaimed = true
     var homeDraft: Binding<ComposerDraft> { draft(\.home) }
     var newWorkDraft: Binding<ComposerDraft> { draft(\.newWork) }
@@ -909,6 +911,10 @@ public final class WorkbenchStore {
             claimChats()
         }
         self.terminalStore.bindClient(self.client)
+        let launch = ProfileStore.disconnectedLocalProfile()
+        ComposerDraft.deleteOld(and: Self.draftHistoryStart(launch.origin, launch.account))
+        NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+            .sink { _ in ComposerDraft.deleteOld() }.store(in: &computerEvents)
         computerUse.view.present = { [weak self] in
             guard let self else { return }
             viewPanel.update(self.computerUse.view, store: self)
@@ -2766,7 +2772,7 @@ public final class WorkbenchStore {
             } else {
                 runningChatThreadIds.remove(threadId)
                 if let targetMode = waitingToOpenChatTerminal.removeValue(forKey: threadId) {
-                    Task { await self.openDirectChatTerminal(threadId: threadId, targetMode: targetMode) }
+                    Task { [sender] in await self.openDirectChatTerminal(threadId: threadId, targetMode: targetMode, from: sender) }
                 }
                 if let queued, queued == chatReplyDrafts[threadId]?.queueID,
                    let sent = chatReplyDrafts[threadId]?.turnEnded(
@@ -2814,9 +2820,10 @@ public final class WorkbenchStore {
 
     func useChats(of owner: WorkspaceIdentity?) {
         guard owner == nil || owner != chats.owner else { return }
-        let next = AccountChats(owner: owner)
-        if neverClaimed, client != nil || owner != nil { next.takeTyped(from: chats) }
-        if !neverClaimed {
+        let back = owner != nil && owner == awaited?.owner ? awaited : nil, next = back ?? AccountChats(owner: owner)
+        awaited = nil
+        if back != nil || neverClaimed, client != nil || owner != nil { next.takeTyped(from: chats) }
+        if back == nil, !neverClaimed {
             isNewTaskSheetOpen = false
             isAddProjectSheetOpen = false
             isCommandPaletteOpen = false
@@ -2828,8 +2835,33 @@ public final class WorkbenchStore {
         }
         neverClaimed = false
         chats = next
+        openBoxes()
         VoiceDictationController.shared.accountChanged(in: self)
-        closeConfirmations()
+        if back == nil { closeConfirmations() }
+    }
+
+    private func awaitSignIn(of owner: WorkspaceIdentity) {
+        guard awaited?.owner != owner else { return }
+        if neverClaimed {
+            neverClaimed = false
+            awaited = AccountChats(owner: owner)
+            closeConfirmations()
+        } else {
+            useChats(of: owner)
+            for box in Self.boxes { chats[keyPath: box.draft].setAside() }
+            awaited = chats
+            chats = AccountChats()
+            VoiceDictationController.shared.accountChanged(in: self)
+        }
+        for box in Self.boxes { chats[keyPath: box.draft].wait(for: draftHistoryKey(box.thread)) }
+    }
+
+    private static let boxes: [(draft: ReferenceWritableKeyPath<AccountChats, ComposerDraft>, thread: String)] =
+        [(\.home, "home"), (\.newWork, "new-work"), (\.leadTab, "lead-tab")]
+
+    private func openBoxes() {
+        guard savesDrafts else { return }
+        for box in Self.boxes { chats[keyPath: box.draft].restoreHistory(key: draftHistoryKey(box.thread)) }
     }
 
     private func cancelQueuedReplies() {
@@ -4645,6 +4677,9 @@ public final class WorkbenchStore {
             pageDraftIdentity = identity
         }
         localSessionCookie = (name, value, creds.origin)
+        guard let set = creds.passwordSet, set != passwordSet else { return }
+        passwordSet = set
+        if approvalCard?.needsPasswordSet == true, let task = selectedTaskId { Task { await reviewSelectedPlan(task: task) } }
     }
 
     func adoptConnectedLocalSession(_ creds: LocalSessionCredentials, silent: Bool) async {
@@ -4838,7 +4873,7 @@ public final class WorkbenchStore {
         return false
     }
 
-    private func resetWorkspaceForPendingLocalSignIn(_ descriptor: LocalConsoleDescriptor) {
+    func resetWorkspaceForPendingLocalSignIn(_ descriptor: LocalConsoleDescriptor) {
         savedLogin.clear()
         sseTask?.cancel()
         sseTask = nil
@@ -4856,7 +4891,6 @@ public final class WorkbenchStore {
         localSessionCookie = nil
         resetTerminalWorkspaceState(for: nil)
         selectedTaskId = nil
-        useChats(of: .local(descriptor.account, database: descriptor.databasePath, origin: descriptor.origin))
         selectedChatThreadId = nil
         workRowsResponse = WorkRowsResponse()
         archivedRows = []
@@ -4880,6 +4914,7 @@ public final class WorkbenchStore {
         activeProfile = localProf
         isLocalSession = true
         localDatabasePath = descriptor.databasePath
+        awaitSignIn(of: .local(descriptor.account, database: descriptor.databasePath, origin: descriptor.origin))
         passwordSet = true
         signInProblem = nil
         syncRoadmapAndDecideClient()
@@ -6859,7 +6894,8 @@ public final class WorkbenchStore {
         detachHiddenTerminals()
     }
 
-    public func openDirectChatTerminal(threadId: String, targetMode: ChatThreadViewMode = .terminal) async {
+    func openDirectChatTerminal(threadId: String, targetMode: ChatThreadViewMode = .terminal, from sender: Sender) async {
+        guard still(sender) != nil else { return }
         let mode: ChatThreadViewMode = targetMode == .chat ? .terminal : targetMode
         if let sv = sessionView(for: threadId), !sv.offersTerminal {
             return
@@ -6973,7 +7009,7 @@ public final class WorkbenchStore {
                     Task { await self.reattachTerminal(id: openId, makeActive: true) }
                 }
             } else {
-                Task { await self.openDirectChatTerminal(threadId: id, targetMode: mode) }
+                Task { [sender] in await self.openDirectChatTerminal(threadId: id, targetMode: mode, from: sender) }
             }
             return
         }
@@ -7870,8 +7906,7 @@ public final class WorkbenchStore {
             msgs.removeSubrange(idx..<msgs.count)
             liveLeadTurn = nil
             leadChat = LeadChatResponse(leadName: leadChat.leadName, canSend: true, busy: false, messages: msgs)
-            leadDraft = restored
-            chats.leadTab.text = restored
+            chats.putInBoth(restored)
             composerFocusTick &+= 1
             return true
         }
@@ -7881,8 +7916,7 @@ public final class WorkbenchStore {
         do {
             let reply = try await client.takeBackLeadMessage(messageId: messageId, project: projectScope)
             let restored = reply.restoredText ?? ""
-            sender.chats.home.text = restored
-            sender.chats.leadTab.text = restored
+            sender.chats.putInBoth(restored)
             guard still(sender) != nil else { return true }
             liveLeadTurn = nil
             composerFocusTick &+= 1
@@ -7936,8 +7970,7 @@ public final class WorkbenchStore {
 
     public func startAutomationWithLead() {
         openLeadCanvas()
-        workDraftText = "Set up a workflow that runs every "
-        chats.leadTab.text = "Set up a workflow that runs every "
+        chats.putInBoth("Set up a workflow that runs every ")
     }
 
     public func openTaskInBrowser(taskId: String) {
@@ -8049,7 +8082,13 @@ public final class WorkbenchStore {
         }
     }
 
+    func undoReplyPage(_ page: LeadPage, from sender: Sender) async throws {
+        guard let client = still(sender)?.client else { throw CancellationError() }
+        try await client.undoReplyPage(page)
+    }
+
     private var sharedBrowserClient: ToolrollClient? { sharedBrowserSender.flatMap(still)?.client }
+    private func sharedBrowserClient(for sender: Sender) -> ToolrollClient? { still(sender) == nil ? nil : sharedBrowserClient }
 
     public func refreshSharedBrowser(silent: Bool = false) async {
         guard !activeProfile.isDemo, let client = sharedBrowserClient else { return }
@@ -8074,9 +8113,9 @@ public final class WorkbenchStore {
         }
     }
 
-    public func openSharedBrowser(profile: String, url: String) async {
+    func openSharedBrowser(profile: String, url: String, from sender: Sender) async {
         let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let client = sharedBrowserClient else { return }
+        guard !trimmed.isEmpty, let client = sharedBrowserClient(for: sender) else { return }
         let chats = chats
         sharedBrowserBusy = true
         sharedBrowserError = nil
@@ -8092,8 +8131,8 @@ public final class WorkbenchStore {
         }
     }
 
-    public func toggleSharedBrowserTakeover() async {
-        guard let client = sharedBrowserClient, let active = sharedBrowserState?.activeSession else { return }
+    func toggleSharedBrowserTakeover(from sender: Sender) async {
+        guard let client = sharedBrowserClient(for: sender), let active = sharedBrowserState?.activeSession else { return }
         let chats = chats
         let nextTakeover = !active.takeover
         sharedBrowserBusy = true
@@ -8121,7 +8160,7 @@ public final class WorkbenchStore {
         }
     }
 
-    public func sendSharedBrowserInput(
+    func sendSharedBrowserInput(
         kind: String,
         x: Double? = nil,
         y: Double? = nil,
@@ -8129,9 +8168,10 @@ public final class WorkbenchStore {
         text: String? = nil,
         secure: Bool = false,
         key: String? = nil,
-        url: String? = nil
+        url: String? = nil,
+        from sender: Sender
     ) async {
-        guard let client = sharedBrowserClient, let active = sharedBrowserState?.activeSession else { return }
+        guard let client = sharedBrowserClient(for: sender), let active = sharedBrowserState?.activeSession else { return }
         let chats = chats
         guard active.takeover else {
             sharedBrowserError = "Take over the browser first before interacting."
@@ -8173,8 +8213,8 @@ public final class WorkbenchStore {
         }
     }
 
-    public func fillSharedBrowserCredential(itemId: String, itemTitle: String, field: String) async {
-        guard let client = sharedBrowserClient, let active = sharedBrowserState?.activeSession else { return }
+    func fillSharedBrowserCredential(itemId: String, itemTitle: String, field: String, from sender: Sender) async {
+        guard let client = sharedBrowserClient(for: sender), let active = sharedBrowserState?.activeSession else { return }
         let chats = chats
         sharedBrowserBusy = true
         sharedBrowserError = nil
@@ -8190,8 +8230,8 @@ public final class WorkbenchStore {
         }
     }
 
-    public func closeSharedBrowserSession() async {
-        guard let client = sharedBrowserClient, let active = sharedBrowserState?.activeSession else { return }
+    func closeSharedBrowserSession(from sender: Sender) async {
+        guard let client = sharedBrowserClient(for: sender), let active = sharedBrowserState?.activeSession else { return }
         let chats = chats
         sharedBrowserBusy = true
         sharedBrowserError = nil

@@ -1442,7 +1442,8 @@ export type BrowserFlowStage = {
 export type BrowserFlowSentItem = { number: number; title: string; lines: string[]; source: string; url: string; image: { src: string; caption: string } | null };
 
 export type BrowserFlowCard = {
-  id: number; title: string; description: string | null; stage: string; state: "active" | "done" | "cancelled";
+  /** `entry`: the visit shown, which an answer names. */
+  id: number; entry: number; title: string; description: string | null; stage: string; state: "active" | "done" | "cancelled";
   waiting: string | null;
   /** It waits because browser use isn't allowed for the flow (flow-browser.ts): the card offers Allow browser. */
   browserWait?: true;

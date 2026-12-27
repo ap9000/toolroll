@@ -31,7 +31,7 @@ extension WorkbenchStore {
     func decideFlow(_ session: FlowDecisionSession, decision: FlowDecision, note: String?, draft: String?, from sender: Sender) async -> Bool {
         guard let client = still(sender)?.client else { return false }
         do {
-            let said = try await client.decideFlowCard(flowId: session.flow.id, cardId: session.card.id, decision: decision, note: note, draft: draft)
+            let said = try await client.decideFlowCard(flowId: session.flow.id, cardId: session.card.id, entry: session.card.entry, decision: decision, note: note, draft: draft)
             guard still(sender) != nil else { return false }
             notice = WorkbenchNotice(kind: .info, message: said)
             flowDecision = nil
