@@ -1813,7 +1813,10 @@ function fromElsewhere(pid: number, table: ProcessTable, session: Session, other
     at = row.ppid;
     row = parent;
   }
-  return process.platform === "linux" && provenElsewhere(pid, table, session.startedTicks);
+  if (process.platform !== "linux") return false;
+  // The kernel and the list must agree on its parent: it may have been orphaned in between.
+  const kin = kinOf(pid);
+  return kin !== null && kin !== "gone" && kin.parent === table.get(pid)?.ppid && provenElsewhere(pid, table, session.startedTicks);
 }
 
 /**

@@ -387,35 +387,50 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
     } finally { await host2.stop(); other.kill("SIGKILL"); }
   });
 
+  const LONG_AGO = "Tue Oct 20 10:00:00 2026", LATER = "Tue Oct 20 11:00:00 2100", LATEST = "Tue Oct 20 12:00:00 2100";
+
   test.skipIf(INSIDE_FENCE)("a new terminal given the closed one's device never keeps the closed one from being clean and removed", async () => {
+    // One more of its own processes, listed until the second terminal is there: the close is still going by then.
+    let held = true;
     const own = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, "next-tty"), closeGraceMs: 10_000,
-      programs: { shell: { file: "/bin/sh", args: [] } }, env: () => ({ PATH: process.env["PATH"] ?? "" }) });
+      programs: { shell: { file: "/bin/sh", args: [] } }, env: () => ({ PATH: process.env["PATH"] ?? "" }),
+      processes: () => {
+        const table = readProcessTable();
+        const [session] = (own as unknown as Inner).sessions.values();
+        if (held && session !== undefined) table?.set(fakePid(7), { ppid: session.leader, uid: process.getuid!(), tty: "??", started: LATER });
+        return table;
+      } });
+    const fillers: ReturnType<NonNullable<typeof spawn>>[] = [];
     try {
       const first = await own.start(ALEX, repo, "shell");
       const { seen, viewer } = watcher();
       own.attach(first.id, viewer);
-      // A job that outlives its shell keeps the close going until the second terminal is there.
-      own.input(first.id, "(trap '' HUP; echo armed-$((6*7)); until [ -e go ]; do sleep 0.05; done) &\n");
-      await until(() => seen.out.includes("armed-42"));
+      await until(() => seen.out !== "");
       const { tty } = (own as unknown as Inner).sessions.get(first.id)!;
       const closed = own.close(first.id);
       await until(() => own.get(first.id)!.endedAt !== null);
-      // The system gives the lowest free device: ours, unless another program on this computer was quicker. Then again.
+      // The system gives the lowest free device. When that isn't ours, a plain terminal takes it and we ask again.
       const next = async () => { await until(() => ![...readProcessTable()!.values()].some(row => row.tty === tty)); const one = await own.start(ALEX, repo, "shell"); return (own as unknown as Inner).sessions.get(one.id)!; };
       let second = await next();
-      while (second.tty !== tty) { await own.close(second.id); await own.remove(second.id); second = await next(); }
-      writeFileSync(join(first.worktree, "go"), "");
+      for (let tries = 0; second.tty !== tty && tries < 12; tries += 1) {
+        await own.close(second.id);
+        await own.remove(second.id);
+        const filler = spawn!("/bin/cat", [], { cols: 80, rows: 24, cwd: dir, env: {} });
+        if (filler.tty === tty) filler.kill("SIGKILL"); else fillers.push(filler);
+        second = await next();
+      }
+      expect(second.tty).toBe(tty);
+      held = false;
       await closed;
       expect(own.get(first.id)).toMatchObject({ cleanup: "clean" });
       expect(alive(second.leader)).toBe(true);
       expect(own.get(second.id)).toMatchObject({ endedAt: null });
       await own.remove(first.id);
       expect(existsSync(first.worktree)).toBe(false);
-    } finally { await own.stop(); }
+    } finally { for (const one of fillers) one.kill("SIGKILL"); await own.stop(); }
   });
 
   // Who holds the device after the program ended, as the process table shows their parents. Never signalled either way.
-  const LONG_AGO = "Tue Oct 20 10:00:00 2026", LATER = "Tue Oct 20 11:00:00 2100", LATEST = "Tue Oct 20 12:00:00 2100";
   test.skipIf(INSIDE_FENCE).each([
     ["whose parents were there before it, is someone else's", [[9, LATER], [1, LONG_AGO]], process.platform === "darwin" ? "clean" : "uncertain"],
     ["of a server started since, whose own parent is gone, may come from it", [[9, LATER], [1, LATER]], "uncertain"],
