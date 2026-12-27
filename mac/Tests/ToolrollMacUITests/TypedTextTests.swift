@@ -115,6 +115,18 @@ extension AccountSwitchTests {
         #expect(account == "alice" || (store.notice == nil && store.busyLabel == nil && store.chats.inlineDiffComments.isEmpty && store.standingDirections.isEmpty))
     }
 
+    @Test("Command-V takes a picture on every keyboard layout", arguments: ["v", "\u{43C}"])
+    func pictureFromClipboard(printed: String) throws {
+        let board = NSPasteboard.withUniqueName(), keys = ComposerPasteMonitorBox()
+        defer { board.releaseGlobally() }
+        board.setData(NSImage(size: NSSize(width: 4, height: 4), flipped: false) { NSColor.red.setFill(); $0.fill(); return true }.tiffRepresentation, forType: .tiff)
+        var pasted = 0
+        (keys.isActive, keys.onAttachments) = (true, { pasted += $0.count })
+        let press = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: 0, context: nil,
+                                                  characters: "v", charactersIgnoringModifiers: printed, isARepeat: false, keyCode: 9))
+        #expect(keys.takes(press, from: board) && pasted == 1)
+    }
+
     @Test("A new chat that couldn't start keeps its words and says why")
     func newWorkKeepsItsWords() async throws {
         let store = opened()

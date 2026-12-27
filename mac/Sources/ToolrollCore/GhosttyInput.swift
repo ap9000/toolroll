@@ -217,7 +217,7 @@ final class GhosttyInputView: AppTerminalView, NSUserInterfaceValidations {
         let onlyCommand = flags == [.command]
         let commandShift = flags == [.command, .shift]
         guard onlyCommand || commandShift else { return false }
-        let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        let key = event.characters?.lowercased() ?? ""
         if (onlyCommand || commandShift) && (key == "=" || key == "+") {
             performBindingAction("increase_font_size:1")
             return true

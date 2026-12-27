@@ -186,7 +186,7 @@ public enum ComposerDropHelper {
     }
 }
 
-private final class ComposerPasteMonitorBox: @unchecked Sendable {
+final class ComposerPasteMonitorBox: @unchecked Sendable {
     var monitor: Any?
     var isActive: Bool = false
     var onAttachments: (@MainActor ([ComposerAttachment]) -> Void)?
@@ -194,22 +194,19 @@ private final class ComposerPasteMonitorBox: @unchecked Sendable {
     func installIfNeeded() {
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, self.isActive else { return event }
-            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            guard flags == .command,
-                  event.charactersIgnoringModifiers?.lowercased() == "v" else {
-                return event
-            }
-            let attachments = MainActor.assumeIsolated {
-                ComposerClipboardHelper.extractAttachmentsFromPasteboard()
-            }
-            guard !attachments.isEmpty else { return event }
-            let callback = self.onAttachments
-            Task { @MainActor in
-                callback?(attachments)
-            }
+            nonisolated(unsafe) let pressed = event
+            guard let self, MainActor.assumeIsolated({ self.takes(pressed, from: .general) }) else { return event }
             return nil
         }
+    }
+
+    @MainActor func takes(_ event: NSEvent, from pasteboard: NSPasteboard) -> Bool {
+        guard isActive, event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+              event.characters?.lowercased() == "v" else { return false }
+        let attachments = ComposerClipboardHelper.extractAttachmentsFromPasteboard(pasteboard)
+        guard !attachments.isEmpty else { return false }
+        onAttachments?(attachments)
+        return true
     }
 
     func remove() {

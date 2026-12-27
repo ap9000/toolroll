@@ -242,7 +242,7 @@ final class TerminalContainerNSView: NSView {
         guard isPaneFocused, !isHiddenOrHasHiddenAncestor, win.isVisible, win.isKeyWindow,
               win.attachedSheet == nil, target.superview === self else { return false }
         guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
-              event.charactersIgnoringModifiers?.lowercased() == "v",
+              event.characters?.lowercased() == "v",
               let session, session.isControlling, WorkbenchSurfaces.needsPasteConfirmation(session) else { return true }
         let board = NSPasteboard.general
         let revision = board.changeCount

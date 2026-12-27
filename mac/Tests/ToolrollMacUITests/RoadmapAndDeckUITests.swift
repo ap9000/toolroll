@@ -653,6 +653,7 @@ struct RoadmapAndDeckUITests {
         await roadmap.reloadBoard()
         await roadmap.openItem("rm-1")
 
+        let printed = ["b": "\u{438}", "z": "\u{44F}"]
         let keyDown: (String, UInt16, NSEvent.ModifierFlags) -> NSEvent = { chars, code, flags in
             NSEvent.keyEvent(
                 with: .keyDown,
@@ -662,7 +663,7 @@ struct RoadmapAndDeckUITests {
                 windowNumber: window.windowNumber,
                 context: nil,
                 characters: chars,
-                charactersIgnoringModifiers: chars,
+                charactersIgnoringModifiers: flags.contains(.command) ? printed[chars]! : chars,
                 isARepeat: false,
                 keyCode: code
             )!

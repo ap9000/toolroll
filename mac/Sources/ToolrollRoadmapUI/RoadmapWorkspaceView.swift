@@ -903,7 +903,7 @@ struct RoadmapKeyMonitorView: NSViewRepresentable {
             let shift = flags.contains(.shift)
             let option = flags.contains(.option)
             let control = flags.contains(.control)
-            let chars = event.charactersIgnoringModifiers ?? ""
+            let chars = (command ? event.characters : event.charactersIgnoringModifiers) ?? ""
             let rawKey: String
             switch event.keyCode {
             case 125: rawKey = "ArrowDown"

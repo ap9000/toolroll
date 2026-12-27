@@ -20,6 +20,7 @@ the older format.
 - **First start on a busy disk.** Starting Toolroll no longer says a project's builder stopped because the
   database is locked.
 - **Undo in Mac message boxes.** Command-Z works every time. After some launches it did nothing.
+- **Shortcuts on every keyboard.** Pasting pictures and terminal shortcuts on the Mac work with Russian and others.
 - **Text typed before connecting.** What you type on the Mac’s Home stays in the box when Toolroll starts.
 - **Switching accounts.** Switching accounts in the Mac app closes open confirmations.
 - **Words stay with their account.** In the Mac app, what you type stays with the account you typed it in.
