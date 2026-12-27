@@ -68,6 +68,27 @@ describe("the worker's reconcile passes never hold the event loop", () => {
     expect(Number(store.handle.prepare("SELECT total_changes() AS n").get()?.["n"])).toBe(before);
   }, 180_000);
 
+  test("a landed-work pass that stops on an error keeps the reasons it found before it", async () => {
+    const repo = join(base, "project");
+    mkdirSync(repo);
+    store = openStore(join(base, "orders.db"));
+    const at = new Date("2026-12-01T00:00:00Z").toISOString();
+    for (const name of ["first", "second", "broken"]) {
+      const id = Number(store.handle.prepare(`INSERT INTO landed_cleanup (repo, task_id, run_id, receipt, head, how, reason, completed, actor, created_at)
+        VALUES (?, NULL, NULL, NULL, ?, 'in-main', 'its commits are in main', 0, 'operator', ?)`).run(repo, "a".repeat(40), at).lastInsertRowid);
+      store.handle.prepare("INSERT INTO landed_cleanup_item (cleanup, kind, repo, target, expect) VALUES (?, 'branch', ?, ?, ?)").run(id, repo, `toolroll/${name}`, "a".repeat(40));
+    }
+    const git: Git = async (_cwd, args) => {
+      if (args.some(arg => arg.includes("toolroll/broken"))) throw Error("git stopped");
+      return { code: args.includes("--git-dir") ? 0 : 128, stdout: "", stderr: "", timedOut: false, notFound: false };
+    };
+    const remotes = { read: async () => ({ ok: false as const, why: "no remote in this test" }), close: async () => {} } as unknown as RemoteMains;
+    const pool = new WorktreePool(store, { root: join(base, "pool") });
+    await expect(reconcileLanded(store, pool, git, remotes, repo, base, () => new Date())).rejects.toThrow("git stopped");
+    expect(store.handle.prepare("SELECT target, why FROM landed_cleanup_item ORDER BY id").all().map(row => row["why"]))
+      .toEqual(["git couldn't read it", "git couldn't read it", null]);
+  });
+
   test("the gate's worktree adoption, with nothing to adopt, needs no write lock another process holds", async () => {
     const repo = join(base, "repo");
     mkdirSync(repo);
