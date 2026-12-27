@@ -12,8 +12,8 @@ import { copyMarksArgs, copyMayHideWork, reflogCommits } from "./copy-deletion.j
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { userInfo } from "node:os";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { uptime, userInfo } from "node:os";
 import { basename, delimiter, isAbsolute, join } from "node:path";
 import { trustedWorktreeBinding } from "./agent-fence.js";
 import { GUARD_REFUSAL, guardCommand } from "./toolroll-guard.js";
@@ -348,6 +348,8 @@ type Session = TerminalSummary & {
   /** The worktree's real path and the program's start, for finding jobs left in it. */
   worktreeReal: string;
   startedMs: number;
+  /** Linux: when its program started (clock ticks since boot), once the kernel showed it leading a session of its own. */
+  startedTicks?: number;
   /** The sweep proved its own processes gone, and only someone else's work in the worktree kept it from "clean". */
   residentsOnly: boolean;
   residentsSeen: Map<number, string>;
@@ -450,7 +452,7 @@ export type TerminalHostOptions = {
   /** Git for a take-over's own copy (copyAt); default the hardened runner. */
   copyGit?: (file: string, args: readonly string[], options: Parameters<typeof run>[2]) => Promise<ExecResult>;
   /** Who else works in a worktree (tests stand theirs in); default worktreeResidents. */
-  residents?: (table: ProcessTable, worktreeReal: string, terminalStartedMs: number) => Set<number> | null;
+  residents?: (table: ProcessTable, worktreeReal: string, terminalStartedMs: number, terminalStartedTicks?: number) => Set<number> | null;
   /** Pinned skills snapshot for a project (global library + project selection), materialized read-only into TOOLROLL_SKILLS_DIR. */
   skillsForRepo?: (repo: string) => SkillsSnapshot | null;
 };
@@ -1403,6 +1405,7 @@ export class TerminalHost {
     const live = [...this.sessions.values()].filter(one => one.endedAt === null);
     if (live.length > 0) {
       const table = this.processes();
+      for (const session of live) noteLeader(session);
       if (table !== null) for (const session of live) for (const [pid, started] of membersOf(table, session)) session.known.set(pid, started);
     }
     if (live.length > 0 && this.custodyTimer === null) {
@@ -1438,6 +1441,7 @@ export class TerminalHost {
     const grace = this.options.closeGraceMs ?? CLOSE_GRACE_MS;
     const pause = sleep;
     const leaderGone = () => session.pty === null;
+    noteLeader(session);
     let readable = true;
     // Processes on its terminal after it ended that were never noted: maybe someone else's, never signalled.
     const ambiguous = new Set<number>();
@@ -1511,7 +1515,7 @@ export class TerminalHost {
       // Proven members gone is not enough to free the worktree: nothing of this user may still be working in it.
       if (cleanup === "clean") {
         const table = this.processes();
-        const residents = table === null ? null : (this.options.residents ?? worktreeResidents)(table, session.worktreeReal, session.startedMs);
+        const residents = table === null ? null : (this.options.residents ?? worktreeResidents)(table, session.worktreeReal, session.startedMs, session.startedTicks);
         if (residents === null || residents.size > 0) {
           cleanup = "uncertain";
           session.residentsOnly = residents !== null;
@@ -1537,16 +1541,17 @@ export class TerminalHost {
     if (session === undefined) return;
     if (session.pty !== null) throw new TerminalError("Close the terminal before removing it.");
     if (session.closing !== null) await session.closing;
-    const busy = new TerminalError("Something may still be running in this terminal's worktree, so the worktree stays. Stop it (or leave the folder), then remove the worktree with `git worktree remove`.");
+    const busyWith = (pids: readonly number[] = []) => new TerminalError(`Something may still be running in this terminal's worktree${pids.length === 0 ? "" : ` (process ${pids.slice(0, 5).join(", ")})`}, so the worktree stays. Stop it (or leave the folder), then remove the worktree with \`git worktree remove\`.`);
     // Uncertain only because someone else was working in the worktree: it may go once they have left (checked below).
-    if (session.cleanup !== "clean" && !session.residentsOnly) throw busy;
+    if (session.cleanup !== "clean" && !session.residentsOnly) throw busyWith();
     // Checked again now: a shell or server may have moved into the worktree since the sweep.
     const table = this.processes();
-    const residents = table === null ? null : (this.options.residents ?? worktreeResidents)(table, session.worktreeReal, session.startedMs);
-    if (residents === null || residents.size > 0) throw busy;
+    const residents = table === null ? null : (this.options.residents ?? worktreeResidents)(table, session.worktreeReal, session.startedMs, session.startedTicks);
+    if (residents === null || residents.size > 0) throw busyWith([...residents ?? []]);
     // Each process seen working in it when the sweep ended must have exited (the same pid with the same start time is
     // the same process, wherever it now works).
-    if ([...session.residentsSeen].some(([pid, started]) => table!.get(pid)?.started === started)) throw busy;
+    const remaining = [...session.residentsSeen].filter(([pid, started]) => table!.get(pid)?.started === started && !hasEnded(pid)).map(([pid]) => pid);
+    if (remaining.length > 0) throw busyWith(remaining);
     // A take-over's copy is the only place its work lives: it goes only while it holds nothing but the build's commit.
     if (session.base !== null) {
       const own = await this.copyHasWork(session.worktree, session.base);
@@ -1690,7 +1695,7 @@ function cwdsOf(pids: readonly number[]): { cwds: Map<number, string>; unreadabl
       catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
         if (code === "EACCES" || code === "EPERM") unreadable.push(pid);
-        else if (code !== "ENOENT") return null;
+        else if (code !== "ENOENT" && code !== "ESRCH") return null;
       }
     }
     return { cwds, unreadable };
@@ -1711,19 +1716,97 @@ function cwdsOf(pids: readonly number[]): { cwds: Map<number, string>; unreadabl
   return { cwds, unreadable };
 }
 
+type Kin = { ended: boolean; parent: number; session: number; started: number };
+/** Linux: what the kernel tells anyone about a process, even one that hides its folder, from one read; `started` in clock
+ * ticks since boot. Null when that can't be read. */
+function kinOf(pid: number): Kin | "gone" | null {
+  let stat: string;
+  try { stat = readFileSync(`/proc/${pid}/stat`, "utf8"); }
+  catch (error) { return ["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "") ? "gone" : null; }
+  // The program's name (field 2) is in parentheses and may hold anything: fields count from the last ")".
+  const field = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+  // A dead main thread whose other threads still run is not a process that ended.
+  return { ended: /^[ZXx]$/.test(field[0]!) && Number(field[17]) <= 1, parent: Number(field[1]), session: Number(field[3]), started: Number(field[19]) };
+}
+
+/** Linux: whether a listed process has ended, though its parent may not have collected it yet. */
+function hasEnded(pid: number): boolean {
+  if (process.platform !== "linux") return false;
+  const kin = kinOf(pid);
+  return kin === "gone" || kin?.ended === true;
+}
+
+/** Linux: note when the terminal's program started, while it runs and only once it leads a session of its own (a moment
+ * after it is forked it doesn't yet). provenElsewhere rests on both. */
+function noteLeader(session: Session): void {
+  if (process.platform !== "linux" || session.startedTicks !== undefined || session.pty === null) return;
+  const program = kinOf(session.leader), own = kinOf(process.pid);
+  if (program === null || program === "gone" || own === null || own === "gone") return;
+  if (!program.ended && program.session === session.leader && program.session !== own.session) session.startedTicks = program.started;
+}
+
+/** Linux: whether a process may be the first one of a pid namespace below this one, which adopts its orphans. */
+function firstOfNamespace(pid: number): boolean {
+  try {
+    const pids = /^NSpid:\s+(.+)$/m.exec(readFileSync(`/proc/${pid}/status`, "utf8"))?.[1]!.split(/\s+/);
+    return pids === undefined || (pids.length > 1 && pids.at(-1) === "1");
+  } catch { return true; }
+}
+
 /**
- * This user's processes working inside a terminal's worktree, whoever started them. They are never signalled (one may
- * be the person's own shell or a server they started from elsewhere); while any remains, the terminal's cleanup is
- * uncertain and its worktree stays. Null when that can't be known: the lookup failed, or a process whose working
- * directory can't be read started after the terminal did (one from before — a login's ssh-agent — can't be its own).
+ * Linux: whether a process that hides its folder (Toolroll's own engine does, `PR_SET_DUMPABLE` 0) is proven not to come
+ * from the terminal whose program started at `terminal`. That program leads a session of its own, and a process stays in
+ * the session it was born in or starts a new one: a session from before the terminal (this console's, or one whose leader
+ * is older) holds nothing of the terminal's. A newer session proves nothing, as any daemon starts one: such a process is
+ * what its parent is, unless that parent adopted it. An orphan goes only to pid 1, the first process of its pid namespace
+ * or a subreaper among its own ancestors; for anything from the terminal those are its own processes, this console or
+ * something above it. So the walk ends there, proving nothing, as it does at a parent that is gone, can't be read or is
+ * younger than its child (a pid used again).
  */
-function worktreeResidents(table: ProcessTable, worktreeReal: string, terminalStartedMs: number = 0): Set<number> | null {
+function provenElsewhere(pid: number, table: ProcessTable, terminal: number | undefined): boolean {
+  let one = kinOf(pid);
+  const own = kinOf(process.pid);
+  if (one === null || one === "gone" || own === null || own === "gone" || terminal === undefined) return false;
+  // Still the process that was listed: its start there (up to two seconds early) is this one's. Linux counts 100 ticks a second.
+  if (!(Math.abs(Date.parse(table.get(pid)?.started ?? "") - (Date.now() - uptime() * 1000 + one.started * 10)) < 3_000)) return false;
+  const above = new Set<number>();
+  for (let up = process.pid; up > 1;) {
+    const row = table.get(up);
+    if (row === undefined || above.has(up)) return false;
+    above.add(up);
+    up = row.ppid;
+  }
+  for (;;) {
+    if (one.session > 0) {
+      if (one.session === own.session) return true;
+      const leader = kinOf(one.session);
+      if (leader !== null && leader !== "gone" && !leader.ended && leader.session === one.session && leader.started < terminal) return true;
+    }
+    if (one.parent <= 1 || above.has(one.parent) || firstOfNamespace(one.parent)) return false;
+    const parent = kinOf(one.parent);
+    if (parent === null || parent === "gone" || !(parent.started <= one.started)) return false;
+    one = parent;
+  }
+}
+
+/**
+ * This user's processes working inside a terminal's worktree, whoever started them, and those that may be: one whose
+ * folder can't be read counts unless it is older than the terminal (a login's ssh-agent), has ended, or is proven to come
+ * from elsewhere. They are never signalled (one may be the person's own shell or a server they started from elsewhere);
+ * while any remains, the terminal's cleanup is uncertain and its worktree stays. Null when the lookup itself failed.
+ */
+function worktreeResidents(table: ProcessTable, worktreeReal: string, terminalStartedMs: number = 0, terminalStartedTicks?: number): Set<number> | null {
   const uid = process.getuid?.() ?? -1;
   const candidates = [...table].filter(([pid, row]) => pid !== process.pid && row.uid === uid).map(([pid]) => pid);
   const read = cwdsOf(candidates);
   if (read === null) return null;
-  if (read.unreadable.some(pid => { const started = table.get(pid)?.started; return started === undefined || !(Date.parse(started) < terminalStartedMs - 1_000); })) return null;
-  return new Set([...read.cwds].filter(([, cwd]) => cwd === worktreeReal || cwd.startsWith(`${worktreeReal}/`)).map(([pid]) => pid));
+  // `ps` gives a start up to two seconds early (whole seconds, from a rounded boot time), and the terminal's time is
+  // noted just after its program starts: only a process clearly from before counts as older.
+  const older = (pid: number) => Date.parse(table.get(pid)?.started ?? "") < terminalStartedMs - 5_000;
+  return new Set([
+    ...[...read.cwds].filter(([, cwd]) => cwd === worktreeReal || cwd.startsWith(`${worktreeReal}/`)).map(([pid]) => pid),
+    ...read.unreadable.filter(pid => !older(pid) && !hasEnded(pid) && !provenElsewhere(pid, table, terminalStartedTicks)),
+  ]);
 }
 
 /** One client frame, read strictly; null closes the socket. */

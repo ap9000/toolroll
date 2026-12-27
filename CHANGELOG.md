@@ -21,6 +21,8 @@ the older format.
 
 - **First start on a busy disk.** Starting Toolroll no longer says a project's builder stopped because the
   database is locked.
+- **Closed terminals on Linux.** A terminal you closed can be removed again when Toolroll's own programs started
+  after it. If something is still working in its folder, the message says which process.
 
 ### Action needed
 
