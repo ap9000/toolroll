@@ -312,6 +312,9 @@ struct TerminalSurfaceProtocolTests {
         let zoomOut = makeKeyEvent(characters: "-", charactersIgnoringModifiers: "-", modifiers: [.command], keyCode: 27)
         #expect(tv.handleKeyEquivalent(zoomOut) == true)
         #expect(tv.currentFontSize == fontBefore)
+        #expect(tv.handleKeyEquivalent(makeKeyEvent(characters: "1", charactersIgnoringModifiers: "+", modifiers: [.command, .shift], keyCode: 18)))
+        #expect(tv.currentFontSize == fontBefore + 1.0, "Command-plus of a Swiss layout")
+        #expect(tv.handleKeyEquivalent(zoomOut))
 
         let cmdLeft = makeKeyEvent(characters: "", charactersIgnoringModifiers: "", modifiers: [.command], keyCode: 123)
         let cmdRight = makeKeyEvent(characters: "", charactersIgnoringModifiers: "", modifiers: [.command], keyCode: 124)
@@ -729,6 +732,7 @@ struct GhosttyTerminalSurfaceProtocolTests {
         target.sent.removeAll()
         #expect(view.performKeyEquivalent(with: key(window, "v", 9, .command, printed: "\u{43C}")))
         #expect(target.sent == ["\u{1b}[200~plain-text\u{1b}[201~"], "The V key of a Russian layout")
+        #expect(view.performKeyEquivalent(with: key(window, "1", 18, [.command, .shift], printed: "+")), "Command-plus of a Swiss layout")
 
         target.sent.removeAll()
         view.readPaste = { "line1\nline2" }

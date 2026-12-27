@@ -213,7 +213,7 @@ public final class ToolrollTerminalNSView: TerminalView {
         }
         let onlyCommand = flags == [.command]
         let commandShift = flags == [.command, .shift]
-        let key = event.characters?.lowercased() ?? ""
+        let key = event.commandKey
 
         if onlyCommand && key == "c" {
             if selection.active {
