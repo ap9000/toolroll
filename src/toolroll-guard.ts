@@ -533,18 +533,28 @@ export const saysNeverStarted = (signal: NodeJS.Signals | null | undefined): boo
 export const NEVER_STARTED_REASON = "Toolroll’s guard couldn’t start this program, so it never ran.";
 /** The realtime signals, which Node has no names for: an ending by one must not read as a program's own. */
 const REALTIME = Array.from({ length: 31 }, (_, at) => 34 + at);
-/** `$0` is the filter a quiet launch reads. The exit codes and signals of what did run are passed on as they were. */
-const starting = (filter: boolean, patient: boolean) => `${patient ? `trap "" HUP TERM USR2 ${REALTIME.join(" ")}; ` : ""}for toolroll_try in 1 2; do toolroll_said=; toolroll_code=1
+type Signals = readonly (string | number)[];
+/** `held` is what bwrap must outlast, for the program to have its moment. `$0` is the filter a quiet launch reads. The exit codes and signals of what did run are passed on as they were. */
+const starting = (filter: boolean, held: Signals | null) => `${held ? `trap "" ${held.join(" ")}; ` : ""}for toolroll_try in 1 2; do toolroll_said=; toolroll_code=1
 { toolroll_said=$(exec "$@" 8>&1 >&7 7>&-); toolroll_code=$?; } 7>&1${filter ? ' 9<"$0"' : ""}
 case $toolroll_said in *exit-code*) exit $toolroll_code;; esac
 [ $toolroll_code -gt 128 ] && kill -$((toolroll_code - 128)) $$
 [ $toolroll_code = 1 ] || exit $toolroll_code
 done; echo "${NEVER_STARTED_REASON}" >&2; trap - USR2; kill -USR2 $$; exit 126`;
 
-const RESET_SIGNALS = ["/usr/bin/env", `--default-signal=HUP,TERM,USR2,${REALTIME.join(",")}`];
-let resets: boolean | null = null;
-/** Whether this system's env can do it (coreutils 8.31, 2019). Without it a closed terminal's program ends at once. */
-const resetsSignals = (): boolean => resets ??= spawnSync(RESET_SIGNALS[0]!, [...RESET_SIGNALS.slice(1), "true"], { env: {}, stdio: "ignore", timeout: 5_000 }).status === 0;
+/** What starts a program with the signals back that its launch ignores. A shell can't: what it was started ignoring stays
+ * ignored. One number that `env` doesn't know fails the whole call, so the realtime ones are left out then. An `env`
+ * can also know none of it (coreutils before 8.31, uutils before 0.6): perl does it there. */
+export function signalReset(env = "/usr/bin/env", perl = "/usr/bin/perl"): { held: Signals; by: string[] } | null {
+  const named = ["HUP", "TERM", "USR2"], byEnv = (held: Signals) => ({ held, by: [env, `--default-signal=${held.join(",")}`] });
+  const ways = [byEnv([...named, ...REALTIME]), byEnv(named), { held: named, by: [perl, "-e", `$SIG{$_} = "DEFAULT" for qw(${named.join(" ")}); exec { $ARGV[0] } @ARGV; exit 126`] }];
+  return ways.find(({ by }) => spawnSync(by[0]!, [...by.slice(1), "/bin/sh", "-c", ":"], { env: {}, stdio: "ignore", timeout: 5_000 }).status === 0) ?? null;
+}
+let reset: ReturnType<typeof signalReset> | undefined;
+const resetHere = () => {
+  if (reset === undefined && (reset = signalReset()) === null) process.emitWarning("Neither env nor perl can restore signals here, so an agent that is stopped gets no time to save its work.");
+  return reset;
+};
 
 // The first process of a launch that is given time to end. Everything in the launch ends with it, and bwrap only after
 // that, so nothing of it is left once bwrap is gone. A signal to the group is for the program: this one waits for it. When
@@ -569,13 +579,13 @@ export function guardCommand(file: string, args: readonly string[], paths: Guard
     // The signal that ends it goes to its whole group. bwrap itself must not end first and take the program with it,
     // before the program has had its moment to save. Inside, the program hears the signal as usual, so it stays in the
     // session it was given: nothing reaches the console's terminal from there.
-    const patient = binary === bwrap && !quiet && (paths.terminal === true || paths.detached === true) && resetsSignals();
-    const ownSession = patient || paths.terminal === true;
+    const patient = binary === bwrap && !quiet && (paths.terminal === true || paths.detached === true) ? resetHere() : null;
+    const ownSession = patient !== null || paths.terminal === true;
     const prefix = binary === sandbox ? ["-p", "(version 1)\n(allow default)\n" + seatbelt(layout)]
       : [...(quiet ? ["--seccomp", "9"] : []), ...(ownSession ? [] : ["--new-session"]), ...(patient ? ["--as-pid-1"] : []), ...quiet ? spaceOf(quiet.start) : openWorld(), ...mounts(layout, quiet), ...(paths.start === undefined ? [] : ["--chdir", paths.start]), "--"];
     const command = binary === sandbox ? ["/usr/bin/perl", ...(paths.start === undefined ? detach : [...detach.slice(0, -1), 'chdir shift @ARGV or die "toolroll: no folder to start in"; ' + detach.at(-1)!, paths.start]), binary]
-      : ["/bin/sh", "-c", starting(quiet !== null, patient), quiet ? keptFilter(paths.databaseFile) : "toolroll", binary, "--json-status-fd", "8"];
-    return { file: command[0]!, args: [...command.slice(1), ...prefix, ...(patient ? [...RESET_SIGNALS, "/bin/sh", "-c", FIRST, paths.terminal ? "terminal" : "agent"] : []), file, ...args], env: {} as Record<string, string> };
+      : ["/bin/sh", "-c", starting(quiet !== null, patient?.held ?? null), quiet ? keptFilter(paths.databaseFile) : "toolroll", binary, "--json-status-fd", "8"];
+    return { file: command[0]!, args: [...command.slice(1), ...prefix, ...(patient ? [...patient.by, "/bin/sh", "-c", FIRST, paths.terminal ? "terminal" : "agent"] : []), file, ...args], env: {} as Record<string, string> };
   } catch { return fail(); }
 }
 

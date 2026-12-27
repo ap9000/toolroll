@@ -1,5 +1,5 @@
 /** Native only. Run on the host: a second Seatbelt profile cannot be installed inside a Mac sandbox. */
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -15,7 +15,7 @@ import { fencedCheckoutCommands, fencedCommands } from "../../src/invoke.js";
 import { toolServerFor } from "../../src/project-tools.js";
 import { register } from "../../src/runner.js";
 import { openStore } from "../../src/store.js";
-import { GUARD_REFUSAL, guardAvailable, guardCommand, guardRestrictions, NEVER_STARTED, NEVER_STARTED_REASON, type GuardPaths } from "../../src/toolroll-guard.js";
+import { GUARD_REFUSAL, guardAvailable, guardCommand, guardRestrictions, NEVER_STARTED, NEVER_STARTED_REASON, signalReset, type GuardPaths } from "../../src/toolroll-guard.js";
 import { personEnv } from "../../src/program-folders.js";
 import { startupFiles } from "../../src/startup-files.js";
 import { toolrollPackageRoot } from "../../src/trust-repair.js";
@@ -1005,6 +1005,20 @@ test("a failed command is named as it was asked for, and what a shell loads from
   const failed = await run("/bin/sh", ["-c", "exit 3"], { cwd: scratch(), guard: paths, confinement: "required" });
   expect(failed).toMatchObject({ code: 3, stderr: "Command failed: /bin/sh -c exit 3" });
   expect(personEnv(env)).toEqual({ PS4: env.PS4, KEPT: "yes" });
+});
+
+test.skipIf(process.platform !== "linux")("an agent keeps its moment to save where env knows fewer signals, or none", () => {
+  const root = scratch(), env = join(root, "env"), stand = (refused: string) => { writeFileSync(env, `#!/bin/sh\ncase $1 in *${refused}*) exit 125;; esac\nexec /usr/bin/env "$@"\n`, { mode: 0o755 }); return signalReset(env); };
+  const named = ["HUP", "TERM", "USR2"];
+  expect(signalReset()!.held).toEqual([...named, ...Array.from({ length: 31 }, (_, at) => 34 + at)]);
+  for (const [refused, by] of [["34", env], ["--default-signal", "/usr/bin/perl"]] as const) {
+    const way = stand(refused)!;
+    expect({ held: way.held, by: way.by[0] }).toEqual({ held: named, by });
+    // Started ignoring them, as a launch is, the program hears them again.
+    const ignored = execFileSync("/bin/sh", ["-c", `trap "" ${named.join(" ")}; exec "$@"`, "sh", ...way.by, "/bin/sh", "-c", "grep SigIgn /proc/self/status"], { encoding: "utf8" });
+    expect(BigInt("0x" + ignored.split(/\s+/)[1]) & ((1n << 0n) | (1n << 11n) | (1n << 14n))).toBe(0n);
+  }
+  expect(signalReset(join(root, "none"), join(root, "none"))).toBeNull();
 });
 
 test.skipIf(process.platform !== "linux")("a launch ended through its group: its program hears it, nothing outlasts it, and nothing is added to what it says", async () => {
