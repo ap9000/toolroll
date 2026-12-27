@@ -122,7 +122,10 @@ such a limit is refused. It never starts with wider access.
 
 **Launches that work alone.** The test grader, a reviewer’s approved checks and
 release builds get no network, no socket of another program and nothing in your
-home folder but the tools they run. Dedicated reviews use a separate read-only
+home folder but the tools they run. On Linux a kernel filter refuses Unix and VM
+sockets, datagram pairs and io_uring, and the view starts from an empty root:
+only the top of stacked mounts comes along, and no automount. bubblewrap can't
+keep out a disk that someone mounts elsewhere while the launch runs. Dedicated reviews use a separate read-only
 checkout and get no project tools. The [review broker](../src/review-broker.ts)
 limits what a reviewer asks for. Its receipts cannot stand in for a deployment
 check.
