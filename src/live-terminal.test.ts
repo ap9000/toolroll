@@ -497,7 +497,8 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
         failures = count;
         await host2.close(started.id);
         expect(host2.get(started.id)).toMatchObject({ cleanup });
-        expect(alive(pid)).toBe(cleanup === "uncertain");
+        // On Linux the guard ends everything of a launch with its program.
+        expect(alive(pid)).toBe(cleanup === "uncertain" && process.platform === "darwin");
       } finally { if (pid > 0 && alive(pid)) process.kill(pid, "SIGKILL"); await host2.stop(); }
     });
 

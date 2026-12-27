@@ -1527,9 +1527,12 @@ export class TerminalHost {
         // fork between the read and the kill, and its child goes to launchd unnoted.
         for (let settle = 0; settle < 5; settle += 1) {
           const stopped = signal(found, "SIGSTOP");
-          // They stay stopped until the list is read again.
+          // They stay stopped until the list is read again. When it can't be, they go on: a stopped one would never end.
           const again = await listed();
-          if (!readable) return;
+          if (!readable) {
+            for (const pid of found.keys()) if (pid !== session.leader) { try { process.kill(pid, "SIGCONT"); } catch { /* gone */ } }
+            return;
+          }
           const grew = !stopped || [...again.keys()].some(pid => !found.has(pid));
           found = again;
           if (!grew) break;
