@@ -48,7 +48,7 @@ struct WorkflowEditor: View {
 
     init(source: WorkflowEdit, offline: Bool, reload: WorkflowSheet.Open?, preview: @escaping WorkflowSheet.Preview,
          confirm: @escaping WorkflowSheet.Confirm, save: WorkflowSheet.Save?, say: WorkflowSay? = nil, onMac: (() -> Void)?,
-         start: (() -> Void)?, close: @escaping () -> Void, completed: @escaping (WorkflowResult) -> Void) {
+         start: (() -> Void)?, initialSelected: String? = nil, close: @escaping () -> Void, completed: @escaping (WorkflowResult) -> Void) {
         _source = State(initialValue: source)
         self.reload = reload
         self.offline = offline
@@ -62,7 +62,9 @@ struct WorkflowEditor: View {
         self.completed = completed
         _draft = State(initialValue: source.draft)
         #if os(macOS)
-        _selected = State(initialValue: source.draft.ordered.first?.id)
+        _selected = State(initialValue: initialSelected ?? source.draft.ordered.first?.id)
+        #else
+        _selected = State(initialValue: initialSelected)
         #endif
     }
 
@@ -169,10 +171,12 @@ struct WorkflowEditor: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { leave }
-                    // The box has the bottom of the screen, so these two go to the top.
+                    // Always keep Save and Start clearly labeled even when "Say the next step" is active.
                     if say != nil {
-                        if start != nil, !source.template { ToolbarItem(placement: .primaryAction) { startButton } }
-                        ToolbarItem(placement: .confirmationAction) { submitButton }
+                        ToolbarItemGroup(placement: .topBarTrailing) {
+                            if start != nil, !source.template { startButton }
+                            if editable { submitButton }
+                        }
                     }
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar }
@@ -271,15 +275,12 @@ struct WorkflowEditor: View {
     }
 
     @ViewBuilder private var saveLabel: some View {
-        if say != nil, !Self.onMacApp { Image(systemName: "checkmark").accessibilityLabel(Text(verbatim: source.button)) }
-        else { Text(verbatim: source.button) }
+        Text(verbatim: source.button)
     }
 
     @ViewBuilder private var startButton: some View {
         if let start, !source.template {
-            Button(action: start) {
-                if say != nil, !Self.onMacApp { Image(systemName: "play.fill").accessibilityLabel("Start") } else { Text("Start") }
-            }
+            Button("Start", action: start)
                 .disabled(offline || busy || changed || stale)
                 .accessibilityIdentifier("workflow.start")
         }
@@ -325,15 +326,24 @@ struct WorkflowEditor: View {
     #endif
 
     private var chainActions: WorkflowChainActions {
-        WorkflowChainActions(editable: editable && !source.kinds.isEmpty, select: open, drop: { drag, spot in
+        let outline = WorkflowOutline(source, draft)
+        return WorkflowChainActions(editable: editable && !source.kinds.isEmpty, select: open, drop: { drag, spot in
             switch drag {
             case .kind(let id):
                 guard let kind = source.kinds.first(where: { $0.kind == id }) else { return false }
                 return add(kind, at: spot)
             case .step(let id): return move(id, to: spot)
             }
-        }, menu: { AnyView(menu($0, WorkflowOutline(source, draft))) }, adding: $adding, library: { AnyView(library(at: $0)) },
-           next: Self.onMacApp ? nil : source.spot(after: selected, in: draft), slot: slot, untried: untried)
+        }, menu: { AnyView(menu($0, outline)) }, adding: $adding, library: { AnyView(library(at: $0)) },
+           next: Self.onMacApp ? nil : source.spot(after: selected, in: draft), slot: slot, untried: untried,
+           canMoveUp: { stepId in outline.place(moving: stepId, by: -1) != nil },
+           canMoveDown: { stepId in outline.place(moving: stepId, by: 1) != nil },
+           moveUp: { stepId in
+               if let spot = WorkflowOutline(source, draft).place(moving: stepId, by: -1) { move(stepId, to: spot) }
+           },
+           moveDown: { stepId in
+               if let spot = WorkflowOutline(source, draft).place(moving: stepId, by: 1) { move(stepId, to: spot) }
+           })
     }
 
     // MARK: Saying a step

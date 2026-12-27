@@ -16,7 +16,7 @@ import { ChatCardView } from "../ui/chat-card-view.js";
 import { roomName, useLiveRoom } from "../live.js";
 import { NEEDS } from "../../needs-you.js";
 import { Background, BackgroundVariant, BaseEdge, EdgeLabelRenderer, Handle, MarkerType, NodeResizer, Position, ReactFlow, ReactFlowProvider, applyNodeChanges, getSmoothStepPath, useReactFlow, useViewport, type Connection, type Edge, type EdgeProps, type Node, type NodeChange, type NodeProps } from "@xyflow/react";
-import { Bell, BellOff, Bot, CalendarClock, Hourglass, ListChecks, MessageSquareReply, Copy, Flag, GitPullRequest, Hammer, Inbox, Megaphone, MessageSquare, MousePointerClick, PenLine, Plus, Search, Send, Signpost, Split, Globe, Mail, Wrench, SquareKanban, UserCheck, Webhook, Workflow, X, Zap } from "lucide-react";
+import { Bell, BellOff, Bot, CalendarClock, Hourglass, ListChecks, MessageSquareReply, Copy, Flag, GitPullRequest, Hammer, Inbox, Megaphone, MessageSquare, MousePointerClick, PenLine, Plus, Search, Send, Signpost, Sparkles, Split, Globe, Mail, Wrench, SquareKanban, UserCheck, Webhook, Workflow, X, Zap } from "lucide-react";
 import { threadWhen } from "./when.js";
 import { deadlineWords, shortWhen } from "../../when.js";
 import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
@@ -51,7 +51,7 @@ const KIND_ICONS: Record<BrowserFlowStage["kind"], ReactNode> = {
   check: <ListChecks className="size-3.5" aria-hidden="true" />, "pull-request": <GitPullRequest className="size-3.5" aria-hidden="true" />, update: <MessageSquareReply className="size-3.5" aria-hidden="true" />,
   sort: <Split className="size-3.5" aria-hidden="true" />, draft: <PenLine className="size-3.5" aria-hidden="true" />,
   request: <Globe className="size-3.5" aria-hidden="true" />, email: <Mail className="size-3.5" aria-hidden="true" />, tool: <Wrench className="size-3.5" aria-hidden="true" />, wait: <Hourglass className="size-3.5" aria-hidden="true" />, subagent: <Bot className="size-3.5" aria-hidden="true" />,
-  send: <Send className="size-3.5" aria-hidden="true" />, choose: <Signpost className="size-3.5" aria-hidden="true" />,
+  send: <Send className="size-3.5" aria-hidden="true" />, choose: <Signpost className="size-3.5" aria-hidden="true" />, skill: <Sparkles className="size-3.5" aria-hidden="true" />,
 };
 
 
@@ -793,6 +793,17 @@ export function ZonePanel({ children, phone = false, stage, stages, view, csrf, 
       </select>
     </Field>}
     {stage.kind === "choose" && <ChooseSettings options={stage.options ?? []} others={others} set={options => update({ options })} />}
+    {stage.kind === "skill" && <>
+      <Field label="Skill" hint="Runs natively inside the thread and locks typed outputs for downstream steps.">
+        <Input value={stage.skill?.name ?? "grill-me"} maxLength={64} onChange={event => update({ skill: { ...stage.skill, name: event.target.value } })} aria-label="Skill" />
+      </Field>
+      {stage.skill?.version && <p className="text-caption text-muted-foreground font-normal">Version: {stage.skill.version}</p>}
+      {(stage.skill?.primitives?.length ?? 0) > 0 && <p className="text-caption text-muted-foreground font-normal">UI primitives: {stage.skill!.primitives!.join(", ")}</p>}
+      {(stage.skill?.outputs?.length ?? 0) > 0 && <p className="text-caption text-muted-foreground font-normal">Hands off: {stage.skill!.outputs!.join(", ")}</p>}
+      <Field label="Step guidance (optional)" hint="Additional plain-language context for this skill step.">
+        <Textarea rows={4} value={stage.instructions ?? ""} maxLength={8000} onChange={event => update({ instructions: event.target.value || null })} aria-label="Step guidance (optional)" />
+      </Field>
+    </>}
     {stage.kind === "task" && <Field label="Plan first?">
       <select className={select} aria-label="Plan first?" value={stage.planning ?? "auto"} onChange={event => update({ planning: event.target.value as "auto" | "required" | "skip" })}>
         <option value="auto">Let Toolroll decide</option><option value="required">Always plan first</option><option value="skip">Build directly</option>
@@ -846,7 +857,7 @@ export function ZonePanel({ children, phone = false, stage, stages, view, csrf, 
         <option value="">Stay here for a person</option>{others.map(one => <option key={one.id} value={one.id}>{one.title}</option>)}
       </select>
     </Field>}
-    {(stage.kind === "approval" || stage.kind === "task" || stage.kind === "report" || stage.kind === "check" || stage.kind === "pull-request" || stage.kind === "update" || stage.kind === "sort" || stage.kind === "request" || stage.kind === "email" || stage.kind === "tool" || stage.kind === "subagent" || stage.kind === "choose") && <Field label={FAIL_LABELS[stage.kind] ?? "If it fails"} {...(stage.kind === "choose" ? { hint: "Their reply is the note there ({{note}})." } : {})}>
+    {(stage.kind === "approval" || stage.kind === "task" || stage.kind === "report" || stage.kind === "check" || stage.kind === "pull-request" || stage.kind === "update" || stage.kind === "sort" || stage.kind === "request" || stage.kind === "email" || stage.kind === "tool" || stage.kind === "subagent" || stage.kind === "choose" || stage.kind === "skill") && <Field label={FAIL_LABELS[stage.kind] ?? "If it fails"} {...(stage.kind === "choose" ? { hint: "Their reply is the note there ({{note}})." } : {})}>
       <select className={select} aria-label={FAIL_LABELS[stage.kind] ?? "If it fails"} value={stage.onFail ?? ""} onChange={event => update({ onFail: event.target.value || null })}>
         <option value="">{stage.kind === "approval" ? "Can't be sent back" : stage.kind === "sort" ? "Wait here for a person" : stage.kind === "choose" ? "Where the first option goes" : "Wait here"}</option>{others.map(one => <option key={one.id} value={one.id}>{one.title}</option>)}
       </select>
@@ -867,7 +878,7 @@ export function ZonePanel({ children, phone = false, stage, stages, view, csrf, 
 }
 
 /** What a zone's failure path is called in its settings. */
-const FAIL_LABELS: Partial<Record<BrowserFlowStage["kind"], string>> = { approval: "If sent back", sort: "If it isn't sure", subagent: "If it can't handle it", "pull-request": "If checks fail", choose: "If they reply" };
+const FAIL_LABELS: Partial<Record<BrowserFlowStage["kind"], string>> = { approval: "If sent back", sort: "If it isn't sure", subagent: "If it can't handle it", "pull-request": "If checks fail", choose: "If they reply", skill: "If fixes are requested" };
 
 /** A "Person chooses" zone's buttons: 2 to 4, each with its words and where it leads (or ignoring the card). */
 function ChooseSettings({ options, others, set }: { options: { label: string; to: string }[]; others: BrowserFlowStage[]; set: (options: { label: string; to: string }[]) => void }) {

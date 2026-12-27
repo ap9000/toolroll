@@ -1,5 +1,7 @@
 /** Every kind of step, described once: the group it is listed in, what it needs first, its defaults and its settings.
  * The web, the Mac and the iPhone draw their editors and "Add step" from this list. */
+import { listAvailableSkills } from "./builtin-skills.js";
+import { chatModels } from "./agent-thread/chat-models.js";
 import { HEADERS_MAX, ROUTES_MAX, SECRETS_MAX } from "./contracts/flow.js";
 import { sendingReady } from "./flow-actions.js";
 import { FLOW_KIND_WORDS, stepWords, type FlowStageKind } from "./flows.js";
@@ -25,14 +27,29 @@ export const STEP_GROUPS = [
   { id: "decide", label: "Decide and wait" }, { id: "connect", label: "Connect" },
 ] as const;
 const GROUP_OF: Record<Exclude<FlowStageKind, "done">, (typeof STEP_GROUPS)[number]["id"]> = {
-  task: "agents", report: "agents", draft: "agents", subagent: "agents",
+  task: "agents", report: "agents", draft: "agents", subagent: "agents", skill: "agents",
   approval: "people", choose: "people", send: "people",
   sort: "decide", wait: "decide", inbox: "decide",
   "pull-request": "connect", update: "connect", notify: "connect", email: "connect", tool: "connect", request: "connect", check: "connect",
 };
-/** What this computer has set up already: the config folder, and whether an OpenRouter key is saved. */
-export type StepSetup = { dir: string | null; sortReady: boolean };
+/** A live model option from the project's active model catalog (never hardcoded presets). */
+export type StepModelOption = { value: string; label: string };
+/** What this computer has set up already: the config folder, whether an OpenRouter key is saved, and live model options. */
+export type StepSetup = { dir: string | null; sortReady: boolean; models?: readonly StepModelOption[] };
 export type StepKind = { kind: FlowStageKind; label: string; about: string; symbol: string; group?: string; needs?: string; defaults: Patch; fields: WorkflowField[] };
+
+/** Build live per-step model options dynamically from the project's available models (zero hardcoded model presets). */
+export function liveStepModelOptions(store: Store, repo: string): StepModelOption[] {
+  const seen = new Set<string>();
+  const out: StepModelOption[] = [];
+  for (const m of chatModels(store, repo)) {
+    const value = `${m.provider}:${m.id}`;
+    if (seen.has(value)) continue;
+    seen.add(value);
+    out.push({ value, label: m.label });
+  }
+  return out;
+}
 
 const option = (label: string, set: Patch, say?: string): Choice => ({ label, set, ...(say ? { say } : {}) });
 const choice = (path: string, label: string, options: Choice[]): WorkflowField => ({ path, label, input: "choice", options });
@@ -47,7 +64,7 @@ const fill = "Fill-ins include {{card.title}}, {{card.description}}, {{card.emai
 const instructions = text("instructions", "What the agent should do", limits.flowInstructions, true,
   "Use {{card.title}}, {{card.description}}, {{note}} for the latest send-back note, or {{stage.<step id>}} for an earlier report.");
 const fails = { approval: "If sent back", sort: "If it isn't sure", subagent: "If it can't handle it", "pull-request": "If checks fail", choose: "If they reply",
-  task: "If it fails", report: "If it fails", check: "If it fails", update: "If it fails", request: "If it fails", email: "If it fails", tool: "If it fails" };
+  task: "If it fails", report: "If it fails", check: "If it fails", update: "If it fails", request: "If it fails", email: "If it fails", tool: "If it fails", skill: "If fixes are requested" };
 
 export function stepKinds(store: Store, repo: string, { projects = [], owners = [], phone = false, setup }: {
   projects?: readonly string[]; owners?: readonly { value: string; label: string }[]; phone?: boolean; setup: StepSetup;
@@ -55,6 +72,14 @@ export function stepKinds(store: Store, repo: string, { projects = [], owners = 
   const mates = store.subagents([repo]);
   const scripts = store.flowScripts(repo).filter(s => !phone || (!s.held && !s.file));
   const tools = projectToolsOf(store, repo);
+  const skills = listAvailableSkills(store, repo);
+  const liveModels = setup.models ?? (setup.dir !== null ? liveStepModelOptions(store, repo) : []);
+  const modelField: WorkflowField | null = liveModels.length > 0
+    ? choice("model", "Model", [
+      option("Project default", { model: null }),
+      ...liveModels.map(m => option(m.label, { model: m.value })),
+    ])
+    : null;
   const firstTool = tools[0];
   const firstFunction = (tool: typeof firstTool) => tool?.lastTest?.ok ? tool.lastTest.tools[0] ?? "" : "";
   const decider = (label: string, approver: string | null, toOwner: boolean, subagent: string | null = null, say?: string) =>
@@ -76,8 +101,10 @@ export function stepKinds(store: Store, repo: string, { projects = [], owners = 
         option(projectName(repo) + " (this workflow's project)", { repo: null }),
         ...projects.filter(path => path !== repo).map(path => option(projectName(path), { repo: path })),
       ])] : []),
-      choice("planning", "Plan first?", [option("Let Toolroll decide", { planning: "auto" }), option("Always plan first", { planning: "required" }), option("Build directly", { planning: "skip" })])],
-    report: ["magnifyingglass", { instructions: "{{card.title}}\n\n{{card.description}}" }, instructions],
+      choice("planning", "Plan first?", [option("Let Toolroll decide", { planning: "auto" }), option("Always plan first", { planning: "required" }), option("Build directly", { planning: "skip" })]),
+      ...(modelField ? [modelField] : [])],
+    report: ["magnifyingglass", { instructions: "{{card.title}}\n\n{{card.description}}" }, instructions,
+      ...(modelField ? [modelField] : [])],
     approval: ["person.crop.circle.badge.checkmark", { toOwner: true }, choice("approver", "Who decides", [
       ...mates.map(m => decider(labelOf(m) + " (subagent), handing hard ones to the workflow's owner", null, true, m.handle, labelOf(m))),
       decider("The workflow's owner, in their chat app", null, true, null, "the owner"), decider("Anyone who can approve", null, false, null, "anyone who can approve"),
@@ -107,7 +134,8 @@ export function stepKinds(store: Store, repo: string, { projects = [], owners = 
         { ...list("levels", "Levels, lowest first", 2, 10, "Add a level", [text("", "Level", limits.flowSortLevel)]), when: { path: "kind", is: ["score"] } },
       ])],
     draft: ["pencil", { instructions: "Write a short, friendly reply to the person who sent this card, in plain words." },
-      text("instructions", "What Claude should write", limits.flowInstructions, true, "Claude reads the card and what earlier steps said. Put a “Person decides” step next to read and edit it first.")],
+      text("instructions", "What Claude should write", limits.flowInstructions, true, "Claude reads the card and what earlier steps said. Put a “Person decides” step next to read and edit it first."),
+      ...(modelField ? [modelField] : [])],
     request: ["globe", { request: { method: "POST", url: "https://", headers: {}, body: '{"title": "{{card.title}}", "details": "{{card.description}}"}' } },
       choice("request.method", "Method", ["GET", "POST", "PUT", "PATCH", "DELETE"].map(method => option(method, { "request.method": method }))),
       text("request.url", "Address", limits.flowUrl, false, "Write out the host. Fill-ins can go after it. " + fill),
@@ -137,6 +165,27 @@ export function stepKinds(store: Store, repo: string, { projects = [], owners = 
     send: ["paperplane", {}],
     choose: ["signpost.right", { next: null, options: [{ label: "Looks good", to: "end" }, { label: "Ignore", to: "end" }] },
       list("options", "Buttons", 2, 4, "Add a button", [text("label", "Button", limits.flowChoice), { ...to, empty: "Ignore the card" }])],
+    skill: ["sparkles", {
+      skill: {
+        name: skills[0]?.name ?? "grill-me",
+        version: skills[0]?.version ?? null,
+        primitives: skills[0]?.uiPrimitives ?? ["question-card", "live-spec"],
+        outputs: skills[0]?.outputs ?? ["brief", "decisions"],
+      },
+      instructions: null,
+    },
+      choice("skill.name", "Skill", skills.map(s => option(
+        s.label,
+        {
+          "skill.name": s.name,
+          "skill.version": s.version,
+          "skill.primitives": [...s.uiPrimitives],
+          "skill.outputs": [...s.outputs],
+        },
+        s.label,
+      ))),
+      text("instructions", "Step guidance (optional)", limits.flowInstructions, true, "Additional plain-language context for this skill step."),
+      ...(modelField ? [modelField] : [])],
     done: ["flag", { next: null, onFail: null }],
   };
   return [...Object.keys(GROUP_OF) as (keyof typeof GROUP_OF)[], "done" as const].map(kind => {

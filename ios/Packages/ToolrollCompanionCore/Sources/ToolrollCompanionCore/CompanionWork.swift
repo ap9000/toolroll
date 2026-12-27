@@ -87,21 +87,23 @@ public struct TaskCreateRequest: Codable, Equatable, Sendable {
     public let title: String?
     public let description: String?
     public let planFirst: Bool
+    public let preset: String?
     public let link: Link?
     public let idempotencyKey: String
 
-    public init(project: String, title: String?, description: String?, planFirst: Bool, link: Link?, idempotencyKey: String) {
+    public init(project: String, title: String?, description: String?, planFirst: Bool, preset: String? = nil, link: Link?, idempotencyKey: String) {
         self.project = project
         self.title = title
         self.description = description
         self.planFirst = planFirst
+        self.preset = preset
         self.link = link
         self.idempotencyKey = idempotencyKey
     }
 
     /// The same request with another key (only a new tap makes one).
     public func with(key: String) -> TaskCreateRequest {
-        TaskCreateRequest(project: project, title: title, description: description, planFirst: planFirst, link: link, idempotencyKey: key)
+        TaskCreateRequest(project: project, title: title, description: description, planFirst: planFirst, preset: preset, link: link, idempotencyKey: key)
     }
 
     /// Whether two requests ask for the same thing (the key aside): an unchanged retry reuses its key.

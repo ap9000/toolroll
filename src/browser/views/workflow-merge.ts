@@ -21,7 +21,7 @@ const does = (step: Step) => { const { zone: _, next: _next, onFail: _fail, ...r
 const quoted = (step: Step | undefined) => step?.title ? `“${step.title}”` : "a step";
 
 /** A person takes a request this way. A time limit, a teammate that decides or an agent needs none. */
-const byPerson = (step: Step, path: string) => path !== "limit.to" && (["inbox", "choose"].includes(step.kind) || step.kind === "approval" && !step.subagent);
+const byPerson = (step: Step, path: string) => path !== "limit.to" && (["inbox", "choose", "skill"].includes(step.kind) || step.kind === "approval" && !step.subagent);
 
 type Rounds = { from: string; to: string; within: (from: string, to: string) => boolean }[];
 /** The ways that are part of a round, as "from to". A way to itself is one too. `alone`: only rounds that go on without a person. */

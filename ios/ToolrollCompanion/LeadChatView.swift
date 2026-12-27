@@ -346,6 +346,13 @@ struct LeadChatView: View {
                         .accessibilityLabel("Conversations")
                     }
                 }
+                if chat.thread == .lead {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        PhoneWorkflowToolbarButton(app: appState) { href in
+                            Task { _ = await appState.openFlowDecision(href: href) }
+                        }
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) { PagesButton(app: appState) }
                 if chat.handoffURL != nil {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -1295,7 +1302,6 @@ private struct LeadComposerDock: View {
                 if chat.appliedPageThread == chat.thread {
                     Text("Applied. Send the message when you’re ready.").font(.footnote)
                 }
-                if chat.thread == .lead { PhoneWorkflowButton(app: appState) }
                 ChatComposer(
                     text: $chat.draft,
                     canSend: chat.canSendNow,

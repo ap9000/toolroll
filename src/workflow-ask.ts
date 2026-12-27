@@ -37,7 +37,7 @@ type FirstTurn = {
 };
 
 /** Never Claude's to set: headers can carry a key, and the rest lead somewhere or let something through. */
-const NOT_SET = /^(?:title|repo|merge|request\.headers|secrets|routes|browser|sort\.notes|sort\.sureAt|limit)$/;
+const NOT_SET = /^(?:title|repo|merge|model|request\.headers|secrets|routes|browser|sort\.notes|sort\.sureAt|limit)$/;
 export const settable = (field: Field) => !NOT_SET.test(field.path) && field.input !== "step" && field.input !== "limit" && field.input !== "percent";
 /** What Claude writes is always shown whole, so it is kept short. */
 export const WRITTEN_MAX = 2_000;

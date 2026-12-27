@@ -1786,6 +1786,27 @@ public actor ToolrollClient {
         return try await send(makeRequest(path: "/engine/workflows/edit?" + query), as: WorkflowEdit.self, allowRedirects: false)
     }
 
+    public func workflowPresets(project: String?) async throws -> WorkflowPresetsResponse {
+        let query = project.map { "?" + Self.formEncoded([("project", $0)]) } ?? ""
+        return try await send(makeRequest(path: "/engine/workflows/presets" + query), as: WorkflowPresetsResponse.self, allowRedirects: false)
+    }
+
+    public func workflowSkillRead(flow: Int, card: Int) async throws -> SkillStepReadResponse {
+        let query = Self.formEncoded([("flow", String(flow)), ("card", String(card))])
+        return try await send(makeRequest(path: "/engine/workflows/skill-step?" + query), as: SkillStepReadResponse.self, allowRedirects: false)
+    }
+
+    public func workflowSkillAct(flow: Int, card: Int, action: SkillStepAction) async throws -> SkillStepActionResponse {
+        guard canConfirmWorkflow, case .localSession(let session) = transport else {
+            throw ToolrollClientError.fullSignInNeeded("Sign in locally to interact with skill steps.")
+        }
+        let encoded = String(decoding: try JSONEncoder().encode(action), as: UTF8.self)
+        let fields = [("csrf", session.csrf), ("act", "skill-step"), ("flow", String(flow)), ("card", String(card)), ("action", encoded)]
+        let request = try makeRequest(path: "/engine/workflows", method: "POST",
+                                      body: Data(Self.formEncoded(fields).utf8), contentType: "application/x-www-form-urlencoded")
+        return try await send(request, as: SkillStepActionResponse.self, allowRedirects: false, fields: fields)
+    }
+
     public func workflowSave(_ input: WorkflowInput) async throws -> WorkflowResult {
         guard input.edit != nil else { throw ToolrollClientError.refused("Choose a workflow to edit.") }
         return try await workflowPost(input, nil, WorkflowResult.self, saving: true)

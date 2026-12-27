@@ -83,7 +83,7 @@ struct WorkflowBlocksTests {
             }
         }
         // An agent does these. Each of the others runs the same way each time, or is left to a person or a clock.
-        #expect(Set(edit.kinds.filter { $0.block?.how == "ai" }.map(\.kind)) == ["task", "report", "draft", "subagent", "sort"])
+        #expect(Set(edit.kinds.filter { $0.block?.how == "ai" }.map(\.kind)) == ["task", "report", "draft", "subagent", "sort", "skill"])
         #expect(Set(edit.kinds.filter { $0.block?.how == nil }.map(\.kind)) == ["approval", "choose", "wait", "inbox", "done", "orbit"])
         let old = try engine { reply in
             for index in reply["kinds"]!.list.indices { reply["kinds.\(index).block"] = nil }

@@ -37,6 +37,9 @@ import { describeSchedule, parseSchedule, scheduleFields } from "../flow-schedul
 import { chooseFlowCard } from "../flow-send.js";
 import { exportFlow, fetchFlowFile, FLOW_FILE_MAX_BYTES, FlowFileError, importFlow, parseFlowFile, planFlowImport, type FlowFile, type FlowImportPlan } from "../flow-share.js";
 import { addFlowTriggerTo, checkFlowTriggerNow, pressFlowButton, removeFlowTrigger, removeLinearKey, setFlowTriggerOn, renewFlowHook, saveHooksBase, saveLinearKey, saveSigningSecret, setUpFlowHook, changeFlowHookSender, setFlowHookScope, shareFlowButton, stopSharingFlowButton, rawTakesDeliveries, rawAdmitsAnyone } from "../flow-triggers.js";
+import { listAvailableSkills } from "../builtin-skills.js";
+import { applySkillStepAction, ensureSkillStepSession, readSkillStepSession, SkillStepError } from "../skill-step-runtime.js";
+import { workflowPresetSummaries } from "../workflow-presets.js";
 import { flowView } from "../flow-view-data.js";
 import { automationFacts, automationsOf, type AutomationGroup } from "../flow-view-data.js";
 import { checkEngineResponse, ENGINE_API_VERSION } from "../contracts/engine-api.js";
@@ -224,6 +227,40 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
         if (who.authority !== "full") edit.readOnly = "Sign in fully to save changes.";
         return sendJson(response, 200, { ...edit, says: true });
       }
+      if (url.pathname === "/engine/workflows/presets") {
+        const repo = url.searchParams.get("project") ?? person.repos[0] ?? "";
+        const skills = repo && person.repos.includes(repo) ? listAvailableSkills(store, repo) : [];
+        return sendJson(response, 200, {
+          presets: workflowPresetSummaries(),
+          skills: skills.map(s => ({
+            name: s.name,
+            label: s.label,
+            description: s.description,
+            version: s.version,
+            source: s.source,
+            uiPrimitives: s.uiPrimitives,
+            outputs: s.outputs,
+          })),
+        });
+      }
+      if (url.pathname === "/engine/workflows/skill-step") {
+        const flowId = Number(url.searchParams.get("flow"));
+        const cardId = Number(url.searchParams.get("card"));
+        if (!Number.isSafeInteger(flowId) || !Number.isSafeInteger(cardId)) return sendJson(response, 400, { said: "Specify flow and card." });
+        const flow = visibleFlow(flowId);
+        if (!flow || !person.repos.includes(flow.repo)) return sendJson(response, 404, { said: "Workflow not found." });
+        const definition = flowDefinitionOf(flow);
+        const card = store.getFlowCard(cardId);
+        if (!definition || !card || card.flow !== flow.id) return sendJson(response, 404, { said: "Card not found." });
+        const stage = definition.stages.find(s => s.id === card.stage);
+        if (!stage || stage.kind !== "skill") return sendJson(response, 200, { session: null });
+        const existing = readSkillStepSession(card);
+        const session = existing ?? store.transact(() => {
+          const fresh = store.getFlowCard(cardId);
+          return fresh && fresh.state === "active" && fresh.stage === stage.id ? ensureSkillStepSession(store, flow, definition, stage, fresh, clock()) : null;
+        });
+        return sendJson(response, 200, { session });
+      }
       const list = workflowList(store, person, url.searchParams.get("project") ?? undefined, Number(url.searchParams.get("offset")));
       for (const row of list.rows) if (row.id.startsWith("t-")) row.href = "/flows/new?edit=" + encodeURIComponent(row.id) + "&project=" + list.project;
       return sendJson(response, 200, { ...list, canAct: who.authority === "full" });
@@ -239,7 +276,27 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
     try {
       if (who.authority !== "full") return sendJson(response, 403, { said: "Sign in fully to use workflows." });
       const body = readForm(posted, CONSOLE_FORMS.workflow);
-      for (const key of ["workflow", "digest", "nonce", "step", "act", "project", "id", "revision", "edit"] as const) if (body.getAll(key).length > 1) throw Error("Choose one workflow.");
+      for (const key of ["workflow", "digest", "nonce", "step", "act", "project", "id", "revision", "edit", "flow", "card", "action"] as const) if (body.getAll(key).length > 1) throw Error("Choose one workflow.");
+      if (body.get("act") === "skill-step") {
+        const flowId = Number(body.get("flow"));
+        const cardId = Number(body.get("card"));
+        if (!Number.isSafeInteger(flowId) || !Number.isSafeInteger(cardId)) return sendJson(response, 400, { said: "Specify flow and card." });
+        const flow = visibleFlow(flowId);
+        if (!flow || !person.repos.includes(flow.repo)) return sendJson(response, 404, { said: "Workflow not found." });
+        const definition = flowDefinitionOf(flow);
+        if (!definition) return sendJson(response, 409, { said: "This workflow cannot be read." });
+        const rawAction: unknown = JSON.parse(body.get("action") ?? "null");
+        try {
+          const result = applySkillStepAction(store, flow, definition, cardId, person.name, rawAction, clock());
+          return sendJson(response, 200, result);
+        } catch (err) {
+          if (err instanceof SkillStepError) {
+            const status = err.code === "not-found" ? 404 : err.code === "stale" || err.code === "digest-mismatch" ? 409 : 422;
+            return sendJson(response, status, { code: err.code, said: err.message });
+          }
+          throw err;
+        }
+      }
       const workflow: unknown = JSON.parse(body.get("workflow") ?? "null");
       if (body.has("act") && body.has("step")) throw Error("Choose one workflow action.");
       if (body.get("act") === "say") return sendJson(response, 200, tries.say(person, workflow));

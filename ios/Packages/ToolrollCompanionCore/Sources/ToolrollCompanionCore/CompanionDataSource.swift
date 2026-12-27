@@ -229,6 +229,9 @@ public protocol CompanionDataSource: Sendable {
     func workflowOpen(project: String, id: String) async throws -> WorkflowEdit
     func workflowSay(_ ask: WorkflowAsk) async throws -> WorkflowSaid
     func workflowSay(_ read: WorkflowAskRead) async throws -> WorkflowSaid
+    func workflowPresets(project: String?) async throws -> WorkflowPresetsResponse
+    func workflowSkillRead(flow: Int, card: Int) async throws -> SkillStepReadResponse
+    func workflowSkillAct(flow: Int, card: Int, action: SkillStepAction) async throws -> SkillStepActionResponse
     func workflowPreview(_ input: WorkflowInput) async throws -> WorkflowReview
     func workflowChallenge(_ input: WorkflowInput, review: WorkflowReview) async throws -> ApprovalChallengeResponse
     func workflowConfirm(_ input: WorkflowInput, review: WorkflowReview, challenge: String, assertion: WebAuthnAssertion) async throws -> WorkflowResult

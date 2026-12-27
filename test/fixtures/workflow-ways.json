@@ -86,6 +86,10 @@
       {"event": "a person replies instead", "way": "onFail", "made": "none", "rests": true, "empty": "answer", "usual": true},
       {"event": "its time limit passes first", "way": "limit.to", "made": "none", "rests": true, "empty": "nothing", "usual": true}
     ],
+    "skill": [
+      {"event": "a person finishes the step", "way": "next", "made": "own", "rests": true, "empty": "stays", "usual": true},
+      {"event": "a person requests fixes", "way": "onFail", "made": "own", "rests": true, "empty": "stays", "usual": false}
+    ],
     "done": [
       {"event": "a request gets here", "way": null, "made": "none", "rests": false, "empty": "closes", "usual": true}
     ]

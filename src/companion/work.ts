@@ -38,6 +38,7 @@ import { fileReadGithubItem, parseGithubRef, readGithubItem, type ImportDeps } f
 import type { VerifiedApprover } from "../principal.js";
 import { projectName } from "../project.js";
 import { fileTaskProposal } from "../proposal.js";
+import { workflowPresetOf } from "../workflow-presets.js";
 import { createResultRevision } from "../result-actions.js";
 import { approvalOf } from "../scope.js";
 import { commentSourceKey } from "../result-review.js";
@@ -210,11 +211,14 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
 
   async function create(principal: PairedDevicePrincipal, params: Record<string, unknown>): Promise<Record<string, unknown>> {
     // 1. Parameters and words, before anything is read or written.
-    onlyKeys(params, ["project", "title", "description", "planFirst", "link", "idempotencyKey"]);
+    onlyKeys(params, ["project", "title", "description", "planFirst", "preset", "link", "idempotencyKey"]);
     const key = keyOf(params);
     const projectId = stringOf(params, "project", true);
     const planFirst = params["planFirst"];
     if (typeof planFirst !== "boolean") refuse("invalid_params", "planFirst must be true or false");
+    const presetRaw = stringOf(params, "preset", false);
+    const preset = presetRaw !== null && presetRaw.trim() !== "" ? workflowPresetOf(presetRaw.trim()) : null;
+    if (presetRaw !== null && presetRaw.trim() !== "" && preset === null) refuse("invalid_params", "Unknown workflow preset.");
     const linkRaw = params["link"];
     let link: { url: string; head: string | null } | null = null;
     if (linkRaw !== undefined && linkRaw !== null) {
@@ -245,7 +249,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     admit(principal);
     approverOf(principal);
     const repo = projectNamed(principal, projectId);
-    const hash = sha256(JSON.stringify({ v: 1, method: "task.create", repo, title, description, planFirst, link }));
+    const hash = sha256(JSON.stringify({ v: 1, method: "task.create", repo, title, description, planFirst, preset: preset?.id ?? null, link }));
     // 3. The receipt: the same key and request is the same task.
     const replay = receiptOf(principal, key, "task.create", hash);
     if (replay !== null) return replay;
@@ -278,7 +282,9 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       const now = runtime.clock();
       // Without reading code first, the words are the terms to approve (the title, when there is no description), so
       // the filing lands at its approval as the console's Build offer does; with it, the planner writes them.
-      const goal = description !== "" ? description : planFirst ? "" : title;
+      const baseGoal = description !== "" ? description : planFirst ? "" : title;
+      const presetNote = preset !== null ? `Workflow preset: ${preset.name} (${preset.steps.map(s => s.title).join(" → ")})` : "";
+      const goal = baseGoal !== "" && presetNote !== "" ? `${baseGoal}\n\n${presetNote}` : baseGoal !== "" ? baseGoal : presetNote;
       const filed = fileTaskProposal(store, {
         title, repo,
         ...(goal === "" ? {} : { goal, acceptance: [{ id: "c1", statement: PHONE_ACCEPTANCE, how: null, evidence: ["manual-review"] }] }),
@@ -286,8 +292,8 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
         filedVia: "phone", filedBy: { name: actor, kind: "person" as const }, admittedRepos: [repo],
       }, now);
       if (!filed.ok) return refuse(filed.reason === "backlog-full" ? "backlog_full" : "not_filed", filed.message);
-      store.recordAction({ at: now.toISOString(), actor, repo, taskId: filed.id, runId: null, action: "task filed from iPhone", outcome: "filed", source: "work", detail: `device ${principal.deviceId}` });
-      return { task: filed.id, title, planning: planningOf(filed.id) };
+      store.recordAction({ at: now.toISOString(), actor, repo, taskId: filed.id, runId: null, action: "task filed from iPhone", outcome: "filed", source: "work", detail: `device ${principal.deviceId}${preset ? ` · preset ${preset.id}` : ""}` });
+      return { task: filed.id, title, planning: planningOf(filed.id), ...(preset ? { preset: preset.id } : {}) };
     });
   }
 

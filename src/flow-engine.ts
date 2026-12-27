@@ -26,6 +26,7 @@ import { parseSoul, subagentLabel } from "./subagents.js";
 import type { FlowCardRow, FlowRow, Store, SubagentRow } from "./store.js";
 import { cardTaskArchived, taskArchived } from "./task-archive.js";
 import { withStageHandoff, type StageHandoff } from "./contracts/stage-output.js";
+import { ensureSkillStepSession } from "./skill-step-runtime.js";
 
 export type FlowAdvance = { moved: number; filed: string[]; problems: string[] };
 
@@ -231,6 +232,10 @@ function advanceCard(store: Store, flow: FlowRow, definition: FlowDefinition | n
     case "choose":
       // The same, with the zone's options as buttons: the card waits for the person's choice (chooseFlowCard).
       chooseStep(store, flow, definition, stage, card, now, options.evidenceRoot);
+      return;
+    case "skill":
+      // Interactive modular skill step inside the thread: initializes its typed session once per entry and waits for user actions.
+      ensureSkillStepSession(store, flow, definition, stage, card, now);
       return;
     case "task":
     case "report":

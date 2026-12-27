@@ -104,6 +104,10 @@ struct WorkflowWay: Decodable, Equatable, Sendable {
             .init(event: "a person replies instead", way: "onFail", made: .none, rests: true, empty: .answer, usual: true),
             .init(event: "its time limit passes first", way: "limit.to", made: .none, rests: true, empty: .nothing, usual: true),
         ],
+        "skill": [
+            .init(event: "a person finishes the step", way: "next", made: .own, rests: true, empty: .stays, usual: true),
+            .init(event: "a person requests fixes", way: "onFail", made: .own, rests: true, empty: .stays, usual: false),
+        ],
         "done": [
             .init(event: "a request gets here", way: nil, made: .none, rests: false, empty: .closes, usual: true),
         ],
