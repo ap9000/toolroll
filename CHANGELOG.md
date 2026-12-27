@@ -5,6 +5,15 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## Unreleased
+
+### Changed
+
+- **The Lead says what a step gets.** Its card names a step's saved secrets and browser when they, or the steps before
+  it, change, and says if no person approves the build before it. Another script starts without them, unless named.
+- **What a script gets.** Choose another script for a workflow step on the web or Mac, and it says at once which saved
+  secrets that script gets and whether it may start a browser. Take them away right there.
+
 ## 0.9.253 — 2026-12-27
 
 Build workflows from blocks on the web, Mac and iPhone, and say the next step in your own words.

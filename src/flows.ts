@@ -625,8 +625,10 @@ export function readFlowSteps(input: unknown, previous: FlowDefinition | null = 
  * sending work back to the nearest earlier step that does work. New zones
  * are laid out in rows; zones kept from `previous` keep their place. Throws
  * FlowContractError, each line naming the step's path (`steps[2].next: ...`).
+ * A step given another script keeps its secrets and browser only when a
+ * `person` changes it: they were given to the script it had.
  */
-export function flowFromSteps(input: unknown, previous: FlowDefinition | null = null): FlowDefinition {
+export function flowFromSteps(input: unknown, previous: FlowDefinition | null = null, person = false): FlowDefinition {
   const read = readFlowSteps(input, previous);
   if (!read.ok) throw new FlowContractError(read.issues.map(one => one.line));
   const kept = new Map((previous?.stages ?? []).map(one => [one.id, one]));
@@ -684,6 +686,7 @@ export function flowFromSteps(input: unknown, previous: FlowDefinition | null = 
     const approver = kind !== "approval" || toOwner ? null
       : step.decider === undefined ? old?.approver ?? null
       : step.decider === null || /^(anyone|any approver|anybody)$/i.test(step.decider.trim()) ? null : step.decider.trim();
+    const script = step.script?.trim() || old?.script || null, given = person || script === old?.script ? old : null;
     const routesOf = (routes: NonNullable<FlowStepFields["routes"]>) => routes.length === 0 ? {} : { routes: routes.map((one, n) => ({ answer: one.answer.trim(), to: find(one.goesTo, `routes[${n}].goesTo`) })) };
     stages.push({
       id, title, kind,
@@ -701,13 +704,13 @@ export function flowFromSteps(input: unknown, previous: FlowDefinition | null = 
       message: kind === "notify" ? step.message?.trim() || old?.message || (drafts.find(one => one.id === next)?.kind === "done" ? "Finished: {{card.title}}" : "Update on {{card.title}}")
         : kind === "update" ? step.message?.trim() || old?.message || "Done: {{card.title}}" : null,
       close: kind === "update" ? step.close ?? old?.close ?? true : null,
-      script: kind === "check" ? step.script?.trim() || old?.script || null : null,
+      script: kind === "check" ? script : null,
       // Left out, a code step runs in a copy of the project (the card's work, or the main branch), as scripts always have.
       ...(kind === "check" ? {
         ...(step.runIn !== undefined ? { runIn: step.runIn } : old?.runIn === undefined ? {} : { runIn: old.runIn }),
         ...(step.routes !== undefined ? routesOf(step.routes) : old?.routes === undefined ? {} : { routes: old.routes }),
-        ...(step.secrets !== undefined ? step.secrets.length === 0 ? {} : { secrets: step.secrets } : old?.secrets === undefined ? {} : { secrets: old.secrets }),
-        ...((step.browser ?? old?.browser) === true ? { browser: true as const } : {}),
+        ...(step.secrets !== undefined ? step.secrets.length === 0 ? {} : { secrets: step.secrets } : given?.secrets === undefined ? {} : { secrets: given.secrets }),
+        ...((step.browser ?? given?.browser) === true ? { browser: true as const } : {}),
       } : {}),
       sort: kind === "sort" ? sortFromStep(step, old?.sort ?? null, find) : null,
       ...(kind === "request" ? { request: { method: step.method ?? old?.request?.method ?? "POST", url: step.url ?? old?.request?.url ?? "", headers: step.headers ?? old?.request?.headers ?? {}, body: step.body ?? old?.request?.body ?? null } } : {}),
@@ -887,12 +890,48 @@ const REVIEW_JOBS: Record<FlowStageKind, string> = {
   done: "Ends the run",
 };
 
-/** Whether a step uses a saved secret: one its script gets, or one in a web request's headers. */
-export const stageUsesSecret = (stage: FlowStage): boolean =>
-  (stage.secrets ?? []).length > 0 || Object.values(stage.request?.headers ?? {}).some(text => /\{\{\s*secret\./.test(text));
+type ScriptGifts = { secrets?: readonly string[] | undefined; browser?: boolean | undefined };
+/** What a step or a schedule gives its script, in the words a person reads before they agree to it. */
+export function scriptGets({ secrets = [], browser }: ScriptGifts): string[] {
+  return [...(secrets.length > 0 ? [`It gets ${new Intl.ListFormat("en-GB").format(secrets.map(flowReviewLabel))}.`] : []), ...(browser === true ? ["It may start a browser."] : [])];
+}
+
+/** What a step is given: the secrets its script gets, or a web request asks for in its headers, and a browser. Whatever
+ * starts like a secret counts; only a real name (as HEADER_FILLS) is shown as one. */
+const stageGifts = (stage: FlowStage) => ({
+  secrets: [...new Set([...stage.secrets ?? [], ...Object.values(stage.request?.headers ?? {}).flatMap(text => [...text.matchAll(/\{\{\s*secret\.(?:([A-Z][A-Z0-9_]*)\s*\}\})?/g)].map(one => one[1] ?? "a saved secret"))])],
+  browser: stage.browser === true,
+});
+/** Whether a step uses a saved secret. */
+export const stageUsesSecret = (stage: FlowStage): boolean => stageGifts(stage).secrets.length > 0;
 /** Whether any step does. Every step before it, and every way to it, then decides what goes along, so the whole workflow
  * is only a person's to change. */
 export const usesSecret = (drawing: FlowDefinition): boolean => drawing.stages.some(stageUsesSecret);
+
+/** What a step is given and everything on the way to it: each step it can come from, who decides there, and the ways on. */
+function wayTo({ stages, start }: FlowDefinition, stage: FlowStage): string {
+  const from = stages.filter(one => one.id !== stage.id && reachableWithout(stages, one.id, () => false).has(stage.id));
+  const on = (id: string | null | undefined) => id === stage.id || from.some(one => one.id === id) ? id : null;
+  return JSON.stringify([stage.script, stageGifts(stage), on(start), from.sort((a, b) => a.id < b.id ? -1 : 1).map(one => [
+    one.id, one.kind, one.approver, one.toOwner, one.subagent, on(one.next), on(one.kind === "choose" ? replyTarget(one) : one.onFail), on(one.limit?.to),
+    [...one.sort?.answers ?? [], ...one.routes ?? []].map(way => [way.answer, on(way.to)]), one.options?.map(way => [way.label, on(way.to)]),
+  ])]);
+}
+/** Whether a build can get to a step without a person's yes to it: no approval or choice on some way there. A typed
+ * reply to a choice isn't one. */
+function unapprovedBuild({ stages }: FlowDefinition, stage: FlowStage): boolean {
+  const withoutYes = stages.map(one => one.kind === "approval" && one.subagent === undefined ? { ...one, next: null } : one.kind === "choose" ? { ...one, options: [], onFail: replyTarget(one) } : one);
+  return stages.some(one => one.kind === "task" && reachableWithout(withoutYes, one.id, () => false).has(stage.id));
+}
+/** The line a changed drawing's card has for a step that is given something, when that or the way there changes. */
+function wayChanged(definition: FlowDefinition, previous: FlowDefinition, stage: FlowStage, listed: boolean): string[] {
+  const { secrets, browser } = stageGifts(stage), old = previous.stages.find(one => one.id === stage.id);
+  const unapproved = unapprovedBuild(definition, stage);
+  if ((secrets.length === 0 && !browser)
+    || (old !== undefined && wayTo(previous, old) === wayTo(definition, stage) && unapprovedBuild(previous, old) === unapproved)) return [];
+  const gets = flowReviewLabel(stage.title) + " " + [...(secrets.length > 0 ? ["gets " + new Intl.ListFormat("en-GB").format(secrets.map(flowReviewLabel))] : []), ...(browser ? ["may start a browser"] : [])].join(" and ");
+  return unapproved ? [`${gets}, and no person approves the build before it.`] : listed ? [] : [`${gets}. What comes before it changes.`];
+}
 
 /** What confirming a new or changed flow means, in the canvas's words: each step's job and path, what changed, and that the usual approvals still apply. */
 export function flowTerms(definition: FlowDefinition, previous: FlowDefinition | null, exact = false,
@@ -1007,9 +1046,17 @@ export function flowTerms(definition: FlowDefinition, previous: FlowDefinition |
     else if (stage.next !== null) lines.push(then(stage.next), ...(stage.onFail === null ? [] : [`If it fails → ${to(stage.onFail)}`]));
     if (stage.kind === "check") {
       lines.push(stage.runIn === "folder" ? "Runs in an empty folder." : "Runs in a copy of the work.");
-      if (stage.secrets?.length) lines.push("Uses saved secrets · " + stage.secrets.join(", "));
-      for (const one of stage.routes ?? []) lines.push(route(one.answer, to(one.to)));
+      lines.push(...scriptGets({ secrets: stage.secrets }));
     }
+    // A step sent without its id is a new one: the one it stands in for is the one taken out with its name or its script.
+    const old = previous?.stages.find(one => one.id === stage.id)
+      ?? previous?.stages.find(one => one.kind === stage.kind && (one.title === stage.title || (one.script !== null && one.script === stage.script)) && !definition.stages.some(({ id }) => id === one.id));
+    if (old !== undefined) {
+      const had = stageGifts(old), has = stageGifts(stage);
+      const lost = [...had.secrets.filter(name => !has.secrets.includes(name)).map(flowReviewLabel), ...(had.browser && !has.browser ? ["a browser"] : [])];
+      if (lost.length > 0) lines.push(`It no longer gets ${new Intl.ListFormat("en-GB", { type: "disjunction" }).format(lost)}.`);
+    }
+    if (stage.kind === "check") for (const one of stage.routes ?? []) lines.push(route(one.answer, to(one.to)));
     if (stage.instructions && !["task", "report", "draft", "subagent"].includes(stage.kind)) lines.push("In your words: " + plain(stage.instructions, "quoted"));
     if (stage.message && stage.kind !== "notify" && stage.kind !== "update") lines.push("Message: " + plain(stage.message, "quoted"));
     if (stage.limit !== undefined) lines.push(`After ${durationWords(stage.limit.minutes)} there: reminds ${stage.kind === "approval" ? "whoever decides" : "the card's owner"}${stage.limit.to === null ? "." : `, and moves it to ${to(stage.limit.to)}`}`);
@@ -1032,7 +1079,9 @@ export function flowTerms(definition: FlowDefinition, previous: FlowDefinition |
     terms.push(`Steps: ${definition.stages.map(one => flowReviewLabel(one.title)).join(" → ")}`);
     definition.stages.forEach((stage, index) => {
       const old = previous.stages.find(one => one.id === stage.id);
-      if (old === undefined || !same(old, stage)) terms.push(describe(stage, index, old === undefined ? " (new)" : " (changed)"));
+      const listed = old === undefined || !same(old, stage);
+      if (listed) terms.push(describe(stage, index, old === undefined ? " (new)" : " (changed)"));
+      terms.push(...wayChanged(definition, previous, stage, listed));
     });
     const removed = previous.stages.filter(one => !definition.stages.some(stage => stage.id === one.id));
     if (removed.length > 0) terms.push(`Removes ${removed.map(one => flowReviewLabel(one.title)).join(", ")}. Any cards there go back to ${titleOf(definition.start)}.`);

@@ -12,7 +12,7 @@ import { createHash } from "node:crypto";
 import { scanForSecrets } from "./evidence.js";
 import { flowDefinitionOf } from "./flow-engine.js";
 import { triggerConfigOf } from "./flow-triggers.js";
-import { SCRIPT_LANGUAGES, SCRIPT_NAME, usesSecret, type ScriptLanguage } from "./flows.js";
+import { SCRIPT_LANGUAGES, SCRIPT_NAME, scriptGets, usesSecret, type ScriptLanguage } from "./flows.js";
 import type { FlowRow, Store } from "./store.js";
 
 export type ScriptDraft = { name: string; about: string; body: string; timeoutMinutes: number; language: ScriptLanguage; file: string | null };
@@ -41,6 +41,14 @@ export function validateScript(input: { name?: unknown; about?: unknown; body?: 
 /** What a run is held to. A shell script written here keeps its v84 digest. */
 export const scriptDigest = (draft: Pick<ScriptDraft, "body" | "timeoutMinutes"> & Partial<Pick<ScriptDraft, "language" | "file">>) =>
   createHash("sha256").update((draft.language ?? "shell") === "shell" && (draft.file ?? null) === null ? `${draft.body}\0${draft.timeoutMinutes}` : `${draft.body}\0${draft.timeoutMinutes}\0${draft.language}\0${draft.file ?? ""}`).digest("hex").slice(0, 32);
+
+/** Each step and schedule in the project that gives this script something, and what: "Run it in Returns: It gets CRM_KEY." */
+export function scriptGiven(store: Store, repo: string, name: string): string[] {
+  return store.listFlows([repo]).flatMap(flow => [
+    ...(flowDefinitionOf(flow)?.stages ?? []).filter(one => one.kind === "check" && one.script === name).map(one => [one.title, scriptGets(one)] as const),
+    ...store.flowTriggers(flow.id).map(triggerConfigOf).map(one => ["A schedule", one?.kind === "schedule" && one.script === name ? scriptGets(one) : []] as const),
+  ].filter(([, gets]) => gets.length > 0).map(([where, gets]) => `${where} in ${flow.name}: ${gets.join(" ")}`));
+}
 
 /** Whether a schedule gives its script a saved secret. */
 export const scheduleUsesSecret = (config: ReturnType<typeof triggerConfigOf>): boolean => config?.kind === "schedule" && (config.secrets ?? []).length > 0;

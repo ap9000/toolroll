@@ -3,7 +3,7 @@ import { hasDisguisedText } from "./decision.js";
 import { flowDefinitionOf } from "./flow-engine.js";
 import { describeStandingOrder } from "./flow-schedule.js";
 import { describeTrigger, readTriggerConfig, takesDeliveries, triggerConfigOf, type TriggerConfig } from "./flow-triggers.js";
-import { flowReviewDetails, flowReviewLabel, flowTerms, type FlowDefinition, type FlowReviewRoute } from "./flows.js";
+import { flowReviewDetails, flowReviewLabel, flowTerms, scriptGets, type FlowDefinition, type FlowReviewRoute } from "./flows.js";
 import type { VerifiedApprover } from "./principal.js";
 import { projectName } from "./project.js";
 import type { FlowRow, Store } from "./store.js";
@@ -57,7 +57,7 @@ export function workflowDrawing(store: Store, who: VerifiedApprover, repo: strin
     if (config.kind === "schedule") {
       if (config.description) details.push(flowReviewDetails(config.description));
       if (config.script) scripts.push(store.flowScript(repo, config.script));
-      if (config.secrets?.length) details.push("Uses saved secrets · " + config.secrets.join(", "));
+      details.push(...scriptGets(config));
       if (config.order) details.push(...describeStandingOrder(config.order, repo, config.schedule));
     }
   }
