@@ -38,6 +38,7 @@ the older format.
 - **Switching accounts.** Switching accounts in the Mac app closes open confirmations.
 - **Words stay with their account.** In the Mac app, what you type stays with the account you typed it in.
 - **New chats that can’t start.** The Mac’s New work box keeps your words and says why.
+- **Tools that stop at the start.** A project tool that closes while Toolroll writes to it no longer stops Toolroll.
 - **Quotes in a request.** Where an app or web step sends JSON as text inside a setting, quotes in a request can no
   longer change the settings around it.
 - **Closed terminals on Linux.** A terminal you closed can be removed again when Toolroll's own programs started

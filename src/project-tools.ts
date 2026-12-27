@@ -681,6 +681,7 @@ function exchangeStdio(spec: ToolSpec, values: Record<string, string>, timeoutMs
     const timer = setTimeout(() => finish({ ok: false, problem: `It did not answer within ${Math.round(timeoutMs / 1000)} seconds.` }), timeoutMs);
     const send = (message: unknown) => { try { child.stdin?.write(`${JSON.stringify(message)}\n`); } catch { /* the exit handler reports */ } };
     child.on("error", error => finish({ ok: false, problem: `It could not start: ${error.message}.` }));
+    child.stdin?.on("error", () => { /* it stopped reading: its exit decides */ });
     // What it said last can arrive just after its exit. A process it left behind may hold the pipe open: a second is enough.
     child.on("exit", code => {
       if (settled) return;
