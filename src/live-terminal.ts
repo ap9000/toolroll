@@ -1424,8 +1424,9 @@ export class TerminalHost {
    * terminal as its controlling terminal while the program runs, and every one noted while it ran, by pid and start
    * time (membersOf). Each signal goes only to a process still that pid and start time; a process on the terminal after
    * the program ended that was never noted, or a pid now someone else's, is never signalled and leaves the close
-   * uncertain, unless the first is proven to be another terminal's (fromElsewhere). A process that detached itself from the terminal AND its parents before it was noted is not seen — the
-   * same as any terminal. Resolves when the sweep is done; never waits without bound.
+   * uncertain, unless the first is proven to be another terminal's (fromElsewhere). A process that detached itself from
+   * the terminal AND its parents before it was noted is not seen — the same as any terminal. Resolves when the sweep is
+   * done; never waits without bound.
    */
   close(id: string, by: "owner" | "console" = "owner"): Promise<void> {
     const session = this.sessions.get(id);
