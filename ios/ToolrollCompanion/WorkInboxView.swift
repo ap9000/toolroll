@@ -1610,7 +1610,7 @@ struct WorkRowCard: View {
                 }
                 Text(verbatim: row.title)
                     .font(.subheadline.weight(unread ? .semibold : .regular))
-                    .foregroundStyle(unread ? ToolrollTheme.ink : ToolrollTheme.muted)
+                    .foregroundStyle(isArchived || row.seen == true ? DesignTokens.textSecondaryOpaque : ToolrollTheme.ink)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                     .truncationMode(.tail)
                 Spacer(minLength: 6)

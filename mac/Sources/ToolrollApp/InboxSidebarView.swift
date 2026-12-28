@@ -622,7 +622,7 @@ public struct InboxSidebarView: View {
                 bounce: store.newlyNeedsYouBounceCounts[row.id] ?? 0,
                 isSelected: isSelected,
                 emphasized: !archived && row.isUnread,
-                mutedTitle: !isSelected && (archived || !row.isUnread)
+                mutedTitle: !isSelected && (archived || row.seen == true)
             )
         }
         .buttonStyle(.plain)
@@ -980,7 +980,7 @@ struct SidebarInsetRow: View {
                 Text(title)
                     .font(.system(size: 13, weight: (isSelected || emphasized) ? .semibold : .medium))
                     .tracking(-0.1)
-                    .foregroundStyle(mutedTitle ? ToolrollPalette.muted : ToolrollPalette.ink)
+                    .foregroundStyle(mutedTitle ? ToolrollPalette.seenTitle : ToolrollPalette.ink)
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 6)

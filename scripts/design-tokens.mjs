@@ -341,6 +341,10 @@ function swift(themes) {
       : `Color(nsColor: .${apple.mac})`;
     return ["    #if os(macOS)", decl+mac, "    #else", decl+`Color(uiColor: .${apple.ios})`, "    #endif"].join("\n");
   });
+  // Native secondary labels can fall below AA even on opaque list backgrounds.
+  const secondary = tokens.colors["text.secondary"].web;
+  const rgbValue = value => Number.parseInt(value.slice(1), 16);
+  declarations.push(`    public static let textSecondaryOpaque = ToolrollColor.dynamic(light: ${rgbValue(secondary.light)}, dark: ${rgbValue(secondary.dark)})`);
   const swiftThemeKeys = [...themeable, ...derivedSurfaceKeys];
   const dynamic = (a,b) => `ToolrollColor.dynamic(light: 0x${a.slice(1)}, dark: 0x${b.slice(1)})`;
   function value(theme,key) {

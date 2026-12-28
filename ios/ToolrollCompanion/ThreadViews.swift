@@ -89,7 +89,7 @@ private struct ThreadCardLabel: View, Equatable {
                     }
                     Text(card.title)
                         .font(.subheadline.weight(card.isUnread ? .semibold : .regular))
-                        .foregroundStyle(card.isUnread ? ToolrollTheme.ink : ToolrollTheme.muted)
+                        .foregroundStyle(card.seen == true ? DesignTokens.textSecondaryOpaque : ToolrollTheme.ink)
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                         .truncationMode(.tail)
                     Spacer(minLength: 6)

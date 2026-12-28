@@ -112,7 +112,7 @@ public struct ForYouItemView: View {
                     default: EmptyView()
                     }
                     Text(verbatim: group.title).font(DesignTokens.typeHeadline)
-                        .foregroundStyle(group.seen == true ? DesignTokens.textSecondary : DesignTokens.textPrimary)
+                        .foregroundStyle(group.seen == true ? DesignTokens.textSecondaryOpaque : DesignTokens.textPrimary)
                 }
                 .contentShape(Rectangle())
             }
