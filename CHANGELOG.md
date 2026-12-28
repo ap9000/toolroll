@@ -5,7 +5,9 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
-## Unreleased
+## 0.9.261 — 2026-12-28
+
+Read a thread on one device and its alerts clear on all of them, and repaired builds always get their review.
 
 ### New
 
