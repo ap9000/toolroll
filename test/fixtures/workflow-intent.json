@@ -1,6 +1,6 @@
 [
   {
-    "brief": "Every Monday at 9:00, this looks into it, builds the change, asks a person to decide and opens a pull request. Waits for you to merge, with Depth set to Quick.",
+    "brief": "Every Monday at 9:00, this looks into it, builds the change, asks a person to decide and opens a pull request. It waits for you to merge, with Depth set to Quick.",
     "stamp": "stamp",
     "when": {
       "label": "Every Monday at 9:00",

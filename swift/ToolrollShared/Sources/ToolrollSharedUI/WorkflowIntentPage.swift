@@ -20,6 +20,7 @@ struct WorkflowIntentPage<Steps: View>: View {
     @State private var stepsOpen = false
     @State private var editing: Editing?
     @State private var picking = false
+    @State private var leaving: Leaving?
     @State private var picked: WorkflowClock?
     /// Options that just came, tinted for a moment.
     @State private var lit: Set<String> = []
@@ -27,12 +28,23 @@ struct WorkflowIntentPage<Steps: View>: View {
     @Environment(\.accessibilityReduceMotion) private var still
     @Environment(\.dynamicTypeSize) private var size
 
+    /// Where to, once what was asked for is let go.
+    private struct Leaving { let go: () -> Void }
+    private func leave(_ go: @escaping () -> Void) {
+        if ask?.holds == true { leaving = Leaving(go: go) } else { go() }
+    }
+
     private struct Editing: Identifiable { let step: String?; var id: String { step ?? "" } }
 
     var body: some View {
         sheets
             .onChange(of: model.applied) { applied() }
-            .onChange(of: model.spoken) { _, said in if !said.isEmpty { AccessibilityNotification.Announcement(said).post() } }
+            .onChange(of: model.times) { if !model.spoken.isEmpty { AccessibilityNotification.Announcement(model.spoken).post() } }
+            .modifier(WorkflowAskEnds(ask: ask, covered: editing != nil || picking || model.signing != nil))
+            .alert("Discard your request?", isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } }), presenting: leaving) { way in
+                Button("Discard", role: .destructive) { ask?.reset(); way.go() }
+                Button("Keep editing", role: .cancel) {}
+            }
             .sensoryFeedback(.selection, trigger: model.intent?.options.map(\.value))
             .sensoryFeedback(.success, trigger: model.saved) { _, new in new != nil && new != .option }
     }
@@ -67,21 +79,21 @@ struct WorkflowIntentPage<Steps: View>: View {
                 // A new option can be below the last one that shows.
                 .onChange(of: lit) { _, new in if let id = new.first { withAnimation(still ? nil : .smooth(duration: DesignTokens.motionPage)) { place.scrollTo(id, anchor: .center) } } }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
+            .phoneBottomBar(colors.surfaceWindow) {
                 if let ask { WorkflowAdjustBar(ask: ask, model: model, offline: offline) }
             }
             .navigationTitle(model.source.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done", action: close) }
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { leave(close) } }
                 if let start {
                     ToolbarItem(placement: .primaryAction) {
-                        Button("Start", action: start).disabled(offline || model.busy).accessibilityIdentifier("workflow.start")
+                        Button("Start") { leave(start) }.disabled(offline || model.busy).accessibilityIdentifier("workflow.start")
                     }
                 }
             }
         }
-        .interactiveDismissDisabled(model.busy)
+        .interactiveDismissDisabled(model.busy || ask?.holds == true)
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
     }
@@ -135,7 +147,9 @@ struct WorkflowIntentPage<Steps: View>: View {
     }
 
     @ViewBuilder private func whenChoices(_ when: WorkflowIntent.When) -> some View {
-        choice("When you start it", current: !when.pausable) { model.pause() }.disabled(!when.pausable)
+        // With no schedule to pause, how it starts is what it is: by hand, or when something happens.
+        if when.pausable { choice(WorkflowIntentModel.manual, current: false) { model.pause() } }
+        else { choice(when.label, current: true) {} }
         if when.editable {
             Section {
                 if let text = when.schedule, WorkflowClock(text) == nil {
@@ -149,7 +163,7 @@ struct WorkflowIntentPage<Steps: View>: View {
                 Button("Day and time…") { picking = true }
             }
         } else if let said = when.said {
-            Section(said) {}
+            Text(verbatim: said)
         }
     }
 
@@ -162,7 +176,7 @@ struct WorkflowIntentPage<Steps: View>: View {
         if approval.editable || approval.merges {
             choice("Auto-merge when green", current: approval.merges) { model.merge() }
         }
-        if !approval.editable, let said = approval.said { Section(said) {} }
+        if !approval.editable, let said = approval.said { Text(verbatim: said) }
     }
 
     private func choice(_ words: String, current: Bool, _ pick: @escaping () -> Void) -> some View {
@@ -226,8 +240,10 @@ struct WorkflowIntentPage<Steps: View>: View {
                 }
             }
         } footer: {
-            if let problem = model.problem, problem.control == .option { failed(problem.said) }
-            else if optionsOpen { Text("Changes save right away, for the next run.") }
+            // Open, each says it in its own row.
+            let unsaved = intent.options.filter { model.unsaved[$0.id] != nil }
+            if optionsOpen { Text("Changes save right away, for the next run.") }
+            else if !unsaved.isEmpty { failed(unsaved.map { $0.label + ": " + (model.unsaved[$0.id] ?? "") }.joined(separator: "\n")) }
         }
     }
 
@@ -235,6 +251,7 @@ struct WorkflowIntentPage<Steps: View>: View {
         let words = VStack(alignment: .leading, spacing: 2) {
             Text(verbatim: option.label).foregroundStyle(DesignTokens.textPrimary)
             if !option.says.isEmpty { Text(verbatim: option.says).font(DesignTokens.typeFootnote).foregroundStyle(.secondary) }
+            if let said = model.unsaved[option.id] { failed(said).font(DesignTokens.typeFootnote) }
         }
         .fixedSize(horizontal: false, vertical: true)
         if option.isToggle {
@@ -266,7 +283,7 @@ struct WorkflowIntentPage<Steps: View>: View {
                 if editable {
                     Button("Edit steps") { editing = Editing(step: nil) }.disabled(offline || model.busy).frame(minHeight: 44).accessibilityIdentifier("workflow.editSteps")
                 } else if let onMac, !offline {
-                    Button("Open on your Mac", action: onMac).frame(minHeight: 44)
+                    Button("Open on your Mac") { leave(onMac) }.frame(minHeight: 44)
                 }
             }
         } footer: {
@@ -343,19 +360,21 @@ private struct WorkflowSigningSheet: View {
                 }
             }
             .phoneWorkflowGroups(colors)
+            .phoneBottomBar(colors.surfaceWindow) { act }
             .navigationTitle("Review")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { model.cancelSigning() }.disabled(model.signing?.saving == true).accessibilityIdentifier("workflow.signing.cancel")
+                    Button(stopped ? "Close" : "Cancel") { model.cancelSigning() }.disabled(model.signing?.saving == true).accessibilityIdentifier("workflow.signing.cancel")
                 }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) { act }
         }
         .interactiveDismissDisabled(model.signing?.saving == true)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }
+
+    private var stopped: Bool { if case .stopped = model.signing?.stage { true } else { false } }
 
     @ViewBuilder private var act: some View {
         switch model.signing?.stage {
@@ -377,8 +396,21 @@ private struct WorkflowSigningSheet: View {
             .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.large)
             .disabled(disabled)
             .padding(.horizontal, 16).padding(.vertical, 8)
-            .background(colors.surfaceWindow)
             .accessibilityIdentifier(id)
+    }
+}
+
+extension View {
+    /// A bar below what scrolls, which fades out just above it.
+    func phoneBottomBar(_ back: Color, @ViewBuilder _ bar: () -> some View) -> some View {
+        safeAreaInset(edge: .bottom, spacing: 0) {
+            bar().frame(maxWidth: .infinity).background {
+                back.ignoresSafeArea(edges: .bottom).overlay(alignment: .top) {
+                    LinearGradient(colors: [back.opacity(0), back], startPoint: .top, endPoint: .bottom).frame(height: 24).offset(y: -24)
+                }
+                .allowsHitTesting(false)
+            }
+        }
     }
 }
 

@@ -30,6 +30,8 @@ import ToolrollShared
     @ObservationIgnored let listening: @MainActor () -> AnyView
     @ObservationIgnored private let quiet: @MainActor () -> Void
     @ObservationIgnored private var earlier: String?
+    /// What was sent came from the box, and goes back there if it comes to nothing.
+    @ObservationIgnored private var typed = true
     /// Only the newest turn may answer.
     @ObservationIgnored private var turn = 0
     @ObservationIgnored private(set) var last: Task<Void, Never>?
@@ -42,26 +44,33 @@ import ToolrollShared
 
     private var trimmed: String { words.trimmingCharacters(in: .whitespacesAndNewlines) }
     var left: Int { WorkflowAsk.longest - trimmed.utf16.count }
-    var canSend: Bool { !trimmed.isEmpty && left >= 0 && phase != .thinking && !sending }
-    var holds: Bool { !trimmed.isEmpty || ![.writing, .sent("")].contains(phase) && !wasSent }
-    private var wasSent: Bool { if case .sent = phase { true } else { false } }
+    private var free: Bool { phase != .thinking && !sending }
+    var canSend: Bool { !trimmed.isEmpty && left >= 0 && free }
+    /// Whether leaving loses something: words, or an answer nobody acted on.
+    var holds: Bool {
+        if !trimmed.isEmpty || sending { return true }
+        switch phase { case .thinking, .asks, .proposal: return true; case .writing, .cant, .sent: return false }
+    }
     var placeholder: String {
         switch phase {
         case .asks: "Answer"
-        case .proposal: "Change something"
+        case .proposal: "Adjust this change…"
         default: "Ask agent to adjust…"
         }
     }
 
-    func send(_ edit: WorkflowEdit) {
-        guard canSend else { return }
+    /// `answer`: a button in place of the box. What is being typed there stays.
+    func send(_ edit: WorkflowEdit, answer: String? = nil) {
+        guard answer == nil ? canSend : free else { return }
         quiet()
         turn += 1
-        let mine = turn, words = trimmed, before = (phase, said)
+        let mine = turn, words = answer ?? trimmed, before = (phase, said)
         // An answer that ended it isn't something to go on from.
         switch phase { case .asks, .proposal: break; default: earlier = nil }
         let question = WorkflowAdjustAsk(edit, said: words, earlier: earlier)
-        (said, self.words, problem, phase) = (words, "", nil, .thinking)
+        typed = answer == nil
+        if typed { self.words = "" }
+        (said, problem, phase) = (words, nil, .thinking)
         last = Task {
             do {
                 var reply = try await ask(question), missed = 0
@@ -85,14 +94,14 @@ import ToolrollShared
                 case .question(let asked, let options): phase = .asks(asked, options)
                 case .cant(let why):
                     phase = .cant(why)
-                    if trimmed.isEmpty { self.words = words }
+                    putBack(words)
                 case .proposal(let proposal): phase = .proposal(proposal)
                 case .sent(let said): phase = .sent(said)
                 }
             } catch {
                 guard mine == turn else { return }
                 (phase, said) = before
-                if trimmed.isEmpty { self.words = words }
+                putBack(words)
                 let issue = error as? WorkflowEditError
                 problem = issue?.said ?? "Couldn’t reach Toolroll. Your words are still here."
                 if issue?.path == "earlier" { (phase, earlier) = (.writing, nil) }
@@ -100,12 +109,14 @@ import ToolrollShared
         }
     }
 
+    private func putBack(_ words: String) { if typed, trimmed.isEmpty { self.words = words } }
+
     /// Ends the turn and puts its words back in the box.
     func stop() {
         guard phase == .thinking else { return }
         let words = said
         dismiss()
-        if trimmed.isEmpty { self.words = words }
+        putBack(words)
     }
 
     func sendToMac() {
@@ -131,9 +142,33 @@ import ToolrollShared
         (phase, said, problem, earlier) = (.writing, "", nil, nil)
     }
 
-    func reset() {
+    /// The microphone goes off. What it heard stays.
+    func hush() { quiet() }
+
+    /// Nobody is looking: nothing records and nothing is worked out. The words, and an answer that came, wait.
+    func rest() {
+        quiet()
+        stop()
+    }
+
+    public func reset() {
         quiet()
         dismiss()
         words = ""
+    }
+}
+
+/// Nothing asked for outlives its page, and nothing records where nobody can see it.
+struct WorkflowAskEnds: ViewModifier {
+    let ask: WorkflowAdjusting?
+    /// Another sheet lies over the page.
+    let covered: Bool
+    @Environment(\.scenePhase) private var scene
+
+    func body(content: Content) -> some View {
+        content
+            .onDisappear { ask?.reset() }
+            .onChange(of: covered) { if covered { ask?.hush() } }
+            .onChange(of: scene) { if scene == .background { ask?.rest() } }
     }
 }

@@ -4,14 +4,14 @@
     "rows": [
       {
         "label": "New option",
-        "text": "Skip major bumps (starts off)"
+        "text": "Skip major bumps (off to begin with)"
       },
       {
-        "label": "When on",
-        "text": "Leave major versions out."
+        "label": "What it tells the agent",
+        "text": "“Leave major versions out.”"
       },
       {
-        "label": "Told to",
+        "label": "Used in step",
         "text": "Update them"
       }
     ],
@@ -238,7 +238,7 @@
     "rows": [
       {
         "label": "Look it over",
-        "text": "Gets a saved secret"
+        "text": "Can use a secret saved on your Mac"
       }
     ],
     "said": "This needs your Mac. It waits in the Lead chat there until you review it.",

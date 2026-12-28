@@ -1,4 +1,9 @@
+#if os(macOS)
+import AppKit
+#endif
 import Foundation
+import Observation
+import SwiftUI
 import Testing
 @testable import ToolrollShared
 @testable import ToolrollSharedUI
@@ -33,8 +38,9 @@ private func proposed(_ name: String) throws -> WorkflowAdjusted.Proposal {
         }, pause: { [unowned self] in
             meanwhile()
             await Task.yield()
-        })
+        }, quiet: { [unowned self] in recording = false })
     }
+    var recording = false
     func send(_ words: String, _ answer: String? = nil) async throws {
         if let answer { answers.append(.success(try reply(answer))) }
         adjust.words = words
@@ -45,7 +51,7 @@ private func proposed(_ name: String) throws -> WorkflowAdjusted.Proposal {
 
 @MainActor struct WorkflowAdjustTests {
     @Test func everyAnswerIsRead() throws {
-        #expect(try proposed("option").rows.map(\.label) == ["New option", "When on", "Told to"])
+        #expect(try proposed("option").rows.map(\.label) == ["New option", "What it tells the agent", "Used in step"])
         let signed = try #require(try proposed("option").signed)
         #expect(signed.edit?.options?.count == 2 && signed.edit?.stages.count == 5 && signed.change == nil)
         // It goes back for its review word for word.
@@ -85,6 +91,78 @@ private func proposed(_ name: String) throws -> WorkflowAdjusted.Proposal {
         #expect(mac.adjust.phase == .writing && mac.adjust.words == "Let me skip major versions")
         #expect(mac.reads == [.init(id: "ask-1", act: .stop)])
     }
+
+    @Test func aButtonLeavesAHalfTypedReplyAlone() async throws {
+        let mac = try Asked()
+        try await mac.send("Change the schedule", "question")
+        mac.adjust.words = "Actually, on Frid"
+        mac.answers.append(.success(try reply("cant")))
+        mac.adjust.send(mac.edit, answer: "Every day")
+        await mac.adjust.last?.value
+        #expect(mac.asks.last?.said == "Every day" && mac.adjust.words == "Actually, on Frid")
+        mac.adjust.words = ""
+        mac.answers.append(.success(try reply("cant")))
+        mac.adjust.send(mac.edit, answer: "Every day")
+        await mac.adjust.last?.value
+        #expect(mac.adjust.words.isEmpty, "a button's words never land in the box")
+    }
+
+    @Test func leavingAsksOnlyWhenSomethingWouldBeLost() async throws {
+        let mac = try Asked()
+        #expect(!mac.adjust.holds)
+        mac.adjust.words = "Let me"
+        #expect(mac.adjust.holds)
+        try await mac.send("Let me skip major versions", "option")
+        #expect(mac.adjust.holds, "a proposal nobody applied")
+        try await mac.send("Give it the desk token", "mac")
+        mac.answers = [.success(try reply("sent"))]
+        mac.adjust.sendToMac()
+        await mac.adjust.last?.value
+        #expect(!mac.adjust.holds)
+    }
+
+    #if os(macOS)
+    /// The page's own ending, on a real view: nothing goes on recording or asking once nobody can see it.
+    enum Ends: CaseIterable { case closed, covered, background }
+    @Test(arguments: Ends.allCases) func nothingRecordsOutOfSight(_ end: Ends) async throws {
+        let mac = try Asked(), page = Page()
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 200, height: 200), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: Host(page: page, ask: mac.adjust))
+        window.layoutIfNeeded()
+        // It is still being worked out, and the person is dictating the next words.
+        var left = false
+        mac.meanwhile = {
+            guard !left else { return }
+            left = true
+            mac.adjust.words = "and tell"
+            mac.recording = true
+            switch end { case .closed: page.open = false; case .covered: page.covered = true; case .background: page.scene = .background }
+            window.contentView?.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        }
+        try await mac.send("Let me skip major versions", "option")
+        #expect(left && !mac.recording)
+        switch end {
+        case .closed: #expect(mac.adjust.phase == .writing && mac.adjust.words.isEmpty && mac.reads == [.init(id: "ask-1", act: .stop)])
+        case .covered: #expect(mac.adjust.words == "and tell" && mac.adjust.phase != .writing, "only the microphone goes off")
+        case .background: #expect(mac.adjust.phase == .writing && mac.adjust.words == "and tell" && mac.reads == [.init(id: "ask-1", act: .stop)])
+        }
+        window.close()
+    }
+
+    @MainActor @Observable final class Page {
+        var open = true
+        var covered = false
+        var scene = ScenePhase.active
+    }
+    struct Host: View {
+        let page: Page, ask: WorkflowAdjusting
+        var body: some View {
+            if page.open { Color.clear.modifier(WorkflowAskEnds(ask: ask, covered: page.covered)).environment(\.scenePhase, page.scene) }
+        }
+    }
+    #endif
 
     @Test func aRefusalGoesBackToWhatWasThere() async throws {
         let mac = try Asked()

@@ -25,6 +25,7 @@ import { FLOW_OPTION_KINDS, type FlowDefinition, type FlowOption } from "./contr
 import { hasDisguisedText } from "./decision.js";
 import { run } from "./exec.js";
 import { draftModel } from "./flow-steps.js";
+import { optionRows } from "./flows.js";
 import type { VerifiedApprover } from "./principal.js";
 import { projectName } from "./project.js";
 import { plainLines } from "./secret-shapes.js";
@@ -173,7 +174,8 @@ export function workflowAdjusts({ store, clock, setup, runner = run }: { store: 
         values.push({ id: freeId(name, values.map(have => have.id)), label: name, says: says[n]! });
       }
     }
-    const first = change.text.trim() === "" ? values[0] : values.find(have => same(have.label, change.text.trim()) || have.id === change.text.trim());
+    // One that is only renamed or reworded stays set as it is.
+    const first = change.text.trim() === "" ? values.find(have => have.id === old?.value) ?? values[0] : values.find(have => same(have.label, change.text.trim()) || have.id === change.text.trim());
     if (!first) return null;
     const id = old?.id ?? freeId(label, definition.options?.map(have => have.id) ?? []);
     return { option: { id, label, kind: change.kind, steps, values, value: first.id }, old };
@@ -193,11 +195,8 @@ export function workflowAdjusts({ store, clock, setup, runner = run }: { store: 
           const { option, old } = made, options = drawing.options ?? [];
           if (!old && options.length >= 8) return "A workflow holds up to 8 options. Remove one first.";
           drawing.options = old ? options.map(have => have === old ? option : have) : [...options, option];
-          const starts = option.values.find(have => have.id === option.value)!.label, toggle = option.kind === "toggle";
-          rows.push({ label: old ? "Changed option" : "New option", text: `${option.label} (starts ${toggle ? starts.toLowerCase() : "as " + starts})` },
-            // A switch that adds nothing while it is off goes without saying. The review says it.
-            ...option.values.filter(({ says }) => !toggle || says !== "").map(({ label, says }) => ({ label: toggle ? "When " + label.toLowerCase() : label, text: says || "Adds nothing" })),
-            { label: "Told to", text: option.steps.map(named).join(", ") });
+          const [first, ...more] = optionRows(option, !old, named);
+          rows.push({ label: old ? "Changed option" : "New option", text: first!.text }, ...more);
           break;
         }
         case "remove": {
@@ -232,7 +231,7 @@ export function workflowAdjusts({ store, clock, setup, runner = run }: { store: 
         case "secret":
           if (step?.kind !== "check" || !/^[A-Z][A-Z0-9_]{0,63}$/.test(text)) return macOnly;
           [step.secrets, mac] = [[...new Set([...step.secrets ?? [], text])], true];
-          rows.push({ label: named(step.id), text: "Gets a saved secret" });
+          rows.push({ label: named(step.id), text: "Can use a secret saved on your Mac" });
           break;
         case "schedule": case "pause": case "merge": case "wait": case "set": return unusable;
       }

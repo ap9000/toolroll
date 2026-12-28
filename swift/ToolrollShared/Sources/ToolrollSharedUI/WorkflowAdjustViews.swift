@@ -10,6 +10,8 @@ struct WorkflowAdjustBar: View {
     let offline: Bool
     @FocusState private var focused: Bool
     @State private var height: CGFloat = 0
+    /// Where the words end, from the top of what shows of them.
+    @State private var end: CGFloat = 0
     @Environment(\.toolrollThemeColors) private var colors
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var size
@@ -20,18 +22,43 @@ struct WorkflowAdjustBar: View {
     private var applying: Bool { model.choosing?.control == .ask || ask.sending }
     private var problem: String? { ask.problem ?? (model.problem?.control == .ask ? model.problem?.said : nil) }
 
+    /// What shows of the card's words. Less of them while the keyboard is up.
+    private var tall: CGFloat { min(height, focused ? 110 : size.isAccessibilitySize ? 240 : 260) }
+
+    /// All of it, or the start of it with more to read plainly marked.
+    private var words: some View {
+        ScrollViewReader { place in
+            ScrollView {
+                content.frame(maxWidth: .infinity, alignment: .leading).id("words")
+                    .onGeometryChange(for: CGSize.self) { CGSize(width: $0.size.height, height: $0.frame(in: .named("words")).maxY) } action: { (height, end) = ($0.width, $0.height) }
+            }
+            .coordinateSpace(.named("words"))
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollIndicatorsFlash(onAppear: true)
+            .frame(height: tall)
+            .overlay(alignment: .bottom) {
+                if end > tall + 8 {
+                    Button { withAnimation(still ? nil : .smooth(duration: DesignTokens.motionPage)) { place.scrollTo("words", anchor: .bottom) } } label: {
+                        Label("More below", systemImage: "chevron.down").font(DesignTokens.typeFootnote.weight(.semibold)).foregroundStyle(DesignTokens.textPrimary)
+                            .frame(maxWidth: .infinity, minHeight: 64, alignment: .bottom)
+                            .background(LinearGradient(stops: [.init(color: colors.surfaceCell.opacity(0), location: 0), .init(color: colors.surfaceCell, location: 0.5)], startPoint: .top, endPoint: .bottom))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    // VoiceOver reads all of it as it is.
+                    .accessibilityHidden(true)
+                    .transition(.opacity)
+                }
+            }
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if ask.phase != .writing {
                 // Long words scroll above their buttons, which are always there. The page behind never moves.
                 VStack(spacing: 12) {
-                    ScrollView {
-                        content.frame(maxWidth: .infinity, alignment: .leading)
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
-                    }
-                    .scrollBounceBehavior(.basedOnSize)
-                    .scrollIndicatorsFlash(onAppear: true)
-                    .frame(height: min(height, size.isAccessibilitySize ? 200 : 260))
+                    words
                     if ask.phase != .thinking { buttons }
                 }
                 .padding(16)
@@ -44,25 +71,35 @@ struct WorkflowAdjustBar: View {
             ask.listening()
             if let problem { note(problem, DesignTokens.statusFailed).accessibilityIdentifier("workflow.adjust.problem") }
             else if ask.left < 100 { note(ask.left < 0 ? "Remove \(-ask.left) characters" : "\(ask.left) characters left", ask.left < 0 ? DesignTokens.statusFailed : .secondary) }
-            HStack(alignment: .bottom, spacing: 4) {
-                TextField(ask.placeholder, text: $ask.words, axis: .vertical)
+            // Large text gives the words a line of their own, and all of what the box asks for shows.
+            let line = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 0)) : AnyLayout(HStackLayout(alignment: .bottom, spacing: 4))
+            line {
+                TextField(ask.placeholder, text: $ask.words, prompt: Text(verbatim: ""), axis: .vertical)
                     .textFieldStyle(.plain).font(DesignTokens.typeBody).lineLimit(1...5)
                     .focused($focused)
-                    .padding(.leading, 12)
-                    .frame(minHeight: DesignTokens.targetTouch)
                     .accessibilityLabel(Text(verbatim: ask.placeholder))
                     .accessibilityIdentifier("workflow.adjust")
-                ask.microphone($ask.words).frame(minHeight: DesignTokens.targetTouch)
-                WorkflowGoButton(thinking: ask.phase == .thinking, ready: ask.canSend && !offline && !applying, focused: focused, id: "workflow.adjust", stop: ask.stop) {
-                    focused = false
-                    ask.send(model.source)
+                    .padding(.vertical, 4)
+                    .frame(maxWidth: .infinity, minHeight: DesignTokens.targetTouch, alignment: .leading)
+                    .background(alignment: .leading) {
+                        if ask.words.isEmpty {
+                            Text(verbatim: ask.placeholder).font(DesignTokens.typeBody).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).minimumScaleFactor(0.6)
+                                .allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                HStack(spacing: 4) {
+                    ask.microphone($ask.words).frame(minHeight: DesignTokens.targetTouch)
+                    WorkflowGoButton(thinking: ask.phase == .thinking, ready: ask.canSend && !offline && !applying, focused: focused, id: "workflow.adjust", stop: ask.stop) {
+                        focused = false
+                        ask.send(model.source)
+                    }
                 }
             }
             .padding(6)
             .background(colors.composerFill(scheme), in: card)
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
-        .background(colors.surfaceWindow)
         .animation(still ? nil : .smooth(duration: DesignTokens.motionPage), value: ask.phase)
         .disabled(offline)
     }
@@ -121,7 +158,7 @@ struct WorkflowAdjustBar: View {
         case .writing, .thinking: EmptyView()
         case .asks(_, let options):
             VStack(spacing: 8) {
-                ForEach(options, id: \.self) { option in secondary(option) { ask.words = option; ask.send(model.source) } }
+                ForEach(options, id: \.self) { option in secondary(option) { ask.send(model.source, answer: option) } }
                 secondary("Cancel") { ask.dismiss() }
             }
         case .cant: secondary("OK") { ask.dismiss() }

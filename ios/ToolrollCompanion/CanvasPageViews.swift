@@ -1429,6 +1429,10 @@ struct PhoneWorkflowSheet: View {
                               }
                           }
                       })
-            .onChange(of: app.canvasSession) { _, _ in dismiss() }
+            .onChange(of: app.canvasSession) { _, _ in
+                // The next account or Mac never hears what was being said to this one.
+                adjust.reset()
+                dismiss()
+            }
     }
 }

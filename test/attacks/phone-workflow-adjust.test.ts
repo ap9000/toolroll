@@ -106,7 +106,7 @@ const optionsOf = (id: number) => (JSON.parse(store.getFlow(id)!.definitionJson)
 test("what is asked for changes nothing until its own review is signed", async () => {
   const id = upkeep(), before = store.getFlow(id);
   const reply = await proposal(id, "Let me skip major versions", skip);
-  expect(reply.rows).toEqual([{ label: "New option", text: "Skip major bumps (starts off)" }, { label: "When on", text: "Leave major versions out." }, { label: "Told to", text: "Update them" }]);
+  expect(reply.rows).toEqual([{ label: "New option", text: "Skip major bumps (off to begin with)" }, { label: "What it tells the agent", text: "“Leave major versions out.”" }, { label: "Used in step", text: "Update them" }]);
   expect(reply.taps).toBeUndefined();
   expect(store.getFlow(id)).toEqual(before);
   // Not as a tap, and not without the passkey.
@@ -116,11 +116,14 @@ test("what is asked for changes nothing until its own review is signed", async (
   expect(store.getFlow(id)).toEqual(before);
 
   const review = await confirm(reply.signed);
-  expect(review.lines[0]).toBe("Option added · Skip major bumps");
+  expect(review.lines.slice(0, 3)).toEqual(["Option added · Skip major bumps (off to begin with)", "What it tells the agent · “Leave major versions out.”", "Used in step · Update them"]);
   expect(optionsOf(id).map(one => [one.id, one.value])).toEqual([["audit", "off"], ["skip-major-bumps", "off"]]);
 
   const renamed = await proposal(id, "Call it Hold big upgrades", { ...skip, option: "skip-major-bumps", label: "Hold big upgrades" });
   await confirm(renamed.signed);
+  // Another name doesn't switch it: off stays off, though a switch's first value is on.
+  const again = await proposal(id, "Call it Wait on big upgrades", { ...skip, option: "skip-major-bumps", label: "Wait on big upgrades", text: "" });
+  expect(again.rows![0]).toEqual({ label: "Changed option", text: "Wait on big upgrades (off once saved)" });
   const removed = await proposal(id, "Drop the security audit", change("remove", { option: "audit" }));
   expect(removed.rows).toEqual([{ label: "Removes option", text: "Security audit" }]);
   await confirm(removed.signed);
@@ -186,7 +189,7 @@ const cards = () => store.handle.prepare("SELECT id, kind, state, payload_json F
 test("a script, a project or a secret waits for the Mac's review, once, and the phone can neither confirm nor read it", async () => {
   const id = upkeep(), before = store.getFlow(id);
   for (const [one, row] of [
-    [change("script", { step: "look", text: "tell-floor" }), "Runs another saved script"], [change("secret", { step: "look", text: "DESK_TOKEN" }), "Gets a saved secret"],
+    [change("script", { step: "look", text: "tell-floor" }), "Runs another saved script"], [change("secret", { step: "look", text: "DESK_TOKEN" }), "Can use a secret saved on your Mac"],
   ] as const) expect(await proposal(id, "Do it", one)).toEqual({ id: expect.any(String), state: "proposal", rows: [{ label: "Look it over", text: row }], said: expect.stringContaining("Mac") });
   const { id: job } = await proposal(id, "Give it the desk token", change("secret", { step: "look", text: "DESK_TOKEN" }));
   expect(() => adjusts.adjust(standing("sam"), { id: job, act: "send" })).toThrow(/Lead/);

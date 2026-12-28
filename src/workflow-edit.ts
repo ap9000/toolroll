@@ -8,7 +8,7 @@ import { crossProjectProblem, flowDefinitionOf } from "./flow-engine.js";
 import { selfLinks, startName, startsThere, unreached } from "./flow-reach.js";
 import { addFlowTriggerTo, describeTrigger, triggerConfigOf, triggerHeadline, validateTriggerConfig, type TriggerConfig } from "./flow-triggers.js";
 import { keptOptions, optionTerms, storedValues } from "./flow-options.js";
-import { FLOW_TEMPLATES, flowReviewLabel, readFlowDefinition, stepWords, type FlowDefinition } from "./flows.js";
+import { FLOW_TEMPLATES, flowReviewLabel, optionRows, readFlowDefinition, stepWords, type FlowDefinition } from "./flows.js";
 import { isRecord } from "./is-record.js";
 import { reproveApprover, type VerifiedApprover } from "./principal.js";
 import { projectName } from "./project.js";
@@ -275,7 +275,7 @@ export function prepareWorkflowEdit(store: Store, who: VerifiedApprover, target:
   for (const old of before.stages) if (!definition.stages.some(s => s.id === old.id)) change("Removed", flowReviewLabel(old.title));
   for (const option of definition.options ?? []) {
     const old = before.options?.find(one => one.id === option.id);
-    if (!old || canonicalJson(optionTerms(old)) !== canonicalJson(optionTerms(option))) change(old ? "Option changed" : "Option added", flowReviewLabel(option.label));
+    if (!old || canonicalJson(optionTerms(old)) !== canonicalJson(optionTerms(option))) for (const { label, text } of optionRows(option, !old, id => flowReviewLabel(definition.stages.find(step => step.id === id)!.title))) change(label, text);
   }
   for (const old of before.options ?? []) if (!definition.options?.some(one => one.id === old.id)) change("Option removed", flowReviewLabel(old.label));
   const steps = workflowDrawing(store, who, repo, definition, phone, { flow, trigger }, rows);
