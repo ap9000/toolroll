@@ -429,6 +429,14 @@ test("two phones flip at once: each option takes one of them, and nobody's flip 
   const signed = await sign(editing);
   await confirm({ ...signed.review, ...signed.proof });
   expect(store.getFlow(id)!.revision).toBe(2);
+  // Nor does one that sends the options along as it first saw them.
+  const old = selection(open(String(id))), both = await sign({ ...old, edit: { ...old.edit, name: "Upkeep", options: [audit, depth] } });
+  await confirm({ ...both.review, ...both.proof });
+  expect([store.getFlow(id)!.name, ...intentOf(id).options.map(one => one.value)]).toEqual(["Upkeep", "on", "deep"]);
+  // Whatever road a drawing comes by: a card drafted before the flips is saved as it was drawn, but for what they set.
+  const { revision, definitionJson } = store.getFlow(id)!, drafted = { ...JSON.parse(definitionJson) as FlowDefinition, options: [audit, depth] };
+  expect(store.saveFlow(id, { name: "Drafted", definitionJson: JSON.stringify(drafted), sawRevision: revision, by: "sam" }, now)).toBe(true);
+  expect(intentOf(id).options.map(one => one.value)).toEqual(["on", "deep"]);
   expect(intentOf(id).options.map(one => one.value)).toEqual(["on", "deep"]);
 });
 
@@ -453,6 +461,18 @@ test("adding or changing an option takes the whole review and a passkey, and can
   expect(intentOf(id).options.map(one => one.id)).toEqual(["audit", "depth"]);
   const gone = selection(open(String(id)));
   expect((actions.workflowPreview(phone, { workflow: { ...gone, edit: { ...gone.edit, options: [] } } }) as WorkflowReview).lines.slice(0, 2)).toEqual(["Option removed · Security audit", "Option removed · Depth"]);
+});
+
+test("a change that needs the passkey is for the starts the person saw, too", async () => {
+  const id = upkeep(), { revision, intent } = open(String(id)), at = { project, id: String(id), revision, stamp: intent!.stamp };
+  const signed = await sign({ ...at, change: { act: "schedule", schedule: "daily:09:00" } });
+  // Someone adds a schedule meanwhile. The drawing, and so its revision, is what it was.
+  expect(addFlowTriggerTo(store, store.getFlow(id)!, { kind: "schedule", schedule: "daily:08:00", title: "Morning" }, "sam", now, tmpdir(), { widening: "proved" }).ok).toBe(true);
+  expect(store.getFlow(id)!.revision).toBe(revision);
+  for (const change of [{ act: "schedule", schedule: "daily:09:00" }, { act: "merge" }])
+    expect(() => actions.workflowPreview(phone, { workflow: { ...at, change } }), change.act).toThrow(/changed/);
+  await expect(confirm({ ...signed.review, ...signed.proof })).rejects.toThrow();
+  expect(intentOf(id).when.label).toBe("Every day at 8:00 UTC");
 });
 
 test("a switch can't be drawn to read as the opposite of what it does", () => {
