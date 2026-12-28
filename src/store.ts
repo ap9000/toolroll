@@ -5690,6 +5690,13 @@ export class Store {
     return row === undefined ? null : Number(row.id);
   }
 
+  /** Whether an earlier attempt of this task finished exactly this commit on this branch, and this computer kept it from
+   * repairing its failed quick check. However the attempts since then ended, the commit is still that one's work. */
+  keptResultAwaitsRepair(taskRef: number, branch: string, head: string, before: number): boolean {
+    return this.getOne(`SELECT 1 FROM run AS built WHERE built.task_ref = ? AND built.outcome = 'built' AND built.id < ? AND built.role = 'builder' AND built.branch = ? AND built.head_revision = ?
+      AND EXISTS (SELECT 1 FROM run AS repair WHERE repair.parent_run = built.id AND repair.role = 'repair' AND repair.reason = 'environment-blocked') LIMIT 1`, taskRef, before, branch, head) !== undefined;
+  }
+
   getWorktree(path: string): WorktreeRow | null { return this.mapOne("SELECT * FROM worktree WHERE path = ?", readWorktree, path); }
 
   private requireWorkspaceReleased(path: string): void {

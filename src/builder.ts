@@ -89,7 +89,7 @@ import { recordWorktreeProcess, saveWorkPatch } from "./worktree.js";
 import { OWNER_CHOICES_RULE } from "./owner-choices.js";
 import { installChosenTools, MISSING_TOOL_RULE } from "./missing-tools.js";
 import { parseAsked, WAIT_FOR_TASK_RULE } from "./asked-question.js";
-import type { Decision, Run, RunCheckSuite, SteerNote, Store } from "./store.js";
+import type { Decision, RunCheckSuite, SteerNote, Store } from "./store.js";
 import { askFindingQuestions } from "./findings.js";
 import { clearUnstartedResume, isDatabaseBusy, recordRunAcpCapabilities, runAcpCapabilities } from "./store.js";
 import { freshSessionNote, selectBuilderResume, type BuilderResumeCause } from "./send-back-resume.js";
@@ -4134,16 +4134,13 @@ async function startsFromKeptWork(captured: CapturedBuild, baseRevision: string,
     const caughtUp = await git(GIT, ["--no-optional-locks", "diff", "--quiet", pinnedBase, baseRevision, "--"], { cwd: worktree });
     if (caughtUp.code === 1) return true;
   }
-  const earlier = store.runsFor(request.taskRef);
   // The commit an earlier attempt finished, whose failed quick check this computer kept it from repairing. Once a person
   // fixed that, there may be nothing left to change; every check still runs on this attempt's own result.
-  const last = earlier.reduce<Run | null>((newest, one) => one.id < request.runId && one.role === "builder" && one.branch === branch && (newest === null || one.id > newest.id) ? one : newest, null);
-  if (last !== null && last.outcome === "built" && last.headRevision === baseRevision
-    && earlier.some(one => one.role === "repair" && one.parentRun === last.id && one.reason === "environment-blocked")) {
+  if (store.keptResultAwaitsRepair(request.taskRef, branch, baseRevision, request.runId)) {
     const finished = await git(GIT, ["--no-optional-locks", "diff", "--quiet", pinnedBase, baseRevision, "--"], { cwd: worktree });
     if (finished.code === 1) return true;
   }
-  const kept = earlier.some(one =>
+  const kept = store.runsFor(request.taskRef).some(one =>
     one.id < request.runId && one.role === "builder" && one.branch === branch && (endedInterrupted(one) || (one.outcome === "failed" && (one.reason === "no-handoff" || one.reason === "usage-exhausted"))));
   if (!kept) return false;
   const message = await git(GIT, ["--no-optional-locks", "log", "-1", "--format=%B", baseRevision], { cwd: worktree });

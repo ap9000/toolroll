@@ -207,15 +207,16 @@ describe("builder self-check on current main", () => {
     }
   });
 
-  test("a repair this computer stops keeps the committed result with its failed check, says why, and can be finished once that is fixed", async () => {
+  test.each(["at once", "after a retry this computer stops too", "after a retry that runs out of time"])("a repair this computer stops keeps the committed result with its failed check, says why, and can be finished once that is fixed: %s", async when => {
     const taskId = "t-sc-blocked", { store, taskRef, runId, wt, evidence, sh, handoffOf } = makeFixture(taskId, { quickCommand: "quick-check", checkLevel: "quick" });
     try {
-      let turns = 0, databaseUp = false;
+      let turns = 0, databaseUp = false, timesOut = false;
       const kinds = (run: number) => store.artifactsFor(run).map(one => one.kind);
       const agent: Runner = async (_file, args) => {
         turns++;
+        if (timesOut) return { ...OK, code: 1, timedOut: true };
         if (turns === 1) writeFileSync(join(wt, "names.ts"), "export const name = \"new\";\n");
-        writeFileSync(join(wt, doneFrom(promptOf(args))), JSON.stringify(turns === 2
+        writeFileSync(join(wt, doneFrom(promptOf(args))), JSON.stringify(turns > 1 && !databaseUp
           ? { version: 2, status: "blocked", conclusion: "Nothing else was changed.", harnessProblems: [{ kind: "tool-failure", summary: "The database is not running", target: "postgres" }] }
           : { version: 2, status: "completed", conclusion: "Updated names." }));
         return { ...OK, stdout: JSON.stringify({ result: "ok", session_id: "sess-db" }) };
@@ -238,12 +239,25 @@ describe("builder self-check on current main", () => {
       expect(release(store, "lease-sc", T0).ok).toBe(true);
       store.setTaskState(taskId, "done", T0);
       expect(store.requeueTask(taskId, "alex", T0)).toMatchObject({ ok: true, rejectedRun: runId });
+      const start = (leaseId: string) => {
+        acquire(store, taskRef, "builder-1", { token: "tok-b1", now: T0, ttlMs: 60 * 60_000, newLeaseId: () => leaseId });
+        const authority = store.routeAuthorityFor(taskRef, "builder");
+        return store.startRun({ taskRef, leaseId, runner: "builder-1", branch: "feat/a", worktree: wt, now: T0, ...(authority !== null && authority.ok ? { route: authority.stamp } : {}) });
+      };
+      if (when !== "at once") {
+        timesOut = when.endsWith("time");
+        const between = start("lease-between"), reason = timesOut ? "timeout" : "environment-blocked";
+        expect(await attempt(between, "lease-between")).toMatchObject({ ok: false, reason });
+        store.finishRun(between, { outcome: "failed", reason, now: T0 });
+        expect(release(store, "lease-between", T0).ok).toBe(true);
+        store.setTaskState(taskId, "failed", T0);
+        expect(store.requeueTask(taskId, "alex", T0)).toMatchObject({ ok: true });
+        timesOut = false;
+      }
       databaseUp = true;
-      acquire(store, taskRef, "builder-1", { token: "tok-b1", now: T0, ttlMs: 60 * 60_000, newLeaseId: () => "lease-again" });
-      const authority = store.routeAuthorityFor(taskRef, "builder");
-      const again = store.startRun({ taskRef, leaseId: "lease-again", runner: "builder-1", branch: "feat/a", worktree: wt, now: T0, ...(authority !== null && authority.ok ? { route: authority.stamp } : {}) });
+      const again = start("lease-again");
       expect(await attempt(again, "lease-again")).toMatchObject({ ok: true, committed: true });
-      expect(turns).toBe(3);
+      expect(turns).toBe(when === "at once" ? 3 : 4);
       expect(sh("rev-parse", "HEAD")).toBe(head);
       expect(kinds(again)).toEqual(expect.arrayContaining(["terminal-diff", "handoff"]));
       expect(handoffOf(again).selfCheck).toMatchObject({ checkStatus: "passed", checkExitCode: 0 });

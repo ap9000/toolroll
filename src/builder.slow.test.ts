@@ -5204,6 +5204,21 @@ describe("an agent that stops before its handoff keeps its work (run 2085)", () 
     expect(store.handle.prepare("SELECT body FROM notification WHERE kind = 'finding'").all()).toEqual([{ body: expect.stringContaining("Which caller do you mean?") }]);
   });
 
+  test("a question from an attempt that runs out of time goes to the next attempt, not to a person", async () => {
+    const sent = sendFinding(store, { taskId: "t-1", source: "build-review", by: "automatic review", summary: "The name is read twice.", file: "names.ts", line: 1, revision: sh("rev-parse", "HEAD") }, T0);
+    if (!sent.ok) throw new Error(sent.message);
+    const { runId, result } = buildWith(async (_file, args) => {
+      const done = doneFrom([...args].find(one => one.includes("STANDING-ORDERS-DONE-")) ?? "");
+      writeSync2(join2(wt, done), JSON.stringify({ version: 2, status: "completed", conclusion: "Renamed it.", findingReplies: [{ findingId: sent.id, reply: "question", reason: "Which caller do you mean?" }] }));
+      return { ...OK, code: 1, timedOut: true };
+    });
+    const ended = await result;
+    expect(ended).toMatchObject({ ok: false, reason: "timeout" });
+    dispose(runId, ended);
+    expect(getFinding(store, sent.id)).toMatchObject({ state: "open" });
+    expect(store.handle.prepare("SELECT body FROM notification WHERE kind = 'finding'").all()).toEqual([]);
+  });
+
   test("a build its computer stops ends at once with what the agent reported, and no turn is spent on it", async () => {
     let turns = 0;
     const { runId, result } = buildWith(async (_file, args) => {
