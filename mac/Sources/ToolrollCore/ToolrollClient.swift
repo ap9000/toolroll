@@ -521,8 +521,9 @@ public actor ToolrollClient {
             let target = location.flatMap { URL(string: $0, relativeTo: http.url) } ?? http.url
             let task = Self.filedTaskId(landedAt: http.url, location: location)
             let sent = target.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: true) }?.queryItems?.first { $0.name == "sent" }?.value
+            let started = fields.contains { $0.0 == "preset" } && flowCardRef(href: target?.absoluteString) != nil
             let confirmed = taskNote ? http.statusCode == 303 && location == String(path.dropLast("/steer".count)) :
-                path == "/tasks/add" ? task != nil :
+                path == "/tasks/add" ? task != nil || started :
                 task.map { "/t/\($0)/steer" } == path && sent != nil && sent == fields.first { $0.0 == "key" }?.1
             guard confirmed, (200...399).contains(http.statusCode) else {
                 throw ToolrollClientError.refused("Toolroll didn’t confirm delivery. Check before retrying.")
@@ -2431,6 +2432,7 @@ public actor ToolrollClient {
     /// person's choice (`plan-first` only for Plan first; its absence means planning is skipped), as the remote CLI does.
     public func fileTask(title: String, project: String?, body: String, planFirst: Bool, key: String = DirectChatDateParser.makeHex32RequestId(), canvasKey: String? = nil, preset: String? = nil) async throws -> (message: String, taskId: String?) {
         if !transport.isLocalSession {
+            guard preset == nil else { throw ToolrollClientError.refused("Start a workflow on the Mac running Toolroll.") }
             var argv = ["task", "add", title]
             if let project, !project.isEmpty { argv += ["--repo", project] }
             if !body.isEmpty { argv += ["--goal", body] }

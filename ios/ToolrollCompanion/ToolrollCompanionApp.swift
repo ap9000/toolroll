@@ -96,18 +96,7 @@ private struct RootView: View {
                     .sheet(item: $appState.flowDecision) { read in
                         FlowDecisionView(appState: appState, read: read)
                     }
-                    .sheet(item: $appState.activeSkillRun) { run in
-                        SkillThreadWorkspaceView(
-                            threadTitle: run.title,
-                            workflowSubtitle: run.workflowName,
-                            upstreamSummary: nil,
-                            session: run.session,
-                            onPerformAction: { action in
-                                try await appState.workflowSkillAct(flow: run.flowId, card: run.cardId, action: action)
-                            },
-                            onClose: { appState.activeSkillRun = nil }
-                        )
-                    }
+                    .sheet(item: $appState.activeSkillRun) { SkillRunSheet(appState: appState, run: $0) }
                     .task(id: "\(appState.canvasSession)-\(appState.supportsLists)-\(appState.canRunActions)-\(appState.refreshTick)") {
                         await appState.loadLists()
                     }
@@ -129,18 +118,7 @@ private struct RootView: View {
                 .sheet(item: $appState.flowDecision) { read in
                     FlowDecisionView(appState: appState, read: read)
                 }
-                .sheet(item: $appState.activeSkillRun) { run in
-                    SkillThreadWorkspaceView(
-                        threadTitle: run.title,
-                        workflowSubtitle: run.workflowName,
-                        upstreamSummary: nil,
-                        session: run.session,
-                        onPerformAction: { action in
-                            try await appState.workflowSkillAct(flow: run.flowId, card: run.cardId, action: action)
-                        },
-                        onClose: { appState.activeSkillRun = nil }
-                    )
-                }
+                .sheet(item: $appState.activeSkillRun) { SkillRunSheet(appState: appState, run: $0) }
                 .task(id: "\(appState.canvasSession)-\(appState.supportsLists)-\(appState.canRunActions)-\(appState.refreshTick)") {
                     await appState.loadLists()
                 }
@@ -155,6 +133,24 @@ private struct RootView: View {
         .animation(interactionSpring, value: appState.approvalsSetup == nil)
         .sensoryFeedback(.success, trigger: appState.pairedCount)
         .sensoryFeedback(.success, trigger: appState.approvalsReadyCount)
+    }
+}
+
+/// A workflow step's questions or options, on the card they belong to.
+private struct SkillRunSheet: View {
+    let appState: CompanionAppState
+    let run: CompanionAppState.LiveSkillRun
+
+    var body: some View {
+        SkillThreadWorkspaceView(
+            threadTitle: run.read.card.title,
+            workflowSubtitle: run.read.flow.name,
+            upstreamLabel: run.read.card.outputs.last?.title,
+            upstreamSummary: run.read.card.outputs.last?.text,
+            session: run.session,
+            onPerformAction: { try await appState.workflowSkillAct(flow: run.read.flow.id, card: run.read.card.id, action: $0) },
+            onClose: { appState.activeSkillRun = nil }
+        )
     }
 }
 
@@ -295,79 +291,25 @@ private struct PhoneAppearance: ViewModifier {
 private struct DebugWorkflowPreviewHost: View {
     let screen: String
     let appState: CompanionAppState
-    @State private var presetId: String? = "new-feature"
-    @State private var demoSay: WorkflowSay = {
-        let say = WorkflowSay(
-            ask: { _ in .demoUnavailable },
-            read: { _ in .demoUnavailable }
-        )
-        say.available = true
-        return say
-    }()
 
     var body: some View {
         switch screen {
-        case "workflows:list":
-            WorkflowSheet(
-                load: { _, _ in .skillWorkflowsExample },
-                preview: { .example($0) },
-                confirm: { input, _ in .example(input) },
-                openEdit: { _, id in WorkflowEdit.presetExample(for: id) },
-                say: demoSay,
-                onOpenRun: { href in Task { _ = await appState.openFlowDecision(href: href) } }
-            )
-        case "workflows:choice":
-            WorkflowSheet(
-                load: { _, _ in .skillWorkflowsExample },
-                preview: { .example($0) },
-                confirm: { input, _ in .example(input) },
-                openEdit: { _, id in WorkflowEdit.presetExample(for: id) },
-                say: demoSay,
-                onOpenRun: { href in Task { _ = await appState.openFlowDecision(href: href) } },
-                initialChoiceRow: WorkflowList.skillWorkflowsExample.rows[0]
-            )
-        case "workflows:editor":
-            WorkflowSheet(
-                load: { _, _ in .skillWorkflowsExample },
-                preview: { .example($0) },
-                confirm: { input, _ in .example(input) },
-                openEdit: { _, _ in WorkflowEdit.savedNewFeatureExample() },
-                save: { .example($0) },
-                say: demoSay,
-                workflowID: "12",
-                onOpenRun: { href in Task { _ = await appState.openFlowDecision(href: href) } }
-            )
-        case "workflows:started":
-            WorkflowSheet(
-                load: { _, _ in .skillWorkflowsExample },
-                preview: { .example($0) },
-                confirm: { input, _ in .example(input) },
-                openEdit: { _, id in WorkflowEdit.presetExample(for: id) },
-                onOpenRun: { href in Task { _ = await appState.openFlowDecision(href: href) } },
-                initialResult: WorkflowResult(said: "Started “New Feature” for Offline Thread Sync.", href: "/flows/12?card=48")
-            )
-        case "skill:grill-me":
-            SkillThreadWorkspaceView(
-                threadTitle: "Offline Thread Sync",
-                workflowSubtitle: "New Feature · Live skill step",
-                session: .grillMeExample(),
-                onClose: {}
-            )
-        case "skill:new-task":
-            NavigationStack {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        WorkflowPresetPicker(selectedPresetId: $presetId, onCustomize: { _ in })
-                    }
-                    .padding(20)
-                }
-                .background(ToolrollTheme.paper.ignoresSafeArea())
-                .navigationTitle("New task")
-                .navigationBarTitleDisplayMode(.inline)
-            }
+        case "workflows:list": workflows()
+        case "workflows:choice": workflows(choice: WorkflowList.example.rows[0])
+        case "workflows:editor": workflows(id: "returns")
+        case "workflows:started": workflows(result: WorkflowResult(said: "Workflow started (demo).", href: "/flows/12?card=48"))
+        case "skill:new-task": NewTaskView(appState: appState) { _ in }
         default:
-            SkillThreadWorkspaceView(session: .grillMeExample(), onClose: {})
+            SkillRunSheet(appState: appState, run: .init(read: CompanionDemoFlow.skill,
+                                                         session: screen == "skill:mock-abc" ? .mockABCExample() : .grillMeExample()))
         }
+    }
+
+    private func workflows(id: String? = nil, choice: WorkflowList.Row? = nil, result: WorkflowResult? = nil) -> some View {
+        WorkflowSheet(load: { _, _ in .example }, preview: { .example($0) }, confirm: { input, _ in .example(input) },
+                      openEdit: { _, id in try WorkflowEdit.example(id) }, workflowID: id,
+                      onOpenRun: { href in Task { _ = await appState.openFlowDecision(href: href) } },
+                      initialResult: result, initialChoiceRow: choice)
     }
 }
 #endif

@@ -23,7 +23,14 @@ final class NewTaskModel {
     var details = ""
     var planFirst = true
     var selectedPresetId: String? = nil
-    private(set) var presets: [WorkflowPresetSummary] = WorkflowPresetSummary.builtInPresets
+    /// The workflows the Mac offers, and the project they were read for: each may name that project's own workflow.
+    private(set) var presets: [WorkflowPresetSummary] = []
+    private(set) var presetsProject: String?
+    /// The workflow to start. A link becomes a task of its own, so it never goes with one.
+    var preset: WorkflowPresetSummary? {
+        guard link == nil, project != nil, let selectedPresetId else { return nil }
+        return presets.first { $0.id == selectedPresetId }
+    }
     var linkText = ""
     private(set) var link: LinkPreview?
     private(set) var readingLink = false
@@ -54,11 +61,18 @@ final class NewTaskModel {
             let answer = try await app.chatFetch(scope: scope) { try await $0.workProjects() }
             projects = answer.projects
             if project == nil || !answer.projects.contains(where: { $0.id == project }) { project = answer.projects.first?.id }
-            presets = await app.workflowPresets(project: project)
             phase = answer.canCreate ? .ready : .unavailable(answer.problem ?? "You can't start tasks here.")
         } catch {
             phase = .unavailable(loadFailureMessage(error))
         }
+    }
+
+    func loadPresets(app: CompanionAppState) async {
+        guard let project else { return }
+        let read = await app.workflowPresets(project: project)
+        guard !Task.isCancelled, project == self.project, scope == app.chatScope else { return }
+        presets = read
+        presetsProject = project
     }
 
     func readLink(app: CompanionAppState) async {
@@ -89,9 +103,10 @@ final class NewTaskModel {
             project: project,
             title: link == nil ? words : nil,
             description: link == nil && !more.isEmpty ? more : nil,
-            // A link's text is the plan to approve (as the console's import): no code-reading choice for it.
-            planFirst: link == nil ? planFirst : false,
-            preset: link == nil ? selectedPresetId : nil,
+            // A link's text is the plan to approve (as the console's import), and a workflow has its own steps: no
+            // code-reading choice for either.
+            planFirst: link == nil && preset == nil ? planFirst : false,
+            preset: preset?.id,
             link: link.map { TaskCreateRequest.Link(url: $0.url, head: $0.head) },
             idempotencyKey: UUID().uuidString.lowercased()
         )
@@ -125,7 +140,7 @@ struct NewTaskView: View {
     let onPromptFiled: (() -> Void)?
     @State private var model: NewTaskModel
     @State private var showLink = false
-    @State private var customizingEdit: WorkflowEdit?
+    @State private var customizing: WorkflowPresetSummary?
     @State private var filedCount = 0
     @FocusState private var focus: Field?
     @Environment(\.dismiss) private var dismiss
@@ -169,7 +184,7 @@ struct NewTaskView: View {
                         if model.filing {
                             ProgressView()
                         } else {
-                            Button(model.problem == nil ? "File" : "Retry") {
+                            Button(model.problem != nil ? "Retry" : model.preset == nil ? "File" : "Start") {
                                 Task {
                                     if let made = await model.file(app: appState) {
                                         finish(made)
@@ -178,7 +193,7 @@ struct NewTaskView: View {
                             }
                             .fontWeight(.semibold)
                             .disabled(!model.canFile)
-                            .accessibilityLabel(model.problem == nil ? "File task" : "Retry")
+                            .accessibilityLabel(model.problem != nil ? "Retry" : model.preset == nil ? "File task" : "Start workflow")
                         }
                     }
                 }
@@ -199,17 +214,14 @@ struct NewTaskView: View {
         }
         .sensoryFeedback(.success, trigger: filedCount)
         .onAppear(perform: applyDebugFill)
-        .sheet(item: Binding(
-            get: { customizingEdit.map { CustomizingPresetSheet(id: $0.id, edit: $0) } },
-            set: { if $0 == nil { customizingEdit = nil } }
-        )) { item in
-            WorkflowPresetEditorView(source: item.edit, close: { customizingEdit = nil })
+        .sheet(item: $customizing, onDismiss: { Task { await model.loadPresets(app: appState) } }) { preset in
+            PhoneWorkflowSheet(app: appState, project: model.project, workflowID: preset.workflow ?? preset.templateId, onMac: nil)
         }
     }
 
-    private struct CustomizingPresetSheet: Identifiable {
-        let id: String
-        let edit: WorkflowEdit
+    /// Opening the workflow needs the Mac, and the one it named for this project.
+    private var canCustomize: Bool {
+        appState.editsWorkflows && !appState.isOffline && model.presetsProject == model.project
     }
 
     private func finish(_ made: TaskCreateResult) {
@@ -247,22 +259,14 @@ struct NewTaskView: View {
                     words
                 }
                 if model.link == nil {
-                    WorkflowPresetPicker(
-                        presets: model.presets,
-                        selectedPresetId: $model.selectedPresetId,
-                        onCustomize: { preset in
-                            Task {
-                                if let project = model.project, appState.editsWorkflows,
-                                   let live = try? await appState.workflowOpen(project, preset.templateId) {
-                                    customizingEdit = live
-                                } else {
-                                    customizingEdit = WorkflowEdit.presetExample(for: preset.id)
-                                }
-                            }
-                        }
-                    )
-                    planToggle
-                    linkEntry
+                    if model.project != nil, !model.presets.isEmpty {
+                        WorkflowPresetPicker(presets: model.presets, selectedPresetId: $model.selectedPresetId,
+                                             onCustomize: canCustomize ? { customizing = $0 } : nil)
+                    }
+                    if model.preset == nil {
+                        planToggle
+                        linkEntry
+                    }
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     if let problem = model.problem {
@@ -272,9 +276,11 @@ struct NewTaskView: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityAddTraits(.updatesFrequently)
                     }
-                    Text("Nothing is built until you approve its plan.")
-                        .font(.footnote)
-                        .foregroundStyle(ToolrollTheme.muted)
+                    if model.preset == nil {
+                        Text("Nothing is built until you approve its plan.")
+                            .font(.footnote)
+                            .foregroundStyle(ToolrollTheme.muted)
+                    }
                 }
                 .padding(.horizontal, 4)
             }
@@ -282,6 +288,7 @@ struct NewTaskView: View {
             .disabled(model.filing || model.readingLink)
         }
         .scrollDismissesKeyboard(.interactively)
+        .task(id: model.project) { await model.loadPresets(app: appState) }
         .task {
             try? await Task.sleep(for: .milliseconds(350))
             if model.title.isEmpty, model.link == nil { focus = .title }
@@ -446,6 +453,7 @@ struct NewTaskView: View {
     /// DEBUG `--new-task-draft`: fills the composer with realistic words for screenshots.
     private func applyDebugFill() {
         #if DEBUG
+        if appState.debugScreen == "skill:new-task" { model.selectedPresetId = "new-feature" }
         guard ProcessInfo.processInfo.arguments.contains("--new-task-draft"), model.title.isEmpty else { return }
         model.title = "Show tax on the checkout total"
         model.details = "Add a tax line under the subtotal on the checkout page, rounded to cents. Keep the total's current layout on phones."

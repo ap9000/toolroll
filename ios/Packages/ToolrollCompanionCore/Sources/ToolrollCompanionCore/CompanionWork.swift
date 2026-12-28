@@ -111,7 +111,8 @@ public struct TaskCreateRequest: Codable, Equatable, Sendable {
 }
 
 public struct TaskCreateResult: Codable, Equatable, Sendable {
-    public let task: String
+    /// The task filed. None when a workflow was started: its steps file their own, and `flowHref` opens the run.
+    public let task: String?
     public let title: String?
     public let planning: Bool
     public let replayed: Bool
@@ -121,7 +122,7 @@ public struct TaskCreateResult: Codable, Equatable, Sendable {
     public let flowHref: String?
 
     public init(
-        task: String,
+        task: String?,
         title: String?,
         planning: Bool,
         replayed: Bool,

@@ -89,6 +89,8 @@ struct IPadRootView: View {
     @State private var columns: NavigationSplitViewVisibility = .all
     @State private var showSettings = false
     @State private var showNewTask = false
+    /// A workflow just started, opened once the New task sheet is gone.
+    @State private var startedRun: String?
     @State private var showCanvas = false
     @State private var showBrowser = false
     @State private var showJump = false
@@ -123,9 +125,13 @@ struct IPadRootView: View {
         .navigationSplitViewStyle(.balanced)
         .background(ToolrollTheme.paper.ignoresSafeArea())
         .sheet(isPresented: $showSettings) { SettingsView(appState: appState) }
-        .sheet(isPresented: $showNewTask) {
+        .sheet(isPresented: $showNewTask, onDismiss: {
+            guard let href = startedRun else { return }
+            startedRun = nil
+            Task { if let error = await appState.openFlowDecision(href: href) { appState.notice = error } }
+        }) {
             NewTaskView(appState: appState) { made in
-                select(.task(made.task))
+                if let task = made.task { select(.task(task)) } else { startedRun = made.flowHref }
                 Task { await appState.loadInbox(filter.view, quiet: true) }
             }
         }
@@ -246,7 +252,7 @@ struct IPadRootView: View {
                 DecideDeckView(
                     appState: appState,
                     onOpenTask: { taskId in select(.task(taskId)) },
-                    onOpenFlow: { href in Task { _ = await appState.openFlowDecision(href: href) } }
+                    onOpenFlow: { href in Task { if let error = await appState.openFlowDecision(href: href) { appState.notice = error } } }
                 )
             }
         case nil:

@@ -11,13 +11,15 @@ public struct NewTaskSheet: View {
     @State private var details: String = ""
     @State private var project: String = ""
     @State private var planFirst: Bool = true
-    @State private var selectedPresetId: String? = nil
-    @State private var presets: [WorkflowPresetSummary] = WorkflowPresetSummary.builtInPresets
-    @State private var customizingEdit: WorkflowEdit?
+    @State private var selectedPresetId: String?
+    @State private var presets: [WorkflowPresetSummary] = []
+    @State private var presetsProject: String?
+    @State private var customizing: WorkflowPresetSummary?
     @FocusState private var titleFocused: Bool
 
-    public init(store: WorkbenchStore) {
+    public init(store: WorkbenchStore, preset: String? = nil) {
         self.store = store
+        _selectedPresetId = State(initialValue: preset)
     }
 
     public var body: some View {
@@ -70,33 +72,24 @@ public struct NewTaskSheet: View {
                     .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
 
-            WorkflowPresetPicker(
-                presets: presets,
-                selectedPresetId: $selectedPresetId,
-                onCustomize: { preset in
-                    Task {
-                        let resolved = store.resolvedProjectPath(for: project.isEmpty ? nil : project)
-                        if let resolved, let client = store.client,
-                           let live = try? await client.workflowOpen(project: resolved, id: preset.templateId) {
-                            customizingEdit = live
-                        } else {
-                            customizingEdit = WorkflowEdit.presetExample(for: preset.id)
-                        }
-                    }
-                }
-            )
+            if !project.isEmpty, !presets.isEmpty {
+                WorkflowPresetPicker(presets: presets, selectedPresetId: $selectedPresetId,
+                                     onCustomize: canCustomize ? { customizing = $0 } : nil)
+            }
 
-            HStack(spacing: 8) {
-                Toggle("Plan first", isOn: $planFirst)
-                    .toggleStyle(.checkbox)
-                    .font(.system(size: 12))
-                    .foregroundStyle(ToolrollPalette.ink)
-                if planFirst {
-                    Text("Nothing is built until you approve its plan.")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(ToolrollPalette.muted)
+            if preset == nil {
+                HStack(spacing: 8) {
+                    Toggle("Plan first", isOn: $planFirst)
+                        .toggleStyle(.checkbox)
+                        .font(.system(size: 12))
+                        .foregroundStyle(ToolrollPalette.ink)
+                    if planFirst {
+                        Text("Nothing is built until you approve its plan.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(ToolrollPalette.muted)
+                    }
+                    Spacer()
                 }
-                Spacer()
             }
 
             if let problem = draft.problem {
@@ -111,7 +104,7 @@ public struct NewTaskSheet: View {
                 }
                 .buttonStyle(KitButtonStyle(.ghost))
 
-                Button(draft.isSending ? "Filing…" : draft.problem == nil ? "File task" : "Retry") {
+                Button(draft.isSending ? (preset == nil ? "Filing…" : "Starting…") : draft.problem != nil ? "Retry" : preset == nil ? "File task" : "Start workflow") {
                     submit()
                 }
                 .buttonStyle(KitButtonStyle(.primary))
@@ -126,29 +119,37 @@ public struct NewTaskSheet: View {
             project = store.selectedProject ?? ""
             titleFocused = true
         }
-        .task(id: project) {
-            if let client = store.client,
-               let response = try? await client.workflowPresets(project: store.resolvedProjectPath(for: project.isEmpty ? nil : project)),
-               !response.presets.isEmpty {
-                presets = response.presets
-            }
-        }
-        .sheet(item: Binding(
-            get: { customizingEdit.map { CustomizingEditItem(id: $0.id, edit: $0) } },
-            set: { if $0 == nil { customizingEdit = nil } }
-        )) { item in
-            WorkflowPresetEditorView(source: item.edit, close: { customizingEdit = nil })
+        .task(id: project) { await loadPresets() }
+        .sheet(item: $customizing, onDismiss: { Task { await loadPresets() } }) { preset in
+            MacWorkflowSheet(store: store, project: project, workflowID: preset.workflow ?? preset.templateId)
         }
     }
 
-    private struct CustomizingEditItem: Identifiable {
-        let id: String
-        let edit: WorkflowEdit
+    private var preset: WorkflowPresetSummary? {
+        project.isEmpty ? nil : presets.first { $0.id == selectedPresetId }
+    }
+
+    private var canCustomize: Bool {
+        presetsProject == project && (store.activeProfile.isDemo || store.isLocalSession && store.client != nil)
+    }
+
+    private func loadPresets() async {
+        guard !project.isEmpty else { return }
+        let asked = project
+        var read: [WorkflowPresetSummary] = []
+        if store.activeProfile.isDemo {
+            read = WorkflowPresetSummary.builtInPresets
+        } else if let client = store.client, let path = store.resolvedProjectPath(for: asked) {
+            read = (try? await client.workflowPresets(project: path).presets) ?? []
+        }
+        guard !Task.isCancelled, asked == project else { return }
+        presets = read
+        presetsProject = asked
     }
 
     private func submit() {
         let trimmed = details.trimmingCharacters(in: .whitespacesAndNewlines)
-        store.submitTaskDraft($draft, project: project.isEmpty ? nil : project, planFirst: planFirst,
-                              details: trimmed, preset: selectedPresetId)
+        store.submitTaskDraft($draft, project: project.isEmpty ? nil : project, planFirst: planFirst && preset == nil,
+                              details: trimmed, preset: preset)
     }
 }

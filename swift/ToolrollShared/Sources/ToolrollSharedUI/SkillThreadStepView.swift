@@ -20,7 +20,6 @@ public struct SkillThreadStepView: View {
     public var specPresentation: SpecPresentation
     public var isInspectorOpen: Bool
     public var onToggleInspector: (() -> Void)?
-    public var onOpenCanvasPage: ((String) -> Void)?
     public var onAction: (SkillStepAction) -> Void
 
     @Environment(\.toolrollThemeColors) private var colors
@@ -32,14 +31,12 @@ public struct SkillThreadStepView: View {
         specPresentation: SpecPresentation = .compactPill,
         isInspectorOpen: Bool = false,
         onToggleInspector: (() -> Void)? = nil,
-        onOpenCanvasPage: ((String) -> Void)? = nil,
         onAction: @escaping (SkillStepAction) -> Void
     ) {
         self.session = session
         self.specPresentation = specPresentation
         self.isInspectorOpen = isInspectorOpen
         self.onToggleInspector = onToggleInspector
-        self.onOpenCanvasPage = onOpenCanvasPage
         self.onAction = onAction
     }
 
@@ -66,7 +63,7 @@ public struct SkillThreadStepView: View {
                         LiveSpecPreviewView(
                             spec: spec,
                             mode: .inline,
-                            canApprove: !spec.locked && session.status != .handedOff,
+                            canApprove: session.canApproveBrief,
                             onApprove: {
                                 showBriefSheet = false
                                 onAction(.approveSpec(expectedRevision: session.revision))
@@ -113,7 +110,7 @@ public struct SkillThreadStepView: View {
                 LiveSpecPreviewView(
                     spec: spec,
                     mode: .inline,
-                    canApprove: !spec.locked && session.status != .handedOff,
+                    canApprove: session.canApproveBrief,
                     onApprove: { onAction(.approveSpec(expectedRevision: session.revision)) }
                 )
             }
@@ -122,43 +119,13 @@ public struct SkillThreadStepView: View {
                 ABVisualPickerCard(
                     payload: payload,
                     sessionRevision: session.revision,
-                    nextStepTitle: session.nextStepTitle,
-                    onOpenCanvasPage: onOpenCanvasPage,
-                    onAction: onAction
-                )
-            }
-        case .diffTriage:
-            if let payload = session.diffTriage {
-                DiffFindingsTriageCard(
-                    payload: payload,
-                    sessionRevision: session.revision,
-                    nextStepTitle: session.nextStepTitle,
-                    isPrimaryAction: !session.primitives.contains(.approvalGate),
-                    onAction: onAction
-                )
-            }
-        case .screenshotGallery:
-            if let payload = session.screenshotGallery {
-                ScreenshotGalleryCard(payload: payload)
-            }
-        case .approvalGate:
-            if let payload = session.approvalGate {
-                ApprovalPasskeyGateCard(
-                    payload: payload,
-                    sessionRevision: session.revision,
-                    onAction: onAction
-                )
-            }
-        case .secretInput:
-            if let payload = session.secretInput {
-                SecretInputCard(
-                    payload: payload,
-                    sessionRevision: session.revision,
                     onAction: onAction
                 )
             }
         case .unknown:
-            EmptyView()
+            Text("Update Toolroll to see this part of the step.")
+                .font(DesignTokens.typeCallout)
+                .foregroundStyle(DesignTokens.textSecondary)
         }
     }
 }
@@ -189,12 +156,6 @@ public struct SkillStepHeaderView: View {
                     .font(DesignTokens.typeHeadline)
                     .foregroundStyle(DesignTokens.textPrimary)
                 Spacer(minLength: 0)
-                if let model = session.model, !model.isEmpty {
-                    Text(verbatim: model)
-                        .font(DesignTokens.typeCaption)
-                        .foregroundStyle(DesignTokens.textSecondary)
-                        .lineLimit(1)
-                }
                 if specPresentation == .externalInspector, session.liveSpec != nil, let onToggleInspector {
                     Button(action: onToggleInspector) {
                         Label(isInspectorOpen ? "Hide Brief" : "Show Brief", systemImage: "sidebar.right")
@@ -219,7 +180,7 @@ public struct SkillStepHeaderView: View {
                                 .foregroundStyle(DesignTokens.textPrimary)
                                 .lineLimit(1)
                             Text(verbatim: spec.locked
-                                 ? "Locked · Passed to \(spec.nextStepTitle ?? "next step")"
+                                 ? spec.nextStepTitle.map { "Approved · Passed to \($0)" } ?? "Approved"
                                  : "\(spec.filledSectionCount) of \(spec.sections.count) sections filled · Tap to inspect")
                                 .font(DesignTokens.typeCaption)
                                 .foregroundStyle(DesignTokens.textSecondary)
@@ -246,7 +207,7 @@ public struct SkillStepHeaderView: View {
         let (symbol, fill, ink): (String, Color, Color) = switch session.status {
         case .waiting: ("questionmark", DesignTokens.statusNeeds, DesignTokens.statusOnNeeds)
         case .ready: ("ellipsis", DesignTokens.statusWorking, DesignTokens.statusOnFill)
-        case .locked, .handedOff: ("checkmark", DesignTokens.statusDone, DesignTokens.statusOnFill)
+        case .handedOff: ("checkmark", DesignTokens.statusDone, DesignTokens.statusOnFill)
         }
         return Image(systemName: symbol)
             .font(.system(size: 9, weight: .bold))
@@ -294,14 +255,12 @@ public struct QuestionInterrogationCard: View {
                 activeQuestionBlock(question)
             } else if let spec, !spec.locked, !isHandedOff {
                 readyToApproveBlock(spec)
-            } else if isHandedOff, let spec {
-                handedOffBanner(spec)
             }
         }
         .padding(DesignTokens.spaceLg)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            payload.allAnswered || isHandedOff ? colors.surfaceCell : DesignTokens.surfaceQuestion,
+            payload.allAnswered || isHandedOff ? colors.stepBlock : DesignTokens.surfaceQuestion,
             in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous)
         )
         .accessibilityIdentifier("skill.primitive.questionCard")
@@ -500,30 +459,6 @@ public struct QuestionInterrogationCard: View {
             .accessibilityIdentifier("skill.spec.approve")
         }
     }
-
-    private func handedOffBanner(_ spec: SkillLiveSpecPayload) -> some View {
-        HStack(spacing: DesignTokens.spaceSm) {
-            Image(systemName: "lock.fill")
-                .foregroundStyle(DesignTokens.statusDone)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: "\(spec.title) locked")
-                    .font(DesignTokens.typeHeadline)
-                    .foregroundStyle(DesignTokens.textPrimary)
-                if let next = spec.nextStepTitle {
-                    Text(verbatim: "Passed automatically to \(next)")
-                        .font(DesignTokens.typeFootnote)
-                        .foregroundStyle(DesignTokens.textSecondary)
-                }
-            }
-            Spacer(minLength: 0)
-            if let digest = spec.digest {
-                Text(verbatim: digest)
-                    .font(DesignTokens.typeMono)
-                    .foregroundStyle(DesignTokens.textSecondary)
-            }
-        }
-    }
 }
 
 // MARK: - Primitive 2: Live Spec / Artifact Preview
@@ -582,7 +517,7 @@ public struct LiveSpecPreviewView: View {
                 }
             }
 
-            if canApprove, let onApprove {
+            if !spec.locked, let onApprove {
                 Divider()
                 HStack(spacing: DesignTokens.spaceSm) {
                     if let next = spec.nextStepTitle {
@@ -593,6 +528,7 @@ public struct LiveSpecPreviewView: View {
                     Spacer(minLength: 0)
                     Button(spec.approveLabel, action: onApprove)
                         .buttonStyle(ThemeButtonStyle(compact: mode == .inspector, expand: false))
+                        .disabled(!canApprove)
                         .accessibilityIdentifier("skill.spec.inspectorApprove")
                 }
             } else if let digest = spec.digest {

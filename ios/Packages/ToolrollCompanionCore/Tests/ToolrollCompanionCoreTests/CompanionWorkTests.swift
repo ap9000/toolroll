@@ -310,6 +310,13 @@ func filingReceipt() async throws {
     #expect(receipt.task == "tax")
     let sent = await h.mac.params.filter { $0["project"] != nil }
     #expect(sent.count == 2 && sent.first == sent.last)
+    // A workflow files no task of its own: the run it started is the receipt, and without either nothing is confirmed.
+    await h.mac.set("task.create", .result(#"{"title":"Fix totals","planning":false,"preset":"bug-fix","flow":3,"card":9,"flowHref":"/flows/3?card=9","replayed":false}"#))
+    let started = try await source.createTask(draft)
+    #expect(started.task == nil)
+    #expect(flowCardRef(started.flowHref)?.card == 9)
+    await h.mac.set("task.create", .result(#"{"title":"Fix totals","planning":false,"replayed":false}"#))
+    await #expect(throws: CompanionRPCError.self) { _ = try await source.createTask(draft) }
 }
 
 @Test("Only the requested run's saved note confirms live steering")

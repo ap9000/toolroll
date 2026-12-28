@@ -11,7 +11,7 @@ struct FlowDecisionSheet: View {
     @State private var draft = ""
     @State private var sending = false
     @State private var liveSkillSession: SkillStepSession?
-    @State private var checkedSkill = false
+    @State private var skillProblem: String?
 
     private var card: FlowDecisionCard { session.card }
 
@@ -21,6 +21,7 @@ struct FlowDecisionSheet: View {
                 SkillThreadWorkspaceView(
                     threadTitle: card.title,
                     workflowSubtitle: "\(session.flow.name) · \(session.flow.project)",
+                    upstreamLabel: card.outputs?.last?.title,
                     upstreamSummary: card.outputs?.last?.text,
                     session: liveSkillSession,
                     onPerformAction: { action in
@@ -31,9 +32,6 @@ struct FlowDecisionSheet: View {
                         Task { await store.refreshAll() }
                         return response
                     },
-                    onCompleted: { _ in
-                        Task { await store.refreshAll() }
-                    },
                     onClose: { dismiss() }
                 )
                 .frame(minWidth: 820, idealWidth: 960, minHeight: 560, idealHeight: 680)
@@ -41,14 +39,20 @@ struct FlowDecisionSheet: View {
                 decisionBody
             }
         }
-        .task(id: "\(session.flow.id):\(card.id)") {
-            guard !checkedSkill else { return }
-            checkedSkill = true
-            if let client = store.client,
-               let read = try? await client.workflowSkillRead(flow: session.flow.id, card: card.id),
-               let active = read.session {
-                liveSkillSession = active
-            }
+        .task(id: session.id) { await readSkill() }
+    }
+
+    private func readSkill() async {
+        guard card.ask == .none, let client = store.client, !store.activeProfile.isDemo else { return }
+        skillProblem = nil
+        do {
+            liveSkillSession = try await client.workflowSkillRead(flow: session.flow.id, card: card.id).session
+        } catch ToolrollClientError.httpStatus(404, _) {
+            liveSkillSession = nil
+        } catch is CancellationError {
+            return
+        } catch {
+            skillProblem = "Couldn’t read this step. Check the connection and try again."
         }
     }
 
@@ -166,9 +170,13 @@ struct FlowDecisionSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
             openRow
         case .none:
-            Text("Nothing on this card waits on you now.")
+            Text(skillProblem ?? "Nothing on this card waits on you now.")
                 .font(.system(size: 13))
-                .foregroundStyle(ToolrollPalette.muted)
+                .foregroundStyle(skillProblem == nil ? ToolrollPalette.muted : ToolrollPalette.danger)
+            if skillProblem != nil {
+                Button("Try again") { Task { await readSkill() } }
+                    .buttonStyle(KitButtonStyle(.ghost))
+            }
             openRow
         }
     }
