@@ -110,6 +110,9 @@ jobs:
           key: ios-swiftpm-${{ steps.xcode.outputs.version }}-${{ hashFiles('ios/ToolrollCompanion.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
       - name: Debug Simulator app and UI tests
         if: *build-app
+        # A pull request builds the Simulator app for Apple chips only; ios-nightly.yml and a manual run build Intel too.
+        env: &simulator-archs
+          IOS_SIMULATOR_ARCHS: ${{ github.event_name == 'pull_request' && 'arm64' || '' }}
         run: bash ios/scripts/build-ci.sh debug "$RUNNER_TEMP/dd"
       - name: Debug device app and launch hook checks
         if: *build-app
@@ -140,6 +143,7 @@ jobs:
         with: *downloads
       - name: Release Simulator app and privacy checks
         if: *app
+        env: *simulator-archs
         run: bash ios/scripts/build-ci.sh release "$RUNNER_TEMP/dd"
 
   # The required one. GitHub reads a skipped required check as passed, and a cancelled run skips the jobs it hadn't
