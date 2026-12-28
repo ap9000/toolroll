@@ -152,7 +152,7 @@ import { attemptKeyOf, closeRunQuestions, noteOpenTool, recordAgentTurn } from "
 import { builderLog, openStatusFile, pulseAgentBoard, startBranchWatch, removeStatusFile, statusBrief, type AgentPulseState } from "./agent-pulse.js";
 import { withAgentTurns } from "./agent-turns.js";
 import { agentValueWithoutKeys } from "./structured-json.js";
-import { PROOF_LIMITS, parseProof, proofKeeper, serializeProof, adjudicate, sameDiffStatFacts, type DiffStatFacts, type ScreenshotOutcome, type VerifyCommandFacts } from "./proof.js";
+import { PROOF_LIMITS, parseProofAsWritten, proofKeeper, serializeProof, adjudicate, sameDiffStatFacts, type DiffStatFacts, type ScreenshotOutcome, type VerifyCommandFacts } from "./proof.js";
 import { parseHandoffArtifact, readHandoffResult, type HandoffArtifact, type HandoffResult } from "./contracts/handoff.js";
 import { wrapUpShare, wrapUpTimeLeft, wrapUpWords, type WrapUpShare } from "./handoff-wrap-up.js";
 import { readVerifiedCommit } from "./commit-extract.js";
@@ -3447,12 +3447,12 @@ async function settleProof(
     // Missing or unremovable — the file was never staged either way.
   }
 
-  let proofParse: ReturnType<typeof parseProof> | null = null;
+  let proofParse: ReturnType<typeof parseProofAsWritten> | null = null;
   // Judged by its own words, and saved without the keys in them.
   let keep = <T,>(said: T): T => agentValueWithoutKeys(said);
   const proofArtifactPresent = read.ok;
   if (read.ok) {
-    proofParse = parseProof(read.raw.toString("utf8"));
+    proofParse = parseProofAsWritten(read.raw.toString("utf8"));
     if (proofParse.ok) {
       keep = proofKeeper(proofParse.proof, diffStat?.paths ?? []);
       // Re-serialized from the validated shape, never the agent's raw
