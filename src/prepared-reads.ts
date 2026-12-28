@@ -10,7 +10,7 @@
 import type { Store } from "./store.js";
 
 const ATTEMPTS = 3;
-class InputsChanged extends Error {
+export class InputsChanged extends Error {
   constructor() { super("What this run's context rests on kept changing. Try again."); }
 }
 

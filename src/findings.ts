@@ -19,7 +19,7 @@ import { fence } from "./brief-fence.js";
 import { retryWriteOnBusy } from "./busy-retry.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import { readingFleet } from "./fleet-schema.js";
-import { PreparedReads } from "./prepared-reads.js";
+import { InputsChanged, PreparedReads } from "./prepared-reads.js";
 import { buildReviewOf } from "./review-switch.js";
 import { failedVerificationEvidence } from "./verification-evidence.js";
 import { parseHandoffResult } from "./result-evidence-readers.js";
@@ -1138,25 +1138,32 @@ const changedSince = (reads: PreparedReads, worktree: string, fromSha: string, t
 const holdsFile = (reads: PreparedReads, worktree: string, head: string, path: string): boolean =>
   reads.read(["file", worktree, head, path], () => fileAt(worktree, head, path));
 
+/** The answers one attempt saved. They're found through its family's findings, the only ones it can be given: an answer
+ * has no index of its own by run. */
+const savedAnswers = (store: Store, run: { id: number; taskRef: number }): Record<string, unknown>[] => {
+  const taskId = store.refById(run.taskRef)?.externalId;
+  return taskId === undefined ? [] : store.handle.prepare(`SELECT a.* FROM finding f CROSS JOIN finding_answer a ON a.finding = f.id
+    WHERE f.family_root = ? AND a.run = ? AND a.state = 'saved' ORDER BY a.id`).all(familyRootOf(store, taskId), run.id);
+};
+
 /**
- * What git says about the answers this attempt gave, asked before its ending is written, so nobody waits for the
- * database while git runs. It decides nothing: `settleFindingAnswers` reads each finding again under the lock, and a
- * finding that moved on asks about other commits, which it then reads itself.
+ * Asks git everything `settleFindingAnswers` will ask about the answers this attempt gave. It decides nothing. Run before
+ * the attempt's ending is written and again under its lock (PreparedReads.write), so git never runs while others wait for
+ * the database: a finding that moved on in between asks about other commits, and the write starts over.
  */
-export function readAnswerFacts(store: Store, root: string, runId: number, worktree: string): PreparedReads {
-  const reads = new PreparedReads();
+export function askAnswerFacts(store: Store, root: string, runId: number, worktree: string, reads: PreparedReads): void {
   try {
     readingFleet(() => {
       const run = store.getRun(runId);
       const head = run?.headRevision ?? run?.baseRevision ?? null;
-      if (head === null) return;
+      if (run === null || head === null) return;
       const ask = (findingId: number, fixed: boolean, file: string | null) => {
         const finding = getFinding(store, findingId);
         if (finding === null || finding.state !== "open") return;
         if (!fixed) { if (file ?? finding.file) holdsFile(reads, worktree, head, (file ?? finding.file)!); }
         else if (finding.revision !== null && finding.revision !== head) changedSince(reads, worktree, finding.revision, head);
       };
-      for (const row of store.handle.prepare("SELECT finding, answer, file FROM finding_answer WHERE run = ? AND state = 'saved'").all(runId)) {
+      for (const row of savedAnswers(store, run)) {
         ask(Number(row["finding"]), row["answer"] === "accepted", row["file"] === null ? null : String(row["file"]));
       }
       const handoff = parseHandoffResult(store.artifactsFor(runId), root);
@@ -1164,8 +1171,7 @@ export function readAnswerFacts(store: Store, root: string, runId: number, workt
         if (one.reply !== "question") ask(one.findingId, one.reply === "fixed", one.file ?? null);
       }
     }, undefined);
-  } catch { /* what's missing is read when the answers settle */ }
-  return reads;
+  } catch (error) { if (error instanceof InputsChanged) throw error; /* else the answers stay saved */ }
 }
 
 /**
@@ -1180,7 +1186,7 @@ export function settleFindingAnswers(store: Store, runId: number, worktree: stri
   return readingFleet(() => {
     const run = store.getRun(runId);
     if (run === null) return 0;
-    const saved = store.handle.prepare("SELECT * FROM finding_answer WHERE run = ? AND state = 'saved'").all(runId);
+    const saved = savedAnswers(store, run);
     if (saved.length === 0) return 0;
     const committedHead = run.headRevision ?? null;
     const checkHead = run.headRevision ?? run.baseRevision ?? null;

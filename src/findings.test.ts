@@ -73,13 +73,18 @@ describe("an answer counts against what the machine saw", () => {
     expect(getFinding(store, id)).toMatchObject({ state, answer: { state: standing } });
   });
 
-  test("a build's answers settle with its ending, and nobody waits for the database while git checks them", async () => {
+  test.each([["nothing moves", 0], ["a finding moves on meanwhile", 1], ["it moves on every time", 99]] as const)("a build's answers settle with its ending, and nobody waits for the database while git checks them (%s)", async (_, moves) => {
     const { store, taskRef, runId, repo, wt, evidence, sh } = makeFixture("t-9");
     const real = checkoutGit.viewedGitSync, asked: string[] = [], locked: string[] = [];
+    // The same finding, sent again about a newer commit: its round stays.
+    const newer = Array.from({ length: 4 }, (_, one) => sh("commit-tree", "HEAD^{tree}", "-m", String(one)));
+    let moved = 99;
     vi.spyOn(checkoutGit, "viewedGitSync").mockImplementation((...args) => {
       asked.push(args[1][0]!);
       if ((store.handle as unknown as { isTransaction: boolean }).isTransaction) locked.push(args[1].join(" "));
-      return real(...args);
+      const answer = real(...args);
+      if (args[1][0] === "diff" && moved < moves) store.handle.prepare("UPDATE finding SET revision = ? WHERE file = 'names.ts'").run(newer[moved++]!);
+      return answer;
     });
     try {
       const [fixed, wrong] = ["names.ts", "names.test.ts"].map(file => {
@@ -95,12 +100,17 @@ describe("an answer counts against what the machine saw", () => {
           findingReplies: [{ findingId: fixed, reply: "fixed", reason: "Renamed it." }, { findingId: wrong, reply: "disagree", reason: "The test is right.", file: "names.test.ts" }] }));
         return { ...OK, stdout: JSON.stringify({ result: "Done" }) };
       } });
-      asked.length = 0;
-      locked.length = 0;
+      asked.length = locked.length = moved = 0;
+      const prepared = vi.spyOn(store.handle, "prepare");
       expect(disposeBuildOutcome({ ...request, store, policy: "tick", repo, origin: "ours", provider: "claude", model: "sonnet", worktreePath: wt }, result)).toMatchObject({ kind: "built" });
-      expect(getFinding(store, fixed!)).toMatchObject({ state: "accepted", answer: { state: "counted", revision: sh("rev-parse", "HEAD") } });
-      expect(getFinding(store, wrong!)).toMatchObject({ state: "rejected", answer: { state: "counted" } });
-      expect(asked.sort()).toEqual(["cat-file", "diff"]);
+      if (moves < 99) {
+        expect(getFinding(store, fixed!)).toMatchObject({ state: "accepted", answer: { state: "counted", revision: sh("rev-parse", "HEAD") } });
+        expect(getFinding(store, wrong!)).toMatchObject({ state: "rejected", answer: { state: "counted" } });
+      } else for (const id of [fixed, wrong]) expect(getFinding(store, id!)).toMatchObject({ state: "open", answer: { state: "saved" } });
+      const answers = [...new Set(prepared.mock.calls.map(([sql]) => sql))].filter(sql => /^SELECT .* finding_answer /s.test(sql));
+      expect(answers).not.toEqual([]);
+      expect(answers.flatMap(sql => store.handle.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map(row => String(row["detail"]))).filter(step => step.startsWith("SCAN"))).toEqual([]);
+      expect(asked.filter(one => one === "diff")).toHaveLength(Math.min(moves, 2) + 1);
       expect(locked).toEqual([]);
     } finally { vi.restoreAllMocks(); store.close(); }
   });

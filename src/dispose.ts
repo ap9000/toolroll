@@ -32,8 +32,8 @@ import { modeTermsFromJson } from "./modes.js";
 import { evidenceRoot, readVerifiedArtifact, writeEvidenceFile } from "./evidence.js";
 import { queueBuildReview, regateAttempt } from "./build-review.js";
 import { followBuiltRun } from "./check-repair.js";
-import { readAnswerFacts } from "./findings.js";
-import type { PreparedReads } from "./prepared-reads.js";
+import { askAnswerFacts } from "./findings.js";
+import { InputsChanged, PreparedReads } from "./prepared-reads.js";
 import { homedir } from "node:os";
 import type { BuildResult } from "./builder.js";
 import type { ClosedState, Store } from "./store.js";
@@ -201,13 +201,23 @@ export function disposeBuildOutcome(context: DisposeContext, result: BuildResult
   // is built and stored right after commit so disk reads never hold the write lock and
   // any failure leaves a durable, diagnosable pending intent for sweep reconstruction.
   let pendingReceipt: PendingDoneReceipt | null = null;
-  const answerFacts = result.ok && result.parked === undefined
-    ? readAnswerFacts(context.store, context.evidenceRoot ?? evidenceRoot(homedir()), context.runId, context.worktreePath) : undefined;
-  const disposition = context.store.transact(() => {
+  const end = (answerFacts: PreparedReads | null): Disposition => {
     const ended = disposeBuildOutcomeLocked(context, result, pending => { pendingReceipt = pending; }, answerFacts);
     forgetSettledHandoff(context.store, context.runId);
     return ended;
-  });
+  };
+  const facts = new PreparedReads();
+  let disposition: Disposition;
+  try {
+    disposition = facts.write(context.store, writing => {
+      if (result.ok && result.parked === undefined) askAnswerFacts(context.store, context.evidenceRoot ?? evidenceRoot(homedir()), context.runId, context.worktreePath, facts);
+      return writing ? end(facts) : null;
+    })!;
+  } catch (error) {
+    if (!(error instanceof InputsChanged)) throw error;
+    // Its findings moved on at every try. The build still ends, and they stay open.
+    disposition = context.store.transact(() => end(null));
+  }
   if (pendingReceipt !== null) {
     emitWorkerDoneReceipt(context.store, pendingReceipt, context.clock());
   }
@@ -218,7 +228,7 @@ function disposeBuildOutcomeLocked(
   context: DisposeContext,
   result: BuildResult,
   scheduleReceipt: (pending: PendingDoneReceipt) => void,
-  answerFacts: PreparedReads | undefined,
+  answerFacts: PreparedReads | null,
 ): Disposition {
   const { store, policy, leaseId, runId, taskId, taskRef, runner, repo, branch, origin, provider, model, worktreePath, clock } =
     context;
