@@ -1,7 +1,7 @@
 /** Committed image inventory, never claimed checks, completion, or approval. */
 import { noLazyFetch, viewedGitSync } from './teardown-git.js';
 import { createHash } from 'node:crypto';
-import { lstatSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { imageDimensions, looksLikeProtocolFile, readMailbox, SCREENSHOT_BYTE_CAP, validateScreenshotBytes } from './evidence.js';
 import { parseProof, PROOF_LIMITS, SCREENSHOT_EVIDENCE_MIN_BYTES, SCREENSHOT_EVIDENCE_MIN_HEIGHT, SCREENSHOT_EVIDENCE_MIN_WIDTH, serializeProof, type ParsedProof } from './proof.js';
@@ -66,25 +66,30 @@ export function preparedScreenshotMatches(inventory: PreparedEvidence, path: str
   return inventory.files.some(file => file.path === path && file.sha256 === digest(bytes));
 }
 
-/** Which folders lead to `path` in the checkout, as they are now; null when one is missing, a link or no folder. */
-function foldersTo(worktree: string, path: string): string | null {
-  const parts = path.split('/'), seen: string[] = [];
-  if (parts.some(part => part === '' || part === '.' || part === '..')) return null;
-  for (let count = 1; count < parts.length; count++) {
-    const folder = lstatSync(join(worktree, ...parts.slice(0, count)), { bigint: true, throwIfNoEntry: false });
-    if (folder === undefined || !folder.isDirectory()) return null;
-    seen.push(`${folder.dev}:${folder.ino}:${folder.ctimeNs}`);
-  }
-  return seen.join(' ');
+/** `name` in a folder held open, whatever its own path leads to by now. Node can't open a file relative to a folder, so the
+ * system's own name for the open one stands in: macOS takes one by its file number (not on exFAT or a network share). */
+function inFolder(folder: number, name: string): string {
+  if (process.platform === 'linux') return `/proc/self/fd/${folder}/${name}`;
+  const { dev, ino } = fstatSync(folder, { bigint: true });
+  return `/.vol/${dev}/${ino}/${name}`;
 }
 
-/** A file named by its path in the checkout, read only when every folder on the way is a real one there. Opening a file
- * guards its last name alone, so the folders are looked at before and after: one swapped meanwhile shows. */
+/** A file named by its path in the checkout. Every folder on the way is opened in the one before it, never through a link,
+ * so one that's swapped meanwhile leads nowhere else. */
 export function readInCheckout(worktree: string, path: string, cap: number): ReturnType<typeof readMailbox> {
-  const before = foldersTo(worktree, path);
-  if (before === null) return { ok: false, missing: false, problem: 'its folder is missing or a link' };
-  const read = readMailbox(join(worktree, path), cap);
-  return before === foldersTo(worktree, path) ? read : { ok: false, missing: false, problem: 'its folder changed while it was read' };
+  const refused = { ok: false as const, missing: false, problem: 'its folder is missing or a link' };
+  const parts = path.split('/');
+  if (parts.some(part => part === '' || part === '.' || part === '..')) return refused;
+  let folder: number | undefined;
+  try {
+    folder = openSync(worktree, constants.O_RDONLY | constants.O_DIRECTORY);
+    for (const part of parts.slice(0, -1)) {
+      const next = openSync(inFolder(folder, part), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      closeSync(folder);
+      folder = next;
+    }
+    return readMailbox(inFolder(folder, parts.at(-1)!), cap);
+  } catch { return refused; } finally { if (folder !== undefined) closeSync(folder); }
 }
 
 /** After checkout/setup, read without following links and mint this worker's receipt. */

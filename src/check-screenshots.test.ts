@@ -1,11 +1,13 @@
 // Screenshots a project's own check writes (docs/plans/checks-screenshots.md v1): read without following anything,
 // validated by signature, at most CHECK_SHOTS_MAX, and described so they never stand in for an acceptance criterion.
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { CHECK_SCREENSHOT_CAPTURE, CHECK_SHOTS_MAX, checkScreenshotCapture, collectCheckScreenshots } from "./check-screenshots.js";
 import { build } from "./builder.js";
+import * as files from "./evidence.js";
+import { readInCheckout } from "./prepared-evidence.js";
 import { SCREENSHOT_CAPTURE } from "./result-evidence-readers.js";
 import { doneFrom, makeFixture, OK, promptOf, T0 } from "../test/build-checkout.js";
 
@@ -68,6 +70,27 @@ describe("a check's screenshots", () => {
 });
 
 describe("the screenshots an agent names", () => {
+  test("a folder swapped for a link, or a file made beside one, while it's read changes nothing", () => {
+    const [folder, elsewhere] = ["evidence", "elsewhere"].map(name => join(dir, name));
+    for (const [at, words] of [[folder, "kept"], [elsewhere, "outside"]] as const) { mkdirSync(at!, { recursive: true }); writeFileSync(join(at!, "x.png"), words); }
+    const real = files.readMailbox, read: string[] = [];
+    const reads = vi.spyOn(files, "readMailbox");
+    const meanwhile = (happens: () => void) => reads.mockImplementationOnce((...args) => {
+      happens();
+      const found = real(...args);
+      if (found.ok) read.push(found.raw.toString());
+      return found;
+    });
+    try {
+      meanwhile(() => { writeFileSync(join(folder!, "beside.txt"), ""); });
+      expect(readInCheckout(dir, "evidence/x.png", 100)).toMatchObject({ ok: true });
+      meanwhile(() => { renameSync(folder!, join(dir, "moved")); symlinkSync(elsewhere!, folder!); });
+      expect(readInCheckout(dir, "evidence/x.png", 100)).toMatchObject({ ok: true });
+      expect(read).toEqual(["kept", "kept"]);
+      expect(readInCheckout(dir, "evidence/x.png", 100)).toMatchObject({ ok: false });
+    } finally { reads.mockRestore(); }
+  });
+
   test("only those in real folders of its own checkout are kept", async () => {
     const { store, taskRef, runId, wt, evidence } = makeFixture("t-shots");
     try {
