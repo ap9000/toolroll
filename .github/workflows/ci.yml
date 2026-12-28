@@ -560,7 +560,7 @@ jobs:
     name: node ${{ matrix.node }} · macos shard ${{ matrix.shard }}/${{ matrix.total }}
     needs: [scope, engine-macos, build-dist]
     if: ${{ !cancelled() && !(needs.scope.result == 'success' && (needs.scope.outputs.areas == 'docs-only' || needs.scope.outputs.areas == 'web-only') && needs.scope.outputs.reuse != 'true') && !(github.event_name == 'pull_request' && needs.scope.result == 'success' && (needs.scope.outputs.reuse == 'true' || needs.scope.outputs.release_files == 'true')) }}
-    runs-on: ${{ matrix.shard == 6 && 'macos-15' || inputs.mac_runner || 'macos-latest' }}
+    runs-on: ${{ matrix.shard == 6 && 'macos-latest' || inputs.mac_runner || 'macos-latest' }}
     timeout-minutes: 40
     env:
       TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -645,8 +645,9 @@ jobs:
       # Vitest's own JSON report, back on fd 3 and converted on the trusted side: no candidate script summarizes it.
       # TOOLROLL_REQUIRE_NATIVE: a native attack that can't run here fails instead of skipping (a skip is not evidence);
       # the join's verifier runs with the same --native policy.
-      # Chrome stops at launch on the self-hosted Mac, cause unknown. So in the nightly src/scout-browser.test.ts is part 6,
-      # alone on GitHub's macOS 15, and the other five leave it out. The join fails unless all six reports are there.
+      # On macOS 15 (the self-hosted Mac) Chrome stops at launch for the candidate's user, though not for an ordinary one.
+      # So in the nightly src/scout-browser.test.ts is part 6, alone on GitHub's newer macOS, and the other five leave it
+      # out. The join fails unless all six reports are there.
       - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         run: >-
           "$RUNNER_TEMP/candidate" run --env CI=true --env TOOLROLL_REQUIRE_NATIVE=darwin --env TOOLROLL_TEST_LANE="$LANE" --report "$RUNNER_TEMP/shard-report.json" -- npm run test:all -- ${{ matrix.shard == 6 && 'src/scout-browser.test.ts' || format(inputs.macos_lane == 'all' && '--shard={0}/5 --exclude src/scout-browser.test.ts' || '--shard={0}/{1}', matrix.shard, matrix.total) }}

@@ -109,7 +109,7 @@ const RUNNERS: Record<string, (event: Event) => string> = Object.fromEntries((["
   [`\${{ needs.scope.outputs.${need} == 'skip' && 'ubuntu-24.04' || ${MAC_MINI} || 'macos-latest' }}`, (event: Event) => swiftNeeds(event)[need] ? "macos-latest" : "ubuntu-24.04"]));
 /** The macOS shards of ci.yml and release-candidate.yml: GitHub's Macs, unless nightly.yml names the Mac mini, which
  * never gets the sixth, the browser's file. */
-const SHARD_RUNNER = "${{ matrix.shard == 6 && 'macos-15' || inputs.mac_runner || 'macos-latest' }}";
+const SHARD_RUNNER = "${{ matrix.shard == 6 && 'macos-latest' || inputs.mac_runner || 'macos-latest' }}";
 RUNNERS[SHARD_RUNNER] = () => "macos-latest";
 const MAC_RUNNER_INPUT = { type: "string", default: "" };
 const CONDITIONS: Record<string, (event: Event) => boolean> = {
@@ -1146,7 +1146,7 @@ describe("the CI workflows", () => {
     }
   });
 
-  test("the Mac's parts leave out exactly the browser's file and one job on GitHub's macOS 15 runs it; the join counts all six", () => {
+  test("the Mac's parts leave out exactly the browser's file and one job on GitHub's own Mac runs it; the join counts all six", () => {
     for (const [file, lanes] of [["ci.yml", ["all", "macos-pr"]], ["release-candidate.yml", ["all", "macos"]]] as const) for (const macos_lane of lanes) for (const mac_runner of ["", "toolroll-mac"]) {
       const { "macos-shard": shard, macos: joined } = workflow(file).jobs, inputs = { macos_lane, mac_runner };
       const fill = (text: string, matrix: object = {}) => fillExpressions(text, { inputs, matrix });
@@ -1162,7 +1162,7 @@ describe("the CI workflows", () => {
       const mac = mac_runner || "macos-latest", skip = whole ? ` --exclude ${BROWSER_FILE}` : "";
       expect(jobs, `${file} ${macos_lane}`).toEqual([
         ...Array.from({ length: parts }, (_, at) => ({ runner: mac, tests: `--shard=${at + 1}/${parts}${skip}` })),
-        ...(whole ? [{ runner: "macos-15", tests: BROWSER_FILE }] : []),
+        ...(whole ? [{ runner: "macos-latest", tests: BROWSER_FILE }] : []),
       ]);
     }
     // The join's verifier, over reports as those six jobs leave them: the file in neither place, or its job missing, fails.
