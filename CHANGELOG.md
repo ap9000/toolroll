@@ -19,6 +19,11 @@ the older format.
 - **Shorter MCP tool list.** `toolroll mcp` lists 12 tools instead of 38, so an agent reads less on every turn.
   `find_tools` describes the rest; `call_read_tool` and `call_write_tool` run them.
 
+### Fixed
+
+- **Tasks no longer stall at start.** When the database is busy as a task starts, the task starts again within seconds.
+  It used to wait 15 minutes while its page said an agent was working on it.
+
 ### Action needed
 
 - **MCP clients that allow or deny tools by name.** Start the server with `toolroll mcp --tools all` to list all 38 again.

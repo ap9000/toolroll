@@ -220,8 +220,11 @@ const WAITS_WITH_FACTS: Readonly<Partial<Record<WaitKey, (context: NeedContext) 
   // The recorded reason says whose turn it waits for: the builders, or the project's own limit.
   "builders-busy": () => false,
 };
+/** A builder has taken the task and its attempt isn't open yet: said in place of any wait, by every reader. */
+export const STARTING = { summary: "Starting", detail: "A builder has taken it and is getting it ready." } as const;
 export function waitSentence(key: WaitKey | undefined, reason: string | null, context: NeedContext = {}): string {
   const plain = reason?.trim() || null;
+  if (plain === STARTING.detail) return plain;
   const known = plain !== null && !hasInternalWords(plain) ? plain : null;
   if (key !== undefined) return WAITS_WITH_FACTS[key]?.(context) === false && known !== null ? known : WAITS[key](context);
   return known ?? "Waiting for the work to continue on its own.";
