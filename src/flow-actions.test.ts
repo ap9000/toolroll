@@ -112,14 +112,15 @@ describe("the drawing", () => {
 describe("a web request", () => {
   let server: ReturnType<typeof createHttp>, base: string;
   const seen: { method: string; url: string; headers: IncomingMessage["headers"]; body: string }[] = [];
-  let reply = { status: 200, body: '{"id": 7}' };
+  let reply = { status: 200, body: '{"id": 7}' }, silent = false;
   beforeEach(async () => {
+    silent = false;
     seen.length = 0;
     reply = { status: 200, body: '{"id": 7}' };
     server = createHttp((request, response) => {
       let body = "";
       request.on("data", chunk => { body += chunk; });
-      request.on("end", () => { seen.push({ method: request.method!, url: request.url!, headers: request.headers, body }); response.writeHead(reply.status, { "content-type": "application/json" }); response.end(reply.body.replace("ECHO", String(request.headers["authorization"] ?? ""))); });
+      request.on("end", () => { seen.push({ method: request.method!, url: request.url!, headers: request.headers, body }); if (silent) { request.socket.destroy(); return; } response.writeHead(reply.status, { "content-type": "application/json" }); response.end(reply.body.replace("ECHO", String(request.headers["authorization"] ?? ""))); });
     });
     await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
     base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -142,6 +143,20 @@ describe("a web request", () => {
     expect(run).toMatchObject({ kind: "request", state: "passed", result: `127.0.0.1:${base.split(":")[2]}/leads/Refund%20for%20order%2042%3F answered 201.` });
     expect(run.log).toContain(`POST ${base}/leads/Refund%20for%20order%2042%3F?…\n→ 201`);
     expect(JSON.stringify(run)).not.toContain("tok-live-9f8e7d6c");
+  });
+
+  test("the connection ends with no answer: one that only reads is tried again, one that may have acted asks its person", async () => {
+    silent = true;
+    const where = `127.0.0.1:${base.split(":")[2]}/x`, step = { id: "call", title: "Call", kind: "request" as const, url: `${base}/x` };
+    const [reads, acts, keyed] = [flowOf([{ ...step, method: "GET" }]), flowOf([step]), flowOf([{ ...step, headers: { "Idempotency-Key": "{{card.title}}" } }])].map(flow => cardIn(flow, "call")) as [number, number, number];
+    for (const minute of [1, 7]) await runFlowSteps(store, repo, at(minute), io());
+    expect(seen.map(one => one.method).sort()).toEqual(["GET", "GET", "POST", "POST", "POST"]);
+    for (const card of [reads, keyed]) expect(store.getFlowCard(card)!.waiting).toBe(`The connection to ${where} ended before it answered. Trying again in 15 minutes.`);
+    expect(store.getFlowCard(acts)).toMatchObject({ stage: "call", waiting: `The connection to ${where} ended before it answered. Toolroll can't tell whether it went through. Check there, then move the card on, or to another step and back to try again.` });
+    // Nobody there at all: nothing went out, so it is tried again.
+    const nobody = cardIn(flowOf([{ ...step, url: "http://127.0.0.1:1/x" }]), "call");
+    await runFlowSteps(store, repo, at(8), io());
+    expect(store.getFlowCard(nobody)!.waiting).toBe("Couldn't reach 127.0.0.1:1/x. Trying again in 5 minutes.");
   });
 
   test("an answer is passed on whole up to 12,000 characters; longer is attached whole to the card and linked, never cut", async () => {
@@ -178,7 +193,7 @@ describe("a web request", () => {
 
 describe("an email", () => {
   /** A mail server on this computer that takes anything, speaking just enough SMTP for nodemailer. */
-  function mailServer(): Promise<{ server: Server; port: number; received: { from: string; to: string[]; data: string }[] }> {
+  function mailServer(hangUp: { at: "RCPT" | "." | null } = { at: null }): Promise<{ server: Server; port: number; received: { from: string; to: string[]; data: string }[] }> {
     const received: { from: string; to: string[]; data: string }[] = [];
     const server = createTcp(socket => {
       let buffer = "", reading = false, current = { from: "", to: [] as string[], data: "" };
@@ -193,6 +208,7 @@ describe("an email", () => {
             buffer = buffer.slice(end + 5);
             reading = false;
             received.push(current);
+            if (hangUp.at === ".") { socket.destroy(); return; }
             current = { from: "", to: [], data: "" };
             socket.write("250 queued\r\n");
             continue;
@@ -201,6 +217,7 @@ describe("an email", () => {
           if (newline < 0) return;
           const line = buffer.slice(0, newline);
           buffer = buffer.slice(newline + 2);
+          if (hangUp.at === "RCPT" && /^RCPT/i.test(line)) { socket.destroy(); return; }
           if (/^EHLO/i.test(line)) socket.write("250-test\r\n250 SIZE 10000000\r\n");
           else if (/^MAIL FROM:/i.test(line)) { current.from = line.slice(10); socket.write("250 ok\r\n"); }
           else if (/^RCPT TO:/i.test(line)) { current.to.push(line.slice(8)); socket.write(line.includes("nobody@") ? "550 no such user\r\n" : "250 ok\r\n"); }
@@ -212,6 +229,20 @@ describe("an email", () => {
     });
     return new Promise(resolve => server.listen(0, "127.0.0.1", () => resolve({ server, port: (server.address() as { port: number }).port, received })));
   }
+
+  test("the mail server hangs up: before it took the email it is sent again, after it had the email its person is asked", async () => {
+    const hangUp: { at: "RCPT" | "." | null } = { at: "RCPT" }, mail = await mailServer(hangUp);
+    try {
+      saveEmailSettings(dir, { host: "127.0.0.1", port: String(mail.port), secure: undefined, user: "", from: "team@shop.example", password: "" });
+      const card = cardIn(flowOf([{ id: "send", title: "Email it", kind: "email", to: "{{card.email}}", subject: "Hi", body: "Refunded." }]), "send");
+      await runFlowSteps(store, repo, at(1), io());
+      expect(store.getFlowCard(card)!.waiting).toBe("Couldn't reach the mail server. Trying again in 5 minutes.");
+      hangUp.at = ".";
+      for (const minute of [7, 30, 60]) await runFlowSteps(store, repo, at(minute), io());
+      expect(mail.received).toHaveLength(1);
+      expect(store.getFlowCard(card)).toMatchObject({ stage: "send", waiting: "The mail server stopped answering while it took the email. Toolroll can't tell whether the email went out. Check your sent mail, then move the card on, or to another step and back to send it again." });
+    } finally { await new Promise<void>(resolve => mail.server.close(() => resolve())); }
+  });
 
   test("it waits until email is set up, then sends through the real mail server to the card's address", async () => {
     const flow = flowOf([{ id: "draft", title: "Draft", kind: "draft", instructions: "Answer {{card.title}}" }, { id: "send", title: "Email it", kind: "email", to: "{{card.email}}", subject: "Re: {{card.title}}\nBcc: x@evil.example", body: "{{stage.draft}}", ifFails: "Draft" }]);
@@ -253,6 +284,7 @@ createInterface({ input: process.stdin }).on("line", line => {
   const message = JSON.parse(line);
   if (message.method === "initialize") reply(message.id, { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "echo", version: "1" } });
   else if (message.method === "tools/list") reply(message.id, { tools: [{ name: "echo", inputSchema: { type: "object" } }, { name: "fail", inputSchema: { type: "object" } }] });
+  else if (message.method === "tools/call" && message.params.name === "vanish") process.exit(1);
   else if (message.method === "tools/call" && message.params.name === "fail") reply(message.id, { content: [{ type: "text", text: "Channel not found" }], isError: true });
   else if (message.method === "tools/call") reply(message.id, { content: [{ type: "text", text: "posted " + JSON.stringify(message.params.arguments) + " with " + process.env.ECHO_TOKEN }] });
 });
@@ -269,5 +301,9 @@ createInterface({ input: process.stdin }).on("line", line => {
     const other = cardIn(failing, "post");
     await runFlowSteps(store, repo, at(3), io());
     expect(store.getFlowCard(other)).toMatchObject({ stage: "inbox", note: "echo → fail said it failed: Channel not found." });
+    // It took the call and stopped: it may have been done, so nothing calls it again.
+    const lost = cardIn(flowOf([{ id: "post", title: "Post it", kind: "tool", server: "echo", tool: "vanish", args: {} }]), "post");
+    await runFlowSteps(store, repo, at(4), io());
+    expect(store.getFlowCard(lost)).toMatchObject({ stage: "post", waiting: "echo: It stopped before using vanish (exit 1). Toolroll can't tell whether it went through. Check there, then move the card on, or to another step and back to try again." });
   });
 });

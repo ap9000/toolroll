@@ -46,7 +46,7 @@ const NO_REQUESTS: YouiyouxPass = NO_YOUIYOUX_PASS;
  * everything that reaches outside; moves still run. */
 export async function flowHousekeeping(store: Store, repo: string, clock: () => Date, io: FlowIo, halted: () => boolean): Promise<FlowHousekeeping> {
   const triggers = halted() ? { added: 0, checked: 0, problems: [] }
-    : await alone<TriggerPass>("triggers", repo, { added: 0, checked: 0, problems: [] }, () => runFlowTriggers(store, repo, clock(), io.triggers));
+    : await alone<TriggerPass>("triggers", repo, { added: 0, checked: 0, problems: [] }, () => runFlowTriggers(store, repo, clock(), { clock, ...io.triggers }));
   const youiyoux = halted() ? NO_REQUESTS
     : await alone<YouiyouxPass>("youiyoux", repo, NO_REQUESTS, async () => {
       try { return await runYouiyoux(store, repo, clock(), { dir: io.triggers.dir, env: process.env, git: io.youiyouxGit ?? gitOf(), evidenceRoot: io.evidenceRoot ?? null }); }

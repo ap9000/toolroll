@@ -579,7 +579,16 @@ function toolNames(result: unknown): string[] {
 }
 
 type McpRequest = { method: string; params: unknown; doing: string };
-type McpAnswer = { ok: true; result: unknown } | { ok: false; problem: string };
+/** `unanswered`: the request itself went out and nothing came back, so it may have been carried out all the same. */
+type McpAnswer = { ok: true; result: unknown } | { ok: false; problem: string; unanswered?: true };
+
+/** Whether a failed fetch certainly sent nothing: the address was no good, wasn't found, took no connection, or its
+ * certificate was refused. Anything else (a timeout, a connection that ended) may have been carried out. */
+export function neverReached(error: unknown): boolean {
+  const cause = (error as { cause?: { code?: unknown; message?: unknown } } | null)?.cause;
+  return cause?.message === "bad port" || (typeof cause?.code === "string"
+    && /^(?:ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT|ERR_INVALID_URL|ERR_SSL_WRONG_VERSION_NUMBER|CERT_.*|ERR_TLS_CERT.*|UNABLE_TO_.*|DEPTH_ZERO_.*|SELF_SIGNED_.*)$/.test(cause.code));
+}
 
 /** Start the server once, ask for its tools, and stop it: the proof a build can use it. */
 export async function testTool(spec: ToolSpec, values: Record<string, string>, options: { timeoutMs?: number; env?: NodeJS.ProcessEnv; omitEnv?: readonly string[]; server: ToolServer | Promise<ToolServer> }): Promise<{ ok: true; tools: string[] } | { ok: false; problem: string }> {
@@ -608,7 +617,7 @@ export function toolActions(result: unknown): ToolActionInfo[] {
   }).slice(0, 100);
 }
 
-export type ToolCall = { ok: true; text: string; isError: boolean } | { ok: false; problem: string };
+export type ToolCall = { ok: true; text: string; isError: boolean } | { ok: false; problem: string; unanswered?: true };
 
 /**
  * Start the server once, call one of its tools, and stop it (v87): a flow's
@@ -672,7 +681,7 @@ function exchangeStdio(spec: ToolSpec, values: Record<string, string>, timeoutMs
       resolve({ ok: false, problem: `It could not start: ${error instanceof Error ? error.message : "unknown error"}.` });
       return;
     }
-    let settled = false, buffer = "", stderr = "";
+    let settled = false, buffer = "", stderr = "", asked = false;
     const finish = (outcome: McpAnswer) => {
       if (settled) return;
       settled = true;
@@ -680,7 +689,8 @@ function exchangeStdio(spec: ToolSpec, values: Record<string, string>, timeoutMs
       try { if (child.pid !== undefined && process.platform !== "win32") process.kill(-child.pid, "SIGTERM"); else child.kill("SIGTERM"); } catch { /* already gone */ }
       resolve(outcome);
     };
-    const timer = setTimeout(() => finish({ ok: false, problem: `It did not answer within ${Math.round(timeoutMs / 1000)} seconds.` }), timeoutMs);
+    const lost = (problem: string) => finish({ ok: false, problem, ...(asked ? { unanswered: true as const } : {}) });
+    const timer = setTimeout(() => lost(`It did not answer within ${Math.round(timeoutMs / 1000)} seconds.`), timeoutMs);
     const send = (message: unknown) => { try { child.stdin?.write(`${JSON.stringify(message)}\n`); } catch { /* the exit handler reports */ } };
     child.on("error", error => finish({ ok: false, problem: `It could not start: ${error.message}.` }));
     child.stdin?.on("error", () => { /* it stopped reading: its exit decides */ });
@@ -688,7 +698,7 @@ function exchangeStdio(spec: ToolSpec, values: Record<string, string>, timeoutMs
     child.on("exit", code => {
       if (settled) return;
       const said = () => safeLine(stderr, values, cut);
-      const ended = () => finish({ ok: false, problem: `It stopped before ${request.doing} (exit ${code ?? "signal"})${said() === "" ? "" : `: ${said()}`}.` });
+      const ended = () => lost(`It stopped before ${request.doing} (exit ${code ?? "signal"})${said() === "" ? "" : `: ${said()}`}.`);
       const held = setTimeout(ended, 1_000);
       child.on("close", () => { clearTimeout(held); ended(); });
     });
@@ -705,6 +715,7 @@ function exchangeStdio(spec: ToolSpec, values: Record<string, string>, timeoutMs
         if (message.id === 1) {
           if (message.error !== undefined) { finish({ ok: false, problem: `It refused to start a session: ${safeLine(String(message.error.message ?? "error"), values)}.` }); return; }
           send({ jsonrpc: "2.0", method: "notifications/initialized" });
+          asked = true;
           send({ jsonrpc: "2.0", id: 2, method: request.method, params: request.params });
         } else if (message.id === 2) {
           if (message.error !== undefined) finish({ ok: false, problem: `It refused ${request.doing}: ${safeLine(String(message.error.message ?? "error"), values)}.` });
@@ -732,18 +743,21 @@ async function exchangeHttp(spec: ToolSpec, values: Record<string, string>, time
     try { message = json === "" ? null : JSON.parse(json) as { result?: unknown; error?: { message?: unknown } }; } catch { message = null; }
     return { status: response.status, session: response.headers.get("mcp-session-id") ?? session, message };
   };
+  let asked = false;
   try {
     const opened = await call(initialize(1), null);
     if (opened.status === 401 || opened.status === 403) return { ok: false, problem: "It refused the sign-in. Check the secret's value." };
     if (opened.status >= 400 || opened.message === null) return { ok: false, problem: `It did not start a session (HTTP ${opened.status}).` };
     if (opened.message.error !== undefined) return { ok: false, problem: `It refused to start a session: ${safeLine(String(opened.message.error.message ?? "error"), values)}.` };
     await fetch(spec.url!, { method: "POST", redirect: "error", headers: { ...headers, ...(opened.session === null ? {} : { "mcp-session-id": opened.session }) }, body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }), signal }).then(r => r.body?.cancel()).catch(() => undefined);
+    asked = true;
     const answered = await call({ jsonrpc: "2.0", id: 2, method: request.method, params: request.params }, opened.session);
-    if (answered.message === null) return { ok: false, problem: `It did not answer ${request.doing} (HTTP ${answered.status}).` };
+    if (answered.message === null) return { ok: false, problem: `It did not answer ${request.doing} (HTTP ${answered.status}).`, ...(answered.status >= 400 && answered.status < 500 ? {} : { unanswered: true as const }) };
     if (answered.message.error !== undefined) return { ok: false, problem: `It refused ${request.doing}: ${safeLine(String(answered.message.error.message ?? "error"), values)}.` };
     return { ok: true, result: answered.message.result };
   } catch (error) {
-    return { ok: false, problem: error instanceof Error && error.name === "TimeoutError" ? `It did not answer within ${Math.round(timeoutMs / 1000)} seconds.` : localAppOf(spec)?.offline ?? "It could not be reached." };
+    return { ok: false, problem: error instanceof Error && error.name === "TimeoutError" ? `It did not answer within ${Math.round(timeoutMs / 1000)} seconds.` : localAppOf(spec)?.offline ?? "It could not be reached.",
+      ...(asked && !neverReached(error) ? { unanswered: true as const } : {}) };
   }
 }
 

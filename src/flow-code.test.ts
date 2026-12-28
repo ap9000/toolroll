@@ -11,7 +11,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openStore, type Store } from "./store.js";
+import { openStore, type FlowTriggerRow, type Store } from "./store.js";
 import { addApprover } from "./scope.js";
 import { run as exec, type ExecResult } from "./exec.js";
 import type { Runner } from "./backend.js";
@@ -193,6 +193,41 @@ describe("a schedule that runs a script", () => {
     expect(trigger().lastOutcome).toBe("Nothing new.");
     expect(Date.parse(trigger().nextAt!)).toBeGreaterThan(Date.parse(nextAt));
   });
+});
+
+test("a schedule's script Toolroll stopped in the middle of: one worker runs it at a time, it runs again when it can, and one with a secret asks its owner", async () => {
+  setFlowSecret(dir, repo, "SITE_KEY", "a-site-key-for-tests");
+  save({ name: "count", about: "Counts", body: "echo counted" });
+  const [plain, acting] = [[], ["SITE_KEY"]].map(secrets => {
+    const flow = flowOf([{ title: "Inbox", kind: "inbox" }]);
+    const made = addFlowTriggerTo(store, store.getFlow(flow)!, { kind: "schedule", schedule: "every 2 hours", script: "count", secrets }, "alex", T0, dir);
+    if (!made.ok) throw new Error(made.message);
+    return () => store.flowTriggers(flow)[0]!;
+  }) as [() => FlowTriggerRow, () => FlowTriggerRow];
+  const slot = plain().nextAt!, due = Date.parse(slot), when = (seconds: number) => new Date(due + seconds * 1000);
+  let ran = 0;
+  const started: (() => void)[] = [];
+  // A worker that never comes back from the script: what a killed one leaves in the database.
+  const killed: TriggerIo = { gh: exec, fetch, dir, scratch: join(dir, "scratch"), shell: () => new Promise(() => { ran++; started.shift()?.(); }) };
+  const next: TriggerIo = { ...killed, shell: async (...asked) => { ran++; return exec(...asked); } };
+  const one = store.activeFlowTriggers.bind(store);
+  for (const trigger of [plain, acting]) {
+    store.activeFlowTriggers = project => one(project).filter(row => row.id === trigger().id);
+    const running = new Promise<void>(resolve => { started.push(resolve); });
+    void runFlowTriggers(store, repo, when(1), killed);
+    await running;
+  }
+  store.activeFlowTriggers = one;
+  expect(ran).toBe(2);
+  expect(await runFlowTriggers(store, repo, when(60), next)).toMatchObject({ added: 0, problems: [] });
+  expect([ran, plain().nextAt, acting().nextAt]).toEqual([2, slot, slot]);
+  const said = "Toolroll stopped while count ran, so it can't tell whether count finished. Look at what it changes; Run now runs it again.";
+  expect((await runFlowTriggers(store, repo, when(120), next)).problems).toEqual([`trigger ${acting().id}: ${said}`]);
+  expect(ran).toBe(3);
+  expect(plain()).toMatchObject({ cursor: null, lastOutcome: "Added 1 card." });
+  expect(acting()).toMatchObject({ cursor: null, lastOutcome: said });
+  for (const trigger of [plain, acting]) expect(Date.parse(trigger().nextAt!)).toBeGreaterThan(due);
+  expect(store.listNotifications("all").map(sent => [sent.recipient, sent.subject, sent.body])).toEqual([["alex", "Leads: Did count finish?", said]]);
 });
 
 test("a step named the way the lead wrote it (draftReply, Draft reply) is found from another step's words", () => {

@@ -46,9 +46,11 @@ import { claudeDraftRunner, DRAFT_CHARS, DRAFT_TIMEOUT, draftPrompt, wholeDraft,
 import { overruns, passOn, TEXT_LIMITS, writeWithin } from "./text-limits.js";
 import { readFlowSecrets, sendingReady, runRequest, sendEmail, toolWaiting, useTool, type MailSender, type ToolCaller } from "./flow-actions.js";
 import { cleanFolder, flowLaunch, runCode } from "./flow-code.js";
-import { closeLeftSteps, heldUntil, RUNNING_AGAIN, stoppedBefore, takeUpStep, whileHeld } from "./flow-recovery.js";
+import { heldUntil, whileHeld } from "./flow-hold.js";
+import { actsOutside, askWhetherItRan, cantTell, closeLeftSteps, RUNNING_AGAIN, stoppedBefore, takeUpStep } from "./flow-recovery.js";
 import { browserStanding } from "./flow-browser.js";
 import { readProviderKey } from "./keys.js";
+import { neverReached } from "./project-tools.js";
 import type { FlowCardRow, FlowRow, FlowScriptRow, FlowStepKind, Store } from "./store.js";
 import { cardTaskArchived } from "./task-archive.js";
 import { replyInChannel } from "./chat-inbox.js";
@@ -94,7 +96,7 @@ export type StepIo = {
   listTools?: ToolLister;
 };
 export type StepPass = { ran: number; problems: string[] };
-type Outcome = { state: "passed" | "failed" | "retry" | "stopped"; said: string; log?: string; exitCode?: number | null;
+type Outcome = { state: "passed" | "failed" | "retry" | "stopped" | "unknown"; said: string; log?: string; exitCode?: number | null;
   /** sort: where the card goes (null: it waits here), and what was decided. */
   to?: string | null; decisionJson?: string; unsure?: boolean;
   /** What the card keeps from this step, when it isn't `said` (a draft's text). */
@@ -200,7 +202,7 @@ export async function runFlowSteps(store: Store, repo: string, started: Date, io
     store.updateFlowCard(card.id, { waiting: again ? RUNNING_AGAIN : { check: "Running its check…", sort: "Sorting…", draft: "Writing the draft…", skill: skill?.ok === true && skillAsks(skill.skill) === "options" ? "Writing the options…" : "Writing the questions…", request: "Calling the address…", email: "Sending the email…", tool: "Using the tool…" }[stage.kind as string] ?? "Updating the issue…" }, now);
     let outcome: Outcome | null;
     try {
-      outcome = await whileHeld(store, { card: card.id, entry: card.entry, attempt }, clock, async () => stage.kind === "check" ? await runCheck(store, known.flow, stage, script!, card, copies ? step.build.result?.head ?? null : null, io)
+      outcome = await whileHeld(() => { store.holdFlowStep(card.id, card.entry, attempt, heldUntil(clock())); }, async () => stage.kind === "check" ? await runCheck(store, known.flow, stage, script!, card, copies ? step.build.result?.head ?? null : null, io)
         : stage.kind === "sort" ? await sortCard(known.definition!, stage, card, key!, io)
         : stage.kind === "draft" ? await draftCard(store, known.definition!, stage, card, io, repo, now)
         : stage.kind === "skill" ? skill?.ok === true ? await askSkill(store, known.flow, known.definition!, stage, card, skill.skill, io, clock, attempt) : { state: "failed", said: skill?.said ?? "That skill can't run." }
@@ -215,6 +217,13 @@ export async function runFlowSteps(store: Store, repo: string, started: Date, io
     if (outcome === null) continue;
     // Toolroll's own stop ended it: left like a step it stopped in the middle of, for the next pass to take up.
     if (outcome.state === "stopped") { store.holdFlowStep(card.id, card.entry, attempt, clock()); continue; }
+    // It went out and nothing came back: only a step that can run twice without harm is tried again by itself.
+    if (outcome.state === "unknown" && actsOutside(stage, card)) {
+      askWhetherItRan(store, known.flow, stage, { card: card.id, entry: card.entry, attempt }, `${outcome.said} ${cantTell(stage)}`, clock(), { ...(outcome.log === undefined ? {} : { log: keptLog(outcome.log) }), durationMs: clock().getTime() - now.getTime() });
+      pass.problems.push(`flow card ${card.id}: ${outcome.said}`);
+      continue;
+    }
+    if (outcome.state === "unknown") outcome = { ...outcome, state: "retry" };
     settle(store, known.definition!, stage, card, attempt, outcome, clock(), clock().getTime() - now.getTime());
     if (outcome.state === "retry") pass.problems.push(`flow card ${card.id}: ${outcome.said}`);
   }
@@ -257,7 +266,7 @@ async function subagentStep(store: Store, flow: FlowRow, definition: FlowDefinit
   const attempt = store.flowStepRun(card.id, card.entry)!.attempts;
   let outcome: SubagentOutcome;
   try {
-    outcome = await whileHeld(store, { card: card.id, entry: card.entry, attempt }, clock, () => subagentTurn(store, flow, definition, stage, card, mate!, now, { ...(io.subagent === undefined ? {} : { turn: io.subagent }), ...(io.evidenceRoot === undefined ? {} : { evidenceRoot: io.evidenceRoot }),
+    outcome = await whileHeld(() => { store.holdFlowStep(card.id, card.entry, attempt, heldUntil(clock())); }, () => subagentTurn(store, flow, definition, stage, card, mate!, now, { ...(io.subagent === undefined ? {} : { turn: io.subagent }), ...(io.evidenceRoot === undefined ? {} : { evidenceRoot: io.evidenceRoot }),
       ...(io.callTool === undefined ? {} : { callTool: io.callTool }), ...(io.listTools === undefined ? {} : { listTools: io.listTools }), ...(io.toolHome === undefined ? {} : { toolHome: io.toolHome }) }));
   } catch (error) {
     outcome = { state: "retry", said: error instanceof Error ? error.message : "It couldn't take its turn." };
@@ -500,6 +509,8 @@ function withoutBrowser<T extends { browser?: true }>(grants: T): T {
 
 /** What an update's run keeps once its comment is posted, so trying again to close the issue never posts it twice. */
 const COMMENTED = JSON.stringify({ commented: true });
+/** Linear answered, and the answer was no. */
+class LinearSaid extends Error {}
 
 /** An update: a comment on the issue the card came from, and closing it if the zone says so. */
 async function updateSource(store: Store, stage: FlowStage, card: FlowCardRow, io: StepIo, now: Date): Promise<Outcome> {
@@ -518,6 +529,7 @@ async function updateSource(store: Store, stage: FlowStage, card: FlowCardRow, i
     const [, repo, what, number] = github;
     if (!commented) {
       const posted = await io.gh("gh", ["api", "-X", "POST", `repos/${repo}/issues/${number}/comments`, "-f", `body=${text}`], { timeoutMs: 20_000 });
+      if (posted.timedOut) return { state: "unknown", said: "GitHub didn't answer in time." };
       if (posted.code !== 0) return { state: "retry", said: `GitHub didn't take the comment: ${(posted.stderr || posted.stdout).trim().split("\n")[0]?.slice(0, 160)}.` };
     }
     if (stage.close === true && what === "issues") {
@@ -531,17 +543,20 @@ async function updateSource(store: Store, stage: FlowStage, card: FlowCardRow, i
   if (linear !== null) {
     const key = readLinearKey(io.dir);
     if (key === null) return { state: "failed", said: "Needs a Linear API key to update the issue. Add it on the flow's Triggers panel." };
+    let posting = false;
     const ask = async (query: string, variables: Record<string, unknown>) => {
       const response = await io.fetch(LINEAR_URL, { method: "POST", headers: { "content-type": "application/json", authorization: key }, body: JSON.stringify({ query, variables }), signal: AbortSignal.timeout(20_000) });
       const body = await response.json() as { data?: Record<string, unknown>; errors?: { message?: string }[] };
-      if (!response.ok || (body.errors?.length ?? 0) > 0) throw new Error(`Linear said: ${(body.errors?.[0]?.message ?? `status ${response.status}`).slice(0, 160)}.`);
+      if (!response.ok || (body.errors?.length ?? 0) > 0) throw new LinearSaid(`Linear said: ${(body.errors?.[0]?.message ?? `status ${response.status}`).slice(0, 160)}.`);
       return body.data ?? {};
     };
     try {
       const found = await ask("query FlowIssue($id: String!) { issue(id: $id) { id team { states(filter: { type: { eq: \"completed\" } }) { nodes { id name } } } } }", { id: linear });
       const issue = found["issue"] as { id: string; team: { states: { nodes: { id: string; name: string }[] } } } | null;
       if (issue === null || issue === undefined) return { state: "failed", said: `Linear has no issue ${linear} this key can see.` };
+      posting = !commented;
       if (!commented) await ask("mutation FlowComment($input: CommentCreateInput!) { commentCreate(input: $input) { success } }", { input: { issueId: issue.id, body: text } });
+      posting = false;
       commented = true;
       if (stage.close === true) {
         const done = issue.team.states.nodes[0];
@@ -551,6 +566,7 @@ async function updateSource(store: Store, stage: FlowStage, card: FlowCardRow, i
       }
       return { state: "passed", said: `Commented on ${linear}.` };
     } catch (error) {
+      if (posting && !(error instanceof LinearSaid) && !neverReached(error)) return { state: "unknown", said: "Linear didn't answer." };
       return { state: "retry", said: error instanceof Error ? error.message : "Couldn't reach Linear.", ...(commented ? { decisionJson: COMMENTED } : {}) };
     }
   }

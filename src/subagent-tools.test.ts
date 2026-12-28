@@ -265,6 +265,31 @@ test("an answer that comes while the turn that asked is still ending is picked u
   expect(store.getFlowCard(card)?.stage).toBe("done");
 });
 
+test("Toolroll stops while a subagent's call is being made: a look-up is made again, a call that may have acted never is, and its person is asked", async () => {
+  setToolRules(store, mate, "shop", { refund_order: { use: "free" } }, "alex", T0, PROVED);
+  const asks = (tool: string) => turns({ action: "use_tool", tool: `shop.${tool}`, input: '{"order": "1050", "amount": 5}', reason: "Asked." });
+  const asked: string[] = [];
+  const stoppedIn = async (title: string, tool: string, minute: number): Promise<number> => {
+    const card = cardFor(title);
+    // The worker never comes back from the call: what a killed one leaves in the database.
+    await new Promise<void>(called => { void runFlowSteps(store, repo, at(minute), { ...io(asks(tool)), callTool: (_spec, _secrets, name) => { asked.push(name); called(); return new Promise(() => {}); } }); });
+    return card;
+  };
+  const refund = await stoppedIn("Refund $5 on order 1050", "refund_order", 1);
+  const never = turns();
+  await runFlowSteps(store, repo, at(4), io(never));
+  expect(never.prompts).toEqual([]);
+  expect(store.subagentCallsOn(refund)[0]).toMatchObject({ state: "failed", result: "Toolroll stopped while making this call, so nobody can tell whether it went through." });
+  expect(store.getFlowCard(refund)).toMatchObject({ stage: "maya", waiting: expect.stringMatching(/^Toolroll stopped while .*refund.* was being used\. Toolroll can't tell whether it went through\./i) });
+  store.updateFlowCard(refund, { state: "cancelled" }, at(4));
+
+  const lookup = await stoppedIn("Where is order 1050?", "lookup_order", 5);
+  await runFlowSteps(store, repo, at(8), io(turns({ action: "route", answer: "Needs a person", text: "Delivered.", reason: "Looked it up." })));
+  expect(store.getFlowCard(lookup)!.stage).toBe("inbox");
+  expect(asked).toEqual(["refund_order", "lookup_order"]);
+  expect(made()).toEqual([]);
+});
+
 test("an approved call is made only if its rules still allow it when it's made", async () => {
   const card = cardFor("Refund my $90 order 1048");
   await runFlowSteps(store, repo, at(1), io(turns({ action: "use_tool", tool: "shop.refund_order", input: '{"order": "1048", "amount": 90}', reason: "Late." })));

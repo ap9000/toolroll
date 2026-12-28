@@ -9,21 +9,15 @@
  *
  * Nothing here holds the database while something outside runs, and every time comes from the caller's clock.
  */
-import { scaledMs } from "./flow-clock.js";
+import { STOPPED_LIMIT } from "./flow-hold.js";
 import { notifyPeople } from "./flow-people.js";
 import { flowPersonOf } from "./flow-send.js";
 import type { FlowStage } from "./flows.js";
 import type { FlowCardRow, FlowRow, FlowStepRunRow, Store } from "./store.js";
 import { callName, defaultRule } from "./subagent-tools.js";
 
-/** How long a running step is its worker's own without a word from it; the worker says so again well within it. */
-const HOLD_MS = 90_000;
-const holdMs = (): number => Math.max(10_000, scaledMs(HOLD_MS));
-export const heldUntil = (now: Date): Date => new Date(now.getTime() + holdMs());
 /** A step claimed before steps were held (an older Toolroll) counts as left once no time limit could still be running. */
 const UNHELD_MS = 75 * 60_000;
-/** A step that stopped Toolroll this many times isn't tried again by itself: it may be what stops it. */
-const STOPPED_LIMIT = 4;
 /** How far back steps left by cards that moved on are looked for, and how many in one pass. */
 const LEFT_SINCE_MS = 7 * 86_400_000, LEFT_LIMIT = 100;
 
@@ -32,17 +26,9 @@ const STOPPED = "Toolroll restarted.";
 export const RUNNING_AGAIN = `${STOPPED} This step is running again.`;
 export const stoppedBefore = (run: FlowStepRunRow | null): boolean => run?.state === "waiting" && run.result === STOPPED;
 
-/** Keep a step held while `work` runs, on a timer of its own: a script may take an hour. */
-export async function whileHeld<T>(store: Store, step: { card: number; entry: number; attempt: number }, clock: () => Date, work: () => Promise<T>): Promise<T> {
-  // A database too busy to say so now is asked again at the next beat; the hold outlasts several.
-  const beat = setInterval(() => { try { store.holdFlowStep(step.card, step.entry, step.attempt, heldUntil(clock())); } catch { /* the next beat */ } }, holdMs() / 6);
-  beat.unref?.();
-  try { return await work(); } finally { clearInterval(beat); }
-}
-
 /** Whether running a step again could do something outside a second time. A script counts as acting outside when it was
  * given something to act with (a saved secret, a browser); any other runs in a throwaway copy or an empty folder. */
-function actsOutside(stage: FlowStage, card: Pick<FlowCardRow, "source">): boolean {
+export function actsOutside(stage: FlowStage, card: Pick<FlowCardRow, "source">): boolean {
   const { kind, request } = stage;
   if (kind === "tool") return defaultRule({ name: stage.tool?.name ?? "", readOnly: false }).use !== "free";
   // A step that names an idempotency key is safe to send again: the service answers the first one.
@@ -54,7 +40,7 @@ function actsOutside(stage: FlowStage, card: Pick<FlowCardRow, "source">): boole
 }
 
 /** What nobody can tell, where to look, and what to do then: after the words that say what went wrong. */
-function cantTell(stage: FlowStage): string {
+export function cantTell(stage: FlowStage): string {
   const [did, look, again] = stage.kind === "email" ? ["the email went out", "Check your sent mail", "send it again"]
     : stage.kind === "update" ? ["the comment was posted", "Look at the issue", "post it again"]
     : stage.kind === "check" ? [`${stage.script} finished`, "Look at what it changes", "run it again"]
@@ -64,7 +50,7 @@ function cantTell(stage: FlowStage): string {
 
 /** Leave a step to its person: it is over for this visit, the card waits where it is, and they hear once. False when it
  * isn't this try's to say any more. */
-function askWhetherItRan(store: Store, flow: FlowRow, stage: FlowStage, step: { card: number; entry: number; attempt: number }, said: string, now: Date, kept: { log?: string | null; durationMs?: number } = {}): boolean {
+export function askWhetherItRan(store: Store, flow: FlowRow, stage: FlowStage, step: { card: number; entry: number; attempt: number }, said: string, now: Date, kept: { log?: string | null; durationMs?: number } = {}): boolean {
   return store.transact(() => {
     if (!store.finishFlowStep(step.card, step.entry, { state: "failed", result: said, ...kept }, now, step.attempt)) return false;
     const card = store.getFlowCard(step.card);

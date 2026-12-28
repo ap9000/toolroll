@@ -265,7 +265,8 @@ export async function makeCall(store: Store, call: SubagentCallRow, repo: string
   } catch (error) {
     answer = { ok: false as const, problem: error instanceof Error ? error.message : "It couldn't be reached." };
   }
-  const text = answer.ok ? blank(scrubSecrets(answer.text, values)).trim() : answer.problem;
+  const text = answer.ok ? blank(scrubSecrets(answer.text, values)).trim()
+    : answer.unanswered === true ? `${answer.problem} It may have gone through all the same: look before making it again.` : answer.problem;
   const kept = text.length <= RESULT_CHARS ? text : `${text.slice(0, RESULT_CHARS - 1)}…`;
   store.moveSubagentCall(call.id, ["running"], { state: answer.ok && !answer.isError ? "done" : "failed", result: kept || (answer.ok ? "(no answer)" : "It couldn't be reached.") }, now);
   return store.subagentCall(call.id)!;
