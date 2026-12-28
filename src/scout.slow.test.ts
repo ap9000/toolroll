@@ -1119,6 +1119,25 @@ describe("scout tasks, against real git", () => {
     store.close();
   });
 
+  test.each(["the structured answer", "its file"])("a key in a report that was sent back to be shorter takes its other half out of the shorter one: %s", async where => {
+    const key = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join(""), half = "wJ4xQ7z7".repeat(5);
+    const { runnerToken } = await setup();
+    const long = { ...FOUND, summary: "s".repeat(REPORT_LIMITS.summary + 500), report: `## Finding\nSigned in with ${key}` }, short = { ...FOUND, summary: `It carries ${half}.` };
+    let calls = 0;
+    const agent: Runner = async (file, args, options) => {
+      const report = calls++ === 0 ? long : short;
+      return where === "its file" ? planModeAgent({ kind: "report", report: calls === 1 ? {} : report }, calls === 1 ? { report } : {})(file, args, options) : planModeAgent({ kind: "report", report })(file, args, options);
+    };
+    expect(await tick(runnerToken, inSession(agent))).toBe(EXIT.ok);
+    expect(calls).toBe(2);
+    const store = openStore(db);
+    try {
+      const view = readVerifiedReport(store, join(base, "evidence"), store.refFor("built-in", "flaky").id);
+      expect(view?.ok && view.report.summary).toBe("It carries [redacted: long-value].");
+      expect(keptText(store, join(base, "evidence"))).not.toContain(half);
+    } finally { store.close(); }
+  });
+
   test("a report still over its limits after the one shorten turn is kept whole, never cut, and reads back whole", async () => {
     const { runnerToken } = await setup();
     const long = { ...FOUND, summary: "s".repeat(REPORT_LIMITS.summary + 500), report: "x".repeat(REPORT_LIMITS.document + 1) };

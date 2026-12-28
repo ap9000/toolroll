@@ -591,7 +591,7 @@ describe("rm-88: two independent drafters + third synthesizer + disagreement + n
     expect(roles4).toEqual(["drafter-a", "drafter-b"]);
   });
 
-  test("a key in what the synthesizer says about the drafts takes its other half out of the plan too", async () => {
+  test.each(["bare", "on one line inside a code block"])("a key in what the synthesizer says about the drafts takes its other half out of the plan too, with the reply %s", async how => {
     const key = ["AKIA", "Q7ZP".repeat(4)].join(""), half = "wJ4xQ7z7".repeat(5);
     const filed = fileTaskProposal(store, { id: "one-reply", title: "One reply", repo: REPO, goal: "Rotate tokens", touches: ["src/auth.ts"], planMode: "committee", filedVia: "cli",
       acceptance: [{ id: "c1", statement: "Login issues a fresh token", evidence: ["check"], how: null }] }, now());
@@ -600,12 +600,15 @@ describe("rm-88: two independent drafters + third synthesizer + disagreement + n
     const runId = store.startRun({ taskRef: ref.id, leaseId: "lease-one-reply", runner: "planner-1", branch: "toolroll-plan/one-reply", worktree: "/pool/one-reply", role: "planner", provider: "claude", model: "claude-opus-5-5",
       route: { routeDigest: auth !== null && auth.ok ? auth.stamp.routeDigest : "legacy", phase: "plan", provider: "claude", model: "claude-opus-5-5", chosen: "recommended" }, now: now() });
     const plan = { version: 1, goal: "Rotate tokens", outOfScope: null, touches: ["src/auth.ts"], acceptance: [{ id: "c1", statement: "Login issues a fresh token", evidence: ["check"], how: null }], plan: validPlanDoc("Issue a fresh token."), amendment: null, waitsOn: [] };
+    // Named as a secret, and by nothing else: only a reader of the JSON itself can tell.
+    const named = "Zk3vQ8".repeat(6).slice(0, 35);
     const planned = await runCommitteePlan(store, { taskId: "one-reply", repo: REPO, runId, evidenceRoot: root, now: now(), authModeOf: () => "subscription", billingOf: () => "subscription",
-      invoker: async ({ role }) => ({ ok: true, raw: JSON.stringify(role !== "synthesizer" ? plan
-        : { ...plan, plan: validPlanDoc(`Sign in with ${half} first.`), disagreements: [{ topic: "Sign-in", drafterA: `Uses ${key}`, drafterB: "Asks", resolution: "Asks." }] }) }) });
+      invoker: async ({ role }) => ({ ok: true, raw: (json => how === "bare" ? json : `\`\`\`json ${json}\`\`\``)(JSON.stringify(role !== "synthesizer" ? plan
+        : { ...plan, plan: validPlanDoc(`Sign in with ${half} first, then ${named}.`), disagreements: [{ DEPLOY_TOKEN: named }, { topic: "Sign-in", drafterA: `Uses ${key}`, drafterB: "Asks", resolution: "Asks." }] })) }) });
     expect(planned.ok && planned.plan.plan).toContain("Sign in with [redacted: ");
     expect(JSON.stringify(planned)).not.toContain(half);
     expect(JSON.stringify(planned)).not.toContain(key);
+    expect(JSON.stringify(planned)).not.toContain(named);
   });
 
   test("F3: mechanical structural disagreements (including goal and acceptance) always run and merge with synthesizer output", async () => {

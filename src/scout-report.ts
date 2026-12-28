@@ -18,8 +18,8 @@ import {
   type ParsedReport,
 } from "./contracts/scout-report.js";
 import { hasForbiddenControls } from "./decision.js";
-import { type Held, heldTogether, NOTHING_HELD } from "./secret-shapes.js";
-import { agentValueWithoutKeys, heldInFile, normalizeStructuredJson, whyNotJson } from "./structured-json.js";
+import { type Held } from "./secret-shapes.js";
+import { agentValueWithoutKeys, type Answer, asAnswer, normalizeStructuredJson, whyNotJson } from "./structured-json.js";
 import { TEXT_LIMITS, type TextLimitKey } from "./text-limits.js";
 
 export {
@@ -43,10 +43,9 @@ function refuse(reason: string, message: string): ReportParseResult {
 }
 
 /** A report, checked. `stored`: one already kept as evidence, read without the length caps (a report written under
- * higher limits stays readable); every other check still holds. `held`: what the whole answer
- * held that `raw` was taken from. */
-export function parseReport(raw: string, options: { stored?: boolean; held?: Held | undefined } = {}): ReportParseResult {
-  const held = heldTogether(options.held ?? NOTHING_HELD, heldInFile(raw));
+ * higher limits stays readable); every other check still holds. */
+export function parseReport(said: string | Answer, options: { stored?: boolean } = {}): ReportParseResult {
+  const { text: raw, held } = asAnswer(said);
   const stored = options.stored === true;
   if (!stored && Buffer.byteLength(raw, "utf8") > REPORT_LIMITS.payload) {
     return refuse("too-large", `payload: over ${REPORT_LIMITS.payload.toLocaleString("en-US")} bytes`);

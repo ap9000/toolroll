@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { PREPARED_EVIDENCE_FILE, preparedWords, readPreparedEvidence } from "./prepared-evidence.js";
 import { parseProofAsWritten, proofKeeper, serializeProof } from "./proof.js";
+import { answerOf } from "./structured-json.js";
 import { png } from "../test/canvas-fixture.js";
 
 const dirs: string[] = [];
@@ -41,7 +42,7 @@ test("a key in a part of the list that reading drops still takes its other half 
   git("add", "-A"); git("commit", "-qm", "pictures");
   const inventory = readPreparedEvidence(repo, git("rev-parse", "HEAD"), true)!;
   // Settlement reads the list again from the file this computer wrote, as builder.ts does.
-  const again = parseProofAsWritten(serializeProof(inventory.proof), inventory.held);
+  const again = parseProofAsWritten(answerOf(serializeProof(inventory.proof), inventory.held));
   if (!again.ok) throw new Error("not a proof");
   expect(proofKeeper(again, new Set())(again.proof).screenshots[0]).toMatchObject({ path: "a.png", caption: "With [redacted: long-value]" });
   expect(preparedWords(inventory, `${half}.png has a linked or missing parent directory.`)).not.toContain(half);

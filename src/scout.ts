@@ -52,7 +52,7 @@ import { taskLog } from "./agent-pulse.js";
 import { proveTreeUntouched, snapshotIgnored } from "./tree-proof.js";
 import { hiddenByAny, scanForSecrets } from "./evidence.js";
 import { type Held, namedPlaces } from "./secret-shapes.js";
-import { agentValueWithoutKeys, heldInFile } from "./structured-json.js";
+import { agentValueWithoutKeys, type Answer, answerOf, heldInFile } from "./structured-json.js";
 import { CLAUDE_LIMITS } from "./scope.js";
 import { projectToolsOf, toolLaunchFor } from "./project-tools.js";
 import { grantOf, researchToolsOf, type ResearchTools } from "./mcp-connect.js";
@@ -635,11 +635,13 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
   // only channel, and the fallback when the structured payload is invalid.
   const asked = readMailbox(join(output, mailbox));
   const handback = structured ? structuredHandback(result.structuredOutput ?? null) : null;
+  // A structured answer that can't be used still counts for the file that stands in for it.
+  const spokenHeld = structured && result.structuredOutput != null ? heldInFile(result.structuredOutput) : undefined;
   if (asked.ok || handback?.kind === "question") {
-    const raw = asked.ok ? asked.raw : Buffer.from(handback?.kind === "question" ? handback.raw : "", "utf8");
+    const raw = asked.ok ? asked.raw : Buffer.from(handback?.kind === "question" ? handback.said.text : "", "utf8");
     const parsed = parseAsked(store, taskId, raw.toString("utf8"));
     // An invalid structured question still yields to a valid report file.
-    const filed = !parsed.ok && !asked.ok ? readReportFile(output, reportFile)?.parsed ?? null : null;
+    const filed = !parsed.ok && !asked.ok ? readReportFile(output, reportFile, spokenHeld)?.parsed ?? null : null;
     cleanup(output, [mailbox, reportFile]);
     if (filed?.ok === true) return deliver(filed);
     const payloadArtifact = storeEvidence(store, root, request.runId, "park-payload", "park-payload.json", raw, asked.ok ? "scout mailbox (verified tree)" : "scout structured output (verified tree)", clock());
@@ -655,14 +657,13 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
     return { ok: true, parked: { decision: parsed.decision, artifactIds: [payloadArtifact] } };
   }
 
-  const fromStructured = handback?.kind === "report" ? parseReport(handback.raw, { held: handback.held }) : null;
-  const fileRead = fromStructured?.ok === true ? null : readReportFile(output, reportFile);
+  const fromStructured = handback?.kind === "report" ? parseReport(handback.said) : null;
+  const fileRead = fromStructured?.ok === true ? null : readReportFile(output, reportFile, spokenHeld);
   const filed = fileRead?.parsed ?? null;
   cleanup(output, [mailbox, reportFile]);
   // The report as written, for a shorten turn and for keeping it whole.
-  const structuredRaw = handback?.kind === "report" ? handback.raw : null;
-  const around = handback?.kind === "report" ? handback.held : undefined;
-  const written = fromStructured?.ok === true ? structuredRaw : fileRead !== null ? fileRead.raw : structuredRaw;
+  const structuredSaid = handback?.kind === "report" ? handback.said : null;
+  const written = fromStructured?.ok === true ? structuredSaid : fileRead !== null ? fileRead.said : structuredSaid;
   // A valid report wins from either channel; otherwise the file's
   // problems, then the structured payload's.
   const parsed =
@@ -689,12 +690,12 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
     // still over is kept whole, never cut, and every other check still holds.
     const over = parsed.problems.filter(one => one.reason.endsWith("-too-long"));
     if (written !== null && over.length > 0 && over.length === parsed.problems.length) {
-      const shortened = await shortenReport(over);
+      const shortened = await shortenReport(over, written.held);
       if (stopRequestedFor(store, request.runId, request.shouldStop)) return stoppedOutcome();
-      const again = shortened === null ? null : parseReport(shortened, { held: around });
+      const again = shortened === null ? null : parseReport(shortened);
       if (again !== null && again.ok) return deliver(again);
       const longOnly = again !== null && !again.ok && again.problems.every(one => one.reason.endsWith("-too-long"));
-      const whole = parseReport(longOnly ? shortened! : written, { stored: true, held: around });
+      const whole = parseReport(longOnly ? shortened! : written, { stored: true });
       if (whole.ok) return deliver(whole);
     }
     return {
@@ -709,7 +710,7 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
 
   /** The shorten turn: the scout's own session, resumed once with each field over its limit, no tools. Its new report,
    * or null when it can't run or wrote none; the tree is proved untouched again before anything it wrote is read. */
-  async function shortenReport(over: readonly ReportProblem[]): Promise<string | null> {
+  async function shortenReport(over: readonly ReportProblem[], before: Held): Promise<Answer | null> {
     const provider = request.provider ?? "claude";
     const session = store.getRun(request.runId)?.sessionId ?? null;
     if (session === null || auditOf(provider).resume !== "native" || fencedMidScout || stopRequestedFor(store, request.runId, request.shouldStop) || !heartbeat(store, request.leaseId, clock()).ok) return null;
@@ -735,10 +736,9 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
       const head = await git(GIT, ["--no-optional-locks", "rev-parse", "HEAD"], { cwd: worktree });
       const still = await proveTreeUntouched(git, worktree, { ignoredBefore: ignoredBefore!, protocolFiles: handoff ? [] : [mailbox, reportFile], marker: LEASE_MARKER });
       if (head.code !== 0 || head.stdout.trim() !== baseRevision || !still.ok) return null;
-      const again = structured ? structuredHandback(spoken.outcome.structuredOutput ?? null) : null;
-      if (again?.kind === "report") return again.raw;
-      const file = readReportFile(output, reportFile);
-      return file === null ? null : file.raw;
+      const again = structured ? structuredHandback(spoken.outcome.structuredOutput ?? null, before) : null;
+      if (again?.kind === "report") return again.said;
+      return readReportFile(output, reportFile, before)?.said ?? null;
     } catch (error) {
       if (error instanceof RunHostHandedOff || error instanceof AbortedHostLaunch || hostedLeaseHeld(store, request.leaseId, clock())) throw error;
       return null;
@@ -865,10 +865,10 @@ export function readReportImage(folder: string, file: string): { ok: true; bytes
  * never a handback, even when it is JSON. Its shape is `scoutHandbackSchema`; the branch goes to `parseReport` or
  * `parseDecision` re-serialized, so every cap and rule still applies and each refusal names its path in the branch. */
 type Handback =
-  | { kind: "report" | "question"; raw: string; held: Held }
+  | { kind: "report" | "question"; said: Answer }
   | { kind: "invalid"; problems: ReportProblem[] };
 
-function structuredHandback(structuredOutput: string | null): Handback | null {
+function structuredHandback(structuredOutput: string | null, before?: Held): Handback | null {
   if (structuredOutput === null) return null;
   let value: unknown;
   try {
@@ -889,20 +889,20 @@ function structuredHandback(structuredOutput: string | null): Handback | null {
   }
   // What stands beside the branch is left behind here, so what it held goes along. A question is cleaned at once, as
   // `parseDecision` would.
-  const held = heldInFile(structuredOutput);
+  const { held } = answerOf(structuredOutput, before);
   try {
-    return { kind, raw: JSON.stringify(kind === "report" ? inner : agentValueWithoutKeys(inner, { held })), held };
+    return { kind, said: answerOf(JSON.stringify(kind === "report" ? inner : agentValueWithoutKeys(inner, { held })), held) };
   } catch {
     return { kind: "invalid", problems: [{ reason: "structured-unreadable", message: `${kind}: it holds a key that can't be taken out` }] };
   }
 }
 
 /** The report file as written and its verdict, or null when the scout wrote none. */
-function readReportFile(worktree: string, reportFile: string): { raw: string; parsed: ReturnType<typeof parseReport> } | null {
+function readReportFile(worktree: string, reportFile: string, before?: Held): { said: Answer; parsed: ReturnType<typeof parseReport> } | null {
   const spoken = readMailbox(join(worktree, reportFile), REPORT_LIMITS.payload);
   if (!spoken.ok) return null;
-  const raw = spoken.raw.toString("utf8");
-  return { raw, parsed: parseReport(raw) };
+  const said = answerOf(spoken.raw.toString("utf8"), before);
+  return { said, parsed: parseReport(said) };
 }
 
 /** How long the one shorten turn may take: it rewrites a report it already has. */

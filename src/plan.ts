@@ -6,8 +6,7 @@
  * the scope proposal is authority-bearing, so it gets the park discipline).
  */
 
-import type { Held } from "./secret-shapes.js";
-import { agentValueWithoutKeys, heldInFile, parseAgentJson, whyNotJson } from "./structured-json.js";
+import { agentValueWithoutKeys, type Answer, asAnswer, parseAgentJson, whyNotJson } from "./structured-json.js";
 import type { ContractTerms } from "./contract-changes.js";
 import { isRecord } from "./is-record.js";
 import { createHash } from "node:crypto";
@@ -335,15 +334,15 @@ function withFiledWords(clean: unknown, said: unknown, filed: ContractTerms | nu
  * Read without the keys in it, so nothing after this holds one. Words that only repeat the contract a person filed stay
  * as they filed them: those are theirs, already kept, and compared word for word.
  */
-/** `held`: what the whole reply held that `raw` was taken from. */
-export function parsePlan(raw: string, filed: ContractTerms | null = null, held: Held = heldInFile(raw)): PlanParseResult {
+export function parsePlan(said: string | Answer, filed: ContractTerms | null = null): PlanParseResult {
+  const { text: raw, held } = asAnswer(said);
   if (Buffer.byteLength(raw, "utf8") > TEXT_LIMITS.planPayloadBytes) {
     return refuse("too-large", `payload: over ${TEXT_LIMITS.planPayloadBytes.toLocaleString("en-US")} bytes`);
   }
   let parsed: unknown;
   try {
-    const said: unknown = JSON.parse(raw);
-    parsed = withFiledWords(agentValueWithoutKeys(said, { held }), said, filed);
+    const written: unknown = JSON.parse(raw);
+    parsed = withFiledWords(agentValueWithoutKeys(written, { held }), written, filed);
   } catch (error) {
     return refuse("not-json", `the payload is not JSON: ${whyNotJson(raw, error, held)}`);
   }

@@ -19,8 +19,7 @@ import { resolveRouteCandidates } from "./agentconfig.js";
 import { fence } from "./brief-fence.js";
 import { readVerifiedArtifact, storeEvidence } from "./evidence.js";
 import type { AuthMode } from "./keys.js";
-import type { Held } from "./secret-shapes.js";
-import { agentValueWithoutKeys, heldInFile } from "./structured-json.js";
+import { agentValueWithoutKeys, type Answer, answerOf, heldInFile } from "./structured-json.js";
 import { parsePlan, type ParsedPlan } from "./plan.js";
 import { exactModelId, phaseBar, type RouteCandidate } from "./phase-routing.js";
 import { plannerSourceOf, type PlannerSource } from "./planner-source.js";
@@ -292,9 +291,12 @@ function unwrapJson(raw: string): string {
   return fenced?.[1]?.trim() ?? trimmed;
 }
 
-function extractDisagreements(raw: string, held: Held): CommitteeDisagreement[] {
+/** A member's reply without what wraps it. What it held is read with the wrapping and without. */
+const replyOf = (raw: string): Answer => answerOf(unwrapJson(raw), heldInFile(raw));
+
+function extractDisagreements({ text, held }: Answer): CommitteeDisagreement[] {
   try {
-    const parsed = agentValueWithoutKeys(JSON.parse(unwrapJson(raw)) as { disagreements?: unknown }, { held });
+    const parsed = agentValueWithoutKeys(JSON.parse(text) as { disagreements?: unknown }, { held });
     if (!Array.isArray(parsed?.disagreements)) return [];
     const out: CommitteeDisagreement[] = [];
     for (const item of parsed.disagreements.slice(0, MAX_RAW_DISAGREEMENTS)) {
@@ -307,16 +309,15 @@ function extractDisagreements(raw: string, held: Held): CommitteeDisagreement[] 
   }
 }
 
-function stripDisagreementsForPlanParse(raw: string): string {
-  const clean = unwrapJson(raw);
+function stripDisagreementsForPlanParse({ text: clean, held }: Answer): Answer {
   try {
     const parsed = JSON.parse(clean) as Record<string, unknown>;
     if (parsed && typeof parsed === "object" && "disagreements" in parsed) {
       const { disagreements: _drop, ...rest } = parsed;
-      return JSON.stringify(rest);
+      return answerOf(JSON.stringify(rest), held);
     }
   } catch { /* fall through to parsePlan error */ }
-  return clean;
+  return { text: clean, held };
 }
 
 function normalizeComparableText(raw: string | null | undefined): string {
@@ -643,7 +644,7 @@ export async function runCommitteePlan(
   // Independent Draft A
   const rawA = await input.invoker({ role: "drafter-a", member: drafterA, prompt: drafterPrompt("drafter-a", sourceRes.source) + ownerAnswers });
   if (!rawA.ok) return { ok: false, reason: "drafter-a-failed", message: `Drafter A failed: ${rawA.problem}` };
-  const parsedA = parsePlan(unwrapJson(rawA.raw), sourceRes.source.contract.scope, heldInFile(rawA.raw));
+  const parsedA = parsePlan(replyOf(rawA.raw), sourceRes.source.contract.scope);
   if (!parsedA.ok) return { ok: false, reason: "drafter-a-malformed", message: `Drafter A returned an invalid plan: ${parsedA.problems.join("; ")}` };
 
   // Live billing, paid approval, and budget gate immediately before Drafter B.
@@ -654,7 +655,7 @@ export async function runCommitteePlan(
   // Independent Draft B (never sees Draft A)
   const rawB = await input.invoker({ role: "drafter-b", member: drafterB, prompt: drafterPrompt("drafter-b", sourceRes.source) + ownerAnswers });
   if (!rawB.ok) return { ok: false, reason: "drafter-b-failed", message: `Drafter B failed: ${rawB.problem}` };
-  const parsedB = parsePlan(unwrapJson(rawB.raw), sourceRes.source.contract.scope, heldInFile(rawB.raw));
+  const parsedB = parsePlan(replyOf(rawB.raw), sourceRes.source.contract.scope);
   if (!parsedB.ok) return { ok: false, reason: "drafter-b-malformed", message: `Drafter B returned an invalid plan: ${parsedB.problems.join("; ")}` };
 
   // Live billing, paid approval, and budget gate immediately before Synthesizer.
@@ -670,13 +671,13 @@ export async function runCommitteePlan(
   });
   if (!rawSynth.ok) return { ok: false, reason: "synthesizer-failed", message: `Synthesizer failed: ${rawSynth.problem}` };
 
-  const held = heldInFile(rawSynth.raw);
-  const parsedSynth = parsePlan(stripDisagreementsForPlanParse(rawSynth.raw), sourceRes.source.contract.scope, held);
+  const reply = replyOf(rawSynth.raw);
+  const parsedSynth = parsePlan(stripDisagreementsForPlanParse(reply), sourceRes.source.contract.scope);
   if (!parsedSynth.ok) {
     return { ok: false, reason: "synthesizer-malformed", message: `Synthesizer returned an invalid plan: ${parsedSynth.problems.join("; ")}` };
   }
 
-  const reportedDisagreements = extractDisagreements(rawSynth.raw, held);
+  const reportedDisagreements = extractDisagreements(reply);
   const mechanicalDisagreements = structuralDisagreements(parsedA.plan, parsedB.plan);
   const disagreements = mergeCommitteeDisagreements(reportedDisagreements, mechanicalDisagreements);
 

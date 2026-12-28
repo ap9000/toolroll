@@ -3034,6 +3034,17 @@ describe("bounded repair", () => {
     rmSync(evidence, { recursive: true, force: true });
   });
 
+  test("a key in a question that was sent back takes its other half out of the mended one", async () => {
+    const key = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join(""), half = "wJ4xQ7z7".repeat(5);
+    const { agent } = staged([JSON.stringify({ ...invalid, recap: `Signed in with ${key}.` }), JSON.stringify({ ...valid, recap: `Signed in with ${half}.` })]);
+    const result = await build(store, request({ agent }));
+    if (!result.ok || result.parked === undefined) throw new Error("expected a park");
+    expect(result.parked.decision.recap).toBe("Signed in with [redacted: long-value].");
+    const kept = store.artifactsFor(runId).filter(one => one.kind === "park-payload").map(one => readFileSync(join(evidence, one.key), "utf8")).join("\n");
+    expect(kept).toContain("Signed in with [redacted: long-value].");
+    expect(kept).not.toContain(half);
+  });
+
   test("one repair turn mends the payload, resumed in the same session", async () => {
     const { agent, calls } = staged([invalid, valid]);
 
@@ -5223,6 +5234,22 @@ describe("an agent that stops before its handoff keeps its work (run 2085)", () 
     expect(JSON.stringify(store.handle.prepare("SELECT question FROM decision").all())).toContain("Replace [redacted: aws-access-key]?");
     expect(JSON.stringify(store.handle.prepare("SELECT body FROM notification WHERE kind = 'decision'").all())).toContain("[redacted: aws-access-key]");
     expect(keptWithKey()).toEqual([]);
+  });
+
+  test("a key in a handoff that was sent back takes its other half out of the next one", async () => {
+    const key = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join(""), half = "wJ4xQ7z7".repeat(5);
+    let turns = 0, done = "";
+    const { runId, result } = buildWith(async (_file, args) => {
+      turns++;
+      writeSync2(join2(wt, "names.ts"), "export const name = \"toolroll\";\n");
+      if (turns === 1) done = doneFrom(promptOf(args));
+      writeSync2(join2(wt, done), JSON.stringify({ version: 2, status: turns === 1 ? "finished" : "completed", conclusion: `Signed in with ${turns === 1 ? key : half}.` }));
+      return { ...OK, stdout: JSON.stringify({ result: "Handed off.", session_id: "sess-2085" }) };
+    });
+    expect(await result).toMatchObject({ ok: true, committed: true });
+    expect(turns).toBe(2);
+    expect(sh("show", "-s", "--format=%B", "HEAD")).not.toContain(half);
+    expect(JSON.stringify(store.getRun(runId))).not.toContain(half);
   });
 
   test.each([null, "{broken", "x".repeat(16 * 1024 + 1), JSON.stringify({ version: 2, status: "completed", conclusion: "" })])("an absent or invalid handoff %# resumes in the same session and preserves its work", async invalid => {
