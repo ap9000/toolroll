@@ -1786,6 +1786,27 @@ public actor ToolrollClient {
         return try await send(makeRequest(path: "/engine/workflows/edit?" + query), as: WorkflowEdit.self, allowRedirects: false)
     }
 
+    public func workflowPresets(project: String?) async throws -> WorkflowPresetsResponse {
+        let query = project.map { "?" + Self.formEncoded([("project", $0)]) } ?? ""
+        return try await send(makeRequest(path: "/engine/workflows/presets" + query), as: WorkflowPresetsResponse.self, allowRedirects: false)
+    }
+
+    public func workflowSkillRead(flow: Int, card: Int) async throws -> SkillStepReadResponse {
+        let query = Self.formEncoded([("flow", String(flow)), ("card", String(card))])
+        return try await send(makeRequest(path: "/engine/workflows/skill-step?" + query), as: SkillStepReadResponse.self, allowRedirects: false)
+    }
+
+    public func workflowSkillAct(flow: Int, card: Int, action: SkillStepAction) async throws -> SkillStepActionResponse {
+        guard canConfirmWorkflow, case .localSession(let session) = transport else {
+            throw ToolrollClientError.fullSignInNeeded("Sign in locally to interact with skill steps.")
+        }
+        let encoded = String(decoding: try JSONEncoder().encode(action), as: UTF8.self)
+        let fields = [("csrf", session.csrf), ("act", "skill-step"), ("flow", String(flow)), ("card", String(card)), ("action", encoded)]
+        let request = try makeRequest(path: "/engine/workflows", method: "POST",
+                                      body: Data(Self.formEncoded(fields).utf8), contentType: "application/x-www-form-urlencoded")
+        return try await send(request, as: SkillStepActionResponse.self, allowRedirects: false, fields: fields)
+    }
+
     public func workflowSave(_ input: WorkflowInput) async throws -> WorkflowResult {
         guard input.edit != nil else { throw ToolrollClientError.refused("Choose a workflow to edit.") }
         return try await workflowPost(input, nil, WorkflowResult.self, saving: true)
@@ -2408,7 +2429,7 @@ public actor ToolrollClient {
     /// A local filing always sends `plain`: without it the console may answer a Just code filing with its in-place
     /// Build-this offer, which the Mac can't show, so nothing would be filed. With it the task is filed and keeps the
     /// person's choice (`plan-first` only for Plan first; its absence means planning is skipped), as the remote CLI does.
-    public func fileTask(title: String, project: String?, body: String, planFirst: Bool, key: String = DirectChatDateParser.makeHex32RequestId(), canvasKey: String? = nil) async throws -> (message: String, taskId: String?) {
+    public func fileTask(title: String, project: String?, body: String, planFirst: Bool, key: String = DirectChatDateParser.makeHex32RequestId(), canvasKey: String? = nil, preset: String? = nil) async throws -> (message: String, taskId: String?) {
         if !transport.isLocalSession {
             var argv = ["task", "add", title]
             if let project, !project.isEmpty { argv += ["--repo", project] }
@@ -2452,6 +2473,9 @@ public actor ToolrollClient {
             if canvasKey == nil {
                 fields.append(("acceptance", "What the description asks for is done. | manual-review"))
             }
+        }
+        if let preset, !preset.isEmpty {
+            fields.append(("preset", preset))
         }
         let reply = try await renewingStaleSession {
             try await sendFormActReply(path: "/tasks/add", fields: fields, defaultDone: planFirst ? "Filed. A plan comes first." : "Filed.")

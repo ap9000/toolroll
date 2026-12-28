@@ -24,6 +24,11 @@ struct WorkflowChainActions {
     var slot: WorkflowSaySlot?
     /// Blocks kept from words since the editor opened. No request has been through them.
     var untried: Set<String> = []
+    /// Thumb-friendly explicit step reordering on iPhone (no hidden drag-only or long-press gestures).
+    var canMoveUp: (String) -> Bool = { _ in false }
+    var canMoveDown: (String) -> Bool = { _ in false }
+    var moveUp: (String) -> Void = { _ in }
+    var moveDown: (String) -> Void = { _ in }
 }
 
 /// The workflow as blocks that lock together. Both apps draw it here.
@@ -146,7 +151,7 @@ struct WorkflowChain: View {
             let asides: [WorkflowSentence]
             let begins, notes: [String]
             let spot: WorkflowEdit.Spot?
-            let joined, narrow, tab, selected, editable, untried, says: Bool
+            let joined, narrow, tab, selected, editable, untried, says, canMoveUp, canMoveDown: Bool
             let open: WorkflowWord?
         }
         let shown: Shown
@@ -163,13 +168,17 @@ struct WorkflowChain: View {
 
         @ViewBuilder private var block: some View {
             let step = shown.step, kind = scene.edit.kind(of: step)
+            let canMove = shown.editable && scene.edit.canMove(step)
             let card = WorkflowBlockCard(
                 tile: WorkflowTile(kind, side: WorkflowMetrics.tile), lines: [shown.said], name: shown.said.name, asides: shown.asides,
                 begins: shown.begins, notes: shown.notes,
                 how: scene.edit.how(step), step: step.id, words: shown.editable ? scene.words : nil, joined: shown.joined, narrow: shown.narrow,
                 tab: shown.tab, selected: shown.selected, untried: shown.untried, identifier: "workflow.step." + step.id,
+                onMoveUp: canMove && shown.canMoveUp ? { scene.actions.moveUp(step.id) } : nil,
+                onMoveDown: canMove && shown.canMoveDown ? { scene.actions.moveDown(step.id) } : nil,
+                onInsertAfter: shown.editable ? shown.spot.map { spot in { scene.actions.adding = spot } } : nil,
                 tap: { scene.actions.select(step.id) }, actions: { menu })
-            if shown.editable, scene.edit.canMove(step) {
+            if canMove {
                 card.draggable(WorkflowDrag.step(step.id)) { WorkflowLift(kind: kind, words: shown.said.text) }
             } else { card }
         }
@@ -211,6 +220,8 @@ struct WorkflowChain: View {
                 begins: link.begins, notes: scene.notes[link.id] ?? [], spot: link.spot, joined: joined, narrow: !Self.wide || width < 340, tab: link.spot != nil && (!last || editable || chain.end != .open),
                 selected: scene.selected == step.id, editable: editable, untried: scene.actions.untried.contains(step.id),
                 says: link.spot != nil && scene.actions.slot?.spot == link.spot,
+                canMoveUp: editable && scene.actions.canMoveUp(step.id),
+                canMoveDown: editable && scene.actions.canMoveDown(step.id),
                 open: scene.words?.open.flatMap { $0.step == step.id ? $0 : nil })
         }
 
@@ -317,16 +328,24 @@ struct WorkflowAddRow: View {
 
     private var button: some View {
         Button { actions.adding = spot } label: {
-            Label("Add a block", systemImage: "plus").fontWeight(.medium)
+            Label("Add step", systemImage: "plus.circle.fill")
+                .font(DesignTokens.typeCallout.weight(.semibold))
+                .foregroundStyle(DesignTokens.tintAction)
+                #if os(iOS)
+                .frame(maxWidth: .infinity, minHeight: DesignTokens.targetTouch)
+                .padding(.horizontal, 14)
+                .background(DesignTokens.tintAction.opacity(0.10), in: RoundedRectangle(cornerRadius: WorkflowMetrics.radius, style: .continuous))
+                #else
                 .frame(minHeight: DesignTokens.targetTouch)
                 .contentShape(Rectangle())
+                #endif
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(.plain)
         #if os(macOS)
         .tint(.accentColor)
         .popover(isPresented: Binding(get: { actions.adding == spot }, set: { if !$0, actions.adding == spot { actions.adding = nil } })) { actions.library(spot) }
-        #endif
         .padding(.leading, WorkflowMetrics.pad)
+        #endif
         .accessibilityIdentifier(main ? "workflow.add" : "workflow.add." + spot.id)
     }
 }

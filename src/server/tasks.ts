@@ -85,6 +85,8 @@ import {
 } from "../project.js";
 import { projectChoices } from "../project-choices.js";
 import { fileTaskProposal } from "../proposal.js";
+import { startPresetWorkflow } from "../flow-engine.js";
+import { workflowPresetOf } from "../workflow-presets.js";
 import { isProviderId,PROVIDER_IDS,validateSpec,type ProviderId } from "../provider.js";
 import { completeAndOpenPullRequest,mergeAsPerson } from '../pull-request-flow.js';
 import { isQualityMode, qualityModeTitle, type QualityMode } from "../quality.js";
@@ -973,6 +975,11 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     if (qualityMode !== null && !isQualityMode(qualityMode)) {
       return refuse(response, who, 400, "quality must be Default or Strict / release", "/tasks/new");
     }
+    const presetRaw = (body.get("preset") ?? "").trim();
+    const preset = presetRaw === "" ? null : workflowPresetOf(presetRaw);
+    if (presetRaw !== "" && preset === null) {
+      return refuse(response, who, 400, "Unknown workflow preset.", "/tasks/new");
+    }
     // One filing door for every surface (Codex adoption review, finding 7).
     const after = (body.get("after") ?? "").trim();
     // As for task.create on the phone, match the request before preview work and claim it again
@@ -1043,7 +1050,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     }
     // Small work a person starts themselves: their words become the exact terms, and Build is their yes (fast-start.ts).
     // Anything else, or any doubt, is the ordinary filing below. `plain` is "Plan it first" from that form.
-    if (who.via === "cookie" && body.get("plain") !== "1" && repo !== "" && goal === "" && notThis === "" && touchesGiven.length === 0 && !scout && id === "" && after === ""
+    if (who.via === "cookie" && body.get("plain") !== "1" && preset === null && repo !== "" && goal === "" && notThis === "" && touchesGiven.length === 0 && !scout && id === "" && after === ""
       && (qualityMode === null || qualityMode === "default") && (permissionMode === null || permissionMode === "auto")) {
       // Instant start: a first task filed while this computer's sign-in check is still answering (a console just started
       // on a busy computer) waits for that answer, bounded, so it goes to the agent the check finds (serve.ts
@@ -1103,6 +1110,9 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       // never be silently dropped before automatic approval starts work.
       if (filed.ok && chainProblem === null && who.via === "cookie") applyModeToNewFiling(store, filed.id, who.name, now);
       if (!filed.ok) return filed;
+      if (preset !== null && repo !== "") {
+        startPresetWorkflow(store, { repo, preset, title, description: goal || null }, who.name, now);
+      }
       if (rootMode && repo !== "") store.upsertProject(repo, projectName(repo), now);
       const problem = chainProblem === null ? null : `the task was created, but could not be made to wait for ${after} — ${chainProblem}`;
       return { ok: true, id: filed.id, problem };

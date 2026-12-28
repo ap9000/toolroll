@@ -29,7 +29,7 @@ extension WorkflowEdit {
     }
 
     /// The settings Toolroll fills in when the step runs.
-    public static let filled: Set = ["instructions", "message", "request.url", "request.headers", "request.body", "email.to", "email.subject", "email.body", "tool.args"]
+    public static let filled: Set = ["instructions", "message", "request.url", "request.headers", "request.body", "email.to", "email.subject", "email.body", "skill.inputs", "tool.args"]
 }
 
 /// What there is to know about one step on its own. Read once, and kept for as long as the step stays the same.
@@ -42,7 +42,7 @@ struct WorkflowSketch: Sendable {
     /// The fill-ins in each of its texts.
     let uses: [[(name: String, source: String)]]
 
-    nonisolated(unsafe) private static let source = /\{\{\s*(stage\.([a-z0-9\-]+)(?:\.(?:items|report))?)\s*\}\}/
+    nonisolated(unsafe) private static let source = /\{\{\s*(stage\.([a-z0-9\-]+)(?:\.(?:items|report|brief|decisions|chosenOption|canvasPage|findings|verdict|approvalDigest|artifact))?)\s*\}\}/
 
     init(_ step: WorkflowValue, _ kind: WorkflowEdit.Kind?) {
         self.step = step

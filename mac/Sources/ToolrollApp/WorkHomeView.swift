@@ -1216,14 +1216,31 @@ struct MacWorkflowSheet: View {
         if let close { close() } else { dismiss() }
     }
 
+    private func openRun(_ href: String) {
+        if href.hasPrefix("/t/") {
+            let taskId = String(href.dropFirst(3)).split(separator: "?").first.map(String.init) ?? ""
+            if !taskId.isEmpty {
+                Task { await store.selectTask(taskId) }
+                return
+            }
+        }
+        store.openInBrowser(path: href)
+    }
+
     var body: some View {
         let demo = store.activeProfile.isDemo
         Group {
             if demo {
                 WorkflowSheet(proposal: card?.id, load: { _, _ in .example }, preview: { .example($0) },
                               confirm: { input, _ in .example(input) },
-                              openEdit: { _, id in try WorkflowEdit.example(id) }, save: { .example($0) },
-                              workflowID: workflowID, templatesOnly: templatesOnly, close: close)
+                              openEdit: { _, id in
+                                  if ["t-new-feature", "t-bug-fix", "t-refactor", "new-feature", "bug-fix", "refactor"].contains(id) {
+                                      return WorkflowEdit.presetExample(for: id)
+                                  }
+                                  return try WorkflowEdit.example(id)
+                              }, save: { .example($0) },
+                              workflowID: workflowID, templatesOnly: templatesOnly,
+                              onOpenRun: { href in openRun(href) }, close: close)
             } else if signedIn == nil {
                 ProgressView().padding().task {
                     client = store.client
@@ -1262,7 +1279,8 @@ struct MacWorkflowSheet: View {
                                       finished(success)
                                   }))
                               } : nil,
-                              dismissDraft: card.map { draft in { _ = Task { [sender = store.sender] in await store.dismissLeadProposal(draft, from: sender) } } }, close: close)
+                              dismissDraft: card.map { draft in { _ = Task { [sender = store.sender] in await store.dismissLeadProposal(draft, from: sender) } } },
+                              onOpenRun: { href in openRun(href) }, close: close)
             } else {
                 VStack {
                     Text("Sign in on the Mac running Toolroll to use workflows.")

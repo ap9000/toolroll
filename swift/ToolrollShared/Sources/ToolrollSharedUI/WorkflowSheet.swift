@@ -31,11 +31,14 @@ public struct WorkflowSheet: View {
     private var canChoose: Bool { list?.canAct != false || signIn != nil || signedInHere }
     private let say: WorkflowSay?
     private let onMac: (() -> Void)?
+    private let onOpenRun: ((String) -> Void)?
     private let close: (() -> Void)?
     private let dismissDraft: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var list: WorkflowList?
     @State private var row: WorkflowList.Row?
+    @State private var choiceRow: WorkflowList.Row?
+    @State private var browsingTemplates = false
     @State private var issue: WorkflowFieldError?
     @FocusState private var focused: Int?
     @AccessibilityFocusState private var spoken: Int?
@@ -53,7 +56,8 @@ public struct WorkflowSheet: View {
     public init(project: String? = nil, proposal: Int? = nil, offline: Bool = false, load: @escaping Load,
                 preview: @escaping Preview, confirm: @escaping Confirm, onMac: (() -> Void)? = nil,
                 openEdit: Open? = nil, save: Save? = nil, say: WorkflowSay? = nil, workflowID: String? = nil, templatesOnly: Bool = false,
-                signIn: SignIn? = nil, dismissDraft: (() -> Void)? = nil, close: (() -> Void)? = nil) {
+                signIn: SignIn? = nil, dismissDraft: (() -> Void)? = nil, onOpenRun: ((String) -> Void)? = nil,
+                initialResult: WorkflowResult? = nil, initialChoiceRow: WorkflowList.Row? = nil, close: (() -> Void)? = nil) {
         self.openEdit = openEdit
         self.save = save
         self.say = say
@@ -61,6 +65,7 @@ public struct WorkflowSheet: View {
         self.templatesOnly = templatesOnly
         self.signIn = signIn
         self.close = close
+        self.onOpenRun = onOpenRun
         initialProject = project
         self.proposal = proposal
         self.offline = offline
@@ -69,6 +74,8 @@ public struct WorkflowSheet: View {
         self.confirm = confirm
         self.onMac = onMac
         self.dismissDraft = dismissDraft
+        _result = State(initialValue: initialResult)
+        _choiceRow = State(initialValue: initialChoiceRow)
     }
 
     private func finish() {
@@ -141,7 +148,7 @@ public struct WorkflowSheet: View {
                 }
                 #endif
             }
-            .navigationTitle(row == nil && proposal == nil ? "Workflows" : Vocabulary.Verbs.workflow)
+            .navigationTitle(navigationTitle)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Color(uiColor: .systemGroupedBackground), for: .navigationBar)
@@ -162,7 +169,24 @@ public struct WorkflowSheet: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(hasActions ? "Close" : "Done") { finish() }.disabled(busy)
+                    if browsingTemplates && !templatesOnly && row == nil && review == nil && choiceRow == nil && result == nil {
+                        Button("Back") { browsingTemplates = false }.disabled(busy)
+                    } else if choiceRow != nil && row == nil && review == nil && result == nil {
+                        Button("Back") { choiceRow = nil }.disabled(busy)
+                    } else {
+                        Button(hasActions ? "Close" : "Done") { finish() }.disabled(busy)
+                    }
+                }
+                if !templatesOnly && !browsingTemplates && row == nil && choiceRow == nil && review == nil && result == nil && workflowID == nil && openEdit != nil && list != nil {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
+                            browsingTemplates = true
+                        } label: {
+                            Label("New workflow", systemImage: "plus")
+                        }
+                        .disabled(offline || busy)
+                        .accessibilityIdentifier("workflow.newToolbar")
+                    }
                 }
             }
         }
@@ -193,9 +217,16 @@ public struct WorkflowSheet: View {
         #endif
     }
 
+    private var navigationTitle: String {
+        if result != nil { return "Started" }
+        if let choiceRow { return choiceRow.name }
+        if browsingTemplates || templatesOnly { return "New workflow" }
+        return row == nil && proposal == nil ? "Workflows" : Vocabulary.Verbs.workflow
+    }
+
     @ViewBuilder private var content: some View {
         if let result {
-            Text(verbatim: result.said).font(.headline).padding().accessibilityIdentifier("workflow.success")
+            resultView(result)
         } else if needsMac {
             VStack {
                 Text(verbatim: problem ?? "This workflow needs a full review.")
@@ -208,6 +239,8 @@ public struct WorkflowSheet: View {
             }
         } else if let row {
             questions(row)
+        } else if let choiceRow {
+            savedChoice(choiceRow)
         } else if let list, workflowID == nil {
             catalog(list)
         } else {
@@ -215,6 +248,128 @@ public struct WorkflowSheet: View {
                 feedback
                 if busy && !retrying { ProgressView().accessibilityLabel("Loading workflows") }
             }
+        }
+    }
+
+    private func resultView(_ result: WorkflowResult) -> some View {
+        grouped {
+            Section {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(DesignTokens.statusDone)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(verbatim: result.said)
+                                .font(.headline)
+                                .foregroundStyle(DesignTokens.textPrimary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("workflow.success")
+                            if result.href != nil {
+                                Text("Your run is live and ready to follow.")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    if let href = result.href, let onOpenRun {
+                        Button {
+                            finish()
+                            onOpenRun(href)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "arrow.right.circle.fill")
+                                Text("Open run")
+                            }
+                            .font(.body.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        #if os(iOS)
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.capsule)
+                        #else
+                        .buttonStyle(ThemeButtonStyle(compact: false, expand: true, busy: false))
+                        #endif
+                        .accessibilityIdentifier("workflow.openRun")
+                    }
+                }
+                .padding(.vertical, 6)
+            }
+        }
+    }
+
+    private func savedChoice(_ item: WorkflowList.Row) -> some View {
+        let canEdit = openEdit != nil && !item.id.hasPrefix("w-")
+        return grouped {
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(verbatim: item.name)
+                        .font(.headline)
+                        .foregroundStyle(DesignTokens.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(verbatim: item.detail ?? item.summary)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !item.state.isEmpty {
+                        Text(verbatim: item.state)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+            Section {
+                Button {
+                    choiceRow = nil
+                    choose(item)
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "play.fill")
+                        Text("Run workflow")
+                    }
+                    .font(.body.weight(.semibold))
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                #if os(iOS)
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+                #else
+                .buttonStyle(ThemeButtonStyle(compact: false, expand: true, busy: busy))
+                #endif
+                .disabled(offline || busy || !canChoose)
+                .accessibilityIdentifier("workflow.runChoice")
+
+                if canEdit {
+                    Button {
+                        let target = item
+                        choiceRow = nil
+                        editingRow = target
+                        Task { await edit(target.workflowID) }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "slider.horizontal.3")
+                            Text("Edit steps")
+                        }
+                        .font(.body.weight(.medium))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    #if os(iOS)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 6, trailing: 12))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    #endif
+                    .disabled(offline || busy)
+                    .accessibilityIdentifier("workflow.editChoice")
+                }
+            }
+            feedback
         }
     }
 
@@ -374,7 +529,8 @@ public struct WorkflowSheet: View {
     }
 
     private func catalog(_ list: WorkflowList) -> some View {
-        let candidates = templatesOnly ? list.rows.filter { $0.template && $0.id.hasPrefix("t-") } : list.rows
+        let showTemplatesOnly = templatesOnly || browsingTemplates
+        let candidates = showTemplatesOnly ? list.rows.filter { $0.template && $0.id.hasPrefix("t-") } : list.rows
         let rows = candidates.filter { search.isEmpty || ([$0.name, $0.summary] + $0.questions).joined(separator: " ").localizedCaseInsensitiveContains(search) }
         return grouped {
             if list.projects.count > 1 {
@@ -384,7 +540,37 @@ public struct WorkflowSheet: View {
                     ForEach(list.projects) { project in Text(verbatim: project.name).tag(project.id) }
                 }
             }
-            if rows.isEmpty && (!templatesOnly || !list.more) { Text(search.isEmpty ? "No workflows yet. Describe one to the Lead." : "No matching workflows.") }
+            if !showTemplatesOnly && openEdit != nil {
+                Section {
+                    Button {
+                        browsingTemplates = true
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "plus.circle.fill")
+                                .font(.title3)
+                                .foregroundStyle(DesignTokens.tintAction)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("New workflow")
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(DesignTokens.textPrimary)
+                                Text("Start from a preset or template")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Image(systemName: Vocabulary.Symbols.next).font(.footnote).foregroundStyle(.secondary).accessibilityHidden(true)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(offline || busy)
+                    .accessibilityIdentifier("workflow.new")
+                }
+            }
+            if rows.isEmpty && (!showTemplatesOnly || !list.more) { Text(search.isEmpty ? "No workflows yet. Tap New workflow to start from a preset." : "No matching workflows.") }
             ForEach([false, true], id: \.self) { template in
                 let group = rows.filter { $0.template == template }
                 if !group.isEmpty {
@@ -392,10 +578,15 @@ public struct WorkflowSheet: View {
                         ForEach(group) { item in
                             let edits = openEdit != nil && !item.id.hasPrefix("w-") && (!item.template || item.id.hasPrefix("t-"))
                             Button {
-                                if edits {
+                                if !item.template && edits && canChoose {
+                                    // Run-first choice on saved workflows: offer Run (primary) or Edit steps.
+                                    choiceRow = item
+                                } else if edits {
                                     editingRow = item
                                     Task { await edit(item.workflowID) }
-                                } else { choose(item) }
+                                } else {
+                                    choose(item)
+                                }
                             } label: {
                                 HStack {
                                     VStack(alignment: .leading, spacing: 4) {
@@ -403,12 +594,23 @@ public struct WorkflowSheet: View {
                                         Text(verbatim: item.summary).foregroundStyle(.secondary).font(.footnote).lineLimit(1)
                                     }
                                     Spacer()
+                                    if !item.template && canChoose {
+                                        Text("Run")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(DesignTokens.tintAction)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3)
+                                            .background(colors.tint.opacity(0.12), in: Capsule())
+                                    }
                                     Image(systemName: Vocabulary.Symbols.next).font(.footnote).foregroundStyle(.secondary).accessibilityHidden(true)
                                 }.frame(maxWidth: .infinity, minHeight: 52, alignment: .leading).contentShape(Rectangle())
                             }.buttonStyle(.plain).disabled(offline || (!edits && !canChoose))
                                 .accessibilityLabel(Text(verbatim: item.name + ", " + item.summary))
                         }
-                    } header: { if template { Text("Templates") } }
+                    } header: {
+                        if template { Text(showTemplatesOnly ? "Presets & Templates" : "Templates") }
+                        else { Text("Saved workflows") }
+                    }
                 }
             }
             if list.more, let offset = list.offset {

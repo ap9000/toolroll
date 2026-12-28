@@ -1,6 +1,8 @@
 import Observation
 import SwiftUI
 import ToolrollCompanionCore
+import ToolrollShared
+import ToolrollSharedUI
 
 /// New task on the phone: the projects come from the Mac, the words are the person's (or a GitHub issue's or pull
 /// request's, read by the Mac's own gh), and the filing waits for its plan's approval, as the console's New task does.
@@ -20,6 +22,8 @@ final class NewTaskModel {
     var title = ""
     var details = ""
     var planFirst = true
+    var selectedPresetId: String? = nil
+    private(set) var presets: [WorkflowPresetSummary] = WorkflowPresetSummary.builtInPresets
     var linkText = ""
     private(set) var link: LinkPreview?
     private(set) var readingLink = false
@@ -50,6 +54,7 @@ final class NewTaskModel {
             let answer = try await app.chatFetch(scope: scope) { try await $0.workProjects() }
             projects = answer.projects
             if project == nil || !answer.projects.contains(where: { $0.id == project }) { project = answer.projects.first?.id }
+            presets = await app.workflowPresets(project: project)
             phase = answer.canCreate ? .ready : .unavailable(answer.problem ?? "You can't start tasks here.")
         } catch {
             phase = .unavailable(loadFailureMessage(error))
@@ -86,6 +91,7 @@ final class NewTaskModel {
             description: link == nil && !more.isEmpty ? more : nil,
             // A link's text is the plan to approve (as the console's import): no code-reading choice for it.
             planFirst: link == nil ? planFirst : false,
+            preset: link == nil ? selectedPresetId : nil,
             link: link.map { TaskCreateRequest.Link(url: $0.url, head: $0.head) },
             idempotencyKey: UUID().uuidString.lowercased()
         )
@@ -119,6 +125,7 @@ struct NewTaskView: View {
     let onPromptFiled: (() -> Void)?
     @State private var model: NewTaskModel
     @State private var showLink = false
+    @State private var customizingEdit: WorkflowEdit?
     @State private var filedCount = 0
     @FocusState private var focus: Field?
     @Environment(\.dismiss) private var dismiss
@@ -192,6 +199,17 @@ struct NewTaskView: View {
         }
         .sensoryFeedback(.success, trigger: filedCount)
         .onAppear(perform: applyDebugFill)
+        .sheet(item: Binding(
+            get: { customizingEdit.map { CustomizingPresetSheet(id: $0.id, edit: $0) } },
+            set: { if $0 == nil { customizingEdit = nil } }
+        )) { item in
+            WorkflowPresetEditorView(source: item.edit, close: { customizingEdit = nil })
+        }
+    }
+
+    private struct CustomizingPresetSheet: Identifiable {
+        let id: String
+        let edit: WorkflowEdit
     }
 
     private func finish(_ made: TaskCreateResult) {
@@ -229,6 +247,20 @@ struct NewTaskView: View {
                     words
                 }
                 if model.link == nil {
+                    WorkflowPresetPicker(
+                        presets: model.presets,
+                        selectedPresetId: $model.selectedPresetId,
+                        onCustomize: { preset in
+                            Task {
+                                if let project = model.project, appState.editsWorkflows,
+                                   let live = try? await appState.workflowOpen(project, preset.templateId) {
+                                    customizingEdit = live
+                                } else {
+                                    customizingEdit = WorkflowEdit.presetExample(for: preset.id)
+                                }
+                            }
+                        }
+                    )
                     planToggle
                     linkEntry
                 }

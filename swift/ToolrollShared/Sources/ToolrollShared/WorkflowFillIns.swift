@@ -18,10 +18,10 @@ public enum WorkflowTextPiece: Equatable, Sendable {
 }
 
 extension WorkflowEdit {
-    nonisolated(unsafe) private static let fillIn = /\{\{\s*(card\.(?:title|description|email|source)|note|stage\.[a-z0-9\-]+(?:\.(?:items|report))?)\s*\}\}/
+    nonisolated(unsafe) private static let fillIn = /\{\{\s*(card\.(?:title|description|email|source)|note|stage\.[a-z0-9\-]+(?:\.(?:items|report|brief|decisions|chosenOption|canvasPage|findings|verdict|approvalDigest|artifact))?)\s*\}\}/
         .matchingSemantics(.unicodeScalar)
     nonisolated(unsafe) private static let inBraces = /\{\{[^}]*\}\}/
-    nonisolated(unsafe) private static let ofStep = /\{\{\s*stage\.[a-z0-9\-]+(?:\.(?:items|report))?\s*\}\}/
+    nonisolated(unsafe) private static let ofStep = /\{\{\s*stage\.[a-z0-9\-]+(?:\.(?:items|report|brief|decisions|chosenOption|canvasPage|findings|verdict|approvalDigest|artifact))?\s*\}\}/
     nonisolated(unsafe) private static let ofTemplate = /\{\{\s*param\.[^}]*\}\}/
 
     static func withoutFillIns(_ text: String) -> String { text.contains("{{") ? text.replacing(inBraces, with: "") : text }
@@ -79,7 +79,23 @@ extension WorkflowEdit {
             if let block = kind(of: step)?.block {
                 guard let hands = block.hands, part.map(hands.contains) ?? true else { return nil }
             }
-            let made = part == "items" ? "findings" : (part == nil ? "" : "whole ") + made(by: step)
+            let partLabel: [String: String] = [
+                "items": "findings",
+                "brief": "brief",
+                "decisions": "decisions",
+                "chosenOption": "chosen option",
+                "canvasPage": "canvas page",
+                "findings": "findings",
+                "verdict": "verdict",
+                "approvalDigest": "approval digest",
+                "artifact": "artifact",
+            ]
+            let made: String
+            if let part, let label = partLabel[part] {
+                made = label
+            } else {
+                made = (part == nil ? "" : "whole ") + self.made(by: step)
+            }
             return "the " + place(of: step, in: draft, order) + made + (isNamed(step) ? " from " + step.title : "")
         }
     }

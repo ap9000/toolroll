@@ -1,5 +1,6 @@
 import SwiftUI
 import ToolrollCompanionCore
+import ToolrollShared
 import ToolrollSharedUI
 
 @main
@@ -80,6 +81,8 @@ private struct RootView: View {
                 #if DEBUG && targetEnvironment(simulator)
                 if let benchTarget = DebugTerminalBench.targetID {
                     DebugTerminalBenchView(appState: appState, terminalID: benchTarget)
+                } else if let debugScreen = appState.debugScreen, debugScreen.hasPrefix("workflows:") || debugScreen.hasPrefix("skill:") {
+                    DebugWorkflowPreviewHost(screen: debugScreen, appState: appState)
                 } else {
                     Group {
                         if sizeClass == .regular {
@@ -92,6 +95,18 @@ private struct RootView: View {
                     // A workflow decision opened from Needs you or the deck, on iPhone and iPad alike.
                     .sheet(item: $appState.flowDecision) { read in
                         FlowDecisionView(appState: appState, read: read)
+                    }
+                    .sheet(item: $appState.activeSkillRun) { run in
+                        SkillThreadWorkspaceView(
+                            threadTitle: run.title,
+                            workflowSubtitle: run.workflowName,
+                            upstreamSummary: nil,
+                            session: run.session,
+                            onPerformAction: { action in
+                                try await appState.workflowSkillAct(flow: run.flowId, card: run.cardId, action: action)
+                            },
+                            onClose: { appState.activeSkillRun = nil }
+                        )
                     }
                     .task(id: "\(appState.canvasSession)-\(appState.supportsLists)-\(appState.canRunActions)-\(appState.refreshTick)") {
                         await appState.loadLists()
@@ -113,6 +128,18 @@ private struct RootView: View {
                 // A workflow decision opened from Needs you or the deck, on iPhone and iPad alike.
                 .sheet(item: $appState.flowDecision) { read in
                     FlowDecisionView(appState: appState, read: read)
+                }
+                .sheet(item: $appState.activeSkillRun) { run in
+                    SkillThreadWorkspaceView(
+                        threadTitle: run.title,
+                        workflowSubtitle: run.workflowName,
+                        upstreamSummary: nil,
+                        session: run.session,
+                        onPerformAction: { action in
+                            try await appState.workflowSkillAct(flow: run.flowId, card: run.cardId, action: action)
+                        },
+                        onClose: { appState.activeSkillRun = nil }
+                    )
                 }
                 .task(id: "\(appState.canvasSession)-\(appState.supportsLists)-\(appState.canRunActions)-\(appState.refreshTick)") {
                     await appState.loadLists()
@@ -263,3 +290,84 @@ private struct PhoneAppearance: ViewModifier {
             }
     }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+private struct DebugWorkflowPreviewHost: View {
+    let screen: String
+    let appState: CompanionAppState
+    @State private var presetId: String? = "new-feature"
+    @State private var demoSay: WorkflowSay = {
+        let say = WorkflowSay(
+            ask: { _ in .demoUnavailable },
+            read: { _ in .demoUnavailable }
+        )
+        say.available = true
+        return say
+    }()
+
+    var body: some View {
+        switch screen {
+        case "workflows:list":
+            WorkflowSheet(
+                load: { _, _ in .skillWorkflowsExample },
+                preview: { .example($0) },
+                confirm: { input, _ in .example(input) },
+                openEdit: { _, id in WorkflowEdit.presetExample(for: id) },
+                say: demoSay,
+                onOpenRun: { href in Task { _ = await appState.openFlowDecision(href: href) } }
+            )
+        case "workflows:choice":
+            WorkflowSheet(
+                load: { _, _ in .skillWorkflowsExample },
+                preview: { .example($0) },
+                confirm: { input, _ in .example(input) },
+                openEdit: { _, id in WorkflowEdit.presetExample(for: id) },
+                say: demoSay,
+                onOpenRun: { href in Task { _ = await appState.openFlowDecision(href: href) } },
+                initialChoiceRow: WorkflowList.skillWorkflowsExample.rows[0]
+            )
+        case "workflows:editor":
+            WorkflowSheet(
+                load: { _, _ in .skillWorkflowsExample },
+                preview: { .example($0) },
+                confirm: { input, _ in .example(input) },
+                openEdit: { _, _ in WorkflowEdit.savedNewFeatureExample() },
+                save: { .example($0) },
+                say: demoSay,
+                workflowID: "12",
+                onOpenRun: { href in Task { _ = await appState.openFlowDecision(href: href) } }
+            )
+        case "workflows:started":
+            WorkflowSheet(
+                load: { _, _ in .skillWorkflowsExample },
+                preview: { .example($0) },
+                confirm: { input, _ in .example(input) },
+                openEdit: { _, id in WorkflowEdit.presetExample(for: id) },
+                onOpenRun: { href in Task { _ = await appState.openFlowDecision(href: href) } },
+                initialResult: WorkflowResult(said: "Started “New Feature” for Offline Thread Sync.", href: "/flows/12?card=48")
+            )
+        case "skill:grill-me":
+            SkillThreadWorkspaceView(
+                threadTitle: "Offline Thread Sync",
+                workflowSubtitle: "New Feature · Live skill step",
+                session: .grillMeExample(),
+                onClose: {}
+            )
+        case "skill:new-task":
+            NavigationStack {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        WorkflowPresetPicker(selectedPresetId: $presetId, onCustomize: { _ in })
+                    }
+                    .padding(20)
+                }
+                .background(ToolrollTheme.paper.ignoresSafeArea())
+                .navigationTitle("New task")
+                .navigationBarTitleDisplayMode(.inline)
+            }
+        default:
+            SkillThreadWorkspaceView(session: .grillMeExample(), onClose: {})
+        }
+    }
+}
+#endif

@@ -60,6 +60,8 @@ import {
   type FlowChoice, type FlowColor, type FlowDefinition, type FlowLimit, type FlowSort, type FlowStage, type FlowStageKind, type FlowStepFields, type FlowWait, type FlowZone, type ScriptLanguage, type TriggerInput,
 } from "./contracts/flow.js";
 import { isRecord } from "./is-record.js";
+import { builtinSkillOf } from "./builtin-skills-catalog.js";
+import { WORKFLOW_PRESETS } from "./workflow-presets.js";
 
 export { CHOICES_MAX, CHOICES_MIN, FLOW_COLORS, FLOW_END, FLOW_MERGE_METHODS, FLOW_STAGE_KINDS, SCRIPT_LANGUAGES, SCRIPT_NAME, sortKeyOf };
 export type {
@@ -86,6 +88,7 @@ export const FLOW_KIND_WORDS: Record<FlowStageKind, { label: string; about: stri
   subagent: { label: "Subagent handles it", about: "A subagent reads the card, decides where it goes within its rules, and writes what the next zones send. When its rules say to ask, it asks you first." },
   send: { label: "Send to me", about: "Sends the card's owner what the step before produced: its summary, links and any screenshots, in each chat app they use and on the card. Then moves on." },
   choose: { label: "Person chooses", about: "Sends the card's owner what was done with 2 to 4 buttons you name, in their chat apps and here. Each leads to a zone or ignores the card; a reply instead goes where replies go, as the note." },
+  skill: { label: "Run a skill", about: "Runs a modular, version-pinned skill natively inside the thread with interactive cards and typed output handoffs." },
   done: { label: "Done", about: "The end of the flow." },
 };
 
@@ -249,6 +252,31 @@ function canonicalStage(input: unknown, index: number): unknown {
     ...(kind === "subagent" && routes !== undefined ? { routes } : {}),
     ...(kind === "subagent" && stage["reply"] === true ? { reply: true } : {}),
     ...(kind === "choose" ? { options: Array.isArray(stage["options"]) ? stage["options"].map(one => { const row = isRecord(one) ? one : {}; return { label: said(row["label"]), to: said(row["to"]) }; }) : given(stage["options"]) ? stage["options"] : [] } : {}),
+    ...(kind === "skill" ? {
+      skill: (() => {
+        const raw = isRecord(stage["skill"]) ? stage["skill"] : {};
+        const name = typeof raw["name"] === "string" ? raw["name"].trim() : "";
+        const builtin = name ? builtinSkillOf(name) : null;
+        const version = raw["version"] === null ? null : typeof raw["version"] === "string" && raw["version"].trim() !== "" ? raw["version"].trim() : (builtin?.version ?? null);
+        const inputs = isRecord(raw["inputs"])
+          ? Object.fromEntries(Object.entries(raw["inputs"]).flatMap(([k, v]) => typeof v === "string" && v.trim() !== "" ? [[k, v.trim()]] : []))
+          : undefined;
+        const outputs = Array.isArray(raw["outputs"])
+          ? raw["outputs"].filter((v): v is string => typeof v === "string" && v.trim() !== "")
+          : (builtin ? [...builtin.metadata.outputs] : undefined);
+        const primitives = Array.isArray(raw["primitives"])
+          ? raw["primitives"].filter((v): v is string => typeof v === "string" && v.trim() !== "")
+          : (builtin ? [...builtin.metadata.uiPrimitives] : undefined);
+        return {
+          name,
+          ...(version !== undefined ? { version } : {}),
+          ...(inputs && Object.keys(inputs).length > 0 ? { inputs } : {}),
+          ...(outputs && outputs.length > 0 ? { outputs } : {}),
+          ...(primitives && primitives.length > 0 ? { primitives } : {}),
+        };
+      })(),
+    } : {}),
+    ...((kind === "task" || kind === "report" || kind === "draft" || kind === "skill") && typeof stage["model"] === "string" && stage["model"].trim() !== "" ? { model: stage["model"].trim() } : {}),
     ...(kind === "task" && given(stage["repo"]) && stage["repo"] !== "" ? { repo: said(stage["repo"]) } : {}),
     ...(limit === undefined ? {} : { limit }),
     next: kind === "sort" || kind === "choose" ? null : said(stage["next"]),
@@ -427,8 +455,8 @@ export function flowDigest(definition: FlowDefinition): string {
   return createHash("sha256").update(JSON.stringify({ start: definition.start, terms })).digest("hex").slice(0, 32);
 }
 
-/** {{stage.<id>}} is an earlier zone's output; a report zone also fills {{stage.<id>.items}} and {{stage.<id>.report}}. */
-const FILLED = /\{\{\s*(card\.title|card\.description|card\.email|card\.source|note|stage\.([a-z0-9-]+(?:\.(?:items|report))?))\s*\}\}/g;
+/** {{stage.<id>}} is an earlier zone's output; a report or skill zone also fills typed subfields like .items, .report, .brief, .chosenOption. */
+const FILLED = /\{\{\s*(card\.title|card\.description|card\.email|card\.source|note|stage\.([a-z0-9-]+(?:\.[a-zA-Z][a-zA-Z0-9_-]{0,39})?))\s*\}\}/g;
 /** `source` (v126): where the card came from, when an outside event's delivery made it ({{card.source}}). */
 type FlowFillCard = { title: string; description: string | null; note: string | null; outputs: Record<string, string>; source?: SourceLike | null };
 
@@ -549,7 +577,7 @@ function fillOne(key: string, stage: string | undefined, card: FlowFillCard): st
   }
 }
 
-const KIND_COLORS: Record<FlowStageKind, FlowColor> = { inbox: "slate", task: "blue", report: "violet", approval: "amber", check: "blue", "pull-request": "blue", update: "green", notify: "green", sort: "violet", draft: "violet", request: "blue", email: "green", tool: "blue", wait: "slate", subagent: "violet", send: "green", choose: "amber", done: "green" };
+const KIND_COLORS: Record<FlowStageKind, FlowColor> = { inbox: "slate", task: "blue", report: "violet", approval: "amber", check: "blue", "pull-request": "blue", update: "green", notify: "green", sort: "violet", draft: "violet", request: "blue", email: "green", tool: "blue", wait: "slate", subagent: "violet", send: "green", choose: "amber", skill: "violet", done: "green" };
 /** A step id as the lead may write it (sort_by_hand, Sort-By-Hand) in the one form zones use. */
 const idOf = (value: string) => value.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32);
 const slugOf = (title: string) => title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 28) || "zone";
@@ -694,6 +722,7 @@ export function flowFromSteps(input: unknown, previous: FlowDefinition | null = 
       // A kept step on our default instructions gets the default again, so it reads any research step added before it.
       instructions: kind === "subagent" ? step.instructions?.trim() || old?.instructions || "Read the card and decide what happens next."
         : kind === "draft" ? step.instructions?.trim() || old?.instructions || DRAFT_DEFAULT
+        : kind === "skill" ? step.instructions?.trim() || old?.instructions || null
         : kind === "task" || kind === "report"
         ? step.instructions?.trim() || (old?.instructions && old.instructions !== defaultInstructions(kind, previous!.stages.slice(0, previous!.stages.indexOf(old))) ? old.instructions : defaultInstructions(kind, earlier))
         // What a person said when they made it (workflow-try.ts).
@@ -723,6 +752,25 @@ export function flowFromSteps(input: unknown, previous: FlowDefinition | null = 
       ...(kind === "subagent" ? step.routes !== undefined ? routesOf(step.routes) : old?.routes === undefined ? {} : { routes: old.routes } : {}),
       ...(kind === "subagent" && (step.reply ?? old?.reply) === true ? { reply: true as const } : {}),
       ...(kind === "choose" ? { options: choicesFromStep(step, old?.options ?? null, at, find) } : {}),
+      ...(kind === "skill" ? {
+        skill: (() => {
+          const obj = typeof step.skill === "object" && step.skill !== null ? step.skill : null;
+          const name = typeof step.skill === "string" ? step.skill.trim() : (obj?.name ?? old?.skill?.name ?? "grill-me");
+          const builtin = builtinSkillOf(name);
+          const version = obj?.version ?? old?.skill?.version ?? builtin?.version ?? null;
+          const inputs = obj?.inputs ?? old?.skill?.inputs;
+          const outputs = obj?.outputs ?? old?.skill?.outputs ?? (builtin ? [...builtin.metadata.outputs] : undefined);
+          const primitives = obj?.primitives ?? old?.skill?.primitives ?? (builtin ? [...builtin.metadata.uiPrimitives] : undefined);
+          return {
+            name,
+            ...(version !== undefined ? { version } : {}),
+            ...(inputs && Object.keys(inputs).length > 0 ? { inputs } : {}),
+            ...(outputs && outputs.length > 0 ? { outputs } : {}),
+            ...(primitives && primitives.length > 0 ? { primitives } : {}),
+          };
+        })(),
+      } : {}),
+      ...((kind === "task" || kind === "report" || kind === "draft" || kind === "skill") && (step.model ?? old?.model ?? "").trim() !== "" ? { model: (step.model ?? old?.model ?? "").trim() } : {}),
       ...(kind === "task" && (step.repo ?? old?.repo ?? "").trim() !== "" ? { repo: (step.repo ?? old?.repo ?? "").trim() } : {}),
       ...(() => {
         // "If no reply" on a choice is where it moves once the reminder comes.
@@ -735,7 +783,7 @@ export function flowFromSteps(input: unknown, previous: FlowDefinition | null = 
   });
   // {{stage.<ref>}} in a step's words names a step as the lead wrote it (draftReply, Draft reply):
   // it is rewritten to that step's id, the same way the steps themselves are named.
-  const refs = (text: string) => text.replace(/\{\{\s*stage\.([A-Za-z0-9_ -]{1,60}?)(\.items|\.report)?\s*\}\}/g, (whole, ref: string, part: string | undefined) => {
+  const refs = (text: string) => text.replace(/\{\{\s*stage\.([A-Za-z0-9_ -]{1,60}?)(\.[a-zA-Z][a-zA-Z0-9_-]{0,39})?\s*\}\}/g, (whole, ref: string, part: string | undefined) => {
     const hit = drafts.find(one => one.id === ref) ?? drafts.find(one => one.id === idOf(ref) || one.id.replace(/-/g, "") === idOf(ref).replace(/-/g, "") || one.title.toLowerCase() === ref.trim().toLowerCase());
     return hit === undefined ? whole : `{{stage.${hit.id}${part ?? ""}}}`;
   });
@@ -745,6 +793,7 @@ export function flowFromSteps(input: unknown, previous: FlowDefinition | null = 
     if (stage.email !== undefined) stage.email = { to: refs(stage.email.to), subject: refs(stage.email.subject), body: refs(stage.email.body) };
     if (stage.request !== undefined) stage.request = { ...stage.request, url: refs(stage.request.url), headers: Object.fromEntries(Object.entries(stage.request.headers).map(([key, value]) => [key, refs(value)])), body: stage.request.body === null ? null : refs(stage.request.body) };
     if (stage.tool !== undefined) stage.tool = { ...stage.tool, args: refs(stage.tool.args) };
+    if (stage.skill?.inputs !== undefined) stage.skill = { ...stage.skill, inputs: Object.fromEntries(Object.entries(stage.skill.inputs).map(([key, value]) => [key, refs(value)])) };
   }
   // Lay out the new zones: in rows of four on a new flow, beside the step before them on an edited one.
   // A new flow that branches (a sort, or a script's answers) is laid out in columns by step instead,
@@ -887,6 +936,7 @@ const REVIEW_JOBS: Record<FlowStageKind, string> = {
   subagent: "Asks an agent to handle the request",
   send: "Sends the result to the owner",
   choose: "Asks the owner to choose",
+  skill: "Runs a modular skill in the thread",
   done: "Ends the run",
 };
 
@@ -1025,6 +1075,12 @@ export function flowTerms(definition: FlowDefinition, previous: FlowDefinition |
     else if (stage.kind === "choose") lines.push(`Sends the card's owner (or the ${exact ? "workflow" : "flow"}'s) what the step before produced, and asks them to choose:`,
       ...(stage.options ?? []).map(one => route(one.label, one.to === FLOW_END ? "ignores the card." : to(one.to))),
       `Or a reply with what they'd change → ${replyTarget(stage) === null ? "not possible." : to(replyTarget(stage))}`);
+    else if (stage.kind === "skill" && stage.skill !== undefined) {
+      lines.push(`Runs skill “${flowReviewLabel(stage.skill.name)}”${stage.skill.version ? ` (${stage.skill.version})` : ""} inside the thread.`);
+      if (stage.model) lines.push(`Model: ${flowReviewLabel(stage.model)}`);
+      if (stage.instructions) lines.push(`Guidance: ${plain(stage.instructions)}`);
+      lines.push(then(stage.next), ...(stage.onFail === null ? [] : [`If fixes are requested → ${to(stage.onFail)}`]));
+    }
     else if (stage.kind === "update") lines.push(`Comments on the issue the card came from: ${plain(stage.message ?? "", "quoted")}${stage.close === true ? "\nThen closes it (Linear: moves it to done)." : ""}`, then(stage.next), ...(stage.onFail === null ? [] : [`If it can't → ${to(stage.onFail)}`]));
     else if (stage.kind === "sort" && stage.sort !== null) {
       const percent = stage.sort.sureAt * 100;
@@ -1057,7 +1113,7 @@ export function flowTerms(definition: FlowDefinition, previous: FlowDefinition |
       if (lost.length > 0) lines.push(`It no longer gets ${new Intl.ListFormat("en-GB", { type: "disjunction" }).format(lost)}.`);
     }
     if (stage.kind === "check") for (const one of stage.routes ?? []) lines.push(route(one.answer, to(one.to)));
-    if (stage.instructions && !["task", "report", "draft", "subagent"].includes(stage.kind)) lines.push("In your words: " + plain(stage.instructions, "quoted"));
+    if (stage.instructions && !["task", "report", "draft", "subagent", "skill"].includes(stage.kind)) lines.push("In your words: " + plain(stage.instructions, "quoted"));
     if (stage.message && stage.kind !== "notify" && stage.kind !== "update") lines.push("Message: " + plain(stage.message, "quoted"));
     if (stage.limit !== undefined) lines.push(`After ${durationWords(stage.limit.minutes)} there: reminds ${stage.kind === "approval" ? "whoever decides" : "the card's owner"}${stage.limit.to === null ? "." : `, and moves it to ${to(stage.limit.to)}`}`);
     // Answer routes form one group. Keep them typed until the legacy text is assembled.
@@ -1401,6 +1457,12 @@ export const FLOW_TEMPLATES: readonly { id: string; label: string; about: string
       ],
     },
   },
+  ...WORKFLOW_PRESETS.map(preset => ({
+    id: preset.id,
+    label: preset.name,
+    about: preset.about,
+    definition: preset.definition,
+  })),
   {
     id: "blank",
     label: "Blank flow",

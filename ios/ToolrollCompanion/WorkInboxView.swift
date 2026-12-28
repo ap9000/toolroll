@@ -56,6 +56,8 @@ struct WorkInboxView: View {
     @State private var showDeck = false
     @State private var showCanvas = false
     @State private var showBrowser = false
+    @State private var showWorkflows = false
+    @State private var workflowHandoff = false
     @State private var showNewTask = false
     @FocusState private var promptFocused: Bool
     @State private var filingPrompt = ""
@@ -91,6 +93,18 @@ struct WorkInboxView: View {
         let run: Int
         let title: String
         var id: String { "\(taskId)#\(run)" }
+    }
+
+    private func openWorkflowRun(_ href: String) {
+        if href.hasPrefix("/t/") {
+            let taskId = String(href.dropFirst(3)).split(separator: "?").first.map(String.init) ?? ""
+            if !taskId.isEmpty { openTask(taskId); return }
+        }
+        Task {
+            if let error = await appState.openFlowDecision(href: href) {
+                appState.notice = error
+            }
+        }
     }
 
     private var page: Loadable<InboxPage> { appState.inbox(filter.view) }
@@ -178,10 +192,7 @@ struct WorkInboxView: View {
             .softTopScrollEdge()
             .composerBar {
                 if !appState.isTerminal {
-                    VStack(alignment: .leading, spacing: 0) {
-                        PhoneWorkflowButton(app: appState)
-                        homeComposer
-                    }
+                    homeComposer
                 }
             }
             .toolbar(promptFocused ? .hidden : .automatic, for: .tabBar)
@@ -217,6 +228,7 @@ struct WorkInboxView: View {
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if !appState.isTerminal {
+                        PhoneWorkflowToolbarButton(app: appState, onOpenRun: openWorkflowRun)
                         PagesButton(app: appState)
                         Menu("More", systemImage: "ellipsis") {
                             if !appState.isOffline {
@@ -241,6 +253,12 @@ struct WorkInboxView: View {
                                 }
                             }
                             Section("Tools") {
+                                if appState.editsWorkflows || appState.macFeatures?.contains("workflows.v1") == true {
+                                    Button("Workflows", systemImage: "arrow.triangle.branch") {
+                                        promptFocused = false
+                                        showWorkflows = true
+                                    }
+                                }
                                 if appState.supportsPhoneTerminals {
                                     Button("Terminals", systemImage: "terminal") {
                                         promptFocused = false
@@ -250,10 +268,14 @@ struct WorkInboxView: View {
                                 Button("Browser", systemImage: "globe") { promptFocused = false; showBrowser = true }
                                 Button("Canvas", systemImage: "square.grid.2x2") { promptFocused = false; showCanvas = true }
                             }
+                            Section {
+                                Button("Settings", systemImage: "slider.horizontal.3") { promptFocused = false; showSettings = true }
+                            }
                         }
                         .accessibilityValue(moreMenuValue)
+                    } else {
+                        Button("Settings", systemImage: "slider.horizontal.3") { promptFocused = false; showSettings = true }
                     }
-                    Button("Settings", systemImage: "slider.horizontal.3") { promptFocused = false; showSettings = true }
                 }
             }
             .onChange(of: appState.isOffline) { _, offline in if offline { showActivity = false } }
@@ -303,6 +325,16 @@ struct WorkInboxView: View {
             .sheet(isPresented: $showSettings) {
                 SettingsView(appState: appState)
             }
+            .sheet(isPresented: $showWorkflows) {
+                PhoneWorkflowSheet(app: appState, onMac: { workflowHandoff = true }, onOpenRun: openWorkflowRun)
+            }
+            .confirmationDialog("Open on your Mac", isPresented: $workflowHandoff, titleVisibility: .visible) {
+                if let base = CompanionHandoff.chatURL(consoleUrl: appState.consoleUrl, thread: .lead),
+                   let link = URL(string: "/flows", relativeTo: base)?.absoluteURL {
+                    Button("Copy link") { UIPasteboard.general.url = link }
+                }
+                Button("OK", role: .cancel) {}
+            } message: { Text("Open Toolroll → Workflows.") }
             .fullScreenCover(isPresented: $showDeck) {
                 NavigationStack {
                     DecideDeckView(

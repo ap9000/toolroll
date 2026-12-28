@@ -207,6 +207,9 @@ public struct WorkflowEdit: Decodable, Sendable {
                 if words.contains(where: \.isLetter) { return String(line) }
             }
         }
+        if step["kind"]?.text == "skill", let name = step["skill.name"]?.text, !name.isEmpty {
+            return "Runs skill “\(name)” inside the thread."
+        }
         return kind(of: step)?.about ?? ""
     }
 

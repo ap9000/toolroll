@@ -45,6 +45,7 @@ export const WAYS: Record<string, Way[]> = {
   subagent: [way("routes", "mu", null), way("next", "mu", "stays", { path: "routes.0", is: [null] }), way("onFail", "", "stays")],
   send: [way("next", "mu", "stays")],
   choose: [way("options", "ru", "closes"), way("onFail", "ru", "answer"), late],
+  skill: [way("next", "mru", "stays"), way("onFail", "mr", "stays")],
   done: [way(null, "u", "closes")],
 };
 const holds = (step: ChainStep, when: Way["when"]) =>
@@ -113,9 +114,9 @@ const WHY = ["perhaps", "sometimes", "otherwise", "before", "nothing", "gone"] a
 export type Problem = { step: string; what: "unreached" | "endless" | "again" } | { step: string; what: "same"; on: string } | { step: string; what: "empty"; on: string; why: typeof WHY[number] };
 
 /** The settings Toolroll fills in when the step runs. */
-const FILLED = ["email.body", "email.subject", "email.to", "instructions", "message", "request.body", "request.headers", "request.url", "tool.args"];
+const FILLED = ["email.body", "email.subject", "email.to", "instructions", "message", "request.body", "request.headers", "request.url", "skill.inputs", "tool.args"];
 export const isFilled = (path: string) => FILLED.includes(path);
-const SOURCE = /\{\{\s*(stage\.([a-z0-9-]+)(?:\.(?:items|report))?)\s*\}\}/g;
+const SOURCE = /\{\{\s*(stage\.([a-z0-9-]+)(?:\.(?:items|report|brief|decisions|chosenOption|canvasPage|findings|verdict|approvalDigest|artifact))?)\s*\}\}/g;
 const usesOf = (step: ChainStep) => FILLED.flatMap(path => {
   const now = get(step, path);
   return typeof now === "string" ? [now] : now !== null && typeof now === "object" ? Object.entries(now).sort(([a], [b]) => a < b ? -1 : 1).map(([, value]) => String(value)) : [];
@@ -377,7 +378,7 @@ export const chosenIs = (option: { set: Record<string, unknown> }, step: ChainSt
 
 // ---- Fill-ins ---------------------------------------------------------------------------------------------------
 
-const FILL_IN = /\{\{\s*(card\.(?:title|description|email|source)|note|stage\.[a-z0-9-]+(?:\.(?:items|report))?)\s*\}\}/g;
+const FILL_IN = /\{\{\s*(card\.(?:title|description|email|source)|note|stage\.[a-z0-9-]+(?:\.(?:items|report|brief|decisions|chosenOption|canvasPage|findings|verdict|approvalDigest|artifact))?)\s*\}\}/g;
 type Piece = { raw: string; words: string | null };
 /** The text and its fill-ins, in order. Joined again they are the same. Anything else in braces stays text, a fill-in of a
  * step that is gone too, so it can be seen and put right. */
@@ -428,7 +429,18 @@ function fillInWords(words: ChainWords, name: string, draft: ChainDraft): string
   // "second" for the second of two steps that would read the same, in the order they stand.
   const alike = draft.stages.filter(one => one.kind === step.kind && isNamed(words, one) === named && (!named || one.title === step.title));
   const at = alike.length > 1 ? inOrder(draft).filter(one => alike.includes(one)).indexOf(step) : -1;
-  return "the " + (at < 0 ? "" : (NTH[at] ?? `no. ${at + 1}`) + " ") + (part === "items" ? "findings" : (part ? "whole " : "") + made) + (named ? " from " + step.title : "");
+  const partLabel: Record<string, string> = {
+    items: "findings",
+    brief: "brief",
+    decisions: "decisions",
+    chosenOption: "chosen option",
+    canvasPage: "canvas page",
+    findings: "findings",
+    verdict: "verdict",
+    approvalDigest: "approval digest",
+    artifact: "artifact",
+  };
+  return "the " + (at < 0 ? "" : (NTH[at] ?? `no. ${at + 1}`) + " ") + (part && partLabel[part] ? partLabel[part] : (part ? "whole " : "") + made) + (named ? " from " + step.title : "");
 }
 function inOrder(draft: ChainDraft): ChainStep[] {
   const seen = new Set<ChainStep>();
