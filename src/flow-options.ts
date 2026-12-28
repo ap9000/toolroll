@@ -53,7 +53,7 @@ export function optionProblems(definition: FlowDefinition, stored: boolean): Con
     if (new Set(option.steps).size !== option.steps.length) problems.push(issue(`${at}.steps`, "names a step twice"));
     const values = option.values.map(one => one.id);
     if (new Set(values).size !== values.length || new Set(option.values.map(one => one.label.toLowerCase())).size !== values.length) problems.push(issue(`${at}.values`, "each value needs a name of its own"));
-    if (option.kind === "toggle" && values.join() !== "on,off") problems.push(issue(`${at}.values`, "a switch has the values on and off"));
+    if (option.kind === "toggle" && (values.join() !== "on,off" || option.values.map(one => one.label).join() !== "On,Off")) problems.push(issue(`${at}.values`, "a switch has the values on and off, called On and Off"));
     if (!values.includes(option.value)) problems.push(issue(`${at}.value`, `${option.value} isn't one of its values`));
     if (option.values.every(one => one.says === "")) problems.push(issue(`${at}.values`, "say what at least one value asks for"));
     const words = [option.label, ...option.values.flatMap(one => [one.label, one.says])];

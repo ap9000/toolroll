@@ -11,6 +11,8 @@ the older format.
 
 - **Before and after on iPhone.** A result shows its after screenshot. Hold it to see before, highlight what changed, or
   tap Inspect to compare them full screen.
+- **Workflow options.** Weekly upkeep has four switches, such as Security audit, all off at first. They are part of what
+  you approve, so on iPhone a flip saves at once and counts from the next run.
 
 ### Changed
 
@@ -18,6 +20,8 @@ the older format.
   have gone through never repeats by itself: the card says where to look, or takes its own path for a failure.
 - **Shorter MCP tool list.** `toolroll mcp` lists 12 tools instead of 38, so an agent reads less on every turn.
   `find_tools` describes the rest; `call_read_tool` and `call_write_tool` run them.
+- **Schedules turned back on.** A workflow's schedule waits for its next time. It used to run at once when a time had
+  passed while it was off.
 
 ### Fixed
 
@@ -28,6 +32,8 @@ the older format.
 
 - **MCP clients that allow or deny tools by name.** Start the server with `toolroll mcp --tools all` to list all 38 again.
   With the short list, `call_write_tool` can still run a tool you deny by name, such as `propose_cancel`.
+- **If you go back to an older version.** Saving a workflow there drops its options. Weekly upkeep then runs **Do the
+  extras** every week, so pause it or remove that step.
 
 ## 0.9.259 — 2026-12-27
 
