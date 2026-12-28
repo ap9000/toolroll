@@ -46,7 +46,8 @@ import { claudeDraftRunner, DRAFT_CHARS, DRAFT_TIMEOUT, draftPrompt, wholeDraft,
 import { overruns, passOn, TEXT_LIMITS, writeWithin } from "./text-limits.js";
 import { readFlowSecrets, sendingReady, runRequest, sendEmail, toolWaiting, useTool, type MailSender, type ToolCaller } from "./flow-actions.js";
 import { cleanFolder, flowLaunch, runCode } from "./flow-code.js";
-import { closeLeftSteps, heldUntil, RUNNING_AGAIN, stoppedBefore, takeUpStep, whileHeld } from "./flow-recovery.js";
+import { heldUntil, whileHeld } from "./flow-hold.js";
+import { closeLeftSteps, RUNNING_AGAIN, stoppedBefore, takeUpStep } from "./flow-recovery.js";
 import { browserStanding } from "./flow-browser.js";
 import { readProviderKey } from "./keys.js";
 import type { FlowCardRow, FlowRow, FlowScriptRow, FlowStepKind, Store } from "./store.js";
@@ -200,7 +201,7 @@ export async function runFlowSteps(store: Store, repo: string, started: Date, io
     store.updateFlowCard(card.id, { waiting: again ? RUNNING_AGAIN : { check: "Running its check…", sort: "Sorting…", draft: "Writing the draft…", skill: skill?.ok === true && skillAsks(skill.skill) === "options" ? "Writing the options…" : "Writing the questions…", request: "Calling the address…", email: "Sending the email…", tool: "Using the tool…" }[stage.kind as string] ?? "Updating the issue…" }, now);
     let outcome: Outcome | null;
     try {
-      outcome = await whileHeld(store, { card: card.id, entry: card.entry, attempt }, clock, async () => stage.kind === "check" ? await runCheck(store, known.flow, stage, script!, card, copies ? step.build.result?.head ?? null : null, io)
+      outcome = await whileHeld(() => { store.holdFlowStep(card.id, card.entry, attempt, heldUntil(clock())); }, async () => stage.kind === "check" ? await runCheck(store, known.flow, stage, script!, card, copies ? step.build.result?.head ?? null : null, io)
         : stage.kind === "sort" ? await sortCard(known.definition!, stage, card, key!, io)
         : stage.kind === "draft" ? await draftCard(store, known.definition!, stage, card, io, repo, now)
         : stage.kind === "skill" ? skill?.ok === true ? await askSkill(store, known.flow, known.definition!, stage, card, skill.skill, io, clock, attempt) : { state: "failed", said: skill?.said ?? "That skill can't run." }
@@ -209,7 +210,8 @@ export async function runFlowSteps(store: Store, repo: string, started: Date, io
         : stage.kind === "tool" ? await useTool(store, stage, card, repo, io)
         : await updateSource(store, stage, card, io, now));
     } catch (error) {
-      outcome = { state: "retry", said: error instanceof Error ? error.message : "It couldn't run." };
+      // The script may have run by then, and one never runs again by itself.
+      outcome = { state: stage.kind === "check" ? "failed" : "retry", said: error instanceof Error ? error.message : "It couldn't run." };
     }
     // A skill step that asked something stays where it is until a person answers.
     if (outcome === null) continue;
@@ -257,7 +259,7 @@ async function subagentStep(store: Store, flow: FlowRow, definition: FlowDefinit
   const attempt = store.flowStepRun(card.id, card.entry)!.attempts;
   let outcome: SubagentOutcome;
   try {
-    outcome = await whileHeld(store, { card: card.id, entry: card.entry, attempt }, clock, () => subagentTurn(store, flow, definition, stage, card, mate!, now, { ...(io.subagent === undefined ? {} : { turn: io.subagent }), ...(io.evidenceRoot === undefined ? {} : { evidenceRoot: io.evidenceRoot }),
+    outcome = await whileHeld(() => { store.holdFlowStep(card.id, card.entry, attempt, heldUntil(clock())); }, () => subagentTurn(store, flow, definition, stage, card, mate!, now, { ...(io.subagent === undefined ? {} : { turn: io.subagent }), ...(io.evidenceRoot === undefined ? {} : { evidenceRoot: io.evidenceRoot }),
       ...(io.callTool === undefined ? {} : { callTool: io.callTool }), ...(io.listTools === undefined ? {} : { listTools: io.listTools }), ...(io.toolHome === undefined ? {} : { toolHome: io.toolHome }) }));
   } catch (error) {
     outcome = { state: "retry", said: error instanceof Error ? error.message : "It couldn't take its turn." };

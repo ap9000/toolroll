@@ -12881,6 +12881,12 @@ export class Store {
     return this.insertId("INSERT INTO flow_trigger (flow, kind, config_json, state, hook_hash, cursor, next_at, created_by, created_at, updated_at) VALUES (?, ?, ?, 'active', ?, ?, ?, ?, ?, ?)", trigger.flow, trigger.kind, trigger.configJson, trigger.hookHash, trigger.cursor, trigger.nextAt, trigger.by, stamp, stamp);
   }
 
+  /** Change what a due schedule keeps about its script's run (`cursor`, flow-triggers.ts), only while it is due at that
+   * time and nobody changed it since: two workers never both take a time, and a late one can't end another's run. */
+  swapFlowScriptRun(id: number, slot: string, from: string | null, to: string | null): boolean {
+    return this.changedOne("UPDATE flow_trigger SET cursor = ? WHERE id = ? AND state = 'active' AND next_at = ? AND cursor IS ?", to, id, slot, from);
+  }
+
   getFlowTrigger(id: number): FlowTriggerRow | null { return this.mapOne("SELECT * FROM flow_trigger WHERE id = ?", readFlowTriggerRow, id); }
 
   /** A flow's triggers that are not removed, oldest first. */

@@ -29,7 +29,7 @@ const MINUTE = 60_000;
 const ok = (stdout = ""): ExecResult => ({ code: 0, stdout, stderr: "", timedOut: false, notFound: false });
 
 /** The steps that act outside and can't be taken back, by the line each leaves; the rest may run twice, unseen. */
-export const ONCE: Readonly<Record<string, string>> = { log: "POST ticket", team: "post_message", mail: "email", issue: "issue comment", publish: "publish" };
+export const ONCE: Readonly<Record<string, string>> = { tests: "tests", log: "POST ticket", team: "post_message", mail: "email", issue: "issue comment", publish: "publish" };
 export const STEPS = [
   { id: "tests", title: "Run the tests", kind: "check", script: "tests" },
   { id: "words", title: "Write it", kind: "draft", instructions: "Say what changed." },
@@ -97,7 +97,7 @@ function person(store: Store, dir: string, cardId: number, now: Date): string | 
   else if (card.stage === "build" && card.task !== null) store.setTaskState(card.task, "done", now);
   else if (/can't tell whether/.test(card.waiting ?? "")) {
     const did = effectsOf(dir).includes(ONCE[card.stage]!), next = STEPS[STEPS.findIndex(one => one.id === card.stage) + 1]!.id, at = card.stage;
-    moveCardInFlow(store, card, did ? next : "tests", "alex", now);
+    moveCardInFlow(store, card, did ? next : at === "words" ? "tests" : "words", "alex", now);
     if (!did) moveCardInFlow(store, store.getFlowCard(cardId)!, at, "alex", now);
     return at;
   }

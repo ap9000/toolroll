@@ -81,7 +81,7 @@ describe("Toolroll stops in the middle of a workflow", () => {
     expect(problems).toEqual([]);
   });
 
-  test.each(["draft", "tests", ...Object.values(ONCE)].flatMap(act => [`before ${act}`, `after ${act}`]))("killed %s", async at => {
+  test.each(["draft", ...Object.values(ONCE)].flatMap(act => [`before ${act}`, `after ${act}`]))("killed %s", async at => {
     seed();
     const killed = spawnSync(process.execPath, ["--import", import.meta.resolve("tsx"), join(import.meta.dirname, "../test/flow-crash-world.ts"), dir, repo, CRASH_T0.toISOString(), at, "die"], { encoding: "utf8", timeout: 60_000 });
     expect({ signal: killed.signal, stderr: killed.stderr }).toEqual({ signal: "SIGKILL", stderr: "" });
