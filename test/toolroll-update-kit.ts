@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 import { fenceFor, runFolders } from "../src/agent-fence.js";
 import { openStore } from "../src/store.js";
 import { updateAdmissionPaused } from "../src/update-gate.js";
@@ -23,6 +24,13 @@ export function hostGuard(stateDir: string, worktree = join(stateDir, "checkout"
   });
   return { cwd: worktree, fence, fenceGrants, confinement };
 }
+
+/** The run host as it ships, from the built files. Started from source, the first one translates every TypeScript file it
+ * loads, which on a busy Mac takes longer than the test's whole time limit. */
+export const builtHost = (specPath: string, gated: boolean) => ({
+  file: process.execPath,
+  args: [fileURLToPath(new URL("../dist/cli.js", import.meta.url)), "internal", "run-host", "--spec", specPath, ...(gated ? ["--gate"] : [])],
+});
 
 /** A run host whose agent can outlive it. On Linux a guarded agent always ends with its host, so there it is one an
  * older Toolroll started without the guard, which an update still has to adopt. */
