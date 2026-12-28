@@ -286,7 +286,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
           return sendJson(response, 200, result);
         } catch (err) {
           if (err instanceof SkillStepError) {
-            const status = err.code === "not-found" ? 404 : err.code === "stale" ? 409 : 422;
+            const status = err.code === "not-found" ? 404 : err.code === "not-yours" ? 403 : err.code === "stale" ? 409 : 422;
             return sendJson(response, status, { code: err.code, said: err.message });
           }
           throw err;

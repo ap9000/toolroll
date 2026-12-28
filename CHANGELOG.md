@@ -28,6 +28,7 @@ the older format.
 - **Quick answers to a subagent.** Answer the moment it asks, and its card carries on. It could stay waiting for good.
 - **Time to save on Linux.** When a terminal closes or a chat's agent is stopped, the programs in it get a moment to
   save before they are ended, as on a Mac.
+- **Quick project checks.** A check that passes in a moment is no longer marked as failed on a busy computer.
 - **Removing a closed terminal.** A terminal you closed can be removed even when the next one was opened right away, or
   the computer was too busy for a moment to list its programs. If it has to stay, the message says why.
 - **Telegram replies on a busy computer.** A message no longer waits minutes for its answer because the database was

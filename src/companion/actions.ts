@@ -1137,7 +1137,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         return result;
       } catch (err) {
         if (err instanceof SkillStepError) {
-          throw new CompanionActionError(err.code === "not-found" ? "not_found" : err.code === "stale" ? "changed" : "invalid_params", err.message);
+          throw new CompanionActionError(err.code === "not-found" ? "not_found" : err.code === "not-yours" ? "refused" : err.code === "stale" ? "changed" : "invalid_params", err.message);
         }
         throw err;
       }

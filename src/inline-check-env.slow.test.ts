@@ -86,6 +86,14 @@ test("launchInlineCheck stamps unsandboxed access and passes the inline verifica
 });
 
 describe.skipIf(!FENCED)("inline check environment (real fence)", () => {
+  test("a check that passes without reading the handshake passes", async () => {
+    const result = await launchInlineCheck({
+      store, runId, profile: UNSANDBOXED_PROFILE, runner: run, stdin: "x".repeat(2_000_000),
+      file: "/bin/sh", args: ["-c", "test -d ."], cwd: checkout, timeoutMs: 30_000, taskBase: "HEAD",
+    });
+    expect([result.code, result.stderr]).toEqual([0, ""]);
+  });
+
   test("an unsandboxed inline check's TMPDIR sits in a so-cmd- launch folder, which every other launch's fence denies", async () => {
     const result = await launchInlineCheck({
       store, runId, profile: UNSANDBOXED_PROFILE, runner: run,

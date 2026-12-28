@@ -39,8 +39,10 @@ const pass = async (minute: number) => { advanceFlows(store, repo, at(minute)); 
 const flowOf = (steps: Parameters<typeof flowFromSteps>[0]) => store.createFlow({ repo, name: "Work", by: "alex", definitionJson: JSON.stringify(flowFromSteps(steps, null)) }, T0);
 const cardOf = (flow: number, stage: string) => store.addFlowCard({ flow, title: "Offline threads", description: "Keep recent threads readable.", stage, by: "alex", byKind: "person" }, T0);
 const act = (card: number, action: Record<string, unknown>, minute = 1, who = "alex") => {
-  const flow = store.getFlow(store.getFlowCard(card)!.flow)!;
-  return applySkillStepAction(store, flow, flowDefinitionOf(flow)!, card, who, action, at(minute));
+  const row = store.getFlowCard(card)!, flow = store.getFlow(row.flow)!;
+  // Written here as the visit's own count: 1 is what Claude wrote, 2 is after the first answer.
+  const expectedRevision = row.entry * 1_000_000 + (action["expectedRevision"] as number);
+  return applySkillStepAction(store, flow, flowDefinitionOf(flow)!, card, who, { ...action, expectedRevision }, at(minute));
 };
 const session = (card: number) => readSkillStepSession(store.getFlowCard(card)!);
 const waits = (card: number, name = "alex") => { const row = store.getFlowCard(card)!; return flowCardWaitsOn(store, store.getFlow(row.flow)!, row, { name, approver: true }).skill; };
@@ -90,6 +92,7 @@ describe("questions", () => {
     const card = cardOf(flowOf(ask), "ask");
     replies = [JSON.stringify(QUESTIONS), JSON.stringify(QUESTIONS)];
     await pass(0);
+    const firstVisit = session(card)!.revision;
     act(card, { action: "answer-question", expectedRevision: 1, questionId: "q1", choiceId: "c1" });
     expect(moveCardInFlow(store, store.getFlowCard(card)!, "tell", "alex", at(2))).toMatchObject({ ok: true });
     expect([session(card), waits(card), asks()]).toEqual([null, false, 0]);
@@ -97,6 +100,18 @@ describe("questions", () => {
     expect(() => act(card, { action: "answer-question", expectedRevision: 2, questionId: "q2", choiceId: "c1" }, 3)).toThrow(/isn't ready/);
     await pass(4);
     expect(session(card)!.questionCard!.questions.every(one => one.answer === null)).toBe(true);
+    // A screen left open on the first visit can't answer the second one's questions.
+    const flow = store.getFlow(store.getFlowCard(card)!.flow)!;
+    for (const revision of [firstVisit, firstVisit + 1])
+      expect(() => applySkillStepAction(store, flow, flowDefinitionOf(flow)!, card, "alex", { action: "answer-question", expectedRevision: revision, questionId: "q1", choiceId: "c1" }, at(5))).toThrow(/updated elsewhere/);
+  });
+
+  test("only the card's person answers", async () => {
+    const card = cardOf(flowOf(ask), "ask");
+    replies = [JSON.stringify(QUESTIONS)];
+    await pass(0);
+    expect(() => act(card, { action: "answer-question", expectedRevision: 1, questionId: "q1", choiceId: "c1" }, 1, "sam")).toThrow("Only alex answers here.");
+    expect(session(card)!.questionCard!.questions[0]!.answer).toBeNull();
   });
 });
 

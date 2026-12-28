@@ -13,6 +13,7 @@ import type { FlowDefinition, FlowStage } from "./contracts/flow.js";
 import { SKILL_SESSION_VERSION, skillStepActionSchema, skillStepSessionSchema, type SkillStepAction, type SkillStepSession } from "./contracts/skill-primitives.js";
 import { withStageHandoff } from "./contracts/stage-output.js";
 import { scanForSecrets } from "./evidence.js";
+import { flowPersonOf } from "./flow-send.js";
 import { fillFlowText } from "./flows.js";
 import { briefMarkdown, type SkillWords } from "./skill-step-write.js";
 import type { FlowCardRow, FlowRow, Store } from "./store.js";
@@ -21,10 +22,13 @@ import type { FlowCardRow, FlowRow, Store } from "./store.js";
 const SKILL_SESSION_KEY = "__skill_session";
 
 export class SkillStepError extends Error {
-  constructor(readonly code: "not-found" | "stale" | "invalid", message: string) {
+  constructor(readonly code: "not-found" | "stale" | "invalid" | "not-yours", message: string) {
     super(message);
   }
 }
+
+/** Each visit counts its changes from a number of its own, so an act made on an earlier visit never fits a later one. */
+const firstRevision = (entry: number) => entry * 1_000_000 + 1;
 
 const STALE = "This step was updated elsewhere. Reload to see the latest.";
 
@@ -66,7 +70,7 @@ export function openSkillStep(store: Store, definition: FlowDefinition, stage: F
     if (card === null || card.state !== "active" || card.entry !== at.entry || card.stage !== stage.id) return false;
     const visible = definition.stages.filter(one => one.kind !== "done");
     const session = skillStepSessionSchema.parse({
-      version: SKILL_SESSION_VERSION, flowId: card.flow, cardId: card.id, stageId: stage.id, entry: card.entry, revision: 1,
+      version: SKILL_SESSION_VERSION, flowId: card.flow, cardId: card.id, stageId: stage.id, entry: card.entry, revision: firstRevision(card.entry),
       stepTitle: stage.title, stepIndex: Math.max(0, visible.findIndex(one => one.id === stage.id)) + 1, stepCount: Math.max(1, visible.length),
       skillName: skill.name, skillVersion: skill.version, status: "waiting", primitives: [...skill.uiPrimitives], nextStepTitle: nextTitleOf(definition, stage),
       ...words, updatedAt: now.toISOString(),
@@ -88,6 +92,8 @@ export function applySkillStepAction(store: Store, flow: FlowRow, definition: Fl
     if (card === null || card.flow !== flow.id || card.state !== "active") throw new SkillStepError("not-found", "This card is no longer active.");
     const stage = definition.stages.find(one => one.id === card.stage);
     if (stage?.kind !== "skill") throw new SkillStepError("stale", STALE);
+    const person = flowPersonOf(card, flow);
+    if (person !== actor) throw new SkillStepError("not-yours", `Only ${person} answers here.`);
     const session = readSkillStepSession(card);
     if (session === null) throw new SkillStepError("stale", "This step isn't ready yet.");
     if (session.revision !== action.expectedRevision) throw new SkillStepError("stale", STALE);
