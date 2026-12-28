@@ -15,7 +15,7 @@ import { DEFAULT_LEAD_NAME } from "./lead-identity.js";
 import { html, type Html } from "./html.js";
 import type { AssignmentSnapshot } from "./assignment.js";
 import { FAILED_CHECK } from "./result-acts.js";
-import { CODE_READING, NEEDS, needSentence, reviewSentence, waitSentence, type NeedAction, type NeedContext, type NeedKey, type ResultHoldUp, type WaitKey } from "./needs-you.js";
+import { CODE_READING, NEEDS, STARTING, needSentence, reviewSentence, waitSentence, type NeedAction, type NeedContext, type NeedKey, type ResultHoldUp, type WaitKey } from "./needs-you.js";
 export type { WaitKey } from "./needs-you.js";
 
 /** A cancelled task with a successor reads "Replaced by <id>" everywhere, never "Cancelled". */
@@ -586,7 +586,7 @@ const ALWAYS_NEEDS: ReadonlySet<string> = new Set(["planner-source", "signed-out
 const QUEUED_REASONS = new Set(["worker-at-capacity", "watch-stalled", "release-check-quiet", "waiting-dependency", "retry-scheduled", "plan-retry", "getting-code", "updating", "planning-ready", "scouting-ready", "provider-quota"]);
 export function plainReasonOf(stage: TaskStage, code: string, detail: string | null | undefined): string | null {
   if (stage === "building" || stage === "checking" || stage === "reviewing" || stage === "planning") return null;
-  if (stage === "queued") return QUEUED_REASONS.has(code) ? detail ?? null : null;
+  if (stage === "queued") return QUEUED_REASONS.has(code) || detail === STARTING.detail ? detail ?? null : null;
   return detail ?? null;
 }
 

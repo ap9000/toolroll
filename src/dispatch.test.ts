@@ -93,6 +93,12 @@ describe("Never Stuck dispatch diagnosis", () => {
       now: T0,
       newLeaseId: () => "lease-life",
     })).toMatchObject({ ok: true });
+    // Taken, with no attempt open: nothing runs yet, so it still waits.
+    expect(diagnoseTaskDispatch(store, "t-life", T0)).toMatchObject({ code: "ready", condition: "retrying" });
+    const authority = store.routeAuthorityFor(ref, "builder");
+    if (!authority?.ok) throw new Error("fixture route missing");
+    store.startRun({ taskRef: ref, leaseId: "lease-life", runner: "worker", branch: "toolroll/t-life", worktree: REPO,
+      provider: authority.stamp.provider, ...(authority.stamp.model === null ? {} : { model: authority.stamp.model }), route: authority.stamp, now: T0 });
     expect(diagnoseTaskDispatch(store, "t-life", T0)).toMatchObject({ condition: "running", code: "running" });
 
     store.setTaskState("t-life", "done", new Date(T0.getTime() + 1_000));
