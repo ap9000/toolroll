@@ -710,7 +710,8 @@ export function guardCheck(): { ok: boolean; said: string } {
     if (ownFilesRepair() !== null) return { ok: false, said: "" };
     if (ready) return { ok: true, said: "" };
     const binary = backend();
-    const check = ["/bin/sh", "-c", "/bin/cat /dev/null && ! /bin/cat /etc/hosts"];
+    // Reading the hidden file ends with 3: that is a no at once, never one to try again.
+    const check = ["/bin/sh", "-c", "/bin/cat /dev/null || exit 1; if /bin/cat /etc/hosts; then exit 3; fi"];
     const target = realpathSync.native("/etc/hosts");
     const args = binary === sandbox
       ? ["-p", "(version 1)(allow default)" + seatbelt({ hidden: [target], exceptions: [], immutable: [], work: [], fixed: [], installs: [], gits: [], inPlace: false, entry: null, own: [], runRoots: [], metadata: [], freshRun: false, keychain: false, alone: false }), ...check]
@@ -720,6 +721,6 @@ export function guardCheck(): { ok: boolean; said: string } {
     // One that ran out of time says nothing about the guard: a busy computer starts programs slowly. And a disk that
     // comes or goes meanwhile stops bubblewrap (NEVER_STARTED). Either way it has to start properly the second time.
     if ((ran.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT" || (binary === bwrap && ran.status === 1)) ran = start();
-    return { ok: ready = ran.status === 0, said: ran.stderr ?? "" };
+    return { ok: ready = ran.status === 0 && ran.error === undefined, said: ran.stderr ?? "" };
   } catch { return { ok: false, said: "" }; }
 }
