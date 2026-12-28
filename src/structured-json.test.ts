@@ -41,6 +41,7 @@ describe("keys in what an agent wrote", () => {
   const aws = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join("");
   const long = ["sk-", "a1B2".repeat(10)].join("");
   const secret = "wJalrXUt7nFEMI".repeat(3).slice(0, 40);
+  const commit = "3f9a1c0be47d25a86e90b7f1c4d8a2e6b5039f7c";
   const documented = ["AKIAIOSFODNN7", "EXAMPLE"].join(""), documentedSecret = ["wJalrXUtnFEMI/K7MDENG/", "bPxRfiCYEXAMPLEKEY"].join("");
   const header = ["-----BEGIN", "PRIVATE KEY-----"].join(" "), body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC".repeat(4);
 
@@ -65,6 +66,10 @@ describe("keys in what an agent wrote", () => {
     ["the word example inside it", `${["sk-", "EXAMPLE", "a1B2".repeat(9)].join("")}`, "[redacted: openai-key]"],
     ["a documented example's start", `aws_secret_access_key=${documentedSecret}x9`, "[redacted: aws-secret-key]"],
     ["an address around it", "Uses `postgres://app:hunter22@db.internal/app` now, not SQLite.", "Uses `[redacted: password-in-url]` now, not SQLite."],
+    ["a quote inside its password", `Uses postgres://app:hun"ter22@db.internal/app now.`, "Uses [redacted: password-in-url] now."],
+    ["braces for its password", "Uses postgres://app:{hunter}@db.internal/app now.", "Uses [redacted: password-in-url] now."],
+    ["a line's end inside it", `Set ${long}\n  ${"x9-Y_".repeat(4)}\r\n${"z8-W_".repeat(4)} there.\nThen test it.`, "Set [redacted: openai-key] there.\nThen test it."],
+    ["its other half with dashes beside it", `Used ${aws} and ${"wJ-l_XU7".repeat(5)}.`, "Used [redacted: aws-access-key] and [redacted: long-value]."],
     ["a private key's lines", `Read:\n${header}\n${secret}\n${header.replace("BEGIN", "END")}`, "[redacted: private-key detected on this line]"],
     ["a character nobody sees inside it", `Fixed it.\n- Used ${aws.slice(0, 9)}\u200b${aws.slice(9)} here.`, "Fixed it.\n- [redacted: aws-access-key detected on this line]"],
     ["a backslash n before it", `Fixed it.\n{"log":"done\\n${aws}"}`, "Fixed it.\n[redacted: aws-access-key detected on this line]"],
@@ -92,13 +97,13 @@ describe("keys in what an agent wrote", () => {
     ["in a property written twice", `{"a":"${u(aws)}","a":"x"}`],
   ])("a file with a key %s is kept without it, whole or cut short", (_name, file) => {
     const says = (text: string): string => { try { return JSON.stringify(JSON.parse(text)).replaceAll("\\", ""); } catch { return text; } };
-    const kept = agentFileWithoutKeys(file);
+    const kept = agentFileWithoutKeys(file).text;
     expect(kept).not.toBe(file);
     expect(kept + says(kept)).not.toContain(aws);
     expect(JSON.stringify(parseAgentJson(file))).not.toContain(aws);
     // One that can't be read, and what the error says about it.
     const cut = file.slice(0, -1) + "!";
-    expect(agentFileWithoutKeys(cut)).toBe("[redacted: aws-access-key detected on this line]");
+    expect(agentFileWithoutKeys(cut)).toEqual({ text: "[redacted: aws-access-key detected on this line]", hidden: true });
     expect(() => parseAgentJson(cut)).toThrow("it can't be read, and it holds a key");
   });
 
@@ -110,6 +115,8 @@ describe("keys in what an agent wrote", () => {
     ["a value under its name, after a line end", { SecretAccessKey: `\n${secret}` }, secret],
     ["a list under its name", { SecretAccessKey: [secret] }, secret],
     ["an object under its name", { SecretAccessKey: { value: secret } }, secret],
+    ["a name and a value side by side", { env: [{ name: "SecretAccessKey", value: secret }] }, secret],
+    ["a token's name and its value side by side", { env: [{ value: `v1-${commit}`, name: "DEPLOY_TOKEN" }] }, commit],
     ["an npm token under its name", { _authToken: long.slice(3) }, long.slice(3)],
     // One key in several texts, as files are quoted.
     ["a private key's lines in a list", { log: [header, body.slice(0, 64)] }, body.slice(0, 64)],
@@ -128,15 +135,14 @@ describe("keys in what an agent wrote", () => {
   ])("nothing of a key is read or kept: %s", (_name, file, part) => {
     const raw = JSON.stringify(file);
     expect(raw).toContain(part);
-    expect(agentFileWithoutKeys(raw)).not.toContain(part);
+    expect(agentFileWithoutKeys(raw).text).not.toContain(part);
     let read: unknown = null;
     try { read = parseAgentJson(raw); } catch { /* refused whole */ }
     expect(JSON.stringify(read)).not.toContain(part);
     // The same text where it can't be read as JSON.
-    expect(agentFileWithoutKeys(`${raw}!`)).not.toContain(part);
+    expect(agentFileWithoutKeys(`${raw}!`).text).not.toContain(part);
   });
 
-  const commit = "3f9a1c0be47d25a86e90b7f1c4d8a2e6b5039f7c";
   test.each([
     ["a commit id", `Fixed in ${commit}, after ${commit.slice(0, 12)}.`],
     ["long base64", `The icon is data:image/png;base64,${"iVBORw0KGgoAAAANSUhEUgAA9x+/".repeat(60)}==`],
@@ -145,16 +151,16 @@ describe("keys in what an agent wrote", () => {
     ["right-to-left text", "\u200fتم إصلاح تسجيل الدخول\u200e (login) ‏\u202bשלום\u202c."],
     ["addresses and percent signs", "100% of http://localhost:4180/a%20b?x=%E2%9C%93 and postgres://user:password@localhost/app\nare fine."],
     ["a hash", `sha256 ${commit}${commit.slice(0, 24)} &#10003; &amp;`],
-  ])("an ordinary answer is kept byte for byte: %s", (_name, text) => {
-    const file = JSON.stringify({ version: 2, status: "completed", conclusion: text, changes: [text, "http://localhost:4180", "@types/node is newer", { path: "src/a.ts", summary: text }], risks: [text, text], head: { sha: commit } }, null, 1);
-    expect(agentFileWithoutKeys(file)).toBe(file);
+  ])("an ordinary answer keeps every word: %s", (_name, text) => {
+    const file = JSON.stringify({ version: 2, status: "completed", conclusion: text, changes: [text, "http://localhost:4180", "@types/node is newer", { path: "src/a.ts", summary: text }], risks: [text, text], head: { sha: commit } }, null, 2);
+    expect(agentFileWithoutKeys(file)).toEqual({ text: file, hidden: false });
     expect(parseAgentJson(file)).toEqual(JSON.parse(file));
     expect(withoutKeys(text)).toBe(text);
     expect(withoutKeys(`## Plan\n- ${text}`)).toBe(`## Plan\n- ${text}`);
   });
 
   test("the work grows with the file's size, not faster", () => {
-    const parts = ["\\", "\\u005c", "u005c", "\u200b", "sk-", "a://b:ccc@", `${header} `, "%25", "&#92;", "-----BEGIN ", "MA", "\\\\n", `${aws} `];
+    const parts = ["\\", "\\u005c", "u005c", "\u200b", "sk-", "a://b:ccc@", `${header} `, "%25", "&#92;", "-----BEGIN ", "MA", "\\\\n", `${aws} `, `${long}\n`];
     const files: ((size: number) => unknown)[] = [
       ...parts.map(part => (size: number) => ({ a: part.repeat(size / part.length), b: Array(size / 40).fill(part) })),
       // One long name over many texts, in a file with a key and in one without.
@@ -181,12 +187,19 @@ describe("keys in what an agent wrote", () => {
     for (const said of [
       { status: "completed", conclusion: "Done.", changes: ["Reads https://example.com"], verification: ["vitest@3 passes"] },
       { changes: ["Links to https://x.dev:8080", "logo@2x.png is new"] },
-      { notes: [JSON.stringify({ changes: ["https://example.com"], verification: ["vitest@3 passes"] })] },
+      { harnessProblems: [{ kind: "credential", summary: "GITHUB_TOKEN is not set", target: "GITHUB_TOKEN", detail: `Checked at commit ${commit}.` }] },
     ]) {
       const raw = JSON.stringify(said);
       expect(parseAgentJson(raw)).toEqual(said);
-      expect(agentFileWithoutKeys(raw)).toBe(raw);
-      expect(agentFileWithoutKeys(raw.slice(0, -1))).toBe(raw.slice(0, -1));
+      expect(agentFileWithoutKeys(raw)).toEqual({ text: raw, hidden: false });
+    }
+  });
+
+  test("a file is kept as it was read, so a property written twice keeps only what counts", () => {
+    const twice = (json: string) => json.replace("{", '{"note":"Reads postgres://app:hunter22@db.internal/app",');
+    for (const spaces of [0, 2]) {
+      const file = JSON.stringify({ note: "Fixed it." }, null, spaces);
+      expect(agentFileWithoutKeys(twice(file))).toEqual({ text: file, hidden: false });
     }
   });
 

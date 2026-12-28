@@ -110,8 +110,8 @@ function* addresses(text: string) {
 const DOCUMENTED = new Set([["AKIAIOSFODNN7", ""], ["AKIAI44QH8DHB", ""], ["wJalrXUtnFEMI/K7MDENG/bPxRfiCY", "KEY"], ["je7MtGbClwBF/2Zp9Utk/h3yCo8nvb", "KEY"]].map(([start = "", end = ""]) => `${start}EXAMPLE${end}`));
 /** Words that stand where a password goes, never one that opens anything. */
 const NOT_A_PASSWORD = /^(?:pass(?:word|wd)?|pwd|secret|postgres|root|admin|user|test|guest|changeme|example|placeholder|dummy|\*+)$/i;
-/** The name of a secret, written where its value will go. */
-const VARIABLE = /^(?:\$[A-Z_][A-Z0-9_]*|\$?\{[A-Za-z_.-]+\}|<[A-Za-z_.-]+>)$/;
+/** The name of a secret, written where its value will go: $NAME, ${NAME} or <name>. */
+const VARIABLE = /^(?:\$[A-Z_][A-Z0-9_]*|\$\{[A-Z_][A-Z0-9_]*\}|<[a-z_-]+>)$/;
 
 /**
  * Whether a match may stay in text that is kept or sent. Judged by the secret's own value only: whoever wrote the text
@@ -120,9 +120,8 @@ const VARIABLE = /^(?:\$[A-Z_][A-Z0-9_]*|\$?\{[A-Za-z_.-]+\}|<[A-Za-z_.-]+>)$/;
 function harmless(name: string, text: string, match: RegExpExecArray): boolean {
   const end = match.index + match[0].length;
   if (name === "password-in-url") {
-    const [, user = "", password = ""] = /:\/\/([^:]*):([^:]*)@[^@]$/.exec(match[0]) ?? [];
-    // An address ends where its quotes do: what follows them is another text.
-    if (user.includes('"') || password.includes('"') || VARIABLE.test(password)) return true;
+    const password = /:([^:@]*)@[^@]$/.exec(match[0])?.[1] ?? "";
+    if (VARIABLE.test(password)) return true;
     // The whole host: more than one, or anything unusual in it, is no reserved host. What a backslash hides is read next.
     const host = /^(\[::1\]|[a-z0-9.-]+)(?::\d{1,5})?(?=$|[\s/?#"'`)\]>;\\]|[.,](?:\s|$))/i.exec(text.slice(end - 1, end + 300))?.[1];
     return host !== undefined && NOT_A_PASSWORD.test(password) && reservedHost(host.replace(/\.$/, ""));
@@ -163,14 +162,13 @@ const LAYERS = 8;
 /**
  * The last check on exactly the text about to be kept or sent: the first key anyone reading it could find, as it stands,
  * without the characters nobody sees, and behind each layer of escapes. Null when there is none. Text still unread after
- * the last layer counts as one. `tokens`: only the shapes nothing else can look like, for text that joins several.
+ * the last layer counts as one.
  */
-export function heldKey(text: string, tokens = false): string | null {
-  const shapes = tokens ? TOKENS : EVERY;
+export function heldKey(text: string): string | null {
   let read = text;
   for (let layer = 0; ; layer += 1) {
     const seen = read.replace(UNSEEN, "");
-    const name = keyNameIn(read, shapes) ?? (seen === read ? null : keyNameIn(seen, shapes));
+    const name = keyNameIn(read) ?? (seen === read ? null : keyNameIn(seen));
     if (name !== null) return name;
     const next = oneLayerRead(seen);
     if (next === seen) return null;
@@ -181,21 +179,23 @@ export function heldKey(text: string, tokens = false): string | null {
 
 /** The same for a file that should be JSON and isn't, so nothing says which text belongs to which name. */
 export function heldInBrokenFile(raw: string): string | null {
-  const named = /secret_?access_?key|_authToken|PRIVATE ?KEY|PuTTY-User-Key/i.test(oneLayerRead(raw));
+  const named = /secret_?access_?key|_authToken|_token"|PRIVATE ?KEY|PuTTY-User-Key/i.test(oneLayerRead(raw));
   return heldKey(raw) ?? (named && (raw.match(/[A-Za-z0-9/+_=-]{20,}/g) ?? []).some(one => /\d/.test(one)) ? "named-key" : null);
 }
 
 export const allRedacted = (name: string): string => `[redacted: ${name} detected on this line]`;
 
-/** Where a found key ends: with its address, or with whatever is joined to it. */
-function endOf(name: string, text: string, end: number): number {
-  const rest = name === "password-in-url" ? /[^\s"'`<>\\]*/y : /[\w/+=-]*/y;
-  rest.lastIndex = end;
-  return end + (rest.exec(text)?.[0].length ?? 0);
+/** Where a found key ends: with its address, or with whatever is joined to it, also where a line's end cuts it. */
+function endOf(name: string, text: string, from: number): number {
+  const next = (rest: RegExp, at: number): string => { rest.lastIndex = at; return rest.exec(text)?.[0] ?? ""; };
+  if (name === "password-in-url") return from + next(/[^\s"'`<>\\]*/y, from).length;
+  let end = from + next(/[\w/+=-]*/y, from).length;
+  for (let more; /\d/.test(more = next(/[ \t]*\r?\n[ \t]*[\w/+=-]{8,}/y, end)); ) end += more.length;
+  return end;
 }
 
 /** Beside a key, a long unbroken run in mixed case is taken for its other half. A commit id isn't one. */
-const withoutLongRuns = (text: string): string => text.replace(/[A-Za-z0-9+/=]{40,}/g, run => /[A-Z]/.test(run) && /[a-z]/.test(run) && /\d/.test(run) ? "[redacted: long-value]" : run);
+const withoutLongRuns = (text: string): string => text.replace(/[\w+/=-]{40,}/g, run => /[A-Z]/.test(run) && /[a-z]/.test(run) && /\d/.test(run) ? "[redacted: long-value]" : run);
 
 /**
  * One text an agent wrote, without the keys in it, and with every other word kept. Runs before anything shortens the text:
@@ -222,23 +222,36 @@ export function withoutKeys(text: string): string {
   return isPrivate(left) || heldKey(lines) !== null ? allRedacted(left) : lines;
 }
 
-type Named = "aws-secret-key" | "npm-auth-token";
-/** The secret a property is named after, if any. Only the ends of a long name are read. */
+type Named = "aws-secret-key" | "npm-auth-token" | "named-token";
+/** The secret a name is for, if any. Only the ends of a long name are read. */
 const secretNamed = (name: string): Named | null => {
   const short = name.length > 128 ? `${name.slice(0, 64)} ${name.slice(-64)}` : name;
-  return /secret_?access_?key/i.test(short) ? "aws-secret-key" : /_authToken/i.test(short) ? "npm-auth-token" : null;
+  return /secret_?access_?key/i.test(short) ? "aws-secret-key" : /_authToken/i.test(short) ? "npm-auth-token" : /_TOKEN$/.test(short) ? "named-token" : null;
 };
 /** Whether a text under that name holds such a value. */
 const valueUnder = (name: Named, text: string): boolean => name === "aws-secret-key"
   ? (text.match(/[A-Za-z0-9/+]{40,}/g) ?? []).some(one => !DOCUMENTED.has(one))
   : (text.match(/[\w+/.-]{16,}/g) ?? []).some(one => /\d/.test(one));
 
+/** A name and its value side by side in one object, as environment variables are written: the secret that name is for. */
+function namedBeside(one: object): Named | null {
+  for (const text of Object.values(one)) {
+    const named = typeof text === "string" && isWord(text) ? secretNamed(text) : null;
+    if (named !== null) return named;
+  }
+  return null;
+}
+const isWord = (text: string): boolean => /^\S+$/.test(text.trim());
+/** The secret one property's value is for: by its own name, by the name beside it, or by the name everything here is under. */
+const namedFor = (key: string, inside: unknown, beside: Named | null, named: Named | null): Named | null =>
+  secretNamed(key) ?? (beside !== null && typeof inside === "string" && isWord(inside) && secretNamed(inside) === null ? beside : named);
+
 /** How many levels deep a value is read. What sits deeper is hidden: no answer needs it, and it can be made too deep to read at all. */
 const LEVELS_READ = 100;
 
 /**
  * Everything in a file an agent wrote, without the keys in it. Each text and each name is read by itself, and a text also
- * under the name it has. Once anything in the file holds a key, long runs in its other texts go too: an access key's other
+ * under the name it has, or that stands beside it. Once anything in the file holds a key, long runs in its other texts go too: an access key's other
  * half has no shape of its own. The value itself when nothing does.
  */
 export function valueWithoutKeys(value: unknown): unknown {
@@ -249,9 +262,10 @@ export function valueWithoutKeys(value: unknown): unknown {
     if (one === null || typeof one !== "object") return;
     if (level > LEVELS_READ) { held = true; return; }
     if (Array.isArray(one)) { for (const inside of one) look(inside, named, level + 1); return; }
+    const beside = namedBeside(one);
     for (const [key, inside] of Object.entries(one)) {
       held ||= heldKey(key) !== null;
-      look(inside, secretNamed(key) ?? named, level + 1);
+      look(inside, namedFor(key, inside, beside, named), level + 1);
     }
   };
   look(value, null, 0);
@@ -260,8 +274,9 @@ export function valueWithoutKeys(value: unknown): unknown {
     if (typeof one === "string") return named !== null && valueUnder(named, one) ? allRedacted(named) : withoutLongRuns(withoutKeys(one));
     if (one === null || typeof one !== "object") return one;
     if (level > LEVELS_READ) return allRedacted("unreadable-text");
-    return Array.isArray(one) ? one.map(inside => clean(inside, named, level + 1))
-      : Object.fromEntries(Object.entries(one).map(([key, inside]) => [withoutKeys(key), clean(inside, secretNamed(key) ?? named, level + 1)]));
+    if (Array.isArray(one)) return one.map(inside => clean(inside, named, level + 1));
+    const beside = namedBeside(one);
+    return Object.fromEntries(Object.entries(one).map(([key, inside]) => [withoutKeys(key), clean(inside, namedFor(key, inside, beside, named), level + 1)]));
   };
   return clean(value, null, 0);
 }

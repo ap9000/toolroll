@@ -482,7 +482,7 @@ export function storeEvidence(
 ): number {
   const beforeMasking = content.length;
   // What an agent handed in is checked last here, on exactly the bytes about to be saved.
-  if (kind === "park-payload" || kind === "proof" || kind === "handoff" || kind === "plan") content = withoutKeysIn(content, kind === "plan" ? withoutKeys : agentFileWithoutKeys);
+  if (kind === "park-payload" || kind === "proof" || kind === "handoff" || kind === "plan") content = withoutKeysIn(content, kind === "plan" ? withoutKeys : text => agentFileWithoutKeys(text).text);
   if (kind === "terminal-diff" || kind === "diff") {
     const raw = content.toString("utf8");
     const safe = savedPatch(raw);
@@ -766,7 +766,7 @@ export function quarantineMailboxes(
       const read = readMailbox(path);
       if (read.ok) {
         try {
-          writeEvidenceFile(root, runId, `quarantine-${randomBytes(4).toString("hex")}-${name}`, withoutKeysIn(read.raw, agentFileWithoutKeys));
+          writeEvidenceFile(root, runId, `quarantine-${randomBytes(4).toString("hex")}-${name}`, withoutKeysIn(read.raw, text => agentFileWithoutKeys(text).text));
         } catch {
           // Quarantine is best-effort; removal below is not.
         }

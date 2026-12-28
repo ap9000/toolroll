@@ -1,4 +1,4 @@
-import { allRedacted, heldInBrokenFile, heldKey, tokenIn, valueWithoutKeys } from "./secret-shapes.js";
+import { allRedacted, heldInBrokenFile, tokenIn, valueWithoutKeys } from "./secret-shapes.js";
 
 /** Syntax-only wrappers shared by strict agent payload parsers. */
 type StructuredNormalization = {
@@ -92,20 +92,24 @@ export function agentValueWithoutKeys<T>(said: T): T {
 }
 
 /**
- * The same file as it is kept, or any other text of an agent's: its own bytes when neither they nor what they say hold a
- * key. One that can't be read as JSON goes whole.
+ * The same file as it is kept, or any other text of an agent's, and whether a key was hidden in it. JSON is written again
+ * from what was read, since its bytes may say more: a property written twice, for one. A text that can't be read as JSON
+ * stays as it is, or goes whole when it holds a key.
  */
-export function agentFileWithoutKeys(raw: string): string {
-  let kept: string;
+export function agentFileWithoutKeys(raw: string): { text: string; hidden: boolean } {
+  const all = (name: string) => ({ text: allRedacted(name), hidden: true });
+  let said: unknown;
   try {
-    const said = parsedJson(raw), clean = valueWithoutKeys(said);
-    // Its bytes may say more than was read, such as a property written twice.
-    kept = clean === said && heldKey(raw, true) === null ? raw : JSON.stringify(clean, null, 2);
-  } catch (error) {
-    if (error instanceof RangeError) return allRedacted("unreadable-text");
+    said = parsedJson(raw);
+  } catch {
     const held = heldInBrokenFile(raw);
-    return held === null ? raw : allRedacted(held);
+    return held === null ? { text: raw, hidden: false } : all(held);
   }
-  const held = tokenIn(kept);
-  return held === null ? kept : allRedacted(held);
+  try {
+    const clean = valueWithoutKeys(said), text = JSON.stringify(clean, null, raw.includes("\n") ? 2 : 0), held = tokenIn(text);
+    return held === null ? { text, hidden: clean !== said } : all(held);
+  } catch {
+    // Too deep to write.
+    return all("unreadable-text");
+  }
 }

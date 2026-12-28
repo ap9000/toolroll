@@ -214,7 +214,7 @@ describe('task review --brief', () => {
     expect(result.text).not.toMatch(/private-test-value|example-secret|\\u001b|\\nKeep/);
     expect(result.text).toContain('[redacted]');
     // The saved result was cleaned as it was kept; the other fields as they're read.
-    expect(JSON.parse(result.text).brief.conclusion).toBe('[redacted: openai-key detected on this line]');
+    expect(JSON.parse(result.text).brief.conclusion).toMatch(/^a{580} \[redacted/);
   });
 
   test('damaged evidence reads as not recorded and a large packet stays below 60 lines even with --all', async () => {

@@ -3445,9 +3445,9 @@ async function settleProof(
       // say, scanned for secrets like every other captured artifact.
       const raw = read.raw.toString("utf8");
       const kept = agentFileWithoutKeys(raw);
-      const preserved = Buffer.from(kept, "utf8");
+      const preserved = Buffer.from(kept.text, "utf8");
       storeEvidence(store, root, runId, "proof", "proof.json", preserved, "agent-authored proof (malformed)", now(), {
-        redacted: kept !== raw,
+        redacted: kept.hidden,
         captureStatus: "failed",
       });
       store.createIncident({ run: runId, kind: "malformed-proof" }, now());
