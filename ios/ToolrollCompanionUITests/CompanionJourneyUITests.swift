@@ -520,7 +520,9 @@ final class CompanionJourneyUITests: JourneyCase {
         if !app.buttons["workflow.steps"].exists {
             XCTAssertTrue(row.waitForExistence(timeout: 20))
             row.tap()
-            tap("workflow.steps")
+            let steps = app.buttons["workflow.steps"]
+            if !steps.waitForExistence(timeout: 5) || !steps.isHittable { steps.scrollIntoViewIfNeeded(in: app) }
+            steps.tap()
         }
         editSteps()
     }
