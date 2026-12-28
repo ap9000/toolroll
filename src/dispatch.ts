@@ -7,7 +7,7 @@
  * diagnosis can go stale; it can never grant a lease.
  */
 
-import { STORAGE_HOLD_PREFIX } from "./needs-you.js";
+import { STARTING, STORAGE_HOLD_PREFIX } from "./needs-you.js";
 import { followUpParentBlocker, PARENT_WAIT_OWNER, parentOfWaitReason, parentWaitWords } from "./follow-up-parent.js";
 import { LAUNCH_HOLD_PREFIX, launchHoldSentence } from "./launch-failures.js";
 import { authorityStandsSql } from "./approval-authority.js";
@@ -304,6 +304,15 @@ function answer(
   };
 }
 
+/** Nothing stops it: it starts when a builder does, or one has `taken` it and its attempt isn't open yet. Both keep the
+ * same codes: other lists, the iPhone app among them, know a task by them. */
+function readyAnswer(role: "builder" | "planner" | "scout", taken = false): DispatchDiagnosis {
+  if (taken) return answer(role === "planner" ? "planning-ready" : role === "scout" ? "scouting-ready" : "ready", "retrying", STARTING.summary, STARTING.detail, { role });
+  if (role === "planner") return answer("planning-ready", "retrying", "Waiting to plan", "A builder can draft the plan next.", { role });
+  if (role === "scout") return answer("scouting-ready", "retrying", "Waiting to research", "A builder can write the report next.", { role });
+  return answer("ready", "retrying", "Ready to run", "A builder is free and nothing is in the way.", { role });
+}
+
 /** The review projection, shaped for readers (v50). */
 function reviewViewOf(sourceRun: number, retry: ReviewRetryState): ReviewDispatchView {
   const current = retry.live ?? (retry.state === "queued" ? null : retry.latest);
@@ -453,7 +462,13 @@ export function diagnoseTaskDispatch(
     const stopped = vanishedStopOf(store, ref.id);
     return answer("failed", "terminal", "Needs a retry", stopped === null ? failedAttemptSentence(latestFinishedAttempt(runs)?.reason) : vanishedStopSentence(stopped), { action: "retry-task" });
   }
-  if (store.hasLiveClaim(ref.id, now)) return answer("running", "running", "Running now", "A builder is working on it now.");
+  const lease = store.currentLiveLease(ref.id, now);
+  if (lease !== null) {
+    // Taken, with no attempt open (its checkout is being made, or its start failed and it's going back): it's starting.
+    const open = store.handle.prepare("SELECT 1 FROM run WHERE task_ref = ? AND lease_id = ? AND outcome IS NULL LIMIT 1").get(ref.id, lease) !== undefined;
+    if (!open && task.state === "queued") return readyAnswer(dispatchRoleFor(store, ref.id, now), true);
+    return answer("running", "running", "Running now", "A builder is working on it now.");
+  }
   if (task.state === "running") return answer("vanished-run", "waiting", "Build vanished", "The build stopped unexpectedly. Retry it.", { action: "retry-task" });
   if (updateAdmissionPaused(store.raw())) return answer("updating", "waiting", "Waiting for app update", UPDATE_PAUSED);
 
@@ -640,11 +655,11 @@ export function diagnoseTaskDispatch(
     // this is where the task page says so.
     const sourceProblem = plannerSourceProblemOf(store, taskId);
     if (sourceProblem !== null) return answer("planner-source", "waiting", sourceProblem.title, sourceProblem.detail, { action: "write-scope", role });
-    return answer("planning-ready", "retrying", "Waiting to plan", "A builder can draft the plan next.", { role });
+    return readyAnswer(role);
   }
   // Plane-enforced quiet (release-quiet.ts): the claim refuses the same fact, inside its transaction.
   if (quietHolds(role) && runningReleaseCheck(store, now, ref.id) !== null) return answer("release-check-quiet", "waiting", "Waiting for a release check", RELEASE_CHECK_WAIT_DETAIL, { role });
-  if (role === "scout") return answer("scouting-ready", "retrying", "Waiting to research", "A builder can write the report next.", { role });
+  if (role === "scout") return readyAnswer(role);
   if (role === "builder" && ref.repo !== null) {
     // Only the worker inspects HEAD. This observation never gates a claim or a later tick.
     if (store.handle.prepare("SELECT 1 FROM dispatch_skip WHERE task_ref = ? AND reason = 'project-detached' AND ended_at IS NULL").get(ref.id)) {
@@ -659,7 +674,7 @@ export function diagnoseTaskDispatch(
         `This project builds ${limit === 1 ? "one task" : `${limit} tasks`} at once. It starts when one finishes.`, { role });
     }
   }
-  return answer("ready", "retrying", "Ready to run", "A builder is free and nothing is in the way.", { role });
+  return readyAnswer(role);
 }
 
 export function diagnosisIsDispatchable(diagnosis: DispatchDiagnosis | null): boolean {
