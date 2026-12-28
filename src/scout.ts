@@ -766,10 +766,12 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
     const link = (text: string): string => {
       // The site as a browser finds it, and as it was written: past any number of slashes, or none. A browser puts it in
       // small letters, where a key no longer looks like one, so a site that isn't found as written isn't shown.
-      const site = safeDecode(/^[^:]*:[/\\]*(?:[^/\\?#]*@)?([^/\\?#]*?)(?::\d*)?(?:[/\\?#]|$)/.exec(text)?.[1] ?? "").normalize("NFKC"), { hostname } = new URL(text);
-      if (!sameSite(site, hostname) || clean(site) !== site || clean(hostname) !== hostname) return "https://hidden.invalid/";
-      const { url } = scrubUrl(text), read = url.replace(/(?:%[0-9a-f]{2})+/gi, safeDecode);
-      return clean(url) === url && clean(read) === read ? url : `${new URL(url).origin}/`;
+      // Every form of it is read: as written, and as a browser goes on to show it.
+      const written = safeDecode(/^[^:]*:[/\\]*(?:[^/\\?#]*@)?([^/\\?#]*?)(?::\d*)?(?:[/\\?#]|$)/.exec(text)?.[1] ?? ""), site = written.normalize("NFKC"), { hostname } = new URL(text);
+      if (!sameSite(site, hostname) || [written, site, hostname].some(one => clean(one) !== one)) return "https://hidden.invalid/";
+      const { url } = scrubUrl(text), { href, origin } = new URL(url);
+      const shown = [url, href].flatMap(one => [one, one.replace(/(?:%[0-9a-f]{2})+/gi, safeDecode)]);
+      return shown.every(one => clean(one) === one) ? url : `${origin}/`;
     };
     const names = scrubbedImageNames(validated.images, clean);
     const named = keepImages(validated, names, link);

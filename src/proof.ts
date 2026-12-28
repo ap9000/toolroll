@@ -20,7 +20,7 @@
  */
 
 import { hasForbiddenControls } from "./decision.js";
-import { type Held } from "./secret-shapes.js";
+import { cleanedName, type Held } from "./secret-shapes.js";
 import { agentValueWithoutKeys, type Answer, asAnswer, parsedJson } from "./structured-json.js";
 import type { EvidenceKind } from "./scope.js";
 import { contractProblemOf, type ContractProblem } from "./contracts/contract.js";
@@ -127,9 +127,9 @@ function textFields(body: Record<string, unknown>): TextField[] {
  * The rules JSON Schema cannot state, in plain code with path-named errors: blank text, UTF-8 byte limits, control
  * characters, normalized repository-relative screenshot paths (no leading slash, `.`/`..` segment or backslash — the
  * shape `readVerifiedArtifact` enforces on an evidence key), and unique criterion ids and screenshot paths. A field
- * the schema already refused is not reported twice.
+ * the schema already refused is not reported twice. `saved`: two names may have been cleaned to the same words since.
  */
-function proofRuleProblems(body: Record<string, unknown>, contract: readonly ProofProblem[]): ProofProblem[] {
+function proofRuleProblems(body: Record<string, unknown>, contract: readonly ProofProblem[], saved: boolean): ProofProblem[] {
   const named = (path: string) => contract.some(problem => problem.message.startsWith(`${path}:`));
   const problems: ProofProblem[] = [];
   for (const field of textFields(body)) {
@@ -149,7 +149,7 @@ function proofRuleProblems(body: Record<string, unknown>, contract: readonly Pro
     list.forEach((one, index) => {
       const value = typeof one === "object" && one !== null ? (one as Record<string, unknown>)[key] : undefined;
       if (typeof value !== "string") return;
-      if (seen.has(value)) problems.push({ reason: `${field}[${index}]-duplicate-${key}`, message: `${field}[${index}].${key}: ${what} ${JSON.stringify(value)} appears twice` });
+      if (seen.has(value) && !(saved && cleanedName(value))) problems.push({ reason: `${field}[${index}]-duplicate-${key}`, message: `${field}[${index}].${key}: ${what} ${JSON.stringify(value)} appears twice` });
       seen.add(value);
     });
   };
@@ -161,10 +161,11 @@ function proofRuleProblems(body: Record<string, unknown>, contract: readonly Pro
 /**
  * Read a proof: the payload byte cap and JSON first, then the proof schema (version 2 as itself, the version 1 a
  * builder writes upgraded, a newer one refused plainly), then the plain-code rules. Every problem names its path and
- * is reported at once; fail closed. Read without the keys in it, whenever it was saved.
+ * is reported at once; fail closed. Read without the keys in it, whenever it was saved. Only here may two names be the
+ * same cleaned words: what was saved must stay readable.
  */
 export function parseProof(raw: string): ProofParseResult {
-  const read = parseProofAsWritten(raw);
+  const read = proofAsWritten(raw, true);
   return read.ok ? { ok: true, proof: proofKeeper(read, new Set())(read.proof) } : read;
 }
 
@@ -177,11 +178,15 @@ export type ProofAsWritten = { ok: true; proof: ParsedProof; held: Held };
  * Why one is refused quotes it, so those words never hold a key.
  */
 export function parseProofAsWritten(said: string | Answer): ProofAsWritten | Extract<ProofParseResult, { ok: false }> {
-  const { text, held } = asAnswer(said), read = readProof(text, held);
+  return proofAsWritten(said, false);
+}
+
+function proofAsWritten(said: string | Answer, saved: boolean): ProofAsWritten | Extract<ProofParseResult, { ok: false }> {
+  const { text, held } = asAnswer(said), read = readProof(text, held, saved);
   return read.ok ? { ...read, held } : { ok: false, problems: agentValueWithoutKeys(read.problems, { held }) };
 }
 
-function readProof(raw: string, held: Held): ProofParseResult {
+function readProof(raw: string, held: Held, saved: boolean): ProofParseResult {
   if (Buffer.byteLength(raw, "utf8") > PROOF_LIMITS.payload) {
     return refuse("too-large", `payload: over ${PROOF_LIMITS.payload.toLocaleString("en-US")} bytes`);
   }
@@ -198,7 +203,7 @@ function readProof(raw: string, held: Held): ProofParseResult {
   const read = readProofPayload(parsed);
   const contract = read.ok ? [] : read.issues.map(contractProblemOf);
   if (contract.some(problem => problem.reason === "newer-version" || problem.reason === "bad-version")) return { ok: false, problems: contract };
-  const problems = [...contract, ...proofRuleProblems(body, contract)];
+  const problems = [...contract, ...proofRuleProblems(body, contract, saved)];
   if (!read.ok || problems.length > 0) return { ok: false, problems };
   return { ok: true, proof: read.value };
 }

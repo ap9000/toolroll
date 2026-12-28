@@ -546,7 +546,8 @@ export function proofBundleView(store: Store, run: Run, artifacts: Artifact[], r
   }
 
   const proof = proofView !== null && proofView.ok ? proofView.proof : null;
-  const captionFor = (path: string): string => proof?.screenshots.find(one => one.path === path)?.caption ?? path;
+  // Two names cleaned to the same words don't say whose caption it is.
+  const captionFor = (path: string): string => { const said = proof?.screenshots.filter(one => one.path === path) ?? []; return said.length === 1 ? said[0]!.caption : path; };
   const screenshots = screenshotArtifacts.flatMap((artifact): ResultScreenshot[] => {
     const fromCheck = CHECK_SCREENSHOT_CAPTURE.exec(artifact.capture);
     if (fromCheck !== null && fromCheck[2] !== run.headRevision) return [];
