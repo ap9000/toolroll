@@ -243,9 +243,8 @@ export function without(text: string, places: readonly Hidden[]): string {
  * characters takes its line, and a private key, which runs over many, the whole text. A documented example stays, and so
  * does a word like "password" in an address of this computer. `beside`: a key is in what was written with it.
  * `apart`: places already hidden, each in its own way, so an address whose password is one of them needs no more.
- * `known`: names that are shown anyway, one to a line, such as the files a change touches. A long run in one is no key.
  */
-export function keyPlaces(text: string, { beside = false, apart = [], known = "" }: { beside?: boolean; apart?: readonly Hidden[]; known?: string } = {}): Hidden[] {
+export function keyPlaces(text: string, { beside = false, apart = [] }: { beside?: boolean; apart?: readonly Hidden[] } = {}): Hidden[] {
   const held = heldKey(text), whole = (name: string): Hidden[] => [{ start: 0, end: text.length, shown: allRedacted(name) }];
   if (held === null && !beside) return [...apart];
   if (held !== null && isPrivate(held)) return whole(held);
@@ -263,7 +262,7 @@ export function keyPlaces(text: string, { beside = false, apart = [], known = ""
   places.push(...apart);
   let from = 0;
   for (const { start, end } of [...places, { start: text.length, end: text.length }].sort((a, b) => a.start - b.start)) {
-    if (start > from) places.push(...longRuns(text.slice(from, start), from).filter(run => !known.includes(text.slice(run.start, run.end))));
+    if (start > from) places.push(...longRuns(text.slice(from, start), from));
     from = Math.max(from, end);
   }
   const rest = without(text, places), left = heldKey(rest);
@@ -302,45 +301,80 @@ const NAMING = /^(?:name|key|variable|env)$/i;
 const POINTING = /^(?:id|ref|path|file|commit|target|recommendation)$/i;
 
 /** Whether one property of an object is a secret's value: by its own name, or by a name beside it. */
-function secretsIn(one: object): (key: string, inside: unknown) => boolean {
-  const naming = Object.entries(one).filter(([key, text]) => NAMING.test(key) && typeof text === "string" && /^\S+$/.test(text.trim()) && namesSecret(text)).map(([key]) => key);
-  return (key, inside) => typeof inside === "string" && (namesSecret(key) || (!POINTING.test(key) && naming.some(name => name !== key))) && mayBeValue(inside);
+function secretsIn(one: object, nameOf = (key: string): string => key): (key: string, inside: unknown) => boolean {
+  const naming = Object.entries(one).filter(([key, text]) => NAMING.test(nameOf(key)) && typeof text === "string" && /^\S+$/.test(text.trim()) && namesSecret(text)).map(([key]) => key);
+  return (key, inside) => typeof inside === "string" && (namesSecret(nameOf(key)) || (!POINTING.test(nameOf(key)) && naming.some(name => name !== key))) && mayBeValue(inside);
 }
 
 /** How many levels deep a value is read. What sits deeper is hidden: no answer needs it, and it can be made too deep to read at all. */
 const LEVELS_READ = 100;
 
-/**
- * Everything in a file an agent wrote, without the keys in it. Each text and each name is read by itself, and one word
- * also by the secret it is named for. Once anything in the file holds a key, long runs in its other texts go too: an
- * access key's other half has no shape of its own. The value itself when nothing does. `beside` and `known` as in keyPlaces.
- */
-export function valueWithoutKeys(value: unknown, { beside = false, known = "" }: { beside?: boolean; known?: string } = {}): unknown {
-  let held = beside;
+/** What a file an agent wrote was found to hold, judged once from the whole file: whether a key was anywhere in it, and
+ * each word that was a secret only by the name it had there. Whatever is kept of that file, or quotes it, is cleaned with
+ * this, since what is kept may no longer have the part, or the name, that told. */
+export type Held = { beside: boolean; named: readonly string[] };
+export const NOTHING_HELD: Held = { beside: false, named: [] };
+
+/** `nameOf`: a property's name as it was written. */
+export function heldIn(value: unknown, nameOf = (key: string): string => key): Held {
+  let beside = false;
+  const named = new Set<string>();
   const look = (one: unknown, level: number): void => {
-    if (held) return;
-    if (typeof one === "string") held = heldKey(one) !== null;
+    if (typeof one === "string") beside ||= heldKey(one) !== null;
     if (one === null || typeof one !== "object") return;
-    if (level > LEVELS_READ) { held = true; return; }
+    if (level > LEVELS_READ) { beside = true; return; }
     if (Array.isArray(one)) { for (const inside of one) look(inside, level + 1); return; }
-    const secret = secretsIn(one);
+    const secret = secretsIn(one, nameOf);
     for (const [key, inside] of Object.entries(one)) {
-      held ||= heldKey(key) !== null || secret(key, inside);
+      if (secret(key, inside)) { beside = true; named.add(String(inside).trim()); }
+      beside ||= heldKey(nameOf(key)) !== null;
       look(inside, level + 1);
     }
   };
   look(value, 0);
-  if (!held) return value;
-  const words = (one: string): string => without(one, keyPlaces(one, { beside: true, known }));
-  const clean = (one: unknown, level: number): unknown => {
-    if (typeof one === "string") return words(one);
+  return { beside, named: [...named] };
+}
+
+/** Every place a text repeats one of those words, also cut short: they are at least 16 long, and the first 16 say which. */
+export function namedPlaces(named: readonly string[]): (text: string) => Hidden[] {
+  const starts = new Set(named.map(one => one.slice(0, 16)));
+  return text => {
+    const places: Hidden[] = [], space = /\s|$/g;
+    for (let at = 0; starts.size > 0 && at + 16 <= text.length; at += 1) {
+      if (!starts.has(text.slice(at, at + 16))) continue;
+      space.lastIndex = at;
+      const end = space.exec(text)!.index;
+      places.push({ start: at, end, shown: "[redacted: named-secret]" });
+      at = end;
+    }
+    return places;
+  };
+}
+
+/** Whether a name was cleaned, so it no longer says which file it meant. It is never used to find one. */
+export const cleanedName = (name: string): boolean => name.includes("[redacted: ");
+
+/**
+ * Everything in a file an agent wrote, without the keys in it. Each text and each name is read by itself, and one word
+ * also by the secret it is named for. Once anything in the file holds a key, long runs in its other texts go too: an
+ * access key's other half has no shape of its own. The value itself when nothing does. `held`: what the file this came
+ * from held. `known`: files that are shown anyway, such as those a change touches. Where one is named, by itself, a long
+ * run in its name is no key.
+ */
+export function valueWithoutKeys(value: unknown, { held = NOTHING_HELD, known }: { held?: Held; known?: ReadonlySet<string> } = {}): unknown {
+  const own = heldIn(value);
+  if (!own.beside && !held.beside) return value;
+  const again = namedPlaces([...new Set([...own.named, ...held.named])]);
+  const words = (one: string, names = false): string => without(one, names && known?.has(one) === true ? keyPlaces(one) : keyPlaces(one, { beside: true, apart: again(one) }));
+  const clean = (one: unknown, level: number, names: boolean): unknown => {
+    if (typeof one === "string") return words(one, names);
     if (one === null || typeof one !== "object") return one;
     if (level > LEVELS_READ) return allRedacted("unreadable-text");
-    if (Array.isArray(one)) return one.map(inside => clean(inside, level + 1));
+    if (Array.isArray(one)) return one.map(inside => clean(inside, level + 1, true));
     const secret = secretsIn(one);
-    return Object.fromEntries(Object.entries(one).map(([key, inside]) => [words(key), secret(key, inside) ? "[redacted: named-secret]" : clean(inside, level + 1)]));
+    return Object.fromEntries(Object.entries(one).map(([key, inside]) => [words(key), secret(key, inside) ? "[redacted: named-secret]" : clean(inside, level + 1, POINTING.test(key))]));
   };
-  return clean(value, 0);
+  return clean(value, 0, true);
 }
 
 /** The first key in text a person is about to send. Stricter than a scan for alerts: a false alarm here stops someone mid-sentence. */

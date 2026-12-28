@@ -4,7 +4,7 @@
 import type { CriterionJudgementWord } from "./proof.js";
 import { citesSuppliedProvenance } from "./review-context.js";
 import { REVIEW_OUTPUT_LIMITS } from "./structured-output.js";
-import { agentValueWithoutKeys, parseAgentJson } from "./structured-json.js";
+import { agentValueWithoutKeys, heldInFile, parseAgentJson } from "./structured-json.js";
 import { readBuildFindings, type BuildFinding, type ReviewFindingResolution, type ReviewInvariantJudgement } from "./contracts/review-findings.js";
 
 /** The files the pass writes INTO the scratch directory for the agent —
@@ -94,9 +94,10 @@ export function parseReview(
   provenance?: ReviewProvenanceRules,
 ): { ok: true; comments: ReviewComment[]; criteria: ReviewCriterionJudgement[]; learning?: unknown; learningAssessment?: unknown } | { ok: false; problems: ReviewProblem[] } {
   const problems: ReviewProblem[] = [];
-  let parsed: unknown;
+  let parsed: unknown, said: unknown;
   try {
-    parsed = agentValueWithoutKeys<unknown>(JSON.parse(raw), { known: [...patchPaths].join("\n") });
+    said = JSON.parse(raw);
+    parsed = agentValueWithoutKeys(said, { held: heldInFile(raw), known: patchPaths });
   } catch {
     return { ok: false, problems: [{ reason: "not JSON" }] };
   }
@@ -137,7 +138,8 @@ export function parseReview(
       problems.push({ reason: `comment ${index}: path must be a string of 1..${REVIEW_LIMITS.path} chars` });
       return;
     }
-    if (!patchPaths.has(path)) {
+    // The file it names is looked up by the name it wrote, never by one that was cleaned.
+    if (!patchPaths.has(path) || (said as { comments: { path: unknown }[] }).comments[index]!.path !== path) {
       problems.push({ reason: `comment ${index}: ${path} is not in the reviewed patch` });
       return;
     }
