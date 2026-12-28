@@ -2171,8 +2171,10 @@ export function fencedCommands(store: Store, runId: number, writes: WritesMode, 
         if (!repo || !checkout) return guardFailure();
         // Asked again right before the launch (scope.ts passkeyDeployCheckOf).
         if (ownSandbox()) {
+          const bound = () => { try { trustedWorktreeBinding(repo, checkout); return true; } catch { return false; } };
+          if (!bound()) return guardFailure();
           stampLaunch(store, [runId], unfencedStamp());
-          return await inner(file, args, { ...options, env: { ...checkoutEnv, ...options?.env, ...tempEnv(temp) }, omitEnv: [...options?.omitEnv ?? [], ...guardedCheckOmits()] });
+          return await inner(file, args, { ...options, beforeSpawn: names => bound() && (options?.beforeSpawn?.(names) ?? true), env: { ...checkoutEnv, ...options?.env, ...tempEnv(temp) }, omitEnv: [...options?.omitEnv ?? [], ...guardedCheckOmits()] });
         }
         return await guardedCheck(store, own, repo, checkout, [runId], customEvidenceRoot, file, args,
           { ...options, env: { ...checkoutEnv, ...options?.env, ...tempEnv(temp) } });

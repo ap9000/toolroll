@@ -151,6 +151,7 @@ import { builderLog, openStatusFile, pulseAgentBoard, startBranchWatch, removeSt
 import { withAgentTurns } from "./agent-turns.js";
 import { PROOF_LIMITS, parseProof, serializeProof, adjudicate, sameDiffStatFacts, type DiffStatFacts, type ScreenshotOutcome, type VerifyCommandFacts } from "./proof.js";
 import { parseHandoffArtifact, readHandoffResult, type HandoffArtifact, type HandoffResult } from "./contracts/handoff.js";
+import { readVerifiedCommit } from "./commit-extract.js";
 import { captureReviewContext } from "./review-context.js";
 import {
   authoritySnapshotDigest,
@@ -3691,7 +3692,12 @@ async function settleProof(
             if (stopNow()) throw new Error("the attempt was stopped before spawn custody completed");
           },
           ...(checkAttempt === null ? {} : { stdin: checkAttempt.stdin }),
-          ...(deployCheck ? { ownSandbox: () => passkeyDeployCheckOf(store, request.taskId, sealedHead, configured) } : {}),
+          ...(deployCheck ? { ownSandbox: () => {
+            const commit = repo === null ? null : readVerifiedCommit(join(repo, ".git"), sealedHead);
+            const own = passkeyDeployCheckOf(store, request.taskId, { sha: sealedHead, tree: commit?.ok ? commit.value.tree : null }, configured);
+            if (own) store.addRunNote(runId, "Toolroll", "This check runs outside the agent guard, with its own protection: a person approved this release with their passkey.", now());
+            return own;
+          } } : {}),
           onStdout: chunk => { streamed.stdout = true; checkProgress.feed(chunk, "stdout"); },
           onStderr: chunk => { streamed.stderr = true; checkProgress.feed(chunk, "stderr"); },
         }).finally(() => loadWatch?.attemptEnded()); });
