@@ -183,6 +183,25 @@ test("what changes nothing is never something to sign, and the same words set an
   expect(store.getFlow(id)).toEqual(before);
 });
 
+test("an option taken out and put back can't be shown one way and saved another", async () => {
+  // Its id is the one its name gives, so putting it back lands on the same one.
+  const named = { ...audit, id: "security-audit" }, id = upkeep(), flow = store.getFlow(id)!, depth = { ...audit, id: "depth", label: "Look deeper", values: [{ id: "on", label: "On", says: "Read every changelog." }, { id: "off", label: "Off", says: "" }] };
+  const drawn = JSON.parse(flow.definitionJson) as FlowDefinition;
+  expect(store.saveFlow(id, { name: flow.name, definitionJson: JSON.stringify({ ...drawn, options: [named, depth] }), sawRevision: flow.revision, by: "sam" }, now)).toBe(true);
+  const before = store.getFlow(id), out = change("remove", { option: "security-audit" });
+  const back = (text: string, says = audit.values[0]!.says) => change("option", { label: "Security audit", kind: "toggle", steps: ["update"], values: [{ label: "", says }], text });
+  expect(await ask(id, "Do it", changes(out, back("On")))).toMatchObject({ state: "cant" });
+  expect(await ask(id, "Do it", changes(out, back("On", "Something else."), { ...back("On"), option: "security-audit" }))).toMatchObject({ state: "cant" });
+  expect(await ask(id, "Do it", changes(out, back("Off")))).toMatchObject({ state: "cant", said: "That’s how it already works." });
+  expect(await ask(id, "Do it", changes(change("remove", { option: "depth" }), out, back("On")))).toMatchObject({ state: "cant" });
+  expect(store.getFlow(id)).toEqual(before);
+  // Told something else, it is another option under the old name: saved as the card says.
+  const reply = await proposal(id, "Do it", out, back("On", "Check the licences too."));
+  expect(reply.rows.map(row => row.text)).toContain("Security audit (on to begin with)");
+  await confirm(reply.signed);
+  expect(optionsOf(id).find(one => one.label === "Security audit")).toMatchObject({ value: "on", values: [{ says: "Check the licences too." }, {}] });
+});
+
 test("a secret is only ever one the person named", async () => {
   const id = upkeep(), secret = change("secret", { step: "look", text: "DESK_TOKEN" });
   for (const said of ["Do it", "Give it the token", "Give it the desk tokens"])

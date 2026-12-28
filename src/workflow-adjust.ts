@@ -251,9 +251,14 @@ export function workflowAdjusts({ store, clock, setup, runner = run }: { store: 
       }
     }
     if (drawing.options?.length === 0) delete drawing.options;
+    // One taken out and put back, in any order, is the one that was there: saving goes by its id, and so does this.
+    const { options: _was, ...rest } = drawing, saved = from.definition.options ?? [], place = (id: string) => (saved.findIndex(have => have.id === id) + 1) || saved.length + 1;
+    drawing.options?.sort((a, b) => place(a.id) - place(b.id));
+    const { options: kept = [] } = storedValues(saved, drawing.options);
+    // Set as the card says, or not at all: what is there under the same terms keeps the way it is set.
+    if (kept.some((one, n) => one.value !== drawing.options![n]!.value)) return oneAtATime;
     // What it would be saved as is what is there: nothing to agree to, or to send on.
-    const { options: _was, ...rest } = drawing;
-    if (canonicalJson({ ...rest, ...storedValues(from.definition.options, drawing.options) }) === canonicalJson(from.definition)) return asItIs;
+    if (canonicalJson({ ...rest, ...(kept.length ? { options: kept } : {}) }) === canonicalJson(from.definition)) return asItIs;
     return { drawing, rows, mac };
   }
 
