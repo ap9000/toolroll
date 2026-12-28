@@ -2,44 +2,111 @@ import SwiftUI
 import ToolrollCompanionCore
 import ToolrollSharedUI
 
+/// Screenshots read in this app session, by pairing, result and screenshot: up to 96 MB of them, cleared with the Mac.
+/// Read and decoded away from the main thread, no larger than they show.
+@MainActor
+final class ResultImages {
+    static let shared = ResultImages()
+
+    private enum Kept { case data(Data), picture(ProofImage), difference(ProofDifference) }
+
+    private var kept = ByteCache<Kept>(limit: 96 * 1_024 * 1_024)
+
+    static func key(scope: String?, task: String, run: Int, artifact: Int) -> String { "\(scope ?? "-")\u{0}\(task)#\(run)#\(artifact)" }
+
+    func picture(_ key: String, _ detail: ProofDetail) -> ProofImage? {
+        if case .picture(let found) = kept.value("\(key)#\(detail.rawValue)") { found } else { nil }
+    }
+
+    func load(_ shot: ResultScreenshot, _ detail: ProofDetail, run: Int, appState: CompanionAppState, task: String, scope: String?) async throws -> ProofImage {
+        let key = Self.key(scope: scope, task: task, run: run, artifact: shot.artifact)
+        if let found = picture(key, detail) { return found }
+        let data: Data
+        if case .data(let found) = kept.value(key) { data = found } else {
+            data = try await appState.resultImage(task: task, run: run, artifact: shot.artifact, scope: scope)
+            kept.keep(.data(data), for: key, bytes: data.count)
+        }
+        guard let decoded = try await Self.aside({ ProofImage.decode(data, detail) }) else { throw ResultImageError.malformed }
+        kept.keep(.picture(decoded), for: "\(key)#\(detail.rawValue)", bytes: decoded.bytes)
+        return decoded
+    }
+
+    /// What changed between two pictures, worked out once. `pair` names them.
+    func difference(_ pair: String, before: ProofImage, after: ProofImage) async throws -> ProofDifference {
+        if case .difference(let found) = kept.value(pair) { return found }
+        let found = try await Self.aside { try ProofDifference.compare(before: before.image, after: after.image) }
+        kept.keep(.difference(found), for: pair, bytes: found.bytes)
+        return found
+    }
+
+    func clear() { kept.removeAll() }
+
+    /// Off the main thread, and stopped when whoever asked goes away.
+    private static func aside<Found: Sendable>(_ work: @escaping @Sendable () throws -> Found) async throws -> Found {
+        let task = Task.detached(priority: .userInitiated, operation: work)
+        let found = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+        try Task.checkCancellation()
+        return found
+    }
+}
+
 /// Both pictures of one comparison and what changed between them, read through the same cache as every screenshot.
 @MainActor
 @Observable
 final class ProofPictures {
     enum Picture {
-        case none, loading, failed, ready(UIImage)
+        case none, loading, failed, ready(ProofImage)
 
-        var image: UIImage? { if case .ready(let image) = self { image } else { nil } }
+        var ready: ProofImage? { if case .ready(let image) = self { image } else { nil } }
         var isFailed: Bool { if case .failed = self { true } else { false } }
     }
 
     private(set) var before = Picture.none
     private(set) var after = Picture.none
     private(set) var difference: ProofDifference?
+    private var shown: ResultComparison?
 
     subscript(side: ProofSide) -> Picture { side == .before ? before : after }
-    var comparable: Bool { before.image != nil && after.image != nil }
+    var comparable: Bool { before.ready != nil && after.ready != nil }
 
+    /// Reads whatever isn't here yet, so trying again leaves a picture that did load alone.
     func load(_ comparison: ResultComparison, appState: CompanionAppState, task: String, scope: String?) async {
-        difference = nil
-        before = comparison.before == nil ? .none : .loading
-        after = comparison.after == nil ? .none : .loading
-        async let first: Void = read(comparison.before, appState: appState, task: task, scope: scope) { self.before = $0 }
-        async let second: Void = read(comparison.after, appState: appState, task: task, scope: scope) { self.after = $0 }
+        if shown != comparison {
+            shown = comparison
+            (before, after, difference) = (.none, .none, nil)
+        }
+        async let first: Void = read(.before, .page, appState: appState, task: task, scope: scope)
+        async let second: Void = read(.after, .page, appState: appState, task: task, scope: scope)
         _ = await (first, second)
-        guard !Task.isCancelled, let old = before.image?.cgImage, let new = after.image?.cgImage else { return }
-        let found = await Task.detached(priority: .userInitiated) { ProofDifference.compare(before: old, after: new) }.value
-        if !Task.isCancelled { difference = found }
+        guard difference == nil, shown == comparison, let left = comparison.before, let right = comparison.after,
+              let old = before.ready, let new = after.ready else { return }
+        let pair = [left, right].map { ResultImages.key(scope: scope, task: task, run: $0.run, artifact: $0.shot.artifact) }.joined(separator: "|")
+        guard let found = try? await ResultImages.shared.difference(pair, before: old, after: new), shown == comparison else { return }
+        difference = found
     }
 
-    private func read(_ side: ResultComparison.Side?, appState: CompanionAppState, task: String, scope: String?, set: @MainActor (Picture) -> Void) async {
-        guard let side else { return }
-        do {
-            let image = try await ResultImages.shared.load(side.shot, run: side.run, appState: appState, task: task, scope: scope)
-            if !Task.isCancelled { set(.ready(image)) }
-        } catch {
-            if !Task.isCancelled { set(.failed) }
+    /// Every pixel the Mac saved, once someone zooms in. Until it arrives, or if it can't, the picture on screen stays.
+    func sharpen(appState: CompanionAppState, task: String, scope: String?) async {
+        for side in [ProofSide.before, .after] where self[side].ready?.isReduced == true {
+            await read(side, .full, appState: appState, task: task, scope: scope)
         }
+    }
+
+    private func read(_ side: ProofSide, _ detail: ProofDetail, appState: CompanionAppState, task: String, scope: String?) async {
+        guard let comparison = shown, let from = comparison[side] else { return }
+        let larger = self[side].ready != nil
+        if larger, detail != .full { return }
+        if !larger { set(side, .loading) }
+        do {
+            let image = try await ResultImages.shared.load(from.shot, detail, run: from.run, appState: appState, task: task, scope: scope)
+            if shown == comparison, !Task.isCancelled { set(side, .ready(image)) }
+        } catch {
+            if shown == comparison, !Task.isCancelled, !larger { set(side, .failed) }
+        }
+    }
+
+    private func set(_ side: ProofSide, _ picture: Picture) {
+        if side == .before { before = picture } else { after = picture }
     }
 }
 
@@ -63,15 +130,18 @@ struct BeforeAfterProofView: View {
 
     var body: some View {
         if let comparison = comparisons.first {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 12) {
                 SectionLabel("Before and after")
                 if let title = comparison.title {
                     Text(verbatim: title).font(.subheadline.weight(.medium)).foregroundStyle(ToolrollTheme.ink)
                 }
-                picture(comparison)
+                VStack(alignment: .leading, spacing: 8) {
+                    picture(comparison)
+                    // Under the picture, never on it: the change may be in any corner.
+                    caption(comparison)
+                }
                 controls
-                // Under the buttons, so nothing moves beneath a finger when the lens adds its line.
-                ProofFacts(comparison: comparison, pictures: pictures, showsChange: lens) { attempt += 1 }
+                ProofFacts(comparison: comparison, failed: [ProofSide.before, .after].first { $0 != side && pictures[$0].isFailed }) { attempt += 1 }
             }
             .frame(maxWidth: 560, alignment: .leading)
             .task(id: attempt) { await pictures.load(comparison, appState: appState, task: task, scope: scope) }
@@ -86,24 +156,23 @@ struct BeforeAfterProofView: View {
     /// The side on screen. With one picture, always that one.
     private var side: ProofSide {
         if pictures.comparable { return holding || showsBefore ? .before : .after }
-        if case .none = pictures.after { return .before }
-        return .after
+        return comparisons.first?.after == nil ? .before : .after
     }
 
     private func picture(_ comparison: ResultComparison) -> some View {
-        let shown = pictures[side].image
-        let ratio = (pictures.after.image ?? pictures.before.image).map { $0.size.height / max(1, $0.size.width) } ?? Self.tallest
+        let ratio = (pictures.after.ready ?? pictures.before.ready)?.ratio ?? Self.tallest
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous)
         return Color.clear
             .aspectRatio(1 / min(ratio, Self.tallest), contentMode: .fit)
             .overlay(alignment: .top) {
                 GeometryReader { window in
                     let down = ProofLayout.scroll(picture: window.size.width * ratio, window: window.size.height, rows: pictures.difference?.rows)
                     ZStack(alignment: .top) {
-                        // Both stay drawn, so the swap has nothing to decode.
+                        // Both stay drawn, so the swap has nothing to wait for.
                         ForEach([ProofSide.before, .after], id: \.self) { one in
-                            if let image = pictures[one].image {
-                                Image(uiImage: image).resizable()
-                                    .frame(width: window.size.width, height: window.size.width * image.size.height / max(1, image.size.width))
+                            if let image = pictures[one].ready {
+                                Image(decorative: image.image, scale: 1).resizable()
+                                    .frame(width: window.size.width, height: window.size.width * image.ratio)
                                     .opacity(one == side ? 1 : 0)
                             }
                         }
@@ -116,40 +185,47 @@ struct BeforeAfterProofView: View {
                 }
             }
             .background(ToolrollTheme.raised)
-            .overlay { if shown == nil, !pictures[side].isFailed { ProgressView() } }
-            .overlay { if pictures[side].isFailed { Image(systemName: "photo").font(.title).foregroundStyle(ToolrollTheme.muted) } }
-            .overlay(alignment: .bottom) { if shown != nil { cue } }
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ToolrollTheme.hairline, lineWidth: 1))
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(ToolrollTheme.hairline, lineWidth: 1))
             .accessibilityHidden(true)
-            // Spoken for by the surface, whose frame is the picture as cropped.
             .overlay {
-                ProofHoldSurface(canHold: pictures.comparable, onHold: { holding = $0 }, onTap: { inspecting = true })
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(["Screenshot", comparison.title].compactMap { $0 }.joined(separator: ": "))
-                    .accessibilityValue(shown == nil ? "" : side.rawValue)
-                    .accessibilityHint("Opens it full screen")
-                    .accessibilityAddTraits([.isImage, .isButton])
-                    .accessibilityIdentifier("proof.picture")
-                    .accessibilityAction { inspecting = true }
-                    .accessibilityActions {
-                        if pictures.comparable { Button(showsBefore ? "Show after" : "Show before") { show(before: !showsBefore) } }
-                    }
+                if pictures[side].ready == nil {
+                    ProofUnloaded(side: side, failed: pictures[side].isFailed) { attempt += 1 }
+                } else {
+                    // Spoken for by the surface, whose frame is the picture as cropped.
+                    ProofHoldSurface(canHold: pictures.comparable, onHold: { holding = $0 }, onTap: { inspecting = true })
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(["Screenshot", comparison.title].compactMap { $0 }.joined(separator: ": "))
+                        .accessibilityValue(comparison.spoken(side))
+                        .accessibilityHint("Opens it full screen")
+                        .accessibilityAddTraits([.isImage, .isButton])
+                        .accessibilityIdentifier("proof.picture")
+                        .accessibilityAction { inspecting = true }
+                        .accessibilityActions {
+                            if pictures.comparable { Button(showsBefore ? "Show after" : "Show before") { show(before: !showsBefore) } }
+                        }
+                }
             }
     }
 
-    private var cue: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .bottom) { ProofTag(side: side); Spacer(minLength: 8); holdCue }
-            VStack(alignment: .leading, spacing: 6) { holdCue; ProofTag(side: side) }.frame(maxWidth: .infinity, alignment: .leading)
+    private func caption(_ comparison: ResultComparison) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { ProofTag(side: side, build: comparison.build(side)); Spacer(minLength: 0); holdCue }
+                VStack(alignment: .leading, spacing: 4) { ProofTag(side: side, build: comparison.build(side)); holdCue }
+            }
+            .accessibilityHidden(true)
+            if pictures.comparable {
+                // Its line is there from the start, so nothing moves beneath a finger when it's known.
+                Text(pictures.difference?.summary ?? "Comparing…").monospacedDigit()
+            }
         }
-        .padding(10)
+        .font(.footnote)
+        .foregroundStyle(ToolrollTheme.muted)
     }
 
     @ViewBuilder private var holdCue: some View {
-        if pictures.comparable, side == .after {
-            Text("Hold for Before").modifier(ProofTagStyle(strong: false))
-        }
+        if pictures.comparable { Text("Hold for Before").opacity(side == .after ? 1 : 0) }
     }
 
     private var controls: some View {
@@ -171,9 +247,15 @@ struct BeforeAfterProofView: View {
     }
 
     private var inspect: some View {
-        Button("Inspect") { inspecting = true }
-            .buttonStyle(ThemeButtonStyle(.secondary, expand: false))
-            .accessibilityHint(comparisons.count > 1 ? "Opens \(comparisons.count) comparisons full screen" : "Opens it full screen")
+        HStack(spacing: 8) {
+            if comparisons.count > 1 {
+                Text("1 of \(comparisons.count)").font(.footnote).monospacedDigit().foregroundStyle(ToolrollTheme.muted).fixedSize()
+                    .accessibilityLabel("Comparison 1 of \(comparisons.count)")
+            }
+            Button("Inspect") { inspecting = true }
+                .buttonStyle(ThemeButtonStyle(.secondary, expand: false))
+                .accessibilityHint(comparisons.count > 1 ? "Opens \(comparisons.count) comparisons full screen" : "Opens it full screen")
+        }
     }
 
     private func show(before: Bool) {
@@ -182,25 +264,35 @@ struct BeforeAfterProofView: View {
     }
 }
 
+private extension ResultComparison {
+    /// "After, build #5".
+    func spoken(_ side: ProofSide) -> String {
+        [side.rawValue, build(side).map { $0.prefix(1).lowercased() + $0.dropFirst() }].compactMap { $0 }.joined(separator: ", ")
+    }
+}
+
 /// What the check says about the two pictures, how much changed, and anything missing. Shared by the page and the
 /// full screen.
 private struct ProofFacts: View {
     let comparison: ResultComparison
-    let pictures: ProofPictures
-    let showsChange: Bool
-    let retry: () -> Void
+    var change: String?
+    /// A picture that couldn't be read and isn't the one on screen, which says so itself.
+    var failed: ProofSide?
+    var retry: () -> Void = {}
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
             if let words = comparison.words {
                 Label { Text(verbatim: words).foregroundStyle(ToolrollTheme.ink) } icon: { standing }
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let missing = comparison.missing { Text(missing) }
-            if showsChange, let summary = pictures.difference?.summary { Text(summary).monospacedDigit() }
-            if pictures.before.isFailed || pictures.after.isFailed {
-                Button(action: retry) { Label(failure, systemImage: "arrow.clockwise").frame(minHeight: 44) }
-                    .foregroundStyle(ToolrollTheme.ink)
+            if let change { Text(change).monospacedDigit() }
+            if let failed {
+                Button(action: retry) {
+                    Label("Couldn't load the \(failed.rawValue.lowercased()) screenshot. Try again", systemImage: "arrow.clockwise").frame(minHeight: 44)
+                }
+                .foregroundStyle(ToolrollTheme.ink)
             }
         }
         .font(.footnote)
@@ -215,12 +307,27 @@ private struct ProofFacts: View {
         case .unsettled: Image(systemName: "exclamationmark.circle").foregroundStyle(ToolrollTheme.muted)
         }
     }
+}
 
-    private var failure: String {
-        switch (pictures.before.isFailed, pictures.after.isFailed) {
-        case (true, true): "Couldn't load the screenshots. Try again"
-        case (true, false): "Couldn't load the before screenshot. Try again"
-        default: "Couldn't load the after screenshot. Try again"
+/// Where a picture goes while it loads, and when it can't.
+private struct ProofUnloaded: View {
+    let side: ProofSide
+    let failed: Bool
+    let retry: () -> Void
+
+    var body: some View {
+        let name = side.rawValue.lowercased()
+        if failed {
+            VStack(spacing: 4) {
+                Image(systemName: "photo").font(.title2).foregroundStyle(ToolrollTheme.muted).accessibilityHidden(true)
+                Text("Couldn't load the \(name) screenshot").font(.footnote).foregroundStyle(ToolrollTheme.muted).multilineTextAlignment(.center)
+                Button(action: retry) { Text("Try again").font(.subheadline.weight(.semibold)).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
+                    .buttonStyle(.plain).foregroundStyle(ToolrollTheme.ink)
+                    .accessibilityLabel("Try again to load the \(name) screenshot")
+            }
+            .padding(12)
+        } else {
+            ProgressView().accessibilityLabel("Loading the \(name) screenshot")
         }
     }
 }
@@ -234,14 +341,18 @@ struct BeforeAfterInspector: View {
 
     @State private var index = 0
     @State private var mode = ProofMode.wipe
-    @State private var split = 0.5
+    @State private var wiped = ProofWipe()
     @State private var zoom = ProofZoom()
     @State private var pictures = ProofPictures()
     @State private var attempt = 0
+    @ScaledMetric(relativeTo: .footnote) private var scaledCaption = 32
+    @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var comparison: ResultComparison { comparisons[index] }
+    /// The line naming a side. Two share a phone's width, so it grows less than the words under it.
+    private var captionHeight: Double { min(scaledCaption, 40) }
 
     var body: some View {
         NavigationStack {
@@ -252,16 +363,16 @@ struct BeforeAfterInspector: View {
                     }
                     .pickerStyle(.segmented)
                     .padding(.horizontal, 16)
+                    .disabled(!pictures.comparable)
                 }
                 GeometryReader { canvas($0.size) }
-                    .clipped()
                     .padding(.horizontal, 16)
                 ScrollView {
-                    ProofFacts(comparison: comparison, pictures: pictures, showsChange: true) { attempt += 1 }
-                        .padding(.horizontal, 20)
+                    ProofFacts(comparison: comparison, change: pictures.difference?.summary)
+                        .padding(.horizontal, 16)
                 }
                 .scrollBounceBehavior(.basedOnSize)
-                .frame(maxHeight: 132)
+                .frame(maxHeight: textSize.isAccessibilitySize ? 200 : 132)
                 .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.vertical, 8)
@@ -274,7 +385,7 @@ struct BeforeAfterInspector: View {
                     ToolbarItemGroup(placement: .bottomBar) {
                         Button("Previous", systemImage: "chevron.left") { move(-1) }.disabled(index == 0)
                         Spacer()
-                        Text("\(index + 1) of \(comparisons.count)").font(.footnote).monospacedDigit()
+                        Text("\(index + 1) of \(comparisons.count)").font(.footnote).monospacedDigit().fixedSize()
                             .accessibilityLabel("Comparison \(index + 1) of \(comparisons.count)")
                         Spacer()
                         Button("Next", systemImage: "chevron.right") { move(1) }.disabled(index == comparisons.count - 1)
@@ -283,159 +394,202 @@ struct BeforeAfterInspector: View {
             }
         }
         .task(id: "\(index)#\(attempt)") { await pictures.load(comparison, appState: appState, task: task, scope: scope) }
+        .task(id: "\(index)#\(zoom.isZoomed)") { if zoom.isZoomed { await pictures.sharpen(appState: appState, task: task, scope: scope) } }
     }
 
     private func move(_ step: Int) {
         index = min(comparisons.count - 1, max(0, index + step))
         zoom = ProofZoom()
-        split = 0.5
+        wiped = ProofWipe()
     }
 
+    /// The sides shown each in their own space: both side by side, or while one of them isn't there to compare.
+    private var panes: [ProofSide] {
+        pictures.comparable && mode != .sideBySide ? [] : [ProofSide.before, .after].filter { comparison[$0] != nil }
+    }
+
+    @ViewBuilder
     private func canvas(_ size: CGSize) -> some View {
-        ZStack {
-            if pictures.comparable {
-                switch mode {
-                case .wipe: wipe(size)
-                case .sideBySide: sideBySide(size)
-                case .diff: difference(size)
-                }
-            } else if let side = [ProofSide.after, .before].first(where: { pictures[$0].image != nil }) {
-                pane(side, size)
-            } else if !pictures.before.isFailed && !pictures.after.isFailed {
-                ProgressView()
-            }
+        let content = Group {
+            if !panes.isEmpty { split(size) } else if mode == .wipe { wipe(room(size)) } else { difference(room(size)) }
         }
         .frame(width: size.width, height: size.height)
         .contentShape(Rectangle())
         .gesture(gestures(size))
-        .onTapGesture(count: 2) { withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { zoom.toggle() } }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(["Screenshots", comparison.title].compactMap { $0 }.joined(separator: ": "))
-        .accessibilityValue(spoken)
-        .accessibilityAddTraits(.isImage)
-        .accessibilityIdentifier("proof.canvas")
-        .accessibilityZoomAction { zoom.step(in: $0.direction == .zoomIn, size: size) }
-        .modifier(WipeByVoice(on: mode == .wipe && pictures.comparable, split: $split))
+        .onTapGesture(count: 2) { point in
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { zoom.toggle(at: middle(point, size), in: room(size)) }
+        }
+        if pictures.comparable {
+            content
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(["Screenshots", comparison.title].compactMap { $0 }.joined(separator: ": "))
+                .accessibilityValue(spoken)
+                .accessibilityAddTraits(.isImage)
+                .accessibilityIdentifier("proof.canvas")
+                .accessibilityZoomAction { zoom.step(by: $0.direction == .zoomIn ? 1.5 : 1 / 1.5, at: change(room(size)), in: room(size)) }
+                .modifier(WipeByVoice(on: mode == .wipe, wipe: $wiped))
+        } else {
+            content.accessibilityElement(children: .contain)
+        }
     }
 
     private var spoken: String {
-        guard pictures.comparable else { return pictures.after.image != nil ? "After" : pictures.before.image != nil ? "Before" : "Loading" }
+        let sides = "\(comparison.spoken(.before)). \(comparison.spoken(.after))."
         switch mode {
-        case .wipe: return "Wipe, \(Int((split * 100).rounded()))% before"
-        case .sideBySide: return "Before and after, side by side"
-        case .diff: return "Changes highlighted on after"
+        case .wipe: return "Wipe, \(Int((wiped.split * 100).rounded()))% before. \(sides)"
+        case .sideBySide: return "Side by side. \(sides)"
+        case .diff: return "Changes highlighted on after. \(sides)"
         }
+    }
+
+    // MARK: Places
+
+    private func stacked(_ size: CGSize) -> Bool {
+        panes.count == 2 && ProofLayout.stacks(width: size.width, height: size.height, ratio: max(ratio(.before), ratio(.after)))
+    }
+
+    /// The space one picture has: the canvas or half of it, less the line under it that names its side.
+    private func room(_ size: CGSize) -> CGSize {
+        let two = panes.count == 2, over = stacked(size)
+        return CGSize(width: two && !over ? (size.width - 12) / 2 : size.width,
+                      height: max(1, (two && over ? (size.height - 12) / 2 : size.height) - captionHeight))
+    }
+
+    /// A point on the canvas, from the middle of the picture it is on.
+    private func middle(_ point: CGPoint, _ size: CGSize) -> CGPoint {
+        let room = room(size), over = stacked(size), two = panes.count == 2
+        let x = two && !over && point.x > size.width / 2 ? point.x - room.width - 12 : point.x
+        let y = two && over && point.y > size.height / 2 ? point.y - room.height - captionHeight - 12 : point.y
+        return CGPoint(x: x - room.width / 2, y: y - room.height / 2)
+    }
+
+    /// The middle of what changed, for a zoom that has no fingers to follow.
+    private func change(_ room: CGSize) -> CGPoint {
+        guard let area = pictures.difference?.area else { return .zero }
+        let fitted = fitted(room)
+        return CGPoint(x: (area.midX - 0.5) * fitted.width, y: area.midY * fitted.width * ratio(.after) - fitted.height / 2)
     }
 
     // MARK: The three ways
 
-    private func wipe(_ size: CGSize) -> some View {
-        let x = size.width * split
-        return ZStack {
-            picture(.after, size)
-            // Opaque behind the before picture, so a longer after never shows through as if it were before.
-            ZStack { ToolrollTheme.paper; picture(.before, size) }
-                .mask(alignment: .leading) { Rectangle().frame(width: x) }
+    private func wipe(_ room: CGSize) -> some View {
+        let x = room.width * wiped.split
+        return VStack(spacing: 0) {
             ZStack {
-                Rectangle().fill(.white).frame(width: 2).shadow(color: .black.opacity(0.5), radius: 1)
-                Image(systemName: "chevron.left.chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(ToolrollTheme.ink)
-                    .dynamicTypeSize(...DynamicTypeSize.xLarge)
-                    .frame(width: 44, height: 44).modifier(ProofGlass())
+                picture(.after, room)
+                // Opaque behind the before picture, so a longer after never shows through as if it were before.
+                ZStack { ToolrollTheme.paper; picture(.before, room) }
+                    .mask(alignment: .leading) { Rectangle().frame(width: x) }
+                ZStack {
+                    // A line with an edge of the other shade, to be seen on any picture.
+                    Rectangle().fill(ToolrollTheme.paper).frame(width: 4)
+                    Rectangle().fill(ToolrollTheme.ink).frame(width: 2)
+                    Image(systemName: "chevron.left.chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(ToolrollTheme.ink)
+                        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                        .frame(width: 44, height: 44).modifier(ProofGlass())
+                }
+                .frame(width: 44)
+                .contentShape(Rectangle())
+                .highPriorityGesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("proof"))
+                    .onChanged { wiped.slide(to: $0.location.x / max(1, room.width)) }
+                    .onEnded { _ in wiped.slideEnded() })
+                .position(x: x, y: room.height / 2)
             }
-            .frame(width: 44)
-            .contentShape(Rectangle())
-            .highPriorityGesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("proof")).onChanged { slide($0.location.x, size) })
-            .position(x: x, y: size.height / 2)
-            tags(before: split > 0.15, after: split < 0.85, size)
-        }
-        .coordinateSpace(.named("proof"))
-    }
-
-    private func sideBySide(_ size: CGSize) -> some View {
-        let ratio = max(self.ratio(.before), self.ratio(.after))
-        let stacked = ProofLayout.stacks(width: size.width, height: size.height, ratio: ratio)
-        let each = stacked ? CGSize(width: size.width, height: (size.height - 8) / 2) : CGSize(width: (size.width - 8) / 2, height: size.height)
-        let layout = stacked ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
-        return layout { pane(.before, each); pane(.after, each) }
-    }
-
-    private func difference(_ size: CGSize) -> some View {
-        ZStack {
-            picture(.after, size, heatmap: pictures.difference?.heatmap)
-            tags(before: false, after: true, size)
+            .frame(width: room.width, height: room.height)
+            .clipped()
+            .coordinateSpace(.named("proof"))
+            HStack(spacing: 8) { tag(.before); Spacer(minLength: 0); tag(.after) }.frame(height: captionHeight)
         }
     }
 
-    private func pane(_ side: ProofSide, _ size: CGSize) -> some View {
-        ZStack {
-            picture(side, size)
-            tags(before: side == .before, after: side == .after, size)
+    private func difference(_ room: CGSize) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            picture(.after, room, heatmap: pictures.difference?.heatmap).clipped()
+            tag(.after).frame(height: captionHeight)
         }
-        .clipped()
+    }
+
+    private func split(_ size: CGSize) -> some View {
+        let room = room(size)
+        let layout = stacked(size) ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
+            ForEach(panes, id: \.self) { side in
+                VStack(alignment: .leading, spacing: 0) {
+                    if pictures[side].ready != nil {
+                        picture(side, room).clipped()
+                            .accessibilityElement()
+                            .accessibilityLabel(["Screenshot", comparison.title].compactMap { $0 }.joined(separator: ": "))
+                            .accessibilityValue(comparison.spoken(side))
+                            .accessibilityAddTraits(.isImage)
+                    } else {
+                        ProofUnloaded(side: side, failed: pictures[side].isFailed) { attempt += 1 }
+                            .frame(width: room.width, height: room.height)
+                            .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
+                    }
+                    tag(side).frame(height: captionHeight).accessibilityHidden(true)
+                }
+            }
+        }
+    }
+
+    private func tag(_ side: ProofSide) -> some View {
+        ProofTag(side: side, build: comparison.build(side)).font(.footnote).foregroundStyle(ToolrollTheme.muted).lineLimit(1).minimumScaleFactor(0.5)
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     /// Both pictures at one width in one frame as tall as the taller, so the same place is the same point on either.
-    private func picture(_ side: ProofSide, _ size: CGSize, heatmap: CGImage? = nil) -> some View {
-        let fitted = fitted(size)
+    private func picture(_ side: ProofSide, _ room: CGSize, heatmap: CGImage? = nil) -> some View {
+        let fitted = fitted(room)
         return ZStack(alignment: .top) {
-            if let image = pictures[side].image {
-                Image(uiImage: image).resizable().aspectRatio(contentMode: .fit)
+            if let image = pictures[side].ready {
+                Image(decorative: image.image, scale: 1).resizable().aspectRatio(contentMode: .fit)
                     .overlay { if let heatmap { ProofHighlight(heatmap: heatmap) } }
             }
         }
         .frame(width: fitted.width, height: fitted.height, alignment: .top)
         .scaleEffect(zoom.scale)
         .offset(zoom.offset)
-        .frame(width: size.width, height: size.height)
+        .frame(width: room.width, height: room.height)
     }
 
-    private func fitted(_ size: CGSize) -> CGSize {
-        let tallest = max(ratio(.before), ratio(.after), 0.01), width = min(size.width, size.height / tallest)
+    private func fitted(_ room: CGSize) -> CGSize {
+        let tallest = max(ratio(.before), ratio(.after), 0.01), width = min(room.width, room.height / tallest)
         return CGSize(width: width, height: width * tallest)
     }
 
-    /// Before at the left and After at the right, on the picture's own corners. They stay put while it zooms.
-    private func tags(before: Bool, after: Bool, _ size: CGSize) -> some View {
-        let fitted = fitted(size)
-        return HStack(alignment: .bottom) {
-            if before { ProofTag(side: .before) }
-            Spacer(minLength: 0)
-            if after { ProofTag(side: .after) }
-        }
-        .padding(8)
-        .frame(width: fitted.width, height: fitted.height, alignment: .bottom)
-        .allowsHitTesting(false)
-    }
-
-    private func ratio(_ side: ProofSide) -> Double {
-        pictures[side].image.map { $0.size.height / max(1, $0.size.width) } ?? 0
-    }
+    private func ratio(_ side: ProofSide) -> Double { pictures[side].ready?.ratio ?? 0 }
 
     // MARK: Gestures
 
     private func gestures(_ size: CGSize) -> some Gesture {
         MagnifyGesture()
-            .onChanged { zoom.pinch($0.magnification, in: size) }
-            .onEnded { _ in zoom.settle() }
+            .onChanged {
+                wiped.pinch()
+                zoom.pinch($0.magnification, at: middle($0.startLocation, size), in: room(size))
+            }
+            .onEnded { _ in
+                wiped.pinchEnded()
+                zoom.pinchEnded()
+            }
             .simultaneously(with: DragGesture()
                 .onChanged { value in
-                    if zoom.isZoomed { zoom.drag(value.translation, in: size) } else if mode == .wipe { slide(value.location.x, size) }
+                    if !zoom.isZoomed, mode == .wipe { wiped.slide(to: value.location.x / max(1, size.width)) }
+                    zoom.drag(value.translation, in: room(size))
                 }
-                .onEnded { _ in zoom.settle() })
-    }
-
-    private func slide(_ x: Double, _ size: CGSize) {
-        split = min(1, max(0, x / max(1, size.width)))
+                .onEnded { _ in
+                    wiped.slideEnded()
+                    zoom.dragEnded()
+                })
     }
 }
 
 private struct WipeByVoice: ViewModifier {
     let on: Bool
-    @Binding var split: Double
+    @Binding var wipe: ProofWipe
 
     func body(content: Content) -> some View {
         if on {
-            content.accessibilityAdjustableAction { split = min(1, max(0, split + ($0 == .increment ? 0.1 : -0.1))) }
+            content.accessibilityAdjustableAction { wipe.step(by: $0 == .increment ? 0.1 : -0.1) }
         } else { content }
     }
 }
@@ -446,28 +600,25 @@ private struct ProofHighlight: View {
 
     var body: some View {
         ZStack {
-            Color(uiColor: .systemBackground).opacity(0.45)
-            Image(uiImage: UIImage(cgImage: heatmap)).resizable()
+            ToolrollTheme.content.opacity(0.45)
+            Image(decorative: heatmap, scale: 1).resizable()
         }
     }
 }
 
+/// A side and the build it's from. Before is the exception, so it reads at a glance.
 private struct ProofTag: View {
     let side: ProofSide
+    let build: String?
 
-    var body: some View { Text(side.rawValue).modifier(ProofTagStyle(strong: side == .before)) }
-}
-
-private struct ProofTagStyle: ViewModifier {
-    /// Before is the exception, so it reads at a glance.
-    let strong: Bool
-
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
-        let words = content.font(.caption.weight(.semibold)).dynamicTypeSize(...DynamicTypeSize.accessibility2)
-            .padding(.horizontal, 8).padding(.vertical, 4)
-        if strong { words.foregroundStyle(ToolrollTheme.onInk).background(ToolrollTheme.ink, in: shape) }
-        else { words.foregroundStyle(ToolrollTheme.ink).background(.regularMaterial, in: shape) }
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(side.rawValue).fontWeight(.semibold)
+                .foregroundStyle(side == .before ? ToolrollTheme.onInk : ToolrollTheme.ink)
+                .padding(.horizontal, side == .before ? 8 : 0).padding(.vertical, 4)
+                .background(side == .before ? ToolrollTheme.ink : .clear, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm, style: .continuous))
+            if let build { Text(verbatim: build).monospacedDigit() }
+        }
     }
 }
 
@@ -500,7 +651,8 @@ private struct ProofGlass: ViewModifier {
 }
 
 /// Press and hold that never takes a scroll: the page can move under a held finger, and once the finger travels the hold
-/// is over.
+/// is over. A quick tap opens it: the hold starts only after a tap would have ended, and not under a finger that has
+/// begun to drag.
 private struct ProofHoldSurface: UIViewRepresentable {
     let canHold: Bool
     let onHold: (Bool) -> Void
@@ -512,7 +664,8 @@ private struct ProofHoldSurface: UIViewRepresentable {
         let view = UIView()
         view.isAccessibilityElement = false
         let hold = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.held))
-        hold.minimumPressDuration = 0.12
+        hold.minimumPressDuration = 0.25
+        hold.allowableMovement = 6
         hold.name = "hold"
         hold.delegate = context.coordinator
         view.addGestureRecognizer(hold)

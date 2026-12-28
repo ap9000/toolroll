@@ -380,6 +380,12 @@ describe("the phone's reads, as its account", () => {
     store.recordOutcomeFacts(fourth, { headRevision: "d".repeat(40) });
     store.finishRun(fourth, { outcome: "built", committed: true, now: T0 });
     expect(await read(fourth)).toEqual([[[visibleRun, cart], null, "out-of-date"]]);
+    // Once a fifth saves pictures, still unchecked, its page compares its own and never the checked build's.
+    const fifth = runOf(task, "fifth");
+    const fifthList = storeEvidence(store, evidenceRoot, fifth, "screenshot", "list.png", png(9, 100), "agent-claimed screenshot at evidence/list.png (validated png)", T0);
+    store.recordOutcomeFacts(fifth, { headRevision: "e".repeat(40) });
+    store.finishRun(fifth, { outcome: "built", committed: true, now: T0 });
+    expect(await read(fifth)).toEqual([[[visibleRun, list], [fifth, fifthList], "out-of-date"]]);
 
     // A saved pair that names a run out of this person's view is left out whole.
     store.handle.prepare("UPDATE evidence_pair SET before_run = ?").run(hiddenRun);

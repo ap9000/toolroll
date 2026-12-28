@@ -2885,38 +2885,6 @@ extension String {
 
 // MARK: - Result evidence (work.result.v1)
 
-/// Screenshots read in this app session, by pairing, result and screenshot (a few at a time; cleared with the Mac).
-@MainActor
-final class ResultImages {
-    static let shared = ResultImages()
-    private var images: [String: UIImage] = [:]
-    private var order: [String] = []
-
-    static func key(scope: String?, task: String, run: Int, artifact: Int) -> String { "\(scope ?? "-")\u{0}\(task)#\(run)#\(artifact)" }
-
-    func image(_ key: String) -> UIImage? { images[key] }
-
-    func keep(_ image: UIImage, for key: String) {
-        if images[key] == nil { order.append(key) }
-        images[key] = image
-        while order.count > 16 { images[order.removeFirst()] = nil }
-    }
-
-    func load(_ shot: ResultScreenshot, run: Int, appState: CompanionAppState, task: String, scope: String?) async throws -> UIImage {
-        let key = Self.key(scope: scope, task: task, run: run, artifact: shot.artifact)
-        if let kept = image(key) { return kept }
-        let data = try await appState.resultImage(task: task, run: run, artifact: shot.artifact, scope: scope)
-        guard let decoded = UIImage(data: data) else { throw ResultImageError.malformed }
-        keep(decoded, for: key)
-        return decoded
-    }
-
-    func clear() {
-        images.removeAll()
-        order.removeAll()
-    }
-}
-
 /// What the web's result shows besides the change: its proof screenshots and its check's output. Shown only when the
 /// Mac sends them; nothing at all when it doesn't (an older Mac) or the result saved neither.
 struct ResultEvidenceSection: View {
@@ -3058,22 +3026,24 @@ struct ResultShotImage: View {
     let shot: ResultScreenshot
     var fit: ContentMode = .fit
 
-    @State private var image: UIImage?
+    @State private var image: ProofImage?
     @State private var failed = false
     @State private var attempt = 0
 
+    /// The row's are small; full screen they can be zoomed.
+    private var detail: ProofDetail { fit == .fill ? .row : .full }
     private var key: String { ResultImages.key(scope: scope, task: task, run: run, artifact: shot.artifact) }
 
     var body: some View {
         ZStack {
             ToolrollTheme.raised
-            if let image = image ?? ResultImages.shared.image(key) {
+            if let image = (image ?? ResultImages.shared.picture(key, detail)).map({ Image(decorative: $0.image, scale: 1) }) {
                 // Filled, it shows the top of the screen, where a screen says what it is.
                 if fit == .fill {
                     // Its overflow is clipped but would still take taps meant for the row below.
-                    Color.clear.overlay(alignment: .top) { Image(uiImage: image).resizable().aspectRatio(contentMode: .fill).allowsHitTesting(false) }
+                    Color.clear.overlay(alignment: .top) { image.resizable().aspectRatio(contentMode: .fill).allowsHitTesting(false) }
                 } else {
-                    Image(uiImage: image).resizable().aspectRatio(contentMode: fit)
+                    image.resizable().aspectRatio(contentMode: fit)
                 }
             } else if failed {
                 Button { failed = false; attempt += 1 } label: {
@@ -3088,7 +3058,7 @@ struct ResultShotImage: View {
         .task(id: "\(key)#\(attempt)") {
             guard image == nil else { return }
             do {
-                image = try await ResultImages.shared.load(shot, run: run, appState: appState, task: task, scope: scope)
+                image = try await ResultImages.shared.load(shot, detail, run: run, appState: appState, task: task, scope: scope)
             } catch {
                 if !(error is CancellationError) { failed = true }
             }

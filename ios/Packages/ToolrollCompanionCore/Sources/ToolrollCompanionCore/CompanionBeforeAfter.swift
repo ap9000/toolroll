@@ -22,13 +22,21 @@ public struct ResultComparison: Codable, Equatable, Hashable, Sendable {
     public let reading: String?
     /// The Mac's own sentence for that reading.
     public let words: String?
+    /// The missing side's screenshots exist but the Mac couldn't read them; nil when that build saved none.
+    public let unread: Bool?
 
-    public init(before: Side?, after: Side?, reading: String? = nil, words: String? = nil) {
+    public init(before: Side?, after: Side?, reading: String? = nil, words: String? = nil, unread: Bool? = nil) {
         self.before = before
         self.after = after
         self.reading = reading
         self.words = words
+        self.unread = unread
     }
+
+    public subscript(side: ProofSide) -> Side? { side == .before ? before : after }
+
+    /// The build a side's picture is from: "Build #3".
+    public func build(_ side: ProofSide) -> String? { self[side].map { "Build #\($0.run)" } }
 
     public enum Standing: Sendable { case passes, fails, unsettled }
 
@@ -52,11 +60,9 @@ public struct ResultComparison: Codable, Equatable, Hashable, Sendable {
 
     /// Said when a side has no screenshot, so one picture is never read as a comparison.
     public var missing: String? {
-        switch (before, after) {
-        case (nil, .some): return "No before screenshot was saved."
-        case (.some, nil): return "No after screenshot was saved."
-        default: return nil
-        }
+        guard (before == nil) != (after == nil) else { return nil }
+        let side = before == nil ? "before" : "after"
+        return unread == true ? "The \(side) screenshot couldn't be read." : "No \(side) screenshot was saved."
     }
 }
 
@@ -78,23 +84,30 @@ public enum ProofMode: String, CaseIterable, Identifiable, Sendable {
 }
 
 /// What changed between the two pictures. They line up at the top left at one width, so a longer page isn't squeezed
-/// to fit a shorter one.
+/// to fit a shorter one. Compared small and with some tolerance, so finding nothing is never called "no change".
 public struct ProofDifference: @unchecked Sendable {
     /// The changed pixels, on the after picture's shape.
     public let heatmap: CGImage?
     /// "4.2% changed".
     public let summary: String
-    /// Where the changes are, as fractions of the after picture's height; nil when nothing changed.
-    public let rows: ClosedRange<Double>?
+    /// Where the changes are, as fractions of the after picture; nil when none were found.
+    public let area: CGRect?
 
-    public static func compare(before: CGImage, after: CGImage, maxWidth: Int = 640) -> ProofDifference {
+    public var rows: ClosedRange<Double>? { area.map { $0.minY...$0.maxY } }
+    public var bytes: Int { heatmap.map { $0.bytesPerRow * $0.height } ?? 0 }
+
+    /// Throws only when its task is cancelled.
+    public static func compare(before: CGImage, after: CGImage, maxWidth: Int = 640) throws -> ProofDifference {
         let sameShape = abs(ratio(before) - ratio(after)) < 0.005
-        let result = CanvasVisualDiff.compare(before: sameShape ? before : placed(before, on: after, maxWidth: maxWidth) ?? before, after: after, maxWidth: maxWidth)
-        let amount = result.isIdentical ? "No visible change"
+        let placed = sameShape ? before : placed(before, on: after, maxWidth: maxWidth) ?? before
+        try Task.checkCancellation()
+        let result = CanvasVisualDiff.compare(before: placed, after: after, maxWidth: maxWidth)
+        try Task.checkCancellation()
+        let amount = result.isIdentical ? "No clear difference found"
             : result.changedPercent < 0.1 ? "Less than 0.1% changed" : String(format: "%.1f%% changed", result.changedPercent)
         return ProofDifference(heatmap: result.isIdentical ? nil : result.heatmapImage,
                                summary: sameShape ? amount : amount + " · different sizes",
-                               rows: result.isIdentical ? nil : result.heatmapImage.flatMap(changedRows))
+                               area: result.isIdentical ? nil : result.heatmapImage.flatMap(changedArea))
     }
 
     static func ratio(_ image: CGImage) -> Double { Double(image.height) / Double(max(1, image.width)) }
@@ -110,14 +123,18 @@ public struct ProofDifference: @unchecked Sendable {
         return context.makeImage()
     }
 
-    private static func changedRows(_ heatmap: CGImage) -> ClosedRange<Double>? {
+    private static func changedArea(_ heatmap: CGImage) -> CGRect? {
         guard let data = heatmap.dataProvider?.data, let bytes = CFDataGetBytePtr(data) else { return nil }
-        func changed(_ row: Int) -> Bool {
-            stride(from: row * heatmap.bytesPerRow + 3, to: row * heatmap.bytesPerRow + heatmap.width * 4, by: 4).contains { bytes[$0] != 0 }
+        var left = heatmap.width, right = -1, top = heatmap.height, bottom = -1
+        for row in 0..<heatmap.height {
+            for column in 0..<heatmap.width where bytes[row * heatmap.bytesPerRow + column * 4 + 3] != 0 {
+                left = min(left, column); right = max(right, column)
+                top = min(top, row); bottom = max(bottom, row)
+            }
         }
-        let rows = 0..<heatmap.height
-        guard let first = rows.first(where: changed), let last = rows.last(where: changed) else { return nil }
-        return Double(first) / Double(heatmap.height)...Double(last + 1) / Double(heatmap.height)
+        guard right >= 0 else { return nil }
+        let width = Double(heatmap.width), height = Double(heatmap.height)
+        return CGRect(x: Double(left) / width, y: Double(top) / height, width: Double(right + 1 - left) / width, height: Double(bottom + 1 - top) / height)
     }
 }
 
@@ -138,48 +155,107 @@ public enum ProofLayout {
     }
 }
 
-/// One zoom for every picture on screen, so both sides always show the same place: 1× to 4×, never dragged off.
+/// One zoom for every picture on screen, so both sides always show the same place: 1× to 4×, never dragged off. Points
+/// are measured from the middle of the picture's space, and the point zoomed at stays where it is.
 public struct ProofZoom: Equatable, Sendable {
     public private(set) var scale: Double = 1
     public private(set) var offset: CGSize = .zero
     private var heldScale: Double = 1
     private var heldOffset: CGSize = .zero
+    // What the fingers have done so far, and how much of it is already held: a pinch and a drag overlap.
+    private var magnification: Double = 1, heldMagnification: Double = 1
+    private var travel: CGSize = .zero, heldTravel: CGSize = .zero
+    private var anchor: CGPoint = .zero
 
     public init() {}
 
     public var isZoomed: Bool { scale > 1 }
 
-    public mutating func pinch(_ magnification: Double, in size: CGSize) {
-        scale = min(4, max(1, heldScale * magnification))
-        offset = kept(offset, in: size)
+    public mutating func pinch(_ magnification: Double, at point: CGPoint = .zero, in size: CGSize) {
+        // A drag before the pinch moved the divider, not the picture.
+        if !isZoomed { heldTravel = travel }
+        self.magnification = magnification
+        anchor = point
+        place(in: size)
     }
 
     public mutating func drag(_ travel: CGSize, in size: CGSize) {
-        offset = kept(CGSize(width: heldOffset.width + travel.width, height: heldOffset.height + travel.height), in: size)
+        self.travel = travel
+        place(in: size)
     }
 
-    public mutating func settle() {
+    public mutating func pinchEnded() {
+        hold()
+        magnification = 1
+        heldMagnification = 1
+    }
+
+    public mutating func dragEnded() {
+        hold()
+        travel = .zero
+        heldTravel = .zero
+    }
+
+    /// Twice the size at that point, or back.
+    public mutating func toggle(at point: CGPoint, in size: CGSize) {
+        let zoomed = isZoomed
+        self = ProofZoom()
+        if !zoomed { step(by: 2, at: point, in: size) }
+    }
+
+    public mutating func step(by factor: Double, at point: CGPoint, in size: CGSize) {
+        pinch(factor, at: point, in: size)
+        pinchEnded()
+    }
+
+    private mutating func hold() {
         heldScale = scale
         heldOffset = offset
+        heldMagnification = magnification
+        heldTravel = travel
     }
 
-    public mutating func toggle() {
-        self = ProofZoom(scale: isZoomed ? 1 : 2)
+    private mutating func place(in size: CGSize) {
+        scale = min(4, max(1, heldScale * magnification / heldMagnification))
+        let grown = scale / heldScale
+        let x = anchor.x - (anchor.x - heldOffset.width) * grown + travel.width - heldTravel.width
+        let y = anchor.y - (anchor.y - heldOffset.height) * grown + travel.height - heldTravel.height
+        let edgeX = size.width * (scale - 1) / 2, edgeY = size.height * (scale - 1) / 2
+        offset = CGSize(width: min(edgeX, max(-edgeX, x)), height: min(edgeY, max(-edgeY, y)))
+    }
+}
+
+/// Where the wipe's divider is, from the left. One finger moves it; a second one means a pinch, which puts it back and
+/// leaves it alone until every finger has lifted.
+public struct ProofWipe: Equatable, Sendable {
+    public private(set) var split: Double = 0.5
+    private var start: Double?
+    private var pinching = false
+    private var waits = false
+
+    public init() {}
+
+    public mutating func slide(to place: Double) {
+        guard !waits else { return start = start ?? split }
+        start = start ?? split
+        split = min(1, max(0, place))
     }
 
-    public mutating func step(in larger: Bool, size: CGSize) {
-        settle()
-        pinch(larger ? 1.5 : 1 / 1.5, in: size)
-        settle()
+    public mutating func pinch() {
+        if !waits, let start { split = start }
+        pinching = true
+        waits = true
     }
 
-    private init(scale: Double) {
-        self.scale = scale
-        heldScale = scale
+    public mutating func pinchEnded() {
+        pinching = false
+        waits = start != nil
     }
 
-    private func kept(_ offset: CGSize, in size: CGSize) -> CGSize {
-        let x = size.width * (scale - 1) / 2, y = size.height * (scale - 1) / 2
-        return CGSize(width: min(x, max(-x, offset.width)), height: min(y, max(-y, offset.height)))
+    public mutating func slideEnded() {
+        start = nil
+        waits = pinching
     }
+
+    public mutating func step(by amount: Double) { split = min(1, max(0, split + amount)) }
 }

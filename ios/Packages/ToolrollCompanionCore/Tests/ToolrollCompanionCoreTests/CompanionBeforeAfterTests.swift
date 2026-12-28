@@ -1,6 +1,8 @@
 import CoreGraphics
 import Foundation
+import ImageIO
 import Testing
+import UniformTypeIdentifiers
 @testable import ToolrollCompanionCore
 
 private func shot(_ artifact: Int, _ caption: String) -> ResultScreenshot {
@@ -62,19 +64,23 @@ func comparisonWords() {
     #expect(ResultComparison(before: nil, after: side).missing == "No before screenshot was saved.")
     #expect(ResultComparison(before: side, after: nil).missing == "No after screenshot was saved.")
     #expect(ResultComparison(before: side, after: side).missing == nil)
+    // Saved and unreadable is not the same as never saved.
+    #expect(ResultComparison(before: side, after: nil, unread: true).missing == "The after screenshot couldn't be read.")
+    #expect(ResultComparison(before: side, after: nil).build(.before) == "Build #1")
+    #expect(ResultComparison(before: side, after: nil).build(.after) == nil)
 }
 
 @Test("The difference marks the rows that changed, and never squeezes a longer page to fit")
 func proofDifference() throws {
     let plain = try picture(100, 200), marked = try picture(100, 200, block: CGRect(x: 10, y: 150, width: 50, height: 20))
-    let changed = ProofDifference.compare(before: plain, after: marked)
+    let changed = try ProofDifference.compare(before: plain, after: marked)
     #expect(changed.summary == "5.0% changed")
-    #expect(changed.rows == 0.75...0.85)
+    #expect(changed.area == CGRect(x: 0.1, y: 0.75, width: 0.5, height: 0.1))
     #expect(changed.heatmap != nil)
-    let same = ProofDifference.compare(before: marked, after: marked)
-    #expect(same.summary == "No visible change" && same.rows == nil && same.heatmap == nil)
+    let same = try ProofDifference.compare(before: marked, after: marked)
+    #expect(same.summary == "No clear difference found" && same.rows == nil && same.heatmap == nil)
     // The same page, twice as long: the block they share is no change, only the added half is.
-    let longer = ProofDifference.compare(before: marked, after: try picture(100, 400, block: CGRect(x: 10, y: 150, width: 50, height: 20)))
+    let longer = try ProofDifference.compare(before: marked, after: picture(100, 400, block: CGRect(x: 10, y: 150, width: 50, height: 20)))
     #expect(longer.summary == "50.0% changed · different sizes")
     #expect(longer.rows == 0.5...1)
 }
@@ -91,22 +97,122 @@ func proofWindow() {
     #expect(ProofLayout.stacks(width: 390, height: 640, ratio: 0.6))
 }
 
+@Test("A comparison nobody waits for any more stops")
+func proofDifferenceStops() async throws {
+    let plain = try picture(100, 200)
+    let work = Task {
+        withUnsafeCurrentTask { $0?.cancel() }
+        return try ProofDifference.compare(before: plain, after: plain)
+    }
+    await #expect(throws: CancellationError.self) { try await work.value }
+}
+
 @Test("Zoom stays between 1× and 4× and keeps the picture on screen")
 func proofZoom() {
     let size = CGSize(width: 100, height: 200)
     var zoom = ProofZoom()
     zoom.drag(CGSize(width: 40, height: 40), in: size)
     #expect(zoom.offset == .zero)
+    zoom.dragEnded()
     zoom.pinch(9, in: size)
     #expect(zoom.scale == 4)
-    zoom.settle()
+    zoom.pinchEnded()
     zoom.drag(CGSize(width: 1_000, height: -50), in: size)
     #expect(zoom.offset == CGSize(width: 150, height: -50))
-    zoom.settle()
+    zoom.dragEnded()
     zoom.pinch(0.1, in: size)
     #expect(zoom.scale == 1 && zoom.offset == .zero)
-    zoom.toggle()
-    #expect(zoom.scale == 2)
-    zoom.toggle()
-    #expect(!zoom.isZoomed)
+}
+
+@Test("The point under the fingers stays put, and a drag that outlasts the pinch doesn't jump")
+func proofZoomPoint() {
+    let size = CGSize(width: 100, height: 200)
+    var zoom = ProofZoom()
+    zoom.toggle(at: CGPoint(x: 20, y: -60), in: size)
+    // 20 right and 60 up of the middle, twice as far out, moved back by as much.
+    #expect(zoom.scale == 2 && zoom.offset == CGSize(width: -20, height: 60))
+    zoom.pinch(1.5, at: CGPoint(x: 20, y: -60), in: size)
+    #expect(zoom.scale == 3 && zoom.offset == CGSize(width: -40, height: 120))
+    zoom.drag(CGSize(width: 10, height: 0), in: size)
+    zoom.pinchEnded()
+    zoom.drag(CGSize(width: 15, height: 0), in: size)
+    #expect(zoom.offset == CGSize(width: -25, height: 120))
+    zoom.dragEnded()
+    zoom.toggle(at: .zero, in: size)
+    #expect(zoom == ProofZoom())
+    // A drag that was moving the divider doesn't move the picture once a pinch starts.
+    zoom.drag(CGSize(width: 40, height: 0), in: size)
+    zoom.pinch(2, in: size)
+    #expect(zoom.offset == .zero)
+}
+
+@Test("One finger moves the divider; a pinch puts it back and never moves it")
+func proofWipe() {
+    var wipe = ProofWipe()
+    wipe.slide(to: 0.3)
+    #expect(wipe.split == 0.3)
+    wipe.slideEnded()
+    wipe.slide(to: 0.4)
+    wipe.pinch()
+    #expect(wipe.split == 0.3)
+    wipe.slide(to: 0.9)
+    // The first finger is still down: it keeps waiting.
+    wipe.pinchEnded()
+    wipe.slide(to: 0.8)
+    #expect(wipe.split == 0.3)
+    wipe.slideEnded()
+    wipe.slide(to: 2)
+    #expect(wipe.split == 1)
+    wipe.slideEnded()
+    // Both fingers at once: the drag is only noticed after the pinch.
+    wipe.pinch()
+    wipe.slide(to: 0.1)
+    wipe.slideEnded()
+    wipe.slide(to: 0.1)
+    #expect(wipe.split == 1)
+    wipe.pinchEnded()
+    wipe.slideEnded()
+    wipe.slide(to: 0.1)
+    #expect(wipe.split == 0.1)
+}
+
+@Test("A picture is decoded no larger than its place needs, and in full only when asked")
+func proofImageDetail() throws {
+    func png(_ image: CGImage) throws -> Data {
+        let data = NSMutableData()
+        let out = try #require(CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(out, image, nil)
+        #expect(CGImageDestinationFinalize(out))
+        return data as Data
+    }
+    let phone = try png(picture(1_980, 3_000)), wide = try png(picture(2_000, 1_000)), small = try png(picture(100, 200))
+    func size(_ data: Data, _ detail: ProofDetail) throws -> [Int] {
+        let decoded = try #require(ProofImage.decode(data, detail))
+        return [decoded.image.width, decoded.image.height, decoded.isReduced ? 1 : 0]
+    }
+    #expect(try size(phone, .row) == [396, 600, 1])
+    #expect(try size(phone, .page) == [1_320, 2_000, 1])
+    #expect(try size(phone, .full) == [1_980, 3_000, 0])
+    // A wide picture fills the row by its height.
+    #expect(try size(wide, .row) == [1_200, 600, 1])
+    #expect(try size(small, .page) == [100, 200, 0])
+    #expect(ProofImage.decode(Data("no picture".utf8), .page) == nil)
+    let long = try #require(ProofImage.decode(png(picture(1_000, 20_000)), .full))
+    #expect(long.isReduced && Double(long.image.width * long.image.height) < ProofImage.mostPixels * 1.01)
+}
+
+@Test("Kept pictures are bounded by their bytes, the ones used longest ago going first")
+func byteCache() {
+    var cache = ByteCache<String>(limit: 100)
+    cache.keep("a", for: "a", bytes: 40)
+    cache.keep("b", for: "b", bytes: 40)
+    #expect(cache.value("a") == "a")
+    cache.keep("c", for: "c", bytes: 40)
+    #expect(cache.value("b") == nil && cache.value("a") == "a" && cache.value("c") == "c" && cache.bytes == 80)
+    cache.keep("a2", for: "a", bytes: 10)
+    #expect(cache.value("a") == "a2" && cache.bytes == 50)
+    cache.keep("huge", for: "huge", bytes: 101)
+    #expect(cache.value("huge") == nil && cache.bytes == 50)
+    cache.removeAll()
+    #expect(cache.value("a") == nil && cache.bytes == 0)
 }
