@@ -81,7 +81,8 @@ describe.skipIf(!FENCED)("where it starts (real launches)", () => {
   const probe = () => [`cat '${f.databaseFile}' > /dev/null 2>&1 && echo database-read || echo database-refused`,
     ...(process.platform === "darwin" ? ["/usr/bin/sandbox-exec -p '(version 1)(allow default)' /bin/echo own-sandbox 2>/dev/null || echo no-sandbox"] : []),
     `echo "token=$GH_TOKEN"`].join("\n");
-  const launch = async (ownSandbox?: () => boolean, checkAccess: ExecutionProfile["checkAccess"] = "unsandboxed") => {
+  const launch = async (ownSandbox?: () => boolean, sandboxed = false) => {
+    const { checkAccess: _outside, ...inside } = PROFILE;
     const checkout = boundCheckout(f.store, f.repo, join(f.dir, "state", "worktrees", "project", "check-00000001"));
     const taskRef = f.store.refFor("built-in", f.taskId).id, route = f.store.routeAuthorityFor(taskRef, "builder");
     if (!route?.ok) throw new Error("no sealed route");
@@ -89,7 +90,7 @@ describe.skipIf(!FENCED)("where it starts (real launches)", () => {
     const saved = process.env["GH_TOKEN"];
     process.env["GH_TOKEN"] = "canary";
     try {
-      const ran = await launchInlineCheck({ store: f.store, runId, profile: { ...PROFILE, checkAccess: checkAccess! }, runner: run, file: "/bin/sh", args: ["-c", probe()],
+      const ran = await launchInlineCheck({ store: f.store, runId, profile: sandboxed ? inside : PROFILE, runner: run, file: "/bin/sh", args: ["-c", probe()],
         cwd: checkout, timeoutMs: 30_000, taskBase: "HEAD", ...(ownSandbox === undefined ? {} : { ownSandbox }) });
       expect(ran.code, ran.stderr).toBe(0);
       return ran.stdout.trim().split("\n");
@@ -126,6 +127,6 @@ describe.skipIf(!FENCED)("where it starts (real launches)", () => {
 
   test("a project whose checks are sandboxed gets no exception", async () => {
     approve(file("deploy"));
-    expect((await launch(allowed, "sandboxed"))[0]).toBe("database-refused");
+    expect((await launch(allowed, true))[0]).toBe("database-refused");
   });
 });
