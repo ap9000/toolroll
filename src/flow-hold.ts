@@ -8,7 +8,7 @@ import { scaledMs } from "./flow-clock.js";
 const HOLD_MS = 90_000;
 const holdMs = (): number => Math.max(10_000, scaledMs(HOLD_MS));
 export const heldUntil = (now: Date): Date => new Date(now.getTime() + holdMs());
-/** Work that stopped Toolroll this many times isn't tried again by itself: it may be what stops it. */
+/** A step that stopped Toolroll this many times isn't tried again by itself: it may be what stops it. */
 export const STOPPED_LIMIT = 4;
 
 /** Say `hold` again and again while `work` runs, on a timer of its own: a script may take an hour. */

@@ -3,9 +3,9 @@
  * claimed in a short write before anything runs, held while it runs, and settled together with the card's move
  * (flow-steps.ts). A row that still says it runs past its hold was left by a worker that stopped:
  *
- * - a step that can run twice without harm (a draft, a sort, a test script) runs again, and the card says so;
- * - one that may have acted outside already (an email, a request that changes something, a script given a secret) never
- *   does: nobody can tell from here whether it did, so its person is asked to look, once, and the card waits there.
+ * - a step that can run twice without harm (a draft, a sort, a look-up) runs again, and the card says so;
+ * - one that may have acted outside already (an email, a request that changes something, any script) never does: nobody
+ *   can tell from here whether it did, so its person is asked to look, once, and the card waits there.
  *
  * Nothing here holds the database while something outside runs, and every time comes from the caller's clock.
  */
@@ -26,8 +26,8 @@ const STOPPED = "Toolroll restarted.";
 export const RUNNING_AGAIN = `${STOPPED} This step is running again.`;
 export const stoppedBefore = (run: FlowStepRunRow | null): boolean => run?.state === "waiting" && run.result === STOPPED;
 
-/** Whether running a step again could do something outside a second time. A script counts as acting outside when it was
- * given something to act with (a saved secret, a browser); any other runs in a throwaway copy or an empty folder. */
+/** Whether running a step again could do something outside a second time. Any script could: it reaches the network, and
+ * the computer's own sign-ins, whether or not it names a secret. */
 export function actsOutside(stage: FlowStage, card: Pick<FlowCardRow, "source">): boolean {
   const { kind, request } = stage;
   if (kind === "tool") return defaultRule({ name: stage.tool?.name ?? "", readOnly: false }).use !== "free";
@@ -35,8 +35,7 @@ export function actsOutside(stage: FlowStage, card: Pick<FlowCardRow, "source">)
   if (kind === "request") return request?.method !== "GET" && !Object.keys(request?.headers ?? {}).some(one => one.toLowerCase() === "idempotency-key");
   // An answer in a chat thread is queued once per visit by its own key (chat-inbox.ts replyInChannel).
   if (kind === "update") return card.source?.chat === undefined && (card.source?.kind === "github" || card.source?.kind === "linear");
-  if (kind === "check") return (stage.secrets ?? []).length > 0 || stage.browser === true;
-  return kind === "email";
+  return kind === "check" || kind === "email";
 }
 
 /** What nobody can tell, where to look, and what to do then: after the words that say what went wrong. */

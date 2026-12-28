@@ -212,7 +212,8 @@ export async function runFlowSteps(store: Store, repo: string, started: Date, io
         : stage.kind === "tool" ? await useTool(store, stage, card, repo, io)
         : await updateSource(store, stage, card, io, now));
     } catch (error) {
-      outcome = { state: "retry", said: error instanceof Error ? error.message : "It couldn't run." };
+      // The script may have run by then, and one never runs again by itself.
+      outcome = { state: stage.kind === "check" ? "failed" : "retry", said: error instanceof Error ? error.message : "It couldn't run." };
     }
     // A skill step that asked something stays where it is until a person answers.
     if (outcome === null) continue;

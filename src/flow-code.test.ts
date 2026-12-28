@@ -128,21 +128,18 @@ describe("a code step", () => {
     expect(execFileSync("ls", [join(dir, "scratch")], { encoding: "utf8" }).trim()).toBe("");
   });
 
-  test("a script Toolroll's own stop ended hasn't failed: it runs again, unless it had a secret to act with; then its person is asked", async () => {
+  test("a script never runs twice by itself: when Toolroll stopped it, its person is asked; when something broke after it ran, the step says so", async () => {
     save({ name: "tally", about: "Counts", body: "echo counted" });
-    setFlowSecret(dir, repo, "SITE_KEY", "a-site-key-for-tests");
-    const flow = flowOf([{ title: "Inbox", kind: "inbox" }, { id: "safe", title: "Tally", kind: "check", script: "tally", runIn: "folder", ifFails: "Inbox" }, { id: "acts", title: "Publish", kind: "check", script: "tally", runIn: "folder", secrets: ["SITE_KEY"], ifFails: "Inbox" }]);
-    const card = store.addFlowCard({ flow, title: "Try", description: null, stage: "safe", by: "alex", byKind: "person" }, T0);
-    const stopped = io({ shell: async () => ({ ...ok(), code: 1, stoppedByPlane: true }) });
-    await runFlowSteps(store, repo, at(1), stopped);
-    expect(store.getFlowCard(card)).toMatchObject({ stage: "safe" });
-    await runFlowSteps(store, repo, at(2), io());
-    expect(store.getFlowCard(card)).toMatchObject({ stage: "acts", outputs: { safe: "counted" } });
-    await runFlowSteps(store, repo, at(3), stopped);
-    const shell = vi.fn<Runner>(async () => ok());
-    await runFlowSteps(store, repo, at(4), io({ shell }));
-    expect(shell).not.toHaveBeenCalled();
-    expect(store.getFlowCard(card)).toMatchObject({ stage: "acts", waiting: "Toolroll stopped in the middle of this step. Toolroll can't tell whether tally finished. Look at what it changes, then move the card on, or to another step and back to run it again." });
+    const flow = flowOf([{ title: "Inbox", kind: "inbox" }, { id: "tally", title: "Tally", kind: "check", script: "tally", runIn: "folder", ifFails: "Inbox" }]);
+    const ends = async (shell: Runner) => {
+      const card = store.addFlowCard({ flow, title: "Try", description: null, stage: "tally", by: "alex", byKind: "person" }, T0), ran = vi.fn(shell);
+      for (const minute of [1, 2, 10, 30]) await runFlowSteps(store, repo, at(minute), io({ shell: ran }));
+      return { times: ran.mock.calls.length, card: store.getFlowCard(card)! };
+    };
+    expect(await ends(async () => ({ ...ok(), code: 1, stoppedByPlane: true }))).toMatchObject({ times: 1, card: { stage: "tally",
+      waiting: expect.stringMatching(/^Toolroll stopped in the middle of this step\. Toolroll can't tell whether tally finished\. Look at what it changes/) } });
+    expect(store.listNotifications("all").map(sent => [sent.recipient, sent.subject])).toEqual([["alex", "Leads: Did Tally finish for “Try”?"]]);
+    expect(await ends(async () => { throw new Error("The disk is full."); })).toMatchObject({ times: 1, card: { stage: "inbox", note: "The disk is full." } });
   });
 
   test.runIf(macosFenceAvailable() || linuxFenceAvailable())("a script can't read Toolroll's own database, like an agent can't", async () => {
@@ -195,39 +192,55 @@ describe("a schedule that runs a script", () => {
   });
 });
 
-test("a schedule's script Toolroll stopped in the middle of: one worker runs it at a time, it runs again when it can, and one with a secret asks its owner", async () => {
-  setFlowSecret(dir, repo, "SITE_KEY", "a-site-key-for-tests");
-  save({ name: "count", about: "Counts", body: "echo counted" });
-  const [plain, acting] = [[], ["SITE_KEY"]].map(secrets => {
+describe("a schedule's script and a worker that stops", () => {
+  let trigger: () => FlowTriggerRow, slot: string, ran: number;
+  const when = (seconds: number) => new Date(Date.parse(slot) + seconds * 1000);
+  const tio = (shell: Runner, clock?: () => Date): TriggerIo => ({ gh: exec, fetch, dir, scratch: join(dir, "scratch"), shell: async (...asked) => { ran++; return shell(...asked); }, ...(clock === undefined ? {} : { clock }) });
+  beforeEach(() => {
+    save({ name: "count", about: "Counts", body: "echo counted" });
     const flow = flowOf([{ title: "Inbox", kind: "inbox" }]);
-    const made = addFlowTriggerTo(store, store.getFlow(flow)!, { kind: "schedule", schedule: "every 2 hours", script: "count", secrets }, "alex", T0, dir);
+    const made = addFlowTriggerTo(store, store.getFlow(flow)!, { kind: "schedule", schedule: "every 2 hours", script: "count" }, "alex", T0, dir);
     if (!made.ok) throw new Error(made.message);
-    return () => store.flowTriggers(flow)[0]!;
-  }) as [() => FlowTriggerRow, () => FlowTriggerRow];
-  const slot = plain().nextAt!, due = Date.parse(slot), when = (seconds: number) => new Date(due + seconds * 1000);
-  let ran = 0;
-  const started: (() => void)[] = [];
-  // A worker that never comes back from the script: what a killed one leaves in the database.
-  const killed: TriggerIo = { gh: exec, fetch, dir, scratch: join(dir, "scratch"), shell: () => new Promise(() => { ran++; started.shift()?.(); }) };
-  const next: TriggerIo = { ...killed, shell: async (...asked) => { ran++; return exec(...asked); } };
-  const one = store.activeFlowTriggers.bind(store);
-  for (const trigger of [plain, acting]) {
-    store.activeFlowTriggers = project => one(project).filter(row => row.id === trigger().id);
-    const running = new Promise<void>(resolve => { started.push(resolve); });
-    void runFlowTriggers(store, repo, when(1), killed);
-    await running;
-  }
-  store.activeFlowTriggers = one;
-  expect(ran).toBe(2);
-  expect(await runFlowTriggers(store, repo, when(60), next)).toMatchObject({ added: 0, problems: [] });
-  expect([ran, plain().nextAt, acting().nextAt]).toEqual([2, slot, slot]);
-  const said = "Toolroll stopped while count ran, so it can't tell whether count finished. Look at what it changes; Run now runs it again.";
-  expect((await runFlowTriggers(store, repo, when(120), next)).problems).toEqual([`trigger ${acting().id}: ${said}`]);
-  expect(ran).toBe(3);
-  expect(plain()).toMatchObject({ cursor: null, lastOutcome: "Added 1 card." });
-  expect(acting()).toMatchObject({ cursor: null, lastOutcome: said });
-  for (const trigger of [plain, acting]) expect(Date.parse(trigger().nextAt!)).toBeGreaterThan(due);
-  expect(store.listNotifications("all").map(sent => [sent.recipient, sent.subject, sent.body])).toEqual([["alex", "Leads: Did count finish?", said]]);
+    trigger = () => store.flowTriggers(flow)[0]!;
+    slot = trigger().nextAt!;
+    ran = 0;
+  });
+
+  test.each([["killed", () => new Promise<never>(() => { /* it never comes back */ })], ["told to stop", async () => ({ ...ok(), code: 1, stoppedByPlane: true })]] as [string, Runner][])("%s in the middle: it never runs twice for one time; its owner is asked once, and the schedule goes on", async (how, shell) => {
+    const stopped = runFlowTriggers(store, repo, when(1), tio(shell));
+    if (how === "killed") {
+      await vi.waitFor(() => expect(ran).toBe(1));
+      // Until its hold is over it is that worker's own.
+      expect(await runFlowTriggers(store, repo, when(60), tio(exec))).toMatchObject({ added: 0, problems: [] });
+      expect(trigger().nextAt).toBe(slot);
+    } else await stopped;
+    const said = "Toolroll stopped while count ran, so it can't tell whether count finished. Look at what it changes; Run now runs it again.";
+    expect((await runFlowTriggers(store, repo, when(120), tio(exec))).problems).toEqual([`trigger ${trigger().id}: ${said}`]);
+    expect(await runFlowTriggers(store, repo, when(180), tio(exec))).toMatchObject({ added: 0, problems: [] });
+    expect(ran).toBe(1);
+    expect(trigger()).toMatchObject({ cursor: null, lastOutcome: said });
+    expect(store.listNotifications("all").map(sent => [sent.recipient, sent.subject, sent.body])).toEqual([["alex", "Leads: Did count finish?", said]]);
+    // The next time is a new one: it runs.
+    expect(await runFlowTriggers(store, repo, new Date(Date.parse(trigger().nextAt!) + 1000), tio(exec))).toMatchObject({ added: 1, problems: [] });
+  });
+
+  test("a long one stays its worker's past its first hold: nobody is asked about it, and it ends as it should", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const clock = { now: when(1) }, looked: string[][] = [];
+      expect(await runFlowTriggers(store, repo, clock.now, tio(async (...asked) => {
+        // Ten minutes: another worker looks all the while.
+        for (let beat = 0; beat < 40; beat++) {
+          clock.now = new Date(clock.now.getTime() + 15_000);
+          vi.advanceTimersByTime(15_000);
+          looked.push((await runFlowTriggers(store, repo, clock.now, tio(exec, () => clock.now))).problems);
+        }
+        return exec(...asked);
+      }, () => clock.now))).toMatchObject({ added: 1, problems: [] });
+      expect(looked).toEqual(Array(40).fill([]));
+      expect([ran, trigger().lastOutcome, trigger().cursor]).toEqual([1, "Added 1 card.", null]);
+    } finally { vi.useRealTimers(); }
+  });
 });
 
 test("a step named the way the lead wrote it (draftReply, Draft reply) is found from another step's words", () => {

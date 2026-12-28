@@ -49,7 +49,7 @@ import { describeSchedule, fileStandingOrder, firstFireAt, nextFireAt, parseSche
 import { takeReply } from "./flow-replies.js";
 import { mailboxAccess, mailCursorOf, mailCursorText, readThroughImap, type MailReader } from "./mailbox.js";
 import type { CodeResult } from "./flow-code.js";
-import { heldUntil, STOPPED_LIMIT, whileHeld } from "./flow-hold.js";
+import { heldUntil, whileHeld } from "./flow-hold.js";
 import { readFlowSecrets } from "./flow-secrets.js";
 import { prepareUnattendedCandidates, grantSignsScriptOf, scriptProvenanceOf, scriptRanDigestOf } from "./flow-unattended.js";
 import { tmpdir } from "node:os";
@@ -820,24 +820,24 @@ export function runScheduleNow(store: Store, trigger: FlowTriggerRow, actor: str
   return { ok: true, card: made.card };
 }
 
-/** What a schedule keeps in its cursor while its script runs: the time it runs for, which try this is, and until when
- * it is its worker's own (that worker says so again well within it). */
-type ScriptRun = { slot: string; attempt: number; until: string };
+/** What a schedule keeps in its cursor while its script runs: the time it runs for, and until when it is its worker's
+ * own (that worker says so again well within it). */
+type ScriptRun = { slot: string; until: string };
 function scriptRunOf(trigger: FlowTriggerRow): ScriptRun | null {
   try {
     const run = JSON.parse(trigger.cursor ?? "null") as Partial<ScriptRun> | null;
-    return typeof run?.slot === "string" && run.slot === trigger.nextAt && typeof run.attempt === "number" && typeof run.until === "string" ? run as ScriptRun : null;
+    return typeof run?.slot === "string" && run.slot === trigger.nextAt && typeof run.until === "string" ? run as ScriptRun : null;
   } catch { return null; }
 }
 
-/** Take a due time for this worker. "held": another worker is running it. "asked": Toolroll stopped in the middle of a
- * run that may have acted already, so it isn't run again: the schedule goes on to its next time, and its owner hears. */
+/** Take a due time for this worker. "held": another worker is running it. "asked": Toolroll stopped in the middle of its
+ * run. A script may have acted by then, so it never runs twice for one time: the schedule goes on to its next, and its
+ * owner hears. */
 function takeScriptRun(store: Store, trigger: FlowTriggerRow, config: Extract<TriggerConfig, { kind: "schedule" }>, flow: FlowRow, next: string | null, now: Date): { run: string } | { asked: string } | "held" {
   const slot = trigger.nextAt!, left = scriptRunOf(trigger);
   if (left !== null && Date.parse(left.until) > now.getTime()) return "held";
-  if (left !== null && ((config.secrets ?? []).length > 0 || left.attempt >= STOPPED_LIMIT)) {
-    const said = left.attempt >= STOPPED_LIMIT ? `Toolroll stopped ${left.attempt} times while ${config.script} ran, so it isn't running it again for this time.`
-      : `Toolroll stopped while ${config.script} ran, so it can't tell whether ${config.script} finished. Look at what it changes; Run now runs it again.`;
+  if (left !== null) {
+    const said = `Toolroll stopped while ${config.script} ran, so it can't tell whether ${config.script} finished. Look at what it changes; Run now runs it again.`;
     return store.transact(() => {
       if (!store.swapFlowScriptRun(trigger.id, slot, trigger.cursor, null)) return "held";
       store.updateFlowTrigger(trigger.id, { nextAt: next, lastAt: now.toISOString(), lastOutcome: said, failures: trigger.failures + 1 }, now);
@@ -846,7 +846,7 @@ function takeScriptRun(store: Store, trigger: FlowTriggerRow, config: Extract<Tr
       return { asked: said };
     });
   }
-  const run = JSON.stringify({ slot, attempt: (left?.attempt ?? 0) + 1, until: heldUntil(now).toISOString() } satisfies ScriptRun);
+  const run = JSON.stringify({ slot, until: heldUntil(now).toISOString() } satisfies ScriptRun);
   return store.swapFlowScriptRun(trigger.id, slot, trigger.cursor, run) ? { run } : "held";
 }
 
