@@ -31,7 +31,7 @@ import {
   type BigIntStats,
 } from "node:fs";
 import { join, sep } from "node:path";
-import { isPlaceholderSecret, SECRET_PATTERNS } from "./secret-shapes.js";
+import { documentWithoutKeys, isPlaceholderSecret, SECRET_PATTERNS } from "./secret-shapes.js";
 import { agentFileWithoutKeys } from "./structured-json.js";
 import { hideKeyFiles, keyBodyReplacement, legacyKeyLine, patchLines, previouslyMasked, privateKeyIn } from "./diff-keys.js";
 import { namedPath } from "./names.js";
@@ -459,6 +459,12 @@ export function imageDimensions(bytes: Buffer, kind: "png" | "jpeg"): { width: n
   return null;
 }
 
+/** Bytes an agent wrote, as they are kept: the same bytes when no key is in them. */
+function withoutKeysIn(content: Buffer, clean: (text: string) => string): Buffer {
+  const text = content.toString("utf8"), kept = clean(text);
+  return kept === text ? content : Buffer.from(kept, "utf8");
+}
+
 /**
  * Write one evidence file and record it. The row is written through the
  * store the caller passed — inside whatever transaction the caller holds.
@@ -475,7 +481,8 @@ export function storeEvidence(
   options: { redacted?: boolean; captureStatus?: "ok" | "failed"; sourceBytesOriginal?: number; cap?: number } = {},
 ): number {
   const beforeMasking = content.length;
-  if (kind === "park-payload") content = Buffer.from(agentFileWithoutKeys(content.toString("utf8")), "utf8");
+  // What an agent handed in is checked last here, on exactly the bytes about to be saved.
+  if (kind === "park-payload" || kind === "proof" || kind === "handoff" || kind === "plan") content = withoutKeysIn(content, kind === "plan" ? documentWithoutKeys : agentFileWithoutKeys);
   if (kind === "terminal-diff" || kind === "diff") {
     const raw = content.toString("utf8");
     const safe = savedPatch(raw);
@@ -759,7 +766,7 @@ export function quarantineMailboxes(
       const read = readMailbox(path);
       if (read.ok) {
         try {
-          writeEvidenceFile(root, runId, `quarantine-${randomBytes(4).toString("hex")}-${name}`, read.raw);
+          writeEvidenceFile(root, runId, `quarantine-${randomBytes(4).toString("hex")}-${name}`, withoutKeysIn(read.raw, agentFileWithoutKeys));
         } catch {
           // Quarantine is best-effort; removal below is not.
         }

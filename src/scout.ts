@@ -51,6 +51,7 @@ import { liveLogContext } from "./live-detail.js";
 import { taskLog } from "./agent-pulse.js";
 import { proveTreeUntouched, snapshotIgnored } from "./tree-proof.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
+import { agentFileWithoutKeys } from "./structured-json.js";
 import { CLAUDE_LIMITS } from "./scope.js";
 import { projectToolsOf, toolLaunchFor } from "./project-tools.js";
 import { grantOf, researchToolsOf, type ResearchTools } from "./mcp-connect.js";
@@ -763,7 +764,7 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
     // the deliverable, and a task whose deliverable does not exist is not
     // done.
     try {
-      const content = Buffer.from(JSON.stringify({ version: REPORT_VERSION, ...report }, null, 2), "utf8");
+      const content = Buffer.from(agentFileWithoutKeys(JSON.stringify({ version: REPORT_VERSION, ...report }, null, 2)), "utf8");
       const key = writeEvidenceFile(root, request.runId, "report.json", content);
       return {
         ok: true,

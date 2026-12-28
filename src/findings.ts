@@ -265,8 +265,9 @@ export function familyRootOf(store: Store, taskId: string): string {
 
 /** One line of quotable text: controls gone, secrets gone, inside its limit. */
 export function cleanFindingText(text: string, limit: number): string {
-  const redacted = redactSecretLines(text, scanForSecrets(text));
-  return redacted.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g, " ").replace(/\s+/g, " ").trim().slice(0, limit);
+  const redacted = withoutKeys(redactSecretLines(text, scanForSecrets(text)));
+  const plain = redacted.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g, " ").replace(/\s+/g, " ").trim();
+  return withoutKeys(plain).slice(0, limit);
 }
 
 const optText = (value: unknown): string | null => value === null || value === undefined ? null : String(value);

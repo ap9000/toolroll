@@ -8,6 +8,7 @@
  */
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import { privateWords } from "./outbound-privacy.js";
+import { withoutKeys } from "./secret-shapes.js";
 
 export const AGENT_SAID_LINES = 8;
 export const AGENT_SAID_CHARS = 200;
@@ -159,6 +160,7 @@ export function agentSaidTail(text: string | null | undefined): string[] {
       .map((part, at) => at % 2 === 1 ? part : hidePaths(encodedWords(part))).join(""))
     .map(line => line.replace(/\s+/g, " ").trim()).filter(line => line !== "");
   return lines
+    .map(withoutKeys)
     .map(shortened)
     .filter(line => !privateWords(line))
     .slice(-AGENT_SAID_LINES);

@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { withoutKeys } from "./secret-shapes.js";
 
 export type AgentRequestKind = "network" | "worktree-setup" | "live-view";
 export type AgentRequestStatus = "pending" | "approved" | "declined";
@@ -92,8 +93,8 @@ export function fileAgentRequest(
 ): AgentRequest {
   const filePath = agentRequestsPath(databaseFile);
   const data = readRequestFile(filePath);
-  const cleanWhy = input.why.trim().slice(0, 600);
-  const cleanRequester = (input.requester ?? process.env["TOOLROLL_AGENT_NAME"] ?? "Agent").trim().slice(0, 80) || "Agent";
+  const cleanWhy = withoutKeys(input.why.trim()).slice(0, 600);
+  const cleanRequester = withoutKeys((input.requester ?? process.env["TOOLROLL_AGENT_NAME"] ?? "Agent").trim()).slice(0, 80) || "Agent";
 
   const existing = data.requests.find(
     one =>
