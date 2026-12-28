@@ -221,6 +221,8 @@ await journey("lead", SCRIPTED, pickerJourney, [draftJourney], async () => {
       try {
         await button.click();
         await sheet.locator('button[aria-busy="true"]').waitFor();
+        // A pressed button shrinks for a moment. Its size is compared once that has ended, however slow the computer.
+        await button.evaluate(el => Promise.allSettled(el.getAnimations().map(one => one.finished)));
         if ((await button.boundingBox()).width !== width || await sheet.getByText("Loading…").count()) throw Error("Review moved while waiting");
         await workflowShots("busy", size);
       } finally { pending.resolve(); }
