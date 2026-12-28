@@ -66,15 +66,31 @@ export function preparedScreenshotMatches(inventory: PreparedEvidence, path: str
   return inventory.files.some(file => file.path === path && file.sha256 === digest(bytes));
 }
 
+/** Which folders lead to `path` in the checkout, as they are now; null when one is missing, a link or no folder. */
+function foldersTo(worktree: string, path: string): string | null {
+  const parts = path.split('/'), seen: string[] = [];
+  if (parts.some(part => part === '' || part === '.' || part === '..')) return null;
+  for (let count = 1; count < parts.length; count++) {
+    const folder = lstatSync(join(worktree, ...parts.slice(0, count)), { bigint: true, throwIfNoEntry: false });
+    if (folder === undefined || !folder.isDirectory()) return null;
+    seen.push(`${folder.dev}:${folder.ino}:${folder.ctimeNs}`);
+  }
+  return seen.join(' ');
+}
+
+/** A file named by its path in the checkout, read only when every folder on the way is a real one there. Opening a file
+ * guards its last name alone, so the folders are looked at before and after: one swapped meanwhile shows. */
+export function readInCheckout(worktree: string, path: string, cap: number): ReturnType<typeof readMailbox> {
+  const before = foldersTo(worktree, path);
+  if (before === null) return { ok: false, missing: false, problem: 'its folder is missing or a link' };
+  const read = readMailbox(join(worktree, path), cap);
+  return before === foldersTo(worktree, path) ? read : { ok: false, missing: false, problem: 'its folder changed while it was read' };
+}
+
 /** After checkout/setup, read without following links and mint this worker's receipt. */
 export function writePreparedEvidence(worktree: string, nonceFile: string, inventory: PreparedEvidence): void {
   for (const file of inventory.files) {
-    const parts = file.path.split('/');
-    for (let count = 1; count < parts.length; count++) {
-      const parent = lstatSync(join(worktree, ...parts.slice(0, count)));
-      if (!parent.isDirectory() || parent.isSymbolicLink()) fail(`${file.path} has a linked or missing parent directory.`);
-    }
-    const read = readMailbox(join(worktree, file.path), file.cap);
+    const read = readInCheckout(worktree, file.path, file.cap);
     if (!read.ok || !preparedScreenshotMatches(inventory, file.path, read.raw)) fail(`${file.path} no longer matches the saved commit.`);
   }
   writeFileSync(join(worktree, nonceFile), serializeProof(inventory.proof), { flag: 'wx', mode: 0o600 });

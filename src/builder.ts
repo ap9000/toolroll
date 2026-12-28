@@ -46,7 +46,7 @@ import { knowledgeContext } from "./project-knowledge.js";
 import { renderStandingDirectionsPrompt } from "./standing-directions.js";
 import { flowGoalCuts } from "./flow-engine.js";
 import { readCodingHandoff, verifyCodingHandoffBase } from "./agent-thread/coding-compat.js";
-import { PREPARED_EVIDENCE_FILE, preparedEvidenceGit, preparedScreenshotMatches, readPreparedEvidence, writePreparedEvidence, type PreparedEvidence } from "./prepared-evidence.js";
+import { PREPARED_EVIDENCE_FILE, preparedEvidenceGit, preparedScreenshotMatches, readInCheckout, readPreparedEvidence, writePreparedEvidence, type PreparedEvidence } from "./prepared-evidence.js";
 /**
  * The first thing here that runs an agent.
  *
@@ -3474,8 +3474,7 @@ async function settleProof(
   const screenshots: ScreenshotOutcome[] =
     proofParse !== null && proofParse.ok
       ? proofParse.proof.screenshots.map(shot => {
-          const path = join(worktree, shot.path);
-          const found = readMailbox(path, SCREENSHOT_BYTE_CAP);
+          const found = readInCheckout(worktree, shot.path, SCREENSHOT_BYTE_CAP);
           if (!found.ok) {
             return { path: shot.path, ok: false, problem: found.missing ? "the file does not exist" : found.problem };
           }

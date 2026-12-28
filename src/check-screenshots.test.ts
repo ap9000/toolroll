@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { CHECK_SCREENSHOT_CAPTURE, CHECK_SHOTS_MAX, checkScreenshotCapture, collectCheckScreenshots } from "./check-screenshots.js";
+import { build } from "./builder.js";
 import { SCREENSHOT_CAPTURE } from "./result-evidence-readers.js";
+import { doneFrom, makeFixture, OK, promptOf, T0 } from "../test/build-checkout.js";
 
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("IHDR-synthetic-pixels")]);
 let dir: string, checkout: string, shots: string;
@@ -62,5 +64,27 @@ describe("a check's screenshots", () => {
     expect(CHECK_SCREENSHOT_CAPTURE.exec(capture)?.slice(1, 3)).toEqual(["evidence/checks/a-desktop.png", "a".repeat(40)]);
     // The result page links acceptance criteria by the agent's capture only: a check's image never ticks one.
     expect(SCREENSHOT_CAPTURE.test(capture)).toBe(false);
+  });
+});
+
+describe("the screenshots an agent names", () => {
+  test("only those in real folders of its own checkout are kept", async () => {
+    const { store, taskRef, runId, wt, evidence } = makeFixture("t-shots");
+    try {
+      const result = await build(store, { taskId: "t-shots", taskRef, runner: "builder-1", leaseId: "lease-sc", worktree: wt, branch: "feat/a", now: T0, clock: () => T0, runId, evidenceRoot: evidence, agent: async (_, args) => {
+        const prompt = promptOf(args);
+        writeFileSync(join(wt, "names.ts"), "export const name = 'new';\n");
+        mkdirSync(join(wt, "evidence", "phone"), { recursive: true });
+        mkdirSync(join(dir, "elsewhere", "phone"), { recursive: true });
+        for (const folder of [join(wt, "evidence", "phone"), join(dir, "elsewhere", "phone")]) writeFileSync(join(folder, "x.png"), PNG);
+        symlinkSync(join(dir, "elsewhere"), join(wt, "evidence", "linked"));
+        writeFileSync(join(wt, /STANDING-ORDERS-PROOF-[0-9a-f]{16}\.json/.exec(prompt)![0]), JSON.stringify({ version: 1,
+          screenshots: ["evidence/phone/x.png", "evidence/linked/phone/x.png", "evidence/none/x.png"].map(path => ({ path, caption: "The page" })) }));
+        writeFileSync(join(wt, doneFrom(prompt)), JSON.stringify({ version: 2, status: "completed", conclusion: "Updated names." }));
+        return { ...OK, stdout: JSON.stringify({ result: "Done" }) };
+      } });
+      expect(result).toMatchObject({ ok: true, committed: true });
+      expect(store.artifactsFor(runId).filter(one => one.kind === "screenshot").map(one => one.capture)).toEqual(["agent-claimed screenshot at evidence/phone/x.png (validated png)"]);
+    } finally { store.close(); }
   });
 });
