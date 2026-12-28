@@ -12359,7 +12359,8 @@ export class Store {
   }
 
   /** Switch one option to another of its reviewed values (flow-options.ts). Not a change to the flow: its revision, its
-   * digest and what was approved for it stand. "already" when it is set that way; false when the flow, the option or what
+   * digest and what was approved for it stand, and `updated_at` still says when its drawing changed, which is what a step
+   * Toolroll stopped in the middle of is judged by (flow-recovery.ts). The ledger says who switched it, and when. "already" when it is set that way; false when the flow, the option or what
    * the person saw it set to has changed. */
   flipFlowOption(id: number, flip: OptionFlip & { sawRevision: number; by: string }, now: Date): boolean | "already" {
     return this.transact(() => {
@@ -12367,7 +12368,7 @@ export class Store {
       if (flow === null || flow.state !== "active" || flow.revision !== flip.sawRevision) return false;
       const next = flippedJson(flow.definitionJson, flip);
       if (next === null || next === "already") return next ?? false;
-      this.runSql("UPDATE flow SET definition_json = ?, updated_by = ?, updated_at = ? WHERE id = ?", flowDefinitionForStore(next.json), flip.by, now.toISOString(), id);
+      this.runSql("UPDATE flow SET definition_json = ? WHERE id = ?", flowDefinitionForStore(next.json), id);
       const label = (value: string) => next.option.values.find(one => one.id === value)?.label ?? value;
       this.recordAction({ at: now.toISOString(), actor: flip.by, repo: flow.repo, taskId: null, runId: null, source: "request", action: "workflow option switched", outcome: "recorded",
         detail: `flow #${id} · ${next.option.label}: ${label(flip.from)} → ${label(flip.to)}` });
