@@ -31,6 +31,10 @@ on:
       macos_lane:
         type: string
         default: macos-pr
+      # The runner of the macOS shards, one at a time: the maintainer's Mac mini (nightly.yml). Empty: GitHub's Macs, side by side.
+      mac_runner:
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -556,12 +560,13 @@ jobs:
     name: node ${{ matrix.node }} · macos shard ${{ matrix.shard }}/${{ matrix.total }}
     needs: [scope, engine-macos, build-dist]
     if: ${{ always() && !(needs.scope.result == 'success' && (needs.scope.outputs.areas == 'docs-only' || needs.scope.outputs.areas == 'web-only') && needs.scope.outputs.reuse != 'true') && !(github.event_name == 'pull_request' && needs.scope.result == 'success' && (needs.scope.outputs.reuse == 'true' || needs.scope.outputs.release_files == 'true')) }}
-    runs-on: macos-latest
+    runs-on: ${{ inputs.mac_runner || 'macos-latest' }}
     timeout-minutes: 40
     env:
       TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     strategy:
       fail-fast: false
+      max-parallel: ${{ inputs.mac_runner && 1 || 5 }}
       matrix:
         node: ["24"]
         shard: ${{ fromJSON(inputs.macos_lane == 'all' && '[1,2,3,4,5]' || '[1,2,3]') }}

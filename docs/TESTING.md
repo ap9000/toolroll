@@ -291,6 +291,11 @@ that commit through completion and both deployment gates. Deployment, CLI links,
 GitHub, npm publication and Homebrew are simulated. For projects tracking GitHub
 Nightly, a failure holds releases until a later nightly passes that lane on main.
 
+Its macOS test shards run on the maintainer's Mac mini, one at a time, so they take
+no GitHub Mac from a pull request. The `IOS_RUNNER` variable turns that off, as it
+does for the iPhone jobs (`ios.yml`). The Mac mini has macOS 15; pull requests still
+test on GitHub's newer macOS.
+
 Only the jobs listed in
 `src/ci-workflow.test.ts` carry an `if:`, and that test holds the workflows
 to the check names `toolroll release` waits for.

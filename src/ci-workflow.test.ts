@@ -104,6 +104,10 @@ const MAC_MINI = "vars.IOS_RUNNER == 'mac-mini' && github.actor == 'ap9000' && g
 /** ios.yml's Mac jobs run on Linux, and pass there, for a change that needs no Mac. These tests take IOS_RUNNER as unset. */
 const RUNNERS: Record<string, (event: Event) => string> = Object.fromEntries((["tests", "app"] as const).map(need =>
   [`\${{ needs.scope.outputs.${need} == 'skip' && 'ubuntu-24.04' || ${MAC_MINI} || 'macos-latest' }}`, (event: Event) => swiftNeeds(event)[need] ? "macos-latest" : "ubuntu-24.04"]));
+/** The macOS shards of ci.yml and release-candidate.yml: GitHub's Macs, unless nightly.yml names the Mac mini. */
+const SHARD_RUNNER = "${{ inputs.mac_runner || 'macos-latest' }}";
+RUNNERS[SHARD_RUNNER] = () => "macos-latest";
+const MAC_RUNNER_INPUT = { type: "string", default: "" };
 const CONDITIONS: Record<string, (event: Event) => boolean> = {
   "${{ always() }}": () => true,
   "${{ !cancelled() }}": () => true,
@@ -565,7 +569,7 @@ describe("the CI workflows", () => {
       `release-candidate.yml: engine-linux \${{ ${NOT_PR} }}`, `release-candidate.yml: engine-macos \${{ ${NOT_PR} }}`,
       `release-candidate.yml: macos \${{ always() && ${NOT_PR} }}`, `release-candidate.yml: macos-shard \${{ ${NOT_PR} }}`,
       `release-candidate.yml: test \${{ always() && ${NOT_PR} }}`, `release-candidate.yml: test-shard \${{ ${NOT_PR} }}`,
-      `nightly.yml: release-rehearsal ${MAIN_ONLY}`,
+      "nightly.yml: release-candidate ${{ !cancelled() }}", `nightly.yml: release-rehearsal ${MAIN_ONLY}`,
       `nightly.yml: shard-timings ${SCHEDULED_MAIN}`,
       `upgrade-path.yml: upgrade ${UPGRADE}`,
       `tui-bundle.yml: binaries ${TUI_BINARIES_IF}`,
@@ -619,8 +623,8 @@ describe("the CI workflows", () => {
     // a run by hand on the candidate would report one it refuses. On demand, Nightly runs it all under its own names.
     expect(reported({ kind: "workflow_dispatch" }).filter(one => (REQUIRED_PR_CHECKS as readonly string[]).includes(one.name))).toEqual([]);
     expect(executed({ kind: "workflow_dispatch" }).filter(one => one.endsWith(" / node 22 · macos-latest"))).toEqual(["nightly floor / node 22 · macos-latest"]);
-    // Its one input (which files the macOS shards run) comes from a trusted caller only, and no check's name uses it.
-    expect(workflow("release-candidate.yml").on).toEqual({ pull_request: null, workflow_call: { inputs: { macos_lane: { type: "string", default: "macos" } } } });
+    // Its inputs (which files the macOS shards run, and where) come from a trusted caller only, and no check's name uses them.
+    expect(workflow("release-candidate.yml").on).toEqual({ pull_request: null, workflow_call: { inputs: { macos_lane: { type: "string", default: "macos" }, mac_runner: MAC_RUNNER_INPUT } } });
   });
 
   test("test-matrix: the release tag runs no tests; npm publication needs the release proof, whose list is REQUIRED_PR_CHECKS", () => {
@@ -1001,7 +1005,7 @@ describe("the CI workflows", () => {
         const shardsArg = file === "ci.yml" && platform === "darwin" ? '"\\$COUNT"' : String(SHARDS[platform]);
         expect(runsOf(one.jobs[join]!).at(-1)?.split("\n").find(line => line.startsWith('node "$verifier" verify'))?.trimEnd(), `${file} ${join}`).toMatch(new RegExp(`--shards ${shardsArg} --native ${platform}${platform === "darwin" ? ` --lane "\\$LANE" --linux-reports "\\$RUNNER_TEMP/linux-shards" --linux-shards ${SHARDS.linux}` : ""}$`));
       }
-      expect(one.jobs["macos-shard"]?.["runs-on"]).toBe("macos-latest");
+      expect(one.jobs["macos-shard"]?.["runs-on"]).toBe(SHARD_RUNNER);
     }
     for (const shard of [1, 2, 3] as const) {
       const job = workflow("native-lanes.yml").jobs[`linux-fence-${shard}`]!;
@@ -1297,9 +1301,9 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
     expect(planWorkers("macos-pr")).toEqual({ darwin: 3, linux: 3 });
     expect(planWorkers("all")).toEqual({ darwin: 2, linux: 3 });
     expect(readFileSync(join(folder, "../../vitest.config.ts"), "utf8")).toContain('readFileSync(join(import.meta.dirname, ".macos-pr.json")');
-    expect(workflow("ci.yml").on["workflow_call"]).toEqual({ inputs: { macos_lane: { type: "string", default: "macos-pr" } } });
+    expect(workflow("ci.yml").on["workflow_call"]).toEqual({ inputs: { macos_lane: { type: "string", default: "macos-pr" }, mac_runner: MAC_RUNNER_INPUT } });
     const nightly = workflow("nightly.yml");
-    expect(Object.values(nightly.jobs).filter(job => job.uses !== undefined).map(job => (job as { with?: unknown }).with)).toEqual([{ macos_lane: "all" }, { macos_lane: "all" }]);
+    expect(Object.values(nightly.jobs).filter(job => job.uses !== undefined).map(job => (job as { with?: unknown }).with)).toMatchObject([{ macos_lane: "all" }, { macos_lane: "all" }]);
     expect((workflow("main-push.yml").jobs["full"] as { with?: unknown }).with).toBeUndefined();
   });
 
@@ -1384,6 +1388,30 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
         expect(runner(variable, github, "skip"), `${id}: ${name}, nothing to do`).toBe("ubuntu-24.04");
       }
     }
+  });
+
+  test("only the maintainer's Nightly sends its macOS shards to the Mac mini, one at a time, while IOS_RUNNER says so", () => {
+    const own = { event_name: "schedule", actor: "ap9000", triggering_actor: "ap9000", repository: "ap9000/toolroll" };
+    const evaluated = (expression: string, context: object) => runInNewContext(expression.replace(/^\$\{\{|\}\}$/g, ""), context) as unknown;
+    const nightly = workflow("nightly.yml").jobs, calls = [nightly["ci"]!, nightly["release-candidate"]!];
+    const cases: [string, string | undefined, object, string][] = [
+      ["on schedule", "mac-mini", own, "toolroll-mac"], ["by hand", "mac-mini", { ...own, event_name: "workflow_dispatch" }, "toolroll-mac"],
+      ["switch unset", undefined, own, ""], ["switch set to something else", "github", own, ""],
+      ["a fork's own schedule", "mac-mini", { ...own, repository: "evil/toolroll" }, ""],
+      ["someone else's run", "mac-mini", { ...own, actor: "evil" }, ""], ["re-run by someone else", "mac-mini", { ...own, triggering_actor: "evil" }, ""],
+    ];
+    for (const call of calls) for (const [name, IOS_RUNNER, github, expected] of cases)
+      expect(evaluated((call as { with?: Record<string, string> }).with!["mac_runner"]!, { vars: { IOS_RUNNER }, github }), name).toBe(expected);
+    // One call after the other, passed or not: the Mac mini's second runner stays free for the iPhone jobs.
+    expect([calls[1]!.needs, calls[1]!.if]).toEqual(["ci", "${{ !cancelled() }}"]);
+    for (const file of ["ci.yml", "release-candidate.yml"]) {
+      const shard = workflow(file).jobs["macos-shard"]! as Job & { strategy?: { "max-parallel"?: string } };
+      const where = (mac_runner: string) => [shard["runs-on"]!, shard.strategy!["max-parallel"]!].map(one => evaluated(one, { inputs: { mac_runner } }));
+      expect(where("toolroll-mac"), file).toEqual(["toolroll-mac", 1]);
+      expect(where(""), file).toEqual(["macos-latest", 5]);
+    }
+    // A pull request, and a merge to main, name no runner.
+    expect((workflow("main-push.yml").jobs["full"] as { with?: unknown }).with).toBeUndefined();
   });
 
   test("every pull request reports `swift tests`, which passes only when the Swift tests did or nothing needs them", () => {

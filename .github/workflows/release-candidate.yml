@@ -21,6 +21,10 @@ on:
       macos_lane:
         type: string
         default: macos
+      # The runner of the macOS shards, one at a time: the maintainer's Mac mini (nightly.yml). Empty: GitHub's Macs, side by side.
+      mac_runner:
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -453,12 +457,13 @@ jobs:
     name: node 22 · macos shard ${{ matrix.shard }}/5
     needs: [engine-macos, build-dist]
     if: ${{ github.event_name != 'pull_request' }}
-    runs-on: macos-latest
+    runs-on: ${{ inputs.mac_runner || 'macos-latest' }}
     timeout-minutes: 40
     env:
       TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     strategy:
       fail-fast: false
+      max-parallel: ${{ inputs.mac_runner && 1 || 5 }}
       matrix:
         shard: [1, 2, 3, 4, 5]
     steps:
