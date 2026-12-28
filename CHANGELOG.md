@@ -9,8 +9,8 @@ the older format.
 
 ### Fixed
 
-- **Thread state on iPhone.** A thread's row says how it stands again, such as "1 of 2 done" or "Message on hold", before
-  what the agent is doing.
+- **Thread state on iPhone.** A thread's row says how it stands again, such as "1 of 2 done" or "Message on hold",
+  before what the agent is doing.
 
 ## 0.9.256 — 2026-12-27
 
