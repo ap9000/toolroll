@@ -205,7 +205,9 @@ describe("project knowledge", () => {
     expect(context).toBe(elsewhere());
     expect(rows("knowledge_snapshot", builder)).toHaveLength(1);
     expect(rows("code_map_snapshot", builder)).toHaveLength(1);
-    expect(rows("memory_use", builder).map(row => row["kind"]).sort()).toEqual(["decision", "reference"]);
+    const used = rows("memory_use", builder);
+    expect(used).toHaveLength(2);
+    expect(new Set(used.map(row => row["kind"]))).toEqual(new Set(["decision", "reference"]));
   });
 
   test("a person's change reads its document with the database free, and loses to one saved meanwhile", () => {
