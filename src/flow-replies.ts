@@ -58,9 +58,14 @@ export function recordSent(store: Store, card: FlowCardRow, sent: { id: string; 
 
 export type Replied = { card: FlowCardRow; moved: boolean; again: boolean };
 
-/** Take one email as a reply to the card whose conversation it answers; null when it answers none that is active. */
+/** Take one email as a reply to the card whose conversation it answers; null when it answers none that is active. One
+ * write: a reply marked as taken has its comment, its notice and its move. */
 export function takeReply(store: Store, mail: InboundMail, own: string, now: Date): Replied | null {
   if (mail.automatic || mail.messageId === null || mail.from === "" || mail.from === own.toLowerCase()) return null;
+  return store.transact(() => takeIt(store, { ...mail, messageId: mail.messageId! }, now));
+}
+
+function takeIt(store: Store, mail: InboundMail & { messageId: string }, now: Date): Replied | null {
   const named = [...new Set([mail.inReplyTo, ...[...mail.references].reverse()].filter((one): one is string => one !== null))];
   const seen = new Set<number>();
   for (const known of store.flowMailAmong(named)) {

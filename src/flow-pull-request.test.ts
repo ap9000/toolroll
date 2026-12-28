@@ -136,7 +136,12 @@ describe("the Pull request zone", () => {
         ? { state: "MERGED", isDraft: false, headRefOid: HEAD, statusCheckRollup: rollup("SUCCESS"), mergeCommit: { oid: "c".repeat(40) } }
         : { state: "OPEN", isDraft: false, headRefOid: HEAD, statusCheckRollup: rollup("SUCCESS"), mergeCommit: null }) })],
     ]);
+    // A worker that stopped in the middle of merging left its reservation: the card waits it out, and isn't failed for it.
+    store.handle.prepare("INSERT INTO merge_in_flight (publication, task_ref, token, by, at) SELECT id, task_ref, 'left', 'alex', ? FROM publication").run(at(7).toISOString());
     await runFlowSteps(store, REPO, at(8), io(gh.exec));
+    expect(gh.ran("gh pr merge")).toEqual([]);
+    expect(store.getFlowCard(card)).toMatchObject({ stage: "pull-request", waiting: "This pull request is already being merged. Wait for that to finish. (PR #12)" });
+    await runFlowSteps(store, REPO, at(23), io(gh.exec));
     expect(gh.ran("gh pr merge")).toEqual([["gh", "pr", "merge", "12", "--repo", "alex/shop", "--squash", "--match-head-commit", HEAD, "--delete-branch"]]);
     expect(store.getFlowCard(card)).toMatchObject({ stage: "update-issue", outputs: { "pull-request": "Merged: https://github.com/alex/shop/pull/12" } });
     expect(pullRequestViewOf(store, runId)).toMatchObject({ state: "merged", mergeCommit: "c".repeat(40) });

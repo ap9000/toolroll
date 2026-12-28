@@ -17,7 +17,7 @@ import { oldReleaseProblem, runUpdateCommand } from "./toolroll-update-cli.js";
 import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { runOperate } from "./operate.js";
-import { TARBALL, sha512, OTHER_KEY, provenance, fixture, scriptedNpm, failingHealth, SERVICE_PID, createRunHostTracker, hostGuard, pollUntil, sandboxAwareProbe, waitForHostExit } from "../test/toolroll-update-kit.js";
+import { TARBALL, builtHost, sha512, OTHER_KEY, provenance, fixture, scriptedNpm, failingHealth, SERVICE_PID, createRunHostTracker, hostGuard, pollUntil, sandboxAwareProbe, waitForHostExit } from "../test/toolroll-update-kit.js";
 
 const hosts = createRunHostTracker();
 afterEach(async () => { await hosts.cleanup(); });
@@ -684,6 +684,7 @@ function launchTestRunHost(stateDir: string, runId: number, runtimeDist: string,
     timeoutMs: 15_000,
   }, {
     probe,
+    command: builtHost,
   });
   hosts.track({ pid: launched.pid, started: launched.started, hostDir }, probe);
   writeRunHostRecord(stateDir, {
@@ -749,7 +750,7 @@ test("c7-rollback: failed health check leaves hosts alive when old dist adopts, 
 
       const launched = launchTestRunHost(f.stateDir, runId, f.oldDist, wt, probe);
       // Wait for the detached host to write `host-started` before rollback stops it, so
-      // `waitForHostExit` verifies the stop rather than racing against tsx startup under load.
+      // `waitForHostExit` verifies the stop rather than racing against its startup.
       await pollUntil(() => existsSync(runHostEventsPath(launched.hostDir)), { timeoutMs: 15_000, label: "run-host startup" });
       const outcome = await f.start({ hostProbe: probe, healthy: async j => j.phase === "rolling-back" }, "now");
       expect(outcome.phase, outcome.message).toBe("restored");
@@ -792,8 +793,10 @@ test("c7-rollback: failed health check leaves hosts alive when old dist adopts, 
   }
 }, 30_000);
 
-/** Two open builds with real detached hosts; build A's agent exits once `sentinel` exists, build B's keeps running. */
-function twoGatedBuilds(f: ReturnType<typeof fixture>, probe: ProcessProbe) {
+/** Two open builds with real detached hosts and both agents running; build A's agent exits once `sentinel` exists, build
+ * B's keeps running. An update started before build A's agent ran would time the host's startup, not its exit, and a
+ * restart that throws for that is, rightly, rolled back. */
+async function twoGatedBuilds(f: ReturnType<typeof fixture>, probe: ProcessProbe) {
   const d = f.db();
   const ids: { runId: number; ref: number; label: string }[] = [];
   try {
@@ -809,14 +812,15 @@ function twoGatedBuilds(f: ReturnType<typeof fixture>, probe: ProcessProbe) {
   const sentinel = join(f.root, "a.go");
   const spawnOne = (one: { runId: number; ref: number; label: string }, code: string) => {
     const hostDir = createRunHostDir(f.stateDir, one.runId);
-    const launched = spawnRunHost({ ...hostGuard(f.stateDir, join(f.root, `wt-${one.label}`)), v: RUN_HOST_PROTOCOL_VERSION, runId: one.runId, runtimeDist: f.oldDist, hostDir, transport: "plain", file: process.execPath, args: ["-e", code], env: { PATH: process.env["PATH"] ?? "" }, secretEnv: [], owner: "builder", timeoutMs: 15_000 }, { probe });
+    const launched = spawnRunHost({ ...hostGuard(f.stateDir, join(f.root, `wt-${one.label}`)), v: RUN_HOST_PROTOCOL_VERSION, runId: one.runId, runtimeDist: f.oldDist, hostDir, transport: "plain", file: process.execPath, args: ["-e", code], env: { PATH: process.env["PATH"] ?? "" }, secretEnv: [], owner: "builder", timeoutMs: 15_000 }, { probe, command: builtHost });
     hosts.track({ pid: launched.pid, started: launched.started, hostDir }, probe);
     writeRunHostRecord(f.stateDir, { v: RUN_HOST_PROTOCOL_VERSION, runId: one.runId, hostDir, specPath: launched.specPath, specDigest: launched.specDigest, runtimeDist: f.oldDist, pid: launched.pid, started: launched.started, role: "builder", provider: "claude", model: null, taskRef: one.ref, taskId: `T-${one.label}`, leaseId: `lease-${one.label}`, branch: null, worktree: null, phase: "build", lastSeq: 0, createdAt: "2026-09-29T19:59:00.000Z" });
     launched.releaseGate();
     return launched;
   };
-  const a = spawnOne(ids[0]!, `const fs=require("fs");const t=setInterval(()=>{if(fs.existsSync(${JSON.stringify(sentinel)})){clearInterval(t);process.stdout.write("A finished\\n");process.exit(0);}},25);setTimeout(()=>process.exit(124),20000);`);
-  const b = spawnOne(ids[1]!, "setTimeout(() => process.exit(0), 20_000)");
+  const a = spawnOne(ids[0]!, `const fs=require("fs");fs.writeFileSync("running","");const t=setInterval(()=>{if(fs.existsSync(${JSON.stringify(sentinel)})){clearInterval(t);process.stdout.write("A finished\\n");process.exit(0);}},25);setTimeout(()=>process.exit(124),20000);`);
+  const b = spawnOne(ids[1]!, 'require("fs").writeFileSync("running","");setTimeout(() => process.exit(0), 20_000)');
+  for (const one of ids) await pollUntil(() => existsSync(join(f.root, `wt-${one.label}`, "running")), { timeoutMs: 15_000, label: () => `build ${one.label}'s agent to run (its host: ${JSON.stringify(inspectRunHost(f.stateDir, one.runId, probe))})` });
   return { runA: ids[0]!.runId, runB: ids[1]!.runId, a, b, sentinel };
 }
 
@@ -824,7 +828,7 @@ test("c7-rollback: a run that finished behind the activation gate keeps its reco
   const probe = sandboxAwareProbe();
   const f = fixture({ oldAdopt: true });
   try {
-    const w = twoGatedBuilds(f, probe);
+    const w = await twoGatedBuilds(f, probe);
     let gatedDuringRestart = false;
     let gatedDuringRollbackStop = false;
     let activationDuringRollbackStop: boolean | undefined;
@@ -849,7 +853,7 @@ test("c7-rollback: a run that finished behind the activation gate keeps its reco
         // The new worker, behind the gate, sees build A finish and closes it out in the new database.
         gatedDuringRestart = updateActivationGated(f.stateDir);
         writeFileSync(w.sentinel, "go");
-        expect(await waitForHostExit(w.a, probe, 8_000)).toBe(true);
+        expect(await waitForHostExit(w.a, probe, 8_000), `build A's host is still ${inspectRunHost(f.stateDir, w.runA, probe).status}`).toBe(true);
         const d = f.db(); try { d.prepare("UPDATE run SET outcome='built', finished_at='x' WHERE id=?").run(w.runA); } finally { d.close(); }
       },
       healthy: async j => j.phase === "rolling-back",
@@ -858,7 +862,7 @@ test("c7-rollback: a run that finished behind the activation gate keeps its reco
     expect(gatedDuringRollbackStop).toBe(true);
     expect(activationDuringRollbackStop).toBe(true);
     expect(gatedDuringRestoredRestart).toBe(false);
-    expect(outcome.phase).toBe("restored");
+    expect(outcome.phase, outcome.message).toBe("restored");
     // The snapshot came back: build A is open again, and its record still points at its exit record.
     const d = f.db(); try { expect(d.prepare("SELECT outcome FROM run WHERE id=?").get(w.runA)!["outcome"]).toBeNull(); } finally { d.close(); }
     const a = inspectRunHost(f.stateDir, w.runA, probe);
@@ -877,17 +881,17 @@ test("c7-rollback: on commit, records kept behind the gate go once their runs ar
   const probe = sandboxAwareProbe();
   const f = fixture({ oldAdopt: true });
   try {
-    const w = twoGatedBuilds(f, probe);
+    const w = await twoGatedBuilds(f, probe);
     const outcome = await f.start({
       hostProbe: probe,
       restartService: async () => {
         f.calls.push("restart");
         writeFileSync(w.sentinel, "go");
-        expect(await waitForHostExit(w.a, probe, 8_000)).toBe(true);
+        expect(await waitForHostExit(w.a, probe, 8_000), `build A's host is still ${inspectRunHost(f.stateDir, w.runA, probe).status}`).toBe(true);
         const d = f.db(); try { d.prepare("UPDATE run SET outcome='built', finished_at='x' WHERE id=?").run(w.runA); } finally { d.close(); }
       },
     }, "now");
-    expect(outcome.phase).toBe("complete");
+    expect(outcome.phase, outcome.message).toBe("complete");
     expect(inspectRunHost(f.stateDir, w.runA, probe).status).toBe("no-host");
     expect(inspectRunHost(f.stateDir, w.runB, probe).status).toBe("alive");
   } finally {

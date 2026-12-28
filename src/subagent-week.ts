@@ -13,9 +13,10 @@
  * keep their receipts.
  */
 import { flowCardHref } from "./flow-engine.js";
+import { notifyPeople } from "./flow-people.js";
 import type { Store, SubagentCallRow, SubagentRow } from "./store.js";
 import { labelOf, nameOf } from "./subagent-admin.js";
-import { callWords, makeCall, type ToolIo } from "./subagent-tools.js";
+import { callName, callWords, makeCall, MAY_HAVE_ACTED, mayHaveGone, wasUndone, type ToolIo } from "./subagent-tools.js";
 
 type Done = { ok: true; said: string } | { ok: false; said: string };
 
@@ -39,6 +40,11 @@ export function undoFor(store: Store, call: SubagentCallRow): string | null {
   return undo !== undefined && grant!.actions.some(one => one.name === undo) ? undo : null;
 }
 
+/** Why a call can't be undone, in words. */
+export function whyNoUndo(store: Store, call: SubagentCallRow): string {
+  return call.undoneBy === null ? "That call can't be undone here." : wasUndone(store, call) ? `${call.undoneBy} already undid it.` : `${call.undoneBy} already asked to undo it. Look in ${call.tool} before you do anything else.`;
+}
+
 /** The last seven days (or since a time) for one subagent. */
 export function weekOf(store: Store, mate: SubagentRow, now: Date, since: string = new Date(now.getTime() - WEEK_MS).toISOString()): Week {
   const turns = store.subagentTurns(mate.id, since);
@@ -58,7 +64,7 @@ export function weekOf(store: Store, mate: SubagentRow, now: Date, since: string
     minutes: Math.round(turns.reduce((sum, one) => sum + one.ms, 0) / 60_000),
     decided: count("decided"), handled: count("handled"), handed: count("handed"), asked: count("asked"),
     calls: { made: calls.filter(one => one.state === "done" || one.state === "failed").length, approved: calls.filter(one => one.decidedBy !== null && one.state !== "denied" && one.state !== "refused").length,
-      denied: calls.filter(one => one.state === "denied").length, refused: calls.filter(one => one.state === "refused").length, undone: calls.filter(one => one.undoneBy !== null).length },
+      denied: calls.filter(one => one.state === "denied").length, refused: calls.filter(one => one.state === "refused").length, undone: calls.filter(one => wasUndone(store, one)).length },
     overrides: [...denied, ...moved].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 20),
     undoable: calls.flatMap(one => { const undo = undoFor(store, one); return undo === null ? [] : [{ call: one.id, words: callWords(one.tool, one.action, one.input, 200), undo, at: one.createdAt, href: hrefOf(one.card) }]; }).reverse().slice(0, 20),
   };
@@ -105,7 +111,7 @@ export function requestUndo(store: Store, mate: SubagentRow, id: number, by: str
   const call = store.subagentCall(id);
   if (call === null || call.subagent !== mate.id) return { ok: false, said: "No such call." };
   const undo = undoFor(store, call);
-  if (undo === null) return { ok: false, said: call.undoneBy !== null ? `${call.undoneBy} already undid it.` : "That call can't be undone here." };
+  if (undo === null) return { ok: false, said: whyNoUndo(store, call) };
   return store.transact(() => {
     if (!store.markSubagentCallUndone(call.id, by, now)) return { ok: false as const, said: "Someone undid it just now." };
     const made = store.addSubagentCall({ subagent: mate.id, card: call.card, entry: call.entry, tool: call.tool, action: undo, input: call.input, rule: "free",
@@ -114,21 +120,35 @@ export function requestUndo(store: Store, mate: SubagentRow, id: number, by: str
   });
 }
 
-/** Make a requested undo call; if the tool says it failed, the original call stands (and can be undone again). */
+/** Make a requested undo call. If it certainly failed, the original call stands (and can be undone again). If no answer
+ * came, nobody can tell: it isn't offered again, and a person looks. */
 async function finishUndo(store: Store, id: number, io: ToolIo, now: Date): Promise<Done> {
   const pending = store.subagentCall(id);
   const mate = pending === null ? null : store.getSubagent(pending.subagent);
   if (pending === null || mate === null || pending.undoOf === null || pending.state !== "approved") return { ok: false, said: "That undo was already made." };
   const made = await makeCall(store, pending, mate.repo, io, now, { byPerson: true });
   if (made.state === "done") return { ok: true, said: `Undone: ${callWords(made.tool, made.action, made.input, 120)}. ${made.result ?? ""}`.trim() };
-  store.clearSubagentCallUndone(pending.undoOf, now);
+  // Someone else (the page, or the worker's pass) is making it right now.
+  if (made.state === "running" || made.state === "approved") return { ok: true, said: "It's being undone now." };
+  if (mayHaveGone(made)) return { ok: false, said: `The undo got no answer, so it may have gone through. Look in ${made.tool} before you do anything else.` };
   return { ok: false, said: `The undo call failed: ${made.result ?? "no answer"}. The original call stands.` };
 }
 
-/** The worker's pass: undo calls asked for in chat, made now. */
+/** An undo still being made after this long was left by a Toolroll that stopped: a call ends within two minutes. */
+const UNDO_LEFT_MS = 5 * 60_000;
+
+/** The worker's pass: undo calls asked for in chat, made now; and one Toolroll stopped in the middle of, never made again.
+ * Whoever asked hears once when nobody can tell whether it went through. */
 export async function runRequestedUndos(store: Store, io: ToolIo, now: Date): Promise<number> {
   let made = 0;
-  for (const call of store.pendingSubagentUndos()) { await finishUndo(store, call.id, io, now); made++; }
+  for (const call of store.pendingSubagentUndos()) {
+    if (call.state === "approved") { await finishUndo(store, call.id, io, now); made++; }
+    else if (Date.parse(call.decidedAt ?? call.createdAt) + UNDO_LEFT_MS > now.getTime()
+      || !store.moveSubagentCall(call.id, ["running"], { state: "failed", result: `Toolroll stopped while making this call. ${MAY_HAVE_ACTED}` }, now)) continue;
+    const ended = store.subagentCall(call.id), card = store.getFlowCard(call.card);
+    if (ended !== null && mayHaveGone(ended) && card !== null && ended.decidedBy !== null) notifyPeople(store, card, [ended.decidedBy], null, { key: `cant-tell-undo:${ended.id}`,
+      subject: `Was ${callName(ended.tool, ended.action)} done for “${card.title}”?`, body: `You asked to undo a tool call, and no answer came, so it may have gone through. Look in ${ended.tool} before you do anything else.`, attention: true }, now);
+  }
   return made;
 }
 

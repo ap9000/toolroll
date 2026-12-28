@@ -26,13 +26,14 @@ import { ADDRESS, readEmailSettings, type EmailSettings } from "./email-settings
 import { readFlowSecrets, scrubSecrets } from "./flow-secrets.js";
 
 export { readEmailSettings, saveEmailSettings, type EmailSettings } from "./email-settings.js";
-import { callProjectTool, projectToolsOf, readToolSecrets, toolServerFor, type ToolCall, type ToolSpec } from "./project-tools.js";
+import { neverReached, callProjectTool, projectToolsOf, readToolSecrets, testToolOf, toolServerFor, type ToolCall, type ToolSpec } from "./project-tools.js";
 import { ALL_CREDENTIAL_ENV } from "./provider.js";
 import type { FlowCardRow, Store } from "./store.js";
 import { safeMail } from "./outbound-privacy.js";
 
 /** `output` is the answer whole: the step passes it on whole up to TEXT_LIMITS.stageOutput, and attaches longer to the card, linked (flow-steps settle). */
-export type ActionOutcome = { state: "passed" | "failed" | "retry"; said: string; log?: string; output?: string;
+/** `unknown`: it went out and nothing came back, so nobody can tell from here whether it was done. */
+export type ActionOutcome = { state: "passed" | "failed" | "retry" | "unknown"; said: string; log?: string; output?: string;
   /** email (v91): the Message-ID it went out with, and to whom, so a reply finds the card. */
   mail?: { id: string; to: string[] } };
 const clip = (text: string, cap: number) => text.length <= cap ? text : `${text.slice(0, cap - 1)}…`;
@@ -48,6 +49,21 @@ export { flowSecretNames, readFlowSecrets, SECRET_NAME, setFlowSecret } from "./
 // ---- web requests ---------------------------------------------------------------
 
 export type Fetcher = typeof fetch;
+
+type Sent = { url: string; method: string; headers: Record<string, string>; body: string | undefined };
+const MOST_HOPS = 20;
+
+/** The request an answer sends on to `location`, as a browser makes it: a POST answered 301, 302 or 303 becomes a GET
+ * with no body, and what signs a request in stays with the address it was for. Null when that is no web address. */
+function redirected(from: Sent, status: number, location: string): Sent | null {
+  let to: URL;
+  try { to = new URL(location, from.url); } catch { return null; }
+  if ((to.protocol !== "https:" && to.protocol !== "http:") || to.username !== "" || to.password !== "") return null;
+  const reads = status === 303 || (status < 303 && from.method === "POST"), elsewhere = to.origin !== new URL(from.url).origin;
+  const headers = Object.fromEntries(Object.entries(from.headers).filter(([name]) =>
+    !(reads && /^content-/i.test(name)) && !(elsewhere && /^(?:authorization|proxy-authorization|cookie|host)$/i.test(name))));
+  return { url: to.href, method: reads ? "GET" : from.method, headers, body: reads ? undefined : from.body };
+}
 
 export async function runRequest(stage: FlowStage, card: FlowCardRow, repo: string, io: { fetch: Fetcher; dir: string | null }): Promise<ActionOutcome> {
   const request = stage.request!;
@@ -80,12 +96,24 @@ export async function runRequest(stage: FlowStage, card: FlowCardRow, repo: stri
   }
   const where = (() => { try { const parsed = new URL(url); return `${parsed.host}${parsed.pathname === "/" ? "" : parsed.pathname}`; } catch { return "the address"; } })();
   const shown = (() => { try { const parsed = new URL(url); return `${parsed.origin}${parsed.pathname}${parsed.search === "" ? "" : "?…"}`; } catch { return url; } })();
-  let response: Response;
-  try {
-    // A secret goes only to the address on the step.
-    response = await io.fetch(url, { method: request.method, redirect: signed ? "manual" : "follow", headers, ...(body === undefined ? {} : { body }), signal: AbortSignal.timeout(30_000) });
-  } catch (error) {
-    return { state: "retry", said: `Couldn't reach ${where}${error instanceof Error && error.name === "TimeoutError" ? " within 30 seconds" : ""}.` };
+  let sent: Sent = { url, method: request.method, headers, body }, response: Response, hops = 0;
+  const signal = AbortSignal.timeout(30_000);
+  for (;;) {
+    try {
+      // A secret goes only to the address on the step. Without one, a read follows on by itself; anything else is
+      // followed here, a hop at a time: once one server has answered, a later failure no longer means nothing was done.
+      response = await io.fetch(sent.url, { method: sent.method, redirect: signed || request.method !== "GET" ? "manual" : "follow", headers: sent.headers, ...(sent.body === undefined ? {} : { body: sent.body }), signal });
+    } catch (error) {
+      if (hops > 0) return { state: "unknown", said: `${where} sent this on to another address, which didn't answer.` };
+      if (neverReached(error)) return { state: "retry", said: `Couldn't reach ${where}.` };
+      return { state: "unknown", said: error instanceof Error && error.name === "TimeoutError" ? `${where} didn't answer within 30 seconds.` : `The connection to ${where} ended before it answered.` };
+    }
+    const location = signed || request.method === "GET" || ![301, 302, 303, 307, 308].includes(response.status) ? null : response.headers.get("location");
+    if (location === null) break;
+    await response.body?.cancel();
+    const next = redirected(sent, response.status, location);
+    if (next === null || ++hops > MOST_HOPS) return { state: "unknown", said: `${where} sent this on to an address that can't be used.` };
+    sent = next;
   }
   if (signed && response.status >= 300 && response.status < 400 && response.headers.has("location")) {
     await response.body?.cancel();
@@ -95,7 +123,9 @@ export async function runRequest(stage: FlowStage, card: FlowCardRow, repo: stri
   const log = `${request.method} ${shown}\n→ ${response.status} ${response.statusText}\n\n${clip(answered, 64_000)}`;
   const first = answered.trim().split("\n")[0]?.slice(0, 160) ?? "";
   if (response.ok) return { state: "passed", said: `${where} answered ${response.status}.`, log, output: answered };
-  if (response.status === 429 || response.status >= 500) return { state: "retry", said: `${where} answered ${response.status}${first === "" ? "" : `: ${first}`}.`, log };
+  // Too many requests means it wasn't done. Trouble at a server, or any at all once this was sent on, may have come after it was.
+  const busy = response.status === 429;
+  if (busy || response.status === 408 || response.status >= 500) return { state: busy && hops === 0 ? "retry" : "unknown", said: `${where} answered ${response.status}${first === "" ? "" : `: ${first}`}.`, log };
   return { state: "failed", said: `${where} refused it (${response.status})${first === "" ? "" : `: ${first}`}.`, log, output: answered };
 }
 
@@ -120,13 +150,19 @@ export async function sendingAccount(dir: string | null, fetcher: typeof fetch):
 
 /** `inReplyTo` and `references` keep a reply in the thread of the email a card came from. */
 export type Mail = { from: string; to: string[]; subject: string; text: string; inReplyTo?: string; references?: string[] };
-export type MailSender = (settings: EmailSettings & { password: string; accessToken?: string }, mail: Mail) => Promise<{ ok: true; id: string } | { ok: false; said: string; permanent: boolean }>;
+export type MailSender = (settings: EmailSettings & { password: string; accessToken?: string }, mail: Mail) => Promise<{ ok: true; id: string } | { ok: false; said: string; permanent: boolean;
+  /** The message itself was being handed over when the connection ended: it may have gone out. */
+  unanswered?: true }>;
 
 /** The production sender: the operator's mail server through nodemailer. */
 export const sendThroughServer: MailSender = async (settings, mail) => {
   // nodemailer loads when mail is sent, not with every command that imports this module.
   const { default: nodemailer } = await import("nodemailer");
+  // The server's word on the message comes only after DATA: a connection lost before it sent nothing, one lost after may have.
+  let handedOver = false;
+  const heard = (_entry: unknown, command: unknown) => { if (command === "DATA") handedOver = true; }, quiet = () => {};
   const transport = nodemailer.createTransport({
+    transactionLog: true, logger: { level: quiet, trace: quiet, debug: heard, info: quiet, warn: quiet, error: quiet, fatal: quiet },
     // A password never travels unencrypted: with a sign-in, the connection must be (or become) TLS.
     host: settings.host, port: settings.port, secure: settings.secure, requireTLS: !settings.secure && settings.user !== "",
     ...(settings.accessToken !== undefined ? { auth: { type: "OAuth2" as const, user: settings.user, accessToken: settings.accessToken } } : settings.user === "" ? {} : { auth: { user: settings.user, pass: settings.password } }),
@@ -140,8 +176,9 @@ export const sendThroughServer: MailSender = async (settings, mail) => {
     const code = (error as { responseCode?: unknown }).responseCode;
     const said = typeof code === "number" && code === 535 ? "The mail server refused the sign-in. Check it in Settings → Email."
       : typeof code === "number" && code >= 500 ? `The mail server refused it (${code}).`
+      : handedOver && typeof code !== "number" ? "The mail server stopped answering while it took the email."
       : "Couldn't reach the mail server.";
-    return { ok: false, said, permanent: typeof code === "number" && code >= 500 && code !== 535 };
+    return { ok: false, said, permanent: typeof code === "number" && code >= 500 && code !== 535, ...(handedOver && typeof code !== "number" ? { unanswered: true as const } : {}) };
   } finally {
     transport.close();
   }
@@ -176,7 +213,7 @@ export async function sendEmail(stage: FlowStage, card: FlowCardRow, io: { dir: 
   const mail = safeMail({ from: settings.from, to, subject, text: body, ...threaded }, { project: repo });
   const sent = await (io.mail ?? sendThroughServer)(settings, mail);
   const log = `From ${settings.from} to ${to.join(", ")}\nSubject: ${mail.subject}\n\n${blank(mail.text)}`;
-  if (!sent.ok) return { state: sent.permanent ? "failed" : "retry", said: sent.said, log };
+  if (!sent.ok) return { state: sent.unanswered === true ? "unknown" : sent.permanent ? "failed" : "retry", said: sent.said, log };
   return { state: "passed", said: `Emailed ${to.join(", ")}.`, log, output: `Sent to ${to.join(", ")}: “${mail.subject}”`, mail: { id: sent.id, to } };
 }
 
@@ -190,16 +227,21 @@ export function toolWaiting(store: Store, stage: FlowStage, repo: string): strin
   return projectToolsOf(store, repo).some(one => one.name === wanted) ? null : `There's no tool called ${wanted || "(none)"} in this project. Add it on the Tools page.`;
 }
 
-export async function useTool(store: Store, stage: FlowStage, card: FlowCardRow, repo: string, io: { callTool?: ToolCaller; toolHome?: string; fenceAvailable?: () => boolean }): Promise<ActionOutcome> {
+export async function useTool(store: Store, stage: FlowStage, card: FlowCardRow, repo: string, io: { callTool?: ToolCaller; toolHome?: string; fenceAvailable?: () => boolean }, go: () => void = () => {}, now: Date | null = null): Promise<ActionOutcome> {
   const call = stage.tool!;
   const tool = projectToolsOf(store, repo).find(one => one.name === call.server);
   if (tool === undefined) return { state: "retry", said: `There's no tool called ${call.server} in this project.` };
   const text = { title: card.title, description: card.description, note: card.note, outputs: card.outputs };
   const args = fillJson(JSON.parse(call.args), one => fillFlowText(one, text, filledAs(one))) as Record<string, unknown>;
   const values = readToolSecrets(repo, tool.name, io.toolHome);
+  go();
   const answer = await (io.callTool ?? ((spec, secrets, name, given) => callProjectTool(spec, secrets, name, given, { timeoutMs: 120_000, omitEnv: ALL_CREDENTIAL_ENV,
     server: toolServerFor(store, repo, { ...(io.toolHome === undefined ? {} : { home: io.toolHome }), ...(io.fenceAvailable === undefined ? {} : { available: io.fenceAvailable }) }) })))(tool.spec, values, call.name, args);
-  if (!answer.ok) return { state: "retry", said: `${call.server}: ${answer.problem}` };
+  if (!answer.ok) {
+    // Last tested before its read-only marks were kept: listed once more, so a look-up that got no answer is known for one.
+    if (now !== null && answer.unanswered === true && io.callTool === undefined && tool.lastTest?.reads === undefined) await testToolOf(store, repo, tool.name, now, { inPassing: true, timeoutMs: 10_000, omitEnv: ALL_CREDENTIAL_ENV, home: io.toolHome, ...(io.fenceAvailable === undefined ? {} : { available: io.fenceAvailable }) });
+    return { state: answer.unanswered === true ? "unknown" : "retry", said: `${call.server}: ${answer.problem}` };
+  }
   const said = blank(scrub(clip(answer.text, 64_000), values));
   const log = `${call.server} → ${call.name}\n${blank(JSON.stringify(args, null, 2)).slice(0, 4000)}\n\n${clip(said, 64_000)}`;
   if (answer.isError) return { state: "failed", said: `${call.server} → ${call.name} said it failed${said.trim() === "" ? "" : `: ${said.trim().split("\n")[0]!.slice(0, 160)}`}.`, log, output: said };

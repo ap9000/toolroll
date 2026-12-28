@@ -12672,8 +12672,8 @@ export class Store {
       card: Number(row["card"]), flow: Number(row["flow"]), title: String(row["title"]), subagentTo: String(row["mine_to"]), personTo: String(row["later_to"]), by: String(row["later_actor"]), at: String(row["later_at"]) }), actor, actor, since);
   }
 
-  /** v97: undo calls a person asked for that aren't made yet. */
-  pendingSubagentUndos(): SubagentCallRow[] { return this.mapAll("SELECT * FROM subagent_call WHERE undo_of IS NOT NULL AND state = 'approved' ORDER BY id LIMIT 50", readSubagentCall); }
+  /** v97: undo calls a person asked for that aren't made yet, or are being made. */
+  pendingSubagentUndos(): SubagentCallRow[] { return this.mapAll("SELECT * FROM subagent_call WHERE undo_of IS NOT NULL AND state IN ('approved', 'running') ORDER BY id LIMIT 50", readSubagentCall); }
 
   /** v97: an undo that failed leaves the call as it was. */
   clearSubagentCallUndone(id: number, now: Date): void {
@@ -12795,29 +12795,36 @@ export class Store {
     return flowChanged(this, { script: { repo, name } }, by, now, () => { return this.changedOne("UPDATE flow_script SET state = 'removed' WHERE repo = ? AND name = ? AND state = 'active'", repo, name); });
   }
 
-  /** Claim a card's visit to a step zone. False when another pass holds it or it already finished. */
-  claimFlowStep(step: { card: number; entry: number; stage: string; kind: FlowStepKind; script: string | null; scriptVersion: number | null }, now: Date): boolean {
+  /** Claim a card's visit to a step zone. False when another pass holds it or it already finished. While it runs, `next_at`
+   * is how long it is held for the worker running it: past that, that worker stopped (flow-recovery.ts). */
+  claimFlowStep(step: { card: number; entry: number; stage: string; kind: FlowStepKind; script: string | null; scriptVersion: number | null }, now: Date, heldUntil: Date | null = null): boolean {
     return this.transact(() => {
       const existing = this.flowStepRun(step.card, step.entry);
-      const stamp = now.toISOString();
+      const stamp = now.toISOString(), held = heldUntil?.toISOString() ?? null;
       if (existing === null) {
-        this.runSql("INSERT INTO flow_step_run (card, entry, stage, kind, script, script_version, state, attempts, started_at) VALUES (?, ?, ?, ?, ?, ?, 'running', 1, ?)", step.card, step.entry, step.stage, step.kind, step.script, step.scriptVersion, stamp);
+        this.runSql("INSERT INTO flow_step_run (card, entry, stage, kind, script, script_version, state, attempts, started_at, next_at) VALUES (?, ?, ?, ?, ?, ?, 'running', 1, ?, ?)", step.card, step.entry, step.stage, step.kind, step.script, step.scriptVersion, stamp, held);
         return true;
       }
       // A step waiting to try again is due once its time comes.
       if (existing.state === "waiting" && (existing.nextAt === null || existing.nextAt <= stamp)) {
-        this.runSql("UPDATE flow_step_run SET state = 'running', attempts = attempts + 1, started_at = ?, next_at = NULL, script = ?, script_version = ? WHERE card = ? AND entry = ?", stamp, step.script, step.scriptVersion, step.card, step.entry);
+        this.runSql("UPDATE flow_step_run SET state = 'running', attempts = attempts + 1, started_at = ?, next_at = ?, script = ?, script_version = ? WHERE card = ? AND entry = ?", stamp, held, step.script, step.scriptVersion, step.card, step.entry);
         return true;
       }
       return false;
     });
   }
 
+  /** Hold a running step for longer. False when this try of it is no longer the one running. */
+  holdFlowStep(card: number, entry: number, attempt: number, until: Date): boolean {
+    return this.changedOne("UPDATE flow_step_run SET next_at = ? WHERE card = ? AND entry = ? AND state = 'running' AND attempts = ?", until.toISOString(), card, entry, attempt);
+  }
+
   flowStepRun(card: number, entry: number): FlowStepRunRow | null { return this.mapOne("SELECT * FROM flow_step_run WHERE card = ? AND entry = ?", readFlowStepRunRow, card, entry); }
 
-  /** Settle a step: passed or failed for good, or waiting to try again at `nextAt` — with what it printed, its exit code and how long it took. */
-  finishFlowStep(card: number, entry: number, outcome: { state: "passed" | "failed" | "waiting"; result: string; nextAt?: string; log?: string | null; exitCode?: number | null; durationMs?: number | null; decisionJson?: string | null }, now: Date): void {
-    this.runSql("UPDATE flow_step_run SET state = ?, result = ?, next_at = ?, finished_at = ?, log = ?, exit_code = ?, duration_ms = ?, decision_json = ? WHERE card = ? AND entry = ?", outcome.state, outcome.result, outcome.nextAt ?? null, outcome.state === "waiting" ? null : now.toISOString(), outcome.log ?? null, outcome.exitCode ?? null, outcome.durationMs ?? null, outcome.decisionJson ?? null, card, entry);
+  /** Settle a step: passed or failed for good, or waiting to try again at `nextAt` — with what it printed, its exit code and how long it took.
+   * With `attempt`, only while that try is the one running: false when the step was taken up again (or settled) meanwhile. */
+  finishFlowStep(card: number, entry: number, outcome: { state: "passed" | "failed" | "waiting"; result: string; nextAt?: string; log?: string | null; exitCode?: number | null; durationMs?: number | null; decisionJson?: string | null }, now: Date, attempt: number | null = null): boolean {
+    return this.changedOne("UPDATE flow_step_run SET state = ?, result = ?, next_at = ?, finished_at = ?, log = ?, exit_code = ?, duration_ms = ?, decision_json = ? WHERE card = ? AND entry = ? AND (? IS NULL OR (state = 'running' AND attempts = ?))", outcome.state, outcome.result, outcome.nextAt ?? null, outcome.state === "waiting" ? null : now.toISOString(), outcome.log ?? null, outcome.exitCode ?? null, outcome.durationMs ?? null, outcome.decisionJson ?? null, card, entry, attempt, attempt);
   }
 
   /** Each card's latest sort decision in a flow: what its card shows. */
@@ -12829,8 +12836,11 @@ export class Store {
     return latest;
   }
 
-  /** Steps still running long after they started: their worker stopped. */
-  staleFlowSteps(before: Date): FlowStepRunRow[] { return this.mapAll("SELECT * FROM flow_step_run WHERE state = 'running' AND started_at < ?", readFlowStepRunRow, before.toISOString()); }
+  /** Steps started since `since` that still say they run, though their card has left that visit (or its workflow is archived): no pass comes back to
+   * them, and while they stand their tasks count as busy. Bounded by the time and by `limit`, over flow_step_run_recent. */
+  leftFlowSteps(since: Date, limit: number): FlowStepRunRow[] {
+    return this.mapAll(`SELECT r.* FROM flow_step_run r JOIN flow_card c ON c.id = r.card JOIN flow f ON f.id = c.flow WHERE r.started_at >= ? AND r.state = 'running' AND (c.entry <> r.entry OR c.state <> 'active' OR f.state <> 'active') ORDER BY r.started_at LIMIT ?`, readFlowStepRunRow, since.toISOString(), limit);
+  }
 
   /** A flow's step runs, newest first: what the insights and the run log read. */
   flowStepRuns(flow: number, since: Date, limit: number): (FlowStepRunRow & { cardTitle: string })[] {
@@ -12891,6 +12901,16 @@ export class Store {
     return this.insertId("INSERT INTO flow_trigger (flow, kind, config_json, state, hook_hash, cursor, next_at, created_by, created_at, updated_at) VALUES (?, ?, ?, 'active', ?, ?, ?, ?, ?, ?)", trigger.flow, trigger.kind, trigger.configJson, trigger.hookHash, trigger.cursor, trigger.nextAt, trigger.by, stamp, stamp);
   }
 
+  /** Take a due time for a schedule's script (`cursor`, flow-triggers.ts): only while the schedule is on and due at that
+   * time, and nobody took it since. */
+  takeFlowScriptRun(id: number, slot: string, from: string | null, run: string): boolean {
+    return this.changedOne("UPDATE flow_trigger SET cursor = ? WHERE id = ? AND state = 'active' AND next_at = ? AND cursor IS ?", run, id, slot, from);
+  }
+
+  /** Keep hold of that run, or end it (null): the worker's own whatever became of the schedule meanwhile (paused, turned
+   * on again for another time), and a late one can't end another's. */
+  swapFlowScriptRun(id: number, from: string, to: string | null): boolean { return this.changedOne("UPDATE flow_trigger SET cursor = ? WHERE id = ? AND cursor = ?", to, id, from); }
+
   getFlowTrigger(id: number): FlowTriggerRow | null { return this.mapOne("SELECT * FROM flow_trigger WHERE id = ?", readFlowTriggerRow, id); }
 
   /** A flow's triggers that are not removed, oldest first. */
@@ -12898,6 +12918,9 @@ export class Store {
 
   /** Active triggers of active flows in one project: what a worker's pass checks. */
   activeFlowTriggers(repo: string): FlowTriggerRow[] { return this.mapAll("SELECT t.* FROM flow_trigger t JOIN flow f ON f.id = t.flow WHERE f.repo = ? AND f.state = 'active' AND t.state = 'active' ORDER BY t.id", readFlowTriggerRow, repo); }
+
+  /** The triggers that start a card when one arrives in another workflow, paused ones too: once on again they catch up. */
+  flowFollowers(limit: number): FlowTriggerRow[] { return this.mapAll("SELECT t.* FROM flow f JOIN flow_trigger t ON t.flow = f.id AND t.state IN ('active', 'paused') WHERE f.state = 'active' AND t.kind = 'flow' LIMIT ?", readFlowTriggerRow, limit); }
 
   /** The trigger a webhook address belongs to (by the address's hash), when it and its flow are active. */
   flowTriggerByHook(hash: string): FlowTriggerRow | null { return this.mapOne("SELECT t.* FROM flow_trigger t JOIN flow f ON f.id = t.flow WHERE t.hook_hash = ? AND t.state = 'active' AND f.state = 'active'", readFlowTriggerRow, hash); }
