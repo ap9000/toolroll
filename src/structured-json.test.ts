@@ -7,7 +7,7 @@ import { hiddenByAny, redactSecretLines, savedAgentAnswer, scanForSecrets } from
 import { cleanFindingText } from "./findings.js";
 import { parseDecision, parseHandoff } from "./decision.js";
 import { parsePlan, parsePlanRevisionProposal, parseProgressSnapshot } from "./plan.js";
-import { parseProof, proofSubmissionProblems } from "./proof.js";
+import { parseProof, proofKeeper, proofSubmissionProblems } from "./proof.js";
 import { parseReview } from "./reviewer.js";
 import { parseReport } from "./scout-report.js";
 import { keyPlaces, without, withoutKeys } from "./secret-shapes.js";
@@ -301,6 +301,31 @@ describe("keys in what an agent wrote", () => {
     }
   });
 
+  test("a line that main's reading of an address left a key on stays hidden", () => {
+    for (const line of [`Opened https://host.example.dev?contact=a@b&key=${aws} password=hunter22`, `https://host.example.dev?contact=a@b&key=${aws} password=hunter22`]) {
+      expect(agentSaidTail(`Before.\n${line}\nAfter.`).join("\n")).not.toMatch(/hunter22|AKIA/);
+    }
+  });
+
+  test("a key's other half goes from a property's name too", () => {
+    for (const said of [{ first: aws, [secret]: "x" }, { list: [{ [secret]: { [secret]: 1 } }], [aws]: 1 }]) {
+      expect(JSON.stringify(parseAgentJson(JSON.stringify(said)))).not.toContain(secret);
+      expect(savedAgentAnswer(JSON.stringify(said, null, 2)).text).not.toContain(secret);
+    }
+  });
+
+  test("a review of a long path is kept whatever else the review holds", () => {
+    const path = "src/components/SettingsPanelV2/AuthenticationProvider.ts";
+    const read = parseReview(JSON.stringify({ version: 1, comments: [{ path, line: 3, note: `It logs ${aws}.` }] }), new Set([path]));
+    expect(read).toMatchObject({ ok: true, comments: [{ path }] });
+    expect(JSON.stringify(read)).not.toContain(aws);
+  });
+
+  test("the scan by line takes time only as a line grows", () => {
+    const fastest = (line: string) => Math.min(...[0, 1, 2].map(() => { const from = performance.now(); scanForSecrets(line); return performance.now() - from; }));
+    expect(fastest("a-".repeat(32_000)) / fastest("a-".repeat(16_000))).toBeLessThan(3);
+  });
+
   test("a file is kept as it was read, so a property written twice keeps only what counts", () => {
     const twice = (json: string) => json.replace("{", '{"note":"Reads postgres://app:hunter22@db.internal/app",');
     for (const spaces of [0, 2]) {
@@ -321,13 +346,14 @@ describe("keys in what an agent wrote", () => {
     }
   });
 
-  test("a proof's command is read without its key, and what cites it still finds it", () => {
+  test("a proof's command is kept without its key, and what cites it still finds it", () => {
     const command = `KEY=${aws} npm test`, clean = "KEY=[redacted: aws-access-key] npm test";
     const answer = { id: "c1", statement: `Works with ${aws}.`, verdict: "met", how: "Ran it.", evidence: [{ kind: "check", ref: command }] };
     const signed = [{ id: "c1", statement: answer.statement, evidence: ["check" as const] }];
-    const read = parseProof(JSON.stringify({ version: 1, criteria: [answer], checks: [{ command, exitCode: 0, summary: "ok" }], changed: [], caveats: [], screenshots: [] }), signed);
+    const read = parseProof(JSON.stringify({ version: 1, criteria: [answer], checks: [{ command, exitCode: 0, summary: "ok" }], changed: [], caveats: [], screenshots: [] }));
     if (!read.ok) throw Error(JSON.stringify(read.problems));
-    expect(read.proof).toMatchObject({ checks: [{ command: clean }], criteria: [{ evidence: [{ ref: clean }] }] });
+    expect(read.proof).toMatchObject({ checks: [{ command }], criteria: [{ evidence: [{ ref: command }] }] });
+    expect(proofKeeper(read.proof, [])(read.proof)).toMatchObject({ checks: [{ command: clean }], criteria: [{ evidence: [{ ref: clean }] }] });
     expect(proofSubmissionProblems(read.proof, signed)).toEqual([]);
   });
 
@@ -374,7 +400,7 @@ describe("keys in what an agent wrote", () => {
   test("a proof repeats what was signed word for word, whatever either holds", () => {
     const at = (words: string) => `${words} postgres://app:hunter22@localhost/app`, signed = [{ id: "c1", statement: at("Moves data off"), evidence: ["manual-review" as const] }];
     const answer = (statement: string) => {
-      const read = parseProof(JSON.stringify({ version: 1, criteria: [{ id: "c1", statement, verdict: "met", how: "Ran it.", evidence: [{ kind: "manual-review", ref: "It moved." }] }], checks: [], changed: [], caveats: [], screenshots: [] }), signed);
+      const read = parseProof(JSON.stringify({ version: 1, criteria: [{ id: "c1", statement, verdict: "met", how: "Ran it.", evidence: [{ kind: "manual-review", ref: "It moved." }] }], checks: [], changed: [], caveats: [], screenshots: [] }));
       if (!read.ok) throw Error(JSON.stringify(read.problems));
       return read.proof;
     };
@@ -395,6 +421,7 @@ describe("keys in what an agent wrote", () => {
     expect(JSON.stringify(revised)).not.toMatch(new RegExp(`${aws}|${long}`));
     expect(parseProgressSnapshot(JSON.stringify({ revisionHash: "r1", milestones: [{ id: "m1", state: "current", note: said }] }), "r1", ["m1"])).toMatchObject({ ok: true, snapshot: { milestones: [{ note: clean }] } });
     const proof = parseProof(JSON.stringify({ version: 1, criteria: [], checks: [{ command: `KEY=${aws} npm test`, exitCode: 0, summary: said }], changed: [], caveats: [said], screenshots: [{ path: "a.png", caption: said }] }));
-    expect(proof).toMatchObject({ ok: true, proof: { checks: [{ command: "KEY=[redacted: aws-access-key] npm test", summary: clean }], caveats: [clean], screenshots: [{ caption: clean }] } });
+    if (!proof.ok) throw Error(JSON.stringify(proof.problems));
+    expect({ ok: true, proof: proofKeeper(proof.proof, [])(proof.proof) }).toMatchObject({ ok: true, proof: { checks: [{ command: "KEY=[redacted: aws-access-key] npm test", summary: clean }], caveats: [clean], screenshots: [{ caption: clean }] } });
   });
 });

@@ -61,7 +61,7 @@ function bootstrapApprover(store: Store): string {
 }
 const AGENT_SAID = JSON.stringify({ result: "Added the guard and a test for it." });
 
-import { cpSync, existsSync as existsSync2, mkdtempSync, readdirSync as readdirSync2, realpathSync, rmSync, readFileSync, renameSync as renameSync2, writeFileSync as writeSync2 } from "node:fs";
+import { cpSync, existsSync as existsSync2, mkdirSync as mkdirSync2, mkdtempSync, readdirSync as readdirSync2, realpathSync, rmSync, readFileSync, renameSync as renameSync2, writeFileSync as writeSync2 } from "node:fs";
 import { steerStandingWords } from "./steer-status.js";
 import { storeStructuredAttempt } from "./structured-output.js";
 import { tmpdir as tmpdir2 } from "node:os";
@@ -3548,6 +3548,23 @@ describe("the proof (Priority 2): a missing or malformed proof never destroys co
     return read.content.toString("utf8");
   };
 
+  test("a proof that cites a failed command isn't saved by another that differs only inside a key", async () => {
+    const key = ["AKIA", "Q7ZP".repeat(4)].join(""), ran = (one: string) => `KEY=${one} npm test`;
+    const criterion = { id: "c1", statement: "the guard exists", evidence: ["check"] as "check"[], how: null };
+    propose(store, { taskId: "t-1", goal: "add a guard", acceptance: [criterion], qualityMode: "default", now: T0 });
+    expect(approve(store, "t-1", "alex", T0, store.getScope("t-1")!.digest, approverToken).ok).toBe(true);
+    claimIt();
+    store.setVerifyCommand({ repo: REPO, command: "npm test", timeoutMs: 5_000, approvedBy: "alex" }, T0);
+    const proof = { ...soundProof, criteria: [{ id: "c1", statement: criterion.statement, verdict: "met", how: "ran it", evidence: [{ kind: "check", ref: ran(key) }] }],
+      checks: [{ command: ran(key), exitCode: 1, summary: "failed" }, { command: ran(`${key.slice(0, -1)}X`), exitCode: 0, summary: "passed" }] };
+    const req = request({ leaseId: "test-lease", agent: agentWithProof(proof), verify: (async () => ({ ...OK })) as Runner });
+    expect(await build(store, req)).toMatchObject({ ok: true, committed: true });
+    const verdict = store.proofVerdictFor(req.runId)!;
+    expect(verdict).toMatchObject({ verdict: "short", reasons: [expect.stringContaining("exited 1")] });
+    const kept = readVerifiedArtifact(join2(wt, ".evidence"), store.artifactsFor(req.runId).find(one => one.kind === "proof")!);
+    for (const one of [JSON.stringify(verdict), kept.ok ? kept.content.toString("utf8") : key]) expect(one).not.toContain(key.slice(0, 12));
+  });
+
   test.each(["default", "correct"])("proof packaging never starts a correction turn: %s", async behavior => {
     const criterion = { id: "c1", statement: "the guard exists", evidence: ["check", "changed-path"] as ("check" | "changed-path")[], how: null };
     propose(store, { taskId: "t-1", goal: "add a guard", acceptance: [criterion], qualityMode: behavior === "default" ? "default" : "strict", now: T0 });
@@ -5172,6 +5189,23 @@ describe("an agent that stops before its handoff keeps its work (run 2085)", () 
       if (rest) expect(text).toContain("Every line.");
       for (const part of hidden) expect(text).not.toContain(part);
     }
+  });
+
+  test("a path that names a changed file is that file, whatever key the proof holds elsewhere", async () => {
+    const path = "src/components/SettingsPanelV2/AuthenticationProvider.ts";
+    const { runId, result } = buildWith(async (_file, args) => {
+      mkdirSync2(join2(wt, path, ".."), { recursive: true });
+      writeSync2(join2(wt, path), "export const at = 1;\n");
+      writeSync2(join2(wt, doneFrom(promptOf(args))), JSON.stringify({ version: 2, status: "completed", conclusion: "Added it." }));
+      writeSync2(join2(wt, /STANDING-ORDERS-PROOF-[0-9a-f]{16}\.json/.exec(promptOf(args))![0]), JSON.stringify({ version: 1, checks: [], changed: [path], caveats: [], screenshots: [],
+        criteria: [{ id: "c1", statement: "It works.", verdict: "met", how: `With ${keyShaped}.`, evidence: [{ kind: "changed-path", ref: path }] }] }));
+      return { ...OK, stdout: AGENT_SAID };
+    });
+    expect(await result).toMatchObject({ ok: true, committed: true });
+    const read = readVerifiedArtifact(evidence, store.artifactsFor(runId).find(one => one.kind === "proof")!), saved = read.ok ? read.content.toString("utf8") : "";
+    expect(store.proofVerdictFor(runId)).toMatchObject({ verdict: "attested" });
+    expect(saved).toContain(path);
+    expect(keptWithKey()).toEqual([]);
   });
 
   test("a key an agent writes in a question is not in the decision, its message or its saved record", async () => {

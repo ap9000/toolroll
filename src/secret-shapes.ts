@@ -98,6 +98,21 @@ function keyIn(kind: string, text: string, match: RegExpExecArray): SecretSpot |
   return { kind, start, end: start + value.length };
 }
 
+const GLOBAL = new Map(SECRET_PATTERNS.map(({ name, pattern }) => [name, new RegExp(pattern.source, `${pattern.flags}g`)]));
+/** Every place in a text where a shape matches, as its pattern finds them. An address with a password is found from its
+ * "://" back to where its scheme starts: trying a scheme at each letter reads a long dashed word over and over. */
+export function* matchesOf(name: string, text: string): Generator<RegExpExecArray> {
+  if (name !== "password-in-url") { yield* text.matchAll(GLOBAL.get(name)!) as Iterable<RegExpExecArray>; return; }
+  let after = 0;
+  for (const match of text.matchAll(/:\/\/[^\s:@/]+:[^\s:@/]{3,}@[^\s/]/g)) {
+    let start = -1;
+    for (let at = match.index - 1; at >= after && /[a-z0-9+.-]/i.test(text[at]!); at -= 1) if (/[a-z]/i.test(text[at]!) && !/\w/.test(text[at - 1] ?? "")) start = at;
+    if (start < 0) continue;
+    after = match.index + match[0].length;
+    yield Object.assign([text.slice(start, after)], { index: start, input: text }) as unknown as RegExpExecArray;
+  }
+}
+
 /** An address with a password, found from its "://". Looking for the scheme first reads a long dashed word over and over. */
 function* addresses(text: string) {
   for (const match of text.matchAll(/:\/\/[^\s:@/]+:[^\s:@/]{3,}@[^\s/]/g)) {
@@ -228,8 +243,9 @@ export function without(text: string, places: readonly Hidden[]): string {
  * characters takes its line, and a private key, which runs over many, the whole text. A documented example stays, and so
  * does a word like "password" in an address of this computer. `beside`: a key is in what was written with it.
  * `apart`: places already hidden, each in its own way, so an address whose password is one of them needs no more.
+ * `known`: names that are shown anyway, one to a line, such as the files a change touches. A long run in one is no key.
  */
-export function keyPlaces(text: string, { beside = false, apart = [] }: { beside?: boolean; apart?: readonly Hidden[] } = {}): Hidden[] {
+export function keyPlaces(text: string, { beside = false, apart = [], known = "" }: { beside?: boolean; apart?: readonly Hidden[]; known?: string } = {}): Hidden[] {
   const held = heldKey(text), whole = (name: string): Hidden[] => [{ start: 0, end: text.length, shown: allRedacted(name) }];
   if (held === null && !beside) return [...apart];
   if (held !== null && isPrivate(held)) return whole(held);
@@ -247,7 +263,7 @@ export function keyPlaces(text: string, { beside = false, apart = [] }: { beside
   places.push(...apart);
   let from = 0;
   for (const { start, end } of [...places, { start: text.length, end: text.length }].sort((a, b) => a.start - b.start)) {
-    if (start > from) places.push(...longRuns(text.slice(from, start), from));
+    if (start > from) places.push(...longRuns(text.slice(from, start), from).filter(run => !known.includes(text.slice(run.start, run.end))));
     from = Math.max(from, end);
   }
   const rest = without(text, places), left = heldKey(rest);
@@ -297,10 +313,10 @@ const LEVELS_READ = 100;
 /**
  * Everything in a file an agent wrote, without the keys in it. Each text and each name is read by itself, and one word
  * also by the secret it is named for. Once anything in the file holds a key, long runs in its other texts go too: an
- * access key's other half has no shape of its own. The value itself when nothing does.
+ * access key's other half has no shape of its own. The value itself when nothing does. `beside` and `known` as in keyPlaces.
  */
-export function valueWithoutKeys(value: unknown): unknown {
-  let held = false;
+export function valueWithoutKeys(value: unknown, { beside = false, known = "" }: { beside?: boolean; known?: string } = {}): unknown {
+  let held = beside;
   const look = (one: unknown, level: number): void => {
     if (held) return;
     if (typeof one === "string") held = heldKey(one) !== null;
@@ -315,13 +331,14 @@ export function valueWithoutKeys(value: unknown): unknown {
   };
   look(value, 0);
   if (!held) return value;
+  const words = (one: string): string => without(one, keyPlaces(one, { beside: true, known }));
   const clean = (one: unknown, level: number): unknown => {
-    if (typeof one === "string") return without(one, keyPlaces(one, { beside: true }));
+    if (typeof one === "string") return words(one);
     if (one === null || typeof one !== "object") return one;
     if (level > LEVELS_READ) return allRedacted("unreadable-text");
     if (Array.isArray(one)) return one.map(inside => clean(inside, level + 1));
     const secret = secretsIn(one);
-    return Object.fromEntries(Object.entries(one).map(([key, inside]) => [withoutKeys(key), secret(key, inside) ? "[redacted: named-secret]" : clean(inside, level + 1)]));
+    return Object.fromEntries(Object.entries(one).map(([key, inside]) => [words(key), secret(key, inside) ? "[redacted: named-secret]" : clean(inside, level + 1)]));
   };
   return clean(value, 0);
 }

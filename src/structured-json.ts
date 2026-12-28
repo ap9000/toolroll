@@ -84,8 +84,8 @@ export function parseAgentJson(raw: string): unknown {
 }
 
 /** The same for what an agent handed in, once it is read. */
-export function agentValueWithoutKeys<T>(said: T): T {
-  const clean = valueWithoutKeys(said);
+export function agentValueWithoutKeys<T>(said: T, beside: Parameters<typeof valueWithoutKeys>[1] = {}): T {
+  const clean = valueWithoutKeys(said, beside);
   if (tokenIn(JSON.stringify(clean)) !== null) throw new SyntaxError("it holds a key that can't be taken out");
   // Only texts change, each into another text.
   return clean as T;

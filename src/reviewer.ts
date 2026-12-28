@@ -96,7 +96,7 @@ export function parseReview(
   const problems: ReviewProblem[] = [];
   let parsed: unknown;
   try {
-    parsed = agentValueWithoutKeys<unknown>(JSON.parse(raw));
+    parsed = agentValueWithoutKeys<unknown>(JSON.parse(raw), { known: [...patchPaths].join("\n") });
   } catch {
     return { ok: false, problems: [{ reason: "not JSON" }] };
   }
