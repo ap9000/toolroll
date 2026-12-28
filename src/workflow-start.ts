@@ -19,6 +19,7 @@ import { canonicalProject, projectName } from "./project.js";
 import { createWorkflowPreview, findRecipe, launchWorkflow, resolveRecipe, starterRecipes } from "./recipes.js";
 import type { Store } from "./store.js";
 import { withWorkflowTap, type WorkflowBinding, type WorkflowTap } from "./workflow-tap.js";
+import { powerSelection, prepareChange } from "./workflow-change.js";
 import { editSelection, phoneReviewFits, prepareWorkflowEdit } from "./workflow-edit.js";
 import { unsafeOnPhone } from "./workflow-secrets.js";
 
@@ -34,6 +35,7 @@ export class WorkflowFieldError extends Error {
 const hash = (data: unknown) => sha256(canonicalJson(data)).toString("hex");
 const selection = z.union([
   editSelection,
+  powerSelection,
   z.strictObject({ proposal: z.int().positive() }),
   z.strictObject({ project: z.string(), id: z.string(), revision: z.int().positive(), answers: z.array(z.string().max(4000)).max(8) }),
 ]);
@@ -129,6 +131,7 @@ function build(store: Store, who: VerifiedApprover, target: WorkflowSelection, n
     return { repo: action.repo, operation: action.operation, revision: Number(action.state["revision"]), stamp: action.stamp,
       title, button, proposal: target.proposal, lines, exact: { action, steps: exact } };
   }
+  if ("change" in target) return prepareChange(store, who, target, now, phone, rows);
   if ("edit" in target) return prepareWorkflowEdit(store, who, target, now, phone, rows);
   const repo = repos.find(r => hash(r) === target.project);
   if (!repo) throw Error("Choose an available project.");

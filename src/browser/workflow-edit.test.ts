@@ -19,7 +19,7 @@ import { STAGE_HANDOFFS, stageFieldsOf } from "../contracts/stage-output.js";
 import { ZonePanel } from "./views/flow-view.js";
 import { matchingSteps } from "./views/workflow-step-library.js";
 import { addStep, blockEditor, moveStep, type Words } from "./views/workflow-block-edits.js";
-import { copyStep, lastStep, startSpots, withoutStep, type Draft } from "./views/workflow-steps.js";
+import { copyStep, lastStep, optionsGone, startSpots, withoutStep, type Draft } from "./views/workflow-steps.js";
 
 // Observe data read by the controls, independent of their layout, text and styling.
 test("the web settings read every field described to native clients, and only those fields", () => {
@@ -275,6 +275,15 @@ test("the Mac and iPhone apps are told which step each start begins in, and noth
     expect(summary.startSteps).toEqual([]);
     expect(Buffer.byteLength(JSON.stringify({ ok: true, result: summary }))).toBeLessThan(MAX_FRAME_PAYLOAD_BYTES);
   } finally { store.close(); }
+});
+
+test("removing or changing the last step an option speaks to says that the option goes too", () => {
+  const { stages } = flowFromSteps([{ id: "look", title: "Look", kind: "report" }, { id: "build", title: "Build", kind: "task" }]);
+  const options = [{ label: "Security audit", steps: ["build"], line: "" }, { label: "Depth", steps: ["look", "build"], line: "" }];
+  const kept = (steps: readonly { id: string }[]) => optionsGone(options, steps as Parameters<typeof optionsGone>[1]);
+  expect(kept(stages)).toEqual([]);
+  expect(kept(stages.filter(one => one.id !== "build"))).toEqual(["The option “Security audit” goes too."]);
+  expect(kept(stages.map(one => ({ ...one, kind: "notify" })))).toEqual(["The options “Security audit” and “Depth” go too."]);
 });
 
 test("each start is one plain sentence, and a paused one says so", () => {

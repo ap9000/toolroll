@@ -39,6 +39,16 @@ function expectTaskTracked(id: string, tracked: boolean): void {
   expect(fingerprint()).toBe(before);
 }
 
+test("switching an option nudges an open page, though the flow itself doesn't change", () => {
+  const flow = store.getFlow(fixture.flow)!, drawn = JSON.parse(flow.definitionJson) as { stages: { id: string; kind: string }[] }, step = drawn.stages.find(one => one.kind === "task")!.id;
+  const option = { id: "audit", label: "Security audit", kind: "toggle", steps: [step], value: "off", values: [{ id: "on", label: "On", says: "Check for known problems." }, { id: "off", label: "Off", says: "" }] };
+  expect(store.saveFlow(flow.id, { name: flow.name, definitionJson: JSON.stringify({ ...drawn, options: [option] }), sawRevision: flow.revision, by: "alex" }, now)).toBe(true);
+  const saved = store.getFlow(flow.id)!, before = fingerprint();
+  expect(store.flipFlowOption(flow.id, { option: "audit", from: "off", to: "on", sawRevision: saved.revision, by: "alex" }, now)).toBe(true);
+  expect(fingerprint()).not.toBe(before);
+  expect(store.getFlow(flow.id)).toEqual({ ...saved, definitionJson: expect.stringContaining('"value":"on"') as string });
+});
+
 test("task checkpoints change the fingerprint even when no card or task timestamp changes", () => {
   const card = store.getFlowCard(fixture.card), task = store.getTask(fixture.id), before = fingerprint();
   fixture.checkpoint(["current", "pending"]);

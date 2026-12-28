@@ -111,6 +111,19 @@ test("a step taken up is judged by what was running, whatever the drawing says b
   expect(store.getFlowCard(other)!.waiting).toContain("Toolroll can't tell whether it went through.");
 });
 
+test("an option switched meanwhile is no new drawing: a look-up Toolroll stopped in runs again", async () => {
+  const option = { id: "audit", label: "Security audit", kind: "toggle", steps: ["write"], value: "off", values: [{ id: "on", label: "On", says: "Check for known problems." }, { id: "off", label: "Off", says: "" }] };
+  const drawn = flowFromSteps([INBOX, { id: "call", title: "Call", kind: "request", method: "GET", url: "https://desk.example/x" }, DRAFT], null);
+  const flow = store.createFlow({ repo, name: "Ship it", definitionJson: JSON.stringify({ ...drawn, options: [option] }), by: "alex" }, T0), card = cardIn(flow, "call");
+  await stopIn(1, begun => ({ fetch: (() => { begun(); return stopped(); }) as typeof fetch }));
+  expect(store.flipFlowOption(flow, { option: "audit", from: "off", to: "on", sawRevision: 1, by: "alex" }, at(2))).toBe(true);
+  const fetched = vi.fn(async () => new Response("ok"));
+  await runFlowSteps(store, repo, at(5), io({ fetch: fetched as unknown as typeof fetch }));
+  expect(fetched).toHaveBeenCalledTimes(1);
+  expect(asked()).toEqual([]);
+  expect(store.getFlowCard(card)!.stage).toBe("write");
+});
+
 test("a card moved on from a step Toolroll stopped in: its person hears once when it may have acted, and never when it can't have", async () => {
   const flow = flowOf([INBOX, EMAIL, DRAFT]), [mailed, drafted] = [cardIn(flow, "send"), cardIn(flow, "write")];
   await new Promise<void>(begun => {
