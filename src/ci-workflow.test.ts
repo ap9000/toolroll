@@ -74,7 +74,8 @@ const LANE = "${{ always() && !(needs.scope.result == 'success' && (needs.scope.
 const LANE_CI = "${{ always() && !(needs.scope.result == 'success' && (needs.scope.outputs.areas == 'docs-only' || needs.scope.outputs.areas == 'web-only') && needs.scope.outputs.reuse != 'true') }}";
 // ci.yml's macOS engine build and macOS shards: also left out on a pull request whose scope proved reuse (its join verifies
 // reuse) or proved both the release files and the Mac check on the base. The join checks both again.
-const MACOS_CI = "${{ always() && !(needs.scope.result == 'success' && (needs.scope.outputs.areas == 'docs-only' || needs.scope.outputs.areas == 'web-only') && needs.scope.outputs.reuse != 'true') && !(github.event_name == 'pull_request' && needs.scope.result == 'success' && (needs.scope.outputs.reuse == 'true' || needs.scope.outputs.release_files == 'true')) }}";
+// A cancelled run starts none of them: GitHub gives five Macs at once. The join always runs, and fails without their success.
+const MACOS_CI = "${{ !cancelled() && !(needs.scope.result == 'success' && (needs.scope.outputs.areas == 'docs-only' || needs.scope.outputs.areas == 'web-only') && needs.scope.outputs.reuse != 'true') && !(github.event_name == 'pull_request' && needs.scope.result == 'success' && (needs.scope.outputs.reuse == 'true' || needs.scope.outputs.release_files == 'true')) }}";
 const REUSE_STEP = "${{ needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true' }}";
 const NOT_REUSE_STEP = "${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}";
 const NOT_REUSE_OR_RELEASE_FILES_STEP = "${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') && !(needs.scope.result == 'success' && needs.scope.outputs.release_files == 'true') }}";
