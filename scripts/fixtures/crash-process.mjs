@@ -1,6 +1,6 @@
 /** Deterministic external processes for the real CLI crash harness. Never calls a model. */
-import { mkdirSync, renameSync, appendFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { renameSync, appendFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
@@ -9,17 +9,17 @@ const kind = process.env.SO_CRASH_KIND ?? process.argv[2];
 const control = process.env.SO_CRASH_CONTROL ?? process.argv[3];
 if (!control) throw new Error("This process only runs inside a crash fixture.");
 const config = JSON.parse(readFileSync(join(control, "config.json"), "utf8"));
-const journal = process.env.npm_config_cache ? join(dirname(process.env.npm_config_cache), "crash-canary") : control;
-if (journal !== control) mkdirSync(journal, { recursive: true });
-const event = (name, data = {}) => appendFileSync(join(journal, "events.jsonl"), JSON.stringify({ name, pid: process.pid, at: Date.now(), cwd: process.cwd(), ...data }) + "\n");
+const event = (name, data = {}) => appendFileSync(join(control, "events.jsonl"), JSON.stringify({ name, pid: process.pid, at: Date.now(), cwd: process.cwd(), ...data }) + "\n");
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const alive = pid => { try { process.kill(pid, 0); return true; } catch (error) { if (error.code !== "ESRCH") throw error; return false; } };
 const checkpoint = async (stage, writer = false) => {
+  const draft = join(process.cwd(), "result.txt");
   if (stage !== config.stage || existsSync(join(control, "released"))) return;
-  writeFileSync(join(journal, "checkpoint.tmp"), JSON.stringify({ stage, pid: process.pid, cwd: process.cwd(), at: Date.now() }));
-  renameSync(join(journal, "checkpoint.tmp"), join(journal, "checkpoint.json"));
+  writeFileSync(join(control, "checkpoint.tmp"), JSON.stringify({ stage, pid: process.pid, cwd: process.cwd(), at: Date.now() }));
+  renameSync(join(control, "checkpoint.tmp"), join(control, "checkpoint.json"));
   while (!existsSync(join(control, "released"))) {
-    if (writer) writeFileSync(join(process.cwd(), "result.txt"), "recovered\n");
+    // Rewritten in place: emptying the file first would let the kill land on an empty draft of the stand-in's own making.
+    if (writer) writeFileSync(draft, "recovered\n", { flag: existsSync(draft) ? "r+" : "w" });
     await sleep(25);
   }
 };
@@ -57,7 +57,7 @@ const output = event => console.log(JSON.stringify(event));
 output({ type: "system", subtype: "init", session_id: session });
 const speak = value => output({ type: "result", subtype: "success", is_error: false, session_id: session, result: typeof value === "string" ? value : JSON.stringify(value), num_turns: 1 });
 const phase = /STANDING-ORDERS-DONE-[a-f0-9]{16}\.json/.test(prompt) ? "build" : "plan";
-const initial = existsSync(join(journal, "checkpoint.json")) ? JSON.parse(readFileSync(join(journal, "checkpoint.json"), "utf8")) : null;
+const initial = existsSync(join(control, "checkpoint.json")) ? JSON.parse(readFileSync(join(control, "checkpoint.json"), "utf8")) : null;
 const previousGone = initial !== null && initial.pid !== process.pid && !alive(initial.pid);
 if (initial !== null && !previousGone && (initial.stage === "building" || !existsSync(join(control, "released")))) {
   event("overlapping-writer", { original: initial.pid, stage: initial.stage });
@@ -66,15 +66,14 @@ event("provider-start", { phase, session, previousGone, resume: args.includes("-
   draft: phase === "build" && existsSync("result.txt") ? readFileSync("result.txt", "utf8") : null });
 if (phase === "plan") {
   await checkpoint("planning");
-  const file = /STANDING-ORDERS-PLAN-[a-f0-9]{16}\.json/.exec(prompt)?.[0];
+  const file = /(?<=`)[^`\n]*STANDING-ORDERS-PLAN-[a-f0-9]{16}\.json(?=`)/.exec(prompt)?.[0];
   if (!file) throw new Error("Missing plan nonce");
-  writeFileSync(file, JSON.stringify({ goal: "Write the result and verify it.", outOfScope: "No publication.", touches: ["result.txt"], acceptance: config.acceptance,
+  writeFileSync(file, JSON.stringify({ goal: "Write the result and verify it.", outOfScope: "No publication.", touches: ["result.txt"], acceptance: config.acceptance, ownerQuestions: [],
     plan: "## Approach\nWrite the result.\n## Milestones\n- Write result.txt.\n## Dependencies\n- None.\n## Risks\n- Interrupted work.\n## Proof\n- c1: Inspect result.txt.\n- c2: Run the approved check." }));
   speak("Plan prepared.");
 } else {
   const path = "result.txt";
-  const existed = existsSync(path);
-  if (!existed) writeFileSync(path, "recovered\n");
+  if (!existsSync(path)) writeFileSync(path, "recovered\n");
   if (config.stage === "repair" && initial === null) {
     // Leave real edits but no handoff. The builder asks the same session to finish it.
     if (args.includes("--resume")) await checkpoint("repair", true);
@@ -88,9 +87,10 @@ if (phase === "plan") {
   const rubricFile = readdirSync(".").find(name => name.startsWith("STANDING-ORDERS-RUBRIC-"));
   const rubric = JSON.parse(readFileSync(rubricFile, "utf8"));
   const proofFile = doneFile.replace("-DONE-", "-PROOF-");
-  const tracked = ["after-commit", "verification"].includes(config.stage) && existsSync(join(control, "released"));
+  // An honest agent says no-change when an earlier attempt already committed this exact file.
+  const committed = spawnSync(config.git, ["show", `HEAD:${path}`], { encoding: "utf8" }).stdout === "recovered\n";
   writeFileSync(proofFile, JSON.stringify({ version: 1, criteria: rubric.map(one => ({ id: one.id, statement: one.statement, verdict: "met", how: "Fixture result and approved check.", evidence: one.evidence.map(kind => ({ kind, ref: kind === "check" ? config.check : path })) })), checks: [{ command: config.check, exitCode: 0, summary: "Fixture expectation; the worker independently runs this command." }], changed: [path], screenshots: [], caveats: [] }));
-  writeFileSync(doneFile, JSON.stringify({ version: 2, status: existed && tracked ? "no-change" : "completed", conclusion: "The requested result is present.", changes: ["result.txt contains recovered."], verification: [], followUps: [] }));
+  writeFileSync(doneFile, JSON.stringify({ version: 2, status: committed ? "no-change" : "completed", conclusion: "The requested result is present.", changes: ["result.txt contains recovered."], verification: [], followUps: [] }));
   speak("Fixture finished.");
 }
 event("provider-end", { phase });

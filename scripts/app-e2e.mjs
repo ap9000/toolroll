@@ -4463,6 +4463,8 @@ await journey("maya", SCRIPTED, "The lead queue: messages sent while the lead an
     await send.click();
     await until(`"${text}" to leave the box`, async () => (await page.inputValue("[data-workspace-composer] textarea")) === "", { timeoutMs: 15_000, everyMs: 200 });
   };
+  // Every queue row made from here on is this journey's, whatever it says; what earlier journeys left isn't counted.
+  const { id: before } = rows("SELECT COALESCE(MAX(id), 0) AS id FROM lead_message")[0];
   await say("Summarise the refunds, slowly.");
   await until("the first reply to be running", async () => rows("SELECT 1 FROM mate_turn WHERE state = 'running'").length === 1, { timeoutMs: 15_000 });
   const { id: firstTurn, thread } = rows("SELECT id, thread FROM mate_turn WHERE state = 'running' ORDER BY id DESC LIMIT 1")[0];
@@ -4511,9 +4513,9 @@ await journey("maya", SCRIPTED, "The lead queue: messages sent while the lead an
   }, { timeoutMs: w.scripted ? 60_000 : 2 * REAL_TURN_MS, everyMs: 250 });
   // One turn answered all three messages: no second turn, both queue rows answered inside it.
   if (rows(`SELECT COUNT(*) AS n FROM mate_turn WHERE id > ${firstTurn}`)[0].n !== 0) throw new Error("a joined message was answered by a second turn");
-  const joined = rows("SELECT message, status, turn_id FROM lead_queue WHERE status <> 'cancelled' ORDER BY message");
+  const joined = rows(`SELECT message, status, turn_id FROM lead_queue WHERE message > ${before} AND status <> 'cancelled' ORDER BY message`);
   if (joined.length !== 2 || joined.some(row => row.status !== "answered" || row.turn_id !== firstTurn)) throw new Error(`lead queue rows: ${JSON.stringify(joined)}`);
-  if (rows("SELECT 1 FROM lead_queue WHERE status = 'cancelled' AND turn_id IS NULL").length !== 1) throw new Error("the removed message is not cancelled");
+  if (rows(`SELECT 1 FROM lead_queue WHERE message > ${before} AND status = 'cancelled' AND turn_id IS NULL`).length !== 1) throw new Error("the removed message is not cancelled");
   const replyId = rows(`SELECT id FROM lead_message WHERE turn = ${firstTurn} AND role = 'assistant' ORDER BY id DESC LIMIT 1`)[0].id;
   await waitFor(page.locator(`[data-message-id="${replyId}"] [data-joined-message]`).nth(1), "both joined messages inside the reply", { timeoutMs: 15_000 });
   const shownOrder = await page.evaluate(id => [...document.querySelectorAll(`[data-message-id="${id}"] [data-joined-message]`)].map(one => Number(one.getAttribute("data-joined-message"))), replyId);

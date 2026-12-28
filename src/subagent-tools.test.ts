@@ -5,7 +5,7 @@
  * scripted. Every call is a receipt, an ask-first call waits for its person,
  * and Approve makes exactly the call they saw.
  */
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -289,6 +289,30 @@ test("Toolroll stops while a subagent's call is being made: a look-up is made ag
   expect(store.getFlowCard(lookup)!.stage).toBe("inbox");
   expect(asked).toEqual(["refund_order", "lookup_order"]);
   expect(made()).toEqual([]);
+});
+
+test("a database too busy to save how a subagent's call ended: a call that may have acted is never made again, and its person is asked", async () => {
+  setToolRules(store, mate, "shop", { refund_order: { use: "free" } }, "alex", T0, PROVED);
+  const use = { action: "use_tool", tool: "shop.refund_order", input: '{"order": "1052", "amount": 5}', reason: "Damaged." };
+  const move = store.moveSubagentCall.bind(store), asked: string[] = [];
+  // SQLite's own SQLITE_BUSY, as node:sqlite throws it, each time the end of the call is written: `busy` of them are left,
+  // and each comes after a minute, longer than the write is tried for. The last try is past that.
+  const real = performance.now.bind(performance), clock = vi.spyOn(performance, "now");
+  onTestFinished(() => { clock.mockRestore(); });
+  let busy = 1, ahead = 0;
+  clock.mockImplementation(() => real() + ahead);
+  store.moveSubagentCall = (...given) => { if (asked.length > 0 && busy-- > 0) { ahead += 60_000; throw Object.assign(new Error("database is locked"), { errcode: 5 }); } return move(...given); };
+  const callTool: NonNullable<StepIo["callTool"]> = async (_spec, _secrets, name) => { asked.push(name); return { ok: true, text: "Refunded.", isError: false }; };
+  const saved = cardFor("Refund $5 on order 1052");
+  await runFlowSteps(store, repo, at(1), { ...io(turns(use, { action: "route", answer: "Refunded", text: "Refunded $5.", reason: "Done." })), callTool });
+  // Busy once: waited out, and the turn goes on with its answer.
+  expect([asked, store.getFlowCard(saved)!.stage]).toEqual([["refund_order"], "done"]);
+  busy = 2;
+  const lost = cardFor("Refund $5 on order 1052 too"), again = turns(use, use);
+  await runFlowSteps(store, repo, at(2), { ...io(again), callTool });
+  await runFlowSteps(store, repo, at(5), { ...io(again), callTool });
+  expect(asked).toEqual(["refund_order", "refund_order"]);
+  expect(store.getFlowCard(lost)!.waiting).toMatch(/refund.* was being used.*Toolroll can't tell whether it went through\./i);
 });
 
 test("once a call got no answer, the same action asks its person on that card, though its rule lets it act alone; reading stays free", async () => {

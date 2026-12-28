@@ -8,6 +8,8 @@
  *   check) and `source.md` (where it came from). A case's version is the sha256 of its folder; a link or anything but a
  *   regular file in it refuses the whole set. A case is a draft until a person validates its expected outcome
  *   (`validatedBy` in case.json, changed only in a release a person approves: `evals/` is a policy path).
+ * - **Drafts** captured from real bugs (eval-capture.ts) live in `evals/drafts/<id>/`, outside the manifest: a broken or
+ *   unfinished one never touches the set above, none can say it's validated, and one runs only by name, in a diagnostic.
  * - **Campaigns**: canonical (no flags) seals every case, its version, its pin, k = 3 and the installed build; it is
  *   refused while any case is a draft or any pin isn't an exact model id. Anything else is diagnostic. Admission is one
  *   transaction with a person's proof: no release operation reserved, no deploy draining, one canonical campaign at a
@@ -26,7 +28,7 @@ import { identityProvider, lstartToIso, processIdentity } from "./process-identi
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { closeSync, constants, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, realpathSync, rmSync, writeSync } from "node:fs";
-import { dirname, join, relative, sep } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { homedir, hostname } from "node:os";
 import { sameMachineHost } from "./machine-identity.js";
 import { fileURLToPath } from "node:url";
@@ -34,7 +36,7 @@ import { createRequire } from "node:module";
 import { readVerifiedCommit, verifiedBlobs } from "./commit-extract.js";
 import { updateAdmissionPaused } from "./update-gate.js";
 import { EVAL_GATE_ENV, evalGateOverLimit, evalGateSlots, limiter, openEvalGate, readNoFollow } from "./eval-gate.js";
-import { runOracle, type OracleVerdict } from "./eval-oracle.js";
+import { digestOf, folderFiles, runOracle, type OracleVerdict } from "./eval-oracle.js";
 import { personProof } from "./person-proof.js";
 import { observeProcessTree, stopProcessTree } from "./process-tree.js";
 import { processMayBeAlive } from "./process-liveness.js";
@@ -54,12 +56,10 @@ const EVAL_K = 3;
 const EVAL_MAX_REPLACEMENTS = 3;
 /** Attempts at once within one campaign. */
 const EVAL_CONCURRENCY = 2;
-const CASE_ID = /^[a-z0-9][a-z0-9-]{0,47}$/;
-const FIXTURE_PATH = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}(\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}){0,3}$/;
+export const CASE_ID = /^[a-z0-9][a-z0-9-]{0,47}$/;
+export const FIXTURE_PATH = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}(\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}){0,3}$/;
 /** Names that pick a model for you: never a pin. */
 const MODEL_ALIASES = new Set(["sonnet", "opus", "haiku", "default", "best", "opusplan", "sonnet[1m]", "opus[1m]"]);
-const MAX_CASE_FILES = 64;
-const MAX_CASE_FILE_BYTES = 256 * 1024;
 
 type EvalCaseKind = "build" | "ask";
 export type EvalCase = {
@@ -84,37 +84,6 @@ export type EvalCase = {
 export type EvalSet = { ok: true; root: string; manifestDigest: string; cases: EvalCase[] } | { ok: false; problem: string };
 
 const sha256 = (value: string | Buffer): string => createHash("sha256").update(value).digest("hex");
-
-/** Every regular file under `dir` (relative path → bytes), never through a link; null with why when anything else is
- * there or a limit is passed. */
-function folderFiles(dir: string, limit = MAX_CASE_FILES): { ok: true; files: Map<string, Buffer> } | { ok: false; problem: string } {
-  const files = new Map<string, Buffer>();
-  const walk = (at: string, depth: number): string | null => {
-    if (depth > 4) return `${relative(dir, at)} is nested too deep`;
-    let names: string[];
-    try { names = readdirSync(at).sort(); } catch { return `${relative(dir, at) || "the case folder"} can't be read`; }
-    for (const name of names) {
-      const path = join(at, name);
-      const stat = lstatSync(path);
-      if (stat.isDirectory()) { const problem = walk(path, depth + 1); if (problem !== null) return problem; continue; }
-      if (!stat.isFile()) return `${relative(dir, path)} is a link or not a regular file`;
-      const bytes = readNoFollow(path, MAX_CASE_FILE_BYTES);
-      if (bytes === null) return `${relative(dir, path)} can't be read or is over ${MAX_CASE_FILE_BYTES} bytes`;
-      files.set(relative(dir, path).split(sep).join("/"), bytes);
-      if (files.size > limit) return `the folder holds more than ${limit} files`;
-    }
-    return null;
-  };
-  const problem = walk(dir, 0);
-  return problem === null ? { ok: true, files } : { ok: false, problem };
-}
-
-/** A folder's digest: every file's path and bytes, in path order. */
-function digestOf(files: Map<string, Buffer>): string {
-  const hash = createHash("sha256");
-  for (const [path, bytes] of [...files].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) hash.update(path).update("\0").update(sha256(bytes)).update("\0");
-  return hash.digest("hex");
-}
 
 /** Why a pin isn't an exact model id, or null. An alias, an empty or odd value, or a non-Claude provider is no pin. */
 export function exactModelProblem(pin: { provider?: unknown; model?: unknown } | null | undefined): string | null {
@@ -190,18 +159,58 @@ export function loadEvalSet(root: string = EVALS_ROOT): EvalSet {
   return { ok: true, root, manifestDigest: sha256(JSON.stringify({ manifest: sha256(manifestBytes), cases: cases.map(one => [one.id, one.version]) })), cases };
 }
 
+/** The drafts beside the set, and why any folder there isn't one. Never fails the set: a problem here is only said. */
+export function loadDraftCases(root: string = EVALS_ROOT): { drafts: EvalCase[]; problems: string[] } {
+  const drafts: EvalCase[] = [], problems: string[] = [];
+  let ids: string[];
+  try { ids = readdirSync(join(root, "drafts")).sort(); } catch { return { drafts, problems }; }
+  for (const id of ids) {
+    const one = draftOf(root, id);
+    if (one.ok) drafts.push(one.value); else problems.push(one.problem);
+  }
+  return { drafts, problems };
+}
+
+function draftOf(root: string, id: string): ReturnType<typeof caseOf> {
+  const bad = (why: string) => ({ ok: false as const, problem: `draft ${id}: ${why}` });
+  const dir = join(root, "drafts", id);
+  try { if (!CASE_ID.test(id) || !lstatSync(dir).isDirectory()) return bad("it isn't a case folder"); } catch { return bad("it can't be read"); }
+  if (lstatSync(join(root, "cases", id), { throwIfNoEntry: false }) !== undefined) return bad("the set already has a case with that name");
+  const files = folderFiles(dir);
+  if (!files.ok) return bad(files.problem);
+  const one = caseOf(id, dir, files.files);
+  // Being in `drafts/` is what makes it one: a name written here is never a person's validation.
+  return one.ok && one.value.validatedBy !== null ? bad("it says it's validated, but only a case in evals/cases can be") : one;
+}
+
+/** A case folder's version as it is on disk now, or null when it can't be read. */
+function versionNow(one: EvalCase): string | null {
+  const files = folderFiles(one.dir);
+  return files.ok ? digestOf(files.files) : null;
+}
+
+/** What a campaign seals of its cases: the set, and each draft it runs (the set's own digest doesn't cover those). */
+export function campaignDigest(set: Extract<EvalSet, { ok: true }>, cases: readonly EvalCase[], version: (one: EvalCase) => string | null = one => one.version): string {
+  const drafts = cases.filter(one => !set.cases.some(kept => kept.id === one.id));
+  return drafts.length === 0 ? set.manifestDigest : sha256(JSON.stringify({ set: set.manifestDigest, drafts: drafts.map(one => [one.id, version(one)]) }));
+}
+
 export type CampaignAsk = { cases?: string[]; k?: number; diagnostic?: boolean };
 export type CampaignPlan = { canonical: boolean; k: number; cases: EvalCase[] };
 
 /** What a campaign runs. Canonical (nothing asked): every case, k = 3, refused while any case is a draft. Diagnostic
- * (anything asked): a report only. Either way every case runs under an exact model pin. */
-export function planCampaign(set: Extract<EvalSet, { ok: true }>, ask: CampaignAsk): { ok: true; plan: CampaignPlan } | { ok: false; problem: string } {
+ * (anything asked): a report only, and the only kind that runs a draft from `evals/drafts`, by name. Either way every
+ * case runs under an exact model pin. */
+export function planCampaign(set: Extract<EvalSet, { ok: true }>, ask: CampaignAsk, drafts: readonly EvalCase[] = []): { ok: true; plan: CampaignPlan } | { ok: false; problem: string } {
   const canonical = ask.cases === undefined && ask.k === undefined && ask.diagnostic !== true;
   const k = ask.k ?? EVAL_K;
   if (!Number.isInteger(k) || k < 1 || k > 5) return { ok: false, problem: "--k is a whole number from 1 to 5" };
-  const unknown = (ask.cases ?? []).filter(id => !set.cases.some(one => one.id === id));
+  const known = [...set.cases, ...drafts];
+  const unknown = (ask.cases ?? []).filter(id => !known.some(one => one.id === id));
   if (unknown.length > 0) return { ok: false, problem: `no case is named ${unknown.join(", ")}` };
-  const cases = ask.cases === undefined ? set.cases : set.cases.filter(one => ask.cases!.includes(one.id));
+  const early = ask.diagnostic === true ? [] : drafts.filter(one => ask.cases?.includes(one.id)).map(one => one.id);
+  if (early.length > 0) return { ok: false, problem: `${early.join(", ")} ${early.length === 1 ? "is a draft" : "are drafts"}: add --diagnostic to run ${early.length === 1 ? "it" : "them"}` };
+  const cases = ask.cases === undefined ? set.cases : known.filter(one => ask.cases!.includes(one.id));
   if (cases.length === 0) return { ok: false, problem: "no case to run" };
   for (const one of cases) {
     const problem = exactModelProblem(one.pin);
@@ -461,12 +470,12 @@ function folderFilesDeep(dir: string): string {
 }
 
 /** How an attempt's world is started: the child command (the installed binary's `evals attempt`, or a test's world). */
-type AttemptCommand = (input: { campaign: string; caseId: string; n: number; worldDir: string; databaseFile: string; gateDir: string }) => { file: string; args: string[]; env: Record<string, string> };
+type AttemptCommand = (input: { campaign: string; caseId: string; caseVersion: string; n: number; worldDir: string; databaseFile: string; gateDir: string }) => { file: string; args: string[]; env: Record<string, string> };
 
 export type AttemptDeps = {
   command: AttemptCommand;
   /** The oracle (eval-oracle.ts runOracle by default: a separate process from the installed release). */
-  oracle?: (input: { databaseFile: string | null; caseDir: string; inputDir: string; timeoutMs: number; deny?: readonly string[] }) => Promise<OracleVerdict>;
+  oracle?: (input: { databaseFile: string | null; caseDir: string; version: string; inputDir: string; timeoutMs: number; deny?: readonly string[] }) => Promise<OracleVerdict>;
   /** Where worlds are made (a folder the plane owns). */
   workRoot: string;
   /** How long the world's processes get to end after its child does, before the attempt is an error. */
@@ -610,7 +619,7 @@ export async function runEvalAttempt(store: Store, input: { campaign: string; on
     mkdirSync(stateDir, { mode: 0o700 });
     mkdirSync(gateDir, { mode: 0o700 });
     openEvalGate(gateDir, { v: 2, max: one.maxDispatches });
-    const spec = deps.command({ campaign: input.campaign, caseId: one.id, n: input.n, worldDir, databaseFile, gateDir });
+    const spec = deps.command({ campaign: input.campaign, caseId: one.id, caseVersion: one.version, n: input.n, worldDir, databaseFile, gateDir });
     ran = await runWorldProcess({ ...spec, env: { ...spec.env, [EVAL_GATE_ENV]: gateDir } }, worldDir, one.timeoutMinutes * 60_000, deps.settleMs ?? 30_000,
       pgid => { spawned = true; markAttemptWorld(store, attempt, worldDir!, pgid); }, processes => recordWorldProcesses(store, attempt, processes));
     if (ran.stopped) deps.onTreeGone?.();
@@ -622,6 +631,7 @@ export async function runEvalAttempt(store: Store, input: { campaign: string; on
   // A lingering tree has been stopped by now: its records are read all the same, so known spending is kept.
   const world = where === null ? null : openWorld(where.databaseFile);
   let result: AttemptResult;
+  let stopCampaign: string | null = null;
   const collected = where === null
     ? collectWorld(null, join(deps.workRoot, "no-world"), one.maxDispatches, "", now())
     : collectWorld(world, where.gateDir, one.maxDispatches, join(where.stateDir, "evidence"), now());
@@ -653,9 +663,14 @@ export async function runEvalAttempt(store: Store, input: { campaign: string; on
         result = resultOf("unevaluated", `the provider reported ${collected.modelReported ?? "no model"}, not the pinned ${one.pin.model}`, collected, wall());
       } else {
         const planeState = store.databaseFile();
+        // The check is read from the case's folder: only the version the attempt was built from may grade it.
+        const moved = () => versionNow(one) !== one.version;
         try {
-          const graded = await grade(world, worldDir!, one, deps, planeState);
-          result = resultOf(graded.outcome, graded.why, collected, wall());
+          const graded = moved() ? null : await grade(world, worldDir!, one, deps, planeState);
+          if (graded === null || moved()) {
+            stopCampaign = `case ${one.id} changed during the campaign`;
+            result = resultOf("error", stopCampaign, collected, wall());
+          } else result = resultOf(graded.outcome, graded.why, collected, wall());
         } catch (error) {
           result = resultOf("error", `the grading failed: ${error instanceof Error ? error.message.slice(0, 200) : String(error)}`, collected, wall());
         }
@@ -667,7 +682,6 @@ export async function runEvalAttempt(store: Store, input: { campaign: string; on
   // PR #263 review: a world whose process tree isn't proven stopped (its ancestry unknown, a process that outlived
   // SIGKILL, or a runner failure after the spawn) may still be dispatching. What it spent is unknown, never the part
   // its records show, and the campaign ends incomplete.
-  let stopCampaign: string | null = null;
   if ((ran !== null && !ran.stopped) || (ran === null && spawned)) {
     result = { ...result, apiMicrousd: null, subscriptionMicrousd: null, usageUnknown: true,
       invocations: [...result.invocations, { kind: "unrecorded", worldRef: "tree:unstopped", recorded: false, amount: UNKNOWN, modelReported: null }] };
@@ -696,7 +710,7 @@ async function grade(world: Store, worldDir: string, one: EvalCase, deps: Attemp
   const inputDir = realpathSync(mkdtempSync(join(worldDir, "graded-")));
   const extracted = extractGraded(join(worldDir, "repo"), String(built["head_revision"]), one.grade.files, inputDir);
   if (!extracted.ok) return { outcome: "fail", why: extracted.why };
-  const verdict = await (deps.oracle ?? runOracle)({ databaseFile, caseDir: one.dir, inputDir, timeoutMs: 60_000, deny: databaseFile === null ? [] : [dirname(databaseFile)] });
+  const verdict = await (deps.oracle ?? runOracle)({ databaseFile, caseDir: one.dir, version: one.version, inputDir, timeoutMs: 60_000, deny: databaseFile === null ? [] : [dirname(databaseFile)] });
   return { outcome: verdict.outcome, why: verdict.why };
 }
 
@@ -705,23 +719,23 @@ async function grade(world: Store, worldDir: string, one: EvalCase, deps: Attemp
 export type CampaignDeps = AttemptDeps & {
   /** The installed build's identity now (installedBuildDigest): a change stops the campaign as incomplete. */
   buildDigest: () => string;
-  /** The installed eval set now (loadEvalSet): a change stops the campaign as incomplete too. */
+  /** The installed eval set now (loadEvalSet): a change to it, or to a draft the campaign runs, stops it as incomplete too. */
   evalSet?: () => EvalSet;
   concurrency?: number;
 };
 
 /** Run an admitted campaign to its end: every sealed attempt (EVAL_CONCURRENCY at once), one replacement for an
  * attempt the plane recorded an error for (at most EVAL_MAX_REPLACEMENTS a campaign), then complete — or incomplete
- * when the installed build or eval set changed (checked before every attempt and again at the end), a deploy is
- * draining, or the runner itself failed. */
+ * when the installed build, eval set or a draft it runs changed (checked before every attempt and again at the end; each
+ * case again around its grading), a deploy is draining, or the runner itself failed. */
 export async function runEvalCampaign(store: Store, campaign: string, cases: readonly EvalCase[], deps: CampaignDeps): Promise<{ state: "complete" | "incomplete"; why: string | null }> {
   const now = deps.now ?? (() => new Date());
   const row = store.handle.prepare("SELECT k, build_digest, manifest_digest, state FROM eval_campaign WHERE id = ?").get(campaign);
   if (row === undefined || row["state"] !== "running") throw new Error(`campaign ${campaign} isn't running`);
   const k = Number(row["k"]), sealedBuild = String(row["build_digest"]), sealedSet = String(row["manifest_digest"]);
-  const setNow = (): string | null => { const set = (deps.evalSet ?? loadEvalSet)(); return set.ok ? set.manifestDigest : null; };
+  const setNow = (): string | null => { const set = (deps.evalSet ?? loadEvalSet)(); return set.ok ? campaignDigest(set, cases, versionNow) : null; };
   const changed = (): string | null => deps.buildDigest() !== sealedBuild ? "the installed build changed during the campaign"
-    : setNow() !== sealedSet ? "the installed eval set changed during the campaign"
+    : setNow() !== sealedSet ? "the installed eval set, or a draft it runs, changed during the campaign"
     : updateAdmissionPaused(store.handle) ? "a deploy began draining during the campaign" : null;
   let stop: string | null = null;
   let replacements = 0;

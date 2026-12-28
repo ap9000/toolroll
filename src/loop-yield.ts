@@ -100,6 +100,24 @@ export async function withPriorityWriter<T>(store: Pick<Store, "raw">, body: () 
   }
 }
 
+/** Whether another connection holds SQLite's write lock right now: a BEGIN IMMEDIATE with no wait, let go at once.
+ * SQLITE_BUSY in any extended form is a yes; anything else is the caller's own statements' to meet. */
+export function writerHeld(store: Pick<Store, "raw">): boolean {
+  const db = store.raw() as Database & { isTransaction?: boolean; isOpen?: boolean };
+  if (db.isTransaction === true) return false;
+  const wait = Number(db.prepare("PRAGMA busy_timeout").get()?.["timeout"] ?? 0);
+  db.exec("PRAGMA busy_timeout = 0");
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    db.exec("ROLLBACK");
+    return false;
+  } catch (error) {
+    return (Number((error as { errcode?: unknown } | null)?.errcode) & 0xff) === 5;
+  } finally {
+    if (db.isOpen !== false) db.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.trunc(wait))}`);
+  }
+}
+
 /**
  * Waits, without holding the event loop, until no other connection holds the database's write lock, or `budgetMs` has
  * gone by: a BEGIN IMMEDIATE with no wait, let go at once, tried every WRITER_POLL_MS. Every statement on a Store waits
@@ -152,19 +170,7 @@ export async function writerFree(
       await new Promise(done => setTimeout(done, pollMs));
       continue;
     }
-    try {
-      const wait = Number(db.prepare("PRAGMA busy_timeout").get()?.["timeout"] ?? 0);
-      db.exec("PRAGMA busy_timeout = 0");
-      try {
-        db.exec("BEGIN IMMEDIATE");
-        db.exec("ROLLBACK");
-      } catch (error) {
-        // SQLITE_BUSY in any extended form: someone else writes now. Anything else is the caller's statements' to meet.
-        busy = (Number((error as { errcode?: unknown } | null)?.errcode) & 0xff) === 5;
-      } finally {
-        if (!isClosed()) db.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.trunc(wait))}`);
-      }
-    } catch { return !isClosed(); /* closed: stop waiting; otherwise let the caller's statements say what's wrong */ }
+    try { busy = writerHeld(store); } catch { return !isClosed(); /* closed: stop waiting; otherwise let the caller's statements say what's wrong */ }
     if (!busy) {
       lastBusy.delete(db);
       // Give timers and I/O a turn when waking after contention so waiting passes don't stack synchronously.

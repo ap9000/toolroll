@@ -4,6 +4,7 @@ import { recordAgentSaid } from "./store.js";
 import { failLaunch, launchVerdictWords } from "./launch-failures.js";
 import { blockAfterSignedOut } from "./fallback.js";
 import { authorizeCheckOnly } from "./check-only.js";
+import { forgetSettledHandoff } from "./handoff-taken.js";
 import { proposeNewRoute } from "./route-change.js";
 import { originalTaskBase, focusedTestCommandSupported } from "./observations.js";
 /**
@@ -200,9 +201,11 @@ export function disposeBuildOutcome(context: DisposeContext, result: BuildResult
   // is built and stored right after commit so disk reads never hold the write lock and
   // any failure leaves a durable, diagnosable pending intent for sweep reconstruction.
   let pendingReceipt: PendingDoneReceipt | null = null;
-  const disposition = context.store.transact(() =>
-    disposeBuildOutcomeLocked(context, result, pending => { pendingReceipt = pending; }),
-  );
+  const disposition = context.store.transact(() => {
+    const ended = disposeBuildOutcomeLocked(context, result, pending => { pendingReceipt = pending; });
+    forgetSettledHandoff(context.store, context.runId);
+    return ended;
+  });
   if (pendingReceipt !== null) {
     emitWorkerDoneReceipt(context.store, pendingReceipt, context.clock());
   }
@@ -220,6 +223,9 @@ function disposeBuildOutcomeLocked(
     markWorkerDonePending(store, { taskId, runId, repo, outcome }, clock());
     scheduleReceipt({ taskId, runId, repo, evRoot, outcome });
   };
+
+  // A slow worker can wake after another one recovered its attempt. That ending stands: the next attempt goes by it.
+  const settled = (): boolean => store.getRun(runId)?.outcome != null;
 
   // THE STOP FENCE at settlement (v52), before any arm below and inside
   // its own transaction: a stop recorded against this attempt (or the
@@ -358,7 +364,7 @@ function disposeBuildOutcomeLocked(
       return { kind: "built", committed: result.committed, noChange: result.noChange === true };
     }
     store.transact(() => {
-      store.finishRun(runId, { outcome: "failed", reason: "fenced", committed: result.committed, now: clock() });
+      if (!settled()) store.finishRun(runId, { outcome: "failed", reason: "fenced", committed: result.committed, now: clock() });
       store.enqueueNotification(
         {
           source: { run: runId },
@@ -399,6 +405,7 @@ function disposeBuildOutcomeLocked(
     return { kind: "skipped", reason: result.reason as never };
   }
 
+  if (policy === "standalone" && result.reason === "fenced" && settled()) return { kind: "fenced" };
   if (policy === "standalone" && !(result.reason === "stopped" && leaseId !== undefined)) {
     if (result.reason === "malformed-decision" && leaseId !== undefined) {
       const sealed = finalize(store, leaseId, {
@@ -426,7 +433,7 @@ function disposeBuildOutcomeLocked(
 
   if (result.reason === "fenced") {
     // The lease did not survive the build. Nothing is ours to release.
-    store.finishRun(runId, { outcome: "refused", reason: "fenced", now: clock() });
+    if (!settled()) store.finishRun(runId, { outcome: "refused", reason: "fenced", now: clock() });
     return { kind: "fenced" };
   }
 

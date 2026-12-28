@@ -20,7 +20,7 @@ export const RUN_OPTIONS_KEY = "__options";
 
 /** An option as it was reviewed: everything but the value set now. */
 export const optionTerms = ({ value: _value, ...terms }: FlowOption) => terms;
-const sameTerms = (a: FlowOption, b: FlowOption) => JSON.stringify(optionTerms(a)) === JSON.stringify(optionTerms(b));
+export const sameTerms = (a: FlowOption, b: FlowOption) => JSON.stringify(optionTerms(a)) === JSON.stringify(optionTerms(b));
 
 const issue = (path: string, what: string): ContractIssue => ({ path, kind: "invalid", line: `${path}: ${what}` });
 

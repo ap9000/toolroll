@@ -81,9 +81,35 @@ struct WorkflowSayBox<Library: View>: View {
     }
 
     private var go: some View {
-        let thinking = say.phase == .thinking, ready = say.canSend && enabled
+        WorkflowGoButton(thinking: say.phase == .thinking, ready: say.canSend && enabled, focused: focused, id: "workflow.say", stop: say.stop) { focused = false; send() }
+    }
+
+    private func counted(_ characters: Int) -> String { characters == 1 ? "1 character" : "\(characters) characters" }
+
+    private func note(_ words: String, _ color: Color) -> some View {
+        Text(verbatim: words).font(DesignTokens.typeFootnote).foregroundStyle(color)
+            .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 12)
+    }
+}
+
+/// Sends the words, or stops while they are worked out.
+struct WorkflowGoButton: View {
+    let thinking, ready, focused: Bool
+    let id: String
+    let stop, send: () -> Void
+    @Environment(\.toolrollThemeColors) private var colors
+    @Environment(\.self) private var environment
+    @ScaledMetric(relativeTo: .body) private var circle: CGFloat = 32
+
+    #if os(macOS)
+    private static var touch: CGFloat { 32 }
+    #else
+    private static var touch: CGFloat { DesignTokens.targetTouch }
+    #endif
+
+    var body: some View {
         let pair = colors.buttons.pair(.primary, accent: environment.toolrollButtonAccent, cell: colors.surfaceCell, in: environment)
-        return Button { if thinking { say.stop() } else { focused = false; send() } } label: {
+        Button { if thinking { stop() } else { send() } } label: {
             Image(systemName: thinking ? "stop.fill" : "arrow.up")
                 .font(.system(size: min(circle, 44) * 0.45, weight: .bold))
                 .foregroundStyle(pair.text)
@@ -98,14 +124,7 @@ struct WorkflowSayBox<Library: View>: View {
         .keyboardShortcut(focused ? KeyboardShortcut(.return, modifiers: .command) : nil)
         #endif
         .accessibilityLabel(thinking ? "Stop" : "Send")
-        .accessibilityIdentifier(thinking ? "workflow.say.stop" : "workflow.say.send")
-    }
-
-    private func counted(_ characters: Int) -> String { characters == 1 ? "1 character" : "\(characters) characters" }
-
-    private func note(_ words: String, _ color: Color) -> some View {
-        Text(verbatim: words).font(DesignTokens.typeFootnote).foregroundStyle(color)
-            .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 12)
+        .accessibilityIdentifier(id + (thinking ? ".stop" : ".send"))
     }
 }
 

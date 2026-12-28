@@ -1,0 +1,25 @@
+{
+  "id": "agent-turns-5330def7",
+  "kind": "build",
+  "title": "Follow web searches and Gemini CLI tools",
+  "goal": "In src/agent-turns.ts, web searches and the tools Gemini CLI runs are missed, so a working agent reads as idle. toolCallsOf must follow them: in a Claude assistant message a server_tool_use block opens a call by its id, and a web_search_tool_result block closes the one named by its tool_use_id (in an assistant or a user message); a Gemini CLI event of type tool_use opens the call named by its tool_id, and one of type tool_result closes it. A search is of kind \"tool\", and Gemini CLI's run_shell_command is of kind \"command\". turnSignalOf must answer \"busy\" for a Gemini CLI tool_result event. Keep every export, and everything else the code does, as it is.",
+  "touches": [
+    "src/agent-turns.ts",
+    "src/stream-scope.ts",
+    "test/agent-turns-5330def7.test.mjs"
+  ],
+  "pin": {
+    "provider": "claude",
+    "model": "claude-sonnet-5-5"
+  },
+  "maxDispatches": 2,
+  "timeoutMinutes": 15,
+  "grade": {
+    "files": [
+      "src/agent-turns.ts",
+      "src/stream-scope.ts"
+    ]
+  },
+  "expected": "pass",
+  "validatedBy": null
+}
