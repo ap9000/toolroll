@@ -32,6 +32,7 @@ import { summarizeChecks } from "./pulls.js";
 import type { Publication, PublicationGrant, Store } from "./store.js";
 import { parseCiRollup, recordCiChecks, releasePublication, mergeIntentRecoveryHeld, settleObservedMergeIntent } from "./store.js";
 import { headWithin } from "./names.js";
+import { withoutKeys } from "./secret-shapes.js";
 import { ALL_CREDENTIAL_ENV } from "./provider.js";
 
 const BODY_TEMPLATE_VERSION = 2;
@@ -126,7 +127,7 @@ export function publicationBody(store: Store, publication: Publication): string 
   }
 
   lines.push("", `*Template v${BODY_TEMPLATE_VERSION} — generated from run records, reproducible.*`);
-  return lines.join("\n");
+  return withoutKeys(lines.join("\n"));
 }
 
 export function bodyHashOf(body: string): string {
@@ -311,7 +312,7 @@ async function openOrAdopt(
         "--repo", publication.githubRepo,
         "--base", publication.base,
         "--head", publication.head,
-        "--title", `${taskId}: ${title}`.slice(0, 200),
+        "--title", withoutKeys(`${taskId}: ${title}`).slice(0, 200),
         "--body-file", bodyFile,
         ...(publication.draft ? ["--draft"] : []),
       ],

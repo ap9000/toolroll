@@ -9,7 +9,9 @@
  */
 
 import type { Store } from "./store.js";
-import { redactSecretLines, scanForSecrets, storeEvidence } from "./evidence.js";
+import { savedAgentAnswer, storeEvidence } from "./evidence.js";
+import type { Held } from "./secret-shapes.js";
+import { answerOf } from "./structured-json.js";
 import { TEXT_LIMITS } from "./text-limits.js";
 
 export const STRUCTURED_REPAIR_ATTEMPTS = 2;
@@ -48,13 +50,15 @@ export function storeStructuredAttempt(
      */
     accepted: boolean;
     normalized: boolean;
+    /** What the versions sent back before this one held, and this one. */
+    held?: Held;
     now: Date;
   },
 ): number {
   const rawBytes = Buffer.isBuffer(args.raw) ? args.raw : Buffer.from(args.raw, "utf8");
   const rawText = rawBytes.toString("utf8");
-  const hits = scanForSecrets(rawText);
-  const content = hits.length === 0 ? rawBytes : Buffer.from(redactSecretLines(rawText, hits), "utf8");
+  const kept = savedAgentAnswer(answerOf(rawText, args.held));
+  const content = kept.text === rawText ? rawBytes : Buffer.from(kept.text, "utf8");
   // `accepted: false` can mean strict validation, provider status, session
   // identity, or another provenance gate rejected the bytes. Keep the
   // evidence wording honest without pretending every refusal was a parser
@@ -77,7 +81,7 @@ export function storeStructuredAttempt(
     `${args.phase} response ${args.attempt} from run ${args.authoredRunId} (${state})`,
     args.now,
     {
-      redacted: hits.length > 0,
+      redacted: kept.hidden,
       captureStatus: args.accepted ? "ok" : "failed",
       sourceBytesOriginal: args.sourceBytesOriginal ?? rawBytes.length,
     },

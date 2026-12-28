@@ -19,6 +19,7 @@ import { INTENT_MS, progressWords, shorten } from "./activity-line.js";
 import { egressFetchRefusalNote, isEgressRefusalText } from "./egress.js";
 import { privateValue } from "./outbound-privacy.js";
 import { scanForSecrets } from "./evidence.js";
+import { heldKey } from "./secret-shapes.js";
 import { topLevelEvent } from "./stream-scope.js";
 import { HIDDEN_KEY_BLOCK, HIDDEN_LINE, keyBodyShaped } from "./diff-keys.js";
 export { HIDDEN_KEY_BLOCK, HIDDEN_LINE } from "./diff-keys.js";
@@ -86,7 +87,7 @@ export const keyBlockLine = (line: string): boolean => reduceForm(line).match(KE
 /** Whether a line looks like it carries a credential (best effort). */
 export function liveSecretHit(line: string): boolean {
   if (scanForSecrets(line).length > 0) return true;
-  return keyBlockLine(line) || LIVE_SECRET_SHAPES.some(shape => shape.test(line));
+  return keyBlockLine(line) || LIVE_SECRET_SHAPES.some(shape => shape.test(line)) || heldKey(line) !== null;
 }
 
 /** Controls, ANSI escapes and bidi overrides out; tabs to spaces (terminal-text.ts, the one sanitizer). */

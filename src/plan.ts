@@ -6,6 +6,9 @@
  * the scope proposal is authority-bearing, so it gets the park discipline).
  */
 
+import { agentValueWithoutKeys, type Answer, asAnswer, parseAgentJson, whyNotJson } from "./structured-json.js";
+import type { ContractTerms } from "./contract-changes.js";
+import { isRecord } from "./is-record.js";
 import { createHash } from "node:crypto";
 import { hasForbiddenControls } from "./decision.js";
 import { parseAcceptanceCriteria, type AcceptanceCriterion } from "./scope.js";
@@ -299,19 +302,49 @@ function planRuleProblems(body: Record<string, unknown>, contract: readonly Plan
 }
 
 /**
+ * The plan with a person's own words back wherever the planner repeated them exactly (contract-changes.ts ignores space at
+ * the ends): each field against the same field as filed, each criterion against the one with its id, both as first written.
+ */
+function withFiledWords(clean: unknown, said: unknown, filed: ContractTerms | null): unknown {
+  if (filed === null || clean === said || !isRecord(clean) || !isRecord(said)) return clean;
+  const own = (now: unknown, wrote: unknown, theirs: readonly (string | null | undefined)[]): unknown =>
+    typeof wrote === "string" && theirs.some(one => one?.trim() === wrote.trim()) ? wrote : now;
+  const list = (field: string, one: (now: unknown, wrote: unknown) => unknown): unknown => {
+    const now = clean[field], wrote = said[field];
+    return Array.isArray(now) && Array.isArray(wrote) ? now.map((item, at) => one(item, wrote[at])) : now;
+  };
+  const words: Record<string, unknown> = {
+    goal: own(clean["goal"], said["goal"], [filed.goal]),
+    outOfScope: own(clean["outOfScope"], said["outOfScope"], [filed.outOfScope]),
+    touches: list("touches", (now, wrote) => own(now, wrote, filed.touches)),
+    acceptance: list("acceptance", (now, wrote) => {
+      const theirs = isRecord(wrote) ? filed.acceptance.find(one => one.id === wrote["id"]) : undefined;
+      if (theirs === undefined || !isRecord(wrote) || !isRecord(now)) return now;
+      return { ...now, statement: own(now["statement"], wrote["statement"], [theirs.statement]), ...("how" in now ? { how: own(now["how"], wrote["how"], [theirs.how]) } : {}) };
+    }),
+  };
+  return { ...clean, ...Object.fromEntries(Object.entries(words).filter(([field]) => field in clean)) };
+}
+
+/**
  * The planner's handoff, read against the plan contract (src/contracts/plan.ts): fail closed, every problem at once,
  * each one naming its path (`acceptance[0].evidence[0]: must be one of ...`). A plan saved before plans carried
  * `version` reads as it always did.
+ *
+ * Read without the keys in it, so nothing after this holds one. Words that only repeat the contract a person filed stay
+ * as they filed them: those are theirs, already kept, and compared word for word.
  */
-export function parsePlan(raw: string): PlanParseResult {
+export function parsePlan(said: string | Answer, filed: ContractTerms | null = null): PlanParseResult {
+  const { text: raw, held } = asAnswer(said);
   if (Buffer.byteLength(raw, "utf8") > TEXT_LIMITS.planPayloadBytes) {
     return refuse("too-large", `payload: over ${TEXT_LIMITS.planPayloadBytes.toLocaleString("en-US")} bytes`);
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    const written: unknown = JSON.parse(raw);
+    parsed = withFiledWords(agentValueWithoutKeys(written, { held }), written, filed);
   } catch (error) {
-    return refuse("not-json", `the payload is not JSON: ${error instanceof Error ? error.message : String(error)}`);
+    return refuse("not-json", `the payload is not JSON: ${whyNotJson(raw, error, held)}`);
   }
   const body = planPayloadBody(parsed);
   if (body === null) return refuse("not-an-object", "payload: must be one JSON object");
@@ -409,7 +442,7 @@ export function parseProgressSnapshot(
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = parseAgentJson(raw);
   } catch (error) {
     return { ok: false, problems: [{ reason: "progress-not-json", message: `progress is not JSON: ${error instanceof Error ? error.message : String(error)}` }] };
   }
@@ -511,7 +544,7 @@ export function parsePlanRevisionProposal(raw: string): PlanRevisionProposalPars
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = parseAgentJson(raw);
   } catch (error) {
     return { ok: false, problems: [{ reason: "revision-not-json", message: `revision proposal is not JSON: ${error instanceof Error ? error.message : String(error)}` }] };
   }

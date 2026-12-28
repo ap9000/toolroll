@@ -1,4 +1,4 @@
-import { normalizeStructuredJson } from "./structured-json.js";
+import { type Answer, asAnswer, parseAgentJson } from "./structured-json.js";
 /**
  * The decision payload, validated (§7).
  *
@@ -111,14 +111,15 @@ export function hasDisguisedText(text: string): boolean {
  * naming its path (`options[1].reversible: required`) under the reason code the repair turn, incidents and tests have
  * always used (`missing-reversible`). A decision written without `version` reads as it always did.
  */
-export function parseDecision(raw: string): ParseResult {
+export function parseDecision(said: string | Answer): ParseResult {
+  const { text: raw } = asAnswer(said);
   if (Buffer.byteLength(raw, "utf8") > LIMITS.payload) {
     return refuse("too-large", `payload: over ${LIMITS.payload} bytes — one screen does not need that`);
   }
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = parseAgentJson(said);
   } catch (error) {
     return refuse("not-json", `the payload is not JSON: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -530,15 +531,16 @@ function handoffSelfCheckOf(value: unknown): HandoffSelfCheck | undefined {
 }
 
 export function parseHandoff(
-  raw: string,
+  said: string | Answer,
   options?: ParseHandoffOptions,
 ): { ok: true; handoff: ParsedHandoff } | { ok: false; problems: Problem[] } {
+  const { text: raw } = asAnswer(said);
   if (Buffer.byteLength(raw, "utf8") > HANDOFF_PAYLOAD_CAP) {
     return { ok: false, problems: [{ reason: "too-large", message: `the handoff is over ${HANDOFF_PAYLOAD_CAP} bytes` }] };
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(normalizeStructuredJson(raw).text);
+    parsed = parseAgentJson(said);
   } catch (error) {
     return {
       ok: false,

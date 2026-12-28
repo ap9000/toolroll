@@ -17,8 +17,9 @@ import { z } from "zod";
 import { protectedChanges, type ApprovalRules } from "./approval-policy.js";
 import { fence } from "./brief-fence.js";
 import { retryWriteOnBusy } from "./busy-retry.js";
-import { redactSecretLines, scanForSecrets } from "./evidence.js";
+import { hiddenByAny } from "./evidence.js";
 import { readingFleet } from "./fleet-schema.js";
+import { cleanedName, withoutKeys } from "./secret-shapes.js";
 import { InputsChanged, PreparedReads } from "./prepared-reads.js";
 import { buildReviewOf } from "./review-switch.js";
 import { failedVerificationEvidence } from "./verification-evidence.js";
@@ -265,8 +266,9 @@ export function familyRootOf(store: Store, taskId: string): string {
 
 /** One line of quotable text: controls gone, secrets gone, inside its limit. */
 export function cleanFindingText(text: string, limit: number): string {
-  const redacted = redactSecretLines(text, scanForSecrets(text));
-  return redacted.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g, " ").replace(/\s+/g, " ").trim().slice(0, limit);
+  const redacted = hiddenByAny(text);
+  const plain = redacted.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g, " ").replace(/\s+/g, " ").trim();
+  return withoutKeys(plain).slice(0, limit);
 }
 
 const optText = (value: unknown): string | null => value === null || value === undefined ? null : String(value);
@@ -1034,6 +1036,7 @@ export function saveFindingAnswer(store: Store, runId: number, answer: FindingAn
     const finding = findingOf(store, row);
     const detail = cleanFindingText(answer.detail, ANSWER_TEXT_LIMIT);
     if (detail === "") return false;
+    const file = answer.file === undefined ? null : withoutKeys(answer.file);
     if (answer.answer === "question") {
       appendFindingEvent(store, {
         findingId: finding.id,
@@ -1041,7 +1044,7 @@ export function saveFindingAnswer(store: Store, runId: number, answer: FindingAn
         runId,
         round: finding.rounds,
         kind: "question",
-        file: answer.file ?? finding.file,
+        file: file ?? finding.file,
         line: answer.line ?? finding.line,
         detail,
         at: now.toISOString(),
@@ -1053,7 +1056,7 @@ export function saveFindingAnswer(store: Store, runId: number, answer: FindingAn
     const normalized: "accepted" | "rejected" = answer.answer === "fixed" || answer.answer === "accepted" ? "accepted" : "rejected";
     const saved = store.handle.prepare(`INSERT INTO finding_answer (finding, round, run, answer, detail, file, line, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (finding, round, run) DO UPDATE SET answer = excluded.answer, detail = excluded.detail, file = excluded.file, line = excluded.line, at = excluded.at WHERE state = 'saved'`)
-      .run(answer.finding, finding.rounds, runId, normalized, detail, answer.file ?? null, answer.line ?? null, now.toISOString());
+      .run(answer.finding, finding.rounds, runId, normalized, detail, file, answer.line ?? null, now.toISOString());
     return Number(saved.changes) === 1;
   });
 }
@@ -1125,7 +1128,7 @@ const repoPath = (path: string): boolean => path !== "" && !path.startsWith("/")
 
 /** Whether the file an answer names is in the code at that commit. The checkout is the agent's: the hardened git reads it. */
 function fileAt(worktree: string, head: string, path: string): boolean {
-  if (!repoPath(path) || !FULL_SHA.test(head)) return false;
+  if (!repoPath(path) || cleanedName(path) || !FULL_SHA.test(head)) return false;
   try { return viewedGitSync(worktree, ["cat-file", "-e", `${head}:${path}`], { timeoutMs: 5_000 }).status === 0; } catch { return false; }
 }
 
@@ -1135,7 +1138,7 @@ function diffChangedFiles(worktree: string, fromSha: string, toSha: string): Set
   try {
     const res = viewedGitSync(worktree, ["diff", "--no-ext-diff", "--no-textconv", "--name-only", `${fromSha}..${toSha}`], { timeoutMs: 5_000 });
     if (res.status !== 0) return null;
-    return new Set(res.stdout.split("\n").map(s => s.trim()).filter(Boolean));
+    return new Set(res.stdout.split("\n").map(s => s.trim()).filter(one => one !== "" && !cleanedName(one)));
   } catch {
     return null;
   }

@@ -72,6 +72,8 @@ import {
   STRUCTURED_REPAIR_MAX_TURNS,
   STRUCTURED_REPAIR_TIMEOUT_MS,
 } from "./structured-output.js";
+import { type Held, heldTogether, NOTHING_HELD } from "./secret-shapes.js";
+import { agentValueWithoutKeys, heldInFile } from "./structured-json.js";
 import {
   contractChangesOf,
   describeContractChanges,
@@ -261,10 +263,10 @@ function ownerChoicesLeft(store: Store, root: string, taskId: string): PlanOwner
 
 /** The owner choices a planner reply lists, whether or not the reply validates. Null only when it clearly lists none: a
  * reply that names them where they can't be read gives an empty list. */
-function ownerChoicesListed(raw: string | Buffer): unknown[] | null {
+function ownerChoicesListed({ raw, held }: { raw: string | Buffer; held: Held }): unknown[] | null {
   const text = raw.toString("utf8");
   try {
-    const listed = (JSON.parse(normalizeStructuredJson(text).text) as { ownerQuestions?: unknown } | null)?.ownerQuestions;
+    const listed = agentValueWithoutKeys((JSON.parse(normalizeStructuredJson(text).text) as { ownerQuestions?: unknown } | null)?.ownerQuestions, { held });
     if (listed === undefined || listed === null) return text.includes("ownerQuestions") ? [] : null;
     return !Array.isArray(listed) ? [listed] : listed.length === 0 ? null : listed;
   } catch {
@@ -426,7 +428,7 @@ function plannerBrief(
 }
 
 type PlannerProblem = Problem | PlanProblem;
-type PlannerPayload =
+type PlannerReply =
   | { state: "missing" }
   | {
       state: "malformed";
@@ -458,6 +460,9 @@ type PlannerPayload =
       plan: ParsedPlan;
       authorityAnchor: string | null;
     };
+
+/** What the planner handed in, and what every version of it held so far. */
+type PlannerPayload = Exclude<PlannerReply, { state: "missing" }> & { held: Held } | Extract<PlannerReply, { state: "missing" }>;
 
 function decodeStructuredBytes(raw: Buffer): { ok: true; text: string } | { ok: false } {
   try {
@@ -562,7 +567,7 @@ function structuredPlanRead(structured: string): ReturnType<typeof readMailbox> 
  * The files stay the handoff. Claude's structured output (the plan schema)
  * is the plan only when neither file was written; a question always comes
  * through the mailbox, and then the structured output is not read. */
-function plannerPayload(store: Store, taskId: string, worktree: string, mailbox: string, planFile: string, source: PlannerSource, structured: string | null = null): PlannerPayload {
+function plannerPayload(store: Store, taskId: string, worktree: string, mailbox: string, planFile: string, source: PlannerSource, structured: string | null = null, before: Held = NOTHING_HELD): PlannerPayload {
   const decision = readMailbox(join(worktree, mailbox));
   const fromFile = readMailbox(join(worktree, planFile), TEXT_LIMITS.planPayloadBytes);
   const proposed = !decision.ok && decision.missing && !fromFile.ok && fromFile.missing && structured !== null ? structuredPlanRead(structured) : fromFile;
@@ -570,6 +575,14 @@ function plannerPayload(store: Store, taskId: string, worktree: string, mailbox:
   const hasPlan = proposed.ok || !proposed.missing;
 
   if (!hasDecision && !hasPlan) return { state: "missing" };
+  const held = [decision, proposed].map(read => heldInFile(read.raw?.toString("utf8") ?? "")).reduce(heldTogether, before);
+  return { ...readPlannerReply(store, taskId, mailbox, planFile, source, decision, proposed, held), held };
+}
+
+type MailboxRead = ReturnType<typeof readMailbox>;
+function readPlannerReply(store: Store, taskId: string, mailbox: string, planFile: string, source: PlannerSource, decision: MailboxRead, proposed: MailboxRead, held: Held): Exclude<PlannerReply, { state: "missing" }> {
+  const hasDecision = decision.ok || !decision.missing;
+  const hasPlan = proposed.ok || !proposed.missing;
   if (hasDecision && hasPlan) {
     // Keep both conclusions in one bounded audit artifact. Invalid UTF-8 is
     // represented losslessly as base64 instead of replacement characters.
@@ -649,7 +662,7 @@ function plannerPayload(store: Store, taskId: string, worktree: string, mailbox:
   try {
     const normalized = normalizeStructuredJson(decoded.text);
     if (kind === "decision") {
-      const parsed = parseAsked(store, taskId, normalized.text);
+      const parsed = parseAsked(store, taskId, { text: decoded.text, held });
       if (!parsed.ok) {
         return {
           state: "malformed",
@@ -667,7 +680,7 @@ function plannerPayload(store: Store, taskId: string, worktree: string, mailbox:
     }
 
     const anchor = planAuthorityAnchor(decoded.text);
-    const parsedShape = parsePlan(normalized.text);
+    const parsedShape = parsePlan({ text: normalized.text, held }, source.contract.scope);
     // A well-formed plan that silently amends the filed contract or names an
     // invalid waitsOn dependency is a malformed plan: the shape passed, the
     // contract or dependency check did not.
@@ -798,6 +811,7 @@ function enforceRepairAuthority(
         },
       ],
       authorityAnchor,
+      held: payload.held,
       repairable: true,
     };
   }
@@ -812,6 +826,7 @@ function enforceRepairAuthority(
       normalized: payload.normalized,
       problems: [{ reason: "ownerQuestions", message: "the repair dropped an entry of ownerQuestions; keep every one, changing only what the validation refused" }],
       authorityAnchor,
+      held: payload.held,
       repairable: true,
     };
   }
@@ -833,6 +848,7 @@ function enforceRepairAuthority(
           },
         ],
         authorityAnchor,
+        held: payload.held,
         repairable: true,
       };
     }
@@ -1145,7 +1161,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
     try {
       // A draft that wasn't kept whole may have listed some, so it counts as one that did.
       const whole = payload.raw !== null && (payload.sourceBytesOriginal === null || payload.sourceBytesOriginal <= payload.raw.length);
-      recordOwnerChoices(whole && payload.raw !== null ? ownerChoicesListed(payload.raw) : [], String(attempt));
+      recordOwnerChoices(whole && payload.raw !== null ? ownerChoicesListed({ raw: payload.raw, held: payload.held }) : [], String(attempt));
       if (payload.raw === null) return null;
       storeStructuredAttempt(store, root, runId, {
         phase: "planner",
@@ -1154,6 +1170,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
         raw: payload.raw,
         accepted: eligible && payload.state !== "malformed",
         normalized: payload.normalized,
+        held: payload.held,
         ...(payload.sourceBytesOriginal === null ? {} : { sourceBytesOriginal: payload.sourceBytesOriginal }),
         now: clock(),
       });
@@ -1539,7 +1556,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
     if (!plannerPayloadIsRepairable(payload)) return malformedOutcome(payload, saidOf(result));
 
     const initialAuthority = payload.authorityAnchor;
-    const ownerChoices = payload.raw === null ? 0 : (ownerChoicesListed(payload.raw)?.length ?? 0);
+    const ownerChoices = payload.raw === null ? 0 : (ownerChoicesListed({ raw: payload.raw, held: payload.held })?.length ?? 0);
     let expectedKind = payload.expectedKind;
     let problems = payload.problems;
     let lastMalformed = payload;
@@ -1646,7 +1663,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
       }
 
       if (stopRequestedFor(store, request.runId, request.shouldStop)) {
-        quarantineMailboxes(worktree, root, request.runId);
+        quarantineMailboxes(worktree, root, request.runId, lastMalformed.held);
         store.finishRun(correctionRun, { outcome: "failed", reason: "interrupted", now: clock() });
         return {
           ok: false,
@@ -1665,7 +1682,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
         });
         return repairProof;
       }
-      const observed = plannerPayload(store, taskId, output, mailbox, planFile, request.source, structured && expectedKind === "plan" && repaired.kind === "ran" ? (repaired.outcome.structuredOutput ?? null) : null);
+      const observed = plannerPayload(store, taskId, output, mailbox, planFile, request.source, structured && expectedKind === "plan" && repaired.kind === "ran" ? (repaired.outcome.structuredOutput ?? null) : null, lastMalformed.held);
       let corrected: Exclude<PlannerPayload, { state: "missing" }>;
       if (observed.state === "missing") {
         corrected = {
@@ -1682,6 +1699,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
             },
           ],
           authorityAnchor: initialAuthority,
+          held: lastMalformed.held,
           repairable: false,
         };
       } else {

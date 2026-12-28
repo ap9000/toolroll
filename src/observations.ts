@@ -8,6 +8,7 @@ import type { Runner } from "./builder.js";
 import type { Store } from "./store.js";
 import { canonicalAcceptance } from "./scope.js";
 import { readVerifiedArtifact, scanForSecrets, storeEvidence } from "./evidence.js";
+import { agentFileWithoutKeys } from "./structured-json.js";
 import { readObservationRequest, type ObservationCase } from "./contracts/observation-request.js";
 
 export const OBSERVATION_MAILBOX = "STANDING-ORDERS-OBSERVATIONS.json";
@@ -193,7 +194,7 @@ export async function collectObservations(store: Store, root: string, runId: num
     }
     const bytes = JSON.stringify({ version: 1, run: runId, head: brief.head, originalBase: brief.originalBase,
       sourceRun: brief.sourceRun, scopeDigest: source.scopeDigest, observations }, null, 1);
-    if (Buffer.byteLength(bytes) > 64 * 1024 || scanForSecrets(bytes).length) throw Error("The observations exceed storage limits or contain sensitive output; no incomplete evidence was accepted.");
+    if (Buffer.byteLength(bytes) > 64 * 1024 || scanForSecrets(bytes).length || agentFileWithoutKeys(bytes).hidden) throw Error("The observations exceed storage limits or contain sensitive output; no incomplete evidence was accepted.");
     storeEvidence(store, root, runId, "structured-output", "observations.json", Buffer.from(bytes), OBSERVATION_CAPTURE, now(), { captureStatus: "ok" });
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 }
