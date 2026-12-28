@@ -44,14 +44,6 @@ const SUBAGENT_TOOL_USES = [
   ["never", "Never"],
 ] as const;
 
-const OUTDATED_OPTIONS: ReadonlyArray<readonly [string, string]> = [
-  ["npm outdated", "npm (Node)"],
-  ["pip list --outdated", "pip (Python)"],
-  ["cargo outdated", "Cargo (Rust)"],
-  ["bundle outdated", "Bundler (Ruby)"],
-  ["go list -u -m all", "Go modules"],
-];
-
 function ProjectField({ projects, current, id }: { projects: readonly { path: string; name: string }[]; current: string | null; id: string }) {
   if (projects.length <= 1) return <input type="hidden" name="repo" value={projects[0]?.path ?? current ?? ""} />;
   return (
@@ -431,8 +423,8 @@ export function GalleryUseView({ view }: { view: BrowserGalleryUseView }) {
           ) : <input type="hidden" name="repo" value={view.repo} />}
           {view.template.asks.map(ask => (
             <KField key={ask.key} label={ask.label} {...(ask.hint !== undefined ? { hint: ask.hint } : {})}>
-              {({ id }) => ask.key === "outdated" ? (
-                <KSelect id={id} name="outdated" defaultValue={ask.value} wide items={OUTDATED_OPTIONS} />
+              {({ id }) => ask.options ? (
+                <KSelect id={id} name={ask.key} defaultValue={ask.value} wide items={ask.options.map(one => [one.value, one.label] as const)} />
               ) : (
                 <KInput
                   id={id}

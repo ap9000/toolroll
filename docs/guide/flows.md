@@ -224,6 +224,17 @@ Exception routing, Email replies, Reply and follow up (a nudge in the same
 thread after 3 days without an answer), Decisions that don't stall (a
 reminder, then anyone can decide), and Blank.
 
+## Options
+
+A workflow can have up to eight options: a switch, or a choice of a few values. Each one adds a fixed line to the
+instructions of the steps it names, and those lines, with every value it can take, are part of what you approve. So
+flipping one on iPhone saves at once and changes the next run, not one already going. The workflow's page lists them
+under **Options**. An option can't change a script, a project, a secret or who approves.
+
+**Weekly upkeep** comes with four, all off. Security audit, CLI versions and Swift packages do their work even when every
+package is current. If you go back to a Toolroll from before options, saving a workflow there drops its options, and
+Weekly upkeep then runs **Do the extras** each week: pause it, or remove that step.
+
 ## Sharing a workflow as a file
 
 A workflow travels as one readable JSON file, `*.toolroll-flow.json`

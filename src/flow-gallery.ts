@@ -21,7 +21,7 @@ import { scanForSecrets } from "./evidence.js";
 import { saveScript, validateScript } from "./flow-scripts.js";
 import { isToolrollRepo, noGithub, planeReviewSteps } from "./flow-starters.js";
 import { addFlowTriggerTo, describeTrigger, githubRepoOf, rawAdmitsAnyone, scheduleFromWords, validateTriggerConfig } from "./flow-triggers.js";
-import { choiceTargets, clockTime, fillJson, flowFromSteps, flowTerms, FLOW_TEMPLATES, ISSUE_LABEL, type FlowDefinition, type FlowStage, type FlowStepInput } from "./flows.js";
+import { choiceTargets, clockTime, fillJson, flowFromSteps, flowTerms, FLOW_TEMPLATES, ISSUE_LABEL, type FlowDefinition, type FlowOption, type FlowStage, type FlowStepInput } from "./flows.js";
 import { connectionsOf, localConnectOf, oneClickOf } from "./mcp-connect.js";
 import type { TriggerInput } from "./contracts/flow.js";
 import { publishingOf } from "./pull-request-flow.js";
@@ -65,6 +65,10 @@ export type GalleryTemplate = {
   /** The steps in Toolroll's own repository, when they differ. */
   ownSteps?: FlowStepInput[];
   definition?: FlowDefinition;
+  /** What a person can switch on later without another review (flow-options.ts); all off, it works as it always has. */
+  options?: FlowOption[];
+  /** Steps that run only for a request one of those options asks something of. */
+  onlyWithOptions?: string[];
   triggers: TriggerInput[];
   scripts?: { name: string; about: string; body: string; timeoutMinutes?: number }[];
   /** What it will do, in order; `{{github}}` is the project's GitHub repository. */
@@ -80,6 +84,9 @@ const work = (text: string) => `${text}\n\nChanges asked for (if any): {{note}}`
 const research = (text: string) => `${text}\n\nFeedback to address (if any): {{note}}`;
 const owner = (id: string, title: string): Extract<FlowStepInput, { kind: "approval" }> => ({ id, title, kind: "approval", decider: "owner" });
 const pr: FlowStepInput = { id: "pull-request", title: "Pull request", kind: "pull-request" };
+/** A switch for a template's build step, off until someone wants it. */
+const extra = (id: string, label: string, says: string, steps = ["update", "extras"]): FlowOption =>
+  ({ id, label, kind: "toggle", steps, values: [{ id: "on", label: "On", says }, { id: "off", label: "Off", says: "" }], value: "off" });
 const drawn = (id: string) => structuredClone(FLOW_TEMPLATES.find(one => one.id === id)!.definition);
 const about = (id: string) => FLOW_TEMPLATES.find(one => one.id === id)!.about;
 const SORTS = "OpenRouter (Jev sorts)";
@@ -294,13 +301,22 @@ export const GALLERY: readonly GalleryTemplate[] = [
     asks: [{ key: "outdated", default: "npm", label: "Packages" }, { key: "schedule", default: "monday 09:00", label: "When", hint: "Like “monday 09:00”." }],
     scripts: [{ name: "outdated", about: "Lists outdated dependencies; fails when there are any.", body: "{{ask.outdated-command}}" }],
     steps: [
-      { id: "outdated", title: "Anything outdated?", kind: "check", script: "{{script.outdated}}", next: "Done", ifFails: "update" },
+      { id: "outdated", title: "Anything outdated?", kind: "check", script: "{{script.outdated}}", next: "extras", ifFails: "update" },
+      // Packages are current: only what an option asks for is left, and with none on the request is done.
+      { id: "extras", title: "Do the extras", kind: "task", next: "review", instructions: work("The packages are up to date, so leave them alone. Do only what the options below ask. Leave major version upgrades out, and list them in your summary instead. Run the tests. If nothing needs to change, change nothing and say so.") },
       { id: "update", title: "Update them", kind: "task", instructions: work("Update the outdated dependencies below. Keep major upgrades in their own commits and note any breaking changes. Run the tests.\n\nWhat's outdated:\n{{stage.outdated}}") },
       owner("review", "Review the updates"),
       pr,
     ],
+    options: [
+      extra("skip-major", "Skip major bumps", "Leave major version upgrades out, and list them in your summary instead.", ["update"]),
+      extra("security", "Security audit", "Also run the package manager's own security audit and fix what it reports."),
+      extra("cli-versions", "CLI versions", "Also update the versions this project pins for its command-line tools."),
+      extra("swift-packages", "Swift packages", "Also update this project's Swift packages."),
+    ],
+    onlyWithOptions: ["extras"],
     triggers: [{ kind: "schedule", schedule: "{{ask.schedule}}", title: "Weekly upkeep" }],
-    does: ["Checks for outdated {{ask.outdated}} packages {{ask.schedule-words}}, with no AI.", "When some are out of date, updates them as a task, under your usual approvals.", "What you approve opens a pull request."],
+    does: ["Checks for outdated {{ask.outdated}} packages {{ask.schedule-words}}, with no AI.", "When some are out of date, updates them as a task, under your usual approvals.", "Security audit, CLI versions and Swift packages run each time once you switch them on.", "What you approve opens a pull request."],
     never: NEVER_MERGES,
   },
   {
@@ -640,9 +656,10 @@ export function buildFromGallery(store: Store, template: GalleryTemplate, repo: 
   // One that already sends doesn't take the answer, so it reads as it was asked.
   if (drawn.stages.some(one => one.kind === "send")) delete answers[SEND_RESULT.key];
   const sends = answers[SEND_RESULT.key] === "yes";
-  const definition = sends ? withSendResult(drawn) : drawn;
+  for (const one of drawn.stages) if (template.onlyWithOptions?.includes(one.id) && (one.kind === "task" || one.kind === "report")) one.onlyWithOptions = true;
+  const definition = { ...(sends ? withSendResult(drawn) : drawn), ...(template.options === undefined ? {} : { options: structuredClone(template.options) }) };
   return { template, repo, answers, definition, triggers: fill(template.triggers, answers, names, github), scripts,
-    does: [...fill(template.does, answers, names, github), ...(sends && definition !== drawn ? [SEND_RESULT.does] : [])], never: template.never };
+    does: [...fill(template.does, answers, names, github), ...(sends && definition.stages !== drawn.stages ? [SEND_RESULT.does] : [])], never: template.never };
 }
 
 /** A template's zones as its defaults draw them, for the gallery's small drawing; no project needed. */
