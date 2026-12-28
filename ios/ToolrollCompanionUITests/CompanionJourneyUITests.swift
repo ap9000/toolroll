@@ -1181,6 +1181,7 @@ final class CompanionJourneyUITests: JourneyCase {
     }
 
     func openSettings() {
+        tap("More")
         tap("Settings")
         waitFor("Approvals and safety")
     }

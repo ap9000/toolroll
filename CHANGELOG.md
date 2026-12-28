@@ -5,7 +5,9 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
-## Unreleased
+## 0.9.256 — 2026-12-27
+
+Start a task as a workflow that asks you first, and let agents work with fewer limits.
 
 ### New
 
@@ -16,6 +18,10 @@ the older format.
 
 ### Changed
 
+- **A calmer Mac and iPhone.** Threads are grouped under Needs you, Running and Settled, each with a count, and Settled
+  starts closed. Every thread shows its project's initials, and its title shows the project it belongs to.
+- **Workflows on iPhone.** The Workflows button is at the top beside Pages, a saved workflow can be run or edited in a
+  tap, and a started one opens from its card. Settings is now in the More menu.
 - **Agents work with fewer limits.** On Mac and Linux, builds can use your files, tools and the internet as you can.
   Toolroll's own data, sign-ins and settings stay closed to them. The security guide says what is open.
 - **The Lead says what a step gets.** Its card names a step's saved secrets and browser when they, or the steps before
