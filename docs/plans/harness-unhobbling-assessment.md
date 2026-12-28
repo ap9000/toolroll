@@ -368,7 +368,8 @@ Where Toolroll **still heavily hobbles frontier models** is in its **unattended 
 - [ ] **7. Realign Automatic Build Review with Lean Verification & delete dead `captureReviewContext`** (stop 32 MiB git reads, make `reviewSwitch` explicit opt-in, decouple `finishAutomatically`, cap send-backs at 1, allow read-only repo access when review is on)
   - *Targets:* `src/builder.ts`, `src/store.ts`, `src/assignment.ts`, `src/build-review.ts`, `src/provider.ts`
   - *Fixes:* #2 Redundant review steps, #5 Narrow tools · *Impact:* High (eliminates 1–3× review/rebuild cost on routine tasks and false-positive diff-only `HIGH`s) · *Effort:* S–M · *Safety:* Keep deterministic post-commit checks & human review
-- [ ] **8. Normalize JSON uniformly in `parseDecision`/`parseReport`/`parseProof` & cap `resumeUnhandedWork` budget**
+- [x] **8. Normalize JSON uniformly in `parseDecision`/`parseReport`/`parseProof` & cap `resumeUnhandedWork` budget**
+  - *Done:* the three parsers read past a code fence, a byte-order mark or a second JSON encoding, and nothing else. A missing handoff now gets one five-minute clock (a quarter of the build's time, never past its approved correction time), 10 turns a pass and a fifth of the spend cap, noted on the run (`src/handoff-wrap-up.ts`). *Not done:* a combined ceiling across check repairs, send-backs and strikes; each keeps its own limit.
   - *Targets:* `src/decision.ts`, `src/scout-report.ts`, `src/proof.ts`, `src/builder.ts`
   - *Fixes:* #11 Fragile parsers / compounding retries · *Impact:* Medium–High (prevents avoidable `malformed-decision` incidents & stops extra full build budgets for a missing handoff) · *Effort:* XS–S · *Safety:* Keep syntax-only normalization & fail-closed validation
 - [ ] **9. Consolidate Lead (79 → ~25) & Coordinator MCP (26 → ~12) narrow tools & unload frozen flow/subagent mega-schemas** (plus fix `tidy_preview` keyword & cache-safe deferred tools)

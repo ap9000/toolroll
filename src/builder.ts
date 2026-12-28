@@ -151,6 +151,7 @@ import { builderLog, openStatusFile, pulseAgentBoard, startBranchWatch, removeSt
 import { withAgentTurns } from "./agent-turns.js";
 import { PROOF_LIMITS, parseProof, serializeProof, adjudicate, sameDiffStatFacts, type DiffStatFacts, type ScreenshotOutcome, type VerifyCommandFacts } from "./proof.js";
 import { parseHandoffArtifact, readHandoffResult, type HandoffArtifact, type HandoffResult } from "./contracts/handoff.js";
+import { wrapUpShare, wrapUpTimeLeft, wrapUpWords, type WrapUpShare } from "./handoff-wrap-up.js";
 import { captureReviewContext } from "./review-context.js";
 import {
   authoritySnapshotDigest,
@@ -4108,11 +4109,13 @@ async function keptWorkResult(captured: CapturedBuild, head: string, summary: st
 }
 
 /** The short turn a stopped agent's own session is resumed with. */
-function handoffResumePrompt(done: string, problem: string): string {
+function handoffResumePrompt(done: string, problem: string, limits: AgentBudgetLimits): string {
   return [
     `Your last turn ended before a valid handoff. Finish the task and write ${done}.`,
     `Handoff validation: ${fence(problem)}`,
     "If a handoff file exists, correct its JSON and required fields. Do not discard finished work.",
+    formatAgentLimits({ ...limits, pacing: "concise" }),
+    "This is a short pass to hand off what you have, not another build. Toolroll runs the project's check after you hand off, so don't wait for a long one. List anything unfinished in notDone.",
     "Every rule from the original brief still applies.",
     ...HEADLESS_RULE,
   ].join("\n");
@@ -4155,12 +4158,12 @@ function canResumeSession(captured: CapturedBuild, sessionId: string | undefined
  * handoff, park or plan proposal (run 2085: tests left running in the
  * background, a wakeup scheduled, the headless process gone). Each turn is a
  * repair-role child run under the same admission and budget as a park
- * repair, in the same worktree, with the build's own limits: finishing the
- * task can need a full check run. Nothing here reads or accepts a handoff —
- * the ordinary settlement does that afterwards, unweakened.
+ * repair, in the same worktree, and all of them share a small part of the
+ * build's own limits (handoff-wrap-up.ts). Nothing here reads or accepts a
+ * handoff — the ordinary settlement does that afterwards, unweakened.
  */
 async function resumeUnhandedWork(captured: CapturedBuild, sessionId: string | undefined, acpLoadSession?: boolean | null): Promise<BuildResult | null> {
-  const { store, request, agent, git, worktree, mailbox, done, effective, clock, taskId } = captured;
+  const { store, request, git, worktree, mailbox, done, effective, clock } = captured;
   const waiting = (): boolean =>
     (() => { const read = readMailbox(join(worktree, done)); return !read.ok ? read.missing || read.bytesOriginal !== undefined : !parseHandoff(read.raw.toString("utf8")).ok; })() &&
     !existsSync(join(worktree, mailbox)) &&
@@ -4169,9 +4172,40 @@ async function resumeUnhandedWork(captured: CapturedBuild, sessionId: string | u
   const changes = await unhandedChanges(git, worktree);
   if (changes === null || changes.length === 0) return null;
 
+  const maxTurns = effective.maxTurns ?? request.maxTurns;
+  const share = wrapUpShare({
+    timeoutMs: effective.timeoutMs,
+    repairTimeoutMs: effective.profile.repairTimeoutSeconds * 1000,
+    passes: REPAIR_TURNS,
+    maxTurns,
+    repairMaxTurns: effective.profile.provider === "claude" ? effective.profile.repairMaxTurns : undefined,
+    maxBudgetUsd: request.maxBudgetUsd,
+    spentUsd: store.getRun(request.runId)?.costUsd ?? null,
+  });
+  if (share === null) {
+    store.addRunNote(request.runId, "Toolroll", "The agent stopped before handing off, and the build's spend cap is used up. Its work is kept.", clock());
+    return null;
+  }
+  const startedMs = clock().getTime();
+  const used = { passes: 0, costUsd: null as number | null };
+  const ending = await wrapUpHandoff(captured, sessionId, share, waiting, () => clock().getTime() - startedMs, used);
+  if (used.passes > 0 && !(ending !== null && !ending.ok && ending.reason === "fenced")) {
+    store.addRunNote(request.runId, "Toolroll", wrapUpWords({ ...used, ms: clock().getTime() - startedMs, handedOff: !waiting() }, share, REPAIR_TURNS), clock());
+  }
+  return ending;
+}
+
+/** The passes themselves, each admitted, bounded and recorded as its own child run. `used` counts what they took. */
+async function wrapUpHandoff(
+  captured: CapturedBuild, sessionId: string, share: WrapUpShare, waiting: () => boolean, elapsedMs: () => number,
+  used: { passes: number; costUsd: number | null },
+): Promise<BuildResult | null> {
+  const { store, request, agent, worktree, done, effective, clock, taskId } = captured;
   const provider = request.provider ?? "claude";
   const model = repairModelOf(effective.profile, request);
   for (let turn = 0; turn < REPAIR_TURNS && waiting(); turn++) {
+    const timeoutMs = wrapUpTimeLeft(share, elapsedMs());
+    if (timeoutMs === null) break;
     if (stopRequestedFor(store, request.runId, request.shouldStop)) return null;
     if (request.leaseId !== undefined && !heartbeat(store, request.leaseId, clock()).ok) {
       return { ok: false, reason: "fenced", message: `${taskId}'s lease did not survive the resumed turn — the work is still in ${worktree}` };
@@ -4181,6 +4215,8 @@ async function resumeUnhandedWork(captured: CapturedBuild, sessionId: string | u
     if (store.agentPolicyRefusal(provider, model ?? null) !== null) break;
     const admitted = admitProtocolRepair(store, request, effective.profile, sessionId, clock);
     if (!admitted.ok) break;
+    const limits = { timeoutMs, ...(share.maxTurns === undefined ? {} : { maxTurns: share.maxTurns }), ...(share.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: share.maxBudgetUsd }) };
+    used.passes++;
     const spoken = await invokeAgent(
       store,
       admitted.runId,
@@ -4192,8 +4228,7 @@ async function resumeUnhandedWork(captured: CapturedBuild, sessionId: string | u
           if (!read.ok) return read.missing ? "The handoff is missing." : read.problem;
           const parsed = parseHandoff(read.raw.toString("utf8"));
           return parsed.ok ? "" : parsed.problems.map(one => one.message).join("; ");
-        })()),
-        maxTurns: effective.maxTurns ?? request.maxTurns,
+        })(), limits),
         permissionMode:
           effective.profile.provider === "claude" && effective.profile.permissionArgv !== "bypassPermissions"
             ? effective.profile.permissionArgv
@@ -4202,12 +4237,13 @@ async function resumeUnhandedWork(captured: CapturedBuild, sessionId: string | u
         resumeSession: sessionId,
         effort: effective.profile.repairEffort ?? "low",
         ...(effective.profile.provider === "claude" && effective.profile.alwaysThinking !== undefined ? { alwaysThinking: effective.profile.alwaysThinking } : {}),
-        // The build's own spend cap holds for the turn that finishes it.
-        ...(request.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: request.maxBudgetUsd }),
+        ...(limits.maxTurns === undefined ? {} : { maxTurns: limits.maxTurns }),
+        ...(limits.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: limits.maxBudgetUsd }),
       },
       {
         cwd: worktree,
-        ...watchdogsOf(effective.profile, effective.timeoutMs),
+        // A deadline, never a no-progress window: a busy pass still ends inside the share.
+        ...(isAcpProfile(effective.profile) ? watchdogsOf(effective.profile, timeoutMs, true) : { timeoutMs }),
         omitEnv: AGENT_ENV_DENYLIST,
         network: launchNetworkOf(store, request.taskRef, effective.profile),
         writes: launchWritesOf(effective.profile), sandbox: launchSandboxOf(effective.profile),
@@ -4220,6 +4256,8 @@ async function resumeUnhandedWork(captured: CapturedBuild, sessionId: string | u
         clock,
       },
     );
+    const cost = store.getRun(admitted.runId)?.costUsd ?? null;
+    if (cost !== null) used.costUsd = (used.costUsd ?? 0) + cost;
     if (stopRequestedFor(store, request.runId, request.shouldStop)) return { ok: false, reason: "stopped", message: await stoppedWords(captured) };
     const handedOff = !waiting();
     const ran = spoken.kind === "ran" && !spoken.outcome.timedOut && spoken.outcome.code === 0 && !spoken.outcome.initFailed;

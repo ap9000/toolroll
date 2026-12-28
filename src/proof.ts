@@ -20,6 +20,7 @@
  */
 
 import { hasForbiddenControls } from "./decision.js";
+import { normalizeStructuredJson } from "./structured-json.js";
 import type { EvidenceKind } from "./scope.js";
 import { contractProblemOf, type ContractProblem } from "./contracts/contract.js";
 import type { VerifyCommandFacts } from "./contracts/verification-receipt.js";
@@ -167,7 +168,7 @@ export function parseProof(raw: string): ProofParseResult {
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = JSON.parse(normalizeStructuredJson(raw).text);
   } catch (error) {
     return refuse("not-json", `the payload is not JSON: ${error instanceof Error ? error.message : String(error)}`);
   }

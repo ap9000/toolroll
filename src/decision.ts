@@ -118,7 +118,7 @@ export function parseDecision(raw: string): ParseResult {
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = JSON.parse(normalizeStructuredJson(raw).text);
   } catch (error) {
     return refuse("not-json", `the payload is not JSON: ${error instanceof Error ? error.message : String(error)}`);
   }

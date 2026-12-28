@@ -18,6 +18,7 @@ import {
   type ParsedReport,
 } from "./contracts/scout-report.js";
 import { hasForbiddenControls } from "./decision.js";
+import { normalizeStructuredJson } from "./structured-json.js";
 import { TEXT_LIMITS, type TextLimitKey } from "./text-limits.js";
 
 export {
@@ -49,7 +50,7 @@ export function parseReport(raw: string, options: { stored?: boolean } = {}): Re
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = JSON.parse(normalizeStructuredJson(raw).text);
   } catch (error) {
     return refuse("not-json", `payload: not JSON: ${error instanceof Error ? error.message : String(error)}`);
   }

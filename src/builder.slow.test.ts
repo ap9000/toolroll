@@ -5065,14 +5065,14 @@ describe("an agent that stops before its handoff keeps its work (run 2085)", () 
 
   afterEach(() => { everySettledCheckHasFacts(store); store.close(); });
 
-  const buildWith = (agent: Runner) => {
+  const buildWith = (agent: Runner, limits: { clock?: () => Date; maxBudgetUsd?: number } = {}) => {
     const runId = store.startRun({
       taskRef, leaseId: "test-lease", runner: "builder-1", branch: "feat/a", worktree: wt, now: T0,
       ...presented(store, taskRef, "builder"),
     });
     return { runId, result: build(store, {
       taskId: "t-1", taskRef, runner: "builder-1", leaseId: "test-lease", worktree: wt, branch: "feat/a",
-      now: T0, runId, evidenceRoot: evidence, agent, git: realGit,
+      now: T0, runId, evidenceRoot: evidence, agent, git: realGit, ...limits,
     }) };
   };
 
@@ -5131,6 +5131,46 @@ describe("an agent that stops before its handoff keeps its work (run 2085)", () 
     expect(sh("rev-list", "--count", "main..feat/a")).toBe("0");
     const patch = readFileSync(join2(evidence, String(runId), "unhanded-work.patch"), "utf8");
     expect(patch).toContain("+export const renamed = true;");
+  });
+
+  test.each([
+    { name: "quick passes both run", minutes: 1, passes: 2, note: "still hadn't after 2 short passes (2m of 5m, $0.60 of $2.00)" },
+    { name: "one slow pass uses it up", minutes: 5, passes: 1, note: "still hadn't after 1 short pass (5m of 5m, $0.30 of $2.00)" },
+  ])("a missing handoff can spend only a small share of the build's limits: $name", async ({ minutes, passes, note }) => {
+    let at = T0.getTime();
+    const calls: { args: readonly string[]; timeoutMs: number | undefined; idleTimeoutMs: number | undefined }[] = [];
+    const { runId, result } = buildWith(async (_file, args, options) => {
+      calls.push({ args, timeoutMs: options?.timeoutMs, idleTimeoutMs: options?.idleTimeoutMs });
+      writeSync2(join2(wt, "renamed.ts"), "export const renamed = true;\n");
+      if (calls.length > 1) at += minutes * 60_000;
+      return { ...OK, stdout: JSON.stringify({ result: "Still going.", session_id: "sess-2085", total_cost_usd: 0.3 }) };
+    }, { clock: () => new Date(at), maxBudgetUsd: 10 });
+    expect(await result).toMatchObject({ ok: false, reason: "no-handoff" });
+
+    const [first, ...resumed] = calls;
+    const flag = (args: readonly string[], name: string) => args[args.indexOf(name) + 1];
+    expect([flag(first!.args, "--max-turns"), flag(first!.args, "--max-budget-usd")]).toEqual(["1000", "10"]);
+    expect(resumed).toHaveLength(passes);
+    // The clock is one deadline for every pass, and a busy pass can't outlast it.
+    resumed.forEach((call, index) => {
+      expect(call).toMatchObject({ timeoutMs: (5 - index * minutes) * 60_000, idleTimeoutMs: undefined });
+      expect([flag(call.args, "--max-turns"), flag(call.args, "--max-budget-usd")]).toEqual(["10", "1"]);
+    });
+    expect(promptOf(resumed[0]!.args)).toContain("Run limits: time limit 5m wall clock · turn limit 10 turns · spend cap $1.00.");
+    expect(store.notesForRun(runId).map(one => one.note)).toContainEqual(expect.stringContaining(note));
+    expect(readFileSync(join2(wt, "renamed.ts"), "utf8")).toBe("export const renamed = true;\n");
+  });
+
+  test("a build that used its whole spend cap gets no more to finish the handoff", async () => {
+    let calls = 0;
+    const { runId, result } = buildWith(async () => {
+      calls++;
+      writeSync2(join2(wt, "renamed.ts"), "export const renamed = true;\n");
+      return { ...OK, stdout: JSON.stringify({ result: "Still going.", session_id: "sess-2085", total_cost_usd: 2 }) };
+    }, { maxBudgetUsd: 2 });
+    expect(await result).toMatchObject({ ok: false, reason: "no-handoff" });
+    expect(calls).toBe(1);
+    expect(store.notesForRun(runId).map(one => one.note)).toContainEqual(expect.stringContaining("spend cap is used up"));
   });
 
   test.each([null, "{broken", "x".repeat(16 * 1024 + 1), JSON.stringify({ version: 2, status: "completed", conclusion: "" })])("without a resumable session, handoff %# keeps a work-in-progress commit", async invalid => {
