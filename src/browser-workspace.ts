@@ -1435,6 +1435,8 @@ export type BrowserFlowStage = {
   repo?: string | undefined;
   /** v144: a script zone that starts a browser (Playwright's Chromium); it runs only once a person allows browser use for the flow. */
   browser?: true | undefined;
+  /** A Build or Research zone that runs only for a request with one of its options on. */
+  onlyWithOptions?: true | undefined;
   next: string | null; onFail: string | null;
 };
 
@@ -1554,6 +1556,8 @@ export type BrowserFlowView = {
     held: boolean }[];
   start: string;
   stages: BrowserFlowStage[];
+  /** What a person can switch for later runs (flow-options.ts), read-only here: each in the words it was approved in. */
+  options?: { label: string; steps: string[]; line: string }[];
   cards: BrowserFlowCard[];
   selectedCard: number | null;
   /** Where the flow stands (v88): the live stream's nudge names it, and a page that already shows it doesn't read again. */

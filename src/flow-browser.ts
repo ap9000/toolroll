@@ -14,7 +14,7 @@
 import { createHash } from "node:crypto";
 import { canonicalJson } from "./canonical-json.js";
 import { personProof } from "./person-proof.js";
-import { flowDigest, validateFlowDefinition, type FlowDefinition } from "./flows.js";
+import { flowDigest, optionLines, validateFlowDefinition, type FlowDefinition } from "./flows.js";
 import type { FlowRow, FlowScriptRow, Store } from "./store.js";
 
 /** One zone an approval covers: the zone, and the script it runs (name, version and content digest). */
@@ -193,6 +193,6 @@ export function browserViewOf(store: Store, flow: FlowRow): BrowserView | null {
     status: allowed ? "allowed" : grant === null ? "none" : "ended",
     words: allowed ? `Browser: allowed by ${grant!.signedBy}, ${dayWords(grant!.signedAt)}` : grant === null ? "Browser: not allowed — runs will wait" : `Browser approval ended: ${why}`,
     signedBy: grant?.signedBy ?? null, signedAt: grant?.signedAt ?? null,
-    zones, terms: terms === null ? [] : browserTerms(terms.zones), digest: terms === null ? null : browserApprovalDigest(terms), problem,
+    zones, terms: terms === null ? [] : [...browserTerms(terms.zones), ...optionLines(definition)], digest: terms === null ? null : browserApprovalDigest(terms), problem,
   };
 }

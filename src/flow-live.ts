@@ -20,6 +20,7 @@ import { browserViewOf } from "./flow-browser.js";
 import { createHash } from "node:crypto";
 import { createLiveRooms, type LiveRoomOptions, type LiveRooms, type LiveViewer } from "./live-bus.js";
 import type { Statement, Store } from "./store.js";
+import { runOptions } from "./flow-options.js";
 
 type FlowPresence = { name: string; cards: number[]; editing: boolean };
 type FlowViewer = LiveViewer & { card: number | null; editing: boolean };
@@ -104,7 +105,8 @@ export function flowFingerprint(store: Store, flow: number, now = new Date()): s
   const saved = store.getFlow(flow);
   const browser = saved === null ? null : browserViewOf(store, saved);
   const browserKey = browser === null ? "" : `${browser.status}:${browser.digest ?? ""}:${browser.signedAt ?? ""}:${browser.problem === null ? "" : "x"}`;
-  return createHash("sha256").update([...Object.values(row).map(String), browserKey].join("|")).digest("hex").slice(0, 16);
+  // An option someone switched is on the page too, and isn't a change to the flow itself (flow-options.ts).
+  return createHash("sha256").update([...Object.values(row).map(String), browserKey, saved === null ? "" : runOptions(saved.definitionJson) ?? ""].join("|")).digest("hex").slice(0, 16);
 }
 
 export type FlowRooms = LiveRooms<number, FlowViewer>;
