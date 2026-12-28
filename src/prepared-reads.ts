@@ -10,7 +10,7 @@
 import type { Store } from "./store.js";
 
 const ATTEMPTS = 3;
-class InputsChanged extends Error {
+export class InputsChanged extends Error {
   constructor() { super("What this run's context rests on kept changing. Try again."); }
 }
 
@@ -40,6 +40,9 @@ export class PreparedReads {
     if (!this.replaying) this.answers.set(key, { value: fact });
     else if (held === undefined || "error" in held || held.value !== fact) this.refuse();
   }
+
+  /** From now on only what was gathered is given: any other question throws. */
+  seal(): void { this.replaying = true; }
 
   /** Run `body` to gather, then again in a transaction to write. It writes only when `writing`, and keeps nothing it
    * worked out from one pass to the next. Inside a caller's transaction the lock is already held, and only the caller

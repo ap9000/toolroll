@@ -19,12 +19,16 @@ function consoleProbe(onBackgroundPass: () => void, extra: Partial<ServeOptions>
   const store = openStore(file);
   const server = createDecisionServer({ store, evidenceRoot: root, readWorkers: 0, repo: "/repo/main", clock: () => start,
     backgroundChecks: true, onBackgroundPass, ...extra });
+  let closing: Promise<void> | undefined;
+  // Once, whoever asks first. It never listened, which is all its close may say.
+  const close = () => closing ??= new Promise((resolve, reject) => server.close((error?: NodeJS.ErrnoException) =>
+    error === undefined || error.code === "ERR_SERVER_NOT_RUNNING" ? resolve() : reject(error)));
   onTestFinished(async () => {
-    await new Promise<void>(resolve => server.close(() => resolve()));
+    await close();
     store.close();
     rmSync(root, { recursive: true, force: true });
   });
-  return { file, server, store, probe: () => serverRequest(server, "/healthz") };
+  return { file, server, store, close, probe: () => serverRequest(server, "/healthz") };
 }
 
 test("sign-in is checked again while learning recovery is still waiting", async () => {
@@ -51,6 +55,24 @@ test("sign-in is checked again while learning recovery is still waiting", async 
     expect(asked).toBe(2);
     expect(passes).toBe(0);
   } finally { learning.resolve("done"); }
+});
+
+test("the console closes only once what recovers learning has ended: it has the database open", async () => {
+  const started = Promise.withResolvers<void>();
+  let ended = false;
+  const { server, close } = consoleProbe(() => {}, {
+    learningRunner: async (_input, _deadlineMs, stop) => {
+      started.resolve();
+      await once(stop!, "abort");
+      await setImmediate();
+      ended = true;
+      return "failed";
+    },
+  });
+  server.emit("listening");
+  await started.promise;
+  await close();
+  expect(ended).toBe(true);
 });
 
 test("/healthz answers while console upkeep contends with a worker writing to SQLite", async () => {
