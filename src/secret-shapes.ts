@@ -179,7 +179,7 @@ export function heldKey(text: string): string | null {
 
 /** The same for a file that should be JSON and isn't, so nothing says which text belongs to which name. */
 export function heldInBrokenFile(raw: string): string | null {
-  const named = /secret_?access_?key|_authToken|_token"|PRIVATE ?KEY|PuTTY-User-Key/i.test(oneLayerRead(raw));
+  const named = /secret_?access_?key|_authToken|_token\s*"|PRIVATE ?KEY|PuTTY-User-Key/i.test(oneLayerRead(raw));
   return heldKey(raw) ?? (named && (raw.match(/[A-Za-z0-9/+_=-]{20,}/g) ?? []).some(one => /\d/.test(one)) ? "named-key" : null);
 }
 
@@ -225,8 +225,8 @@ export function withoutKeys(text: string): string {
 type Named = "aws-secret-key" | "npm-auth-token" | "named-token";
 /** The secret a name is for, if any. Only the ends of a long name are read. */
 const secretNamed = (name: string): Named | null => {
-  const short = name.length > 128 ? `${name.slice(0, 64)} ${name.slice(-64)}` : name;
-  return /secret_?access_?key/i.test(short) ? "aws-secret-key" : /_authToken/i.test(short) ? "npm-auth-token" : /_TOKEN$/.test(short) ? "named-token" : null;
+  const whole = name.trim(), short = whole.length > 128 ? `${whole.slice(0, 64)} ${whole.slice(-64)}` : whole;
+  return /secret_?access_?key/i.test(short) ? "aws-secret-key" : /_authToken/i.test(short) ? "npm-auth-token" : /_token$/i.test(short) ? "named-token" : null;
 };
 /** Whether a text under that name holds such a value. */
 const valueUnder = (name: Named, text: string): boolean => name === "aws-secret-key"
@@ -236,15 +236,14 @@ const valueUnder = (name: Named, text: string): boolean => name === "aws-secret-
 /** A name and its value side by side in one object, as environment variables are written: the secret that name is for. */
 function namedBeside(one: object): Named | null {
   for (const text of Object.values(one)) {
-    const named = typeof text === "string" && isWord(text) ? secretNamed(text) : null;
+    const named = typeof text === "string" ? secretNamed(text) : null;
     if (named !== null) return named;
   }
   return null;
 }
-const isWord = (text: string): boolean => /^\S+$/.test(text.trim());
-/** The secret one property's value is for: by its own name, by the name beside it, or by the name everything here is under. */
-const namedFor = (key: string, inside: unknown, beside: Named | null, named: Named | null): Named | null =>
-  secretNamed(key) ?? (beside !== null && typeof inside === "string" && isWord(inside) && secretNamed(inside) === null ? beside : named);
+/** The secret one property holds: by its own name, by the name beside it, or by the name everything here is under. */
+const namedFor = (key: string, beside: Named | null, named: Named | null): Named | null =>
+  secretNamed(key) ?? (/^(?:value|val|secret)$/i.test(key.trim()) ? beside : null) ?? named;
 
 /** How many levels deep a value is read. What sits deeper is hidden: no answer needs it, and it can be made too deep to read at all. */
 const LEVELS_READ = 100;
@@ -265,7 +264,7 @@ export function valueWithoutKeys(value: unknown): unknown {
     const beside = namedBeside(one);
     for (const [key, inside] of Object.entries(one)) {
       held ||= heldKey(key) !== null;
-      look(inside, namedFor(key, inside, beside, named), level + 1);
+      look(inside, namedFor(key, beside, named), level + 1);
     }
   };
   look(value, null, 0);
@@ -276,7 +275,7 @@ export function valueWithoutKeys(value: unknown): unknown {
     if (level > LEVELS_READ) return allRedacted("unreadable-text");
     if (Array.isArray(one)) return one.map(inside => clean(inside, named, level + 1));
     const beside = namedBeside(one);
-    return Object.fromEntries(Object.entries(one).map(([key, inside]) => [withoutKeys(key), clean(inside, namedFor(key, inside, beside, named), level + 1)]));
+    return Object.fromEntries(Object.entries(one).map(([key, inside]) => [withoutKeys(key), clean(inside, namedFor(key, beside, named), level + 1)]));
   };
   return clean(value, null, 0);
 }

@@ -117,6 +117,10 @@ describe("keys in what an agent wrote", () => {
     ["an object under its name", { SecretAccessKey: { value: secret } }, secret],
     ["a name and a value side by side", { env: [{ name: "SecretAccessKey", value: secret }] }, secret],
     ["a token's name and its value side by side", { env: [{ value: `v1-${commit}`, name: "DEPLOY_TOKEN" }] }, commit],
+    ["a name in small letters, and a value in words", { name: " deploy_token ", value: `It is v1-${commit}, for now.` }, commit],
+    ["a name beside a list", { name: "DEPLOY_TOKEN", secret: [`v1-${commit}`] }, commit],
+    ["a name beside an object", { name: "SecretAccessKey", val: { now: secret } }, secret],
+    ["a name in small letters", { deploy_token: `v1-${commit}` }, commit],
     ["an npm token under its name", { _authToken: long.slice(3) }, long.slice(3)],
     // One key in several texts, as files are quoted.
     ["a private key's lines in a list", { log: [header, body.slice(0, 64)] }, body.slice(0, 64)],
