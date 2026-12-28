@@ -330,6 +330,11 @@ private struct WorkflowParams: Encodable, Sendable {
     var idempotencyKey: String?
 }
 
+private struct WorkflowTapParams: Encodable, Sendable {
+    let change: WorkflowTap
+    let idempotencyKey: String
+}
+
 private struct WorkflowPresetsQuery: Encodable, Sendable {
     let project: String?
 }
@@ -378,6 +383,9 @@ public extension CompanionDataSource {
     func workflowSkillAct(flow: Int, card: Int, action: SkillStepAction) async throws -> SkillStepActionResponse {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to answer this step.")
     }
+    func workflowChange(_ tap: WorkflowTap, key: String) async throws -> WorkflowTapped {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to change this here.")
+    }
     func workflowPreview(_ input: WorkflowInput) async throws -> WorkflowReview {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Open this workflow on your Mac.")
     }
@@ -407,6 +415,9 @@ extension LiveCompanionSource {
     public func workflowSkillAct(flow: Int, card: Int, action: SkillStepAction) async throws -> SkillStepActionResponse {
         try await client.call("workflow.skill.act", params: WorkflowSkillActParams(flow: flow, card: card, action: action))
     }
+    public func workflowChange(_ tap: WorkflowTap, key: String) async throws -> WorkflowTapped {
+        try await client.call("workflow.change", params: WorkflowTapParams(change: tap, idempotencyKey: key))
+    }
     public func workflowPreview(_ input: WorkflowInput) async throws -> WorkflowReview {
         do { return try await client.call("workflow.preview", params: WorkflowParams(workflow: input)) }
         catch let error as CompanionRPCError where error.code == "invalid_params" {
@@ -422,4 +433,29 @@ extension LiveCompanionSource {
         try await client.call("workflow.confirm", params: WorkflowParams(workflow: input, digest: review.digest,
             nonce: review.nonce, challenge: challenge, assertion: assertion, idempotencyKey: UUID().uuidString.lowercased()))
     }
+}
+
+/// A saved workflow's own refusal, in the Mac's words. Any other error stays as it is.
+public func workflowIssue(_ error: CompanionRPCError) -> any Error {
+    if error.code == "refused" { return WorkflowEditError(said: error.message, onMac: true) }
+    if let issue = try? JSONDecoder().decode(WorkflowEditError.self, from: Data(error.message.utf8)) { return issue }
+    if ["changed", "stale", "invalid_params"].contains(error.code) { return WorkflowEditError(said: error.message) }
+    return error
+}
+
+/// What a save that failed comes to. A `WorkflowEditError` is known not to have saved, and says why. Anything else may
+/// have been: it was sent (`sent`), and no answer to it came back.
+public func workflowSaveFailure(_ error: any Error, sent: Bool) -> any Error {
+    if error is WorkflowEditError { return error }
+    // Face ID was closed before anything went out. Later, stopping the wait doesn't stop the Mac.
+    if error is CancellationError { return sent ? CompanionConnectionError.closed : error }
+    if let local = error as? ApprovalLocalRefusal { return WorkflowEditError(said: local.message) }
+    if sent, ApprovalKeyLedger.outcomeUnknownToPhone(error) || !(error is CompanionRPCError) { return error }
+    if let rpc = error as? CompanionRPCError {
+        let issue = workflowIssue(rpc)
+        if issue is WorkflowEditError { return issue }
+        if ["not_allowed", "not_approver"].contains(rpc.code), !rpc.message.isEmpty { return WorkflowEditError(said: rpc.message) }
+        return WorkflowEditError(said: "Your Mac couldn’t save this. Try again.")
+    }
+    return WorkflowEditError(said: "Couldn’t reach your Mac. Nothing was saved.")
 }

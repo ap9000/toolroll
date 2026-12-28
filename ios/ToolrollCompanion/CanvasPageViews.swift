@@ -1360,12 +1360,11 @@ private struct PageImage: Transferable {
     }
 }
 
-/// Apple-native toolbar button for Workflows, matching `PagesButton` in visual hierarchy and accessibility.
+/// Apple-native toolbar button for Workflows, matching `PagesButton` in visual hierarchy and accessibility. The page holds
+/// the sheet: iOS makes a toolbar's buttons anew under an open one, and a sheet held by a button forgets what was open in it.
 struct PhoneWorkflowToolbarButton: View {
     let app: CompanionAppState
-    var onOpenRun: ((String) -> Void)? = nil
-    @State private var presented = false
-    @State private var handoff = false
+    @Binding var presented: Bool
 
     var body: some View {
         if app.editsWorkflows || app.macFeatures?.contains("workflows.v1") == true {
@@ -1374,16 +1373,6 @@ struct PhoneWorkflowToolbarButton: View {
                 presented = true
             }
             .accessibilityIdentifier("workflow.open")
-            .sheet(isPresented: $presented) {
-                PhoneWorkflowSheet(app: app, onMac: { handoff = true }, onOpenRun: onOpenRun)
-            }
-            .confirmationDialog("Open on your Mac", isPresented: $handoff, titleVisibility: .visible) {
-                if let base = CompanionHandoff.chatURL(consoleUrl: app.consoleUrl, thread: .lead),
-                   let link = URL(string: "/flows", relativeTo: base)?.absoluteURL {
-                    Button("Copy link") { UIPasteboard.general.url = link }
-                }
-                Button("OK", role: .cancel) {}
-            } message: { Text("Open Toolroll → Workflows.") }
         }
     }
 }
@@ -1420,7 +1409,8 @@ struct PhoneWorkflowSheet: View {
                       load: { try await app.workflowList($0, $1) },
                       preview: { try await app.workflowPreview($0) },
                       confirm: { try await app.workflowConfirm($0, $1) }, onMac: onMac,
-                      openEdit: app.editsWorkflows ? { try await app.workflowOpen($0, $1) } : nil, say: app.saysWorkflows ? say : nil,
+                      openEdit: app.editsWorkflows ? { try await app.workflowOpen($0, $1) } : nil,
+                      tap: app.changesWorkflows ? { try await app.workflowChange($0, $1) } : nil, session: { app.canvasSession }, say: app.saysWorkflows ? say : nil,
                       workflowID: workflowID, dismissDraft: dismissDraft,
                       onOpenRun: onOpenRun ?? { href in
                           if href.hasPrefix("/t/") {

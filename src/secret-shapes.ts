@@ -204,8 +204,8 @@ const longRuns = (text: string, from: number): Hidden[] => [...text.matchAll(/[\
 /** A place in a text that is not shown, and what stands there instead. */
 export type Hidden = { start: number; end: number; shown: string };
 
-/** The text without its hidden places. Where two overlap both go, under the longer one's words. */
-export function without(text: string, places: readonly Hidden[]): string {
+/** The places in order, none over another. Where two overlap they are one, under the longer one's words. */
+function inOrder(places: readonly Hidden[]): Hidden[] {
   const joined: (Hidden & { length: number })[] = [];
   for (const { start, end, shown } of [...places].sort((a, b) => a.start - b.start)) {
     const last = joined.at(-1), length = end - start;
@@ -213,8 +213,13 @@ export function without(text: string, places: readonly Hidden[]): string {
     if (length > last.length) Object.assign(last, { shown, length });
     last.end = Math.max(last.end, end);
   }
+  return joined;
+}
+
+/** The text without its hidden places. */
+export function without(text: string, places: readonly Hidden[]): string {
   let rest = "", at = 0;
-  for (const { start, end, shown } of joined) { rest += text.slice(at, start) + shown; at = end; }
+  for (const { start, end, shown } of inOrder(places)) { rest += text.slice(at, start) + shown; at = end; }
   return rest + text.slice(at);
 }
 
@@ -228,9 +233,13 @@ export function keyPlaces(text: string, { beside = false, apart = [] }: { beside
   const held = heldKey(text), whole = (name: string): Hidden[] => [{ start: 0, end: text.length, shown: allRedacted(name) }];
   if (held === null && !beside) return [...apart];
   if (held !== null && isPrivate(held)) return whole(held);
-  const places: Hidden[] = [];
+  const places: Hidden[] = [], byStart = [...apart].sort((a, b) => a.start - b.start);
+  let nextApart = 0;
   for (const { name, start, end } of [...keysIn(text)].sort((a, b) => a.start - b.start)) {
-    if (name === "password-in-url" && apart.some(one => one.start >= start && one.end <= end)) continue;
+    while (nextApart < byStart.length && byStart[nextApart]!.start < start) nextApart += 1;
+    let within = name === "password-in-url" ? nextApart : byStart.length;
+    while (within < byStart.length && byStart[within]!.start < end && byStart[within]!.end > end) within += 1;
+    if (within < byStart.length && byStart[within]!.end <= end) continue;
     const last = places.at(-1);
     if (last === undefined || start >= last.end) places.push({ start, end: endOf(name, text, end), shown: `[redacted: ${name}]` });
     else if (end > last.end) last.end = endOf(name, text, end);
@@ -243,16 +252,16 @@ export function keyPlaces(text: string, { beside = false, apart = [] }: { beside
   }
   const rest = without(text, places), left = heldKey(rest);
   if (left === null) return places;
-  // Each line as it was, read as it is shown now. A place that runs over lines joins them.
-  for (let start = 0; start < text.length; ) {
-    let end = start;
-    for (;;) {
-      end = /[\n\r\u2028\u2029]|$/.exec(text.slice(end))!.index + end;
-      const over = places.find(one => one.start <= end && end < one.end);
-      if (over === undefined) break;
-      end = over.end;
+  // Each line as it was, read as it is shown now. A place that runs over lines joins them. Both are walked once, in order.
+  const ordered = inOrder(places), lineEnd = /[\n\r\u2028\u2029]|$/g;
+  const endFrom = (at: number): number => { lineEnd.lastIndex = at; return lineEnd.exec(text)!.index; };
+  for (let start = 0, next = 0; start < text.length; ) {
+    let end = endFrom(start);
+    const inside: Hidden[] = [];
+    for (let one; (one = ordered[next]) !== undefined && one.start <= end; next += 1) {
+      inside.push({ ...one, start: one.start - start, end: one.end - start });
+      if (one.end > end) end = endFrom(one.end);
     }
-    const inside = places.filter(one => one.start >= start && one.end <= end).map(one => ({ ...one, start: one.start - start, end: one.end - start }));
     const line = text.slice(start, end), bullet = /^[ \t]*(?:[-*]|\d+[.)])[ \t]+(?=.)/.exec(line)?.[0].length ?? 0;
     const name = heldKey(without(line, inside).slice(bullet));
     if (name !== null) places.push({ start: start + bullet, end, shown: allRedacted(name) });
