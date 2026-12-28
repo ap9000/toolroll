@@ -125,6 +125,6 @@ export function makeFixture(taskId: string, opts: { leaseLater?: boolean; planne
 
 export const promptOf = (args: readonly string[]): string => args[args.indexOf("-p") + 1] ?? "";
 /** Another of the attempt's files, named by a repair turn or by the nonce its handoff shares: what an older brief spelled out. */
-export const attemptFile = (prompt: string, kind: "PARK" | "PROOF" | "PROGRESS" | "PROPOSAL" | "RUBRIC"): string | undefined =>
+export const attemptFile = (prompt: string, kind: "PARK" | "PROOF" | "PROPOSAL"): string | undefined =>
   new RegExp(`STANDING-ORDERS-${kind}-[0-9a-f]{16}\\.json`).exec(prompt)?.[0] ?? /STANDING-ORDERS-DONE-[0-9a-f]{16}\.json/.exec(prompt)?.[0].replace("-DONE-", `-${kind}-`);
 export const doneFrom = (prompt: string): string => /STANDING-ORDERS-DONE-[0-9a-f]{16}\.json/.exec(prompt)![0];

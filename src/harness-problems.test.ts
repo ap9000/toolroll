@@ -110,6 +110,11 @@ describe("rm-157: harness problem contract and sanitization", () => {
     expect(out[2]!.summary.endsWith("…")).toBe(true);
     expect(out[2]!.target).toBe("mcp:linear");
 
+    // A key goes before a field is shortened, whichever agent reports it. Built here, so none sits in the source.
+    const keyShaped = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join("");
+    const [cut] = sanitizeHarnessProblems([{ kind: "other", summary: `${"x".repeat(230)} ${keyShaped}`, target: `${"x".repeat(190)} ${keyShaped}`, detail: `${"x".repeat(490)} ${keyShaped}` }]);
+    expect(JSON.stringify(cut)).not.toContain("AKIA");
+
     // Capped at HARNESS_PROBLEMS_MAX
     const many = Array.from({ length: 15 }, (_, i) => ({ kind: "missing-file", summary: `Missing file ${i}`, target: `src/f${i}.ts` }));
     expect(sanitizeHarnessProblems(many)).toHaveLength(HARNESS_PROBLEMS_MAX);

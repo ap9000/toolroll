@@ -1,5 +1,5 @@
 /** Deterministic external processes for the real CLI crash harness. Never calls a model. */
-import { mkdirSync, renameSync, appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, appendFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
@@ -83,9 +83,9 @@ if (phase === "plan") {
     process.exit(0);
   }
   await checkpoint("building", true);
-  // The brief names one file; the attempt's others share its nonce.
+  // The brief names one file. An older one also named the proof's, which shares its nonce, and the criteria's, which doesn't.
   const doneFile = /STANDING-ORDERS-DONE-[a-f0-9]{16}\.json/.exec(prompt)?.[0];
-  const rubricFile = doneFile.replace("-DONE-", "-RUBRIC-");
+  const rubricFile = readdirSync(".").find(name => name.startsWith("STANDING-ORDERS-RUBRIC-"));
   const rubric = JSON.parse(readFileSync(rubricFile, "utf8"));
   const proofFile = doneFile.replace("-DONE-", "-PROOF-");
   const tracked = ["after-commit", "verification"].includes(config.stage) && existsSync(join(control, "released"));

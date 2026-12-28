@@ -129,6 +129,8 @@ import {
   storeHandoffArtifact,
   looksLikeProtocolFile,
   mailboxName,
+  progressFileName,
+  rubricFileName,
   steerFolderName,
   statusFileName,
   quarantineMailboxes,
@@ -139,7 +141,7 @@ import {
   storeEvidence,
   validateScreenshotBytes,
   imageDimensions,
-  SCREENSHOT_BYTE_CAP, boundStreamHeadTail, HANDOFF_PREFIX, PROGRESS_PREFIX, PROOF_PREFIX, PROPOSAL_PREFIX, RUBRIC_PREFIX, sameAttempt } from "./evidence.js";
+  SCREENSHOT_BYTE_CAP, boundStreamHeadTail, HANDOFF_PREFIX, PROOF_PREFIX, PROPOSAL_PREFIX, sameAttempt } from "./evidence.js";
 import { deliverCodeMap } from "./code-map-admission.js";
 import { attemptKeyOf, closeRunQuestions, noteOpenTool, recordAgentTurn } from "./agent-board.js";
 import { builderLog, openStatusFile, pulseAgentBoard, startBranchWatch, removeStatusFile, statusBrief, type AgentPulseState } from "./agent-pulse.js";
@@ -1504,14 +1506,14 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   // their prefixes), so the sweep below carries anything a cut-down earlier
   // attempt left behind off to quarantine BEFORE these names exist, the
   // commit pathspec excludes them, and the dirty-tree check ignores them.
-  const progress = adoptBuilder?.progressNonce ?? sameAttempt(mailbox, PROGRESS_PREFIX);
+  const progress = adoptBuilder?.progressNonce ?? progressFileName();
   const proposal = adoptBuilder?.proposalNonce ?? sameAttempt(mailbox, PROPOSAL_PREFIX);
   // The steering folder (v120): operator notes filed while the agent runs
   // land here as numbered files. A folder, not a file, but protocol-shaped
   // all the same — swept before it exists, excluded from the commit, and
   // ignored by the dirty-tree checks.
   const steerFolder = adoptBuilder?.steerNonce ?? steerFolderName();
-  const rubric = adoptBuilder?.rubricNonce ?? sameAttempt(mailbox, RUBRIC_PREFIX);
+  const rubric = adoptBuilder?.rubricNonce ?? rubricFileName();
   let investigateDir: string | null = null;
   if (investigateMode) {
     if (adopting) {
@@ -2829,12 +2831,13 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
   // the tree and no handoff, park or proposal. Its own session is resumed in
   // this same worktree for a short turn to finish and hand off, before the
   // ordinary settlement below reads whatever that turn produced.
-  splitAttemptResult(captured);
   const acpLoadSession = result.acp?.loadSession ?? null;
-  if (captured.investigate === undefined) {
+  if (splitAttemptResult(captured) === null && captured.investigate === undefined) {
     const resumed = await resumeUnhandedWork(captured, result.sessionId ?? undefined, acpLoadSession);
     if (resumed !== null) return resumed;
   }
+  const refused = splitAttemptResult(captured);
+  if (refused !== null) return { ok: false, reason: "no-op", message: `${refused} already held something else and could not be moved, so nothing this attempt ended with was used` };
 
   // The adaptive-execution-plan settlement, checked at exactly the point
   // park is: both are "stop without committing" endings, and both must be
@@ -2968,11 +2971,10 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
     // failure, distinct from infrastructure breaking.
     // Stopped by the computer or the project's setup (its own status): the same block meets every retry, so it goes to a
     // person at once, saying what the agent reported. The report changes no access by itself.
-    // Each part is scrubbed by itself, so one with a key in it doesn't take the other's words with it, then the whole.
-    const conclusion = scrubSecrets(handoff.conclusion);
-    if (handoff.blocked) return { ok: false, reason: "environment-blocked", message: scrubSecrets(`${scrubSecrets(handoff.harnessProblems[0]!.summary)}. ${conclusion}`) };
-    store.recordOutcomeFacts(request.runId, { handoff: conclusion });
-    return { ok: false, reason: "agent-reported", message: conclusion };
+    // Both parts had any key taken out as the handoff was read (decision.ts parseHandoff).
+    if (handoff.blocked) return { ok: false, reason: "environment-blocked", message: `${handoff.harnessProblems[0]!.summary}. ${handoff.conclusion}` };
+    store.recordOutcomeFacts(request.runId, { handoff: handoff.conclusion });
+    return { ok: false, reason: "agent-reported", message: handoff.conclusion };
   }
 
   // Later successful builder/repair completion auto-resolves earlier open reports from the same role on this project
@@ -4142,14 +4144,18 @@ function handoffResumePrompt(done: string, problem: string, limits: AgentBudgetL
   ].join("\n");
 }
 
-/** Give each part of the attempt's one result file its own file, for the readers below (build-result-file.ts). */
-function splitAttemptResult(captured: CapturedBuild): void {
+/** Give each part of the attempt's one result file its own file, for the readers below (build-result-file.ts). Names the
+ * part that stops the whole ending from being used, or null. */
+function splitAttemptResult(captured: CapturedBuild): string | null {
   const { store, request, worktree, taskRef, clock } = captured;
-  const extras = splitResultFile({
+  const split = splitResultFile({
     worktree, outside: captured.investigate?.dir, done: captured.done, mailbox: captured.mailbox, proof: captured.proof,
     proposal: captured.plan?.proposal ?? null, observes: (store.refForId(taskRef)?.revisionBriefArtifact ?? null) !== null,
+    evidence: { root: captured.root, runId: request.runId },
   });
-  if (extras.failingFirst !== null) try { saveFailingFirstReport(store, taskRef, request.runId, extras.failingFirst, clock()); } catch { /* the step stays unreported */ }
+  for (const name of split.setAside) store.addRunNote(request.runId, "Toolroll", `${name} already held something else than the agent's result file. Its copy was set aside, and the result file's was used.`, clock());
+  if (split.failingFirst !== null) try { saveFailingFirstReport(store, taskRef, request.runId, split.failingFirst, clock()); } catch { /* the step stays unreported */ }
+  return split.refused;
 }
 
 /** The agent's work in the tree: protocol files and the lease note aside. Null when git cannot say. */
@@ -4196,7 +4202,7 @@ function canResumeSession(captured: CapturedBuild, sessionId: string | undefined
 async function resumeUnhandedWork(captured: CapturedBuild, sessionId: string | undefined, acpLoadSession?: boolean | null): Promise<BuildResult | null> {
   const { store, request, git, worktree, mailbox, done, effective, clock } = captured;
   const waiting = (): boolean => {
-    splitAttemptResult(captured);
+    if (splitAttemptResult(captured) !== null) return false;
     return (() => { const read = readMailbox(join(worktree, done)); return !read.ok ? read.missing || read.bytesOriginal !== undefined : !parseHandoff(read.raw.toString("utf8")).ok; })() &&
     !existsSync(join(worktree, mailbox)) &&
     (captured.plan === undefined || !existsSync(join(worktree, captured.plan.proposal)));

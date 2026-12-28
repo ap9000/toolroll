@@ -4677,8 +4677,8 @@ describe("adaptive execution plans", () => {
     return { ...OK };
   };
 
-  /** What the brief offers, with the milestone ids read out of it. The progress and plan-revision files are the ones an
-   * older brief named: this one asks for the result file and the live log, and both ways must still work. */
+  /** What the brief offers, with the milestone ids read out of it. The plan-revision file is one an older brief named: this
+   * one asks for the result file, and both ways must still work. */
   const readBrief = (args: readonly string[]) => {
     const prompt = args[args.indexOf("-p") + 1] ?? "";
     const planned = prompt.includes('"plan-revision"');
@@ -4686,13 +4686,16 @@ describe("adaptive execution plans", () => {
     return {
       prompt,
       log: /STANDING-ORDERS-STATUS-[0-9a-f]{16}\.jsonl/.exec(prompt)?.[0] ?? null,
-      progress: planned ? attemptFile(prompt, "PROGRESS") ?? null : null,
+      progress: /STANDING-ORDERS-PROGRESS-[0-9a-f]{16}\.json/.exec(prompt)?.[0] ?? null,
       proposal: planned ? attemptFile(prompt, "PROPOSAL") ?? null : null,
       done: /STANDING-ORDERS-DONE-[0-9a-f]{16}\.json/.exec(prompt)?.[0] ?? null,
       hash: plan === undefined ? null : store.getArtifact(plan.artifact)?.sha256 ?? null,
       milestones: [...new Set(prompt.match(/m\d+-[0-9a-f]{8}/g) ?? [])],
     };
   };
+
+  /** A build with no live log, whose brief names a progress file instead. */
+  const withoutLiveLog = () => store.handle.prepare("UPDATE run SET attempt_key = NULL WHERE id = ?").run(runId);
 
   /** Reports progress, then finishes normally. */
   const checkpointingAgent =
@@ -4820,6 +4823,7 @@ describe("adaptive execution plans", () => {
   });
 
   test("a build records its milestones against the revision it was given, and backfills revision 1", async () => {
+    withoutLiveLog();
     const result = await build(store, request({ agent: checkpointingAgent(["completed", "current", "pending"]) }));
 
     expect(result).toMatchObject({ ok: true, committed: true });
@@ -4848,6 +4852,7 @@ describe("adaptive execution plans", () => {
   test("a checkpoint naming a plan this build never received is ignored, and never fails it", async () => {
     // A torn read, a stale rename, or an agent quoting the wrong hash: the
     // snapshot is discarded whole and the build proceeds untouched.
+    withoutLiveLog();
     const result = await build(store, request({
       agent: checkpointingAgent(["completed", "completed", "completed"], "f".repeat(64)),
     }));
@@ -4930,16 +4935,19 @@ describe("adaptive execution plans", () => {
     expect(currentClaim(store, taskRef, T0)?.leaseId).toBe("test-lease");
   });
 
-  test.each(["the live log", "an older brief's progress file"])("the pulse records progress WHILE the build runs, not only at the end: %s", async from => {
+  test.each(["the live log", "a progress file, with no live log"])("the pulse records progress WHILE the build runs, not only at the end: %s", async from => {
     // The whole point of a checkpoint: a watcher can see where a long build
     // has got to before it finishes. Two distinct snapshots written with
     // beats in between must land as two rows — settlement alone would only
     // ever see the second, so a history of two proves the pulse ingested.
     const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+    if (from !== "the live log") withoutLiveLog();
     const agent: Runner = async (_file, args, options) => {
       agentCalls.push([...args]);
       const brief = readBrief(args);
       const cwd = options?.cwd ?? worktree;
+      // The file it writes while it works gives away no other name.
+      if (brief.progress !== null) expect(brief.progress.slice(-21)).not.toBe(brief.done!.slice(-21));
       const checkpoint = (states: readonly string[]) => from === "the live log"
         ? append(join(cwd, brief.log!), brief.milestones.map((id, index) => `${JSON.stringify({ status: "milestone", id, state: states[index] })}\n`).join(""))
         : write(
@@ -5106,6 +5114,25 @@ describe("an agent that stops before its handoff keeps its work (run 2085)", () 
       now: T0, runId, evidenceRoot: evidence, agent, git: realGit, ...limits,
     }) };
   };
+
+  test("nothing on disk while the agent works gives away its result file's name, and a planted part is set aside", async () => {
+    let early: string[] = [];
+    const { runId, result } = buildWith(async (_file, args) => {
+      const done = doneFrom(promptOf(args));
+      early = readdirSync2(wt).filter(name => name.startsWith("STANDING-ORDERS-"));
+      writeSync2(join2(wt, done.replace("-DONE-", "-PROOF-")), JSON.stringify({ planted: true }));
+      writeSync2(join2(wt, "names.ts"), "export const name = \"new\";\n");
+      writeSync2(join2(wt, done), JSON.stringify({ version: 2, status: "completed", conclusion: "Renamed it.", screenshots: [{ path: "a.png", caption: "The page" }] }));
+      early.push(done);
+      return { ...OK, stdout: AGENT_SAID };
+    });
+    expect(await result).toMatchObject({ ok: true, committed: true });
+    expect(early.map(name => name.split("-")[2])).toEqual(expect.arrayContaining(["RUBRIC", "STATUS", "DONE"]));
+    const nonces = early.map(name => /[0-9a-f]{16}/.exec(name)![0]);
+    expect(new Set(nonces).size).toBe(nonces.length);
+    const notes = store.handle.prepare("SELECT note FROM run_note WHERE run = ?").all(runId) as { note: string }[];
+    expect(notes.map(one => one.note)).toContainEqual(expect.stringContaining("Its copy was set aside, and the result file's was used."));
+  });
 
   test("a build its computer stops ends at once with what the agent reported, and no turn is spent on it", async () => {
     let turns = 0;

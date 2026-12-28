@@ -30,7 +30,7 @@ import {
   writeFileSync,
   type BigIntStats,
 } from "node:fs";
-import { join, sep } from "node:path";
+import { basename, join, sep } from "node:path";
 import { isPlaceholderSecret, SECRET_PATTERNS } from "./secret-shapes.js";
 import { hideKeyFiles, keyBodyReplacement, legacyKeyLine, patchLines, previouslyMasked, privateKeyIn } from "./diff-keys.js";
 import { namedPath } from "./names.js";
@@ -171,8 +171,9 @@ export function mailboxName(): string {
   return `${MAILBOX_PREFIX}${randomBytes(8).toString("hex")}${MAILBOX_SUFFIX}`;
 }
 
-/** Another of the same attempt's files: its own prefix on the nonce the attempt already has, so one unpredictable value
- * names them all and the brief needs to say only the one the agent writes. */
+/** Another of the same attempt's files: its own prefix on the nonce the attempt already has, so the brief needs to say only
+ * the one the agent writes. For files that exist only once the attempt has ended: a name on disk earlier would give the
+ * others away, so those (the criteria, a progress file, the live log, the notes folder) each have a nonce of their own. */
 export function sameAttempt(name: string, prefix: string): string {
   const nonce = /([0-9a-f]{16})\.jsonl?$/.exec(name)?.[1];
   if (nonce === undefined) throw new Error("An attempt's file has no nonce to share.");
@@ -210,6 +211,14 @@ export function looksLikeSteerFolder(name: string): boolean {
 /** An agent status file (Agents board), by its exact nonce-shaped name. */
 export function looksLikeStatusFile(name: string): boolean {
   return /^STANDING-ORDERS-STATUS-[0-9a-f]{16}\.jsonl$/.test(name);
+}
+
+export function rubricFileName(): string {
+  return `${RUBRIC_PREFIX}${randomBytes(8).toString("hex")}${MAILBOX_SUFFIX}`;
+}
+
+export function progressFileName(): string {
+  return `${PROGRESS_PREFIX}${randomBytes(8).toString("hex")}${MAILBOX_SUFFIX}`;
 }
 
 export function statusFileName(): string {
@@ -739,25 +748,31 @@ export function quarantineMailboxes(
       }
       continue;
     }
-    if (root !== null && runId !== null) {
-      const read = readMailbox(path);
-      if (read.ok) {
-        try {
-          writeEvidenceFile(root, runId, `quarantine-${randomBytes(4).toString("hex")}-${name}`, read.raw);
-        } catch {
-          // Quarantine is best-effort; removal below is not.
-        }
-      }
-    }
-    try {
-      unlinkSync(path);
-      swept.push(name);
-    } catch {
-      // A mailbox that cannot be removed will fail the freshness check at
-      // ingestion anyway: it does not carry this attempt's nonce.
-    }
+    // A mailbox that cannot be removed will fail the freshness check at
+    // ingestion anyway: it does not carry this attempt's nonce.
+    if (quarantineMailbox(path, root, runId)) swept.push(name);
   }
   return swept;
+}
+
+/** Take one protocol file out of the way, keeping what can be read safely. False when it is still there. */
+export function quarantineMailbox(path: string, root: string | null, runId: number | null): boolean {
+  if (root !== null && runId !== null) {
+    const read = readMailbox(path);
+    if (read.ok) {
+      try {
+        writeEvidenceFile(root, runId, `quarantine-${randomBytes(4).toString("hex")}-${basename(path)}`, read.raw);
+      } catch {
+        // Quarantine is best-effort; removal below is not.
+      }
+    }
+  }
+  try {
+    unlinkSync(path);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**

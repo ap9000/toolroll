@@ -1,12 +1,11 @@
 /** The one file a build hands in (build-result-file.ts): each ending in it settles through the reader that has always
- * read that ending, with that reader's own checks, and a file an older brief asked for is never replaced. */
+ * read that ending, with that reader's own checks, and a part that says something else never wins over it. */
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { splitResultFile } from "./build-result-file.js";
 import { parseHandoff } from "./decision.js";
-import { readMailbox } from "./evidence.js";
 import { milestoneSnapshot } from "./milestone-log.js";
 import { milestonesOf, parseProgressSnapshot, type ExecutionPlanDocument } from "./plan.js";
 import { OBSERVATION_MAILBOX } from "./observations.js";
@@ -17,7 +16,7 @@ let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "so-result-file-")); });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-const places = (over: Partial<Parameters<typeof splitResultFile>[0]> = {}) => ({ worktree: dir, done: file("DONE"), mailbox: file("PARK"), proof: file("PROOF"), proposal: file("PROPOSAL"), observes: false, ...over });
+const places = (over: Partial<Parameters<typeof splitResultFile>[0]> = {}) => ({ worktree: dir, done: file("DONE"), mailbox: file("PARK"), proof: file("PROOF"), proposal: file("PROPOSAL"), observes: false, evidence: { root: join(dir, "kept"), runId: 7 }, ...over });
 const hand = (value: unknown, at = dir) => writeFileSync(join(at, file("DONE")), typeof value === "string" ? value : JSON.stringify(value));
 const has = (kind: string) => existsSync(join(dir, file(kind)));
 const read = (kind: string) => JSON.parse(readFileSync(join(dir, file(kind)), "utf8"));
@@ -50,10 +49,10 @@ describe("each ending goes to the reader that owns it", () => {
   test("screenshots, observations and the failing-test report travel with a handoff that stands, and not before", () => {
     const body = { version: 2, status: "no-change", screenshots: [{ path: "evidence/a.png", caption: "The page" }], observations: [{ criterion: "c1" }], failingFirst: { test: "a.test.ts", output: "1 failed" } };
     hand(body);
-    expect(splitResultFile(places({ observes: true }))).toEqual({ failingFirst: null });
+    expect(splitResultFile(places({ observes: true }))).toEqual({ failingFirst: null, setAside: [], refused: null });
     expect([has("PROOF"), existsSync(join(dir, OBSERVATION_MAILBOX))]).toEqual([false, false]);
     hand({ ...body, conclusion: "It already does this." });
-    expect(splitResultFile(places())).toEqual({ failingFirst: body.failingFirst });
+    expect(splitResultFile(places())).toEqual({ failingFirst: body.failingFirst, setAside: [], refused: null });
     expect(read("PROOF")).toEqual({ version: 1, screenshots: body.screenshots });
     expect(existsSync(join(dir, OBSERVATION_MAILBOX))).toBe(false);
     splitResultFile(places({ observes: true }));
@@ -73,21 +72,48 @@ describe("each ending goes to the reader that owns it", () => {
 });
 
 describe("what the agent can put in the way", () => {
-  test("a file an older brief asked for is never replaced", () => {
-    writeFileSync(join(dir, file("PARK")), JSON.stringify({ ...DECISION, question: "Its own" }));
-    hand({ version: 2, status: "needs-decision", decision: DECISION });
-    splitResultFile(places());
-    expect(read("PARK").question).toBe("Its own");
+  const question = { version: 2, status: "needs-decision", decision: DECISION };
+  const clean = { failingFirst: null, setAside: [], refused: null };
+
+  test("a part already there that says the same stays, however it is spaced, and splitting twice changes nothing", () => {
+    writeFileSync(join(dir, file("PARK")), JSON.stringify(DECISION, null, 2));
+    hand(question);
+    expect(splitResultFile(places())).toEqual(clean);
+    expect(readFileSync(join(dir, file("PARK")), "utf8")).toBe(JSON.stringify(DECISION, null, 2));
+    hand({ version: 2, status: "no-change", conclusion: "It already does this.", screenshots: [{ path: "a.png", caption: "A" }] });
+    expect([splitResultFile(places()), splitResultFile(places())]).toEqual([clean, clean]);
   });
 
-  test("a link in a part's place is never written through, and its reader refuses it", () => {
+  test.each([
+    ["PARK", question, DECISION],
+    ["PROPOSAL", { version: 2, status: "plan-revision", planRevision: { reason: "Gone" } }, { reason: "Gone" }],
+    ["PROOF", { version: 2, status: "completed", conclusion: "Done.", screenshots: [{ path: "a.png", caption: "A" }] }, { version: 1, screenshots: [{ path: "a.png", caption: "A" }] }],
+  ])("a %s part already there that says something else is set aside, named, and never used", (kind, result, wanted) => {
+    writeFileSync(join(dir, file(kind)), JSON.stringify({ planted: true }));
+    hand(result);
+    expect(splitResultFile(places())).toEqual({ ...clean, setAside: [file(kind)] });
+    expect(read(kind)).toEqual(wanted);
+    const kept = readdirSync(join(dir, "kept", "7"));
+    expect(kept).toEqual([expect.stringMatching(new RegExp(`^quarantine-[0-9a-f]{8}-${file(kind)}$`))]);
+    expect(readFileSync(join(dir, "kept", "7", kept[0]!), "utf8")).toBe('{"planted":true}');
+  });
+
+  test("a part that can't be moved refuses the ending, and the result file stays", () => {
+    mkdirSync(join(dir, file("PARK")));
+    hand(question);
+    expect(splitResultFile(places())).toEqual({ ...clean, refused: file("PARK") });
+    expect(has("DONE")).toBe(true);
+  });
+
+  test("a link in a part's place is removed, never written through", () => {
     const target = join(dir, "elsewhere.json");
     writeFileSync(target, "untouched");
     symlinkSync(target, join(dir, file("PARK")));
-    hand({ version: 2, status: "needs-decision", decision: DECISION });
-    splitResultFile(places());
+    hand(question);
+    expect(splitResultFile(places())).toEqual({ ...clean, setAside: [file("PARK")] });
     expect(readFileSync(target, "utf8")).toBe("untouched");
-    expect(readMailbox(join(dir, file("PARK")))).toMatchObject({ ok: false, missing: false });
+    expect(lstatSync(join(dir, file("PARK"))).isFile()).toBe(true);
+    expect(read("PARK")).toEqual(DECISION);
   });
 
   test("a linked or oversized result file is split into nothing", () => {

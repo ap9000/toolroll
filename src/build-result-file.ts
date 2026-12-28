@@ -5,14 +5,17 @@
  *
  * Splitting decides nothing. Each part is written under its own per-attempt name and read back by the code that has
  * always read that file, with that file's own checks (regular file, no links, size, schema, repair turns, lease). So an
- * agent working from an older brief, which writes those files itself, settles exactly the same way, and its own file wins
- * when both exist. A part that can't be written leaves the handoff as it is, and settlement refuses it as it would any
- * status it doesn't know.
+ * agent working from an older brief, which writes those files itself, settles exactly the same way.
+ *
+ * The result file says how the attempt ended. A part already there that says the same stays; one that differs is moved to
+ * quarantine and named to the caller, never used; and when it can't be moved, the whole ending is refused. A part that
+ * can't be written leaves the handoff as it is, and settlement refuses it as it would any status it doesn't know.
  */
-import { closeSync, constants, existsSync, lstatSync, openSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, constants, existsSync, openSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { parseHandoff } from "./decision.js";
-import { readMailbox } from "./evidence.js";
+import { quarantineMailbox, readMailbox } from "./evidence.js";
 import { failingFirstReportSchema } from "./failing-first.js";
 import { OBSERVATION_MAILBOX } from "./observations.js";
 import { normalizeStructuredJson } from "./structured-json.js";
@@ -28,31 +31,58 @@ export type ResultFilePlaces = {
   proposal: string | null;
   /** Whether this task was sent back only to collect observations. */
   observes: boolean;
+  /** Where a part that differs is kept: this run's evidence. */
+  evidence: { root: string; runId: number } | null;
 };
 
-/** What only the result file can carry: the failing-test report has no file of its own at settlement. */
-export type ResultFileExtras = { failingFirst: { test: string; output: string } | null };
+export type ResultFileSplit = {
+  /** What only the result file can carry: the failing-test report has no file of its own at settlement. */
+  failingFirst: { test: string; output: string } | null;
+  /** Parts that were already there and said something else, now in quarantine. */
+  setAside: string[];
+  /** A part that says something else and couldn't be moved: nothing of this ending may be used. */
+  refused: string | null;
+};
 
-const NOTHING: ResultFileExtras = { failingFirst: null };
 const failingFirst = failingFirstReportSchema.omit({ key: true });
 
-/** Create a file that wasn't there. False when it couldn't be written whole; one that exists already stays as it is. */
-function writeOnce(path: string, value: unknown): boolean {
+function createNew(path: string, text: string): "written" | "exists" | "failed" {
   let fd: number;
   try {
     fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EEXIST";
+    return (error as NodeJS.ErrnoException).code === "EEXIST" ? "exists" : "failed";
   }
   try {
-    writeFileSync(fd, JSON.stringify(value ?? null));
-    return true;
+    writeFileSync(fd, text);
+    return "written";
   } catch {
     try { unlinkSync(path); } catch { /* the caller leaves the handoff in place, and settlement refuses it */ }
-    return false;
+    return "failed";
   } finally {
     closeSync(fd);
   }
+}
+
+function saysTheSame(path: string, text: string): boolean {
+  const there = readMailbox(path);
+  if (!there.ok) return false;
+  try { return isDeepStrictEqual(JSON.parse(there.raw.toString("utf8")), JSON.parse(text)); } catch { return false; }
+}
+
+/** Put one part in its file. True when that file now holds it. */
+function place(path: string, value: unknown, evidence: ResultFilePlaces["evidence"], split: ResultFileSplit): boolean {
+  const text = JSON.stringify(value ?? null);
+  let made = createNew(path, text);
+  if (made === "exists") {
+    if (saysTheSame(path, text)) return true;
+    if (quarantineMailbox(path, evidence?.root ?? null, evidence?.runId ?? null)) {
+      split.setAside.push(basename(path));
+      made = createNew(path, text);
+    }
+    if (made === "exists") split.refused = basename(path);
+  }
+  return made === "written";
 }
 
 function fieldsOf(raw: string): Record<string, unknown> | null {
@@ -64,34 +94,32 @@ function fieldsOf(raw: string): Record<string, unknown> | null {
   }
 }
 
-const present = (path: string): boolean => { try { lstatSync(path); return true; } catch { return false; } };
-
 /** Split the attempt's result file into the files settlement reads. Safe to call again: nothing is written twice. */
-export function splitResultFile(places: ResultFilePlaces): ResultFileExtras {
-  const { worktree, outside } = places;
+export function splitResultFile(places: ResultFilePlaces): ResultFileSplit {
+  const { worktree, outside, evidence } = places;
+  const split: ResultFileSplit = { failingFirst: null, setAside: [], refused: null };
   const file = outside !== undefined && existsSync(join(outside, places.done)) ? join(outside, places.done) : join(worktree, places.done);
   const read = readMailbox(file);
-  if (!read.ok) return NOTHING;
+  if (!read.ok) return split;
   const text = read.raw.toString("utf8");
   const body = fieldsOf(text);
-  if (body === null) return NOTHING;
+  if (body === null) return split;
 
   // A question or a plan revision ends the attempt without a handoff, so the handoff file goes once its part is saved.
   const ending = body["status"] === "needs-decision" ? { path: join(outside ?? worktree, places.mailbox), value: body["decision"] }
     : body["status"] === "plan-revision" && places.proposal !== null ? { path: join(worktree, places.proposal), value: body["planRevision"] }
     : null;
   if (ending !== null) {
-    if (writeOnce(ending.path, ending.value)) try { unlinkSync(file); } catch { /* both readers run before the handoff's */ }
-    return NOTHING;
+    if (place(ending.path, ending.value, evidence, split)) try { unlinkSync(file); } catch { /* both readers run before the handoff's */ }
+    return split;
   }
 
   // Everything else travels with a handoff that stands. One that doesn't may still be corrected, so nothing is split yet.
-  if (!parseHandoff(text).ok) return NOTHING;
+  if (!parseHandoff(text).ok) return split;
   const shots = body["screenshots"];
-  if (Array.isArray(shots) && shots.length > 0) writeOnce(join(worktree, places.proof), { version: 1, screenshots: shots });
-  if (places.observes && body["observations"] !== undefined && !present(join(worktree, OBSERVATION_MAILBOX))) {
-    writeOnce(join(worktree, OBSERVATION_MAILBOX), { version: 1, observations: body["observations"] });
-  }
+  if (Array.isArray(shots) && shots.length > 0) place(join(worktree, places.proof), { version: 1, screenshots: shots }, evidence, split);
+  if (places.observes && body["observations"] !== undefined) place(join(worktree, OBSERVATION_MAILBOX), { version: 1, observations: body["observations"] }, evidence, split);
   const first = failingFirst.safeParse(body["failingFirst"]);
-  return { failingFirst: first.success ? first.data : null };
+  if (first.success) split.failingFirst = first.data;
+  return split;
 }
