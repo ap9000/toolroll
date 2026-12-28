@@ -110,11 +110,11 @@ export function workflowSlashRequest(command: WorkflowSlashCommand, args: string
   return command === "swarm" ? swarmRequest(args, thread) : command === "goal" ? goalRequest(args, thread) : loopRequest(args, thread);
 }
 
-/** Called in the same transaction as the Direct Chat receipt. Use a separate, zero-cost local
- * reply for each card so the normal Lead admission, promotion and review checks all apply. */
+/** Called in the same transaction as the Direct Chat receipt, or as the one that read the workflow a change is for. Use a
+ * separate, zero-cost local reply for each card so the normal Lead admission, promotion and review checks all apply. */
 export function placeApprovalCard(
   store: Store, chat: { owner: string; repo: string; accountGeneration: number }, repos: readonly string[],
-  request: Extract<WorkflowRequest, { ok: true }>, now: Date,
+  request: Pick<Extract<WorkflowRequest, { ok: true }>, "input" | "summary"> & { operation: Extract<WorkflowRequest, { ok: true }>["operation"] | "flow_edit"; message?: string }, now: Date,
 ): { ok: true; reviewPath: string } | { ok: false; reason: string } {
   const verified = verifyApproverStanding(store, chat.owner, chat.accountGeneration, repos, "personal");
   if (!verified.ok || !verified.who.repos.includes(chat.repo)) return { ok: false, reason: "Check your project access and sign in again." };
@@ -142,7 +142,7 @@ export function placeApprovalCard(
   const id = store.draftLeadProposal({ thread: thread.id, turn: opened.id, kind: "action", payload: { ...action }, ceilingDigest: who.ceilingDigest }, now);
   if (!store.finalizeLeadTurn(opened.id, started.generation, {
     state: "answered", settledMicrousd: 0, tokensIn: 0, tokensOut: 0,
-    message: { text: `Direct Chat proposed ${request.summary}.`, activity: "" },
+    message: { text: request.message ?? `Direct Chat proposed ${request.summary}.`, activity: "" },
   }, now)) throw Error("Could not save the approval card.");
   return { ok: true, reviewPath: sharedActionReviewPath(id) };
 }

@@ -3,10 +3,11 @@ import { hasDisguisedText } from "./decision.js";
 import { flowDefinitionOf } from "./flow-engine.js";
 import { describeStandingOrder } from "./flow-schedule.js";
 import { describeTrigger, readTriggerConfig, takesDeliveries, triggerConfigOf, type TriggerConfig } from "./flow-triggers.js";
-import { flowReviewDetails, flowReviewLabel, flowTerms, scriptGets, type FlowDefinition, type FlowReviewRoute } from "./flows.js";
+import { flowReviewDetails, flowReviewLabel, flowTerms, readFlowDefinition, scriptGets, type FlowDefinition, type FlowReviewRoute } from "./flows.js";
 import type { VerifiedApprover } from "./principal.js";
 import { projectName } from "./project.js";
 import type { FlowRow, Store } from "./store.js";
+import { unsafeOnPhone } from "./workflow-secrets.js";
 
 // Preview-only output. Chat also hashes the complete return value of workflowDraftTerms.
 // Older readers fall back to complete lines on an unfamiliar row kind.
@@ -100,6 +101,16 @@ export function workflowDrawing(store: Store, who: VerifiedApprover, repo: strin
     rows?.push({ kind: "note", label: "", text });
   }
   return { lines, exact: { definition, first, starts, grants, scripts: scripts.map(s => s && [s.digest, s.version, s.held]) } };
+}
+
+/** Whether a phone may read what a card says a workflow change does: every step in the workflow's own project, and nothing
+ * a review on a phone would hold back. */
+export function changeReadableOnPhone(store: Store, who: VerifiedApprover, action: SharedAction, words: readonly string[]): boolean {
+  const flow = store.getFlow(Number(action.state["flow"]));
+  if (!flow || !who.repos.includes(flow.repo) || unsafeOnPhone(words)) return false;
+  const drawn = action.request["definition"] === undefined ? { ok: true as const, value: flowDefinitionOf(flow) } : readFlowDefinition(action.request["definition"]);
+  if (!drawn.ok || !drawn.value || drawn.value.stages.some(step => step.repo && step.repo !== flow.repo)) return false;
+  try { return workflowDrawing(store, who, flow.repo, drawn.value, true, { flow }).lines.length > 0; } catch { return false; }
 }
 
 /** Team reviews use the same complete terms through the shared chat confirmation door. */

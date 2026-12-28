@@ -54,6 +54,7 @@ import { chatRecovery, decisionsFor, type LiveTurn } from "../server/chat-projec
 import type { ServerRuntime } from "../server/runtime.js";
 import type { DemoLead } from "../demo.js";
 import { LEAD_JOIN_PENDING_PREFIX, LEAD_JOIN_SENT_PREFIX, LEAD_STOPPED_NOTICE, LEAD_THREAD, type LeadThread, type LeadThreadScope, type LeadTurn, type Store, type TaskFamily } from "../store.js";
+import { changeReadableOnPhone } from "../workflow-terms.js";
 import { chatKeysOf, chatReceiptOf } from "./chat-origin.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
 import { deviceAccountStands, getPairedDevice } from "./store.js";
@@ -629,6 +630,10 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
               ...(readOnly ? { note: "This conversation is read-only." } : { workflow: true, note: null }),
             };
           }
+          const change = proposal?.kind === "action" ? sharedActionPayload(proposal.payload) : null;
+          if (change?.operation === "flow_edit" && !changeReadableOnPhone(store, who, change, card.lines)) return {
+            id: card.id, kind: card.kind, label: card.label, state: card.state, lines: [], task: null, said: null,
+            note: card.state === "pending" ? "Review this on your Mac." : null };
           const direct = proposal ? deps.directChat?.card(principal, proposal) : null;
           if (direct) return { id: card.id, kind: card.kind, label: direct.label, state: card.state, lines: direct.lines, task: null,
             said: null, note: direct.problem ?? null, direct: { reply: direct.reply,
