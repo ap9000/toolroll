@@ -462,7 +462,7 @@ import { reevaluateResultRecords } from "./route-results.js";
 import { holdRuleOff, routeRulesPass, taskEvidenceWords } from "./route-rules.js";
 import { ruleHoldOf } from "./route-store.js";
 import { wasInterrupted } from "./run-ending.js";
-import { handoffTaken, lostInARow } from "./handoff-taken.js";
+import { forgetClosedHandoffs, handoffTaken, lostInARow } from "./handoff-taken.js";
 import { loginFileOf, migrateLegacyLogin, removeStaleSavedLogin, savedLoginFile, writableLoginFile } from "./login-secrets.js";
 import { runWords } from "./needs-you.js";
 
@@ -20559,9 +20559,15 @@ export async function adoptStartupRunsForRepo(
         }
         if (parent.outcome === null) {
           if (parent.role === "reviewer" || parent.leaseId === "unclaimed") handBackRunForSwitch(store, runId, message, now);
-          else if (parent.role === "builder" && !retry && current && !store.applicableStopFor(runId) && handoffTaken(store, runId)) {
-            endLostBuild(store, { runId, leaseId: row.lease_id, released, taskId: row.task_id, taskRef: root.taskRef, worktree: root.worktree ?? "", ids }, now);
-          } else finalize(store, row.lease_id, { kind: "hand-back", runId, taskId: row.task_id, message, now });
+          else {
+            const lost = parent.role === "builder" && !retry && !store.applicableStopFor(runId) && handoffTaken(store, runId);
+            if (lost && current) endLostBuild(store, { runId, leaseId: row.lease_id, taskId: row.task_id, taskRef: root.taskRef }, now);
+            else {
+              finalize(store, row.lease_id, { kind: "hand-back", runId, taskId: row.task_id, message, now });
+              // A newer attempt already has the task: this one still counts when that one ends.
+              if (lost) countLostBuild(store, runId, Math.min(lostInARow(store, root.taskRef, runId) + 1, MAX_CRASH_RECOVERIES));
+            }
+          }
         } else {
           for (const id of ids) if (store.getRun(id)?.outcome === null) store.finishRun(id, { outcome: "failed", reason: "interrupted", now, stopSettlement: "interrupted" });
           if (current && latest.released_at === null) release(store, row.lease_id, now);
@@ -20648,27 +20654,43 @@ export async function adoptStartupRunsForRepo(
  * A build whose worker died after taking its handoff goes back to the queue with no strike, as many times in a row as a
  * crashed run host does (MAX_CRASH_RECOVERIES), each behind the wait a failed attempt has. Each costs another agent turn,
  * and what kills the worker may be the build's own check, so the next one ends as three failures do: stopped, held, and
- * a person told. A lease another worker had already released can't be sealed as a failure: that one waits again.
+ * a person told. The lease may be gone by then (it ran out, and another process released it), so that ending needs none:
+ * the caller's transaction proved this worker owns the attempt, still open and the task's last, so only one writes it.
  */
-function endLostBuild(store: Store, build: { runId: number; leaseId: string; released: boolean; taskId: string; taskRef: number; worktree: string; ids: readonly number[] }, now: Date): void {
+function endLostBuild(store: Store, build: { runId: number; leaseId: string; taskId: string; taskRef: number }, now: Date): void {
   const { runId, leaseId, taskId, taskRef } = build;
   const before = lostInARow(store, taskRef, runId);
-  if (before >= MAX_CRASH_RECOVERIES && !build.released) {
-    for (const id of build.ids) if (id !== runId && store.getRun(id)?.outcome === null) store.finishRun(id, { outcome: "failed", reason: "interrupted", now });
-    const message = `Toolroll stopped while finishing this build ${before + 1} times in a row. Its check may be what stops it. The work is preserved.`;
-    store.recordOutcomeFacts(runId, { handoff: message });
-    store.addRunNote(runId, "Toolroll", message, now);
-    // The forgiven ones count now: the last failure below makes them a stall.
-    while ((store.refForId(taskRef)?.strikes ?? MAX_STRIKES) < MAX_STRIKES - 1) store.addStrike(taskRef);
-    finalize(store, leaseId, { kind: "failure", runId, taskId, failureClass: "retryable-infra", message, worktree: build.worktree, now });
+  finalize(store, leaseId, { kind: "hand-back", runId, taskId, message: "The attempt was interrupted. The work is preserved.", now });
+  if (before < MAX_CRASH_RECOVERIES) {
+    countLostBuild(store, runId, before + 1);
+    const wait = FIRST_BACKOFF_MS * 2 ** before;
+    store.holdOwned({ taskRef, ownerKind: "backoff", ownerId: String(taskRef),
+      reason: `Toolroll stopped while finishing this build. It carries on from the saved work in ${wait / 60_000} minute${wait === 60_000 ? "" : "s"}.`,
+      until: new Date(now.getTime() + wait) }, now);
     return;
   }
-  finalize(store, leaseId, { kind: "hand-back", runId, taskId, message: "The attempt was interrupted. The work is preserved.", now });
-  store.handle.prepare("UPDATE run SET crash_recoveries = ? WHERE id = ?").run(before + 1, runId);
-  const wait = FIRST_BACKOFF_MS * 2 ** Math.min(before, 1);
-  store.holdOwned({ taskRef, ownerKind: "backoff", ownerId: String(taskRef),
-    reason: `Toolroll stopped while finishing this build. It carries on from the saved work in ${wait / 60_000} minute${wait === 60_000 ? "" : "s"}.`,
-    until: new Date(now.getTime() + wait) }, now);
+  const times = before + 1;
+  const message = `Toolroll stopped while finishing this build ${times} times in a row. Its check may be what stops it. The work is preserved.`;
+  store.recordOutcomeFacts(runId, { handoff: message });
+  store.addRunNote(runId, "Toolroll", message, now);
+  store.finishRun(runId, { outcome: "failed", reason: "retryable-infra", now });
+  // The forgiven ones count now.
+  while ((store.refForId(taskRef)?.strikes ?? MAX_STRIKES) < MAX_STRIKES) store.addStrike(taskRef);
+  // A task a person already closed keeps its state, and nobody is told (claim.ts sealFailure's rule).
+  if (store.refForId(taskRef)?.backend === BUILT_IN && !moveTask(store.handle, taskId, "exhaust", now)) return;
+  const incidentId = store.createIncident({ run: runId, kind: "attempts-exhausted" }, now);
+  store.holdOwned({ taskRef, ownerKind: "incident", ownerId: String(incidentId), reason: `attempts-exhausted — ${message}`, until: null }, now);
+  store.enqueueNotification({
+    source: { run: runId }, dedupeKey: `stalled:${taskRef}:${incidentId}`, kind: "attempts-exhausted", pushClass: "attention", link: `/r/${runId}`,
+    subject: `${taskId} stalled after Toolroll stopped ${times} times while finishing it`,
+    body: `${message}\nIt will not be retried. Look at its check, then \`toolroll task requeue ${taskId}\`.`,
+  }, now);
+  store.bumpWake();
+}
+
+/** The count lostInARow reads, shared with a crashed run host's (store.ts retireCrashedRunHost). */
+function countLostBuild(store: Store, runId: number, lost: number): void {
+  store.handle.prepare("UPDATE run SET crash_recoveries = ? WHERE id = ?").run(lost, runId);
 }
 
 /** What the part of a reconcile pass that precedes any claim found (reconcileGatePart). */
@@ -20727,6 +20749,7 @@ async function reconcileGatePart(
   applyPendingAgentChanges(store, clock());
   // A vanished build whose old process is now proven stopped gets its retry decision (vanished-retry.ts).
   retryVanishedWhenStopped(store, clock());
+  forgetClosedHandoffs(store);
   // A fast start that didn't start in time goes back to the ordinary Approve plan (fast-start.ts).
   expireFastStarts(store, clock());
   // A plan from before agent routing gets its route and one Approve (route-change.ts).

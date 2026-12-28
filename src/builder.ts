@@ -3,7 +3,7 @@ import { ownCommand } from "./toolroll-guard.js";
 import { personPath } from "./program-folders.js";
 import { leadSuggestionFor } from "./lead-try-again.js";
 import { endedInterrupted } from "./run-ending.js";
-import { carryOwnCommit, recordNextCommit, recordOwnCommit, recordTakenHandoff, startedOnOwnCommit, type CommitFacts } from "./handoff-taken.js";
+import { confirmOwnCommit, recordNextCommit, recordOwnCommit, recordTakenHandoff, startedOnOwnCommit, type CommitFacts } from "./handoff-taken.js";
 import { formatAgentLimits, type AgentBudgetLimits } from "./agent-limits.js";
 import { autoResolveHarnessProblemsOnSuccess, recordHarnessProblems, scrubSecrets } from "./harness-problems.js";
 import { builderRevisionContext } from "./builder-revision.js";
@@ -1192,8 +1192,11 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     };
   }
 
-  // Before setup or an agent runs: whether this attempt starts on a commit Toolroll made for the one it takes over from.
-  if (request.adoptRunHost === undefined) await carryOwnCommit(store, { repo: leased.repo, taskId, taskRef, runId: request.runId, branch }, () => readHeadCommit(git, worktree, branch), request.clock ?? (() => now));
+  // Before setup or an agent runs: whether this attempt starts on a commit of Toolroll's that no build has settled on yet.
+  if (request.adoptRunHost === undefined
+    && !await confirmOwnCommit(store, { repo: leased.repo, taskId, taskRef, runId: request.runId, branch }, () => readHeadCommit(git, worktree, branch), request.clock ?? (() => now))) {
+    return { ok: false, reason: "git", message: `could not read the saved work's commit in ${worktree} — nothing was started, and the work is kept` };
+  }
 
   // A coding handoff must keep the native session's original base. Its
   // immutable filing marker makes a missing receipt a refusal, never a
@@ -3015,7 +3018,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
   // "no-change", it's a finished build: checked, reviewed and published like any other. Never for a Flexible Ship's check
   // task, which takes only its Ship's imported commit (below).
   const finishesLostCommit = dirty.length === 0 && pinnedBase !== baseRevision && captured.investigate === undefined && !observation
-    && flexibleAdoption(store, taskId, null, null) === null && startedOnOwnCommit(store, request.runId, baseRevision);
+    && flexibleAdoption(store, taskId, null, null) === null && startedOnOwnCommit(store, { taskRef, branch }, baseRevision);
   // An update that needed no edit is the saved work on today's main: a result like any other, reviewed and finished as one.
   if (handoff.status === "no-change" && !finishesLostCommit && !(dirty.length === 0 && pinnedBase !== baseRevision && onlyUpdatesSavedWork(captured, baseRevision))) {
     if (dirty.length > 0 && captured.investigate === undefined) {
@@ -4667,12 +4670,17 @@ async function keepUnhandedWork(captured: CapturedBuild, sessionId: string | und
     return { ok: false, reason: "no-handoff", message: `${NO_HANDOFF_WORDS} Its changes stay uncommitted in ${worktree}; ${saved.message}.` };
   }
   if (!canResumeSession(captured, sessionId, acpLoadSession) && scope !== null && !stopRequestedFor(store, request.runId, request.shouldStop)) {
-    const made = await commit(git, worktree, branch, taskId, scope as Scope, WIP_COMMIT_WORDS);
+    const made = await commit(git, worktree, branch, taskId, scope as Scope, WIP_COMMIT_WORDS, null, undefined, null, ontoOwnCommit(captured));
     if (made.ok && "committed" in made && made.committed) {
       return { ok: false, reason: "no-handoff", message: `${NO_HANDOFF_WORDS} It was saved as a work-in-progress commit on ${branch}.` };
     }
   }
   return { ok: false, reason: "no-handoff", message: NO_HANDOFF_WORDS };
+}
+
+/** Unfinished changes saved on top of finished work no build has settled on yet: the record goes on to the saved commit. */
+function ontoOwnCommit({ store, request, taskRef, branch, baseRevision, clock }: CapturedBuild): ((tree: string) => void) | undefined {
+  return startedOnOwnCommit(store, { taskRef, branch }, baseRevision) ? tree => recordNextCommit(store, request.runId, { tree, onto: baseRevision }, clock()) : undefined;
 }
 
 /** The lease, re-proved after the agent: null when this attempt may still commit, else its ending. */
@@ -4811,7 +4819,7 @@ async function keepForNextAgent(captured: CapturedBuild): Promise<BuildResult | 
     `# work left when the agent ran out of its plan, in ${worktree}\n# kept ${clock().toISOString()}\n`);
   if (!saved.ok) return { ok: false, reason: "commit-failure", message: `The agent ran out of its plan. Its changes stay uncommitted in ${worktree}; ${saved.message}.` };
   if (stopRequestedFor(store, request.runId, request.shouldStop)) return null;
-  const made = await commit(git, worktree, branch, taskId, scope as Scope, WIP_COMMIT_WORDS);
+  const made = await commit(git, worktree, branch, taskId, scope as Scope, WIP_COMMIT_WORDS, null, undefined, null, ontoOwnCommit(captured));
   if (!made.ok) return { ok: false, reason: "commit-failure", message: `The agent ran out of its plan and its work couldn't be committed for the next agent: ${"message" in made ? made.message : "the commit failed"}. The checkout is preserved.` };
   return null;
 }
@@ -5888,9 +5896,10 @@ async function protectedRefusal(git: Runner, worktree: string, range: readonly s
 }
 
 /** The commit `branch`, checked out here, stands at, as its own object says it, never through a replacement or graft kept in the checkout. */
-async function readHeadCommit(git: Runner, worktree: string, branch: string): Promise<CommitFacts | null> {
+async function readHeadCommit(git: Runner, worktree: string, branch: string): Promise<CommitFacts | "elsewhere" | null> {
   const on = await readBranch(git, worktree);
-  if (!on.ok || on.branch !== branch) return null;
+  if (!on.ok) return null;
+  if (on.branch !== branch) return "elsewhere";
   const head = await git(GIT, ["--no-optional-locks", "rev-parse", "HEAD"], { cwd: worktree });
   const commit = head.stdout.trim();
   const read = head.code === 0 && commit !== "" ? await git(GIT, ["--no-optional-locks", "--no-replace-objects", "cat-file", "-p", commit], { cwd: worktree }) : head;

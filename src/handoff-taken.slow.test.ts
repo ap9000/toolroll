@@ -11,10 +11,10 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { build, type Runner } from "./builder.js";
-import { acquireIfReady } from "./claim.js";
+import { acquireIfReady, finalize, reap } from "./claim.js";
 import { disposeBuildOutcome, type Disposition } from "./dispose.js";
 import { run } from "./exec.js";
-import { recordOwnCommit } from "./handoff-taken.js";
+import { forgetClosedHandoffs, recordOwnCommit } from "./handoff-taken.js";
 import { adoptStartupRunsForRepo } from "./operate.js";
 import { wholeChangeBaseOf } from "./task-base.js";
 import { OK, T0, doneFrom, makeFixture, promptOf } from "../test/build-checkout.js";
@@ -26,6 +26,9 @@ afterEach(() => { vi.restoreAllMocks(); });
 const POINTS = ["after the commit", "in the self-check", "on its merge with main, before that's recorded", "in the self-check, on its merge with main",
   "after the self-check's fix is committed", "in the project check", "in the project check, after the self-check's fix"] as const;
 type Point = typeof POINTS[number] | "before settling" | "before staging" | "before the commit" | "while its agent runs";
+
+const ENDINGS = ["a timeout", "unfinished work saved on top", "a used-up plan", "handed back before it began", "an unreadable commit"] as const;
+type Ending = typeof ENDINGS[number];
 
 /** A build whose worker dies at `point`. `during` acts as the build's own code there. */
 async function died(point: Point, during: (wt: string) => (sh: (...args: string[]) => string) => void = () => () => {}) {
@@ -75,7 +78,8 @@ async function died(point: Point, during: (wt: string) => (sh: (...args: string[
       return disposeBuildOutcome({ ...request, store, runId: id, leaseId, policy: "tick", origin: "direct", provider: "claude", worktreePath: wt, repo }, await attempt);
     };
     await Promise.race([reached.promise, attempt.then(ended => { throw Error(`the build ended first: ${JSON.stringify(ended)}`); })]);
-    return (hosts ?? childHosts(store, id, evidence, now)).install(id, at === "while its agent runs" ? "crashed" : "exited", false).args;
+    const { args } = (hosts ?? childHosts(store, id, evidence, now)).install(id, at === "while its agent runs" ? "crashed" : "exited", false);
+    return { ...args, clock: () => now };
   };
   const says = (status: "completed" | "no-change", conclusion: string) => (args: readonly string[]) => {
     writeFileSync(join(wt, doneFrom(promptOf(args))), JSON.stringify({ version: 2, status, conclusion }));
@@ -122,9 +126,34 @@ async function died(point: Point, during: (wt: string) => (sh: (...args: string[
     disposeBuildOutcome({ ...request, store, runId: id, leaseId, policy: "tick", origin: "direct", provider: "claude", worktreePath: wt, repo }, result);
     return { result, run: store.getRun(id)!, checked };
   };
+  /** The attempt after a recovery ends in a way that settles nothing. */
+  const ends = async (how: Ending) => {
+    const { id, leaseId } = next();
+    if (how === "handed back before it began") {
+      // claim-handback.ts, for a pass that met a busy database here.
+      finalize(store, leaseId, { kind: "hand-back", runId: id, taskId: "turn", message: "", now });
+      return store.getRun(id)!;
+    }
+    const git: Runner = async (file, args, options) => how === "an unreadable commit" && args.includes("cat-file") ? { ...OK, code: 128, stderr: "fatal: unreadable" } : run(file, args, options);
+    const result = await build(store, { ...request, runId: id, leaseId, git, verify: async () => OK, agent: async () => {
+      if (how === "unfinished work saved on top") {
+        writeFileSync(join(wt, "more.ts"), "export const more = 1;\n");
+        return { ...OK, stdout: JSON.stringify({ result: "Stopped early" }) };
+      }
+      return how === "a used-up plan" ? { ...OK, code: 1 } : { ...OK, code: 143, timedOut: true };
+    } });
+    if (how === "a used-up plan") store.handle.prepare("UPDATE run SET terminal_class = 'usage-exhausted' WHERE id = ?").run(id);
+    disposeBuildOutcome({ ...request, store, runId: id, leaseId, policy: "tick", origin: "direct", provider: "claude", worktreePath: wt, repo }, result);
+    return store.getRun(id)!;
+  };
+  /** Its lease runs out, and another process releases it before anyone recovers the attempt. */
+  const reaped = () => {
+    now = new Date(now.getTime() + 61 * 60_000);
+    expect(reap(store, now)).toHaveLength(1);
+  };
   const records = () => store.handle.prepare("SELECT key FROM housekeeping_cursor WHERE key GLOB 'handoff-taken:*'").all().map(row => row["key"]);
   const close = async () => { for (const end of gone) await end(); store.close(); };
-  return { ...made, args, again, diesAgain, records, waits, wakes: () => wake(), close };
+  return { ...made, args, again, diesAgain, ends, reaped, records, waits, wakes: () => wake(), close };
 }
 
 /** Two workers start at once, as after a restart that overlaps: one of them recovers it. */
@@ -179,6 +208,53 @@ describe("a worker dies after taking the build's handoff", () => {
     } finally { await close(); }
   });
 
+  test("so does one whose lease another process released each time before it was recovered", async () => {
+    const { store, taskRef, args, diesAgain, reaped, waits, close } = await died("in the project check");
+    try {
+      reaped();
+      await recover(store, args);
+      for (const strikes of [0, 3]) {
+        const next = await diesAgain("in the project check");
+        reaped();
+        await recover(store, next.args);
+        expect(store.refForId(taskRef)).toMatchObject({ strikes });
+      }
+      expect(waits).toEqual([60_000, 120_000]);
+      expect(store.getTask("turn")?.state).toBe("failed");
+      // Two workers recovered each one; only one of them ended it.
+      expect(store.handle.prepare("SELECT kind FROM incident").all()).toEqual([{ kind: "attempts-exhausted" }]);
+      expect(store.handle.prepare("SELECT push_class FROM notification WHERE kind = 'attempts-exhausted'").all()).toEqual([{ push_class: "attention" }]);
+    } finally { await close(); }
+  });
+
+  test.each(ENDINGS.flatMap(ending => (["completed", "no-change"] as const).map(status => [ending, status] as const)))("after %s in between, the finished commit still ends as a build when the agent says %s", async (ending, status) => {
+    const { store, taskRef, args, sh, ends, again, records, close } = await died("in the project check");
+    try {
+      const finished = sh("rev-parse", "HEAD");
+      await recover(store, args);
+      expect((await ends(ending)).outcome).toBe("failed");
+      const head = sh("rev-parse", "HEAD");
+      expect(sh("rev-parse", ending === "unfinished work saved on top" ? "HEAD^" : "HEAD")).toBe(finished);
+      const { run: next, checked } = await again(status);
+      expect(next).toMatchObject({ outcome: "built", headRevision: head });
+      expect(checked).toEqual([`quick ${head}`, `full ${head}`]);
+      expect(store.refForId(taskRef)).toMatchObject({ strikes: 0 });
+      expect(records()).toEqual([]);
+    } finally { await close(); }
+  });
+
+  test("the record goes when the task is closed, not when it has only failed", async () => {
+    const { store, args, records, close } = await died("in the project check");
+    try {
+      await recover(store, args);
+      for (const [state, kept] of [["queued", 1], ["failed", 1], ["cancelled", 0]] as const) {
+        store.handle.prepare("UPDATE task SET state = ? WHERE id = 'turn'").run(state);
+        forgetClosedHandoffs(store);
+        expect(records()).toHaveLength(kept);
+      }
+    } finally { await close(); }
+  });
+
   test.each(["during", "after"] as const)("the first worker was only slow, and goes on %s the next attempt", async when => {
     const { store, taskRef, runId, args, sh, again, records, wakes, close } = await died("after the commit");
     try {
@@ -202,7 +278,7 @@ describe("a worker dies after taking the build's handoff", () => {
       await recover(store, second.args);
       expect(store.getRun(second.id)).toMatchObject({ outcome: "failed", reason: "interrupted" });
       // One record for the task, however often it's interrupted.
-      expect(records()).toEqual([`handoff-taken:${second.id}`]);
+      expect(records()).toEqual([`handoff-taken:${taskRef}`]);
 
       const { result, run: next, checked } = await again("no-change");
       expect(result).toEqual(expect.objectContaining({ ok: true, committed: true }));
