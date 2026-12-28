@@ -269,10 +269,11 @@ export function sandboxAwareProbe(): ProcessProbe {
   };
 }
 
-/** Fact-based poll with a hard deadline so tests never sleep blindly or wait forever. */
+/** Fact-based poll with a hard deadline so tests never sleep blindly or wait forever. A label given as a function is
+ * read when the wait runs out, so it can say what was there then. */
 export async function pollUntil<T>(
   check: () => T | null | undefined | false,
-  options: { timeoutMs?: number; intervalMs?: number; label?: string } = {},
+  options: { timeoutMs?: number; intervalMs?: number; label?: string | (() => string) } = {},
 ): Promise<T> {
   const timeoutMs = options.timeoutMs ?? 5_000;
   const intervalMs = Math.max(10, options.intervalMs ?? 25);
@@ -281,7 +282,8 @@ export async function pollUntil<T>(
     const value = check();
     if (value !== null && value !== undefined && value !== false) return value;
     if (Date.now() >= deadline) {
-      throw Error(`Timed out after ${timeoutMs}ms waiting for ${options.label ?? "condition"}.`);
+      const label = typeof options.label === "function" ? options.label() : options.label;
+      throw Error(`Timed out after ${timeoutMs}ms waiting for ${label ?? "condition"}.`);
     }
     await new Promise<void>(r => setTimeout(r, intervalMs));
   }
