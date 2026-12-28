@@ -471,12 +471,13 @@ describe("every answer is its contract's shape", () => {
     store.setTaskState("t-env", "failed", T0);
     expect(await page("The compiler is not on this computer.")).toContain("The agent reported: The compiler is not on this computer.");
     const shown = await page(`${"x".repeat(225)} ${keyShaped}`);
-    expect(shown).toContain("The agent reported: [redacted");
+    // Only the key goes; the words before it stay.
+    expect(shown).toMatch(/The agent reported: x{225} \[redact/);
     expect(shown).not.toContain(keyShaped.slice(0, 8));
     // A row kept before keys were taken out as it is written: the line the page shortens is still checked whole.
     store.handle.prepare("UPDATE run SET handoff = ? WHERE id = ?").run(`${"x".repeat(225)} ${keyShaped}`, run);
     const older = await (await fetch(`${base}/t/t-env`, { headers: { cookie: cookies["operator"]! } })).text();
-    expect(older).toContain("The agent reported: [redacted");
+    expect(older).toMatch(/The agent reported: x{225} \[redact/);
   });
 
   test("a cancelled task keeps its builds on its steps and ends Cancelled", async () => {
