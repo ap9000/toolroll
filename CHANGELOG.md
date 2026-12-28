@@ -32,6 +32,8 @@ the older format.
   Toolroll read your project. It now reads the project first and saves in a moment.
 - **Tasks no longer stall at start.** When the database is busy as a task starts, the task starts again within seconds.
   It used to wait 15 minutes while its page said an agent was working on it.
+- **Messages and steps survive a busy database.** A chat message or workflow step that meets one now waits a moment and
+  runs once. A finished answer is kept. Before, an answer could be lost, and a running chat could stop the console.
 
 ### Action needed
 

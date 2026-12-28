@@ -991,6 +991,24 @@ describe("Telegram conversation: the same chat, from the phone", () => {
       expect(requests).toHaveLength(1);
     });
 
+    test("a claim's heartbeat that meets a database another process holds skips the beat: the console carries on and the answer goes out once", async () => {
+      shortWriterWait(store, 1);
+      const other = new DatabaseSync(file), renew = vi.spyOn(store, "renewTelegramConversation");
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      try {
+        answers.push({ text: "All quiet.", before: async () => {
+          other.exec("BEGIN IMMEDIATE");
+          // Thrown from a timer, it would end the process; here the clock's own call throws it.
+          try { vi.advanceTimersByTime(30_000); } finally { other.exec("ROLLBACK"); }
+        } });
+        script.updates.push([textUpdate(2, "how is the queue?")]);
+        expect(await pass()).toMatchObject({ ok: true, report: { chatAnswered: 1, problems: [] } });
+      } finally { vi.useRealTimers(); other.close(); }
+      expect(renew).toHaveBeenCalled();
+      expect(requests).toHaveLength(1);
+      expect(row()).toMatchObject({ state: "done" });
+    });
+
     test("a crash after the first part of a long reply was confirmed: the restart sends only the rest, with no model call", async () => {
       const long = "The queue is quiet. ".repeat(220);
       // Asked once to shorten (it is over 4,096), the lead keeps it: it goes out split.

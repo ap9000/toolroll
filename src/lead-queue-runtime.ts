@@ -41,6 +41,7 @@ function leadTurnContext(store: Store, context: LeadQueueContext | null, names: 
  * stamp (a turn ends, the day or week or month rolls, a budget is raised). */
 const WAITS = new Set(["concurrent", "backlog", "daily-cap", "over-budget", "monthly-budget"]);
 const UPDATE_WAIT = "Waiting: Toolroll is updating. It runs once the update is done.";
+const BUSY_WAIT = "Waiting: Toolroll's database is busy. It runs in a moment.";
 
 export type PersonalQueueRuntimeOptions = {
   store: Store;
@@ -100,6 +101,16 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
    * queued turn — the queue re-proves each message's person itself. */
   let detached: AsyncResource | null = null;
   const active = new Set<Promise<void>>();
+  /** Messages whose run threw, by message, until a pass has saved what became of each: the database may still be busy. */
+  const unsaved = new Map<number, () => void>();
+  /** Save them now, at a short wait. A busy database throws, and what's left waits for the next pass. */
+  const saveThrown = (): void => {
+    for (const [message, save] of [...unsaved]) {
+      // Anything but a busy database would fail the same way again, and must not hold up every other message.
+      try { briefly(store, save, 25); } catch (error) { if (isDatabaseBusy(error)) throw error; }
+      unsaved.delete(message);
+    }
+  };
 
   /** What openLeadTurn checks for this person, and the chat configuration (its caps and budget), with a minute bucket
    * as the belt for what is not named here (weekly and monthly spend roll over within it): a change wakes a waiting message. */
@@ -127,6 +138,16 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
     return { ok: true, who: verified.who };
   }
   const verifiedWho = (who: Extract<ReturnType<typeof verifyApproverStanding>, { ok: true }>["who"]) => who;
+
+  /** A run that threw. The turn's row is written before anything is sent, so a message a busy database kept from getting
+   * one goes back to waiting. A turn that ended says itself how (reconcile, on the next pass). Any other may have been
+   * sent, and never is again. */
+  function afterThrow(claim: LeadQueueClaim, busy: boolean): void {
+    if (busy && queue.defer(claim, BUSY_WAIT)) return;
+    const turn = queue.get(claim.message)?.turnId ?? null, state = turn === null ? null : store.getLeadTurn(turn)?.state;
+    if (state === "answered" || state === "failed") return;
+    queue.finish(claim, { status: "uncertain", error: "Delivery could not be confirmed. Nothing was sent again." }, clock());
+  }
 
   async function run(claim: LeadQueueClaim): Promise<void> {
     let progress: ((event: LeadProgress) => void) | undefined;
@@ -195,8 +216,9 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
         return;
       }
       queue.finish(claim, { status: "failed", error: outcome.message, ...("turn" in outcome ? { turnId: outcome.turn } : {}) }, clock());
-    } catch {
-      queue.finish(claim, { status: "uncertain", error: "Delivery could not be confirmed. Nothing was sent again." }, clock());
+    } catch (error) {
+      unsaved.set(claim.message, () => store.transact(() => afterThrow(claim, isDatabaseBusy(error))));
+      try { saveThrown(); } catch { /* the next pass saves it */ }
     } finally {
       if (progress !== undefined) options.live?.end(claim.thread, outcome?.ok === true, progress);
       if (!closed && detached !== null) kickNow();
@@ -207,6 +229,7 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
     if (closed || passing || store.isDemo() || writerRecentlyBusy(store)) return;
     passing = true;
     try {
+      saveThrown();
       // Timer-driven: a short wait at the lock (Store.briefly), so a busy database costs this pass, not fifteen seconds
       // of the whole console (self-healing, item 5). A busy pass is simply tried again on the next beat.
       briefly(store, () => {
@@ -256,6 +279,6 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
     },
     /** Current number of deferred message stamps held in memory (for diagnostics and tests). */
     waitingSize: (): number => waiting.size,
-    async close(): Promise<void> { closed = true; unsubQueueLeave(); waiting.clear(); if (timer !== null) clearInterval(timer); timer = null; await Promise.allSettled(active); },
+    async close(): Promise<void> { closed = true; unsubQueueLeave(); waiting.clear(); if (timer !== null) clearInterval(timer); timer = null; await Promise.allSettled(active); try { saveThrown(); } catch { /* the next start settles it */ } },
   };
 }

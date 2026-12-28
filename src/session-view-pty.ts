@@ -403,11 +403,17 @@ export class TerminalPromptDriver {
     if (!this.isReadyForChat()) return false;
 
     next.state = "injecting";
-    if (next.turnId === null && next.onInject !== undefined) {
-      next.turnId = next.onInject();
-    }
-    if (next.turnId !== null) {
-      this.options.onInjected?.(next.turnId, next.requestId);
+    try {
+      if (next.turnId === null && next.onInject !== undefined) {
+        next.turnId = next.onInject();
+      }
+      if (next.turnId !== null) {
+        this.options.onInjected?.(next.turnId, next.requestId);
+      }
+    } catch (error) {
+      // Nothing is typed yet. What couldn't be saved (a busy database) waits its turn again.
+      next.state = "queued";
+      throw error;
     }
     const paste = formatBracketedPaste(next.prompt);
     const wrote = this.options.writeToPty(paste);

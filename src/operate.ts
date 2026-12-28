@@ -3910,7 +3910,11 @@ async function tickCommand(
       });
       if (scouted === null) break;
       await returnCheckout(scoutLeased.worktree.path);
-      const discarded = !scouted.ok && scouted.reason === "stopped" ? null : await worktrees.discard(scoutLeased.worktree.path, clock());
+      // Throwing it away never costs the report: a database busy just then leaves its record for storage cleanup.
+      const discarded = !scouted.ok && scouted.reason === "stopped" ? null : await worktrees.discard(scoutLeased.worktree.path, clock()).catch((error: unknown) => {
+        if (!isDatabaseBusy(error)) throw error;
+        return { ok: false as const, message: "the database was busy, so storage cleanup finishes this later" };
+      });
       // A checkout that could not be discarded is SAID on the outcome —
       // never silently kept; `toolroll worktrees` lists it.
       const leftover = discarded === null || discarded.ok ? {} : { detail: `checkout kept: ${discarded.message}` };

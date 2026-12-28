@@ -146,8 +146,11 @@ export function captureNewWorkspaceArtifacts(store: Store, input: {
 }): DirectChatArtifactRow[] {
   const after = snapshotWorkspaceImages(input.clonePath), captured: DirectChatArtifactRow[] = [];
   let rootReal: string; try { rootReal = realpathSync(input.clonePath); } catch { return captured; }
+  // A settle that a busy database cut short comes through here again: what it saved is listed once.
+  const listed = store.handle.prepare("SELECT 1 FROM direct_chat_artifact WHERE turn_id = ? AND kind = 'output' AND source_path = ?");
   for (const [relPath, meta] of after) {
     if (captured.length >= MAX_ARTIFACTS_PER_TURN) break;
+    if (listed.get(input.turnId, relPath) !== undefined) continue;
     if (input.before !== undefined) { const prev = input.before.get(relPath); if (prev && prev.size === meta.size && prev.mtimeMs === meta.mtimeMs) continue; }
     else if (input.sinceMs === undefined || meta.mtimeMs < input.sinceMs) continue;
     try {
