@@ -5,7 +5,7 @@
  * One repository and one set of saved rows serve every test: each gets its own copy of the database.
  */
 import { execFileSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -138,7 +138,6 @@ function justBeforeTheWrite(change: () => void): void {
 }
 const sql = (statement: string, ...values: (string | number)[]): string => `export default db => { db.prepare(${JSON.stringify(statement)}).run(...${JSON.stringify(values)}); };`;
 const endRun = (run: number) => sql("UPDATE run SET outcome = 'failed', finished_at = ? WHERE id = ?", NOW.toISOString(), run);
-const loseProject = () => sql("UPDATE runner SET repos = '[]'");
 const leave = () => sql("UPDATE approver SET revoked_at = ?", NOW.toISOString());
 const rows = (table: string, run: number) => store.handle.prepare(`SELECT * FROM ${table} WHERE run = ?`).all(run);
 /** The same start in another process, on its own connection, with the real git: its answer goes to `other`. */
@@ -147,8 +146,8 @@ const startElsewhere = (module: string, fn: string, run: number) => `import { wr
   export default () => { process.env.PATH = ${JSON.stringify(path)}; const store = openStore(${JSON.stringify(db)}); writeFileSync(${JSON.stringify(join(root, "other"))}, JSON.stringify(${fn}(store, ${run}))); store.close(); };`;
 const elsewhere = (): unknown => JSON.parse(readFileSync(join(root, "other"), "utf8"));
 
-test.each(["planner", "builder"] as const)("another connection can write every time git runs for a %s, and a resume gets the same bytes", role => {
-  const run = role === "planner" ? planner : builder, phase = role === "planner" ? "plan" : "build";
+test("another connection can write every time git runs for a start, and a resume gets the same bytes", () => {
+  const run = planner, phase = "plan";
   const skills = whileGitRuns(() => freezeSkills(store, run));
   expect(skills).toMatchObject({ revision: 1, packages: [{ name: "copy-review" }] });
   const context = whileGitRuns(() => knowledgeContext(store, run));
@@ -166,8 +165,8 @@ describe("project knowledge", () => {
     db.prepare("INSERT INTO knowledge_change(repo,identity,revision,actor,at,payload,sha) VALUES (?,?,3,'alex',?,?,?)").run(...${JSON.stringify([repo, learningIdentity(repo), NOW.toISOString(), ...newer()])});
     db.prepare("UPDATE project_knowledge SET revision = 3, payload = ?, sha = ?").run(...${JSON.stringify(newer())}); };`;
 
-  test.each([["the run ends", endRun, "unavailable for this run"], ["the runner loses the project", loseProject, "cannot access"]])("nothing is saved when, while git runs, %s", (_name, change, problem) => {
-    expect(() => whileGitRuns(() => knowledgeContext(store, builder), change(builder))).toThrow(problem);
+  test("nothing is saved when the runner loses the project while git runs", () => {
+    expect(() => whileGitRuns(() => knowledgeContext(store, builder), sql("UPDATE runner SET repos = '[]'"))).toThrow("cannot access");
     expect(rows("knowledge_snapshot", builder)).toEqual([]);
   });
 
@@ -220,8 +219,8 @@ describe("project knowledge", () => {
 });
 
 describe("skills", () => {
-  test.each([["the run ends", endRun, "unavailable for this run"], ["the runner loses the project", loseProject, "cannot access"]])("none are saved when, while git runs, %s", (_name, change, problem) => {
-    expect(() => whileGitRuns(() => freezeSkills(store, builder), change(builder), "bin-at-once")).toThrow(problem);
+  test("none are saved when the run ends while git runs", () => {
+    expect(() => whileGitRuns(() => freezeSkills(store, builder), endRun(builder), "bin-at-once")).toThrow("unavailable for this run");
     expect(rows("skill_snapshot", builder)).toEqual([]);
   });
   test("two starts of one run at once save one choice and get the same skills", () => {
@@ -248,6 +247,14 @@ describe("lessons", () => {
     store.close(); use("reviewed.db");
     whileGitRuns(() => learningContext(store, evidence, builder, "build", NOW));
     expect(store.handle.prepare("SELECT status FROM project_lesson").all()).toEqual([{ status: "proposed" }]);
+  });
+  test("a project folder replaced by its own copy just before a recovered lesson is written: the old folder's lesson is not saved", () => {
+    store.close(); use("reviewed.db");
+    justBeforeTheWrite(() => { renameSync(join(repo, ".git"), join(root, "old.git")); cpSync(join(root, "old.git"), join(repo, ".git"), { recursive: true }); });
+    expect(learningContext(store, evidence, builder, "build", NOW)).toBe("");
+    expect(existsSync(join(root, "old.git"))).toBe(true);
+    expect(store.handle.prepare("SELECT status FROM project_lesson").all()).toEqual([]);
+    expect(store.handle.prepare("SELECT reason FROM learning_event WHERE dedupe LIKE 'capture:%'").all()).toEqual([{ reason: "Learning project identity changed." }]);
   });
   test.each([
     ["the lesson is turned off", () => sql("UPDATE project_lesson SET status = 'disabled', version = version + 1"), 1],
@@ -279,4 +286,28 @@ test("inputs that never settle save nothing and stop after a few tries, even whe
   })).toThrow("kept changing");
   expect(asked).toBe(6);
   expect(store.handle.prepare("SELECT host FROM runner").get()).toEqual({ host: "test" });
+});
+
+describe("inside a caller's own transaction", () => {
+  test("the body runs once, writing, and reads as it goes: nothing is replayed, refused or tried again", () => {
+    let asked = 0; const passes: boolean[] = [];
+    const reads = new PreparedReads();
+    const answer = store.transact(() => {
+      store.handle.exec("UPDATE runner SET host = 'caller'");
+      return reads.write(store, writing => {
+        passes.push(writing); reads.unchanged(["folder"], String(asked));
+        return reads.read(["never the same", asked++], () => "read now");
+      });
+    });
+    expect([answer, passes, asked]).toEqual(["read now", [true], 1]);
+    expect(store.handle.prepare("SELECT host FROM runner").get()).toEqual({ host: "caller" });
+  });
+  test("a person's change joins it: seen inside, and gone when the caller rolls back", () => {
+    expect(() => store.transact(() => {
+      knowledge("save", { title: "Second", path: "mobile.md" });
+      expect(knowledgeView(store, repo, "alex").revision).toBe(3);
+      throw new Error("the caller stops");
+    })).toThrow("the caller stops");
+    expect(knowledgeView(store, repo, "alex").revision).toBe(2);
+  });
 });

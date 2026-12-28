@@ -41,11 +41,13 @@ export class PreparedReads {
     else if (held === undefined || "error" in held || held.value !== fact) this.refuse();
   }
 
-  /** Run `body` to gather, then again in a transaction to write. It writes only when `writing`. Call this with no
-   * transaction open: inside one, the gathering would hold the lock too. */
+  /** Run `body` to gather, then again in a transaction to write. It writes only when `writing`, and keeps nothing it
+   * worked out from one pass to the next. Inside a caller's transaction the lock is already held, and only the caller
+   * can roll back or try again: there the body runs once, writing, and reads git and files as it goes. */
   write<T>(store: Store, body: (writing: boolean) => T): T {
     // A read that failed for earlier work gets another try.
     for (const [key, answer] of this.answers) if ("error" in answer) this.answers.delete(key);
+    if ((store.handle as { isTransaction?: boolean }).isTransaction === true) return store.transact(() => body(true));
     for (let attempt = 1; ; attempt++) {
       try { body(false); } catch { /* the pass under the lock decides, and fails the same way if it must */ }
       this.replaying = true;

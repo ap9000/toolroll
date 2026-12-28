@@ -251,8 +251,8 @@ export function recoverLearning(store: Store, root: string, repo: string, now = 
   if (!cursor) projects.set(repo, cursor = { reviewer: 0, reviewerEnd: 0, source: 0, sourceEnd: 0 });
   // Freeze each sweep's end so a stream of new arrivals cannot postpone retry
   // of an earlier failed row indefinitely. Cursors never confer eligibility.
-  let accepted: Set<string> | undefined;
-  const carried = (identity: unknown): boolean => (accepted ??= acceptedIdentities(store, repo, seen)).has(String(identity));
+  // Asked afresh each time: a write that starts again may find another repository in the project's folder.
+  const carried = (identity: unknown): boolean => acceptedIdentities(store, repo, seen).has(String(identity));
   if (!cursor.reviewerEnd) cursor.reviewerEnd = Number(store.handle.prepare('SELECT max(id) AS id FROM run').get()?.['id'] ?? 0);
   // If the optional outbox write failed, recover from the already sealed accepted response.
   const missing = store.handle.prepare(`SELECT r.id FROM run r JOIN task_ref t ON t.id=r.task_ref
