@@ -3417,14 +3417,15 @@ describe("the proof (Priority 2): a missing or malformed proof never destroys co
   let taskRef: number;
   const agentCalls: string[][] = [];
 
-  /** Writes both the handoff and (when given) a proof file, reading each
-   * nonce out of the prompt exactly as the real agent would. */
-  const agentWithProof = (proofBody: unknown | null): Runner =>
+  /** The proof file an older version's brief named: these attempts began under one, and their whole proof is judged. */
+  const olderProofFile = "STANDING-ORDERS-PROOF-0123456789abcdef.json";
+  /** Writes both the handoff and (when given) a proof file, in the older brief's file unless the attempt has none. */
+  const agentWithProof = (proofBody: unknown | null, older = true): Runner =>
     async (_file, args, options) => {
       agentCalls.push([...args]);
       conclude(args, options);
       const prompt = args[args.indexOf("-p") + 1] ?? "";
-      const name = attemptFile(prompt, "PROOF");
+      const name = older ? olderProofFile : attemptFile(prompt, "PROOF");
       if (proofBody !== null && name !== undefined && options?.cwd !== undefined) {
         writeSync2(join2(options.cwd, name), typeof proofBody === "string" ? proofBody : JSON.stringify(proofBody));
       }
@@ -3455,6 +3456,7 @@ describe("the proof (Priority 2): a missing or malformed proof never destroys co
     evidenceRoot: join2(wt, ".evidence"),
     branch: "feat/a",
     now: T0,
+    olderProofFile,
     git,
     ...over,
   });
@@ -3553,6 +3555,25 @@ describe("the proof (Priority 2): a missing or malformed proof never destroys co
     return read.content.toString("utf8");
   };
 
+  test("a build told of one result file is not believed about its own checks", async () => {
+    const key = ["AKIA", "Q7ZP".repeat(4)].join(""), half = "wJ4xQ7z/".repeat(5);
+    const criterion = { id: "c1", statement: "the guard exists", evidence: ["check"] as "check"[], how: null };
+    propose(store, { taskId: "t-1", goal: "add a guard", acceptance: [criterion], now: T0 });
+    expect(approve(store, "t-1", "alex", T0, store.getScope("t-1")!.digest, approverToken).ok).toBe(true);
+    claimIt();
+    const made = { ...soundProof, criteria: [{ id: "c1", statement: criterion.statement, verdict: "met", how: `ran it with ${key}`, evidence: [{ kind: "check", ref: "npm test" }] }] };
+    for (const shots of [[], [{ path: "shot.png", caption: `Shows ${half}` }]]) {
+      const req = request({ leaseId: "test-lease", agent: agentWithProof({ ...made, screenshots: shots }, false), olderProofFile: undefined });
+      expect(await build(store, req)).toMatchObject({ ok: true, committed: true });
+      expect(store.proofVerdictFor(req.runId)).toMatchObject({ verdict: "short", matrix: [{ id: "c1", state: "missing" }] });
+      const kept = store.artifactsFor(req.runId).filter(one => one.kind === "proof").map(one => readVerifiedArtifact(join2(wt, ".evidence"), one));
+      expect(kept).toHaveLength(shots.length);
+      // Only its pictures are kept, without a key's other half: the key itself was in the words that were dropped.
+      for (const one of kept) expect(one.ok && one.content.toString("utf8")).toMatch(/^(?!.*(npm test|wJ4xQ7z)).*shot\.png/s);
+      store.finishRun(req.runId, { outcome: "built", now: T0 });
+    }
+  });
+
   test("a proof that cites a failed command isn't saved by another that differs only inside a key", async () => {
     const key = ["AKIA", "Q7ZP".repeat(4)].join(""), ran = (one: string) => `KEY=${one} npm test`;
     const criterion = { id: "c1", statement: "the guard exists", evidence: ["check"] as "check"[], how: null };
@@ -3600,7 +3621,7 @@ describe("the proof (Priority 2): a missing or malformed proof never destroys co
         expect(args).toContain("--resume");
         const prompt = args[args.indexOf("-p") + 1]!;
         expect(prompt).toContain("already committed");
-        const name = attemptFile(prompt, "PROOF")!;
+        const name = olderProofFile;
         const fixed = structuredClone(wrong);
         if (behavior !== "unchanged") fixed.criteria[0]!.statement = criterion.statement;
         if (behavior === "rewrite-checks") fixed.checks[0]!.command = "invented test";
@@ -3676,7 +3697,7 @@ describe("the proof (Priority 2): a missing or malformed proof never destroys co
         expect(args).toContain("--resume");
         const prompt = args[args.indexOf("-p") + 1]!;
         prompts.push(prompt);
-        const name = attemptFile(prompt, "PROOF")!;
+        const name = olderProofFile;
         writeSync2(join2(options!.cwd!, name), JSON.stringify(fixed));
         afterWrite(options!.cwd!);
         return { ...OK, stdout: JSON.stringify({ result: "receipt", session_id: "proof-session" }) };
@@ -3799,7 +3820,7 @@ describe("the proof (Priority 2): a missing or malformed proof never destroys co
       const correcting = correctingAgent(submitted, corrected("drop-extra-negative", submitted));
       const req = {
         taskId: sealed.id, taskRef: childRef, runner: "builder-1", worktree: revisionWorktree, evidenceRoot, branch: "feat/a", now: T0, git, verify,
-        leaseId: "rev-lease", agent: correcting.agent,
+        leaseId: "rev-lease", agent: correcting.agent, olderProofFile,
         runId: store.startRun({ taskRef: childRef, leaseId: "rev-lease", runner: "builder-1", branch: "feat/a", worktree: revisionWorktree, now: T0, ...presented(store, childRef, "builder") }),
       };
       expect(await build(store, req)).toMatchObject({ ok: true, committed: true });
@@ -4561,7 +4582,7 @@ describe("the proof (Priority 2): a missing or malformed proof never destroys co
         const prompt = args[args.indexOf("-p") + 1]!;
         prompts.push(prompt);
         const sealed = JSON.parse(/Sealed changed paths \(data\): (\[.*?\])\n/.exec(prompt)?.[1] ?? "null") as string[] | null;
-        const name = attemptFile(prompt, "PROOF")!;
+        const name = olderProofFile;
         const changed = sealed === null ? null : reply(sealed);
         if (changed !== null) writeSync2(join2(options!.cwd!, name), JSON.stringify({ ...(submitted as object), changed }));
         return { ...OK, stdout: JSON.stringify({ result: "receipt", session_id: "proof-session" }) };
@@ -5143,7 +5164,7 @@ describe("an agent that stops before its handoff keeps its work (run 2085)", () 
 
   afterEach(() => { everySettledCheckHasFacts(store); store.close(); });
 
-  const buildWith = (agent: Runner, limits: { clock?: () => Date; maxBudgetUsd?: number } = {}) => {
+  const buildWith = (agent: Runner, limits: { clock?: () => Date; maxBudgetUsd?: number; olderProofFile?: string } = {}) => {
     const runId = store.startRun({
       taskRef, leaseId: "test-lease", runner: "builder-1", branch: "feat/a", worktree: wt, now: T0,
       ...presented(store, taskRef, "builder"),
@@ -5403,15 +5424,15 @@ describe("an agent that stops before its handoff keeps its work (run 2085)", () 
   });
 
   test("a path that names a changed file is that file, whatever key the proof holds elsewhere", async () => {
-    const path = "src/components/SettingsPanelV2/AuthenticationProvider.ts";
+    const olderProofFile = "STANDING-ORDERS-PROOF-0123456789abcdef.json", path = "src/components/SettingsPanelV2/AuthenticationProvider.ts";
     const { runId, result } = buildWith(async (_file, args) => {
       mkdirSync2(join2(wt, path, ".."), { recursive: true });
       writeSync2(join2(wt, path), "export const at = 1;\n");
       writeSync2(join2(wt, doneFrom(promptOf(args))), JSON.stringify({ version: 2, status: "completed", conclusion: "Added it." }));
-      writeSync2(join2(wt, attemptFile(promptOf(args), "PROOF")!), JSON.stringify({ version: 1, checks: [], changed: [path], caveats: [], screenshots: [],
+      writeSync2(join2(wt, olderProofFile), JSON.stringify({ version: 1, checks: [], changed: [path], caveats: [], screenshots: [],
         criteria: [{ id: "c1", statement: "It works.", verdict: "met", how: `With ${keyShaped}.`, evidence: [{ kind: "changed-path", ref: path }] }] }));
       return { ...OK, stdout: AGENT_SAID };
-    });
+    }, { olderProofFile });
     expect(await result).toMatchObject({ ok: true, committed: true });
     const read = readVerifiedArtifact(evidence, store.artifactsFor(runId).find(one => one.kind === "proof")!), saved = read.ok ? read.content.toString("utf8") : "";
     expect(store.proofVerdictFor(runId)).toMatchObject({ verdict: "attested" });

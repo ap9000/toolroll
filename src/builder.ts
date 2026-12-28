@@ -373,6 +373,9 @@ export type BuildRequest = {
   hostProbe?: ProcessProbe;
   /** When set, adopt an already-running (or exited) detached run host and finish settlement. */
   adoptRunHost?: { record: RunHostRecord; context: RunAdoptionContext | null };
+  /** The proof file an older version's brief named to its agent, whose whole proof is still judged. Adoption reads the
+   * name from the saved record. Tests inject. */
+  olderProofFile?: string;
 };
 
 /**
@@ -1507,7 +1510,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   const root = request.evidenceRoot ?? evidenceRoot(homedir());
   const mailbox = adoptBuilder?.parkNonce ?? mailboxName();
   const done = adoptBuilder?.doneNonce ?? sameAttempt(mailbox, HANDOFF_PREFIX);
-  const proof = adoptBuilder?.proofNonce ?? sameAttempt(mailbox, PROOF_PREFIX);
+  const proof = adoptBuilder?.proofNonce ?? request.olderProofFile ?? sameAttempt(mailbox, PROOF_PREFIX);
   // The two adaptive-execution-plan files, minted with the same per-attempt
   // nonce discipline as the three above. `progress` is the only one of the
   // five that is OVERWRITTEN rather than created once: the agent renames a
@@ -3499,17 +3502,25 @@ async function settleProof(
   let proofParse: ReturnType<typeof parseProofAsWritten> | null = null;
   // Judged by its own words, and saved without the keys in them.
   let keep = <T,>(said: T): T => agentValueWithoutKeys(said);
-  const proofArtifactPresent = read.ok;
+  let proofArtifactPresent = read.ok;
   if (read.ok) {
     proofParse = parseProofAsWritten(read.raw.toString("utf8"));
     if (proofParse.ok) {
       keep = proofKeeper(proofParse.proof, diffStat?.paths ?? []);
+      // An attempt told of one result file hands in pictures there, and nothing else that counts as proof: this computer
+      // runs the checks and reads the change itself. That attempt's files share one nonce; an older brief named its own.
+      if (captured.preparedEvidence === undefined && proofFile === sameAttempt(captured.done, PROOF_PREFIX)) {
+        proofParse = { ok: true, proof: { ...proofParse.proof, criteria: [], checks: [], changed: [], caveats: [] } };
+        proofArtifactPresent = proofParse.proof.screenshots.length > 0;
+      }
+    }
+    if (proofParse.ok && proofArtifactPresent) {
       // Re-serialized from the validated shape, never the agent's raw
       // bytes (the scout report's rule): what is stored, and later
       // hash-verified, is exactly what this parser admitted.
       const content = Buffer.from(serializeProof(keep(proofParse.proof)), "utf8");
       storeEvidence(store, root, runId, "proof", "proof.json", content, "agent-authored proof (validated, re-serialized)", now());
-    } else {
+    } else if (!proofParse.ok) {
       // The payload is preserved as evidence even though it is malformed
       // — a person reviewing the run should see what the agent tried to
       // say, scanned for secrets like every other captured artifact.

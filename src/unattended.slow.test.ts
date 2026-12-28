@@ -510,14 +510,13 @@ if (!passed) { console.error('balance probe timed out; 163 passed, 1 failed'); p
       const result = runs[0]!;
       expect(result).toMatchObject({ role: "builder", outcome: "built" });
       const proof = first.proofVerdictFor(result.id);
-      // Older authored receipts retain their raw verdict shape; the handoff
-      // reads the native check receipt instead of inferring a check from it.
-      expect(proof).toMatchObject({ verdict: "refuted", machineVerdict: direct ? "refuted" : null });
+      // The verdict is this computer's own, from its check receipt, whatever proof the agent wrote.
+      expect(proof).toMatchObject({ verdict: "refuted", machineVerdict: "refuted" });
       const ready = assignmentOf(first, "t-check", at(1), { principal: "operator", repos: [repo] }, evidenceRoot)!;
       expect(ready).toMatchObject({ state: "ready-to-check", detail: "Checks failed (exit 1).",
         handoff: { kind: "result", acknowledged: false },
         receipt: { runId: result.id, completionKind: "finished-build", checks: { status: "failed", exitCode: 1, command: "node check.cjs" } } });
-      expect(first.artifactsFor(result.id).some(a => a.kind === "proof")).toBe(!direct);
+      expect(first.artifactsFor(result.id).some(a => a.kind === "proof")).toBe(false);
       expect(first.repairChainForRoot("t-check")).toHaveLength(0);
       expect(first.reviewRetryStateOf(result.id)?.state).toBe("unrequested");
       expect(first.openReviewRequests()).toHaveLength(0);
