@@ -1441,7 +1441,7 @@ describe("the filed contract reaches planning and survives it", () => {
     await rm(base, { recursive: true, force: true });
   });
 
-  const setup = async (options: { scope?: boolean } = {}) => {
+  const setup = async (options: { scope?: boolean; terms?: typeof filed } = {}) => {
     const runnerToken = "tok-builder-1";
     {
       const store = openStore(db);
@@ -1454,7 +1454,7 @@ describe("the filed contract reaches planning and survives it", () => {
     await run(["task", "add", "dark mode", "--id", "dark", "--repo", repo, "--json"], replying([]));
     if (options.scope !== false) {
       const store = openStore(db);
-      propose(store, { taskId: "dark", ...filed, qualityMode: "strict", now: T0 });
+      propose(store, { taskId: "dark", ...(options.terms ?? filed), qualityMode: "strict", now: T0 });
       store.close();
     }
     await run(["task", "plan", "dark", "--as", "alex", "--token", approverToken, "--json"], replying([]));
@@ -1678,6 +1678,26 @@ describe("the filed contract reaches planning and survives it", () => {
     await run(["task", "approve", "dark", "--as", "alex", "--token", approverToken, "--digest", filedDigest, ...termsArgs(db, "dark"), "--yes", "--json"], replying([]), new Date(T0.getTime() + 60_000));
     expect(payload().ok).toBe(true);
     withStore(store => expect(store.getScope("dark")).toMatchObject({ approvedDigest: filedDigest, digest: filedDigest, acceptance: rubric }));
+  });
+
+  test.each(["as filed", "with an amendment elsewhere"])("filed terms that hold addresses with a password are kept word for word, each its own: %s", async which => {
+    const at = (words: string) => `${words} postgres://app:app1@localhost:5432/app`;
+    const terms = { ...filed, goal: at("Move the settings off"), outOfScope: at("No change to who can open"),
+      acceptance: [{ ...rubric[0]!, statement: at("Moves data off"), how: at("Count the rows left in") }, { ...rubric[1]!, statement: at("Leaves the login for") }] };
+    const { runnerToken } = await setup({ terms });
+    const filedDigest = withStore(store => store.getScope("dark")!.digest), amended = which !== "as filed";
+    const touches = amended ? [...terms.touches, "src/prefs.ts"] : terms.touches;
+    expect(await tick(runnerToken, replying([() => ({ file: "plan", body: { ...terms, touches, plan: planDocument(["c1", "c2"]), amendment: amended ? "The choice is stored there." : null } })]))).toBe(EXIT.ok);
+    // One turn: nothing was refused and asked for again.
+    expect(prompts).toHaveLength(1);
+    withStore(store => {
+      const scope = store.getScope("dark")!;
+      expect(scope).toMatchObject({ ...terms, touches });
+      expect(scope.digest === filedDigest).toBe(!amended);
+      const contract = store.latestPlanContractArtifact(store.refFor("built-in", "dark").id)!;
+      const record = decodePlanContractRecord((readVerifiedArtifact(join(base, "evidence"), contract) as { ok: true; content: Buffer }).content)!;
+      expect(record.changes).toEqual(amended ? [{ field: "touches", kind: "added", path: "src/prefs.ts" }] : []);
+    });
   });
 
   test("a correction that goes back to exactly the filed terms is accepted, not refused as changed authority (a planner stuck on its own silent rewording, found in the real e2e)", async () => {

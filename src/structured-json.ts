@@ -1,4 +1,4 @@
-import { allRedacted, heldInBrokenFile, heldKey, valueWithoutKeys } from "./secret-shapes.js";
+import { allRedacted, heldInBrokenFile, heldKey, tokenIn, valueWithoutKeys } from "./secret-shapes.js";
 
 /** Syntax-only wrappers shared by strict agent payload parsers. */
 type StructuredNormalization = {
@@ -65,7 +65,8 @@ export function whyNotJson(raw: string, error: unknown): string {
   return heldInBrokenFile(raw) !== null ? "it can't be read, and it holds a key" : error instanceof Error ? error.message : String(error);
 }
 
-function parsedJson(raw: string): unknown {
+/** What an agent's file says, word for word. */
+export function parsedJson(raw: string): unknown {
   try {
     return JSON.parse(normalizeStructuredJson(raw).text);
   } catch (error) {
@@ -73,23 +74,19 @@ function parsedJson(raw: string): unknown {
   }
 }
 
-/** A file's text as the last check reads it: with room between two texts, so the end of one and the start of the next
- * aren't one word. valueWithoutKeys has already read them together. */
-const spaced = (json: string): string => json.replace(/",(?=")/g, '", ');
-
 /**
  * Read what a build's agent handed in (its result, a question, a plan revision, a proof), with keys taken out of every
  * text in it: what follows shortens those texts, and then they are kept, shown, sent and committed. Equal texts stay
- * equal. Throws as JSON.parse does, and when a key still shows. `document` names a field that holds a whole document.
+ * equal. Throws as JSON.parse does.
  */
-export function parseAgentJson(raw: string, document: string | null = null): unknown {
-  return agentValueWithoutKeys(parsedJson(raw), document);
+export function parseAgentJson(raw: string): unknown {
+  return agentValueWithoutKeys(parsedJson(raw));
 }
 
 /** The same for what an agent handed in, once it is read. */
-export function agentValueWithoutKeys<T>(said: T, document: string | null = null): T {
-  const clean = valueWithoutKeys(said, document);
-  if (heldKey(spaced(JSON.stringify(clean))) !== null) throw new SyntaxError("it holds a key that can't be taken out");
+export function agentValueWithoutKeys<T>(said: T): T {
+  const clean = valueWithoutKeys(said);
+  if (tokenIn(JSON.stringify(clean)) !== null) throw new SyntaxError("it holds a key that can't be taken out");
   // Only texts change, each into another text.
   return clean as T;
 }
@@ -102,12 +99,13 @@ export function agentFileWithoutKeys(raw: string): string {
   let kept: string;
   try {
     const said = parsedJson(raw), clean = valueWithoutKeys(said);
-    kept = clean === said && heldKey(spaced(raw)) === null ? raw : JSON.stringify(clean, null, 2);
+    // Its bytes may say more than was read, such as a property written twice.
+    kept = clean === said && heldKey(raw, true) === null ? raw : JSON.stringify(clean, null, 2);
   } catch (error) {
     if (error instanceof RangeError) return allRedacted("unreadable-text");
     const held = heldInBrokenFile(raw);
     return held === null ? raw : allRedacted(held);
   }
-  const held = heldKey(spaced(kept));
+  const held = tokenIn(kept);
   return held === null ? kept : allRedacted(held);
 }

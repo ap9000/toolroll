@@ -20,8 +20,7 @@
  */
 
 import { hasForbiddenControls } from "./decision.js";
-import { withoutKeys } from "./secret-shapes.js";
-import { parseAgentJson } from "./structured-json.js";
+import { agentValueWithoutKeys, parsedJson } from "./structured-json.js";
 import type { EvidenceKind } from "./scope.js";
 import { contractProblemOf, type ContractProblem } from "./contracts/contract.js";
 import type { VerifyCommandFacts } from "./contracts/verification-receipt.js";
@@ -37,8 +36,8 @@ export type ProofVerdict = "verified" | "attested" | "short" | "refuted";
  * byte for byte. */
 export type ApprovedCriterion = { id: string; statement: string; evidence: readonly EvidenceKind[] };
 
-/** A proof is read without the keys in it, so the signed words are compared the same way. */
-const sameStatement = (approved: ApprovedCriterion, answer: ParsedCriterion): boolean => withoutKeys(approved.statement).trim() === answer.statement.trim();
+/** Word for word. A proof is read without keys, and still says what was signed where it repeated that exactly (parseProof). */
+const sameStatement = (approved: ApprovedCriterion, answer: ParsedCriterion): boolean => approved.statement.trim() === answer.statement.trim();
 
 /** Shared by preflight and final adjudication; presentation text is never a rubric. */
 function criterionContractProblems(approved: ApprovedCriterion, answer: ParsedCriterion | undefined): { kind: "missing" | "statement" | "evidence"; message: string }[] {
@@ -164,16 +163,18 @@ function proofRuleProblems(body: Record<string, unknown>, contract: readonly Pro
 /**
  * Read a proof: the payload byte cap and JSON first, then the proof schema (version 2 as itself, the version 1 a
  * builder writes upgraded, a newer one refused plainly), then the plain-code rules. Every problem names its path and
- * is reported at once; fail closed.
+ * is reported at once; fail closed. A statement that repeats the `signed` one with its id, word for word as the agent
+ * wrote it, keeps those words: they are the person's.
  */
-export function parseProof(raw: string): ProofParseResult {
+export function parseProof(raw: string, signed: readonly Pick<ApprovedCriterion, "id" | "statement">[] = []): ProofParseResult {
   if (Buffer.byteLength(raw, "utf8") > PROOF_LIMITS.payload) {
     return refuse("too-large", `payload: over ${PROOF_LIMITS.payload.toLocaleString("en-US")} bytes`);
   }
-  let parsed: unknown;
+  let said: unknown, parsed: unknown;
   try {
     // A command and a reference to it lose the same text, so they still match.
-    parsed = parseAgentJson(raw);
+    said = parsedJson(raw);
+    parsed = agentValueWithoutKeys(said);
   } catch (error) {
     return refuse("not-json", `the payload is not JSON: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -184,7 +185,12 @@ export function parseProof(raw: string): ProofParseResult {
   if (contract.some(problem => problem.reason === "newer-version" || problem.reason === "bad-version")) return { ok: false, problems: contract };
   const problems = [...contract, ...proofRuleProblems(body, contract)];
   if (!read.ok || problems.length > 0) return { ok: false, problems };
-  return { ok: true, proof: read.value };
+  const wrote = proofPayloadBody(said)?.["criteria"];
+  const criteria = read.value.criteria.map((one, at) => {
+    const theirs = signed.find(it => it.id === one.id)?.statement, words = Array.isArray(wrote) ? (wrote[at] as { statement?: unknown } | undefined)?.statement : undefined;
+    return theirs !== undefined && typeof words === "string" && words.trim() === theirs.trim() ? { ...one, statement: words } : one;
+  });
+  return { ok: true, proof: { ...read.value, criteria } };
 }
 
 /** Serialize the validated shape, never the agent's raw bytes (the scout report's rule, `scout.ts`): what is stored
