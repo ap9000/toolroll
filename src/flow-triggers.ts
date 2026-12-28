@@ -852,7 +852,7 @@ async function fireScript(store: Store, trigger: FlowTriggerRow, config: Extract
     if (launch !== null && !("problem" in launch)) launch.dispose();
     rmSync(folder, { recursive: true, force: true });
   }
-  if (ran.state === "failed") return done(false, ran.said.split("\n")[0]!);
+  if (ran.state !== "passed") return done(false, ran.said.split("\n")[0]!);
   const ranScript = pin === null ? null : scriptRanDigestOf(before, await pin(), script);
   const items = cardsFromOutput(ran.printed);
   const results = items.slice(0, CARDS_PER_CHECK).map(item => makeCard(store, trigger, config, {

@@ -12775,29 +12775,36 @@ export class Store {
     return flowChanged(this, { script: { repo, name } }, by, now, () => { return this.changedOne("UPDATE flow_script SET state = 'removed' WHERE repo = ? AND name = ? AND state = 'active'", repo, name); });
   }
 
-  /** Claim a card's visit to a step zone. False when another pass holds it or it already finished. */
-  claimFlowStep(step: { card: number; entry: number; stage: string; kind: FlowStepKind; script: string | null; scriptVersion: number | null }, now: Date): boolean {
+  /** Claim a card's visit to a step zone. False when another pass holds it or it already finished. While it runs, `next_at`
+   * is how long it is held for the worker running it: past that, that worker stopped (flow-recovery.ts). */
+  claimFlowStep(step: { card: number; entry: number; stage: string; kind: FlowStepKind; script: string | null; scriptVersion: number | null }, now: Date, heldUntil: Date | null = null): boolean {
     return this.transact(() => {
       const existing = this.flowStepRun(step.card, step.entry);
-      const stamp = now.toISOString();
+      const stamp = now.toISOString(), held = heldUntil?.toISOString() ?? null;
       if (existing === null) {
-        this.runSql("INSERT INTO flow_step_run (card, entry, stage, kind, script, script_version, state, attempts, started_at) VALUES (?, ?, ?, ?, ?, ?, 'running', 1, ?)", step.card, step.entry, step.stage, step.kind, step.script, step.scriptVersion, stamp);
+        this.runSql("INSERT INTO flow_step_run (card, entry, stage, kind, script, script_version, state, attempts, started_at, next_at) VALUES (?, ?, ?, ?, ?, ?, 'running', 1, ?, ?)", step.card, step.entry, step.stage, step.kind, step.script, step.scriptVersion, stamp, held);
         return true;
       }
       // A step waiting to try again is due once its time comes.
       if (existing.state === "waiting" && (existing.nextAt === null || existing.nextAt <= stamp)) {
-        this.runSql("UPDATE flow_step_run SET state = 'running', attempts = attempts + 1, started_at = ?, next_at = NULL, script = ?, script_version = ? WHERE card = ? AND entry = ?", stamp, step.script, step.scriptVersion, step.card, step.entry);
+        this.runSql("UPDATE flow_step_run SET state = 'running', attempts = attempts + 1, started_at = ?, next_at = ?, script = ?, script_version = ? WHERE card = ? AND entry = ?", stamp, held, step.script, step.scriptVersion, step.card, step.entry);
         return true;
       }
       return false;
     });
   }
 
+  /** Hold a running step for longer. False when this try of it is no longer the one running. */
+  holdFlowStep(card: number, entry: number, attempt: number, until: Date): boolean {
+    return this.changedOne("UPDATE flow_step_run SET next_at = ? WHERE card = ? AND entry = ? AND state = 'running' AND attempts = ?", until.toISOString(), card, entry, attempt);
+  }
+
   flowStepRun(card: number, entry: number): FlowStepRunRow | null { return this.mapOne("SELECT * FROM flow_step_run WHERE card = ? AND entry = ?", readFlowStepRunRow, card, entry); }
 
-  /** Settle a step: passed or failed for good, or waiting to try again at `nextAt` — with what it printed, its exit code and how long it took. */
-  finishFlowStep(card: number, entry: number, outcome: { state: "passed" | "failed" | "waiting"; result: string; nextAt?: string; log?: string | null; exitCode?: number | null; durationMs?: number | null; decisionJson?: string | null }, now: Date): void {
-    this.runSql("UPDATE flow_step_run SET state = ?, result = ?, next_at = ?, finished_at = ?, log = ?, exit_code = ?, duration_ms = ?, decision_json = ? WHERE card = ? AND entry = ?", outcome.state, outcome.result, outcome.nextAt ?? null, outcome.state === "waiting" ? null : now.toISOString(), outcome.log ?? null, outcome.exitCode ?? null, outcome.durationMs ?? null, outcome.decisionJson ?? null, card, entry);
+  /** Settle a step: passed or failed for good, or waiting to try again at `nextAt` — with what it printed, its exit code and how long it took.
+   * With `attempt`, only while that try is the one running: false when the step was taken up again (or settled) meanwhile. */
+  finishFlowStep(card: number, entry: number, outcome: { state: "passed" | "failed" | "waiting"; result: string; nextAt?: string; log?: string | null; exitCode?: number | null; durationMs?: number | null; decisionJson?: string | null }, now: Date, attempt: number | null = null): boolean {
+    return this.changedOne("UPDATE flow_step_run SET state = ?, result = ?, next_at = ?, finished_at = ?, log = ?, exit_code = ?, duration_ms = ?, decision_json = ? WHERE card = ? AND entry = ? AND (? IS NULL OR (state = 'running' AND attempts = ?))", outcome.state, outcome.result, outcome.nextAt ?? null, outcome.state === "waiting" ? null : now.toISOString(), outcome.log ?? null, outcome.exitCode ?? null, outcome.durationMs ?? null, outcome.decisionJson ?? null, card, entry, attempt, attempt);
   }
 
   /** Each card's latest sort decision in a flow: what its card shows. */
@@ -12809,8 +12816,11 @@ export class Store {
     return latest;
   }
 
-  /** Steps still running long after they started: their worker stopped. */
-  staleFlowSteps(before: Date): FlowStepRunRow[] { return this.mapAll("SELECT * FROM flow_step_run WHERE state = 'running' AND started_at < ?", readFlowStepRunRow, before.toISOString()); }
+  /** Steps started since `since` that still say they run, though their card has left that visit (or its workflow is archived): no pass comes back to
+   * them, and while they stand their tasks count as busy. Bounded by the time and by `limit`, over flow_step_run_recent. */
+  leftFlowSteps(since: Date, limit: number): FlowStepRunRow[] {
+    return this.mapAll(`SELECT r.* FROM flow_step_run r JOIN flow_card c ON c.id = r.card JOIN flow f ON f.id = c.flow WHERE r.started_at >= ? AND r.state = 'running' AND (c.entry <> r.entry OR c.state <> 'active' OR f.state <> 'active') ORDER BY r.started_at LIMIT ?`, readFlowStepRunRow, since.toISOString(), limit);
+  }
 
   /** A flow's step runs, newest first: what the insights and the run log read. */
   flowStepRuns(flow: number, since: Date, limit: number): (FlowStepRunRow & { cardTitle: string })[] {

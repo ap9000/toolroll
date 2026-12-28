@@ -56,7 +56,7 @@ export async function flowHousekeeping(store: Store, repo: string, clock: () => 
   const replies = halted() ? { read: 0, taken: 0, problem: null }
     : await alone<ReplyWatch>("replies", "*", { read: 0, taken: 0, problem: null }, () => watchFlowReplies(store, clock(), io.replies));
   const steps = halted() ? { ran: 0, problems: [] }
-    : await alone<StepPass>("steps", repo, { ran: 0, problems: [] }, () => runFlowSteps(store, repo, clock(), io.steps));
+    : await alone<StepPass>("steps", repo, { ran: 0, problems: [] }, () => runFlowSteps(store, repo, clock(), { clock, ...io.steps }));
   // Last, so a step that just finished, or a card a trigger just added, moves now.
   const flows = io.controlLoop ? await moveCardsOnBeat(store, repo, clock, io.evidenceRoot)
     : moveCards(store, repo, clock(), io.evidenceRoot);

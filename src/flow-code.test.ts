@@ -128,6 +128,23 @@ describe("a code step", () => {
     expect(execFileSync("ls", [join(dir, "scratch")], { encoding: "utf8" }).trim()).toBe("");
   });
 
+  test("a script Toolroll's own stop ended hasn't failed: it runs again, unless it had a secret to act with; then its person is asked", async () => {
+    save({ name: "tally", about: "Counts", body: "echo counted" });
+    setFlowSecret(dir, repo, "SITE_KEY", "a-site-key-for-tests");
+    const flow = flowOf([{ title: "Inbox", kind: "inbox" }, { id: "safe", title: "Tally", kind: "check", script: "tally", runIn: "folder", ifFails: "Inbox" }, { id: "acts", title: "Publish", kind: "check", script: "tally", runIn: "folder", secrets: ["SITE_KEY"], ifFails: "Inbox" }]);
+    const card = store.addFlowCard({ flow, title: "Try", description: null, stage: "safe", by: "alex", byKind: "person" }, T0);
+    const stopped = io({ shell: async () => ({ ...ok(), code: 1, stoppedByPlane: true }) });
+    await runFlowSteps(store, repo, at(1), stopped);
+    expect(store.getFlowCard(card)).toMatchObject({ stage: "safe" });
+    await runFlowSteps(store, repo, at(2), io());
+    expect(store.getFlowCard(card)).toMatchObject({ stage: "acts", outputs: { safe: "counted" } });
+    await runFlowSteps(store, repo, at(3), stopped);
+    const shell = vi.fn<Runner>(async () => ok());
+    await runFlowSteps(store, repo, at(4), io({ shell }));
+    expect(shell).not.toHaveBeenCalled();
+    expect(store.getFlowCard(card)).toMatchObject({ stage: "acts", waiting: "Toolroll stopped in the middle of this step. Toolroll can't tell whether tally finished. Look at what it changes, then move the card on, or to another step and back to run it again." });
+  });
+
   test.runIf(macosFenceAvailable() || linuxFenceAvailable())("a script can't read Toolroll's own database, like an agent can't", async () => {
     save({ name: "peek", about: "Tries to read the database", body: `if cat "${join(dir, "orders.db")}" > /dev/null 2>&1; then echo read; else echo denied; fi` });
     const flow = flowOf([{ title: "Inbox", kind: "inbox" }, { id: "peek", title: "Peek", kind: "check", script: "peek", runIn: "folder" }]);

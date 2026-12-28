@@ -199,6 +199,16 @@ describe("updating the issue a card came from", () => {
     await runFlowSteps(store, repo, at(5), io());
     expect(store.getFlowCard(plain)).toMatchObject({ stage: "done", outputs: { "close-it": "Nothing to update: this card didn't come from a GitHub or Linear issue or a chat channel." } });
 
+    // The comment is in and closing failed: only the closing is tried again.
+    const half = store.addFlowCard({ flow, title: "Half", description: null, stage: "close-it", by: "GitHub", byKind: "automation", source: { kind: "github", label: "GitHub issue #14", url: "https://github.com/acme/shop/issues/14" } }, at(5));
+    const halfway: string[] = [];
+    const closing = (code: number): Runner => async (_file, args) => { halfway.push(args[2]!); return { code: args[2] === "PATCH" ? code : 0, stdout: "", stderr: "HTTP 502", timedOut: false, notFound: false }; };
+    await runFlowSteps(store, repo, at(5), io({ gh: closing(1) }));
+    expect(store.getFlowCard(half)!.waiting).toBe("Commented, but GitHub didn't close it: HTTP 502. Trying again in 5 minutes.");
+    await runFlowSteps(store, repo, at(11), io({ gh: closing(0) }));
+    expect(halfway).toEqual(["POST", "PATCH", "PATCH"]);
+    expect(store.getFlowCard(half)!.stage).toBe("done");
+
     // GitHub down: retried 5 and 15 minutes later, then the card says so.
     const flaky = store.addFlowCard({ flow, title: "Flaky", description: null, stage: "close-it", by: "GitHub", byKind: "automation", source: { kind: "github", label: "GitHub issue #13", url: "https://github.com/acme/shop/issues/13" } }, at(6));
     const down = vi.fn<Runner>(async () => ({ code: 1, stdout: "", stderr: "HTTP 502: Bad Gateway", timedOut: false, notFound: false }));

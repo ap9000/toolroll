@@ -477,16 +477,21 @@ export function moveCardInFlow(store: Store, card: FlowCardRow, to: string, acto
   if (stage === undefined) return { ok: false, message: "Choose a zone in this flow." };
   if (card.state !== "active") return { ok: false, message: "That card is finished." };
   if (to === card.stage) return { ok: true, said: "Already there.", card: card.id };
-  if (!store.moveFlowCard(card.id, { to, outcome: "moved", actor, expectEntry: card.entry }, now)) return { ok: false, message: "That card just moved. Look again." };
-  if (card.owner !== null) notifyPeople(store, card, [card.owner], actor, { key: `moved:${card.entry}`, subject: `${actor} moved “${card.title}” to ${stage.title}`, body: `It was in ${definition!.stages.find(one => one.id === card.stage)?.title ?? "another zone"}.` }, now);
-  return { ok: true, said: `Moved to ${zoneWords(stage.title)}`, card: card.id };
+  return store.transact((): FlowAct => {
+    if (!store.moveFlowCard(card.id, { to, outcome: "moved", actor, expectEntry: card.entry }, now)) return { ok: false, message: "That card just moved. Look again." };
+    if (card.owner !== null) notifyPeople(store, card, [card.owner], actor, { key: `moved:${card.entry}`, subject: `${actor} moved “${card.title}” to ${stage.title}`, body: `It was in ${definition!.stages.find(one => one.id === card.stage)?.title ?? "another zone"}.` }, now);
+    return { ok: true, said: `Moved to ${zoneWords(stage.title)}`, card: card.id };
+  });
 }
 
 /** Take a card out of its flow; the tasks it filed are left as they are. */
 export function cancelFlowCard(store: Store, card: FlowCardRow, actor: string, now: Date): FlowAct {
   if (card.state !== "active") return { ok: false, message: "That card is already finished." };
-  store.moveFlowCard(card.id, { to: card.stage, outcome: "cancelled", actor }, now);
-  store.updateFlowCard(card.id, { state: "cancelled", waiting: null }, now);
+  // One write: moved alone, the card would be on a new visit, and its step would run again.
+  store.transact(() => {
+    store.moveFlowCard(card.id, { to: card.stage, outcome: "cancelled", actor }, now);
+    store.updateFlowCard(card.id, { state: "cancelled", waiting: null }, now);
+  });
   return { ok: true, said: "Card cancelled. Its tasks are unchanged.", card: card.id };
 }
 
@@ -526,6 +531,11 @@ export function decideFlowCard(store: Store, input: { card: number; decision: "a
   subagent?: string;
   /** Where the decision was made, for its ledger line: "the console", "the command line", "Telegram". */
   where?: string }, now: Date): FlowDecision {
+  // An approval is one write: the draft as it was edited, the move, its ledger line and its notice stand or fall together.
+  return input.decision === "approve" ? store.transact(() => decideIt(store, input, now)) : decideIt(store, input, now);
+}
+
+function decideIt(store: Store, input: Parameters<typeof decideFlowCard>[1], now: Date): FlowDecision {
   const card = store.getFlowCard(input.card);
   const flow = card === null ? null : store.getFlow(card.flow);
   const definition = flow === null ? null : flowDefinitionOf(flow);
@@ -571,8 +581,12 @@ export function decideFlowCard(store: Store, input: { card: number; decision: "a
   if (input.note === null || input.note.trim() === "") return { ok: false, message: "Say what should change." };
   const target = definition.stages.find(one => one.id === stage.onFail);
   const revision = revisionWithNote(store, card, target, input.note.trim(), input.actor, input.repos, input.evidenceRoot, now);
-  if (!store.moveFlowCard(card.id, { to: stage.onFail, outcome: "sent-back", actor: input.actor, note: input.note.trim(), ...(revision === null ? {} : { task: revision }), expectEntry: card.entry }, now)) return { ok: false, message: "That card has moved on since; nothing was changed." };
-  ledger("sent-back");
-  if (card.owner !== null) notifyPeople(store, card, [card.owner], input.actor, { key: `sent-back:${card.entry}`, subject: `${input.actor} sent “${card.title}” back`, body: `Sent back to ${target?.title ?? stage.onFail}:\n\n${input.note.trim()}`, attention: true }, now);
-  return { ok: true, said: revision === null ? `Sent back to ${target?.title ?? stage.onFail} with your note.` : `Sent back to ${target?.title ?? stage.onFail}: a revision was made with your note.` };
+  const back = stage.onFail, note = input.note.trim();
+  // The revision above is made once per visit by its own key; the rest is one write.
+  return store.transact((): FlowDecision => {
+    if (!store.moveFlowCard(card.id, { to: back, outcome: "sent-back", actor: input.actor, note, ...(revision === null ? {} : { task: revision }), expectEntry: card.entry }, now)) return { ok: false, message: "That card has moved on since; nothing was changed." };
+    ledger("sent-back");
+    if (card.owner !== null) notifyPeople(store, card, [card.owner], input.actor, { key: `sent-back:${card.entry}`, subject: `${input.actor} sent “${card.title}” back`, body: `Sent back to ${target?.title ?? back}:\n\n${note}`, attention: true }, now);
+    return { ok: true, said: revision === null ? `Sent back to ${target?.title ?? back} with your note.` : `Sent back to ${target?.title ?? back}: a revision was made with your note.` };
+  });
 }
