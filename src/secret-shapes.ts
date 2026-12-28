@@ -106,46 +106,56 @@ function* addresses(text: string) {
   }
 }
 
-/** Keys whose format fixes their length. */
-const EXACT = /^(?:(?:AKIA|ASIA)[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36}|AIza[0-9A-Za-z_-]{35})$/;
-
 /** The example keys AWS prints in its own documentation, by their whole value. */
 const DOCUMENTED = new Set([["AKIAIOSFODNN7", ""], ["AKIAI44QH8DHB", ""], ["wJalrXUtnFEMI/K7MDENG/bPxRfiCY", "KEY"], ["je7MtGbClwBF/2Zp9Utk/h3yCo8nvb", "KEY"]].map(([start = "", end = ""]) => `${start}EXAMPLE${end}`));
 /** Words that stand where a password goes, never one that opens anything. */
 const NOT_A_PASSWORD = /^(?:pass(?:word|wd)?|pwd|secret|postgres|root|admin|user|test|guest|changeme|example|placeholder|dummy|\*+)$/i;
+/** The name of a secret, written where its value will go: $NAME, ${NAME} or <name>. */
+const VARIABLE = /^(?:\$[A-Z_][A-Z0-9_]*|\$\{[A-Z_][A-Z0-9_]*\}|<[a-z_-]+>)$/;
 
 /**
  * Whether a match may stay in text that is kept or sent. Judged by the secret's own value only: whoever wrote the text
  * wrote the words around it too. Narrower than isPlaceholderSecret, which only spares a person an alert.
  */
-function knownExample(name: string, text: string, match: RegExpExecArray): boolean {
+function harmless(name: string, text: string, match: RegExpExecArray): boolean {
   const end = match.index + match[0].length;
   if (name === "password-in-url") {
     const password = /:([^:@]*)@[^@]$/.exec(match[0])?.[1] ?? "";
+    if (VARIABLE.test(password)) return true;
     // The whole host: more than one, or anything unusual in it, is no reserved host. What a backslash hides is read next.
     const host = /^(\[::1\]|[a-z0-9.-]+)(?::\d{1,5})?(?=$|[\s/?#"'`)\]>;\\]|[.,](?:\s|$))/i.exec(text.slice(end - 1, end + 300))?.[1];
     return host !== undefined && NOT_A_PASSWORD.test(password) && reservedHost(host.replace(/\.$/, ""));
   }
+  // Code gives it a value too: null, or what a call returns.
+  if (name === "npm-auth-token") return withoutValue("npm-auth-token", match[0].slice("_authToken".length)) === match[0].slice("_authToken".length);
   const value = name === "aws-secret-key" ? match[0].slice(-40) : match[0];
   return DOCUMENTED.has(value) && !/[A-Za-z0-9/+=]/.test(text.charAt(end));
 }
 
-const EVERY = SECRET_PATTERNS.map(({ name, pattern }) => ({ name, all: new RegExp(pattern.source, `${pattern.flags}g`) }));
-type FoundKey = { name: string; start: number; key: string; example: boolean };
-const keysIn = (text: string): FoundKey[] => EVERY.flatMap(({ name, all }) => {
-  const found: FoundKey[] = [];
-  for (const match of name === "password-in-url" ? addresses(text) : text.matchAll(all)) found.push({ name, start: match.index, key: match[0], example: knownExample(name, text, match) });
-  return found;
-});
-const keyNameIn = (text: string): string | null => keysIn(text).find(one => !one.example)?.name ?? null;
+/** Every shape, a private key's first: it takes the whole text with it. */
+const EVERY = [...SECRET_PATTERNS].sort((a, b) => Number(isPrivate(b.name)) - Number(isPrivate(a.name))).map(({ name, pattern }) => ({ name, all: new RegExp(pattern.source, `${pattern.flags}g`) }));
+function isPrivate(name: string): boolean { return name.endsWith("private-key"); }
+/** The shapes nothing else can look like. The others need words around them, so they are only read inside one text. */
+const TOKENS = EVERY.filter(({ name }) => !["password-in-url", "npm-auth-token", "aws-secret-key"].includes(name));
+
+function* keysIn(text: string, shapes = EVERY): Generator<{ name: string; start: number; end: number }> {
+  for (const { name, all } of shapes) {
+    for (const match of name === "password-in-url" ? addresses(text) : text.matchAll(all)) {
+      if (!harmless(name, text, match)) yield { name, start: match.index, end: match.index + match[0].length };
+    }
+  }
+}
+/** The first key that stands in this text just as it is written. */
+const keyNameIn = (text: string, shapes = EVERY): string | null => keysIn(text, shapes).next().value?.name ?? null;
+export const tokenIn = (text: string): string | null => keyNameIn(text, TOKENS);
 
 /** What a screen or a terminal doesn't draw: colours, controls, joiners, marks. Lines and tabs do show. */
-const UNSEEN = /\u001b\[[0-?]*[ -/]*[@-~]|[^\P{Default_Ignorable_Code_Point}\t\n\r]|[^\P{Cf}\t\n\r]|[^\P{Cc}\t\n\r]/gu;
-const SAID: Readonly<Record<string, string>> = { n: "\n", r: "\r", t: "\t", b: "\b", f: "\f" };
+const UNSEEN = /\u001b?\[[0-9;]*m|\u001b\[[0-?]*[ -/]*[@-~]|[^\P{Default_Ignorable_Code_Point}\t\n\r]|[^\P{Cf}\t\n\r]|[^\P{Cc}\t\n\r]/gu;
+const SAID: Readonly<Record<string, string>> = { n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", e: "\u001b", "033": "\u001b", "33": "\u001b" };
 const character = (code: number): string => code <= 0x10ffff ? String.fromCodePoint(code) : "";
-/** One layer of escapes read: JSON's, a web address's and a page's. */
-const oneLayerRead = (text: string): string => text.replace(/\\(?:u([0-9a-fA-F]{4})|(.))|%([0-9a-fA-F]{2})|&#(?:x([0-9a-fA-F]{1,6})|([0-9]{1,7}));/g,
-  (_whole, unit?: string, one?: string, byte?: string, hex?: string, decimal?: string) => one !== undefined ? SAID[one] ?? one : character(decimal !== undefined ? Number(decimal) : Number.parseInt(unit ?? byte ?? hex ?? "", 16)));
+/** One layer of escapes read: JSON's and a terminal's, a web address's and a page's. */
+const oneLayerRead = (text: string): string => text.replace(/\\(?:u([0-9a-fA-F]{4})|u\{([0-9a-fA-F]{1,6})\}|x([0-9a-fA-F]{2})|(0?33|.))|%([0-9a-fA-F]{2})|&#(?:x([0-9a-fA-F]{1,6})|([0-9]{1,7}));/g,
+  (_whole, unit?: string, point?: string, short?: string, one?: string, byte?: string, hex?: string, decimal?: string) => one !== undefined ? SAID[one] ?? one : character(decimal !== undefined ? Number(decimal) : Number.parseInt(unit ?? point ?? short ?? byte ?? hex ?? "", 16)));
 /** More layers of escapes than anyone writes. Reading stops here, so the time grows only with the text. */
 const LAYERS = 8;
 
@@ -167,109 +177,107 @@ export function heldKey(text: string): string | null {
   }
 }
 
-/** Texts put together: "localhost:4180" beside "@types/node" is no address with a password. */
-const portless = (joined: string): string => joined.replace(/:\d{1,5}(?==?@)/g, " ");
-
 /** The same for a file that should be JSON and isn't, so nothing says which text belongs to which name. */
 export function heldInBrokenFile(raw: string): string | null {
-  const read = oneLayerRead(raw), named = /(?:secret_?access_?key|_authToken|PRIVATE ?KEY|PuTTY-User-Key)/i.exec(read.replace(/[\s"[\]{},]+/g, " "))?.[0];
-  const run = (read.match(/[A-Za-z0-9/+_=-]{20,}/g) ?? []).some(one => /\d/.test(one));
-  return heldKey(raw) ?? heldKey(portless(read.replace(/[\s"[\]{},]+/g, ""))) ?? (named !== undefined && run ? "named-key" : null);
+  const named = /secret_?access_?key|_authToken|_token(?![A-Za-z0-9_])|PRIVATE ?KEY|PuTTY-User-Key/i.test(oneLayerRead(raw));
+  return heldKey(raw) ?? (named && withoutValue("named-token", raw) !== raw ? "named-key" : null);
 }
 
 export const allRedacted = (name: string): string => `[redacted: ${name} detected on this line]`;
 
+/** Where a found key ends: with its address, or with whatever is joined to it, also where a line's end cuts it. */
+function endOf(name: string, text: string, from: number): number {
+  const next = (rest: RegExp, at: number): string => { rest.lastIndex = at; return rest.exec(text)?.[0] ?? ""; };
+  if (name === "password-in-url") return from + next(/[^\s"'`<>\\]*/y, from).length;
+  let end = from + next(/[\w/+=-]*/y, from).length;
+  for (let more; /\d/.test(more = next(/[ \t]*\r?\n[ \t]*[\w/+=-]{8,}/y, end)); ) end += more.length;
+  return end;
+}
+
+/** Beside a key, a long unbroken run in mixed case is taken for its other half. A commit id isn't one. */
+const withoutLongRuns = (text: string): string => text.replace(/[\w+/=-]{40,}/g, run => /[A-Z]/.test(run) && /[a-z]/.test(run) && /\d/.test(run) ? "[redacted: long-value]" : run);
+
 /**
- * One text an agent wrote, without the keys in it. Runs before anything shortens the text: part of a key no longer looks
- * like one. A documented example key stays, and so does a word like "password" in an address of this computer.
- *
- * Only the key itself goes when it's certain that is all of it: a key of fixed length, standing alone, in text with no
- * other unbroken run that could be the rest or its other half. Otherwise the whole text goes.
+ * One text an agent wrote, without the keys in it, and with every other word kept. Runs before anything shortens the text:
+ * part of a key no longer looks like one. A key that only shows behind escapes or unseen characters takes its line, and a
+ * private key, which runs over many, the whole text. A documented example stays, and so does a word like "password" in an
+ * address of this computer.
  */
 export function withoutKeys(text: string): string {
-  const found = keysIn(text).filter(one => !one.example).sort((a, b) => b.start - a.start);
-  let rest = text;
-  for (const { name, start, key } of found) {
-    const alone = /(?:^|[\s"'`([=:,])$/.test(text.slice(Math.max(0, start - 1), start)) && /^(?:$|[\s"'`)\],;:!?]|\.(?:\s|$))/.test(text.slice(start + key.length, start + key.length + 2));
-    if (!EXACT.test(key) || !alone || found.length > 20) return allRedacted(name);
-    rest = `${rest.slice(0, start)}[redacted: ${name}]${rest.slice(start + key.length)}`;
+  const held = heldKey(text);
+  if (held === null) return text;
+  if (isPrivate(held)) return allRedacted(held);
+  let rest = "", at = 0;
+  for (const { name, start, end } of [...keysIn(text)].sort((a, b) => a.start - b.start)) {
+    if (start >= at) rest += `${text.slice(at, start)}[redacted: ${name}]`;
+    if (end > at) at = endOf(name, text, end);
   }
-  if (found.length > 0 && (rest.match(/[A-Za-z0-9/+_=-]{20,}/g) ?? []).some(one => /\d/.test(one))) return allRedacted(found[0]!.name);
-  const held = heldKey(rest);
-  return held === null ? rest : allRedacted(held);
-}
-
-/** A long unbroken run in mixed case: what a private key's lines and an access key's other half look like, and a commit id doesn't. */
-const longRun = (text: string): boolean => (text.match(/[A-Za-z0-9+/=]{40,}/g) ?? []).some(one => /[A-Z]/.test(one) && /[a-z]/.test(one) && /\d/.test(one));
-
-/** A whole document loses the lines with a key, not everything: unless the key, or its other half, may run on. */
-export function documentWithoutKeys(text: string): string {
-  const all = withoutKeys(text);
-  if (all === text || /private-key/.test(all)) return all;
-  const lines = text.replace(/^([ \t]*(?:[-*]|\d+[.)])[ \t]+)?(.*)$/gm, (_line, bullet: string | undefined, words: string) => (bullet ?? "") + withoutKeys(words));
-  return heldKey(lines) !== null || longRun(lines) ? all : lines;
-}
-
-/** Texts written side by side (a list, one object's values), as one: a key may be cut across them, or named in one and
- * written in the next. */
-function keyAcross(texts: readonly string[]): string | null {
-  if (texts.length < 2) return null;
-  // An example's own address ends where its text does.
-  const plain = texts.map(text => {
-    let from = 0, left = "";
-    for (const one of keysIn(text).filter(key => key.example).sort((a, b) => a.start - b.start)) { left += `${text.slice(from, Math.max(from, one.start))} `; from = Math.max(from, one.start + one.key.length); }
-    return (left + text.slice(from)).trim();
+  rest = withoutLongRuns(rest + text.slice(at));
+  const left = heldKey(rest);
+  if (left === null) return rest;
+  const lines = rest.replace(/^([ \t]*(?:[-*]|\d+[.)])[ \t]+)?(.+)$/gm, (line: string, bullet: string | undefined, words: string) => {
+    const name = heldKey(words);
+    return name === null ? line : (bullet ?? "") + allRedacted(name);
   });
-  const cut = heldKey(portless(plain.join("")));
-  if (cut !== null) return cut;
-  const paired = portless(plain.join("=")), named = heldKey(paired);
-  // Any word after "_authToken" would look like one.
-  return named === "npm-auth-token" && !/_authToken=[\w+/=.-]{16,}/.test(paired) ? null : named;
+  return isPrivate(left) || heldKey(lines) !== null ? allRedacted(left) : lines;
+}
+
+type Named = "aws-secret-key" | "npm-auth-token" | "named-token";
+/** The secret a name is for, if any. Only the ends of a long name are read. */
+const secretNamed = (name: string): Named | null => {
+  const whole = name.trim(), short = whole.length > 128 ? `${whole.slice(0, 64)} ${whole.slice(-64)}` : whole;
+  return /secret_?access_?key/i.test(short) ? "aws-secret-key" : /_authToken/i.test(short) ? "npm-auth-token" : /_token$/i.test(short) ? "named-token" : null;
+};
+/** A text under that name, without the values shaped like it. */
+const withoutValue = (name: Named, text: string): string => name === "aws-secret-key"
+  ? text.replace(/[A-Za-z0-9/+]{40,}/g, one => DOCUMENTED.has(one) ? one : `[redacted: ${name}]`)
+  : text.replace(/[\w+/.-]{16,}/g, one => /\d/.test(one) ? `[redacted: ${name}]` : one);
+/** The secret a text only names: one word, never prose. */
+const nameAlone = (text: unknown): Named | null => typeof text === "string" && /^\S+$/.test(text.trim()) ? secretNamed(text) : null;
+const withoutValues = (names: ReadonlySet<Named>, text: string): string =>
+  names.size === 0 || nameAlone(text) !== null ? text : [...names].reduce((rest, name) => withoutValue(name, rest), text);
+
+/** The secrets each property of one object may hold: by its own name, by a name that stands beside it, as environment
+ * variables are written, and by the names everything here is under. */
+function secretsIn(one: object, under: ReadonlySet<Named>): (key: string) => ReadonlySet<Named> {
+  const all = new Set(under);
+  for (const text of Object.values(one)) { const named = nameAlone(text); if (named !== null) all.add(named); }
+  return key => { const own = secretNamed(key); return own === null ? all : new Set(all).add(own); };
 }
 
 /** How many levels deep a value is read. What sits deeper is hidden: no answer needs it, and it can be made too deep to read at all. */
 const LEVELS_READ = 100;
 
 /**
- * Everything in a file an agent wrote, without the keys in it: its texts and its names, a name and its value together, and
- * texts side by side. Once anything in it holds a key, a long run elsewhere may be the rest, so that goes too. The value
- * itself when nothing does. `document` names a field that holds a whole document.
+ * Everything in a file an agent wrote, without the keys in it. Each text and each name is read by itself, and a text also
+ * under the name it has, or that stands beside it. Once anything in the file holds a key, long runs in its other texts go too: an access key's other
+ * half has no shape of its own. The value itself when nothing does.
  */
-export function valueWithoutKeys(value: unknown, document: string | null = null): unknown {
+export function valueWithoutKeys(value: unknown): unknown {
   let held = false;
-  const underName = (name: string | null, text: string): string | null => name === null ? null : heldKey(`${name}=${text.trim()}`);
-  /** The lists and objects whose texts only show a key together. */
-  const together = new Map<object, string>();
-  const look = (one: unknown, name: string | null, level: number): void => {
-    if (typeof one === "string") held ||= heldKey(one) !== null || underName(name, one) !== null;
+  const look = (one: unknown, named: ReadonlySet<Named>, level: number): void => {
+    if (held) return;
+    if (typeof one === "string") held = heldKey(one) !== null || withoutValues(named, one) !== one;
     if (one === null || typeof one !== "object") return;
     if (level > LEVELS_READ) { held = true; return; }
-    const texts = Object.values(one).filter(text => typeof text === "string"), left = texts.map(withoutKeys);
-    const across = keyAcross(left) ?? underName(name, portless(left.map(text => text.trim()).join("")))
-      // A private key, one line to a text: its last lines are short.
-      ?? (Array.isArray(one) && texts.some(text => /private-key/.test(heldKey(text) ?? "")) && longRun(texts.join("")) ? "private-key" : null);
-    if (across !== null) together.set(one, across);
+    if (Array.isArray(one)) { for (const inside of one) look(inside, named, level + 1); return; }
+    const secrets = secretsIn(one, named);
     for (const [key, inside] of Object.entries(one)) {
-      held ||= across !== null || (!Array.isArray(one) && heldKey(key) !== null);
-      look(inside, Array.isArray(one) ? name : key, level + 1);
+      held ||= heldKey(key) !== null;
+      look(inside, secrets(key), level + 1);
     }
   };
-  look(value, null, 0);
+  look(value, new Set(), 0);
   if (!held) return value;
-  const clean = (one: unknown, name: string | null, across: string | undefined, level: number): unknown => {
-    if (typeof one === "string") {
-      const all = across ?? underName(name, one);
-      if (name !== null && name === document) return documentWithoutKeys(one);
-      const own = withoutKeys(one);
-      return all !== null && own === one ? allRedacted(all) : longRun(own) ? allRedacted("long-value") : own;
-    }
+  const clean = (one: unknown, named: ReadonlySet<Named>, level: number): unknown => {
+    if (typeof one === "string") return withoutLongRuns(withoutValues(named, withoutKeys(one)));
     if (one === null || typeof one !== "object") return one;
     if (level > LEVELS_READ) return allRedacted("unreadable-text");
-    const all = together.get(one);
-    return Array.isArray(one) ? one.map(inside => clean(inside, name, all, level + 1))
-      : Object.fromEntries(Object.entries(one).map(([key, inside]) => [withoutKeys(key), clean(inside, key, all, level + 1)]));
+    if (Array.isArray(one)) return one.map(inside => clean(inside, named, level + 1));
+    const secrets = secretsIn(one, named);
+    return Object.fromEntries(Object.entries(one).map(([key, inside]) => [withoutKeys(key), clean(inside, secrets(key), level + 1)]));
   };
-  return clean(value, null, undefined, 0);
+  return clean(value, new Set(), 0);
 }
 
 /** The first key in text a person is about to send. Stricter than a scan for alerts: a false alarm here stops someone mid-sentence. */

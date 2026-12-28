@@ -11,7 +11,9 @@
  * retries: the task waits on a person, who is told once, with the reason and the one way on (Try again). Contention
  * that usually clears (another lane holds the checkout this instant, the builder lost the task to a race) is counted
  * on its own: retried at once a few times, then backed off, and ten in a row ask a person too. Neither count resets
- * the other. A launch that gets as far as its agent ends both; a task that finishes or is cancelled drops its hold.
+ * the other. An attempt whose ending is saved ends both; a task that finishes or is cancelled drops its hold. An agent
+ * that ran but whose work couldn't be saved ("unsaved", claim-handback.ts) counts as a persistent failure: trying again
+ * runs a paid agent again.
  *
  * The streak lives on the hold row itself (one per task, owner `launch:<task_ref>`): a hold whose time has passed no
  * longer holds the task, but its row still says how many times in a row, and why, so the counts survive a restart.
@@ -78,6 +80,7 @@ function sentenceFor(reason: string, message: string): string {
     case "held": return "Another builder is using the task's working copy, so it can't start here. Try again once it's done.";
     case "no-claim": case "not-yours": case "runner-custody":
       return "The builder lost the task each time just before its agent started. Try again.";
+    case "unsaved": return `The agent ran, but Toolroll couldn't save its work${said === "" ? "" : `: ${said}`}. Try again.`;
     case "unknown-runner": return "This task's builder isn't connected to Toolroll any more. Connect it, then try again.";
     default: return `Toolroll couldn't start the task (${reason})${said === "" ? "" : `: ${said}`}. Try again.`;
   }
@@ -150,8 +153,8 @@ export function noteLaunchFailure(store: Store, args: LaunchFailure, now: Date):
           kind: "launch-blocked",
           pushClass: "attention",
           link: `/t/${encodeURIComponent(args.taskId)}`,
-          subject: `${args.taskId} can't start`,
-          body: `${sentence}\nIt couldn't start ${Math.max(persistent, raced)} times in a row, so Toolroll stopped retrying it.`,
+          subject: reason === "unsaved" ? `${args.taskId}: its work couldn't be saved` : `${args.taskId} can't start`,
+          body: `${sentence}\n${reason === "unsaved" ? "It failed" : "It couldn't start"} ${Math.max(persistent, raced)} times in a row, so Toolroll stopped retrying it.`,
         },
         now,
       );
@@ -167,7 +170,7 @@ export function noteLaunchFailure(store: Store, args: LaunchFailure, now: Date):
   });
 }
 
-/** A launch that got as far as its agent ends the streak: the exact row read is deleted, and only once its time has
+/** An attempt whose ending was saved ends the streak: the exact row read is deleted, and only once its time has
  * passed (store.releaseLapsedHold), so a hold written since (no end, a later time) stays. */
 export function clearLaunchFailures(store: Store, taskRef: number, now: Date): void {
   const streak = launchStreakOf(store, taskRef);
