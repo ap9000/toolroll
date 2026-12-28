@@ -37,6 +37,7 @@ public struct WorkflowSheet: View {
     @State private var signedInHere = false
     private var canChoose: Bool { list?.canAct != false || signIn != nil || signedInHere }
     private let say: WorkflowSay?
+    private let adjust: WorkflowAdjusting?
     private let onMac: (() -> Void)?
     private let onOpenRun: ((String) -> Void)?
     private let close: (() -> Void)?
@@ -62,7 +63,7 @@ public struct WorkflowSheet: View {
 
     public init(project: String? = nil, proposal: Int? = nil, offline: Bool = false, load: @escaping Load,
                 preview: @escaping Preview, confirm: @escaping Confirm, onMac: (() -> Void)? = nil,
-                openEdit: Open? = nil, tap: Tap? = nil, session: @escaping @MainActor () -> String = { "" }, save: Save? = nil, say: WorkflowSay? = nil, workflowID: String? = nil, templatesOnly: Bool = false,
+                openEdit: Open? = nil, tap: Tap? = nil, session: @escaping @MainActor () -> String = { "" }, save: Save? = nil, say: WorkflowSay? = nil, adjust: WorkflowAdjusting? = nil, workflowID: String? = nil, templatesOnly: Bool = false,
                 signIn: SignIn? = nil, dismissDraft: (() -> Void)? = nil, onOpenRun: ((String) -> Void)? = nil,
                 initialResult: WorkflowResult? = nil, initialChoiceRow: WorkflowList.Row? = nil, close: (() -> Void)? = nil) {
         self.openEdit = openEdit
@@ -70,6 +71,7 @@ public struct WorkflowSheet: View {
         self.session = session
         self.save = save
         self.say = say
+        self.adjust = adjust
         self.workflowID = workflowID
         self.templatesOnly = templatesOnly
         self.signIn = signIn
@@ -95,7 +97,7 @@ public struct WorkflowSheet: View {
         Group {
             #if os(iOS)
             if let quick {
-                WorkflowIntentPage(model: quick, offline: offline, onMac: openMac, start: startAction, close: leaveEditor) { source, step, done in
+                WorkflowIntentPage(model: quick, ask: adjust, offline: offline, onMac: openMac, start: startAction, close: leaveEditor) { source, step, done in
                     WorkflowEditor(source: source, offline: offline, reload: openEdit, preview: preview, confirm: confirm, save: save,
                                    say: say, onMac: openMac, start: nil, initialSelected: step, close: done) { _ in
                         done()
@@ -672,7 +674,7 @@ public struct WorkflowSheet: View {
         await perform {
             let opened = try await openEdit(list.project, id)
             guard opened.project == list.project, opened.id == id else { throw WorkflowProblem.unavailable }
-            if let tap, opened.intent != nil { quick = WorkflowIntentModel(source: opened, tap: tap, preview: preview, confirm: confirm, reload: openEdit, session: session) }
+            if let tap, opened.intent != nil { quick = WorkflowIntentModel(source: opened, tap: tap, preview: preview, confirm: confirm, reload: openEdit, session: session); adjust?.reset() }
             else { editor = opened }
         }
     }

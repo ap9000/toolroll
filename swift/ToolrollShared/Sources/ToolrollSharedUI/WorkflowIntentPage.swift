@@ -7,6 +7,8 @@ import UIKit
 /// The steps are one row at the end, and open in the step editor.
 struct WorkflowIntentPage<Steps: View>: View {
     let model: WorkflowIntentModel
+    /// Asks for a change in plain words. Nil on a Mac from before it could answer.
+    let ask: WorkflowAdjusting?
     let offline: Bool
     let onMac: (() -> Void)?
     let start: (() -> Void)?
@@ -19,6 +21,8 @@ struct WorkflowIntentPage<Steps: View>: View {
     @State private var editing: Editing?
     @State private var picking = false
     @State private var picked: WorkflowClock?
+    /// Options that just came, tinted for a moment.
+    @State private var lit: Set<String> = []
     @Environment(\.toolrollThemeColors) private var colors
     @Environment(\.accessibilityReduceMotion) private var still
     @Environment(\.dynamicTypeSize) private var size
@@ -36,6 +40,9 @@ struct WorkflowIntentPage<Steps: View>: View {
                 }
             }
             .phoneWorkflowGroups(colors)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if let ask { WorkflowAdjustBar(ask: ask, model: model, offline: offline) }
+            }
             .navigationTitle(model.source.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -61,9 +68,22 @@ struct WorkflowIntentPage<Steps: View>: View {
         .sheet(item: Binding(get: { model.signing }, set: { if $0 == nil { model.cancelSigning() } })) { _ in
             WorkflowSigningSheet(model: model, offline: offline, onMac: onMac)
         }
+        .onChange(of: model.applied) { applied() }
         .sensoryFeedback(.selection, trigger: model.intent?.options.map(\.value))
-        .sensoryFeedback(.success, trigger: model.saved) { _, new in new == .when || new == .approval }
+        .sensoryFeedback(.success, trigger: model.saved) { _, new in new == .when || new == .approval || new == .ask }
         .onChange(of: model.spoken) { _, said in if !said.isEmpty { AccessibilityNotification.Announcement(said).post() } }
+    }
+
+    /// What was asked for is saved. A new option is pointed out where it now is, open or not.
+    private func applied() {
+        ask?.dismiss()
+        guard !model.arrived.isEmpty else { return }
+        withAnimation(still ? nil : .smooth(duration: DesignTokens.motionPage)) { (optionsOpen, lit) = (true, model.arrived) }
+        model.seen()
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            withAnimation(still ? nil : .easeOut(duration: DesignTokens.motionPage)) { lit = [] }
+        }
     }
 
     private func brief(_ intent: WorkflowIntent) -> some View {
@@ -96,7 +116,7 @@ struct WorkflowIntentPage<Steps: View>: View {
             }
         } footer: {
             if offline { Text("Reconnect to make changes.") }
-            else if let problem = model.problem, problem.control != .option { failed(problem.said) }
+            else if let problem = model.problem, problem.control == .when || problem.control == .approval { failed(problem.said) }
             else if !model.note.isEmpty { Text(verbatim: model.note) }
         }
         .disabled(offline || model.busy)
@@ -187,7 +207,9 @@ struct WorkflowIntentPage<Steps: View>: View {
             disclosure("Options", detail: optionsOpen ? nil : intent.summary, open: $optionsOpen, id: "workflow.options")
             if optionsOpen {
                 ForEach(intent.options) { option in
-                    row(option).disabled(offline || model.busy).accessibilityIdentifier("workflow.option." + option.id)
+                    row(option)
+                        .listRowBackground(ZStack { colors.surfaceCell; if lit.contains(option.id) { colors.tint.opacity(0.16) } })
+                        .disabled(offline || model.busy).accessibilityIdentifier("workflow.option." + option.id)
                 }
             }
         } footer: {
@@ -332,7 +354,7 @@ private struct WorkflowSigningSheet: View {
         case .stopped(_, again: true):
             bottom("workflow.signing.again", disabled: offline) { model.lookAgain() } label: { Text("Look again") }
         case .stopped(_, again: false):
-            if let onMac { bottom("workflow.signing.mac", disabled: false, onMac) { Text("Open on your Mac") } }
+            if let onMac, model.signing?.control != .ask { bottom("workflow.signing.mac", disabled: false, onMac) { Text("Open on your Mac") } }
         case .loading, nil: EmptyView()
         }
     }

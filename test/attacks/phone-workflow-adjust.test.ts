@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate as turned } from "node:timers/promises";
@@ -224,4 +224,22 @@ test("an answer is for the person who asked and the workflow as it was", async (
   const fresh = await proposal(id, "Let me skip major versions", skip);
   clock = new Date(now.getTime() + 11 * 60_000);
   expect(() => adjusts.adjust(standing("sam"), { id: fresh.id })).toThrow(/a while ago/);
+});
+
+test("the iPhone reads exactly what the Mac answers", async () => {
+  const id = upkeep();
+  lead();
+  const replies: Record<string, AdjustReply> = {
+    option: await proposal(id, "Let me skip major versions", skip),
+    schedule: await proposal(id, "Mondays at nine", change("schedule", { text: "weekly:1:09:00@Europe/London" })),
+    flip: await proposal(id, "Turn on the audit", change("set", { option: "audit", text: "on" })),
+    question: await ask(id, "Run it more", { ...changes(), answer: "question", question: "How often should it run?", options: ["Every day", "Every weekday"] }),
+    cant: await ask(id, "Make coffee", { ...changes(), answer: "cant", why: "A workflow can’t do that." }),
+    mac: await proposal(id, "Give it the desk token", change("secret", { step: "look", text: "DESK_TOKEN" })),
+  };
+  replies["sent"] = adjusts.adjust(standing("sam"), { id: replies["mac"]!.id, act: "send" });
+  // WorkflowAdjustTests.swift decodes this file. Only ids and the stamp differ from run to run.
+  const sent = JSON.parse(JSON.stringify(replies, (name, value: unknown) => name === "stamp" ? "stamp" : name === "project" ? "shop" : value)) as Record<string, { id: string }>;
+  for (const [name, one] of Object.entries(sent)) one.id = name;
+  expect(JSON.parse(readFileSync("test/fixtures/workflow-adjust.json", "utf8"))).toEqual(sent);
 });

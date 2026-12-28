@@ -653,6 +653,57 @@ final class CompanionJourneyUITests: JourneyCase {
         brief(says: "When you start it")
     }
 
+    /// What is asked for in plain words is shown before it is saved. Its review is signed, or it waits for the Mac.
+    func test11nAskForAWorkflowChange() throws {
+        launchLocked()
+        openLeadTab()
+        tap("workflow.open")
+        openIntent("Weekly upkeep")
+        let options = app.buttons["workflow.options"]
+        if options.value as? String == "Expanded" { options.tap() }
+        adjust("Let me choose if it updates the docs too")
+        waitFor("Proposed change")
+        waitFor("Also bring the docs up to date with what changed.")
+        XCTAssertFalse(app.switches["workflow.option.update-docs"].exists)
+        workflowShots("workflow-ask-proposed", at: 0.2)
+        tap("workflow.adjust.apply")
+        // The Mac's own review of exactly that, then Face ID.
+        waitFor("Option added")
+        workflowShots("workflow-ask-review", at: 0.7)
+        tap("workflow.signing.cancel")
+        waitFor("Proposed change")
+        tap("workflow.adjust.apply")
+        sign("Update docs")
+        let option = app.switches["workflow.option.update-docs"]
+        XCTAssertTrue(option.waitForExistence(timeout: 20), "Options opens by itself with the new one in it")
+        shot("workflow-ask-added")
+        XCTAssertTrue(options.value as? String == "Expanded")
+        XCTAssertTrue(app.otherElements["workflow.adjust.card"].waitForNonExistence(timeout: 10))
+        brief(says: "Update docs on")
+        tapDoneInFront()
+
+        // One whose settings stay on the Mac is asked in the same place. Nothing here can apply it.
+        openIntent("Morning desk")
+        adjust("Let it use the night token")
+        waitFor("Review this on your Mac")
+        XCTAssertFalse(element(containing: "NIGHT_TOKEN").exists)
+        workflowShots("workflow-ask-mac", at: 0.2)
+        tap("workflow.adjust.apply")
+        waitFor("Sent to your Mac")
+        workflowShots("workflow-ask-sent", at: 0.2)
+        tapDoneInFront()
+        tapDoneInFront()
+        waitFor("You asked on your iPhone to change the “Morning desk” workflow.")
+        waitFor("Review this on your Mac.")
+    }
+
+    private func adjust(_ words: String) {
+        let bar = workflowField("workflow.adjust")
+        bar.tap()
+        bar.typeText(words)
+        tap("workflow.adjust.send")
+    }
+
     func test11mWorkflowIntentAtALargeSize() throws {
         launchLocked(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"])
         openLeadTab()
@@ -662,6 +713,10 @@ final class CompanionJourneyUITests: JourneyCase {
         options.scrollIntoViewIfNeeded(in: app)
         if options.value as? String == "Expanded" { options.tap() }
         workflowShots("workflow-intent-large-compact")
+        adjust("Let me choose if it updates the docs too")
+        waitFor("Proposed change")
+        workflowShots("workflow-ask-large", at: 0.1)
+        tap("workflow.adjust.cancel")
         options.tap()
         app.swipeUp()
         workflowShots("workflow-intent-large-options")

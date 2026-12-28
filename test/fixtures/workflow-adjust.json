@@ -1,0 +1,260 @@
+{
+  "option": {
+    "state": "proposal",
+    "rows": [
+      {
+        "label": "New option",
+        "text": "Skip major bumps"
+      },
+      {
+        "label": "Told to",
+        "text": "Update them"
+      },
+      {
+        "label": "On",
+        "text": "Leave major versions out."
+      },
+      {
+        "label": "Off",
+        "text": "Adds nothing"
+      },
+      {
+        "label": "Starts as",
+        "text": "Off"
+      }
+    ],
+    "signed": {
+      "project": "shop",
+      "id": "1",
+      "revision": 1,
+      "edit": {
+        "name": "Weekly upkeep",
+        "owner": "sam",
+        "start": "update",
+        "stages": [
+          {
+            "id": "update",
+            "title": "Update them",
+            "kind": "task",
+            "zone": {
+              "x": 0,
+              "y": 0,
+              "w": 260,
+              "h": 300,
+              "color": "blue"
+            },
+            "instructions": "Update the desk’s private list first.",
+            "planning": "auto",
+            "approver": null,
+            "message": null,
+            "close": null,
+            "script": null,
+            "sort": null,
+            "next": "look",
+            "onFail": null
+          },
+          {
+            "id": "look",
+            "title": "Look it over",
+            "kind": "check",
+            "zone": {
+              "x": 300,
+              "y": 0,
+              "w": 260,
+              "h": 300,
+              "color": "blue"
+            },
+            "instructions": null,
+            "planning": null,
+            "approver": null,
+            "message": null,
+            "close": null,
+            "script": "tell-desk",
+            "sort": null,
+            "next": "decide",
+            "onFail": null
+          },
+          {
+            "id": "decide",
+            "title": "Good to go?",
+            "kind": "approval",
+            "zone": {
+              "x": 600,
+              "y": 0,
+              "w": 260,
+              "h": 300,
+              "color": "amber"
+            },
+            "instructions": null,
+            "planning": null,
+            "approver": null,
+            "message": null,
+            "close": null,
+            "script": null,
+            "sort": null,
+            "next": "open",
+            "onFail": "update"
+          },
+          {
+            "id": "open",
+            "title": "Open it",
+            "kind": "pull-request",
+            "zone": {
+              "x": 900,
+              "y": 0,
+              "w": 260,
+              "h": 300,
+              "color": "blue"
+            },
+            "instructions": null,
+            "planning": null,
+            "approver": null,
+            "message": null,
+            "close": null,
+            "script": null,
+            "sort": null,
+            "next": "done",
+            "onFail": "update"
+          },
+          {
+            "id": "done",
+            "title": "Done",
+            "kind": "done",
+            "zone": {
+              "x": 900,
+              "y": 380,
+              "w": 260,
+              "h": 220,
+              "color": "green"
+            },
+            "instructions": null,
+            "planning": null,
+            "approver": null,
+            "message": null,
+            "close": null,
+            "script": null,
+            "sort": null,
+            "next": null,
+            "onFail": null
+          }
+        ],
+        "options": [
+          {
+            "id": "audit",
+            "label": "Security audit",
+            "kind": "toggle",
+            "steps": [
+              "update"
+            ],
+            "values": [
+              {
+                "id": "on",
+                "label": "On",
+                "says": "Also check for known security problems."
+              },
+              {
+                "id": "off",
+                "label": "Off",
+                "says": ""
+              }
+            ],
+            "value": "off"
+          },
+          {
+            "id": "skip-major-bumps",
+            "label": "Skip major bumps",
+            "kind": "toggle",
+            "steps": [
+              "update"
+            ],
+            "values": [
+              {
+                "id": "on",
+                "label": "On",
+                "says": "Leave major versions out."
+              },
+              {
+                "id": "off",
+                "label": "Off",
+                "says": ""
+              }
+            ],
+            "value": "off"
+          }
+        ]
+      }
+    },
+    "id": "option"
+  },
+  "schedule": {
+    "state": "proposal",
+    "rows": [
+      {
+        "label": "Runs",
+        "text": "When you start it → Every Monday at 9:00 (every Monday at 09:00 Europe/London)"
+      }
+    ],
+    "signed": {
+      "project": "shop",
+      "id": "1",
+      "revision": 1,
+      "stamp": "stamp",
+      "change": {
+        "act": "schedule",
+        "schedule": "weekly:1:09:00@Europe/London"
+      }
+    },
+    "id": "schedule"
+  },
+  "flip": {
+    "state": "proposal",
+    "rows": [
+      {
+        "label": "Security audit",
+        "text": "On"
+      }
+    ],
+    "taps": [
+      {
+        "project": "shop",
+        "id": "1",
+        "revision": 1,
+        "act": "option",
+        "option": "audit",
+        "from": "off",
+        "to": "on"
+      }
+    ],
+    "id": "flip"
+  },
+  "question": {
+    "state": "question",
+    "said": "How often should it run?",
+    "options": [
+      "Every day",
+      "Every weekday"
+    ],
+    "id": "question"
+  },
+  "cant": {
+    "state": "cant",
+    "said": "A workflow can’t do that.",
+    "id": "cant"
+  },
+  "mac": {
+    "state": "proposal",
+    "rows": [
+      {
+        "label": "Look it over",
+        "text": "Gets a saved secret"
+      }
+    ],
+    "said": "This needs your Mac. It waits in the Lead chat there until you review it.",
+    "id": "mac"
+  },
+  "sent": {
+    "id": "sent",
+    "state": "sent",
+    "said": "Waiting for your review. Open the Lead chat on your Mac to see it."
+  }
+}
