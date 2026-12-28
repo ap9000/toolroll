@@ -34,8 +34,8 @@ export function openRunAttempts(store: Store, ids: number[]): Map<number, number
   return attempts;
 }
 
-export function runOccupancyProblem(store: Store, runId: number, now: Date): string | null {
-  const processes = store.openRunProcessCount(runId, now);
+/** What of a run still runs. Exits it sees are saved, unless the caller counted its open processes itself. */
+export function runOccupancyProblem(store: Store, runId: number, now: Date, processes = store.openRunProcessCount(runId, now)): string | null {
   if (processes) return `${processes} witnessed process(es) still unsettled`;
   if (ownedProcessCount(runOwnerTag(store, runId))) return "owned subprocess still active";
   const path = store.getRun(runId)?.worktree;
@@ -50,22 +50,23 @@ export function runOccupancyProblem(store: Store, runId: number, now: Date): str
   return null;
 }
 
-/** A run's launch as it is now. A later one for the same run always has another process row. */
-const launchMark = (store: Store, id: number): string => JSON.stringify([
-  store.handle.prepare("SELECT value FROM housekeeping_cursor WHERE key=?").get(`run_launch:${id}`)?.value ?? null,
-  store.handle.prepare("SELECT MAX(id) AS id FROM run_process WHERE run=?").get(id)?.id ?? null]);
+/** A run's launch as one read found it. A later one for the same run always has another process row. */
+type SavedLaunch = { id: number; binding: unknown; mark: string };
+const savedLaunch = (row: Record<string, unknown>): SavedLaunch => ({ id: Number(row["id"]), binding: row["binding"], mark: JSON.stringify([row["binding"], row["witness"]]) });
+const WITNESS = "(SELECT MAX(p.id) FROM run_process p WHERE p.run = r.id) AS witness";
 
-type SavedLaunch = { id: number; binding: unknown };
+const launchNow = (store: Store, id: number): string => savedLaunch(store.handle.prepare(`SELECT r.id, b.value AS binding, ${WITNESS}
+  FROM run r LEFT JOIN housekeeping_cursor b ON b.key = 'run_launch:' || r.id WHERE r.id = ?`).get(id) ?? {}).mark;
 
 /** The runs of one lease whose launch isn't known to have ended, repair children and already-finished ones included. */
 const unsettledLaunches = (store: Store, lease: string): SavedLaunch[] =>
   store.handle.prepare(`WITH RECURSIVE owned(id) AS (SELECT id FROM run WHERE lease_id=? UNION SELECT c.id FROM run c JOIN owned p ON c.parent_run=p.id)
-    SELECT r.id, b.value AS binding
+    SELECT r.id, b.value AS binding, ${WITNESS}
     FROM run r LEFT JOIN housekeeping_cursor b ON b.key = 'run_launch:' || r.id
     LEFT JOIN service_cursor q ON q.key = 'host-quiescent:' || r.id
     LEFT JOIN service_cursor h ON h.key = 'host-reserved:' || r.id
     WHERE q.key IS NULL AND r.id IN (SELECT id FROM owned) AND (h.value = 1 OR (r.outcome IS NULL AND b.key IS NOT NULL))`)
-    .all(lease).map(row => ({ id: Number(row.id), binding: row.binding }));
+    .all(lease).map(savedLaunch);
 
 function launchSealed(store: Store, { id, binding }: SavedLaunch): boolean {
   let launch;
@@ -73,34 +74,39 @@ function launchSealed(store: Store, { id, binding }: SavedLaunch): boolean {
   return launch?.phase === "host-launch-started" && store.serviceCursor(`host-sealed:${id}:${hostIdentityKey({ ...launch, runId: id })}`) !== 0;
 }
 
-/** Runs whose processes were all seen to have ended, each with its launch's mark. */
-type EndedLaunches = ReadonlyMap<number, string>;
+/** Runs whose processes were all seen to have ended: each one's launch then, and the exits nobody has saved yet. */
+type EndedLaunches = ReadonlyMap<number, { mark: string; gone: readonly Record<string, unknown>[] }>;
+
+const openWitnesses = (store: Store, id: number): number =>
+  Number(store.handle.prepare("SELECT COUNT(*) AS n FROM run_process WHERE run = ? AND exited_at IS NULL").get(id)!.n);
 
 /** Asks the engine, with the database free, whether everything `ids` and their lease started has ended, and throws with
- * what hasn't. It settles nothing: `hostedLeaseHeld`, given the answer, does, in the transaction that ends the lease. */
+ * what hasn't. It writes nothing: `hostedLeaseHeld`, given the answer, does, in the transaction that ends the lease. */
 export function endedLaunches(store: Store, lease: string, ids: readonly number[], now: Date): EndedLaunches {
   const launches = unsettledLaunches(store, lease);
   if (!launches.every(one => launchSealed(store, one))) throw Error("Waiting for proof that every host stopped");
-  const ended = new Map<number, string>();
-  for (const id of new Set([...ids, ...launches.map(one => one.id)])) {
-    ended.set(id, launchMark(store, id));
-    const problem = runOccupancyProblem(store, id, now);
+  const marks = new Map([...ids.map(id => [id, launchNow(store, id)] as const), ...launches.map(one => [one.id, one.mark] as const)]);
+  return new Map([...marks].map(([id, mark]) => {
+    const gone = store.goneRunProcesses(id, now);
+    const problem = runOccupancyProblem(store, id, now, Math.max(0, openWitnesses(store, id) - gone.length));
     if (problem !== null) throw Error(`Run #${id}: ${problem}`);
-  }
-  return ended;
+    return [id, { mark, gone }];
+  }));
 }
 
 /** Call under the same write lock as the admission, release or transfer. It asks the engine what still runs, unless the
  * caller already did (`ended`): then only those launches ended, and only while no later one took their place. */
 export function hostedLeaseHeld(store: Store, lease: string, now: Date, ended?: EndedLaunches): boolean {
-  const same = (id: number, mark: string | undefined): boolean => mark === launchMark(store, id)
-    && store.handle.prepare("SELECT 1 FROM run_process WHERE run=? AND exited_at IS NULL LIMIT 1").get(id) === undefined;
-  if (ended !== undefined && ![...ended].every(([id, mark]) => same(id, mark))) return true;
+  if (ended !== undefined) {
+    if (![...ended].every(([id, one]) => one.mark === launchNow(store, id))) return true;
+    for (const [id, one] of ended) store.saveRunProcessExits(id, one.gone, now);
+    if ([...ended.keys()].some(id => openWitnesses(store, id) !== 0)) return true;
+  }
   for (const launch of unsettledLaunches(store, lease)) {
-    const { id } = launch, mark = ended === undefined ? launchMark(store, id) : ended.get(id);
-    if (!launchSealed(store, launch) || (ended === undefined && runOccupancyProblem(store, id, now) !== null)) return true;
+    const { id, mark } = launch;
+    if (!launchSealed(store, launch) || (ended === undefined ? runOccupancyProblem(store, id, now) !== null : !ended.has(id))) return true;
     const settled = store.transact(() => {
-      if (!same(id, mark)) return false;
+      if (mark !== launchNow(store, id) || openWitnesses(store, id) !== 0) return false;
       store.setServiceCursor(`host-quiescent:${id}`, 1, now);
       return true;
     });

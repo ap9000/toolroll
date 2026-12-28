@@ -180,6 +180,25 @@ test("pre-spawn failure clears host-reserved while post-spawn failure preserves 
     assert.ok(taken > 0);
     assert.equal(store.serviceCursor(`host-quiescent:${runId}`), 0);
     store.finishUnspawnedProcess(taken, now);
+    // And when that launch comes and goes between two reads: the first one's proof isn't its own.
+    const launch2 = { ...launch1, pid: fakePid(3), specDigest: "c".repeat(64) };
+    const bind = (one: typeof launch1) => store.handle.prepare("UPDATE housekeeping_cursor SET value = ? WHERE key = ?").run(JSON.stringify({ ...one, phase: "host-launch-started" }), `run_launch:${runId}`);
+    const prepare = store.handle.prepare.bind(store.handle);
+    let replaced = false;
+    const reads = vi.spyOn(store.handle, "prepare").mockImplementation(sql => {
+      const statement = prepare(sql);
+      if (!sql.startsWith("WITH RECURSIVE owned") || replaced) return statement;
+      return Object.assign(Object.create(statement) as typeof statement, { all: (...given: string[]) => {
+        const rows = statement.all(...given);
+        if (!replaced) { replaced = true; store.finishUnspawnedProcess(reserveHostedLaunch(store, runId, now), now); bind(launch2); }
+        return rows;
+      } });
+    });
+    assert.equal(hostedLeaseHeld(store, "l-gate", now), true);
+    reads.mockRestore();
+    assert.ok(replaced);
+    assert.equal(store.serviceCursor(`host-quiescent:${runId}`), 0);
+    bind(launch1);
     // So it does when the answer is only used later, under the lock.
     const ended = endedLaunches(store, "l-gate", [runId], now);
     assert.equal(store.serviceCursor(`host-quiescent:${runId}`), 0);

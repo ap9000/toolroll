@@ -14482,6 +14482,11 @@ export class Store {
    * This is also safe for reconciling historical rows after a real exit.
    * No PID read from the database is ever signalled except with signal zero. */
   recordRunProcessExits(runId: number, now: Date, only?: { pid: number; group: boolean }): number {
+    return this.saveRunProcessExits(runId, this.goneRunProcesses(runId, now, only), now);
+  }
+
+  /** The open witnesses whose process is proven gone. It writes nothing: `saveRunProcessExits` does. */
+  goneRunProcesses(runId: number, now: Date, only?: { pid: number; group: boolean }): Record<string, unknown>[] {
     const rows = only === undefined
       ? this.getAll("SELECT * FROM run_process WHERE run = ? AND exited_at IS NULL", runId)
       : this.getAll("SELECT * FROM run_process WHERE run = ? AND pid = ? AND process_group = ? AND exited_at IS NULL", runId, only.pid, only.group ? 1 : 0);
@@ -14490,10 +14495,9 @@ export class Store {
     // the run ended. An open run has no finish time, so only ESRCH counts.
     const finishedAt = this.getRun(runId)?.finishedAt ?? null;
     const here = storeMachine(this.db);
-    let recorded = 0;
-    for (const row of rows) {
+    return rows.filter(row => {
       const host = String(row["host"]), bootId = optStr(row["boot_id"]);
-      if (!witnessIsLocal(row, here) || typeof row["observed_at"] !== "string" || !Number.isFinite(Date.parse(row["observed_at"])) || Date.parse(row["observed_at"]) > now.getTime()) continue;
+      if (!witnessIsLocal(row, here) || typeof row["observed_at"] !== "string" || !Number.isFinite(Date.parse(row["observed_at"])) || Date.parse(row["observed_at"]) > now.getTime()) return false;
       let gone = provenDeadByBootChange({ host, bootId }, { host, bootId: currentBootId() });
       if (!gone) {
         const backend = optStr(row["containment"]);
@@ -14504,8 +14508,15 @@ export class Store {
           gone = row["pid"] != null && !processMayBeAlive(Number(row["pid"]), row["process_group"] === 1, finishedAt === null ? undefined : { observedAt: row["observed_at"], finishedAt });
         }
       }
-      const sameMachine = witnessesCarryMachine(this.db);
-      if (gone) recorded += Number(this.runSql(`UPDATE run_process SET exited_at = ? WHERE id = ? AND run = ? AND exited_at IS NULL AND pid IS ? AND host = ?${sameMachine ? " AND machine_id IS ?" : ""} AND process_group = ? AND observed_at =
+      return gone;
+    });
+  }
+
+  saveRunProcessExits(runId: number, gone: readonly Record<string, unknown>[], now: Date): number {
+    const sameMachine = witnessesCarryMachine(this.db);
+    let recorded = 0;
+    for (const row of gone) {
+      recorded += Number(this.runSql(`UPDATE run_process SET exited_at = ? WHERE id = ? AND run = ? AND exited_at IS NULL AND pid IS ? AND host = ?${sameMachine ? " AND machine_id IS ?" : ""} AND process_group = ? AND observed_at =
                                                  ? AND boot_id IS ? AND containment IS ? AND container IS ? AND container_identity IS ?`, now.toISOString(), row["id"], runId, row["pid"], row["host"], ...(sameMachine ? [row["machine_id"] as string | null ?? null] : []), row["process_group"], row["observed_at"], row["boot_id"], row["containment"], row["container"], row["container_identity"]).changes);
     }
     return recorded;

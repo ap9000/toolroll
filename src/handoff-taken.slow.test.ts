@@ -7,6 +7,7 @@
  * worker leaves: real Git, the real lease, settlement and recovery, with only the agent's detached host stood in for.
  */
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -20,6 +21,7 @@ import { hostIdentityKey } from "./host-custody.js";
 import { adoptStartupRunsForRepo } from "./operate.js";
 import * as hosts from "./run-host.js";
 import * as stores from "./store.js";
+import * as checkouts from "./worktree.js";
 import { wholeChangeBaseOf } from "./task-base.js";
 import { OK, T0, doneFrom, makeFixture, promptOf } from "../test/build-checkout.js";
 import { childHosts } from "../test/child-host.js";
@@ -359,7 +361,7 @@ describe("a worker dies after taking the build's handoff", () => {
     } finally { await close(); }
   });
 
-  test("nor does one whose claim couldn't be renewed yet, because the database was busy", async () => {
+  test.each(["at once", "during its wait"])("nor does one whose claim couldn't be renewed yet, because the database was busy (time runs out %s)", async when => {
     const { store, taskRef, runId, args, close } = await died("while its agent runs");
     try {
       const renew = stores.rebindAdoptedRunClaim;
@@ -367,12 +369,13 @@ describe("a worker dies after taking the build's handoff", () => {
       vi.spyOn(stores, "rebindAdoptedRunClaim").mockImplementation((...given) => {
         // Startup renews it, then the recovery does.
         if (++renewals !== 2) return renew(...given);
-        store.windowEnded = true;
+        if (when === "at once") store.windowEnded = true;
+        else queueMicrotask(() => { store.windowEnded = true; });
         throw Object.assign(Error("database is locked"), { errcode: 5 });
       });
       const { tasks } = await adoptStartupRunsForRepo(store, args);
       await Promise.all(tasks);
-      expect(renewals).toBeGreaterThan(1);
+      expect(renewals).toBe(2);
       expect(store.getRun(runId)?.outcome).toBeNull();
       expect(currentClaim(store, taskRef, T0)).toMatchObject({ leaseId: "lease-sc" });
     } finally { await close(); }
@@ -401,6 +404,27 @@ describe("a worker dies after taking the build's handoff", () => {
       expect(store.getRun(runId)?.outcome).toBeNull();
       expect(currentClaim(store, taskRef, T0)).toMatchObject({ leaseId: "lease-sc" });
     } finally { clearTimeout(patience); left.kill("SIGKILL"); await close(); }
+  });
+
+  test("a recovery that lost the attempt while it asked what still runs writes nothing about it", async () => {
+    const { store, runId, args, close } = await died("in the project check");
+    try {
+      const ended = spawn(process.execPath, ["-e", ""], { stdio: "ignore", detached: true });
+      const exited = once(ended, "exit");
+      store.recordRunProcess(runId, ended.pid!, T0, true);
+      await exited;
+      const open = () => store.handle.prepare("SELECT COUNT(*) AS n FROM run_process WHERE run = ? AND exited_at IS NULL").get(runId)?.["n"];
+      const ask = checkouts.worktreeProcessOccupancy, seen: unknown[] = [];
+      vi.spyOn(checkouts, "worktreeProcessOccupancy").mockImplementation((...given) => {
+        seen.push(open());
+        store.handle.exec("UPDATE claim SET incarnation = 'another'");
+        return ask(...given);
+      });
+      const { tasks } = await adoptStartupRunsForRepo(store, args);
+      await Promise.all(tasks);
+      expect([seen, open()]).toEqual([[1], 1]);
+      expect(store.getRun(runId)?.outcome).toBeNull();
+    } finally { await close(); }
   });
 
   test("the attempt stays held while its check still runs", async () => {

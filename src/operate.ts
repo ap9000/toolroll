@@ -20303,7 +20303,8 @@ export async function adoptStartupRunsForRepo(
     const rebindClaimWithBackoff = async (): Promise<"ok" | "closed" | "stopped" | "gated"> => {
       let renewAttempt = 0;
       for (;;) {
-        if (store.isClosed || args.shouldStop() || args.shouldHandoff()) return "stopped";
+        // The first try belongs to what is under way. The window can end during the wait before another.
+        if (renewAttempt === 0 ? stopping() : leaving()) return "stopped";
         if (args.waitingForFolder?.() || updateActivationGated(args.stateDir)) return "gated";
         const bound = tryRebindClaim();
         if (bound === "ok" || bound === "closed") return bound;
