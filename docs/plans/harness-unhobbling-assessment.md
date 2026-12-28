@@ -366,6 +366,8 @@ Where Toolroll **still heavily hobbles frontier models** is in its **unattended 
   - *Targets:* `AGENTS.md`, `src/lead-contract.ts`, `src/builder.ts`, `src/planner.ts`
   - *Fixes:* #4 Fixed process guidance, #1 Verification rituals, #9 Boosters · *Impact:* High (cuts ~3–6k tokens per self-build & Lead step; removes duplicate/outdated rules) · *Effort:* S–M · *Safety:* Keep security invariants and approval rules
 - [ ] **7. Realign Automatic Build Review with Lean Verification & delete dead `captureReviewContext`** (stop 32 MiB git reads, make `reviewSwitch` explicit opt-in, decouple `finishAutomatically`, cap send-backs at 1, allow read-only repo access when review is on)
+  - *Done:* one automatic send-back, then a person. `captureReviewContext` turned out to have a reader (the automatic reviewer, and the hidden-key rule), so it stays but runs only when a review will read it. Read-only repository access had already landed (`src/review-broker.ts`).
+  - *Not done, needs a decision:* making review opt-in and letting green results finish without one. Automatic finishing leans on the review for two things nothing else does: a change with a possible private key goes to a person, and the goals are judged by someone. Without it, a passing check alone would accept both.
   - *Targets:* `src/builder.ts`, `src/store.ts`, `src/assignment.ts`, `src/build-review.ts`, `src/provider.ts`
   - *Fixes:* #2 Redundant review steps, #5 Narrow tools · *Impact:* High (eliminates 1–3× review/rebuild cost on routine tasks and false-positive diff-only `HIGH`s) · *Effort:* S–M · *Safety:* Keep deterministic post-commit checks & human review
 - [x] **8. Normalize JSON uniformly in `parseDecision`/`parseReport`/`parseProof` & cap `resumeUnhandedWork` budget**

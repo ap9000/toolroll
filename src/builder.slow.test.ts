@@ -3883,6 +3883,31 @@ describe("the proof (Priority 2): a missing or malformed proof never destroys co
     });
   });
 
+  test.each([
+    { name: "the project's review is off", project: false, sealed: false },
+    { name: "the project turned review off and the task names a reviewer", project: false, reviewer: true, sealed: false },
+    { name: "the project's review is on", project: true, sealed: true },
+    { name: "only the task names a reviewer", project: null, reviewer: true, sealed: true },
+    { name: "nobody chose review", project: null, sealed: false },
+  ])("whole files are read and sealed only for a review that will read them: $name", async ({ project, reviewer, sealed }) => {
+    store.clearPhaseConfig("installation", "review");
+    if (project !== null) store.setReviewSwitch(REPO, project, "test", T0);
+    if (reviewer === true) store.handle.prepare("UPDATE task_ref SET reviewer_provider = 'claude', reviewer_model = 'sonnet' WHERE id = ?").run(taskRef);
+    propose(store, { taskId: "t-1", goal: "add a guard", acceptance: [{ id: "c1", statement: "guarded", how: null, evidence: ["changed-path"] }], now: T0 });
+    approve(store, "t-1", "alex", T0, store.getScope("t-1")!.digest, approverToken);
+    claimIt();
+    let reads = 0;
+    const req = request({ agent: agentWithProof(null), git: async (file: string, args: readonly string[], options?: Parameters<Runner>[2]) => {
+      if (args.includes("ls-tree") && args.includes("-l") && !args.includes("-r")) reads++;
+      return git(file, args, options);
+    } });
+    expect(await build(store, req)).toMatchObject({ ok: true, committed: true });
+    expect(store.artifactsFor(req.runId as number).some(one => one.kind === "review-context")).toBe(sealed);
+    expect(reads > 0).toBe(sealed);
+    // The person's result never claims missing review material when nothing was going to read it.
+    expect(store.proofVerdictFor(req.runId as number)!.matrix.some(row => row.coverage !== undefined)).toBe(sealed);
+  });
+
   test.each([0, 1])("pending final check settles from the machine once (exit %i), with the original receipt retained", async exitCode => {
     // An explicit reviewer now turns review on by default; this case is about the proof, so review is off.
     store.setReviewSwitch(REPO, false, "test", T0);

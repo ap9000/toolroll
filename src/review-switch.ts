@@ -12,6 +12,13 @@ export type { BuildFinding } from "./contracts/review-findings.js";
 
 export type ReviewSwitch = { on: boolean; source: "project" | "hands-off" | "default"; changedBy: string | null; changedAt: string | null };
 
+/** Whether a finished build of this task gets the automatic review: the project's switch, or a reviewer chosen on the
+ * task where the project itself hasn't said. Read when the build settles and again when the review is queued. */
+export function automaticReviewWanted(store: Pick<Store, "reviewSwitch" | "refForId">, repo: string, taskRef: number, now: Date): boolean {
+  const review = store.reviewSwitch(repo, now);
+  return review.on || (review.source !== "project" && store.refForId(taskRef)?.reviewerProvider != null);
+}
+
 /** How the policy log words a switch state. */
 export function reviewSwitchWords(state: ReviewSwitch): string {
   if (state.source === "project") return state.on ? "on" : "off";

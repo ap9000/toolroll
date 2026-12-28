@@ -10,9 +10,9 @@ import type { HarnessProblemKind } from "./contracts/harness-problem.js";
  * agent reads the scope, acceptance criteria and diff in a fresh read-only
  * session and returns findings graded HIGH, MEDIUM or LOW.
  *
- * - A hidden change goes directly to a person. Otherwise a HIGH sends the task back up to twice (`AUTO_SEND_BACKS = 2`), through
- *   the ordinary revision path, with the HIGH findings as its note. A HIGH
- *   after the cap goes to the person with the findings.
+ * - A hidden change goes directly to a person. Otherwise a HIGH sends the task back once (`AUTO_SEND_BACKS`), through
+ *   the ordinary revision path, with the HIGH findings as its note. A HIGH on
+ *   that revision goes to the person with the findings.
  * - After a primary review converges cleanly on a substantial or multi-round
  *   change and a different review-eligible model is configured, one independent
  *   whole-change final pass runs (bounded: one pass, no loops). Disagreement
@@ -76,7 +76,7 @@ import { renderStandingDirectionsPrompt } from "./standing-directions.js";
 import { hardenedGit } from "./teardown-git.js";
 import { proveTreeUntouched, snapshotIgnored } from "./tree-proof.js";
 
-import { REVIEW_FOLLOW_UP_ACTION, REVIEW_FOLLOW_UP_FOLDED_ACTION, reviewFollowUpFolded, reviewFollowUpOf } from "./review-switch.js";
+import { automaticReviewWanted, REVIEW_FOLLOW_UP_ACTION, REVIEW_FOLLOW_UP_FOLDED_ACTION, reviewFollowUpFolded, reviewFollowUpOf } from "./review-switch.js";
 import { followUpParentOf, waitOnParent } from "./follow-up-parent.js";
 export { buildReviewOf } from "./review-switch.js";
 
@@ -155,10 +155,7 @@ function queueLocked(store: Store, repo: string, runId: number, root: string, no
   if (run === null || run.role !== "builder") return;
   const regate = regateAttempt(store, run);
   if (run.outcome !== "built" && !regate) return;
-  const reviewSwitch = store.reviewSwitch(repo, now);
-  const taskRef = store.refForId(run.taskRef);
-  const taskChoseReviewer = taskRef?.reviewerProvider != null && reviewSwitch.source !== "project";
-  if (!reviewSwitch.on && !taskChoseReviewer) return;
+  if (!automaticReviewWanted(store, repo, run.taskRef, now)) return;
   if (store.handle.prepare("SELECT 1 FROM review_pass WHERE source_run = ? AND pass_kind = ? AND state IN ('pending', 'reviewed')").get(runId, passKind) !== undefined) return;
   if (passKind === "primary" && store.handle.prepare("SELECT 1 FROM build_review WHERE run = ?").get(runId) !== undefined) return;
   // A regate counts only for a passing check on the exact prepared candidate (regateAttempt bound its head to it).
@@ -511,10 +508,10 @@ export function requestFinalBuildReview(
 }
 
 /**
- * At most this many automatic send-backs in a task family (Alex, 2026-12-07): three reviews in all, and the third only
- * when a HIGH is still open after the second. A HIGH after the last one goes to the person.
+ * At most this many automatic send-backs in a task family: two reviews in all. A HIGH still open on the revision goes
+ * to the person, as the hands-off mode's signed words say (modes.ts).
  */
-const AUTO_SEND_BACKS = 2;
+const AUTO_SEND_BACKS = 1;
 
 /** How many automatic send-backs the task family has used: reviews in the family that sent a build back. */
 function sendBacksUsed(store: Store, taskId: string): number {

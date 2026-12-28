@@ -590,7 +590,7 @@ describe("a regate's passing check gets the review a fresh build would", () => {
 describe("HIGH findings (c2)", () => {
   const high: BuildFinding = { severity: "HIGH", file: "src/payouts.ts", line: 1, scenario: "A payout of 101 is accepted because the limit is never checked." };
 
-  test("a HIGH sends the task back with the finding in its notes; a HIGH on the revision sends it back once more; a HIGH on the third review goes to the person", async () => {
+  test("a HIGH sends the task back once with the finding in its notes; a HIGH on that revision goes to the person", async () => {
     signHandsOff();
     fileTask("work");
     const first = finishedBuild("work");
@@ -609,25 +609,15 @@ describe("HIGH findings (c2)", () => {
     expect(store.getScope(revision)).toMatchObject({ approvedBy: "alex" });
     expect(assignment("work")).toMatchObject({ activeTaskId: revision });
 
-    // Round 2: a HIGH still open sends it back a second (last) time (AUTO_SEND_BACKS).
+    // Round 2: the one send-back is used; a HIGH still open goes to the person.
     const second = finishedBuild(revision);
     maybeRequestAutoReview(store, REPO, second, true, false, now(), root);
-    const again = await pass(reviewer([high]));
-    const third = buildReviewOf(store, second)!.sentBackAs!;
-    expect(third).toBeTruthy();
-    expect(again).toEqual([{ run: second, outcome: "sent-back", detail: `1 finding, 1 high; sent back as ${third}` }]);
-    expect(followUpTasks()).toEqual([]);
-
-    // Round 3: no send-backs left; the HIGH goes to the person.
-    const last = finishedBuild(third);
-    maybeRequestAutoReview(store, REPO, last, true, false, now(), root);
-    const final = await pass(reviewer([high]));
-    expect(final).toEqual([{ run: last, outcome: "reviewed", detail: "1 finding, 1 high" }]);
-    expect(buildReviewOf(store, last)).toMatchObject({ state: "reviewed", sentBackAs: null, high: [high], followUpTask: null });
-    expect(store.revisionsFromRun(last)).toEqual([]);
+    expect(await pass(reviewer([high]))).toEqual([{ run: second, outcome: "reviewed", detail: "1 finding, 1 high" }]);
+    expect(buildReviewOf(store, second)).toMatchObject({ state: "reviewed", sentBackAs: null, high: [high], followUpTask: null });
+    expect(store.revisionsFromRun(second)).toEqual([]);
     expect(followUpTasks()).toEqual([]);
     const current = assignment("work");
-    expect(current).toMatchObject({ state: "ready-to-check", activeTaskId: third, handoff: { kind: "result" } });
+    expect(current).toMatchObject({ state: "ready-to-check", activeTaskId: revision, handoff: { kind: "result" } });
     expect(current.attention).toContain(`Review: HIGH src/payouts.ts:1 — ${high.scenario}`);
   });
 
@@ -636,12 +626,7 @@ describe("HIGH findings (c2)", () => {
     ["MEDIUM", "An existing restore path deletes all saved payouts."],
     ["LOW", "An older publish path skips the required check."],
   ] as const)("a protected risk reported as %s on the last review goes to the person, and the LOW beside it stays on the result", async (severity, scenario) => {
-    const { second: round2 } = await revisionOfSendBack();
-    // Round 2 still has a HIGH: the second (last) automatic send-back.
-    await pass(reviewer([{ severity: "HIGH", file: "src/payouts.ts", line: 1, scenario: "A payout of 101 is accepted because the limit is never checked." }]));
-    const revision = buildReviewOf(store, round2)!.sentBackAs!;
-    const second = finishedBuild(revision);
-    maybeRequestAutoReview(store, REPO, second, true, false, now(), root);
+    const { revision, second } = await revisionOfSendBack();
     const security: BuildFinding = { severity: "HIGH", file: "src/payouts.ts", line: 1, scenario };
     const low: BuildFinding = { severity: "LOW", file: "src/payouts.ts", line: 1, scenario: "The limit has no unit in its name." };
     const reports = await pass(reviewer([severity === "HIGH" ? security : { ...security, severity, invariantClass: "trust-boundary" }, low]));

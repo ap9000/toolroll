@@ -153,6 +153,7 @@ import { PROOF_LIMITS, parseProof, serializeProof, adjudicate, sameDiffStatFacts
 import { parseHandoffArtifact, readHandoffResult, type HandoffArtifact, type HandoffResult } from "./contracts/handoff.js";
 import { wrapUpShare, wrapUpTimeLeft, wrapUpWords, type WrapUpShare } from "./handoff-wrap-up.js";
 import { captureReviewContext } from "./review-context.js";
+import { automaticReviewWanted } from "./review-switch.js";
 import {
   authoritySnapshotDigest,
   classifyRevisionAuthority,
@@ -3987,11 +3988,11 @@ async function settleProof(
   const scope = store.getScope(request.taskId);
   const approvedCriteria = (scope?.acceptance ?? []).map(c => ({ id: c.id, statement: c.statement, evidence: c.evidence }));
 
-  // Seal full files before the first review of every rubric-bearing build.
+  // Seal full files for the automatic review, and only when one will read them: with review off nothing else does.
   // Revisions also retain their source and ancestry bindings. Capture failures
   // remain explicit gaps; the reviewer cannot treat missing context as proof.
   let reviewContext: Parameters<typeof adjudicate>[0]["reviewContext"];
-  if (approvedCriteria.length > 0) {
+  if (approvedCriteria.length > 0 && repo !== null && automaticReviewWanted(store, repo, captured.taskRef, now())) {
     try {
       const captureResult = await captureReviewContext(store, captured.git, {
         runId,
