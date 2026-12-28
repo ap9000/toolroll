@@ -20,6 +20,7 @@
  */
 
 import { hasForbiddenControls } from "./decision.js";
+import { withoutKeys } from "./secret-shapes.js";
 import { parseAgentJson } from "./structured-json.js";
 import type { EvidenceKind } from "./scope.js";
 import { contractProblemOf, type ContractProblem } from "./contracts/contract.js";
@@ -36,11 +37,14 @@ export type ProofVerdict = "verified" | "attested" | "short" | "refuted";
  * byte for byte. */
 export type ApprovedCriterion = { id: string; statement: string; evidence: readonly EvidenceKind[] };
 
+/** A proof is read without the keys in it, so the signed words are compared the same way. */
+const sameStatement = (approved: ApprovedCriterion, answer: ParsedCriterion): boolean => withoutKeys(approved.statement).trim() === answer.statement.trim();
+
 /** Shared by preflight and final adjudication; presentation text is never a rubric. */
 function criterionContractProblems(approved: ApprovedCriterion, answer: ParsedCriterion | undefined): { kind: "missing" | "statement" | "evidence"; message: string }[] {
   if (answer === undefined) return [{ kind: "missing", message: `the proof does not answer approved criterion "${approved.id}"` }];
   const problems: { kind: "missing" | "statement" | "evidence"; message: string }[] = [];
-  if (answer.statement.trim() !== approved.statement.trim()) {
+  if (!sameStatement(approved, answer)) {
     problems.push({ kind: "statement", message: `criterion "${approved.id}" was signed as "${approved.statement}" and the proof restates it as "${answer.statement}"` });
   }
   for (const kind of approved.evidence) {
@@ -168,8 +172,8 @@ export function parseProof(raw: string): ProofParseResult {
   }
   let parsed: unknown;
   try {
-    // A command or a reference is matched word for word with the approved check.
-    parsed = parseAgentJson(raw, ["command", "ref"]);
+    // A command and a reference to it lose the same text, so they still match.
+    parsed = parseAgentJson(raw);
   } catch (error) {
     return refuse("not-json", `the payload is not JSON: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -656,7 +660,7 @@ function criterionMatrix(
     if (answer === undefined) {
       return { ...base, state: "missing", detail: contract.map(one => one.message), answered: [] };
     }
-    if (answer.statement.trim() !== approved.statement.trim()) {
+    if (!sameStatement(approved, answer)) {
       return {
         ...base,
         state: "failed",
@@ -934,7 +938,7 @@ export function adjudicate(input: AdjudicateInput): AdjudicateResult {
   const proof: ParsedProof = {
     ...submitted,
     criteria: submitted.criteria.map(one => one.verdict === "pending-verification" && finalCheckPassed && pendingContractValid &&
-      approvedCriteria.some(approved => approved.id === one.id && approved.evidence.includes("check") && approved.statement.trim() === one.statement.trim())
+      approvedCriteria.some(approved => approved.id === one.id && approved.evidence.includes("check") && sameStatement(approved, one))
       ? { ...one, verdict: "met" } : one),
   };
   const matrix = matrixOf(proof);

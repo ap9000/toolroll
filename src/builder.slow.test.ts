@@ -5089,17 +5089,22 @@ describe("an agent that stops before its handoff keeps its work (run 2085)", () 
   };
 
   test.each(["the build's own turn", "the turn that finishes a missing handoff"])("a key an agent writes in its result is in no commit, no saved file and no row: %s", async from => {
-    const list = [`Used ${keyShaped}`, `${"x".repeat(230)} ${keyShaped}`];
-    let turns = 0;
-    const { result } = buildWith(async (_file, args) => {
+    const list = [`Used ${keyShaped}`, `${"x".repeat(230)}\n${keyShaped}`];
+    let turns = 0, proof = "";
+    const { runId, result } = buildWith(async (_file, args) => {
       turns++;
+      // Only the first turn's brief names it.
+      if (turns === 1) proof = /STANDING-ORDERS-PROOF-[0-9a-f]{16}\.json/.exec(promptOf(args))![0];
       writeSync2(join2(wt, "names.ts"), "export const name = \"new\";\n");
       if (turns === 1 && from !== "the build's own turn") return { ...OK, stdout: JSON.stringify({ result: "Renamed.", session_id: "sess-1" }) };
       writeSync2(join2(wt, doneFrom(promptOf(args))), JSON.stringify({ version: 2, status: "completed", conclusion: `Renamed it with ${keyShaped}.`,
         changes: [...list, { path: "names.ts", summary: list[0] }], verification: [...list, { command: list[0], status: "passed", detail: list[0] }], followUps: list,
         decisions: list, assumptions: list, notDone: list, risks: list, rootCause: list[0], checkedSurfaces: list,
         harnessProblems: [{ kind: "other", summary: list[0], target: list[1], detail: list[0] }] }));
-      writeSync2(join2(wt, /STANDING-ORDERS-PROOF-[0-9a-f]{16}\.json/.exec(promptOf(args))?.[0] ?? "proof-not-named"), JSON.stringify({ version: 1, screenshots: [{ path: "a.png", caption: list[0] }] }));
+      writeSync2(join2(wt, proof), JSON.stringify(from === "the build's own turn"
+        ? { version: 1, screenshots: [{ path: "a.png", caption: list[0] }], criteria: [], checks: [{ command: list[0], exitCode: 0, summary: list[1] }], changed: [], caveats: list }
+        // One that breaks the rules is kept as the agent wrote it.
+        : { version: 1, criteria: `Line one.\n${keyShaped}` }));
       return { ...OK, stdout: JSON.stringify({ result: "Renamed.", session_id: "sess-1" }) };
     });
     const ended = await result;
@@ -5109,11 +5114,13 @@ describe("an agent that stops before its handoff keeps its work (run 2085)", () 
     expect(sh("log", "--format=%B")).toContain("[redacted: aws-access-key");
     expect(sh("log", "--format=%B")).not.toContain(keyStart);
     expect(keptWithKey()).toEqual([]);
+    expect(sh("show", "--format=", "--name-only", "HEAD").split("\n")).toEqual(["names.ts"]);
+    expect(store.artifactsFor(runId).find(one => one.kind === "proof")).toMatchObject({ redacted: from !== "the build's own turn" });
   });
 
   test("a key an agent writes in a question is not in the decision, its message or its saved record", async () => {
     const option = (id: string) => ({ id, label: `Use ${keyShaped}`, consequence: `It keeps ${keyShaped}.`, reversible: true });
-    const question = { urgency: "blocking", recap: `The service refused ${keyShaped}.`, question: `Replace ${keyShaped}?`, options: [option("yes"), option("no")], recommendation: "yes" };
+    const question = { urgency: "blocking", recap: `The service refused ${keyShaped}.`, question: `Replace ${keyShaped}?`, [`\n${keyShaped}`]: 1, options: [option("yes"), option("no")], recommendation: "yes" };
     const { runId, result } = buildWith(async (_file, args) => {
       writeSync2(join2(wt, /STANDING-ORDERS-PARK-[0-9a-f]{16}\.json/.exec(promptOf(args))![0]), JSON.stringify(question));
       return { ...OK, stdout: AGENT_SAID };

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { withoutKeys } from "./secret-shapes.js";
 
 /** Syntax-only wrappers shared by strict agent payload parsers. */
@@ -60,17 +61,46 @@ export function normalizeStructuredJson(raw: string): StructuredNormalization {
   return { text, changed: changes.length > 0, changes };
 }
 
-/**
- * Read what a build's agent handed in (its result, a question, a plan revision, a proof), with keys taken out of every
- * text in it: what follows shortens those texts, and then they are kept, shown, sent and committed. Throws as JSON.parse
- * does. `exact` names fields compared word for word with Toolroll's own records, which stay as written.
- */
-export function parseAgentJson(raw: string, exact: readonly string[] = []): unknown {
-  return JSON.parse(normalizeStructuredJson(raw).text, (key, value: unknown) => typeof value === "string" && !exact.includes(key) ? withoutKeys(value) : value);
+/** A whole document loses the lines with a key, not everything: unless the key itself, or its other half, may run on. */
+function documentWithoutKeys(text: string): string {
+  const all = withoutKeys(text), lines = text.replace(/^([ \t]*(?:[-*]|\d+[.)])[ \t]+)?(.*)$/gm, (_line, bullet: string | undefined, words: string) => (bullet ?? "") + withoutKeys(words));
+  if (all === text || /private-key/.test(all)) return all;
+  return withoutKeys(lines) !== lines || (lines.match(/[A-Za-z0-9/+=]{40,}/g) ?? []).some(one => /\d/.test(one)) ? all : lines;
 }
 
-/** The same file as it is kept: its own bytes when no key is in it. One that can't be read as JSON goes whole. */
+/** Every text and every property name, without the keys in it. */
+function cleaned(value: unknown, document: string | null = null): unknown {
+  if (typeof value === "string") return withoutKeys(value);
+  if (Array.isArray(value)) return value.map(one => cleaned(one));
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).map(([key, one]) => [withoutKeys(key), key === document && typeof one === "string" ? documentWithoutKeys(one) : cleaned(one)]));
+}
+
+/** As JSON.parse, but what it throws never quotes a file that holds a key. */
+function parsedJson(raw: string): unknown {
+  try {
+    return JSON.parse(normalizeStructuredJson(raw).text);
+  } catch (error) {
+    throw withoutKeys(raw) === raw ? error : new SyntaxError("it can't be read, and it holds a key");
+  }
+}
+
+/**
+ * Read what a build's agent handed in (its result, a question, a plan revision, a proof), with keys taken out of every
+ * text in it: what follows shortens those texts, and then they are kept, shown, sent and committed. Equal texts stay
+ * equal. Throws as JSON.parse does. `document` names a field that holds a whole document.
+ */
+export function parseAgentJson(raw: string, document: string | null = null): unknown {
+  return cleaned(parsedJson(raw), document);
+}
+
+/** The same file as it is kept: its own bytes when neither they nor the texts they say hold a key. One that can't be
+ * read as JSON goes whole. */
 export function agentFileWithoutKeys(raw: string): string {
-  if (withoutKeys(raw) === raw) return raw;
-  try { return JSON.stringify(parseAgentJson(raw), null, 2); } catch { return withoutKeys(raw); }
+  try {
+    const said = parsedJson(raw), clean = cleaned(said);
+    return withoutKeys(raw) === raw && isDeepStrictEqual(said, clean) ? raw : JSON.stringify(clean, null, 2);
+  } catch {
+    return withoutKeys(raw);
+  }
 }

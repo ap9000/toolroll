@@ -410,7 +410,7 @@ export function parseProgressSnapshot(
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = parseAgentJson(raw);
   } catch (error) {
     return { ok: false, problems: [{ reason: "progress-not-json", message: `progress is not JSON: ${error instanceof Error ? error.message : String(error)}` }] };
   }
@@ -512,7 +512,7 @@ export function parsePlanRevisionProposal(raw: string): PlanRevisionProposalPars
   }
   let parsed: unknown;
   try {
-    parsed = parseAgentJson(raw);
+    parsed = parseAgentJson(raw, "plan");
   } catch (error) {
     return { ok: false, problems: [{ reason: "revision-not-json", message: `revision proposal is not JSON: ${error instanceof Error ? error.message : String(error)}` }] };
   }
