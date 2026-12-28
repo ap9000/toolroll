@@ -442,7 +442,8 @@ test("adding or changing an option takes the whole review and a passkey, and can
     { ...depth, values: [depth.values[0]!, { id: "deep", label: "Deep", says: "Use {{card.title}}" }] }, { ...depth, label: "Send\u202e all" }, { ...audit, id: "third", label: "Third", values: depth.values }])
     expect(() => preview([audit, bad]), JSON.stringify(bad)).toThrow();
   const { lines } = preview([audit, depth]);
-  expect(lines[0]).toBe("Option added · Depth");
+  expect(lines.slice(0, 4)).toEqual(["Option added · Depth (set to Quick to begin with)", "What Quick tells the agent · “Only direct dependencies.”",
+    "What Deep tells the agent · “Every dependency, however far down.”", "Used in step · Update them, Look"]);
   // Every value it can ever take, what each says, and where.
   for (const said of ["for Update them and Look", "Quick (set now) → adds “Only direct dependencies.”", "Deep → adds “Every dependency, however far down.”", "without another review"]) expect(lines.join("\n")).toContain(said);
   // Another wording is another review: the first one's yes doesn't cover it.
@@ -528,7 +529,7 @@ test("a workflow whose settings stay on the Mac shows what it is for, takes flip
   expect(addFlowTriggerTo(store, store.getFlow(id)!, { kind: "schedule", schedule: "weekly:1:09:00", title: "Ring the vault desk", description: "Ask for Priya" }, "sam", now, null).ok).toBe(true);
   const shown = open(String(id));
   expect(shown).toMatchObject({ readOnly: expect.stringMatching(/Mac/) as string, kinds: [], intent: {
-    brief: "Every Monday at 9:00 UTC, this looks into it, builds the change, opens a pull request and more. Goes on to “Tell the desk” once checks pass, without waiting for a merge, with Depth set to Quick.",
+    brief: "Every Monday at 9:00 UTC, this looks into it, builds the change, opens a pull request and more. It goes on to “Tell the desk” once checks pass, without waiting for a merge, with Depth set to Quick.",
     when: { editable: false, pausable: true, said: "Change this on your Mac." }, approval: { editable: false } } });
   expect(shown.intent!.steps.map(step => [step.title, step.name, step.symbol])).toContainEqual(["Tell the desk", "Run a script", "gearshape.fill"]);
   // Which step holds something back isn't said either: each step reads as any other of its kind.
@@ -542,7 +543,7 @@ test("a workflow whose settings stay on the Mac shows what it is for, takes flip
 
 test("leaving merging to a person is a tap only while nothing runs after the pull request", async () => {
   const id = upkeep({ merge: true, tells: true }), at = String(id), { revision, intent } = open(at);
-  expect(intent!.brief).toContain("Merges once it’s approved and its checks pass");
+  expect(intent!.brief).toContain("It merges once it’s approved and its checks pass");
   expect(intent!.approval).toMatchObject({ merges: true, after: "“Tell the team”" });
   const off = { id: at, revision, act: "wait-to-merge", stamp: intent!.stamp }, saved = store.getFlow(id)!;
   await expect(tap(off)).rejects.toThrow("Requests would then go on to “Tell the team” without a merge. Review that first.");
@@ -550,12 +551,12 @@ test("leaving merging to a person is a tap only while nothing runs after the pul
   const signed = await sign({ project, id: at, revision, stamp: intent!.stamp, change: { act: "wait-to-merge" } });
   expect(signed.lines[0]).toBe("Merging · Off. As soon as a pull request’s checks pass, its request goes on to “Tell the team” without waiting for a merge. That includes requests already waiting there.");
   await confirm({ ...signed.review, ...signed.proof });
-  expect(intentOf(id)).toMatchObject({ approval: { merges: false, after: "“Tell the team”" }, brief: expect.stringContaining("Goes on to “Tell the team” once checks pass, without waiting for a merge") as string });
+  expect(intentOf(id)).toMatchObject({ approval: { merges: false, after: "“Tell the team”" }, brief: expect.stringContaining("It goes on to “Tell the team” once checks pass, without waiting for a merge") as string });
 
   // With the end right after it, a tap is enough and the brief says who merges.
-  const ends = upkeep({ merge: true }), before = open(String(ends));
+  const ends = upkeep({ merge: true, options: [{ ...audit, value: "on" }, { ...audit, id: "cli", label: "CLI versions", value: "on" }] }), before = open(String(ends));
   expect(before.intent!.approval).not.toHaveProperty("after");
-  expect(await tap({ id: String(ends), revision: 1, act: "wait-to-merge", stamp: before.intent!.stamp })).toMatchObject({ said: "Pull requests wait for you to merge.", intent: { brief: expect.stringContaining("Waits for you to merge") as string } });
+  expect(await tap({ id: String(ends), revision: 1, act: "wait-to-merge", stamp: before.intent!.stamp })).toMatchObject({ said: "Pull requests wait for you to merge.", intent: { brief: expect.stringContaining("It waits for you to merge, with Security audit and CLI versions on.") as string } });
 
   // On a Mac-only workflow the phone can't show that review, so neither road is open.
   store.saveFlowScript({ name: "tell-desk", repo, digest: "d".repeat(32), body: "echo ok", timeoutMinutes: 1, about: "", by: "sam" }, now);
@@ -644,7 +645,7 @@ test("another workflow that starts when a request finishes counts as running aft
   store.updateFlowTrigger(second, { state: "removed" }, now);
   const again = await signOff(near, stamp);
   await confirm({ ...again.review, ...again.proof });
-  expect(intentOf(near).brief).toContain("Goes on to the workflow “Deploy” once checks pass, without waiting for a merge");
+  expect(intentOf(near).brief).toContain("It goes on to the workflow “Deploy” once checks pass, without waiting for a merge");
 
   // In a project this person can't open: it counts, and nothing says which one it is.
   store.upsertProject("/repos/returns", "Returns", now);

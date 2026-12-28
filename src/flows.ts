@@ -57,7 +57,7 @@ import { STAGE_FIELD_PATTERN, stageReferenceProblems } from "./contracts/stage-o
 import { KIND_COLORS,
   CHOICES_MAX, CHOICES_MIN, FLOW_ALIASES, FLOW_COLORS, FLOW_DEFINITION_VERSION, FLOW_END, FLOW_MERGE_METHODS, FLOW_STAGE_KINDS, flowDefinitionSchema, flowStepsSchema,
   HEADERS_MAX, legacySubagentStep, LONGEST_WAIT_MINUTES, savedFlowDefinitionSchema, SCRIPT_LANGUAGES, SCRIPT_NAME, sortKeyOf, SURE_AT_MAX, SURE_AT_MIN, ZONE_ID,
-  type FlowChoice, type FlowColor, type FlowDefinition, type FlowLimit, type FlowSort, type FlowStage, type FlowStageKind, type FlowStepFields, type FlowWait, type FlowZone, type ScriptLanguage, type TriggerInput,
+  type FlowChoice, type FlowColor, type FlowDefinition, type FlowLimit, type FlowOption, type FlowSort, type FlowStage, type FlowStageKind, type FlowStepFields, type FlowWait, type FlowZone, type ScriptLanguage, type TriggerInput,
 } from "./contracts/flow.js";
 import { keptOptions, optionProblems, optionTerms } from "./flow-options.js";
 import { isRecord } from "./is-record.js";
@@ -980,6 +980,17 @@ function wayChanged(definition: FlowDefinition, previous: FlowDefinition, stage:
     || (old !== undefined && wayTo(previous, old) === wayTo(definition, stage) && unapprovedBuild(previous, old) === unapproved)) return [];
   const gets = flowReviewLabel(stage.title) + " " + [...(secrets.length > 0 ? ["gets " + new Intl.ListFormat("en-GB").format(secrets.map(flowReviewLabel))] : []), ...(browser ? ["may start a browser"] : [])].join(" and ");
   return unapproved ? [`${gets}, and no person approves the build before it.`] : listed ? [] : [`${gets}. What comes before it changes.`];
+}
+
+/** What a new or changed option is, in rows: what it is set to once saved, what it tells the agent, and where. The review
+ * and the change a phone was shown open with the same ones. */
+export function optionRows(option: FlowOption, fresh: boolean, titleOf: (id: string) => string): { label: string; text: string }[] {
+  const first = option.values.find(one => one.id === option.value)!.label, toggle = option.kind === "toggle", tells = option.values.filter(one => one.says !== "");
+  return [{ label: fresh ? "Option added" : "Option changed", text: `${flowReviewLabel(option.label)} (${toggle ? first.toLowerCase() : "set to " + flowReviewLabel(first)} ${fresh ? "to begin with" : "once saved"})` },
+    // Told only while it is on, unless its other side says something too.
+    ...(toggle && tells.length === 1 && tells[0]!.id === "on" ? [{ label: "What it tells the agent", text: flowReviewDetails(tells[0]!.says) }]
+      : option.values.map(one => ({ label: `What ${toggle ? one.label.toLowerCase() : flowReviewLabel(one.label)} tells the agent`, text: one.says === "" ? "Nothing" : flowReviewDetails(one.says) }))),
+    { label: "Used in step", text: option.steps.map(titleOf).join(", ") }];
 }
 
 /** Each option a workflow has (or, given the drawing before, each one added or changed), as whoever approves it reads it. */
