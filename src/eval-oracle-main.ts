@@ -15,13 +15,13 @@ for await (const chunk of process.stdin) {
 }
 let verdict: { outcome: string; why: string | null };
 try {
-  const request = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { databaseFile?: unknown; caseDir?: unknown; inputDir?: unknown; timeoutMs?: unknown; deny?: unknown };
+  const request = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { databaseFile?: unknown; caseDir?: unknown; version?: unknown; inputDir?: unknown; timeoutMs?: unknown; deny?: unknown };
   // What the graded program may not read beside the installed eval set (the plane's state folder): absolute paths only.
   const deny = Array.isArray(request.deny) ? request.deny.filter((one): one is string => typeof one === "string" && one.startsWith("/")).slice(0, 8) : [];
-  if (typeof request.caseDir !== "string" || typeof request.inputDir !== "string" || !Number.isInteger(request.timeoutMs) || (request.timeoutMs as number) < 1 || (request.timeoutMs as number) > 600_000) {
+  if (typeof request.caseDir !== "string" || typeof request.version !== "string" || typeof request.inputDir !== "string" || !Number.isInteger(request.timeoutMs) || (request.timeoutMs as number) < 1 || (request.timeoutMs as number) > 600_000) {
     verdict = { outcome: "error", why: "the oracle was asked something it can't read" };
   } else {
-    verdict = await gradeCase({ databaseFile: typeof request.databaseFile === "string" ? request.databaseFile : null, caseDir: request.caseDir, inputDir: request.inputDir, timeoutMs: request.timeoutMs as number, deny });
+    verdict = await gradeCase({ databaseFile: typeof request.databaseFile === "string" ? request.databaseFile : null, caseDir: request.caseDir, version: request.version, inputDir: request.inputDir, timeoutMs: request.timeoutMs as number, deny });
   }
 } catch (error) {
   verdict = { outcome: "error", why: `the oracle failed: ${error instanceof Error ? error.message.slice(0, 160) : String(error)}` };

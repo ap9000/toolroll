@@ -21,10 +21,10 @@
  */
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, constants, lstatSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, writeSync } from "node:fs";
+import { closeSync, constants, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, realpathSync, rmSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { checkLaunchRoot, runFolders } from "./agent-fence.js";
 import { programEnv } from "./program-folders.js";
 import { GUARD_REFUSAL } from "./toolroll-guard.js";
@@ -40,7 +40,42 @@ type CaseOracle = { files: readonly string[]; inputs: (random: () => number) => 
 /** The most a graded program may print, and the most of each graded file the oracle copies. */
 const ORACLE_OUTPUT_BYTES = 64 * 1024;
 const GRADED_FILE_BYTES = 256 * 1024;
+const MAX_CASE_FILES = 64;
+export const MAX_CASE_FILE_BYTES = 256 * 1024;
 const EVALS_ROOT = fileURLToPath(new URL("../evals/", import.meta.url));
+
+const sha256 = (value: string | Buffer): string => createHash("sha256").update(value).digest("hex");
+
+/** Every regular file under `dir` (relative path → bytes), never through a link; null with why when anything else is
+ * there or a limit is passed. */
+export function folderFiles(dir: string, limit = MAX_CASE_FILES): { ok: true; files: Map<string, Buffer> } | { ok: false; problem: string } {
+  const files = new Map<string, Buffer>();
+  const walk = (at: string, depth: number): string | null => {
+    if (depth > 4) return `${relative(dir, at)} is nested too deep`;
+    let names: string[];
+    try { names = readdirSync(at).sort(); } catch { return `${relative(dir, at) || "the case folder"} can't be read`; }
+    for (const name of names) {
+      const path = join(at, name);
+      const stat = lstatSync(path);
+      if (stat.isDirectory()) { const problem = walk(path, depth + 1); if (problem !== null) return problem; continue; }
+      if (!stat.isFile()) return `${relative(dir, path)} is a link or not a regular file`;
+      const bytes = readNoFollow(path, MAX_CASE_FILE_BYTES);
+      if (bytes === null) return `${relative(dir, path)} can't be read or is over ${MAX_CASE_FILE_BYTES} bytes`;
+      files.set(relative(dir, path).split(sep).join("/"), bytes);
+      if (files.size > limit) return `the folder holds more than ${limit} files`;
+    }
+    return null;
+  };
+  const problem = walk(dir, 0);
+  return problem === null ? { ok: true, files } : { ok: false, problem };
+}
+
+/** A folder's digest: every file's path and bytes, in path order. */
+export function digestOf(files: Map<string, Buffer>): string {
+  const hash = createHash("sha256");
+  for (const [path, bytes] of [...files].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) hash.update(path).update("\0").update(sha256(bytes)).update("\0");
+  return hash.digest("hex");
+}
 
 /** A random source seeded by the nonce (mulberry32 over its digest): the inputs are fresh for every grading. */
 function seededRandom(nonce: string): () => number {
@@ -64,7 +99,8 @@ export function canonical(value: unknown): string {
 /** How the graded program is started: inside the native fence by default; a test may only ever narrow it. */
 export type GradeRunner = (input: { databaseFile: string | null; cwd: string; stdin: string; timeoutMs: number; deny: readonly string[] }) => Promise<{ code: number; stdout: string; timedOut: boolean }>;
 
-const fencedGradeRunner: GradeRunner = async ({ databaseFile, cwd, stdin, timeoutMs, deny }) => {
+/** The one way a graded program runs. `evals capture` runs a fix's own code through it too. */
+export const fencedGradeRunner: GradeRunner = async ({ databaseFile, cwd, stdin, timeoutMs, deny }) => {
   if (!databaseFile) throw Error(GUARD_REFUSAL);
   const result = await run(process.execPath, ["probe.mjs"], {
     cwd, stdin, timeoutMs, maxBuffer: ORACLE_OUTPUT_BYTES, processGroup: true,
@@ -82,16 +118,23 @@ function copyIn(from: string, to: string, maxBytes: number): string | null {
   if (bytes === null) {
     try { return lstatSync(from).isSymbolicLink() ? "is a link, not a file" : "isn't a regular file it can read"; } catch { return "is missing"; }
   }
+  putIn(to, bytes);
+  return null;
+}
+function putIn(to: string, bytes: Buffer): void {
   mkdirSync(dirname(to), { recursive: true });
   const fd = openSync(to, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   try { writeSync(fd, bytes); } finally { closeSync(fd); }
-  return null;
 }
 
 const inside = (root: string, path: string): boolean => { const rel = relative(root, path); return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel); };
 
-/** Grade one attempt, in the oracle's own process. `caseDir` must be a case of the installed eval set (`evalsRoot`). */
-export async function gradeCase(input: { databaseFile?: string | null; caseDir: string; inputDir: string; timeoutMs: number; evalsRoot?: string; runner?: GradeRunner; deny?: readonly string[] }): Promise<OracleVerdict> {
+type Grading = { databaseFile?: string | null; timeoutMs: number; runner?: GradeRunner; deny?: readonly string[] };
+
+/** Grade one attempt, in the oracle's own process. `caseDir` must be a case of the installed eval set (`evalsRoot`), and
+ * with a `version` (a campaign always has one) exactly that case: its files are read once, and those bytes are checked,
+ * loaded and copied, so a file changed since the campaign began, or while it is read, never runs. */
+export async function gradeCase(input: Grading & { caseDir: string; version?: string; inputDir: string; evalsRoot?: string }): Promise<OracleVerdict> {
   const evalsRoot = realpathSync(input.evalsRoot ?? EVALS_ROOT);
   let caseDir: string, inputDir: string;
   try {
@@ -100,21 +143,33 @@ export async function gradeCase(input: { databaseFile?: string | null; caseDir: 
     if (!inside(evalsRoot, caseDir) || lstatSync(input.caseDir).isSymbolicLink()) return { outcome: "error", why: "the case isn't one of the installed eval set" };
     if (lstatSync(input.inputDir).isSymbolicLink() || !lstatSync(inputDir).isDirectory()) return { outcome: "error", why: "the graded folder isn't a folder" };
   } catch { return { outcome: "error", why: "the case or the graded folder can't be read" }; }
-  for (const name of ["oracle.mjs", "probe.mjs"]) {
-    try { if (!lstatSync(join(caseDir, name)).isFile()) return { outcome: "error", why: `the case's ${name} isn't a file` }; } catch { return { outcome: "error", why: `the case has no ${name}` }; }
-  }
+  const held = folderFiles(caseDir);
+  if (!held.ok) return { outcome: "error", why: `the case can't be read: ${held.problem}` };
+  if (input.version !== undefined && digestOf(held.files) !== input.version) return { outcome: "error", why: "the case isn't the version it was meant to be" };
+  const oracle = held.files.get("oracle.mjs"), probe = held.files.get("probe.mjs");
+  if (oracle === undefined || probe === undefined) return { outcome: "error", why: `the case has no ${oracle === undefined ? "oracle.mjs" : "probe.mjs"}` };
+  return gradeWith({ ...input, oracle, probe, deny: [evalsRoot, inputDir, ...(input.deny ?? [])], place: (file, to) => copyIn(join(inputDir, ...file.split("/")), to, GRADED_FILE_BYTES) });
+}
+
+/** Grade files that are only in memory by a check that is too: nothing of either is ever where another program could
+ * read or change it (eval-capture.ts, for a case that isn't in any set yet). */
+export const gradeHeld = (input: Grading & { oracle: Buffer; probe: Buffer; files: ReadonlyMap<string, string> }): Promise<OracleVerdict> => gradeWith({ ...input,
+  place: (file, to) => { const body = input.files.get(file); if (body === undefined) return "is missing"; putIn(to, Buffer.from(body)); return null; } });
+
+/** `place` puts one graded file at a path of the grading folder, or says what is wrong with it. */
+async function gradeWith(input: Grading & { oracle: Buffer; probe: Buffer; place: (file: string, to: string) => string | null }): Promise<OracleVerdict> {
   let oracle: CaseOracle;
-  try { oracle = await import(pathToFileURL(join(caseDir, "oracle.mjs")).href) as CaseOracle; } catch { return { outcome: "error", why: "the case's oracle can't be loaded" }; }
+  // From these bytes, never from a path: it runs in this process, outside the guard. (It has no imports of its own files.)
+  try { oracle = await import(`data:text/javascript;base64,${input.oracle.toString("base64")}`) as CaseOracle; } catch { return { outcome: "error", why: "the case's oracle can't be loaded" }; }
   if (!Array.isArray(oracle.files) || typeof oracle.inputs !== "function" || typeof oracle.expected !== "function") return { outcome: "error", why: "the case's oracle is malformed" };
-  const grading = realpathSync(mkdtempSync(join(checkLaunchRoot(), "so-cmd-eval-grade-")));
+  const grading = realpathSync(mkdtempSync(join(checkLaunchRoot(), `so-cmd-eval-grade-${process.pid}-`)));
   try {
     for (const file of oracle.files) {
       if (typeof file !== "string" || file === "probe.mjs" || file.split("/").some(part => part === "" || part === "." || part === "..") || isAbsolute(file)) return { outcome: "error", why: "the case's oracle names a file it can't grade" };
-      const problem = copyIn(join(inputDir, ...file.split("/")), join(grading, ...file.split("/")), GRADED_FILE_BYTES);
+      const problem = input.place(file, join(grading, ...file.split("/")));
       if (problem !== null) return { outcome: "fail", why: `the build's ${file} ${problem}` };
     }
-    const probeProblem = copyIn(join(caseDir, "probe.mjs"), join(grading, "probe.mjs"), GRADED_FILE_BYTES);
-    if (probeProblem !== null) return { outcome: "error", why: `the case's probe ${probeProblem}` };
+    putIn(join(grading, "probe.mjs"), input.probe);
     const nonce = randomBytes(16).toString("hex");
     let inputs: unknown[], expected: string[];
     try {
@@ -124,7 +179,7 @@ export async function gradeCase(input: { databaseFile?: string | null; caseDir: 
     let ran: Awaited<ReturnType<GradeRunner>>;
     try {
       ran = await (input.runner ?? fencedGradeRunner)({ databaseFile: input.databaseFile ?? null, cwd: grading, stdin: `${JSON.stringify({ nonce, inputs })}\n`, timeoutMs: input.timeoutMs,
-        deny: [evalsRoot, inputDir, ...(input.deny ?? [])] });
+        deny: input.deny ?? [] });
     } catch (error) { return { outcome: "error", why: `the graded program couldn't be started: ${error instanceof Error ? error.message.slice(0, 160) : String(error)}` }; }
     if (ran.timedOut) return { outcome: "fail", why: "the graded program timed out" };
     if (ran.code === OVERFLOW_CODE) return { outcome: "fail", why: `the graded program printed more than ${ORACLE_OUTPUT_BYTES} bytes` };
@@ -157,7 +212,7 @@ function oracleEntry(): { file: string; args: string[] } {
  * tree is gone). Its verdict comes back over its own stdout; anything else — it crashed, timed out, said nothing
  * readable — is an error the plane recorded, never a pass.
  */
-export async function runOracle(input: { databaseFile?: string | null; caseDir: string; inputDir: string; timeoutMs: number; deny?: readonly string[] }, entry: { file: string; args: string[] } = oracleEntry()): Promise<OracleVerdict> {
+export async function runOracle(input: { databaseFile?: string | null; caseDir: string; version: string; inputDir: string; timeoutMs: number; deny?: readonly string[] }, entry: { file: string; args: string[] } = oracleEntry()): Promise<OracleVerdict> {
   // The trusted oracle needs the same guard roots as the worker. Only the
   // probe receives the private grading folder as HOME and TMPDIR.
   const env = { ...programEnv(), PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: process.env["HOME"] ?? "/", TMPDIR: tmpdir(),
@@ -166,7 +221,7 @@ export async function runOracle(input: { databaseFile?: string | null; caseDir: 
   let stdout = "";
   child.stdout.on("data", (chunk: Buffer) => { if (stdout.length < 16 * 1024) stdout += chunk.toString("utf8"); });
   child.stdin.on("error", () => { /* it stopped reading: its exit decides */ });
-  child.stdin.end(`${JSON.stringify({ databaseFile: input.databaseFile, caseDir: input.caseDir, inputDir: input.inputDir, timeoutMs: input.timeoutMs, deny: input.deny ?? [] })}\n`);
+  child.stdin.end(`${JSON.stringify({ databaseFile: input.databaseFile, caseDir: input.caseDir, version: input.version, inputDir: input.inputDir, timeoutMs: input.timeoutMs, deny: input.deny ?? [] })}\n`);
   const code = await new Promise<number | null>(done => {
     const timer = setTimeout(() => {
       try { process.kill(-(child.pid ?? 0), "SIGKILL"); } catch { /* gone */ }

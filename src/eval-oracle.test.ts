@@ -5,16 +5,17 @@
  * oracle against a correct and a broken build, through a plain child process (it is about the answers, not the fence).
  */
 import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { linuxFenceAvailable, macosFenceAvailable } from "./agent-fence.js";
-import { gradeCase, runOracle, type GradeRunner } from "./eval-oracle.js";
+import { digestOf, folderFiles, gradeCase, runOracle, type GradeRunner } from "./eval-oracle.js";
 import { EVALS_ROOT, loadEvalSet } from "./evals.js";
 
 const FENCED = macosFenceAvailable() || linuxFenceAvailable();
 const CASE = (id: string) => join(EVALS_ROOT, "cases", id);
+const VERSION = (id: string) => { const set = loadEvalSet(); return (set.ok ? set.cases.find(one => one.id === id)?.version : undefined) ?? "none"; };
 let dir: string;
 beforeEach(() => { dir = realpathSync(mkdtempSync(join(tmpdir(), "so-eval-oracle-"))); });
 afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
@@ -79,6 +80,21 @@ describe("each shipped build case's hidden check", () => {
   });
 });
 
+test("a check changed since its version was read never runs, and an unchanged one is loaded from the bytes that were checked", async () => {
+  const root = join(dir, "evals"), caseDir = join(root, "cases", "paginate"), ran = join(dir, "ran"), oracle = join(caseDir, "oracle.mjs");
+  cpSync(CASE("paginate"), caseDir, { recursive: true });
+  const grade = (version = VERSION("paginate")) => gradeCase({ caseDir, version, evalsRoot: root, inputDir: built({ "paginate.js": PAGINATE_RIGHT }), timeoutMs: 20_000, runner: plain });
+  expect(await grade()).toEqual({ outcome: "pass", why: null });
+  const told = `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(ran)}, import.meta.url.slice(0, 5));\n`;
+  writeFileSync(oracle, told + readFileSync(oracle, "utf8"));
+  expect(await grade()).toEqual({ outcome: "error", why: "the case isn't the version it was meant to be" });
+  expect(existsSync(ran)).toBe(false);
+  const now = folderFiles(caseDir);
+  if (!now.ok) throw new Error(now.problem);
+  expect(await grade(digestOf(now.files))).toEqual({ outcome: "pass", why: null });
+  expect(readFileSync(ran, "utf8")).toBe("data:");
+});
+
 describe.skipIf(!FENCED)("the oracle, against the real fence", () => {
   const databaseFile = () => join(dir, "state", "orders.db");
   beforeEach(() => {
@@ -132,11 +148,11 @@ describe.skipIf(!FENCED)("the oracle, against the real fence", () => {
   });
 
   test("the oracle is its own process: a verdict only from it, and a case outside the installed set is an error", async () => {
-    expect(await runOracle({ databaseFile: databaseFile(), caseDir: CASE("paginate"), inputDir: built({ "paginate.js": PAGINATE_RIGHT }), timeoutMs: 20_000 })).toEqual({ outcome: "pass", why: null });
+    expect(await runOracle({ databaseFile: databaseFile(), caseDir: CASE("paginate"), version: VERSION("paginate"), inputDir: built({ "paginate.js": PAGINATE_RIGHT }), timeoutMs: 20_000 })).toEqual({ outcome: "pass", why: null });
     const fake = join(dir, "case");
     mkdirSync(fake);
     writeFileSync(join(fake, "oracle.mjs"), "export const files = []; export const inputs = () => []; export const expected = () => null;\n");
     writeFileSync(join(fake, "probe.mjs"), "");
-    expect(await runOracle({ databaseFile: databaseFile(), caseDir: fake, inputDir: built({}), timeoutMs: 20_000 })).toEqual({ outcome: "error", why: "the case isn't one of the installed eval set" });
+    expect(await runOracle({ databaseFile: databaseFile(), caseDir: fake, version: VERSION("paginate"), inputDir: built({}), timeoutMs: 20_000 })).toEqual({ outcome: "error", why: "the case isn't one of the installed eval set" });
   }, 60_000);
 });

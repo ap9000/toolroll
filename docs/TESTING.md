@@ -567,6 +567,30 @@ Prefer `test.each` tables to near-identical tests, and assert outcomes, not step
 fix gets one end-to-end journey (failing before, passing after), not a unit test; a bug in one of the kept rules
 above adds one case to that rule's table. A wording, layout or styling change gets no test.
 
+## Turn a bug into an eval case
+
+`evals/` holds small coding tasks with hidden checks (`toolroll evals cases`). Once a bug is fixed on main, by a
+commit or a revert, its test can become one more:
+
+```sh
+toolroll evals capture --pr 668                 # lists the tests and files that would work
+toolroll evals capture --pr 668 --test src/agent-turns.test.ts --files src/agent-turns.ts,src/stream-scope.ts
+```
+
+It writes `evals/drafts/<id>/`: the files as they were before the fix, and the calls the test makes to them with the
+fixed version's answers. It is written only when the fixed version passes and the version before it fails, the same
+way every time, whatever the clock, random numbers and computer say (an answer that follows any of them is refused).
+So capture a flake once a test makes it fail every time. The files must stand alone (no packages, up to eight) and the
+calls must take and return plain data. No model runs.
+
+Then read `source.md`. It lists every answer the fix changed, and the goal in `case.json` has to ask for each one
+(`--title` and `--goal` set the words). Check the other way too, because nothing else will: a demand in the goal that
+no call in `oracle.mjs` covers lets a wrong solution pass. Cut it, or capture again with `--calls <file>`, a JSON list
+of `{ "module", "name", "args" }` that the fixed version answers. A draft is outside the set: no canonical campaign
+counts it, and `toolroll evals run --diagnostic --case <id>` runs it by name. To add it, a person moves the folder to
+`evals/cases/`, lists it in `evals/manifest.json` and puts their name in `validatedBy`. No command does that, and a
+release that changes `evals/` always needs the owner's approval.
+
 ## Runtime verification: scripts/verify.mjs
 
 The reusable stranger-test driver runs the real terminal workbench with stand-in
