@@ -8,6 +8,8 @@
  *   check) and `source.md` (where it came from). A case's version is the sha256 of its folder; a link or anything but a
  *   regular file in it refuses the whole set. A case is a draft until a person validates its expected outcome
  *   (`validatedBy` in case.json, changed only in a release a person approves: `evals/` is a policy path).
+ * - **Drafts** captured from real bugs (eval-capture.ts) live in `evals/drafts/<id>/`, outside the manifest: a broken or
+ *   unfinished one never touches the set above, none can say it's validated, and one runs only by name, in a diagnostic.
  * - **Campaigns**: canonical (no flags) seals every case, its version, its pin, k = 3 and the installed build; it is
  *   refused while any case is a draft or any pin isn't an exact model id. Anything else is diagnostic. Admission is one
  *   transaction with a person's proof: no release operation reserved, no deploy draining, one canonical campaign at a
@@ -54,12 +56,12 @@ const EVAL_K = 3;
 const EVAL_MAX_REPLACEMENTS = 3;
 /** Attempts at once within one campaign. */
 const EVAL_CONCURRENCY = 2;
-const CASE_ID = /^[a-z0-9][a-z0-9-]{0,47}$/;
-const FIXTURE_PATH = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}(\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}){0,3}$/;
+export const CASE_ID = /^[a-z0-9][a-z0-9-]{0,47}$/;
+export const FIXTURE_PATH = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}(\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}){0,3}$/;
 /** Names that pick a model for you: never a pin. */
 const MODEL_ALIASES = new Set(["sonnet", "opus", "haiku", "default", "best", "opusplan", "sonnet[1m]", "opus[1m]"]);
 const MAX_CASE_FILES = 64;
-const MAX_CASE_FILE_BYTES = 256 * 1024;
+export const MAX_CASE_FILE_BYTES = 256 * 1024;
 
 type EvalCaseKind = "build" | "ask";
 export type EvalCase = {
@@ -190,18 +192,46 @@ export function loadEvalSet(root: string = EVALS_ROOT): EvalSet {
   return { ok: true, root, manifestDigest: sha256(JSON.stringify({ manifest: sha256(manifestBytes), cases: cases.map(one => [one.id, one.version]) })), cases };
 }
 
+/** The drafts beside the set, and why any folder there isn't one. Never fails the set: a problem here is only said. */
+export function loadDraftCases(root: string = EVALS_ROOT): { drafts: EvalCase[]; problems: string[] } {
+  const drafts: EvalCase[] = [], problems: string[] = [];
+  let ids: string[];
+  try { ids = readdirSync(join(root, "drafts")).sort(); } catch { return { drafts, problems }; }
+  for (const id of ids) {
+    const one = draftOf(root, id);
+    if (one.ok) drafts.push(one.value); else problems.push(one.problem);
+  }
+  return { drafts, problems };
+}
+
+function draftOf(root: string, id: string): ReturnType<typeof caseOf> {
+  const bad = (why: string) => ({ ok: false as const, problem: `draft ${id}: ${why}` });
+  const dir = join(root, "drafts", id);
+  try { if (!CASE_ID.test(id) || !lstatSync(dir).isDirectory()) return bad("it isn't a case folder"); } catch { return bad("it can't be read"); }
+  if (lstatSync(join(root, "cases", id), { throwIfNoEntry: false }) !== undefined) return bad("the set already has a case with that name");
+  const files = folderFiles(dir);
+  if (!files.ok) return bad(files.problem);
+  const one = caseOf(id, dir, files.files);
+  // Being in `drafts/` is what makes it one: a name written here is never a person's validation.
+  return one.ok && one.value.validatedBy !== null ? bad("it says it's validated, but only a case in evals/cases can be") : one;
+}
+
 export type CampaignAsk = { cases?: string[]; k?: number; diagnostic?: boolean };
 export type CampaignPlan = { canonical: boolean; k: number; cases: EvalCase[] };
 
 /** What a campaign runs. Canonical (nothing asked): every case, k = 3, refused while any case is a draft. Diagnostic
- * (anything asked): a report only. Either way every case runs under an exact model pin. */
-export function planCampaign(set: Extract<EvalSet, { ok: true }>, ask: CampaignAsk): { ok: true; plan: CampaignPlan } | { ok: false; problem: string } {
+ * (anything asked): a report only, and the only kind that runs a draft from `evals/drafts`, by name. Either way every
+ * case runs under an exact model pin. */
+export function planCampaign(set: Extract<EvalSet, { ok: true }>, ask: CampaignAsk, drafts: readonly EvalCase[] = []): { ok: true; plan: CampaignPlan } | { ok: false; problem: string } {
   const canonical = ask.cases === undefined && ask.k === undefined && ask.diagnostic !== true;
   const k = ask.k ?? EVAL_K;
   if (!Number.isInteger(k) || k < 1 || k > 5) return { ok: false, problem: "--k is a whole number from 1 to 5" };
-  const unknown = (ask.cases ?? []).filter(id => !set.cases.some(one => one.id === id));
+  const known = [...set.cases, ...drafts];
+  const unknown = (ask.cases ?? []).filter(id => !known.some(one => one.id === id));
   if (unknown.length > 0) return { ok: false, problem: `no case is named ${unknown.join(", ")}` };
-  const cases = ask.cases === undefined ? set.cases : set.cases.filter(one => ask.cases!.includes(one.id));
+  const early = ask.diagnostic === true ? [] : drafts.filter(one => ask.cases?.includes(one.id)).map(one => one.id);
+  if (early.length > 0) return { ok: false, problem: `${early.join(", ")} ${early.length === 1 ? "is a draft" : "are drafts"}: add --diagnostic to run ${early.length === 1 ? "it" : "them"}` };
+  const cases = ask.cases === undefined ? set.cases : known.filter(one => ask.cases!.includes(one.id));
   if (cases.length === 0) return { ok: false, problem: "no case to run" };
   for (const one of cases) {
     const problem = exactModelProblem(one.pin);

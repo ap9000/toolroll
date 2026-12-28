@@ -64,7 +64,8 @@ export function canonical(value: unknown): string {
 /** How the graded program is started: inside the native fence by default; a test may only ever narrow it. */
 export type GradeRunner = (input: { databaseFile: string | null; cwd: string; stdin: string; timeoutMs: number; deny: readonly string[] }) => Promise<{ code: number; stdout: string; timedOut: boolean }>;
 
-const fencedGradeRunner: GradeRunner = async ({ databaseFile, cwd, stdin, timeoutMs, deny }) => {
+/** The one way a graded program runs. `evals capture` runs a fix's own code through it too. */
+export const fencedGradeRunner: GradeRunner = async ({ databaseFile, cwd, stdin, timeoutMs, deny }) => {
   if (!databaseFile) throw Error(GUARD_REFUSAL);
   const result = await run(process.execPath, ["probe.mjs"], {
     cwd, stdin, timeoutMs, maxBuffer: ORACLE_OUTPUT_BYTES, processGroup: true,

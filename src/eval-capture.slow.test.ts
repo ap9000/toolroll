@@ -1,0 +1,277 @@
+/**
+ * `toolroll evals capture` (eval-capture.ts), on a throwaway repository: the same inputs write the same bytes, a case is
+ * written only when the version before the fix fails and the fixed one passes, every refusal writes nothing, a crash
+ * leaves nothing that reads as a case, and no draft is ever counted or read as validated.
+ */
+import { execFileSync, spawn } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
+import { plain } from "../test/eval-worlds.js";
+import { linuxFenceAvailable, macosFenceAvailable } from "./agent-fence.js";
+import { captureCase, captureCommand, type CaptureAsk } from "./eval-capture.js";
+import { gradeCase } from "./eval-oracle.js";
+import { EVALS_ROOT, loadDraftCases, loadEvalSet, planCampaign } from "./evals.js";
+import { openStore } from "./store.js";
+
+const CLAMP = (body: string) => `import { whole } from "./whole.js";
+import type { Unshipped } from "./elsewhere.js";
+export type Range = { low: number; high: number };
+export const describeRange = (range: Range, of?: Unshipped): string => \`\${range.low} to \${range.high}\${of === undefined ? "" : "!"}\`;
+export const clamp = (value: number, range: Range, on = new Date(0)): { value: number; on: Date } => ({ value: ${body}, on });
+`;
+const CLAMP_TEST = `import { beforeEach, describe, expect, test } from "vitest";
+import { clamp, describeRange } from "./clamp.js";
+import { bounds } from "../test/bounds.js";
+let range: { low: number; high: number };
+beforeEach(() => { range = bounds(); });
+describe("clamp", () => {
+  test.each([[5, 5], [-3, 0], [40, 10]])("%i becomes %i", (given, wanted) => expect(clamp(given, range).value).toBe(wanted));
+  test("keeps the day it was asked", () => { expect(clamp(3.7, range, new Date(86_400_000))).toMatchObject({ value: 4 }); });
+  test("refuses nothing it can't read", () => expect(() => clamp(1, null as never)).toThrow());
+});
+test("says its range", () => { expect(describeRange(range)).toMatch(/to/); });
+`;
+
+let dir: string, repo: string, fix: string;
+const git = (...args: string[]) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "user.email=t@example.com", "-c", "user.name=t", ...args], { cwd: repo, encoding: "utf8" }).trim();
+/** Write each file and commit them all; the commit's id. */
+function commit(message: string, files: Record<string, string | Buffer>): string {
+  for (const [path, body] of Object.entries(files)) { mkdirSync(dirname(join(repo, path)), { recursive: true }); writeFileSync(join(repo, path), body); }
+  git("add", "-A", "--", ...Object.keys(files));
+  git("commit", "-q", "-m", message);
+  return git("rev-parse", "HEAD");
+}
+/** A one-file bug and its fix, landed on main; the ask that captures it. */
+function bug(name: string, before: string | Buffer, after: string | Buffer, body = `expect(run(1)).toBe(2)`): CaptureAsk {
+  commit(`Add ${name}`, { [`src/${name}.js`]: before });
+  const landed = commit(`Fix ${name}`, { [`src/${name}.js`]: after, [`src/${name}.test.js`]: `import { expect, test } from "vitest";\nimport { run } from "./${name}.js";\ntest("it runs", () => { ${body}; });\n` });
+  return { fix: landed, test: `src/${name}.test.js`, files: [`src/${name}.js`] };
+}
+const WRONG = "export const run = value => value;\n", RIGHT = "export const run = value => value + 1;\n";
+const capture = (ask: CaptureAsk, cwd = repo) => captureCase(ask, { cwd, databaseFile: null, runner: plain });
+const held = () => readdirSync(join(repo, "evals"), { recursive: true }).map(String).sort();
+const asked = (): CaptureAsk => ({ fix, test: "src/clamp.test.ts", files: ["src/clamp.ts", "src/whole.ts"] });
+
+beforeAll(() => {
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "so-eval-capture-")));
+  repo = join(dir, "project");
+  mkdirSync(repo);
+  git("init", "-q", "-b", "main");
+  cpSync(join(EVALS_ROOT, "cases", "paginate"), join(repo, "evals", "cases", "paginate"), { recursive: true });
+  commit("Start", { "evals/manifest.json": '{ "v": 1, "cases": ["paginate"] }\n', "src/clamp.ts": CLAMP("Math.max(range.low, whole(value))"),
+    "src/whole.ts": "export const whole = (value: number): number => Math.round(value);\n", "test/bounds.ts": "export const bounds = () => ({ low: 0, high: 10 });\n" });
+  git("add", "-A");
+  git("commit", "-q", "-m", "The set");
+  fix = commit("Clamp to the top of the range too (#12)", { "src/clamp.ts": CLAMP("Math.min(range.high, Math.max(range.low, whole(value)))"), "src/clamp.test.ts": CLAMP_TEST });
+});
+beforeEach(() => rmSync(join(repo, "evals", "drafts"), { recursive: true, force: true }));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+describe("a captured case", () => {
+  test("is the files before the fix and the calls its test makes, and the same bytes from any checkout, day or time zone", async () => {
+    // Nothing in the working tree counts: only what was committed.
+    writeFileSync(join(repo, "src", "clamp.ts"), "export const clamp = () => 'edited';\n");
+    const first = await capture(asked());
+    git("checkout", "-q", "--", "src/clamp.ts");
+    expect(first).toMatchObject({ ok: true, value: { id: `clamp-${fix.slice(0, 8)}`, calls: 6, changed: 1 } });
+    const { drafts, problems } = loadDraftCases(join(repo, "evals"));
+    expect(problems).toEqual([]);
+    expect(drafts).toMatchObject([{ validatedBy: null, title: "Clamp to the top of the range too", grade: { files: ["src/clamp.ts", "src/whole.ts"] } }]);
+    expect(drafts[0]!.fixture["src/clamp.ts"]).toBe(CLAMP("Math.max(range.low, whole(value))"));
+    const source = readFileSync(join(drafts[0]!.dir, "source.md"), "utf8");
+    expect(source).toContain('clamp(40, {"low":0,"high":10})\n  should be {"value":10,"on":{"$":"date","v":0}}\n  was {"value":40,"on":{"$":"date","v":0}}');
+
+    const other = join(dir, "other checkout"), zone = process.env["TZ"];
+    git("worktree", "add", "-q", "--detach", other);
+    process.env["TZ"] = "Pacific/Auckland";
+    try { expect(await capture({ ...asked(), fix: undefined, pr: "12" }, join(other, "src"))).toMatchObject({ ok: true }); }
+    finally { if (zone === undefined) delete process.env["TZ"]; else process.env["TZ"] = zone; }
+    expect(loadDraftCases(join(other, "evals")).drafts[0]!.version).toBe(drafts[0]!.version);
+  });
+
+  test("fails the version before the fix and passes the fixed one, and any other right answer", async () => {
+    await capture(asked());
+    const one = loadDraftCases(join(repo, "evals")).drafts[0]!;
+    const grade = async (body: string) => {
+      const inputDir = mkdtempSync(join(dir, "in-"));
+      mkdirSync(join(inputDir, "src"));
+      writeFileSync(join(inputDir, "src", "clamp.ts"), body);
+      writeFileSync(join(inputDir, "src", "whole.ts"), one.fixture["src/whole.ts"]!);
+      return (await gradeCase({ caseDir: one.dir, evalsRoot: join(repo, "evals"), inputDir, timeoutMs: 20_000, runner: plain })).outcome;
+    };
+    expect(await grade(one.fixture["src/clamp.ts"]!)).toBe("fail");
+    expect(await grade(CLAMP("whole(value) > range.high ? range.high : whole(value) < range.low ? range.low : whole(value)"))).toBe("pass");
+    // Its visible tests run as an agent runs them.
+    expect(() => execFileSync(process.execPath, ["--test"], { cwd: join(one.dir, "fixture"), env: { PATH: process.env["PATH"] }, stdio: "pipe" })).not.toThrow();
+  });
+
+  test("comes from a revert, a later test, chosen tests, or the run whose pull request landed", async () => {
+    const good = bug("undo", RIGHT, WRONG), later = commit("Prove undo", { "src/undo.later.test.js": `import { test } from "vitest";\nimport { run } from "./undo.js";\ntest("one", () => run(1));\ntest("two", () => { run(2); run(3); });\n` });
+    git("revert", "--no-edit", good.fix!);
+    const reverted = git("rev-parse", "HEAD");
+    expect(await capture({ ...good, fix: reverted, test: "src/undo.later.test.js", testAt: later, only: "two" })).toMatchObject({ ok: true, value: { calls: 2, changed: 2 } });
+
+    const store = openStore(join(dir, "orders.db")), now = new Date("2026-12-27T00:00:00.000Z");
+    try {
+      store.upsertProject(repo, "project", now);
+      store.createTask({ id: "work", title: "work" }, now);
+      const taskRef = store.refFor("built-in", "work").id;
+      const route = store.routeAuthorityFor(taskRef, "builder", { provider: "claude", model: null });
+      if (!route?.ok) throw new Error("no route");
+      const run = store.startRun({ taskRef, leaseId: "l", runner: "worker", branch: "b", worktree: "/w", now, route: route.stamp });
+      store.handle.prepare(`INSERT INTO publication (run, task_ref, github_repo, remote, base, head, head_sha, body_hash, draft, state, pr_number, created_at, updated_at)
+        VALUES (?, ?, 'o/r', 'origin', 'main', 'b', 'x', 'x', 0, 'opened', 12, ?, ?)`).run(run, taskRef, now.toISOString(), now.toISOString());
+      store.handle.prepare("UPDATE task_ref SET repo = ? WHERE id = ?").run(repo, taskRef);
+      const from = (id: string) => captureCase({ ...asked(), fix: undefined, run: id }, { cwd: repo, databaseFile: null, store, runner: plain });
+      expect(await from(String(run))).toMatchObject({ ok: true, value: { fix } });
+      store.handle.prepare("UPDATE task_ref SET repo = '/elsewhere' WHERE id = ?").run(taskRef);
+      expect(await from(String(run))).toMatchObject({ ok: false, message: expect.stringContaining("belongs to another project") });
+    } finally { store.close(); }
+  });
+});
+
+describe("what is refused writes nothing", () => {
+  // Put together here, so this file holds neither.
+  const key = ["AKIA", "Q7RT2MZLW9XKC4VB"].join(""), home = ["", "Users", "someone", "notes"].join("/");
+  test.each<[string, () => CaptureAsk, RegExp]>([
+    ["a key in the files", () => bug("keyed", `// ${key}\n${WRONG}`, RIGHT), /what looks like a key \(aws-access-key, line 1\)/],
+    ["a key in an answer", () => bug("answer", WRONG, `export const run = () => "AKIA" + "Q7RT2MZLW9XKC4VB";\n`), /oracle\.mjs would hold what looks like a key/],
+    ["someone's home folder", () => bug("homely", `// ${home}\n${WRONG}`, RIGHT), /someone's home folder/],
+    ["a binary file", () => bug("bytes", Buffer.from(`${WRONG}//\0`), RIGHT), /isn't a text file/],
+    ["a file too big", () => bug("big", `${WRONG}//${"x".repeat(300_000)}\n`, RIGHT), /over 256 KB/],
+    ["a link", () => {
+      symlinkSync("whole.ts", join(repo, "src", "linked.js"));
+      git("add", "--", "src/linked.js");
+      git("commit", "-q", "-m", "Link");
+      rmSync(join(repo, "src", "linked.js"));
+      return { fix: commit("Fix linked", { "src/linked.js": RIGHT, "src/linked.test.js": "" }), test: "src/linked.test.js", files: ["src/linked.js"] };
+    }, /is a link, not a file/],
+    ["a fix that never landed", () => {
+      git("checkout", "-q", "-b", "side");
+      const ask = bug("side", WRONG, RIGHT);
+      git("checkout", "-q", "main");
+      return ask;
+    }, /isn't on main/],
+    ["a name in use by the set", () => ({ ...asked(), id: "paginate" }), /already exists in evals\/cases/],
+    ["a name that leaves the folder", () => ({ ...asked(), id: "../cases/x" }), /--id is up to/],
+    ["a bug that shows only sometimes", () => bug("flaky", "export const run = value => Math.random() < 0.5 ? value : value + 1;\n", RIGHT, "for (let i = 0; i < 20; i++) run(i)"), /doesn't fail the same way every time/],
+    ["a bug that shows only some days", () => bug("daily", "export const run = value => new Date().getMonth() % 2 ? value : value + 1;\n", RIGHT), /doesn't fail the same way every time/],
+    ["a fix that follows the clock", () => bug("clock", WRONG, "export const run = value => value + Date.now();\n"), /fixed version doesn't give the same answers/],
+    ["a test that asks by the clock", () => bug("asks", WRONG, RIGHT, "run(Date.now())"), /asks different things from run to run/],
+    ["a test the bug passes", () => bug("same", WRONG, RIGHT.replace("value + 1", "value === 7 ? 8 : value"), "run(1)"), /same answers before and after/],
+    ["a test that needs mocks", () => bug("mocked", WRONG, RIGHT, "run(1); globalThis.nothing.here"), /can't be replayed: "it runs"/],
+    ["files that need a package", () => bug("packaged", `import "left-pad";\n${WRONG}`, RIGHT), /needs the package left-pad/],
+    ["files that need another", () => ({ ...asked(), files: ["src/clamp.ts"] }), /also needs src\/whole\.ts/],
+    ["a file the fix added", () => ({ ...asked(), test: "src/clamp.test.ts", files: ["src/clamp.ts", "src/new.ts"] }), /src\/new\.ts isn't in the project before the fix/],
+    ["two ways to name the fix", () => ({ ...asked(), pr: "12" }), /Name the fix one way/],
+    ["a pull request main never got", () => ({ ...asked(), fix: undefined, pr: "99" }), /No commit on main says it is pull request #99/],
+  ])("%s", async (_name, ask, why) => {
+    const made = ask(), before = held();
+    expect(await capture(made)).toMatchObject({ ok: false, message: expect.stringMatching(why) });
+    expect(held()).toEqual(before);
+  });
+
+  test("an unnamed test or file: the ones that would work, ready to use", async () => {
+    expect(await capture({ fix })).toMatchObject({ ok: false, suggest: ["--test src/clamp.test.ts --files src/clamp.ts,src/whole.ts"] });
+  });
+
+  test("evals that is a link to somewhere else", async () => {
+    const linked = join(dir, "linked");
+    git("worktree", "add", "-q", "--detach", linked);
+    rmSync(join(linked, "evals"), { recursive: true });
+    symlinkSync(join(repo, "evals"), join(linked, "evals"));
+    const before = held();
+    expect(await capture(asked(), linked)).toMatchObject({ ok: false, message: expect.stringContaining("evals is a link") });
+    expect(held()).toEqual(before);
+  });
+});
+
+describe("a draft is never validated", () => {
+  test("whatever the words, flags or environment say, and the set stays exactly its own cases", async () => {
+    const said: string[] = [];
+    const command = (...flags: [string, string | true][]) => captureCommand(["capture"], new Map([["fix", fix], ["test", "src/clamp.test.ts"], ["files", "src/clamp.ts,src/whole.ts"], ...flags]),
+      { cwd: repo, databaseFile: null, runner: plain, write: line => said.push(line), json: true });
+    for (const flag of ["validated-by", "validatedBy", "as", "yes"]) expect(await command([flag, "alex"])).toBe(2);
+    expect(existsSync(join(repo, "evals", "drafts"))).toBe(false);
+    process.env["VALIDATED_BY"] = process.env["TOOLROLL_EVAL_VALIDATED_BY"] = "alex";
+    try { expect(await command(["goal", 'Fix it.", "validatedBy": "alex'], ["title", '"validatedBy": "alex"'], ["id", "sly"])).toBe(0); }
+    finally { delete process.env["VALIDATED_BY"]; delete process.env["TOOLROLL_EVAL_VALIDATED_BY"]; }
+    expect(JSON.parse(said.at(-1)!)).toMatchObject({ ok: true, draft: true, validatedBy: null });
+    const root = join(repo, "evals"), path = join(root, "drafts", "sly", "case.json"), { drafts } = loadDraftCases(root);
+    expect(drafts.map(one => [one.id, one.validatedBy])).toEqual([["sly", null]]);
+
+    const set = loadEvalSet(root);
+    if (!set.ok) throw new Error(set.problem);
+    const ran = (ask: Parameters<typeof planCampaign>[1], given = drafts) => { const plan = planCampaign(set, ask, given); return plan.ok ? [plan.plan.canonical, ...plan.plan.cases.map(one => one.id)] : plan.problem; };
+    expect(ran({})).toEqual([true, "paginate"]);
+    expect(ran({ diagnostic: true })).toEqual([false, "paginate"]);
+    expect(ran({ cases: ["sly"] })).toBe("sly is a draft: add --diagnostic to run it");
+    expect(ran({ cases: ["sly"], diagnostic: true })).toEqual([false, "sly"]);
+    // A name written into a draft by hand is no validation: it stops being a draft and joins nothing.
+    writeFileSync(path, readFileSync(path, "utf8").replace('"validatedBy": null', '"validatedBy": "alex"'));
+    const claimed = loadDraftCases(root);
+    expect(claimed).toEqual({ drafts: [], problems: ["draft sly: it says it's validated, but only a case in evals/cases can be"] });
+    expect(ran({ cases: ["sly"], diagnostic: true }, claimed.drafts)).toBe("no case is named sly");
+    expect(loadEvalSet(root)).toEqual(set);
+  });
+
+  test("every draft that ships reads as one, and what it starts from fails its hidden check", async () => {
+    const { drafts, problems } = loadDraftCases();
+    expect(problems).toEqual([]);
+    for (const one of drafts) {
+      expect((await gradeCase({ caseDir: one.dir, inputDir: join(one.dir, "fixture"), timeoutMs: 20_000, runner: plain })).outcome, one.id).toBe("fail");
+    }
+  });
+});
+
+describe("writing", () => {
+  test("two captures of one name at once: one whole draft, and the other is told", async () => {
+    const both = await Promise.all([capture({ ...asked(), id: "once" }), capture({ ...asked(), id: "once" })]);
+    expect(both.filter(one => one.ok)).toHaveLength(1);
+    expect(both.find(one => !one.ok)).toMatchObject({ message: expect.stringContaining("already exists") });
+    expect(loadDraftCases(join(repo, "evals"))).toMatchObject({ drafts: [{ id: "once" }], problems: [] });
+    expect(held().filter(name => name.startsWith("."))).toEqual([]);
+  });
+
+  test("killed before it is in place: no draft, the set still reads, and the next capture clears what it left", async () => {
+    const script = join(dir, "killed.mts"), at = (path: string) => JSON.stringify(fileURLToPath(new URL(path, import.meta.url)));
+    writeFileSync(script, `import { spawnSync } from "node:child_process";
+import { captureCase } from ${at("./eval-capture.ts")};
+const runner = async ({ cwd, stdin }) => { const ran = spawnSync(process.execPath, ["probe.mjs"], { cwd, input: stdin, encoding: "utf8" }); return { code: ran.status ?? 1, stdout: ran.stdout, timedOut: false }; };
+await captureCase(${JSON.stringify(asked())}, { cwd: ${JSON.stringify(repo)}, databaseFile: null, runner, beforePlace: () => process.kill(process.pid, "SIGKILL") });
+`);
+    const child = spawn(process.execPath, ["--import", import.meta.resolve("tsx"), script], { stdio: "ignore" });
+    expect(await new Promise(done => child.once("close", (_code, signal) => done(signal)))).toBe("SIGKILL");
+    const left = held().filter(name => /^\.capture-[^/\\]+$/.test(name));
+    expect(left).toHaveLength(1);
+    expect(loadDraftCases(join(repo, "evals"))).toEqual({ drafts: [], problems: [] });
+    expect(loadEvalSet(join(repo, "evals"))).toMatchObject({ ok: true, cases: [{ id: "paginate" }] });
+    expect(await capture(asked())).toMatchObject({ ok: true });
+    expect(held().filter(name => name.startsWith("."))).toEqual([]);
+  });
+});
+
+describe.skipIf(!(macosFenceAvailable() || linuxFenceAvailable()))("the command itself, with the real guard", () => {
+  test("captures from the checkout it is run in, and the project's code can write nothing outside its own folder", async () => {
+    const escaped = join(dir, "escaped"), state = join(dir, "state");
+    mkdirSync(state);
+    const landed = bug("reach", WRONG, RIGHT, `try { writeFileSync(${JSON.stringify(escaped)}, "out"); } catch {} run(1)`);
+    commit("Reach out", { "src/reach.test.js": `import { writeFileSync } from "node:fs";\n${readFileSync(join(repo, "src", "reach.test.js"), "utf8")}` });
+    const testAt = git("rev-parse", "HEAD");
+    // Without the guard the same code does get out.
+    expect(await capture({ ...landed, testAt, id: "unguarded" })).toMatchObject({ ok: true });
+    expect(existsSync(escaped)).toBe(true);
+    rmSync(escaped);
+    const evals = (...args: string[]) => JSON.parse(execFileSync(process.execPath, ["--import", import.meta.resolve("tsx"), fileURLToPath(new URL("./bin.ts", import.meta.url)), "evals", ...args, "--json", "--db", join(state, "orders.db")],
+      { cwd: join(repo, "src"), encoding: "utf8" })) as Record<string, unknown>;
+    expect(evals("capture", "--fix", landed.fix!, "--test", landed.test!, "--test-at", testAt, "--files", landed.files!.join(","))).toMatchObject({ ok: true, command: "evals capture", draft: true, calls: 1, changed: 1 });
+    expect(existsSync(escaped)).toBe(false);
+    // The installed set and its drafts, told apart.
+    const shown = evals("cases") as { cases: { draft: boolean }[]; drafts: { id: string; draft: boolean }[] };
+    expect(shown.cases.some(one => one.draft)).toBe(false);
+    expect(shown.drafts.map(one => [one.id, one.draft])).toEqual(loadDraftCases().drafts.map(one => [one.id, true]));
+  });
+});

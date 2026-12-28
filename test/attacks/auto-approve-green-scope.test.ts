@@ -59,6 +59,11 @@ describe("codex r1 #2: only product code, tests, docs, the changelog and a versi
     // scoring, nightly ingestion and their contracts.
     ["evals/manifest.json", "{}\n"],
     ["evals/cases/paginate/oracle.mjs", "export const files = [];\n"],
+    // A captured draft and what writes it (eval-capture.ts) are held like the set they may join.
+    ["evals/drafts/some-bug/case.json", "{}\n"],
+    ["evals/drafts/some-bug/fixture/readme.md", "# Fixture\n"],
+    ["src/eval-capture.ts", "export {};\n"],
+    ["src/eval-capture-programs.ts", "export {};\n"],
     ["src/evals.ts", "export {};\n"],
     ["src/eval-oracle.ts", "export {};\n"],
     ["src/eval-hooks.ts", "export const EVAL_HOOKS = [];\n"],

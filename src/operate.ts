@@ -700,6 +700,10 @@ ${process.platform === "win32" ? "  toolroll config unconfined-agents [allow|ref
   toolroll retention set <kind> <period>   evidence|checkouts|chat|notifications, 1d|30d|1y|forever (instance operator)
   toolroll backup now|list          back the database up now; list backups and how the last ones went
   toolroll restore <file> [--dry-run]  put a backup back (Toolroll stopped; the current database is kept)
+  toolroll evals cases                the eval cases a person validated, and the drafts apart
+  toolroll evals capture --fix <commit>|--pr <n>|--run <n> --test <file> --files <a,b>
+                                        in a Toolroll checkout: turn a fixed bug and its test into a draft eval case
+                                        (no model; without --test and --files it lists what would work)
   toolroll review show|on|off --repo <path>  one automatic review of each finished build; only HIGH findings send it back
   toolroll task review <id> --brief   compact saved result, checks and findings; --run <id>, --all, --json
   toolroll policy show|set          the organisation policy; an instance operator sets it with --providers claude,codex|any,
@@ -1119,6 +1123,8 @@ export const OPERATE_VALUE_FLAGS: ReadonlySet<string> = new Set([
   // evals: the cases a diagnostic campaign runs, its k, an attempt's world and what its builds may not read, and the
   // stuck campaign a person ends (recover --abandon).
   "case", "k", "world", "deny", "abandon",
+  // evals capture: the fix, the test that proves it, and the files the case holds (eval-capture.ts).
+  "fix", "pr", "test", "test-at", "only", "files",
   "token-file", "bin", "poll", "github", "remote", "head-prefix", "password",
   // v102: project rules.
   "not-requester", "protect", "protect-paths",
@@ -16620,25 +16626,27 @@ export async function refreshGithubNightlies(store: Store, now: () => Date, read
 }
 
 /**
- * `toolroll evals run | attempt | cases | recover` (docs/plans/evals-nightly.md, part C).
+ * `toolroll evals run | attempt | cases | capture | recover` (docs/plans/evals-nightly.md, part C).
  *
  * - `run [--diagnostic] [--case a,b] [--k n] --as <you> --token <password>`: admit a campaign (a person's proof, the
  *   no release busy) and run it to its end from this installed plane. With no flags it is canonical,
- *   refused while any case is a draft. Each attempt is a child process: `evals attempt`.
+ *   refused while any case is a draft; one of `evals/drafts` runs only by name with --diagnostic. Each attempt is a
+ *   child process: `evals attempt`.
  * - `attempt <campaign> <case> <n> --world <dir> --db <world db>`: one attempt's world (eval-world.ts). Only under its
  *   runner's dispatch gate, and only on the world's own database.
- * - `cases`: each installed case, its version, its pin, and whether a person has validated it yet.
+ * - `cases`: each installed case, its version, its pin, and whether a person has validated it yet; drafts apart.
+ * - `capture`: a fixed bug as a draft case in the checkout it is run in (eval-capture.ts). No model, no password.
  * - `recover [--abandon <campaign>]`: settle campaigns whose runner stopped; with --abandon, a person ends a stuck one.
  */
 export async function evalsCommand(positional: readonly string[], flags: Map<string, string | true>, context: Context): Promise<number> {
   const { write, json } = context;
   // Loaded when an eval command runs, so no other command (nor the console's bundle) pays for the eval runner.
-  const { admitEvalCampaign, campaignSpending, EVALS_ROOT, installedBuildDigest, loadEvalSet, planCampaign, recoverEvalCampaigns, runEvalCampaign } = await import("./evals.js");
+  const { admitEvalCampaign, campaignSpending, EVALS_ROOT, installedBuildDigest, loadDraftCases, loadEvalSet, planCampaign, recoverEvalCampaigns, runEvalCampaign } = await import("./evals.js");
   const { inEvalWorld } = await import("./eval-gate.js");
   const { evalCliEntry, runEvalWorld } = await import("./eval-world.js");
   const action = positional[0];
   const command = `evals${action === undefined ? "" : ` ${action}`}`;
-  const usage = "Use: toolroll evals compare [--saved] [--case <ids>] [--arms lead,claude,codex,neon] [--k <n>] [--out <file>] [--json] | toolroll evals run [--diagnostic] [--case <ids>] [--k <n>] --as <you> --token <password> | toolroll evals cases | toolroll evals recover [--abandon <campaign> --as <you> --token <password>]";
+  const usage = "Use: toolroll evals compare [--saved] [--case <ids>] [--arms lead,claude,codex,neon] [--k <n>] [--out <file>] [--json] | toolroll evals run [--diagnostic] [--case <ids>] [--k <n>] --as <you> --token <password> | toolroll evals cases | toolroll evals capture --fix <commit> --test <file> --files <a,b> | toolroll evals recover [--abandon <campaign> --as <you> --token <password>]";
   if (action === "compare") {
     const {
       CompareEvalRefusedError,
@@ -16705,6 +16713,7 @@ export async function evalsCommand(positional: readonly string[], flags: Map<str
       () => renderCompareReportLines(report),
     );
   }
+  if (action === "capture") return (await import("./eval-capture.js")).captureCommand(positional, flags, { cwd: process.cwd(), databaseFile: context.databaseFile, store: context.store, write, json });
   if (action === "recover" && flags.has("abandon")) return evalsAbandonCommand(flags, context);
   if (action === "recover") {
     // A campaign whose runner stopped: its unfinished attempts recorded as interrupted, then it ends incomplete.
@@ -16714,8 +16723,11 @@ export async function evalsCommand(positional: readonly string[], flags: Map<str
   if (action === "cases") {
     const set = loadEvalSet();
     if (!set.ok) return fail(write, json, command, "unreadable", set.problem, EXIT.failed);
-    const cases = set.cases.map(one => ({ id: one.id, kind: one.kind, version: one.version, pin: one.pin, validatedBy: one.validatedBy, draft: one.validatedBy === null }));
-    return succeed(write, json, command, { manifestDigest: set.manifestDigest, cases }, () => cases.map(one => `${one.id} (${one.kind}) ${one.version.slice(0, 12)} on ${one.pin.model}: ${one.draft ? "draft, awaiting a person's validation" : `validated by ${one.validatedBy}`}`));
+    const shown = (one: (typeof set.cases)[number]) => ({ id: one.id, kind: one.kind, version: one.version, pin: one.pin, validatedBy: one.validatedBy, draft: one.validatedBy === null });
+    const line = (one: ReturnType<typeof shown>) => `${one.id} (${one.kind}) ${one.version.slice(0, 12)} on ${one.pin.model}: ${one.draft ? "draft, awaiting a person's validation" : `validated by ${one.validatedBy}`}`;
+    const kept = loadDraftCases(), cases = set.cases.map(shown), drafts = kept.drafts.map(shown);
+    return succeed(write, json, command, { manifestDigest: set.manifestDigest, cases, drafts, draftProblems: kept.problems }, () => [...cases.map(line),
+      ...(drafts.length + kept.problems.length === 0 ? [] : ["", "Drafts, counted in no canonical campaign (run one with --diagnostic --case <id>):", ...drafts.map(line), ...kept.problems])]);
   }
   if (action === "attempt") {
     // Only its campaign's runner starts an attempt: under the runner's dispatch gate, on the world's own database.
@@ -16727,7 +16739,7 @@ export async function evalsCommand(positional: readonly string[], flags: Map<str
     try { worldDir = realpathSync(world); } catch { return fail(write, json, command, "refused", "The world's folder can't be read.", EXIT.refused); }
     if (resolve(context.databaseFile) !== join(worldDir, "toolroll", "orders.db")) return fail(write, json, command, "refused", "An eval attempt runs only on its world's own database.", EXIT.refused);
     const set = loadEvalSet();
-    const one = set.ok ? set.cases.find(item => item.id === caseId) : undefined;
+    const one = set.ok ? [...set.cases, ...loadDraftCases().drafts].find(item => item.id === caseId) : undefined;
     if (one === undefined) return fail(write, json, command, "refused", set.ok ? `No case is named ${caseId}.` : set.problem, EXIT.refused);
     const deny = (text(flags, "deny") ?? "").split(",").filter(path => path !== "" && isAbsolute(path));
     const report = await runEvalWorld(one, { worldDir, databaseFile: context.databaseFile, deny, timeoutMs: one.timeoutMinutes * 60_000 });
@@ -16740,7 +16752,7 @@ export async function evalsCommand(positional: readonly string[], flags: Map<str
   const cases = text(flags, "case");
   const set = loadEvalSet();
   if (!set.ok) return fail(write, json, command, "unreadable", set.problem, EXIT.failed);
-  const planned = planCampaign(set, { ...(cases === undefined ? {} : { cases: cases.split(",").filter(Boolean) }), ...(k === undefined ? {} : { k: Number(k) }), diagnostic: flag(flags, "diagnostic") });
+  const planned = planCampaign(set, { ...(cases === undefined ? {} : { cases: cases.split(",").filter(Boolean) }), ...(k === undefined ? {} : { k: Number(k) }), diagnostic: flag(flags, "diagnostic") }, loadDraftCases().drafts);
   if (!planned.ok) return fail(write, json, command, "refused", planned.problem, EXIT.refused);
   const acting = await askCredentials(flags, context);
   if (acting === null) return fail(write, json, command, "usage", "An eval campaign is started with your password: add --as <you> --token <password>.", EXIT.usage);
