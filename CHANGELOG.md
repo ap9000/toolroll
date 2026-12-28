@@ -5,6 +5,20 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## Unreleased
+
+### Changed
+
+- **Shorter MCP tool list.** `toolroll mcp` lists 12 tools instead of 38, so an agent reads less on every turn.
+  `find_tools` describes the rest; `call_read_tool` and `call_write_tool` run them.
+
+### Action needed
+
+- **Clients that pin MCP tools.** 29 tools left the list. Allow `find_tools`, `call_read_tool` and `call_write_tool` to
+  keep them. Calls by a tool's own name still work.
+- **Clients that deny an MCP tool.** `call_write_tool` can still run a tool you deny by name, such as `propose_cancel`.
+  Deny `call_write_tool` too. A person still confirms every proposal.
+
 ## 0.9.259 — 2026-12-27
 
 Releases can be checked again.

@@ -24,7 +24,7 @@ import { ASSIGNMENT_TOOLS, assignmentForCoordinator } from "./assignment-adapter
 import { parseContract, toModelSchema } from "./contracts/contract.js";
 import { GATEWAY_TOOL_INPUTS, GATEWAY_TOOL_OUTPUTS, type GatewayToolInput, type GatewayToolName, type ThreadTool } from "./contracts/gateway-tools.js";
 import { reportToolOutput } from "./contracts/lead-tools.js";
-import { openToolCall } from "./mcp-lookup.js";
+import { openToolCall, type OpenedCall } from "./mcp-lookup.js";
 import { answerThreads, isThreadTool, THREAD_DESCRIPTIONS } from "./mcp-threads.js";
 
 import type { Store } from "./store.js";
@@ -603,10 +603,27 @@ function adapterOutcome(name: CanvasTool | ThreadTool, answer: AdapterAnswer): C
 
 type CoordinatorCall = Omit<ToolContext, "who" | "now"> & { clock: () => Date; canvasRepos?: () => readonly string[] | null };
 
+type Standing = { who: ToolContext["who"] } | { outcome: CallOutcome };
+
+/** The live credential row and schema, read inside the caller's transaction: every tools/call passes here first. */
+function standing(store: Store, token: string): Standing {
+  if (!store.schemaCurrent()) return { outcome: { kind: "error", code: -32000, message: "the database schema moved underneath this server — restart it", fatal: true } };
+  const session = authenticateCoordinator(store, token);
+  return session.ok ? { who: session.who } : { outcome: { kind: "error", code: -32000, message: "this credential no longer stands — the server exits", fatal: true } };
+}
+
+/** `openToolCall` for a credential that still stands: what the lookup itself answers is refused like any other call. */
+export function openCoordinatorCall(store: Store, token: string, registry: readonly Tool[], params: Record<string, unknown>): OpenedCall {
+  const opened = openToolCall(registry, params);
+  if (!("outcome" in opened)) return opened;
+  const stands = store.transact(() => standing(store, token));
+  return "outcome" in stands ? stands : opened;
+}
+
 /** A call on the local stdio server: the Direct Chat reads, then every other tool. A wait settles later, or with null
  * once `signal` says its caller went away. */
 export function callLocalTool(call: CoordinatorCall, params: Record<string, unknown>, signal: AbortSignal): CallOutcome | Promise<CallOutcome | null> {
-  const opened = openToolCall(LOCAL_TOOLS, params);
+  const opened = openCoordinatorCall(call.store, call.token, LOCAL_TOOLS, params);
   if ("outcome" in opened) return opened.outcome;
   const name = opened.params["name"];
   if (!isThreadTool(name)) return callCoordinatorTool(call, opened.params);
@@ -632,18 +649,17 @@ export function callCoordinatorTool(
       enrolled: canvasRepos ?? (() => call.enrolled) }, name, callArguments(params)));
   }
   return store.transact((): CallOutcome => {
-    if (!store.schemaCurrent()) return { kind: "error", code: -32000, message: "the database schema moved underneath this server — restart it", fatal: true };
+    const stands = standing(store, token);
+    if ("outcome" in stands) return stands.outcome;
     if (!Object.hasOwn(HANDLERS, name)) return { kind: "error", code: -32602, message: `no tool \`${name}\``, fatal: false };
     const ordinary = name as OrdinaryTool;
-    const session = authenticateCoordinator(store, token);
-    if (!session.ok) return { kind: "error", code: -32000, message: "this credential no longer stands — the server exits", fatal: true };
     const rawArgs = callArguments(params);
     if (rawArgs === null) return { kind: "error", code: -32602, message: "arguments must be an object", fatal: false };
     // The call is read by the schema tools/list advertised (review finding 2): unknown fields, bad types, bad enums,
     // and bound violations are protocol errors (InvalidParams) naming each path, never tool refusals.
     const read = parseContract<Record<string, unknown>>(GATEWAY_TOOL_INPUTS[ordinary] as never, rawArgs);
     if (!read.ok) return { kind: "error", code: -32602, message: read.issues.map(one => one.line).join("; "), fatal: false };
-    const answered = HANDLERS[ordinary].handle({ store, token, who: session.who, now: clock(), ...rest }, read.value as never);
+    const answered = HANDLERS[ordinary].handle({ store, token, who: stands.who, now: clock(), ...rest }, read.value as never);
     // Checked against its output schema before delivery; a disagreement is reported, never refused.
     if (answered.ok) reportToolOutput("gateway", ordinary, GATEWAY_TOOL_OUTPUTS[ordinary], answered.body);
     return { kind: "result", result: answerResult(answered) };

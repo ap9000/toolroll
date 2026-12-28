@@ -18,10 +18,10 @@ import { tokenLive, tokenProjects } from "./api-tokens.js";
 import { oauthProjects, oauthTokenAllowed, RESOURCE_PATH } from "./oauth-grant.js";
 import { isCanvasTool } from "./contracts/canvas.js";
 import { authenticateCoordinator } from "./coordinator.js";
-import { listedTools, openToolCall } from "./mcp-lookup.js";
+import { listedTools } from "./mcp-lookup.js";
 import {
   LEGACY, MAX_REQUEST, META_CAPABILITIES, META_SERVER, META_VERSION, MODERN, TOOLS, UNSUPPORTED_VERSION,
-  callCoordinatorTool, capabilitiesShape, readMessage, shapeResult, toolsPayload, type CallOutcome, type Json,
+  callCoordinatorTool, openCoordinatorCall, capabilitiesShape, readMessage, shapeResult, toolsPayload, type CallOutcome, type Json,
 } from "./mcp-core.js";
 import { callPersonTool, personTools, type Person, type RunOperateAs } from "./mcp-person.js";
 import { limitWords, SOURCE_BUDGET_DEFAULTS, SourceAdmission, type Admission } from "./request-budget.js";
@@ -120,7 +120,7 @@ export function createMcpHttp(options: McpHttpOptions): (request: IncomingMessag
   };
 
   const call = async (caller: Caller, asked: Record<string, unknown>): Promise<CallOutcome> => {
-    const opened = caller.kind === "coordinator" ? openToolCall(TOOLS, asked) : { params: asked };
+    const opened = caller.kind === "coordinator" ? openCoordinatorCall(store, caller.token, TOOLS, asked) : { params: asked };
     if ("outcome" in opened) return opened.outcome;
     const { params } = opened;
     const canvasRepos = isCanvasTool(params["name"]) ? options.canvasRepos ?? options.enrolled : undefined;

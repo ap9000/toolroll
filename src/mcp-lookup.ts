@@ -11,6 +11,7 @@ import { parseContract, toModelSchema } from "./contracts/contract.js";
 import { GATEWAY_LOOKUP_INPUTS, type GatewayToolName } from "./contracts/gateway-tools.js";
 import type { CallOutcome, Json } from "./mcp-core.js";
 
+export type OpenedCall = { params: Record<string, unknown> } | { outcome: CallOutcome };
 type Listed = { name: string; description: string; inputSchema: Json };
 
 /** Shown to every coordinator, in this order after the registry's own. */
@@ -19,11 +20,17 @@ const ALWAYS: ReadonlySet<string> = new Set<GatewayToolName>([
   "claim_assignment", "get_assignment_inbox", "acknowledge_assignment_delivery",
 ]);
 
-/** The tools that record something (a filing, a proposal, an assignment's owner or receipt); every other one only reads. */
+/** The tools that record something (a filing, a proposal, an assignment's owner, delivery or receipt); every other one
+ * only reads. get_assignment_inbox saves the batch it hands over and where that consumer stands. */
 const CHANGES: ReadonlySet<string> = new Set<GatewayToolName>([
-  "claim_assignment", "acknowledge_assignment", "acknowledge_assignment_delivery", "file_proposal", "file_roadmap_item",
+  "claim_assignment", "acknowledge_assignment", "get_assignment_inbox", "acknowledge_assignment_delivery", "file_proposal", "file_roadmap_item",
   "propose_next", "propose_reserve", "propose_hold", "propose_unhold", "propose_scope", "propose_cancel", "propose_answer",
 ]);
+
+/** What people call an act whose tool is described in other words. */
+const ALSO: Partial<Record<GatewayToolName, string>> = {
+  propose_next: "reorder order first top up priority", propose_scope: "tighten plan goal criteria", propose_unhold: "resume", propose_hold: "pause",
+};
 
 const callerOf = (name: string): "call_read_tool" | "call_write_tool" => CHANGES.has(name) ? "call_write_tool" : "call_read_tool";
 const FOUND_AT_MOST = 6;
@@ -38,15 +45,18 @@ export function listedTools(registry: readonly Listed[]): Listed[] {
     ...registry.filter(one => ALWAYS.has(one.name)),
     lookup("find_tools", "Describe Toolroll's other tools, with the input each takes: by exact name, or by what you want to do."),
     lookup("call_read_tool", `Run one of the other reads; find_tools gives its input. Nothing changes. ${named("call_read_tool")}.`),
-    lookup("call_write_tool", `File or propose with one of the other tools; find_tools gives its input. A person still decides: nothing here approves. ${named("call_write_tool")}.`),
+    lookup("call_write_tool", `File, propose or record with one of the other tools; find_tools gives its input. Allowing this allows every tool it names, even one your client denies by its own name. A person still decides: nothing here approves. ${named("call_write_tool")}.`),
   ];
 }
 
 function find(registry: readonly Listed[], query: string): Json {
   const rest = registry.filter(one => !ALWAYS.has(one.name));
   const words = [...new Set(query.toLowerCase().split(/[^a-z0-9_]+/).filter(one => one.length >= 3))];
-  const named = rest.filter(one => words.includes(one.name));
-  const score = (one: Listed) => words.reduce((sum, word) => sum + (one.name.includes(word) ? 5 : 0) + (one.description.toLowerCase().includes(word) ? 1 : 0), 0);
+  // "queue" is a name in a list of nothing but names, and only a word in a sentence.
+  const onlyNames = words.every(word => registry.some(one => one.name === word));
+  const named = rest.filter(one => words.includes(one.name) && (onlyNames || one.name.includes("_")));
+  const score = (one: Listed) => words.reduce((sum, word) => sum + (one.name.includes(word) ? 5 : 0)
+    + (ALSO[one.name as GatewayToolName]?.split(" ").includes(word) ? 3 : 0) + (one.description.toLowerCase().includes(word) ? 1 : 0), 0);
   const found = named.length > 0 ? named : rest.map(one => ({ one, score: score(one) })).filter(hit => hit.score > 0).sort((a, b) => b.score - a.score).map(hit => hit.one);
   if (found.length === 0) return { tools: [], next: `Nothing matched. Ask by name: ${rest.map(one => one.name).join(", ")}.` };
   return { tools: found.slice(0, FOUND_AT_MOST).map(one => ({ name: one.name, call: callerOf(one.name), description: one.description, inputSchema: one.inputSchema })) };
@@ -56,7 +66,7 @@ function find(registry: readonly Listed[], query: string): Json {
  * A tools/call as the call it stands for. `registry` is what this transport offers, so a tool it doesn't have can be
  * neither found nor reached here; everything else about the call is decided where a direct one is.
  */
-export function openToolCall(registry: readonly Listed[], params: Record<string, unknown>): { params: Record<string, unknown> } | { outcome: CallOutcome } {
+export function openToolCall(registry: readonly Listed[], params: Record<string, unknown>): OpenedCall {
   const name = params["name"];
   if (typeof name !== "string" || !Object.hasOwn(GATEWAY_LOOKUP_INPUTS, name)) return { params };
   const invalid = (message: string) => ({ outcome: { kind: "error", code: -32602, message, fatal: false } as const });
@@ -72,7 +82,7 @@ export function openToolCall(registry: readonly Listed[], params: Record<string,
   if (!registry.some(one => one.name === read.value.name)) return invalid(`no tool \`${read.value.name}\``);
   const caller = callerOf(read.value.name);
   if (caller !== name) {
-    return { outcome: { kind: "result", result: { content: [{ type: "text", text: `${read.value.name} ${caller === "call_write_tool" ? "changes something" : "only reads"}: use ${caller}.` }], isError: true } } };
+    return { outcome: { kind: "result", result: { content: [{ type: "text", text: `${read.value.name} ${caller === "call_write_tool" ? "records something" : "only reads"}: use ${caller}.` }], isError: true } } };
   }
   return { params: { ...params, name: read.value.name, arguments: read.value.arguments ?? {} } };
 }

@@ -784,7 +784,7 @@ describe("the MCP stdio server", () => {
         inputSchema: callOther,
       },
       {
-        name: "call_write_tool", description: "File or propose with one of the other tools; find_tools gives its input. A person still decides: nothing here approves. acknowledge_assignment, propose_next, propose_reserve, propose_hold, propose_unhold, propose_scope, propose_cancel, propose_answer, file_roadmap_item.",
+        name: "call_write_tool", description: "File, propose or record with one of the other tools; find_tools gives its input. Allowing this allows every tool it names, even one your client denies by its own name. A person still decides: nothing here approves. acknowledge_assignment, propose_next, propose_reserve, propose_hold, propose_unhold, propose_scope, propose_cancel, propose_answer, file_roadmap_item.",
         inputSchema: callOther,
       },
     ];
@@ -841,8 +841,8 @@ describe("the MCP stdio server", () => {
   });
 
   // Name, and whether it records something. This is the whole registry as it was when tools/list named all 38.
-  const WRITES = ["claim_assignment", "acknowledge_assignment", "acknowledge_assignment_delivery", "propose_next", "propose_reserve", "propose_hold", "propose_unhold", "propose_scope", "propose_cancel", "propose_answer", "file_proposal", "file_roadmap_item"];
-  const READS = ["get_project_context", "get_code_map", "canvas_list_screens", "canvas_read_pins", "get_assignment", "list_assignment_updates", "get_assignment_brief", "get_assignment_inbox", "status", "list_tasks", "get_task", "list_repos", "recap", "list_decisions", "queue", "get_decision", "get_contract", "get_roadmap_schema", "list_roadmap", "get_roadmap_item", "search_memory", "list_memory_decisions", "list_threads", "read_thread", "search_threads", "wait_thread"];
+  const WRITES = ["claim_assignment", "acknowledge_assignment", "get_assignment_inbox", "acknowledge_assignment_delivery", "propose_next", "propose_reserve", "propose_hold", "propose_unhold", "propose_scope", "propose_cancel", "propose_answer", "file_proposal", "file_roadmap_item"];
+  const READS = ["get_project_context", "get_code_map", "canvas_list_screens", "canvas_read_pins", "get_assignment", "list_assignment_updates", "get_assignment_brief", "status", "list_tasks", "get_task", "list_repos", "recap", "list_decisions", "queue", "get_decision", "get_contract", "get_roadmap_schema", "list_roadmap", "get_roadmap_item", "search_memory", "list_memory_decisions", "list_threads", "read_thread", "search_threads", "wait_thread"];
   test("the registry is the same 38 tools", () => {
     expect(LOCAL_TOOLS.map(one => one.name).sort()).toEqual([...WRITES, ...READS].sort());
   });
@@ -858,12 +858,51 @@ describe("the MCP stdio server", () => {
       // Each argument below is one the tool's own schema refuses or accepts, so both roads reach its own check.
       for (const args of [{}, { unexpected: true }]) expect(await ask(1, own!, { name, arguments: args })).toEqual(await ask(1, name!, args));
       const wrong = await ask(2, other!, { name, arguments: {} });
-      expect(wrong["result"]).toMatchObject({ isError: true, content: [{ text: `${name} ${own === "call_write_tool" ? "changes something" : "only reads"}: use ${own}.` }] });
+      expect(wrong["result"]).toMatchObject({ isError: true, content: [{ text: `${name} ${own === "call_write_tool" ? "records something" : "only reads"}: use ${own}.` }] });
       const found = await ask(3, "find_tools", { query: name });
       const body = JSON.parse((found["result"] as { content: { text: string }[] }).content[0]!.text) as { tools: { name: string; call: string }[] };
       const listedAlready = ["get_assignment_inbox", "acknowledge_assignment_delivery", "claim_assignment", "status", "list_tasks", "get_task", "list_repos", "get_decision", "file_proposal"].includes(name!);
       if (listedAlready) expect(body.tools.map(one => one.name)).not.toContain(name);
       else expect(body.tools).toEqual([{ ...LOCAL_TOOLS.find(one => one.name === name)!, call: own }].map(one => ({ name: one.name, call: one.call, description: one.description, inputSchema: one.inputSchema })));
+    });
+
+  test("the read caller writes nothing, and the inbox, which saves its batch, is refused there", async () => {
+    const filed = fileCoordinatorProposal(store, token, { repo: REPO, title: "first", idempotencyKey: "key-00000001" }, T0);
+    if (!filed.ok) throw new Error("filing failed");
+    const h = harness(store, token), changes = () => store.handle.prepare("SELECT total_changes() AS n").get()!["n"];
+    const args: Record<string, Record<string, unknown>> = {
+      get_project_context: { repo: REPO, query: "first" }, get_code_map: { repo: REPO, view: "overview" }, canvas_list_screens: { repo: REPO }, canvas_read_pins: { repo: REPO, screen: "web:work" },
+      get_assignment: { ref: filed.id }, get_task: { ref: filed.id }, queue: { repo: REPO }, get_decision: { decision: 1 }, get_roadmap_item: { id: "rm-1" }, search_memory: { query: "first" },
+      read_thread: { thread: "0".repeat(32) }, search_threads: { query: "first" }, wait_thread: { thread: "0".repeat(32), timeout_seconds: 1 },
+    };
+    const before = changes();
+    for (const [index, name] of READS.entries()) {
+      h.send({ jsonrpc: "2.0", id: index, method: "tools/call", params: { _meta: modernMeta, name: "call_read_tool", arguments: { name, arguments: args[name] ?? {} } } });
+      await vi.waitFor(() => expect(h.out()).toHaveLength(index + 1));
+      expect(h.last()["error"], name).toBeUndefined();
+      expect(changes(), name).toBe(before);
+    }
+    const inbox = (caller: string) => h.send({ jsonrpc: "2.0", id: 99, method: "tools/call", params: { _meta: modernMeta, name: caller, arguments: { name: "get_assignment_inbox", arguments: { consumer: "planner-bot" } } } });
+    inbox("call_read_tool");
+    expect(changes()).toBe(before);
+    inbox("call_write_tool");
+    expect(changes()).toBeGreaterThan(before as number);
+  });
+
+  test.each(["reorder the queue", "put a task first in the queue", "propose_next", "queue, propose_next"])("find_tools finds propose_next for: %s", query => {
+    const h = harness(store, token);
+    h.send({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { _meta: modernMeta, name: "find_tools", arguments: { query } } });
+    const body = JSON.parse((h.last()["result"] as { content: { text: string }[] }).content[0]!.text) as { tools: { name: string }[] };
+    expect(body.tools.map(one => one.name)).toContain("propose_next");
+  });
+
+  test.each([["find_tools", { query: "queue" }], ["find_tools", {}], ["call_read_tool", { name: "no_such_tool" }], ["call_read_tool", { name: "propose_cancel" }], ["no_such_tool", {}]])(
+    "a revoked credential learns nothing from %s %j: the server ends", (name, args) => {
+      const h = harness(store, token);
+      revokeCoordinator(store, store.handle.prepare("SELECT id AS cid FROM credential WHERE kind = 'coordinator'").get()!["cid"] as string, "alex", T0);
+      h.send({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { _meta: modernMeta, name, arguments: args } });
+      expect(h.last()["error"]).toMatchObject({ code: -32000, message: "this credential no longer stands — the server exits" });
+      expect(h.exitCode()).toBe(0);
     });
 
   test("a proposal through call_write_tool is the same unapproved row, and a revoked credential ends the server there too", () => {

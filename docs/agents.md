@@ -264,8 +264,18 @@ Your client lists twelve tools: `status`, `list_repos`, `list_tasks`,
 `get_assignment_inbox`, `acknowledge_assignment_delivery`, and three that
 reach the rest. `find_tools` describes another tool and the input it takes.
 `call_read_tool` runs one that only reads; `call_write_tool` runs one that
-files, proposes or records a receipt. Calling any tool below by its own name
+files, proposes or records something. Calling any tool below by its own name
 works too, with the same checks.
+
+Two things to check in your client's own tool settings:
+
+- **It pins tools, or calls only listed ones.** The 29 unlisted tools are gone
+  from its list. Allow `find_tools`, `call_read_tool` and, to file or propose,
+  `call_write_tool`.
+- **It denies a tool by name.** That rule doesn't see inside a caller:
+  `call_write_tool` can still run `propose_cancel`. To keep an agent from
+  proposing, deny `call_write_tool` as well. A person still confirms every
+  proposal.
 
 | Tool | Does |
 |---|---|

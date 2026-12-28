@@ -142,6 +142,8 @@ claude mcp add --transport http toolroll https://<host>/mcp --header "Authorizat
   the tools used most plus `find_tools`, `call_read_tool` and
   `call_write_tool` (`src/mcp-lookup.ts`); a call through either caller becomes
   the direct call before any check, and every tool still answers to its name.
+  `find_tools` re-authenticates like any other call. A client's own rules see
+  only the caller's name: allowing `call_write_tool` allows every tool it names.
 
 ## Reads are allowlist-scoped in SQL (round 2 finding 2)
 
