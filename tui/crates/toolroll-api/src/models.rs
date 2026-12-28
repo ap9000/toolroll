@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "7381e9af8b3582f717ee92729a5d3668a7739664c195da3567d3c6bdc90abff6";
+    "370001cfd25f46e5e0278a33aedb6dbda6629146a7a7b45bf7fa86565dba2af3";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -437,6 +437,8 @@ pub struct ForYouWaiting {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ForYouGroup {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<bool>,
     pub id: String,
     pub title: String,
     pub href: String,
@@ -570,6 +572,8 @@ pub struct WorkRowMovedToRoadmap {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct WorkRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_overlap: Option<String>,
     pub id: String,
     pub title: String,
@@ -631,6 +635,8 @@ pub struct ProviderLimit {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct WorkRows {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alert_badge: Option<i64>,
     pub version: u32,
     pub project: Option<String>,
     pub project_name: String,
@@ -756,6 +762,7 @@ pub struct StepCard {
     pub in_chain: bool,
     pub agent: Option<Agent>,
     pub started_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_started_at: Option<String>,
     pub finished_at: Option<String>,
     pub cost_usd: Option<f64>,
@@ -932,6 +939,8 @@ pub struct StepMovedToRoadmap {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct StepCards {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_overlap: Option<String>,
     pub version: u32,
@@ -1667,6 +1676,8 @@ pub struct LeadPast {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct LeadChat {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening: Option<String>,
     pub version: u32,
     pub room: String,
     pub session: Option<i64>,
@@ -1868,6 +1879,8 @@ pub struct DirectChatUsage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DirectChatSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<bool>,
     pub id: String,
     pub title: String,
     pub project: String,
@@ -2162,6 +2175,8 @@ pub struct DirectChatGuardrails {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DirectChatDetail {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening: Option<String>,
     pub version: u32,
     pub room: String,
     pub thread: DirectChatSummary,

@@ -181,7 +181,7 @@ struct WorkInboxView: View {
                 .refreshable {
                     guard !appState.isTerminal else { return }
                     await appState.loadInbox(filter.view)
-                    if filter == .archived { await appState.loadInbox(.needsYou, quiet: true) }
+                    if filter != .needsYou && filter != .all { await appState.loadInbox(.needsYou, quiet: true) }
                     if filter != .running { await appState.loadInbox(.running, quiet: true) }
                     await appState.loadLists()
                     await appState.leadChat.readDirectList()
@@ -296,7 +296,7 @@ struct WorkInboxView: View {
             }
             .task(id: "\(filter.rawValue)#\(appState.refreshTick)#\(appState.isDemoMode)#\(appState.workProject?.id ?? "")#\(appState.leadChat.tab == .work)") {
                 guard appState.leadChat.tab == .work, !appState.isTerminal else { return }
-                if filter == .archived { await appState.loadInbox(.needsYou, quiet: true) }
+                if filter != .needsYou && filter != .all { await appState.loadInbox(.needsYou, quiet: true) }
                 await appState.loadInbox(filter.view)
                 if filter != .running {
                     await appState.loadInbox(.running, quiet: true)
@@ -316,7 +316,7 @@ struct WorkInboxView: View {
             }
             .onChange(of: appState.liveWorkTick) { _, _ in
                 guard appState.leadChat.tab == .work, appState.canAutoRefresh else { return }
-                Task { await reloadQuietly() }
+                Task { await reloadQuietly(fromLive: true) }
             }
             #if DEBUG
             // DEBUG only, for screenshots: `--screen settings` opens Settings once.
@@ -436,10 +436,10 @@ struct WorkInboxView: View {
     }
 
     /// The lists on show and the running fleet, read again without a loading state.
-    private func reloadQuietly() async {
+    private func reloadQuietly(fromLive: Bool = false) async {
         await appState.loadLists()
-        await appState.loadInbox(filter.view, quiet: true)
-        if filter == .archived { await appState.loadInbox(.needsYou, quiet: true) }
+        if !fromLive || filter != .needsYou { await appState.loadInbox(filter.view, quiet: true) }
+        if !fromLive && filter != .needsYou && filter != .all { await appState.loadInbox(.needsYou, quiet: true) }
         if filter != .running { await appState.loadInbox(.running, quiet: true) }
         await appState.loadLiveFleet(quiet: true)
     }
@@ -1600,6 +1600,7 @@ struct WorkRowCard: View {
         let showsGlyph = !isArchived && badgeTone != .neutral && notificationPreferences.showsListBadge(for: badgeTone)
         let compactAge = offline ? "" : RepoPill.compactAge(row.age)
         let hostBadge = HostBadgePolicy.nonDefaultHost(host: host, defaultHost: defaultHost)
+        let unread = !isArchived && row.isUnread
         let preview = isArchived ? "Archived" : (liveTile?.fileOverlap ?? row.fileOverlap ?? summary)
 
         VStack(alignment: .leading, spacing: 5) {
@@ -1608,8 +1609,8 @@ struct WorkRowCard: View {
                     StatusGlyph(badgeTone, size: 12)
                 }
                 Text(verbatim: row.title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(ToolrollTheme.ink)
+                    .font(.subheadline.weight(unread ? .semibold : .regular))
+                    .foregroundStyle(isArchived || row.seen == true ? DesignTokens.textSecondaryOpaque : ToolrollTheme.ink)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                     .truncationMode(.tail)
                 Spacer(minLength: 6)
@@ -1639,7 +1640,7 @@ struct WorkRowCard: View {
         .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        .accessibilityValue(accessibilityDetails)
+        .accessibilityValue([unread ? "Unread" : nil, accessibilityDetails].compactMap { $0 }.joined(separator: ", "))
         .accessibilityHint("Opens the task")
     }
 
@@ -2176,11 +2177,6 @@ private struct NavigationBarSubtitle: ViewModifier {
     }
 }
 
-
-extension NeedRow {
-    // A later visit to the same flow is a new request.
-    var listKey: String { "ask:" + id + ":" + (at ?? "") }
-}
 
 /// Only the visible task's current steps can supply a question or a plan to sign.
 private struct InboxActions: View {

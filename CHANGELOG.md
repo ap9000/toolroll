@@ -7,6 +7,11 @@ the older format.
 
 ## Unreleased
 
+### New
+
+- **Read once across devices.** Open a thread on Mac or iPhone to clear its alerts on your devices.
+  Questions and approvals stay in For you and its count. Only unread items count toward the badge.
+
 ### Fixed
 
 - **Repaired builds get their review.** When a check failed for a reason outside the code and you put it right, the next

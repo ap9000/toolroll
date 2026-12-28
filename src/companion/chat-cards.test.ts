@@ -3,6 +3,8 @@
  * `chat.proposal.confirm` through the shared door as this iPhone's own tap, approval cards only settled by an exact
  * passkey proof, `chat.proposal.dismiss`, and every adversarial road refused with nothing written.
  */
+import { alertOpened } from "../thread-alerts.js";
+import { recordThreadOpening } from "../thread-opening.js";
 import { flowFromSteps } from "../flows.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { computerAccess } from "../../test/approval-terms.js";
@@ -187,6 +189,13 @@ describe("what a card's button does on the iPhone (derived on the Mac)", () => {
     store.recordLeadAsk({ turn, thread, question, options }, T0);
     type Read = { messages: { id: number; role: string; ask?: unknown; cards: { label: string }[] }[] };
     const reply = () => (chat.chatRead(phone, { thread: { kind: "lead" } }) as Read).messages.find(one => one.role === "assistant")!;
+    const dedupeKey = "phone-answer:" + turn;
+    store.enqueueNotification({ dedupeKey, kind: "lead-ask", subject: question, body: "", recipient: who.name, pushClass: "attention" }, T0);
+    const alert = store.listNotifications("pending").find(row => row.dedupeKey === dedupeKey)!;
+    const { opening } = chat.chatRead(phone, { thread: { kind: "lead" } }) as { opening: string };
+    expect(alertOpened(store, who.name, alert)).toBe(false);
+    expect(recordThreadOpening(store, who, "lead:" + thread, opening, T0, {}, () => true, () => true)?.changed).toBe(true);
+    expect(alertOpened(store, who.name, alert)).toBe(true);
     expect(reply().ask).toEqual({ turn, question, options, open: true });
     expect(reply().cards[0]!.label).toBe("Tidy the footer"); // a shortcut is named for its task, never "Open control"
     chat.chatSend(phone, { thread: { kind: "lead" }, text: "Keep it", idempotencyKey: KEY(1) });
@@ -441,6 +450,10 @@ describe("chat.proposal.confirm and dismiss", () => {
     propose(store, { taskId: "t-1", goal: "Tidy the footer.", now: T0 });
     const digestA = store.getScope("t-1")!.digest;
     const card = action("scope_approve", { task: "t-1" });
+    const { opening } = chat.chatRead(phone, { thread: { kind: "lead" } }) as { opening: string };
+    expect(recordThreadOpening(store, who, "lead:" + thread, opening, T0, {}, () => true, () => true)?.changed).toBe(true);
+    expect(store.getScope("t-1")!.approvedAt).toBeNull();
+    expect(store.getLeadProposal(card)?.state).toBe("pending");
     expect(approve(store, "t-1", "alex", T0, digestA, token).ok).toBe(true);
     propose(store, { taskId: "t-1", goal: "Tidy the footer and the header.", now: T0 });
     expect(store.getScope("t-1")!.digest).not.toBe(digestA);

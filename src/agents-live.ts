@@ -31,6 +31,7 @@ export type AgentLiveTile = {
   startedAt: string;
   endedAt: string | null;
   state: AgentLiveState;
+  seen?: boolean;
   /** Silence is informational. Only a question needs an answer. */
   why: "quiet" | "question" | null;
   /** Since when it has been quiet, when that is why. */
@@ -106,11 +107,24 @@ function subagentCountOf(evidenceRoot: string, runId: number): number {
 export function agentsLiveOf(
   store: Store,
   now: Date,
-  viewer: { canSee: (run: AgentsLiveRun) => boolean; localRunner: string | undefined; evidenceRoot?: string },
+  viewer: { account?: string; canSee: (run: AgentsLiveRun) => boolean; localRunner: string | undefined; evidenceRoot?: string },
 ): AgentLiveTile[] {
   const tiles: AgentLiveTile[] = [];
   const runs = agentsLiveRuns(store, new Date(now.getTime() - LIVE_ENDED_KEEP_MS)).filter(run => viewer.canSee(run));
-  const changes = modelChanges(store, runs.map(run => run.id));
+  const ids = runs.map(run => run.id);
+  const changes = modelChanges(store, ids);
+  const seenRuns = new Set<number>();
+  if (viewer.account && ids.length) {
+    const rows = store.handle.prepare(`SELECT r.id FROM json_each(?) j JOIN run r ON r.id=j.value
+      JOIN task_ref t ON t.id=r.task_ref
+      LEFT JOIN agent_seen s ON s.account=? AND s.run=CASE WHEN r.role='repair' THEN coalesce(r.parent_run,r.id) ELSE r.id END
+      LEFT JOIN thread_read m ON m.account=? AND m.thread_key='alerts:task:'||t.external_id
+      WHERE s.seen_at>=r.finished_at OR (r.finished_at IS NULL AND
+        CAST(substr(m.last_read_key,instr(m.last_read_key,':')+1) AS INTEGER)=
+          (SELECT MAX(q.id) FROM agent_question q WHERE q.task_ref=r.task_ref AND q.run=r.id AND q.attempt_key=r.attempt_key AND q.closed_at IS NULL))`)
+      .all(JSON.stringify(ids), viewer.account, viewer.account);
+    for (const row of rows) seenRuns.add(Number(row["id"]));
+  }
   for (const run of runs) {
     const modelChange = changes.get(run.id)?.line;
     let state = stateOf(run);
@@ -127,8 +141,10 @@ export function agentsLiveOf(
     const local = viewer.localRunner !== undefined && run.runner === viewer.localRunner;
     const subagentCount = local && viewer.evidenceRoot !== undefined ? subagentCountOf(viewer.evidenceRoot, run.id) : undefined;
     const coordinator = taskCoordinatorOf(store, run.taskId);
-    const relayChain = relayChainForTask(store, run.taskId);
+    const relayChain = relayChainForTask(store, run.taskId, run.builtIn ? store.runsFor(run.taskRef) : undefined);
+    const seen = viewer.account && (run.finishedAt || state === "needs-you") ? seenRuns.has(run.id) : undefined;
     tiles.push({
+      ...(seen === undefined ? {} : { seen }),
       runId: run.id, role: run.role, taskId: run.taskId, title: run.title, project: run.repo, agent: run.provider, model: run.model, ...(modelChange && { modelChange }),
       startedAt: run.startedAt, endedAt: run.finishedAt, state, why, quietSince,
       local,

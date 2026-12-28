@@ -569,6 +569,7 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
 
 /// `chat.read`'s answer.
 public struct PhoneChat: Codable, Equatable, Sendable {
+    public private(set) var opening: String?
     public let costTurn: Int?
     public let waiting: [Int]?
     public let v: Int
@@ -602,10 +603,12 @@ public struct PhoneChat: Codable, Equatable, Sendable {
         self.messages = messages
     }
 
-    private enum CodingKeys: String, CodingKey { case v, key, thread, leadName, canSend, recovery, problem, busy, earlier, messages, waiting, conversations, costTurn }
+    private enum CodingKeys: String, CodingKey {
+        case opening, v, key, thread, leadName, canSend, recovery, problem, busy, earlier, messages, waiting, conversations, costTurn }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        opening = try c.decodeIfPresent(String.self, forKey: .opening)
         v = (try? c.decodeIfPresent(Int.self, forKey: .v)) ?? 1
         key = try c.decode(String.self, forKey: .key)
         thread = try c.decode(PhoneChatThreadInfo.self, forKey: .thread)

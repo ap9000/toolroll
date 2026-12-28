@@ -18,6 +18,8 @@ struct LiveStreamTests {
     @Test("each room event reads again only what it names")
     func routes() {
         #expect(LiveRoomRoute.of(.change(room: "workspace")) == .workList)
+        let receipt = SSEParser.parseFrame(event: "change", data: #"{"room":"workspace","delta":{"kind":"noop"},"cursor":2,"seq":2}"#)
+        #expect(receipt.flatMap(LiveRoomRoute.of) == .workList)
         #expect(LiveRoomRoute.of(.change(room: "task:t-1")) == .task("t-1"))
         #expect(LiveRoomRoute.of(.gone(room: "task:t-1")) == .task("t-1"))
         #expect(LiveRoomRoute.of(.change(room: "agent:42")) == .run(42))

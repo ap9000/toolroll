@@ -105,6 +105,7 @@ public struct TaskCockpitView: View {
                                   namespace: pageTransition, composer: $steerFocused,
                                   hasComposer: store.stepCards?.movedToRoadmap == nil && store.selectedRow?.movedToRoadmap == nil,
                                   minWidth: store.taskViewMode == .split ? 641 : 380))
+        .modifier(VisibleThread(store: store, opening: store.taskViewMode == .terminal || pages.open ? nil : store.taskOpening))
         .onChange(of: store.selectedTaskId) { _, _ in
             approvalAddNote = ""
             sendBackOpen = false

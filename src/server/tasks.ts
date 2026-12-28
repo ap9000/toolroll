@@ -1,3 +1,4 @@
+import { recordThreadOpening } from "../thread-opening.js";
 import type {
   BrowserCodeShippingView,
   BrowserCodeThreadView,
@@ -124,7 +125,7 @@ import { runCostWords } from "../summary.js";
 import { requestTaskStop,resumeTaskStop } from "../task-control.js";
 import { templateByName } from "../templates.js";
 import { TEXT_LIMITS } from "../text-limits.js";
-import { AGENT_VIEW_ID,agentQuestion,answerAgentQuestion,holdOwnAgentView,markAgentSeen,releaseOwnAgentView } from "../agent-board.js";
+import { AGENT_VIEW_ID,agentQuestion,answerAgentQuestion,holdOwnAgentView,releaseOwnAgentView } from "../agent-board.js";
 import { archiveVersionOf,WorkIndexCursorError,workIndexPage,type WorkIndexPage } from "../work-index.js";
 
 import type { HandlerContext } from './handler-context.js';
@@ -3950,8 +3951,10 @@ function createAgentSignalHandlers(runtime: ServerRuntime) {
     if (run === null) return answer(response, 404, false);
     // Only once it finished: a page shown while it ran saw no finished version (cockpit §3).
     if (run.finishedAt === null) return answer(response, 409, false);
-    markAgentSeen(store, who.name, run.id, now);
-    return answer(response, 200, true);
+    const viewer = { name: who.name, generation: who.via === "cookie" ? who.session.generation : who.generation };
+    const result = recordThreadOpening(store, viewer, "task:" + store.refForId(run.taskRef)?.externalId,
+      { finished: run.id }, now, {}, runtime.visible, () => visibleRun(who, String(run.id)) !== null);
+    return result ? answer(response, 200, true) : answer(response, 404, false);
   }
   async function agentWatch(ctx: HandlerContext): Promise<void> {
     const { who, response, now, posted } = ctx;

@@ -111,7 +111,8 @@ public struct ForYouItemView: View {
                     case .review: glyph(.needs)
                     default: EmptyView()
                     }
-                    Text(verbatim: group.title).font(DesignTokens.typeHeadline).foregroundStyle(DesignTokens.textPrimary)
+                    Text(verbatim: group.title).font(DesignTokens.typeHeadline)
+                        .foregroundStyle(group.seen == true ? DesignTokens.textSecondaryOpaque : DesignTokens.textPrimary)
                 }
                 .contentShape(Rectangle())
             }
@@ -129,6 +130,7 @@ public struct ForYouItemView: View {
         // One item to VoiceOver: what it is, then its act. The rest are its named actions.
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spoken)
+        .accessibilityValue(group.seen == false ? "Unread" : "")
         .accessibilityHint(group.action.label)
         .accessibilityInputLabels([group.action.label, group.title])
         .accessibilityAddTraits(.isButton)

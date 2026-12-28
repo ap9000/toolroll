@@ -1,5 +1,10 @@
 import Foundation
 
+public extension NeedRow {
+    // A later visit to the same flow is a new request.
+    var listKey: String { "ask:" + id + ":" + (at ?? "") }
+}
+
 /// One Work view as loaded so far (page 1 plus any "Load more" pages).
 public struct InboxPage: Equatable, Sendable, Codable {
     public var rows: [WorkRow]
@@ -42,7 +47,14 @@ public struct InboxPage: Equatable, Sendable, Codable {
         // A group can lead with a task its page doesn't list as waiting (its plan sits behind a build): it is still one of
         // the things to do, so it is a row here too.
         let heads = (groups?.groups ?? []).map { group in rows.first { $0.id == group.id && $0.kind.isNeedsYou } ?? WorkRow(leading: group) }
-        return heads + otherRows.filter { $0.rank == 0 }
+        return heads + otherRows.filter(\.isWaiting)
+    }
+
+    public func visibleCounts(total: Int, badge: Int?, lists: ListPreferences, demo: Bool) -> (needs: Int, unread: Int) {
+        let hidden = otherNeeds.filter { lists[$0.listKey].hidden }.count
+        let demoHidden = demo ? rows.filter { $0.kind.isNeedsYou && lists["task:" + $0.id].hidden }.count : 0
+        let needs = max(0, total - hidden - demoHidden)
+        return (needs, min(needs, badge ?? needs))
     }
 
     /// More than page 1 is on screen.
@@ -188,7 +200,7 @@ public enum RowKind: Equatable, Sendable {
     case stopped(String)
 
     init(row: WorkRow) {
-        if row.rank == 0 || row.need != nil {
+        if row.isWaiting {
             switch row.group {
             case .decide: self = .decide
             case .review: self = .review
@@ -259,7 +271,7 @@ public extension WorkRows {
 extension WorkRow {
     init(leading group: ForYouGroup) {
         let failed = group.kind == .failed
-        self.init(id: group.id, title: group.title, href: group.href, project: group.project, age: "",
+        self.init(seen: group.seen, id: group.id, title: group.title, href: group.href, project: group.project, age: "",
                   status: WorkStatus(label: group.action.label, tone: failed ? .problem : .attention, token: ""),
                   word: WorkWord(word: group.action.label, tone: failed ? .failed : .needs),
                   group: failed ? .unblock : group.kind == .review ? .review : .decide, rank: 0, detail: group.sentence)
@@ -268,6 +280,17 @@ extension WorkRow {
 
 public extension WorkRow {
     var kind: RowKind { RowKind(row: self) }
+    var isWaiting: Bool {
+        guard archived == nil, movedToRoadmap == nil, status.tone != .done else { return false }
+        if need != nil { return true }
+        if let rank { return rank == 0 }
+        return status.tone == .attention || status.tone == .problem
+    }
+
+    var isUnread: Bool {
+        seen == false && archived == nil && movedToRoadmap == nil
+            && (isWaiting || rank == 3 || (rank == nil && status.tone == .done))
+    }
 
     /// The one line that says what the row asks or where it stands.
     var askLine: String? {

@@ -68,6 +68,95 @@ final class CompanionJourneyUITests: JourneyCase {
         row.tap()
     }
 
+    func test01aThreadAlertsAcrossDevices() throws {
+        let mac = try E2EMac.named("a")
+        let console = MacConsole(mac)
+        try onMac { try await console.signIn() }
+        let questions = URL(fileURLWithPath: try XCTUnwrap(mac.world)).appendingPathComponent("toolroll/receipt-question")
+        let id = "email-receipts", title = "Email order receipts"
+        launchLocked()
+        let inbox = app.tabBars.buttons["For you"]
+        let threads = app.tabBars.buttons["Threads"]
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
+
+        func badge() -> Int? {
+            guard let value = inbox.value as? String, value.hasSuffix(" unread") else { return nil }
+            return Int(value.dropLast(" unread".count))
+        }
+        func wait(_ description: String, for condition: @escaping () -> Bool) {
+            let check = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in condition() }, object: nil)
+            XCTAssertEqual(XCTWaiter().wait(for: [check], timeout: 20), .completed, description)
+        }
+        wait("The paired Mac's initial For you badge") { (badge() ?? 0) > 0 }
+        let baseline = try XCTUnwrap(badge())
+
+        func expectRow(unread: Bool) {
+            let count = baseline + (unread ? 1 : 0)
+            wait("Email order receipts should be \(unread ? "unread" : "read") with a badge of \(count)") {
+                guard row.exists, row.isHittable, badge() == count else { return false }
+                let words = (row.value as? String ?? "").components(separatedBy: ", ")
+                return words.contains("Unread") == unread
+            }
+        }
+        func ask(_ number: Int) throws {
+            try Data(String(number).utf8).write(to: questions, options: .atomic)
+            XCTAssertTrue(scrollToExist(row))
+            row.scrollIntoViewIfNeeded(in: app)
+            if row.frame.maxY > app.tabBars.firstMatch.frame.minY { clearOfDock(row) }
+            expectRow(unread: true)
+        }
+        func backToInbox() {
+            wait("The badge drops while the question is still open") {
+                self.app.buttons["question.submit"].exists && badge() == baseline
+            }
+            let back = app.navigationBars.buttons.element(boundBy: 0)
+            XCTAssertTrue(back.label.contains("For you"))
+            back.tap()
+            waitFor("Needs you")
+            XCTAssertTrue(inbox.isSelected)
+        }
+        func answer(_ question: String, _ choice: String) {
+            row.tap()
+            waitFor(question)
+            XCTAssertTrue(app.buttons["question.submit"].exists)
+            tap(choice)
+            waitFor("has your answer")
+            waitGone(question)
+            XCTAssertFalse(app.buttons["question.submit"].exists)
+            threads.tap()
+            XCTAssertTrue(app.navigationBars["Threads"].waitForExistence(timeout: 20))
+            selectForYou()
+            wait("Answering removes the task from For you without changing the badge") {
+                !row.exists && badge() == baseline
+            }
+        }
+
+        try ask(1)
+        workflowShots("thread-unread")
+        row.tap()
+        waitFor("When should we send receipts?")
+        XCTAssertTrue(app.buttons["question.submit"].exists)
+        backToInbox()
+        expectRow(unread: false)
+        workflowShots("thread-opened")
+        answer("When should we send receipts?", "After payment")
+
+        threads.tap()
+        XCTAssertTrue(app.navigationBars["Threads"].waitForExistence(timeout: 20))
+        try ask(2)
+        XCTAssertTrue(threads.isSelected)
+        try onMac { try await console.openTask(id) }
+        expectRow(unread: false)
+        XCTAssertTrue(threads.isSelected)
+        shot("thread-cleared-from-elsewhere")
+
+        selectForYou()
+        expectRow(unread: false)
+        answer("What should the subject include?", "Order number")
+        try ask(3)
+        answer("Which date should appear on the receipt?", "Payment date")
+    }
+
     /// Unlock on write: with the setting left at its default, opening and reading ask for nothing, and a quick trip to
     /// the Home Screen and back still reads with no prompt. Approving still asks (test03, test04, test09).
     func test01bOpenAndReadWithoutAPrompt() throws {

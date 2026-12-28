@@ -1,3 +1,5 @@
+import { openedSince } from "../thread-alerts.js";
+import { directOpening } from "../thread-opening.js";
 import { answerSecret, localItemFor, secretChoices, secretFallback, secretView } from "../agent-thread/secret-answer.js";
 import { changeTurbo, decideStep, guardrails, stepHistory } from "../turbo.js";
 import { randomBytes } from "node:crypto";
@@ -187,7 +189,8 @@ export function directThreadRoom(runtime: Runtime, p: Phone, sessionViewOf?: (ow
   return { key: JSON.stringify(["threads", p.deviceId]), valid, fingerprint: () => withActor(null, () => {
     if (!valid()) return null;
     const repos = visibleRepos(p);
-    const rows = runtime.store.handle.prepare(`SELECT th.repo, th.id, th.updated_at, (SELECT version FROM turbo_project WHERE repo=th.repo) AS turbo,
+    const rows = runtime.store.handle.prepare(`SELECT th.repo, th.id, th.updated_at,
+        (SELECT last_read_at FROM thread_read WHERE thread_key='alerts:direct:'||th.id AND account=th.owner) AS opened, (SELECT version FROM turbo_project WHERE repo=th.repo) AS turbo,
         (SELECT MAX(id) FROM turbo_step WHERE thread_id=th.id) AS last_step,
         (SELECT COUNT(*) FROM turbo_step WHERE thread_id=th.id AND state='pending') AS pending_steps,
         t.status, t.byte_offset, t.stop_requested_at,
@@ -360,7 +363,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
     return threads.map(t => {
       const sv = phoneSessionView(p, route, t);
       return {
-        ...summary(t),
+        ...summary(t), seen: openedSince(store, p.accountName, "direct:" + t.id, t.updatedAt),
         live: live(t, latest.get(t.id), host.queuedFollowUpShown(t.id, t.running)?.held, sv),
         ...(sv ? { sessionView: sv } : {}),
       };
@@ -487,7 +490,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
     const tag = sha256(JSON.stringify([inputs, [...origins], [...prompts]]));
     if (key !== null) previous = { key, tag };
     if (tag === version) return { unchanged: true };
-    const result = { guardrails: rails, chat: head, version: tag, running, stopping: running && !!last?.["stop_requested_at"],
+    const result = { ...directOpening(store, p.accountName, clock(), t.id), guardrails: rails, chat: head, version: tag, running, stopping: running && !!last?.["stop_requested_at"],
       activity: running ? head.live.activity ?? null : null,
       waitingOrigin: queued ? originFor(queued.requestIds ?? [queued.requestId]) : null,
       waiting: queued ? phoneChatText(queued.prompt, 16000) : null, held: !!queued?.held,
