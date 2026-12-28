@@ -10,7 +10,7 @@ import { matchRoute } from "../../src/server/route-table.js";
 import { browserApprovalDigest, browserStanding, browserTermsOf, signFlowBrowser } from "../../src/flow-browser.js";
 import { addFlowTriggerTo } from "../../src/flow-triggers.js";
 import { addCardToFlow, advanceFlows } from "../../src/flow-engine.js";
-import { flowDigest, flowFromSteps, type FlowDefinition } from "../../src/flows.js";
+import { flowDigest, flowFromSteps, optionLines, optionRows, validateFlowDefinition, type FlowDefinition } from "../../src/flows.js";
 import type { WorkflowIntent } from "../../src/workflow-intent.js";
 import { verifyApproverStanding } from "../../src/principal.js";
 import { saveCanvas, workflowProject } from "../../src/workflow-edit.js";
@@ -454,6 +454,26 @@ test("adding or changing an option takes the whole review and a passkey, and can
   expect(intentOf(id).options.map(one => one.id)).toEqual(["audit", "depth"]);
   const gone = selection(open(String(id)));
   expect((actions.workflowPreview(phone, { workflow: { ...gone, edit: { ...gone.edit, options: [] } } }) as WorkflowReview).lines.slice(0, 2)).toEqual(["Option removed · Security audit", "Option removed · Depth"]);
+});
+
+test("a switch can't be drawn to read as the opposite of what it does", () => {
+  const named = (on: string, off: string, value = "on") => ({ ...audit, value, values: [{ ...audit.values[0]!, label: on }, { ...audit.values[1]!, label: off }] });
+  const id = upkeep({ options: [audit] }), { edit, ...at } = selection(open(String(id)));
+  const saved = JSON.parse(store.getFlow(id)!.definitionJson) as FlowDefinition;
+  for (const [on, off] of [["Off", "On"], ["Off", "Offline"], ["Off.", "On."], ["On (set now) → adds nothing. Off", "Off"], ["on", "off"], ["On", "Off "]] as const) {
+    for (const value of ["on", "off"]) {
+      const drawn = { ...saved, options: [named(on, off, value)] } as FlowDefinition;
+      // Not from a phone, not from a file or a page, and not as one saved earlier: it can't run or be approved.
+      expect(() => actions.workflowPreview(phone, { workflow: { ...at, edit: { ...edit, options: drawn.options } } }), on).toThrow();
+      for (const stored of [true, false]) expect(() => validateFlowDefinition(drawn, { stored }), on).toThrow("called On and Off");
+      // Even if one got through, every review reads what it does and not what it is called.
+      const [phoneSays, ...rows] = optionRows(drawn.options![0]!, true, title => title).map(row => `${row.label} · ${row.text}`);
+      expect(phoneSays).toBe(`Option added · Security audit (${value} to begin with)`);
+      expect(rows[0]).toBe("What it tells the agent · “Also check for known security problems.”");
+      const [, first, second] = optionLines(drawn)[0]!.split("\n");
+      expect([first, second]).toEqual([`On${value === "on" ? " (set now)" : ""} → adds “Also check for known security problems.”`, `Off${value === "off" ? " (set now)" : ""} → adds nothing.`]);
+    }
+  }
 });
 
 test("a run keeps the values it started with, and only reviewed lines reach its steps", async () => {

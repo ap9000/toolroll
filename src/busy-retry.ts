@@ -83,3 +83,12 @@ export async function retryWriteOnBusy<T>(
     if (performance.now() >= deadline) return lastChance(busyError);
   }
 }
+
+/** A write whose loss would lose finished work: tried as it stands, then once more when the lock is free again, waiting
+ * for that off the loop. Still busy after that, it throws like any other. */
+export async function writeOrWait<T>(store: Store, write: () => T | Promise<T>): Promise<T> {
+  try { return await write(); } catch (error) { if (!isDatabaseBusy(error)) throw error; }
+  markWriterBusy(store);
+  await writerFree(store, WRITER_WAIT_MS);
+  return await write();
+}

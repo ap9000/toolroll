@@ -982,14 +982,20 @@ function wayChanged(definition: FlowDefinition, previous: FlowDefinition, stage:
   return unapproved ? [`${gets}, and no person approves the build before it.`] : listed ? [] : [`${gets}. What comes before it changes.`];
 }
 
+/** What a value is called to whoever approves it. A switch's comes from its id, which decides what it does, never from
+ * words someone drew. */
+const valueName = (option: FlowOption, value: FlowOption["values"][number]) =>
+  option.kind === "toggle" ? value.id === "on" ? "On" : "Off" : flowReviewLabel(value.label);
+
 /** What a new or changed option is, in rows: what it is set to once saved, what it tells the agent, and where. The review
  * and the change a phone was shown open with the same ones. */
 export function optionRows(option: FlowOption, fresh: boolean, titleOf: (id: string) => string): { label: string; text: string }[] {
-  const first = option.values.find(one => one.id === option.value)!.label, toggle = option.kind === "toggle", tells = option.values.filter(one => one.says !== "");
-  return [{ label: fresh ? "Option added" : "Option changed", text: `${flowReviewLabel(option.label)} (${toggle ? first.toLowerCase() : "set to " + flowReviewLabel(first)} ${fresh ? "to begin with" : "once saved"})` },
+  const toggle = option.kind === "toggle", said = (value: FlowOption["values"][number]) => toggle ? valueName(option, value).toLowerCase() : valueName(option, value);
+  const first = said(option.values.find(one => one.id === option.value)!), tells = option.values.filter(one => one.says !== "");
+  return [{ label: fresh ? "Option added" : "Option changed", text: `${flowReviewLabel(option.label)} (${toggle ? "" : "set to "}${first} ${fresh ? "to begin with" : "once saved"})` },
     // Told only while it is on, unless its other side says something too.
     ...(toggle && tells.length === 1 && tells[0]!.id === "on" ? [{ label: "What it tells the agent", text: flowReviewDetails(tells[0]!.says) }]
-      : option.values.map(one => ({ label: `What ${toggle ? one.label.toLowerCase() : flowReviewLabel(one.label)} tells the agent`, text: one.says === "" ? "Nothing" : flowReviewDetails(one.says) }))),
+      : option.values.map(one => ({ label: `What ${said(one)} tells the agent`, text: one.says === "" ? "Nothing" : flowReviewDetails(one.says) }))),
     { label: "Used in step", text: option.steps.map(titleOf).join(", ") }];
 }
 
@@ -1000,7 +1006,7 @@ export function optionLines(definition: FlowDefinition, previous: FlowDefinition
     const old = previous?.options?.find(one => one.id === option.id);
     if (previous !== null && old && JSON.stringify(optionTerms(old)) === JSON.stringify(optionTerms(option))) return [];
     return [[`Option${previous === null ? "" : old ? " (changed)" : " (new)"} · ${flowReviewLabel(option.label)}, for ${option.steps.map(titleOf).join(" and ")}`,
-      ...option.values.map(one => `${flowReviewLabel(one.label)}${one.id === option.value ? " (set now)" : ""} → ${one.says === "" ? "adds nothing." : `adds “${reviewLiteral(one.says)}”`}`),
+      ...option.values.map(one => `${valueName(option, one)}${one.id === option.value ? " (set now)" : ""} → ${one.says === "" ? "adds nothing." : `adds “${reviewLiteral(one.says)}”`}`),
       "Anyone who can approve here may switch it for later runs without another review."].join("\n")];
   });
 }
