@@ -613,9 +613,10 @@ describe("direct Anthropic deferred tools and mid-conversation tool_addition", (
       messages: { role: string; content: Record<string, unknown>[] }[];
     };
     expect(body.tools[0]!.defer_loading).toBeUndefined();
-    expect(body.tools[0]!.cache_control).toBeUndefined();
+    // The mark sits on the last tool that isn't deferred: the API answers 400 to one on a deferred tool.
+    expect(body.tools[0]!.cache_control).toEqual({ type: "ephemeral" });
     expect(body.tools[1]!.defer_loading).toBe(true);
-    expect(body.tools[1]!.cache_control).toEqual({ type: "ephemeral" });
+    expect(body.tools[1]!.cache_control).toBeUndefined();
     // Trailing tool_result gets the cache breakpoint, stepBudget rides after it, and system tool_addition follows.
     const toolMsg = body.messages[2]!;
     expect(toolMsg.role).toBe("user");

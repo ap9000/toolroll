@@ -199,17 +199,48 @@ describe("updating the issue a card came from", () => {
     await runFlowSteps(store, repo, at(5), io());
     expect(store.getFlowCard(plain)).toMatchObject({ stage: "done", outputs: { "close-it": "Nothing to update: this card didn't come from a GitHub or Linear issue or a chat channel." } });
 
-    // GitHub down: retried 5 and 15 minutes later, then the card says so.
+    // The comment is in and closing failed: only the closing is tried again.
+    const half = store.addFlowCard({ flow, title: "Half", description: null, stage: "close-it", by: "GitHub", byKind: "automation", source: { kind: "github", label: "GitHub issue #14", url: "https://github.com/acme/shop/issues/14" } }, at(5));
+    const halfway: string[] = [];
+    const closing = (code: number): Runner => async (_file, args) => { halfway.push(args[2]!); return { code: args[2] === "PATCH" ? code : 0, stdout: "", stderr: "HTTP 502", timedOut: false, notFound: false }; };
+    await runFlowSteps(store, repo, at(5), io({ gh: closing(1) }));
+    expect(store.getFlowCard(half)!.waiting).toBe("Commented, but GitHub didn't close it: HTTP 502. Trying again in 5 minutes.");
+    await runFlowSteps(store, repo, at(11), io({ gh: closing(0) }));
+    expect(halfway).toEqual(["POST", "PATCH", "PATCH"]);
+    expect(store.getFlowCard(half)!.stage).toBe("done");
+
+    // No, or no way there: nothing was posted, so it is retried 5 and 15 minutes later, then the card says so.
     const flaky = store.addFlowCard({ flow, title: "Flaky", description: null, stage: "close-it", by: "GitHub", byKind: "automation", source: { kind: "github", label: "GitHub issue #13", url: "https://github.com/acme/shop/issues/13" } }, at(6));
-    const down = vi.fn<Runner>(async () => ({ code: 1, stdout: "", stderr: "HTTP 502: Bad Gateway", timedOut: false, notFound: false }));
+    const down = vi.fn<Runner>(async () => ({ code: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)", timedOut: false, notFound: false }));
     await runFlowSteps(store, repo, at(7), io({ gh: down }));
-    expect(store.getFlowCard(flaky)!.waiting).toBe("GitHub didn't take the comment: HTTP 502: Bad Gateway. Trying again in 5 minutes.");
+    expect(store.getFlowCard(flaky)!.waiting).toBe("GitHub didn't take the comment: gh: Not Found (HTTP 404). Trying again in 5 minutes.");
     await runFlowSteps(store, repo, at(8), io({ gh: down }));
     expect(down).toHaveBeenCalledTimes(1);
     await runFlowSteps(store, repo, at(13), io({ gh: down }));
     await runFlowSteps(store, repo, at(29), io({ gh: down }));
     expect(down).toHaveBeenCalledTimes(3);
-    expect(store.getFlowCard(flaky)).toMatchObject({ stage: "close-it", waiting: "GitHub didn't take the comment: HTTP 502: Bad Gateway. It didn't work after three tries. Fix it, then move the card to try again." });
+    expect(store.getFlowCard(flaky)).toMatchObject({ stage: "close-it", waiting: "GitHub didn't take the comment: gh: Not Found (HTTP 404). It didn't work after three tries. Fix it, then move the card to try again." });
+  });
+
+  test("a GitHub comment that failed is posted again only when it certainly wasn't posted; any other end asks its person", async () => {
+    const flow = store.createFlow({ repo, name: "Issues", by: "alex", definitionJson: JSON.stringify(flowFromSteps([{ id: "say", title: "Say it", kind: "update", message: "Fixed." }], null)) }, T0);
+    const ends = async (ran: Partial<ExecResult>): Promise<{ posts: number; waiting: string | null; after: string | null }> => {
+      const card = store.addFlowCard({ flow, title: "Crash", description: null, stage: "say", by: "GitHub", byKind: "automation", source: { kind: "github", label: "GitHub issue #15", url: "https://github.com/acme/shop/issues/15" } }, at(1));
+      const gh = vi.fn<Runner>(async () => ({ code: 1, stdout: "", stderr: "", timedOut: false, notFound: false, ...ran }));
+      await runFlowSteps(store, repo, at(1), io({ gh }));
+      const { waiting } = store.getFlowCard(card)!;
+      await runFlowSteps(store, repo, at(7), io({ gh }));
+      const after = store.getFlowCard(card)!.waiting;
+      store.updateFlowCard(card, { state: "cancelled" }, at(7));
+      return { posts: gh.mock.calls.length, waiting, after };
+    };
+    for (const sure of [{ notFound: true, code: 127 }, { code: 4, stderr: "To get started with GitHub CLI, please run:  gh auth login" }, { stderr: "gh: Validation Failed (HTTP 422)" },
+      { stderr: "error connecting to api.github.com\ncheck your internet connection" }, { stderr: 'Post "https://api.github.com/x": dial tcp 140.82.1.1:443: connect: connection refused' }])
+      expect(await ends(sure), JSON.stringify(sure)).toMatchObject({ posts: 2, waiting: expect.stringMatching(/^GitHub didn't take the comment: .* Trying again in 5 minutes\.$/) });
+    for (const unsure of [{ stderr: "gh: Server Error (HTTP 502)" }, { stderr: 'Post "https://api.github.com/x": unexpected EOF' }, { signal: "SIGKILL" as const }, { stderr: "gh: Request Timeout (HTTP 408)" }, { timedOut: true }, {}])
+      expect(await ends(unsure), JSON.stringify(unsure)).toMatchObject({ posts: 1, waiting: expect.stringMatching(/Toolroll can't tell whether the comment was posted\. Look at the issue, then use Move on the card: .* to post it again\.$/) });
+    // Toolroll's own stop: left like a step it stopped in the middle of, for the next pass to ask about.
+    expect(await ends({ stoppedByPlane: true, signal: "SIGKILL" })).toMatchObject({ posts: 1, after: expect.stringMatching(/^Toolroll stopped in the middle of this step\. Toolroll can't tell whether the comment was posted\./) });
   });
 });
 

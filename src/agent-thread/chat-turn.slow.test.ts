@@ -20,13 +20,13 @@ const T0 = new Date();
 const FIXTURE = join(import.meta.dirname, "..", "..", "test", "fixtures", "fake-codex-chat.mjs");
 const SIGN_IN = '{"auth_mode":"chatgpt","tokens":{"access_token":"person-plan"}}\n';
 
-/** Waits on a fact (a file, a turn's status), failing after its limit. */
-async function until<T>(what: string, fact: () => T | null | undefined | false, limitMs = 60_000): Promise<T> {
+/** Waits on a fact (a file, a turn's status), failing after its limit with what `seen` says was there instead. */
+async function until<T>(what: string, fact: () => T | null | undefined | false, limitMs = 60_000, seen: () => string = () => ""): Promise<T> {
   const started = Date.now();
   for (;;) {
     const got = fact();
     if (got) return got;
-    if (Date.now() - started > limitMs) throw new Error(`timed out waiting for ${what}`);
+    if (Date.now() - started > limitMs) throw new Error(`timed out waiting for ${what} ${seen()}`.trim());
     await new Promise(r => setTimeout(r, 50)); // guard: bound the poll interval of a wait on a fact, which gives up at its limit
   }
 }
@@ -55,11 +55,16 @@ describe.skipIf(NO_OS_FENCE)("Direct Chat with Codex, inside the fence", () => {
     // The real fence and turn process; the stand-in can't answer a live plan check.
     return { root, repo, store, stateRoot, host: () => new DirectChatHost(store, { stateRoot, planLogin: null, locateBinary: () => codex }) };
   }
-  const settled = async (host: DirectChatHost, threadId: string, limitMs = 60_000): Promise<DirectChatTurnRow> => until("the turn to settle", () => {
+  /** What a chat's turns and their process records say, for a wait that ran out. */
+  const turnsSeen = (host: DirectChatHost, store: Store, threadId: string) => JSON.stringify({ session: host.getThreadRecord("alex", threadId)?.providerSessionId ?? null,
+    turns: (host.getThread("alex", threadId)?.turns ?? []).map(turn => ({ said: said(turn), pid: turn.pid, stopRequestedAt: turn.stopRequestedAt,
+      custody: store.handle.prepare("SELECT agent_pid, agent_pgid, agent_start, settled_at FROM direct_chat_custody WHERE turn_id = ?").get(turn.id) ?? null,
+      log: existsSync(turn.logPath) ? readFileSync(turn.logPath, "utf8").slice(-800) : null })) }, null, 1);
+  const settled = async (host: DirectChatHost, store: Store, threadId: string): Promise<DirectChatTurnRow> => until("the turn to settle", () => {
     host.reconcileRunningTurns();
     const turn = host.getThread("alex", threadId)?.turns.at(-1);
     return turn !== undefined && !host.getThread("alex", threadId)?.running ? turn : null;
-  }, limitMs);
+  }, 60_000, () => turnsSeen(host, store, threadId));
   const said = (turn: DirectChatTurnRow) => `${turn.status}: ${turn.errorText ?? ""} ${existsSync(turn.stderrPath) ? readFileSync(turn.stderrPath, "utf8").slice(-800) : ""}`;
   const start = (host: DirectChatHost, repo: string, id: string, prompt: string) =>
     host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: id.repeat(32), repo, provider: "codex", modelId: "gpt-6-astra", prompt });
@@ -69,12 +74,12 @@ describe.skipIf(NO_OS_FENCE)("Direct Chat with Codex, inside the fence", () => {
     try {
       const other = await start(host, w.repo, "1", "Hello");
       if (!other.ok) throw new Error(other.error);
-      expect((await settled(host, other.thread.id)).status).toBe("completed");
+      expect((await settled(host, w.store, other.thread.id)).status).toBe("completed");
       const otherSignIn = join(w.stateRoot, "direct-chat", "homes", other.thread.id, "codex", "auth.json");
       expect(readFileSync(otherSignIn, "utf8")).toBe(SIGN_IN);
       const mine = await start(host, w.repo, "2", `Probe. other home: ${otherSignIn}`);
       if (!mine.ok) throw new Error(mine.error);
-      const turn = await settled(host, mine.thread.id);
+      const turn = await settled(host, w.store, mine.thread.id);
       expect(turn.status, said(turn)).toBe("completed");
       expect(turn.assistantText).toBe("Probed.");
       const probe = JSON.parse(readFileSync(join(mine.thread.clonePath, "probe.json"), "utf8")) as Record<string, unknown>;
@@ -103,7 +108,7 @@ describe.skipIf(NO_OS_FENCE)("Direct Chat with Codex, inside the fence", () => {
     const next = w.host();
     try {
       writeFileSync(join(made.thread.clonePath, "go"), "");
-      const turn = await settled(next, made.thread.id);
+      const turn = await settled(next, w.store, made.thread.id);
       expect(turn.status, said(turn)).toBe("completed");
       expect(turn.assistantText).toBe("Went.");
       // From inside its sandbox, after the restart, the agent reached its broker at the address it was handed (a key
@@ -127,7 +132,7 @@ describe.skipIf(NO_OS_FENCE)("Direct Chat with Codex, inside the fence", () => {
       expect(host.getThread("alex", made.thread.id)?.turns).toHaveLength(1);
       writeFileSync(join(made.thread.clonePath, "go"), "");
       await until("the queued follow-up to dispatch after settlement", () => { host.reconcileRunningTurns(); return host.getThread("alex", made.thread.id)?.turns.length === 2; });
-      expect((await settled(host, made.thread.id)).status).toBe("completed");
+      expect((await settled(host, w.store, made.thread.id)).status).toBe("completed");
     } finally { host.close(); w.store.close(); }
   }, 180_000);
 
@@ -139,6 +144,9 @@ describe.skipIf(NO_OS_FENCE)("Direct Chat with Codex, inside the fence", () => {
       await until("the real agent to wait", () => {
         const path = join(made.thread.clonePath, "waiting"); return existsSync(path) ? Number(readFileSync(path, "utf8")) : null;
       });
+      // The agent's marker can land before its wrapper has passed its session on. A chat with no saved session replays its
+      // earlier messages, and the stand-in would then find "wait for go" in the last one: wait for the session itself.
+      await until("the chat's session to be saved", () => { first.reconcileRunningTurns(); return first.getThreadRecord("alex", made.thread.id)?.providerSessionId; }, 60_000, () => turnsSeen(first, w.store, made.thread.id));
       const record = w.store.handle.prepare("SELECT agent_pid, agent_pgid, agent_start, settled_at FROM direct_chat_custody WHERE turn_id = ?").get(made.turn.id);
       expect(record).toMatchObject({ agent_pid: expect.any(Number), agent_pgid: record?.["agent_pid"], agent_start: expect.any(String), settled_at: null });
       process.kill(made.turn.pid!, "SIGKILL"); first.close();
@@ -147,12 +155,12 @@ describe.skipIf(NO_OS_FENCE)("Direct Chat with Codex, inside the fence", () => {
       // Its home cannot be pruned or seeded while the orphan is still alive.
       const marker = join(w.stateRoot, "direct-chat", "homes", made.thread.id, "codex", "keep-until-exit"); writeFileSync(marker, "keep");
       expect(existsSync(marker)).toBe(true);
-      await settled(next, made.thread.id);
+      await settled(next, w.store, made.thread.id);
       expect(w.store.handle.prepare("SELECT settled_at FROM direct_chat_custody WHERE turn_id = ?").get(made.turn.id)?.["settled_at"]).not.toBeNull();
       const sent = await next.sendMessage({ owner: "alex", threadId: made.thread.id, requestId: "3".repeat(32), prompt: "Hello" });
       if (!sent.ok) throw new Error(sent.error);
       expect(existsSync(marker)).toBe(false);
-      expect((await settled(next, made.thread.id)).status).toBe("completed");
+      expect((await settled(next, w.store, made.thread.id)).status).toBe("completed");
     } finally { first.close(); next?.close(); w.store.close(); }
   }, 180_000);
 

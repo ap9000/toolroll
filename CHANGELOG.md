@@ -5,6 +5,25 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## Unreleased
+
+### New
+
+- **Before and after on iPhone.** A result shows its after screenshot. Hold it to see before, highlight what changed, or
+  tap Inspect to compare them full screen.
+
+### Changed
+
+- **Workflows carry on after a restart.** A step that can safely run twice runs again. A script, email or call that may
+  have gone through never repeats by itself: the card says where to look, or takes its own path for a failure.
+- **Shorter MCP tool list.** `toolroll mcp` lists 12 tools instead of 38, so an agent reads less on every turn.
+  `find_tools` describes the rest; `call_read_tool` and `call_write_tool` run them.
+
+### Action needed
+
+- **MCP clients that allow or deny tools by name.** Start the server with `toolroll mcp --tools all` to list all 38 again.
+  With the short list, `call_write_tool` can still run a tool you deny by name, such as `propose_cancel`.
+
 ## 0.9.259 — 2026-12-27
 
 Releases can be checked again.

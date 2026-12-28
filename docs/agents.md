@@ -259,6 +259,34 @@ Give the credential through `TOOLROLL_COORDINATOR` or `--token-file` (mode
 with "no credential — pass --token-file <path> (0600) or set
 TOOLROLL_COORDINATOR".
 
+Your client lists twelve tools: `status`, `list_repos`, `list_tasks`,
+`get_task`, `get_decision`, `file_proposal`, `claim_assignment`,
+`get_assignment_inbox`, `acknowledge_assignment_delivery`, and three that
+reach the rest. `find_tools` describes another tool and the input it takes.
+`call_read_tool` runs one that only reads; `call_write_tool` runs one that
+files, proposes or records something. Calling any tool below by its own name
+works too, with the same checks.
+
+**If your client allows or denies tools by name, list them all:**
+
+```sh
+claude mcp add --scope user toolroll -- toolroll mcp --tools all
+```
+
+The client then lists all 38 tools, and `find_tools`, `call_read_tool` and
+`call_write_tool` don't exist, so a rule on `propose_cancel` covers every way
+to call it. The choice holds until the server restarts. It changes no
+permission: every call has the same checks either way.
+
+With the short list, a rule on one tool doesn't see inside a caller:
+`call_write_tool` can still run a `propose_cancel` you denied. A client that
+pins tools, or calls only listed ones, needs `find_tools`, `call_read_tool`
+and, to file or propose, `call_write_tool`. A person confirms every proposal
+in both.
+
+`--tools all` is only for `toolroll mcp`. Over HTTP, a coordinator credential
+always gets the short list.
+
 | Tool | Does |
 |---|---|
 | `status`, `recap` | what waits on the operator, what runs, what finished |

@@ -18,9 +18,10 @@ import { tokenLive, tokenProjects } from "./api-tokens.js";
 import { oauthProjects, oauthTokenAllowed, RESOURCE_PATH } from "./oauth-grant.js";
 import { isCanvasTool } from "./contracts/canvas.js";
 import { authenticateCoordinator } from "./coordinator.js";
+import { listedTools } from "./mcp-lookup.js";
 import {
   LEGACY, MAX_REQUEST, META_CAPABILITIES, META_SERVER, META_VERSION, MODERN, TOOLS, UNSUPPORTED_VERSION,
-  callCoordinatorTool, capabilitiesShape, readMessage, shapeResult, toolsPayload, type CallOutcome, type Json,
+  callCoordinatorTool, openCoordinatorCall, capabilitiesShape, readMessage, shapeResult, toolsPayload, type CallOutcome, type Json,
 } from "./mcp-core.js";
 import { callPersonTool, personTools, type Person, type RunOperateAs } from "./mcp-person.js";
 import { limitWords, SOURCE_BUDGET_DEFAULTS, SourceAdmission, type Admission } from "./request-budget.js";
@@ -118,7 +119,10 @@ export function createMcpHttp(options: McpHttpOptions): (request: IncomingMessag
     refuse(response, 413, "request over 256 KiB", { connection: "close" });
   };
 
-  const call = async (caller: Caller, params: Record<string, unknown>): Promise<CallOutcome> => {
+  const call = async (caller: Caller, asked: Record<string, unknown>): Promise<CallOutcome> => {
+    const opened = caller.kind === "coordinator" ? openCoordinatorCall(store, caller.token, TOOLS, asked) : { params: asked };
+    if ("outcome" in opened) return opened.outcome;
+    const { params } = opened;
     const canvasRepos = isCanvasTool(params["name"]) ? options.canvasRepos ?? options.enrolled : undefined;
     if (caller.kind === "person") {
       return callPersonTool(caller.person, store, await runAs(), params, canvasRepos);
@@ -177,7 +181,7 @@ export function createMcpHttp(options: McpHttpOptions): (request: IncomingMessag
     if (method !== "initialize" && declared !== null && declared !== MODERN && declared !== LEGACY) {
       return error(UNSUPPORTED_VERSION, `unsupported protocol version \`${declared}\``, { supported: [MODERN, LEGACY], requested: declared });
     }
-    const tools = () => caller.kind === "person" ? personTools(caller.person) : TOOLS;
+    const tools = () => caller.kind === "person" ? personTools(caller.person) : listedTools(TOOLS);
 
     if (method === "initialize") {
       // The handshake era negotiates only itself; nothing is kept, so no session id is issued.

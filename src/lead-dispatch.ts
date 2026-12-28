@@ -9,13 +9,13 @@ import type { TeamChatProviderResolver } from "./team-chat-authorization.js";
 import { redactSecretAssignments } from "./builder.js";
 import { deterministicJson } from "./canonical-json.js";
 import { preparePluginInstallAction } from "./chat-actions.js";
-import { LEAD_TOOL_RESULT_CAP_BYTES } from "./converse.js";
+import { LEAD_TOOL_RESULT_CAP_BYTES, LEAD_USE_TOOL } from "./converse.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import { prepareChatStart, type FastPreview } from "./fast-start.js";
 import { executeLocalInstantProposal } from "./lead-doors.js";
 import { teamRoomOf } from "./lead-people.js";
 import { leadToolFailureReason, leadToolLabel, type LeadLiveTool, type LeadProgress, type LeadToolOutcome } from "./lead-progress.js";
-import { executeLeadTool, codeReadInputOf, isLeadCodeTool, projectLabelForLead, repoPathOf, sharedBrowserInputOf, startInputOf, toolResultBytes, type LeadToolContext, type LeadToolResult, type LeadViewContext } from "./lead-tools.js";
+import { executeLeadTool, codeReadInputOf, isLeadCodeTool, loadLeadTool, projectLabelForLead, repoPathOf, sharedBrowserInputOf, startInputOf, toolResultBytes, type LeadToolContext, type LeadToolResult, type LeadViewContext } from "./lead-tools.js";
 // Code
 import { hasCodeReadAccess } from "./lead-code.js";
 import { runLeadCodeOffLoop, type LeadCodeOffLoopOptions } from "./lead-code-off-loop.js";
@@ -90,7 +90,7 @@ export function createLeadDispatcher<Ended>(turn: LeadDispatchTurn<Ended>): Lead
     }
     progress({ kind: "tool", turn: turnId, step, id: progressId, label, words: { ...callWords(call.name, projectName), ...thing } });
     // A registered tool this request did not advertise is refused before it is read or run (the only production
-    // caller of executeLeadTool): the model learns the road (find_tools, then the next step) and the reply goes on.
+    // caller of executeLeadTool). It loads for the next step, as if find_tools had been asked for it, and the reply goes on.
     const toolContext = (): LeadToolContext => ({ ...turn.context, now: clock(), step, readDecisions, readResults, readPages });
     // propose_start (docs/plans/one-step-chat.md C3), after the advertisement gate: its input is validated first (so
     // invalid input never reaches the classifier), then Toolroll prepares this call's own preview in this turn (up to
@@ -212,8 +212,12 @@ export function createLeadDispatcher<Ended>(turn: LeadDispatchTurn<Ended>): Lead
       const changed = await turn.recheck();
       if (changed !== null) return { ended: changed };
     }
-    const outcome = !advertised.has(call.name)
-      ? { ok: false as const, message: `${call.name} isn't available in this step. Call find_tools with what you want to do; tools it finds can be called from your next step.` }
+    const outcome = call.name === LEAD_USE_TOOL.name
+      ? { ok: false as const, message: "Nothing ran: `name` must be a tool's exact name. Call find_tools with what you want to do, then use a name it lists from your next step." }
+      : !advertised.has(call.name)
+      ? { ok: false as const, message: turn.context.findTools !== undefined && loadLeadTool(turn.context.findTools.found, call.name)
+          ? `${call.name} isn't available in this step, so nothing ran. It is loaded now: check its inputs and call it from your next step.`
+          : `${call.name} isn't available in this step. Call find_tools with what you want to do; tools it finds can be called from your next step.` }
       : executeLeadTool({ ...toolContext(), ...(pluginInstallAction ? { pluginInstallAction } : {}), ...(pluginInstallError ? { pluginInstallError } : {}), ...(startPrepared === undefined ? {} : { startPrepared }), ...(sharedBrowserResult === undefined ? {} : { sharedBrowserResult }), ...(codeReadResult === undefined ? {} : { codeReadResult }), ...(webResult === undefined ? {} : { webResult }) }, call.name, call.args, view);
     let toolPayload: unknown = outcome.ok ? outcome.body : { ok: false, message: outcome.message };
     if (
