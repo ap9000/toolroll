@@ -136,10 +136,12 @@ function zoneSchemas(instructions: z.ZodString) {
   const next = stageRef.nullable(), onFail = stageRef.nullable();
   const routes = z.array(flowRouteSchema).min(1).max(ROUTES_MAX).optional();
   const remind = limitRemind.optional(), move = limitMove.optional();
+  /** Runs only for a request one of whose options asks something of it. Any other request goes straight to its Done step. */
+  const onlyWithOptions = z.literal(true).optional();
   return [
     z.strictObject({ id, title, kind: z.literal("inbox"), zone, instructions: said, planning: nil, approver: nil, message: message.nullable(), close: nil, script: nil, sort: nil, limit: move, next, onFail }),
-    z.strictObject({ id, title, kind: z.literal("task"), zone, instructions: text, planning: z.enum(FLOW_PLANNING), approver: nil, message: message.nullable(), close: nil, script: nil, sort: nil, repo: words("repo", "flowRepo").min(1).optional(), limit: remind, next, onFail }),
-    z.strictObject({ id, title, kind: z.literal("report"), zone, instructions: text, planning: nil, approver: nil, message: message.nullable(), close: nil, script: nil, sort: nil, limit: remind, next, onFail }),
+    z.strictObject({ id, title, kind: z.literal("task"), zone, instructions: text, planning: z.enum(FLOW_PLANNING), approver: nil, message: message.nullable(), close: nil, script: nil, sort: nil, repo: words("repo", "flowRepo").min(1).optional(), onlyWithOptions, limit: remind, next, onFail }),
+    z.strictObject({ id, title, kind: z.literal("report"), zone, instructions: text, planning: nil, approver: nil, message: message.nullable(), close: nil, script: nil, sort: nil, onlyWithOptions, limit: remind, next, onFail }),
     z.strictObject({ id, title, kind: z.literal("approval"), zone, instructions: said, planning: nil, approver: words("approver", "flowDecider").min(1).nullable(), toOwner: z.literal(true).optional(), message: message.nullable(), close: nil, script: nil, sort: nil, subagent: zoneId.optional(), limit: move, next, onFail }),
     z.strictObject({ id, title, kind: z.literal("check"), zone, instructions: said, planning: nil, approver: nil, message: message.nullable(), close: nil, script: scriptName, runIn: z.enum(FLOW_RUN_IN).optional(), routes, secrets: z.array(secretName).min(1).max(SECRETS_MAX).optional(), browser: z.literal(true).optional(), sort: nil, limit: remind, next, onFail }),
     z.strictObject({ id, title, kind: z.literal("pull-request"), zone, instructions: said, planning: nil, approver: nil, message: message.nullable(), close: nil, script: nil, sort: nil, merge: z.enum(FLOW_MERGE_METHODS).optional(), limit: remind, next, onFail }),
@@ -159,10 +161,20 @@ function zoneSchemas(instructions: z.ZodString) {
   ] as const;
 }
 
+/** The steps an option can speak to: those where an AI follows written instructions. */
+export const FLOW_OPTION_KINDS = ["task", "report", "draft"] as const;
+const FLOW_OPTIONS_MAX = 8;
+/** One option of a workflow (src/flow-options.ts): what a person reviews, and the value set now. */
+const flowOptionSchema = z.strictObject({
+  id: zoneId, label: visible("label", "flowOption").min(1), kind: z.enum(["toggle", "choice"]), steps: z.array(stageRef).min(1).max(FLOW_ZONES_MAX),
+  values: z.array(z.strictObject({ id: zoneId, label: visible("label", "flowOption").min(1), says: visible("says", "flowOptionSays") })).min(2).max(4), value: zoneId,
+});
+
 export const FLOW_DEFINITION_VERSION = 1;
 const definitionOf = (instructions: z.ZodString) => versioned(FLOW_DEFINITION_VERSION, {
   start: stageRef,
   stages: z.array(z.discriminatedUnion("kind", zoneSchemas(instructions))).min(1).max(FLOW_ZONES_MAX),
+  options: z.array(flowOptionSchema).max(FLOW_OPTIONS_MAX).optional(),
 });
 /** A flow's drawing as it is written now: what the canvas saves and steps become. */
 export const flowDefinitionSchema = definitionOf(limited("instructions", "flowInstructions"));
@@ -187,7 +199,8 @@ export type FlowChoice = z.infer<typeof flowChoiceSchema>;
 export type FlowLimit = z.infer<typeof limitMove>;
 /** One zone of any kind (the union, widened: see Widened). */
 export type FlowStage = Flat<Widened<z.infer<typeof flowStageSchema>>>;
-export type FlowDefinition = { version: typeof FLOW_DEFINITION_VERSION; start: string; stages: FlowStage[] };
+export type FlowOption = z.infer<typeof flowOptionSchema>;
+export type FlowDefinition = { version: typeof FLOW_DEFINITION_VERSION; start: string; stages: FlowStage[]; options?: FlowOption[] };
 
 // ------------------------------------------------------------------ steps (and the flow file's zones)
 

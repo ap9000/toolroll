@@ -112,3 +112,16 @@ test("a paid run that recorded no cost fails the weekly limit closed until its c
   store.handle.prepare("UPDATE run SET cost_usd = 12.5 WHERE cost_usd IS NULL").run();
   expect(await fire()).toBe("Skipped: $12.50 of the $10.00 weekly limit is spent.");
 });
+
+test("a schedule turned on again after its time passed waits for the next one, and one still ahead keeps its time", async () => {
+  const due = triggerRow().nextAt!, count = () => store.handle.prepare("SELECT COUNT(*) AS n FROM flow_card WHERE flow = ?").get(flow)?.["n"];
+  setFlowTriggerOn(store, triggerRow(), false, at(1));
+  setFlowTriggerOn(store, triggerRow(), true, at(2));
+  expect(triggerRow().nextAt).toBe(due);
+  setFlowTriggerOn(store, triggerRow(), false, at(3));
+  setFlowTriggerOn(store, triggerRow(), true, at(200));
+  expect(Date.parse(triggerRow().nextAt!)).toBeGreaterThan(at(200).getTime());
+  await runFlowTriggers(store, repo, at(200), io);
+  expect(count()).toBe(0);
+  expect(await fire()).toMatch(/^Filed /);
+});

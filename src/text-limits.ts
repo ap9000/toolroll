@@ -35,6 +35,9 @@ export const TEXT_LIMITS = {
   flowSortMeans: 200,
   flowSortQuestion: 300,
   flowSortLevel: 120,
+  /** A workflow's option: its name, one value's name, and the line that value adds to an agent's instructions. */
+  flowOption: 40,
+  flowOptionSays: 240,
   /** A Web request zone's address, one header's value and the body it sends (an email's body too). */
   flowUrl: 2_000,
   flowHeader: 500,

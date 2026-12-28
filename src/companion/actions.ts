@@ -34,6 +34,7 @@ import { requestContext } from "../server/request-context.js";
 import { canvasProjectId } from "../canvas-reads.js";
 import { canvasIdKey } from "./canvas.js";
 import { keyStatus } from "../keys.js";
+import { changeWorkflow } from "../workflow-change.js";
 import { EditProblem, workflowEdit } from "../workflow-edit.js";
 import { workflowTries } from "../workflow-try.js";
 import { confirmWorkflow, onMac, previewWorkflow, workflowChallenge, workflowList, WorkflowFieldError } from "../workflow-start.js";
@@ -166,6 +167,8 @@ export interface CompanionActionHandlers {
   workflowList: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   workflowOpen: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   workflowPreview: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
+  /** Flip an option, pause the schedule or leave merging to a person: what a signed-in person's tap may do alone. */
+  workflowChange: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   workflowSay: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   workflowPresets: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   workflowSkillRead: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
@@ -1143,6 +1146,14 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       }
     }),
     workflowPreview: (principal, params) => workflowCall(() => previewWorkflow(store, workflowActor(principal), params["workflow"], now(), true)),
+    workflowChange: (principal, params) => {
+      const change = params["change"];
+      return perform(principal, params, "workflow.change", { change }, () => workflowCall(() => {
+        const who = workflowActor(principal), { said } = changeWorkflow(store, who, change, now());
+        const { project, id } = change as { project: string; id: string }, { revision, intent } = workflowEdit(store, who, project, id, true, stepSetup());
+        return { said, revision, intent };
+      }));
+    },
     workflowConfirm: (principal, params) => {
       const proof = liveProofOf(principal, params);
       return perform(principal, params, "workflow.confirm", { workflow: params["workflow"], digest: params["digest"], nonce: params["nonce"] },
