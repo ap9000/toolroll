@@ -1104,6 +1104,12 @@ function ingestHandoffFindingReplies(
   return saved;
 }
 
+/** The questions an attempt asked about its findings go to a person however it ended, once: a finding with a person takes
+ * no second answer. What it said it fixed or refused still counts only for a build that is accepted (below). */
+export function askFindingQuestions(store: Store, runId: number, replies: readonly HandoffFindingReplyInput[], now: Date): number {
+  return ingestHandoffFindingReplies(store, runId, replies.filter(one => one.reply === "question"), now);
+}
+
 /**
  * Production reply-channel ingestion: reads the verified `handoff` artifact for `runId` and ingests any typed
  * `HandoffResult.findingReplies` before `settleFindingAnswers` verifies them against the real git diff.

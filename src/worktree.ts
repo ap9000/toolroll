@@ -40,7 +40,7 @@ import { parseHandoff } from "./decision.js";
 import { slimBytes, storageSizes } from "./storage.js";
 import { loopSlicer } from "./loop-yield.js";
 import { markNeverIndex } from "./never-index.js";
-import { cutOff } from "./run-ending.js";
+import { cutOff, leftItsWork } from "./run-ending.js";
 import { removeCheckoutBuildCache } from "./agent-fence.js";
 import { sharedDepsRoot } from "./shared-deps.js";
 import { verifyWarmSetup } from "./warm-attach.js";
@@ -889,7 +889,8 @@ export class WorktreePool {
         return { runId: source.id, kind: "partial" };
       }
     }
-    // An attempt that stopped before its handoff (run 2085) left work it
+    // An attempt that stopped before its handoff (run 2085), or that this
+    // computer stopped, left work it
     // never got to hand off: kept in place for the next attempt, never reset
     // — until a later attempt fails some other way. That failure may have
     // broken the tree, and the work is already saved (its own patch, and the
@@ -899,13 +900,13 @@ export class WorktreePool {
     const attemptOf = (one: Run | null): Run | null =>
       one !== null && one.role === "repair" && one.parentRun !== null ? this.store.getRun(one.parentRun) ?? one : one;
     const brokeTree = (one: Run | null): boolean =>
-      one !== null && one.outcome === "failed" && one.reason !== "no-handoff" && !cutOff(one) && one.reason !== "auth-expired";
+      one !== null && one.outcome === "failed" && !leftItsWork(one) && !cutOff(one) && one.reason !== "auth-expired";
     const attempt = attemptOf(prior)!;
     const later = latestRun !== null && latestRun > runId ? attemptOf(this.store.getRun(latestRun)) : null;
-    const unhanded = attempt.outcome === "failed" && attempt.reason === "no-handoff"
+    const unhanded = leftItsWork(attempt)
       ? attempt
       : attempt.parentRun === null ? null : this.store.getRun(attempt.parentRun);
-    if (unhanded !== null && unhanded.outcome === "failed" && unhanded.reason === "no-handoff") {
+    if (unhanded !== null && leftItsWork(unhanded)) {
       return brokeTree(attempt) || brokeTree(later) ? null : { runId: unhanded.id, kind: "partial" };
     }
     if (prior.outcome !== null && !cutOff(prior)) return null;

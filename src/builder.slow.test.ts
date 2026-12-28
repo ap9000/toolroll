@@ -1,6 +1,7 @@
 import { attemptFile, doneFrom } from "../test/build-checkout.js";
 import * as revisionContext from "./builder-revision.js";
 import { checkRepairOfRun, routeFailedCheck } from "./check-repair.js";
+import { getFinding, sendFinding } from "./findings.js";
 import { evidencePairsOf } from "./evidence-pair.js";
 import { NOTHING_STARTED_ACTION } from "./check-failure.js";
 import { allowWhereUnfenced } from "../test/unfenced-test-support.js";
@@ -5167,6 +5168,40 @@ describe("an agent that stops before its handoff keeps its work (run 2085)", () 
     });
     expect(await result).toEqual({ ok: false, reason: "environment-blocked", message: "The compiler is not on this computer." });
     expect(store.handle.prepare("SELECT source_run AS run FROM notification WHERE kind = 'harness-problem'").all()).toEqual([{ run: runId }]);
+  });
+
+  const dispose = (runId: number, ended: Awaited<ReturnType<typeof build>>) => disposeBuildOutcome({ store, policy: "tick", leaseId: "test-lease", runId, taskId: "t-1", taskRef, runner: "builder-1", repo: REPO,
+    branch: "feat/a", origin: "ours", provider: "claude", model: "sonnet", worktreePath: wt, evidenceRoot: evidence, clock: () => T0 }, ended);
+
+  test.each(["credential", "tool-failure"])("a build this computer stops sends one notice, whatever it reports (%s)", async kind => {
+    const { runId, result } = buildWith(async (_file, args) => {
+      writeSync2(join2(wt, doneFrom(promptOf(args))), JSON.stringify({ version: 2, status: "blocked", conclusion: "Nothing was changed.", harnessProblems: [{ kind, summary: "The registry refused the sign-in" }] }));
+      return { ...OK, stdout: AGENT_SAID };
+    });
+    dispose(runId, await result);
+    expect(store.handle.prepare("SELECT kind FROM notification WHERE push_class = 'attention'").all()).toEqual([{ kind: "attempts-exhausted" }]);
+    // What it reported is still on record, for the task and the System page.
+    expect(store.handle.prepare("SELECT body FROM notification WHERE kind = 'harness-problem'").all()).toEqual([{ body: expect.stringContaining("The registry refused the sign-in") }]);
+  });
+
+  test.each([
+    ["completed", {}], ["failed", {}], ["blocked", { harnessProblems: [{ kind: "other", summary: "No network" }] }],
+    ["needs-decision", { decision: { urgency: "blocking", recap: "Two ways.", question: "Which one?", options: ["a", "b"].map(id => ({ id, label: id, consequence: id, reversible: true })), recommendation: "a" } }],
+    ["a status nobody knows", {}], ["completed, then a crash", {}],
+  ])("a question about a finding goes to a person once, when the build ends as %s", async (ending, extra) => {
+    const sent = sendFinding(store, { taskId: "t-1", source: "build-review", by: "automatic review", summary: "The name is read twice.", file: "names.ts", line: 1, revision: sh("rev-parse", "HEAD") }, T0);
+    if (!sent.ok) throw new Error(sent.message);
+    const { runId, result } = buildWith(async (_file, args) => {
+      writeSync2(join2(wt, "names.ts"), "export const name = \"new\";\n");
+      const done = doneFrom([...args].find(one => one.includes("STANDING-ORDERS-DONE-")) ?? "");
+      writeSync2(join2(wt, done), JSON.stringify({ version: 2, status: ending.split(",")[0], conclusion: "Renamed it.", ...extra, findingReplies: [{ findingId: sent.id, reply: "question", reason: "Which caller do you mean?" }] }));
+      return { ...OK, code: ending.endsWith("crash") ? 1 : 0, stdout: AGENT_SAID };
+    });
+    const ended = await result;
+    if (ending !== "needs-decision") dispose(runId, ended);
+    expect(getFinding(store, sent.id)).toMatchObject({ state: "with-person" });
+    expect(store.handle.prepare("SELECT kind FROM finding_event WHERE finding_id = ? AND kind IN ('question', 'escalated')").all(sent.id)).toEqual([{ kind: "question" }, { kind: "escalated" }]);
+    expect(store.handle.prepare("SELECT body FROM notification WHERE kind = 'finding'").all()).toEqual([{ body: expect.stringContaining("Which caller do you mean?") }]);
   });
 
   test("a build its computer stops ends at once with what the agent reported, and no turn is spent on it", async () => {

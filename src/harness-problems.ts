@@ -48,6 +48,9 @@ export type RecordHarnessProblemsInput = {
   taskId?: string | null;
   runId?: number | null;
   turnId?: number | null;
+  /** Whether these alert the owner, when the caller knows: false when the same ending already sends one, true when nothing
+   * else says what stopped the work. By default only a credential does, or a report with no run. */
+  alert?: boolean;
   now: Date;
 };
 
@@ -341,7 +344,7 @@ export function recordHarnessProblems(store: Store, input: RecordHarnessProblems
       // Reports for the owner and quiet ones have their own quotas and fold only among their own, so a quiet one can't
       // absorb or crowd out an alert. The push class keeps them apart: the same problem reported for the owner raises a
       // quiet row to an alert, and nothing lowers one.
-      const forOwner = needsOwner(problem.kind, runId);
+      const forOwner = input.alert ?? needsOwner(problem.kind, runId);
       const sameClass = forOwner ? "push_class IS NOT NULL" : "push_class IS NULL";
 
       // 1. Exact open episode match: deduplicate and fold into existing open item's reportCount.

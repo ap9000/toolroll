@@ -197,7 +197,7 @@ import { headWithin, withoutLeadTokenEnv } from "./names.js";
 export { databasePath } from "./names.js";
 import { chatMicrousd, chatTurnAmountOf, combineReportedModels, providerTurnsOf, reportedCostUsdOf, reportedModelOf, runAmountOf, type ReportedAmount } from "./reported-usage.js";
 import { usageOf } from "./run-efficiency.js";
-import { cutOff, endedInterrupted, wasInterrupted } from "./run-ending.js";
+import { cutOff, endedInterrupted, leftItsWork, wasInterrupted } from "./run-ending.js";
 import { YOUIYOUX_FILED_VIA } from "./contracts/youiyoux-request.js";
 import { cardShowsScope, cardTermsDigest, shownTermsDigest } from "./chat-terms.js";
 import { CLEAR_LAUNCH_HOLD_SQL, markedRunningSql, moveTask } from "./task-moves.js";
@@ -5686,7 +5686,7 @@ export class Store {
    * Open rows cover a runner that vanished before takeover settlement;
    * interrupted rows and their explicit recovery children preserve lineage. */
   latestRecoverableRunInWorktree(path: string): number | null {
-    const row = this.getOne(`SELECT id FROM run WHERE worktree = ? AND (outcome IS NULL OR reason IN ('interrupted', 'no-handoff', 'usage-exhausted') OR parent_run IS NOT NULL) ORDER BY id DESC LIMIT 1`, path) as { id: number } | undefined;
+    const row = this.getOne(`SELECT id FROM run WHERE worktree = ? AND (outcome IS NULL OR reason IN ('interrupted', 'no-handoff', 'environment-blocked', 'usage-exhausted') OR parent_run IS NOT NULL) ORDER BY id DESC LIMIT 1`, path) as { id: number } | undefined;
     return row === undefined ? null : Number(row.id);
   }
 
@@ -9734,7 +9734,7 @@ export class Store {
    * recovered-draft admission's `recoveredFrom`:
    * the interrupted attempt whose draft a fresh run inherits is THIS
    * task's own builder or repair turn, left in this very worktree on this
-   * branch, either ended as `failed` for `interrupted` (or `no-handoff`) or still open under
+   * branch, either ended as `failed` for `interrupted` (or leaving its work, run-ending.ts leftItsWork) or still open under
    * a lease nobody holds any more. A planner, scout, or reviewer; a
    * parked, built, or otherwise failed run; a foreign workspace; or an
    * attempt still being built under a live claim is no grant — the words
@@ -9746,7 +9746,7 @@ export class Store {
     if (parent.worktree !== run.worktree || parent.branch !== run.branch) return `run #${parent.id} left its draft in ${parent.worktree ?? "no worktree"} on ${parent.branch ?? "no branch"}, not ${run.worktree} on ${run.branch}`;
     // An attempt that stopped before its handoff (run 2085) left its work in
     // place for exactly this: the retry inherits it, like an interrupted one's.
-    const interrupted = parent.outcome === null || cutOff(parent) || (parent.outcome === "failed" && parent.reason === "no-handoff");
+    const interrupted = parent.outcome === null || cutOff(parent) || leftItsWork(parent);
     if (!interrupted) return `run #${parent.id} ended as ${parent.outcome}${parent.reason === null ? "" : ` (${parent.reason})`} — only an interrupted attempt's draft is recovered`;
     if (parent.outcome === null && this.liveClaimByLease(parent.leaseId, now) !== null) return `run #${parent.id} is still being built under lease ${parent.leaseId} — nothing recovers a live attempt's draft`;
     // THE RESUME GRANT (v52): an operator-stopped attempt's draft is

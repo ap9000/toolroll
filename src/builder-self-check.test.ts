@@ -13,6 +13,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { build, type Runner } from "./builder.js";
+import { acquire, release } from "./claim.js";
 import { readVerifiedArtifact } from "./evidence.js";
 import { parseHandoffResult, structuredHandoffView } from "./result-evidence-readers.js";
 import { wholeChangeBaseOf } from "./task-base.js";
@@ -184,24 +185,69 @@ describe("builder self-check on current main", () => {
     }
   });
 
-  test.each(["completed", "blocked"])("the turn that fixes a failed check hands in a result like any other: %s", async status => {
-    const { store, taskRef, runId, wt, evidence } = makeFixture(`t-sc-${status}`, { quickCommand: "quick-check", checkLevel: "quick" });
+  test("the turn that fixes a failed check hands in a result like any other", async () => {
+    const { store, taskRef, runId, wt, evidence } = makeFixture("t-sc-completed", { quickCommand: "quick-check", checkLevel: "quick" });
     try {
       let turns = 0, checks = 0;
       const agent: Runner = async (_file, args) => {
         turns++;
         writeFileSync(join(wt, "names.ts"), `export const name = "${turns}";\n`);
         writeFileSync(join(wt, doneFrom(promptOf(args))), JSON.stringify(turns === 1 ? { version: 2, status: "completed", conclusion: "Updated names." }
-          : { version: 2, status, conclusion: "The compiler is not here.", screenshots: [{ path: "a.png", caption: "After the fix" }] }));
+          : { version: 2, status: "completed", conclusion: "Fixed it.", screenshots: [{ path: "a.png", caption: "After the fix" }] }));
         return { ...OK, stdout: JSON.stringify({ result: "ok", session_id: "sess-fix" }) };
       };
-      const settled = await build(store, { taskId: `t-sc-${status}`, taskRef, runner: "builder-1", leaseId: "lease-sc", worktree: wt, branch: "feat/a", now: T0, clock: () => T0, runId, evidenceRoot: evidence, agent,
+      const settled = await build(store, { taskId: "t-sc-completed", taskRef, runner: "builder-1", leaseId: "lease-sc", worktree: wt, branch: "feat/a", now: T0, clock: () => T0, runId, evidenceRoot: evidence, agent,
         verify: async () => ++checks === 1 ? { code: 1, stdout: "", stderr: "broken\n", timedOut: false, notFound: false } : OK });
       expect(turns).toBe(2);
-      if (status === "blocked") return expect(settled).toEqual({ ok: false, reason: "environment-blocked", message: "The compiler is not here." });
       expect(settled).toMatchObject({ ok: true, committed: true });
       const proof = readVerifiedArtifact(evidence, store.artifactsFor(runId).find(one => one.kind === "proof")!);
       expect(proof.ok && JSON.parse(proof.content.toString("utf8")).screenshots).toEqual([{ path: "a.png", caption: "After the fix" }]);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("a repair this computer stops keeps the committed result with its failed check, says why, and can be finished once that is fixed", async () => {
+    const taskId = "t-sc-blocked", { store, taskRef, runId, wt, evidence, sh, handoffOf } = makeFixture(taskId, { quickCommand: "quick-check", checkLevel: "quick" });
+    try {
+      let turns = 0, databaseUp = false;
+      const kinds = (run: number) => store.artifactsFor(run).map(one => one.kind);
+      const agent: Runner = async (_file, args) => {
+        turns++;
+        if (turns === 1) writeFileSync(join(wt, "names.ts"), "export const name = \"new\";\n");
+        writeFileSync(join(wt, doneFrom(promptOf(args))), JSON.stringify(turns === 2
+          ? { version: 2, status: "blocked", conclusion: "Nothing else was changed.", harnessProblems: [{ kind: "tool-failure", summary: "The database is not running", target: "postgres" }] }
+          : { version: 2, status: "completed", conclusion: "Updated names." }));
+        return { ...OK, stdout: JSON.stringify({ result: "ok", session_id: "sess-db" }) };
+      };
+      const verify: Runner = async () => databaseUp ? OK : { code: 1, stdout: "", stderr: "connection refused\n", timedOut: false, notFound: false };
+      const attempt = (run: number, leaseId: string) => build(store, { taskId, taskRef, runner: "builder-1", leaseId, worktree: wt, branch: "feat/a", now: T0, clock: () => T0, runId: run, evidenceRoot: evidence, agent, verify });
+
+      const settled = await attempt(runId, "lease-sc");
+      expect(settled).toMatchObject({ ok: true, committed: true, summary: "Updated names." });
+      expect(turns).toBe(2);
+      // Everything a person reviews is there, and the check still reads as failed.
+      expect(kinds(runId)).toEqual(expect.arrayContaining(["terminal-diff", "diff-stat", "handoff"]));
+      expect(handoffOf(runId).selfCheck).toMatchObject({ checkStatus: "failed", checkExitCode: 1, reason: expect.stringContaining("The database is not running. Nothing else was changed.") });
+      expect(structuredHandoffView(store.artifactsFor(runId), evidence)?.report.risks).toContain("The database is not running");
+      expect(openHarnessProblems(store, { needsOwner: true }).map(one => one.quotedText)).toEqual([expect.stringContaining("The database is not running")]);
+
+      // The person starts the database and runs the task again on the same plan: there is nothing left to change.
+      const head = sh("rev-parse", "HEAD");
+      store.finishRun(runId, { outcome: "built", committed: true, now: T0 });
+      expect(release(store, "lease-sc", T0).ok).toBe(true);
+      store.setTaskState(taskId, "done", T0);
+      expect(store.requeueTask(taskId, "alex", T0)).toMatchObject({ ok: true, rejectedRun: runId });
+      databaseUp = true;
+      acquire(store, taskRef, "builder-1", { token: "tok-b1", now: T0, ttlMs: 60 * 60_000, newLeaseId: () => "lease-again" });
+      const authority = store.routeAuthorityFor(taskRef, "builder");
+      const again = store.startRun({ taskRef, leaseId: "lease-again", runner: "builder-1", branch: "feat/a", worktree: wt, now: T0, ...(authority !== null && authority.ok ? { route: authority.stamp } : {}) });
+      expect(await attempt(again, "lease-again")).toMatchObject({ ok: true, committed: true });
+      expect(turns).toBe(3);
+      expect(sh("rev-parse", "HEAD")).toBe(head);
+      expect(kinds(again)).toEqual(expect.arrayContaining(["terminal-diff", "handoff"]));
+      expect(handoffOf(again).selfCheck).toMatchObject({ checkStatus: "passed", checkExitCode: 0 });
+      expect(openHarnessProblems(store, {})).toEqual([]);
     } finally {
       store.close();
     }

@@ -89,7 +89,8 @@ import { recordWorktreeProcess, saveWorkPatch } from "./worktree.js";
 import { OWNER_CHOICES_RULE } from "./owner-choices.js";
 import { installChosenTools, MISSING_TOOL_RULE } from "./missing-tools.js";
 import { parseAsked, WAIT_FOR_TASK_RULE } from "./asked-question.js";
-import type { Decision, RunCheckSuite, SteerNote, Store } from "./store.js";
+import type { Decision, Run, RunCheckSuite, SteerNote, Store } from "./store.js";
+import { askFindingQuestions } from "./findings.js";
 import { clearUnstartedResume, isDatabaseBusy, recordRunAcpCapabilities, runAcpCapabilities } from "./store.js";
 import { freshSessionNote, selectBuilderResume, type BuilderResumeCause } from "./send-back-resume.js";
 import { launchSandboxOf, protectedChanges, protectedLinks } from "./agent-fence.js";
@@ -102,7 +103,7 @@ import { missingCapability } from "./dispatch.js";
 import { heartbeat as runnerHeartbeat, RUNNER_HEARTBEAT_MS } from "./runner.js";
 import { keepCheckTimeline } from "./latency-timeline.js";
 import { MARKER as LEASE_MARKER } from "./worktree.js";
-import { parseHandoff, repairPrompt, HEADLESS_RULE, HANDOFF_CONCLUSION_CAP, HANDOFF_ITEM_CAP, HANDOFF_LIST_CAP, HANDOFF_REPORT_CAP, handoffReportOf, handoffRootCauseOf, HANDOFF_PAYLOAD_CAP, isSafeHandoffPath, type ParsedDecision, type ParsedHandoff, type Problem } from "./decision.js";
+import { findingRepliesIn, parseHandoff, repairPrompt, HEADLESS_RULE, HANDOFF_CONCLUSION_CAP, HANDOFF_ITEM_CAP, HANDOFF_LIST_CAP, HANDOFF_REPORT_CAP, handoffReportOf, handoffRootCauseOf, HANDOFF_PAYLOAD_CAP, isSafeHandoffPath, type ParsedDecision, type ParsedHandoff, type Problem } from "./decision.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { fencedCommands, invokeAgent, RunHostHandedOff, type AgentOutcome, type InvokeResult } from "./invoke.js";
 import type { RunAdoptionContext, RunHostRecord } from "./run-host.js";
@@ -2396,6 +2397,8 @@ type CapturedBuild = {
   investigate?: { dir: string; before: InvestigateWorkspaceSnapshot };
   /** The project's trusted main, read before the agent ran (builder-self-check.ts trustedMainFor): set only on the agent road. */
   selfCheckMain?: TrustedMain;
+  /** What the attempt answered to each finding, the latest of its turns: read however it ends. */
+  replies?: Map<number, ParsedHandoff["findingReplies"][number]>;
 };
 
 type InvestigateWorkspaceSnapshot = {
@@ -2722,10 +2725,10 @@ function typedHandoffResultOf(
 }
 
 /** Stopped by the computer or the project's setup, in the agent's words: the problem, then the conclusion when it says more. */
-function blockedEnding(handoff: ParsedHandoff): BuildResult {
+function blockedWords(handoff: ParsedHandoff): string {
   const what = handoff.harnessProblems[0]?.summary ?? "";
   const same = what === "" || handoff.conclusion.startsWith(what.replace(/…$/, ""));
-  return { ok: false, reason: "environment-blocked", message: same ? handoff.conclusion : `${what}. ${handoff.conclusion}` };
+  return same ? handoff.conclusion : `${what}. ${handoff.conclusion}`;
 }
 
 /** Re-prove the read-only workspace at each settlement boundary, including after park evidence capture. */
@@ -2755,6 +2758,16 @@ async function proveInvestigateWorkspace(captured: CapturedBuild): Promise<Build
 }
 
 async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutcome): Promise<BuildResult> {
+  const { store, request, clock } = captured;
+  const ended = await settleOutcome(captured, result);
+  // A question about a finding reaches a person whatever the ending. An attempt that lost its lease says nothing more.
+  if (!ended.ok && ended.reason === "fenced") return ended;
+  noteReplies(captured);
+  try { askFindingQuestions(store, request.runId, [...captured.replies?.values() ?? []], clock()); } catch { /* the finding stays open */ }
+  return ended;
+}
+
+async function settleOutcome(captured: CapturedBuild, result: AgentOutcome): Promise<BuildResult> {
   // The canonical input is consumed before parking, committing, or returning
   // a no-change result. Leaving it behind would make the next lease dirty.
   if (captured.rubric !== undefined) {
@@ -2968,6 +2981,8 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
         agentRole: runRole,
         taskId,
         runId: request.runId,
+        // A leased build this stops sends one notice of its own (claim.ts), and the task says what was reported.
+        ...(handoff.blocked && request.leaseId !== undefined ? { alert: false } : {}),
         now: clock(),
       });
     } catch {
@@ -2981,7 +2996,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
     // Stopped by the computer or the project's setup (its own status): the same block meets every retry, so it goes to a
     // person at once, saying what the agent reported. The report changes no access by itself.
     // Both parts had any key taken out as the handoff was read (decision.ts parseHandoff).
-    if (handoff.blocked) return blockedEnding(handoff);
+    if (handoff.blocked) return { ok: false, reason: "environment-blocked", message: blockedWords(handoff) };
     store.recordOutcomeFacts(request.runId, { handoff: handoff.conclusion });
     return { ok: false, reason: "agent-reported", message: handoff.conclusion };
   }
@@ -3147,6 +3162,8 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
         head = checked.head;
         selfCheck = checked.record;
         if (checked.handoff !== null) finalHandoff = checked.handoff;
+        // What stopped its repair is on the result the person reads, beside the failed check.
+        else if (checked.reported !== undefined) finalHandoff = { ...handoff, harnessProblems: [...handoff.harnessProblems, ...checked.reported] };
       }
       // A merge of main moved the whole change's start to main's commit (task-base.ts wholeChangeBaseOf).
       const wholeBase = selfCheck === undefined ? pinnedBase : wholeChangeBaseOf(store, taskRef, branch) ?? baseRevision;
@@ -4117,7 +4134,16 @@ async function startsFromKeptWork(captured: CapturedBuild, baseRevision: string,
     const caughtUp = await git(GIT, ["--no-optional-locks", "diff", "--quiet", pinnedBase, baseRevision, "--"], { cwd: worktree });
     if (caughtUp.code === 1) return true;
   }
-  const kept = store.runsFor(request.taskRef).some(one =>
+  const earlier = store.runsFor(request.taskRef);
+  // The commit an earlier attempt finished, whose failed quick check this computer kept it from repairing. Once a person
+  // fixed that, there may be nothing left to change; every check still runs on this attempt's own result.
+  const last = earlier.reduce<Run | null>((newest, one) => one.id < request.runId && one.role === "builder" && one.branch === branch && (newest === null || one.id > newest.id) ? one : newest, null);
+  if (last !== null && last.outcome === "built" && last.headRevision === baseRevision
+    && earlier.some(one => one.role === "repair" && one.parentRun === last.id && one.reason === "environment-blocked")) {
+    const finished = await git(GIT, ["--no-optional-locks", "diff", "--quiet", pinnedBase, baseRevision, "--"], { cwd: worktree });
+    if (finished.code === 1) return true;
+  }
+  const kept = earlier.some(one =>
     one.id < request.runId && one.role === "builder" && one.branch === branch && (endedInterrupted(one) || (one.outcome === "failed" && (one.reason === "no-handoff" || one.reason === "usage-exhausted"))));
   if (!kept) return false;
   const message = await git(GIT, ["--no-optional-locks", "log", "-1", "--format=%B", baseRevision], { cwd: worktree });
@@ -4153,12 +4179,23 @@ function handoffResumePrompt(done: string, problem: string, limits: AgentBudgetL
   ].join("\n");
 }
 
+/** Keep what the result file answers to findings, before that file is split and removed. */
+function noteReplies(captured: CapturedBuild): void {
+  const outside = captured.investigate?.dir;
+  const file = outside !== undefined && existsSync(join(outside, captured.done)) ? join(outside, captured.done) : join(captured.worktree, captured.done);
+  const read = readMailbox(file);
+  if (!read.ok) return;
+  captured.replies ??= new Map();
+  for (const one of findingRepliesIn(read.raw.toString("utf8"))) captured.replies.set(one.findingId, one);
+}
+
 const unusablePart = (name: string): string => `${name} already held something else and could not be moved, so nothing this attempt ended with was used`;
 
 /** Give each part of the attempt's one result file its own file, for the readers below (build-result-file.ts). Names the
  * part that stops the whole ending from being used, or null. */
 function splitAttemptResult(captured: CapturedBuild): string | null {
   const { store, request, worktree, taskRef, clock } = captured;
+  noteReplies(captured);
   const split = splitResultFile({
     worktree, outside: captured.investigate?.dir, done: captured.done, mailbox: captured.mailbox, proof: captured.proof,
     proposal: captured.plan?.proposal ?? null, observes: (store.refForId(taskRef)?.revisionBriefArtifact ?? null) !== null,
@@ -4391,7 +4428,7 @@ async function selfCheckBuild(
   captured: CapturedBuild,
   start: TrustedMain,
   input: { head: string; sessionId: string | undefined; acpLoadSession: boolean | null },
-): Promise<{ ok: true; head: string; handoff: ParsedHandoff | null; record: HandoffSelfCheckRecord } | { ok: false; ending: BuildResult }> {
+): Promise<{ ok: true; head: string; handoff: ParsedHandoff | null; record: HandoffSelfCheckRecord; reported?: ParsedHandoff["harnessProblems"] } | { ok: false; ending: BuildResult }> {
   const { store, request, agent, git, worktree, branch, taskId, taskRef, scope, root, done, effective, clock } = captured;
   const repo = store.getWorktree(worktree)?.repo ?? null;
   let head = input.head;
@@ -4620,14 +4657,18 @@ async function selfCheckBuild(
   try { unlinkSync(join(worktree, done)); } catch { /* missing: nothing handed off */ }
   const parsed = read.ok ? parseHandoff(read.raw.toString("utf8")) : null;
   // Problems first reported during the self-check repair turn reach Needs you too (the first handoff's cleanup already ran).
+  const stopped = ranTurn && parsed?.ok === true && parsed.handoff.blocked;
   if (parsed !== null && parsed.ok && parsed.handoff.harnessProblems.length > 0) {
     try {
-      recordHarnessProblems(store, { problems: parsed.handoff.harnessProblems, source: { run: admitted.runId }, agentRole: "repair", taskId, runId: admitted.runId, now: clock() });
+      // One that stopped the turn alerts a person: the build itself stands, so no other notice names it. It's the builder's
+      // own report, so the next build that finishes clears it.
+      recordHarnessProblems(store, { problems: parsed.handoff.harnessProblems, source: { run: admitted.runId }, agentRole: stopped ? "builder" : "repair", taskId, runId: admitted.runId, ...(stopped ? { alert: true } : {}), now: clock() });
     } catch {
       // Advisory reporting must never block or fail settlement.
     }
   }
-  store.finishRun(admitted.runId, { outcome: ranTurn && parsed?.ok === true ? "built" : "failed", reason: spoken.kind === "refused" ? spoken.reason : "self-check", now: clock() });
+  store.finishRun(admitted.runId, stopped ? { outcome: "failed", reason: "environment-blocked", now: clock() }
+    : { outcome: ranTurn && parsed?.ok === true ? "built" : "failed", reason: spoken.kind === "refused" ? spoken.reason : "self-check", now: clock() });
   // A tool its settings blocked: the repair's handoff and changes are never committed as a fix.
   if (spoken.kind === "refused" && spoken.reason === "tool-denied") return { ok: false, ending: { ok: false, reason: "tool-denied", message: spoken.diagnostic ?? "the agent's own settings blocked a tool it needed" } };
   if (spoken.kind === "refused" && spoken.acp?.failureKind === "resume-unsupported") recordRunAcpCapabilities(store, request.runId, { loadSession: false }, clock());
@@ -4647,13 +4688,14 @@ async function selfCheckBuild(
       const saved = await saveWorkPatch(git, worktree, join(root, String(request.runId), "self-check-unfinished.patch"), `# self-check changes left uncommitted in ${worktree}\n# kept ${clock().toISOString()}\n`);
       store.addRunNote(request.runId, "Toolroll", `The self-check repair didn't finish; its changes stay uncommitted in ${worktree}${saved.ok ? ` and are saved as ${saved.file}` : ""}.`, clock());
     }
-    if (second?.blocked === true) return { ok: false, ending: blockedEnding(second) };
-    const why = second !== null ? `unfinished: ${second.conclusion}` : !ranTurn ? "the self-check repair turn didn't finish" : "the self-check repair turn ended without a valid handoff";
+    // Stopped by this computer, the committed result stands with its failed check, like any repair that didn't finish.
+    const why = second?.blocked === true ? `stopped by this computer or the project's setup: ${blockedWords(second)}` : second !== null ? `unfinished: ${second.conclusion}` : !ranTurn ? "the self-check repair turn didn't finish" : "the self-check repair turn ended without a valid handoff";
     return {
       ok: true,
       head,
       handoff: null,
       record: buildRecord({ checkStatus: "failed", checkCommand: quickCommand.command, checkExitCode: first.exitCode, ran: true, repairAttempted: true }, [why], second?.selfCheck),
+      ...(second === null || second.harnessProblems.length === 0 ? {} : { reported: second.harnessProblems }),
     };
   }
 
@@ -5568,7 +5610,7 @@ export function brief(
       ? []
       : [
           `The machine preserved the ${recoveredDraftKind === "completed" ? "completed source draft" : "work-in-progress draft"} from interrupted attempt`,
-          `#${recoveredDraftRun} after its runner stopped before settlement. Its old`,
+          `#${recoveredDraftRun}, which ended before its work was handed in. Its old`,
           "handoff was quarantined and grants no authority to this attempt.",
           "Start by reviewing the existing changes, preserve sound work, run the required checks,",
           "repair anything short, and write this attempt's own handoff with its outcome and limitations.",
@@ -5638,8 +5680,9 @@ export function brief(
     '  "failed": you could not do it, and the conclusion says why.',
     '  "blocked": something on this computer or in the project\'s setup stopped you: a failing credential,',
     "    a broken tool or one Toolroll can't install, a blocked network, a missing file you were told exists.",
-    "    Say what in harnessProblems (below). Your work stops until a person fixes it, and nothing retries it. Do not",
-    "    work around a block or try to widen your own access; reporting it changes nothing by itself.",
+    "    Say what in harnessProblems (below). Nothing retries it until a person fixes that. Your changes stay in this",
+    "    checkout, uncommitted, for the next attempt. Do not work around a block or try to widen your own access;",
+    "    reporting it changes nothing by itself.",
     '  "needs-decision" (called parking here): the goal needs work outside the scope, or you reach a',
     "    judgement call somebody else must make, such as an irreversible choice or a tradeoff the scope",
     '    does not settle. Do not guess and do not widen the scope. Leave out the conclusion and add "decision":',

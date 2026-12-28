@@ -128,6 +128,11 @@ describe("what the agent can put in the way", () => {
   });
 });
 
+test("a status nobody knows is answered with every status there is", () => {
+  const read = parseHandoff(JSON.stringify({ version: 2, status: "done", conclusion: "Finished." }));
+  expect(read.ok ? "" : read.problems[0]!.message).toBe('status must be "completed", "no-change", "failed", "blocked", "needs-decision" or "plan-revision" (got "done")');
+});
+
 describe("blocked", () => {
   const blocked = { version: 2, status: "blocked", conclusion: "Nothing was changed." };
   test.each([[undefined], [[]], [["No network"]], ["No network"]])("reads as a failure that names its problem, or gives its conclusion as one (%j)", harnessProblems => {

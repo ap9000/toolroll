@@ -404,6 +404,16 @@ function parseHandoffArtifacts(value: unknown): string[] {
   return out;
 }
 
+/** What a result file answers to findings, read by itself: an ending with no handoff (a question, a stop) still has them. */
+export function findingRepliesIn(raw: string): HandoffFindingReply[] {
+  try {
+    const body = parseAgentJson(raw);
+    return typeof body !== "object" || body === null ? [] : parseHandoffFindingReplies((body as Record<string, unknown>)["findingReplies"], []);
+  } catch {
+    return [];
+  }
+}
+
 function parseHandoffFindingReplies(value: unknown, problems: Problem[]): HandoffFindingReply[] {
   if (value === undefined) return [];
   if (!Array.isArray(value)) {
@@ -565,7 +575,7 @@ export function parseHandoff(
   if (status !== "completed" && status !== "no-change" && status !== "failed") {
     problems.push({
       reason: "bad-status",
-      message: `status must be "completed", "no-change", "failed" or "blocked" (got ${describe(status)})`,
+      message: `status must be "completed", "no-change", "failed", "blocked", "needs-decision" or "plan-revision" (got ${describe(status)})`,
     });
   }
   const rawOutcome = body["outcome"];
