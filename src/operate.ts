@@ -14806,7 +14806,7 @@ async function reviewSwitchCommand(positional: readonly string[], flags: Map<str
   const changed = store.setReviewSwitch(repo, action === "on", acting.name, context.clock());
   return succeed(write, json, command, { repo, ...changed.after, before: changed.before }, () => [
     words(changed.after.on, changed.after.source),
-    changed.after.on ? "Each finished build whose check passes gets a read-only review; a HIGH finding sends it back once, and one still open on that revision comes to you." : "Finished builds go straight to you.",
+    changed.after.on ? "Each finished build whose check passes gets a read-only review; HIGH findings send it back up to twice." : "Finished builds go straight to you.",
   ]);
 }
 

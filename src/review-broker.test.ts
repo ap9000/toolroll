@@ -999,7 +999,7 @@ describe("Slice 3: derived invariants, proposal-only closure, custody & incremen
       return { runId, scopeDigest };
     };
 
-    // Case 1: Violated required trust-boundary invariant with findings: [] after the automatic send-backs are spent
+    // Case 1: Violated required trust-boundary invariant with findings: [] after AUTO_SEND_BACKS (2) are spent
     // -> MUST NOT achieve clean standing; synthesizes HIGH trust-boundary blocker!
     const { runId: rootRunId } = setupTaskRun("t-b3-root", head1, patch1, 1);
     store.handle.prepare("UPDATE review_pass SET state = 'reviewed', sent_back_as = 't-b3-rev1' WHERE task_id = 't-b3-root'").run();
