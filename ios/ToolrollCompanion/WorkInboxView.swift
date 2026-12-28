@@ -57,6 +57,7 @@ struct WorkInboxView: View {
     @State private var showCanvas = false
     @State private var showBrowser = false
     @State private var showWorkflows = false
+    @State private var workflowOnMac = false
     @State private var workflowHandoff = false
     @State private var showNewTask = false
     /// A workflow just started, opened once the New task sheet is gone.
@@ -230,7 +231,7 @@ struct WorkInboxView: View {
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if !appState.isTerminal {
-                        PhoneWorkflowToolbarButton(app: appState, onOpenRun: openWorkflowRun)
+                        PhoneWorkflowToolbarButton(app: appState, presented: $showWorkflows)
                         PagesButton(app: appState)
                         Menu("More", systemImage: "ellipsis") {
                             if !appState.isOffline {
@@ -327,8 +328,10 @@ struct WorkInboxView: View {
             .sheet(isPresented: $showSettings) {
                 SettingsView(appState: appState)
             }
-            .sheet(isPresented: $showWorkflows) {
-                PhoneWorkflowSheet(app: appState, onMac: { workflowHandoff = true }, onOpenRun: openWorkflowRun)
+            .sheet(isPresented: $showWorkflows, onDismiss: {
+                if workflowOnMac { (workflowOnMac, workflowHandoff) = (false, true) }
+            }) {
+                PhoneWorkflowSheet(app: appState, onMac: { workflowOnMac = true }, onOpenRun: openWorkflowRun)
             }
             .confirmationDialog("Open on your Mac", isPresented: $workflowHandoff, titleVisibility: .visible) {
                 if let base = CompanionHandoff.chatURL(consoleUrl: appState.consoleUrl, thread: .lead),

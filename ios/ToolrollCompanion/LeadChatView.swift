@@ -363,7 +363,7 @@ struct LeadChatView: View {
                 }
                 if chat.thread == .lead {
                     ToolbarItem(placement: .topBarTrailing) {
-                        PhoneWorkflowToolbarButton(app: appState, onOpenRun: openWorkflowRun)
+                        PhoneWorkflowToolbarButton(app: appState, presented: $showWorkflows)
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) { PagesButton(app: appState) }
@@ -495,8 +495,11 @@ struct LeadChatView: View {
         .alert("No matching file in the current changes.", isPresented: $missingDiff) { Button("OK") {} }
         .alert(chat.alert ?? "", isPresented: Binding(get: { chat.alert != nil }, set: { if !$0 { chat.alert = nil } })) { Button("OK") {} }
         .sheet(isPresented: $showCardSettings) { SettingsView(appState: appState, initialPage: cardSettings) }
-        .sheet(isPresented: $showWorkflows) {
-            PhoneWorkflowSheet(app: appState, onMac: { openCardPage("/flows") }, onOpenRun: openWorkflowRun)
+        .sheet(isPresented: $showWorkflows, onDismiss: {
+            // Asked for while its sheets still close, the way to the Mac would never show.
+            if workflowOnMac { workflowOnMac = false; openOnMac("Workflows", "/flows") }
+        }) {
+            PhoneWorkflowSheet(app: appState, onMac: { workflowOnMac = true }, onOpenRun: openWorkflowRun)
         }
         .sheet(isPresented: $showNewLead) {
             NewLeadSheet(projects: chat.teamLeads?.projects ?? []) { name, projects in
