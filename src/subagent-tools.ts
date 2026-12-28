@@ -16,6 +16,7 @@
  * so a limit holds in code, not only in the soul file's words. Every call,
  * made or not, is a receipt on the card and on the subagent's page.
  */
+import { canonicalJson } from "./canonical-json.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import type { ToolCaller } from "./flow-actions.js";
 import { scrubSecrets } from "./flow-secrets.js";
@@ -70,17 +71,24 @@ export const MAY_HAVE_ACTED = "Nobody can tell whether it went through.";
 /** Whether this call got no answer, so it may have gone through all the same. */
 export const mayHaveGone = (call: Pick<SubagentCallRow, "state" | "result">): boolean => call.state === "failed" && call.result?.endsWith(MAY_HAVE_ACTED) === true;
 
-/** Whether one of a project's tools says itself that this action only reads, by its saved listing (`readOnlyHint`). A rule
- * that lets a subagent use it freely doesn't say so, and neither does its name. */
-export const onlyReads = (store: Store, repo: string, tool: string, action: string): boolean =>
-  store.subagents([repo]).some(mate => store.subagentGrant(mate.id, tool)?.actions.some(one => one.name === action && one.readOnly) === true);
+/** Whether one of a project's tools says itself that this action only reads (`readOnlyHint`): by its last test, or by a
+ * listing a subagent was given when the test doesn't know the action. A rule that lets a subagent use it freely doesn't
+ * say so, and neither does its name. */
+export function onlyReads(store: Store, repo: string, tool: string, action: string): boolean {
+  const test = projectToolsOf(store, repo).find(one => one.name === tool)?.lastTest;
+  if (test?.reads !== undefined && (test.reads.includes(action) || test.tools.includes(action))) return test.reads.includes(action);
+  return store.subagents([repo]).some(mate => store.subagentGrant(mate.id, tool)?.actions.some(one => one.name === action && one.readOnly) === true);
+}
 
-/** The rule for a call on this visit: an action that does more than read, once a call of it here got no answer, isn't
- * made again without a person, whatever its own rule allows. (The receipts are the record, so a restart changes nothing.) */
-export function ruleOnVisit(grant: Pick<SubagentGrantRow, "tool" | "rules" | "actions">, info: ToolActionInfo, input: Record<string, unknown>, made: readonly SubagentCallRow[]): ReturnType<typeof ruleFor> {
+/** The rule for a call on this card: an action that does more than read, once a call of it here got no answer, isn't made
+ * again without a person, whatever its own rule allows and however often the card comes back; and that person is told.
+ * (The receipts are the record, so a restart changes nothing.) */
+export function ruleOnCard(grant: Pick<SubagentGrantRow, "tool" | "rules" | "actions">, info: ToolActionInfo, input: Record<string, unknown>, made: readonly SubagentCallRow[]): ReturnType<typeof ruleFor> {
   const rule = ruleFor(grant, info.name, input);
-  const unsure = rule.use === "free" && !info.readOnly && made.some(one => one.tool === grant.tool && one.action === info.name && mayHaveGone(one));
-  return unsure ? { use: "ask", why: "An earlier call here got no answer, so it may have gone through already." } : rule;
+  const unsure = info.readOnly || rule.use === "never" ? [] : made.filter(one => one.tool === grant.tool && one.action === info.name && mayHaveGone(one));
+  if (unsure.length === 0) return rule;
+  const said = `${unsure.some(one => canonicalJson(one.input) === canonicalJson(input)) ? "This very call was made on this card before" : `An earlier ${info.name} call on this card was made`} and got no answer, so it may have gone through already.`;
+  return { use: "ask", why: rule.use === "ask" ? `${rule.why} ${said}` : said };
 }
 
 /** A rule in words, for the subagent's turn and its page. */

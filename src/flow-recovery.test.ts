@@ -67,6 +67,19 @@ test("only stops count toward giving up, not tries that ended by themselves; the
   expect(draft).not.toHaveBeenCalled();
 });
 
+test("a stop between failed tries isn't one of them: the third that fails is the last, and the card says three", async () => {
+  const card = cardIn(flowOf([INBOX, DRAFT]), "write"), tries = vi.fn(async () => ({ ok: false as const, said: "Claude is busy.", ms: 1 }));
+  const fails = async (minute: number) => { await runFlowSteps(store, repo, at(minute), io({ draft: tries })); return store.getFlowCard(card)!.waiting; };
+  const stop = (minute: number) => stopIn(minute, begun => ({ draft: () => { begun(); return stopped(); } }));
+  await stop(1);
+  expect(await fails(5)).toBe("Claude is busy. Trying again in 5 minutes.");
+  await stop(11);
+  expect(await fails(15)).toBe("Claude is busy. Trying again in 15 minutes.");
+  expect(store.flowStepRun(card, 1)!.result).toBe("Claude is busy. (Try 2 of 3 didn't work.)");
+  expect(await fails(31)).toBe("Claude is busy. It didn't work after three tries. Fix it, then move the card to try again.");
+  expect(tries).toHaveBeenCalledTimes(3);
+});
+
 test("a step is left alone when its worker spoke up between the look and the lock", async () => {
   cardIn(flowOf([INBOX, EMAIL]), "send");
   await stopIn(1, begun => ({ mail: () => { begun(); return stopped(); } }));

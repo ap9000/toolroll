@@ -25,10 +25,14 @@ const LEFT_SINCE_MS = 7 * 86_400_000, LEFT_LIMIT = 100;
 /** What a run row keeps from the stop until it runs again, and what the card says while it does. */
 const STOPPED = "Toolroll restarted.";
 export const RUNNING_AGAIN = `${STOPPED} This step is running again.`;
-/** How many times in a row Toolroll stopped in the middle of this step. The run's own words keep it until a try ends by
- * itself: `attempts` counts every try, those that ended and those after a question too. */
+/** The tries of a step that ended by themselves and are tried again, before its person hears. */
+export const TRIES = 3;
+/** What a run keeps between tries, in its own words: how many times in a row Toolroll stopped in the middle of it, and
+ * how many tries failed. `attempts` tells neither: it counts every start, those after a question too. */
 export const stopsOf = (run: FlowStepRunRow | null): number => run?.result?.startsWith(STOPPED) !== true ? 0 : Number(/It stopped (\d+) times/.exec(run.result)?.[1] ?? 1);
-const stoppedWords = (times: number): string => times === 1 ? STOPPED : `${STOPPED} It stopped ${times} times in a row in this step.`;
+export const failedTries = (run: FlowStepRunRow | null): number => Number(/ \(Try (\d) of \d didn't work\.\)$/.exec(run?.result ?? "")?.[1] ?? 0);
+export const withTries = (said: string, failed: number): string => failed === 0 ? said : `${said} (Try ${failed} of ${TRIES} didn't work.)`;
+const stoppedWords = (times: number, failed: number): string => withTries(times === 1 ? STOPPED : `${STOPPED} It stopped ${times} times in a row in this step.`, failed);
 
 /** The step a run is of, as far as it can still be told: `stage` is null when the drawing changed since the run began, and
  * then only what kind of step was running (`kind`) says what it may have done. */
@@ -112,7 +116,7 @@ function takeUp(store: Store, run: FlowStepRunRow, now: Date): boolean {
       askWhetherItRan(store, step, `Toolroll stopped ${stops} times in a row in the middle of this step, so it isn't trying again. Look at the step, then use Move on the card: to another step and back.`, now);
       return false;
     }
-    return store.finishFlowStep(card.id, still.entry, { state: "waiting", result: stoppedWords(stops), nextAt: now.toISOString() }, now, still.attempts);
+    return store.finishFlowStep(card.id, still.entry, { state: "waiting", result: stoppedWords(stops, failedTries(still)), nextAt: now.toISOString() }, now, still.attempts);
   });
 }
 

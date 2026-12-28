@@ -48,7 +48,8 @@ import { overruns, passOn, TEXT_LIMITS, writeWithin } from "./text-limits.js";
 import { readFlowSecrets, sendingReady, runRequest, sendEmail, sendThroughServer, toolWaiting, useTool, type MailSender, type ToolCaller } from "./flow-actions.js";
 import { cleanFolder, flowLaunch, runCode } from "./flow-code.js";
 import { heldUntil, whileHeld } from "./flow-hold.js";
-import { actsOutside, askWhetherItRan, cantTell, closeLeftSteps, mayHaveActed, RUNNING_AGAIN, stepRan, stopsOf, takeUpStep } from "./flow-recovery.js";
+import { actsOutside, askWhetherItRan, cantTell, closeLeftSteps, failedTries, mayHaveActed, RUNNING_AGAIN, stepRan, stopsOf, takeUpStep, TRIES, withTries } from "./flow-recovery.js";
+import { comesBackAlone } from "./flow-return.js";
 import { browserStanding } from "./flow-browser.js";
 import { readProviderKey } from "./keys.js";
 import { neverReached } from "./project-tools.js";
@@ -109,6 +110,8 @@ const RETRY_MS = [5 * 60_000, 15 * 60_000];
 /** A subagent's turn tries again sooner: a card waiting on a person's colleague shouldn't wait long for a hiccup. */
 const SUBAGENT_RETRY_MS = [60_000, 5 * 60_000];
 const OUTPUT_CHARS = 3000;
+/** Why a step's own path for a failure wasn't taken, after the words that ask. */
+const COMES_BACK = " Its “If it fails” path can come back here with nobody deciding, so the card stayed.";
 /** How much of a step's output its run keeps as the log. */
 const LOG_CHARS = 64_000;
 
@@ -197,12 +200,11 @@ export async function runFlowSteps(store: Store, repo: string, started: Date, io
     // rather than run and crash inside the sandbox; it runs on its own once approved.
     const browser = stage.kind === "check" && stage.browser === true ? (script === null || known.definition === null ? { allowed: false as const, said: "This zone's script can't be read." } : browserStanding(store, known.flow.id, stage.id, { definition: known.definition, script })) : null;
     if (browser !== null && !browser.allowed && wait(browser.said)) continue;
-    // Stops aren't tries: only what ended by itself counts against trying again.
-    const stops = stopsOf(store.flowStepRun(card.id, card.entry));
+    const before = store.flowStepRun(card.id, card.entry), failed = failedTries(before);
     if (!claimStep(store, card, { stage: stage.id, kind: stage.kind === "skill" ? "draft" : stage.kind as FlowStepKind, script: script?.name ?? null, scriptVersion: script?.version ?? null }, now)) continue;
     pass.ran++;
     const attempt = store.flowStepRun(card.id, card.entry)!.attempts;
-    store.updateFlowCard(card.id, { waiting: stops > 0 ? RUNNING_AGAIN : { check: "Running its check…", sort: "Sorting…", draft: "Writing the draft…", skill: skill?.ok === true && skillAsks(skill.skill) === "options" ? "Writing the options…" : "Writing the questions…", request: "Calling the address…", email: "Sending the email…", tool: "Using the tool…" }[stage.kind as string] ?? "Updating the issue…" }, now);
+    store.updateFlowCard(card.id, { waiting: stopsOf(before) > 0 ? RUNNING_AGAIN : { check: "Running its check…", sort: "Sorting…", draft: "Writing the draft…", skill: skill?.ok === true && skillAsks(skill.skill) === "options" ? "Writing the options…" : "Writing the questions…", request: "Calling the address…", email: "Sending the email…", tool: "Using the tool…" }[stage.kind as string] ?? "Updating the issue…" }, now);
     let outcome: Outcome | null, went = false, lost = false;
     const hold = () => store.holdFlowStep(card.id, card.entry, attempt, heldUntil(clock()));
     // Right before anything goes out: this step is still ours (this computer may have slept past the hold), or nothing does.
@@ -216,7 +218,7 @@ export async function runFlowSteps(store: Store, repo: string, started: Date, io
         : stage.kind === "skill" ? skill?.ok === true ? await askSkill(store, known.flow, known.definition!, stage, card, skill.skill, io, clock, attempt) : { state: "failed", said: skill?.said ?? "That skill can't run." }
         : stage.kind === "request" ? await runRequest(stage, card, repo, out)
         : stage.kind === "email" ? await sendEmail(stage, card, out, threadOf(store, card), repo)
-        : stage.kind === "tool" ? await useTool(store, stage, card, repo, io, go)
+        : stage.kind === "tool" ? await useTool(store, stage, card, repo, io, go, now)
         : await updateSource(store, stage, card, out, now));
     } catch (error) {
       outcome = { state: went ? "unknown" : "retry", said: error instanceof Error ? error.message : "It couldn't run." };
@@ -230,14 +232,19 @@ export async function runFlowSteps(store: Store, repo: string, started: Date, io
     // It went out and nothing came back: only a step that can run twice without harm is tried again by itself. Any other
     // takes its own path for a failure, saying so, or asks its person.
     const ran = stepRan(store.flowStepRun(card.id, card.entry)!.kind, stage), unsure = outcome.state === "unknown" && actsOutside(store, repo, ran, card);
-    if (unsure && stage.onFail !== null) outcome = { ...outcome, state: "failed", said: `${outcome.said} ${mayHaveActed(ran)}` };
-    else if (unsure) {
-      askWhetherItRan(store, { card: card.id, entry: card.entry, attempt, title: stage.title, decides: false }, `${outcome.said} ${cantTell(ran)}`, clock(), { ...(outcome.log === undefined ? {} : { log: keptLog(outcome.log) }), durationMs: clock().getTime() - now.getTime() });
-      pass.problems.push(`flow card ${card.id}: ${outcome.said}`);
+    if (unsure) {
+      // Worked out on the drawing as it is, in the write that moves the card: a path that comes back here with nobody
+      // deciding would send the same thing again, so it isn't taken.
+      const { said, log } = outcome, end = clock(), took = end.getTime() - now.getTime(), sent = outcome;
+      store.transact(() => {
+        if (stage.onFail !== null && !comesBackAlone(store, known.flow.id, stage)) settle(store, known.definition!, stage, card, { attempt, failed }, { ...sent, state: "failed", said: `${said} ${mayHaveActed(ran)}` }, end, took);
+        else askWhetherItRan(store, { card: card.id, entry: card.entry, attempt, title: stage.title, decides: false }, `${said} ${cantTell(ran)}${stage.onFail === null ? "" : COMES_BACK}`, end, { ...(log === undefined ? {} : { log: keptLog(log) }), durationMs: took });
+      });
+      pass.problems.push(`flow card ${card.id}: ${said}`);
       continue;
     }
     if (outcome.state === "unknown") outcome = { ...outcome, state: "retry" };
-    settle(store, known.definition!, stage, card, { attempt, tries: attempt - stops }, outcome, clock(), clock().getTime() - now.getTime());
+    settle(store, known.definition!, stage, card, { attempt, failed }, outcome, clock(), clock().getTime() - now.getTime());
     if (outcome.state === "retry") pass.problems.push(`flow card ${card.id}: ${outcome.said}`);
   }
   return pass;
@@ -274,10 +281,10 @@ async function subagentStep(store: Store, flow: FlowRow, definition: FlowDefinit
   }
   // Waiting on a person: its own question, or (v94) a tool call they approve first.
   if (store.openSubagentQuestionOn(card.id, card.entry) !== null) return true;
-  const stops = stopsOf(store.flowStepRun(card.id, card.entry));
+  const failed = failedTries(store.flowStepRun(card.id, card.entry));
   if (!claimStep(store, card, { stage: stage.id, kind: "subagent", script: null, scriptVersion: null }, now)) return true;
   pass.ran++;
-  const attempt = store.flowStepRun(card.id, card.entry)!.attempts, tries = attempt - stops;
+  const attempt = store.flowStepRun(card.id, card.entry)!.attempts;
   const hold = () => store.holdFlowStep(card.id, card.entry, attempt, heldUntil(clock()));
   let outcome: SubagentOutcome;
   try {
@@ -289,9 +296,9 @@ async function subagentStep(store: Store, flow: FlowRow, definition: FlowDefinit
   const ended = clock();
   const kept = { log: outcome.log === undefined ? null : keptLog(outcome.log), durationMs: ended.getTime() - now.getTime(), ...(outcome.decisionJson === undefined ? {} : { decisionJson: outcome.decisionJson }) };
   if (outcome.state === "retry") {
-    if (tries <= SUBAGENT_RETRY_MS.length) {
-      if (!store.finishFlowStep(card.id, card.entry, { state: "waiting", result: outcome.said, nextAt: new Date(ended.getTime() + SUBAGENT_RETRY_MS[tries - 1]!).toISOString(), ...kept }, ended, attempt)) return true;
-      if (stage.kind !== "approval" && store.getFlowCard(card.id)?.entry === card.entry) store.updateFlowCard(card.id, { waiting: `${outcome.said} Trying again in ${tries === 1 ? "a minute" : "5 minutes"}.` }, ended);
+    if (failed + 1 < TRIES) {
+      if (!store.finishFlowStep(card.id, card.entry, { state: "waiting", result: withTries(outcome.said, failed + 1), nextAt: new Date(ended.getTime() + SUBAGENT_RETRY_MS[failed]!).toISOString(), ...kept }, ended, attempt)) return true;
+      if (stage.kind !== "approval" && store.getFlowCard(card.id)?.entry === card.entry) store.updateFlowCard(card.id, { waiting: `${outcome.said} Trying again in ${failed === 0 ? "a minute" : "5 minutes"}.` }, ended);
       pass.problems.push(`flow card ${card.id}: ${outcome.said}`);
       return true;
     }
@@ -310,20 +317,20 @@ async function subagentStep(store: Store, flow: FlowRow, definition: FlowDefinit
 
 /** Record what a step did and move the card: on for a pass, down its failure path for a fail, or wait to try again. One
  * write: a run that is over always has its card where that leads, wherever Toolroll stops. */
-function settle(store: Store, definition: FlowDefinition, stage: FlowStage, visit: FlowCardRow, run: { attempt: number; tries: number }, outcome: Outcome, now: Date, durationMs: number): void {
+function settle(store: Store, definition: FlowDefinition, stage: FlowStage, visit: FlowCardRow, run: { attempt: number; failed: number }, outcome: Outcome, now: Date, durationMs: number): void {
   store.transact(() => settleNow(store, definition, stage, visit, run, outcome, now, durationMs));
 }
 
-function settleNow(store: Store, definition: FlowDefinition, stage: FlowStage, visit: FlowCardRow, { attempt, tries }: { attempt: number; tries: number }, outcome: Outcome, now: Date, durationMs: number): void {
+function settleNow(store: Store, definition: FlowDefinition, stage: FlowStage, visit: FlowCardRow, { attempt, failed }: { attempt: number; failed: number }, outcome: Outcome, now: Date, durationMs: number): void {
   // What went out is kept wherever the card is now, so a reply that comes back at once still finds it.
   if (outcome.state === "passed" && outcome.mail !== undefined) recordSent(store, visit, outcome.mail, now);
   const kept = { log: outcome.log === undefined ? null : keptLog(outcome.log), exitCode: outcome.exitCode ?? null, durationMs, ...(outcome.decisionJson === undefined ? {} : { decisionJson: outcome.decisionJson }) };
   // Someone may have moved the card while the step ran: the run keeps what it did, and the card stays where it was put.
   const here = (): FlowCardRow | null => { const card = store.getFlowCard(visit.id); return card !== null && card.state === "active" && card.entry === visit.entry ? card : null; };
   if (outcome.state === "retry") {
-    if (tries <= RETRY_MS.length) {
-      if (store.finishFlowStep(visit.id, visit.entry, { state: "waiting", result: outcome.said, nextAt: new Date(now.getTime() + RETRY_MS[tries - 1]!).toISOString(), ...kept }, now, attempt) && here())
-        store.updateFlowCard(visit.id, { waiting: `${outcome.said} Trying again in ${tries === 1 ? 5 : 15} minutes.` }, now);
+    if (failed + 1 < TRIES) {
+      if (store.finishFlowStep(visit.id, visit.entry, { state: "waiting", result: withTries(outcome.said, failed + 1), nextAt: new Date(now.getTime() + RETRY_MS[failed]!).toISOString(), ...kept }, now, attempt) && here())
+        store.updateFlowCard(visit.id, { waiting: `${outcome.said} Trying again in ${failed === 0 ? 5 : 15} minutes.` }, now);
       return;
     }
     outcome = { state: "failed", said: `${outcome.said} It didn't work after three tries.` };
@@ -505,7 +512,7 @@ async function runCheck(store: Store, flow: FlowRow, stage: FlowStage, script: F
     // Where it ran goes at the end of the first line: "run-tests failed (exit 1) on main."
     const placed = (said: string) => { const [first = "", ...rest] = said.split("\n"); return [first.replace(/\.$/, `${where}.`), ...rest].join("\n"); };
     if (ran.state === "stopped") return { state: "stopped", said: ran.said };
-    if (ran.state === "failed") return { state: "failed", said: placed(ran.said), log, exitCode: ran.exitCode, ...(output === undefined ? {} : { output }) };
+    if (ran.state === "failed") return { state: ran.outOfTime === true ? "unknown" : "failed", said: placed(ran.said), log, exitCode: ran.exitCode, ...(output === undefined ? {} : { output }) };
     if (ran.goTo === null) return { state: "passed", said: copy ? `${script.name} passed${where}.` : `${script.name} ran.`, log, exitCode: 0, ...(output === undefined ? {} : { output }) };
     const route = (stage.routes ?? []).find(one => one.answer.toLowerCase() === ran.goTo!.toLowerCase());
     if (route === undefined) return { state: "failed", said: `${script.name} picked “${ran.goTo}”, but this zone has no answer called that${(stage.routes ?? []).length === 0 ? "" : ` (it has ${(stage.routes ?? []).map(one => one.answer).join(", ")})`}.`, log, exitCode: 0, ...(output === undefined ? {} : { output }) };

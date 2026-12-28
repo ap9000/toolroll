@@ -12881,11 +12881,15 @@ export class Store {
     return this.insertId("INSERT INTO flow_trigger (flow, kind, config_json, state, hook_hash, cursor, next_at, created_by, created_at, updated_at) VALUES (?, ?, ?, 'active', ?, ?, ?, ?, ?, ?)", trigger.flow, trigger.kind, trigger.configJson, trigger.hookHash, trigger.cursor, trigger.nextAt, trigger.by, stamp, stamp);
   }
 
-  /** Change what a due schedule keeps about its script's run (`cursor`, flow-triggers.ts), only while it is due at that
-   * time and nobody changed it since: two workers never both take a time, and a late one can't end another's run. */
-  swapFlowScriptRun(id: number, slot: string, from: string | null, to: string | null): boolean {
-    return this.changedOne("UPDATE flow_trigger SET cursor = ? WHERE id = ? AND state = 'active' AND next_at = ? AND cursor IS ?", to, id, slot, from);
+  /** Take a due time for a schedule's script (`cursor`, flow-triggers.ts): only while the schedule is on and due at that
+   * time, and nobody took it since. */
+  takeFlowScriptRun(id: number, slot: string, from: string | null, run: string): boolean {
+    return this.changedOne("UPDATE flow_trigger SET cursor = ? WHERE id = ? AND state = 'active' AND next_at = ? AND cursor IS ?", run, id, slot, from);
   }
+
+  /** Keep hold of that run, or end it (null): the worker's own whatever became of the schedule meanwhile (paused, turned
+   * on again for another time), and a late one can't end another's. */
+  swapFlowScriptRun(id: number, from: string, to: string | null): boolean { return this.changedOne("UPDATE flow_trigger SET cursor = ? WHERE id = ? AND cursor = ?", to, id, from); }
 
   getFlowTrigger(id: number): FlowTriggerRow | null { return this.mapOne("SELECT * FROM flow_trigger WHERE id = ?", readFlowTriggerRow, id); }
 
@@ -12894,6 +12898,9 @@ export class Store {
 
   /** Active triggers of active flows in one project: what a worker's pass checks. */
   activeFlowTriggers(repo: string): FlowTriggerRow[] { return this.mapAll("SELECT t.* FROM flow_trigger t JOIN flow f ON f.id = t.flow WHERE f.repo = ? AND f.state = 'active' AND t.state = 'active' ORDER BY t.id", readFlowTriggerRow, repo); }
+
+  /** The triggers that start a card when one arrives in another workflow, paused ones too: once on again they catch up. */
+  flowFollowers(limit: number): FlowTriggerRow[] { return this.mapAll("SELECT t.* FROM flow f JOIN flow_trigger t ON t.flow = f.id AND t.state IN ('active', 'paused') WHERE f.state = 'active' AND t.kind = 'flow' LIMIT ?", readFlowTriggerRow, limit); }
 
   /** The trigger a webhook address belongs to (by the address's hash), when it and its flow are active. */
   flowTriggerByHook(hash: string): FlowTriggerRow | null { return this.mapOne("SELECT t.* FROM flow_trigger t JOIN flow f ON f.id = t.flow WHERE t.hook_hash = ? AND t.state = 'active' AND f.state = 'active'", readFlowTriggerRow, hash); }

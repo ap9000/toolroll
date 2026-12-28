@@ -539,7 +539,7 @@ export function canPressTrigger(trigger: FlowTriggerRow): boolean {
 export type Incoming = { key: string; title: string; description: string | null; source: FlowCardSource; onTime?: boolean; ranScript?: string | null };
 type Made = "added" | "seen" | "skipped";
 
-function startZone(config: TriggerConfig, definition: FlowDefinition): string {
+export function startZone(config: TriggerConfig, definition: FlowDefinition): string {
   return config.zone !== null && definition.stages.some(one => one.id === config.zone) ? config.zone : definition.start;
 }
 
@@ -826,7 +826,7 @@ type ScriptRun = { slot: string; until: string };
 function scriptRunOf(trigger: FlowTriggerRow): ScriptRun | null {
   try {
     const run = JSON.parse(trigger.cursor ?? "null") as Partial<ScriptRun> | null;
-    return typeof run?.slot === "string" && run.slot === trigger.nextAt && typeof run.until === "string" ? run as ScriptRun : null;
+    return typeof run?.slot === "string" && typeof run.until === "string" ? run as ScriptRun : null;
   } catch { return null; }
 }
 
@@ -839,15 +839,16 @@ function takeScriptRun(store: Store, trigger: FlowTriggerRow, config: Extract<Tr
   if (left !== null) {
     const said = `Toolroll stopped while ${config.script} ran, so it can't tell whether ${config.script} finished. Look at what it changes; Run now runs it again.`;
     return store.transact(() => {
-      if (!store.swapFlowScriptRun(trigger.id, slot, trigger.cursor, null)) return "held";
-      store.updateFlowTrigger(trigger.id, { nextAt: next, lastAt: now.toISOString(), lastOutcome: said, failures: trigger.failures + 1 }, now);
-      if (store.accountCanAccess(flow.owner, flow.repo)) store.enqueueNotification({ dedupeKey: `flow-script:${trigger.id}:${slot}`, kind: "flow-card", recipient: flow.owner, pushClass: "attention",
+      if (!store.swapFlowScriptRun(trigger.id, trigger.cursor!, null)) return "held";
+      // Turned off and on since, the schedule may be due for another time by now: that one still runs, on the next pass.
+      store.updateFlowTrigger(trigger.id, { ...(left.slot === slot ? { nextAt: next } : {}), lastAt: now.toISOString(), lastOutcome: said, failures: trigger.failures + 1 }, now);
+      if (store.accountCanAccess(flow.owner, flow.repo)) store.enqueueNotification({ dedupeKey: `flow-script:${trigger.id}:${left.slot}`, kind: "flow-card", recipient: flow.owner, pushClass: "attention",
         subject: `${flow.name}: Did ${config.script} finish?`.slice(0, 200), body: said, link: `/flows/${flow.id}`, source: { project: flow.repo } }, now);
       return { asked: said };
     });
   }
   const run = JSON.stringify({ slot, until: heldUntil(now).toISOString() } satisfies ScriptRun);
-  return store.swapFlowScriptRun(trigger.id, slot, trigger.cursor, run) ? { run } : "held";
+  return store.takeFlowScriptRun(trigger.id, slot, trigger.cursor, run) ? { run } : "held";
 }
 
 /** A schedule's script (v90): it runs in a clean folder inside the agents' fence; each item it prints is a card, once. */
@@ -858,8 +859,8 @@ async function fireScript(store: Store, trigger: FlowTriggerRow, config: Extract
   // The time this worker took, once it has: it ends only its own run (Run now takes none, and leaves the schedule as it is).
   let run: string | null = null;
   const done = (ok: boolean, said: string, added = 0) => store.transact(() => {
-    if (run === null || store.swapFlowScriptRun(trigger.id, trigger.nextAt!, run, null))
-      store.updateFlowTrigger(trigger.id, { ...(scheduled ? { nextAt: next } : {}), lastAt: clock().toISOString(), lastOutcome: said, failures: ok ? 0 : trigger.failures + 1 }, clock());
+    if (run === null || store.swapFlowScriptRun(trigger.id, run, null))
+      store.updateFlowTrigger(trigger.id, { ...(scheduled && store.getFlowTrigger(trigger.id)?.nextAt === trigger.nextAt ? { nextAt: next } : {}), lastAt: clock().toISOString(), lastOutcome: said, failures: ok ? 0 : trigger.failures + 1 }, clock());
     return { ok, said, added };
   });
   const script = flow === null ? null : store.flowScript(flow.repo, config.script!);
@@ -878,7 +879,7 @@ async function fireScript(store: Store, trigger: FlowTriggerRow, config: Extract
   const hold = (until: Date): boolean => {
     if (run === null) return true;
     const held = JSON.stringify({ ...JSON.parse(run) as ScriptRun, until: until.toISOString() });
-    if (!store.swapFlowScriptRun(trigger.id, trigger.nextAt!, run, held)) return false;
+    if (!store.swapFlowScriptRun(trigger.id, run, held)) return false;
     run = held;
     return true;
   };

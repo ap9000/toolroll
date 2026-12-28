@@ -291,7 +291,7 @@ test("Toolroll stops while a subagent's call is being made: a look-up is made ag
   expect(made()).toEqual([]);
 });
 
-test("once a call got no answer, the same action asks its person on that visit, though its rule lets it act alone; reading stays free", async () => {
+test("once a call got no answer, the same action asks its person on that card, though its rule lets it act alone; reading stays free", async () => {
   setToolRules(store, mate, "shop", { refund_order: { use: "free" } }, "alex", T0, PROVED);
   const card = cardFor("Refund $5 on order 1051"), asked: string[] = [];
   const use = (tool: string) => ({ action: "use_tool", tool: `shop.${tool}`, input: '{"order": "1051", "amount": 5}', reason: "Asked." });
@@ -301,7 +301,7 @@ test("once a call got no answer, the same action asks its person on that visit, 
   expect(store.subagentCallsOn(card).map(one => [one.action, one.state, one.result])).toEqual([
     ["refund_order", "failed", "It did not answer within 120 seconds. Nobody can tell whether it went through."],
     ...Array.from({ length: 2 }, () => ["lookup_order", "failed", "It did not answer within 120 seconds. Nobody can tell whether it went through."]),
-    ["refund_order", "asked", "An earlier call here got no answer, so it may have gone through already."]]);
+    ["refund_order", "asked", "This very call was made on this card before and got no answer, so it may have gone through already."]]);
   expect(store.openSubagentQuestionOn(card, 1)).toMatchObject({ askedOf: "alex" });
   // A name isn't a promise: one that doesn't say it only reads is asked about too.
   const made = { action: "use_tool", tool: "shop.get_or_create_customer", input: '{"email": "priya@example.com"}', reason: "Asked." }, named = cardFor("Who is priya@example.com?");
@@ -311,6 +311,25 @@ test("once a call got no answer, the same action asks its person on that visit, 
   const other = cardFor("Refund $5 on order 1052");
   await runFlowSteps(store, repo, at(3), { ...io(turns(use("refund_order"), { action: "route", answer: "Refunded", text: "", reason: "Done." })), callTool: async (_spec, _secrets, name) => { asked.push(name); return { ok: true, text: "Refunded", isError: false }; } });
   expect(store.subagentCallsOn(other).map(one => one.state)).toEqual(["done"]);
+});
+
+test("a call that asks first anyway: its person is told that one like it may have gone through, on this visit and on a later one", async () => {
+  setToolRules(store, mate, "shop", { refund_order: { use: "free", limit: { field: "amount", over: 50 } } }, "alex", T0, PROVED);
+  const card = cardFor("Refund order 1060");
+  const use = (amount: number) => turns({ action: "use_tool", tool: "shop.refund_order", input: JSON.stringify({ order: "1060", amount }), reason: "Asked." });
+  const silent = async () => ({ ok: false as const, problem: "It did not answer within 120 seconds.", unanswered: true as const });
+  const told = () => String(store.handle.prepare("SELECT body FROM notification WHERE dedupe_key LIKE '%teammate-q:%' ORDER BY id DESC LIMIT 1").get()?.["body"]);
+  await runFlowSteps(store, repo, at(1), io(use(400)));
+  expect(told()).toContain("(amount 400 is over the limit of 50.)");
+  answerSubagentQuestion(store, store.openSubagentQuestionOn(card, 1)!.id, { choice: "approve", text: null, by: "alex", via: "web" }, at(2));
+  await runFlowSteps(store, repo, at(3), { ...io(use(400)), callTool: silent });
+  expect(told()).toContain("(amount 400 is over the limit of 50. This very call was made on this card before and got no answer, so it may have gone through already.)");
+  // Moved away and back: a new visit, the same card, and what may have happened to it still counts.
+  for (const to of ["inbox", "maya"]) store.moveFlowCard(card, { to, outcome: "moved", actor: "alex" }, at(4));
+  await runFlowSteps(store, repo, at(5), io(use(300)));
+  expect(told()).toContain("(amount 300 is over the limit of 50. An earlier refund_order call on this card was made and got no answer, so it may have gone through already.)");
+  await runFlowSteps(store, repo, at(6), io(use(20)));
+  expect(made()).toEqual([]);
 });
 
 test("a subagent whose worker lost the step while it was thinking calls nothing: the worker that took it up does", async () => {

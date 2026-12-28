@@ -56,7 +56,9 @@ import { chromeLaunchArgs, playwrightMcpEnv } from "./chrome-launch.js";
 
 export type { ToolSecret, ToolSpec };
 
-export type ToolTest = { at: string; ok: boolean; tools: string[]; problem: string | null };
+export type ToolTest = { at: string; ok: boolean; tools: string[]; problem: string | null;
+  /** Of its tools, those that say they only read (`readOnlyHint`). Missing: last tested before these were kept. */
+  reads?: string[] };
 
 export type ProjectTool = {
   id: number;
@@ -601,9 +603,9 @@ export function neverReached(error: unknown): boolean {
 }
 
 /** Start the server once, ask for its tools, and stop it: the proof a build can use it. */
-export async function testTool(spec: ToolSpec, values: Record<string, string>, options: { timeoutMs?: number; env?: NodeJS.ProcessEnv; omitEnv?: readonly string[]; server: ToolServer | Promise<ToolServer> }): Promise<{ ok: true; tools: string[] } | { ok: false; problem: string }> {
+export async function testTool(spec: ToolSpec, values: Record<string, string>, options: { timeoutMs?: number; env?: NodeJS.ProcessEnv; omitEnv?: readonly string[]; server: ToolServer | Promise<ToolServer> }): Promise<{ ok: true; tools: string[]; reads: string[] } | { ok: false; problem: string }> {
   const answer = await exchange(spec, values, { method: "tools/list", params: {}, doing: "listing its tools" }, options);
-  return answer.ok ? { ok: true, tools: toolNames(answer.result) } : answer;
+  return answer.ok ? { ok: true, tools: toolNames(answer.result), reads: toolActions(answer.result).filter(one => one.readOnly).map(one => one.name) } : answer;
 }
 
 /**
@@ -1274,13 +1276,16 @@ export function removeToolFrom(store: ToolWrites, repo: string, name: string, by
 }
 
 /** Test one tool of a project and keep the answer on it. */
-export async function testToolOf(store: ToolWrites & ToolServerStore, repo: string, name: string, now: Date, options: { home?: string | undefined; timeoutMs?: number; omitEnv?: readonly string[]; available?: () => boolean } = {}): Promise<ToolTest | null> {
+export async function testToolOf(store: ToolWrites & ToolServerStore, repo: string, name: string, now: Date, options: { home?: string | undefined; timeoutMs?: number; omitEnv?: readonly string[]; available?: () => boolean;
+  /** Looked at in passing: a failure is not kept, so the tool stands as it stood. */
+  inPassing?: true } = {}): Promise<ToolTest | null> {
   const tool = projectToolsOf(store, repo).find(one => one.name === name);
   if (tool === undefined) return null;
   const server = toolServerFor(store, repo, { ...(options.home === undefined ? {} : { home: options.home }), ...(options.available === undefined ? {} : { available: options.available }) });
   const outcome = await testTool(tool.spec, readToolSecrets(repo, name, options.home), { server, ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }), ...(options.omitEnv === undefined ? {} : { omitEnv: options.omitEnv }) });
-  const test: ToolTest = outcome.ok ? { at: now.toISOString(), ok: true, tools: outcome.tools, problem: null } : { at: now.toISOString(), ok: false, tools: [], problem: outcome.problem };
-  store.recordProjectToolTest(repo, name, JSON.stringify(test));
+  const test: ToolTest = outcome.ok ? { at: now.toISOString(), ok: true, tools: outcome.tools, reads: outcome.reads, problem: null }
+    : { at: now.toISOString(), ok: false, tools: [], ...(tool.lastTest?.reads === undefined ? {} : { reads: tool.lastTest.reads }), problem: outcome.problem };
+  if (test.ok || options.inPassing !== true) store.recordProjectToolTest(repo, name, JSON.stringify(test));
   return test;
 }
 

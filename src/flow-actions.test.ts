@@ -15,7 +15,7 @@ import { run as exec } from "./exec.js";
 import { flowFromSteps, flowTerms, validateFlowDefinition, FLOW_TEMPLATES } from "./flows.js";
 import { runFlowSteps, type StepIo } from "./flow-steps.js";
 import { readEmailSettings, runRequest, saveEmailSettings, setFlowSecret, flowSecretNames, useTool } from "./flow-actions.js";
-import { addToolTo, callProjectTool, validateToolSpec } from "./project-tools.js";
+import { addToolTo, callProjectTool, testToolOf, validateToolSpec } from "./project-tools.js";
 import { NO_OS_FENCE } from "../test/inside-fence.js";
 
 const T0 = new Date("2026-09-25T09:00:00.000Z");
@@ -354,6 +354,29 @@ createInterface({ input: process.stdin }).on("line", line => {
     expect(store.getFlowCard(lost)).toMatchObject({ stage: "post", waiting: "echo: It stopped before using vanish (exit 1). Toolroll can't tell whether it went through. Look in echo, then use Move on the card: to the next step if it did, or to another step and back to try again." });
   });
 
+  test.each([["tested on the Tools page", true], ["last tested before read-only marks were kept", false]])("a tool %s, that no subagent uses, breaks off mid-call: a look-up is tried again, anything else asks its person", async (_how, tested) => {
+    const server = join(root, "docs-mcp.mjs");
+    writeFileSync(server, `import { createInterface } from "node:readline";
+const reply = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+createInterface({ input: process.stdin }).on("line", line => {
+  const { id, method } = JSON.parse(line);
+  if (method === "initialize") reply(id, { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "docs", version: "1" } });
+  else if (method === "tools/list") reply(id, { tools: [{ name: "search_docs", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }, { name: "read_and_file", inputSchema: { type: "object" } }] });
+  else if (method === "tools/call") process.exit(1);
+});
+`);
+    addToolTo(store, repo, validateToolSpec({ name: "docs", command: process.execPath, args: [server], secrets: [], about: "The docs" }), "test", "alex", T0, { home: dir });
+    if (tested) expect(await testToolOf(store, repo, "docs", T0, { home: dir })).toMatchObject({ ok: true, tools: ["search_docs", "read_and_file"], reads: ["search_docs"] });
+    else store.recordProjectToolTest(repo, "docs", JSON.stringify({ at: T0.toISOString(), ok: true, tools: ["search_docs", "read_and_file"], problem: null }));
+    const waits = async (name: string) => {
+      const card = cardIn(flowOf([{ id: "use", title: "Use it", kind: "tool", server: "docs", tool: name, args: "{}" }]), "use");
+      await runFlowSteps(store, repo, at(1), io());
+      return store.getFlowCard(card)!.waiting;
+    };
+    expect(await waits("search_docs")).toContain("Trying again in 5 minutes.");
+    expect(await waits("read_and_file")).toContain("Toolroll can't tell whether");
+  });
+
   test("an error says the call wasn't made only when it never began: a wrong method or input. Any other, or one sent as the server's own trouble, may have come after it", async () => {
     mkdirSync(repo);
     const script = join(repo, "says-no.mjs"), calls = join(root, "calls.log");
@@ -362,6 +385,7 @@ import { appendFileSync } from "node:fs";
 createInterface({ input: process.stdin }).on("line", line => {
   const message = JSON.parse(line);
   if (message.method === "initialize") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "no", version: "1" } } }) + "\\n");
+  else if (message.method === "tools/list") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { tools: [{ name: "post_message", inputSchema: { type: "object" } }] } }) + "\\n");
   else if (message.method === "tools/call") {
     appendFileSync(${JSON.stringify(calls)}, message.params.name + "\\n");
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, error: { code: message.params.arguments.code, message: "Request timed out" } }) + "\\n");

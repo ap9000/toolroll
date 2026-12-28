@@ -18,7 +18,7 @@ import type { Runner } from "./backend.js";
 import { flowFromSteps } from "./flows.js";
 import { runFlowSteps, type StepIo } from "./flow-steps.js";
 import { saveScript, validateScript } from "./flow-scripts.js";
-import { addFlowTriggerTo, checkFlowTriggerNow, runFlowTriggers, type TriggerIo } from "./flow-triggers.js";
+import { addFlowTriggerTo, checkFlowTriggerNow, runFlowTriggers, setFlowTriggerOn, type TriggerIo } from "./flow-triggers.js";
 import { setFlowSecret } from "./flow-secrets.js";
 import { cardsFromOutput, codeOutput } from "./flow-code.js";
 import { linuxFenceAvailable, macosFenceAvailable } from "./agent-fence.js";
@@ -226,10 +226,26 @@ describe("a schedule's script and a worker that stops", () => {
 
   test("nothing runs from a worker that lost the time while it was getting ready", async () => {
     // Just before the script starts, the schedule is no longer this worker's.
-    const lose = () => { store.swapFlowScriptRun(trigger().id, slot, trigger().cursor, null); return true; };
+    const lose = () => { store.swapFlowScriptRun(trigger().id, trigger().cursor!, null); return true; };
     expect(await runFlowTriggers(store, repo, when(1), { ...tio(exec), fenceAvailable: lose })).toMatchObject({ added: 0, problems: [] });
     expect(ran).toBe(0);
     expect(trigger().lastOutcome).toBeNull();
+  });
+
+  test.each([["left off", false], ["on again before it ends", true]] as const)("the schedule turned off while its script runs, %s: what the script did is kept, and nobody is told Toolroll stopped", async (_how, again) => {
+    const during: Runner = async () => {
+      setFlowTriggerOn(store, trigger(), false, when(2), "alex");
+      if (again) setFlowTriggerOn(store, trigger(), true, when(3), "alex");
+      return { ...ok(), stdout: JSON.stringify([{ key: "a", title: "A new lead" }]) };
+    };
+    expect(await runFlowTriggers(store, repo, when(1), tio(during))).toMatchObject({ added: 1, problems: [] });
+    const kept = { cursor: null, lastOutcome: trigger().lastOutcome, state: again ? "active" : "paused" };
+    expect(kept.lastOutcome).toMatch(/1 card/);
+    expect(trigger().nextAt! > slot).toBe(true);
+    setFlowTriggerOn(store, trigger(), true, when(200), "alex");
+    expect(await runFlowTriggers(store, repo, when(300), tio(exec))).toMatchObject({ added: 0, problems: [] });
+    expect(trigger()).toMatchObject({ ...kept, state: "active" });
+    expect([ran, store.listNotifications("all")]).toEqual([1, []]);
   });
 
   test("a long one stays its worker's past its first hold: nobody is asked about it, and it ends as it should", async () => {

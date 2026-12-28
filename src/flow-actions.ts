@@ -26,7 +26,7 @@ import { ADDRESS, readEmailSettings, type EmailSettings } from "./email-settings
 import { readFlowSecrets, scrubSecrets } from "./flow-secrets.js";
 
 export { readEmailSettings, saveEmailSettings, type EmailSettings } from "./email-settings.js";
-import { neverReached, callProjectTool, projectToolsOf, readToolSecrets, toolServerFor, type ToolCall, type ToolSpec } from "./project-tools.js";
+import { neverReached, callProjectTool, projectToolsOf, readToolSecrets, testToolOf, toolServerFor, type ToolCall, type ToolSpec } from "./project-tools.js";
 import { ALL_CREDENTIAL_ENV } from "./provider.js";
 import type { FlowCardRow, Store } from "./store.js";
 import { safeMail } from "./outbound-privacy.js";
@@ -227,7 +227,7 @@ export function toolWaiting(store: Store, stage: FlowStage, repo: string): strin
   return projectToolsOf(store, repo).some(one => one.name === wanted) ? null : `There's no tool called ${wanted || "(none)"} in this project. Add it on the Tools page.`;
 }
 
-export async function useTool(store: Store, stage: FlowStage, card: FlowCardRow, repo: string, io: { callTool?: ToolCaller; toolHome?: string; fenceAvailable?: () => boolean }, go: () => void = () => {}): Promise<ActionOutcome> {
+export async function useTool(store: Store, stage: FlowStage, card: FlowCardRow, repo: string, io: { callTool?: ToolCaller; toolHome?: string; fenceAvailable?: () => boolean }, go: () => void = () => {}, now: Date | null = null): Promise<ActionOutcome> {
   const call = stage.tool!;
   const tool = projectToolsOf(store, repo).find(one => one.name === call.server);
   if (tool === undefined) return { state: "retry", said: `There's no tool called ${call.server} in this project.` };
@@ -237,7 +237,11 @@ export async function useTool(store: Store, stage: FlowStage, card: FlowCardRow,
   go();
   const answer = await (io.callTool ?? ((spec, secrets, name, given) => callProjectTool(spec, secrets, name, given, { timeoutMs: 120_000, omitEnv: ALL_CREDENTIAL_ENV,
     server: toolServerFor(store, repo, { ...(io.toolHome === undefined ? {} : { home: io.toolHome }), ...(io.fenceAvailable === undefined ? {} : { available: io.fenceAvailable }) }) })))(tool.spec, values, call.name, args);
-  if (!answer.ok) return { state: answer.unanswered === true ? "unknown" : "retry", said: `${call.server}: ${answer.problem}` };
+  if (!answer.ok) {
+    // Last tested before its read-only marks were kept: listed once more, so a look-up that got no answer is known for one.
+    if (now !== null && answer.unanswered === true && io.callTool === undefined && tool.lastTest?.reads === undefined) await testToolOf(store, repo, tool.name, now, { inPassing: true, timeoutMs: 10_000, omitEnv: ALL_CREDENTIAL_ENV, home: io.toolHome, ...(io.fenceAvailable === undefined ? {} : { available: io.fenceAvailable }) });
+    return { state: answer.unanswered === true ? "unknown" : "retry", said: `${call.server}: ${answer.problem}` };
+  }
   const said = blank(scrub(clip(answer.text, 64_000), values));
   const log = `${call.server} → ${call.name}\n${blank(JSON.stringify(args, null, 2)).slice(0, 4000)}\n\n${clip(said, 64_000)}`;
   if (answer.isError) return { state: "failed", said: `${call.server} → ${call.name} said it failed${said.trim() === "" ? "" : `: ${said.trim().split("\n")[0]!.slice(0, 160)}`}.`, log, output: said };

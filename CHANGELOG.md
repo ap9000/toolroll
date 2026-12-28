@@ -5,6 +5,13 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## Unreleased
+
+### Changed
+
+- **Workflows carry on after a restart.** A step that can safely run twice runs again. A script, email or call that may
+  have gone through never repeats by itself: the card says where to look, or takes its own path for a failure.
+
 ## 0.9.259 — 2026-12-27
 
 Releases can be checked again.
