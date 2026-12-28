@@ -1,5 +1,8 @@
 import SwiftUI
 import ToolrollCompanionCore
+import enum ToolrollShared.HostBadgePolicy
+import enum ToolrollShared.RepoPill
+import enum ToolrollShared.ThreadBucket
 import ToolrollSharedUI
 
 enum WorkFilter: String, CaseIterable, Identifiable {
@@ -83,6 +86,7 @@ struct WorkInboxView: View {
     /// Which "Up first" lists are open, and what is drawn while a finger is on the list.
     @State private var folds = ForYouFolds()
     @State private var held: InboxPage?
+    @State private var collapsedSectionNames: Set<String> = ["Done", "Finished", "Settled"]
     @Environment(\.toolrollAppearance) private var appearance
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -145,12 +149,19 @@ struct WorkInboxView: View {
                         }
                         content
                         if !activeChats.isEmpty {
-                            Section("Threads") {
-                                ForEach(activeChats) { item in
-                                    LiveThreadCard(card: ThreadCard(item)) {
-                                        appState.leadChat.openThread(.direct(item.id), from: .work)
+                            let expanded = sectionExpansionBinding(for: "Threads")
+                            Section {
+                                if expanded.wrappedValue {
+                                    ForEach(activeChats) { item in
+                                        LiveThreadCard(card: ThreadCard(item), defaultHost: appState.workspaceLabel) {
+                                            appState.leadChat.openThread(.direct(item.id), from: .work)
+                                        }
+                                        .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
                                     }
                                 }
+                            } header: {
+                                CollapsibleBucketHeader(title: "Threads", count: activeChats.count, isExpanded: expanded)
+                                    .textCase(nil)
                             }
                         }
                     }
@@ -585,10 +596,11 @@ struct WorkInboxView: View {
                 chat.askFromHome()
             } label: {
                 let empty = chat.homeDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.system(size: 30))
-                    .symbolRenderingMode(.palette)
-                    .foregroundStyle(empty ? ToolrollTheme.surface : ToolrollTheme.onInk, empty ? ToolrollTheme.muted.opacity(0.35) : ToolrollTheme.ink)
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(empty ? ToolrollTheme.muted : appearance.onTint)
+                    .frame(width: 32, height: 32)
+                    .background(Circle().fill(empty ? ToolrollTheme.raised : appearance.tint))
                     .animation(.snappy(duration: 0.18), value: empty)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
@@ -872,42 +884,55 @@ struct WorkInboxView: View {
             .accessibilityIdentifier("work.openDeck")
     }
 
+    private func sectionExpansionBinding(for key: String) -> Binding<Bool> {
+        Binding(
+            get: { !collapsedSectionNames.contains(key) },
+            set: { expanded in
+                if expanded {
+                    collapsedSectionNames.remove(key)
+                } else {
+                    collapsedSectionNames.insert(key)
+                }
+            }
+        )
+    }
+
     private func workSection(_ section: WorkSection, below groups: ForYou?) -> some View {
         let entries = section.entries
         let count = groups?.others(apart: section.pinnedNeeds, shown: entries.count) ?? entries.count
-        let hasHeader = !section.name.isEmpty || section.waiting || (appearance.swipeToDecide && section.reviewAll)
+        let sectionTitle = section.waiting ? (groups?.labels.other ?? ThreadBucket.needsYou.rawValue) : (section.name == "Done" || section.name == "Finished" ? ThreadBucket.settled.rawValue : section.name)
+        let hasHeader = !sectionTitle.isEmpty || section.waiting || (appearance.swipeToDecide && section.reviewAll)
+        let expanded = hasHeader ? sectionExpansionBinding(for: sectionTitle) : .constant(true)
         return Section {
-            ForEach(entries) { entry in
-                switch entry {
-                case .task(let row): rowLink(row)
-                case .ask(let need):
-                    if let id = need.turboThread {
-                        turboLink(need, id: id)
-                    } else {
-                        askLink(need)
+            if expanded.wrappedValue {
+                ForEach(entries) { entry in
+                    switch entry {
+                    case .task(let row): rowLink(row)
+                    case .ask(let need):
+                        if let id = need.turboThread {
+                            turboLink(need, id: id)
+                        } else {
+                            askLink(need)
+                        }
                     }
                 }
             }
         } header: {
             if hasHeader {
                 HStack(spacing: 6) {
-                    Text(section.waiting ? groups?.labels.other ?? "Needs you" : section.name)
-                    if section.waiting {
-                        Text("\(count)")
-                            .monospacedDigit()
-                            .foregroundStyle(ToolrollTheme.muted)
-                            .contentTransition(.numericText(countsDown: true))
-                            .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: count)
-                    }
-                    Spacer()
+                    CollapsibleBucketHeader(
+                        title: sectionTitle,
+                        count: count,
+                        isExpanded: expanded
+                    )
                     if appearance.swipeToDecide && section.reviewAll {
                         reviewAll
                     }
                 }
             }
         }
-        .listRowSeparator(section.waiting ? .automatic : .hidden)
-        .listSectionSeparator(section.waiting ? .automatic : .hidden)
+        .listRowSeparator(.automatic)
+        .listSectionSeparator(.automatic)
         .textCase(nil)
     }
 
@@ -1168,20 +1193,22 @@ struct WorkInboxView: View {
             if let waits = row.waitsFor, filter != .archived {
                 WaitingRow(row: row, waits: waits, steps: steps, tile: tile, offline: appState.isOffline, open: openTask)
             } else if row.kind == .running && filter != .archived {
-                LiveThreadCard(card: ThreadCard(row, tile: tile), offline: appState.isOffline) { openTask(row.id) }
+                LiveThreadCard(card: ThreadCard(row, tile: tile), defaultHost: appState.workspaceLabel, offline: appState.isOffline) { openTask(row.id) }
             } else {
                 Button { openTask(row.id) } label: {
                     HStack {
                         WorkRowCard(row: row, steps: steps, diff: appState.diff(row.id).value, liveTile: tile,
+                                    defaultHost: appState.workspaceLabel,
                                     offline: appState.isOffline, archived: filter == .archived,
                                     notificationPreferences: appState.notificationPreferences)
                         Spacer(minLength: 0)
-                        Image(systemName: "chevron.right").foregroundStyle(.tertiary).accessibilityHidden(true)
+                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain)
             }
             RowPin(filter != .archived && appState.lists["task:" + row.id] == .pinned)
         }
+        .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
         .listRowBackground(ToolrollTheme.surface)
         .accessibilityIdentifier("work.task.\(row.id)")
         .modifier(WorkRowPeekContextMenu(
@@ -1343,7 +1370,13 @@ struct WorkInboxView: View {
             canvasDebugScreen = parts.count >= 4 ? parts[3...].joined(separator: ":") : nil
             promptFocused = false; showCanvas = true
         case "all":
+            appState.leadChat.selectTab(.work)
             filter = .all
+        case "threads":
+            appState.leadChat.selectTab(.threads)
+        case "direct":
+            let threadId = parts.count >= 2 ? parts[1] : (appState.leadChat.directList?.first?.id ?? "deca0000000000000000000000000001")
+            appState.leadChat.openThread(.direct(threadId), from: .threads)
         case "newtask":
             startTask()
         case "terminal":
@@ -1377,6 +1410,7 @@ struct WorkInboxView: View {
                 path = [.terminals(project: nil)]
             }
         case "task" where parts.count >= 2:
+            appState.leadChat.selectTab(.work)
             path = [.task(parts[1])]
         case "exception" where parts.count >= 2:
             path = [.task(parts[1])]
@@ -1537,6 +1571,8 @@ struct WorkRowCard: View {
     let steps: StepCards?
     let diff: ResultDiff?
     var liveTile: LiveFleetTile? = nil
+    var defaultHost: String? = nil
+    var host: String? = nil
     var offline = false
     var archived = false
     var notificationPreferences: NotificationStatePreferences = .default
@@ -1549,41 +1585,55 @@ struct WorkRowCard: View {
         if offline && row.kind == .decide { return "\(row.kind.word(for: row)) when your Mac is back" }
         if paused { return "Paused" }
         if offline && row.kind == .running { return "Running when last connected" }
+        if row.kind == .running && !paused && !offline && row.workStatus(steps: steps) == .live, let watchLine = liveTile?.watchLine, !watchLine.isEmpty {
+            return watchLine
+        }
         return row.workSummary(steps: steps, diff: diff)
     }
 
     var body: some View {
         let tone = paused || ((offline || liveTile?.isQuietOrOffline == true) && row.kind == .running) ? WorkTone.neutral : row.workStatus(steps: steps)
-        HStack(alignment: .center, spacing: 13) {
-            if !isArchived {
-                // Passed checks make a result good news, but it still waits for your review: the face asks.
-                let asks = tone == .done && row.kind.isNeedsYou ? WorkTone.needs : tone
-                AgentFace(agent: ThreadCard.face(agent: ThreadCard(row, tile: liveTile).agent, status: face(asks)), status: face(asks),
-                          badge: asks != .neutral && notificationPreferences.showsListBadge(for: asks))
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: row.title)
-                    .font(.body.weight(.medium))
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                row.metadata(steps: steps, diff: diff, tile: liveTile, offline: offline)
-                    .foregroundStyle(ToolrollTheme.muted)
-                if let overlap = liveTile?.fileOverlap ?? row.fileOverlap {
-                    Text(verbatim: overlap).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        let badgeTone = (tone == .done && row.kind.isNeedsYou) ? WorkTone.needs : tone
+        let showsGlyph = !isArchived && badgeTone != .neutral && notificationPreferences.showsListBadge(for: badgeTone)
+        let compactAge = offline ? "" : RepoPill.compactAge(row.age)
+        let hostBadge = HostBadgePolicy.nonDefaultHost(host: host, defaultHost: defaultHost)
+        let preview = isArchived ? "Archived" : (liveTile?.fileOverlap ?? row.fileOverlap ?? summary)
+
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .center, spacing: 6) {
+                if showsGlyph {
+                    StatusGlyph(badgeTone, size: 12)
                 }
-                if isArchived {
-                    EmptyView()
-                } else if row.kind == .running && !paused && !offline && row.workStatus(steps: steps) == .live {
-                    Text(verbatim: liveTile?.watchLine ?? summary).font(.footnote).foregroundStyle(ToolrollTheme.muted)
-                } else if row.waitsFor == nil, (row.kind != .done && row.kind != .queued || row.checkIssue(steps) != nil || row.problem != nil || row.waiting != nil) {
-                    Text(verbatim: summary)
-                        .font(.footnote)
-                        .foregroundStyle(row.workStatus(steps: steps) == .failed ? ToolrollTheme.danger : ToolrollTheme.muted)
+                Text(verbatim: row.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(ToolrollTheme.ink)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 6)
+                if !compactAge.isEmpty {
+                    Text(compactAge)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(ToolrollTheme.muted)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            }
+
+            HStack(alignment: .center, spacing: 6) {
+                RepoPillView(project: row.project, size: .compact)
+                Text(verbatim: preview)
+                    .font(.footnote)
+                    .foregroundStyle(row.workStatus(steps: steps) == .failed ? ToolrollTheme.danger : ToolrollTheme.muted)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    .truncationMode(.tail)
+                if let hostBadge {
+                    Spacer(minLength: 4)
+                    HostBadgeView(host: hostBadge)
                 }
             }
         }
         .multilineTextAlignment(.leading)
-        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityValue(accessibilityDetails)

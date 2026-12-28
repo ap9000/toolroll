@@ -5,6 +5,15 @@ public enum ThreadGroup: String, CaseIterable, Sendable {
     case waiting = "Waiting for you"
     case busy = "Busy"
     case finished = "Finished"
+
+    /// Canonical Option A collapsible bucket (Needs you, Running, Settled — no Idle bucket).
+    public var bucket: ThreadBucket {
+        switch self {
+        case .waiting: .needsYou
+        case .busy: .running
+        case .finished: .settled
+        }
+    }
 }
 
 public typealias ThreadStatus = ToolrollShared.ThreadStatus
@@ -82,6 +91,9 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
     public private(set) var runId: Int?
     public let id: Destination
     public let title: String
+    public let project: String?
+    public let age: String?
+    public let host: String?
     public let agent: String
     public let status: ThreadStatus
     public let summary: String
@@ -98,10 +110,14 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
     public let steps: [ThreadStep]
     public let retryAt: Date?
 
-    public init(_ chat: DirectChatSummary, turboPending: Bool = false) {
+    public init(_ chat: DirectChatSummary, turboPending: Bool = false, host: String? = nil) {
         retryAt = nil
         id = .direct(chat.id)
+        project = chat.project.isEmpty ? nil : chat.project
+        self.host = host
         agent = chat.agent
+        let signalDate = RelativeTime.date(chat.live?.signalAt)
+        age = signalDate.map { RepoPill.compactAge(RelativeTime.ago($0)) }
         if turboPending {
             title = "Allow this step?"
             status = .asking
@@ -116,7 +132,7 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
         let needsAnswer = !chat.readOnly && (chat.sessionView?.needsAnswer == true || live?.state == "asking")
         status = chat.readOnly ? .fine : (needsAnswer ? .asking : live?.status ?? .unknown)
         steps = (!needsAnswer && live?.state == "running") ? live?.steps ?? [] : []
-        signal = RelativeTime.date(live?.signalAt)
+        signal = signalDate
         if needsAnswer {
             activity = live?.activity ?? chat.sessionView?.pendingPrompt?.chatHeadline(agentName: chat.agent)
             summary = "\(chat.agent) · \(SessionViewWords.needsYouLabel)"
@@ -150,10 +166,13 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
         }
     }
 
-    public init(_ row: WorkRow, tile: LiveFleetTile?) {
+    public init(_ row: WorkRow, tile: LiveFleetTile?, host: String? = nil) {
         id = .task(row.id)
         if row.kind == .running, let tile, tile.isActive { runId = tile.runId }
         title = row.title
+        project = row.project
+        age = RepoPill.compactAge(row.age)
+        self.host = host
         let kind = row.kind
         let afterBuild = ["Checking", "Reviewing"].contains(kind.word(for: row))
         agent = row.threadAgent ?? Self.agentName(tile?.provider) ?? "Agent"

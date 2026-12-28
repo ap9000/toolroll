@@ -61,7 +61,6 @@ public struct ThreadPaneCard<Content: View, ExtraActions: View>: View {
     }
 
     public var body: some View {
-        let shape = RoundedRectangle(cornerRadius: DesignTokens.radiusGroup, style: .continuous)
         VStack(spacing: 0) {
             header
             HairlineDivider()
@@ -73,12 +72,7 @@ public struct ThreadPaneCard<Content: View, ExtraActions: View>: View {
                     }
                 )
         }
-        .background(ToolrollPalette.paper, in: shape)
-        .clipShape(shape)
-        .overlay(
-            shape.strokeBorder(ToolrollPalette.line, lineWidth: 1)
-        )
-        .contentShape(shape)
+        .toolrollFloatingInsetSurface(kind: .pane, cornerRadius: DesignTokens.radiusCard)
         .onHover { hovering in
             withAnimation(animation) {
                 isHovered = hovering
@@ -89,24 +83,33 @@ public struct ThreadPaneCard<Content: View, ExtraActions: View>: View {
     private var header: some View {
         HStack(spacing: 7) {
             HStack(spacing: 7) {
-                Image(systemName: symbol)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(isFocused ? ToolrollPalette.ink : DesignTokens.textTertiary)
-                    .frame(width: 15)
-                    .accessibilityHidden(true)
+                if let folder, !folder.isEmpty {
+                    RepoPillView(project: folder, size: .header)
+                } else {
+                    Image(systemName: symbol)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(isFocused ? ToolrollPalette.ink : DesignTokens.textTertiary)
+                        .frame(width: 15)
+                        .accessibilityHidden(true)
+                }
+
+                if let folder, !folder.isEmpty {
+                    Text(folder)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(isFocused ? ToolrollPalette.muted : DesignTokens.textTertiary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(DesignTokens.textTertiary)
+                        .accessibilityHidden(true)
+                }
 
                 Text(name)
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(isFocused ? ToolrollPalette.ink : DesignTokens.textTertiary)
                     .lineLimit(1)
-
-                if let folder, !folder.isEmpty {
-                    Text(folder)
-                        .font(.system(size: 12))
-                        .foregroundStyle(isFocused ? ToolrollPalette.muted : DesignTokens.textTertiary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
+                    .truncationMode(.tail)
 
                 Spacer(minLength: 8)
             }

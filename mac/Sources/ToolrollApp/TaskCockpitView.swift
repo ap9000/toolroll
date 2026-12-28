@@ -3,6 +3,7 @@ import SwiftUI
 import ToolrollCore
 import struct ToolrollRoadmapUI.ResultProofLine
 import struct ToolrollShared.LinkedWords
+import enum ToolrollShared.HostBadgePolicy
 import ToolrollSharedUI
 
 private struct TaskEvidenceShotPreview: Identifiable, Equatable {
@@ -98,7 +99,7 @@ public struct TaskCockpitView: View {
                 emptyState
             }
         }
-        .background(ToolrollPalette.ground)
+        .background(ToolrollPalette.codeBg)
         .modifier(CanvasPageSplit(store: store, pages: pages, scope: .task(store.selectedTaskId ?? ""),
                                   running: store.selectedRow?.status == .running,
                                   namespace: pageTransition, composer: $steerFocused,
@@ -347,15 +348,17 @@ public struct TaskCockpitView: View {
     private func unifiedTaskBar(_ row: WorkRow) -> some View {
         let branch = store.activeWorktreeBranch(for: row)
         let siblings = store.siblingActiveTasks(for: row)
+        let hostBadge = HostBadgePolicy.nonDefaultHost(host: row.host, defaultHost: store.defaultHostName)
 
         return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
+                ThreadBreadcrumbView(project: row.project, title: row.title, host: hostBadge)
+                Spacer(minLength: 8)
                 taskModePicker
-                branchCopyPill(branch: branch, maxWidth: 190)
+                branchCopyPill(branch: branch, maxWidth: 160)
                 if !siblings.isEmpty { parallelWorktreesMenu(row: row, siblings: siblings) }
                 if store.isTeamWorkspace { teamOwnerMenu(row: row) }
                 if let busy = store.busyLabel { busyPill(busy) }
-                Spacer(minLength: 8)
                 ToolrollGlassGroup(spacing: 6) {
                     previewCanvasButton(row: row, compactIconOnly: false)
                     if store.stepCards?.movedToRoadmap == nil && row.movedToRoadmap == nil {
@@ -364,33 +367,35 @@ public struct TaskCockpitView: View {
                     overflowTaskMenu(row: row, branch: branch)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 9)
 
             HStack(spacing: 8) {
+                ThreadBreadcrumbView(project: row.project, title: row.title, host: hostBadge)
+                Spacer(minLength: 8)
                 taskModePicker
                 if let busy = store.busyLabel { busyPill(busy) }
-                Spacer(minLength: 8)
                 ToolrollGlassGroup(spacing: 6) {
                     previewCanvasButton(row: row, compactIconOnly: false)
                     overflowTaskMenu(row: row, branch: branch)
                 }
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 8)
+            .padding(.vertical, 9)
 
             HStack(spacing: 6) {
-                taskModePicker
+                ThreadBreadcrumbView(project: row.project, title: row.title, host: hostBadge)
                 Spacer(minLength: 6)
+                taskModePicker
                 ToolrollGlassGroup(spacing: 6) {
                     previewCanvasButton(row: row, compactIconOnly: true)
                     overflowTaskMenu(row: row, branch: branch)
                 }
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(.vertical, 9)
         }
-        .background(ToolrollPalette.ground)
+        .background(ToolrollPalette.codeBg)
     }
 
     private var taskModePicker: some View {
@@ -3420,17 +3425,16 @@ public struct TaskCockpitView: View {
                 .disabled(!canSubmit)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: taskAttachments.isEmpty ? 20 : 16, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: taskAttachments.isEmpty ? DesignTokens.radiusComposer : DesignTokens.radiusXl, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: taskAttachments.isEmpty ? 20 : 16, style: .continuous)
+            RoundedRectangle(cornerRadius: taskAttachments.isEmpty ? DesignTokens.radiusComposer : DesignTokens.radiusXl, style: .continuous)
                 .strokeBorder(
-                    isComposerDropTargeted ? ToolrollPalette.live : Color.clear,
-                    style: StrokeStyle(lineWidth: 1.5, dash: [5, 4])
+                    isComposerDropTargeted ? ToolrollPalette.live : ToolrollPalette.line.opacity(0.45),
+                    style: isComposerDropTargeted ? StrokeStyle(lineWidth: 1.5, dash: [5, 4]) : StrokeStyle(lineWidth: 0.75)
                 )
         )
-        .shadow(color: Color.black.opacity(0.08), radius: 10, y: 2)
         .onComposerPaste(isActive: !store.activeProfile.isDemo && steerFocused) { incoming in
             addSteerAttachments(incoming, for: taskId, to: store.chats)
         }
@@ -3441,8 +3445,8 @@ public struct TaskCockpitView: View {
             }
         }
         .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 14)
+        .padding(.top, 6)
+        .padding(.bottom, 12)
     }
 
     private var emptyState: some View {

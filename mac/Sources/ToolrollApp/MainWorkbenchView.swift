@@ -22,13 +22,13 @@ public struct MainWorkbenchView: View {
                     workspace
                     if store.isSidebarVisible {
                         InboxSidebarView(store: store)
-                            .frame(minWidth: 210, idealWidth: 250, maxWidth: 340)
+                            .frame(minWidth: 244, idealWidth: 280, maxWidth: 360)
                     }
                 }
             } else {
                 NavigationSplitView(columnVisibility: sidebarVisibility) {
-                    InboxSidebarView(store: store)
-                        .navigationSplitViewColumnWidth(min: 210, ideal: 250, max: 340)
+                    InboxSidebarView(store: store, showsInsetCard: Self.sidebarNeedsInsetCard)
+                        .navigationSplitViewColumnWidth(min: 244, ideal: 280, max: 360)
                 } detail: {
                     workspace
                 }
@@ -189,7 +189,7 @@ public struct MainWorkbenchView: View {
             if store.activeProfile.isDemo, let requested = store.demoScreen, !store.isSetupOpen {
                 DispatchQueue.main.async {
                     guard let window = NSApp.windows.first(where: { $0.canBecomeMain && !($0 is NSPanel) }) else { return }
-                    let route = store.selectedTaskId.map { "task:\($0)" } ?? "home"
+                    let route = store.selectedChatThread != nil ? "chat" : (store.selectedTaskId.map { "task:\($0)" } ?? "home")
                     guard route == requested else { return }
                     window.makeKeyAndOrderFront(nil)
                     window.layoutIfNeeded()
@@ -207,8 +207,15 @@ public struct MainWorkbenchView: View {
                 set: { store.isSidebarVisible = $0 != .detailOnly })
     }
 
+    private var usesSplitPaneCards: Bool {
+        store.workspaceMode == .workbench && (store.paneWorkspace.isSplit || store.selectedChatThread != nil || store.showingStandaloneTerminal || store.selectedCliThread != nil)
+    }
+
     private var workspace: some View {
-        VStack(spacing: 0) {
+        let isRightSidebar = WorkspaceThemeEngine.shared.config.isSidebarOnRight
+        let leadingInset: CGFloat = store.isSidebarVisible && !isRightSidebar ? 4 : 10
+        let trailingInset: CGFloat = store.isSidebarVisible && isRightSidebar ? 4 : 10
+        return VStack(spacing: 0) {
             if store.showPasswordNudge { SetPasswordBanner(store: store) }
             AgentRequestsBannerView(store: store)
             Group {
@@ -253,7 +260,7 @@ public struct MainWorkbenchView: View {
                         .id(store.accountMark)
                 } else if store.workspaceMode == .archive {
                     ArchiveView(store: store)
-                } else if store.workspaceMode == .workbench && (store.paneWorkspace.isSplit || store.selectedChatThread != nil || store.showingStandaloneTerminal || store.selectedCliThread != nil) {
+                } else if usesSplitPaneCards {
                     PaneSplitCanvasView(store: store) {
                         if let chatThread = store.selectedChatThread {
                             AgentChatView(store: store, thread: chatThread, paneFocused: store.paneWorkspace.isSplit ? store.paneWorkspace.isPrimaryWorkFocused : nil)
@@ -289,8 +296,9 @@ public struct MainWorkbenchView: View {
                 }
             }
             .frame(minWidth: MainWorkbenchView.mainPanelMinWidth, maxWidth: .infinity)
+            .modifier(FloatingWorkspaceCardWrapper(wrap: !usesSplitPaneCards, leading: leadingInset, trailing: trailingInset))
         }
-        .workspaceBackground()
+        .background(ToolrollPalette.ground.ignoresSafeArea())
         .inspector(isPresented: $store.isInspectorVisible) {
             InspectorView(store: store)
                 .id(store.accountMark)
@@ -394,6 +402,13 @@ public struct MainWorkbenchView: View {
         return store.selectedRow?.title ?? "Work"
     }
 
+    private static var sidebarNeedsInsetCard: Bool {
+        if #available(macOS 26.0, *) {
+            return false
+        }
+        return true
+    }
+
     static let mainPanelMinWidth: CGFloat = 440
 
     @ViewBuilder
@@ -490,6 +505,25 @@ public struct MainWorkbenchView: View {
             return "\(count)"
         }
         return nil
+    }
+}
+
+struct FloatingWorkspaceCardWrapper: ViewModifier {
+    let wrap: Bool
+    let leading: CGFloat
+    let trailing: CGFloat
+
+    func body(content: Content) -> some View {
+        if wrap {
+            content
+                .toolrollFloatingInsetSurface(kind: .pane)
+                .padding(.top, 6)
+                .padding(.bottom, 10)
+                .padding(.leading, leading)
+                .padding(.trailing, trailing)
+        } else {
+            content
+        }
     }
 }
 
