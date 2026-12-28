@@ -267,15 +267,25 @@ reach the rest. `find_tools` describes another tool and the input it takes.
 files, proposes or records something. Calling any tool below by its own name
 works too, with the same checks.
 
-Two things to check in your client's own tool settings:
+**If your client allows or denies tools by name, list them all:**
 
-- **It pins tools, or calls only listed ones.** The 29 unlisted tools are gone
-  from its list. Allow `find_tools`, `call_read_tool` and, to file or propose,
-  `call_write_tool`.
-- **It denies a tool by name.** That rule doesn't see inside a caller:
-  `call_write_tool` can still run `propose_cancel`. To keep an agent from
-  proposing, deny `call_write_tool` as well. A person still confirms every
-  proposal.
+```sh
+claude mcp add --scope user toolroll -- toolroll mcp --tools all
+```
+
+The client then lists all 38 tools, and `find_tools`, `call_read_tool` and
+`call_write_tool` don't exist, so a rule on `propose_cancel` covers every way
+to call it. The choice holds until the server restarts. It changes no
+permission: every call has the same checks either way.
+
+With the short list, a rule on one tool doesn't see inside a caller:
+`call_write_tool` can still run a `propose_cancel` you denied. A client that
+pins tools, or calls only listed ones, needs `find_tools`, `call_read_tool`
+and, to file or propose, `call_write_tool`. A person confirms every proposal
+in both.
+
+`--tools all` is only for `toolroll mcp`. Over HTTP, a coordinator credential
+always gets the short list.
 
 | Tool | Does |
 |---|---|

@@ -101,7 +101,7 @@ type Tool = { name: GatewayToolName; description: string; inputSchema: Json };
 const CONTRACT_GUIDE = [
   "Toolroll MCP contract.",
   "You hold a coordinator credential: you may read inside your repo allowlist, file proposals, and record assignment ownership and receipt checks. Ownership and receipt checks grant no execution or approval authority.",
-  "tools/list names the tools used most. find_tools describes the others, call_read_tool runs a read and call_write_tool a filing, proposal or receipt; calling any tool by its own name works too, with the same checks.",
+  "When tools/list has find_tools, it names only the tools used most: find_tools describes the others, call_read_tool runs a read and call_write_tool a filing, proposal or receipt. Calling any tool by its own name always works, with the same checks.",
   "A filed proposal is an ordinary unapproved task: it is quarantined from planning, claiming, and running until the operator signs its scope in a password ceremony that shows them who asked. Modes never auto-admit coordinator filings.",
   "file_proposal requires an idempotency_key (8-64 printable chars, unique per request): replaying the same key+request returns the original task; the same key with a different request refuses. deliverable 'report' files a scout task: a read-only investigation whose only output is a report on the task page, never a branch.",
   "You are rate-limited per hour and capped on outstanding unapproved filings. Refusals say the limit and the road in words.",
@@ -621,9 +621,9 @@ export function openCoordinatorCall(store: Store, token: string, registry: reado
 }
 
 /** A call on the local stdio server: the Direct Chat reads, then every other tool. A wait settles later, or with null
- * once `signal` says its caller went away. */
-export function callLocalTool(call: CoordinatorCall, params: Record<string, unknown>, signal: AbortSignal): CallOutcome | Promise<CallOutcome | null> {
-  const opened = openCoordinatorCall(call.store, call.token, LOCAL_TOOLS, params);
+ * once `signal` says its caller went away. `lookup` false: every tool is listed, so the lookup tools don't exist. */
+export function callLocalTool(call: CoordinatorCall, params: Record<string, unknown>, signal: AbortSignal, lookup = true): CallOutcome | Promise<CallOutcome | null> {
+  const opened: OpenedCall = lookup ? openCoordinatorCall(call.store, call.token, LOCAL_TOOLS, params) : { params };
   if ("outcome" in opened) return opened.outcome;
   const name = opened.params["name"];
   if (!isThreadTool(name)) return callCoordinatorTool(call, opened.params);

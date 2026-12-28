@@ -61,7 +61,10 @@ export function serveMcp(
   enrolled: readonly string[] | null = null,
   evidenceRoot?: string,
   canvasRepos: () => readonly string[] | null = () => enrolled,
+  /** `--tools all`: list every tool and drop the lookup tools, for a client whose rules name tools. Fixed for the connection. */
+  allTools = false,
 ): McpOutcome {
+  const listed = toolsPayload(allTools ? LOCAL_TOOLS : listedTools(LOCAL_TOOLS));
   /** Per connection: which decisions this credential read in full (v3). */
   const readDecisions = new Set<number>();
   const auth = authenticateCoordinator(store, token);
@@ -123,7 +126,7 @@ export function serveMcp(
       return;
     }
     // A moved schema or a credential that no longer stands refuses in words and the server exits clean.
-    const outcome = callLocalTool({ store, token, enrolled, canvasRepos, clock, readDecisions, ...(evidenceRoot === undefined ? {} : { evidenceRoot }) }, params, signal);
+    const outcome = callLocalTool({ store, token, enrolled, canvasRepos, clock, readDecisions, ...(evidenceRoot === undefined ? {} : { evidenceRoot }) }, params, signal, !allTools);
     // Null: the caller went away, so there is nobody to answer.
     if (outcome instanceof Promise) return outcome.then(one => { if (one !== null && !left) settle(id, era, one); });
     settle(id, era, outcome);
@@ -217,7 +220,7 @@ export function serveMcp(
         supportedVersions: [MODERN, LEGACY],
         capabilities: { tools: {} },
         _meta: { [META_SERVER]: { name: "toolroll", version: PACKAGE_VERSION } },
-        ...toolsPayload(listedTools(LOCAL_TOOLS)),
+        ...listed,
       }, true);
       return;
     }
@@ -254,7 +257,7 @@ export function serveMcp(
       return;
     }
     if (method === "tools/list") {
-      respond(id, era, toolsPayload(listedTools(LOCAL_TOOLS)), true);
+      respond(id, era, listed, true);
       return;
     }
     if (method === "tools/call") {

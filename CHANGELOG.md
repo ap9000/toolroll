@@ -14,10 +14,8 @@ the older format.
 
 ### Action needed
 
-- **Clients that pin MCP tools.** 29 tools left the list. Allow `find_tools`, `call_read_tool` and `call_write_tool` to
-  keep them. Calls by a tool's own name still work.
-- **Clients that deny an MCP tool.** `call_write_tool` can still run a tool you deny by name, such as `propose_cancel`.
-  Deny `call_write_tool` too. A person still confirms every proposal.
+- **MCP clients that allow or deny tools by name.** Start the server with `toolroll mcp --tools all` to list all 38 again.
+  With the short list, `call_write_tool` can still run a tool you deny by name, such as `propose_cancel`.
 
 ## 0.9.259 — 2026-12-27
 

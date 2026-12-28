@@ -18,7 +18,7 @@ const T0 = new Date("2026-08-30T12:00:00.000Z");
 const REPO = "/repo/mcp-server";
 
 /** A wired loopback: push lines in, collect protocol lines out. */
-function harness(store: Store, token: string, enrolled: string[] | null = [REPO, "/repo/other"]): {
+function harness(store: Store, token: string, enrolled: string[] | null = [REPO, "/repo/other"], allTools = false): {
   send: (message: unknown) => void;
   sendRaw: (line: string) => void;
   out: () => Record<string, unknown>[];
@@ -40,7 +40,7 @@ function harness(store: Store, token: string, enrolled: string[] | null = [REPO,
   };
   // The registry fail-closed rule means tests declare enrollment: every
   // repo a fixture files into is enrolled here.
-  const outcome = serveMcp(store, token, io, () => T0, enrolled);
+  const outcome = serveMcp(store, token, io, () => T0, enrolled, undefined, undefined, allTools);
   return {
     send: message => lineHandler(JSON.stringify(message)),
     sendRaw: line => lineHandler(line),
@@ -865,6 +865,36 @@ describe("the MCP stdio server", () => {
       if (listedAlready) expect(body.tools.map(one => one.name)).not.toContain(name);
       else expect(body.tools).toEqual([{ ...LOCAL_TOOLS.find(one => one.name === name)!, call: own }].map(one => ({ name: one.name, call: one.call, description: one.description, inputSchema: one.inputSchema })));
     });
+
+  test("--tools all lists the whole registry, and no lookup tool can reach past a client's rule on a tool's name", () => {
+    const all = harness(store, token, [REPO], true), legacy = harness(store, token, [REPO], true), short = harness(store, token, [REPO]);
+    const ask = (h: typeof all, id: number, method: string, params: Record<string, unknown> = {}) => {
+      h.send({ jsonrpc: "2.0", id, method, params: { _meta: modernMeta, ...params } });
+      return h.last();
+    };
+    const whole = JSON.stringify(toolsPayload(LOCAL_TOOLS).tools);
+    for (const [index, method] of ["tools/list", "server/discover", "tools/list"].entries()) expect(JSON.stringify((ask(all, index, method)["result"] as Record<string, unknown>)["tools"])).toBe(whole);
+    legacy.send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: LEGACY } });
+    legacy.send({ jsonrpc: "2.0", method: "notifications/initialized" });
+    legacy.send({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+    expect(JSON.stringify((legacy.last()["result"] as Record<string, unknown>)["tools"])).toBe(whole);
+    const filed = fileCoordinatorProposal(store, token, { repo: REPO, title: "first", idempotencyKey: "key-00000001" }, T0);
+    if (!filed.ok) throw new Error("filing failed");
+    const cancel = { name: "propose_cancel", arguments: { ref: filed.id, reason: "not needed" } };
+    for (const [name, args] of [["find_tools", { query: "queue" }], ["call_read_tool", { name: "recap" }], ["call_write_tool", cancel]] as const) {
+      expect(ask(all, 10, "tools/call", { name, arguments: args })["error"], name).toEqual({ code: -32602, message: `no tool \`${name}\`` });
+    }
+    expect(store.listCoordinatorProposals({ repos: [REPO] })).toEqual([]);
+    // The same tool, checks and answers by name as on the short list.
+    for (const name of LOCAL_TOOLS.map(one => one.name).filter(name => name !== "wait_thread")) {
+      expect(ask(all, 11, "tools/call", { name, arguments: { unexpected: true } }), name).toEqual(ask(short, 11, "tools/call", { name, arguments: { unexpected: true } }));
+    }
+    expect(ask(all, 12, "tools/call", cancel)["result"]).not.toHaveProperty("isError");
+    const cid = store.listCoordinatorProposals({ repos: [REPO] })[0]!.cid;
+    revokeCoordinator(store, cid, "alex", T0);
+    expect(ask(all, 13, "tools/call", { name: "find_tools", arguments: { query: "queue" } })["error"]).toMatchObject({ code: -32000 });
+    expect(all.exitCode()).toBe(0);
+  });
 
   test("the read caller writes nothing, and the inbox, which saves its batch, is refused there", async () => {
     const filed = fileCoordinatorProposal(store, token, { repo: REPO, title: "first", idempotencyKey: "key-00000001" }, T0);
