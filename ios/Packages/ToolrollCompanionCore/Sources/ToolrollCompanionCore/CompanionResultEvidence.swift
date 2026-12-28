@@ -21,13 +21,16 @@ public struct TaskResultEvidence: Codable, Equatable, Sendable {
     public private(set) var outputArtifact: Int?
     public private(set) var otherOutputs: [String: ResultCheckOutput]?
     public private(set) var unavailableScreens: Int?
+    /// Before and after, as the Mac pairs them (CompanionBeforeAfter.swift); nil from an older Mac, or with nothing to pair.
+    public private(set) var beforeAfter: [ResultComparison]?
 
-    public init(version: Int, task: String, run: Int?, screenshots: [ResultScreenshot], checks: ResultCheckOutput?) {
+    public init(version: Int, task: String, run: Int?, screenshots: [ResultScreenshot], checks: ResultCheckOutput?, beforeAfter: [ResultComparison]? = nil) {
         self.version = version
         self.task = task
         self.run = run
         self.screenshots = screenshots
         self.checks = checks
+        self.beforeAfter = beforeAfter
     }
 
     public func homeScreenshot(task: String, run: Int) -> ResultScreenshot? {
@@ -36,7 +39,7 @@ public struct TaskResultEvidence: Codable, Equatable, Sendable {
     }
 
     public var isEmpty: Bool {
-        screenshots.isEmpty && checks == nil && (proof?.isEmpty ?? true) && (unavailableScreens ?? 0) == 0
+        screenshots.isEmpty && (beforeAfter?.isEmpty ?? true) && checks == nil && (proof?.isEmpty ?? true) && (unavailableScreens ?? 0) == 0
     }
 }
 

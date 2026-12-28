@@ -49,6 +49,7 @@ const { fileTaskProposal } = await import("../src/proposal.js");
 const { register } = await import("../src/runner.js");
 const { storeEvidence } = await import("../src/evidence.js");
 const { sealVerificationReceipt } = await import("../src/verification-evidence.js");
+const { saveEvidencePair } = await import("../src/evidence-pair.js");
 const { addApprover, approve, propose } = await import("../src/scope.js");
 const { createDecisionServer } = await import("../src/serve.js");
 const { openStore } = await import("../src/store.js");
@@ -90,14 +91,18 @@ function building(id: string, title: string, minutes: number): { ref: number; ru
   const scope = store.getScope(id)!;
   const approved = approve(store, id, name, ago(minutes + 3), scope.digest, password);
   if (!approved.ok) throw new Error(`${id}: ${approved.reason}`);
+  return attempt(id, scope.digest, minutes);
+}
+/** One more build of an approved task. */
+function attempt(id: string, digest: string, minutes: number): { ref: number; run: number; digest: string; lease: string } {
   const ref = store.lookupRef(id)!.id;
   const claim = acquire(store, ref, "e2e-builder", { token: builderToken, now: ago(minutes), ttlMs: 24 * 3_600_000 });
   if (!claim.ok) throw new Error(`${id}: ${claim.reason}`);
   const route = store.routeAuthorityFor(ref, "builder");
   if (!route?.ok) throw new Error(`${id}: route`);
   const run = store.startRun({ taskRef: ref, leaseId: claim.claim.leaseId, runner: "e2e-builder", branch: `toolroll/${id}`, worktree: join(dir, "worktrees", id), route: route.stamp, now: ago(minutes) });
-  store.stampRun(run, { scopeDigest: scope.digest, ...(terminalCommit && { baseRevision: terminalCommit }) });
-  return { ref, run, digest: scope.digest, lease: claim.claim.leaseId };
+  store.stampRun(run, { scopeDigest: digest, ...(terminalCommit && { baseRevision: terminalCommit }) });
+  return { ref, run, digest, lease: claim.claim.leaseId };
 }
 // The builder exists only so claims are honest; it never connects, so nothing it "holds" ever runs.
 const builderToken = register(store, { name: "e2e-builder", host: "e2e", capacity: 8, repos: [repo], now: ago(600), newToken: () => "e2e-builder-token" }).token;
@@ -149,37 +154,61 @@ fileTaskProposal(store, { id: "empty-state-copy", title: "Improve the payouts em
 propose(store, { taskId: "empty-state-copy", goal: "Say what payouts are and how to send the first one.", touches: ["src/payouts/"], acceptance: [{ id: "c1", statement: "The empty state explains payouts", how: null, evidence: ["manual-review"] }], now: ago(59) });
 fileTaskProposal(store, { id: "tidy-footer", title: "Tidy the footer links", repo, filedVia: "cli", planning: "skip" }, ago(70));
 const second = building("speed-up-exports", "Speed up CSV exports", 15);
-// 9. A finished result to review: two proof screenshots, a failed check, and a saved diff to comment on.
-const reviewed = building("payout-totals", "Show totals in the payouts list", 25);
-{
-  const head = terminalCommit ?? "a".repeat(40);
-  store.stampRun(reviewed.run, { scopeDigest: reviewed.digest, baseRevision: "b".repeat(40) });
-  store.recordOutcomeFacts(reviewed.run, { headRevision: head, handoff: "The payouts list shows a total row under the last payout." });
-  store.finishRun(reviewed.run, { outcome: "built", committed: true, now: ago(10) });
-  release(store, reviewed.lease, ago(10));
-  store.setTaskState("payout-totals", "done", ago(10));
-  store.saveProofVerdict(reviewed.run, "refuted", ["the repository's approved verification command exited 1"], ago(10), [{ id: "c1", statement: "Tests pass", requiredEvidence: ["manual-review"], state: "fail", detail: [], answered: [], review: null }] as never, "refuted");
-  store.setVerifyCommand({ repo, command: "npm test", timeoutMs: 300_000, approvedBy: name }, ago(600));
+// 9. A finished result to review: two builds that both failed the check, the first saved to compare with, their proof
+// screenshots, and a saved diff to comment on.
+store.setVerifyCommand({ repo, command: "npm test", timeoutMs: 300_000, approvedBy: name }, ago(600));
+const firstTry = building("payout-totals", "Show totals in the payouts list", 45);
+/** Finishes a build of it with the same failed check. */
+function failsCheck(build: { run: number; digest: string; lease: string }, head: string, minutes: number): void {
+  store.stampRun(build.run, { scopeDigest: build.digest, baseRevision: "b".repeat(40) });
+  store.recordOutcomeFacts(build.run, { headRevision: head, handoff: "The payouts list shows a total row under the last payout." });
+  store.finishRun(build.run, { outcome: "built", committed: true, now: ago(minutes) });
+  release(store, build.lease, ago(minutes));
   const log = ["$ npm test", "--- stdout ---", " ✓ src/payouts/list.test.ts (12 tests)", " ✓ src/payouts/format.test.ts (6 tests)", "--- stderr ---",
     " FAIL src/payouts/totals.test.ts > the total rounds half up", "AssertionError: expected '$1,204.04' to be '$1,204.05'", "(exit 1)", ""].join("\n");
-  storeEvidence(store, evidenceRoot, reviewed.run, "check-log", "checks.txt", Buffer.from(log), "npm test (exit 1)", ago(10), { captureStatus: "ok" });
-  sealVerificationReceipt(store, evidenceRoot, reviewed.run, head, store.liveVerifyCommand(repo)!, { configured: true, ran: true, exitCode: 1 }, ago(10));
-  // Real sample images, one plain gray each, so the phone can draw them.
-  const png = (fill: number): Buffer => {
+  storeEvidence(store, evidenceRoot, build.run, "check-log", "checks.txt", Buffer.from(log), "npm test (exit 1)", ago(minutes), { captureStatus: "ok" });
+  sealVerificationReceipt(store, evidenceRoot, build.run, head, store.liveVerifyCommand(repo)!, { configured: true, ran: true, exitCode: 1 }, ago(minutes));
+}
+/** Sample screens of a payouts list (gray blocks for its words): so many rows, and a total under them or not. */
+function saveScreens(run: number, minutes: number, screens: Record<string, { rows: number; total: boolean }>): void {
+  const png = ({ rows, total }: { rows: number; total: boolean }): Buffer => {
     const chunk = (type: string, data: Buffer): Buffer => {
       const body = Buffer.concat([Buffer.from(type, "ascii"), data]), out = Buffer.alloc(body.length + 8);
       out.writeUInt32BE(data.length, 0); body.copy(out, 4); out.writeUInt32BE(crc32(body), body.length + 4);
       return out;
     };
+    const width = 390, height = 844, pixels = Buffer.alloc((width + 1) * height, 246);
+    for (let y = 0; y < height; y++) pixels[y * (width + 1)] = 0; // no filter
+    const block = (x: number, y: number, w: number, h: number, shade: number): void => {
+      for (let line = y; line < y + h; line++) pixels.fill(shade, line * (width + 1) + 1 + x, line * (width + 1) + 1 + x + w);
+    };
+    block(20, 70, 150, 26, 40);
+    for (let row = 0; row < rows; row++) {
+      const y = 130 + row * 72;
+      block(16, y, 358, 60, 255);
+      block(30, y + 16, 120 + (row % 3) * 24, 11, 90);
+      block(30, y + 35, 78, 8, 180);
+      block(290, y + 24, 66, 12, 70);
+    }
+    if (total) { block(16, 130 + rows * 72, 358, 64, 222); block(30, 155 + rows * 72, 56, 13, 30); block(270, 155 + rows * 72, 86, 13, 30); }
     const header = Buffer.alloc(13);
-    header.writeUInt32BE(390, 0); header.writeUInt32BE(844, 4); header[8] = 8; // 8-bit gray, no filter
-    const row = Buffer.alloc(391, 120 + fill * 40); row[0] = 0;
-    return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", header),
-      chunk("IDAT", deflateSync(Buffer.concat(Array.from({ length: 844 }, () => row)))), chunk("IEND", Buffer.alloc(0))]);
+    header.writeUInt32BE(width, 0); header.writeUInt32BE(height, 4); header[8] = 8; // 8-bit gray
+    return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", header), chunk("IDAT", deflateSync(pixels)), chunk("IEND", Buffer.alloc(0))]);
   };
-  for (const [index, shot] of ["evidence/payouts-before.png", "evidence/payouts-after.png"].entries()) {
-    storeEvidence(store, evidenceRoot, reviewed.run, "screenshot", `shot-${index}.png`, png(index + 1), `agent-claimed screenshot at ${shot} (validated png)`, ago(10));
+  for (const [file, screen] of Object.entries(screens)) {
+    storeEvidence(store, evidenceRoot, run, "screenshot", `${file}.png`, png(screen), `agent-claimed screenshot at evidence/${file}.png (validated png)`, ago(minutes));
   }
+}
+failsCheck(firstTry, "a".repeat(40), 30);
+saveScreens(firstTry.run, 30, { "payouts-after": { rows: 7, total: false } });
+const savedFailure = saveEvidencePair(store, evidenceRoot, { taskId: "payout-totals", runId: firstTry.run, by: name }, ago(28));
+if (!savedFailure.ok) throw new Error(savedFailure.message);
+const reviewed = attempt("payout-totals", firstTry.digest, 25);
+{
+  failsCheck(reviewed, terminalCommit ?? "a".repeat(40), 10);
+  store.setTaskState("payout-totals", "done", ago(10));
+  store.saveProofVerdict(reviewed.run, "refuted", ["the repository's approved verification command exited 1"], ago(10), [{ id: "c1", statement: "Tests pass", requiredEvidence: ["manual-review"], state: "fail", detail: [], answered: [], review: null }] as never, "refuted");
+  saveScreens(reviewed.run, 10, { "payouts-before": { rows: 8, total: false }, "payouts-after": { rows: 7, total: true }, "payouts-empty": { rows: 0, total: false } });
   const patch = "diff --git a/src/payouts/totals.ts b/src/payouts/totals.ts\n--- a/src/payouts/totals.ts\n+++ b/src/payouts/totals.ts\n@@ -1,3 +1,4 @@\n export function total(payouts) {\n-  return payouts.reduce((sum, one) => sum + one.amount, 0);\n+  const cents = payouts.reduce((sum, one) => sum + Math.round(one.amount * 100), 0);\n+  return cents / 100;\n }\n";
   storeEvidence(store, evidenceRoot, reviewed.run, "terminal-diff", "diff.patch", Buffer.from(patch), "git diff (exit 0)", ago(10), { captureStatus: "ok" });
 }

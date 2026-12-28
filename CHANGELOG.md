@@ -7,6 +7,11 @@ the older format.
 
 ## Unreleased
 
+### New
+
+- **Before and after on iPhone.** A result shows its after screenshot. Hold it to see before, highlight what changed, or
+  tap Inspect to compare them full screen.
+
 ### Changed
 
 - **Workflows carry on after a restart.** A step that can safely run twice runs again. A script, email or call that may
