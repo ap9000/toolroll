@@ -53,7 +53,8 @@ import { comesBackAlone } from "./flow-return.js";
 import { browserStanding } from "./flow-browser.js";
 import { readProviderKey } from "./keys.js";
 import { neverReached } from "./project-tools.js";
-import type { FlowCardRow, FlowRow, FlowScriptRow, FlowStepKind, Store } from "./store.js";
+import { isDatabaseBusy, type FlowCardRow, type FlowRow, type FlowScriptRow, type FlowStepKind, type Store } from "./store.js";
+import { writeOrWait } from "./busy-retry.js";
 import { cardTaskArchived } from "./task-archive.js";
 import { replyInChannel } from "./chat-inbox.js";
 import { recordSent, threadOf } from "./flow-replies.js";
@@ -201,12 +202,12 @@ export async function runFlowSteps(store: Store, repo: string, started: Date, io
     const browser = stage.kind === "check" && stage.browser === true ? (script === null || known.definition === null ? { allowed: false as const, said: "This zone's script can't be read." } : browserStanding(store, known.flow.id, stage.id, { definition: known.definition, script })) : null;
     if (browser !== null && !browser.allowed && wait(browser.said)) continue;
     const before = store.flowStepRun(card.id, card.entry), failed = failedTries(before);
-    if (!claimStep(store, card, { stage: stage.id, kind: stage.kind === "skill" ? "draft" : stage.kind as FlowStepKind, script: script?.name ?? null, scriptVersion: script?.version ?? null }, now)) continue;
+    const doing = stopsOf(before) > 0 ? RUNNING_AGAIN : { check: "Running its check…", sort: "Sorting…", draft: "Writing the draft…", skill: skill?.ok === true && skillAsks(skill.skill) === "options" ? "Writing the options…" : "Writing the questions…", request: "Calling the address…", email: "Sending the email…", tool: "Using the tool…" }[stage.kind as string] ?? "Updating the issue…";
+    if (!claimStep(store, card, { stage: stage.id, kind: stage.kind === "skill" ? "draft" : stage.kind as FlowStepKind, script: script?.name ?? null, scriptVersion: script?.version ?? null }, now, doing)) continue;
     pass.ran++;
     const attempt = store.flowStepRun(card.id, card.entry)!.attempts;
-    store.updateFlowCard(card.id, { waiting: stopsOf(before) > 0 ? RUNNING_AGAIN : { check: "Running its check…", sort: "Sorting…", draft: "Writing the draft…", skill: skill?.ok === true && skillAsks(skill.skill) === "options" ? "Writing the options…" : "Writing the questions…", request: "Calling the address…", email: "Sending the email…", tool: "Using the tool…" }[stage.kind as string] ?? "Updating the issue…" }, now);
     let outcome: Outcome | null, went = false, lost = false;
-    const hold = () => store.holdFlowStep(card.id, card.entry, attempt, heldUntil(clock()));
+    const hold = () => stillHeld(store, card, attempt, clock());
     // Right before anything goes out: this step is still ours (this computer may have slept past the hold), or nothing does.
     const go = () => { if (!hold()) { lost = true; throw new Error("Another worker has this step now."); } went = true; };
     const out: StepIo = { ...io, gh: (...asked) => { go(); return io.gh(...asked); }, shell: (...asked) => { go(); return io.shell(...asked); }, fetch: (...asked) => { go(); return io.fetch(...asked); },
@@ -221,7 +222,7 @@ export async function runFlowSteps(store: Store, repo: string, started: Date, io
         : stage.kind === "tool" ? await useTool(store, stage, card, repo, io, go, now)
         : await updateSource(store, stage, card, out, now));
     } catch (error) {
-      outcome = { state: went ? "unknown" : "retry", said: error instanceof Error ? error.message : "It couldn't run." };
+      outcome = { state: went ? "unknown" : "retry", said: whyNot(error, "It couldn't run.") };
     }
     if (lost) continue;
     if (outcome?.state === "unknown" && !went) outcome = { ...outcome, state: "retry" };
@@ -236,23 +237,38 @@ export async function runFlowSteps(store: Store, repo: string, started: Date, io
       // Worked out on the drawing as it is, in the write that moves the card: a path that comes back here with nobody
       // deciding would send the same thing again, so it isn't taken.
       const { said, log } = outcome, end = clock(), took = end.getTime() - now.getTime(), sent = outcome;
-      store.transact(() => {
+      await writeOrWait(store, () => store.transact(() => {
         if (stage.onFail !== null && !comesBackAlone(store, known.flow.id, stage)) settle(store, known.definition!, stage, card, { attempt, failed }, { ...sent, state: "failed", said: `${said} ${mayHaveActed(ran)}` }, end, took);
         else askWhetherItRan(store, { card: card.id, entry: card.entry, attempt, title: stage.title, decides: false }, `${said} ${cantTell(ran)}${stage.onFail === null ? "" : COMES_BACK}`, end, { ...(log === undefined ? {} : { log: keptLog(log) }), durationMs: took });
-      });
+      }));
       pass.problems.push(`flow card ${card.id}: ${said}`);
       continue;
     }
     if (outcome.state === "unknown") outcome = { ...outcome, state: "retry" };
-    settle(store, known.definition!, stage, card, { attempt, failed }, outcome, clock(), clock().getTime() - now.getTime());
-    if (outcome.state === "retry") pass.problems.push(`flow card ${card.id}: ${outcome.said}`);
+    const over = outcome, ended = clock();
+    await writeOrWait(store, () => settle(store, known.definition!, stage, card, { attempt, failed }, over, ended, ended.getTime() - now.getTime()));
+    if (over.state === "retry") pass.problems.push(`flow card ${card.id}: ${over.said}`);
   }
   return pass;
 }
 
+/** Say this step is still its worker's. A database too busy to write that down still answers: nobody else can take the step
+ * before the hold it last wrote runs out. */
+function stillHeld(store: Store, card: FlowCardRow, attempt: number, now: Date): boolean {
+  try { return store.holdFlowStep(card.id, card.entry, attempt, heldUntil(now)); } catch (error) {
+    if (!isDatabaseBusy(error)) throw error;
+    const run = store.flowStepRun(card.id, card.entry);
+    return run?.state === "running" && run.attempts === attempt && run.nextAt !== null && Date.parse(run.nextAt) > now.getTime();
+  }
+}
+
+/** Why a step ended early, in words for its card. */
+const whyNot = (error: unknown, otherwise: string): string => isDatabaseBusy(error) ? "Toolroll's database was busy." : error instanceof Error ? error.message : otherwise;
+
 /** Claim this card's visit to its step zone, only while the card is still there on that visit: a pass that read the card
- * before another pass (or a person) moved it never runs the step for a visit that's over. */
-export function claimStep(store: Store, card: FlowCardRow, step: { stage: string; kind: FlowStepKind; script: string | null; scriptVersion: number | null }, now: Date): boolean {
+ * before another pass (or a person) moved it never runs the step for a visit that's over. What the card says meanwhile
+ * (`doing`) is the same write, so a claim is never left behind by a database too busy for the words. */
+export function claimStep(store: Store, card: FlowCardRow, step: { stage: string; kind: FlowStepKind; script: string | null; scriptVersion: number | null }, now: Date, doing?: string): boolean {
   return store.transact(() => {
     const fresh = store.getFlowCard(card.id);
     if (fresh === null || fresh.state !== "active" || fresh.entry !== card.entry || fresh.stage !== step.stage) return false;
@@ -261,6 +277,7 @@ export function claimStep(store: Store, card: FlowCardRow, step: { stage: string
     if (!store.claimFlowStep({ card: card.id, entry: card.entry, ...step }, now, heldUntil(now))) return false;
     // The tasks this step was admitted for stay held while it runs, wherever the card moves meanwhile.
     for (const task of [fresh.task, fresh.primaryTask]) if (task !== null) store.handle.prepare("INSERT OR IGNORE INTO flow_step_task (card, entry, task_id) VALUES (?, ?, ?)").run(card.id, card.entry, task);
+    if (doing !== undefined) store.updateFlowCard(card.id, { waiting: doing }, now);
     return true;
   });
 }
@@ -285,33 +302,39 @@ async function subagentStep(store: Store, flow: FlowRow, definition: FlowDefinit
   if (!claimStep(store, card, { stage: stage.id, kind: "subagent", script: null, scriptVersion: null }, now)) return true;
   pass.ran++;
   const attempt = store.flowStepRun(card.id, card.entry)!.attempts;
-  const hold = () => store.holdFlowStep(card.id, card.entry, attempt, heldUntil(clock()));
+  const hold = () => stillHeld(store, card, attempt, clock());
   let outcome: SubagentOutcome;
   try {
     outcome = await whileHeld(hold, () => subagentTurn(store, flow, definition, stage, card, mate!, now, { go: () => { if (!hold()) throw new Error("Another worker has this step now."); }, ...(io.subagent === undefined ? {} : { turn: io.subagent }), ...(io.evidenceRoot === undefined ? {} : { evidenceRoot: io.evidenceRoot }),
       ...(io.callTool === undefined ? {} : { callTool: io.callTool }), ...(io.listTools === undefined ? {} : { listTools: io.listTools }), ...(io.toolHome === undefined ? {} : { toolHome: io.toolHome }) }));
   } catch (error) {
-    outcome = { state: "retry", said: error instanceof Error ? error.message : "It couldn't take its turn." };
+    // A call it was making whose end couldn't be saved may have gone through: left like one Toolroll stopped in the middle
+    // of, so the step is taken up again by what that call may have done (flow-recovery.ts), never simply repeated.
+    if (isDatabaseBusy(error) && store.subagentCallsOn(card.id, card.entry).some(call => call.state === "running" && call.undoOf === null)) return true;
+    outcome = { state: "retry", said: whyNot(error, "It couldn't take its turn.") };
   }
   const ended = clock();
   const kept = { log: outcome.log === undefined ? null : keptLog(outcome.log), durationMs: ended.getTime() - now.getTime(), ...(outcome.decisionJson === undefined ? {} : { decisionJson: outcome.decisionJson }) };
-  if (outcome.state === "retry") {
-    if (failed + 1 < TRIES) {
-      if (!store.finishFlowStep(card.id, card.entry, { state: "waiting", result: withTries(outcome.said, failed + 1), nextAt: new Date(ended.getTime() + SUBAGENT_RETRY_MS[failed]!).toISOString(), ...kept }, ended, attempt)) return true;
-      if (stage.kind !== "approval" && store.getFlowCard(card.id)?.entry === card.entry) store.updateFlowCard(card.id, { waiting: `${outcome.said} Trying again in ${failed === 0 ? "a minute" : "5 minutes"}.` }, ended);
-      pass.problems.push(`flow card ${card.id}: ${outcome.said}`);
-      return true;
+  const came = outcome;
+  const again = await writeOrWait(store, () => store.transact((): string | null => {
+    let outcome = came;
+    if (outcome.state === "retry") {
+      if (failed + 1 < TRIES) {
+        if (!store.finishFlowStep(card.id, card.entry, { state: "waiting", result: withTries(outcome.said, failed + 1), nextAt: new Date(ended.getTime() + SUBAGENT_RETRY_MS[failed]!).toISOString(), ...kept }, ended, attempt)) return null;
+        if (stage.kind !== "approval" && store.getFlowCard(card.id)?.entry === card.entry) store.updateFlowCard(card.id, { waiting: `${outcome.said} Trying again in ${failed === 0 ? "a minute" : "5 minutes"}.` }, ended);
+        return outcome.said;
+      }
+      outcome = { state: "failed", said: `${outcome.said} It didn't work after three tries.` };
+      store.addSubagentEvent({ subagent: mate!.id, card: card.id, entry: card.entry, kind: "failed", said: `Couldn't take its turn on “${card.title}”: ${outcome.said}` }, ended);
+      if (stage.kind !== "approval" && store.getFlowCard(card.id)?.entry === card.entry) store.updateFlowCard(card.id, { waiting: outcome.said }, ended);
     }
-    outcome = { state: "failed", said: `${outcome.said} It didn't work after three tries.` };
-    store.addSubagentEvent({ subagent: mate!.id, card: card.id, entry: card.entry, kind: "failed", said: `Couldn't take its turn on “${card.title}”: ${outcome.said}` }, ended);
-    if (stage.kind !== "approval" && store.getFlowCard(card.id)?.entry === card.entry) store.updateFlowCard(card.id, { waiting: outcome.said }, ended);
-  }
-  store.transact(() => {
     // The person may have answered already, while this turn was ending: then nobody is left to wake the card.
     const answered = outcome.nextAt === ASKED && store.openSubagentQuestionOn(card.id, card.entry) === null;
     store.finishFlowStep(card.id, card.entry, outcome.state === "waiting" ? { state: "waiting", result: outcome.said, nextAt: answered ? ended.toISOString() : outcome.nextAt ?? ASKED, ...kept }
       : { state: outcome.state === "passed" ? "passed" : "failed", result: outcome.said, ...kept }, ended, attempt);
-  });
+    return null;
+  }));
+  if (again !== null) pass.problems.push(`flow card ${card.id}: ${again}`);
   return true;
 }
 
@@ -393,7 +416,7 @@ async function draftCard(store: Store, definition: FlowDefinition, stage: FlowSt
   const written = await writeWithin(async shorten => {
     const answer = await runner({ model, prompt: draftPrompt(stage, card, definition, shorten === null || first === null ? null : { draft: first, ask: shorten }), timeoutMs: DRAFT_TIMEOUT });
     // v105: what it cost, billed as this computer's Claude does (a plan's is $0).
-    if (answer.ok) { store.recordDraftSpend({ repo, model: model === "default" ? null : model, costUsd: answer.costUsd ?? null }, now); first ??= wholeDraft(answer.text); }
+    if (answer.ok) { await writeOrWait(store, () => store.recordDraftSpend({ repo, model: model === "default" ? null : model, costUsd: answer.costUsd ?? null }, now)); first ??= wholeDraft(answer.text); }
     return answer;
   }, answer => answer.ok ? overruns({ draft: wholeDraft(answer.text) }, { draft: DRAFT_CHARS }) : []);
   const answer = written.answer;
@@ -407,16 +430,16 @@ async function draftCard(store: Store, definition: FlowDefinition, stage: FlowSt
 async function askSkill(store: Store, flow: FlowRow, definition: FlowDefinition, stage: FlowStage, card: FlowCardRow, skill: AvailableWorkflowSkill, io: StepIo, clock: () => Date, attempt: number): Promise<Outcome | null> {
   const model = draftModel(store);
   const written = await writeSkillWords({ runner: io.draft ?? claudeDraftRunner(), model, skill, stage, card, definition, inputs: skillInputs(stage, card), next: nextTitleOf(definition, stage),
-    spent: costUsd => store.recordDraftSpend({ repo: flow.repo, model: model === "default" ? null : model, costUsd }, clock()) });
+    spent: costUsd => writeOrWait(store, () => store.recordDraftSpend({ repo: flow.repo, model: model === "default" ? null : model, costUsd }, clock())) });
   if (!written.ok) return { state: "retry", said: written.said };
   const act = skillAsks(skill) === "options" ? "choose" : "answer", now = clock();
-  store.transact(() => {
+  await writeOrWait(store, () => store.transact(() => {
     if (!store.finishFlowStep(card.id, card.entry, { state: "passed", result: act === "choose" ? "Wrote the options." : "Wrote the questions.", log: `Claude (${model}) · ${(written.ms / 1000).toFixed(1)} s`, durationMs: written.ms }, now, attempt)) return;
     if (openSkillStep(store, definition, stage, { card: card.id, entry: card.entry }, skill, written.words, flow, now)) {
       notifyPeople(store, card, [flowPersonOf(store.getFlowCard(card.id) ?? card, flow)], null, { key: `skill:${card.entry}`, attention: true, subject: act === "choose" ? `Choose an option for “${card.title}”` : `“${card.title}” has questions for you`,
         body: `${stage.title} needs you. Open the card in the Mac or iPhone app.` }, now);
     }
-  });
+  }));
   return null;
 }
 
