@@ -555,12 +555,12 @@ jobs:
             echo "CI cost checker starts when its reviewed implementation is on main."
           fi
 
-  # Pull requests and main pushes run the platform lane. Nightly runs every file on five runners.
+  # Pull requests and main pushes run the platform lane. Nightly runs every file: five parts, and one file alone (6).
   macos-shard:
     name: node ${{ matrix.node }} · macos shard ${{ matrix.shard }}/${{ matrix.total }}
     needs: [scope, engine-macos, build-dist]
     if: ${{ !cancelled() && !(needs.scope.result == 'success' && (needs.scope.outputs.areas == 'docs-only' || needs.scope.outputs.areas == 'web-only') && needs.scope.outputs.reuse != 'true') && !(github.event_name == 'pull_request' && needs.scope.result == 'success' && (needs.scope.outputs.reuse == 'true' || needs.scope.outputs.release_files == 'true')) }}
-    runs-on: ${{ inputs.mac_runner || 'macos-latest' }}
+    runs-on: ${{ matrix.shard == 6 && 'macos-15' || inputs.mac_runner || 'macos-latest' }}
     timeout-minutes: 40
     env:
       TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -569,9 +569,9 @@ jobs:
       max-parallel: ${{ inputs.mac_runner && 1 || 5 }}
       matrix:
         node: ["24"]
-        shard: ${{ fromJSON(inputs.macos_lane == 'all' && '[1,2,3,4,5]' || '[1,2,3]') }}
+        shard: ${{ fromJSON(inputs.macos_lane == 'all' && '[1,2,3,4,5,6]' || '[1,2,3]') }}
         total:
-          - ${{ inputs.macos_lane == 'all' && 5 || 3 }}
+          - ${{ inputs.macos_lane == 'all' && 6 || 3 }}
     steps:
       - uses: actions/checkout@v5
         if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
@@ -645,32 +645,13 @@ jobs:
       # Vitest's own JSON report, back on fd 3 and converted on the trusted side: no candidate script summarizes it.
       # TOOLROLL_REQUIRE_NATIVE: a native attack that can't run here fails instead of skipping (a skip is not evidence);
       # the join's verifier runs with the same --native policy.
+      # Chrome stops at launch on the self-hosted Mac, cause unknown. So in the nightly src/scout-browser.test.ts is part 6,
+      # alone on GitHub's macOS 15, and the other five leave it out. The join fails unless all six reports are there.
       - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         run: >-
-          "$RUNNER_TEMP/candidate" run --env CI=true --env TOOLROLL_REQUIRE_NATIVE=darwin --env TOOLROLL_TEST_LANE="$LANE" --report "$RUNNER_TEMP/shard-report.json" -- npm run test:all -- --shard=${{ matrix.shard }}/${{ matrix.total }}
+          "$RUNNER_TEMP/candidate" run --env CI=true --env TOOLROLL_REQUIRE_NATIVE=darwin --env TOOLROLL_TEST_LANE="$LANE" --report "$RUNNER_TEMP/shard-report.json" -- npm run test:all -- ${{ matrix.shard == 6 && 'src/scout-browser.test.ts' || format(inputs.macos_lane == 'all' && '--shard={0}/5 --exclude src/scout-browser.test.ts' || '--shard={0}/{1}', matrix.shard, matrix.total) }}
         env:
           LANE: ${{ inputs.macos_lane || 'macos-pr' }}
-      # Where the scout's Chrome crashed: macOS keeps the report for the system (read as the runner) or in the candidate's
-      # home (read as the candidate, never as the runner). Only names and numbers are printed.
-      - name: Why Chrome crashed
-        if: ${{ failure() && !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
-        shell: bash
-        run: |
-          frames='
-            const { readdirSync, readFileSync } = require("node:fs"), folder = process.argv[1] ?? process.env.HOME + "/Library/Logs/DiagnosticReports";
-            const plain = value => String(value ?? "").replace(/[^A-Za-z0-9 _.,+=()-]+/g, " ").slice(0, 300);
-            try {
-              const names = readdirSync(folder).filter(name => /^(chrome-headless-shell|Google Chrome for Testing).*\.ips$/.test(name)).sort().slice(-2);
-              console.log(plain(folder) + " has " + names.length + " of the newest Chrome crash reports");
-              for (const name of names) {
-                const text = readFileSync(folder + "/" + name, "utf8"), report = JSON.parse(text.slice(text.indexOf("\n")));
-                console.log(plain(name) + " " + plain(JSON.stringify([report.exception, report.termination, report.asi])));
-                for (const frame of report.threads[report.faultingThread].frames.slice(0, 20)) console.log("  " + plain(report.usedImages[frame.imageIndex]?.name) + " " + plain(frame.symbol ?? "+" + frame.imageOffset));
-              }
-            } catch (error) { console.log(plain(folder) + " " + plain(error.message)); }
-          '
-          node -e "$frames" /Library/Logs/DiagnosticReports
-          "$RUNNER_TEMP/candidate" run -- node -e "$frames"
       # Preserve a failing suite's diagnostic JSON; a cancelled old head must not hold the runner.
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
@@ -778,18 +759,18 @@ jobs:
           if [ ! -f "$harness" ]; then echo "::warning::the base revision has no candidate harness yet; using this change's own (a person approves it)"; harness=scripts/ci-candidate.mjs; fi
           node "$harness" join --from "$RUNNER_TEMP/macos-downloads" --to "$RUNNER_TEMP/shards"
           node "$harness" join --from "$RUNNER_TEMP/linux-downloads" --to "$RUNNER_TEMP/linux-shards"
-          # The shards ran on macOS runners, whose checkout is /Users/runner/work/<repo>/<repo>; this join runs on Linux.
-          # Their reports name files under the macOS checkout: map exactly that prefix onto this checkout, so the
-          # (trusted) verifier judges the same relative paths. Nothing else in the reports changes.
-          mac_root="/Users/runner/work/${GITHUB_REPOSITORY#*/}/${GITHUB_REPOSITORY#*/}/"
-          find "$RUNNER_TEMP/shards" -type f -name '*.json' -print0 | xargs -0 sed -i "s#\"${mac_root}#\"${GITHUB_WORKSPACE}/#g"
+          # The shards ran on macOS runners: GitHub's check out at /Users/runner/work/<repo>/<repo>, the self-hosted one at
+          # /Users/<account>/runner/_work/<repo>/<repo>. This join runs on Linux, so map exactly those prefixes onto this
+          # checkout, and the (trusted) verifier judges the same relative paths. Nothing else in the reports changes.
+          mac_root="/Users/(runner/work|[^/\"]+/runner/_work)/${GITHUB_REPOSITORY#*/}/${GITHUB_REPOSITORY#*/}/"
+          find "$RUNNER_TEMP/shards" -type f -name '*.json' -print0 | xargs -0 sed -E -i "s#\"${mac_root}#\"${GITHUB_WORKSPACE}/#g"
       # The lane's files are the trusted verifier's own policy over this checkout (LANES): a candidate can't shrink them.
       - name: Every shard ran the whole lane
         if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') && !(needs.scope.result == 'success' && needs.scope.outputs.release_files == 'true') }}
         shell: bash
         env:
           LANE: ${{ inputs.macos_lane || 'macos-pr' }}
-          COUNT: ${{ inputs.macos_lane == 'all' && 5 || 3 }}
+          COUNT: ${{ inputs.macos_lane == 'all' && 6 || 3 }}
         run: |
           verifier=.trusted-base/scripts/ci-shards.mjs
           if [ ! -f "$verifier" ]; then echo "::warning::the base revision has no shard verifier yet; using this change's own (a person approves it)"; verifier=scripts/ci-shards.mjs; fi

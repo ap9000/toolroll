@@ -150,9 +150,7 @@ jobs:
 
       - name: Run Swift unit tests
         if: steps.secrets.outputs.skip != 'true'
-        run: |
-          cd mac
-          swift test
+        run: bash mac/scripts/test.sh
 
       - name: Build, sign, notarize, and package Toolroll.dmg
         if: steps.secrets.outputs.skip != 'true'

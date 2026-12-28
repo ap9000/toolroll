@@ -132,8 +132,8 @@ export function ciJobNames(workflow) {
       // Only the exact CI expressions have a known expansion for pull requests and pushes.
       // Nightly calls the workflow with "all" and cannot supply release evidence.
       let values = raw;
-      if (id === "macos-shard" && axis === "shard" && raw === "${{ fromJSON(inputs.macos_lane == 'all' && '[1,2,3,4,5]' || '[1,2,3]') }}") values = MACOS_SHARDS;
-      if (id === "macos-shard" && axis === "total" && Array.isArray(raw) && raw.length === 1 && raw[0] === "${{ inputs.macos_lane == 'all' && 5 || 3 }}") values = [MACOS_SHARDS.length];
+      if (id === "macos-shard" && axis === "shard" && raw === "${{ fromJSON(inputs.macos_lane == 'all' && '[1,2,3,4,5,6]' || '[1,2,3]') }}") values = MACOS_SHARDS;
+      if (id === "macos-shard" && axis === "total" && Array.isArray(raw) && raw.length === 1 && raw[0] === "${{ inputs.macos_lane == 'all' && 6 || 3 }}") values = [MACOS_SHARDS.length];
       if (["include", "exclude"].includes(axis) || !Array.isArray(values) || values.some(v => !["string", "number", "boolean"].includes(typeof v) || String(v).includes("${{"))) throw Error("Unknown CI matrix");
       rows = rows.flatMap(row => values.map(value => ({ ...row, [axis]: value })));
     }

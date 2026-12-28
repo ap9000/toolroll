@@ -203,6 +203,16 @@ describe("macOS release signing contract", () => {
     }
   });
 
+  it("stops at a Swift test run that ends early, even when swift itself reports success", () => {
+    const step = build.steps.find(one => one.name === "Run Swift unit tests")!;
+    const run = step.run!.replace("mac/", `${join(import.meta.dirname, "../mac")}/`);
+    const status = (...said: string[]) => runStep({ run: `${standIns({ swift: said.map(line => `echo '${line}'`).join("\n") })}\n${run}` }, {}).result.status;
+    const began = "◇ Test run started.", passed = "✔ Test run with 12 tests in 3 suites passed after 1.5 seconds.";
+    expect(status(began, passed)).toBe(0);
+    expect(status(began)).toBe(1);
+    expect(status(passed, began)).toBe(1);
+  });
+
   it("refuses a release without an identity or update key before building, and names what is missing", () => {
     const mac = join(import.meta.dirname, "../mac");
     const refuse = (run: string) => {

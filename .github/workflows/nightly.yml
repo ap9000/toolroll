@@ -36,8 +36,9 @@ jobs:
       pull-requests: read
     with:
       macos_lane: all
-      # All of GitHub's Macs stay free for pull requests: these shards run on the self-hosted Mac mini, one at a time,
-      # and its other runner stays free for the iPhone jobs. Same switch as ios.yml (IOS_RUNNER), which says how to turn it off.
+      # GitHub's Macs stay free for pull requests: these shards run on the self-hosted Mac mini, one at a time (but the
+      # sixth, one file on GitHub's macOS 15), and its other runner stays free for the iPhone jobs. Same switch as
+      # ios.yml (IOS_RUNNER), which says how to turn it off.
       mac_runner: &mac-runner ${{ vars.IOS_RUNNER == 'mac-mini' && github.repository == 'ap9000/toolroll' && github.actor == 'ap9000' && github.triggering_actor == 'ap9000' && 'toolroll-mac' || '' }}
   # After the other Node version, passed or not: both at once would take the Mac mini's two runners.
   release-candidate:
