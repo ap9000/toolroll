@@ -6,6 +6,7 @@
 import { builtinSkillOf } from "./builtin-skills-catalog.js";
 import type { FlowColor, FlowDefinition, FlowStage, FlowStageKind, FlowZone } from "./contracts/flow.js";
 import type { SkillUIPrimitive } from "./contracts/skill-primitives.js";
+import { KIND_COLORS } from "./flows.js";
 
 type WorkflowPresetStepSummary = {
   id: string;
@@ -105,7 +106,7 @@ const newFeatureDefinition: FlowDefinition = {
       planning: "auto",
       next: "review",
     }),
-    presetStage("review", "Review", "approval", zone(960, 400, "amber"), {
+    presetStage("review", "Review", "approval", zone(960, 400, KIND_COLORS.approval), {
       next: "done",
       onFail: "build",
     }),
@@ -128,7 +129,7 @@ const bugFixDefinition: FlowDefinition = {
       planning: "skip",
       next: "review",
     }),
-    presetStage("review", "Review", "approval", zone(640, 0, "amber"), {
+    presetStage("review", "Review", "approval", zone(640, 0, KIND_COLORS.approval), {
       next: "done",
       onFail: "fix",
     }),
@@ -150,7 +151,7 @@ const refactorDefinition: FlowDefinition = {
       planning: "required",
       next: "review",
     }),
-    presetStage("review", "Review", "approval", zone(640, 0, "amber"), {
+    presetStage("review", "Review", "approval", zone(640, 0, KIND_COLORS.approval), {
       next: "done",
       onFail: "refactor",
     }),
