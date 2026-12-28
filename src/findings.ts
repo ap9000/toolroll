@@ -17,7 +17,7 @@ import { z } from "zod";
 import { protectedChanges, type ApprovalRules } from "./approval-policy.js";
 import { fence } from "./brief-fence.js";
 import { retryWriteOnBusy } from "./busy-retry.js";
-import { redactSecretLines, scanForSecrets } from "./evidence.js";
+import { hiddenByEither } from "./evidence.js";
 import { readingFleet } from "./fleet-schema.js";
 import { withoutKeys } from "./secret-shapes.js";
 import { buildReviewOf } from "./review-switch.js";
@@ -265,7 +265,7 @@ export function familyRootOf(store: Store, taskId: string): string {
 
 /** One line of quotable text: controls gone, secrets gone, inside its limit. */
 export function cleanFindingText(text: string, limit: number): string {
-  const redacted = withoutKeys(redactSecretLines(text, scanForSecrets(text)));
+  const redacted = hiddenByEither(text, withoutKeys(text));
   const plain = redacted.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g, " ").replace(/\s+/g, " ").trim();
   return withoutKeys(plain).slice(0, limit);
 }

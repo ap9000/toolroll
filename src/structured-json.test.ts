@@ -1,5 +1,10 @@
 import { describe, expect, test, vi } from "vitest";
+import fc from "fast-check";
+import { PROPERTY } from "../test/property.js";
+import { agentSaidTail } from "./agent-said.js";
 import { contractChangesOf } from "./contract-changes.js";
+import { hiddenByEither, redactSecretLines, savedAgentAnswer, scanForSecrets } from "./evidence.js";
+import { cleanFindingText } from "./findings.js";
 import { parseDecision, parseHandoff } from "./decision.js";
 import { parsePlan, parsePlanRevisionProposal, parseProgressSnapshot } from "./plan.js";
 import { parseProof, proofSubmissionProblems } from "./proof.js";
@@ -223,6 +228,46 @@ describe("keys in what an agent wrote", () => {
     expect(parsePlan(JSON.stringify({ goal: "Return one token.", outOfScope: "Nothing.", touches: ["src/server/oauth2-routes.ts"], acceptance: [criterion], plan }))).toMatchObject({ ok: true, plan: { acceptance: [criterion], touches: ["src/server/oauth2-routes.ts"] } });
     const command = "npm-run-test:oauth2-routes", answer = { id: "rotate_token", statement: "It rotates.", verdict: "met", how: command, evidence: [{ kind: "check", ref: command }] };
     expect(parseProof(JSON.stringify({ version: 1, criteria: [answer], checks: [{ command, exitCode: 0, summary: "ok" }], changed: [], caveats: [], screenshots: [] }))).toMatchObject({ ok: true, proof: { criteria: [answer], checks: [{ command }] } });
+  });
+
+  test("nothing that either scan hides in what was written is shown", () => {
+    let turn = 0;
+    // Every word is there once, so where it is gone from says who hid it.
+    const word = () => `w${turn++}q`;
+    const piece = fc.constantFrom(() => aws, () => secret, () => long, () => header, () => body.slice(0, 64), () => ["_auth", "Token=x"].join(""), () => ["PuTTY-User-Key", "File-3: x"].join("-"),
+      () => `SecretAccessKey: ${"wJax".repeat(10)}`, () => "postgres://app:hunter22@db.internal/app", () => documented, () => "\n", () => "It works.");
+    const text = fc.array(piece, { maxLength: 4 }).map(pieces => () => pieces.map(one => `${word()} ${one()} ${word()}`).join(" "));
+    const field = fc.constantFrom("note", "first", "SecretAccessKey", "GITHUB_TOKEN", "name", "value");
+    const lines = fc.array(text, { maxLength: 6 }).map(texts => () => texts.map(one => one()).join("\n"));
+    const json = fc.tuple(fc.array(fc.tuple(field, text), { maxLength: 6 }), fc.constantFrom(0, 1, 2, 4), fc.constantFrom("", "\n", "!")).map(([fields, spaces, end]) => () => {
+      const pad = " ".repeat(spaces), line = spaces === 0 ? "" : "\n";
+      return `{${line}${fields.map(([name, one]) => `${pad}${JSON.stringify(name)}:${spaces === 0 ? "" : " "}${JSON.stringify(one())}`).join(`,${line}`)}${line}}${end}`;
+    });
+    fc.assert(fc.property(fc.oneof(json, lines), make => {
+      const raw = make(), shown = savedAgentAnswer(raw).text, byLine = redactSecretLines(raw, scanForSecrets(raw)), byText = agentFileWithoutKeys(raw).text;
+      const parts = [...raw.matchAll(/w\d+q/g)].map(one => one[0]);
+      const hidden = parts.filter(one => !byLine.includes(one) || !byText.includes(one));
+      expect(hidden.filter(one => shown.includes(one))).toEqual([]);
+      for (const key of [aws, long, secret, "hunter22"]) if (!byLine.includes(key) || !byText.includes(key)) expect(shown).not.toContain(key);
+      // The same for a text of its own, a finding's or a scout's.
+      const kept = withoutKeys(raw), either = hiddenByEither(raw, kept);
+      expect(parts.filter(one => (!byLine.includes(one) || !kept.includes(one)) && either.includes(one))).toEqual([]);
+    }), PROPERTY);
+  });
+
+  test("a file laid out its own way goes whole when a line of it is hidden", () => {
+    // As many lines as when it is written again, and not the same ones.
+    expect(savedAgentAnswer(`{"a": "It works.",\n\n\n"note": "${["_auth", "Token=x"].join("")} left"}`)).toEqual({ text: "[redacted: npm-auth-token detected on this line]", hidden: true });
+  });
+
+  test("a finding and an agent's last words lose a key's other half on the next line", () => {
+    for (const said of [cleanFindingText(`Saw ${aws} here.\nThen ${secret} there.`, 2_000), agentSaidTail(`Saw ${aws} here.\nThen ${secret} there.`).join("\n"),
+      agentSaidTail(`Read https://x.test/a?key=${aws}&more=${"left".repeat(3)}\nThen ${secret} there.`).join("\n")]) {
+      expect(said).toContain("there.");
+      expect(said).not.toContain(secret);
+      expect(said).not.toContain(aws);
+      expect(said).not.toContain("leftleft");
+    }
   });
 
   test("a file is kept as it was read, so a property written twice keeps only what counts", () => {

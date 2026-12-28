@@ -439,6 +439,27 @@ describe("scout tasks, against real git", () => {
     store.close();
   });
 
+  test("a key a scout quotes in one field takes its other half out of the others", async () => {
+    const key = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join(""), half = "wJ4xQ7z/".repeat(5);
+    const { runnerToken } = await setup();
+    await tick(runnerToken, async (_file, args, options) => {
+      const name = REPORT_FILE.exec(String(args[args.indexOf("-p") + 1] ?? ""))![0];
+      await writeFile(join(options!.cwd!, name), JSON.stringify({ title: "Flaky fixture", summary: `It carries ${key}.`, report: `## Finding\nline one\nand ${half} too\nline three\n`, followUps: [],
+        items: [{ title: "The page", why: "It shows it.", url: `https://files.example.com/${half.replaceAll("/", "7")}/a`, image: null }] }));
+      return { ...OK, stdout: SAID };
+    });
+    const store = openStore(db);
+    try {
+      const view = readVerifiedReport(store, join(base, "evidence"), store.refFor("built-in", "flaky").id);
+      if (view === null || !view.ok) throw new Error("no report");
+      expect(JSON.stringify(view.report)).not.toContain(key);
+      expect(view.report.report).not.toContain(half);
+      expect(view.report.items[0]!.url).toBe("https://files.example.com/");
+      expect(view.report.report).toContain("line one");
+      expect(view.report.report).toContain("line three");
+    } finally { store.close(); }
+  });
+
   test("a key only the last check sees is kept nowhere either, and the report says it was cleaned", async () => {
     const tail = "MQ7ZP2MQ7ZP", said = `It carries ${["AKIAQ7ZP2", "\\\\u200b", tail].join("")} here.`;
     const { runnerToken } = await setup();

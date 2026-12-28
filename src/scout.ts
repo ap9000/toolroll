@@ -50,7 +50,7 @@ import { MARKER as LEASE_MARKER } from "./worktree.js";
 import { liveLogContext } from "./live-detail.js";
 import { taskLog } from "./agent-pulse.js";
 import { proveTreeUntouched, snapshotIgnored } from "./tree-proof.js";
-import { redactSecretLines, scanForSecrets } from "./evidence.js";
+import { hiddenByEither, scanForSecrets } from "./evidence.js";
 import { valueWithoutKeys } from "./secret-shapes.js";
 import { CLAUDE_LIMITS } from "./scope.js";
 import { projectToolsOf, toolLaunchFor } from "./project-tools.js";
@@ -753,11 +753,14 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
     // File names, URLs and captions too (review 826): a screenshot is read by the name the scout gave it, but
     // stored, captioned and passed on only under its scrubbed one.
     const names = scrubbedImageNames(validated.images);
-    const imageUrlScrubbed = validated.images.some(image => scrubUrl(image.url).scrubbed);
-    const { report: scrubbed, redacted: redactedText } = redactReport(keepImages(validated, names));
+    const linkScrubbed = [...validated.items, ...validated.images].some(one => scrubUrl(one.url).scrubbed);
+    const named = keepImages(validated, names), link = <T extends { url: string }>(one: T): T => ({ ...one, url: scrubUrl(one.url).url });
+    const linked: ParsedReport = { ...named, items: named.items.map(link), images: named.images.map(link) };
+    // Read beside the report as the scout wrote it: a key in a link is gone from the scrubbed one.
+    const [, withoutItsKeys] = valueWithoutKeys([named, linked]) as [ParsedReport, ParsedReport];
     // The one report that travels on: what is stored, shown and told a person.
-    const report = valueWithoutKeys(scrubbed) as ParsedReport;
-    const redacted = redactedText || report !== scrubbed || imageUrlScrubbed || [...names].some(([file, name]) => file !== name);
+    const { report, redacted: redactedText } = redactReport(linked, withoutItsKeys);
+    const redacted = redactedText || withoutItsKeys !== linked || linkScrubbed || [...names].some(([file, name]) => file !== name);
 
     // The whole VALIDATED payload is the artifact: re-serialized from the
     // parsed shape, so what the page renders is exactly what passed the
@@ -917,31 +920,26 @@ export function touchesPlanFile(event: Record<string, unknown>): boolean {
   });
 }
 
-/** Redact credential-shaped lines in every field; say whether any were. */
-function redactReport(report: ParsedReport): { report: ParsedReport; redacted: boolean } {
+/** Redact credential-shaped lines in every field; say whether any were. `kept` is the same report without the keys in it. */
+function redactReport(report: ParsedReport, kept: ParsedReport): { report: ParsedReport; redacted: boolean } {
   let redacted = false;
-  const clean = (text: string): string => {
-    const hits = scanForSecrets(text);
-    if (hits.length === 0) return text;
-    redacted = true;
-    return redactSecretLines(text, hits);
+  const clean = (text: string, left: string): string => {
+    redacted ||= scanForSecrets(text).length > 0;
+    return hiddenByEither(text, left);
   };
+  // A link still showing a key keeps only its site, as in scrubUrl.
+  const link = (url: string, left: string): string => left === url ? url : `${new URL(url).origin}/`;
   return {
     report: {
-      title: clean(report.title),
-      summary: clean(report.summary),
-      report: clean(report.report),
-      followUps: report.followUps.map(one => ({ title: clean(one.title), goal: clean(one.goal) })),
-      items: report.items.map(one => ({ ...one, title: clean(one.title), why: clean(one.why), url: link(one.url) })),
-      images: report.images.map(one => ({ ...one, caption: clean(one.caption), url: link(one.url) })),
+      title: clean(report.title, kept.title),
+      summary: clean(report.summary, kept.summary),
+      report: clean(report.report, kept.report),
+      followUps: report.followUps.map((one, at) => ({ title: clean(one.title, kept.followUps[at]!.title), goal: clean(one.goal, kept.followUps[at]!.goal) })),
+      items: kept.items.map((one, at) => ({ ...one, url: link(report.items[at]!.url, one.url), title: clean(report.items[at]!.title, one.title), why: clean(report.items[at]!.why, one.why) })),
+      images: kept.images.map((one, at) => ({ ...one, url: link(report.images[at]!.url, one.url), caption: clean(report.images[at]!.caption, one.caption) })),
     },
     redacted,
   };
-  function link(url: string): string {
-    const scrubbed = scrubUrl(url);
-    if (scrubbed.scrubbed) redacted = true;
-    return scrubbed.url;
-  }
 }
 
 /** Query and fragment names that carry credentials in a link: an access token, a signed URL's signature, a code. */

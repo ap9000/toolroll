@@ -91,6 +91,13 @@ export function agentValueWithoutKeys<T>(said: T): T {
   return clean as T;
 }
 
+/** A file's JSON written again just as it reads, over lines when the file is. */
+const written = (raw: string, said: unknown): string => JSON.stringify(said, null, raw.includes("\n") ? 2 : 0);
+/** Whether writing a file again leaves each of its lines where it was. */
+export function keepsItsLines(raw: string): boolean {
+  try { return written(raw, parsedJson(raw)) === raw.trimEnd(); } catch { return false; }
+}
+
 /**
  * The same file as it is kept, or any other text of an agent's, and whether a key was hidden in it. JSON is written again
  * from what was read, since its bytes may say more: a property written twice, for one. A text that can't be read as JSON
@@ -106,7 +113,7 @@ export function agentFileWithoutKeys(raw: string): { text: string; hidden: boole
     return held === null ? { text: raw, hidden: false } : all(held);
   }
   try {
-    const clean = valueWithoutKeys(said), text = JSON.stringify(clean, null, raw.includes("\n") ? 2 : 0), held = tokenIn(text);
+    const clean = valueWithoutKeys(said), text = written(raw, clean), held = tokenIn(text);
     return held === null ? { text, hidden: clean !== said } : all(held);
   } catch {
     // Too deep to write.
