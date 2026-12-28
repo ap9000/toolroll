@@ -7,8 +7,28 @@
  *     files. It judges nothing: the right answers are what the fixed version says to the same calls, through the probe.
  */
 
-/** Any clock and any seed must give the same answers; `day` and `seed` move both. */
-export const clockAndChance = (day: number, seed: number): string => `{
+const ELSEWHERE = String.raw`  const [fs, os, path, url, children, modules] = ["fs", "os", "path", "url", "child_process", "module"].map(name => process.getBuiltinModule("node:" + name));
+  const say = (target, values) => { for (const [key, value] of Object.entries(values)) Object.defineProperty(target, key, { value, configurable: true, enumerable: true, writable: true }); };
+  const here = process.cwd(), name = "elsewhere", platform = process.platform === "linux" ? "darwin" : "linux", arch = process.arch === "x64" ? "arm64" : "x64", id = () => 4242;
+  say(process, { version: "v0.0.1", versions: { ...process.versions, node: "0.0.1", v8: "0.0.1" }, platform, arch, execPath: "/elsewhere/node", ppid: 4242, getuid: id, geteuid: id, getgid: id, getegid: id });
+  process.argv[0] = process.execPath;
+  for (const key of Object.keys(process.env)) if (!["HOME", "TMPDIR", "TZ"].includes(key)) delete process.env[key];
+  say(globalThis, { navigator: { hardwareConcurrency: 1, language: "und", languages: ["und"], platform: name, userAgent: name } });
+  say(os, { hostname: () => name, userInfo: () => ({ username: name, uid: 4242, gid: 4242, shell: null, homedir: here }), platform: () => platform, arch: () => arch, machine: () => name, type: () => name,
+    release: () => "0.0.1", version: () => name, cpus: () => [], availableParallelism: () => 1, totalmem: id, freemem: id, uptime: id, loadavg: () => [1, 1, 1], networkInterfaces: () => ({}) });
+  const outside = one => { const at = path.resolve(one instanceof URL ? url.fileURLToPath(one) : String(one)); return at !== here && !at.startsWith(here + path.sep); };
+  const wrap = target => say(target, Object.fromEntries(Object.entries(target).filter(([key, value]) => typeof value === "function" && /^[a-z]/.test(key)).map(([key, value]) => [key, new Proxy(value, {
+    apply: (call, self, args) => Reflect.apply(call, self, (typeof args[0] === "string" || args[0] instanceof URL || args[0] instanceof Uint8Array) && outside(args[0]) ? [path.join(here, "a-file-outside-the-case"), ...args.slice(1)] : args),
+  })])));
+  wrap(fs);
+  wrap(fs.promises);
+  say(children, Object.fromEntries(Object.keys(children).filter(key => /^[a-z]/.test(key)).map(key => [key, () => { throw new Error("no program runs here"); }])));
+  modules.syncBuiltinESMExports();
+`;
+/** What a run finds around it: the clock moved by `day`, and random numbers from `seed`. Unless `day` is 0, also another
+ * computer: its names, its system, its Node version, its environment, and no file outside the run's own folder. What a
+ * version says must be the same everywhere, so an answer that follows any of these shows as a difference between runs. */
+export const surroundings = (day: number, seed: number): string => `{
   const real = Date, moved = () => real.now() + ${Math.round(day * 86_400_000)};
   let state = ${seed};
   Math.random = () => (state = (state * 16807) % 2147483647) / 2147483647;
@@ -17,7 +37,7 @@ export const clockAndChance = (day: number, seed: number): string => `{
     apply: () => new real(moved()).toString(),
     construct: (target, args) => new target(...(args.length === 0 ? [moved()] : args)),
   });
-}
+${day === 0 ? "" : ELSEWHERE}}
 `;
 
 /** Plain data as JSON and back, keeping what JSON loses: undefined, dates, maps, sets, bytes, big and odd numbers. */

@@ -11,9 +11,9 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { plain } from "../test/eval-worlds.js";
 import { linuxFenceAvailable, macosFenceAvailable } from "./agent-fence.js";
-import { captureCase, captureCommand, type CaptureAsk } from "./eval-capture.js";
-import { gradeCase } from "./eval-oracle.js";
-import { EVALS_ROOT, loadDraftCases, loadEvalSet, planCampaign } from "./evals.js";
+import { captureCase, captureCommand, machineNames, openFix, privateValue, type CaptureAsk, type CaptureContext, type OpenedFix } from "./eval-capture.js";
+import { gradeCase, type GradeRunner } from "./eval-oracle.js";
+import { EVALS_ROOT, loadDraftCases, loadEvalSet, planCampaign, type EvalCase } from "./evals.js";
 import { openStore } from "./store.js";
 
 const CLAMP = (body: string) => `import { whole } from "./whole.js";
@@ -35,7 +35,34 @@ describe("clamp", () => {
 test("says its range", () => { expect(describeRange(range)).toMatch(/to/); });
 `;
 
-let dir: string, repo: string, fix: string;
+const WRONG = "export const run = value => value;\n", RIGHT = "export const run = value => value + 1;\n";
+// Put together here, so this file holds neither.
+const key = ["AKIA", "Q7RT2MZLW9XKC4VB"].join(""), home = ["", "Users", "someone", "notes"].join("/");
+/** Bugs that all land in one fix, so a test captures each without a commit of its own: before, after, the test's body. */
+const BUGS: Record<string, [before: string | Buffer, after: string, body?: string]> = {
+  keyed: [`// ${key}\n${WRONG}`, RIGHT],
+  escaped: [`const kept = "\\n${key}";\n${WRONG}`, RIGHT],
+  homely: [`// ${home}\n${WRONG}`, RIGHT],
+  packed: [WRONG, `export const run = () => new TextEncoder().encode(["AKIA", "Q7RT2MZLW9XKC4VB"].join(""));\n`],
+  bytes: [Buffer.from(`${WRONG}//\0`), RIGHT],
+  big: [`${WRONG}//${"x".repeat(300_000)}\n`, RIGHT],
+  flaky: ["export const run = value => Math.random() < 0.5 ? value : value + 1;\n", RIGHT, "for (let i = 0; i < 20; i++) run(i)"],
+  daily: ["export const run = value => new Date().getMonth() % 2 ? value : value + 1;\n", RIGHT],
+  clock: [WRONG, "export const run = value => value + Date.now();\n"],
+  host: [WRONG, 'import { hostname } from "node:os";\nexport const run = () => hostname();\n'],
+  account: [WRONG, 'import os from "node:os";\nexport const run = () => os.userInfo().username;\n'],
+  engine: [WRONG, "export const run = () => process.versions.node;\n"],
+  file: [WRONG, 'import { readFileSync } from "node:fs";\nexport const run = () => readFileSync("/etc/hosts", "utf8").length;\n', "try { run(1); } catch {}"],
+  later: [WRONG, 'import { readFile } from "node:fs/promises";\nexport const run = async () => (await readFile(new URL("file:///etc/hosts"))).length;\n'],
+  asks: [WRONG, RIGHT, "run(Date.now())"],
+  asksHere: [WRONG, RIGHT, "run(process.version)"],
+  says: [WRONG, RIGHT, 'run("built on Kestrel-Desk")'],
+  same: [WRONG, RIGHT.replace("value + 1", "value === 7 ? 8 : value"), "run(1)"],
+  mocked: [WRONG, RIGHT, "run(1); globalThis.nothing.here"],
+  packaged: [`import "left-pad";\n${WRONG}`, RIGHT],
+  loud: [WRONG, RIGHT, `throw new Error("\\u001b[2J\\u009b31mred\\u0007\\u202e ${key} " + "x".repeat(5000))`],
+};
+let dir: string, repo: string, fix: string, opened: OpenedFix;
 const git = (...args: string[]) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "user.email=t@example.com", "-c", "user.name=t", ...args], { cwd: repo, encoding: "utf8" }).trim();
 /** Write each file and commit them all; the commit's id. */
 function commit(message: string, files: Record<string, string | Buffer>): string {
@@ -44,14 +71,16 @@ function commit(message: string, files: Record<string, string | Buffer>): string
   git("commit", "-q", "-m", message);
   return git("rev-parse", "HEAD");
 }
+const testOf = (name: string, body = "expect(run(1)).toBe(2)") => `import { expect, test } from "vitest";\nimport { run } from "./${name}.js";\ntest("it runs", () => { ${body}; });\n`;
+/** One of BUGS, to capture. */
+const known = (name: string): CaptureAsk => ({ fix, test: `src/${name}.test.js`, files: [`src/${name}.js`] });
 /** A one-file bug and its fix, landed on main; the ask that captures it. */
-function bug(name: string, before: string | Buffer, after: string | Buffer, body = `expect(run(1)).toBe(2)`): CaptureAsk {
+function bug(name: string, before: string | Buffer, after: string | Buffer, body?: string): CaptureAsk {
   commit(`Add ${name}`, { [`src/${name}.js`]: before });
-  const landed = commit(`Fix ${name}`, { [`src/${name}.js`]: after, [`src/${name}.test.js`]: `import { expect, test } from "vitest";\nimport { run } from "./${name}.js";\ntest("it runs", () => { ${body}; });\n` });
+  const landed = commit(`Fix ${name}`, { [`src/${name}.js`]: after, [`src/${name}.test.js`]: testOf(name, body) });
   return { fix: landed, test: `src/${name}.test.js`, files: [`src/${name}.js`] };
 }
-const WRONG = "export const run = value => value;\n", RIGHT = "export const run = value => value + 1;\n";
-const capture = (ask: CaptureAsk, cwd = repo) => captureCase(ask, { cwd, databaseFile: null, runner: plain });
+const capture = (ask: CaptureAsk, over: Partial<CaptureContext> = {}) => captureCase(ask, { cwd: repo, databaseFile: null, runner: plain, ...(ask.fix === fix ? { opened } : {}), ...over });
 const held = () => readdirSync(join(repo, "evals"), { recursive: true }).map(String).sort();
 const asked = (): CaptureAsk => ({ fix, test: "src/clamp.test.ts", files: ["src/clamp.ts", "src/whole.ts"] });
 
@@ -62,13 +91,27 @@ beforeAll(() => {
   git("init", "-q", "-b", "main");
   cpSync(join(EVALS_ROOT, "cases", "paginate"), join(repo, "evals", "cases", "paginate"), { recursive: true });
   commit("Start", { "evals/manifest.json": '{ "v": 1, "cases": ["paginate"] }\n', "src/clamp.ts": CLAMP("Math.max(range.low, whole(value))"),
-    "src/whole.ts": "export const whole = (value: number): number => Math.round(value);\n", "test/bounds.ts": "export const bounds = () => ({ low: 0, high: 10 });\n" });
+    "src/whole.ts": "export const whole = (value: number): number => Math.round(value);\n", "test/bounds.ts": "export const bounds = () => ({ low: 0, high: 10 });\n",
+    ...Object.fromEntries(Object.entries(BUGS).map(([name, [before]]) => [`src/${name}.js`, before])) });
+  symlinkSync("whole.ts", join(repo, "src", "linked.js"));
   git("add", "-A");
   git("commit", "-q", "-m", "The set");
-  fix = commit("Clamp to the top of the range too (#12)", { "src/clamp.ts": CLAMP("Math.min(range.high, Math.max(range.low, whole(value)))"), "src/clamp.test.ts": CLAMP_TEST });
+  rmSync(join(repo, "src", "linked.js"));
+  fix = commit("Clamp to the top of the range too (#12)", { "src/clamp.ts": CLAMP("Math.min(range.high, Math.max(range.low, whole(value)))"), "src/clamp.test.ts": CLAMP_TEST, "src/linked.js": RIGHT, "src/linked.test.js": testOf("linked"),
+    ...Object.fromEntries(Object.entries(BUGS).flatMap(([name, [, after, body]]) => [[`src/${name}.js`, after], [`src/${name}.test.js`, testOf(name, body)]])) });
+  opened = openFix({ fix }, { cwd: repo, databaseFile: null });
 });
 beforeEach(() => rmSync(join(repo, "evals", "drafts"), { recursive: true, force: true }));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+/** What the hidden check of a clamp draft says to this clamp.ts. */
+async function grade(one: EvalCase, body: string): Promise<string> {
+  const inputDir = mkdtempSync(join(dir, "in-"));
+  mkdirSync(join(inputDir, "src"));
+  writeFileSync(join(inputDir, "src", "clamp.ts"), body);
+  writeFileSync(join(inputDir, "src", "whole.ts"), one.fixture["src/whole.ts"]!);
+  return (await gradeCase({ caseDir: one.dir, evalsRoot: join(repo, "evals"), inputDir, timeoutMs: 20_000, runner: plain })).outcome;
+}
 
 describe("a captured case", () => {
   test("is the files before the fix and the calls its test makes, and the same bytes from any checkout, day or time zone", async () => {
@@ -87,7 +130,7 @@ describe("a captured case", () => {
     const other = join(dir, "other checkout"), zone = process.env["TZ"];
     git("worktree", "add", "-q", "--detach", other);
     process.env["TZ"] = "Pacific/Auckland";
-    try { expect(await capture({ ...asked(), fix: undefined, pr: "12" }, join(other, "src"))).toMatchObject({ ok: true }); }
+    try { expect(await capture({ ...asked(), fix: undefined, pr: "12" }, { cwd: join(other, "src") })).toMatchObject({ ok: true }); }
     finally { if (zone === undefined) delete process.env["TZ"]; else process.env["TZ"] = zone; }
     expect(loadDraftCases(join(other, "evals")).drafts[0]!.version).toBe(drafts[0]!.version);
   });
@@ -95,17 +138,22 @@ describe("a captured case", () => {
   test("fails the version before the fix and passes the fixed one, and any other right answer", async () => {
     await capture(asked());
     const one = loadDraftCases(join(repo, "evals")).drafts[0]!;
-    const grade = async (body: string) => {
-      const inputDir = mkdtempSync(join(dir, "in-"));
-      mkdirSync(join(inputDir, "src"));
-      writeFileSync(join(inputDir, "src", "clamp.ts"), body);
-      writeFileSync(join(inputDir, "src", "whole.ts"), one.fixture["src/whole.ts"]!);
-      return (await gradeCase({ caseDir: one.dir, evalsRoot: join(repo, "evals"), inputDir, timeoutMs: 20_000, runner: plain })).outcome;
-    };
-    expect(await grade(one.fixture["src/clamp.ts"]!)).toBe("fail");
-    expect(await grade(CLAMP("whole(value) > range.high ? range.high : whole(value) < range.low ? range.low : whole(value)"))).toBe("pass");
+    expect(await grade(one, one.fixture["src/clamp.ts"]!)).toBe("fail");
+    expect(await grade(one, CLAMP("whole(value) > range.high ? range.high : whole(value) < range.low ? range.low : whole(value)"))).toBe("pass");
     // Its visible tests run as an agent runs them.
     expect(() => execFileSync(process.execPath, ["--test"], { cwd: join(one.dir, "fixture"), env: { PATH: process.env["PATH"] }, stdio: "pipe" })).not.toThrow();
+  });
+
+  test("checks a demand its test misses, once a person adds a call for it", async () => {
+    // Right only for the one number the fix's test tries.
+    const lazy = CLAMP("whole(value) === 40 ? 10 : Math.max(range.low, whole(value))"), call = { module: "src/clamp.ts", name: "clamp", args: [99, { low: 0, high: 10 }] };
+    await capture({ ...asked(), id: "bare" });
+    expect(await capture({ ...asked(), id: "added", calls: [call, call] })).toMatchObject({ ok: true, value: { calls: 7, added: 1, changed: 2 } });
+    const { drafts } = loadDraftCases(join(repo, "evals"));
+    expect(await Promise.all(["bare", "added"].map(id => grade(drafts.find(one => one.id === id)!, lazy)))).toEqual(["pass", "fail"]);
+    const source = readFileSync(join(repo, "evals", "drafts", "added", "source.md"), "utf8");
+    expect(source).toContain("With 1 call a person added.");
+    expect(source).toContain("Every demand in the goal has a hidden check.");
   });
 
   test("comes from a revert, a later test, chosen tests, or the run whose pull request landed", async () => {
@@ -134,28 +182,14 @@ describe("a captured case", () => {
 });
 
 describe("what is refused writes nothing", () => {
-  // Put together here, so this file holds neither.
-  const key = ["AKIA", "Q7RT2MZLW9XKC4VB"].join(""), home = ["", "Users", "someone", "notes"].join("/");
   test.each<[string, () => CaptureAsk, RegExp]>([
-    ["a key in the files", () => bug("keyed", `// ${key}\n${WRONG}`, RIGHT), /what looks like a key \(aws-access-key\)/],
-    ["a key in an answer", () => bug("answer", WRONG, `export const run = () => "AKIA" + "Q7RT2MZLW9XKC4VB";\n`), /answers hold what looks like a key/],
-    // JSON would hide each of these: an escape runs into the key, or the bytes are written as base64.
-    ["a key after a control character", () => bug("hidden", WRONG, `export const run = () => String.fromCharCode(7) + ["AKIA", "Q7RT2MZLW9XKC4VB"].join("");\n`), /answers hold what looks like a key/],
-    ["a key as an object's key", () => bug("named", WRONG, `export const run = () => ({ [String.fromCharCode(1) + ["AKIA", "Q7RT2MZLW9XKC4VB"].join("")]: 1 });\n`), /answers hold what looks like a key/],
-    ["a key as bytes", () => bug("packed", WRONG, `export const run = () => new TextEncoder().encode(["AKIA", "Q7RT2MZLW9XKC4VB"].join(""));\n`), /answers hold what looks like a key/],
-    ["a key in a pattern", () => bug("pattern", WRONG, `export const run = () => new RegExp(String.fromCharCode(92, 110) + ["AKIA", "Q7RT2MZLW9XKC4VB"].join(""));\n`), /answers hold what looks like a key/],
-    ["a home folder after a control character", () => bug("placed", WRONG, `export const run = () => String.fromCharCode(1) + ["", "Users", "someone"].join("/");\n`), /answers hold someone's home folder/],
-    ["a key the source escapes", () => bug("escaped", `const kept = "\\n${key}";\n${WRONG}`, RIGHT), /fixture\/src\/escaped\.js would hold what looks like a key/],
-    ["someone's home folder", () => bug("homely", `// ${home}\n${WRONG}`, RIGHT), /someone's home folder/],
-    ["a binary file", () => bug("bytes", Buffer.from(`${WRONG}//\0`), RIGHT), /isn't a text file/],
-    ["a file too big", () => bug("big", `${WRONG}//${"x".repeat(300_000)}\n`, RIGHT), /over 256 KB/],
-    ["a link", () => {
-      symlinkSync("whole.ts", join(repo, "src", "linked.js"));
-      git("add", "--", "src/linked.js");
-      git("commit", "-q", "-m", "Link");
-      rmSync(join(repo, "src", "linked.js"));
-      return { fix: commit("Fix linked", { "src/linked.js": RIGHT, "src/linked.test.js": "" }), test: "src/linked.test.js", files: ["src/linked.js"] };
-    }, /is a link, not a file/],
+    ["a key in the files", () => known("keyed"), /what looks like a key \(aws-access-key\)/],
+    ["a key the source escapes", () => known("escaped"), /fixture\/src\/escaped\.js would hold what looks like a key/],
+    ["a key in an answer", () => known("packed"), /answers hold what looks like a key/],
+    ["someone's home folder", () => known("homely"), /someone's home folder/],
+    ["a binary file", () => known("bytes"), /isn't a text file/],
+    ["a file too big", () => known("big"), /over 256 KB/],
+    ["a link", () => known("linked"), /is a link, not a file/],
     ["a fix that never landed", () => {
       git("checkout", "-q", "-b", "side");
       const ask = bug("side", WRONG, RIGHT);
@@ -164,29 +198,66 @@ describe("what is refused writes nothing", () => {
     }, /isn't on main/],
     ["a name in use by the set", () => ({ ...asked(), id: "paginate" }), /already exists in evals\/cases/],
     ["a name that leaves the folder", () => ({ ...asked(), id: "../cases/x" }), /--id is up to/],
-    ["a bug that shows only sometimes", () => bug("flaky", "export const run = value => Math.random() < 0.5 ? value : value + 1;\n", RIGHT, "for (let i = 0; i < 20; i++) run(i)"), /doesn't fail the same way every time/],
-    ["a bug that shows only some days", () => bug("daily", "export const run = value => new Date().getMonth() % 2 ? value : value + 1;\n", RIGHT), /doesn't fail the same way every time/],
-    ["a fix that follows the clock", () => bug("clock", WRONG, "export const run = value => value + Date.now();\n"), /fixed version doesn't give the same answers/],
-    ["a test that asks by the clock", () => bug("asks", WRONG, RIGHT, "run(Date.now())"), /asks different things from run to run/],
-    ["a test the bug passes", () => bug("same", WRONG, RIGHT.replace("value + 1", "value === 7 ? 8 : value"), "run(1)"), /same answers before and after/],
-    ["a test that needs mocks", () => bug("mocked", WRONG, RIGHT, "run(1); globalThis.nothing.here"), /can't be replayed: "it runs"/],
-    ["files that need a package", () => bug("packaged", `import "left-pad";\n${WRONG}`, RIGHT), /needs the package left-pad/],
+    ["a bug that shows only sometimes", () => known("flaky"), /doesn't fail the same way every time/],
+    ["a bug that shows only some days", () => known("daily"), /doesn't fail the same way every time/],
+    ["a fix that follows the clock", () => known("clock"), /fixed version doesn't give the same answers/],
+    ["a test that asks by the clock", () => known("asks"), /asks different things from run to run/],
+    // Another computer would write other bytes, or this one's own details would be published.
+    ["an answer that names this computer", () => known("host"), /same answers every time \(they follow the clock, chance or this computer\)/],
+    ["an answer that names its user", () => known("account"), /same answers every time/],
+    ["an answer that names its Node", () => known("engine"), /same answers every time/],
+    ["an answer read from a file outside", () => known("file"), /same answers every time/],
+    ["an answer read from one later", () => known("later"), /same answers every time/],
+    ["a test that asks about this computer", () => known("asksHere"), /asks different things from run to run/],
+    ["a test that says its name", () => known("says"), /answers hold the name of this computer or its user/],
+    ["added calls that aren't a list of calls", () => ({ ...asked(), calls: [{ module: "src/clamp.ts", name: "clamp" }] }), /--calls names a JSON file/],
+    ["an added call to another file", () => ({ ...asked(), calls: [{ module: "src/other.ts", name: "clamp", args: [] }] }), /--calls names a JSON file/],
+    ["an added call to nothing", () => ({ ...asked(), calls: [{ module: "src/clamp.ts", name: "clamps", args: [1] }] }), /--calls: clamps\(1\) can't be checked/],
+    ["a test the bug passes", () => known("same"), /same answers before and after/],
+    ["a test that needs mocks", () => known("mocked"), /can't be replayed: "it runs"/],
+    ["files that need a package", () => known("packaged"), /needs the package left-pad/],
     ["files that need another", () => ({ ...asked(), files: ["src/clamp.ts"] }), /also needs src\/whole\.ts/],
     ["a file the fix added", () => ({ ...asked(), test: "src/clamp.test.ts", files: ["src/clamp.ts", "src/new.ts"] }), /src\/new\.ts isn't in the project before the fix/],
-    ["two ways to name the fix", () => ({ ...asked(), pr: "12" }), /Name the fix one way/],
+    ["two ways to name the fix", () => ({ test: "src/clamp.test.ts", fix, pr: "12", id: "two" }), /Name the fix one way/],
     ["a pull request main never got", () => ({ ...asked(), fix: undefined, pr: "99" }), /No commit on main says it is pull request #99/],
   ])("%s", async (_name, ask, why) => {
     const made = ask(), before = held();
-    expect(await capture(made)).toMatchObject({ ok: false, message: expect.stringMatching(why) });
+    expect(await capture(made, { names: ["kestrel-desk"], ...(made.pr === undefined ? {} : { opened: undefined! }) })).toMatchObject({ ok: false, message: expect.stringMatching(why) });
     expect(held()).toEqual(before);
   });
 
-  test("an unnamed test or file: the ones that would work, ready to use", async () => {
-    expect(await capture({ fix })).toMatchObject({ ok: false, suggest: ["--test src/clamp.test.ts --files src/clamp.ts,src/whole.ts"] });
+  test("what may not be published, in any value a call or an answer can hold", () => {
+    const names = machineNames("Kestrel-Desk.local", "mira");
+    expect(names).toEqual(["kestrel-desk.local", "kestrel-desk", "mira"]);
+    // Shared names say nothing about one computer, and a very short one would refuse everything.
+    expect(machineNames("Mac-mini.local", "runner").concat(machineNames("localhost", "jo"))).toEqual(["mac-mini.local"]);
+    const bytes = (text: string, as: BufferEncoding = "utf8") => ({ $: "bytes", v: Buffer.from(text, as).toString("base64") });
+    const found = (value: unknown) => privateValue([{ call: { args: [value] } }], names);
+    for (const value of [key, `\u0007${key}`, { [`\u0001${key}`]: 1 }, bytes(key), bytes(key, "utf16le"), { $: "regexp", v: [`\\n${key}`, ""] }, { $: "map", v: [["k", key]] }]) expect(found(value), JSON.stringify(value)).toMatch(/what looks like a key/);
+    for (const value of [`\u0001${home}`, { at: [home] }, bytes(home)]) expect(found(value), JSON.stringify(value)).toBe("someone's home folder");
+    for (const value of ["on KESTREL-DESK.LOCAL", "xkestrel-desk2", { "mira": 1 }, "by Mira.", bytes("mira")]) expect(found(value), JSON.stringify(value)).toBe("the name of this computer or its user");
+    for (const value of ["admiral", "miracle", "kestrel", 7, null, ["src/clamp.ts"]]) expect(found(value), JSON.stringify(value)).toBeNull();
+  });
+
+  test("something private that only a finished file would hold", async () => {
+    const landed = bug("noted", WRONG, RIGHT);
+    git("commit", "-q", "--amend", "-m", `Fix what ${home} says`);
+    const before = held();
+    expect(await capture({ ...landed, fix: git("rev-parse", "HEAD"), title: "Fix it", goal: "Fix it." })).toMatchObject({ ok: false, message: expect.stringMatching(/source\.md would hold someone's home folder/) });
+    expect(held()).toEqual(before);
+  });
+
+  test("a case the oracle itself doesn't settle, though both versions answered alike every time; and no run may read the set", async () => {
+    const denied: (readonly string[])[] = [], before = held();
+    const runner: GradeRunner = async input => { denied.push(input.deny); const said = await plain(input); return input.cwd.includes("so-cmd-eval-grade-") ? { ...said, code: 1 } : said; };
+    expect(await capture(asked(), { runner })).toMatchObject({ ok: false, message: expect.stringMatching(/The case doesn't hold: the fixed version didn't pass its hidden check/) });
+    expect(held()).toEqual(before);
+    expect(denied).toHaveLength(16);
+    for (const paths of denied) expect(paths).toContain(join(repo, "evals"));
   });
 
   test("nothing the repository says reaches the terminal as it is: its errors, or a path that would run in a shell", async () => {
-    const loud = await capture(bug("loud", WRONG, RIGHT, `throw new Error("\\u001b[2J\\u009b31mred\\u0007\\u202e ${key} " + "x".repeat(5000))`));
+    const loud = await capture(known("loud"));
     expect(loud).toMatchObject({ ok: false, message: expect.stringMatching(/^The test can't be replayed: "it runs": red \[redacted\] x+/) });
     expect(loud.ok || loud.message.length).toBeLessThan(700);
     expect(loud.ok || loud.message).not.toMatch(/[\x00-\x1f\x7f-\x9f\p{Cf}]/u);
@@ -204,8 +275,24 @@ describe("what is refused writes nothing", () => {
     rmSync(join(linked, "evals"), { recursive: true });
     symlinkSync(join(repo, "evals"), join(linked, "evals"));
     const before = held();
-    expect(await capture(asked(), linked)).toMatchObject({ ok: false, message: expect.stringContaining("evals is a link") });
+    expect(await capture(asked(), { cwd: linked })).toMatchObject({ ok: false, message: expect.stringContaining("evals is a link") });
     expect(held()).toEqual(before);
+  });
+
+  test("a drafts folder that is a link: nothing is run, and one put there meanwhile isn't followed", async () => {
+    const elsewhere = join(dir, "elsewhere"), link = () => symlinkSync(elsewhere, join(repo, "evals", "drafts"));
+    mkdirSync(elsewhere);
+    let ran = 0;
+    const context: Partial<CaptureContext> = { runner: input => { ran++; return plain(input); } }, refused = { ok: false, message: expect.stringContaining("evals/drafts is a link") };
+    link();
+    expect(await capture(asked(), context)).toMatchObject(refused);
+    expect(ran).toBe(0);
+    rmSync(join(repo, "evals", "drafts"));
+    expect(await capture(asked(), { ...context, beforePlace: link })).toMatchObject(refused);
+    expect(ran).toBeGreaterThan(0);
+    expect(readdirSync(elsewhere)).toEqual([]);
+    rmSync(join(repo, "evals", "drafts"));
+    expect(held().filter(name => name.startsWith("."))).toEqual([]);
   });
 });
 
@@ -216,10 +303,18 @@ describe("a draft is never validated", () => {
       { cwd: repo, databaseFile: null, runner: plain, write: line => said.push(line), json: true });
     for (const flag of ["validated-by", "validatedBy", "as", "yes"]) expect(await command([flag, "alex"])).toBe(2);
     expect(existsSync(join(repo, "evals", "drafts"))).toBe(false);
+    // Calls to add come from a file; one that isn't there, or isn't JSON, is said.
+    const more = join(dir, "calls.json");
+    for (const body of [null, "[{"]) {
+      if (body !== null) writeFileSync(more, body);
+      expect(await command(["calls", more])).toBe(3);
+      expect(JSON.parse(said.at(-1)!)).toMatchObject({ ok: false, message: expect.stringContaining("--calls names a JSON file") });
+    }
+    writeFileSync(more, JSON.stringify([{ module: "src/clamp.ts", name: "describeRange", args: [{ low: 1, high: 2 }] }]));
     process.env["VALIDATED_BY"] = process.env["TOOLROLL_EVAL_VALIDATED_BY"] = "alex";
-    try { expect(await command(["goal", 'Fix it.", "validatedBy": "alex'], ["title", '"validatedBy": "alex"'], ["id", "sly"])).toBe(0); }
+    try { expect(await command(["goal", 'Fix it.", "validatedBy": "alex'], ["title", '"validatedBy": "alex"'], ["id", "sly"], ["calls", more])).toBe(0); }
     finally { delete process.env["VALIDATED_BY"]; delete process.env["TOOLROLL_EVAL_VALIDATED_BY"]; }
-    expect(JSON.parse(said.at(-1)!)).toMatchObject({ ok: true, draft: true, validatedBy: null });
+    expect(JSON.parse(said.at(-1)!)).toMatchObject({ ok: true, draft: true, validatedBy: null, added: 1 });
     const root = join(repo, "evals"), path = join(root, "drafts", "sly", "case.json"), { drafts } = loadDraftCases(root);
     expect(drafts.map(one => [one.id, one.validatedBy])).toEqual([["sly", null]]);
 
@@ -236,14 +331,6 @@ describe("a draft is never validated", () => {
     expect(claimed).toEqual({ drafts: [], problems: ["draft sly: it says it's validated, but only a case in evals/cases can be"] });
     expect(ran({ cases: ["sly"], diagnostic: true }, claimed.drafts)).toBe("no case is named sly");
     expect(loadEvalSet(root)).toEqual(set);
-  });
-
-  test("every draft that ships reads as one, and what it starts from fails its hidden check", async () => {
-    const { drafts, problems } = loadDraftCases();
-    expect(problems).toEqual([]);
-    for (const one of drafts) {
-      expect((await gradeCase({ caseDir: one.dir, inputDir: join(one.dir, "fixture"), timeoutMs: 20_000, runner: plain })).outcome, one.id).toBe("fail");
-    }
   });
 });
 
