@@ -32,6 +32,8 @@ import { modeTermsFromJson } from "./modes.js";
 import { evidenceRoot, readVerifiedArtifact, writeEvidenceFile } from "./evidence.js";
 import { queueBuildReview, regateAttempt } from "./build-review.js";
 import { followBuiltRun } from "./check-repair.js";
+import { readAnswerFacts } from "./findings.js";
+import type { PreparedReads } from "./prepared-reads.js";
 import { homedir } from "node:os";
 import type { BuildResult } from "./builder.js";
 import type { ClosedState, Store } from "./store.js";
@@ -199,8 +201,10 @@ export function disposeBuildOutcome(context: DisposeContext, result: BuildResult
   // is built and stored right after commit so disk reads never hold the write lock and
   // any failure leaves a durable, diagnosable pending intent for sweep reconstruction.
   let pendingReceipt: PendingDoneReceipt | null = null;
+  const answerFacts = result.ok && result.parked === undefined
+    ? readAnswerFacts(context.store, context.evidenceRoot ?? evidenceRoot(homedir()), context.runId, context.worktreePath) : undefined;
   const disposition = context.store.transact(() => {
-    const ended = disposeBuildOutcomeLocked(context, result, pending => { pendingReceipt = pending; });
+    const ended = disposeBuildOutcomeLocked(context, result, pending => { pendingReceipt = pending; }, answerFacts);
     forgetSettledHandoff(context.store, context.runId);
     return ended;
   });
@@ -214,6 +218,7 @@ function disposeBuildOutcomeLocked(
   context: DisposeContext,
   result: BuildResult,
   scheduleReceipt: (pending: PendingDoneReceipt) => void,
+  answerFacts: PreparedReads | undefined,
 ): Disposition {
   const { store, policy, leaseId, runId, taskId, taskRef, runner, repo, branch, origin, provider, model, worktreePath, clock } =
     context;
@@ -356,7 +361,7 @@ function disposeBuildOutcomeLocked(
       const evRoot = context.evidenceRoot ?? evidenceRoot(homedir());
       // Settle builder finding replies (HandoffResult.findingReplies + mailbox) BEFORE queuing automatic review
       // so any verified answers are already recorded when the reviewer pass settles.
-      followBuiltRun(store, repo, evRoot, runId, worktreePath, clock());
+      followBuiltRun(store, repo, evRoot, runId, worktreePath, clock(), answerFacts);
       maybeRequestAutoReview(store, repo, runId, result.committed, result.noChange === true, clock(), context.evidenceRoot);
       queueReceipt("succeeded", evRoot);
       return { kind: "built", committed: result.committed, noChange: result.noChange === true };

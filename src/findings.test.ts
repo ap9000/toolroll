@@ -1,16 +1,20 @@
 /** Findings and their answers (docs/plans/fleet-follow-through.md, part 1). What decides: an answer counts against what the
  * machine saw, reading closes nothing, a model reaches nothing a person holds, and finding text stays data. */
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { build } from "./builder.js";
+import { disposeBuildOutcome } from "./dispose.js";
 import { steerFolderName } from "./evidence.js";
 import { followThroughBrief } from "./follow-through-brief.js";
 import { followThroughData } from "./server/task-view-data.js";
 import { closeFinding, FINDING_ROUND_LIMIT, findingFromWords, findingsBriefLines, findingStandingWords, findingsOfTask, getFinding, recordReviewFindings, NOT_ON_TASK, resendFinding, sameFinding, saveFindingAnswer, sendCheckFinding, sendFinding, sendReviewFinding, settleFindingAnswers, attachFindings, undeliveredFindings } from "./findings.js";
 import { claudeSteerHooks, closeSteerMailbox, findingNoteName, openSteerMailbox, pulseSteerMailbox, STEER_ANSWERS, STEER_FINDINGS, STEER_HANDLED } from "./steer-mailbox.js";
 import { BUILT_IN, openStore, type Store } from "./store.js";
+import * as checkoutGit from "./teardown-git.js";
+import { doneFrom, makeFixture, OK, promptOf } from "../test/build-checkout.js";
 
 const T0 = new Date("2026-11-07T12:00:00.000Z");
 const KEY = "0123456789abcdef";
@@ -67,6 +71,38 @@ describe("an answer counts against what the machine saw", () => {
     finish(run, commit(), committed);
     settleFindingAnswers(store, run, worktree, at(6));
     expect(getFinding(store, id)).toMatchObject({ state, answer: { state: standing } });
+  });
+
+  test("a build's answers settle with its ending, and nobody waits for the database while git checks them", async () => {
+    const { store, taskRef, runId, repo, wt, evidence, sh } = makeFixture("t-9");
+    const real = checkoutGit.viewedGitSync, asked: string[] = [], locked: string[] = [];
+    vi.spyOn(checkoutGit, "viewedGitSync").mockImplementation((...args) => {
+      asked.push(args[1][0]!);
+      if ((store.handle as unknown as { isTransaction: boolean }).isTransaction) locked.push(args[1].join(" "));
+      return real(...args);
+    });
+    try {
+      const [fixed, wrong] = ["names.ts", "names.test.ts"].map(file => {
+        const sent = sendFinding(store, { taskId: "t-9", source: "build-review", by: "automatic review", summary: `${file} is wrong`, file, line: 1, revision: sh("rev-parse", "HEAD") }, T0);
+        if (!sent.ok) throw Error(sent.message);
+        return sent.id;
+      });
+      const clock = () => new Date("2026-12-11T05:00:00.000Z");
+      const request = { taskId: "t-9", taskRef, runner: "builder-1", leaseId: "lease-sc", branch: "feat/a", clock, runId, evidenceRoot: evidence };
+      const result = await build(store, { ...request, worktree: wt, now: clock(), agent: async (_, args) => {
+        writeFileSync(join(wt, "names.ts"), "export const name = 'new';\n");
+        writeFileSync(join(wt, doneFrom(promptOf(args))), JSON.stringify({ version: 2, status: "completed", conclusion: "Updated names.",
+          findingReplies: [{ findingId: fixed, reply: "fixed", reason: "Renamed it." }, { findingId: wrong, reply: "disagree", reason: "The test is right.", file: "names.test.ts" }] }));
+        return { ...OK, stdout: JSON.stringify({ result: "Done" }) };
+      } });
+      asked.length = 0;
+      locked.length = 0;
+      expect(disposeBuildOutcome({ ...request, store, policy: "tick", repo, origin: "ours", provider: "claude", model: "sonnet", worktreePath: wt }, result)).toMatchObject({ kind: "built" });
+      expect(getFinding(store, fixed!)).toMatchObject({ state: "accepted", answer: { state: "counted", revision: sh("rev-parse", "HEAD") } });
+      expect(getFinding(store, wrong!)).toMatchObject({ state: "rejected", answer: { state: "counted" } });
+      expect(asked.sort()).toEqual(["cat-file", "diff"]);
+      expect(locked).toEqual([]);
+    } finally { vi.restoreAllMocks(); store.close(); }
   });
 
   test("an attempt that was never given the finding can't answer it, and one that failed leaves it open", () => {

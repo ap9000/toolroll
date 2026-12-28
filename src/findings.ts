@@ -19,6 +19,7 @@ import { fence } from "./brief-fence.js";
 import { retryWriteOnBusy } from "./busy-retry.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import { readingFleet } from "./fleet-schema.js";
+import { PreparedReads } from "./prepared-reads.js";
 import { buildReviewOf } from "./review-switch.js";
 import { failedVerificationEvidence } from "./verification-evidence.js";
 import { parseHandoffResult } from "./result-evidence-readers.js";
@@ -1132,6 +1133,41 @@ function diffChangedFiles(worktree: string, fromSha: string, toSha: string): Set
   }
 }
 
+const changedSince = (reads: PreparedReads, worktree: string, fromSha: string, toSha: string): Set<string> | null =>
+  reads.read(["changed", worktree, fromSha, toSha], () => diffChangedFiles(worktree, fromSha, toSha));
+const holdsFile = (reads: PreparedReads, worktree: string, head: string, path: string): boolean =>
+  reads.read(["file", worktree, head, path], () => fileAt(worktree, head, path));
+
+/**
+ * What git says about the answers this attempt gave, asked before its ending is written, so nobody waits for the
+ * database while git runs. It decides nothing: `settleFindingAnswers` reads each finding again under the lock, and a
+ * finding that moved on asks about other commits, which it then reads itself.
+ */
+export function readAnswerFacts(store: Store, root: string, runId: number, worktree: string): PreparedReads {
+  const reads = new PreparedReads();
+  try {
+    readingFleet(() => {
+      const run = store.getRun(runId);
+      const head = run?.headRevision ?? run?.baseRevision ?? null;
+      if (head === null) return;
+      const ask = (findingId: number, fixed: boolean, file: string | null) => {
+        const finding = getFinding(store, findingId);
+        if (finding === null || finding.state !== "open") return;
+        if (!fixed) { if (file ?? finding.file) holdsFile(reads, worktree, head, (file ?? finding.file)!); }
+        else if (finding.revision !== null && finding.revision !== head) changedSince(reads, worktree, finding.revision, head);
+      };
+      for (const row of store.handle.prepare("SELECT finding, answer, file FROM finding_answer WHERE run = ? AND state = 'saved'").all(runId)) {
+        ask(Number(row["finding"]), row["answer"] === "accepted", row["file"] === null ? null : String(row["file"]));
+      }
+      const handoff = parseHandoffResult(store.artifactsFor(runId), root);
+      for (const one of handoff.ok ? handoff.result.findingReplies ?? [] : []) {
+        if (one.reply !== "question") ask(one.findingId, one.reply === "fixed", one.file ?? null);
+      }
+    }, undefined);
+  } catch { /* what's missing is read when the answers settle */ }
+  return reads;
+}
+
 /**
  * The attempt has settled: each answer it saved counts or is refused, against what the machine saw, not what it said.
  * `accepted`/`fixed` needs a committed `headRevision` past a valid `finding.revision`, a readable hardened git diff
@@ -1140,7 +1176,7 @@ function diffChangedFiles(worktree: string, fromSha: string, toSha: string): Set
  * `rejected`/`disagree` needs a file that exists at the run's commit.
  * A refused answer leaves the finding open. Nothing here ever closes a finding.
  */
-export function settleFindingAnswers(store: Store, runId: number, worktree: string, now: Date): number {
+export function settleFindingAnswers(store: Store, runId: number, worktree: string, now: Date, reads = new PreparedReads()): number {
   return readingFleet(() => {
     const run = store.getRun(runId);
     if (run === null) return 0;
@@ -1148,12 +1184,6 @@ export function settleFindingAnswers(store: Store, runId: number, worktree: stri
     if (saved.length === 0) return 0;
     const committedHead = run.headRevision ?? null;
     const checkHead = run.headRevision ?? run.baseRevision ?? null;
-    const diffCache = new Map<string, Set<string> | null>();
-    const changedSince = (fromSha: string, toSha: string): Set<string> | null => {
-      const key = `${fromSha}..${toSha}`;
-      if (!diffCache.has(key)) diffCache.set(key, diffChangedFiles(worktree, fromSha, toSha));
-      return diffCache.get(key) ?? null;
-    };
     let counted = 0;
     for (const row of saved) {
       const id = Number(row["id"]);
@@ -1202,7 +1232,7 @@ export function settleFindingAnswers(store: Store, runId: number, worktree: stri
           refuse(`The cited file ${cleanFindingText(named, 300)} is not a valid repository path.`);
           continue;
         }
-        const changed = changedSince(finding.revision, committedHead);
+        const changed = changedSince(reads, worktree, finding.revision, committedHead);
         if (changed === null) {
           refuse("Cannot verify the fix because the git diff from the finding's revision to this commit could not be read.");
           continue;
@@ -1219,7 +1249,7 @@ export function settleFindingAnswers(store: Store, runId: number, worktree: stri
         }
       } else {
         if (named === null) { refuse("A rejection has to name the file its reason is about."); continue; }
-        if (checkHead === null || !fileAt(worktree, checkHead, named)) { refuse(`The rejection names ${cleanFindingText(named, 300)}, which isn't in the code at this attempt's commit.`); continue; }
+        if (checkHead === null || !holdsFile(reads, worktree, checkHead, named)) { refuse(`The rejection names ${cleanFindingText(named, 300)}, which isn't in the code at this attempt's commit.`); continue; }
       }
       store.transact(() => {
         store.handle.prepare("UPDATE finding_answer SET state = 'counted', revision = ? WHERE id = ?").run(stampedHead, id);
