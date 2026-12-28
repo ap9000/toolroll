@@ -720,7 +720,7 @@ export function guardCheck(): { ok: boolean; said: string } {
     let ran = start();
     // One that ran out of time says nothing about the guard: a busy computer starts programs slowly. And a disk that
     // comes or goes meanwhile stops bubblewrap (NEVER_STARTED). Either way it has to start properly the second time.
-    if ((ran.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT" || (binary === bwrap && ran.status === 1)) ran = start();
+    if (ran.status !== 3 && ((ran.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT" || (binary === bwrap && ran.status === 1))) ran = start();
     return { ok: ready = ran.status === 0 && ran.error === undefined, said: ran.stderr ?? "" };
   } catch { return { ok: false, said: "" }; }
 }
