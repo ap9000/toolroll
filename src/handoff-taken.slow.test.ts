@@ -13,6 +13,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { build, type Runner } from "./builder.js";
 import { acquireIfReady, finalize, reap } from "./claim.js";
 import { disposeBuildOutcome, type Disposition } from "./dispose.js";
+import * as engine from "./engine-launch.js";
 import { run } from "./exec.js";
 import { forgetClosedHandoffs, recordOwnCommit } from "./handoff-taken.js";
 import { adoptStartupRunsForRepo } from "./operate.js";
@@ -299,6 +300,23 @@ describe("a worker dies after taking the build's handoff", () => {
       await recover(store, args);
       const { result } = await again("completed");
       expect(result).toMatchObject({ ok: false, reason: "commit-failure", message: expect.stringContaining(".envrc") });
+    } finally { await close(); }
+  });
+
+  test("nobody waits for the database while a recovery asks the engine what still runs", async () => {
+    const { store, runId, args, close } = await died("in the project check");
+    try {
+      const original = engine.execEngineLivenessSync, locked: string[] = [];
+      let probes = 0;
+      vi.spyOn(engine, "execEngineLivenessSync").mockImplementation((command, timeout) => {
+        probes++;
+        if ((store.handle as unknown as { isTransaction: boolean }).isTransaction) locked.push(command.join(" "));
+        return original(command, timeout);
+      });
+      await recover(store, args);
+      expect(store.getRun(runId)).toMatchObject({ reason: "interrupted" });
+      expect(probes).toBeGreaterThan(0);
+      expect(locked).toEqual([]);
     } finally { await close(); }
   });
 

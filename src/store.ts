@@ -2268,6 +2268,8 @@ export class Store {
   static { sealStoreMoneyMethods(Store.prototype); }
   // Local to this worker's connection. Its dispatch thread has its own connection and receives the same stops.
   workerShutdown?: { handoff: boolean; hardAt?: number };
+  /** The time given with `watch --for` ran out: work in hand is finished, and a recovery that can't go on is left. */
+  windowEnded?: true;
   readonly telemetry: ServerTelemetry;
   private readonly db: Database;
   requestWriter: RequestWriter | null = null;
@@ -19574,13 +19576,15 @@ export function adoptableRunsOfRunner(
  *   reason, moves the built-in task to `failed`, and stops crash-looping.
  * Claimless reviewer runs close independently without changing task state; `unclaimed` runs never change a
  * task that another live claim or open run currently owns.
- * Appended to keep reviewed function ordinals stable.
+ * Appended to keep reviewed function ordinals stable. `ended`: the caller has just seen that nothing of the run is left,
+ * with the database free (operate.ts endAttempt), so the engine isn't asked again under the lock.
  */
 export function retireCrashedRunHost(
   store: Store,
   runId: number,
   reason: string,
   now: Date,
+  ended = false,
 ): { action: "requeued" | "failed" | "held" | "noop"; crashRecoveries: number; taskId: string | null; message: string } {
   return store.transact(() => {
     const run = store.getRun(runId);
@@ -19599,7 +19603,7 @@ export function retireCrashedRunHost(
     if (hostedLeaseHeld(store, run.leaseId, now)) {
       return { action: "held" as const, crashRecoveries: prior, taskId, message: `Run #${runId} is waiting for its custody evidence.` };
     }
-    const detail = runOccupancyProblem(store, runId, now);
+    const detail = ended ? null : runOccupancyProblem(store, runId, now);
     if (detail !== null) {
       return {
         action: "held" as const,

@@ -40,6 +40,8 @@ the older format.
   runs once. A finished answer is kept. Before, an answer could be lost, and a running chat could stop the console.
 - **Repaired builds get their review.** When a check failed for a reason outside the code and you put it right, the next
   attempt ended as done with no review. It now goes to review like any other build.
+- **Watch stops on time.** `toolroll watch --for` could run on for as long as something from a crashed build was still
+  running. It now ends, and the next watch picks that build up.
 
 ### Action needed
 

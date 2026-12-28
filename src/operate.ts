@@ -8800,6 +8800,8 @@ async function runWatchLoop(args: {
     // Shorten our own lease expiry as soon as shutdown starts so if the database later stays locked through final
     // cleanup (or this process dies during drain), a replacement watch can take over promptly instead of waiting 60s.
     draining = true;
+    // A recovery could otherwise try again for as long as another process holds its attempt. The next worker takes it.
+    if (runFor !== null) store.windowEnded = true;
     if (!leaseLost && !heartbeatStopped && !failed) {
       try {
         briefly(store, () => heartbeatWatchLeaseAuthed(store, { runner, token, repo, owner: incarnation, ttlMs: shutdownLeaseTtlMs }, new Date()), 25);
@@ -9161,6 +9163,7 @@ async function watchCommand(
   const services = await import("./operate-services.js");
   const { store, write, json } = context;
   delete store.workerShutdown;
+  delete store.windowEnded;
   const demoFence = refuseDemo(context, "watch");
   if (demoFence !== null) return demoFence;
   const runner = text(flags, "runner");
@@ -20025,6 +20028,9 @@ export async function adoptStartupRunsForRepo(
     if (args.interruptedRun !== undefined && args.interruptedRun !== runId) return;
     const row = rows.get(runId) ?? rows.get(children[0]!)!;
     const stopping = () => store.isClosed || args.shouldStop() || args.shouldHandoff();
+    // What is under way is finished. Only what would wait and try again ends here, with the attempt still held by its
+    // claim, exactly as a stop leaves it.
+    const leaving = () => stopping() || store.windowEnded === true;
     const inspect = (id: number) => inspectRunHostAsync(args.stateDir, id, args.hostProbe, store.databaseFile() ?? undefined);
     const root = store.getRun(runId)!;
     let aborted = args.interruptedRun === runId ? args.abortedLaunch : undefined;
@@ -20299,7 +20305,7 @@ export async function adoptStartupRunsForRepo(
         renewAttempt += 1;
         const until = Date.now() + delay;
         while (Date.now() < until) {
-          if (store.isClosed || args.shouldStop() || args.shouldHandoff()) return "stopped";
+          if (leaving()) return "stopped";
           if (args.waitingForFolder?.() || updateActivationGated(args.stateDir)) return "gated";
           await new Promise(resolveWait => setTimeout(resolveWait, Math.min(50, Math.max(10, until - Date.now()))));
         }
@@ -20365,6 +20371,7 @@ export async function adoptStartupRunsForRepo(
           initial = undefined;
           const journal = readActiveUpdateJournal(args.stateDir);
           if (args.waitingForFolder?.() || (journal?.phase === "rolling-back" && journal.restoredDatabase !== true)) {
+            if (leaving()) return;
             await new Promise(resolveWait => setTimeout(resolveWait, 250));
             continue;
           }
@@ -20457,7 +20464,7 @@ export async function adoptStartupRunsForRepo(
                 });
                 if (gated.kind === "handed-off") return;
                 if (gated.kind === "yielded") {
-                  if (store.isClosed || args.shouldStop() || args.shouldHandoff()) return;
+                  if (leaving()) return;
                   continue;
                 }
               } catch (gateError) {
@@ -20467,12 +20474,12 @@ export async function adoptStartupRunsForRepo(
                 clearInterval(gateStopPoll);
               }
               if (!updateActivationGated(args.stateDir)) {
-                if (store.isClosed || args.shouldStop() || args.shouldHandoff()) return;
+                if (leaving()) return;
                 continue;
               }
             }
             await new Promise(resolveWait => setTimeout(resolveWait, 250));
-            if (store.isClosed || args.shouldStop() || args.shouldHandoff()) return;
+            if (leaving()) return;
             continue;
           }
           if (!drain) {
@@ -20498,6 +20505,7 @@ export async function adoptStartupRunsForRepo(
           if (stopping()) return;
           noteProblem(describe(error));
         }
+        if (leaving()) return;
         await new Promise(resolveWait => setTimeout(resolveWait, args.waitingForFolder?.() || updateActivationGated(args.stateDir) ? 250 : crashReplayRetryMs));
       }
     };
@@ -20535,6 +20543,14 @@ export async function adoptStartupRunsForRepo(
         if (bound === "gated" || args.waitingForFolder?.() || updateActivationGated(args.stateDir)) return false;
       }
       const now = args.clock();
+      // What still runs is asked of the engine with the database free. Every process that could start one had ended by
+      // now, and who owns the attempt and its checkout is read again under the lock.
+      if (!ownsAttempt()) return true;
+      if (hostedLeaseHeld(store, row.lease_id, now)) throw Error("Waiting for proof that every host stopped");
+      for (const id of ids) {
+        const problem = runOccupancyProblem(store, id, now);
+        if (problem) throw Error(`Run #${id}: ${problem}`);
+      }
       const finished = store.transact(() => {
         if (!ownsAttempt()) return false;
         const db = store.handle;
@@ -20542,10 +20558,6 @@ export async function adoptStartupRunsForRepo(
         const current = latest?.lease_id === row.lease_id;
 
         if (hostedLeaseHeld(store, row.lease_id, now)) throw Error("Waiting for proof that every host stopped");
-        for (const id of ids) {
-          const problem = runOccupancyProblem(store, id, now);
-          if (problem) throw Error(`Run #${id}: ${problem}`);
-        }
         // Publish the unverified checkout before any close, requeue or wake.
         // A failed write rolls back the entire hand-back for the owner's retry.
         if ((current || claimless) && checkout) {
@@ -20558,7 +20570,7 @@ export async function adoptStartupRunsForRepo(
           }
         }
         if (crashReason !== undefined && !store.applicableStopFor(runId)) {
-          const retired = retireCrashedRunHost(store, runId, crashReason, now);
+          const retired = retireCrashedRunHost(store, runId, crashReason, now, true);
           if (retired.action === "held") throw Error(retired.message);
           if (retired.action !== "noop") return true;
         }
@@ -20664,7 +20676,7 @@ export async function adoptStartupRunsForRepo(
           if (store.isClosed) return;
           noteProblem(describe(error));
         }
-        if (stopping()) return;
+        if (leaving()) return;
         await new Promise(resolveWait => setTimeout(resolveWait, Math.min(250, crashReplayRetryMs)));
       } while (!stopping());
     })().finally(() => clearInterval(renewal)));

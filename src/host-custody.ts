@@ -50,7 +50,8 @@ export function runOccupancyProblem(store: Store, runId: number, now: Date): str
   return null;
 }
 
-/** Call under the same write lock as the admission, release or transfer. Each row
+/** Call under the same write lock as the admission, release or transfer. It asks the engine what still runs, so a
+ * caller that can wait calls it once before its transaction too: what that finds ended isn't asked about again. Each row
  * belongs to one lease, including repair children and already-finished children. */
 export function hostedLeaseHeld(store: Store, lease: string, now: Date): boolean {
   const rows = store.handle.prepare(`WITH RECURSIVE owned(id) AS (SELECT id FROM run WHERE lease_id=? UNION SELECT c.id FROM run c JOIN owned p ON c.parent_run=p.id)
@@ -65,10 +66,11 @@ export function hostedLeaseHeld(store: Store, lease: string, now: Date): boolean
     try { binding = JSON.parse(String(row.binding)); } catch { return true; }
     if (!binding || binding.phase !== "host-launch-started") return true;
     const digest = hostIdentityKey({ ...binding, runId: id });
+    const sealed = () => store.handle.prepare("SELECT value FROM housekeeping_cursor WHERE key=?").get(`run_launch:${id}`)?.value === row.binding
+      && store.serviceCursor(`host-sealed:${id}:${digest}`) !== 0;
+    if (!sealed() || runOccupancyProblem(store, id, now) !== null) return true;
     const released = store.transact(() => {
-      const current = store.handle.prepare("SELECT value FROM housekeeping_cursor WHERE key=?").get(`run_launch:${id}`);
-      if (current?.value !== row.binding || !store.serviceCursor(`host-sealed:${id}:${digest}`)
-          || runOccupancyProblem(store, id, now) !== null) return false;
+      if (!sealed()) return false;
       store.setServiceCursor(`host-quiescent:${id}`, 1, now);
       return true;
     });
