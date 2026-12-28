@@ -31,8 +31,8 @@ import {
   type BigIntStats,
 } from "node:fs";
 import { basename, join, sep } from "node:path";
-import { allRedacted, type Hidden, isPlaceholderSecret, keyPlaces, matchesOf, SECRET_PATTERNS, without, withoutKeys } from "./secret-shapes.js";
-import { agentFileWithoutKeys, keepsItsLines } from "./structured-json.js";
+import { allRedacted, type Held, type Hidden, isPlaceholderSecret, keyPlaces, matchesOf, SECRET_PATTERNS, without, withoutKeys } from "./secret-shapes.js";
+import { agentFileWithoutKeys, type Answer, answerOf, asAnswer, keepsItsLines } from "./structured-json.js";
 import { hideKeyFiles, keyBodyReplacement, legacyKeyLine, patchLines, previouslyMasked, privateKeyIn } from "./diff-keys.js";
 import { namedPath } from "./names.js";
 import { LIMITS } from "./decision.js";
@@ -473,11 +473,11 @@ export function storeEvidence(
   content: Buffer,
   capture: string,
   now: Date,
-  options: { redacted?: boolean; captureStatus?: "ok" | "failed"; sourceBytesOriginal?: number; cap?: number } = {},
+  options: { redacted?: boolean; captureStatus?: "ok" | "failed"; sourceBytesOriginal?: number; cap?: number; held?: Held } = {},
 ): number {
   const beforeMasking = content.length;
   // What an agent handed in is checked last here, on exactly the bytes about to be saved.
-  if (kind === "park-payload" || kind === "proof" || kind === "handoff" || kind === "plan") content = withoutKeysIn(content, kind === "plan" ? withoutKeys : text => agentFileWithoutKeys(text).text);
+  if (kind === "park-payload" || kind === "proof" || kind === "handoff" || kind === "plan") content = withoutKeysIn(content, kind === "plan" ? withoutKeys : text => agentFileWithoutKeys(answerOf(text, options.held)).text);
   if (kind === "terminal-diff" || kind === "diff") {
     const raw = content.toString("utf8");
     const safe = savedPatch(raw);
@@ -732,6 +732,8 @@ export function quarantineMailboxes(
   worktree: string,
   root: string | null,
   runId: number | null,
+  /** What the versions sent back before these files held. */
+  held?: Held,
 ): string[] {
   let entries: string[];
   try {
@@ -759,18 +761,18 @@ export function quarantineMailboxes(
     }
     // A mailbox that cannot be removed will fail the freshness check at
     // ingestion anyway: it does not carry this attempt's nonce.
-    if (quarantineMailbox(path, root, runId)) swept.push(name);
+    if (quarantineMailbox(path, root, runId, held)) swept.push(name);
   }
   return swept;
 }
 
 /** Take one protocol file out of the way, keeping what can be read safely. False when it is still there. */
-export function quarantineMailbox(path: string, root: string | null, runId: number | null): boolean {
+export function quarantineMailbox(path: string, root: string | null, runId: number | null, held?: Held): boolean {
   if (root !== null && runId !== null) {
     const read = readMailbox(path);
     if (read.ok) {
       try {
-        writeEvidenceFile(root, runId, `quarantine-${randomBytes(4).toString("hex")}-${basename(path)}`, withoutKeysIn(read.raw, text => agentFileWithoutKeys(text).text));
+        writeEvidenceFile(root, runId, `quarantine-${randomBytes(4).toString("hex")}-${basename(path)}`, withoutKeysIn(read.raw, text => agentFileWithoutKeys(answerOf(text, held)).text));
       } catch {
         // Quarantine is best-effort; removal below is not.
       }
@@ -1055,8 +1057,8 @@ export function hiddenByAny(text: string, { beside = false, apart = [], reading 
 }
 
 /** An agent's own file or reply as it is saved, and whether anything in it was hidden. */
-export function savedAgentAnswer(raw: string): { text: string; hidden: boolean } {
-  const kept = agentFileWithoutKeys(raw), hits = scanForSecrets(raw);
+export function savedAgentAnswer(said: string | Answer): { text: string; hidden: boolean } {
+  const { text: raw } = asAnswer(said), kept = agentFileWithoutKeys(said), hits = scanForSecrets(raw);
   if (hits.length === 0) return kept;
   // Its lines are the ones the scan read only when it is written again just as it was, with none of them joined.
   const aligned = kept.text === raw || (keepsItsLines(raw) && kept.text.split("\n").length === raw.trimEnd().split("\n").length);

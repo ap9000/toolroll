@@ -47,7 +47,7 @@ import { knowledgeContext } from "./project-knowledge.js";
 import { renderStandingDirectionsPrompt } from "./standing-directions.js";
 import { flowGoalCuts } from "./flow-engine.js";
 import { readCodingHandoff, verifyCodingHandoffBase } from "./agent-thread/coding-compat.js";
-import { PREPARED_EVIDENCE_FILE, preparedEvidenceGit, preparedScreenshotMatches, readPreparedEvidence, writePreparedEvidence, type PreparedEvidence } from "./prepared-evidence.js";
+import { PREPARED_EVIDENCE_FILE, preparedEvidenceGit, preparedScreenshotMatches, preparedWords, readPreparedEvidence, writePreparedEvidence, type PreparedEvidence } from "./prepared-evidence.js";
 /**
  * The first thing here that runs an agent.
  *
@@ -150,7 +150,8 @@ import { deliverCodeMap } from "./code-map-admission.js";
 import { attemptKeyOf, closeRunQuestions, noteOpenTool, recordAgentTurn } from "./agent-board.js";
 import { builderLog, openStatusFile, pulseAgentBoard, startBranchWatch, removeStatusFile, statusBrief, type AgentPulseState } from "./agent-pulse.js";
 import { withAgentTurns } from "./agent-turns.js";
-import { agentValueWithoutKeys, heldInFile } from "./structured-json.js";
+import { agentValueWithoutKeys, type Answer, answerOf } from "./structured-json.js";
+import { type Held, heldTogether, NOTHING_HELD } from "./secret-shapes.js";
 import { PROOF_LIMITS, parseProofAsWritten, proofKeeper, serializeProof, adjudicate, sameDiffStatFacts, type DiffStatFacts, type ParsedProof, type ScreenshotOutcome, type VerifyCommandFacts } from "./proof.js";
 import { parseHandoffArtifact, readHandoffResult, type HandoffArtifact, type HandoffResult } from "./contracts/handoff.js";
 import { wrapUpShare, wrapUpTimeLeft, wrapUpWords, type WrapUpShare } from "./handoff-wrap-up.js";
@@ -2069,7 +2070,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
         ? "The approved setup changed the prepared candidate's tracked files. The checkout is preserved; no candidate was committed or checked."
         : "The prepared candidate could not be verified after setup. The checkout is preserved." };
       try { if (preparedEvidence) writePreparedEvidence(worktree, proof, preparedEvidence); }
-      catch (error) { return { ok: false, reason: "no-op", message: error instanceof Error ? agentValueWithoutKeys(error.message, { held: heldInFile(serializeProof(preparedEvidence!.proof)) }) : "The checked-out screenshots no longer match the saved result." }; }
+      catch (error) { return { ok: false, reason: "no-op", message: error instanceof Error ? preparedWords(preparedEvidence!, error.message) : "The checked-out screenshots no longer match the saved result." }; }
       const sinceHead = await git(GIT, ["--no-optional-locks", "diff", "--name-only", "-z", "--no-renames", "HEAD", prepared], { cwd: worktree });
       const sinceBase = await git(GIT, ["--no-optional-locks", "diff", "--name-only", "-z", "--no-renames", pinned, prepared], { cwd: worktree });
       if (sinceHead.code !== 0 || sinceBase.code !== 0) return { ok: false, reason: "git", message: firstLine(sinceHead.stderr || sinceBase.stderr) };
@@ -2395,6 +2396,8 @@ type CapturedBuild = {
    * the agent to write, read the same way as the handoff once it finishes. */
   proof: string;
   preparedEvidence?: PreparedEvidence;
+  /** What every version of this attempt's handoff held so far (structured-json.ts Answer). */
+  held?: Held;
   rubric?: string;
   clock: () => Date;
   fenced: () => boolean;
@@ -2942,7 +2945,7 @@ async function settleOutcome(captured: CapturedBuild, result: AgentOutcome): Pro
         : `the handoff could not be read: ${spoken.problem}`,
     };
   }
-  const parsedHandoff = parseHandoff(spoken.raw.toString("utf8"));
+  const parsedHandoff = readHandoff(captured, spoken.raw);
   if (!parsedHandoff.ok) {
     if (captured.investigate === undefined) {
       const kept = await keepUnhandedWork(captured, result.sessionId ?? undefined);
@@ -3467,7 +3470,8 @@ async function settleProof(
   let keep = <T,>(said: T): T => agentValueWithoutKeys(said);
   let proofArtifactPresent = read.ok;
   if (read.ok) {
-    proofParse = parseProofAsWritten(read.raw.toString("utf8"));
+    const answer = answerOf(read.raw.toString("utf8"), heldTogether(captured.held ?? NOTHING_HELD, captured.preparedEvidence?.held ?? NOTHING_HELD));
+    proofParse = parseProofAsWritten(answer);
     if (proofParse.ok) {
       keep = proofKeeper(proofParse, diffStat?.paths ?? new Set());
       // An attempt told of one result file hands in pictures there, and nothing else that counts as proof: this computer
@@ -3487,8 +3491,7 @@ async function settleProof(
       // The payload is preserved as evidence even though it is malformed
       // — a person reviewing the run should see what the agent tried to
       // say, scanned for secrets like every other captured artifact.
-      const raw = read.raw.toString("utf8");
-      const kept = savedAgentAnswer(raw);
+      const kept = savedAgentAnswer(answer);
       const preserved = Buffer.from(kept.text, "utf8");
       storeEvidence(store, root, runId, "proof", "proof.json", preserved, "agent-authored proof (malformed)", now(), {
         redacted: kept.hidden,
@@ -4206,6 +4209,7 @@ async function settleAsked(captured: CapturedBuild, sessionId: string | undefine
     git,
     worktree,
     ...(captured.investigate !== undefined ? { mailboxDir: captured.investigate.dir, investigateMode: true } : {}),
+    held: captured.held,
     mailbox,
     baseRevision,
     root,
@@ -4263,7 +4267,10 @@ function noteReplies(captured: CapturedBuild): void {
   const read = readMailbox(file);
   if (!read.ok) return;
   captured.replies ??= new Map();
-  for (const one of findingRepliesIn(read.raw.toString("utf8"))) captured.replies.set(one.findingId, one);
+  // What the file held is noted here, before it is split: a part of it can't say it.
+  const answer = answerOf(read.raw.toString("utf8"), captured.held);
+  captured.held = answer.held;
+  for (const one of findingRepliesIn(answer)) captured.replies.set(one.findingId, one);
 }
 
 const unusablePart = (name: string): string => `${name} already held something else and could not be moved, so nothing this attempt ended with was used`;
@@ -4276,7 +4283,7 @@ function splitAttemptResult(captured: CapturedBuild): string | null {
   const split = splitResultFile({
     worktree, outside: captured.investigate?.dir, done: captured.done, mailbox: captured.mailbox, proof: captured.proof,
     proposal: captured.plan?.proposal ?? null, observes: (store.refForId(taskRef)?.revisionBriefArtifact ?? null) !== null,
-    evidence: { root: captured.root, runId: request.runId },
+    evidence: { root: captured.root, runId: request.runId }, held: captured.held,
   });
   for (const name of split.setAside) store.addRunNote(request.runId, "Toolroll", `${name} already held something else than the agent's result file. Its copy was set aside, and the result file's was used.`, clock());
   if (split.failingFirst !== null) {
@@ -4321,6 +4328,13 @@ function canResumeSession(captured: CapturedBuild, sessionId: string | undefined
   return true;
 }
 
+/** Read a version of this attempt's handoff, cleaned with what the versions before it held too. */
+function readHandoff(captured: CapturedBuild, raw: Buffer): ReturnType<typeof parseHandoff> {
+  const answer = answerOf(raw.toString("utf8"), captured.held);
+  captured.held = answer.held;
+  return parseHandoff(answer);
+}
+
 /**
  * Resume the agent's own session when it ended its turn with changes, or with
  * a result file that can't be read, but no handoff, park or plan proposal (run 2085: tests left running in the
@@ -4334,7 +4348,7 @@ async function resumeUnhandedWork(captured: CapturedBuild, sessionId: string | u
   const { store, request, git, worktree, mailbox, done, effective, clock } = captured;
   const waiting = (): boolean => {
     if (splitAttemptResult(captured) !== null) return false;
-    return (() => { const read = readMailbox(join(worktree, done)); return !read.ok ? read.missing || read.bytesOriginal !== undefined : !parseHandoff(read.raw.toString("utf8")).ok; })() &&
+    return (() => { const read = readMailbox(join(worktree, done)); return !read.ok ? read.missing || read.bytesOriginal !== undefined : !readHandoff(captured, read.raw).ok; })() &&
     !existsSync(join(worktree, mailbox)) &&
     (captured.plan?.proposal == null || !existsSync(join(worktree, captured.plan.proposal)));
   };
@@ -4397,7 +4411,7 @@ async function wrapUpHandoff(
         brief: handoffResumePrompt(done, (() => {
           const read = readMailbox(join(worktree, done));
           if (!read.ok) return read.missing ? "The handoff is missing." : read.problem;
-          const parsed = parseHandoff(read.raw.toString("utf8"));
+          const parsed = readHandoff(captured, read.raw);
           return parsed.ok ? "" : parsed.problems.map(one => one.message).join("; ");
         })(), limits),
         permissionMode:
@@ -4793,7 +4807,7 @@ async function selfCheckBuild(
     const listed = readMailbox(join(worktree, captured.proof), PROOF_LIMITS.payload), stand = earlier.ok && whatPicturesShow(worktree, earlier.raw) === shown;
     if (!(stand && listed.ok && listed.raw.equals(earlier.raw)) && (earlier.ok || listed.ok)) {
       const path = join(worktree, captured.proof);
-      if (existsSync(path) && !quarantineMailbox(path, root, request.runId)) return { ok: false, ending: { ok: false, reason: "no-op", message: unusablePart(captured.proof) } };
+      if (existsSync(path) && !quarantineMailbox(path, root, request.runId, captured.held)) return { ok: false, ending: { ok: false, reason: "no-op", message: unusablePart(captured.proof) } };
       if (stand) writeFileSync(path, earlier.raw, { flag: "wx", mode: 0o600 });
       else if (earlier.ok) store.addRunNote(request.runId, "Toolroll", "The self-check's unfinished repair changed a listed picture, so none was used.", clock());
     }
@@ -4820,7 +4834,7 @@ async function selfCheckBuild(
     // The first handoff's pictures show the result before this fix. Only what the fix lists itself is proof of it.
     const now = readMailbox(join(worktree, captured.proof), PROOF_LIMITS.payload);
     if (earlier.ok && now.ok && now.raw.equals(earlier.raw) && !(read.ok && listsPictures(read.raw.toString("utf8")))) {
-      if (!quarantineMailbox(join(worktree, captured.proof), root, request.runId)) return { ok: false, ending: { ok: false, reason: "no-op", message: unusablePart(captured.proof) } };
+      if (!quarantineMailbox(join(worktree, captured.proof), root, request.runId, captured.held)) return { ok: false, ending: { ok: false, reason: "no-op", message: unusablePart(captured.proof) } };
       store.addRunNote(request.runId, "Toolroll", "The pictures listed before the self-check's fix don't show the fixed result, so they weren't used.", clock());
     }
   }
@@ -5049,6 +5063,8 @@ async function ingestPark(args: {
   mailboxDir?: string;
   /** Investigation parks may be accepted as written, but never relaunch an agent to repair them. */
   investigateMode?: boolean;
+  /** What the result file held that this question was taken from. */
+  held?: Held | undefined;
   mailbox: string;
   baseRevision: string | null;
   root: string;
@@ -5095,7 +5111,9 @@ async function ingestPark(args: {
   }
   const runId = request.runId;
 
-  const ingest = (name: string): { raw: Buffer } | { problems: Problem[] } | null => {
+  // Every version of the question is cleaned with what the ones sent back before it held.
+  let before = args.held ?? NOTHING_HELD;
+  const ingest = (name: string): { answer: Answer } | { problems: Problem[] } | null => {
     const attempt = readMailbox(path);
     if (!attempt.ok && attempt.missing) return null;
     if (!attempt.ok) {
@@ -5108,13 +5126,15 @@ async function ingestPark(args: {
       }
       return { problems: [{ reason: "unreadable-mailbox", message: attempt.problem }] };
     }
-    storeEvidence(store, root, runId, "park-payload", name, attempt.raw, `mailbox ${mailbox}`, clock());
+    const answer = answerOf(attempt.raw.toString("utf8"), before);
+    before = answer.held;
+    storeEvidence(store, root, runId, "park-payload", name, attempt.raw, `mailbox ${mailbox}`, clock(), { held: before });
     try {
       unlinkSync(path);
     } catch {
       // The bytes are already in evidence; the worktree copy is now surplus.
     }
-    return { raw: attempt.raw };
+    return { answer };
   };
 
   const accept = async (decision: ParsedDecision): Promise<{ ok: true; park: ParkPackage }> => {
@@ -5135,11 +5155,11 @@ async function ingestPark(args: {
 
   let problems: Problem[];
   let lastRaw: string | null = null;
-  if ("raw" in first) {
-    const parsed = parseAsked(store, taskId, first.raw.toString("utf8"));
+  if ("answer" in first) {
+    const parsed = parseAsked(store, taskId, first.answer);
     if (parsed.ok) return accept(parsed.decision);
     problems = parsed.problems;
-    lastRaw = first.raw.toString("utf8");
+    lastRaw = first.answer.text;
   } else {
     problems = first.problems;
   }
@@ -5309,14 +5329,14 @@ async function ingestPark(args: {
       store.finishRun(repairRun, { outcome: "failed", reason: "malformed-decision", now: clock() });
       continue;
     }
-    if ("raw" in rewritten) {
-      const parsed = parseAsked(store, taskId, rewritten.raw.toString("utf8"));
+    if ("answer" in rewritten) {
+      const parsed = parseAsked(store, taskId, rewritten.answer);
       if (parsed.ok) {
         store.finishRun(repairRun, { outcome: "built", reason: "repaired-park", now: clock() });
         return accept(parsed.decision);
       }
       problems = parsed.problems;
-      lastRaw = rewritten.raw.toString("utf8");
+      lastRaw = rewritten.answer.text;
     } else {
       problems = rewritten.problems;
     }

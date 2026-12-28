@@ -5,6 +5,7 @@ import { lstatSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { imageDimensions, looksLikeProtocolFile, readMailbox, SCREENSHOT_BYTE_CAP, validateScreenshotBytes } from './evidence.js';
 import { parseProofAsWritten, PROOF_LIMITS, proofKeeper, SCREENSHOT_EVIDENCE_MIN_BYTES, SCREENSHOT_EVIDENCE_MIN_HEIGHT, SCREENSHOT_EVIDENCE_MIN_WIDTH, serializeProof, type ParsedProof } from './proof.js';
+import type { Held } from './secret-shapes.js';
 
 export const PREPARED_EVIDENCE_FILE = 'standing-orders.evidence.json';
 /** Read flags: --no-lazy-fetch where git has it; a partial clone is refused where it doesn't (teardown-git.ts). */
@@ -12,7 +13,8 @@ export const preparedEvidenceGit = (): string[] => ['--literal-pathspecs', ...no
 const nextAction = 'Ask Codex to prepare review screenshots and commit them with standing-orders.evidence.json, then review the new result.';
 const fail = (detail: string): never => { throw Error(`Review screenshots are not ready. ${nextAction} ${detail}`); };
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
-export type PreparedEvidence = { proof: ParsedProof; files: { path: string; sha256: string; cap: number }[] };
+/** `held`: what the committed list held, all of it. `proof` is written again from what was read, and can no longer say. */
+export type PreparedEvidence = { proof: ParsedProof; held: Held; files: { path: string; sha256: string; cap: number }[] };
 
 /** Reads immutable Git objects; local/untracked files cannot fill a missing entry. */
 export function readPreparedEvidence(repo: string, candidate: string, required = false): PreparedEvidence | null {
@@ -61,12 +63,15 @@ export function readPreparedEvidence(repo: string, candidate: string, required =
     if (bytes!.length < SCREENSHOT_EVIDENCE_MIN_BYTES || !dims || dims.width < SCREENSHOT_EVIDENCE_MIN_WIDTH || dims.height < SCREENSHOT_EVIDENCE_MIN_HEIGHT) fail(`${shown(shot.path)} needs a readable screenshot of at least ${SCREENSHOT_EVIDENCE_MIN_BYTES} bytes and ${SCREENSHOT_EVIDENCE_MIN_WIDTH}×${SCREENSHOT_EVIDENCE_MIN_HEIGHT} pixels.`);
     files.push({ path: shot.path, sha256: digest(bytes!), cap: SCREENSHOT_BYTE_CAP });
   }
-  return { proof: parsed.proof, files };
+  return { proof: parsed.proof, held: parsed.held, files };
 }
 
 export function preparedScreenshotMatches(inventory: PreparedEvidence, path: string, bytes: Buffer): boolean {
   return inventory.files.some(file => file.path === path && file.sha256 === digest(bytes));
 }
+
+/** What is said about the list, as it may be shown. */
+export const preparedWords = (inventory: PreparedEvidence, said: string): string => proofKeeper(inventory, new Set())(said);
 
 /** After checkout/setup, read without following links and mint this worker's receipt. */
 export function writePreparedEvidence(worktree: string, nonceFile: string, inventory: PreparedEvidence): void {

@@ -260,6 +260,37 @@ describe("builder self-check on current main", () => {
     }
   });
 
+  test("a key anywhere in the result takes its other half out of the pictures listed with it, and out of a question sent back once", async () => {
+    const key = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join(""), half = "wJ4xQ7z7".repeat(5);
+    for (const asks of [false, true]) {
+      const { store, taskRef, runId, wt, evidence } = makeFixture(asks ? "t-sc-asked" : "t-sc-listed", { quickCommand: "quick-check", checkLevel: "quick" });
+      try {
+        let turns = 0;
+        const question = (recommendation: string) => ({ urgency: "blocking", recap: `Signed in with ${half}.`, question: "Keep both?", recommendation, options: ["a", "b"].map(id => ({ id, label: id, consequence: id, reversible: true })) });
+        const agent: Runner = async (_file, args) => {
+          const prompt = promptOf(args), park = /STANDING-ORDERS-PARK-[0-9a-f]{16}\.json/.exec(prompt)?.[0];
+          if (++turns === 2) writeFileSync(join(wt, park!), JSON.stringify(question("a")));
+          else {
+            writeFileSync(join(wt, "names.ts"), "export const name = \"new\";\n");
+            writeFileSync(join(wt, "a.png"), png(640, 480, undefined, true));
+            writeFileSync(join(wt, doneFrom(prompt)), JSON.stringify(asks ? { version: 2, status: "needs-decision", notes: key, decision: question("none-such") }
+              : { version: 2, status: "completed", conclusion: `Signed in with ${key}.`, screenshots: [{ path: "a.png", caption: `Shows ${half}.` }] }));
+          }
+          return { ...OK, stdout: JSON.stringify({ result: "ok", session_id: "sess-fix" }) };
+        };
+        const settled = await build(store, { taskId: asks ? "t-sc-asked" : "t-sc-listed", taskRef, runner: "builder-1", leaseId: "lease-sc", worktree: wt, branch: "feat/a", now: T0, clock: () => T0, runId, evidenceRoot: evidence, agent, verify: async () => OK });
+        expect(settled).toMatchObject(asks ? { ok: true, parked: { decision: { recap: "Signed in with [redacted: long-value]." } } } : { ok: true, committed: true });
+        expect(turns).toBe(asks ? 2 : 1);
+        const kept = store.artifactsFor(runId).filter(one => one.kind === "proof" || one.kind === "park-payload").map(one => { const read = readVerifiedArtifact(evidence, one); return read.ok ? read.content.toString("utf8") : ""; });
+        expect(kept).toHaveLength(asks ? 2 : 1);
+        for (const text of kept) expect(text).toContain("[redacted: long-value]");
+        expect(kept.join("\n")).not.toContain(half);
+      } finally {
+        store.close();
+      }
+    }
+  });
+
   test.each(["needs-decision", "plan-revision"])("what a repair turn asks instead of a fix reaches a person: %s", async status => {
     const { store, taskRef, runId, wt, evidence, sh } = makeFixture("t-sc-asks", { quickCommand: "quick-check", checkLevel: "quick" });
     try {

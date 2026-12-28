@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { splitResultFile } from "./build-result-file.js";
 import { parseHandoff } from "./decision.js";
+import { heldInFile } from "./structured-json.js";
 import { milestoneSnapshot } from "./milestone-log.js";
 import { milestonesOf, parseProgressSnapshot, type ExecutionPlanDocument } from "./plan.js";
 import { OBSERVATION_MAILBOX } from "./observations.js";
@@ -27,6 +28,22 @@ describe("each ending goes to the reader that owns it", () => {
     splitResultFile(places());
     expect(read("PARK")).toEqual(DECISION);
     expect(has("DONE")).toBe(false);
+  });
+
+  test("each part is cleaned with all the result file held, and a picture keeps the name it is found by", () => {
+    const key = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join(""), half = "wJ4xQ7z7".repeat(5);
+    const hidden = "With [redacted: long-value].", said = `With ${half}.`;
+    hand({ version: 2, status: "needs-decision", notes: key, decision: { ...DECISION, recap: said } });
+    splitResultFile(places());
+    expect(read("PARK").recap).toBe(hidden);
+    const body = { version: 2, status: "completed", conclusion: `Signed in with ${key}.`, screenshots: [{ path: `${half}.png`, caption: said }], failingFirst: { test: "a.test.ts", output: said } };
+    hand(body);
+    expect(splitResultFile(places())).toEqual({ failingFirst: { test: "a.test.ts", output: hidden }, setAside: [], refused: null });
+    expect(read("PROOF").screenshots).toEqual([{ path: `${half}.png`, caption: hidden }]);
+    // What an earlier version of the same result held counts too.
+    hand({ version: 2, status: "plan-revision", planRevision: { reason: said, evidenceLink: "git log", plan: "## Approach" } });
+    splitResultFile(places({ held: heldInFile(key) }));
+    expect(read("PROPOSAL").reason).toBe(hidden);
   });
 
   test("a question with nothing in it still reaches the question's reader, which asks for it again", () => {

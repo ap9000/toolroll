@@ -18,7 +18,8 @@ import { parseHandoff } from "./decision.js";
 import { quarantineMailbox, readMailbox } from "./evidence.js";
 import { failingFirstReportSchema } from "./failing-first.js";
 import { OBSERVATION_MAILBOX } from "./observations.js";
-import { normalizeStructuredJson } from "./structured-json.js";
+import type { Held } from "./secret-shapes.js";
+import { agentValueWithoutKeys, answerOf, normalizeStructuredJson } from "./structured-json.js";
 
 export type ResultFilePlaces = {
   worktree: string;
@@ -33,6 +34,8 @@ export type ResultFilePlaces = {
   observes: boolean;
   /** Where a part that differs is kept: this run's evidence. */
   evidence: { root: string; runId: number } | null;
+  /** What the versions sent back before this one held. */
+  held?: Held | undefined;
 };
 
 export type ResultFileSplit = {
@@ -70,13 +73,13 @@ function saysTheSame(path: string, text: string): boolean {
   try { return isDeepStrictEqual(JSON.parse(there.raw.toString("utf8")), JSON.parse(text)); } catch { return false; }
 }
 
-/** Put one part in its file. True when that file now holds it. */
-function place(path: string, value: unknown, evidence: ResultFilePlaces["evidence"], split: ResultFileSplit): boolean {
+/** Put one part in its file, cleaned with all the result file held (`said`: the part as written). True when that file now holds it. */
+function place(path: string, said: unknown, value: unknown, { evidence, held }: ResultFilePlaces, split: ResultFileSplit): boolean {
   const text = JSON.stringify(value ?? null);
   let made = createNew(path, text);
   if (made === "exists") {
-    if (saysTheSame(path, text)) return true;
-    if (quarantineMailbox(path, evidence?.root ?? null, evidence?.runId ?? null)) {
+    if (saysTheSame(path, text) || saysTheSame(path, JSON.stringify(said ?? null))) return true;
+    if (quarantineMailbox(path, evidence?.root ?? null, evidence?.runId ?? null, held)) {
       split.setAside.push(basename(path));
       made = createNew(path, text);
     }
@@ -102,7 +105,7 @@ export function listsPictures(raw: string): boolean {
 
 /** Split the attempt's result file into the files settlement reads. Safe to call again: nothing is written twice. */
 export function splitResultFile(places: ResultFilePlaces): ResultFileSplit {
-  const { worktree, outside, evidence } = places;
+  const { worktree, outside } = places;
   const split: ResultFileSplit = { failingFirst: null, setAside: [], refused: null };
   const file = outside !== undefined && existsSync(join(outside, places.done)) ? join(outside, places.done) : join(worktree, places.done);
   const read = readMailbox(file);
@@ -110,22 +113,31 @@ export function splitResultFile(places: ResultFilePlaces): ResultFileSplit {
   const text = read.raw.toString("utf8");
   const body = fieldsOf(text);
   if (body === null) return split;
+  const { held } = answerOf(text, places.held), whole = { ...places, held };
+  // A part leaves behind what else the file held, so it is cleaned before it does, as its reader would clean all of it.
+  let kept: Record<string, unknown>;
+  try { kept = agentValueWithoutKeys(body, { held }); } catch { return split; }
 
   // A question or a plan revision ends the attempt without a handoff, so the handoff file goes once its part is saved.
-  const ending = body["status"] === "needs-decision" ? { path: join(outside ?? worktree, places.mailbox), value: body["decision"] }
-    : body["status"] === "plan-revision" && places.proposal !== null ? { path: join(worktree, places.proposal), value: body["planRevision"] }
+  const ending = body["status"] === "needs-decision" ? { path: join(outside ?? worktree, places.mailbox), field: "decision" }
+    : body["status"] === "plan-revision" && places.proposal !== null ? { path: join(worktree, places.proposal), field: "planRevision" }
     : null;
   if (ending !== null) {
-    if (place(ending.path, ending.value, evidence, split)) try { unlinkSync(file); } catch { /* both readers run before the handoff's */ }
+    if (place(ending.path, body[ending.field], kept[ending.field], whole, split)) try { unlinkSync(file); } catch { /* both readers run before the handoff's */ }
     return split;
   }
 
   // Everything else travels with a handoff that stands. One that doesn't may still be corrected, so nothing is split yet.
-  if (!parseHandoff(text).ok) return split;
+  if (!parseHandoff({ text, held }).ok) return split;
   const shots = body["screenshots"];
-  if (Array.isArray(shots) && shots.length > 0) place(join(worktree, places.proof), { version: 1, screenshots: shots }, evidence, split);
-  if (places.observes && body["observations"] !== undefined) place(join(worktree, OBSERVATION_MAILBOX), { version: 1, observations: body["observations"] }, evidence, split);
-  const first = failingFirst.safeParse(body["failingFirst"]);
+  if (Array.isArray(shots) && shots.length > 0) {
+    // A picture is found by the name it was given, so that stays as written until settlement has read it.
+    const cleaned = kept["screenshots"] as unknown[];
+    const listed = shots.map((shot: unknown, at) => shot !== null && typeof shot === "object" && "path" in shot ? { ...(cleaned[at] as object), path: shot.path } : cleaned[at]);
+    place(join(worktree, places.proof), { version: 1, screenshots: shots }, { version: 1, screenshots: listed }, whole, split);
+  }
+  if (places.observes && body["observations"] !== undefined) place(join(worktree, OBSERVATION_MAILBOX), { version: 1, observations: body["observations"] }, { version: 1, observations: kept["observations"] }, whole, split);
+  const first = failingFirst.safeParse(kept["failingFirst"]);
   if (first.success) split.failingFirst = first.data;
   return split;
 }
