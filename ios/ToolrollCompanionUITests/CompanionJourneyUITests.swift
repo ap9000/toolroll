@@ -988,6 +988,10 @@ final class CompanionJourneyUITests: JourneyCase {
             for index in 0..<4 {
                 back.tap()
                 waitGone("matches to the cent")
+                // Finished chats are under Settled, which starts closed.
+                let settled = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Settled, ")).firstMatch
+                for _ in 0..<12 where !(settled.exists && settled.isHittable) && !(rows.firstMatch.exists) { app.swipeUp(velocity: .slow) }
+                if settled.exists, settled.value as? String == "Collapsed" { settled.tap() }
                 let row = rows.element(boundBy: index)
                 for _ in 0..<12 where !(row.exists && row.isHittable) { app.swipeUp(velocity: .slow) }
                 row.tap()
