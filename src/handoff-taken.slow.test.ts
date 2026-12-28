@@ -19,6 +19,7 @@ import { forgetClosedHandoffs, recordOwnCommit } from "./handoff-taken.js";
 import { hostIdentityKey } from "./host-custody.js";
 import { adoptStartupRunsForRepo } from "./operate.js";
 import * as hosts from "./run-host.js";
+import * as stores from "./store.js";
 import { wholeChangeBaseOf } from "./task-base.js";
 import { OK, T0, doneFrom, makeFixture, promptOf } from "../test/build-checkout.js";
 import { childHosts } from "../test/child-host.js";
@@ -353,6 +354,25 @@ describe("a worker dies after taking the build's handoff", () => {
       } });
       await Promise.all(tasks);
       expect(store.windowEnded).toBe(true);
+      expect(store.getRun(runId)?.outcome).toBeNull();
+      expect(currentClaim(store, taskRef, T0)).toMatchObject({ leaseId: "lease-sc" });
+    } finally { await close(); }
+  });
+
+  test("nor does one whose claim couldn't be renewed yet, because the database was busy", async () => {
+    const { store, taskRef, runId, args, close } = await died("while its agent runs");
+    try {
+      const renew = stores.rebindAdoptedRunClaim;
+      let renewals = 0;
+      vi.spyOn(stores, "rebindAdoptedRunClaim").mockImplementation((...given) => {
+        // Startup renews it, then the recovery does.
+        if (++renewals !== 2) return renew(...given);
+        store.windowEnded = true;
+        throw Object.assign(Error("database is locked"), { errcode: 5 });
+      });
+      const { tasks } = await adoptStartupRunsForRepo(store, args);
+      await Promise.all(tasks);
+      expect(renewals).toBeGreaterThan(1);
       expect(store.getRun(runId)?.outcome).toBeNull();
       expect(currentClaim(store, taskRef, T0)).toMatchObject({ leaseId: "lease-sc" });
     } finally { await close(); }

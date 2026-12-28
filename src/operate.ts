@@ -20542,7 +20542,7 @@ export async function adoptStartupRunsForRepo(
         if (!ownsAttempt(true)) return true;
       } else {
         const bound = await rebindClaimWithBackoff();
-        if (bound === "closed" || store.isClosed || args.shouldHandoff()) return true;
+        if (bound === "closed" || store.isClosed || args.shouldHandoff() || (bound === "stopped" && !stopping())) return true;
         if (bound === "gated" || args.waitingForFolder?.() || updateActivationGated(args.stateDir)) return false;
       }
       const now = args.clock();
