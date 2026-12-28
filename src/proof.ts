@@ -20,7 +20,7 @@
  */
 
 import { hasForbiddenControls } from "./decision.js";
-import { agentValueWithoutKeys, parsedJson } from "./structured-json.js";
+import { agentFileWithoutKeys, agentValueWithoutKeys, parsedJson } from "./structured-json.js";
 import type { EvidenceKind } from "./scope.js";
 import { contractProblemOf, type ContractProblem } from "./contracts/contract.js";
 import type { VerifyCommandFacts } from "./contracts/verification-receipt.js";
@@ -160,10 +160,24 @@ function proofRuleProblems(body: Record<string, unknown>, contract: readonly Pro
 /**
  * Read a proof: the payload byte cap and JSON first, then the proof schema (version 2 as itself, the version 1 a
  * builder writes upgraded, a newer one refused plainly), then the plain-code rules. Every problem names its path and
- * is reported at once; fail closed. The proof keeps every word as written, keys too: what cites a command or names a file
- * is compared with exactly that. Only what `proofKeeper` leaves is saved or shown.
+ * is reported at once; fail closed. Read without the keys in it, whenever it was saved.
  */
 export function parseProof(raw: string): ProofParseResult {
+  const read = parseProofAsWritten(raw);
+  return read.ok ? { ok: true, proof: agentValueWithoutKeys(read.proof) } : read;
+}
+
+/**
+ * The same proof with every word as written, keys too, for the one place that judges it (builder.ts settleProof): what
+ * cites a command or names a file is compared with exactly that. Only what `proofKeeper` leaves of it is saved or shown.
+ * Why one is refused quotes it, so those words never hold a key.
+ */
+export function parseProofAsWritten(raw: string): ProofParseResult {
+  const read = readProof(raw);
+  return read.ok ? read : { ok: false, problems: agentValueWithoutKeys(read.problems, { beside: agentFileWithoutKeys(raw).hidden }) };
+}
+
+function readProof(raw: string): ProofParseResult {
   if (Buffer.byteLength(raw, "utf8") > PROOF_LIMITS.payload) {
     return refuse("too-large", `payload: over ${PROOF_LIMITS.payload.toLocaleString("en-US")} bytes`);
   }

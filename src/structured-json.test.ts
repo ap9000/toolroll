@@ -7,7 +7,7 @@ import { hiddenByAny, redactSecretLines, savedAgentAnswer, scanForSecrets } from
 import { cleanFindingText } from "./findings.js";
 import { parseDecision, parseHandoff } from "./decision.js";
 import { parsePlan, parsePlanRevisionProposal, parseProgressSnapshot } from "./plan.js";
-import { parseProof, proofKeeper, proofSubmissionProblems } from "./proof.js";
+import { parseProof, parseProofAsWritten, proofKeeper, proofSubmissionProblems } from "./proof.js";
 import { parseReview } from "./reviewer.js";
 import { parseReport } from "./scout-report.js";
 import { keyPlaces, without, withoutKeys } from "./secret-shapes.js";
@@ -350,7 +350,7 @@ describe("keys in what an agent wrote", () => {
     const command = `KEY=${aws} npm test`, clean = "KEY=[redacted: aws-access-key] npm test";
     const answer = { id: "c1", statement: `Works with ${aws}.`, verdict: "met", how: "Ran it.", evidence: [{ kind: "check", ref: command }] };
     const signed = [{ id: "c1", statement: answer.statement, evidence: ["check" as const] }];
-    const read = parseProof(JSON.stringify({ version: 1, criteria: [answer], checks: [{ command, exitCode: 0, summary: "ok" }], changed: [], caveats: [], screenshots: [] }));
+    const read = parseProofAsWritten(JSON.stringify({ version: 1, criteria: [answer], checks: [{ command, exitCode: 0, summary: "ok" }], changed: [], caveats: [], screenshots: [] }));
     if (!read.ok) throw Error(JSON.stringify(read.problems));
     expect(read.proof).toMatchObject({ checks: [{ command }], criteria: [{ evidence: [{ ref: command }] }] });
     expect(proofKeeper(read.proof, [])(read.proof)).toMatchObject({ checks: [{ command: clean }], criteria: [{ evidence: [{ ref: clean }] }] });
@@ -400,7 +400,7 @@ describe("keys in what an agent wrote", () => {
   test("a proof repeats what was signed word for word, whatever either holds", () => {
     const at = (words: string) => `${words} postgres://app:hunter22@localhost/app`, signed = [{ id: "c1", statement: at("Moves data off"), evidence: ["manual-review" as const] }];
     const answer = (statement: string) => {
-      const read = parseProof(JSON.stringify({ version: 1, criteria: [{ id: "c1", statement, verdict: "met", how: "Ran it.", evidence: [{ kind: "manual-review", ref: "It moved." }] }], checks: [], changed: [], caveats: [], screenshots: [] }));
+      const read = parseProofAsWritten(JSON.stringify({ version: 1, criteria: [{ id: "c1", statement, verdict: "met", how: "Ran it.", evidence: [{ kind: "manual-review", ref: "It moved." }] }], checks: [], changed: [], caveats: [], screenshots: [] }));
       if (!read.ok) throw Error(JSON.stringify(read.problems));
       return read.proof;
     };

@@ -19,7 +19,7 @@ import { acquire, currentClaim, reap } from "./claim.js";
 import { propose, approve, addApprover, profileDigestOf, type ExecutionProfile } from "./scope.js";
 import { resetAttestationCache } from "./attest.js";
 import { execFileSync } from "node:child_process";
-import { readVerifiedArtifact, writeEvidenceFile } from "./evidence.js";
+import { readVerifiedArtifact, readVerifiedProofForRun, writeEvidenceFile } from "./evidence.js";
 import { agentTurnHistory, openAgentQuestions } from "./agent-board.js";
 import { createHash as sha } from "node:crypto";
 import { fakePid } from "../test/fake-pid.js";
@@ -5166,6 +5166,32 @@ describe("an agent that stops before its handoff keeps its work (run 2085)", () 
     }
   });
 
+  test("a proof saved before keys were taken out is read without them", () => {
+    const half = "wJ4xQ7z/".repeat(5), run = store.startRun({ taskRef, leaseId: "test-lease", runner: "builder-1", branch: "feat/a", worktree: wt, now: T0, ...presented(store, taskRef, "builder") });
+    const old = Buffer.from(JSON.stringify({ version: 1, criteria: [{ id: "c1", statement: `Works with ${keyShaped}.`, verdict: "met", how: `And ${half} too.` }], checks: [], changed: [], caveats: [], screenshots: [] }));
+    // Written as it was then: past the check that a save now ends with.
+    const key = writeEvidenceFile(evidence, run, "proof.json", old);
+    store.saveArtifact({ run, kind: "proof", key, bytesOriginal: old.length, bytesStored: old.length, truncated: false, sha256: sha("sha256").update(old).digest("hex"), capture: "old" }, T0);
+    const read = readVerifiedProofForRun(store, evidence, run);
+    expect(read).toMatchObject({ ok: true, proof: { criteria: [{ id: "c1" }] } });
+    for (const part of [keyStart, half]) expect(JSON.stringify(read)).not.toContain(part);
+  });
+
+  test("a proof that is refused says why without a key's other half", async () => {
+    const half = "wJ4xQ7z/".repeat(5), twice = { id: half, statement: "It works.", verdict: "met", how: `With ${keyShaped}.` };
+    const { runId, result } = buildWith(async (_file, args) => {
+      writeSync2(join2(wt, "names.ts"), "export const name = \"new\";\n");
+      writeSync2(join2(wt, doneFrom(promptOf(args))), JSON.stringify({ version: 2, status: "completed", conclusion: "Renamed it." }));
+      writeSync2(join2(wt, /STANDING-ORDERS-PROOF-[0-9a-f]{16}\.json/.exec(promptOf(args))![0]), JSON.stringify({ version: 1, criteria: [twice, twice], checks: [], changed: ["names.ts"], caveats: [], screenshots: [] }));
+      return { ...OK, stdout: AGENT_SAID };
+    });
+    expect(await result).toMatchObject({ ok: true, committed: true });
+    const verdict = store.proofVerdictFor(runId)!;
+    expect(verdict.reasons.join(" ")).toContain("appears twice");
+    expect(JSON.stringify(verdict)).not.toContain(half);
+    expect(keptWithKey()).toEqual([]);
+  });
+
   test("a path that names a changed file is that file, whatever key the proof holds elsewhere", async () => {
     const path = "src/components/SettingsPanelV2/AuthenticationProvider.ts";
     const { runId, result } = buildWith(async (_file, args) => {
@@ -5180,6 +5206,7 @@ describe("an agent that stops before its handoff keeps its work (run 2085)", () 
     const read = readVerifiedArtifact(evidence, store.artifactsFor(runId).find(one => one.kind === "proof")!), saved = read.ok ? read.content.toString("utf8") : "";
     expect(store.proofVerdictFor(runId)).toMatchObject({ verdict: "attested" });
     expect(saved).toContain(path);
+    expect(readVerifiedProofForRun(store, evidence, runId)).toMatchObject({ ok: true, proof: { changed: [path], criteria: [{ evidence: [{ ref: path }] }] } });
     expect(keptWithKey()).toEqual([]);
   });
 
