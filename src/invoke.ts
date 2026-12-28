@@ -240,8 +240,8 @@ export const HOST_EXIT_GRACE_MS = 2_000;
 /**
  * When a detached run host crashes while its agent or another witnessed/owned process still survives,
  * keep the invocation held (renewing the claim lease and preserving `run-<id>.json`) until custody proves
- * every process of the run gone — or throw `RunHostHandedOff` if the worker stops or hands off so the claim,
- * worktree, and pointer stay intact for the next worker.
+ * every process of the run gone — or throw `RunHostHandedOff` if the worker stops, hands off or reaches the end of its
+ * `--for` window, so the claim, worktree, and pointer stay intact for the next worker.
  */
 async function waitForHostCustody(
   store: Store,
@@ -268,9 +268,11 @@ async function waitForHostCustody(
     if (options.shouldHandoff?.() === true) {
       throw new RunHostHandedOff(runId, hostDir);
     }
-    if (options.shouldStop?.() === true || store.workerShutdown) {
+    const stopping = options.shouldStop?.() === true || store.workerShutdown !== undefined;
+    if (stopping || store.windowEnded) {
       if (stopSeenAt === null) stopSeenAt = Date.now();
-      if (Date.now() - stopSeenAt >= stopGraceMs) {
+      // The end of the window lets what is under way finish, so what a host left behind gets its moment too.
+      if (Date.now() - stopSeenAt >= (stopping ? stopGraceMs : HOST_EXIT_GRACE_MS)) {
         throw new RunHostHandedOff(runId, hostDir);
       }
     }

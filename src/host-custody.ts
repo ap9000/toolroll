@@ -50,31 +50,61 @@ export function runOccupancyProblem(store: Store, runId: number, now: Date): str
   return null;
 }
 
-/** Call under the same write lock as the admission, release or transfer. It asks the engine what still runs, so a
- * caller that can wait calls it once before its transaction too: what that finds ended isn't asked about again. Each row
- * belongs to one lease, including repair children and already-finished children. */
-export function hostedLeaseHeld(store: Store, lease: string, now: Date): boolean {
-  const rows = store.handle.prepare(`WITH RECURSIVE owned(id) AS (SELECT id FROM run WHERE lease_id=? UNION SELECT c.id FROM run c JOIN owned p ON c.parent_run=p.id)
+/** A run's launch as it is now. A later one for the same run always has another process row. */
+const launchMark = (store: Store, id: number): string => JSON.stringify([
+  store.handle.prepare("SELECT value FROM housekeeping_cursor WHERE key=?").get(`run_launch:${id}`)?.value ?? null,
+  store.handle.prepare("SELECT MAX(id) AS id FROM run_process WHERE run=?").get(id)?.id ?? null]);
+
+type SavedLaunch = { id: number; binding: unknown };
+
+/** The runs of one lease whose launch isn't known to have ended, repair children and already-finished ones included. */
+const unsettledLaunches = (store: Store, lease: string): SavedLaunch[] =>
+  store.handle.prepare(`WITH RECURSIVE owned(id) AS (SELECT id FROM run WHERE lease_id=? UNION SELECT c.id FROM run c JOIN owned p ON c.parent_run=p.id)
     SELECT r.id, b.value AS binding
     FROM run r LEFT JOIN housekeeping_cursor b ON b.key = 'run_launch:' || r.id
     LEFT JOIN service_cursor q ON q.key = 'host-quiescent:' || r.id
     LEFT JOIN service_cursor h ON h.key = 'host-reserved:' || r.id
-    WHERE q.key IS NULL AND r.id IN (SELECT id FROM owned) AND (h.value = 1 OR (r.outcome IS NULL AND b.key IS NOT NULL))`).all(lease);
-  for (const row of rows) {
-    const id = Number(row.id);
-    let binding;
-    try { binding = JSON.parse(String(row.binding)); } catch { return true; }
-    if (!binding || binding.phase !== "host-launch-started") return true;
-    const digest = hostIdentityKey({ ...binding, runId: id });
-    const sealed = () => store.handle.prepare("SELECT value FROM housekeeping_cursor WHERE key=?").get(`run_launch:${id}`)?.value === row.binding
-      && store.serviceCursor(`host-sealed:${id}:${digest}`) !== 0;
-    if (!sealed() || runOccupancyProblem(store, id, now) !== null) return true;
-    const released = store.transact(() => {
-      if (!sealed()) return false;
+    WHERE q.key IS NULL AND r.id IN (SELECT id FROM owned) AND (h.value = 1 OR (r.outcome IS NULL AND b.key IS NOT NULL))`)
+    .all(lease).map(row => ({ id: Number(row.id), binding: row.binding }));
+
+function launchSealed(store: Store, { id, binding }: SavedLaunch): boolean {
+  let launch;
+  try { launch = JSON.parse(String(binding)); } catch { return false; }
+  return launch?.phase === "host-launch-started" && store.serviceCursor(`host-sealed:${id}:${hostIdentityKey({ ...launch, runId: id })}`) !== 0;
+}
+
+/** Runs whose processes were all seen to have ended, each with its launch's mark. */
+type EndedLaunches = ReadonlyMap<number, string>;
+
+/** Asks the engine, with the database free, whether everything `ids` and their lease started has ended, and throws with
+ * what hasn't. It settles nothing: `hostedLeaseHeld`, given the answer, does, in the transaction that ends the lease. */
+export function endedLaunches(store: Store, lease: string, ids: readonly number[], now: Date): EndedLaunches {
+  const launches = unsettledLaunches(store, lease);
+  if (!launches.every(one => launchSealed(store, one))) throw Error("Waiting for proof that every host stopped");
+  const ended = new Map<number, string>();
+  for (const id of new Set([...ids, ...launches.map(one => one.id)])) {
+    ended.set(id, launchMark(store, id));
+    const problem = runOccupancyProblem(store, id, now);
+    if (problem !== null) throw Error(`Run #${id}: ${problem}`);
+  }
+  return ended;
+}
+
+/** Call under the same write lock as the admission, release or transfer. It asks the engine what still runs, unless the
+ * caller already did (`ended`): then only those launches ended, and only while no later one took their place. */
+export function hostedLeaseHeld(store: Store, lease: string, now: Date, ended?: EndedLaunches): boolean {
+  const same = (id: number, mark: string | undefined): boolean => mark === launchMark(store, id)
+    && store.handle.prepare("SELECT 1 FROM run_process WHERE run=? AND exited_at IS NULL LIMIT 1").get(id) === undefined;
+  if (ended !== undefined && ![...ended].every(([id, mark]) => same(id, mark))) return true;
+  for (const launch of unsettledLaunches(store, lease)) {
+    const { id } = launch, mark = ended === undefined ? launchMark(store, id) : ended.get(id);
+    if (!launchSealed(store, launch) || (ended === undefined && runOccupancyProblem(store, id, now) !== null)) return true;
+    const settled = store.transact(() => {
+      if (!same(id, mark)) return false;
       store.setServiceCursor(`host-quiescent:${id}`, 1, now);
       return true;
     });
-    if (!released) return true;
+    if (!settled) return true;
   }
   return false;
 }

@@ -172,7 +172,7 @@ import { updateStatus, updateSummaryLine } from "./update-status.js";
 import { AdoptionMarkerRetry, readActiveUpdateJournal, WORKER_ADOPTION_BOOT, updateActivationGated, updateHostHandoffActive } from "./update-primitives.js";
 import { HOST_EXIT_GRACE_MS, hostStopControls, RunHostHandedOff } from "./invoke.js";
 import { AbortedHostLaunch, confirmLegacyHandoff, legacyRunHostCustodyCallbacks, runHostCustodyCallbacks } from "./process-custody.js";
-import { hostedLeaseHeld, hostIdentityKey, isEngineOwnedHost, openRunAttempts, runOccupancyProblem } from "./host-custody.js";
+import { endedLaunches, hostedLeaseHeld, hostIdentityKey, isEngineOwnedHost, openRunAttempts } from "./host-custody.js";
 import { drainLegacyRunHostEvents, inspectRunHostAsync, pruneClosedRunHostRecords, pruneStartupRunHosts, readRunAdoptionContext, removeVerifiedRunHostRecord, runHostsRoot, superviseRunHost, tailLegacyRunHost, writeRunHostStopBound, type InspectedRunHost, type RunHostRecord } from "./run-host.js";
 import { pruneGeminiHomes } from "./gemini-home.js";
 import { realProcessProbe, type ProcessProbe } from "./runner-process.js";
@@ -20031,6 +20031,12 @@ export async function adoptStartupRunsForRepo(
     // What is under way is finished. Only what would wait and try again ends here, with the attempt still held by its
     // claim, exactly as a stop leaves it.
     const leaving = () => stopping() || store.windowEnded === true;
+    /** Waits before the next try; false when there shouldn't be one, which the wait itself can bring. */
+    const again = async (ms: number): Promise<boolean> => {
+      if (leaving()) return false;
+      await new Promise(resolveWait => setTimeout(resolveWait, ms));
+      return !leaving();
+    };
     const inspect = (id: number) => inspectRunHostAsync(args.stateDir, id, args.hostProbe, store.databaseFile() ?? undefined);
     const root = store.getRun(runId)!;
     let aborted = args.interruptedRun === runId ? args.abortedLaunch : undefined;
@@ -20371,8 +20377,7 @@ export async function adoptStartupRunsForRepo(
           initial = undefined;
           const journal = readActiveUpdateJournal(args.stateDir);
           if (args.waitingForFolder?.() || (journal?.phase === "rolling-back" && journal.restoredDatabase !== true)) {
-            if (leaving()) return;
-            await new Promise(resolveWait => setTimeout(resolveWait, 250));
+            if (!await again(250)) return;
             continue;
           }
           if (!ownsAttempt(true)) return false;
@@ -20478,8 +20483,7 @@ export async function adoptStartupRunsForRepo(
                 continue;
               }
             }
-            await new Promise(resolveWait => setTimeout(resolveWait, 250));
-            if (leaving()) return;
+            if (!await again(250)) return;
             continue;
           }
           if (!drain) {
@@ -20505,8 +20509,7 @@ export async function adoptStartupRunsForRepo(
           if (stopping()) return;
           noteProblem(describe(error));
         }
-        if (leaving()) return;
-        await new Promise(resolveWait => setTimeout(resolveWait, args.waitingForFolder?.() || updateActivationGated(args.stateDir) ? 250 : crashReplayRetryMs));
+        if (!await again(args.waitingForFolder?.() || updateActivationGated(args.stateDir) ? 250 : crashReplayRetryMs)) return;
       }
     };
 
@@ -20546,18 +20549,14 @@ export async function adoptStartupRunsForRepo(
       // What still runs is asked of the engine with the database free. Every process that could start one had ended by
       // now, and who owns the attempt and its checkout is read again under the lock.
       if (!ownsAttempt()) return true;
-      if (hostedLeaseHeld(store, row.lease_id, now)) throw Error("Waiting for proof that every host stopped");
-      for (const id of ids) {
-        const problem = runOccupancyProblem(store, id, now);
-        if (problem) throw Error(`Run #${id}: ${problem}`);
-      }
+      const ended = endedLaunches(store, row.lease_id, ids, now);
       const finished = store.transact(() => {
         if (!ownsAttempt()) return false;
         const db = store.handle;
         const latest = db.prepare("SELECT lease_id, released_at FROM claim WHERE task_ref=? ORDER BY lease_generation DESC LIMIT 1").get(row.task_ref);
         const current = latest?.lease_id === row.lease_id;
 
-        if (hostedLeaseHeld(store, row.lease_id, now)) throw Error("Waiting for proof that every host stopped");
+        if (hostedLeaseHeld(store, row.lease_id, now, ended)) throw Error("Waiting for proof that every host stopped");
         // Publish the unverified checkout before any close, requeue or wake.
         // A failed write rolls back the entire hand-back for the owner's retry.
         if ((current || claimless) && checkout) {
@@ -20657,9 +20656,10 @@ export async function adoptStartupRunsForRepo(
     // Rediscover any new host, drain the attempt and retry only the hand-back.
     tasks.push((async () => {
       // A replay that just stalled gets a pause before its next try.
-      if (crashed) await new Promise(resolveWait => setTimeout(resolveWait, crashReplayRetryMs));
+      if (crashed && !await again(crashReplayRetryMs)) return;
       if (!interruptAttempt && !crashed) {
         try { if (!await job(runId, false, first)) return; } catch (error) {
+          if (error instanceof RunHostHandedOff && leaving()) return;
           if (error instanceof AbortedHostLaunch) {
             aborted = error;
             // A follow-up turn may have replaced and then removed the pointer seen at startup.
@@ -20676,9 +20676,7 @@ export async function adoptStartupRunsForRepo(
           if (store.isClosed) return;
           noteProblem(describe(error));
         }
-        if (leaving()) return;
-        await new Promise(resolveWait => setTimeout(resolveWait, Math.min(250, crashReplayRetryMs)));
-      } while (!stopping());
+      } while (await again(Math.min(250, crashReplayRetryMs)));
     })().finally(() => clearInterval(renewal)));
   }));
   return { carried, tasks };
