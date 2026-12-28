@@ -50,6 +50,21 @@ export { flowSecretNames, readFlowSecrets, SECRET_NAME, setFlowSecret } from "./
 
 export type Fetcher = typeof fetch;
 
+type Sent = { url: string; method: string; headers: Record<string, string>; body: string | undefined };
+const MOST_HOPS = 20;
+
+/** The request an answer sends on to `location`, as a browser makes it: a POST answered 301, 302 or 303 becomes a GET
+ * with no body, and what signs a request in stays with the address it was for. Null when that is no web address. */
+function redirected(from: Sent, status: number, location: string): Sent | null {
+  let to: URL;
+  try { to = new URL(location, from.url); } catch { return null; }
+  if ((to.protocol !== "https:" && to.protocol !== "http:") || to.username !== "" || to.password !== "") return null;
+  const reads = status === 303 || (status < 303 && from.method === "POST"), elsewhere = to.origin !== new URL(from.url).origin;
+  const headers = Object.fromEntries(Object.entries(from.headers).filter(([name]) =>
+    !(reads && /^content-/i.test(name)) && !(elsewhere && /^(?:authorization|proxy-authorization|cookie|host)$/i.test(name))));
+  return { url: to.href, method: reads ? "GET" : from.method, headers, body: reads ? undefined : from.body };
+}
+
 export async function runRequest(stage: FlowStage, card: FlowCardRow, repo: string, io: { fetch: Fetcher; dir: string | null }): Promise<ActionOutcome> {
   const request = stage.request!;
   const secrets = readFlowSecrets(io.dir, repo);
@@ -81,13 +96,24 @@ export async function runRequest(stage: FlowStage, card: FlowCardRow, repo: stri
   }
   const where = (() => { try { const parsed = new URL(url); return `${parsed.host}${parsed.pathname === "/" ? "" : parsed.pathname}`; } catch { return "the address"; } })();
   const shown = (() => { try { const parsed = new URL(url); return `${parsed.origin}${parsed.pathname}${parsed.search === "" ? "" : "?…"}`; } catch { return url; } })();
-  let response: Response;
-  try {
-    // A secret goes only to the address on the step.
-    response = await io.fetch(url, { method: request.method, redirect: signed ? "manual" : "follow", headers, ...(body === undefined ? {} : { body }), signal: AbortSignal.timeout(30_000) });
-  } catch (error) {
-    if (neverReached(error)) return { state: "retry", said: `Couldn't reach ${where}.` };
-    return { state: "unknown", said: error instanceof Error && error.name === "TimeoutError" ? `${where} didn't answer within 30 seconds.` : `The connection to ${where} ended before it answered.` };
+  let sent: Sent = { url, method: request.method, headers, body }, response: Response, hops = 0;
+  const signal = AbortSignal.timeout(30_000);
+  for (;;) {
+    try {
+      // A secret goes only to the address on the step. Without one, a read follows on by itself; anything else is
+      // followed here, a hop at a time: once one server has answered, a later failure no longer means nothing was done.
+      response = await io.fetch(sent.url, { method: sent.method, redirect: signed || request.method !== "GET" ? "manual" : "follow", headers: sent.headers, ...(sent.body === undefined ? {} : { body: sent.body }), signal });
+    } catch (error) {
+      if (hops > 0) return { state: "unknown", said: `${where} sent this on to another address, which didn't answer.` };
+      if (neverReached(error)) return { state: "retry", said: `Couldn't reach ${where}.` };
+      return { state: "unknown", said: error instanceof Error && error.name === "TimeoutError" ? `${where} didn't answer within 30 seconds.` : `The connection to ${where} ended before it answered.` };
+    }
+    const location = signed || request.method === "GET" || ![301, 302, 303, 307, 308].includes(response.status) ? null : response.headers.get("location");
+    if (location === null) break;
+    await response.body?.cancel();
+    const next = redirected(sent, response.status, location);
+    if (next === null || ++hops > MOST_HOPS) return { state: "unknown", said: `${where} sent this on to an address that can't be used.` };
+    sent = next;
   }
   if (signed && response.status >= 300 && response.status < 400 && response.headers.has("location")) {
     await response.body?.cancel();
@@ -97,7 +123,9 @@ export async function runRequest(stage: FlowStage, card: FlowCardRow, repo: stri
   const log = `${request.method} ${shown}\n→ ${response.status} ${response.statusText}\n\n${clip(answered, 64_000)}`;
   const first = answered.trim().split("\n")[0]?.slice(0, 160) ?? "";
   if (response.ok) return { state: "passed", said: `${where} answered ${response.status}.`, log, output: answered };
-  if (response.status === 429 || response.status >= 500) return { state: "retry", said: `${where} answered ${response.status}${first === "" ? "" : `: ${first}`}.`, log };
+  // Busy means it wasn't done. Any other trouble at a server, or any at all once this was sent on, may have come after it was.
+  const busy = response.status === 429 || response.status === 503;
+  if (busy || response.status >= 500) return { state: busy && hops === 0 ? "retry" : "unknown", said: `${where} answered ${response.status}${first === "" ? "" : `: ${first}`}.`, log };
   return { state: "failed", said: `${where} refused it (${response.status})${first === "" ? "" : `: ${first}`}.`, log, output: answered };
 }
 

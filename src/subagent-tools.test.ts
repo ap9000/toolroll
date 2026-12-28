@@ -279,7 +279,7 @@ test("Toolroll stops while a subagent's call is being made: a look-up is made ag
   const never = turns();
   await runFlowSteps(store, repo, at(4), io(never));
   expect(never.prompts).toEqual([]);
-  expect(store.subagentCallsOn(refund)[0]).toMatchObject({ state: "failed", result: "Toolroll stopped while making this call, so nobody can tell whether it went through." });
+  expect(store.subagentCallsOn(refund)[0]).toMatchObject({ state: "failed", result: "Toolroll stopped while making this call. Nobody can tell whether it went through." });
   expect(store.getFlowCard(refund)).toMatchObject({ stage: "maya", waiting: expect.stringMatching(/^Toolroll stopped while .*refund.* was being used\. Toolroll can't tell whether it went through\./i) });
   store.updateFlowCard(refund, { state: "cancelled" }, at(4));
 
@@ -288,6 +288,24 @@ test("Toolroll stops while a subagent's call is being made: a look-up is made ag
   expect(store.getFlowCard(lookup)!.stage).toBe("inbox");
   expect(asked).toEqual(["refund_order", "lookup_order"]);
   expect(made()).toEqual([]);
+});
+
+test("once a call got no answer, the same action asks its person on that visit, though its rule lets it act alone; reading stays free", async () => {
+  setToolRules(store, mate, "shop", { refund_order: { use: "free" } }, "alex", T0, PROVED);
+  const card = cardFor("Refund $5 on order 1051"), asked: string[] = [];
+  const use = (tool: string) => ({ action: "use_tool", tool: `shop.${tool}`, input: '{"order": "1051", "amount": 5}', reason: "Asked." });
+  const silent = async (_spec: unknown, _secrets: unknown, name: string) => { asked.push(name); return { ok: false as const, problem: "It did not answer within 120 seconds.", unanswered: true as const }; };
+  await runFlowSteps(store, repo, at(1), { ...io(turns(use("refund_order"), use("lookup_order"), use("lookup_order"), use("refund_order"))), callTool: silent });
+  expect(asked).toEqual(["refund_order", "lookup_order", "lookup_order"]);
+  expect(store.subagentCallsOn(card).map(one => [one.action, one.state, one.result])).toEqual([
+    ["refund_order", "failed", "It did not answer within 120 seconds. Nobody can tell whether it went through."],
+    ...Array.from({ length: 2 }, () => ["lookup_order", "failed", "It did not answer within 120 seconds. Nobody can tell whether it went through."]),
+    ["refund_order", "asked", "An earlier call here got no answer, so it may have gone through already."]]);
+  expect(store.openSubagentQuestionOn(card, 1)).toMatchObject({ askedOf: "alex" });
+  // On another card it acts alone, as its rule says.
+  const other = cardFor("Refund $5 on order 1052");
+  await runFlowSteps(store, repo, at(3), { ...io(turns(use("refund_order"), { action: "route", answer: "Refunded", text: "", reason: "Done." })), callTool: async (_spec, _secrets, name) => { asked.push(name); return { ok: true, text: "Refunded", isError: false }; } });
+  expect(store.subagentCallsOn(other).map(one => one.state)).toEqual(["done"]);
 });
 
 test("an approved call is made only if its rules still allow it when it's made", async () => {

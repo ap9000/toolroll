@@ -43,6 +43,7 @@ import { JEV_MODEL, askJev, readJevAnswers, sortLog, sortRequest, sortState, sor
 import { openSkillStep, readSkillStepSession, nextTitleOf, skillInputs, skillOf, skillWaiting } from "./skill-step-runtime.js";
 import { skillAsks, writeSkillWords } from "./skill-step-write.js";
 import { claudeDraftRunner, DRAFT_CHARS, DRAFT_TIMEOUT, draftPrompt, wholeDraft, type DraftRunner } from "./flow-draft.js";
+import { neverRan, type ExecResult } from "./exec.js";
 import { overruns, passOn, TEXT_LIMITS, writeWithin } from "./text-limits.js";
 import { readFlowSecrets, sendingReady, runRequest, sendEmail, toolWaiting, useTool, type MailSender, type ToolCaller } from "./flow-actions.js";
 import { cleanFolder, flowLaunch, runCode } from "./flow-code.js";
@@ -509,6 +510,10 @@ function withoutBrowser<T extends { browser?: true }>(grants: T): T {
 
 /** What an update's run keeps once its comment is posted, so trying again to close the issue never posts it twice. */
 const COMMENTED = JSON.stringify({ commented: true });
+/** Whether a failed `gh api` certainly posted nothing: it never ran, isn't signed in (its exit 4), never connected, or
+ * GitHub said no (4xx, which gh ends its line with). Any other end, a 5xx included, may have come after the comment did. */
+const surelyNotPosted = (ran: ExecResult): boolean => neverRan(ran) || (ran.signal == null
+  && (ran.code === 4 || /\(HTTP 4\d\d\)\s*$|^error connecting to |\bdial tcp\b/m.test(ran.stderr)));
 /** Linear answered, and the answer was no. */
 class LinearSaid extends Error {}
 
@@ -529,8 +534,10 @@ async function updateSource(store: Store, stage: FlowStage, card: FlowCardRow, i
     const [, repo, what, number] = github;
     if (!commented) {
       const posted = await io.gh("gh", ["api", "-X", "POST", `repos/${repo}/issues/${number}/comments`, "-f", `body=${text}`], { timeoutMs: 20_000 });
+      if (posted.stoppedByPlane === true) return { state: "unknown", said: "Toolroll stopped while it was posting the comment." };
       if (posted.timedOut) return { state: "unknown", said: "GitHub didn't answer in time." };
-      if (posted.code !== 0) return { state: "retry", said: `GitHub didn't take the comment: ${(posted.stderr || posted.stdout).trim().split("\n")[0]?.slice(0, 160)}.` };
+      const words = (posted.stderr || posted.stdout).trim().split("\n")[0]?.slice(0, 160) ?? "";
+      if (posted.code !== 0) return surelyNotPosted(posted) ? { state: "retry", said: `GitHub didn't take the comment: ${words}.` } : { state: "unknown", said: `GitHub didn't confirm the comment${words === "" ? "" : `: ${words}`}.` };
     }
     if (stage.close === true && what === "issues") {
       const closed = await io.gh("gh", ["api", "-X", "PATCH", `repos/${repo}/issues/${number}`, "-f", "state=closed", "-f", "state_reason=completed"], { timeoutMs: 20_000 });
@@ -547,6 +554,7 @@ async function updateSource(store: Store, stage: FlowStage, card: FlowCardRow, i
     const ask = async (query: string, variables: Record<string, unknown>) => {
       const response = await io.fetch(LINEAR_URL, { method: "POST", headers: { "content-type": "application/json", authorization: key }, body: JSON.stringify({ query, variables }), signal: AbortSignal.timeout(20_000) });
       const body = await response.json() as { data?: Record<string, unknown>; errors?: { message?: string }[] };
+      if (response.status >= 500) throw new Error(`Linear said: status ${response.status}.`);
       if (!response.ok || (body.errors?.length ?? 0) > 0) throw new LinearSaid(`Linear said: ${(body.errors?.[0]?.message ?? `status ${response.status}`).slice(0, 160)}.`);
       return body.data ?? {};
     };
@@ -566,7 +574,7 @@ async function updateSource(store: Store, stage: FlowStage, card: FlowCardRow, i
       }
       return { state: "passed", said: `Commented on ${linear}.` };
     } catch (error) {
-      if (posting && !(error instanceof LinearSaid) && !neverReached(error)) return { state: "unknown", said: "Linear didn't answer." };
+      if (posting && !(error instanceof LinearSaid) && !neverReached(error)) return { state: "unknown", said: "Linear didn't confirm the comment." };
       return { state: "retry", said: error instanceof Error ? error.message : "Couldn't reach Linear.", ...(commented ? { decisionJson: COMMENTED } : {}) };
     }
   }

@@ -209,17 +209,35 @@ describe("updating the issue a card came from", () => {
     expect(halfway).toEqual(["POST", "PATCH", "PATCH"]);
     expect(store.getFlowCard(half)!.stage).toBe("done");
 
-    // GitHub down: retried 5 and 15 minutes later, then the card says so.
+    // No, or no way there: nothing was posted, so it is retried 5 and 15 minutes later, then the card says so.
     const flaky = store.addFlowCard({ flow, title: "Flaky", description: null, stage: "close-it", by: "GitHub", byKind: "automation", source: { kind: "github", label: "GitHub issue #13", url: "https://github.com/acme/shop/issues/13" } }, at(6));
-    const down = vi.fn<Runner>(async () => ({ code: 1, stdout: "", stderr: "HTTP 502: Bad Gateway", timedOut: false, notFound: false }));
+    const down = vi.fn<Runner>(async () => ({ code: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)", timedOut: false, notFound: false }));
     await runFlowSteps(store, repo, at(7), io({ gh: down }));
-    expect(store.getFlowCard(flaky)!.waiting).toBe("GitHub didn't take the comment: HTTP 502: Bad Gateway. Trying again in 5 minutes.");
+    expect(store.getFlowCard(flaky)!.waiting).toBe("GitHub didn't take the comment: gh: Not Found (HTTP 404). Trying again in 5 minutes.");
     await runFlowSteps(store, repo, at(8), io({ gh: down }));
     expect(down).toHaveBeenCalledTimes(1);
     await runFlowSteps(store, repo, at(13), io({ gh: down }));
     await runFlowSteps(store, repo, at(29), io({ gh: down }));
     expect(down).toHaveBeenCalledTimes(3);
-    expect(store.getFlowCard(flaky)).toMatchObject({ stage: "close-it", waiting: "GitHub didn't take the comment: HTTP 502: Bad Gateway. It didn't work after three tries. Fix it, then move the card to try again." });
+    expect(store.getFlowCard(flaky)).toMatchObject({ stage: "close-it", waiting: "GitHub didn't take the comment: gh: Not Found (HTTP 404). It didn't work after three tries. Fix it, then move the card to try again." });
+  });
+
+  test("a GitHub comment that failed is posted again only when it certainly wasn't posted; any other end asks its person", async () => {
+    const flow = store.createFlow({ repo, name: "Issues", by: "alex", definitionJson: JSON.stringify(flowFromSteps([{ id: "say", title: "Say it", kind: "update", message: "Fixed." }], null)) }, T0);
+    const ends = async (ran: Partial<ExecResult>): Promise<{ posts: number; waiting: string | null }> => {
+      const card = store.addFlowCard({ flow, title: "Crash", description: null, stage: "say", by: "GitHub", byKind: "automation", source: { kind: "github", label: "GitHub issue #15", url: "https://github.com/acme/shop/issues/15" } }, at(1));
+      const gh = vi.fn<Runner>(async () => ({ code: 1, stdout: "", stderr: "", timedOut: false, notFound: false, ...ran }));
+      await runFlowSteps(store, repo, at(1), io({ gh }));
+      const { waiting } = store.getFlowCard(card)!;
+      await runFlowSteps(store, repo, at(7), io({ gh }));
+      store.updateFlowCard(card, { state: "cancelled" }, at(7));
+      return { posts: gh.mock.calls.length, waiting };
+    };
+    for (const sure of [{ notFound: true, code: 127 }, { code: 4, stderr: "To get started with GitHub CLI, please run:  gh auth login" }, { stderr: "gh: Validation Failed (HTTP 422)" },
+      { stderr: "error connecting to api.github.com\ncheck your internet connection" }, { stderr: 'Post "https://api.github.com/x": dial tcp 140.82.1.1:443: connect: connection refused' }])
+      expect(await ends(sure), JSON.stringify(sure)).toEqual({ posts: 2, waiting: expect.stringMatching(/^GitHub didn't take the comment: .* Trying again in 5 minutes\.$/) });
+    for (const unsure of [{ stderr: "gh: Server Error (HTTP 502)" }, { stderr: 'Post "https://api.github.com/x": unexpected EOF' }, { signal: "SIGKILL" as const }, { stoppedByPlane: true, signal: "SIGKILL" as const }, { timedOut: true }, {}])
+      expect(await ends(unsure), JSON.stringify(unsure)).toEqual({ posts: 1, waiting: expect.stringMatching(/Toolroll can't tell whether the comment was posted\. Look at the issue, then move the card on, or to another step and back to post it again\.$/) });
   });
 });
 

@@ -62,6 +62,18 @@ export function ruleFor(grant: Pick<SubagentGrantRow, "actions" | "rules">, acti
   return { use: "free", why: "" };
 }
 
+/** What the receipt of a call that got no answer ends with, whether the tool or Toolroll stopped in the middle. */
+export const MAY_HAVE_ACTED = "Nobody can tell whether it went through.";
+
+/** The rule for a call on this visit: an action that does more than read, once a call of it here got no answer, isn't
+ * made again without a person, whatever its own rule allows. (The receipts are the record, so a restart changes nothing.) */
+export function ruleOnVisit(grant: Pick<SubagentGrantRow, "tool" | "rules" | "actions">, info: ToolActionInfo, input: Record<string, unknown>, made: readonly SubagentCallRow[]): ReturnType<typeof ruleFor> {
+  const rule = ruleFor(grant, info.name, input);
+  const unsure = rule.use === "free" && defaultRule(info).use !== "free"
+    && made.some(one => one.tool === grant.tool && one.action === info.name && one.state === "failed" && one.result?.endsWith(MAY_HAVE_ACTED) === true);
+  return unsure ? { use: "ask", why: "An earlier call here got no answer, so it may have gone through already." } : rule;
+}
+
 /** A rule in words, for the subagent's turn and its page. */
 export function ruleWords(rule: ToolRule): string {
   if (rule.use === "never") return "never";
@@ -266,7 +278,7 @@ export async function makeCall(store: Store, call: SubagentCallRow, repo: string
     answer = { ok: false as const, problem: error instanceof Error ? error.message : "It couldn't be reached." };
   }
   const text = answer.ok ? blank(scrubSecrets(answer.text, values)).trim()
-    : answer.unanswered === true ? `${answer.problem} It may have gone through all the same: look before making it again.` : answer.problem;
+    : answer.unanswered === true ? `${answer.problem} ${MAY_HAVE_ACTED}` : answer.problem;
   const kept = text.length <= RESULT_CHARS ? text : `${text.slice(0, RESULT_CHARS - 1)}…`;
   store.moveSubagentCall(call.id, ["running"], { state: answer.ok && !answer.isError ? "done" : "failed", result: kept || (answer.ok ? "(no answer)" : "It couldn't be reached.") }, now);
   return store.subagentCall(call.id)!;

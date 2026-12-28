@@ -159,6 +159,51 @@ describe("a web request", () => {
     expect(store.getFlowCard(nobody)!.waiting).toBe("Couldn't reach 127.0.0.1:1/x. Trying again in 5 minutes.");
   });
 
+  test("a request sent on to another address: a read follows on; a change is never made twice, wherever it fails after the first server took it", async () => {
+    const got: string[] = [], jumps: Record<string, [number, string]> = {};
+    const hops = createHttp((request, response) => {
+      let body = "";
+      request.on("data", chunk => { body += chunk; });
+      request.on("end", () => {
+        got.push(`${request.method} ${request.url} ${body}${request.headers.authorization === undefined ? "" : " signed"}`);
+        const jump = jumps[request.url!];
+        if (jump === undefined) response.end("here");
+        else if (jump[1] === "") response.writeHead(jump[0]).end();
+        else response.writeHead(jump[0], { location: jump[1] }).end();
+      });
+    });
+    await new Promise<void>(resolve => hops.listen(0, "127.0.0.1", resolve));
+    const at0 = `http://127.0.0.1:${(hops.address() as { port: number }).port}`;
+    const goes = async (method: "GET" | "POST", path: string, headers = {}) => {
+      got.length = 0;
+      const card = cardIn(flowOf([{ title: "Inbox", kind: "inbox" }, { id: "call", title: "Call", kind: "request", method, url: `${at0}${path}`, headers, ...(method === "GET" ? {} : { body: "x=1" }), ifFails: "Inbox" }]), "call");
+      for (const minute of [1, 7]) await runFlowSteps(store, repo, at(minute), io());
+      const { stage, waiting, note } = store.getFlowCard(card)!;
+      store.updateFlowCard(card, { state: "cancelled" }, at(7));
+      return { stage, said: waiting ?? note, got: [...got] };
+    };
+    const unsure = expect.stringContaining("Toolroll can't tell whether it went through.");
+    try {
+      Object.assign(jumps, { "/see": [303, "/there"], "/keep": [307, "/there"], "/gone": [307, "http://127.0.0.1:1/x"], "/busy": [303, "/full"], "/full": [503, ""], "/odd": [302, "ftp://files.example/x"], "/round": [307, "/round"], "/broke": [500, ""] });
+      expect(await goes("POST", "/see")).toEqual({ stage: "done", said: null, got: ["POST /see x=1", "GET /there "] });
+      expect(await goes("POST", "/keep")).toEqual({ stage: "done", said: null, got: ["POST /keep x=1", "POST /there x=1"] });
+      expect(await goes("POST", "/gone")).toEqual({ stage: "call", said: unsure, got: ["POST /gone x=1"] });
+      expect(await goes("POST", "/busy")).toEqual({ stage: "call", said: unsure, got: ["POST /busy x=1", "GET /full "] });
+      expect(await goes("POST", "/odd")).toEqual({ stage: "call", said: unsure, got: ["POST /odd x=1"] });
+      expect(await goes("POST", "/broke")).toEqual({ stage: "call", said: unsure, got: ["POST /broke x=1"] });
+      expect((await goes("POST", "/round")).got).toHaveLength(21);
+      expect((await goes("POST", "/full")).got).toHaveLength(2);
+      expect((await goes("GET", "/gone")).got).toHaveLength(2);
+      // What signs a request in goes to its own address only: a typed header is dropped elsewhere, a saved secret never sent on.
+      jumps["/away"] = [307, `${base}/other`];
+      expect(await goes("POST", "/away", { Authorization: "Basic typed" })).toMatchObject({ stage: "done", got: ["POST /away x=1 signed"] });
+      expect(seen.at(-1)).toMatchObject({ method: "POST", url: "/other", body: "x=1" });
+      expect(seen.at(-1)!.headers).not.toHaveProperty("authorization");
+      setFlowSecret(dir, repo, "CRM_TOKEN", "tok-live-9f8e7d6c");
+      expect(await goes("POST", "/keep", { Authorization: "Bearer {{secret.CRM_TOKEN}}" })).toMatchObject({ stage: "inbox", said: expect.stringContaining("won't pass your secret on"), got: ["POST /keep x=1 signed"] });
+    } finally { await new Promise<void>(resolve => { hops.closeAllConnections(); hops.close(() => resolve()); }); }
+  });
+
   test("an answer is passed on whole up to 12,000 characters; longer is attached whole to the card and linked, never cut", async () => {
     const flow = flowOf([{ id: "call", title: "Look it up", kind: "request", method: "GET", url: `${base}/x` }]);
     const fits = cardIn(flow, "call");

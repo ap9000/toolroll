@@ -26,7 +26,7 @@ import { notifyPeople } from "./flow-people.js";
 import { claudeTurnRunner, parseSoul, readTurn, subagentActor, subagentLabel, TURN_TIMEOUT_MS, turnOverruns, turnPrompt, type TurnAnswer, type TurnContext, type TurnRunner } from "./subagents.js";
 import { passOn, shortenAsk, TEXT_LIMITS } from "./text-limits.js";
 import { LIMITS } from "./decision.js";
-import { callName, callOutcome, callWords, inputProblem, makeCall, offeredTools, refreshGrants, ruleFor, type OfferedTool, type ToolIo } from "./subagent-tools.js";
+import { callName, callOutcome, callWords, inputProblem, makeCall, offeredTools, refreshGrants, ruleOnVisit, type OfferedTool, type ToolIo } from "./subagent-tools.js";
 import { ACCEPT, answerSuggestion, considerSuggestion, memoriesFor, remember } from "./subagent-memory.js";
 import { replyToAsker } from "./subagent-desk.js";
 import { subagentAttemptWithBackup } from "./subagent-backup.js";
@@ -192,7 +192,7 @@ async function useTool(store: Store, flow: FlowRow, stage: FlowStage, card: Flow
     if (grant === null || info === undefined) return refuse(input, "This tool action is no longer available.");
     const problem = inputProblem(info, input);
     if (problem !== null) return refuse(input, problem);
-    const rule = ruleFor(grant, action, input);
+    const rule = ruleOnVisit(grant, info, input, store.subagentCallsOn(card.id, card.entry));
     if (rule.use === "never") return refuse(input, rule.why);
     if (rule.use === "free") {
       const id = store.addSubagentCall({ ...receipt, input, rule: "free", state: "running" }, now);

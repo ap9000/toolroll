@@ -14,7 +14,7 @@ import { notifyPeople } from "./flow-people.js";
 import { flowPersonOf } from "./flow-send.js";
 import type { FlowStage } from "./flows.js";
 import type { FlowCardRow, FlowRow, FlowStepRunRow, Store } from "./store.js";
-import { callName, defaultRule } from "./subagent-tools.js";
+import { callName, defaultRule, MAY_HAVE_ACTED } from "./subagent-tools.js";
 
 /** A step claimed before steps were held (an older Toolroll) counts as left once no time limit could still be running. */
 const UNHELD_MS = 75 * 60_000;
@@ -78,7 +78,7 @@ export function takeUpStep(store: Store, flow: FlowRow, stage: FlowStage, card: 
     const step = { card: card.id, entry: card.entry, attempt: run.attempts };
     // A subagent's own tool calls are kept one by one (subagent_call): one it was making when Toolroll stopped.
     const calls = run.kind === "subagent" ? store.subagentCallsOn(card.id, card.entry).filter(one => one.state === "running") : [];
-    for (const call of calls) store.moveSubagentCall(call.id, ["running"], { state: "failed", result: "Toolroll stopped while making this call, so nobody can tell whether it went through." }, now);
+    for (const call of calls) store.moveSubagentCall(call.id, ["running"], { state: "failed", result: `Toolroll stopped while making this call. ${MAY_HAVE_ACTED}` }, now);
     const acted = calls.find(one => defaultRule({ name: one.action, readOnly: false }).use !== "free");
     if (acted !== undefined) { askWhetherItRan(store, flow, stage, step, `Toolroll stopped while ${callName(acted.tool, acted.action)} was being used. ${cantTell(stage)}`, now); return false; }
     if (actsOutside(stage, card)) { askWhetherItRan(store, flow, stage, step, `Toolroll stopped in the middle of this step. ${cantTell(stage)}`, now); return false; }
