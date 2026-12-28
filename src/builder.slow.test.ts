@@ -1,6 +1,7 @@
 import { attemptFile, doneFrom } from "../test/build-checkout.js";
 import * as revisionContext from "./builder-revision.js";
 import { checkRepairOfRun, routeFailedCheck } from "./check-repair.js";
+import { askFailingFirst, failingFirstOf } from "./failing-first.js";
 import { getFinding, sendFinding } from "./findings.js";
 import { evidencePairsOf } from "./evidence-pair.js";
 import { NOTHING_STARTED_ACTION } from "./check-failure.js";
@@ -4937,6 +4938,25 @@ describe("adaptive execution plans", () => {
     expect(currentClaim(store, taskRef, T0)?.leaseId).toBe("test-lease");
   });
 
+  test("the last milestones in the live log are still saved when the database is busy as the agent ends", async () => {
+    const insert = store.insertRunCheckpoint.bind(store);
+    let busy = 1;
+    vi.spyOn(store, "insertRunCheckpoint").mockImplementation((...given) => {
+      if (busy-- > 0) throw Object.assign(new Error("database is locked"), { errcode: 5 });
+      return insert(...given);
+    });
+    try {
+      const result = await build(store, request({ clock: () => new Date(), pulseMs: 60_000, agent: async (_file: string, args: readonly string[], options?: RunOptions) => {
+        const brief = readBrief(args), cwd = options?.cwd ?? worktree;
+        append(join(cwd, brief.log!), brief.milestones.map(id => `${JSON.stringify({ status: "milestone", id, state: "completed" })}\n`).join(""));
+        write(join(cwd, brief.done!), JSON.stringify({ version: 1, status: "completed", conclusion: "Added the guard." }));
+        return { ...OK, stdout: AGENT_SAID };
+      } }));
+      expect(result).toMatchObject({ ok: true, committed: true });
+    } finally { vi.restoreAllMocks(); }
+    expect(store.checkpointHistory(runId).map(one => one.snapshot.milestones.map(each => each.state))).toEqual([["completed", "completed", "completed"]]);
+  });
+
   test.each(["the live log", "a progress file, with no live log"])("the pulse records progress WHILE the build runs, not only at the end: %s", async from => {
     // The whole point of a checkpoint: a watcher can see where a long build
     // has got to before it finishes. Two distinct snapshots written with
@@ -5203,6 +5223,29 @@ describe("an agent that stops before its handoff keeps its work (run 2085)", () 
     expect(getFinding(store, sent.id)).toMatchObject({ state: "with-person" });
     expect(store.handle.prepare("SELECT kind FROM finding_event WHERE finding_id = ? AND kind IN ('question', 'escalated')").all(sent.id)).toEqual([{ kind: "question" }, { kind: "escalated" }]);
     expect(store.handle.prepare("SELECT body FROM notification WHERE kind = 'finding'").all()).toEqual([{ body: expect.stringContaining("Which caller do you mean?") }]);
+  });
+
+  test("a question and a failing test's report are still saved when the database is busy as the build ends", async () => {
+    const sent = sendFinding(store, { taskId: "t-1", source: "build-review", by: "automatic review", summary: "The name is read twice.", file: "names.ts", line: 1, revision: sh("rev-parse", "HEAD") }, T0);
+    if (!sent.ok) throw new Error(sent.message);
+    askFailingFirst(store, "t-1", "alex", T0);
+    const met: string[] = [], prepare = store.handle.prepare.bind(store.handle);
+    vi.spyOn(store.handle, "prepare").mockImplementation(sql => {
+      const save = /^\s*(INSERT INTO finding_event|UPDATE failing_first SET report_run)/.exec(sql)?.[1];
+      // The failing test is reported as each of its turns ends too, so it meets the busy database more than once.
+      if (save !== undefined && met.filter(one => one === save).length < (save.startsWith("UPDATE") ? 3 : 1)) { met.push(save); throw Object.assign(new Error("database is locked"), { errcode: 5 }); }
+      return prepare(sql);
+    });
+    const { result } = buildWith(async (_file, args) => {
+      writeSync2(join2(wt, "names.ts"), "export const name = \"new\";\n");
+      writeSync2(join2(wt, doneFrom(promptOf(args))), JSON.stringify({ version: 2, status: "completed", conclusion: "Renamed it.", failingFirst: { test: "names.test.ts", output: "1 failed" },
+        findingReplies: [{ findingId: sent.id, reply: "question", reason: "Which caller do you mean?" }] }));
+      return { ...OK, stdout: AGENT_SAID };
+    });
+    try { expect(await result).toMatchObject({ ok: true, committed: true }); } finally { vi.restoreAllMocks(); }
+    expect(new Set(met).size).toBe(2);
+    expect(getFinding(store, sent.id)).toMatchObject({ state: "with-person" });
+    expect(failingFirstOf(store, "t-1")).toMatchObject({ test: "names.test.ts" });
   });
 
   test("a question from an attempt that runs out of time goes to the next attempt, not to a person", async () => {

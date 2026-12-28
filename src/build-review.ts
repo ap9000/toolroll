@@ -58,6 +58,7 @@ import { matchesTerminalDiff, readVerifiedArtifact, storeEvidence } from "./evid
 import { verificationEvidence } from "./verification-evidence.js";
 import { runCheckLevel } from "./check-levels.js";
 import { appendFindingEvent, BACKFILL_BATCH_SIZE, backfillReviewFindings, candidateReviewStanding, escalateFindingToPerson, findingsOfTask, isTrustBoundaryPath, reconcileVerifiedBlockersOnCleanReview, recordFindingOccurrence, recordReviewFindings, sameFinding, type Finding, type ReviewPassKind, UNCONFIRMED_PREFIX } from "./findings.js";
+import { writeOrWait } from "./busy-retry.js";
 import { markWriterBusy, writerRecentlyBusy } from "./loop-yield.js";
 import { requestResultChanges } from "./result-actions.js";
 import { fileTaskProposal, isBugFixFiling } from "./proposal.js";
@@ -2733,6 +2734,8 @@ function recordBlockedFinalPass(
  * run, send back on HIGH findings while send-backs remain (primary pass only), queue ONE independent final pass
  * when triggered after clean primary convergence, escalate final-pass disagreement directly to the person with both
  * views (bounded: one pass, no loops), settle `build_review`, record findings, and file one idempotent follow-up task.
+ * Safe to try again when the database is busy (writeOrWait): it is one transaction, which meets another writer only as it
+ * begins, before it has written anything here or on disk.
  */
 function settleReviewPass(
   store: Store,
@@ -2757,6 +2760,8 @@ function settleReviewPass(
 ): BuildReviewReport {
   const { reviewerRunId, sourceRunId, taskId, repo, root, clock } = input;
   const passKind = input.passKind ?? "primary";
+  // Something else may have ended this review while its save waited. That ending stands.
+  if (store.getRun(reviewerRunId)?.outcome !== null) return { run: sourceRunId, outcome: "not-reviewed", detail: "this review had already ended" };
   const evaluated = evaluateReviewInvariants(input.requiredInvariants ?? [], input.invariants ?? [], input.findings);
   const words = incompleteReview(evaluated, input.requiredInvariants ?? []);
   if (words !== null) {
@@ -2943,7 +2948,7 @@ async function runAdmittedReview(
       });
       return { run: request.run, outcome: "not-reviewed", detail: reviewed.words };
     }
-    return settleReviewPass(store, {
+    return await writeOrWait(store, () => settleReviewPass(store, {
       reviewerRunId: admitted.reviewerRunId,
       sourceRunId: request.run,
       taskId: request.taskId,
@@ -2960,7 +2965,7 @@ async function runAdmittedReview(
       clock,
       passKind: request.passKind,
       requestId: request.id,
-    });
+    }));
   } catch (error) {
     if (error instanceof RunHostHandedOff) {
       return { run: request.run, outcome: "not-reviewed", detail: "handed off to detached run host for worker restart" };
@@ -3033,7 +3038,7 @@ export async function adoptReviewHost(
       });
       return { run: rev.sourceRunId, outcome: "not-reviewed", detail: reviewed.words };
     }
-    return settleReviewPass(store, {
+    return await writeOrWait(store, () => settleReviewPass(store, {
       reviewerRunId: run.id,
       sourceRunId: rev.sourceRunId,
       taskId: adopt.record.taskId,
@@ -3050,7 +3055,7 @@ export async function adoptReviewHost(
       clock,
       passKind,
       requestId: rev.requestId,
-    });
+    }));
   } catch (error) {
     if (error instanceof RunHostHandedOff) {
       return { run: rev.sourceRunId, outcome: "not-reviewed", detail: "handed off to detached run host for worker restart" };

@@ -3,6 +3,7 @@ import { ownCommand } from "./toolroll-guard.js";
 import { personPath } from "./program-folders.js";
 import { leadSuggestionFor } from "./lead-try-again.js";
 import { endedInterrupted } from "./run-ending.js";
+import { writeOrWait } from "./busy-retry.js";
 import { confirmOwnCommit, recordNextCommit, recordOwnCommit, recordTakenHandoff, startedOnOwnCommit, type CommitFacts } from "./handoff-taken.js";
 import { formatAgentLimits, type AgentBudgetLimits } from "./agent-limits.js";
 import { autoResolveHarnessProblemsOnSuccess, recordHarnessProblems, scrubSecrets } from "./harness-problems.js";
@@ -1695,6 +1696,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     progressPath: join(worktree, progress),
     logPath: null,
     lastRaw: null,
+    unsaved: null,
     lastStates: new Map<string, MilestoneState>(),
   };
 
@@ -2407,6 +2409,8 @@ type CapturedBuild = {
   selfCheckMain?: TrustedMain;
   /** What the attempt answered to each finding, the latest of its turns: read however it ends. */
   replies?: Map<number, ParsedHandoff["findingReplies"][number]>;
+  /** Its report of a failing test, while that isn't saved yet. */
+  failingFirst?: { test: string; output: string } | undefined;
 };
 
 type InvestigateWorkspaceSnapshot = {
@@ -2619,6 +2623,8 @@ type ProgressIngestState = {
   /** The exact bytes last ingested — a cheap `Buffer.equals` against the
    * file skips the parse entirely on an unchanged checkpoint. */
   lastRaw: Buffer | null;
+  /** What was read last and couldn't be saved: the log it came from goes when the agent ends. */
+  unsaved: Buffer | null;
   /** The furthest state each milestone has reached, for the regression
    * check. Not a full snapshot: only the states matter. */
   lastStates: Map<string, MilestoneState>;
@@ -2645,7 +2651,7 @@ type ProgressIngestState = {
 function ingestProgress(store: Store, state: ProgressIngestState, now: Date): void {
   if (state.planRevisionId === null || state.expectedRevisionHash === null || state.knownIds.length === 0) return;
   const file = readMailbox(state.progressPath, PROGRESS_LIMITS.payload);
-  const raw = file.ok ? file.raw : file.missing && state.logPath !== null ? milestoneSnapshot(state.logPath, state.expectedRevisionHash, state.knownIds) : null;
+  const raw = file.ok ? file.raw : file.missing && state.logPath !== null ? milestoneSnapshot(state.logPath, state.expectedRevisionHash, state.knownIds) ?? state.unsaved : null;
   if (raw === null) return;
   if (state.lastRaw !== null && state.lastRaw.equals(raw)) return;
 
@@ -2655,6 +2661,7 @@ function ingestProgress(store: Store, state: ProgressIngestState, now: Date): vo
     if (isMilestoneRegression(state.lastStates.get(entry.id), entry.state)) return;
   }
 
+  state.unsaved = raw;
   store.insertRunCheckpoint(
     {
       run: state.runId,
@@ -2665,6 +2672,7 @@ function ingestProgress(store: Store, state: ProgressIngestState, now: Date): vo
     now,
   );
   state.lastRaw = raw;
+  state.unsaved = null;
   for (const entry of parsed.snapshot.milestones) state.lastStates.set(entry.id, entry.state);
 }
 
@@ -2771,7 +2779,10 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
   // A question about a finding reaches a person whatever the ending. An attempt that lost its lease says nothing more.
   if (!ended.ok && ended.reason === "fenced") return ended;
   noteReplies(captured);
-  try { askFindingQuestions(store, request.runId, [...captured.replies?.values() ?? []], clock()); } catch { /* the finding stays open */ }
+  // Neither is worth the attempt, but a busy database is waited for like any save (busy-retry.ts).
+  const questions = [...captured.replies?.values() ?? []].filter(one => one.reply === "question"), first = captured.failingFirst;
+  if (questions.length > 0) try { await writeOrWait(store, () => askFindingQuestions(store, request.runId, questions, clock())); } catch { /* the finding stays open */ }
+  if (first !== undefined) try { await writeOrWait(store, () => saveFailingFirstReport(store, captured.taskRef, request.runId, first, clock())); } catch { /* the step stays unreported */ }
   return ended;
 }
 
@@ -2876,8 +2887,9 @@ async function settleOutcome(captured: CapturedBuild, result: AgentOutcome): Pro
     // One last checkpoint read, for the ordinary race where the agent's
     // final rename landed between the last pulse beat and now. The shared
     // state makes this idempotent: identical bytes are skipped.
+    const { progress } = captured.plan;
     try {
-      ingestProgress(store, captured.plan.progress, clock());
+      await writeOrWait(store, () => ingestProgress(store, progress, clock()));
     } catch {
       // Bookkeeping never fails an attempt — the same rule as the pulse.
     }
@@ -4220,7 +4232,13 @@ function splitAttemptResult(captured: CapturedBuild): string | null {
     evidence: { root: captured.root, runId: request.runId },
   });
   for (const name of split.setAside) store.addRunNote(request.runId, "Toolroll", `${name} already held something else than the agent's result file. Its copy was set aside, and the result file's was used.`, clock());
-  if (split.failingFirst !== null) try { saveFailingFirstReport(store, taskRef, request.runId, split.failingFirst, clock()); } catch { /* the step stays unreported */ }
+  if (split.failingFirst !== null) {
+    captured.failingFirst = split.failingFirst;
+    try {
+      saveFailingFirstReport(store, taskRef, request.runId, split.failingFirst, clock());
+      captured.failingFirst = undefined;
+    } catch { /* saved as the attempt ends */ }
+  }
   return split.refused;
 }
 

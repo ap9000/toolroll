@@ -1279,6 +1279,30 @@ describe("review slot budget (startReviewSlots)", () => {
 });
 
 describe("a review whose outcome can't be written", () => {
+  test.each([["is saved once the database is free, once", false], ["leaves the ending another gave it while it waited", true]] as const)("at first %s", async (_words, ended) => {
+    store.setReviewSwitch(REPO, true, "alex", now());
+    fileTask("work-busy");
+    const run = finishedBuild("work-busy");
+    maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+    const finishRun = store.finishRun.bind(store);
+    let busy = 1;
+    const spy = vi.spyOn(store, "finishRun").mockImplementation((id, how) => {
+      finishRun(id, how);
+      if (how.reason !== "reviewed" || busy-- <= 0) return;
+      if (ended) queueMicrotask(() => finishRun(id, { outcome: "failed", reason: "stopped", now: now() }));
+      throw Object.assign(new Error("database is locked"), { errcode: 5 });
+    });
+    try {
+      const reports = await pass(async (_file, args, options) => {
+        options?.onSpawn?.(fakePid(1));
+        return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings: [{ severity: "LOW", file: "a.ts", line: 3, scenario: "The name is read twice." }], invariants: invariantsFromBrief(args, options?.stdin) }, session_id: "busy-1" }) };
+      });
+      expect(reports.map(one => one.outcome)).toEqual([ended ? "not-reviewed" : "reviewed"]);
+      expect(reviewers("work-busy").map(one => one.reason)).toEqual([ended ? "stopped" : "reviewed"]);
+      expect(store.handle.prepare("SELECT count(*) AS n FROM finding WHERE source_run = ?").get(run)).toEqual({ n: ended ? 0 : 1 });
+    } finally { spy.mockRestore(); }
+  });
+
   test("is owed a settlement, retried on the next beat once writes work again, and never stranded", async () => {
     store.setReviewSwitch(REPO, true, "alex", now());
     fileTask("work-owed");
