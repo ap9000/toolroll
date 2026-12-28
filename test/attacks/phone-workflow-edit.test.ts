@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { FLOW_NOW as now, FLOW_REPO as repo } from "../flow-decisions.js";
@@ -7,7 +8,7 @@ import type { HandlerContext } from "../../src/server/handler-context.js";
 import type { ServerRuntime } from "../../src/server/runtime.js";
 import { matchRoute } from "../../src/server/route-table.js";
 import { browserApprovalDigest, browserStanding, browserTermsOf, signFlowBrowser } from "../../src/flow-browser.js";
-import { addFlowTriggerTo } from "../../src/flow-triggers.js";
+import { addFlowTriggerTo, setFlowTriggerOn } from "../../src/flow-triggers.js";
 import { addCardToFlow, advanceFlows } from "../../src/flow-engine.js";
 import { flowDigest, flowFromSteps, optionLines, optionRows, validateFlowDefinition, type FlowDefinition } from "../../src/flows.js";
 import type { WorkflowIntent } from "../../src/workflow-intent.js";
@@ -525,6 +526,8 @@ test("a schedule or merging takes a passkey for exactly that change; taking eith
   const monday = await sign(ask({ act: "schedule", schedule: "weekly:1:09:00@Europe/London" })), daily = await sign(ask({ act: "schedule", schedule: "daily:09:00@Europe/London" }));
   expect(monday.lines[0]).toBe("Runs · When you start it → Every Monday at 9:00 (every Monday at 09:00 Europe/London)");
   expect(monday.rows[0]).toEqual({ kind: "fact", label: "Runs", text: "When you start it → Every Monday at 9:00 (every Monday at 09:00 Europe/London)" });
+  // When it runs is said once: what was true before isn't under the new time.
+  expect([monday.rows.filter(row => row.label === "Starts"), monday.lines.filter(line => line.startsWith("Starts"))]).toEqual([[], []]);
   await expect(confirm({ ...daily.review, ...monday.proof })).rejects.toThrow();
   await expect(confirm({ ...monday.review, workflow: daily.review.workflow, ...monday.proof })).rejects.toThrow();
   expect(store.flowTriggers(id)).toEqual([]);
@@ -550,6 +553,49 @@ test("a schedule or merging takes a passkey for exactly that change; taking eith
   const wake = await sign(ask({ act: "schedule", schedule: "weekly:1:09:00@Europe/London" }));
   await confirm({ ...wake.review, ...wake.proof });
   expect(store.flowTriggers(id).map(row => row.state)).toEqual(["active"]);
+});
+
+test("the review of a schedule says all that is saved or turned on, once: first, moved or woken", async () => {
+  // What a workflow was given on the Mac, which a phone only sets another time for.
+  const at = (config: Record<string, unknown> | null, name = "Weekly upkeep") => {
+    const id = upkeep(), flow = store.getFlow(id)!;
+    if (name !== flow.name) store.saveFlow(id, { name, definitionJson: flow.definitionJson, sawRevision: flow.revision, by: "sam" }, now);
+    if (config) expect(addFlowTriggerTo(store, store.getFlow(id)!, { kind: "schedule", ...config }, "sam", now, null).ok).toBe(true);
+    return id;
+  };
+  const review = (id: number, schedule: string) => {
+    const { revision, intent } = open(String(id));
+    const { rows, lines } = actions.workflowPreview(phone, { workflow: { project, id: String(id), revision, stamp: intent!.stamp, change: { act: "schedule", schedule } } }) as WorkflowReview;
+    const facts = rows.filter(row => row.kind === "fact").map(row => `${row.label} · ${row.text}`);
+    // The same in both, in the same words, whichever a phone shows.
+    for (const fact of facts) for (const line of fact.split("\n")) expect(lines.join("\n")).toContain(line);
+    return { facts, lines };
+  };
+  const monday = "weekly:1:09:00@Europe/London", given = { schedule: monday, title: "Pay every invoice", description: "Start with the oldest.", zone: "update" };
+  const said = ["Each scheduled run is called · Pay every invoice", "Each scheduled run is told · “Start with the oldest.”", "Each scheduled run starts in · Update them"];
+  const old = (words: string[]) => words.filter(line => /Starts ·|Also starts|Paused ·|every Monday/i.test(line));
+
+  const fresh = at(null, "Upkeep, quietly"), first = review(fresh, monday);
+  expect(first.lines.slice(0, 2)).toEqual(["Runs · When you start it → Every Monday at 9:00 (every Monday at 09:00 Europe/London)", "Each scheduled run is called · “Upkeep, quietly”"]);
+  expect(first.facts.slice(0, 2)).toEqual(first.lines.slice(0, 2));
+
+  // Under the name it was shown by, without the marks that show where the name ends.
+  const { revision, intent } = open(String(fresh)), signed = await sign({ project, id: String(fresh), revision, stamp: intent!.stamp, change: { act: "schedule", schedule: monday } });
+  await confirm({ ...signed.review, ...signed.proof });
+  expect(JSON.parse(store.flowTriggers(fresh)[0]!.configJson)).toMatchObject({ title: "Upkeep, quietly", description: null, zone: null });
+
+  const moving = at(given), moved = review(moving, "daily:08:00@America/New_York");
+  expect(moved.lines.slice(0, 4)).toEqual(["Runs · Every Monday at 9:00 (every Monday at 09:00 Europe/London) → Every day at 8:00 (daily at 08:00 America/New_York)", ...said]);
+  expect(moved.facts.slice(0, 4)).toEqual(moved.lines.slice(0, 4));
+  expect([old(moved.lines.slice(1)), old(moved.facts.slice(1))]).toEqual([[], []]);
+
+  setFlowTriggerOn(store, store.flowTriggers(moving)[0]!, false, now, "sam");
+  for (const [schedule, runs] of [[monday, "Paused · Every Monday at 9:00 → Every Monday at 9:00 (every Monday at 09:00 Europe/London)"], ["daily:08:00@Europe/London", "Paused · Every Monday at 9:00 → Every day at 8:00 (daily at 08:00 Europe/London)"]] as const) {
+    const woken = review(moving, schedule);
+    expect(woken.lines.slice(0, 5)).toEqual([`Runs · ${runs}`, "Paused schedule · Turned back on", ...said]);
+    expect(woken.facts.slice(0, 5)).toEqual(woken.lines.slice(0, 5));
+    expect([old(woken.lines.slice(1)), old(woken.facts.slice(1))]).toEqual([[], []]);
+  }
 });
 
 test("merging still needs a person's decision before it, and a console can't use the phone's quick changes", async () => {
@@ -702,4 +748,13 @@ test("another workflow that starts when a request finishes counts as running aft
   expect(await off(quiet, intentOf(quiet).stamp)).toMatchObject({ said: "Pull requests wait for you to merge." });
   const plan = store.handle.prepare(`EXPLAIN QUERY PLAN SELECT f.name, f.repo, t.config_json FROM flow f CROSS JOIN flow_trigger t INDEXED BY flow_trigger_live ON t.flow = f.id AND t.state = 'active' WHERE f.state = 'active' AND t.kind = 'flow' LIMIT 501`).all();
   expect(JSON.stringify(plan)).toContain("SEARCH t USING INDEX flow_trigger_live (flow=? AND state=?)");
+});
+
+test("the iPhone reads exactly what the Mac sends", () => {
+  store.saveFlowScript({ name: "tell-desk", repo, digest: "d".repeat(32), body: "echo ok", timeoutMinutes: 1, about: "", by: "sam" }, now);
+  const plain = upkeep(), held = upkeep({ script: true });
+  expect(addFlowTriggerTo(store, store.getFlow(plain)!, { kind: "schedule", schedule: "weekly:1:09:00@Europe/London", title: "Weekly upkeep" }, "sam", now, null).ok).toBe(true);
+  // WorkflowIntentTests.swift decodes this file. Only the stamp differs from run to run.
+  const sent = [plain, held].map(id => ({ ...intentOf(id), stamp: "stamp" }));
+  expect(JSON.parse(readFileSync("test/fixtures/workflow-intent.json", "utf8"))).toEqual(sent);
 });
