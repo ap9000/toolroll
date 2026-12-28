@@ -3695,7 +3695,7 @@ async function settleProof(
           ...(deployCheck ? { ownSandbox: () => {
             const commit = repo === null ? null : readVerifiedCommit(join(repo, ".git"), sealedHead);
             const own = passkeyDeployCheckOf(store, request.taskId, { sha: sealedHead, tree: commit?.ok ? commit.value.tree : null }, configured);
-            if (own) store.addRunNote(runId, "Toolroll", "This check runs outside the agent guard, with its own protection: a person approved this release with their passkey.", now());
+            if (own) store.addRunNote(runId, "Toolroll", "This check runs outside the agent guard: a person approved this release with their passkey.", now());
             return own;
           } } : {}),
           onStdout: chunk => { streamed.stdout = true; checkProgress.feed(chunk, "stdout"); },

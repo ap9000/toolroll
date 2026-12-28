@@ -11,8 +11,8 @@ Releases can be checked again.
 
 ### Fixed
 
-- **The release check runs again.** 0.9.256 stopped every release check before it began. The check of a release you
-  approve with your passkey now runs with only its own protection. Every other check stays protected as before.
+- **The release check runs again.** 0.9.256 stopped each one at its start. For a release you approve with your passkey,
+  the check now runs outside the agent protection. Every other check stays inside it.
 
 ## 0.9.258 — 2026-12-27
 
