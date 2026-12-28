@@ -3,14 +3,14 @@
  * written only when the version before the fix fails and the fixed one passes, every refusal writes nothing, a crash
  * leaves nothing that reads as a case, and no draft is ever counted or read as validated.
  */
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { plain } from "../test/eval-worlds.js";
-import { linuxFenceAvailable, macosFenceAvailable } from "./agent-fence.js";
+import { linuxFenceAvailable, macosFenceAvailable, RUN_FOLDER_PREFIXES } from "./agent-fence.js";
 import { captureCase, captureCommand, machineNames, openFix, privateValue, type CaptureAsk, type CaptureContext, type OpenedFix } from "./eval-capture.js";
 import { gradeCase, type GradeRunner } from "./eval-oracle.js";
 import { EVALS_ROOT, loadDraftCases, loadEvalSet, planCampaign, type EvalCase } from "./evals.js";
@@ -254,7 +254,18 @@ describe("what is refused writes nothing", () => {
     expect(held()).toEqual(before);
     expect(denied).toHaveLength(16);
     for (const paths of denied) expect(paths).toContain(join(repo, "evals"));
+    // On Linux the guard refuses to start anything that hides a path in another launch's folder, which these would be.
+    expect(denied.flat().filter(path => path.split(sep).some(name => RUN_FOLDER_PREFIXES.some(prefix => name.startsWith(prefix))))).toEqual([]);
+    // Each grading is kept from both versions and from the case's answers.
+    for (const name of ["pass", "fail", "evals"]) expect(denied.filter(paths => paths.some(path => basename(path) === name && path !== join(repo, "evals")))).toHaveLength(6);
   });
+
+  test.each([["the test's calls", "so-cmd-eval-capture-", "The project's code couldn't be started: no guard here"], ["the grading", "so-cmd-eval-grade-", "The case couldn't be graded here: the graded program couldn't be started: no guard here. Nothing was captured."]])(
+    "a guard that can't start says so, at %s", async (_what, folder, message) => {
+      const runner: GradeRunner = async input => { if (input.cwd.includes(folder)) throw new Error("no guard here"); return plain(input); }, before = held();
+      expect(await capture(asked(), { runner })).toEqual({ ok: false, message, suggest: [] });
+      expect(held()).toEqual(before);
+    });
 
   test("nothing the repository says reaches the terminal as it is: its errors, or a path that would run in a shell", async () => {
     const loud = await capture(known("loud"));
@@ -372,8 +383,12 @@ describe.skipIf(!(macosFenceAvailable() || linuxFenceAvailable()))("the command 
     expect(await capture({ ...landed, testAt, id: "unguarded" })).toMatchObject({ ok: true });
     expect(existsSync(escaped)).toBe(true);
     rmSync(escaped);
-    const evals = (...args: string[]) => JSON.parse(execFileSync(process.execPath, ["--import", import.meta.resolve("tsx"), fileURLToPath(new URL("./bin.ts", import.meta.url)), "evals", ...args, "--json", "--db", join(state, "orders.db")],
-      { cwd: join(repo, "src"), encoding: "utf8" })) as Record<string, unknown>;
+    const evals = (...args: string[]) => {
+      const ran = spawnSync(process.execPath, ["--import", import.meta.resolve("tsx"), fileURLToPath(new URL("./bin.ts", import.meta.url)), "evals", ...args, "--json", "--db", join(state, "orders.db")], { cwd: join(repo, "src"), encoding: "utf8" });
+      // What the command itself said, whole: its reason is all there is to go on where only CI can run it.
+      expect(ran.status, `evals ${args[0]} ended with ${ran.status ?? ran.signal}\n${ran.stdout}\n${ran.stderr}`).toBe(0);
+      return JSON.parse(ran.stdout) as Record<string, unknown>;
+    };
     expect(evals("capture", "--fix", landed.fix!, "--test", landed.test!, "--test-at", testAt, "--files", landed.files!.join(","))).toMatchObject({ ok: true, command: "evals capture", draft: true, calls: 1, changed: 1 });
     expect(existsSync(escaped)).toBe(false);
     // The installed set and its drafts, told apart.
