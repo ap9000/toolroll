@@ -172,7 +172,7 @@ import { updateStatus, updateSummaryLine } from "./update-status.js";
 import { AdoptionMarkerRetry, readActiveUpdateJournal, WORKER_ADOPTION_BOOT, updateActivationGated, updateHostHandoffActive } from "./update-primitives.js";
 import { HOST_EXIT_GRACE_MS, hostStopControls, RunHostHandedOff } from "./invoke.js";
 import { AbortedHostLaunch, confirmLegacyHandoff, legacyRunHostCustodyCallbacks, runHostCustodyCallbacks } from "./process-custody.js";
-import { hostedLeaseHeld, hostIdentityKey, isEngineOwnedHost, openRunAttempts, runOccupancyProblem } from "./host-custody.js";
+import { endedLaunches, hostedLeaseHeld, hostIdentityKey, isEngineOwnedHost, openRunAttempts } from "./host-custody.js";
 import { drainLegacyRunHostEvents, inspectRunHostAsync, pruneClosedRunHostRecords, pruneStartupRunHosts, readRunAdoptionContext, removeVerifiedRunHostRecord, runHostsRoot, superviseRunHost, tailLegacyRunHost, writeRunHostStopBound, type InspectedRunHost, type RunHostRecord } from "./run-host.js";
 import { pruneGeminiHomes } from "./gemini-home.js";
 import { realProcessProbe, type ProcessProbe } from "./runner-process.js";
@@ -366,7 +366,7 @@ import { stopProcessTree } from "./process-tree.js";
 import { mintCoordinator, revokeCoordinator, listCoordinators } from "./coordinator.js";
 import { createInterface } from "node:readline";
 import { hashPassword } from "./scope.js";
-import { noticeDueOnce, CONTAINMENT_NOTICE_FACT, passwordResetRefusal, resetAccountPassword, runningAcpCheckForWatch, waitUntilLandedProblem, waitUntilLandedReason, watchLeaseRow } from "./store.js";
+import { type WorktreeRow, noticeDueOnce, CONTAINMENT_NOTICE_FACT, passwordResetRefusal, resetAccountPassword, runningAcpCheckForWatch, waitUntilLandedProblem, waitUntilLandedReason, watchLeaseRow } from "./store.js";
 import { propose, approve, addApprover, authenticateAccount, authenticateApprover as passwordApprover, approvalOf, hashToken as hashApproverToken, type ExecutionProfile, modeFilingCoverage, acceptanceLinesToInput, parseAcceptanceCriteria, splitAcceptanceRubric, rubricIsPlaceholder, isCommitSha, credentialProof, rememberedLogin, personApprovalOf } from "./scope.js";
 import { CHAT_APPROVE_ALL, presetTerms, modeTermsJson, modeDigestOf, modeTermsFromJson, modeWords, MODE_MAX_DAYS, type ModeName } from "./modes.js";
 import { WorktreePool, type BaseStanding } from "./worktree.js";
@@ -2622,7 +2622,7 @@ async function buildCommand(
   const standaloneModel = text(flags, "model");
   const authority = store.routeAuthorityFor(ref.id, "builder", { provider: "claude", model: standaloneModel ?? null });
   if (authority !== null && !authority.ok) {
-    await worktrees.release(leased.worktree.path, now);
+    await worktrees.release(leased.worktree.path, now, leased.worktree.leaseEpoch);
     return fail(write, json, "build", "admission-refused", `${id}: ${authority.problem}`, EXIT.refused);
   }
   // The auth mode, strictly, before any row (atomic authority closure):
@@ -2630,14 +2630,14 @@ async function buildCommand(
   // neither word — the same reader every other door uses.
   const standaloneMode = readAuthModeStrict(authority === null ? "claude" : (authority.stamp.provider as ProviderId));
   if (!standaloneMode.ok) {
-    await worktrees.release(leased.worktree.path, now);
+    await worktrees.release(leased.worktree.path, now, leased.worktree.leaseEpoch);
     return fail(write, json, "build", "auth-mode", `${id}: ${standaloneMode.problem}`, EXIT.refused);
   }
   // v105: a used-up budget holds this road too, when the work is billed to an API key.
   const standaloneProvider = authority === null ? "claude" : authority.stamp.provider;
   const standaloneHold = store.budgetGate(now)({ ...store.budgetSubject(ref.id), agents: [{ provider: standaloneProvider, billing: standaloneMode.mode === "api-key" ? "api-key" : billingOf(standaloneProvider, store.handle) }] });
   if (standaloneHold.over !== null) {
-    await worktrees.release(leased.worktree.path, now);
+    await worktrees.release(leased.worktree.path, now, leased.worktree.leaseEpoch);
     return fail(write, json, "build", "budget", `${id}: ${budgetHoldWords(standaloneHold, monthOf(now).name)}`, EXIT.refused);
   }
   let runId: number;
@@ -2653,7 +2653,7 @@ async function buildCommand(
       now,
     });
   } catch (error) {
-    await worktrees.release(leased.worktree.path, now);
+    await worktrees.release(leased.worktree.path, now, leased.worktree.leaseEpoch);
     return fail(write, json, "build", "admission-refused", error instanceof Error ? error.message : String(error), EXIT.refused);
   }
 
@@ -2684,7 +2684,7 @@ async function buildCommand(
 
   // Handed back either way. A tree with work still in it comes back
   // unverified and is reported rather than cleaned.
-  const handedBack = await worktrees.release(leased.worktree.path, now);
+  const handedBack = await worktrees.release(leased.worktree.path, now, leased.worktree.leaseEpoch);
 
   // Disposition through the shared service (Phase 2C), on the standalone
   // policy: run records only — no task completion, no strikes, no
@@ -3086,7 +3086,7 @@ async function tickCommand(
   };
 
   /** Hand a finished agent's checkout back: its work is behind these writes, so a busy database is waited out. */
-  const returnCheckout = (path: string) => writeOrWait(store, () => worktrees.release(path, clock()));
+  const returnCheckout = ({ path, leaseEpoch }: WorktreeRow) => writeOrWait(store, () => worktrees.release(path, clock(), leaseEpoch));
   /** Save how a finished agent's attempt ended. The task's run of launch failures ends with that write and never before
    * it: work that can't be saved keeps its count, so a paid agent isn't run again without end (claim-handback.ts). */
   const saveEnding = <T extends { ok: true } | { ok: false; reason: string }>(taskRef: number, write: () => T): Promise<T> => writeOrWait(store, () => store.transact(() => {
@@ -3620,7 +3620,7 @@ async function tickCommand(
       } catch (error) {
         // A busy database is no fault of the plan's: handed back whole, no strike.
         if (isDatabaseBusy(error)) throw error;
-        await worktrees.release(planLeased.worktree.path, clock());
+        await worktrees.release(planLeased.worktree.path, clock(), planLeased.worktree.leaseEpoch);
         const unrecorded = finalize(store, lease, {
           kind: "plan-failure",
           runId: planRunId,
@@ -3669,7 +3669,7 @@ async function tickCommand(
         await recoverTurn(planRunId, error);
         break;
       }
-      await returnCheckout(planLeased.worktree.path);
+      await returnCheckout(planLeased.worktree);
 
       if (outcome.ok && "parked" in outcome) {
         const sealed = await saveEnding(ref.id, () => finalize(store, lease, {
@@ -3916,7 +3916,7 @@ async function tickCommand(
         return null;
       });
       if (scouted === null) break;
-      await returnCheckout(scoutLeased.worktree.path);
+      await returnCheckout(scoutLeased.worktree);
       // Throwing it away never costs the report: a database busy just then leaves its record for storage cleanup.
       const discarded = !scouted.ok && scouted.reason === "stopped" ? null : await worktrees.discard(scoutLeased.worktree.path, clock()).catch((error: unknown) => {
         if (!isDatabaseBusy(error)) throw error;
@@ -4079,7 +4079,7 @@ async function tickCommand(
       else if (leased.ok && leased.created) {
         // Made at the merge, but not proved there: no attempt opens on an unrecorded base. The next pass finds the branch
         // and records the move from the merge it stands at (above), or builds on whatever it is.
-        await worktrees.release(leased.worktree.path, clock());
+        await worktrees.release(leased.worktree.path, clock(), leased.worktree.leaseEpoch);
         dispatched.push({ id, outcome: "failed", reason: "git", detail: launchFailed(ref.id, id, "git", "Toolroll couldn't confirm the new branch stands at its merge of main", lease) });
         broke++;
         continue;
@@ -4136,7 +4136,7 @@ async function tickCommand(
       }
     } catch (error) {
       if (isDatabaseBusy(error)) throw error;
-      await worktrees.release(leased.worktree.path, clock());
+      await worktrees.release(leased.worktree.path, clock(), leased.worktree.leaseEpoch);
       release(store, lease, clock());
       dispatched.push({ id, outcome: "skipped", reason: "admission-refused", detail: error instanceof Error ? error.message : String(error) });
       continue;
@@ -4167,7 +4167,7 @@ async function tickCommand(
       // would read as a vanished attempt everywhere else.
       store.finishRun(runId, { outcome: "refused", reason: "budget-unenforceable", now: clock() });
       release(store, lease, clock());
-      await worktrees.release(leased.worktree.path, clock());
+      await worktrees.release(leased.worktree.path, clock(), leased.worktree.leaseEpoch);
       dispatched.push({ id, outcome: "skipped", reason: "budget-unenforceable" });
       continue;
     }
@@ -4216,7 +4216,7 @@ async function tickCommand(
 
     // Handed back either way; a tree with somebody's work in it comes back
     // unverified rather than cleaned, same as `build`.
-    await returnCheckout(leased.worktree.path);
+    await returnCheckout(leased.worktree);
 
     // Disposition through the ONE shared service (Phase 2C): sealing,
     // completion fences, publication intents, strikes, and failure classes
@@ -8800,6 +8800,8 @@ async function runWatchLoop(args: {
     // Shorten our own lease expiry as soon as shutdown starts so if the database later stays locked through final
     // cleanup (or this process dies during drain), a replacement watch can take over promptly instead of waiting 60s.
     draining = true;
+    // A recovery could otherwise try again for as long as another process holds its attempt. The next worker takes it.
+    if (runFor !== null) store.windowEnded = true;
     if (!leaseLost && !heartbeatStopped && !failed) {
       try {
         briefly(store, () => heartbeatWatchLeaseAuthed(store, { runner, token, repo, owner: incarnation, ttlMs: shutdownLeaseTtlMs }, new Date()), 25);
@@ -9161,6 +9163,7 @@ async function watchCommand(
   const services = await import("./operate-services.js");
   const { store, write, json } = context;
   delete store.workerShutdown;
+  delete store.windowEnded;
   const demoFence = refuseDemo(context, "watch");
   if (demoFence !== null) return demoFence;
   const runner = text(flags, "runner");
@@ -20025,6 +20028,15 @@ export async function adoptStartupRunsForRepo(
     if (args.interruptedRun !== undefined && args.interruptedRun !== runId) return;
     const row = rows.get(runId) ?? rows.get(children[0]!)!;
     const stopping = () => store.isClosed || args.shouldStop() || args.shouldHandoff();
+    // What is under way is finished. Only what would wait and try again ends here, with the attempt still held by its
+    // claim, exactly as a stop leaves it.
+    const leaving = () => stopping() || store.windowEnded === true;
+    /** Waits before the next try; false when there shouldn't be one, which the wait itself can bring. */
+    const again = async (ms: number): Promise<boolean> => {
+      if (leaving()) return false;
+      await new Promise(resolveWait => setTimeout(resolveWait, ms));
+      return !leaving();
+    };
     const inspect = (id: number) => inspectRunHostAsync(args.stateDir, id, args.hostProbe, store.databaseFile() ?? undefined);
     const root = store.getRun(runId)!;
     let aborted = args.interruptedRun === runId ? args.abortedLaunch : undefined;
@@ -20118,7 +20130,7 @@ export async function adoptStartupRunsForRepo(
 
     const releaseAdoptedTree = async (path: string) => {
       if (!ownsAttempt()) return false;
-      const result = await worktrees.release(path, args.clock());
+      const result = await worktrees.release(path, args.clock(), checkout?.path === path ? checkout.leaseEpoch : undefined);
       if (!ownsAttempt()) return false;
       // Dirty checkouts are released unverified. A refusal before the release
       // must go through the same retriable hand-back as a failed settlement.
@@ -20291,7 +20303,8 @@ export async function adoptStartupRunsForRepo(
     const rebindClaimWithBackoff = async (): Promise<"ok" | "closed" | "stopped" | "gated"> => {
       let renewAttempt = 0;
       for (;;) {
-        if (store.isClosed || args.shouldStop() || args.shouldHandoff()) return "stopped";
+        // The first try belongs to what is under way. The window can end during the wait before another.
+        if (renewAttempt === 0 ? stopping() : leaving()) return "stopped";
         if (args.waitingForFolder?.() || updateActivationGated(args.stateDir)) return "gated";
         const bound = tryRebindClaim();
         if (bound === "ok" || bound === "closed") return bound;
@@ -20299,7 +20312,7 @@ export async function adoptStartupRunsForRepo(
         renewAttempt += 1;
         const until = Date.now() + delay;
         while (Date.now() < until) {
-          if (store.isClosed || args.shouldStop() || args.shouldHandoff()) return "stopped";
+          if (leaving()) return "stopped";
           if (args.waitingForFolder?.() || updateActivationGated(args.stateDir)) return "gated";
           await new Promise(resolveWait => setTimeout(resolveWait, Math.min(50, Math.max(10, until - Date.now()))));
         }
@@ -20365,7 +20378,7 @@ export async function adoptStartupRunsForRepo(
           initial = undefined;
           const journal = readActiveUpdateJournal(args.stateDir);
           if (args.waitingForFolder?.() || (journal?.phase === "rolling-back" && journal.restoredDatabase !== true)) {
-            await new Promise(resolveWait => setTimeout(resolveWait, 250));
+            if (!await again(250)) return;
             continue;
           }
           if (!ownsAttempt(true)) return false;
@@ -20457,7 +20470,7 @@ export async function adoptStartupRunsForRepo(
                 });
                 if (gated.kind === "handed-off") return;
                 if (gated.kind === "yielded") {
-                  if (store.isClosed || args.shouldStop() || args.shouldHandoff()) return;
+                  if (leaving()) return;
                   continue;
                 }
               } catch (gateError) {
@@ -20467,12 +20480,11 @@ export async function adoptStartupRunsForRepo(
                 clearInterval(gateStopPoll);
               }
               if (!updateActivationGated(args.stateDir)) {
-                if (store.isClosed || args.shouldStop() || args.shouldHandoff()) return;
+                if (leaving()) return;
                 continue;
               }
             }
-            await new Promise(resolveWait => setTimeout(resolveWait, 250));
-            if (store.isClosed || args.shouldStop() || args.shouldHandoff()) return;
+            if (!await again(250)) return;
             continue;
           }
           if (!drain) {
@@ -20498,7 +20510,7 @@ export async function adoptStartupRunsForRepo(
           if (stopping()) return;
           noteProblem(describe(error));
         }
-        await new Promise(resolveWait => setTimeout(resolveWait, args.waitingForFolder?.() || updateActivationGated(args.stateDir) ? 250 : crashReplayRetryMs));
+        if (!await again(args.waitingForFolder?.() || updateActivationGated(args.stateDir) ? 250 : crashReplayRetryMs)) return;
       }
     };
 
@@ -20531,21 +20543,21 @@ export async function adoptStartupRunsForRepo(
         if (!ownsAttempt(true)) return true;
       } else {
         const bound = await rebindClaimWithBackoff();
-        if (bound === "closed" || store.isClosed || args.shouldHandoff()) return true;
+        if (bound === "closed" || store.isClosed || args.shouldHandoff() || (bound === "stopped" && !stopping())) return true;
         if (bound === "gated" || args.waitingForFolder?.() || updateActivationGated(args.stateDir)) return false;
       }
       const now = args.clock();
+      // What still runs is asked of the engine with the database free. Every process that could start one had ended by
+      // now, and who owns the attempt and its checkout is read again under the lock.
+      if (!ownsAttempt()) return true;
+      const ended = endedLaunches(store, row.lease_id, ids, now);
       const finished = store.transact(() => {
         if (!ownsAttempt()) return false;
         const db = store.handle;
         const latest = db.prepare("SELECT lease_id, released_at FROM claim WHERE task_ref=? ORDER BY lease_generation DESC LIMIT 1").get(row.task_ref);
         const current = latest?.lease_id === row.lease_id;
 
-        if (hostedLeaseHeld(store, row.lease_id, now)) throw Error("Waiting for proof that every host stopped");
-        for (const id of ids) {
-          const problem = runOccupancyProblem(store, id, now);
-          if (problem) throw Error(`Run #${id}: ${problem}`);
-        }
+        if (hostedLeaseHeld(store, row.lease_id, now, ended)) throw Error("Waiting for proof that every host stopped");
         // Publish the unverified checkout before any close, requeue or wake.
         // A failed write rolls back the entire hand-back for the owner's retry.
         if ((current || claimless) && checkout) {
@@ -20558,7 +20570,7 @@ export async function adoptStartupRunsForRepo(
           }
         }
         if (crashReason !== undefined && !store.applicableStopFor(runId)) {
-          const retired = retireCrashedRunHost(store, runId, crashReason, now);
+          const retired = retireCrashedRunHost(store, runId, crashReason, now, true);
           if (retired.action === "held") throw Error(retired.message);
           if (retired.action !== "noop") return true;
         }
@@ -20645,9 +20657,10 @@ export async function adoptStartupRunsForRepo(
     // Rediscover any new host, drain the attempt and retry only the hand-back.
     tasks.push((async () => {
       // A replay that just stalled gets a pause before its next try.
-      if (crashed) await new Promise(resolveWait => setTimeout(resolveWait, crashReplayRetryMs));
+      if (crashed && !await again(crashReplayRetryMs)) return;
       if (!interruptAttempt && !crashed) {
         try { if (!await job(runId, false, first)) return; } catch (error) {
+          if (error instanceof RunHostHandedOff && leaving()) return;
           if (error instanceof AbortedHostLaunch) {
             aborted = error;
             // A follow-up turn may have replaced and then removed the pointer seen at startup.
@@ -20664,9 +20677,7 @@ export async function adoptStartupRunsForRepo(
           if (store.isClosed) return;
           noteProblem(describe(error));
         }
-        if (stopping()) return;
-        await new Promise(resolveWait => setTimeout(resolveWait, Math.min(250, crashReplayRetryMs)));
-      } while (!stopping());
+      } while (await again(Math.min(250, crashReplayRetryMs)));
     })().finally(() => clearInterval(renewal)));
   }));
   return { carried, tasks };
