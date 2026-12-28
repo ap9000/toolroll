@@ -37,6 +37,7 @@ import { keyStatus } from "../keys.js";
 import { changeWorkflow } from "../workflow-change.js";
 import { EditProblem, workflowEdit } from "../workflow-edit.js";
 import { workflowTries } from "../workflow-try.js";
+import { workflowAdjusts } from "../workflow-adjust.js";
 import { confirmWorkflow, onMac, previewWorkflow, workflowChallenge, workflowList, WorkflowFieldError } from "../workflow-start.js";
 import { listAvailableSkills } from "../builtin-skills.js";
 import { decideFlowCard, flowDefinitionOf } from "../flow-engine.js";
@@ -170,6 +171,7 @@ export interface CompanionActionHandlers {
   /** Flip an option, pause the schedule or leave merging to a person: what a signed-in person's tap may do alone. */
   workflowChange: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   workflowSay: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
+  workflowAdjust: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   workflowPresets: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   workflowSkillRead: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   workflowSkillAct: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
@@ -300,6 +302,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
   const releaseChallenges = new Map<string, { cardDigest: string; taskId: string; accountName: string; deviceId: string; expiresAtMs: number }>();
   const stepSetup = () => ({ dir: runtime.options?.configDir ?? null, sortReady: keyStatus("openrouter", runtime.options?.connectionHome ?? homedir()).set });
   const tries = workflowTries({ store, clock: () => now(), setup: stepSetup, phone: true });
+  const adjusts = workflowAdjusts({ store, clock: () => now(), setup: stepSetup });
   const pruneReleaseChallenges = (t: Date): void => {
     for (const [k, r] of releaseChallenges.entries()) if (t.getTime() > r.expiresAtMs) releaseChallenges.delete(k);
   };
@@ -1090,6 +1093,11 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       return workflowEdit(store, workflowActor(principal), project, id, true, stepSetup());
     }),
     workflowSay: (principal, params) => workflowCall(() => tries.say(workflowActor(principal), params["say"])),
+    workflowAdjust: (principal, params) => workflowCall(() => {
+      const reply = adjusts.adjust(workflowActor(principal), params["ask"]);
+      if (reply.state === "sent") deps.onMutated?.();
+      return reply;
+    }),
     workflowPresets: (principal, params) => workflowCall(() => {
       const savedPresets = (one: string) => one === "" || !actor.repos.includes(one) ? [] : store.listFlows([one]).filter(flow => flow.state === "active").map(flow => ({ id: flow.id, name: flow.name, definition: flowDefinitionOf(flow) }));
       const actor = workflowActor(principal);

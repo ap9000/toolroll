@@ -78,7 +78,8 @@
   "project": ["src/**/*.{ts,tsx,mjs}", "scripts/**/*.{mjs,mts,cjs,ts}", "test/**/*.{ts,mjs}", "relay/**/*.{ts,mjs}"],
   "ignore": [
     // Eval fixtures are sample projects copied into a scratch checkout for an agent to work in, not Toolroll code.
-    "evals/cases/**"
+    "evals/cases/**",
+    "evals/drafts/**"
   ],
   "vitest": {
     "config": [

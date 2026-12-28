@@ -9,10 +9,11 @@
  */
 import { appendFileSync, linkSync, mkdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, test } from "vitest";
 import { cleanTempDirs, FakeCustody, makeGitRepo, mkTempDir } from "./agent-thread/_test-kit.js";
 import { DirectChatHost } from "./agent-thread/direct-host.js";
-import { openStore } from "./store.js";
+import { openStore, shortWriterWait } from "./store.js";
 import { claudeProjectFolder } from "./agent-fence.js";
 import { fakePid } from "../test/fake-pid.js";
 import {
@@ -205,6 +206,25 @@ describe("ClaudeTranscriptFollower", () => {
       host.close();
       store.close();
     }
+  });
+
+  test("lines read while another process holds the database are read again, once", async () => {
+    const { root, stateRoot, configDir, store, host, thread, realClone } = await makeFixture();
+    const other = new DatabaseSync(join(root, "state.db"));
+    try {
+      shortWriterWait(store, 1);
+      const txPath = join(projectDirFor(configDir, realClone), "sess-1.jsonl");
+      const follower = new ClaudeTranscriptFollower({ store, stateRoot, threadId: thread.id, configDir, realClone, sessionId: "sess-1" });
+      writeFileSync(txPath, [
+        { type: "user", uuid: "u-1", sessionId: "sess-1", message: { role: "user", content: "Check the footer" } },
+        { type: "assistant", uuid: "a-1", sessionId: "sess-1", message: { id: "m-1", role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "It is fine." }], usage: { input_tokens: 10, output_tokens: 4 } } },
+      ].map(one => JSON.stringify(one) + "\n").join(""));
+      other.exec("BEGIN IMMEDIATE");
+      expect(() => follower.poll()).toThrow(/locked/);
+      other.exec("ROLLBACK");
+      follower.poll(); follower.poll();
+      expect(host.getThread("alex", thread.id)!.turns.slice(1)).toMatchObject([{ userPrompt: "Check the footer", assistantText: "It is fine.", status: "completed", usage: { inputTokens: 10, outputTokens: 4 } }]);
+    } finally { if (other.isTransaction) other.exec("ROLLBACK"); other.close(); host.close(); store.close(); }
   });
 
   test("survives rotation, truncation, compaction, resumed pre-seeding, and Toolroll restart without duplicating messages", async () => {

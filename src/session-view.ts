@@ -50,7 +50,7 @@ import { ANSWER_IN_TERMINAL_WORDS, TerminalPromptDriver } from "./session-view-p
 import { ClaudeTranscriptFollower, listPersistedSessionViews, SAFE_SESSION_ID } from "./session-view-transcript.js";
 import type { SkillsManifest } from "./skills-manifest.js";
 import { turboProject } from "./turbo.js";
-import type { Store } from "./store.js";
+import { briefly, isDatabaseBusy, type Store } from "./store.js";
 
 const HEX32 = /^[0-9a-f]{32}$/;
 const WAITING_FOR_TURN_WORDS = "Waiting for the current reply to finish before opening the terminal.";
@@ -703,12 +703,15 @@ export class SessionViewCoordinator {
 
     const pollTimer = setInterval(() => {
       if (this.closed || this.store.isClosed || entryRef === null || entryRef.ended) return;
-      const res = follower.poll();
-      if (res.removed) {
-        this.closeRemovedThread(entryRef);
-        return;
+      try {
+        briefly(this.store, () => {
+          if (follower.poll().removed) this.closeRemovedThread(entryRef!);
+          else driver.tryInjectNext();
+        }, 25);
+      } catch (error) {
+        // A busy database leaves the lines and the message for the next look: a throw from a timer would end the console.
+        if (!isDatabaseBusy(error)) throw error;
       }
-      driver.tryInjectNext();
     }, this.pollIntervalMs);
     pollTimer.unref?.();
 
@@ -967,7 +970,8 @@ export class SessionViewCoordinator {
       .get(threadId) as { owner?: string } | undefined;
     if (row?.owner === undefined) return;
     const thread = this.directHost.getThreadRecord(row.owner, threadId);
-    if (thread !== null) this.directHost.refreshDiffCache(thread);
+    // Kept only to be shown: one a busy database refuses is taken again at the next change, and stops nothing else.
+    if (thread !== null) try { this.directHost.refreshDiffCache(thread); } catch (error) { if (!isDatabaseBusy(error)) throw error; }
   }
 
   private async prepareDefaultTools(thread: DirectChatThreadRow, turnId: string): Promise<ToolLaunchArgs | { refused: string } | null> {

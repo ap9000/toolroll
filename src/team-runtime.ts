@@ -32,6 +32,15 @@ export function createTeamRuntime(options: TeamRuntimeOptions) {
   const capacity = Math.max(1, Math.min(8, options.capacity ?? 4));
   const active = new Set<Promise<void>>();
   const waiting = new Map<number,string>();
+  /** Messages whose run threw, until a pass has saved what became of each: the database may still be busy. */
+  const unsaved = new Map<number, () => void>();
+  const saveThrown = (): void => {
+    for (const [message, save] of [...unsaved]) {
+      // Anything but a busy database would fail the same way again, and must not hold up every other message.
+      try { briefly(store, save, 25); } catch (error) { if (isDatabaseBusy(error)) throw error; }
+      unsaved.delete(message);
+    }
+  };
   const pages = new Map<string,{revision:string;expires:number;page:ReturnType<typeof workIndexPage>}>();
   let timer: ReturnType<typeof setInterval> | null = null, closed = false, passing = false, lastDelivery = 0;
 
@@ -144,17 +153,28 @@ export function createTeamRuntime(options: TeamRuntimeOptions) {
         if(domain.defer(claim,result.message,clock()))waiting.set(claim.messageId,state.stamp);
       // A turn that saved its outcome in the thread (stopped at its deadline) is said there, not again on the message.
       } else domain.finish(claim, { status: 'failed', ...('saved' in result && result.saved ? {} : { error: result.message }), ...('turn' in result ? { turnId: result.turn } : {}) }, clock());
-    } catch {
-      // An exception may have followed native admission. Preserve an explicit
-      // uncertain result; never turn a transport error into another attempt.
-      domain.finish(claim, { status: 'uncertain', error: 'Delivery is uncertain. Check the saved activity before sending again.' }, clock());
+    } catch (error) {
+      unsaved.set(claim.messageId, () => store.transact(() => afterThrow(claim, isDatabaseBusy(error))));
+      try { saveThrown(); } catch { /* the next pass saves it */ }
     }
+  }
+
+  /** A run that threw. The turn's row is written before anything is sent, so a message a busy database kept from getting
+   * one goes back in line, or ends if its thread or its person stopped it. An exception after admission keeps an explicit
+   * uncertain result; never turn a transport error into another attempt. */
+  function afterThrow(claim: TeamClaim, busy: boolean): void {
+    if (busy && !domain.admitted(claim)) {
+      if (!domain.defer(claim, "Toolroll's database is busy. This message runs in a moment.", clock())) domain.finish(claim, { status: 'cancelled' }, clock());
+      return;
+    }
+    domain.finish(claim, { status: 'uncertain', error: 'Delivery is uncertain. Check the saved activity before sending again.' }, clock());
   }
 
   async function pass(): Promise<void> {
     if (closed || passing || store.isDemo() || updateAdmissionPaused(store.raw()) || writerRecentlyBusy(store)) return;
     passing = true;
     try {
+      saveThrown();
       // Timer-driven (500ms beat): cap SQLite lock waits with briefly() so a busy database never freezes the console's
       // main event loop for CONCURRENT_WRITER_WAIT_MS (15s) or chains into the next 500ms tick.
       briefly(store, () => domain.reconcileFinished(clock()), 25);
@@ -224,6 +244,7 @@ export function createTeamRuntime(options: TeamRuntimeOptions) {
     if (timer) clearInterval(timer);
     timer = null;
     await Promise.allSettled(active);
+    try { saveThrown(); } catch { /* the next start settles it */ }
   }
   return { execute, start, close, pass, cursor: (actor: TeamActor, conversationId?: string) => domain.cursor(actor, conversationId), domain };
 }

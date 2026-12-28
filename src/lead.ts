@@ -43,7 +43,8 @@ import { groupedCalls, type LeadLiveTool, type LeadProgress } from "./lead-progr
 import { createHash } from "node:crypto";
 import type { ChatConfig, DirectChatProviderId, LeadProposalKind, LeadSession, LeadThread, LeadTurnEvidence, Store, SubscriptionChatProviderId } from "./store.js";
 import { writerFree } from "./loop-yield.js";
-import { briefly, LEAD_FOLLOW_MESSAGE, LEAD_JOIN_SENT_PREFIX, leadAskAwaitsAnswer, leadQuickAnswersOn, leadTimeoutNotice, resolveChatDailyTurns, setLeadTurnRoute } from "./store.js";
+import { writeOrWait } from "./busy-retry.js";
+import { briefly, isDatabaseBusy, LEAD_FOLLOW_MESSAGE, LEAD_JOIN_SENT_PREFIX, leadAskAwaitsAnswer, leadQuickAnswersOn, leadTimeoutNotice, resolveChatDailyTurns, setLeadTurnRoute } from "./store.js";
 import type { LeadFailureDetail } from "./lead-latency-schema.js";
 import { leadReplyPlan, quickAdvertises, quickLeadModel, quickStepEscalates, routeWords } from "./lead-route.js";
 import { leadPrefixSha, recordLeadStepBestEffort, type LeadCacheTtl, type LeadStepInput } from "./lead-cache.js";
@@ -1156,9 +1157,10 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     if (!force && lastWorkPersistMs !== 0 && wall - lastWorkPersistMs < 500) return;
     const serialized = checkpointWork();
     if (serialized === lastPersistedWork) return;
-    lastPersistedWork = serialized;
     lastWorkPersistMs = wall;
-    store.saveLeadTurnWork(turnId, started.generation, serialized);
+    // Only a copy of progress: one a busy database refuses is written with the next, and never costs the answer.
+    try { briefly(store, () => store.saveLeadTurnWork(turnId, started.generation, serialized), 25); } catch (error) { if (isDatabaseBusy(error)) return; throw error; }
+    lastPersistedWork = serialized;
   };
   if (handoff !== undefined && handoff.carriedWorkSeed.entries.length > 0) persistWork(true);
 
@@ -1293,12 +1295,19 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
           return true;
         }
       : undefined;
-    const taken = takeJoinableMessages(store, {
-      who,
-      meta: joinMeta,
-      now: clock(),
-      ...(canAfford === undefined ? {} : { canAfford }),
-    });
+    let taken: JoinedQueueMessage[];
+    try {
+      taken = briefly(store, () => takeJoinableMessages(store, {
+        who,
+        meta: joinMeta,
+        now: clock(),
+        ...(canAfford === undefined ? {} : { canAfford }),
+      }), 25);
+    } catch (error) {
+      // Taken in one save or not at all: a waiting message keeps its place and gets its own turn after this answer.
+      if (isDatabaseBusy(error)) return [];
+      throw error;
+    }
     if (taken.length > 0 && direct) {
       maxSteps = provisionalMaxSteps;
     }
@@ -1707,13 +1716,14 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
           : fail("max-tokens", LEAD_FAILURE_COPY.cutOff, false);
       });
     }
-    finishStep({ state: "answered", tokensIn: answer.tokensIn, tokensOut: answer.tokensOut, settledMicrousd: stepSettled, replyBytes: Buffer.byteLength(answer.text, "utf8"),
+    // A paid answer is saved once the database is free, for as long as its turn may run, and never asked for again.
+    await writeOrWait(store, () => finishStep({ state: "answered", tokensIn: answer.tokensIn, tokensOut: answer.tokensOut, settledMicrousd: stepSettled, replyBytes: Buffer.byteLength(answer.text, "utf8"),
       cacheReadTokens: answer.cacheReadTokens ?? null, cacheWriteTokens: answer.cacheWriteTokens ?? null,
       // v140: what the provider itself reported for this request (absent: unreported, kept NULL).
       modelReported: answer.modelReported ?? null, providerTurns: answer.providerTurns ?? null, reportedCostUsd: answer.reportedCostUsd ?? null,
       billingReported: answer.billingReported ?? null,
       // v158: the tools this step asked for, names only (responsive-chat.md §7.2), so the next latency call is data-driven.
-      tools: answer.calls.map(one => one.name) });
+      tools: answer.calls.map(one => one.name) }), deadlineLeft());
     queueStepLedger(answer);
     tokensIn += answer.tokensIn;
     tokensOut += answer.tokensOut;
@@ -1895,7 +1905,8 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   const routed = routeWords(route, quickModel, config.model);
   const activity = `${activitySummary(totalReads(), proposals, totalSteps(), cacheKnown && tokensIn > 0 ? Math.min(1, cacheRead / tokensIn) : null)}${routed === null ? "" : ` · ${routed}`}`;
   // One write (finding 12): settle, debit, promote the drafts, append the assistant text.
-  const finalized = store.finalizeLeadTurn(turnId, started.generation, { state: "answered", settledMicrousd: settled, tokensIn, tokensOut, message: { text: reply, activity: withDetails(activity), work: savedWork() } }, now);
+  const said = { text: reply, activity: withDetails(activity), work: savedWork() };
+  const finalized = await writeOrWait(store, () => store.finalizeLeadTurn(turnId, started.generation, { state: "answered", settledMicrousd: settled, tokensIn, tokensOut, message: said }, now), deadlineLeft());
   if (!finalized) return interruptedFor(turnId);
   if (joinedPhoneMessages.length > 0) {
     try { notifyPhoneAnswersForTurn(store, turnId, now); } catch { /* notification is advisory */ }

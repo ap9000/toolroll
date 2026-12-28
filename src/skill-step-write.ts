@@ -106,12 +106,12 @@ function optionWords(value: z.infer<typeof optionsSchema>, card: DraftCard): Ski
 
 /** Ask Claude for this card's questions or options; `spent` hears what each turn cost. */
 export async function writeSkillWords(given: { runner: DraftRunner; model: string; skill: AvailableWorkflowSkill; stage: FlowStage; card: DraftCard; definition: FlowDefinition;
-  inputs: Record<string, string>; next: string | null; spent: (costUsd: number | null) => void }): Promise<SkillWritten> {
+  inputs: Record<string, string>; next: string | null; spent: (costUsd: number | null) => void | Promise<void> }): Promise<SkillWritten> {
   let problem: string | null = null;
   for (let turn = 0; turn < 2; turn++) {
     const answer = await given.runner({ model: given.model, prompt: skillPrompt(given.skill, given.stage, given.card, given.definition, given.inputs, problem), timeoutMs: DRAFT_TIMEOUT });
     if (!answer.ok) return { ok: false, said: answer.said.replace("write the draft", "write this step") };
-    given.spent(answer.costUsd ?? null);
+    await given.spent(answer.costUsd ?? null);
     if (skillAsks(given.skill) === "questions") {
       const got = read(askedSchema, answer.text);
       if (got.ok) return { ok: true, words: questionWords(got.value, given.card, given.next), ms: answer.ms };

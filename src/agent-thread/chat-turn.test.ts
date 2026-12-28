@@ -6,11 +6,13 @@ import { APPROVE_AGAIN } from "../launch-access.js";
  * turn's own process. The turn command and fence are seams; chat-turn.slow.test.ts runs the real ones. */
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { fakePid } from "../../test/fake-pid.js";
 import { setAuthMode } from "../keys.js";
-import { openStore } from "../store.js";
+import { openStore, shortWriterWait } from "../store.js";
 import { FakeCustody, cleanTempDirs, makeGitRepo, mkTempDir } from "./_test-kit.js";
+import { listArtifactsForThread } from "./artifacts.js";
 import { runChatTurn, chatTurnSpecFrom, type ChatTurnSpec } from "./chat-turn.js";
 import { DirectChatHost } from "./direct-host.js";
 import type { DirectChatCliFenceFn } from "./fence.js";
@@ -41,7 +43,7 @@ const planned = (root: string): DirectChatCliFenceFn => async () => {
   return { plan: { launch: { kind: "build", fence: ["/denied-for-the-test"], fenceGrants: { readOnly: [], readable: [], lookup: [] }, confinement: "required" }, temp, policy: { version: 1, mode: "open", hosts: [], loopback: "any" } as never, socketRoots: [] } };
 };
 
-function world(fence?: DirectChatCliFenceFn) {
+function world(fence?: DirectChatCliFenceFn, launching: () => void = () => {}) {
   const root = mkTempDir(dirs, "dc-turn-"), repo = makeGitRepo(root), store = openStore(join(root, "state.db"));
   const custody = new FakeCustody(), spawned: { args: string[]; env: NodeJS.ProcessEnv; spec: ChatTurnSpec; specText: string }[] = [];
   let pid = 700;
@@ -53,6 +55,7 @@ function world(fence?: DirectChatCliFenceFn) {
       const specText = readFileSync(input.args.at(-1)!, "utf8");
       spawned.push({ args: input.args, env: input.env, spec: chatTurnSpecFrom(JSON.parse(specText))!, specText });
       mkdirSync(dirname(input.logPath), { recursive: true }); writeFileSync(input.logPath, "", { mode: 0o600 });
+      launching();
       const id = fakePid(pid++); custody.add(id, id, `s-${id}`); return { pid: id, pgid: id, startIdentity: `s-${id}` };
     },
   });
@@ -285,6 +288,120 @@ test("a reserved wrapper without its identity stays occupied until its startup r
     expect(w.host.getThread("alex", made.thread.id)?.running).toBe(true);
     expect(await w.host.sendMessage({ owner: "alex", threadId: made.thread.id, requestId: hex("2"), prompt: "Must wait" })).toMatchObject({ ok: false, status: 409 });
     expect(w.spawned).toHaveLength(1);
+  } finally { w.host.close(); w.store.close(); }
+});
+
+test.each(["starts", "can't start"])("a database another process holds as the agent %s: one agent at most, tracked, and the chat says what is true", async how => {
+  let hold: (() => void) | null = null;
+  const starts = how === "starts", w = world(undefined, () => { hold?.(); if (hold !== null && !starts) throw new Error("no such program"); });
+  shortWriterWait(w.store, 1);
+  const other = new DatabaseSync(join(w.root, "state.db"));
+  try {
+    const made = await start(w.host, w.repo, "codex", "1");
+    if (!made.ok) throw new Error(made.error);
+    settle(w, made.turn.id);
+    hold = () => other.exec("BEGIN IMMEDIATE");
+    const send = (id: string, prompt: string) => w.host.sendMessage({ owner: "alex", threadId: made.thread.id, requestId: hex(id), prompt });
+    const sent = await send("2", "Check the footer");
+    expect(sent).toMatchObject(starts ? { ok: true, created: true, turn: { status: "running" } } : { ok: false, error: "Could not launch codex: no such program" });
+    const { spec } = w.spawned.at(-1)!;
+    // What the running agent was given stays where it is; what one that never started was given is gone.
+    expect(existsSync(spec.temp!)).toBe(starts);
+    // Nothing can be saved yet: the chat stays busy, and no second agent starts in it.
+    w.host.reconcileRunningTurns();
+    expect(w.host.getThread("alex", made.thread.id)?.running).toBe(true);
+    expect(await send("3", "And the header")).toMatchObject({ ok: false, status: 409 });
+    expect(w.spawned).toHaveLength(2);
+    hold = null; other.exec("ROLLBACK");
+    w.host.reconcileRunningTurns();
+    const turn = () => w.host.getThread("alex", made.thread.id)!.turns.at(-1)!;
+    if (starts) {
+      expect(turn()).toMatchObject({ status: "running", pid: expect.any(Number), startIdentity: expect.any(String) });
+      expect(w.custody.signaled).toEqual([]);
+      appendFileSync(turn().logPath, JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } }) + "\n");
+      w.custody.kill(turn().pid!);
+      w.host.reconcileRunningTurns();
+    }
+    expect(turn()).toMatchObject({ status: starts ? "completed" : "failed" });
+    expect(w.host.getThread("alex", made.thread.id)?.running).toBe(false);
+  } finally { if (other.isTransaction) other.exec("ROLLBACK"); other.close(); w.host.close(); w.store.close(); }
+});
+
+// Stop reaches the agent whether or not it can be saved yet, and the chat ends as stopped, never as an answer cut short.
+test.each(["running", "whose launch isn't saved", "whose launch is saved with the Stop"])("Stop while another process holds the database, for an agent %s", async which => {
+  let hold = which !== "running";
+  const w = world(undefined, () => { if (hold) other.exec("BEGIN IMMEDIATE"); });
+  const other = new DatabaseSync(join(w.root, "state.db"));
+  shortWriterWait(w.store, 1);
+  try {
+    hold = false;
+    const first = await start(w.host, w.repo, "codex", "1");
+    if (!first.ok) throw new Error(first.error);
+    settle(w, first.turn.id);
+    const threadId = first.thread.id, shown = () => w.host.getThread("alex", threadId)!;
+    hold = which !== "running";
+    expect(await w.host.sendMessage({ owner: "alex", threadId, requestId: hex("2"), prompt: "Check the footer" })).toMatchObject({ ok: true });
+    const pid = [...w.custody.rows.keys()].at(-1)!, told = [{ targets: [expect.objectContaining({ pid })], signal: "SIGTERM" }];
+    if (which === "whose launch is saved with the Stop") {
+      other.exec("ROLLBACK");
+      expect(w.host.stopThread("alex", threadId)).toMatchObject({ ok: true });
+      expect(w.custody.signaled).toEqual(told);
+    } else {
+      if (which === "running") other.exec("BEGIN IMMEDIATE");
+      expect(w.host.stopThread("alex", threadId)).toEqual({ ok: true, stopped: false, stopping: true });
+      expect(w.custody.signaled).toEqual(which === "running" ? told : []);
+      if (which === "running") w.custody.kill(pid);
+      // Not judged by a record that doesn't say it was stopped.
+      w.host.reconcileRunningTurns();
+      expect(shown()).toMatchObject({ running: true });
+      other.exec("ROLLBACK");
+      w.host.reconcileRunningTurns();
+      if (which !== "running") expect(w.custody.signaled).toEqual(told);
+    }
+    w.custody.kill(pid);
+    w.host.reconcileRunningTurns();
+    expect(shown()).toMatchObject({ running: false });
+    expect(shown().turns.at(-1)).toMatchObject({ status: "stopped" });
+  } finally { if (other.isTransaction) other.exec("ROLLBACK"); other.close(); w.host.close(); w.store.close(); }
+});
+
+test("a last line read before a Stop could be saved doesn't end the chat as if nobody had stopped it", async () => {
+  const w = world(), other = new DatabaseSync(join(w.root, "state.db"));
+  shortWriterWait(w.store, 1);
+  try {
+    const made = await start(w.host, w.repo, "codex", "1");
+    if (!made.ok) throw new Error(made.error);
+    const turn = () => w.host.getThread("alex", made.thread.id)!.turns.at(-1)!;
+    other.exec("BEGIN IMMEDIATE");
+    expect(w.host.stopThread("alex", made.thread.id)).toEqual({ ok: true, stopped: false, stopping: true });
+    appendFileSync(turn().logPath, JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } }) + "\n");
+    other.exec("ROLLBACK");
+    // The quick look at the log comes round before the one that saves the Stop.
+    w.host.drainRunningTurnLogs();
+    expect(turn()).toMatchObject({ status: "running" });
+    w.custody.kill(turn().pid!);
+    w.host.reconcileRunningTurns();
+    expect(turn()).toMatchObject({ status: "stopped" });
+  } finally { if (other.isTransaction) other.exec("ROLLBACK"); other.close(); w.host.close(); w.store.close(); }
+});
+
+test("a turn whose settling a busy database cuts short is settled again, and its picture is listed once", async () => {
+  const w = world(), prepare = w.store.handle.prepare.bind(w.store.handle);
+  try {
+    const made = await start(w.host, w.repo, "codex", "1");
+    if (!made.ok) throw new Error(made.error);
+    writeFileSync(join(made.thread.clonePath, "chart.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"));
+    // The last save of the settle meets a database another process holds, once.
+    let met = false;
+    vi.spyOn(w.store.handle, "prepare").mockImplementation(((sql: string) => {
+      if (!met && sql.startsWith("UPDATE direct_chat_custody SET settled_at")) { met = true; throw Object.assign(new Error("database is locked"), { errcode: 5 }); }
+      return prepare(sql);
+    }) as typeof prepare);
+    expect(() => settle(w, made.turn.id)).toThrow("database is locked");
+    expect(w.host.getThread("alex", made.thread.id)).toMatchObject({ running: true });
+    w.host.reconcileRunningTurns();
+    expect(w.host.getThread("alex", made.thread.id)).toMatchObject({ running: false });
+    expect(listArtifactsForThread(w.store, made.thread.id).map(one => one.sourcePath)).toEqual(["chart.png"]);
   } finally { w.host.close(); w.store.close(); }
 });
 

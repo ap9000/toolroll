@@ -1,14 +1,19 @@
 /** The lead queue's runtime (lead-queue-runtime.ts): a wake from inside a browser request never lends that request's
  * session facts to a queued message — the pass runs in the server's own context, and the queue re-proves the person. */
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { DatabaseSync } from "node:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { createPersonalQueueRuntime } from "./lead-queue-runtime.js";
 import { PersonalQueue } from "./lead-queue.js";
 import { freshFacts, addApprover } from "./scope.js";
 import { requestContext } from "./server/request-context.js";
 import { verifyApproverStanding } from "./principal.js";
-import { openStore, type ChatConfig, type Store } from "./store.js";
+import { openStore, shortWriterWait, type ChatConfig, type Store } from "./store.js";
 import { installUpdateGate, removeUpdateGate } from "./update-gate.js";
 import { credentialKeyOf } from "./converse.js";
+import { writerRecentlyBusy } from "./loop-yield.js";
 
 const T0 = new Date("2026-10-20T12:00:00.000Z");
 let store: Store;
@@ -112,4 +117,112 @@ test("a queued attempt refused because another turn of the person's still runs n
     expect(queue.get(message)).toMatchObject({ status: "queued", text: "waiting" });
     expect(begun).toEqual([]);
   } finally { await runtime.close(); }
+});
+
+// Another process writing to the database at the moment the queue has to. Before the message has a turn nothing was
+// sent, so it goes back and is sent once; after that it is settled from its turn's record, and never sent again.
+test.each([
+  ["before anything was sent", { status: "answered", sent: 1 }],
+  ["after the answer was saved", { status: "answered", sent: 1 }],
+  ["while the answer came in", { status: "answered", sent: 1 }],
+  ["each time the answer was saved", { status: "uncertain", sent: 1 }],
+] as const)("a database another process holds %s: the message is sent once and says what is true", async (moment, wanted) => {
+  store.close();
+  const dir = mkdtempSync(join(tmpdir(), "so-lead-queue-busy-")), file = join(dir, "orders.db");
+  store = openStore(file);
+  shortWriterWait(store, 1);
+  const { queue, message, thread } = waitingMessage();
+  const other = new DatabaseSync(file);
+  let held = false, armed = true, sent = 0;
+  // The wait for the answer's save is the turn's own deadline: time goes past it once the message was seen running.
+  const real = performance.now.bind(performance), time = vi.spyOn(performance, "now");
+  let ahead = 0;
+  time.mockImplementation(() => real() + ahead);
+  const hold = (now: typeof moment) => { if (armed && now === moment) { armed = false; other.exec("BEGIN IMMEDIATE"); held = true; } };
+  const free = () => { if (held) { held = false; other.exec("ROLLBACK"); } };
+  const saveAnswer = store.finalizeLeadTurn.bind(store);
+  store.finalizeLeadTurn = (...given) => { hold("while the answer came in"); if (moment === "each time the answer was saved") { armed = false; throw Object.assign(new Error("database is locked"), { errcode: 5 }); } return saveAnswer(...given); };
+  const runtime = createPersonalQueueRuntime({
+    store, evidenceRoot: "/nowhere", clock: () => T0, everyMs: 60_000, contextStands: () => true,
+    // The first thing a claimed message's run reads: its claim is saved, and nothing else is yet.
+    admittedReposFor: () => { hold("before anything was sent"); return ["/repo"]; },
+    provider: () => ({ config: CONFIG, key: KEY }), names: { project: path => path, modes: {} },
+    fetcher: (async () => { sent++; return new Response(JSON.stringify({ type: "message", content: [{ type: "text", text: "Answered." }], usage: { input_tokens: 10, output_tokens: 5 } }), { status: 200, headers: { "content-type": "application/json" } }); }) as typeof fetch,
+  });
+  // Held only for the write that says the message was answered: the next one goes through.
+  const finish = runtime.queue.finish.bind(runtime.queue);
+  runtime.queue.finish = (...given) => { hold("after the answer was saved"); try { return finish(...given); } finally { if (moment === "after the answer was saved") free(); } };
+  try {
+    const first = runtime.drain();
+    await settle(() => !armed);
+    expect(armed).toBe(false);
+    // Nothing can be saved yet, and nothing untrue is said meanwhile.
+    expect(queue.get(message)).toMatchObject({ status: "running", text: "waiting", error: expect.not.stringContaining("Delivery") });
+    free();
+    if (moment === "each time the answer was saved") ahead = 300_000;
+    await first;
+    for (let pass = 0; pass < 3; pass++) { await new Promise(resolve => setImmediate(resolve)); await settle(() => !writerRecentlyBusy(store)); await runtime.drain(); }
+    expect(queue.get(message)).toMatchObject({ status: wanted.status, text: "waiting" });
+    expect(sent).toBe(wanted.sent);
+    expect(store.listLeadMessages(thread, 10).filter(one => one.role === "assistant")).toHaveLength(wanted.status === "answered" ? 1 : 0);
+  } finally { time.mockRestore(); free(); await runtime.close(); other.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+// The console's own wait at the lock is 15 seconds, and nothing else in it runs meanwhile. Saving what was paid for waits
+// off the event loop: pages, chats and timers go on, and the model is asked once.
+test.each(["what the step used", "the answer itself"])("a paid answer waits for another process's write (%s) while everything else goes on", async save => {
+  store.close();
+  const dir = mkdtempSync(join(tmpdir(), "so-lead-queue-busy-")), file = join(dir, "orders.db");
+  store = openStore(file);
+  const { queue, message, thread } = waitingMessage();
+  const other = new DatabaseSync(file);
+  let sent = 0, last = 0, longest = 0, beats = 0, ahead = 0;
+  const real = performance.now.bind(performance), time = vi.spyOn(performance, "now");
+  time.mockImplementation(() => real() + ahead);
+  // The lock comes right as the write begins.
+  const hold = () => { if (sent === 1 && last === 0) { other.exec("BEGIN IMMEDIATE"); last = real(); } };
+  const db = store.handle, prepare = db.prepare.bind(db), saveAnswer = store.finalizeLeadTurn.bind(store);
+  if (save === "the answer itself") store.finalizeLeadTurn = (...given) => { hold(); return saveAnswer(...given); };
+  else vi.spyOn(db, "prepare").mockImplementation(((sql: string) => { if (/^\s*UPDATE chat_turn SET state = \?, failure_reason/.test(sql)) hold(); return prepare(sql); }) as typeof db.prepare);
+  const beat = setInterval(() => {
+    if (!other.isTransaction) return;
+    const now = real();
+    longest = Math.max(longest, now - last); last = now;
+    // Held for more than a minute: longer than any wait but the turn's own deadline.
+    if (++beats === 50) ahead = 60_000;
+    if (beats === 100) other.exec("ROLLBACK");
+  }, 5);
+  const runtime = createPersonalQueueRuntime({
+    store, evidenceRoot: "/nowhere", clock: () => T0, everyMs: 60_000, contextStands: () => true, admittedReposFor: () => ["/repo"],
+    provider: () => ({ config: CONFIG, key: KEY }), names: { project: path => path, modes: {} },
+    fetcher: (async () => { sent++; return new Response(JSON.stringify({ type: "message", content: [{ type: "text", text: "Answered." }], usage: { input_tokens: 10, output_tokens: 5 } }), { status: 200, headers: { "content-type": "application/json" } }); }) as typeof fetch,
+  });
+  try {
+    await runtime.drain();
+    expect(beats).toBe(100);
+    expect(longest).toBeLessThan(1_000);
+    expect(queue.get(message)).toMatchObject({ status: "answered" });
+    expect(sent).toBe(1);
+    expect(store.listLeadMessages(thread, 10).filter(one => one.role === "assistant")).toMatchObject([{ text: "Answered." }]);
+  } finally { time.mockRestore(); clearInterval(beat); if (other.isTransaction) other.exec("ROLLBACK"); await runtime.close(); other.close(); rmSync(dir, { recursive: true, force: true }); }
+}, 60_000);
+
+test("a message put back by a busy database says it waits, and closing the console saves that", async () => {
+  store.close();
+  const dir = mkdtempSync(join(tmpdir(), "so-lead-queue-busy-")), file = join(dir, "orders.db");
+  store = openStore(file);
+  shortWriterWait(store, 1);
+  const { queue, message } = waitingMessage();
+  const other = new DatabaseSync(file);
+  const runtime = createPersonalQueueRuntime({
+    store, evidenceRoot: "/nowhere", clock: () => T0, everyMs: 60_000, contextStands: () => true,
+    admittedReposFor: () => { if (!other.isTransaction) other.exec("BEGIN IMMEDIATE"); return ["/repo"]; },
+    provider: () => ({ config: CONFIG, key: KEY }), names: { project: path => path, modes: {} }, fetcher: (async () => { throw new Error("nothing may be sent"); }) as typeof fetch,
+  });
+  try {
+    await runtime.drain();
+    other.exec("ROLLBACK");
+    await runtime.close();
+    expect(queue.get(message)).toMatchObject({ status: "queued", text: "waiting", turnId: null, error: "Waiting: Toolroll's database is busy. It runs in a moment." });
+  } finally { other.close(); rmSync(dir, { recursive: true, force: true }); }
 });
