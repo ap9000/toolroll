@@ -146,10 +146,10 @@ describe("deploy check rules", () => {
     expect(profile).toContain(`(allow file-write* (subpath "${root}")`);
     for (const folder of [".toolroll", ".ssh", "Library/Keychains"]) expect(SECRET_FOLDERS).toContain(folder);
     expect(profile).toContain(`(subpath "/Users/sam/.toolroll")`);
-    // No port: no network at all; a build may write into its checkout, never its .git.
+    // No port: no network at all; a build may write into its checkout's dist alone.
     const quiet = fenceProfile({ root, home: "/Users/sam", checkout: root, build: true });
     expect(quiet).not.toContain("localhost");
-    expect(quiet).toContain(`(deny file-write* (subpath "${join(root, ".git")}"))`);
+    expect(quiet).toContain(`(allow file-write* (subpath "${root}") (subpath "${join(root, "dist")}")`);
     expect(fenced("darwin", "/f.sb", ["node", "x"])).toEqual(["/usr/bin/sandbox-exec", "-f", "/f.sb", "node", "x"]);
     expect(fenced("linux", "/f.sb", ["node"])).toBeNull();
   });
@@ -296,6 +296,16 @@ describe.skipIf(!REAL_MAC)("deploy check on this Mac (sandbox-exec)", () => {
     const bad = make(`node -e "require('fs').writeFileSync('../escaped.txt','x')"`);
     expect(buildInFence(bad, bad.io)).toMatchObject({ ok: false });
     expect(existsSync(join(bad.box, "escaped.txt"))).toBe(false);
+    // The check's own scripts run outside this fence after the build: it can neither change, add nor move them.
+    for (const act of ["writeFileSync('scripts/deploy-check.mjs','x')", "writeFileSync('scripts/new.mjs','x')", "renameSync('scripts','moved')", "writeFileSync('src/lsof.ts','x')", "renameSync(process.cwd(),process.env.CARGO_TARGET_DIR)"]) {
+      const changed = make(`node -e "require('fs').${act}"`);
+      for (const folder of ["scripts", "src"]) mkdirSync(join(changed.checkout, folder), { recursive: true });
+      writeFileSync(join(changed.checkout, "scripts", "deploy-check.mjs"), "approved");
+      expect(buildInFence(changed, changed.io)).toMatchObject({ ok: false });
+      expect(readFileSync(join(changed.checkout, "scripts", "deploy-check.mjs"), "utf8")).toBe("approved");
+      expect(existsSync(join(changed.checkout, "scripts", "new.mjs"))).toBe(false);
+      expect(existsSync(join(changed.checkout, "src", "lsof.ts"))).toBe(false);
+    }
   });
 
   test("the built candidate upgrades and serves a copy with everything due or waiting, then nothing of it is left", async () => {
