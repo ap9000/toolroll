@@ -201,22 +201,28 @@ export function disposeBuildOutcome(context: DisposeContext, result: BuildResult
   // is built and stored right after commit so disk reads never hold the write lock and
   // any failure leaves a durable, diagnosable pending intent for sweep reconstruction.
   let pendingReceipt: PendingDoneReceipt | null = null;
-  const end = (answerFacts: PreparedReads | null): Disposition => {
+  const end = (answerFacts: PreparedReads): Disposition => {
     const ended = disposeBuildOutcomeLocked(context, result, pending => { pendingReceipt = pending; }, answerFacts);
     forgetSettledHandoff(context.store, context.runId);
     return ended;
+  };
+  const gather = (facts: PreparedReads): void => {
+    if (result.ok && result.parked === undefined) askAnswerFacts(context.store, context.evidenceRoot ?? evidenceRoot(homedir()), context.runId, context.worktreePath, facts);
   };
   const facts = new PreparedReads();
   let disposition: Disposition;
   try {
     disposition = facts.write(context.store, writing => {
-      if (result.ok && result.parked === undefined) askAnswerFacts(context.store, context.evidenceRoot ?? evidenceRoot(homedir()), context.runId, context.worktreePath, facts);
+      gather(facts);
       return writing ? end(facts) : null;
     })!;
   } catch (error) {
     if (!(error instanceof InputsChanged)) throw error;
-    // Its findings moved on at every try. The build still ends, and they stay open.
-    disposition = context.store.transact(() => end(null));
+    // Its findings moved on at every try. The build still ends; if one moves again, the answers stay saved.
+    const last = new PreparedReads();
+    gather(last);
+    last.seal();
+    disposition = context.store.transact(() => end(last));
   }
   if (pendingReceipt !== null) {
     emitWorkerDoneReceipt(context.store, pendingReceipt, context.clock());
@@ -228,7 +234,7 @@ function disposeBuildOutcomeLocked(
   context: DisposeContext,
   result: BuildResult,
   scheduleReceipt: (pending: PendingDoneReceipt) => void,
-  answerFacts: PreparedReads | null,
+  answerFacts: PreparedReads,
 ): Disposition {
   const { store, policy, leaseId, runId, taskId, taskRef, runner, repo, branch, origin, provider, model, worktreePath, clock } =
     context;

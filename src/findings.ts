@@ -1106,10 +1106,18 @@ function ingestHandoffFindingReplies(
  * Production reply-channel ingestion: reads the verified `handoff` artifact for `runId` and ingests any typed
  * `HandoffResult.findingReplies` before `settleFindingAnswers` verifies them against the real git diff.
  */
-export function ingestRunHandoffFindingReplies(store: Store, root: string, runId: number, now: Date): number {
-  const parsed = parseHandoffResult(store.artifactsFor(runId), root);
-  if (!parsed.ok || parsed.result.findingReplies === undefined || parsed.result.findingReplies.length === 0) return 0;
-  return ingestHandoffFindingReplies(store, runId, parsed.result.findingReplies, now);
+export function ingestRunHandoffFindingReplies(store: Store, root: string, runId: number, now: Date, reads = new PreparedReads()): number {
+  return ingestHandoffFindingReplies(store, runId, handoffReplies(store, root, runId, reads), now);
+}
+
+/** The replies in a run's saved handoff: its file is read and checked once, for the handoff the database names. */
+function handoffReplies(store: Store, root: string, runId: number, reads: PreparedReads): readonly HandoffFindingReplyInput[] {
+  const artifacts = store.artifactsFor(runId).filter(one => one.kind === "handoff"), saved = artifacts.at(-1);
+  if (saved === undefined) return [];
+  return reads.read(["handoff", root, saved.id, saved.key, saved.sha256], () => {
+    const parsed = parseHandoffResult(artifacts, root);
+    return parsed.ok ? parsed.result.findingReplies ?? [] : [];
+  });
 }
 
 /** A path as a repository names one: relative, inside, and never read as an option. */
@@ -1166,8 +1174,7 @@ export function askAnswerFacts(store: Store, root: string, runId: number, worktr
       for (const row of savedAnswers(store, run)) {
         ask(Number(row["finding"]), row["answer"] === "accepted", row["file"] === null ? null : String(row["file"]));
       }
-      const handoff = parseHandoffResult(store.artifactsFor(runId), root);
-      for (const one of handoff.ok ? handoff.result.findingReplies ?? [] : []) {
+      for (const one of handoffReplies(store, root, runId, reads)) {
         if (one.reply !== "question") ask(one.findingId, one.reply === "fixed", one.file ?? null);
       }
     }, undefined);

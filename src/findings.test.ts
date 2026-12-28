@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "./builder.js";
 import { disposeBuildOutcome } from "./dispose.js";
+import * as files from "./evidence.js";
 import { steerFolderName } from "./evidence.js";
 import { followThroughBrief } from "./follow-through-brief.js";
 import { followThroughData } from "./server/task-view-data.js";
@@ -102,6 +103,11 @@ describe("an answer counts against what the machine saw", () => {
       } });
       asked.length = locked.length = moved = 0;
       const prepared = vi.spyOn(store.handle, "prepare");
+      const opened: string[] = [], read = files.readVerifiedArtifact;
+      vi.spyOn(files, "readVerifiedArtifact").mockImplementation((...given) => {
+        if ((store.handle as unknown as { isTransaction: boolean }).isTransaction && given[1].kind === "handoff") opened.push(given[1].key);
+        return read(...given);
+      });
       expect(disposeBuildOutcome({ ...request, store, policy: "tick", repo, origin: "ours", provider: "claude", model: "sonnet", worktreePath: wt }, result)).toMatchObject({ kind: "built" });
       if (moves < 99) {
         expect(getFinding(store, fixed!)).toMatchObject({ state: "accepted", answer: { state: "counted", revision: sh("rev-parse", "HEAD") } });
@@ -110,7 +116,8 @@ describe("an answer counts against what the machine saw", () => {
       const answers = [...new Set(prepared.mock.calls.map(([sql]) => sql))].filter(sql => /^SELECT .* finding_answer /s.test(sql));
       expect(answers).not.toEqual([]);
       expect(answers.flatMap(sql => store.handle.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map(row => String(row["detail"]))).filter(step => step.startsWith("SCAN"))).toEqual([]);
-      expect(asked.filter(one => one === "diff")).toHaveLength(Math.min(moves, 2) + 1);
+      expect(asked.filter(one => one === "diff")).toHaveLength(Math.min(moves, 3) + 1);
+      expect(opened).toEqual([]);
       expect(locked).toEqual([]);
     } finally { vi.restoreAllMocks(); store.close(); }
   });

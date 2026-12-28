@@ -41,6 +41,9 @@ export class PreparedReads {
     else if (held === undefined || "error" in held || held.value !== fact) this.refuse();
   }
 
+  /** From now on only what was gathered is given: any other question throws. */
+  seal(): void { this.replaying = true; }
+
   /** Run `body` to gather, then again in a transaction to write. It writes only when `writing`, and keeps nothing it
    * worked out from one pass to the next. Inside a caller's transaction the lock is already held, and only the caller
    * can roll back or try again: there the body runs once, writing, and reads git and files as it goes. */

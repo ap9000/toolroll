@@ -218,9 +218,9 @@ export function resumeParkedRepairs(store: Store, root: string, now: Date): numb
 
 /** A build was accepted as finished: count what it answered, then route its check if it failed. Bookkeeping that never
  * costs the build its result: a problem here leaves the finding open and the failed check on the result. */
-export function followBuiltRun(store: Store, repo: string, root: string, runId: number, worktree: string, now: Date, answerFacts?: PreparedReads | null): void {
-  try { ingestRunHandoffFindingReplies(store, root, runId, now); } catch { /* replies stay in handoff.json */ }
-  try { if (answerFacts !== null) settleFindingAnswers(store, runId, worktree, now, answerFacts); } catch { /* the answers stay saved */ }
+export function followBuiltRun(store: Store, repo: string, root: string, runId: number, worktree: string, now: Date, answerFacts?: PreparedReads): void {
+  try { ingestRunHandoffFindingReplies(store, root, runId, now, answerFacts); } catch { /* replies stay in handoff.json */ }
+  try { settleFindingAnswers(store, runId, worktree, now, answerFacts); } catch { /* the answers stay saved */ }
   try { store.transact(() => store.savepoint(() => routeFailedCheck(store, repo, root, runId, now))); } catch { /* the failure stays on the result */ }
 }
 
