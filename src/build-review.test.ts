@@ -1330,6 +1330,34 @@ describe("a review whose outcome can't be written", () => {
     } finally { writes.mockRestore(); }
   });
 
+  test("ends as stopped when a person asks for it just as its save begins, and nothing it found is used", async () => {
+    store.setReviewSwitch(REPO, true, "alex", now());
+    fileTask("work-stop");
+    const run = finishedBuild("work-stop");
+    maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+    const transact = store.transact.bind(store), tasks = store.handle.prepare("SELECT count(*) AS n FROM task_ref").get();
+    let asked = 0;
+    const writes = vi.spyOn(store, "transact").mockImplementation(((work: () => unknown) => {
+      if (/at settleReviewPass /.test(new Error().stack ?? "") && asked++ === 0) {
+        const { id, taskRef } = store.runsFor(store.getRun(run)!.taskRef).find(one => one.role === "reviewer")!;
+        expect(store.requestRunStop({ runId: id, taskRef, by: "alex", via: "web" }, now())).toMatchObject({ ok: true });
+      }
+      return transact(work as never);
+    }) as typeof store.transact);
+    try {
+      const reports = await pass(async (_file, args, options) => {
+        options?.onSpawn?.(fakePid(1));
+        return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings: [{ severity: "HIGH", file: "a.ts", line: 3, scenario: "Two saves at once lose one." }], invariants: invariantsFromBrief(args, options?.stdin) }, session_id: "s" }) };
+      });
+      expect(reports).toMatchObject([{ run, outcome: "not-reviewed", detail: expect.stringContaining("stopped by alex") }]);
+      expect(reviewers("work-stop")).toMatchObject([{ outcome: "refused", reason: "reviewer-stopped" }]);
+      expect(store.handle.prepare("SELECT state FROM build_review WHERE run = ?").get(run)).toEqual({ state: "not-reviewed" });
+      expect(store.handle.prepare("SELECT count(*) AS n FROM finding WHERE source_run = ?").get(run)).toEqual({ n: 0 });
+      expect(store.handle.prepare("SELECT count(*) AS n FROM task_ref").get()).toEqual(tasks);
+      expect(asked).toBeGreaterThan(0);
+    } finally { writes.mockRestore(); }
+  });
+
   test("is owed a settlement, retried on the next beat once writes work again, and never stranded", async () => {
     store.setReviewSwitch(REPO, true, "alex", now());
     fileTask("work-owed");
