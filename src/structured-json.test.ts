@@ -3,7 +3,7 @@ import { parseDecision, parseHandoff } from "./decision.js";
 import { parsePlanRevisionProposal, parseProgressSnapshot } from "./plan.js";
 import { parseProof, proofSubmissionProblems } from "./proof.js";
 import { parseReport } from "./scout-report.js";
-import { withoutKeys } from "./secret-shapes.js";
+import { documentWithoutKeys, withoutKeys } from "./secret-shapes.js";
 import { agentFileWithoutKeys, parseAgentJson } from "./structured-json.js";
 
 const option = (id: string) => ({ id, label: `Option ${id}`, consequence: `What ${id} does.`, reversible: true });
@@ -39,9 +39,11 @@ describe("keys in what an agent wrote", () => {
   const aws = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join("");
   const long = ["sk-", "a1B2".repeat(10)].join("");
   const secret = "wJalrXUt7nFEMI".repeat(3).slice(0, 40);
+  const documented = ["AKIAIOSFODNN7", "EXAMPLE"].join(""), documentedSecret = ["wJalrXUtnFEMI/K7MDENG/", "bPxRfiCYEXAMPLEKEY"].join("");
+  const header = ["-----BEGIN", "PRIVATE KEY-----"].join(" "), body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC".repeat(4);
 
   test.each([
-    ["a documented example", `Follow AWS and use AKIAIOSFODNN7EXAMPLE here.`],
+    ["a documented example", `Follow AWS and use ${documented} here.`],
     ["a password for this computer", "Pointed postgres://user:password@localhost:5432/app at the pool and fixed the leak."],
     ["ordinary words", "Renamed the key helper."],
   ])("%s stays, with the words around it", (_name, text) => expect(withoutKeys(text)).toBe(text));
@@ -54,11 +56,11 @@ describe("keys in what an agent wrote", () => {
     ["no fixed length", `Used ${long} here.`, "openai-key"],
     ["its other half beside it", `Used ${aws} ${secret} here.`, "aws-access-key"],
     ["something joined to it", `Used ${aws}/${"abc"} here.`, "aws-access-key"],
-    ["an example beside it", `Not AKIAIOSFODNN7EXAMPLE but ${long}.`, "openai-key"],
-    ["a private key's lines", `-----BEGIN PRIVATE KEY-----\n${secret}\n-----END PRIVATE KEY-----`, "private-key"],
+    ["an example beside it", `Not ${documented} but ${long}.`, "openai-key"],
+    ["a private key's lines", `${header}\n${secret}\n${header.replace("BEGIN", "END")}`, "private-key"],
     ["the word example beside it", `An example, a placeholder: ${long} EXAMPLE`, "openai-key"],
     ["the word example inside it", `${["sk-", "EXAMPLE", "a1B2".repeat(9)].join("")}`, "openai-key"],
-    ["a documented example's start", `aws_secret_access_key=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEYx9`, "aws-secret-key"],
+    ["a documented example's start", `aws_secret_access_key=${documentedSecret}x9`, "aws-secret-key"],
     ["a character nobody sees inside it", `Used ${aws.slice(0, 9)}\u200b${aws.slice(9)} here.`, "aws-access-key"],
     ["a backslash n before it", `{"log":"done\\n${aws}"}`, "aws-access-key"],
   ])("the whole text goes with a key that has %s", (_name, text, name) => expect(withoutKeys(text)).toBe(`[redacted: ${name} detected on this line]`));
@@ -94,16 +96,77 @@ describe("keys in what an agent wrote", () => {
     expect(() => parseAgentJson(cut)).toThrow("it can't be read, and it holds a key");
   });
 
-  test("a file with no key in it is kept byte for byte", () => {
-    const file = '{ "a": "postgres://user:password@localhost/app\\n", "b": [1, null, true] }';
+  const escaped = (text: string, layers: number): string => layers === 0 ? text : escaped(JSON.stringify(text).slice(1, -1), layers - 1);
+  const hiding = `${aws.slice(0, 9)}\u200b${aws.slice(9)}`, hidingSaid = `${aws.slice(0, 9)}\\u200b${aws.slice(9)}`;
+  test.each([
+    // A value nothing gives away but its name.
+    ["a value under its name", { SecretAccessKey: secret }, secret],
+    ["a value under its name, after a line end", { SecretAccessKey: `\n${secret}` }, secret],
+    ["a list under its name", { SecretAccessKey: [secret] }, secret],
+    ["an object under its name", { SecretAccessKey: { value: secret } }, secret],
+    ["a name and a value side by side", { env: [{ name: "SecretAccessKey", value: secret }] }, secret],
+    ["an npm token under its name", { _authToken: long.slice(3) }, long.slice(3)],
+    // Pieces.
+    ["a private key's lines in a list", { log: [header, body.slice(0, 64), body.slice(64, 90)] }, body.slice(64, 90)],
+    ["a private key whose first line is cut in two", { log: [header.slice(0, 9), header.slice(9), body.slice(0, 64)] }, body.slice(0, 64)],
+    ["a private key's lines in other fields", { a: `It has ${header}.`, b: { c: body } }, body],
+    ["a key cut in two", { log: [aws.slice(0, 7), aws.slice(7)] }, aws.slice(7)],
+    ["a key and its other half in other fields", { a: `Used ${aws}.`, b: { c: secret } }, secret],
+    // Characters nobody sees, at every depth.
+    ["an unseen character", { a: hiding }, aws.slice(9)],
+    ["an escaped unseen character", { a: hidingSaid }, aws.slice(9)],
+    ["an escaped unseen character in JSON in a text", { a: JSON.stringify({ b: hidingSaid }) }, aws.slice(9)],
+    ["a joiner no font draws", { a: `${aws.slice(0, 9)}\u034f${aws.slice(9)}` }, aws.slice(9)],
+    ["a colour in the middle", { a: `${aws.slice(0, 9)}\u001b[31m${aws.slice(9)}` }, aws.slice(9)],
+    ["the last layer that is read", { a: escaped(`x\n${aws}`, 6) }, aws.slice(9)],
+    ["more layers than are read", { a: escaped(`x\n${aws}`, 10) }, aws.slice(9)],
+    ["a web address's own escapes", { a: `https://x.test/?k=x%0A${aws}` }, aws.slice(9)],
+    ["a page's own escapes", { a: `&#65;${aws.slice(1)}` }, aws.slice(9)],
+  ])("nothing of a key is read or kept: %s", (_name, file, part) => {
+    const raw = JSON.stringify(file);
+    expect(raw).toContain(part);
+    expect(agentFileWithoutKeys(raw)).not.toContain(part);
+    let read: unknown = null;
+    try { read = parseAgentJson(raw); } catch { /* refused whole */ }
+    expect(JSON.stringify(read)).not.toContain(part);
+    // The same text where it can't be read as JSON.
+    expect(agentFileWithoutKeys(`${raw}!`)).not.toContain(part);
+  });
+
+  const commit = "3f9a1c0be47d25a86e90b7f1c4d8a2e6b5039f7c";
+  test.each([
+    ["a commit id", `Fixed in ${commit}, after ${commit.slice(0, 12)}.`],
+    ["long base64", `The icon is data:image/png;base64,${"iVBORw0KGgoAAAANSUhEUgAA9x+/".repeat(60)}==`],
+    ["code with escapes", "Matches /^[\\u0041-\\u005a]\\d+\\.ts$/ and prints \"a\\n\\tb\", C:\\new\\table and \\\\server\\\\share."],
+    ["joined emoji", "Shows 👩‍👩‍👧‍👦 and 🏳️‍🌈 in the list ✅."],
+    ["right-to-left text", "\u200fتم إصلاح تسجيل الدخول\u200e (login) ‏\u202bשלום\u202c."],
+    ["addresses and percent signs", "100% of http://localhost:4180/a%20b?x=%E2%9C%93 and postgres://user:password@localhost/app\nare fine."],
+    ["a hash", `sha256 ${commit}${commit.slice(0, 24)} &#10003; &amp;`],
+  ])("an ordinary answer is kept byte for byte: %s", (_name, text) => {
+    const file = JSON.stringify({ version: 2, status: "completed", conclusion: text, changes: [text, "http://localhost:4180", "@types/node is newer", { path: "src/a.ts", summary: text }], risks: [text, text], head: { sha: commit } }, null, 1);
     expect(agentFileWithoutKeys(file)).toBe(file);
+    expect(parseAgentJson(file)).toEqual(JSON.parse(file));
+    expect(withoutKeys(text)).toBe(text);
+    expect(documentWithoutKeys(`## Plan\n- ${text}`)).toBe(`## Plan\n- ${text}`);
+  });
+
+  test("the time it takes grows with the text's length, not faster", () => {
+    const parts = ["\\", "\\u005c", "u005c", "\u200b", "sk-", "a://b:ccc@", `${header} `, "%25", "&#92;", "-----BEGIN ", "MA", "\\\\n"];
+    const took = (size: number) => Math.min(...[1, 2, 3].map(() => {
+      const from = performance.now();
+      for (const part of parts) agentFileWithoutKeys(JSON.stringify({ a: part.repeat(size / part.length), b: Array(size / 40).fill(part) }));
+      return performance.now() - from;
+    }));
+    took(20_000);
+    // Eight times the text: a square would take sixty-four times as long.
+    expect(took(320_000) / took(40_000)).toBeLessThan(24);
   });
 
   test("a revised plan loses the line with the key, and everything when the rest may hold its other half", () => {
     const plan = (more: string) => (parseAgentJson(JSON.stringify({ plan: `## Approach\nUse ${long} here.\n${more}` }), "plan") as { plan: string }).plan;
     expect(plan("Then test.")).toBe("## Approach\n[redacted: openai-key detected on this line]\nThen test.");
     expect(plan(secret)).toBe("[redacted: openai-key detected on this line]");
-    expect(plan(`-----BEGIN PRIVATE KEY-----\nabc\n`)).toMatch(/^\[redacted: [a-z-]+ detected on this line\]$/);
+    expect(plan(`${header}\nabc\n`)).toMatch(/^\[redacted: [a-z-]+ detected on this line\]$/);
   });
 
   test("a proof's command is read without its key, and what cites it still finds it", () => {

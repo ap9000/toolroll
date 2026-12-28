@@ -1,5 +1,4 @@
-import { isDeepStrictEqual } from "node:util";
-import { withoutKeys } from "./secret-shapes.js";
+import { allRedacted, heldInBrokenFile, heldKey, valueWithoutKeys } from "./secret-shapes.js";
 
 /** Syntax-only wrappers shared by strict agent payload parsers. */
 type StructuredNormalization = {
@@ -61,46 +60,44 @@ export function normalizeStructuredJson(raw: string): StructuredNormalization {
   return { text, changed: changes.length > 0, changes };
 }
 
-/** A whole document loses the lines with a key, not everything: unless the key itself, or its other half, may run on. */
-function documentWithoutKeys(text: string): string {
-  const all = withoutKeys(text), lines = text.replace(/^([ \t]*(?:[-*]|\d+[.)])[ \t]+)?(.*)$/gm, (_line, bullet: string | undefined, words: string) => (bullet ?? "") + withoutKeys(words));
-  if (all === text || /private-key/.test(all)) return all;
-  return withoutKeys(lines) !== lines || (lines.match(/[A-Za-z0-9/+=]{40,}/g) ?? []).some(one => /\d/.test(one)) ? all : lines;
-}
-
-/** Every text and every property name, without the keys in it. */
-function cleaned(value: unknown, document: string | null = null): unknown {
-  if (typeof value === "string") return withoutKeys(value);
-  if (Array.isArray(value)) return value.map(one => cleaned(one));
-  if (value === null || typeof value !== "object") return value;
-  return Object.fromEntries(Object.entries(value).map(([key, one]) => [withoutKeys(key), key === document && typeof one === "string" ? documentWithoutKeys(one) : cleaned(one)]));
-}
-
 /** As JSON.parse, but what it throws never quotes a file that holds a key. */
 function parsedJson(raw: string): unknown {
   try {
     return JSON.parse(normalizeStructuredJson(raw).text);
   } catch (error) {
-    throw withoutKeys(raw) === raw ? error : new SyntaxError("it can't be read, and it holds a key");
+    throw heldInBrokenFile(raw) === null ? error : new SyntaxError("it can't be read, and it holds a key");
   }
 }
+
+/** A file's text as the last check reads it: with room between two texts, so the end of one and the start of the next
+ * aren't one word. valueWithoutKeys has already read them together. */
+const spaced = (json: string): string => json.replace(/",(?=")/g, '", ');
 
 /**
  * Read what a build's agent handed in (its result, a question, a plan revision, a proof), with keys taken out of every
  * text in it: what follows shortens those texts, and then they are kept, shown, sent and committed. Equal texts stay
- * equal. Throws as JSON.parse does. `document` names a field that holds a whole document.
+ * equal. Throws as JSON.parse does, and when a key still shows. `document` names a field that holds a whole document.
  */
 export function parseAgentJson(raw: string, document: string | null = null): unknown {
-  return cleaned(parsedJson(raw), document);
+  const clean = valueWithoutKeys(parsedJson(raw), document);
+  if (heldKey(spaced(JSON.stringify(clean))) !== null) throw new SyntaxError("it holds a key that can't be taken out");
+  return clean;
 }
 
-/** The same file as it is kept: its own bytes when neither they nor the texts they say hold a key. One that can't be
- * read as JSON goes whole. */
+/**
+ * The same file as it is kept, or any other text of an agent's: its own bytes when neither they nor what they say hold a
+ * key. One that can't be read as JSON goes whole.
+ */
 export function agentFileWithoutKeys(raw: string): string {
+  let kept: string;
   try {
-    const said = parsedJson(raw), clean = cleaned(said);
-    return withoutKeys(raw) === raw && isDeepStrictEqual(said, clean) ? raw : JSON.stringify(clean, null, 2);
-  } catch {
-    return withoutKeys(raw);
+    const said = parsedJson(raw), clean = valueWithoutKeys(said);
+    kept = clean === said && heldKey(spaced(raw)) === null ? raw : JSON.stringify(clean, null, 2);
+  } catch (error) {
+    if (error instanceof RangeError) return allRedacted("unreadable-text");
+    const held = heldInBrokenFile(raw);
+    return held === null ? raw : allRedacted(held);
   }
+  const held = heldKey(spaced(kept));
+  return held === null ? kept : allRedacted(held);
 }

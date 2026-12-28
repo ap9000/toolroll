@@ -171,6 +171,7 @@ import {
   type MilestoneState,
 } from "./plan.js";
 import { agentFileWithoutKeys } from "./structured-json.js";
+import { documentWithoutKeys, withoutKeys } from "./secret-shapes.js";
 import { maybeSettleRepairChain } from "./dispose.js";
 import { settleCheckRepairs } from "./check-repair.js";
 import { followThroughBrief } from "./follow-through-brief.js";
@@ -5831,7 +5832,7 @@ async function commit(
   // is never cut here: the filing and planning prompts ask for a short
   // imperative first sentence (Alex's ruling: naming is guidance, not a host rule).
   // The task id (a slug, often cut mid-word) is a trailer, never the start of the subject.
-  const message = withTrailer([firstSentence(scope.goal), "", summary].join("\n"), `Toolroll-Task: ${taskId}`);
+  const message = withTrailer([withoutKeys(firstSentence(scope.goal)), "", documentWithoutKeys(summary)].join("\n"), `Toolroll-Task: ${taskId}`);
   // Hooks are code the repository controls, and this commit is made by an
   // unattended agent that may well have just written some of it. A pre-commit
   // hook here would run outside every boundary above it — and an interactive
