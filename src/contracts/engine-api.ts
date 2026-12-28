@@ -250,6 +250,7 @@ export const forYouSchema = z.object({
   labels: z.object({ first: z.string(), other: z.string() }),
   /** In order, on the first page only (empty after it). */
   groups: z.array(z.object({
+    seen: z.boolean().optional(),
     id: z.string(), title: z.string(), href: z.string(), project: z.string().nullable(), at: iso,
     kind: z.enum(["approve", "answer", "failed", "review", "other"]),
     /** "Unblocks 2 approved tasks and 2 more."; null when nothing waits on it. */

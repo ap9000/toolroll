@@ -10,7 +10,7 @@ the older format.
 ### New
 
 - **Read once across devices.** Open a thread on Mac or iPhone to clear its alerts on your devices.
-  Questions and approvals stay in For you until you act.
+  Questions and approvals stay in For you and its count. Only unread items count toward the badge.
 
 - **Before and after on iPhone.** A result shows its after screenshot. Hold it to see before, highlight what changed, or
   tap Inspect to compare them full screen.

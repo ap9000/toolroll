@@ -14,7 +14,7 @@ type Snapshot = {
 
 // Keep the global notification sequence private. A restart or eviction just needs a fresh detail read.
 const revisionKey = randomUUID();
-const snapshots = new WeakMap<Store, Map<string, Snapshot>>();
+const snapshots = new WeakMap<Store, Map<string, Map<string, Map<string, Snapshot>>>>();
 export function openingFor(store: Store, account: string, thread: string, now: Date, mark: Mark | null, run?: number | null) {
   const generation = store.accountOf(account)?.generation;
   const parsed = parseThreadKey(thread);
@@ -26,13 +26,22 @@ export function openingFor(store: Store, account: string, thread: string, now: D
   const finished = run && store.getRun(run)?.finishedAt ? run : 0;
   const question = run && !finished ? questionOf(store, run) : 0;
   const through = Number(store.handle.prepare("SELECT max(id) AS id FROM notification").get()?.["id"] ?? 0);
-  const version = attentionVersion(store, thread);
+  const version = attentionVersion(store, thread, account);
   // Keep the view identity stable on a live refresh caused by the read itself.
-  const revision = createHmac("sha256", revisionKey).update(JSON.stringify([account, generation, thread, mark, run, finished, question, version])).digest("base64url");
-  const opening = thread + "|" + revision + "|" + randomUUID();
-  let entries = snapshots.get(store);
-  if (!entries) snapshots.set(store, entries = new Map());
-  if (entries.size >= 2048) entries.delete(entries.keys().next().value!);
+  const revision = createHmac("sha256", revisionKey).update(JSON.stringify([account, generation, thread, repo, mark, run, finished, question, version])).digest("base64url");
+  const prefix = thread + "|" + revision + "|";
+  let accounts = snapshots.get(store);
+  if (!accounts) snapshots.set(store, accounts = new Map());
+  let threads = accounts.get(account);
+  if (!threads) accounts.set(account, threads = new Map());
+  const entries = threads.get(thread) ?? new Map<string, Snapshot>();
+  threads.delete(thread);
+  if (threads.size >= 2048) threads.delete(threads.keys().next().value!);
+  threads.set(thread, entries);
+  const last = [...entries.keys()].at(-1);
+  if (last?.startsWith(prefix)) return { opening: last };
+  const opening = prefix + randomUUID();
+  if (entries.size >= 4) entries.delete(entries.keys().next().value!);
   entries.set(opening, { account, generation, thread, repo, mark, at: now.toISOString(), version, through, finished, question });
   return { opening };
 }
@@ -61,7 +70,7 @@ function position(store: Store, thread: string, { key, at }: Mark) {
 export function recordThreadOpening(store: Store, viewer: TimelineViewer, thread: string, input: Mark | string | { finished: number }, now: Date,
   facts: AdmissionFacts, visible: (repo: string | null) => boolean, stands: () => boolean) {
   const account = viewer.name;
-  const snapshot = typeof input === "string" ? snapshots.get(store)?.get(input) : undefined;
+  const snapshot = typeof input === "string" ? snapshots.get(store)?.get(account)?.get(thread)?.get(input) : undefined;
   if (typeof input === "string" && (!snapshot || snapshot.account !== account || snapshot.generation !== viewer.generation || snapshot.thread !== thread)) return null;
   const result = store.transact(() => {
     if (!stands()) return null;
@@ -102,7 +111,7 @@ export function recordThreadOpening(store: Store, viewer: TimelineViewer, thread
       const prior = readMarkOf(store, "alerts:" + thread, account);
       const key = [snapshot.through, snapshot.question, snapshot.finished, mark?.key ?? ""].join(":") + "|" + snapshot.version;
       const stale = prior && (snapshot.at < prior.at || snapshot.through < Number(prior.key.split(":")[0])
-        || (snapshot.at === prior.at && (snapshot.version !== attentionVersion(store, thread)
+        || (snapshot.at === prior.at && (snapshot.version !== attentionVersion(store, thread, account)
           || (mark && previous && comparePositions(position(store, storage, mark), position(store, storage, previous)) < 0))));
       if (!stale && key !== prior?.key) {
         write("alerts:" + thread, { key, at: snapshot.at });

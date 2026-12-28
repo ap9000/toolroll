@@ -8,7 +8,7 @@ private func row(_ id: String, rank: Int, waits: [LinkedWords]? = nil) -> WorkRo
             word: WorkWord(word: "Plan", tone: .needs), group: rank == 0 ? .decide : .rest, rank: rank, waitsFor: waits)
 }
 private func group(_ id: String, _ kind: ForYouKind) -> ForYouGroup {
-    ForYouGroup(id: id, title: id, href: "/t/\(id)", at: "2026-09-08T16:00:00.000Z", kind: kind, action: NeedAction(label: "Review", href: "/t/\(id)"))
+    ForYouGroup(seen: id == "next" ? true : nil, id: id, title: id, href: "/t/\(id)", at: "2026-09-08T16:00:00.000Z", kind: kind, action: NeedAction(label: "Review", href: "/t/\(id)"))
 }
 /// A failure two rows repeat, a plan behind a build (its row waits, so Needs you doesn't list it) and one task of its own.
 private let forYou = ForYou(count: 3, labels: ForYouLabels(first: "Up first", other: "Other tasks"),
@@ -36,6 +36,7 @@ func surfacesFollowTheGroups() throws {
     #expect(glance.needsCount == 3)
     #expect(glance.needs.map(\.taskId) == ["broken", "next", "alone"])
     #expect(needs.waitingRows.map(\.id) == ["broken", "next", "alone"])
+    #expect(needs.waitingRows.map(\.seen) == [nil, true, nil])
     // An older Mac's page counts and lists as before.
     let plain = CompanionSnapshot(machineId: "m", deviceId: "d", savedAt: Date(), workspaceLabel: "Studio Mac", needsCount: 1, inbox: ["needs-you": InboxPage(firstPage: page(needs.rows))])
     #expect(CompanionGlance(snapshot: plain, showTitles: true).needsCount == 3)

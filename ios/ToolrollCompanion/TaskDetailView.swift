@@ -7,7 +7,7 @@ struct TaskDetailView: View {
     let taskId: String
     @State private var loadedTask: String?
     private var visibleOpening: String? {
-        guard loadedTask == taskId, steps.phase == .loaded, steps.failure == nil, liveSheet == nil,
+        guard loadedTask == taskId, steps.phase == .loaded, steps.failure == nil, liveSheet == nil, finishItem == nil, exceptionTarget == nil,
               let cards = steps.value, cards.task.id == taskId || cards.task.root == taskId else { return nil }
         return cards.opening
     }

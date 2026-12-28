@@ -408,9 +408,18 @@ describe("Companion task.pause & task.resume + daemon dispatch", () => {
       recoveryGeneration: id.recoveryGeneration,
       requestFromThisComputer: false,
     };
-    type Rows = { project: string | null; rows: { id: string }[] };
+    store.createTask({ id: "t-away", title: "Another project" }, T0);
+    store.placeTask(store.refFor("built-in", "t-away").id, repoB);
+    store.setTaskState("t-away", "failed", T0);
+    type Rows = { project: string | null; alertBadge: number; rows: { id: string }[] };
     const onlyA = await reads.workRows(alexPrincipal, { project: projectA }) as Rows;
     expect(onlyA.project).toBe(repoA);
+    const all = await reads.workRows(alexPrincipal, {}) as Rows;
+    expect(all.alertBadge).toBeGreaterThan(onlyA.alertBadge);
+    const { opening } = await reads.taskSteps(alexPrincipal, { task: "t-away" }) as { opening: string };
+    await reads.threadOpened!(alexPrincipal, { opening });
+    expect(await reads.workRows(alexPrincipal, {})).toMatchObject({ alertBadge: all.alertBadge - 1 });
+    expect(await reads.workRows(alexPrincipal, { project: projectA })).toMatchObject({ alertBadge: onlyA.alertBadge });
     expect(onlyA.rows.map(r => r.id)).toContain("t-vis");
     expect(onlyA.rows.map(r => r.id)).not.toContain("t-hid");
     await expect(reads.workRows(beaPrincipal, { project: projectB })).rejects.toMatchObject({ code: "not_found" });

@@ -13,7 +13,6 @@
  * Nothing here mints an approval nonce or reads a browser session; spend and provider limits are never sent.
  */
 
-import { phoneNeedsCount } from "./counts.js";
 import { openingFor, recordThreadOpening } from "../thread-opening.js";
 import { IncomingMessage, ServerResponse } from "node:http";
 import { Socket } from "node:net";
@@ -438,9 +437,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         }
         return need;
       }) }));
-      const alertBadge = cursor === null
-        ? phoneNeedsCount(store, principal.accountName, ctx.now, runtime.workAccess()) : undefined;
-      return { ...rows, alertBadge, rows: tasks, needs, next: nextCursor, spend: null, limits: null };
+      return { ...rows, rows: tasks, needs, next: nextCursor, spend: null, limits: null };
     }),
 
     appearance: (principal, params, save) => store.transact(() => {

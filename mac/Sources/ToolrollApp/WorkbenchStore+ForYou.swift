@@ -19,8 +19,8 @@ extension WorkbenchStore {
     var otherAsks: [NeedRow] { workRowsResponse.needs.flatMap(\.rows).filter { $0.turboThreadId == nil } }
 
     var waitingEverywhere: [WorkRow] {
-        let waiting = workRowsResponse.rows.filter(\.isWaiting)
-        guard let forYou = workRowsResponse.forYou else { return ungrouped(waiting.filter { $0.status == .needs }, nil) }
+        let waiting = workRowsResponse.rows.filter { $0.isWaiting || $0.displayTone == .failed }
+        guard let forYou = workRowsResponse.forYou else { return ungrouped(waiting.filter { $0.status == .needs || $0.displayTone == .failed }, nil) }
         return forYou.groups.map(headRow) + ungrouped(waiting, forYou)
     }
 
@@ -29,13 +29,7 @@ extension WorkbenchStore {
     func headRow(_ group: ForYouGroup) -> WorkRow {
         workRowsResponse.rows.first { $0.id == group.id }
             ?? WorkRow(id: group.id, title: group.title, href: group.href, project: group.project,
-                       status: group.before != nil ? .queued : group.kind == .failed ? .failed : .needs, word: group.action.label)
-    }
-
-    func failedNeeds(_ forYou: ForYou, in rows: [WorkRow]) -> Int {
-        let grouped = Set(forYou.grouped)
-        return forYou.groups.filter { $0.kind == .failed }.count
-            + rows.filter { $0.rank == 0 && $0.displayTone == .failed && !grouped.contains($0.id) }.count
+                       status: group.before != nil ? .queued : group.kind == .failed ? .failed : .needs, word: group.action.label, seen: group.seen)
     }
 
     func heldUpRow(_ id: String) -> WorkRow? {

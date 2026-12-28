@@ -6,6 +6,11 @@ import UIKit
 import UniformTypeIdentifiers
 import ToolrollCompanionCore
 import ToolrollSharedUI
+import class ToolrollShared.ThreadOpening
+
+extension EnvironmentValues {
+    @Entry var threadCovered = false
+}
 
 // A restored navigation destination can load before the person sees it.
 struct VisibleThread: UIViewControllerRepresentable {
@@ -13,11 +18,33 @@ struct VisibleThread: UIViewControllerRepresentable {
     let opening: String?
     @Environment(\.scenePhase) private var phase
 
+    @Environment(\.threadCovered) private var covered
+
+    private final class Cover: UIView {
+        var closed: (() -> Void)?
+        override func didMoveToWindow() {
+            if window == nil { closed?() }
+        }
+    }
+
     final class Observer: UIViewController {
         var show: (() -> Void)?
         private var appeared = false
-        private var last: String?
-        private var sending: Task<Void, Never>?
+        private let reporter = ThreadOpening()
+        private weak var cover: Cover?
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            for name in [UIWindow.didBecomeKeyNotification, UIWindow.didResignKeyNotification, UIApplication.didBecomeActiveNotification] {
+                NotificationCenter.default.addObserver(self, selector: #selector(recheck(_:)), name: name, object: nil)
+            }
+        }
+
+        @objc private func recheck(_ note: Notification) { show?() }
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            show?()
+        }
 
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
@@ -28,33 +55,43 @@ struct VisibleThread: UIViewControllerRepresentable {
         override func viewWillDisappear(_ animated: Bool) {
             super.viewWillDisappear(animated)
             appeared = false
-            last = nil
-            sending?.cancel()
+            show?()
         }
 
-        func update(_ opening: String?, app: CompanionAppState) {
-            guard appeared, let opening, UIApplication.shared.applicationState == .active,
-                  let window = viewIfLoaded?.window, window.isKeyWindow else {
-                last = nil
-                sending?.cancel()
-                return
+        private var visible: Bool {
+            guard appeared, UIApplication.shared.applicationState == .active,
+                  let window = viewIfLoaded?.window, window.isKeyWindow else { return false }
+            if let split = splitViewController, split.viewController(for: .secondary).map({ view.isDescendant(of: $0.view) }) == true {
+                switch split.displayMode {
+                case .oneOverSecondary, .twoOverSecondary, .twoDisplaceSecondary: return false
+                default: break
+                }
             }
             var top = window.rootViewController
             while let next = top?.presentedViewController { top = next }
-            let revision = opening.split(separator: "|").dropLast().joined(separator: "|")
-            guard let front = top?.viewIfLoaded, view.isDescendant(of: front), last != revision else { return }
-            last = revision
-            sending?.cancel()
-            sending = Task { [weak self] in
-                guard self?.appeared == true, self?.viewIfLoaded?.window?.isKeyWindow == true else { return }
-                await app.openedThread(opening)
+            guard let front = top?.viewIfLoaded else { return false }
+            if view.isDescendant(of: front) { return true }
+            if cover?.superview !== front {
+                let marker = Cover()
+                marker.isHidden = true
+                marker.closed = { [weak self] in Task { @MainActor in self?.show?() } }
+                front.addSubview(marker)
+                cover = marker
+            }
+            return false
+        }
+
+        func update(_ opening: String?, app: CompanionAppState) {
+            reporter.update(visible ? opening : nil) { [weak self] in
+                guard let opening, self?.visible == true else { throw CancellationError() }
+                try await app.openedThread(opening)
             }
         }
     }
 
     func makeUIViewController(context: Context) -> Observer { Observer() }
     func updateUIViewController(_ controller: Observer, context: Context) {
-        let ready = phase == .active && app.lockState == .open && app.appIsActive && app.connection == .connected && !app.isOffline
+        let ready = !covered && phase == .active && app.lockState == .open && app.appIsActive && app.connection == .connected && !app.isOffline
         controller.show = { [weak controller] in controller?.update(ready ? opening : nil, app: app) }
         controller.show?()
     }

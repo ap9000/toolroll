@@ -244,8 +244,10 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
         check: WorkCheck? = nil,
         movedToRoadmap: WorkRowMovedToRoadmap? = nil,
         waitsFor: [LinkedWords]? = nil,
-        host: String? = nil
+        host: String? = nil,
+        seen: Bool? = nil
     ) {
+        self.seen = seen
         self.id = id
         self.title = title
         self.href = href
@@ -494,6 +496,7 @@ public struct WorkRowsResponse: Codable, Sendable, Equatable {
     public var needs: [WorkNeedGroup] = []
     public var next: String? = nil
     public var limits: [ProviderLimit]? = nil
+    public var alertBadge: Int? = nil
     public var forYou: ForYou? = nil
 
     enum CodingKeys: String, CodingKey {
@@ -504,7 +507,7 @@ public struct WorkRowsResponse: Codable, Sendable, Equatable {
         case rows
         case room
         case spend
-        case groups, needs, next, limits, forYou
+        case groups, needs, next, limits, forYou, alertBadge
     }
 
     public init(
@@ -543,6 +546,7 @@ public struct WorkRowsResponse: Codable, Sendable, Equatable {
         needs = (try? c.decodeIfPresent([WorkNeedGroup].self, forKey: .needs)) ?? []
         next = try? c.decodeIfPresent(String.self, forKey: .next)
         limits = try? c.decodeIfPresent([ProviderLimit].self, forKey: .limits)
+        alertBadge = try c.decodeIfPresent(Int.self, forKey: .alertBadge)
         forYou = try? c.decodeIfPresent(ForYou.self, forKey: .forYou)
     }
 
@@ -2333,6 +2337,7 @@ extension WorkRowsResponse {
         copy.needs = needs
         copy.next = next
         copy.limits = limits
+        copy.alertBadge = alertBadge
         copy.forYou = forYou
         return copy
     }

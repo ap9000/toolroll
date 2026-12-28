@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "07ad313b41e2ddd782b2736dbb0d11dd4550b5f7d0b23a6ca1bc7f1b7028c982"
+    public static let engineContractDigest = "3e21418a9a205f0bafdfc2e2ea8eba5382ccad3c364225b2cf4d363db53c05c4"
     public static let engineAPIVersion = 1
 }
 
@@ -880,6 +880,7 @@ public struct ForYouWaiting: Codable, Equatable, Sendable {
 }
 
 public struct ForYouGroup: Codable, Equatable, Sendable {
+    public let seen: Bool?
     public let id: String
     public let title: String
     public let href: String
@@ -891,7 +892,8 @@ public struct ForYouGroup: Codable, Equatable, Sendable {
     public let before: ForYouBefore?
     public let waiting: ForYouWaiting?
 
-    public init(id: String, title: String, href: String, project: String? = nil, at: String, kind: ForYouKind, sentence: String? = nil, action: NeedAction, before: ForYouBefore? = nil, waiting: ForYouWaiting? = nil) {
+    public init(seen: Bool? = nil, id: String, title: String, href: String, project: String? = nil, at: String, kind: ForYouKind, sentence: String? = nil, action: NeedAction, before: ForYouBefore? = nil, waiting: ForYouWaiting? = nil) {
+        self.seen = seen
         self.id = id
         self.title = title
         self.href = href

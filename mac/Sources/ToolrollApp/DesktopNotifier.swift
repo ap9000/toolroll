@@ -1,4 +1,5 @@
 import AppKit
+import class ToolrollShared.ThreadOpening
 import SwiftUI
 import Foundation
 import UserNotifications
@@ -67,10 +68,9 @@ public final class DesktopNotifier: NSObject, @preconcurrency UNUserNotification
         UNUserNotificationCenter.current().add(req)
     }
 
-    func clear(scope: String, tasks: Set<String> = [], chats: Set<String> = []) {
+    func clear(scope: String, before cutoff: Date, tasks: Set<String> = [], chats: Set<String> = []) {
         guard isBundledApp, !tasks.isEmpty || !chats.isEmpty else { return }
         let center = UNUserNotificationCenter.current()
-        let cutoff = Date.now
         Task {
             let ids = await center.deliveredNotifications().compactMap { notification -> String? in
                 let info = notification.request.content.userInfo
@@ -107,18 +107,77 @@ public final class DesktopNotifier: NSObject, @preconcurrency UNUserNotification
 struct VisibleThread: ViewModifier {
     let store: WorkbenchStore
     let opening: String?
+    var chat: String? = nil
     @Environment(\.controlActiveState) private var active
     @Environment(\.scenePhase) private var phase
 
     func body(content: Content) -> some View {
         let shown = active == .key && phase == .active && !store.isCommandPaletteOpen && !store.isSetupOpen
             && !store.isNotificationBellOpen && !store.isSignInSheetOpen && !store.isChatShipSheetOpen && !store.isActivityOpen
-        let revision = opening?.split(separator: "|").dropLast().joined(separator: "|")
-        content.task(id: shown ? revision : nil) {
-            guard shown, let opening, let client = store.client, !store.activeProfile.isDemo,
-                  NSApp.isActive, let window = NSApp.keyWindow, window.isVisible,
-                  window.occlusionState.contains(.visible), window.attachedSheet == nil, !Task.isCancelled else { return }
-            try? await client.openedThread(opening)
+        content.background(ThreadWindow(store: store, opening: shown ? opening : nil, chat: shown ? chat : nil))
+    }
+}
+
+private struct ThreadWindow: NSViewRepresentable {
+    let store: WorkbenchStore
+    let opening: String?
+
+    let chat: String?
+
+    final class Observer: NSView {
+        var chat: String?
+        let reporter = ThreadOpening()
+        var show: (() -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            let center = NotificationCenter.default
+            center.removeObserver(self)
+            if let window {
+                for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
+                             NSWindow.didChangeOcclusionStateNotification, NSWindow.didEndSheetNotification,
+                             NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
+                    center.addObserver(self, selector: #selector(changed(_:)), name: name,
+                                       object: name == NSApplication.didBecomeActiveNotification || name == NSApplication.didResignActiveNotification ? nil : window)
+                }
+                center.addObserver(self, selector: #selector(covered(_:)), name: NSWindow.willBeginSheetNotification, object: window)
+            }
+            changed(nil)
         }
+
+        @objc private func covered(_ note: Notification) { reporter.update(nil) {} }
+        @objc private func changed(_ note: Notification?) {
+            Task { @MainActor [weak self] in self?.show?() }
+        }
+
+        var visible: Bool {
+            guard let window else { return false }
+            return NSApp.isActive && window.isKeyWindow && window.isVisible && !isHiddenOrHasHiddenAncestor
+                && window.occlusionState.contains(.visible) && window.attachedSheet == nil
+        }
+    }
+
+    func makeNSView(context: Context) -> Observer { Observer() }
+
+    func updateNSView(_ view: Observer, context: Context) {
+        view.chat = chat
+        if let chat, store.selectedChatThreadId == chat {
+            store.legacyChatVisible = { [weak view] id in view?.chat == id && view?.visible == true }
+        }
+        view.show = { [weak view] in
+            guard let view else { return }
+            view.reporter.update(view.visible ? opening : nil) { [weak view] in
+                guard view?.visible == true, let opening, let client = store.client,
+                      !store.activeProfile.isDemo else { throw CancellationError() }
+                try await client.openedThread(opening)
+            }
+        }
+        view.show?()
+    }
+
+    static func dismantleNSView(_ view: Observer, coordinator: ()) {
+        view.chat = nil
+        view.show = nil
+        view.reporter.update(nil) {}
     }
 }

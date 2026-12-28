@@ -319,11 +319,23 @@ describe("PresenceHold -> APNs Alert -> Silent Withdrawal -> Live Activity -> Au
       expect((await session.call("push.register.v1", { kind: "alert", tokenHex })).ok).toBe(true);
     }
     const requests: ApnsRequest[] = [];
-    let away = true;
+    let away = true, failOne = false, active = 0, peak = 0;
     const start = (database = store) => new ApnsPushCoordinator({
       store: database, config: { keyId: "KEYID12345", teamId: DEFAULT_APNS_TEAM_ID, bundleId: DEFAULT_APNS_BUNDLE_ID, privateKeyPem: makePem() },
       clock: () => nowRef.value, probe: () => ({ screenLocked: away, idleMs: away ? 600_000 : 0 }),
-      transport: async req => { requests.push(req); return { status: 200, apnsId: "ok", reason: null }; },
+      transport: async req => {
+        requests.push(req);
+        if (JSON.parse(req.body).withdrawId) {
+          peak = Math.max(peak, ++active);
+          await Promise.resolve();
+          active--;
+          if (failOne) {
+            failOne = false;
+            return { status: 503, apnsId: null, reason: "ServiceUnavailable" };
+          }
+        }
+        return { status: 200, apnsId: "ok", reason: null };
+      },
     });
     const coordinator = start();
     store.createTask({ id: "t-share", title: "Upload" }, now);
@@ -339,31 +351,43 @@ describe("PresenceHold -> APNs Alert -> Silent Withdrawal -> Live Activity -> Au
     ask("first");
     expect(await coordinator.pass()).toMatchObject({ sent: 3 });
     const token = load();
+    for (let i = 0; i < 2050; i++) load();
     ask("next");
     requests.length = 0;
     expect(open(token)?.changed).toBe(true);
-    expect(phoneNeedsCount(store, "owner", now)).toBe(0);
+    expect(phoneNeedsCount(store, "owner", now)).toBe(1);
+    expect(load().split("|")[1]).not.toBe(token.split("|")[1]);
     expect(phoneNeedsCount(store, "bea", now)).toBe(1);
     expect(open(token)?.changed).toBe(false);
     expect(await coordinator.pass()).toMatchObject({ withdrawn: 2, sent: 3 });
     expect(requests.filter(r => r.path.endsWith(other))).toHaveLength(1);
-    expect(requests.filter(r => JSON.parse(r.body).withdrawId).map(r => JSON.parse(r.body).aps.badge)).toEqual([0, 0]);
+    expect(requests.filter(r => JSON.parse(r.body).withdrawId).map(r => JSON.parse(r.body).aps.badge)).toEqual([1, 1]);
     away = false;
     ask("held");
     expect(await coordinator.pass()).toMatchObject({ held: 3 });
     expect(open(load())?.changed).toBe(true);
     expect(open(token)?.changed).toBe(false);
-    expect(await coordinator.pass()).toMatchObject({ cancelled: 2, withdrawn: 2 });
+    expect(await coordinator.pass()).toMatchObject({ cancelled: 2, withdrawn: 4 });
     expect(store.listNotifications("pending").filter(row => row.kind === "task-ask")).toHaveLength(3);
     away = true;
     requests.length = 0;
     const reopened = openStore(join(dir, "toolroll.db"));
     stores.push(reopened);
     const restarted = start(reopened);
-    expect(await restarted.pass()).toMatchObject({ sent: 3, withdrawn: 6 });
+    failOne = true;
+    expect(await restarted.pass()).toMatchObject({ sent: 3, withdrawn: 5, failed: 1 });
+    expect(requests[0]?.headers["apns-push-type"]).toBe("alert");
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(4);
+    expect(await restarted.pass()).toMatchObject({ sent: 0, withdrawn: 1 });
     for (const req of requests) expect(req.headers["apns-push-type"]).toBe(req.path.endsWith(other) ? "alert" : "background");
     ask("again");
     expect(await restarted.pass()).toMatchObject({ sent: 3, withdrawn: 0 });
+    away = false;
+    const replay = start(reopened);
+    expect(await replay.pass()).toMatchObject({ held: 6, withdrawn: 6 });
+    expect(open(load())?.changed).toBe(true);
+    expect(await replay.pass()).toMatchObject({ cancelled: 2, withdrawn: 2 });
   });
 
   test("two phones on one account get the same decisions and asks but only one gets progress and completions", async () => {

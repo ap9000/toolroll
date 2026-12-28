@@ -259,7 +259,7 @@ public extension WorkRows {
 extension WorkRow {
     init(leading group: ForYouGroup) {
         let failed = group.kind == .failed
-        self.init(id: group.id, title: group.title, href: group.href, project: group.project, age: "",
+        self.init(seen: group.seen, id: group.id, title: group.title, href: group.href, project: group.project, age: "",
                   status: WorkStatus(label: group.action.label, tone: failed ? .problem : .attention, token: ""),
                   word: WorkWord(word: group.action.label, tone: failed ? .failed : .needs),
                   group: failed ? .unblock : group.kind == .review ? .review : .decide, rank: 0, detail: group.sentence)

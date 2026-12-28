@@ -186,4 +186,29 @@ func numbersMatchLists() throws {
     store.workRowsResponse = WorkRowsResponse(version: 1, projectName: "All projects", needsCount: 1, rows: [WorkRow(id: "alone", title: "Alone", status: .needs, word: "Needs you")])
     store.sidebarSearch = "nothing like this"
     #expect(store.waitingEverywhere.map(\.id) == ["alone"] && store.notificationBellBadgeCount == 1)
+    let failed = WorkRow(id: "broken", title: "Broken", status: .failed, word: "Failed")
+    store.workRowsResponse = WorkRowsResponse(needsCount: 1, rows: [failed])
+    #expect(store.waitingEverywhere.map(\.id) == ["broken"] && store.notificationBellBadgeCount == 1)
+    store.workRowsResponse.alertBadge = 0
+    #expect(store.needsCount == 1 && store.notificationBellBadgeCount == 0)
+}
+
+@MainActor
+@Test("An older read leaves a new chat alert in the bell and Dock")
+func readCutoff() throws {
+    let store = try store()
+    let original = store.notificationPreferences
+    defer { store.notificationPreferences = original }
+    store.notificationPreferences = .default
+    store.notificationPreferences.done.systemNotification = false
+    store.workRowsResponse = WorkRowsResponse()
+    let thread = AgentChatThread(id: "test", title: "Plan", projectName: "shop", provider: .claude)
+    store.recordDirectChatCompletion(thread: thread, visible: true)
+    #expect(store.notificationBellBadgeCount == 0)
+    store.recordDirectChatCompletion(thread: thread, visible: false)
+    let arrived = try #require(store.chats.directChatAlerts.first?.timestamp)
+    store.quietDirectChats([thread.id], before: arrived.addingTimeInterval(-1))
+    #expect(store.notificationBellBadgeCount == 1 && store.dockBadgeCount(for: []) == 1)
+    store.quietDirectChats([thread.id], before: arrived)
+    #expect(store.notificationBellBadgeCount == 0 && store.dockBadgeCount(for: []) == 0)
 }

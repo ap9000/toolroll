@@ -5,6 +5,7 @@ import Network
 import Observation
 import os
 import ToolrollCompanionCore
+import class ToolrollShared.LiveRead
 import struct ToolrollShared.AppearancePreference
 import struct ToolrollShared.WorkflowList
 import struct ToolrollShared.WorkflowEdit
@@ -279,6 +280,8 @@ final class CompanionAppState {
             guard workProject != oldValue else { return }
             cache.inbox = [:]
             cache.inboxUpdatedAt = [:]
+            cache.alertBadge = nil
+            cache.needsCount = nil
         }
     }
     /// The projects Work can show one of (`task.projects`); the menu appears with two or more.
@@ -579,12 +582,12 @@ final class CompanionAppState {
 
     func inbox(_ view: WorkView) -> Loadable<InboxPage> { cache.inbox[view] ?? Loadable() }
     func inboxUpdatedAt(_ view: WorkView) -> Date? { cache.inboxUpdatedAt[view] }
-    var unreadNeedsCount: Int { min(needsCount ?? 0, cache.alertBadge ?? Int.max) }
+    var unreadNeedsCount: Int { cache.alertBadge ?? needsCount ?? 0 }
 
-    func openedThread(_ opening: String) async {
+    func openedThread(_ opening: String) async throws {
         guard isActive, lockState == .open, isConnectedState, !isOffline, !isTerminal, !usesDemoData, !Task.isCancelled,
-              let ticket = sessions.ticket(), let session = sessions.current(ticket) else { return }
-        try? await session.source.openedThread(opening)
+              let ticket = sessions.ticket(), let session = sessions.current(ticket) else { throw CancellationError() }
+        try await session.source.openedThread(opening)
     }
 
     var needsCount: Int? {
@@ -1804,9 +1807,21 @@ final class CompanionAppState {
         InboxTicket(view: view, epoch: epoch, demo: isDemoMode, order: needsOrder, project: workProject?.id)
     }
 
+    @ObservationIgnored private var liveInboxReads: [WorkView: LiveRead] = [:]
+
     /// `quiet`: a background refresh. The phase doesn't go to loading, and a failure keeps what's shown. A refresh
     /// with more than page 1 loaded keeps the loaded tail (C2).
     func loadInbox(_ view: WorkView, quiet: Bool = false) async {
+        if quiet {
+            let read = liveInboxReads[view] ?? LiveRead()
+            liveInboxReads[view] = read
+            await read.request { [weak self] in await self?.readInbox(view, quiet: true) }.value
+        } else {
+            await readInbox(view, quiet: false)
+        }
+    }
+
+    private func readInbox(_ view: WorkView, quiet: Bool) async {
         let asked = inboxTicket(view)
         if !quiet { cache.inbox[view, default: Loadable()].phase = .loading }
         do {
@@ -1815,19 +1830,21 @@ final class CompanionAppState {
             var c = cache
             c.inbox[view] = Loadable(value: InboxMerge.refreshed(current: c.inbox[view]?.value, firstPage: page), phase: .loaded)
             if !isDemoMode && !isDebugFrozen { c.inboxUpdatedAt[view] = Date() }
-            c.needsCount = page.askingCount
-            if let badge = page.alertBadge { c.alertBadge = badge }
+            if view == .needsYou || view == .all || c.needsCount == nil {
+                c.needsCount = page.askingCount
+                c.alertBadge = page.alertBadge
+            }
             for row in page.rows { c.rows[row.id] = row }
             cache = c
             noteSuccess()
-            if let badge = page.alertBadge, isActive, !isDemoMode, !isDebugFrozen {
+            if asked.project == nil, let badge = page.alertBadge, isActive, !isDemoMode, !isDebugFrozen {
                 try? await UNUserNotificationCenter.current().setBadgeCount(badge)
             }
         } catch let error as CompanionRPCError where error.code == "not_found" && asked.project != nil {
             // The project went out of view (removed, or this account lost it): back to every project.
             guard asked == inboxTicket(view) else { return }
             workProject = nil
-            await loadInbox(view, quiet: quiet)
+            await readInbox(view, quiet: quiet)
         } catch {
             guard asked == inboxTicket(view), !quiet else { return }
             let existing = cache.inbox[view] ?? Loadable()
@@ -1868,7 +1885,6 @@ final class CompanionAppState {
             }
             c.inbox[view] = Loadable(value: merged, phase: .loaded)
             if !isDemoMode && !isDebugFrozen && c.inboxUpdatedAt[view] == nil { c.inboxUpdatedAt[view] = Date() }
-            c.needsCount = next.askingCount
             for row in next.rows { c.rows[row.id] = row }
             cache = c
             noteSuccess()

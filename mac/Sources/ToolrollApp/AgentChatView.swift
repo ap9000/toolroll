@@ -280,7 +280,8 @@ public struct AgentChatView: View {
         .modifier(CanvasPageSplit(store: store, pages: pages, scope: .thread(thread.id), running: isRunning,
                                   namespace: pageTransition, composer: $replyFocused,
                                   minWidth: store.chatMode(for: thread.id) == .split ? 621 : 380))
-        .modifier(VisibleThread(store: store, opening: store.chatMode(for: thread.id) == .terminal || pages.open ? nil : thread.opening))
+        .modifier(VisibleThread(store: store, opening: store.chatMode(for: thread.id) == .terminal || pages.open ? nil : thread.opening,
+                                chat: store.chatMode(for: thread.id) == .terminal || pages.open ? nil : thread.id))
         .onDisappear { store.leftChat(thread.id) }
         .onAppear {
             if store.chatMode(for: thread.id) == .chat && paneFocused != false && thread.messages.last?.secretCard == nil {

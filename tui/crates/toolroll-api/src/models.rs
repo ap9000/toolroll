@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "07ad313b41e2ddd782b2736dbb0d11dd4550b5f7d0b23a6ca1bc7f1b7028c982";
+    "3e21418a9a205f0bafdfc2e2ea8eba5382ccad3c364225b2cf4d363db53c05c4";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -437,6 +437,8 @@ pub struct ForYouWaiting {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ForYouGroup {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<bool>,
     pub id: String,
     pub title: String,
     pub href: String,

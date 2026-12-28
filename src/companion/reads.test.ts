@@ -107,6 +107,24 @@ describe("the phone's reads, as its account", () => {
     for (const bad of ["{", snapshot(["current", "future"]), snapshot(Array(33).fill("pending"))]) expect(checkpointStates(bad)).toBeNull();
   });
 
+  test("an open task gets a new receipt for each interruption within one clock tick", async () => {
+    const load = async () => (await reads.taskSteps(principal, { task: "t-mine" }) as { opening: string }).opening;
+    const ref = store.getRun(visibleRun)!.taskRef, stamp = T0.toISOString();
+    let shown = await load();
+    for (const interrupt of [
+      () => store.handle.prepare("INSERT INTO decision(run,urgency,state,recap,question,options,recommendation,created_at) VALUES (?,'blocking','open','','Which?','[]','a',?)").run(visibleRun, stamp),
+      () => store.handle.prepare("INSERT INTO hold(task_ref,owner_kind,owner_id,reason,held_at) VALUES (?,'operator','bea','wait',?)").run(ref, stamp),
+      () => store.handle.prepare("INSERT INTO run_stop(run,task_ref,requested_by,requested_via,requested_at) VALUES (?,?,'bea','web',?)").run(visibleRun, ref, stamp),
+    ]) {
+      interrupt();
+      const next = await load();
+      expect(next.split("|")[1]).not.toBe(shown.split("|")[1]);
+      await reads.threadOpened!(principal, { opening: shown });
+      expect(await load()).toBe(next);
+      shown = next;
+    }
+  });
+
   test("task receipts require this person's exact answer or verified note on the carrying run", async () => {
     const ref = store.getRun(visibleRun)!.taskRef;
     const get = () => reads.taskSteps(principal, { task: "t-mine" });
@@ -171,6 +189,14 @@ describe("the phone's reads, as its account", () => {
     for (const [task, on] of [["t-waits", "t-plan"], ["t-behind-hidden", "t-hidden"]] as const) expect(store.addEdge(task, on)).toEqual({ ok: true });
     const page = await reads.workRows(principal, {}) as WorkRows;
     expect(page.forYou).toMatchObject({ groups: [{ id: "t-plan", waiting: { count: 1, rows: [{ id: "t-waits" }] } }], grouped: ["t-plan"] });
+    expect(page.alertBadge).toBe(page.forYou!.count);
+    const { opening } = await reads.taskSteps(principal, { task: "t-plan" }) as { opening: string };
+    await reads.threadOpened!(principal, { opening });
+    const after = await reads.workRows(principal, { view: "needs-you" }) as WorkRows;
+    expect(after).toMatchObject({ alertBadge: page.alertBadge! - 1, forYou: { count: page.forYou!.count, groups: [{ id: "t-plan", seen: true }] } });
+    expect(after.rows.find(row => row.id === "t-plan")).toMatchObject({ seen: true, need: page.rows.find(row => row.id === "t-plan")!.need });
+    expect((await reads.taskSteps(principal, { task: "t-plan" }) as StepCards).cards?.some(card => card.key === "approve")).toBe(true);
+    expect(await reads.workRows(principal, { view: "running" })).not.toHaveProperty("alertBadge");
     const waits = [{ text: "Waits for ", href: null }, { text: "Work t-plan", href: "/t/t-plan" }];
     expect(page.rows.find(row => row.id === "t-waits")).toMatchObject({ waitsFor: waits, detail: "Waits for Work t-plan" });
     expect(await reads.taskSteps(principal, { task: "t-waits" })).toMatchObject({ waitsFor: waits });

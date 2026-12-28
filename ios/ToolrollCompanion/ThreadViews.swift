@@ -89,7 +89,7 @@ private struct ThreadCardLabel: View, Equatable {
                     }
                     Text(card.title)
                         .font(.subheadline.weight(card.seen == true ? .regular : .semibold))
-                        .foregroundStyle(ToolrollTheme.ink)
+                        .foregroundStyle(card.seen == true ? ToolrollTheme.muted : ToolrollTheme.ink)
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                         .truncationMode(.tail)
                     Spacer(minLength: 6)
@@ -122,6 +122,8 @@ private struct ThreadCardLabel: View, Equatable {
         }
         .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
         .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(card.seen == false ? "Unread" : "")
     }
 }
 

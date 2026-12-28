@@ -181,7 +181,7 @@ struct WorkInboxView: View {
                 .refreshable {
                     guard !appState.isTerminal else { return }
                     await appState.loadInbox(filter.view)
-                    if filter == .archived { await appState.loadInbox(.needsYou, quiet: true) }
+                    if filter != .needsYou && filter != .all { await appState.loadInbox(.needsYou, quiet: true) }
                     if filter != .running { await appState.loadInbox(.running, quiet: true) }
                     await appState.loadLists()
                     await appState.leadChat.readDirectList()
@@ -296,7 +296,7 @@ struct WorkInboxView: View {
             }
             .task(id: "\(filter.rawValue)#\(appState.refreshTick)#\(appState.isDemoMode)#\(appState.workProject?.id ?? "")#\(appState.leadChat.tab == .work)") {
                 guard appState.leadChat.tab == .work, !appState.isTerminal else { return }
-                if filter == .archived { await appState.loadInbox(.needsYou, quiet: true) }
+                if filter != .needsYou && filter != .all { await appState.loadInbox(.needsYou, quiet: true) }
                 await appState.loadInbox(filter.view)
                 if filter != .running {
                     await appState.loadInbox(.running, quiet: true)
@@ -439,7 +439,7 @@ struct WorkInboxView: View {
     private func reloadQuietly() async {
         await appState.loadLists()
         await appState.loadInbox(filter.view, quiet: true)
-        if filter == .archived { await appState.loadInbox(.needsYou, quiet: true) }
+        if filter != .needsYou && filter != .all { await appState.loadInbox(.needsYou, quiet: true) }
         if filter != .running { await appState.loadInbox(.running, quiet: true) }
         await appState.loadLiveFleet(quiet: true)
     }
@@ -1609,7 +1609,7 @@ struct WorkRowCard: View {
                 }
                 Text(verbatim: row.title)
                     .font(.subheadline.weight(row.seen == true ? .regular : .semibold))
-                    .foregroundStyle(ToolrollTheme.ink)
+                    .foregroundStyle(row.seen == true ? ToolrollTheme.muted : ToolrollTheme.ink)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                     .truncationMode(.tail)
                 Spacer(minLength: 6)
@@ -1639,7 +1639,7 @@ struct WorkRowCard: View {
         .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        .accessibilityValue(accessibilityDetails)
+        .accessibilityValue([row.seen == false ? "Unread" : nil, accessibilityDetails].compactMap { $0 }.joined(separator: ", "))
         .accessibilityHint("Opens the task")
     }
 

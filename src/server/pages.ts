@@ -1664,7 +1664,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
       return {
         kind: "list", options, access: workAccess(), evidenceRoot, project, projects: runtime.sidebarProjects(),
         role: who.role, approver, projectScoped, chat: !projectScoped && !unscopedMode && managed.length > 0,
-        rows, operator, localOwner: browser && who.authority === "local-owner", showLimits: !rows && operator && advancedShownNow(),
+        rows, ...(rows ? { account: who.name } : {}), operator, localOwner: browser && who.authority === "local-owner", showLimits: !rows && operator && advancedShownNow(),
         crew: browser && !rows ? managed : null, swipe: requestContext.getStore()?.swipeDecide === true,
         welcome: !rows && (asks ? asks.steps : firstRunStepsNow(now, runtime.workReader !== null)) !== null, asks,
       };
@@ -1698,11 +1698,11 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
       ...(row.agentQuote == null ? {} : { agentQuote: row.agentQuote }) });
     const rawById = new Map(metadata.map(one => [one.rootId, one]));
     const body: WorkRows = {
-      version: ENGINE_API_VERSION, project: view.project, projectName: view.projectName, needsCount: view.needsCount, ...(view.forYou === undefined ? {} : { forYou: view.forYou }), groups: list.groups,
+      version: ENGINE_API_VERSION, project: view.project, projectName: view.projectName, needsCount: view.needsCount, ...(built.rows.alertBadge === undefined ? {} : { alertBadge: built.rows.alertBadge }), ...(view.forYou === undefined ? {} : { forYou: view.forYou }), groups: list.groups,
       rows: list.rows.map(row => {
         const raw = rawById.get(row.id);
         const seen = raw && openedSince(store, account, "task:" + raw.activeTaskId, raw.listedAt);
-        return { ...(seen ? { seen } : {}), id: row.id, title: row.title, href: row.href, project: row.project, age: row.age, status: row.status,
+        return { ...(seen === undefined ? {} : { seen }), id: row.id, title: row.title, href: row.href, project: row.project, age: row.age, status: row.status,
           // For a manual check the engine reports Ready with the exact requirement in detail.
           word: raw?.manual && row.chip !== null ? { word: row.chip, tone: "ask" } : row.word, ask: row.ask,
           ...(row.fileOverlap ? { fileOverlap: row.fileOverlap } : {}),

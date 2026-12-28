@@ -668,11 +668,13 @@ public struct InboxSidebarView: View {
                 tone: needsAnswer ? .needs : (isRunning ? .running : .finished),
                 showsGlyph: needsAnswer || (isRunning && store.notificationPreferences.working.listBadge),
                 isSelected: isSelected,
-                emphasized: needsAnswer && thread.seen != true
+                emphasized: thread.seen == false || (needsAnswer && thread.seen == nil),
+                mutedTitle: thread.seen == true
             )
         }
         .buttonStyle(.plain)
         .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 6))
+        .accessibilityValue(thread.seen == false ? "Unread" : "")
         .contextMenu {
             Button("Open terminal") {
                 store.selectChatThread(thread.id)
@@ -835,7 +837,8 @@ private struct SidebarHoverPeekTaskRow: View {
                 showsGlyph: showsGlyph,
                 bounce: store.newlyNeedsYouBounceCounts[row.id] ?? 0,
                 isSelected: isSelected,
-                emphasized: row.status == .needs && row.seen != true
+                emphasized: row.seen == false || (row.status == .needs && row.seen == nil),
+                mutedTitle: row.seen == true
             )
         }
         .buttonStyle(.plain)
@@ -845,7 +848,7 @@ private struct SidebarHoverPeekTaskRow: View {
             let repoPart = repo.isEmpty ? "" : ", \(repo)"
             return "\(row.title)\(repoPart), \(group?.before?.line ?? group?.sentence ?? row.waitsFor?.words ?? row.word)\(row.check == nil ? "" : ", " + row.checkSummary(steps: nil).label)"
         }())
-        .accessibilityValue(row.fileOverlap ?? "")
+        .accessibilityValue([row.seen == false ? "Unread" : nil, row.fileOverlap].compactMap { $0 }.joined(separator: ", "))
         .accessibilityHint("Opens the task. More actions in its context menu.")
         .contextMenu { TaskRowMenuItems(store: store, row: row) }
         .onHover { hovering in

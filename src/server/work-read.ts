@@ -17,7 +17,8 @@ import { subagentNames } from "../spend.js";
 import type { Store, TaskState } from "../store.js";
 import { runActivityOf } from "../task-activity.js";
 import { consentDoorOf, TASK_STATES } from "../task-projection.js";
-import { groupedCounts, workCountsByProject, workForYou, workIndexPage, workOrderOf, type WorkIndexPage } from "../work-index.js";
+import { unreadNeeds } from "../thread-alerts.js";
+import { workStateRows, groupedCounts, workCountsByProject, workForYou, workIndexPage, workOrderOf, type WorkIndexPage } from "../work-index.js";
 import { limitWorkReuse, pageKey, providePages, readerOf, WORK_READ_REUSE_MS } from "../work-reads.js";
 import { buildProgressOf, parseWorkView, type WorkView } from "../workspace-projection.js";
 import { workNeeds } from "./home.js";
@@ -38,7 +39,7 @@ export type ListRead = Common & {
   kind: "list"; options: NonNullable<ReturnType<typeof listOptions>>;
   role: "approver" | "viewer"; approver: boolean; swipe: boolean; welcome: boolean;
   projects: { path: string; name: string }[]; projectScoped: boolean; chat: boolean;
-  crew: string[] | null; rows: boolean; operator: boolean; localOwner: boolean; showLimits: boolean;
+  crew: string[] | null; rows: boolean; account?: string; operator: boolean; localOwner: boolean; showLimits: boolean;
 };
 type Preview = ReturnType<NonNullable<BuildDecideDeckInput["planAuthPreview"]>>;
 type DeckRead = Common & Pick<BuildDecideDeckInput, "viewer" | "surface" | "projects" | "cursor"> & {
@@ -235,8 +236,9 @@ export function readWork(store: Store, now: Date, job: WorkRead) {
     limits: job.showLimits ? limitsView(store.providerLimits(), store.budgets().length === 0 ? [] : store.monthSpendCached(now).budgets,
       { project: projectName, subagent: id => subagentNames(store.handle).get(id) ?? `Subagent ${id}` }, now) : null,
   });
+  const asks = otherAsks(store, now, job);
   const needs = workNeeds({ store, now, access, evidenceRoot, project, projects, chat: false, canAnswer: approver, approver,
-    asksAdmitted: job.asks !== null, closedDoor, asks: otherAsks(store, now, job) }, work, state !== null || cursor !== null);
+    asksAdmitted: job.asks !== null, closedDoor, asks }, work, state !== null || cursor !== null);
   if (list.limits) limitWorkReuse(); // Live usage tiles also have their own countdowns.
   // relativeAge rounds to the nearest minute before formatting. Include board columns and non-task asks.
   const age = (iso: string) => {
@@ -265,6 +267,16 @@ export function readWork(store: Store, now: Date, job: WorkRead) {
     if (act && (group.kind === "approve" || group.kind === "other")) group.action = act;
   }
   const moved = state === null ? forYouDelta(linked, project) : 0;
+  const seenHeads = new Set<string>();
+  const alertBadge = job.rows && job.account && grouping && cursor === null && state === null
+    ? unreadNeeds(store, job.account, needs.total + moved, linked, project, opened => {
+        const visible = work.items.filter(item => opened.has(item.activeTaskId));
+        if (visible.length !== opened.size) return workStateRows(store, now, access);
+        return visible.map(item => ({ taskId: item.activeTaskId, rootId: item.rootId, repo: item.repo,
+          needs: item.status.views.includes("needs-you"), at: item.listedAt }));
+      }, asks.turbo, seenHeads)
+    : undefined;
+  if (alertBadge !== undefined) for (const group of forYou?.groups ?? []) group.seen = seenHeads.has(group.id);
   if (moved !== 0) {
     list.needsYou += moved;
     list.tabs = list.tabs.map(tab => tab.key === "needs-you" ? { ...tab, count: tab.count + moved } : tab);
@@ -282,7 +294,7 @@ export function readWork(store: Store, now: Date, job: WorkRead) {
     ...(job.swipe ? { swipeDecide: true as const } : {}), ...(options.deck ? { deck: true as const } : {}),
   };
   return { kind: "list" as const, view: model, crew: crewFor(store, now, job, work),
-    rows: job.rows ? rowFacts(store, now, job, work) : null,
+    rows: job.rows ? { ...rowFacts(store, now, job, work), alertBadge } : null,
     counts: job.rows ? null : project === null && state === null ? groupedCounts(work.projects, linked) : workCountsByProject(store, now, access) };
 }
 
