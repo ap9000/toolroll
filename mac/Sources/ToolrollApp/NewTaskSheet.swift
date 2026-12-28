@@ -1,5 +1,7 @@
 import SwiftUI
 import ToolrollCore
+import ToolrollShared
+import ToolrollSharedUI
 
 public struct NewTaskSheet: View {
     @Bindable var store: WorkbenchStore
@@ -9,6 +11,9 @@ public struct NewTaskSheet: View {
     @State private var details: String = ""
     @State private var project: String = ""
     @State private var planFirst: Bool = true
+    @State private var selectedPresetId: String? = nil
+    @State private var presets: [WorkflowPresetSummary] = WorkflowPresetSummary.builtInPresets
+    @State private var customizingEdit: WorkflowEdit?
     @FocusState private var titleFocused: Bool
 
     public init(store: WorkbenchStore) {
@@ -65,6 +70,22 @@ public struct NewTaskSheet: View {
                     .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
 
+            WorkflowPresetPicker(
+                presets: presets,
+                selectedPresetId: $selectedPresetId,
+                onCustomize: { preset in
+                    Task {
+                        let resolved = store.resolvedProjectPath(for: project.isEmpty ? nil : project)
+                        if let resolved, let client = store.client,
+                           let live = try? await client.workflowOpen(project: resolved, id: preset.templateId) {
+                            customizingEdit = live
+                        } else {
+                            customizingEdit = WorkflowEdit.presetExample(for: preset.id)
+                        }
+                    }
+                }
+            )
+
             HStack(spacing: 8) {
                 Toggle("Plan first", isOn: $planFirst)
                     .toggleStyle(.checkbox)
@@ -99,16 +120,35 @@ public struct NewTaskSheet: View {
         }
         .disabled(draft.isSending)
         .padding(20)
-        .frame(width: 480)
+        .frame(width: 520)
         .background(ToolrollPalette.paper)
         .onAppear {
             project = store.selectedProject ?? ""
             titleFocused = true
         }
+        .task(id: project) {
+            if let client = store.client,
+               let response = try? await client.workflowPresets(project: store.resolvedProjectPath(for: project.isEmpty ? nil : project)),
+               !response.presets.isEmpty {
+                presets = response.presets
+            }
+        }
+        .sheet(item: Binding(
+            get: { customizingEdit.map { CustomizingEditItem(id: $0.id, edit: $0) } },
+            set: { if $0 == nil { customizingEdit = nil } }
+        )) { item in
+            WorkflowPresetEditorView(source: item.edit, close: { customizingEdit = nil })
+        }
+    }
+
+    private struct CustomizingEditItem: Identifiable {
+        let id: String
+        let edit: WorkflowEdit
     }
 
     private func submit() {
+        let trimmed = details.trimmingCharacters(in: .whitespacesAndNewlines)
         store.submitTaskDraft($draft, project: project.isEmpty ? nil : project, planFirst: planFirst,
-                              details: details.trimmingCharacters(in: .whitespacesAndNewlines))
+                              details: trimmed, preset: selectedPresetId)
     }
 }

@@ -120,11 +120,15 @@ public struct WorkflowReview: Codable, Sendable {
 public struct WorkflowResult: Codable, Sendable {
     public let said: String
     public let href: String?
+    public init(said: String, href: String? = nil) {
+        self.said = said
+        self.href = href
+    }
     public static func example(_ input: WorkflowInput) -> Self {
         if input.edit != nil {
             return Self(said: input.id?.hasPrefix("t-") == true ? "Workflow created (demo)." : "Workflow saved (demo).", href: nil)
         }
-        return Self(said: input.proposal == nil ? "Workflow started (demo)." : "Workflow created (demo).", href: nil)
+        return Self(said: input.proposal == nil ? "Workflow started (demo)." : "Workflow created (demo).", href: input.proposal == nil ? "/flows/12?card=48" : nil)
     }
 }
 

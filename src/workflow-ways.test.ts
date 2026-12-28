@@ -28,6 +28,7 @@ import { addApprover, approve } from "./scope.js";
 import { openStore, type Store } from "./store.js";
 import { SUBAGENT_TEMPLATES } from "./subagents.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
+import { applySkillStepAction } from "./skill-step-runtime.js";
 
 type Way = {
   event: string; way: string | null; when?: { path: string; is?: unknown[]; not?: unknown[] };
@@ -171,6 +172,29 @@ const EVENTS: Record<FlowStageKind, Record<string, () => Event | Event[]>> = {
     "it can't handle it": () => ({ set: { subagent: "maya" }, io: turn({ action: "cant", note: "Too hard" }) }) },
   send: { "it is sent": () => ({ own: /Refund for order 42/ }) },
   choose: { "a person picks": () => choose(0), "a person replies instead": () => choose(null) },
+  skill: {
+    "a person finishes the step": () => ({
+      set: { skill: { name: "grill-me" } },
+      own: /Requirements Brief/,
+      act: (card, minute) => {
+        const row = store.getFlowCard(card)!;
+        const flow = store.getFlow(row.flow)!;
+        const def = flowDefinitionOf(flow)!;
+        applySkillStepAction(store, flow, def, card, "alex", { action: "approve-spec", expectedRevision: 1 }, at(minute));
+      },
+    }),
+    "a person requests fixes": () => ({
+      set: { skill: { name: "review-triage" } },
+      own: /\[FIX\]/,
+      act: (card, minute) => {
+        const row = store.getFlowCard(card)!;
+        const flow = store.getFlow(row.flow)!;
+        const def = flowDefinitionOf(flow)!;
+        applySkillStepAction(store, flow, def, card, "alex", { action: "triage-finding", expectedRevision: 1, findingId: "finding-1", decision: "fix" }, at(minute));
+        applySkillStepAction(store, flow, def, card, "alex", { action: "complete-triage", expectedRevision: 2 }, at(minute));
+      },
+    }),
+  },
   done: { "a request gets here": () => ({}) },
 };
 const main = (kind: FlowStageKind): Event => [EVENTS[kind][kinds[kind][0]!.event]!()].flat()[0]!;

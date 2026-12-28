@@ -1,5 +1,7 @@
 import SwiftUI
 import ToolrollCore
+import ToolrollShared
+import ToolrollSharedUI
 
 struct FlowDecisionSheet: View {
     @Bindable var store: WorkbenchStore
@@ -8,10 +10,49 @@ struct FlowDecisionSheet: View {
     @State private var note = ""
     @State private var draft = ""
     @State private var sending = false
+    @State private var liveSkillSession: SkillStepSession?
+    @State private var checkedSkill = false
 
     private var card: FlowDecisionCard { session.card }
 
     var body: some View {
+        Group {
+            if let liveSkillSession {
+                SkillThreadWorkspaceView(
+                    threadTitle: card.title,
+                    workflowSubtitle: "\(session.flow.name) · \(session.flow.project)",
+                    upstreamSummary: card.outputs?.last?.text,
+                    session: liveSkillSession,
+                    onPerformAction: { action in
+                        guard let client = store.client else {
+                            throw ToolrollClientError.refused("Not connected to Toolroll.")
+                        }
+                        let response = try await client.workflowSkillAct(flow: session.flow.id, card: card.id, action: action)
+                        Task { await store.refreshAll() }
+                        return response
+                    },
+                    onCompleted: { _ in
+                        Task { await store.refreshAll() }
+                    },
+                    onClose: { dismiss() }
+                )
+                .frame(minWidth: 820, idealWidth: 960, minHeight: 560, idealHeight: 680)
+            } else {
+                decisionBody
+            }
+        }
+        .task(id: "\(session.flow.id):\(card.id)") {
+            guard !checkedSkill else { return }
+            checkedSkill = true
+            if let client = store.client,
+               let read = try? await client.workflowSkillRead(flow: session.flow.id, card: card.id),
+               let active = read.session {
+                liveSkillSession = active
+            }
+        }
+    }
+
+    private var decisionBody: some View {
         VStack(alignment: .leading, spacing: 16) {
             header
             if let draftCard = card.draft, case .decide = card.ask {

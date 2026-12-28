@@ -87,21 +87,23 @@ public struct TaskCreateRequest: Codable, Equatable, Sendable {
     public let title: String?
     public let description: String?
     public let planFirst: Bool
+    public let preset: String?
     public let link: Link?
     public let idempotencyKey: String
 
-    public init(project: String, title: String?, description: String?, planFirst: Bool, link: Link?, idempotencyKey: String) {
+    public init(project: String, title: String?, description: String?, planFirst: Bool, preset: String? = nil, link: Link?, idempotencyKey: String) {
         self.project = project
         self.title = title
         self.description = description
         self.planFirst = planFirst
+        self.preset = preset
         self.link = link
         self.idempotencyKey = idempotencyKey
     }
 
     /// The same request with another key (only a new tap makes one).
     public func with(key: String) -> TaskCreateRequest {
-        TaskCreateRequest(project: project, title: title, description: description, planFirst: planFirst, link: link, idempotencyKey: key)
+        TaskCreateRequest(project: project, title: title, description: description, planFirst: planFirst, preset: preset, link: link, idempotencyKey: key)
     }
 
     /// Whether two requests ask for the same thing (the key aside): an unchanged retry reuses its key.
@@ -113,6 +115,30 @@ public struct TaskCreateResult: Codable, Equatable, Sendable {
     public let title: String?
     public let planning: Bool
     public let replayed: Bool
+    public let preset: String?
+    public let flow: Int?
+    public let card: Int?
+    public let flowHref: String?
+
+    public init(
+        task: String,
+        title: String?,
+        planning: Bool,
+        replayed: Bool,
+        preset: String? = nil,
+        flow: Int? = nil,
+        card: Int? = nil,
+        flowHref: String? = nil
+    ) {
+        self.task = task
+        self.title = title
+        self.planning = planning
+        self.replayed = replayed
+        self.preset = preset
+        self.flow = flow
+        self.card = card
+        self.flowHref = flowHref
+    }
 }
 
 /// One comment on a changed line. `side`: `new` for a line as the result left it (added or unchanged), `old` for a

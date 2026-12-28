@@ -74,8 +74,8 @@ const cant = (said: string, offers?: string[]): Reply => ({ state: "cant", said,
 type Asking = z.infer<typeof asking>;
 type Job = { id: string; owner: string; ask: Asking; turns: Turn[]; reply: SaidReply; until: number; stop: AbortController };
 
-/** A pull request can merge, a script is code, and the end is always there: a person adds those themselves. */
-const LEFT_OUT = new Set(["done", "pull-request", "check"]);
+/** A pull request can merge, a script is code, a modular skill is picked by name, and the end is always there: a person adds those themselves. */
+const LEFT_OUT = new Set(["done", "pull-request", "check", "skill"]);
 const unusable = "That didn’t turn into a step that can be saved. Say it another way, or pick a block.";
 const gone = "That was a while ago. Say it again.";
 

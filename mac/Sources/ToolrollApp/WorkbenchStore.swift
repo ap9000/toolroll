@@ -5984,14 +5984,14 @@ public final class WorkbenchStore {
     }
 
     @discardableResult
-    func submitTaskDraft(_ draft: Binding<ComposerDraft>, project: String?, planFirst: Bool, details: String? = nil) -> Task<Void, Never>? {
-        let destination = ["task", activeProfile.origin, activeProfile.account, project, String(planFirst), details]
+    func submitTaskDraft(_ draft: Binding<ComposerDraft>, project: String?, planFirst: Bool, details: String? = nil, preset: String? = nil) -> Task<Void, Never>? {
+        let destination = ["task", activeProfile.origin, activeProfile.account, project, String(planFirst), details, preset]
         guard let sent = draft.wrappedValue.begin(destination: destination) else { return nil }
         let composed = ComposerAttachmentStore.composeSubmission(text: sent.text, attachments: sent.attachments)
         return Task { [sender] in
             do {
                 guard self.client === sender.client else { throw ToolrollClientError.refused("The connection changed. Check the project and retry.") }
-                _ = try await fileTask(title: composed.title, project: project, body: details ?? composed.goal, planFirst: planFirst, key: sent.key, from: sender)
+                _ = try await fileTask(title: composed.title, project: project, body: details ?? composed.goal, planFirst: planFirst, key: sent.key, preset: preset, from: sender)
                 draft.wrappedValue.finish(sent, .sent)
             } catch {
                 draft.wrappedValue.finish(sent, .failed(error.localizedDescription))
@@ -5999,7 +5999,7 @@ public final class WorkbenchStore {
         }
     }
 
-    func fileTask(title: String, project: String?, body: String, planFirst: Bool, key: String = DirectChatDateParser.makeHex32RequestId(), canvasKey: String? = nil, from sender: Sender) async throws -> String? {
+    func fileTask(title: String, project: String?, body: String, planFirst: Bool, key: String = DirectChatDateParser.makeHex32RequestId(), canvasKey: String? = nil, preset: String? = nil, from sender: Sender) async throws -> String? {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw ToolrollClientError.refused("Enter a task title.") }
         busyLabel = "Filing task…"
@@ -6012,7 +6012,7 @@ public final class WorkbenchStore {
             return nil
         }
         guard let client = sender.client else { throw ToolrollClientError.refused("Not connected to Toolroll.") }
-        let reply = try await client.fileTask(title: trimmed, project: project, body: body, planFirst: planFirst, key: key, canvasKey: canvasKey)
+        let reply = try await client.fileTask(title: trimmed, project: project, body: body, planFirst: planFirst, key: key, canvasKey: canvasKey, preset: preset)
         guard still(sender) != nil else { return reply.taskId }
         if canvasKey != nil && reply.taskId == nil {
             throw ToolrollClientError.refused("Task creation wasn’t confirmed. Check Tasks before retrying the pin.")
