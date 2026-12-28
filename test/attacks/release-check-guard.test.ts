@@ -28,7 +28,7 @@ function file(check: "deploy" | "full" | null): string {
   return propose(f.store, { taskId: f.taskId, goal: `Check ${VERSION}`, candidate: f.approved, releaseCheck: made.purpose, now: RELEASE_NOW }).digest;
 }
 const approve = (digest: string) => expect(approveReleaseWithPasskey(f.store, f.taskId, "alex", RELEASE_NOW, digest)).toMatchObject({ ok: true });
-const allowed = (sha = f.approved) => passkeyDeployCheckOf(f.store, f.taskId, sha);
+const allowed = (sha = f.approved) => passkeyDeployCheckOf(f.store, f.taskId, sha, f.store.liveVerifyCommand(f.repo)!);
 
 describe("which check may start its own sandbox", () => {
   test("the deploy check a passkey approved, for that commit alone", () => {
@@ -42,6 +42,14 @@ describe("which check may start its own sandbox", () => {
   test.each(["full", null] as const)("never another release check (%s)", check => {
     approve(file(check));
     expect(allowed()).toBe(false);
+  });
+
+  test("never a check command changed or taken back since the approval", () => {
+    approve(file("deploy"));
+    const named = f.store.liveVerifyCommand(f.repo)!;
+    f.store.setVerifyCommand({ repo: f.repo, command: "node scripts/other.mjs", timeoutMs: 60_000, approvedBy: "alex" }, RELEASE_NOW);
+    expect(allowed()).toBe(false);
+    expect(passkeyDeployCheckOf(f.store, f.taskId, f.approved, named)).toBe(false);
   });
 
   test("never after the words changed", () => {

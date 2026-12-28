@@ -3691,7 +3691,7 @@ async function settleProof(
             if (stopNow()) throw new Error("the attempt was stopped before spawn custody completed");
           },
           ...(checkAttempt === null ? {} : { stdin: checkAttempt.stdin }),
-          ...(deployCheck ? { ownSandbox: () => passkeyDeployCheckOf(store, request.taskId, sealedHead) } : {}),
+          ...(deployCheck ? { ownSandbox: () => passkeyDeployCheckOf(store, request.taskId, sealedHead, configured) } : {}),
           onStdout: chunk => { streamed.stdout = true; checkProgress.feed(chunk, "stdout"); },
           onStderr: chunk => { streamed.stderr = true; checkProgress.feed(chunk, "stderr"); },
         }).finally(() => loadWatch?.attemptEnded()); });

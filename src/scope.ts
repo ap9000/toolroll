@@ -61,7 +61,7 @@ import { z } from "zod";
 import { type EvidenceKind } from "./contracts/acceptance-terms.js";
 import { parseContract } from "./contracts/contract.js";
 import { readAcceptance, readScopeTerms, storedRubricSchema, type AcceptanceCriterion, type AcceptanceProblem, type ScopeTerms } from "./contracts/scope.js";
-import type { Store, Mutation } from "./store.js";
+import type { Store, Mutation, VerifyCommand } from "./store.js";
 import { taskArchived, taskCancelled } from "./task-archive.js";
 import { releaseCiHoldOf, releaseCiHoldWords } from "./release-ci-hold.js";
 import { releaseApprovalRefusal } from "./release-refusal.js";
@@ -2060,11 +2060,13 @@ export function personApprovalOf(store: Store, taskId: string): { ok: true; by: 
 /**
  * Whether `sha` is the main release a person approved with their passkey for the deploy check, outside a sandbox. That
  * check starts a stricter sandbox of its own, and macOS refuses one inside another, so it alone starts outside the
- * agent guard (invoke.ts fencedCommands). An automatic approval, another commit or any other check never does.
+ * agent guard (invoke.ts fencedCommands). An automatic approval, another commit, any other check, or a `command` that
+ * isn't the one the approval named never does.
  */
-export function passkeyDeployCheckOf(store: Store, taskId: string, sha: string): boolean {
+export function passkeyDeployCheckOf(store: Store, taskId: string, sha: string, command: Pick<VerifyCommand, "id" | "digest">): boolean {
   const scope = store.getScope(taskId), purpose = scope?.releaseCheck ?? null;
   if (purposeCheckMode(purpose) !== "deploy" || purpose!.access !== "unsandboxed" || purpose!.approvedSha !== sha
+    || purpose!.grant.id !== command.id || purpose!.grant.digest !== command.digest || store.liveVerifyCommand(purpose!.repo)?.id !== command.id
     || !checksOnlyRelease(scope, store.lookupRef(taskId)?.repo ?? null)) return false;
   const approval = personApprovalOf(store, taskId);
   return approval.ok && approval.method === "passkey";

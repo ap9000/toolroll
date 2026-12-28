@@ -296,6 +296,15 @@ describe.skipIf(!REAL_MAC)("deploy check on this Mac (sandbox-exec)", () => {
     const bad = make(`node -e "require('fs').writeFileSync('../escaped.txt','x')"`);
     expect(buildInFence(bad, bad.io)).toMatchObject({ ok: false });
     expect(existsSync(join(bad.box, "escaped.txt"))).toBe(false);
+    // The check's own scripts run outside this fence after the build: it can neither change, add nor move them.
+    for (const act of ["writeFileSync('scripts/deploy-check.mjs','x')", "writeFileSync('scripts/new.mjs','x')", "renameSync('scripts','moved')"]) {
+      const changed = make(`node -e "require('fs').${act}"`);
+      mkdirSync(join(changed.checkout, "scripts"), { recursive: true });
+      writeFileSync(join(changed.checkout, "scripts", "deploy-check.mjs"), "approved");
+      expect(buildInFence(changed, changed.io)).toMatchObject({ ok: false });
+      expect(readFileSync(join(changed.checkout, "scripts", "deploy-check.mjs"), "utf8")).toBe("approved");
+      expect(existsSync(join(changed.checkout, "scripts", "new.mjs"))).toBe(false);
+    }
   });
 
   test("the built candidate upgrades and serves a copy with everything due or waiting, then nothing of it is left", async () => {

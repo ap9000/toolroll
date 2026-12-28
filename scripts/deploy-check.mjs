@@ -121,10 +121,11 @@ export function fenceProfile({ root, checkout = null, home = homedir(), port = n
       `(allow file-read-metadata ${[...new Set(ownCode.flatMap(ancestorsOf))].map(one => `(literal ${sbString(one)})`).join(" ")})`,
     ]),
     ...(hideCargo ? [`(deny file-read-data (require-all (subpath ${sbString(cargoHome)}) (require-not (subpath ${sbString(rust.registry)}))))`] : []),
-    // Writes: the throwaway folder (and, building, the checkout but never its Git directory).
+    // Writes: the throwaway folder (and, building, the checkout but never its Git directory or the check's own scripts,
+    // which run outside this fence once the build ends).
     "(deny file-write*)",
     `(allow file-write* ${writes.map(one => `(subpath ${sbString(one)})`).join(" ")} (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/") (literal "/dev/dtracehelper"))`,
-    ...(build && checkout !== null ? [`(deny file-write* (subpath ${sbString(join(realpathSync(checkout), ".git"))}))`] : []),
+    ...(build && checkout !== null ? [".git", "scripts"].map(name => `(deny file-write* (subpath ${sbString(join(realpathSync(checkout), name))}))`) : []),
     // Network: none, but the rehearsal's own port on loopback, and Unix sockets inside the throwaway folder.
     "(deny network*)",
     ...(port === null ? [] : [
