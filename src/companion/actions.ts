@@ -39,7 +39,7 @@ import { workflowTries } from "../workflow-try.js";
 import { confirmWorkflow, onMac, previewWorkflow, workflowChallenge, workflowList, WorkflowFieldError } from "../workflow-start.js";
 import { listAvailableSkills } from "../builtin-skills.js";
 import { decideFlowCard, flowDefinitionOf } from "../flow-engine.js";
-import { applySkillStepAction, ensureSkillStepSession, readSkillStepSession, SkillStepError } from "../skill-step-runtime.js";
+import { applySkillStepAction, readSkillStepSession, SkillStepError } from "../skill-step-runtime.js";
 import { workflowPresetSummaries } from "../workflow-presets.js";
 import { chooseFlowCard } from "../flow-send.js";
 import { flowTextHash, phoneFlowCard, phoneFlowCardWire, type PhoneFlowCard } from "./flow-card.js";
@@ -1088,6 +1088,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
     }),
     workflowSay: (principal, params) => workflowCall(() => tries.say(workflowActor(principal), params["say"])),
     workflowPresets: (principal, params) => workflowCall(() => {
+      const savedPresets = (one: string) => one === "" || !actor.repos.includes(one) ? [] : store.listFlows([one]).filter(flow => flow.state === "active").map(flow => ({ id: flow.id, name: flow.name, definition: flowDefinitionOf(flow) }));
       const actor = workflowActor(principal);
       let repo = typeof params["project"] === "string" ? params["project"] : actor.repos[0] ?? "";
       if (repo && !actor.repos.includes(repo)) {
@@ -1097,7 +1098,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       }
       const skills = repo && actor.repos.includes(repo) ? listAvailableSkills(store, repo) : [];
       return {
-        presets: workflowPresetSummaries(),
+        presets: workflowPresetSummaries(savedPresets(repo)),
         skills: skills.map(s => ({
           name: s.name,
           label: s.label,
@@ -1120,12 +1121,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       if (!definition || !card || card.flow !== flow.id) throw new CompanionActionError("not_found", "Card not found.");
       const stage = definition.stages.find(s => s.id === card.stage);
       if (!stage || stage.kind !== "skill") return { session: null };
-      const existing = readSkillStepSession(card);
-      const session = existing ?? store.transact(() => {
-        const current = store.getFlowCard(cardId);
-        return current && current.state === "active" && current.stage === stage.id ? ensureSkillStepSession(store, flow, definition, stage, current, now()) : null;
-      });
-      return { session };
+      return { session: card.state === "active" ? readSkillStepSession(card) : null };
     }),
     workflowSkillAct: (principal, params) => workflowCall(() => {
       const actor = workflowActor(principal);
@@ -1141,7 +1137,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         return result;
       } catch (err) {
         if (err instanceof SkillStepError) {
-          throw new CompanionActionError(err.code === "not-found" ? "not_found" : err.code === "stale" || err.code === "digest-mismatch" ? "changed" : "invalid_params", err.message);
+          throw new CompanionActionError(err.code === "not-found" ? "not_found" : err.code === "stale" ? "changed" : "invalid_params", err.message);
         }
         throw err;
       }

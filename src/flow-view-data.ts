@@ -11,6 +11,7 @@ import { describeStandingOrder } from "./flow-schedule.js";
 import { flowInsights, troubleWords } from "./flow-insights.js";
 import { toPerson } from "./flow-approved.js";
 import { flowChoiceAt, flowPersonOf, readFlowSend, type FlowSendContent } from "./flow-send.js";
+import { readSkillStepSession } from "./skill-step-runtime.js";
 import { parseSortDecision, sortChip } from "./flow-sort.js";
 import { flowSecretNames, readEmailSettings, sendingReady } from "./flow-actions.js";
 import { itemCaption, whyLines } from "./flow-items.js";
@@ -86,7 +87,7 @@ export function automationFacts(store: Store, flow: FlowRow, now: Date) {
   const cards = store.flowCards(flow.id, false);
   const definition = flowDefinitionOf(flow);
   const kindOf = (card: FlowCardRow) => definition?.stages.find(one => one.id === card.stage)?.kind ?? "";
-  const waiting = cards.filter(card => ["approval", "choose"].includes(kindOf(card)));
+  const waiting = cards.filter(card => ["approval", "choose"].includes(kindOf(card)) || readSkillStepSession(card) !== null);
   const triggers = store.flowTriggers(flow.id).filter(one => one.state !== "removed");
   const active = triggers.filter(one => one.state === "active");
   const button = active.flatMap(one => { const config = triggerConfigOf(one); return config?.kind === "button" ? [{ id: one.id, label: config.label }] : []; })[0];
@@ -120,10 +121,10 @@ export function automationsOf(store: Store, flows: readonly FlowRow[], now: Date
 }
 
 /** Why a card waits on this person now (docs/plans/home-other-asks.md part 4, v2.3). */
-export type FlowCardWait = { decide: boolean; choose: boolean; answer: boolean; browser: boolean; reply: boolean };
+export type FlowCardWait = { decide: boolean; choose: boolean; answer: boolean; browser: boolean; reply: boolean; skill: boolean };
 export function flowCardWaitsOn(store: Store, flow: FlowRow, card: FlowCardRow, viewer: { name: string; approver: boolean },
   reads: { stage?: FlowStage | undefined; asked?: SubagentQuestionRow | null; choosing?: { person: string } | null; browser?: { status: string } | null } = {}): FlowCardWait {
-  const none: FlowCardWait = { decide: false, choose: false, answer: false, browser: false, reply: false };
+  const none: FlowCardWait = { decide: false, choose: false, answer: false, browser: false, reply: false, skill: false };
   if (!viewer.approver || card.state !== "active") return none;
   const stage = "stage" in reads ? reads.stage : flowDefinitionOf(flow)?.stages.find(one => one.id === card.stage);
   const asked = "asked" in reads ? reads.asked ?? null : store.openSubagentQuestionOn(card.id, card.entry);
@@ -138,6 +139,7 @@ export function flowCardWaitsOn(store: Store, flow: FlowRow, card: FlowCardRow, 
     decide: stage.kind === "approval" && (decider === null || decider === viewer.name) && !subagentDeciding,
     choose: choosing !== null && choosing.person === viewer.name,
     answer,
+    skill: stage.kind === "skill" && readSkillStepSession(card) !== null && flowPersonOf(card, flow) === viewer.name,
     browser: browserWaitOn(card, stage, browser) && store.accountOf(viewer.name)?.projects === null,
     reply: stage.kind === "wait" && wait.for === "reply" && card.waiting !== null && card.waiting.startsWith("No reply after ") && card.waiting.endsWith(NO_REPLY_MOVE_ON)
       && flowPersonOf(card, flow) === viewer.name,
@@ -260,7 +262,7 @@ export function flowView(store: Store, flow: FlowRow, viewer: { name: string; ap
         })() },
       createdBy: card.createdBy, updatedAt: card.updatedAt,
       canDecide,
-      outputs: Object.entries(card.outputs).filter(([id]) => !id.includes(".") && stages.find(one => one.id === id)?.kind !== "send").map(([id, text]) => ({ stage: id, title: title(id), text })),
+      outputs: Object.entries(card.outputs).filter(([id]) => !id.includes(".") && !id.startsWith("__") && stages.find(one => one.id === id)?.kind !== "send").map(([id, text]) => ({ stage: id, title: title(id), text })),
       history: [...moves, ...owned].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 30),
       source: card.source === null ? null : (() => { const snapshot = snapshotOf(card.source); return snapshot === null ? card.source : { ...card.source, proved: provedWords(snapshot), host: hostOf(card.source.url), shown: card.source.url === null ? null : linkWords(card.source.url) }; })(),
       owner: card.owner, watchers, watching: watchers.includes(viewer.name),

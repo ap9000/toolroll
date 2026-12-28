@@ -57,6 +57,9 @@ test("an API token is shown once, reads or acts as its person (never more), is n
   // Read: reads, can't file work.
   expect((await fetch(`${base}/ledger?format=json`, { headers: { authorization: `Bearer ${reader}` } })).status).toBe(200);
   expect((await fetch(`${base}/tasks/add`, { method: "POST", headers: { authorization: `Bearer ${reader}` }, body: new URLSearchParams({ title: "from a reader", repo: "/repo/main" }), redirect: "manual" })).status).toBe(403);
+  // A workflow is a person's to start: no token, whatever it may do, starts one in their name.
+  expect((await fetch(`${base}/tasks/add`, { method: "POST", headers: { authorization: `Bearer ${actor}` }, body: new URLSearchParams({ title: "from CI", repo: "/repo/main", preset: "bug-fix" }), redirect: "manual" })).status).toBe(403);
+  expect(store.listFlows(["/repo/main"])).toEqual([]);
   // Act: files work as alex, and the ledger says which token.
   const filed = await fetch(`${base}/tasks/add`, { method: "POST", headers: { authorization: `Bearer ${actor}` }, body: new URLSearchParams({ title: "from CI", repo: "/repo/main" }), redirect: "manual" });
   expect(filed.status).toBeLessThan(400);

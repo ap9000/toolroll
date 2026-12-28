@@ -246,6 +246,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       // As the console's import: the link's text is the plan to approve; there is no code-reading choice for it.
       refuse("invalid_params", "A task from a link is planned from its text.");
     }
+    if (preset !== null && (link !== null || planFirst)) refuse("invalid_params", "A workflow has its own steps. Start it from a title, without a link or a plan.");
     // 2. Who and where.
     admit(principal);
     approverOf(principal);
@@ -281,6 +282,14 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       approverOf(principal);
       if (!canSee(principal, repo)) refuse("not_found", "No such project.");
       const now = runtime.clock();
+      if (preset !== null) {
+        // Its own steps file the work, so no task is filed beside it.
+        const started = startPresetWorkflow(store, { repo, preset, title, description: description || null }, actor, now);
+        if (!started.ok) return refuse("not_filed", started.message);
+        store.recordAction({ at: now.toISOString(), actor, repo, taskId: null, runId: null, action: "workflow started from iPhone", outcome: "started", source: "work",
+          detail: `device ${principal.deviceId} · preset ${preset.id} flow #${started.flowId} card #${started.cardId}` });
+        return { title, planning: false, preset: preset.id, flow: started.flowId, card: started.cardId, flowHref: started.href };
+      }
       // Without reading code first, the words are the terms to approve (the title, when there is no description), so
       // the filing lands at its approval as the console's Build offer does; with it, the planner writes them.
       const goal = description !== "" ? description : planFirst ? "" : title;
@@ -291,18 +300,13 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
         filedVia: "phone", filedBy: { name: actor, kind: "person" as const }, admittedRepos: [repo],
       }, now);
       if (!filed.ok) return refuse(filed.reason === "backlog-full" ? "backlog_full" : "not_filed", filed.message);
-      const started = preset !== null
-        ? startPresetWorkflow(store, { repo, preset, title, description: description || null }, actor, now)
-        : null;
       store.recordAction({
         at: now.toISOString(), actor, repo, taskId: filed.id, runId: null,
         action: "task filed from iPhone", outcome: "filed", source: "work",
-        detail: `device ${principal.deviceId}${started ? ` · preset ${preset!.id} flow #${started.flowId} card #${started.cardId}` : ""}`,
+        detail: `device ${principal.deviceId}`,
       });
       return {
         task: filed.id, title, planning: planningOf(filed.id),
-        ...(preset !== null ? { preset: preset.id } : {}),
-        ...(started !== null ? { flow: started.flowId, card: started.cardId, flowHref: started.href } : {}),
       };
     });
   }

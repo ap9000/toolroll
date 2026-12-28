@@ -88,7 +88,7 @@ export const FLOW_KIND_WORDS: Record<FlowStageKind, { label: string; about: stri
   subagent: { label: "Subagent handles it", about: "A subagent reads the card, decides where it goes within its rules, and writes what the next zones send. When its rules say to ask, it asks you first." },
   send: { label: "Send to me", about: "Sends the card's owner what the step before produced: its summary, links and any screenshots, in each chat app they use and on the card. Then moves on." },
   choose: { label: "Person chooses", about: "Sends the card's owner what was done with 2 to 4 buttons you name, in their chat apps and here. Each leads to a zone or ignores the card; a reply instead goes where replies go, as the note." },
-  skill: { label: "Run a skill", about: "Runs a modular, version-pinned skill natively inside the thread with interactive cards and typed output handoffs." },
+  skill: { label: "Run a skill", about: "Claude asks what must be decided, or offers options, and waits for a person's answer before the next step." },
   done: { label: "Done", about: "The end of the flow." },
 };
 
@@ -261,22 +261,13 @@ function canonicalStage(input: unknown, index: number): unknown {
         const inputs = isRecord(raw["inputs"])
           ? Object.fromEntries(Object.entries(raw["inputs"]).flatMap(([k, v]) => typeof v === "string" && v.trim() !== "" ? [[k, v.trim()]] : []))
           : undefined;
-        const outputs = Array.isArray(raw["outputs"])
-          ? raw["outputs"].filter((v): v is string => typeof v === "string" && v.trim() !== "")
-          : (builtin ? [...builtin.metadata.outputs] : undefined);
-        const primitives = Array.isArray(raw["primitives"])
-          ? raw["primitives"].filter((v): v is string => typeof v === "string" && v.trim() !== "")
-          : (builtin ? [...builtin.metadata.uiPrimitives] : undefined);
         return {
           name,
           ...(version !== undefined ? { version } : {}),
           ...(inputs && Object.keys(inputs).length > 0 ? { inputs } : {}),
-          ...(outputs && outputs.length > 0 ? { outputs } : {}),
-          ...(primitives && primitives.length > 0 ? { primitives } : {}),
         };
       })(),
     } : {}),
-    ...((kind === "task" || kind === "report" || kind === "draft" || kind === "skill") && typeof stage["model"] === "string" && stage["model"].trim() !== "" ? { model: stage["model"].trim() } : {}),
     ...(kind === "task" && given(stage["repo"]) && stage["repo"] !== "" ? { repo: said(stage["repo"]) } : {}),
     ...(limit === undefined ? {} : { limit }),
     next: kind === "sort" || kind === "choose" ? null : said(stage["next"]),
@@ -757,20 +748,16 @@ export function flowFromSteps(input: unknown, previous: FlowDefinition | null = 
           const obj = typeof step.skill === "object" && step.skill !== null ? step.skill : null;
           const name = typeof step.skill === "string" ? step.skill.trim() : (obj?.name ?? old?.skill?.name ?? "grill-me");
           const builtin = builtinSkillOf(name);
-          const version = obj?.version ?? old?.skill?.version ?? builtin?.version ?? null;
-          const inputs = obj?.inputs ?? old?.skill?.inputs;
-          const outputs = obj?.outputs ?? old?.skill?.outputs ?? (builtin ? [...builtin.metadata.outputs] : undefined);
-          const primitives = obj?.primitives ?? old?.skill?.primitives ?? (builtin ? [...builtin.metadata.uiPrimitives] : undefined);
+          const same = old?.skill?.name === name ? old.skill : undefined;
+          const version = obj?.version ?? same?.version ?? builtin?.version ?? null;
+          const inputs = obj?.inputs ?? same?.inputs;
           return {
             name,
             ...(version !== undefined ? { version } : {}),
             ...(inputs && Object.keys(inputs).length > 0 ? { inputs } : {}),
-            ...(outputs && outputs.length > 0 ? { outputs } : {}),
-            ...(primitives && primitives.length > 0 ? { primitives } : {}),
           };
         })(),
       } : {}),
-      ...((kind === "task" || kind === "report" || kind === "draft" || kind === "skill") && (step.model ?? old?.model ?? "").trim() !== "" ? { model: (step.model ?? old?.model ?? "").trim() } : {}),
       ...(kind === "task" && (step.repo ?? old?.repo ?? "").trim() !== "" ? { repo: (step.repo ?? old?.repo ?? "").trim() } : {}),
       ...(() => {
         // "If no reply" on a choice is where it moves once the reminder comes.
@@ -936,7 +923,7 @@ const REVIEW_JOBS: Record<FlowStageKind, string> = {
   subagent: "Asks an agent to handle the request",
   send: "Sends the result to the owner",
   choose: "Asks the owner to choose",
-  skill: "Runs a modular skill in the thread",
+  skill: "Asks a person, then goes on with the answer",
   done: "Ends the run",
 };
 
@@ -1076,10 +1063,9 @@ export function flowTerms(definition: FlowDefinition, previous: FlowDefinition |
       ...(stage.options ?? []).map(one => route(one.label, one.to === FLOW_END ? "ignores the card." : to(one.to))),
       `Or a reply with what they'd change → ${replyTarget(stage) === null ? "not possible." : to(replyTarget(stage))}`);
     else if (stage.kind === "skill" && stage.skill !== undefined) {
-      lines.push(`Runs skill “${flowReviewLabel(stage.skill.name)}”${stage.skill.version ? ` (${stage.skill.version})` : ""} inside the thread.`);
-      if (stage.model) lines.push(`Model: ${flowReviewLabel(stage.model)}`);
+      lines.push(`Claude writes questions or options with the ${flowReviewLabel(stage.skill.name)} skill${stage.skill.version ? ` (${stage.skill.version})` : ""}, and a person answers.`);
       if (stage.instructions) lines.push(`Guidance: ${plain(stage.instructions)}`);
-      lines.push(then(stage.next), ...(stage.onFail === null ? [] : [`If fixes are requested → ${to(stage.onFail)}`]));
+      lines.push(then(stage.next), ...(stage.onFail === null ? [] : [`If it fails → ${to(stage.onFail)}`]));
     }
     else if (stage.kind === "update") lines.push(`Comments on the issue the card came from: ${plain(stage.message ?? "", "quoted")}${stage.close === true ? "\nThen closes it (Linear: moves it to done)." : ""}`, then(stage.next), ...(stage.onFail === null ? [] : [`If it can't → ${to(stage.onFail)}`]));
     else if (stage.kind === "sort" && stage.sort !== null) {
@@ -1151,7 +1137,7 @@ export function flowTerms(definition: FlowDefinition, previous: FlowDefinition |
   if (definition.stages.some(one => one.kind === "sort")) terms.push("Sort steps send each card's title, details and earlier notes to Jev through your OpenRouter account.");
   if (definition.stages.some(one => one.kind === "request" || one.kind === "email" || one.kind === "tool")) terms.push("Web request, email and tool steps send what they're given outside this computer, with no one checking unless a decision comes before them.");
   if (definition.stages.some(one => one.kind === "pull-request")) terms.push(`Pull request steps push the card's branch to GitHub and open a pull request under this project's pull request setup.${definition.stages.some(one => one.merge !== undefined) ? " A merge happens only after a person approves the card; nothing merges without one." : " Nothing merges on its own."}`);
-  if (definition.stages.some(one => one.kind === "draft")) terms.push("Draft steps send each card's text to Claude through the lead chat's sign-in. Nothing a draft writes is sent until a later step sends it.");
+  if (definition.stages.some(one => one.kind === "draft" || one.kind === "skill")) terms.push("Draft and skill steps send each card's text to Claude through the lead chat's sign-in. Nothing a draft writes is sent until a later step sends it.");
   if (definition.stages.some(one => one.kind === "task" && one.repo !== undefined)) terms.push("A build step in another project files its task there, only when the workflow's owner may file work in that project.");
   if (definition.stages.some(one => one.subagent !== undefined)) terms.push("subagents decide and act within their soul files' rules, reading each card through Claude on this computer's sign-in; they never approve code tasks or merges.");
   return terms;

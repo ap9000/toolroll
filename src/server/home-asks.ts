@@ -108,7 +108,7 @@ export function flowAsks(store: Store, repos: readonly string[], viewer: { name:
       const stage = stages.find(one => one.id === card.stage);
       if (stage?.kind === "check" && stage.browser === true && browser === undefined) browser = browserViewOf(store, flow);
       const waits = flowCardWaitsOn(store, flow, card, viewer, { stage, ...(browser === undefined ? {} : { browser }) });
-      if (!waits.decide && !waits.choose && !waits.answer && !waits.browser && !waits.reply) continue;
+      if (!waits.decide && !waits.choose && !waits.answer && !waits.browser && !waits.reply && !waits.skill) continue;
       const asked = waits.answer ? store.openSubagentQuestionOn(card.id, card.entry)?.question ?? null : null;
       // The card's own waiting words (a browser wait without the command the page offers as a button).
       const waiting = card.waiting?.replace(/ Approve it with: toolroll flows browser \d+ on$/, "") ?? null;

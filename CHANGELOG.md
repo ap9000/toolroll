@@ -7,6 +7,13 @@ the older format.
 
 ## Unreleased
 
+### New
+
+- **Start a task as a workflow.** In New task on Mac and iPhone, choose New Feature, Bug Fix or Refactor. Agents do the
+  steps, and the result waits for your approval with your passkey or password.
+- **Steps that ask you first.** Claude reads the request, then asks what must be decided or offers three options. You
+  answer on Mac or iPhone, and the build gets your answers.
+
 ### Changed
 
 - **Agents work with fewer limits.** On Mac and Linux, builds can use your files, tools and the internet as you can.

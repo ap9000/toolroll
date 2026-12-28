@@ -38,7 +38,7 @@ import { chooseFlowCard } from "../flow-send.js";
 import { exportFlow, fetchFlowFile, FLOW_FILE_MAX_BYTES, FlowFileError, importFlow, parseFlowFile, planFlowImport, type FlowFile, type FlowImportPlan } from "../flow-share.js";
 import { addFlowTriggerTo, checkFlowTriggerNow, pressFlowButton, removeFlowTrigger, removeLinearKey, setFlowTriggerOn, renewFlowHook, saveHooksBase, saveLinearKey, saveSigningSecret, setUpFlowHook, changeFlowHookSender, setFlowHookScope, shareFlowButton, stopSharingFlowButton, rawTakesDeliveries, rawAdmitsAnyone } from "../flow-triggers.js";
 import { listAvailableSkills } from "../builtin-skills.js";
-import { applySkillStepAction, ensureSkillStepSession, readSkillStepSession, SkillStepError } from "../skill-step-runtime.js";
+import { applySkillStepAction, readSkillStepSession, SkillStepError } from "../skill-step-runtime.js";
 import { workflowPresetSummaries } from "../workflow-presets.js";
 import { flowView } from "../flow-view-data.js";
 import { automationFacts, automationsOf, type AutomationGroup } from "../flow-view-data.js";
@@ -231,7 +231,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
         const repo = url.searchParams.get("project") ?? person.repos[0] ?? "";
         const skills = repo && person.repos.includes(repo) ? listAvailableSkills(store, repo) : [];
         return sendJson(response, 200, {
-          presets: workflowPresetSummaries(),
+          presets: workflowPresetSummaries(repo && person.repos.includes(repo) ? store.listFlows([repo]).filter(one => one.state === "active").map(one => ({ id: one.id, name: one.name, definition: flowDefinitionOf(one) })) : []),
           skills: skills.map(s => ({
             name: s.name,
             label: s.label,
@@ -254,12 +254,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
         if (!definition || !card || card.flow !== flow.id) return sendJson(response, 404, { said: "Card not found." });
         const stage = definition.stages.find(s => s.id === card.stage);
         if (!stage || stage.kind !== "skill") return sendJson(response, 200, { session: null });
-        const existing = readSkillStepSession(card);
-        const session = existing ?? store.transact(() => {
-          const current = store.getFlowCard(cardId);
-          return current && current.state === "active" && current.stage === stage.id ? ensureSkillStepSession(store, flow, definition, stage, current, clock()) : null;
-        });
-        return sendJson(response, 200, { session });
+        return sendJson(response, 200, { session: card.state === "active" ? readSkillStepSession(card) : null });
       }
       const list = workflowList(store, person, url.searchParams.get("project") ?? undefined, Number(url.searchParams.get("offset")));
       for (const row of list.rows) if (row.id.startsWith("t-")) row.href = "/flows/new?edit=" + encodeURIComponent(row.id) + "&project=" + list.project;
@@ -291,7 +286,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
           return sendJson(response, 200, result);
         } catch (err) {
           if (err instanceof SkillStepError) {
-            const status = err.code === "not-found" ? 404 : err.code === "stale" || err.code === "digest-mismatch" ? 409 : 422;
+            const status = err.code === "not-found" ? 404 : err.code === "stale" ? 409 : 422;
             return sendJson(response, status, { code: err.code, said: err.message });
           }
           throw err;

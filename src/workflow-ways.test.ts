@@ -172,29 +172,11 @@ const EVENTS: Record<FlowStageKind, Record<string, () => Event | Event[]>> = {
     "it can't handle it": () => ({ set: { subagent: "maya" }, io: turn({ action: "cant", note: "Too hard" }) }) },
   send: { "it is sent": () => ({ own: /Refund for order 42/ }) },
   choose: { "a person picks": () => choose(0), "a person replies instead": () => choose(null) },
-  skill: {
-    "a person finishes the step": () => ({
-      set: { skill: { name: "grill-me" } },
-      own: /Requirements Brief/,
-      act: (card, minute) => {
-        const row = store.getFlowCard(card)!;
-        const flow = store.getFlow(row.flow)!;
-        const def = flowDefinitionOf(flow)!;
-        applySkillStepAction(store, flow, def, card, "alex", { action: "approve-spec", expectedRevision: 1 }, at(minute));
-      },
-    }),
-    "a person requests fixes": () => ({
-      set: { skill: { name: "review-triage" } },
-      own: /\[FIX\]/,
-      act: (card, minute) => {
-        const row = store.getFlowCard(card)!;
-        const flow = store.getFlow(row.flow)!;
-        const def = flowDefinitionOf(flow)!;
-        applySkillStepAction(store, flow, def, card, "alex", { action: "triage-finding", expectedRevision: 1, findingId: "finding-1", decision: "fix" }, at(minute));
-        applySkillStepAction(store, flow, def, card, "alex", { action: "complete-triage", expectedRevision: 2 }, at(minute));
-      },
-    }),
-  },
+  skill: { "a person answers": () => ({ set: { skill: { name: "mock-abc" } }, own: /^Option B: Push/, act: (card, minute) => {
+    const flow = store.getFlow(store.getFlowCard(card)!.flow)!;
+    applySkillStepAction(store, flow, flowDefinitionOf(flow)!, card, "alex", { action: "select-option", expectedRevision: 1, optionId: "B", lockAndContinue: true }, at(minute));
+  }, io: { draft: async () => ({ ok: true, ms: 1, text: JSON.stringify({ prompt: "Which?", options: ["Pull", "Push", "Both"].map((title, n) => ({ title, summary: title, pros: [], cons: [], recommended: n === 0 })) }) }) } }),
+    "it can't be written": () => ({ set: { skill: { name: "mock-abc" } }, io: { draft: async () => ({ ok: false, said: "Claude isn't signed in." }) } }) },
   done: { "a request gets here": () => ({}) },
 };
 const main = (kind: FlowStageKind): Event => [EVENTS[kind][kinds[kind][0]!.event]!()].flat()[0]!;

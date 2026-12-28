@@ -53,6 +53,19 @@ describe("New task", () => {
     expect(filed.status).toBe(303);
   });
 
+  test("a workflow starts once, for a signed-in person only, and files no task beside it", async () => {
+    const session = await world.localSession();
+    const form = { csrf: session.csrf, plain: "1", title: "Totals are wrong", repo: world.repo, preset: "bug-fix", "filing-key": "a".repeat(32) };
+    const started = await world.post("/tasks/add", session.cookie, form);
+    expect(started.status).toBe(303);
+    const [flow] = world.store.listFlows([world.repo]), [card] = world.store.flowCards(flow!.id, false);
+    expect(started.headers["location"]).toBe(`/flows/${flow!.id}?card=${card!.id}`);
+    expect((await world.post("/tasks/add", session.cookie, form)).headers["location"]).toBe(started.headers["location"]);
+    expect((await world.post("/tasks/add", session.cookie, { ...form, scout: "1", "filing-key": "b".repeat(32) })).status).toBe(400);
+    expect(world.store.flowCards(flow!.id, false)).toHaveLength(1);
+    expect(world.store.handle.prepare("SELECT COUNT(*) AS n FROM task WHERE id LIKE 'task-%'").get()?.["n"]).toBe(0);
+  });
+
   test("Build refuses a form it didn't render, with nothing filed", async () => {
     const session = await world.localSession();
     const before = world.store.handle.prepare("SELECT COUNT(*) AS n FROM task").get()?.["n"];
