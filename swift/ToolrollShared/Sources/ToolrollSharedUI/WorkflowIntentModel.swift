@@ -115,6 +115,8 @@ import ToolrollShared
 
     private func settled(_ had: Set<String>) {
         arrived = options.subtracting(had)
+        let names = source.intent?.options.filter { arrived.contains($0.id) }.map(\.label) ?? []
+        if !names.isEmpty { spoken = names.joined(separator: ", ") + " added to Options." }
         applied += 1
     }
 
@@ -173,7 +175,8 @@ import ToolrollShared
                 signing = nil
                 saved = asked.control
                 spoken = result.said
-                note = result.said
+                // What changing the steps came to is on the page itself.
+                note = asked.input.change == nil ? "" : result.said
                 // Saved whether or not this read answers.
                 try? await refresh()
                 if asked.control == .ask { settled(had) }

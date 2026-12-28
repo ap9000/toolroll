@@ -30,16 +30,43 @@ struct WorkflowIntentPage<Steps: View>: View {
     private struct Editing: Identifiable { let step: String?; var id: String { step ?? "" } }
 
     var body: some View {
-        NavigationStack {
-            List {
-                if let intent = model.intent {
-                    brief(intent)
-                    controls(intent)
-                    if !intent.options.isEmpty { options(intent) }
-                    plumbing(intent)
-                }
+        sheets
+            .onChange(of: model.applied) { applied() }
+            .onChange(of: model.spoken) { _, said in if !said.isEmpty { AccessibilityNotification.Announcement(said).post() } }
+            .sensoryFeedback(.selection, trigger: model.intent?.options.map(\.value))
+            .sensoryFeedback(.success, trigger: model.saved) { _, new in new != nil && new != .option }
+    }
+
+    private var sheets: some View {
+        page
+            .sheet(item: $editing) { place in steps(model.source, place.step) { editing = nil } }
+            .sheet(isPresented: $picking, onDismiss: {
+                // One sheet at a time: the review opens once the clock has closed.
+                if let clock = picked { model.schedule(clock) }
+                picked = nil
+            }) {
+                WorkflowClockPicker(clock: clock) { (picked, picking) = ($0, false) }
             }
-            .phoneWorkflowGroups(colors)
+            .sheet(item: Binding(get: { model.signing }, set: { if $0 == nil { model.cancelSigning() } })) { _ in
+                WorkflowSigningSheet(model: model, offline: offline, onMac: onMac)
+            }
+    }
+
+    private var page: some View {
+        NavigationStack {
+            ScrollViewReader { place in
+                List {
+                    if let intent = model.intent {
+                        brief(intent)
+                        controls(intent)
+                        if !intent.options.isEmpty { options(intent) }
+                        plumbing(intent)
+                    }
+                }
+                .phoneWorkflowGroups(colors)
+                // A new option can be below the last one that shows.
+                .onChange(of: lit) { _, new in if let id = new.first { withAnimation(still ? nil : .smooth(duration: DesignTokens.motionPage)) { place.scrollTo(id, anchor: .center) } } }
+            }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if let ask { WorkflowAdjustBar(ask: ask, model: model, offline: offline) }
             }
@@ -57,21 +84,6 @@ struct WorkflowIntentPage<Steps: View>: View {
         .interactiveDismissDisabled(model.busy)
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
-        .sheet(item: $editing) { place in steps(model.source, place.step) { editing = nil } }
-        .sheet(isPresented: $picking, onDismiss: {
-            // One sheet at a time: the review opens once the clock has closed.
-            if let clock = picked { model.schedule(clock) }
-            picked = nil
-        }) {
-            WorkflowClockPicker(clock: clock) { (picked, picking) = ($0, false) }
-        }
-        .sheet(item: Binding(get: { model.signing }, set: { if $0 == nil { model.cancelSigning() } })) { _ in
-            WorkflowSigningSheet(model: model, offline: offline, onMac: onMac)
-        }
-        .onChange(of: model.applied) { applied() }
-        .sensoryFeedback(.selection, trigger: model.intent?.options.map(\.value))
-        .sensoryFeedback(.success, trigger: model.saved) { _, new in new == .when || new == .approval || new == .ask }
-        .onChange(of: model.spoken) { _, said in if !said.isEmpty { AccessibilityNotification.Announcement(said).post() } }
     }
 
     /// What was asked for is saved. A new option is pointed out where it now is, open or not.
@@ -81,7 +93,7 @@ struct WorkflowIntentPage<Steps: View>: View {
         withAnimation(still ? nil : .smooth(duration: DesignTokens.motionPage)) { (optionsOpen, lit) = (true, model.arrived) }
         model.seen()
         Task {
-            try? await Task.sleep(for: .seconds(2))
+            try? await Task.sleep(for: .seconds(3))
             withAnimation(still ? nil : .easeOut(duration: DesignTokens.motionPage)) { lit = [] }
         }
     }
@@ -208,6 +220,7 @@ struct WorkflowIntentPage<Steps: View>: View {
             if optionsOpen {
                 ForEach(intent.options) { option in
                     row(option)
+                        .id(option.id)
                         .listRowBackground(ZStack { colors.surfaceCell; if lit.contains(option.id) { colors.tint.opacity(0.16) } })
                         .disabled(offline || model.busy).accessibilityIdentifier("workflow.option." + option.id)
                 }

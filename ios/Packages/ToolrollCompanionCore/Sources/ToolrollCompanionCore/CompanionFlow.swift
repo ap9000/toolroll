@@ -349,8 +349,6 @@ extension DemoCompanionSource {
     public func workflowOpen(project: String, id: String) async throws -> WorkflowEdit {
         return try WorkflowEdit.example(id)
     }
-    public func workflowAdjust(_ ask: WorkflowAdjustAsk) async throws -> WorkflowAdjusted { try await client.call("workflow.adjust", params: ["ask": ask]) }
-    public func workflowAdjust(_ read: WorkflowAdjustRead) async throws -> WorkflowAdjusted { try await client.call("workflow.adjust", params: ["ask": read]) }
     public func workflowPresets(project: String?) async throws -> WorkflowPresetsResponse {
         WorkflowPresetsResponse(presets: WorkflowPresetSummary.builtInPresets)
     }
@@ -414,6 +412,8 @@ extension LiveCompanionSource {
     }
     public func workflowSay(_ ask: WorkflowAsk) async throws -> WorkflowSaid { try await client.call("workflow.say", params: ["say": ask]) }
     public func workflowSay(_ read: WorkflowAskRead) async throws -> WorkflowSaid { try await client.call("workflow.say", params: ["say": read]) }
+    public func workflowAdjust(_ ask: WorkflowAdjustAsk) async throws -> WorkflowAdjusted { try await client.call("workflow.adjust", params: ["ask": ask]) }
+    public func workflowAdjust(_ read: WorkflowAdjustRead) async throws -> WorkflowAdjusted { try await client.call("workflow.adjust", params: ["ask": read]) }
     public func workflowPresets(project: String?) async throws -> WorkflowPresetsResponse {
         try await client.call("workflow.presets", params: WorkflowPresetsQuery(project: project))
     }

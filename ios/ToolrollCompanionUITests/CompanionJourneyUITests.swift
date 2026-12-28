@@ -634,6 +634,7 @@ final class CompanionJourneyUITests: JourneyCase {
         tap("workflow.steps")
         XCTAssertTrue(app.buttons["workflow.intent.step.update"].waitForExistence(timeout: 10))
         workflowShots("workflow-intent-steps")
+        app.swipeUp()
         app.buttons["workflow.intent.step.update"].tap()
         XCTAssertTrue(workflowField("workflow.field.instructions").exists)
         backToSteps()
@@ -679,8 +680,10 @@ final class CompanionJourneyUITests: JourneyCase {
         let option = app.switches["workflow.option.update-docs"]
         XCTAssertTrue(option.waitForExistence(timeout: 20), "Options opens by itself with the new one in it")
         shot("workflow-ask-added")
+        XCTAssertTrue(option.isHittable, "and in sight")
         XCTAssertTrue(options.value as? String == "Expanded")
         XCTAssertTrue(app.otherElements["workflow.adjust.card"].waitForNonExistence(timeout: 10))
+        app.swipeDown()
         brief(says: "Update docs on")
         tapDoneInFront()
 

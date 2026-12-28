@@ -10,7 +10,6 @@ struct WorkflowAdjustBar: View {
     let offline: Bool
     @FocusState private var focused: Bool
     @State private var height: CGFloat = 0
-    @ScaledMetric(relativeTo: .body) private var tallest: CGFloat = 300
     @Environment(\.toolrollThemeColors) private var colors
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var size
@@ -24,16 +23,22 @@ struct WorkflowAdjustBar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if ask.phase != .writing {
-                // Long words scroll inside the card. The page behind it never moves.
-                ScrollView {
-                    content.padding(16).frame(maxWidth: .infinity, alignment: .leading)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+                // Long words scroll above their buttons, which are always there. The page behind never moves.
+                VStack(spacing: 12) {
+                    ScrollView {
+                        content.frame(maxWidth: .infinity, alignment: .leading)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .scrollIndicatorsFlash(onAppear: true)
+                    .frame(height: min(height, size.isAccessibilitySize ? 200 : 260))
+                    if ask.phase != .thinking { buttons }
                 }
-                .scrollBounceBehavior(.basedOnSize)
-                .frame(height: min(height, min(tallest, 380)))
+                .padding(16)
                 .background(colors.surfaceCell, in: card)
                 .overlay { if scheme == .light { card.strokeBorder(.black.opacity(0.06)) } }
                 .transition(still ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("workflow.adjust.card")
             }
             ask.listening()
@@ -76,15 +81,10 @@ struct WorkflowAdjustBar: View {
                     Text("Working out the change…").font(DesignTokens.typeCallout).foregroundStyle(.secondary)
                 }
                 .accessibilityElement(children: .combine)
-            case .asks(let question, let options):
+            case .asks(let question, _):
                 heading(question)
-                ForEach(options, id: \.self) { option in
-                    Button { ask.words = option; ask.send(model.source) } label: { wide(option) }.buttonStyle(ThemeButtonStyle(.secondary, compact: false))
-                }
-                Button { ask.dismiss() } label: { wide("Cancel") }.buttonStyle(ThemeButtonStyle(.secondary, compact: false))
             case .cant(let why):
                 heading(why)
-                Button { ask.dismiss() } label: { wide("OK") }.buttonStyle(ThemeButtonStyle(.secondary, compact: false))
             case .proposal(let proposal):
                 heading(proposal.needsMac ? "Review this on your Mac" : "Proposed change")
                 ForEach(proposal.rows.indices, id: \.self) { index in
@@ -96,12 +96,10 @@ struct WorkflowAdjustBar: View {
                     .accessibilityElement(children: .combine)
                 }
                 if let said = proposal.said { Text(verbatim: said).font(DesignTokens.typeFootnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
-                buttons(proposal)
             case .sent(let said):
                 Label { Text("Sent to your Mac").font(DesignTokens.typeHeadline) } icon: { Image(systemName: "desktopcomputer").foregroundStyle(.secondary) }
                     .accessibilityIdentifier("workflow.adjust.sent")
                 Text(verbatim: said).font(DesignTokens.typeBody).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Button { ask.dismiss() } label: { wide("Done") }.buttonStyle(ThemeButtonStyle(.secondary, compact: false))
             }
         }
     }
@@ -118,24 +116,42 @@ struct WorkflowAdjustBar: View {
 
     private func wide(_ words: String) -> some View { Text(verbatim: words).frame(maxWidth: .infinity) }
 
-    private func buttons(_ proposal: WorkflowAdjusted.Proposal) -> some View {
-        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+    @ViewBuilder private var buttons: some View {
+        switch ask.phase {
+        case .writing, .thinking: EmptyView()
+        case .asks(_, let options):
+            VStack(spacing: 8) {
+                ForEach(options, id: \.self) { option in secondary(option) { ask.words = option; ask.send(model.source) } }
+                secondary("Cancel") { ask.dismiss() }
+            }
+        case .cant: secondary("OK") { ask.dismiss() }
+        case .proposal(let proposal): decide(proposal)
+        case .sent: secondary("Done") { ask.dismiss() }.accessibilityIdentifier("workflow.adjust.done")
+        }
+    }
+
+    private func secondary(_ words: String, _ press: @escaping () -> Void) -> some View {
+        Button(action: press) { wide(words) }.buttonStyle(ThemeButtonStyle(.secondary, compact: false))
+    }
+
+    private func decide(_ proposal: WorkflowAdjusted.Proposal) -> some View {
+        let stacked = size.isAccessibilitySize
+        let layout = stacked ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+        let cancel = secondary("Cancel") { ask.dismiss() }.accessibilityIdentifier("workflow.adjust.cancel")
         return layout {
-            Button { ask.dismiss() } label: { wide("Cancel") }.buttonStyle(ThemeButtonStyle(.secondary, compact: false))
-                .accessibilityIdentifier("workflow.adjust.cancel")
+            if !stacked { cancel }
             Button { if proposal.needsMac { ask.sendToMac() } else { model.apply(proposal) } } label: {
                 Group {
-                    if applying { ProgressView().controlSize(.small) }
-                    else { Text(proposal.needsMac ? "Send to Mac" : "Apply") }
+                    if applying { ProgressView().controlSize(.small) } else { Text(proposal.needsMac ? "Send to Mac" : "Apply") }
                 }
                 .frame(maxWidth: .infinity)
             }
             .buttonStyle(ThemeButtonStyle(compact: false))
             .accessibilityLabel(proposal.needsMac ? "Send to Mac" : "Apply")
             .accessibilityIdentifier("workflow.adjust.apply")
+            if stacked { cancel }
         }
         .disabled(applying || model.busy)
-        .padding(.top, 4)
     }
 }
 #endif

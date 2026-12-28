@@ -106,8 +106,7 @@ const optionsOf = (id: number) => (JSON.parse(store.getFlow(id)!.definitionJson)
 test("what is asked for changes nothing until its own review is signed", async () => {
   const id = upkeep(), before = store.getFlow(id);
   const reply = await proposal(id, "Let me skip major versions", skip);
-  expect(reply.rows).toEqual([{ label: "New option", text: "Skip major bumps" }, { label: "Told to", text: "Update them" },
-    { label: "On", text: "Leave major versions out." }, { label: "Off", text: "Adds nothing" }, { label: "Starts as", text: "Off" }]);
+  expect(reply.rows).toEqual([{ label: "New option", text: "Skip major bumps (starts off)" }, { label: "When on", text: "Leave major versions out." }, { label: "Told to", text: "Update them" }]);
   expect(reply.taps).toBeUndefined();
   expect(store.getFlow(id)).toEqual(before);
   // Not as a tap, and not without the passkey.

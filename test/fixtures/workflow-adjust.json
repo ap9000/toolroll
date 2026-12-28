@@ -4,23 +4,15 @@
     "rows": [
       {
         "label": "New option",
-        "text": "Skip major bumps"
+        "text": "Skip major bumps (starts off)"
+      },
+      {
+        "label": "When on",
+        "text": "Leave major versions out."
       },
       {
         "label": "Told to",
         "text": "Update them"
-      },
-      {
-        "label": "On",
-        "text": "Leave major versions out."
-      },
-      {
-        "label": "Off",
-        "text": "Adds nothing"
-      },
-      {
-        "label": "Starts as",
-        "text": "Off"
       }
     ],
     "signed": {

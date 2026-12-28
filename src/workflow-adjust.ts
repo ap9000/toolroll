@@ -193,8 +193,11 @@ export function workflowAdjusts({ store, clock, setup, runner = run }: { store: 
           const { option, old } = made, options = drawing.options ?? [];
           if (!old && options.length >= 8) return "A workflow holds up to 8 options. Remove one first.";
           drawing.options = old ? options.map(have => have === old ? option : have) : [...options, option];
-          rows.push({ label: old ? "Changed option" : "New option", text: option.label }, { label: "Told to", text: option.steps.map(named).join(", ") },
-            ...option.values.map(({ label, says }) => ({ label, text: says || "Adds nothing" })), { label: "Starts as", text: option.values.find(have => have.id === option.value)!.label });
+          const starts = option.values.find(have => have.id === option.value)!.label, toggle = option.kind === "toggle";
+          rows.push({ label: old ? "Changed option" : "New option", text: `${option.label} (starts ${toggle ? starts.toLowerCase() : "as " + starts})` },
+            // A switch that adds nothing while it is off goes without saying. The review says it.
+            ...option.values.filter(({ says }) => !toggle || says !== "").map(({ label, says }) => ({ label: toggle ? "When " + label.toLowerCase() : label, text: says || "Adds nothing" })),
+            { label: "Told to", text: option.steps.map(named).join(", ") });
           break;
         }
         case "remove": {

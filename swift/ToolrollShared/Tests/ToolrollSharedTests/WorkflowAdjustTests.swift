@@ -45,7 +45,7 @@ private func proposed(_ name: String) throws -> WorkflowAdjusted.Proposal {
 
 @MainActor struct WorkflowAdjustTests {
     @Test func everyAnswerIsRead() throws {
-        #expect(try proposed("option").rows.map(\.label) == ["New option", "Told to", "On", "Off", "Starts as"])
+        #expect(try proposed("option").rows.map(\.label) == ["New option", "When on", "Told to"])
         let signed = try #require(try proposed("option").signed)
         #expect(signed.edit?.options?.count == 2 && signed.edit?.stages.count == 5 && signed.change == nil)
         // It goes back for its review word for word.
@@ -160,6 +160,7 @@ private func proposed(_ name: String) throws -> WorkflowAdjusted.Proposal {
         await model.last?.value
         #expect(mac.signed == mac.reviews && model.signing == nil && model.saved == .ask)
         #expect(model.applied == 1 && model.arrived == ["skip-photos"], "the page can point at what is new")
+        #expect(model.spoken == "Skip photos added to Options." && model.note.isEmpty)
         model.seen()
         #expect(model.arrived.isEmpty)
     }
