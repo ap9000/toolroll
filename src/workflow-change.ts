@@ -8,6 +8,7 @@
  *   confirmation every workflow review already takes (workflow-start.ts): the same nonce, digest and single-use tap.
  */
 import { z } from "zod";
+import { liveBrowserGrant } from "./flow-browser.js";
 import { describeSchedule, parseSchedule } from "./flow-schedule.js";
 import { addFlowTriggerTo, removeFlowTrigger, setFlowTriggerOn } from "./flow-triggers.js";
 import { flowReviewLabel } from "./flows.js";
@@ -64,11 +65,12 @@ export function changeWorkflow(store: Store, who: VerifiedApprover, raw: unknown
       return { said: "The schedule is paused." + again };
     }
     if (change.stamp !== intentStamp(flow, starts)) throw new EditProblem("revision", staleWorkflow);
-    const waits = withMerge(definition, false);
+    // The steps change, and a browser was approved for those steps exactly.
+    const waits = withMerge(definition, false), browses = liveBrowserGrant(store, flow.id)?.revision === flow.revision;
     if (JSON.stringify(waits) === JSON.stringify(definition)) return { said: "Pull requests wait for you to merge." };
     if (!store.saveFlow(flow.id, { name: flow.name, definitionJson: JSON.stringify(waits), sawRevision: flow.revision, by: who.name }, now)) throw new EditProblem("revision", staleWorkflow);
     record("workflow merging left to a person");
-    return { said: "Pull requests wait for you to merge." + again };
+    return { said: "Pull requests wait for you to merge." + again + (browses ? " Steps that start a browser need approving again on your Mac." : "") };
   });
 }
 

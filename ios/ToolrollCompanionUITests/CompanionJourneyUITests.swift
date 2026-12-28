@@ -513,11 +513,15 @@ final class CompanionJourneyUITests: JourneyCase {
         pickWorkflow(name)
     }
 
-    /// From the list, where leaving the steps goes back to.
     private func pickWorkflow(_ name: String) {
         let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 20))
-        row.tap()
+        // Leaving the steps goes back to what the workflow is for, with its steps still open.
+        if !app.buttons["workflow.editSteps"].exists {
+            XCTAssertTrue(row.waitForExistence(timeout: 20))
+            row.tap()
+            tap("workflow.steps")
+        }
+        tap("workflow.editSteps")
         XCTAssertTrue(button("workflow.save").waitForExistence(timeout: 20))
     }
 
@@ -546,6 +550,88 @@ final class CompanionJourneyUITests: JourneyCase {
     private func blockOrder() -> [String] {
         app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'workflow.step.'")).allElementsBoundByIndex
             .map { ($0.identifier, $0.frame.minY) }.sorted { $0.1 < $1.1 }.map { String($0.0.dropFirst("workflow.step.".count)) }
+    }
+
+    private func openIntent(_ name: String) {
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        row.tap()
+        XCTAssertTrue(app.staticTexts["workflow.brief"].waitForExistence(timeout: 20), "a saved workflow opens on what it is for")
+    }
+
+    private func brief(says words: String) {
+        let brief = app.staticTexts["workflow.brief"]
+        let said = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", words), object: brief)
+        XCTAssertEqual(XCTWaiter().wait(for: [said], timeout: 20), .completed, "the summary says “\(brief.label)”, not “\(words)”")
+    }
+
+    /// What a workflow is for comes first. An option flips on a tap, a schedule takes Face ID, and the steps are last.
+    func test11lWorkflowIntent() throws {
+        launchLocked()
+        openLeadTab()
+        tap("workflow.open")
+        openIntent("Weekly upkeep")
+        brief(says: "When you start it")
+        let options = app.buttons["workflow.options"]
+        XCTAssertEqual(options.value as? String, "Expanded")
+        for option in ["security", "cli-versions"] {
+            let flip = app.switches["workflow.option." + option]
+            XCTAssertTrue(flip.waitForExistence(timeout: 10))
+            flip.switches.firstMatch.tap()
+        }
+        brief(says: "Security audit on and CLI versions on")
+        workflowShots("workflow-intent-options")
+        options.tap()
+        XCTAssertTrue(app.switches["workflow.option.security"].waitForNonExistence(timeout: 10))
+        XCTAssertEqual(options.value as? String, "Collapsed, 2 active · Security audit, CLI versions")
+        workflowShots("workflow-intent-compact")
+        tap("workflow.when")
+        shot("workflow-intent-when-menu")
+        tap("Every Monday at 9:00")
+        brief(says: "Every Monday at 9:00")
+        XCTAssertEqual(app.buttons["workflow.when"].value as? String, "Every Monday at 9:00")
+        tap("workflow.approval")
+        tap("Auto-merge when green")
+        brief(says: "Merges once")
+        tap("workflow.approval")
+        tap("Open PR & wait")
+        brief(says: "Waits for you to merge")
+        tap("workflow.steps")
+        XCTAssertTrue(app.buttons["workflow.intent.step.update"].waitForExistence(timeout: 10))
+        workflowShots("workflow-intent-steps")
+        app.buttons["workflow.intent.step.update"].tap()
+        XCTAssertTrue(workflowField("workflow.field.instructions").exists)
+        backToSteps()
+        tap("Done")
+        // What was saved is what opens again.
+        tap("Done")
+        openIntent("Weekly upkeep")
+        brief(says: "Every Monday at 9:00")
+        XCTAssertEqual(app.buttons["workflow.options"].value as? String, "Collapsed, 2 active · Security audit, CLI versions")
+        tap("Done")
+        // One whose settings stay on the Mac still says what it does and can be paused.
+        openIntent("Morning desk")
+        tap("workflow.steps")
+        waitFor("Run a script")
+        XCTAssertFalse(element(containing: "DESK_TOKEN").exists)
+        workflowShots("workflow-intent-mac")
+        tap("workflow.when")
+        tap("When you start it")
+        brief(says: "When you start it")
+    }
+
+    func test11mWorkflowIntentAtALargeSize() throws {
+        launchLocked(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"])
+        openLeadTab()
+        tap("workflow.open")
+        openIntent("Weekly upkeep")
+        let options = app.buttons["workflow.options"]
+        options.scrollIntoViewIfNeeded(in: app)
+        if options.value as? String == "Expanded" { options.tap() }
+        workflowShots("workflow-intent-large-compact")
+        options.tap()
+        app.swipeUp()
+        workflowShots("workflow-intent-large-options")
     }
 
     func test11iEditWorkflowSteps() throws {

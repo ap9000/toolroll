@@ -1420,7 +1420,8 @@ struct PhoneWorkflowSheet: View {
                       load: { try await app.workflowList($0, $1) },
                       preview: { try await app.workflowPreview($0) },
                       confirm: { try await app.workflowConfirm($0, $1) }, onMac: onMac,
-                      openEdit: app.editsWorkflows ? { try await app.workflowOpen($0, $1) } : nil, say: app.saysWorkflows ? say : nil,
+                      openEdit: app.editsWorkflows ? { try await app.workflowOpen($0, $1) } : nil,
+                      tap: app.changesWorkflows ? { try await app.workflowChange($0, $1) } : nil, say: app.saysWorkflows ? say : nil,
                       workflowID: workflowID, dismissDraft: dismissDraft,
                       onOpenRun: onOpenRun ?? { href in
                           if href.hasPrefix("/t/") {

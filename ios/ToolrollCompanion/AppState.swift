@@ -11,6 +11,8 @@ import struct ToolrollShared.WorkflowInput
 import struct ToolrollShared.WorkflowReview
 import struct ToolrollShared.WorkflowResult
 import struct ToolrollShared.WorkflowSaid
+import struct ToolrollShared.WorkflowTap
+import struct ToolrollShared.WorkflowTapped
 import struct ToolrollShared.WorkflowAskRead
 import struct ToolrollShared.WorkflowAsk
 import enum ToolrollSharedUI.WorkflowProblem
@@ -1659,6 +1661,17 @@ final class CompanionAppState {
         catch let error as CompanionRPCError { throw workflowError(error) }
     }
 
+    /// A saved workflow opens on what it is for, with quick changes. An older Mac opens its steps.
+    var changesWorkflows: Bool { usesDemoData || macFeatures?.contains("workflows.intent.v1") == true }
+
+    func workflowChange(_ tap: WorkflowTap, _ edit: WorkflowEdit) async throws -> WorkflowTapped {
+        if usesDemoData { return .example(tap, edit) }
+        guard canRunActions else { throw OfflineError() }
+        let key = UUID().uuidString.lowercased()
+        do { return try await fetch { try await $0.workflowChange(tap, key: key) } }
+        catch let error as CompanionRPCError { throw workflowError(error) }
+    }
+
     /// The Mac turns words into a step. Nothing is said in the demo, which would answer the same to anything.
     var saysWorkflows: Bool { !usesDemoData && macFeatures?.contains("workflows.say.v1") == true }
 
@@ -1682,7 +1695,7 @@ final class CompanionAppState {
     func workflowPreview(_ input: WorkflowInput) async throws -> WorkflowReview {
         if usesDemoData { return .example(input) }
         do { return try await fetch { try await $0.workflowPreview(input) } }
-        catch let error as CompanionRPCError where input.edit != nil || error.code == "refused" { throw workflowError(error) }
+        catch let error as CompanionRPCError where input.edit != nil || input.change != nil || error.code == "refused" { throw workflowError(error) }
     }
 
     func workflowConfirm(_ input: WorkflowInput, _ review: WorkflowReview) async throws -> WorkflowResult {
@@ -1701,7 +1714,7 @@ final class CompanionAppState {
             let result = try await session.source.workflowConfirm(input, review: review, challenge: challenge.challenge, assertion: assertion)
             guard isCurrent(ticket, session) else { throw OfflineError() }
             return result
-        } catch let error as CompanionRPCError where input.edit != nil || error.code == "refused" { throw workflowError(error) }
+        } catch let error as CompanionRPCError where input.edit != nil || input.change != nil || error.code == "refused" { throw workflowError(error) }
     }
 
     func decideFlow(_ read: FlowCardRead, choice: FlowDecisionChoice, note: String?) async -> FlowDecisionResult {

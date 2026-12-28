@@ -1,0 +1,334 @@
+#if os(iOS)
+import SwiftUI
+import ToolrollShared
+import UIKit
+
+/// A saved workflow on an iPhone: what it is for, when it runs and what happens to its pull request, then its options.
+/// The steps are one row at the end, and open in the step editor.
+struct WorkflowIntentPage<Steps: View>: View {
+    let model: WorkflowIntentModel
+    let offline: Bool
+    let onMac: (() -> Void)?
+    let start: (() -> Void)?
+    let close: () -> Void
+    /// The step editor, opened at a step.
+    @ViewBuilder let steps: (WorkflowEdit, String?, @escaping () -> Void) -> Steps
+
+    @AppStorage("workflow.options.open") private var optionsOpen = true
+    @State private var stepsOpen = false
+    @State private var editing: Editing?
+    @State private var picking = false
+    @Environment(\.toolrollThemeColors) private var colors
+    @Environment(\.accessibilityReduceMotion) private var still
+    @Environment(\.dynamicTypeSize) private var size
+
+    private struct Editing: Identifiable { let step: String?; var id: String { step ?? "" } }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let intent = model.intent {
+                    brief(intent)
+                    controls(intent)
+                    if !intent.options.isEmpty { options(intent) }
+                    plumbing(intent)
+                }
+            }
+            .phoneWorkflowGroups(colors)
+            .navigationTitle(model.source.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Done", action: close) }
+                if let start {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("Start", action: start).disabled(offline || model.busy).accessibilityIdentifier("workflow.start")
+                    }
+                }
+            }
+        }
+        .interactiveDismissDisabled(model.busy)
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+        .sheet(item: $editing) { place in steps(model.source, place.step) { editing = nil } }
+        .sheet(isPresented: $picking) {
+            WorkflowClockPicker(clock: clock) { picked in
+                picking = false
+                model.schedule(picked)
+            }
+        }
+        .sensoryFeedback(.selection, trigger: model.intent?.options.map(\.value))
+        .sensoryFeedback(.success, trigger: model.saved) { _, new in new == .when || new == .approval }
+        .onChange(of: model.spoken) { _, said in if !said.isEmpty { AccessibilityNotification.Announcement(said).post() } }
+    }
+
+    private func brief(_ intent: WorkflowIntent) -> some View {
+        Section {
+            Text(verbatim: intent.brief)
+                .font(DesignTokens.typeTitle2.weight(.regular))
+                .foregroundStyle(DesignTokens.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .contentTransition(still ? .identity : .opacity)
+                .animation(still ? nil : .easeOut(duration: DesignTokens.motionQuick), value: intent.brief)
+                .accessibilityIdentifier("workflow.brief")
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+                .listRowSeparator(.hidden)
+        }
+    }
+
+    // MARK: When and approval
+
+    /// The clock it keeps now, else nine o'clock where this person is.
+    private var clock: WorkflowClock {
+        model.intent?.when.schedule.flatMap(WorkflowClock.init) ?? WorkflowClock(days: .weekly, hour: 9, minute: 0, zone: TimeZone.current.identifier)
+    }
+
+    @ViewBuilder private func controls(_ intent: WorkflowIntent) -> some View {
+        Section {
+            control(.when, "When", intent.when.label, id: "workflow.when") { whenChoices(intent.when) }
+            if let approval = intent.approval {
+                control(.approval, "Approval", approval.merges ? "Auto-merge when green" : "Open PR & wait", id: "workflow.approval") { approvalChoices(approval) }
+            }
+        } footer: {
+            if offline { Text("Reconnect to make changes.") }
+            else if let problem = model.problem, problem.control != .option { failed(problem.said) }
+            else if !model.note.isEmpty { Text(verbatim: model.note) }
+        }
+        .disabled(offline || model.busy)
+    }
+
+    @ViewBuilder private func whenChoices(_ when: WorkflowIntent.When) -> some View {
+        choice("When you start it", current: !when.pausable, signs: false) { model.pause() }.disabled(!when.pausable)
+        if when.editable {
+            Section {
+                if let text = when.schedule, WorkflowClock(text) == nil {
+                    // One without a clock, like every two hours, can still be woken as it was.
+                    choice(when.pausable ? when.label : "Resume its schedule", current: when.pausable) { model.schedule(text, "Every so often") }
+                }
+                ForEach([WorkflowClock.Days.daily, .weekdays, .weekly], id: \.self) { days in
+                    let offer = clock.on(days)
+                    choice(offer.words, current: when.pausable && when.schedule == offer.text) { model.schedule(offer) }
+                }
+                Button("Day and time…") { picking = true }
+            }
+        } else if let said = when.said {
+            Section(said) {}
+        }
+    }
+
+    @ViewBuilder private func approvalChoices(_ approval: WorkflowIntent.Approval) -> some View {
+        choice("Open PR & wait", current: !approval.merges, signs: false) { model.waitToMerge() }
+        if approval.editable || approval.merges {
+            choice("Auto-merge when green", current: approval.merges) { model.merge() }
+        } else if let said = approval.said {
+            Section(said) {}
+        }
+    }
+
+    /// `signs`: choosing it asks for Face ID.
+    private func choice(_ words: String, current: Bool, signs: Bool = true, _ pick: @escaping () -> Void) -> some View {
+        Button { if !current { pick() } } label: {
+            if current { Label(words, systemImage: "checkmark") }
+            else if signs { Label(words, systemImage: "faceid") }
+            else { Text(verbatim: words) }
+        }
+    }
+
+    private func control<Choices: View>(_ control: WorkflowIntentModel.Control, _ name: String, _ value: String, id: String,
+                                        @ViewBuilder choices: @escaping () -> Choices) -> some View {
+        let saving = model.choosing?.control == control
+        let shown = saving ? model.choosing?.label ?? value : value
+        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 12))
+        return Menu { choices() } label: {
+            HStack(spacing: 8) {
+                layout {
+                    Text(verbatim: name).foregroundStyle(DesignTokens.textPrimary)
+                    if !size.isAccessibilitySize { Spacer(minLength: 0) }
+                    Text(verbatim: shown).foregroundStyle(.secondary).multilineTextAlignment(size.isAccessibilitySize ? .leading : .trailing)
+                }
+                if size.isAccessibilitySize { Spacer(minLength: 0) }
+                // One place for all three, so nothing moves while it saves.
+                ZStack {
+                    if saving { ProgressView().controlSize(.small) }
+                    else if model.saved == control { Image(systemName: "checkmark").foregroundStyle(DesignTokens.statusDone).fontWeight(.semibold) }
+                    else { Image(systemName: "chevron.up.chevron.down").foregroundStyle(.tertiary) }
+                }
+                .imageScale(.small)
+                .frame(minWidth: 20)
+            }
+            .font(DesignTokens.typeBody)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, size.isAccessibilitySize ? 8 : 0)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 12))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: name))
+        .accessibilityValue(Text(verbatim: saving ? shown + ", saving" : shown))
+        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier(id)
+    }
+
+    private func failed(_ said: String) -> some View {
+        Text(verbatim: said).foregroundStyle(DesignTokens.statusFailed).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("workflow.problem")
+    }
+
+    // MARK: Options
+
+    private func options(_ intent: WorkflowIntent) -> some View {
+        Section {
+            disclosure("Options", detail: optionsOpen ? nil : intent.summary, open: $optionsOpen, id: "workflow.options")
+            if optionsOpen {
+                ForEach(intent.options) { option in
+                    row(option).disabled(offline || model.busy).accessibilityIdentifier("workflow.option." + option.id)
+                }
+            }
+        } footer: {
+            if let problem = model.problem, problem.control == .option { failed(problem.said) }
+            else if optionsOpen { Text("Changes save right away, for the next run.") }
+        }
+    }
+
+    @ViewBuilder private func row(_ option: WorkflowIntent.Option) -> some View {
+        let words = VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: option.label).foregroundStyle(DesignTokens.textPrimary)
+            if !option.says.isEmpty { Text(verbatim: option.says).font(DesignTokens.typeFootnote).foregroundStyle(.secondary) }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        if option.isToggle {
+            Toggle(isOn: Binding(get: { option.isOn }, set: { model.flip(option.id, to: $0 ? "on" : "off") })) { words }
+        } else {
+            Picker(selection: Binding(get: { option.value }, set: { model.flip(option.id, to: $0) })) {
+                ForEach(option.values) { Text(verbatim: $0.label).tag($0.id) }
+            } label: { words }
+            .pickerStyle(.menu)
+        }
+    }
+
+    // MARK: Steps
+
+    @ViewBuilder private func plumbing(_ intent: WorkflowIntent) -> some View {
+        let editable = model.source.readOnly == nil && !model.source.kinds.isEmpty, count = intent.steps.count
+        Section {
+            disclosure("\(count) agent step\(count == 1 ? "" : "s")", detail: nil, open: $stepsOpen, id: "workflow.steps")
+            if stepsOpen {
+                ForEach(intent.steps) { step in
+                    if editable {
+                        Button { editing = Editing(step: step.id) } label: { row(step, opens: true) }
+                            .buttonStyle(.plain).disabled(offline || model.busy)
+                            .accessibilityIdentifier("workflow.intent.step." + step.id)
+                    } else {
+                        row(step, opens: false).accessibilityElement(children: .combine).accessibilityIdentifier("workflow.intent.step." + step.id)
+                    }
+                }
+                if editable {
+                    Button("Edit steps") { editing = Editing(step: nil) }.disabled(offline || model.busy).frame(minHeight: 44).accessibilityIdentifier("workflow.editSteps")
+                } else if let onMac, !offline {
+                    Button("Open on your Mac", action: onMac).frame(minHeight: 44)
+                }
+            }
+        } footer: {
+            if stepsOpen, !editable { Text("What each step holds is on your Mac. Change it there.") }
+        }
+    }
+
+    private func row(_ step: WorkflowIntent.Step, opens: Bool) -> some View {
+        HStack(spacing: 12) {
+            WorkflowTile(symbol: step.symbol, color: step.color, side: 32)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: step.title).font(DesignTokens.typeBody).foregroundStyle(DesignTokens.textPrimary)
+                Text(verbatim: step.title == step.name ? step.does : step.name).font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if opens { Image(systemName: Vocabulary.Symbols.next).font(DesignTokens.typeFootnote).foregroundStyle(.tertiary).accessibilityHidden(true) }
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    /// The whole row opens and closes what is under it.
+    private func disclosure(_ name: String, detail: String?, open: Binding<Bool>, id: String) -> some View {
+        Button {
+            withAnimation(still ? nil : .smooth(duration: DesignTokens.motionPage)) { open.wrappedValue.toggle() }
+        } label: {
+            let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 12))
+            HStack(spacing: 8) {
+                layout {
+                    Text(verbatim: name).font(DesignTokens.typeHeadline).foregroundStyle(DesignTokens.textPrimary).layoutPriority(1)
+                    if !size.isAccessibilitySize { Spacer(minLength: 0) }
+                    if let detail {
+                        Text(verbatim: detail).font(DesignTokens.typeFootnote).foregroundStyle(.secondary).lineLimit(size.isAccessibilitySize ? 3 : 1).transition(.opacity)
+                    }
+                }
+                if size.isAccessibilitySize { Spacer(minLength: 0) }
+                Image(systemName: "chevron.right").imageScale(.small).fontWeight(.semibold).foregroundStyle(.tertiary)
+                    .rotationEffect(.degrees(open.wrappedValue ? 90 : 0))
+                    .frame(minWidth: 20)
+            }
+            .padding(.leading, 16).padding(.trailing, 12).padding(.vertical, size.isAccessibilitySize ? 12 : 0)
+            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: name))
+        .accessibilityValue(Text(verbatim: open.wrappedValue ? "Expanded" : ["Collapsed", detail].compactMap { $0 }.joined(separator: ", ")))
+        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier(id)
+    }
+}
+
+/// A day and a time of a person's own. Saving it takes Face ID, like any schedule.
+private struct WorkflowClockPicker: View {
+    @State var clock: WorkflowClock
+    let set: (WorkflowClock) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.toolrollThemeColors) private var colors
+
+    private var time: Binding<Date> {
+        let calendar = Calendar(identifier: .gregorian)
+        return Binding(get: { calendar.date(from: DateComponents(year: 2001, month: 1, day: 1, hour: clock.hour, minute: clock.minute)) ?? .distantPast }, set: {
+            let parts = calendar.dateComponents([.hour, .minute], from: $0)
+            (clock.hour, clock.minute) = (parts.hour ?? 9, parts.minute ?? 0)
+        })
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("Repeats", selection: $clock.days) {
+                        Text("Every day").tag(WorkflowClock.Days.daily)
+                        Text("Weekdays").tag(WorkflowClock.Days.weekdays)
+                        Text("Every week").tag(WorkflowClock.Days.weekly)
+                    }
+                    if clock.days == .weekly {
+                        Picker("Day", selection: $clock.weekday) {
+                            ForEach([1, 2, 3, 4, 5, 6, 0], id: \.self) { Text(WorkflowClock.weekdayNames[$0]).tag($0) }
+                        }
+                    }
+                    DatePicker("Time", selection: time, displayedComponents: .hourAndMinute)
+                } footer: {
+                    if clock.zone != TimeZone.current.identifier { Text("In \(clock.zone.replacing("_", with: " ")) time.") }
+                }
+            }
+            .phoneWorkflowGroups(colors)
+            .navigationTitle("Day and time")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+            .safeAreaInset(edge: .bottom) {
+                Button { set(clock) } label: { Label("Set schedule", systemImage: "faceid").frame(maxWidth: .infinity) }
+                    .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.large)
+                    .padding(.horizontal, 16).padding(.vertical, 8)
+                    .accessibilityIdentifier("workflow.setSchedule")
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+}
+#endif

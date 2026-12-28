@@ -330,6 +330,11 @@ private struct WorkflowParams: Encodable, Sendable {
     var idempotencyKey: String?
 }
 
+private struct WorkflowTapParams: Encodable, Sendable {
+    let change: WorkflowTap
+    let idempotencyKey: String
+}
+
 private struct WorkflowPresetsQuery: Encodable, Sendable {
     let project: String?
 }
@@ -378,6 +383,9 @@ public extension CompanionDataSource {
     func workflowSkillAct(flow: Int, card: Int, action: SkillStepAction) async throws -> SkillStepActionResponse {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to answer this step.")
     }
+    func workflowChange(_ tap: WorkflowTap, key: String) async throws -> WorkflowTapped {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to change this here.")
+    }
     func workflowPreview(_ input: WorkflowInput) async throws -> WorkflowReview {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Open this workflow on your Mac.")
     }
@@ -406,6 +414,9 @@ extension LiveCompanionSource {
     }
     public func workflowSkillAct(flow: Int, card: Int, action: SkillStepAction) async throws -> SkillStepActionResponse {
         try await client.call("workflow.skill.act", params: WorkflowSkillActParams(flow: flow, card: card, action: action))
+    }
+    public func workflowChange(_ tap: WorkflowTap, key: String) async throws -> WorkflowTapped {
+        try await client.call("workflow.change", params: WorkflowTapParams(change: tap, idempotencyKey: key))
     }
     public func workflowPreview(_ input: WorkflowInput) async throws -> WorkflowReview {
         do { return try await client.call("workflow.preview", params: WorkflowParams(workflow: input)) }

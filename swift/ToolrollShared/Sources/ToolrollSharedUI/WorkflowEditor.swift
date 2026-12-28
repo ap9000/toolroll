@@ -65,6 +65,7 @@ struct WorkflowEditor: View {
         _selected = State(initialValue: initialSelected ?? source.draft.ordered.first?.id)
         #else
         _selected = State(initialValue: initialSelected)
+        _path = State(initialValue: initialSelected.map { [$0] } ?? [])
         #endif
     }
 

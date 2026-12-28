@@ -1,0 +1,183 @@
+[
+  {
+    "brief": "Every Monday at 9:00, this looks into it, builds the change, asks a person to decide and opens a pull request. Waits for you to merge, with Depth set to Quick.",
+    "stamp": "stamp",
+    "when": {
+      "label": "Every Monday at 9:00",
+      "schedule": "weekly:1:09:00@Europe/London",
+      "pausable": true,
+      "editable": true
+    },
+    "approval": {
+      "merges": false,
+      "editable": true
+    },
+    "options": [
+      {
+        "id": "audit",
+        "label": "Security audit",
+        "kind": "toggle",
+        "value": "off",
+        "values": [
+          {
+            "id": "on",
+            "label": "On",
+            "says": "Also check for known security problems."
+          },
+          {
+            "id": "off",
+            "label": "Off",
+            "says": ""
+          }
+        ]
+      },
+      {
+        "id": "depth",
+        "label": "Depth",
+        "kind": "choice",
+        "value": "quick",
+        "values": [
+          {
+            "id": "quick",
+            "label": "Quick",
+            "says": "Only direct dependencies."
+          },
+          {
+            "id": "deep",
+            "label": "Deep",
+            "says": "Every dependency, however far down."
+          }
+        ]
+      }
+    ],
+    "steps": [
+      {
+        "id": "look",
+        "title": "Look",
+        "name": "Look something up",
+        "does": "An agent looks into it and writes a report. Nothing is changed.",
+        "symbol": "magnifyingglass",
+        "color": "get"
+      },
+      {
+        "id": "update",
+        "title": "Update them",
+        "name": "Build something",
+        "does": "An agent does the work as a task, with your usual approvals and checks.",
+        "symbol": "hammer.fill",
+        "color": "make"
+      },
+      {
+        "id": "decide",
+        "title": "Good to go?",
+        "name": "Ask someone",
+        "does": "A person approves, or sends it back with a note.",
+        "symbol": "person.fill.questionmark",
+        "color": "ask"
+      },
+      {
+        "id": "open",
+        "title": "Open it",
+        "name": "Open a pull request",
+        "does": "Opens a pull request for what was built and waits for its checks.",
+        "symbol": "arrow.triangle.pull",
+        "color": "make"
+      }
+    ]
+  },
+  {
+    "brief": "When you start it, this looks into it, builds the change, opens a pull request and more. Waits for you to merge, with Depth set to Quick.",
+    "stamp": "stamp",
+    "when": {
+      "label": "When you start it",
+      "pausable": false,
+      "editable": false,
+      "said": "Change this on your Mac."
+    },
+    "approval": {
+      "merges": false,
+      "editable": false,
+      "said": "Change this on your Mac."
+    },
+    "options": [
+      {
+        "id": "audit",
+        "label": "Security audit",
+        "kind": "toggle",
+        "value": "off",
+        "values": [
+          {
+            "id": "on",
+            "label": "On",
+            "says": "Also check for known security problems."
+          },
+          {
+            "id": "off",
+            "label": "Off",
+            "says": ""
+          }
+        ]
+      },
+      {
+        "id": "depth",
+        "label": "Depth",
+        "kind": "choice",
+        "value": "quick",
+        "values": [
+          {
+            "id": "quick",
+            "label": "Quick",
+            "says": "Only direct dependencies."
+          },
+          {
+            "id": "deep",
+            "label": "Deep",
+            "says": "Every dependency, however far down."
+          }
+        ]
+      }
+    ],
+    "steps": [
+      {
+        "id": "look",
+        "title": "Look",
+        "name": "Look something up",
+        "does": "An agent looks into it and writes a report. Nothing is changed.",
+        "symbol": "magnifyingglass",
+        "color": "get"
+      },
+      {
+        "id": "update",
+        "title": "Update them",
+        "name": "Build something",
+        "does": "An agent does the work as a task, with your usual approvals and checks.",
+        "symbol": "hammer.fill",
+        "color": "make"
+      },
+      {
+        "id": "decide",
+        "title": "Good to go?",
+        "name": "Ask someone",
+        "does": "A person approves, or sends it back with a note.",
+        "symbol": "person.fill.questionmark",
+        "color": "ask"
+      },
+      {
+        "id": "open",
+        "title": "Open it",
+        "name": "Open a pull request",
+        "does": "Opens a pull request for what was built and waits for its checks.",
+        "symbol": "arrow.triangle.pull",
+        "color": "make"
+      },
+      {
+        "id": "tell",
+        "title": "Tell the desk",
+        "name": "Run a script",
+        "does": "Runs one of this project’s scripts. No AI.",
+        "symbol": "gearshape.fill",
+        "color": "get"
+      }
+    ]
+  }
+]

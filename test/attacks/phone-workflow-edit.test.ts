@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { FLOW_NOW as now, FLOW_REPO as repo } from "../flow-decisions.js";
@@ -535,4 +536,23 @@ test("a workflow whose settings stay on the Mac shows what it is for, takes flip
   const { revision, intent } = open(String(id));
   for (const change of [{ act: "schedule", schedule: "daily:09:00" }, { act: "merge" }]) expect(() => actions.workflowPreview(phone, { workflow: { project, id: String(id), revision, stamp: intent!.stamp, change } })).toThrow(/Mac/);
   expect(await tap({ id: String(id), revision, act: "pause", stamp: intent!.stamp })).toMatchObject({ intent: { when: { label: "When you start it", paused: true } } });
+});
+
+test("leaving merging to a person ends a browser approval too, and says so", async () => {
+  store.saveFlowScript({ name: "look-around", repo, digest: "e".repeat(32), body: "echo ok", timeoutMinutes: 1, about: "", by: "sam" }, now);
+  const drawn = flowFromSteps([{ id: "site", title: "Look at the site", kind: "check", script: "look-around", browser: true }, { id: "decide", title: "Good to go?", kind: "approval" }, { id: "open", title: "Open it", kind: "pull-request" }]);
+  const id = store.createFlow({ repo, name: "Site check", by: "sam", definitionJson: JSON.stringify({ ...drawn, stages: drawn.stages.map(stage => stage.kind === "pull-request" ? { ...stage, merge: "squash" } : stage) }) }, now);
+  expect(signFlowBrowser(store, { flow: id, signer: "sam", proof: "session", sawDigest: browserApprovalDigest(browserTermsOf(store, store.getFlow(id)!)!) }, now).ok).toBe(true);
+  const { said } = await tap({ id: String(id), act: "wait-to-merge", stamp: intentOf(id).stamp });
+  expect(browserStanding(store, id, "site").allowed).toBe(false);
+  expect(said).toBe("Pull requests wait for you to merge. Steps that start a browser need approving again on your Mac.");
+});
+
+test("the iPhone reads exactly what the Mac sends", () => {
+  store.saveFlowScript({ name: "tell-desk", repo, digest: "d".repeat(32), body: "echo ok", timeoutMinutes: 1, about: "", by: "sam" }, now);
+  const plain = upkeep(), held = upkeep({ script: true });
+  expect(addFlowTriggerTo(store, store.getFlow(plain)!, { kind: "schedule", schedule: "weekly:1:09:00@Europe/London", title: "Weekly upkeep" }, "sam", now, null).ok).toBe(true);
+  // WorkflowIntentTests.swift decodes this file. Only the stamp differs from run to run.
+  const sent = [plain, held].map(id => ({ ...intentOf(id), stamp: "stamp" }));
+  expect(JSON.parse(readFileSync("test/fixtures/workflow-intent.json", "utf8"))).toEqual(sent);
 });

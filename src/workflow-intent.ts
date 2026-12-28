@@ -80,7 +80,8 @@ export function workflowIntent(store: Store, flow: FlowRow, definition: FlowDefi
 
   // One a phone can't show is one a person here can't have read: it stays as it is until someone changes it on the Mac.
   const options = (definition.options ?? []).filter(option => !unsafeOnPhone(option)).map(({ id, label, kind, value, values }) => ({ id, label, kind, value, values }));
-  const steps = definition.stages.map(({ id, title, kind }) => {
+  // Where it ends isn't a step anyone does.
+  const steps = definition.stages.filter(stage => stage.kind !== "done").map(({ id, title, kind }) => {
     const { name, does, symbol, color } = stepBlockOf(kind);
     return { id, title: unsafeOnPhone(title) ? name : title, name, does, symbol, color };
   });
