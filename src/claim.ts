@@ -1732,7 +1732,7 @@ function describeSourceDrift(source: PlannerSource, current: PlannerSource["cont
 const AUTO_PLAN_REVISIONS = 2;
 
 export type RevisionFinalize =
-  | { ok: true; revisionId: number; applied: boolean }
+  | { ok: true; revisionId: number; authorityKind: "plan-only" | "authority-change"; applied: boolean }
   | { ok: false; reason: "fenced" | "unknown" | "stopped" };
 
 /**
@@ -1817,7 +1817,7 @@ function sealRevision(store: Store, leaseId: string, args: RevisionSeal): Revisi
     },
     now,
   );
-  return { ok: true as const, revisionId, applied };
+  return { ok: true as const, revisionId, authorityKind: revision.authorityKind, applied };
 }
 
 export type RevisionSeal = {

@@ -46,7 +46,7 @@ export const concludeDone = async (
   }
 };
 
-/** A real typed proof manifest for the recovery certification path. The
+/** A proof an agent writes by itself, for the recovery certification path: no brief asks for one. The
  * nonce comes only from the builder brief, exactly as a provider sees it. */
 export const proveChangedPath = async (
   cwd: string,

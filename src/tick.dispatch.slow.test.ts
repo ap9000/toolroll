@@ -11,6 +11,7 @@
 import { cliApprover } from "../test/cli-world.js";
 import { allowWhereUnfenced } from "../test/unfenced-test-support.js";
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
+import { GOAL_ASSESSMENT_PENDING } from "./proof.js";
 import { setAuthMode } from "./keys.js";
 import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
 import { realpathSync, readFileSync, writeFileSync, chmodSync, mkdirSync } from "node:fs";
@@ -390,8 +391,15 @@ describe("tick, against real git", () => {
 
     await run(["task", "show", "t-heal", "--json"]);
     expect(payload().task.state).toBe("done");
-    expect(payload().proofVerdict).toBe("verified");
+    // This computer's own check verified it. The proof the agent wrote itself isn't kept, and the goal waits to be judged.
+    expect(payload().proofVerdict).toBe("short");
     expect(payload().runs).toHaveLength(1);
+    const healed = allowWhereUnfenced(openStore(db));
+    try {
+      const run = healed.runsFor(healed.refFor("built-in", "t-heal").id)[0]!;
+      expect(healed.proofVerdictFor(run.id)).toMatchObject({ machineVerdict: "verified", reasons: [GOAL_ASSESSMENT_PENDING], matrix: [{ id: "c1", assessment: { evidenceState: "pass" }, answered: [{ kind: "changed-path", ref: "dependency.request" }] }] });
+      expect(healed.artifactsFor(run.id).some(one => one.kind === "proof")).toBe(false);
+    } finally { healed.close(); }
 
     // The accepted result is terminal. A later scheduler pass is empty and
     // cannot replay either the agent or the dependency repair.

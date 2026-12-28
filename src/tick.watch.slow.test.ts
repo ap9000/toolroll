@@ -14,6 +14,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { GOAL_ASSESSMENT_PENDING } from "./proof.js";
 import { runOperate, EXIT } from "./operate.js";
 import { run as exec } from "./exec.js";
 import { openStore } from "./store.js";
@@ -671,8 +672,11 @@ describe("watch — the loop, zero tokens idle", () => {
       expect(runs.map(one => one.outcome).sort()).toEqual(["built", "failed"]);
       const built = runs.find(one => one.outcome === "built");
       expect(built).toBeDefined();
-      expect(after.proofVerdictFor(built?.id ?? -1)?.verdict).toBe("attested");
-      expect(after.artifactsFor(built?.id ?? -1).map(one => one.kind)).toEqual(expect.arrayContaining(["handoff", "terminal-diff", "diff-stat", "proof"]));
+      // From what this computer saw of the change: the proof the agent wrote itself isn't kept, and the goal waits to be judged.
+      expect(after.proofVerdictFor(built?.id ?? -1)).toMatchObject({ verdict: "short", machineVerdict: "attested", reasons: [GOAL_ASSESSMENT_PENDING], matrix: [{ id: "c1", assessment: { evidenceState: "pass" } }] });
+      const kinds = after.artifactsFor(built?.id ?? -1).map(one => one.kind);
+      expect(kinds).toEqual(expect.arrayContaining(["handoff", "terminal-diff", "diff-stat"]));
+      expect(kinds).not.toContain("proof");
       const claims = after.handle.prepare("SELECT lease_id, released_at, released_by FROM claim WHERE task_ref = ? ORDER BY lease_generation").all(ref);
       expect(claims).toHaveLength(2);
       expect(claims.every(one => one["released_at"] !== null)).toBe(true);
