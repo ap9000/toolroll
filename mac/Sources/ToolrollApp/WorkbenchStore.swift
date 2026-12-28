@@ -11,6 +11,7 @@ import enum ToolrollShared.ChatImageLimits
 import class ToolrollShared.ChatSecrets
 import struct ToolrollShared.ForYouFolds
 import struct ToolrollShared.LeadPage
+import struct ToolrollShared.LiveShelfModel
 import struct ToolrollShared.NotificationChannelSettings
 import struct ToolrollShared.NotificationStatePreferences
 import struct ToolrollShared.PastedSecret
@@ -502,6 +503,7 @@ public final class WorkbenchStore {
     public private(set) var liveRunSubRecordsById: [Int: [LiveAgentRecord]] = [:]
     private var liveRunMainCursorById: [Int: String] = [:]
     private var liveRunSubCursorById: [Int: String] = [:]
+    var shelfSelection = LiveShelfModel.Selection()
     public private(set) var liveFleetTiles: [LiveFleetTile] = []
     public private(set) var isLoadingLiveFleet: Bool = false
     public private(set) var liveFleetUnavailable = false
@@ -874,6 +876,8 @@ public final class WorkbenchStore {
     var client: ToolrollClient? {
         didSet {
             if oldValue !== client {
+                liveFleetTiles = []
+                shelfSelection = .init()
                 if oldValue != nil { savedLogin.clear() }
                 pendingTerminalStart = nil
                 turboSending.removeAll()
@@ -1013,7 +1017,7 @@ public final class WorkbenchStore {
         agentsRead = DemoFixtures.agents
         modelsRead = DemoFixtures.models
         directChatModels = AgentChatProvider.fallbackCatalogModels
-        chatThreads = DemoFixtures.directChatThreads + DemoFixtures.turboChats
+        chatThreads = DemoFixtures.directChatThreads + DemoFixtures.turboChats + DemoFixtures.shelfChats
         chatThreadDiffs = DemoFixtures.directChatDiffs
         leadChat = DemoFixtures.leadChat
         projectSettingsSnapshot = nil
@@ -2647,7 +2651,7 @@ public final class WorkbenchStore {
             directChatProblem = nil
             directChatBackgroundOn = true
             if chatThreads.isEmpty {
-                chatThreads = DemoFixtures.directChatThreads + DemoFixtures.turboChats
+                chatThreads = DemoFixtures.directChatThreads + DemoFixtures.turboChats + DemoFixtures.shelfChats
                 chatThreadDiffs = DemoFixtures.directChatDiffs
             }
             runningChatThreadIds = Set(chatThreads.filter(\.running).map(\.id))

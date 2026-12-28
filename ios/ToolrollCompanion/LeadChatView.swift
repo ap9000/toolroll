@@ -1323,6 +1323,7 @@ private struct LeadComposerDock: View {
                 if chat.appliedPageThread == chat.thread {
                     Text("Applied. Send the message when you’re ready.").font(.footnote)
                 }
+                PhoneLiveShelf(app: appState)
                 ChatComposer(
                     text: $chat.draft,
                     canSend: chat.canSendNow,

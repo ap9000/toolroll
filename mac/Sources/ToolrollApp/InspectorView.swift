@@ -1092,8 +1092,8 @@ private struct LeadThreadView: View {
     var body: some View {
         VStack(spacing: 0) {
             LeadTranscript(store: store, wide: false)
-
             HairlineDivider()
+            MacLiveShelf(store: store).padding(.horizontal, 10)
 
             VStack(alignment: .leading, spacing: 8) {
                 LeadSendRecovery(store: store)

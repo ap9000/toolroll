@@ -194,13 +194,17 @@ struct TaskDetailView: View {
             .sensoryFeedback(.success, trigger: actionSuccessCount)
             .scrollDismissesKeyboard(.interactively)
             .composerBar {
-                if let target = sendBackTarget {
-                    SendBackComposer(review: DiffReviews.shared.review(task: taskId, run: target.run, app: appState),
-                                     current: isCurrent(target), cancel: { sendBackTarget = nil }) { await sendBack(target) }
-                } else if writingRetry {
-                    retryComposer
-                } else {
-                    if pinTaskActions { dock(proxy: proxy) }
+                VStack(spacing: 0) {
+                    PhoneLiveShelf(app: appState, decision: pinDecisionActions && (waitingForAnswer || next == .approvePlan))
+                        .padding(.horizontal, 12)
+                    if let target = sendBackTarget {
+                        SendBackComposer(review: DiffReviews.shared.review(task: taskId, run: target.run, app: appState),
+                                         current: isCurrent(target), cancel: { sendBackTarget = nil }) { await sendBack(target) }
+                    } else if writingRetry {
+                        retryComposer
+                    } else {
+                        if pinTaskActions { dock(proxy: proxy) }
+                    }
                 }
             }
         }

@@ -1077,6 +1077,7 @@ struct DirectChatView: View {
 
 /// Isolated composer dock so typing in a direct chat's draft never invalidates the virtualized message list.
 private struct DirectComposerDock: View {
+    @State private var shelfHeight: CGFloat = 0
     let app: CompanionAppState
     let chat: LeadChatModel
     let id: String
@@ -1170,13 +1171,15 @@ private struct DirectComposerDock: View {
             }
             if let writeError { Text(writeError).foregroundStyle(ToolrollTheme.danger) }
             if let request = pending.first {
-                TurboStepCard(request: request, count: pending.count, availableHeight: availableHeight,
+                TurboStepCard(request: request, count: pending.count, availableHeight: max(0, availableHeight - shelfHeight),
                               enabled: canAct, saving: turboBusy, error: turboError, answer: onAnswer)
                     .id(request.digest + "-" + String(request.id))
                     .transition(.opacity)
             }
             if !snapshot.chat.readOnly {
                 let question = secrets.question(for: draft)
+                PhoneLiveShelf(app: app, decision: !pending.isEmpty)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { shelfHeight = $0 }
                 ChatComposer(text: Binding(get: { draft }, set: {
                                  chat.setDirectDraft($0, thread: id)
                                  secrets.edited($0)

@@ -77,6 +77,7 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
     public let provider: String
     public let model: String?
     public let modelChange: String?
+    public let seen: Bool?
     public let state: String
     public let now: String?
     public private(set) var fileOverlap: String?
@@ -106,6 +107,7 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
         role: String = "builder",
         provider: String = "",
         model: String? = nil,
+        seen: Bool? = nil,
         state: String = "working",
         now: String? = nil,
         plan: LivePlan? = nil,
@@ -133,6 +135,7 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
         self.provider = provider
         self.model = model
         self.modelChange = nil
+        self.seen = seen
         self.state = state
         self.now = now
         self.plan = plan
@@ -155,7 +158,7 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
 
     private enum CodingKeys: String, CodingKey {
         case signalAt, activity, stepStates, fileOverlap
-        case runId, id, taskId, title, project, role, provider, agent, model, modelChange, state, now, current, plan
+        case seen, runId, id, taskId, title, project, role, provider, agent, model, modelChange, state, now, current, plan
         case subagentCount, changedFiles, insertions, deletions
         case startedAt, endedAt, why, stuckWhy, quietSince, local, parentRun, taskHref
     }
@@ -182,6 +185,7 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
             ?? ""
         model = try c.decodeIfPresent(String.self, forKey: .model)
         modelChange = try c.decodeIfPresent(String.self, forKey: .modelChange)
+        seen = try c.decodeIfPresent(Bool.self, forKey: .seen)
         state = try c.decodeIfPresent(String.self, forKey: .state) ?? "working"
         fileOverlap = try c.decodeIfPresent(String.self, forKey: .fileOverlap)
         plan = try? c.decode(LivePlan.self, forKey: .plan)
@@ -216,6 +220,7 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
         try c.encode(provider, forKey: .provider)
         try c.encodeIfPresent(model, forKey: .model)
         try c.encodeIfPresent(modelChange, forKey: .modelChange)
+        try c.encodeIfPresent(seen, forKey: .seen)
         try c.encode(state, forKey: .state)
         try c.encodeIfPresent(now, forKey: .now)
         try c.encodeIfPresent(fileOverlap, forKey: .fileOverlap)

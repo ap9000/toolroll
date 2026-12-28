@@ -9,6 +9,8 @@ the older format.
 
 ### New
 
+- **Live work in chat.** On iPhone and Mac, expand the shelf above your message to see which projects need you,
+  follow an agent’s steps or open its thread.
 - **Before and after on iPhone.** A result shows its after screenshot. Hold it to see before, highlight what changed, or
   tap Inspect to compare them full screen.
 - **Workflow options.** Weekly upkeep has four switches, such as Security audit, all off at first. They are part of what

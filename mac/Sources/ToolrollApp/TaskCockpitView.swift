@@ -330,6 +330,7 @@ public struct TaskCockpitView: View {
                     .frame(maxWidth: .infinity, alignment: .center)
                 }
                 if store.stepCards?.movedToRoadmap == nil && row.movedToRoadmap == nil {
+                    MacLiveShelf(store: store).padding(.horizontal, 16)
                     composerBar(taskId: row.id)
                 }
             }

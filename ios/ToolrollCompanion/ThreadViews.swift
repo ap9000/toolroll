@@ -5,6 +5,7 @@ import enum ToolrollShared.RepoPill
 import enum ToolrollShared.ThreadBucket
 import ToolrollSharedUI
 import struct ToolrollShared.SessionUsage
+import struct ToolrollShared.LiveShelfModel
 
 extension View {
     @MainActor func runningUsage(_ app: CompanionAppState, visible: Bool) -> some View {
@@ -485,5 +486,49 @@ struct ReportedSteps: View {
         }
         .padding(16).frame(maxWidth: .infinity, alignment: .leading)
         .background(DesignTokens.surfaceCell, in: RoundedRectangle(cornerRadius: 22))
+    }
+}
+
+struct PhoneLiveShelf: View {
+    @Bindable var app: CompanionAppState
+    var decision = false
+    @Environment(\.liveShelfHeight) private var height
+
+    private var model: LiveShelfModel {
+        if app.isDemoMode { return .sample }
+        guard !app.isOffline else { return LiveShelfModel([]) }
+        let tiles = app.liveFleetTiles.compactMap { tile in
+            LiveShelfModel.Lane(thread: .task(tile.taskId), run: tile.runId > 0 ? tile.runId : nil,
+                                title: tile.title, project: tile.project,
+                                state: tile.state, seen: tile.seen, quiet: tile.isQuietOrOffline, now: tile.now,
+                                steps: tile.plan?.items.map { .init($0.text, $0.status) } ?? [],
+                                startedAt: tile.startedAt, signalAt: tile.signalAt, endedAt: tile.endedAt)
+        }
+        let page = app.inbox(.needsYou).value ?? app.inbox(.all).value
+        let asks = Set(page?.otherNeeds.compactMap(\.turboThread) ?? [])
+        let direct = (app.leadChat.directList ?? []).compactMap { chat -> LiveShelfModel.Lane? in
+            let card = ThreadCard(chat, turboPending: asks.contains(chat.id))
+            guard card.status == .asking else { return nil }
+            return .init(thread: .direct(chat.id), title: chat.title, project: chat.project,
+                         now: card.activity, signalAt: chat.live?.signalAt)
+        }
+        let tasks = (page?.rows ?? []).compactMap { row -> LiveShelfModel.Lane? in
+            guard row.kind.isNeedsYou else { return nil }
+            return .init(thread: .task(row.id), title: row.title, project: row.project,
+                         now: row.need?.line, signalAt: row.need?.at)
+        }
+        return LiveShelfModel(tiles, waiting: tasks + direct)
+    }
+
+    var body: some View {
+        LiveShelfView(model, selection: $app.shelfSelection, compact: app.shelfKeyboardUp) { thread in
+            let chat = app.leadChat
+            switch thread {
+            case .task(let id): chat.openThread(.route(.task(id)), from: chat.tab)
+            case .direct(let id): chat.openThread(.direct(id), from: chat.tab)
+            }
+        }
+        .environment(\.liveShelfHeight, decision ? height / 2 : height)
+        .simultaneousGesture(TapGesture().onEnded { if app.shelfKeyboardUp { dismissKeyboard() } })
     }
 }

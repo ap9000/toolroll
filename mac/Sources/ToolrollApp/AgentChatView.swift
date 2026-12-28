@@ -401,6 +401,8 @@ public struct AgentChatView: View {
             .layoutPriority(1)
             .animation(reduceMotion || WorkspaceThemeEngine.shared.config.reducedMotion ? nil : .easeOut(duration: 0.15),
                        value: thread.pendingStep?.id)
+            MacLiveShelf(store: store, decision: thread.pendingStep != nil)
+                .padding(.horizontal, 20).frame(maxWidth: 868)
             composerFooter
         }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { chatSize = $0 }
@@ -1609,7 +1611,7 @@ public struct AgentChatView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Stop")
                     .help("Stop")
-                    .keyboardShortcut(.cancelAction)
+                    .keyboardShortcut(store.shelfSelection.expanded ? nil : .cancelAction)
                 }
 
                 if !draft.isQueued {

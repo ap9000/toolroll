@@ -2,6 +2,7 @@ import Foundation
 import LocalAuthentication
 import Network
 import Observation
+import struct ToolrollShared.LiveShelfModel
 import os
 import ToolrollCompanionCore
 import struct ToolrollShared.AppearancePreference
@@ -114,6 +115,8 @@ private final class LocalNetworkFlag: @unchecked Sendable {
 @Observable
 final class CompanionAppState {
     private(set) var connection: CompanionConnectionState = .unpaired
+    var shelfSelection = LiveShelfModel.Selection()
+    var shelfKeyboardUp = false
     /// The Lead tab's conversation (LeadChatModel); AppState only routes its lifecycle to it.
     @ObservationIgnored let leadChat = LeadChatModel()
     // Keep only the operation binding across Mac switches, never a grant or a passkey assertion.

@@ -2338,9 +2338,11 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
     public let provider: String
     public let model: String?
     public let modelChange: String?
+    public let seen: Bool?
     public let state: String
     public let now: String?
     public let current: TaskNow?
+    public let plan: OverviewChecklist?
     public let subagentCount: Int?
     public private(set) var usage: SessionUsage?
     public let changedFiles: Int?
@@ -2405,8 +2407,8 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case runId, id, taskId, title, project, role, provider, agent, model, modelChange, state
-        case now, current, subagentCount, changedFiles, insertions, deletions
+        case seen, runId, id, taskId, title, project, role, provider, agent, model, modelChange, state
+        case now, current, plan, subagentCount, changedFiles, insertions, deletions
         case startedAt, endedAt, why, stuckWhy, quietSince, local, parentRun, taskHref
     }
 
@@ -2419,6 +2421,7 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
         role: String = "builder",
         provider: String = "",
         model: String? = nil,
+        seen: Bool? = nil,
         state: String = "working",
         now: String? = nil,
         current: TaskNow? = nil,
@@ -2443,9 +2446,11 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
         self.provider = provider
         self.model = model
         self.modelChange = nil
+        self.seen = seen
         self.state = state
         self.now = now
         self.current = current
+        self.plan = current?.plan
         self.subagentCount = subagentCount
         self.changedFiles = changedFiles
         self.insertions = insertions
@@ -2475,8 +2480,10 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
         provider = prov ?? ag ?? ""
         model = try c.decodeIfPresent(String.self, forKey: .model)
         modelChange = try c.decodeIfPresent(String.self, forKey: .modelChange)
+        seen = try c.decodeIfPresent(Bool.self, forKey: .seen)
         state = try c.decodeIfPresent(String.self, forKey: .state) ?? "working"
         current = try? c.decode(TaskNow.self, forKey: .current)
+        plan = current?.plan ?? (try? c.decode(OverviewChecklist.self, forKey: .plan))
         now = try c.decodeIfPresent(String.self, forKey: .now)
         subagentCount = try c.decodeIfPresent(Int.self, forKey: .subagentCount)
         usage = try? SessionUsage(from: decoder)
@@ -2506,8 +2513,10 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
         try c.encode(provider, forKey: .provider)
         try c.encodeIfPresent(model, forKey: .model)
         try c.encodeIfPresent(modelChange, forKey: .modelChange)
+        try c.encodeIfPresent(seen, forKey: .seen)
         try c.encode(state, forKey: .state)
         try c.encodeIfPresent(current, forKey: .current)
+        if current?.plan == nil { try c.encodeIfPresent(plan, forKey: .plan) }
         try c.encodeIfPresent(now, forKey: .now)
         try c.encodeIfPresent(subagentCount, forKey: .subagentCount)
         try c.encodeIfPresent(changedFiles, forKey: .changedFiles)
@@ -2779,6 +2788,7 @@ public struct OverviewNextStep: Codable, Sendable, Equatable, Identifiable {
 }
 
 public struct TaskNow: Codable, Sendable, Equatable {
+    public var lastSignalAt: String? = nil
     public var fileOverlap: String? = nil
     public let text: String
     public let tone: String?

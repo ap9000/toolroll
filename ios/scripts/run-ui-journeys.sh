@@ -60,6 +60,7 @@ else
     for t in ${all[$g]}; do plan[$s]="${plan[$s]} $class/$t"; done
   done
   for ((s = 0; s < ${#plan[@]}; s++)); do plan[$s]="$pair${plan[$s]}"; done
+  plan[0]="${plan[0]} ToolrollCompanionUITests/LeadTranscriptJourneyUITests/testLiveShelf"
 fi
 
 pids=(); clones=()

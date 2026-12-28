@@ -217,6 +217,7 @@ struct WorkHomeView: View {
                     }
                 }
             }
+            if currentGear == .lead || store.showLeadConversation { MacLiveShelf(store: store) }
             unifiedComposer
         }
         .padding(.horizontal, 24)
@@ -509,9 +510,9 @@ struct WorkHomeView: View {
                             .background(ToolrollPalette.raised, in: Circle())
                     }
                     .buttonStyle(.plain)
-                    .keyboardShortcut(.cancelAction)
+                    .keyboardShortcut(store.shelfSelection.expanded ? nil : .cancelAction)
                     .accessibilityLabel("Stop")
-                    .help("Stop (⎋)")
+                    .help(store.shelfSelection.expanded ? "Stop" : "Stop (⎋)")
                     .disabled(!store.leadCanStop)
                 }
 

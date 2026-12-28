@@ -1,0 +1,157 @@
+import Foundation
+
+public struct LiveShelfModel: Equatable, Sendable {
+    public enum Thread: Hashable, Sendable {
+        case task(String), direct(String)
+
+        var key: String {
+            switch self {
+            case .task(let id): "task-\(id)"
+            case .direct(let id): "direct-\(id)"
+            }
+        }
+    }
+
+    public struct Step: Sendable, Equatable {
+        public let text: String
+        public let status: String
+
+        public init(_ text: String, _ status: String) {
+            self.text = text
+            self.status = status
+        }
+    }
+
+    public struct Lane: Identifiable, Equatable, Sendable {
+        public let id: String
+        public let thread: Thread
+        public let title: String
+        public let project: String
+        public let steps: [Step]
+        public let activity: String
+        public let activeIndex: Int?
+        public let waiting: Bool
+        public let unseen: Bool
+        public let runningSince: Date?
+        let updated: Date
+
+        public init?(thread: Thread, run: Int? = nil, title: String, project: String?, state: String = "needs-you",
+                     seen: Bool? = nil, quiet: Bool = false, now: String? = nil, steps: [Step] = [],
+                     startedAt: String? = nil, signalAt: String? = nil, endedAt: String? = nil) {
+            guard endedAt == nil, ["working", "paused", "needs-you"].contains(state) else { return nil }
+            self.thread = thread
+            id = run.map { "run-\($0)" } ?? thread.key
+            self.title = Self.clean(title) ?? "Untitled thread"
+            self.project = Self.clean(project) ?? ""
+            self.steps = steps.filter { Self.clean($0.text) != nil }
+            activeIndex = self.steps.firstIndex { $0.status == "active" }
+            waiting = state == "needs-you" && !quiet
+            unseen = waiting && seen != true
+            let start = Self.date(startedAt)
+            runningSince = state == "working" && !quiet && activeIndex != nil ? start : nil
+            updated = Self.date(signalAt) ?? start ?? .distantPast
+            activity = Self.clean(now) ?? (waiting ? "Waiting for you" : state == "paused" ? "Paused" : quiet ? "Quiet" : "Working")
+        }
+
+        private static func clean(_ value: String?) -> String? {
+            guard let text = value?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+            return text
+        }
+
+        private static func date(_ value: String?) -> Date? {
+            guard let value else { return nil }
+            return (try? Date(value, strategy: .iso8601.time(includingFractionalSeconds: true)))
+                ?? (try? Date(value, strategy: .iso8601))
+        }
+
+        public var progress: String? {
+            guard !steps.isEmpty else { return nil }
+            let done = steps.count { $0.status == "done" }
+            return "\(done)/\(steps.count) " + (steps.count == 1 ? "step" : "steps")
+        }
+
+        public func elapsed(at date: Date) -> String? {
+            guard let runningSince, date >= runningSince else { return nil }
+            let seconds = Int(date.timeIntervalSince(runningSince))
+            return seconds >= 3600 ? "\(seconds / 3600)h \(seconds / 60 % 60)m"
+                : String(format: "%d:%02d", seconds / 60, seconds % 60)
+        }
+    }
+
+    public struct Project: Identifiable, Equatable, Sendable {
+        public let id: String
+        public var name: String { id.isEmpty ? "Unknown project" : id }
+        public let lanes: [Lane]
+        public let unseen: Bool
+        public let detail: String
+        public let count: String
+        let updated: Date
+
+        init(id: String, members: [Lane]) {
+            self.id = id
+            let ordered = members.sorted {
+                if $0.unseen != $1.unseen { return $0.unseen }
+                if $0.waiting != $1.waiting { return $0.waiting }
+                if $0.updated != $1.updated { return $0.updated > $1.updated }
+                if $0.title != $1.title { return $0.title < $1.title }
+                return $0.id < $1.id
+            }
+            lanes = ordered
+            updated = members.map(\.updated).max() ?? .distantPast
+            let first = ordered[0]
+            unseen = first.unseen
+            let waiting = ordered.count(where: \.waiting)
+            count = waiting > 0 ? "\(waiting) waiting" : "\(ordered.count) live"
+            detail = first.waiting ? (unseen ? "Needs you" : "Caught up")
+                : first.activeIndex.map { first.steps[$0].text } ?? first.activity
+        }
+
+        public func lane(_ id: String?) -> Lane {
+            lanes.first { $0.id == id } ?? lanes[0]
+        }
+    }
+
+    public let projects: [Project]
+    public let hasLive: Bool
+    public let summary: String
+    public var needsYou: Bool { projects.first?.unseen == true }
+    public var spokenSummary: String { needsYou ? "\(summary), needs you" : summary }
+
+    public init(_ tiles: [Lane], waiting: [Lane] = []) {
+        let represented = Set(tiles.map(\.thread))
+        let lanes = tiles + waiting.filter { !represented.contains($0.thread) }
+        let groups = Dictionary(grouping: lanes, by: \.project)
+        projects = groups.map { Project(id: $0.key, members: $0.value) }.sorted {
+            if $0.unseen != $1.unseen { return $0.unseen }
+            if $0.updated != $1.updated { return $0.updated > $1.updated }
+            if $0.name != $1.name { return $0.name < $1.name }
+            return $0.id < $1.id
+        }
+        let live = lanes.filter { !$0.waiting }
+        let count = Set(live.map(\.project)).count
+        hasLive = !live.isEmpty
+        summary = hasLive ? "\(live.count) live · \(count) " + (count == 1 ? "project" : "projects")
+            : "\(lanes.count) waiting"
+    }
+
+    public struct Selection: Equatable, Sendable {
+        public var expanded = false
+        public var project: String?
+        public var lane: String?
+
+        public init() {}
+
+        public mutating func back() {
+            if project == nil { expanded = false }
+            project = nil
+            lane = nil
+        }
+
+        public mutating func reconcile(_ model: LiveShelfModel) {
+            if model.projects.isEmpty { self = .init(); return }
+            guard let project else { return }
+            guard let group = model.projects.first(where: { $0.id == project }) else { back(); return }
+            lane = group.lane(lane).id
+        }
+    }
+}

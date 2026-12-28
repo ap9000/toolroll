@@ -48,6 +48,7 @@ func liveFleetDefensiveDecode() throws {
           "title": "Review plan",
           "agent": "codex",
           "state": "needs-you",
+          "seen": true,
           "why": "question"
         }
       ]
@@ -75,6 +76,7 @@ func liveFleetDefensiveDecode() throws {
     #expect(!first.isPaused)
 
     let second = decoded.tiles[1]
+    #expect(first.seen == nil && second.seen == true)
     #expect(second.runId == 43)
     #expect(second.provider == "codex")
     #expect(second.role == "builder")

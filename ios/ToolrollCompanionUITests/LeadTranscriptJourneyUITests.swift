@@ -54,6 +54,59 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
         }
     }
 
+    func testLiveShelf() {
+        for mode in ["light", "dark"] {
+            launch(["--demo", "--lead-tab", "--scheme", mode])
+            let field = messageField()
+            let bar = app.buttons["shelf.summary"].firstMatch
+            let project = app.buttons["shelf.project.toolroll"].firstMatch
+            let last = element(containing: "I added the refund calculation")
+            func checkDock(_ header: XCUIElement) {
+                XCTAssertTrue(header.isHittable && field.isHittable && last.isHittable)
+                XCTAssertLessThanOrEqual(last.frame.maxY, header.frame.minY + 1)
+                XCTAssertLessThan(header.frame.maxY, field.frame.minY)
+                XCTAssertGreaterThanOrEqual(header.frame.height, 44)
+                XCTAssertFalse(app.buttons["chat.jumpToLatest"].firstMatch.exists)
+            }
+            XCTAssertTrue(last.waitForExistence(timeout: 20))
+            XCTAssertTrue(bar.waitForExistence(timeout: 10))
+            XCTAssertTrue(bar.label.contains("3 live · 2 projects") && bar.label.contains("needs you"))
+            checkDock(bar)
+            shot("shelf-\(mode)-collapsed")
+            bar.tap()
+            XCTAssertTrue(project.waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["shelf.project.agent-clubhouse"].label.contains("1 waiting"))
+            checkDock(bar)
+            shot("shelf-\(mode)-projects")
+            project.tap()
+            let back = app.buttons["shelf.back"].firstMatch
+            XCTAssertTrue(back.waitForExistence(timeout: 10))
+            XCTAssertEqual(back.value as? String, "4/6 steps")
+            checkDock(back)
+            shot("shelf-\(mode)-steps")
+            button("#784 Release CI").tap()
+            waitFor("Check the release package")
+            back.tap()
+            XCTAssertTrue(project.waitForExistence(timeout: 10))
+            bar.tap()
+            XCTAssertTrue(project.waitForNonExistence(timeout: 10))
+            checkDock(bar)
+            bar.tap()
+            XCTAssertTrue(project.waitForExistence(timeout: 10))
+            field.tap()
+            field.typeText("Which tests are still running?")
+            let send = app.buttons["Send"].firstMatch
+            XCTAssertTrue(send.isHittable && send.isEnabled)
+            if app.keyboards.firstMatch.exists {
+                XCTAssertTrue(project.waitForNonExistence(timeout: 10))
+                XCTAssertLessThanOrEqual(send.frame.maxY, app.keyboards.firstMatch.frame.minY + 1)
+            }
+            send.tap()
+            waitFor("Which tests are still running?")
+            app.terminate()
+        }
+    }
+
     func testKeyboardKeepsLastRowVisible() {
         for direct in [false, true] {
             launch(["--demo", "--sample-chat-keyboard"] + (direct ? [] : ["--lead-tab"]))

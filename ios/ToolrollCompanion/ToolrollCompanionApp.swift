@@ -15,6 +15,14 @@ struct ToolrollCompanionApp: App {
         WindowGroup {
             RootView(appState: appState)
                 .background(appearance.model.value.palette.colors.surfaceWindow.ignoresSafeArea())
+                .liveShelfBounds()
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                    appState.shelfKeyboardUp = true
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+                    appState.shelfKeyboardUp = false
+                }
+                .onChange(of: appState.chatScope) { appState.shelfSelection = .init() }
                 .environment(\.toolrollAppearance, appearance)
                 .environment(\.toolrollInterface, appearance.model.value.style(reduced: reduced))
                 .environment(\.toolrollButtonAccent, appearance.tint)
