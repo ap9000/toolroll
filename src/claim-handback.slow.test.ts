@@ -8,6 +8,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import type { Runner } from "./builder.js";
 import { handBack, settleOwedHandBacks, takeTask } from "./claim-handback.js";
 import { diagnoseTaskDispatch } from "./dispatch.js";
@@ -28,7 +29,7 @@ const TOKEN = "tok-builder-1";
 const KINDS = ["planner", "scout", "build"] as const;
 type Kind = (typeof KINDS)[number];
 const DONE = { planner: "planned", scout: "reported", build: "built" } as const;
-type BusyWrite = "saveWorktree" | "startRun" | "stampRun" | "finishRun" | "artifactsFor";
+type BusyWrite = "saveWorktree" | "forgetWorktree" | "startRun" | "stampRun" | "finishRun" | "artifactsFor";
 /** SQLite's own SQLITE_BUSY, as node:sqlite throws it. */
 class LockedError extends Error { errcode = 5; }
 const busyError = () => new LockedError("database is locked");
@@ -36,8 +37,12 @@ const busyError = () => new LockedError("database is locked");
 describe("a claimed task whose start failed goes straight back", () => {
   let base: string, repo: string, db: string, pool: string, lines: string[], agentRuns: number;
   /** Which store call meets a busy database, how many more times, and what to throw. */
-  let broken = null as { write: BusyWrite; times: number; error: () => Error } | null;
+  let broken = null as { write: BusyWrite; times: number; error: () => Error; minutes?: number } | null;
   let whenAgentRuns: () => void;
+  /** Busy until the save gives up: a minute passes at each try, longer than it goes on for, and past that it tries only
+   * once more. The database is free again for the ending that says the work wasn't saved. */
+  const wholeSave = { times: 2, minutes: 1 };
+  let ahead = 0;
 
   const agent: Runner = async (_file, args, options) => {
     agentRuns++;
@@ -61,9 +66,11 @@ describe("a claimed task whose start failed goes straight back", () => {
   /** The pass's own database, with the armed write failing as SQLite does when another process holds it. */
   const open = (file: string): Store => {
     const store = openStore(file);
-    const meet = (write: BusyWrite) => { if (broken?.write === write && broken.times > 0) { broken.times--; throw broken.error(); } };
+    const meet = (write: BusyWrite) => { if (broken?.write === write && broken.times > 0) { broken.times--; ahead += (broken.minutes ?? 0) * 60_000; throw broken.error(); } };
     const saveWorktree = store.saveWorktree.bind(store), startRun = store.startRun.bind(store), stampRun = store.stampRun.bind(store), finishRun = store.finishRun.bind(store), artifactsFor = store.artifactsFor.bind(store);
     store.saveWorktree = row => { meet("saveWorktree"); return saveWorktree(row); };
+    const forgetWorktree = store.forgetWorktree.bind(store);
+    store.forgetWorktree = path => { meet("forgetWorktree"); forgetWorktree(path); };
     store.startRun = given => { meet("startRun"); return startRun(given); };
     store.stampRun = (...given) => { meet("stampRun"); return stampRun(...given); };
     store.finishRun = (...given) => { meet("finishRun"); return finishRun(...given); };
@@ -86,10 +93,12 @@ describe("a claimed task whose start failed goes straight back", () => {
   beforeEach(async () => {
     base = realpathSync(await mkdtemp(join(tmpdir(), "toolroll-handback-")));
     repo = join(base, "repo"); db = join(base, "queue.db"); pool = join(base, "pool");
-    lines = []; agentRuns = 0; broken = null; whenAgentRuns = () => undefined;
+    lines = []; agentRuns = 0; broken = null; whenAgentRuns = () => undefined; ahead = 0;
+    const real = performance.now.bind(performance);
+    vi.spyOn(performance, "now").mockImplementation(() => real() + ahead);
     await initRepo(args => exec("git", args, { cwd: repo }), repo);
   });
-  afterEach(async () => { await rm(base, { recursive: true, force: true }); });
+  afterEach(async () => { vi.restoreAllMocks(); await rm(base, { recursive: true, force: true }); });
 
   /** One task of `kind`, ready to start, in a project whose mode allows `dailyRunCap` starts a day. */
   const ready = async (kind: Kind, dailyRunCap = 1): Promise<void> => {
@@ -143,7 +152,7 @@ describe("a claimed task whose start failed goes straight back", () => {
     }, 60_000);
   }
 
-  for (const [kind, write] of [["planner", "saveWorktree"], ["scout", "saveWorktree"], ["build", "saveWorktree"], ["build", "finishRun"]] as const) test(`${kind}: a database busy as the finished work is recorded (${write}) keeps the work, and the agent runs once`, async () => {
+  for (const [kind, write] of [["planner", "saveWorktree"], ["scout", "saveWorktree"], ["scout", "forgetWorktree"], ["build", "saveWorktree"], ["build", "finishRun"]] as const) test(`${kind}: a database busy as the finished work is recorded (${write}) keeps the work, and the agent runs once`, async () => {
     await ready(kind);
     whenAgentRuns = () => { broken = { write, times: 1, error: busyError }; };
     await tick();
@@ -159,12 +168,12 @@ describe("a claimed task whose start failed goes straight back", () => {
   };
   const launchNotices = () => read(store => store.handle.prepare("SELECT body FROM notification WHERE kind = 'launch-blocked'").all() as { body: string }[]);
 
-  // Saving a plan reads what the planner was given first; the others close their attempt. Two busy moments: the save, and its one more try.
+  // Saving a plan reads what the planner was given first; the others close their attempt.
   for (const [kind, write] of [["planner", "artifactsFor"], ["scout", "finishRun"], ["build", "finishRun"]] as const)
-    for (const [why, error, times] of [["busy", busyError, 2], ["broken", () => new Error("disk I/O error"), 1]] as const) {
+    for (const [why, error, lasts] of [["busy", busyError, wholeSave], ["broken", () => new Error("disk I/O error"), { times: 1 }]] as const) {
       test(`${kind}: work that can never be saved (${why}) runs its agent four times at most, then waits for a person`, async () => {
         await ready(kind, 50);
-        whenAgentRuns = () => { broken = { write, times, error }; };
+        whenAgentRuns = () => { broken = { write, ...lasts, error }; };
         await eightPasses();
         expect(agentRuns).toBe(4);
         const later = new Date(T0.getTime() + 8 * 20 * 60_000);
@@ -180,9 +189,51 @@ describe("a claimed task whose start failed goes straight back", () => {
       }, 120_000);
     }
 
+  // The same rule with a real lock and the worker's own waits.
+  test("build: another process holds the database through the whole save, every time: four agents at most", async () => {
+    await ready("build", 50);
+    const other = new DatabaseSync(db), waits: number[] = [];
+    let since = 0;
+    try {
+      for (let pass = 0; pass < 8; pass++) {
+        lines = [];
+        await runOperate("tick", ["--runner", "builder-1", "--token", TOKEN, "--repo", repo, "--pool", pool, "--json"], line => lines.push(line), {
+          databaseFile: db, now: new Date(T0.getTime() + pass * 20 * 60_000), agentRunner: agent,
+          openDatabase: file => {
+            const store = openStore(file), before = agentRuns;
+            shortWriterWait(store); // the worker's own
+            const { saveWorktree, transact, currentLiveLease } = store;
+            let saving = false;
+            // The save is the first thing written once the checkout is back; handing the task back starts with its claim.
+            store.saveWorktree = row => { saving = agentRuns > before && row.releasedAt !== null; saveWorktree.call(store, row); };
+            store.transact = body => {
+              if (saving && !(store.raw() as { isTransaction?: boolean }).isTransaction) { saving = false; other.exec("BEGIN IMMEDIATE"); since = performance.now(); }
+              return transact.call(store, body) as ReturnType<typeof body>;
+            };
+            store.currentLiveLease = (...given) => {
+              if (other.isTransaction) { waits.push(performance.now() - since); other.exec("ROLLBACK"); }
+              return currentLiveLease.apply(store, given);
+            };
+            return store;
+          },
+        }).catch((error: unknown) => error);
+      }
+      expect(waits).toHaveLength(4);
+      expect(Math.min(...waits)).toBeGreaterThan(5_000);
+      expect(agentRuns).toBe(4);
+      const later = new Date(T0.getTime() + 8 * 20 * 60_000);
+      read((store, ref) => {
+        expect(store.runsFor(ref).map(one => [one.outcome, one.reason])).toEqual(Array(4).fill(["failed", "interrupted"]));
+        expect(launchStreakOf(store, ref)).toMatchObject({ persistent: 4, hold: { until: null } });
+        expect(diagnoseTaskDispatch(store, "limiter", later)).toMatchObject({ code: "launch-blocked", action: "unhold" });
+      });
+      expect(launchNotices()).toHaveLength(1);
+    } finally { if (other.isTransaction) other.exec("ROLLBACK"); other.close(); }
+  }, 120_000);
+
   for (const [kind, write] of [["planner", "artifactsFor"], ["scout", "finishRun"], ["build", "finishRun"]] as const) test(`${kind}: work saved after three failures starts the count again`, async () => {
     await ready(kind, 50);
-    whenAgentRuns = () => { broken = agentRuns > 3 ? null : { write, times: 2, error: busyError }; };
+    whenAgentRuns = () => { broken = agentRuns > 3 ? null : { write, ...wholeSave, error: busyError }; };
     for (let pass = 0; pass < 3; pass++) await tick(new Date(T0.getTime() + pass * 20 * 60_000));
     expect(read((store, ref) => launchStreakOf(store, ref))).toMatchObject({ persistent: 3 });
     await tick(new Date(T0.getTime() + 60 * 60_000));
@@ -195,7 +246,7 @@ describe("a claimed task whose start failed goes straight back", () => {
     await ready("scout");
     whenAgentRuns = () => {
       read((store, ref) => expect(store.requestRunStop({ runId: store.runsFor(ref)[0]!.id, taskRef: ref, by: "alex", via: "cli" }, T0).ok).toBe(true));
-      broken = { write: "finishRun", times: 2, error: busyError };
+      broken = { write: "finishRun", ...wholeSave, error: busyError };
     };
     await tick();
     expect(agentRuns).toBe(1);
