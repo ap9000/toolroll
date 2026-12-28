@@ -721,7 +721,9 @@ function agentsOver(store: Store, taskId: string, now: Date): Record<string, unk
  */
 export const LEAD_CORE_TOOLS: ReadonlySet<string> = new Set([
   "find_tools", "recap", "list_repos", "search_project_memory", "get_capabilities",
-  "list_tasks", "get_task", "get_result", "get_diff", "get_check_log", "get_decision",
+  "list_tasks", "get_task", "get_result", "get_diff", "get_check_log",
+  // "What needs me?" is asked too often to wait a step.
+  "list_decisions", "get_decision",
   "propose_task", "propose_start", "propose_steer", "propose_answer", "propose_review", "propose_task_action",
   // Pausing work can't wait a step while its tool loads; a reply that claims a screenshot gets one step to attach it.
   "propose_hold", "get_result_images",
@@ -735,7 +737,6 @@ const LEAD_TOOL_KEYWORDS: Partial<Record<LeadToolName, readonly string[]>> = {
   tidy_preview: ["tidy", "clean up", "cleanup", "put away", "archive", "old tasks", "stale", "clutter"],
   get_brief: ["brief", "catch up", "overview", "everything", "project knowledge"],
   get_project_activity: ["activity", "elapsed", "how long", "revisions", "cost", "backlog", "history", "throughput"],
-  list_decisions: ["decisions", "questions", "waiting", "open question"],
   get_action_status: ["action", "status", "outcome", "did it work", "confirmed"],
   propose_scope: ["plan", "scope", "goal", "criteria", "touches", "revise the plan", "rewrite"],
   queue: ["queue", "order", "next up", "waiting to start", "line"],
@@ -1028,7 +1029,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
   find_tools: {
     // Counted before the call is read, so an invalid search still uses one of the reply's three.
     prepare: (ctx, raw) => { if (ctx.findTools !== undefined) ctx.findTools.searches++; return raw; },
-    description: "Load your other tools, by exact name (up to 6, comma-separated) or by what you want to do. They cover the queue (order, reserve, release, cancel), editing a plan, agents and models, project activity and knowledge, open decisions, acceptance evidence, flows, subagents, sweeps, the roadmap, Pages, Canvas feedback, cards and charts, Direct Chats, the web and GitHub, project tools and integrations, skills, settings pages, people, promises, usage limits, attachments, handoffs, tidying up, and Toolroll's look. Search before saying something can't be done. What loads can be called from your next step in this reply, not in the same step.",
+    description: "Load your other tools, by exact name (up to 6, comma-separated) or by what you want to do. They cover the queue (order, reserve, release, cancel), editing a plan, agents and models, project activity and knowledge, acceptance evidence, flows, subagents, sweeps, the roadmap, Pages, Canvas feedback, cards and charts, Direct Chats, the web and GitHub, project tools and integrations, skills, settings pages, people, promises, usage limits, attachments, handoffs, tidying up, and Toolroll's look. Search before saying something can't be done. What loads can be called from your next step in this reply, not in the same step.",
     handle: (ctx, args) => {
       const state = ctx.findTools;
       if (state === undefined) return { ok: false, message: "find_tools works inside a conversation reply." };

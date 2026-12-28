@@ -52,7 +52,7 @@ test("the list is the same 103 tools with the same access; only what a reply sta
   // Nothing found before is loaded now, so the default set only shrank.
   const loadedBefore = [...words(BEFORE.loaded.read), ...words(BEFORE.loaded.act)];
   expect([...LEAD_CORE_TOOLS].filter(name => !loadedBefore.includes(name))).toEqual([]);
-  expect(LEAD_CORE_TOOLS.size).toBe(30);
+  expect(LEAD_CORE_TOOLS.size).toBe(31);
 });
 
 test.each(ALL)("%s is loaded or loads by its name, runs only once loaded, and has words on every surface", async name => {
@@ -142,7 +142,7 @@ test("a request in a person's words finds each tool that moved, and tidying", ()
     ["let it go again", "propose_unhold"], ["cancel this task", "propose_cancel"], ["what is next in the queue", "queue"], ["rewrite the plan", "propose_scope"],
     ["use another model for this", "propose_agents"], ["which model builds this", "get_agents"], ["repair the lockfile", "propose_dependency_repair"],
     ["check the evidence", "get_acceptance_evidence"], ["open a settings page", "get_controls"],
-    ["what questions are waiting", "list_decisions"], ["did it work", "get_action_status"], ["how long do tasks take", "get_project_activity"],
+    ["did it work", "get_action_status"], ["how long do tasks take", "get_project_activity"],
     ["catch me up on everything", "get_brief"], ["tighten this plan", "propose_scope"], ["reorder the queue", "propose_next"], ["put a task first in the queue", "propose_next"],
   ] as const) expect(findLeadTools(asked).map(one => one.name), asked).toContain(name);
   // Names alone load exactly those, whatever is already loaded among them; "queue" in a sentence is only a word.

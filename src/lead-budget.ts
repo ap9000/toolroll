@@ -17,7 +17,7 @@ export const LEAD_BUDGET_MULTIPLIER = 1.05;
  * (core) and the web and public GitHub (found on demand) joined the Lead's tools. The three full-registry baselines were
  * measured again when the six Page tools (found on demand) joined. The contract and every prefix that carries it were
  * measured again on 2026-12-27, when the contract went from 17,098 to 6,540 bytes; the core schemas and the prefixes that
- * carry only them, the same day, when the core went from 45 tools to 30. */
+ * carry only them, the same day, when the core went from 45 tools to 30 (31 since list_decisions stayed). */
 export const LEAD_BUDGET_BASELINES = Object.freeze({
   contractBytes: 6_540,
   coreToolSchemasBytes: 23_179,
