@@ -104,6 +104,10 @@ const STEP_BLOCKS: Partial<Record<FlowStageKind, StepBlock>> = {
     group: "more", color: "end", symbol: "flag.fill", say: [{ text: "Finish" }] },
 };
 
+/** The words and icon of any kind, for a screen that shows a step and never its settings. */
+export const stepBlockOf = (kind: FlowStageKind): Pick<StepBlock, "name" | "does" | "symbol" | "color"> =>
+  STEP_BLOCKS[kind] ?? { name: FLOW_KIND_WORDS[kind].label, does: FLOW_KIND_WORDS[kind].about, symbol: "square.stack.fill", color: "end" };
+
 /** A hint calls the other steps what the blocks are called. The apps have an Insert menu for the {{fill-ins}}. */
 const blockHint = (hint: string, everyday: boolean) => hint
   .replace(/ ?(?:Use|Fill-ins include) \{\{.*/, everyday ? "" : " Insert adds the request, its details or what an earlier block made.").trim()
@@ -150,7 +154,7 @@ export function startBlock(config: TriggerConfig, paused: boolean): StartBlock {
   }
 }
 
-function scheduleWords(text: string): string {
+export function scheduleWords(text: string): string {
   const schedule = parseSchedule(text);
   if (schedule === null) return "On a schedule";
   if (schedule.kind === "every") {

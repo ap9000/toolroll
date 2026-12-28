@@ -169,7 +169,7 @@
 
 /* Shared with the drawing's page (flow-view.css, loaded only there). */
 .fl-page { min-width: 0; padding-bottom: 32px; }
-:is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-terms ul { margin: 6px 0; padding-left: 18px; display: grid; gap: var(--tr-space-xs); font-size: 12.5px; }
+:is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-terms ul { margin: 6px 0; padding-left: 18px; display: grid; gap: var(--tr-space-xs); white-space: pre-line; font-size: 12.5px; }
 :is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-terms .k-note { overflow-wrap: anywhere; }
 :is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-check { display: flex; align-items: flex-start; gap: var(--tr-space-sm); min-height: 32px; }
 :is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-check input { margin-top: 3px; accent-color: var(--tr-text-primary); }

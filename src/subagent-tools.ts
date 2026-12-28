@@ -16,6 +16,7 @@
  * so a limit holds in code, not only in the soul file's words. Every call,
  * made or not, is a receipt on the card and on the subagent's page.
  */
+import { canonicalJson } from "./canonical-json.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import type { ToolCaller } from "./flow-actions.js";
 import { scrubSecrets } from "./flow-secrets.js";
@@ -26,7 +27,9 @@ import type { Store, SubagentCallRow, SubagentGrantRow, SubagentRow, ToolActionI
 
 /** Lists what a tool offers; injectable so tests never start a server. */
 export type ToolLister = (spec: ToolSpec, values: Record<string, string>) => Promise<{ ok: true; actions: ToolActionInfo[] } | { ok: false; problem: string }>;
-export type ToolIo = { callTool?: ToolCaller; listTools?: ToolLister; toolHome?: string | undefined; fenceAvailable?: () => boolean };
+export type ToolIo = { callTool?: ToolCaller; listTools?: ToolLister; toolHome?: string | undefined; fenceAvailable?: () => boolean;
+  /** Right before a call goes out: throws when the step it is made for is no longer this worker's. */
+  go?: () => void };
 
 /** Actions whose names say they only read start as "do it"; everything else asks first until its manager says otherwise. */
 const READ_VERB = /^(get|list|search|find|read|fetch|lookup|look_up|query|show|describe|count|check|view|retrieve)([_.-]|$)/i;
@@ -60,6 +63,32 @@ export function ruleFor(grant: Pick<SubagentGrantRow, "actions" | "rules">, acti
     if (value > rule.limit.over) return { use: "ask", why: `${rule.limit.field} ${value} is over the limit of ${rule.limit.over}.` };
   }
   return { use: "free", why: "" };
+}
+
+/** What the receipt of a call that got no answer ends with, whether the tool or Toolroll stopped in the middle. */
+export const MAY_HAVE_ACTED = "Nobody can tell whether it went through.";
+
+/** Whether this call got no answer, so it may have gone through all the same. */
+export const mayHaveGone = (call: Pick<SubagentCallRow, "state" | "result">): boolean => call.state === "failed" && call.result?.endsWith(MAY_HAVE_ACTED) === true;
+
+/** Whether one of a project's tools says itself that this action only reads (`readOnlyHint`): by its last test, or by a
+ * listing a subagent was given when the test doesn't know the action. A rule that lets a subagent use it freely doesn't
+ * say so, and neither does its name. */
+export function onlyReads(store: Store, repo: string, tool: string, action: string): boolean {
+  const test = projectToolsOf(store, repo).find(one => one.name === tool)?.lastTest;
+  if (test?.reads !== undefined && (test.reads.includes(action) || test.tools.includes(action))) return test.reads.includes(action);
+  return store.subagents([repo]).some(mate => store.subagentGrant(mate.id, tool)?.actions.some(one => one.name === action && one.readOnly) === true);
+}
+
+/** The rule for a call on this card: an action that does more than read, once a call of it here got no answer, isn't made
+ * again without a person, whatever its own rule allows and however often the card comes back; and that person is told.
+ * (The receipts are the record, so a restart changes nothing.) */
+export function ruleOnCard(grant: Pick<SubagentGrantRow, "tool" | "rules" | "actions">, info: ToolActionInfo, input: Record<string, unknown>, made: readonly SubagentCallRow[]): ReturnType<typeof ruleFor> {
+  const rule = ruleFor(grant, info.name, input);
+  const unsure = info.readOnly || rule.use === "never" ? [] : made.filter(one => one.tool === grant.tool && one.action === info.name && mayHaveGone(one));
+  if (unsure.length === 0) return rule;
+  const said = `${unsure.some(one => canonicalJson(one.input) === canonicalJson(input)) ? "This very call was made on this card before" : `An earlier ${info.name} call on this card was made`} and got no answer, so it may have gone through already.`;
+  return { use: "ask", why: rule.use === "ask" ? `${rule.why} ${said}` : said };
 }
 
 /** A rule in words, for the subagent's turn and its page. */
@@ -239,36 +268,39 @@ const blank = (text: string) => redactSecretLines(text, scanForSecrets(text));
  * tool that says it failed is an answer the subagent reads, not trouble.
  */
 export async function makeCall(store: Store, call: SubagentCallRow, repo: string, io: ToolIo, now: Date, options: { byPerson?: boolean } = {}): Promise<SubagentCallRow> {
+  /** The call is over. An undo that certainly wasn't made leaves the original as it was, in the same write. */
+  const end = (from: SubagentCallRow["state"][], state: "done" | "failed" | "refused", result: string): SubagentCallRow => store.transact(() => {
+    if (store.moveSubagentCall(call.id, from, { state, result }, now) && call.undoOf !== null && state !== "done" && !mayHaveGone({ state, result })) store.clearSubagentCallUndone(call.undoOf, now);
+    return store.subagentCall(call.id)!;
+  });
   // Its rules are read again at the moment of the call: a tool taken away, or an action set to never, since it was approved stops it.
   // (A person's own undo (v97) needs the tool still granted, not the subagent's rule for that action.)
   const grant = store.subagentGrant(call.subagent, call.tool);
   if (grant === null || (options.byPerson !== true && ruleFor(grant, call.action, call.input).use === "never")) {
-    store.moveSubagentCall(call.id, ["approved", "running"], { state: "refused", result: "Its rules changed before the call was made." }, now);
-    return store.subagentCall(call.id)!;
+    return end(["approved", "running"], "refused", "Its rules changed before the call was made.");
   }
   // Sprint 8: nor does a call to a tool the organisation policy doesn't allow (a person's undo included).
   const disallowed = toolRefusal(store.orgPolicy(), call.tool);
-  if (disallowed !== null) {
-    store.moveSubagentCall(call.id, ["approved", "running"], { state: "refused", result: disallowed }, now);
-    return store.subagentCall(call.id)!;
-  }
-  if (call.state !== "running" && !store.moveSubagentCall(call.id, ["approved"], { state: "running" }, now)) return store.subagentCall(call.id)!;
+  if (disallowed !== null) return end(["approved", "running"], "refused", disallowed);
+  // An undo's `decided_at` becomes when it began, so one Toolroll stopped in the middle of is found (subagent-week.ts).
+  if (call.state !== "running" && !store.moveSubagentCall(call.id, ["approved"], { state: "running", ...(call.undoOf === null || call.decidedBy === null ? {} : { decidedBy: call.decidedBy }) }, now)) return store.subagentCall(call.id)!;
   const tool = projectToolsOf(store, repo).find(one => one.name === call.tool);
-  if (tool === undefined) {
-    store.moveSubagentCall(call.id, ["running"], { state: "failed", result: `There's no tool called ${call.tool} in this project any more.` }, now);
-    return store.subagentCall(call.id)!;
-  }
+  if (tool === undefined) return end(["running"], "failed", `There's no tool called ${call.tool} in this project any more.`);
   const values = readToolSecrets(repo, tool.name, io.toolHome);
+  try { io.go?.(); } catch (error) {
+    end(["running"], "refused", "Another worker had this step by then.");
+    throw error;
+  }
   let answer;
   try {
     answer = await (io.callTool ?? ((spec, secrets, name, given) => callProjectTool(spec, secrets, name, given, { timeoutMs: 120_000, omitEnv: ALL_CREDENTIAL_ENV, server: serverOf(store, repo, io) })))(tool.spec, values, call.action, call.input);
   } catch (error) {
     answer = { ok: false as const, problem: error instanceof Error ? error.message : "It couldn't be reached." };
   }
-  const text = answer.ok ? blank(scrubSecrets(answer.text, values)).trim() : answer.problem;
+  const text = answer.ok ? blank(scrubSecrets(answer.text, values)).trim()
+    : answer.unanswered === true ? `${answer.problem} ${MAY_HAVE_ACTED}` : answer.problem;
   const kept = text.length <= RESULT_CHARS ? text : `${text.slice(0, RESULT_CHARS - 1)}…`;
-  store.moveSubagentCall(call.id, ["running"], { state: answer.ok && !answer.isError ? "done" : "failed", result: kept || (answer.ok ? "(no answer)" : "It couldn't be reached.") }, now);
-  return store.subagentCall(call.id)!;
+  return end(["running"], answer.ok && !answer.isError ? "done" : "failed", kept || (answer.ok ? "(no answer)" : "It couldn't be reached."));
 }
 
 /** A receipt in words: what happened to the call. */
@@ -284,13 +316,23 @@ export function callOutcome(call: SubagentCallRow): string {
   }
 }
 
+/** The undo a person asked for of this call, the latest. */
+const undoing = (store: Store, call: SubagentCallRow): SubagentCallRow | null => store.subagentCallsOn(call.card, call.entry).filter(one => one.undoOf === call.id).at(-1) ?? null;
+/** Whether a call was undone for certain, not only asked to be. */
+export const wasUndone = (store: Store, call: SubagentCallRow): boolean => call.undoneBy !== null && (undoing(store, call)?.state ?? "done") === "done";
+
 /** A receipt as a person reads it on the card: what happened, and who decided. */
 export function receiptWords(store: Store, call: SubagentCallRow): string {
   switch (call.state) {
     case "asked": { const question = store.subagentQuestionForCall(call.id); return `Waiting for ${question?.askedOf ?? "a person"} to approve`; }
     case "approved": case "running": return call.decidedBy === null ? "Making it now" : `${call.decidedBy} approved · making it now`;
-    case "done": return call.undoneBy !== null ? `Done · undone by ${call.undoneBy}` : call.undoOf !== null ? `Undid ${store.subagentCall(call.undoOf)?.action ?? "a call"} · done` : call.decidedBy === null ? "Done" : `${call.decidedBy} approved · done`;
-    case "failed": return call.decidedBy === null ? "Failed" : `${call.decidedBy} approved · failed`;
+    case "done": {
+      if (call.undoneBy === null || wasUndone(store, call)) return call.undoneBy !== null ? `Done · undone by ${call.undoneBy}` : call.undoOf !== null ? `Undid ${store.subagentCall(call.undoOf)?.action ?? "a call"} · done` : call.decidedBy === null ? "Done" : `${call.decidedBy} approved · done`;
+      const undo = undoing(store, call);
+      return undo !== null && mayHaveGone(undo) ? `Done · ${call.undoneBy} asked to undo it, and no answer came: it may be undone. Look in ${call.tool}` : `Done · being undone by ${call.undoneBy}`;
+    }
+    case "failed": if (mayHaveGone(call)) return `${call.decidedBy === null ? "" : `${call.decidedBy} ${call.undoOf === null ? "approved" : "asked"} · `}No answer: it may have gone through. Look in ${call.tool}`;
+      return call.decidedBy === null ? "Failed" : `${call.decidedBy} approved · failed`;
     case "denied": { const said = store.subagentQuestionForCall(call.id)?.answer; return `${call.decidedBy ?? "A person"} said no${said ? `: ${said}` : ""}`; }
     default: return `Not made: ${call.result ?? "outside its rules"}`;
   }

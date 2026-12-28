@@ -36,7 +36,7 @@ import { MARKER } from './worktree.js';
 import { ADD_TESTS_ACTION, CHECKS_FINISHED, CHECKS_REQUESTED, CHECKS_STARTED, FOLLOW_UP_LOG, FOLLOW_UP_RECEIPT, withFollowUps } from './result-follow-ups.js';
 import { AUTO_FINISH_ACTOR, COMPLETION_ACTION, LANDED_ACTOR, landedReasonOf } from './result-completion.js';
 import { PARENT_WAIT_OWNER, PARENT_WAIT_PREFIX, parentOfWaitReason, parentWaitWords } from './follow-up-parent.js';
-import { ASKS, CODE_READING, STORAGE_HOLD_PREFIX, NEED_ASK, NEEDS, askChipOf, failedAttemptSentence, processNeedOf, questionWhileReviewingWords, resultHoldUpSentence, type Ask, type AskChip, type NeedContext, type NeedKey, type WaitKey } from './needs-you.js';
+import { ASKS, CODE_READING, STARTING, STORAGE_HOLD_PREFIX, NEED_ASK, NEEDS, askChipOf, failedAttemptSentence, processNeedOf, questionWhileReviewingWords, resultHoldUpSentence, type Ask, type AskChip, type NeedContext, type NeedKey, type WaitKey } from './needs-you.js';
 import { launchHoldSentence } from './launch-failures.js';
 import { agentlessCommand, DETACHED_PROJECT, NO_AGENT_TITLE, noAgentWords, retryWhenWords, signInAgainWords } from './dispatch.js';
 import { notInstalledWords } from './agent-detect.js';
@@ -421,7 +421,11 @@ const projectionSql = (selected: boolean) => `WITH RECURSIVE admitted AS MATERIA
     WHEN state='done' THEN 'result-needs-attention'
     WHEN custody_unresolved AND live_lease IS NULL THEN 'process-needs-attention'
     WHEN state='failed' THEN 'failed'
-    WHEN live_lease IS NOT NULL THEN CASE WHEN question_id IS NOT NULL OR agent_ask IS NOT NULL THEN 'waiting-decision' ELSE 'running' END
+    WHEN live_lease IS NOT NULL THEN CASE WHEN question_id IS NOT NULL OR agent_ask IS NOT NULL THEN 'waiting-decision'
+      -- Taken, with no attempt open yet (or its start failed and it's going back): it's starting (itemOf), as dispatch.ts says too.
+      WHEN live_run IS NULL AND state='queued' THEN CASE WHEN plan='requested' AND NOT COALESCE(approved AND dispatch_approval,0) THEN 'planning-ready'
+        WHEN deliverable='report' THEN 'scouting-ready' ELSE 'queued' END
+      ELSE 'running' END
     WHEN state='running' OR unfinished IS NOT NULL THEN 'vanished-run'
     WHEN EXISTS(SELECT 1 FROM sqlite_master WHERE type='trigger' AND name GLOB 'so_desktop_update_*') THEN 'updating'
     WHEN hold_kind='backoff' AND substr(hold_reason,1,${STORAGE_HOLD_PREFIX.length})='${STORAGE_HOLD_PREFIX}' THEN 'storage-blocked'
@@ -1432,6 +1436,7 @@ function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (ta
   // A launch that kept failing (launch-failures.ts): what failed, in its own words, and Try again.
   if (code === 'launch-blocked') { detail = launchHoldSentence(holdReason ?? ''); actionCode = 'unhold'; actionLabel = NEEDS.launch.action.label; }
   if (code === 'cancelled') detail = 'This task was cancelled.';
+  if (['queued', 'planning-ready', 'scouting-ready'].includes(code) && n(row, 'live_lease') === 1) detail = STARTING.detail;
   // The same failure again and again: what failed, and the two ways on.
   // A plan that stopped on its checks: what stopped it and the way on (the problems themselves are on the task).
   if (code === 'plan-stopped') detail = (holdReason ?? '').startsWith('malformed-decision') ? "The planner's question didn't pass its checks. Plan again, or edit the task." : "The plan didn't pass its checks. Plan again, or edit the task.";

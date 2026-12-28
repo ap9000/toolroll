@@ -116,7 +116,7 @@
 :is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-checks { border: 0; margin: 0; padding: 0; display: grid; gap: var(--tr-space-sm); min-width: 0; }
 :is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-checks legend { padding: 0; margin-bottom: var(--tr-space-xs); font-weight: 500; }
 :is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-signs { display: grid; gap: 6px; padding: var(--tr-space-md); border: 1px solid var(--tr-separator); border-radius: var(--tr-radius-group); }
-:is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-signs ul { margin: 0; padding-left: 18px; display: grid; gap: var(--tr-space-xs); font-size: 12.5px; overflow-wrap: anywhere; }
+:is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-signs ul { margin: 0; padding-left: 18px; display: grid; gap: var(--tr-space-xs); white-space: pre-line; font-size: 12.5px; overflow-wrap: anywhere; }
 
 /* A setting's native select, with the kit's chevron. The utilities are important, so its room is too. */
 :is([data-view] .fl-page, [data-view].fl-drawer-body, [data-workflow-editor]) :is(select, .fl-kind).bg-field { padding-inline-end: 32px !important; text-overflow: ellipsis; background-repeat: no-repeat; background-position: right 17px center, right 12px center; background-size: 5px 5px;

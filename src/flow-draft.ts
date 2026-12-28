@@ -11,6 +11,7 @@ import { inEvalWorld } from "./eval-gate.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import { run } from "./exec.js";
 import { CLAUDE_NO_TOOLS_ARGS, CLAUDE_ONE_SHOT_CACHE_ENV, CLAUDE_SIGNED_OUT, claudeJsonBody, claudeModelArgs, inScratchDir, type CommandRunner } from "./claude-print.js";
+import { withRunOptions } from "./flow-options.js";
 import { fillFlowText, type FlowDefinition, type FlowStage } from "./flows.js";
 import { ALL_CREDENTIAL_ENV } from "./provider.js";
 import { LIMITS } from "./decision.js";
@@ -33,7 +34,7 @@ const clip = (text: string, cap: number) => text.length <= cap ? text : `${text.
 /** What Claude is asked: the zone's instructions, then the card as data — with the last draft and a person's note when it
  * was sent back. `shorten`: the repair turn, with the draft that came back too long and what to cut it to. */
 export function draftPrompt(stage: FlowStage, card: DraftCard, definition: FlowDefinition, shorten: { draft: string; ask: string } | null = null): string {
-  const ask = fillFlowText(stage.instructions ?? "", card);
+  const ask = fillFlowText(withRunOptions(stage.instructions ?? "", definition, stage.id, card.outputs), card);
   const earlier = definition.stages.filter(one => one.id !== stage.id && card.outputs[one.id] !== undefined)
     .map(one => `From ${one.title}:\n${clip(card.outputs[one.id]!, TEXT_LIMITS.stageOutput)}`);
   const previous = card.outputs[stage.id];

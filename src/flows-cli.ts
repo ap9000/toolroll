@@ -17,7 +17,7 @@ import { exportFlow, fetchFlowFile, FLOW_FILE_MAX_BYTES, FlowFileError, importFl
 import { describeStandingOrder } from './flow-schedule.js';
 import { STARTER_FLOWS, starterFlowOf, starterOf, startersFor, starterTerms, switchOnStarter } from './flow-starters.js';
 import { addFlowTriggerTo, checkFlowTriggerNow, describeTrigger, removeFlowTrigger, setFlowTriggerOn, triggerConfigOf, validateTriggerConfig, type TriggerIo, rawTakesDeliveries } from './flow-triggers.js';
-import { deciderOf, FLOW_KIND_WORDS, FLOW_TEMPLATES, flowDigest, flowFromSteps, flowTerms, scriptGets, stepsFor, usesSecret, type FlowDefinition, type FlowStage } from './flows.js';
+import { deciderOf, FLOW_KIND_WORDS, FLOW_TEMPLATES, flowDigest, flowFromSteps, flowOptionLines, flowTerms, scriptGets, stepsFor, usesSecret, type FlowDefinition, type FlowStage } from './flows.js';
 import { prepareUnattendedCandidates, activeUnattendedGrant, parseUnattendedAsk, revokeUnattended, signUnattended, unattendedViewOf, unattendedWords, untilWords, UNATTENDED_MAX_RUNS } from './flow-unattended.js';
 import { browserApprovalDigest, browserTerms, browserTermsOf, browserViewOf, revokeFlowBrowser, signFlowBrowser } from './flow-browser.js';
 import { MODE_MAX_DAYS } from './modes.js';
@@ -358,7 +358,7 @@ export async function runFlowsCommand(positional: readonly string[], flags: Flag
     record(flow.repo, 'accepted', `flow #${flow.id} on until ${signed.grant.absoluteExpiry}`);
     return ok({ applied: true, unattended: unattendedJson(store, flow, now) }, [
       `${flow.name} runs on its own until ${untilWords(signed.grant.absoluteExpiry)}. Signed by ${who}:`,
-      ...unattendedWords(signed.grant.terms).map(line => `  ${line}`),
+      ...[...unattendedWords(signed.grant.terms), ...flowOptionLines(flow.definitionJson)].map(line => `  ${line}`),
       `Revoke: toolroll flows unattended ${flow.id} off`,
     ]);
   }
@@ -378,7 +378,7 @@ export async function runFlowsCommand(positional: readonly string[], flags: Flag
     if (terms === null || terms.zones.length === 0) return refuse(flow.repo, 'refused', terms === null ? 'A zone that starts a browser has no script it can approve: missing, waiting for approval, or one that runs a project file (write the script on the zone instead). Nothing was changed.'
       : `No zone in ${flow.name} says it starts a browser. Mark its script zone with browser: true (flows edit), then approve. Nothing was changed.`);
     const digest = browserApprovalDigest(terms);
-    if (!flags.has('yes')) return preview(flow.repo, `Approve browser use in the ${flow.name} flow`, [...browserTerms(terms.zones), `Approval digest ${digest}: approve exactly this with --yes --digest ${digest}.`], { flowId: flow.id, digest, zones: terms.zones });
+    if (!flags.has('yes')) return preview(flow.repo, `Approve browser use in the ${flow.name} flow`, [...browserTerms(terms.zones), ...flowOptionLines(flow.definitionJson), `Approval digest ${digest}: approve exactly this with --yes --digest ${digest}.`], { flowId: flow.id, digest, zones: terms.zones });
     // A person's own proof only: a lead's or remote run's token passes the approver check above but never approves this.
     // The digest the person read is required: approving with --yes alone could approve something they never saw.
     const given = text('digest');

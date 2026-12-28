@@ -149,15 +149,16 @@ export function flowSendPaths(content: FlowSendContent): { label: string; path: 
   return content.links.filter((one): one is { label: string; path: string } => "path" in one);
 }
 
-/** A visit's content, kept the first time; later passes (and every chat app) read the same one. */
-function keep(store: Store, flow: FlowRow, definition: FlowDefinition, stage: FlowStage, card: FlowCardRow, now: Date, evidenceRoot: string | undefined): { content: FlowSendContent; person: string; fresh: boolean } {
+/** A visit's content, and `first`: keep it, with what goes with it, in one write the first time (so stopping in between
+ * never loses the person's message); later passes (and every chat app) read the same one. */
+function keep(store: Store, flow: FlowRow, definition: FlowDefinition, stage: FlowStage, card: FlowCardRow, now: Date, evidenceRoot: string | undefined): { content: FlowSendContent; person: string; first: (withIt: () => void) => void } {
   const person = flowPersonOf(card, flow);
   const kept = store.flowSend(card.id, card.entry);
   const read = kept === null ? null : readFlowSend(kept.contentJson);
-  if (kept !== null && read !== null) return { content: read, person: kept.person, fresh: false };
+  if (kept !== null && read !== null) return { content: read, person: kept.person, first: () => {} };
   const content = flowSendContent(store, flow, definition, stage, card, now, evidenceRoot);
-  const fresh = store.recordFlowSend({ card: card.id, entry: card.entry, stage: stage.id, person, contentJson: flowSendForStore(content, stage.kind === "choose" ? cardBuild(store, card).result : undefined) }, now);
-  return { content, person, fresh };
+  const contentJson = flowSendForStore(content, stage.kind === "choose" ? cardBuild(store, card).result : undefined);
+  return { content, person, first: withIt => store.transact(() => { if (store.recordFlowSend({ card: card.id, entry: card.entry, stage: stage.id, person, contentJson }, now)) withIt(); }) };
 }
 
 /** One notice to the person, and its screenshots after it. Never as anyone's own act: they asked for it in the flow. */
@@ -175,11 +176,12 @@ function enqueue(store: Store, flow: FlowRow, card: FlowCardRow, person: string,
 
 /** A "Send to me" visit: what the step before produced, to the person once; the card moves on after. */
 export function sendStep(store: Store, flow: FlowRow, definition: FlowDefinition, stage: FlowStage, card: FlowCardRow, now: Date, evidenceRoot?: string): void {
-  const { content, person, fresh } = keep(store, flow, definition, stage, card, now, evidenceRoot);
-  if (!fresh) return;
-  store.updateFlowCard(card.id, { outputs: withStageHandoff(card.outputs, stage.id, { text: flowSendText(content) }) }, now);
-  enqueue(store, flow, card, person, content, { key: `flow-send:${card.id}:${card.entry}`, kind: "flow-card", attention: false,
-    subject: `${flow.name}: ${content.title}`, body: [content.summary, ...content.links.filter((one): one is { label: string; url: string } => "url" in one).map(one => `${one.label}: ${one.url}`)].join("\n\n") }, now);
+  const { content, person, first } = keep(store, flow, definition, stage, card, now, evidenceRoot);
+  first(() => {
+    store.updateFlowCard(card.id, { outputs: withStageHandoff(card.outputs, stage.id, { text: flowSendText(content) }) }, now);
+    enqueue(store, flow, card, person, content, { key: `flow-send:${card.id}:${card.entry}`, kind: "flow-card", attention: false,
+      subject: `${flow.name}: ${content.title}`, body: [content.summary, ...content.links.filter((one): one is { label: string; url: string } => "url" in one).map(one => `${one.label}: ${one.url}`)].join("\n\n") }, now);
+  });
 }
 
 /** A "Person chooses" visit: the same content with the zone's options, to the person once; the card waits for their choice. */
@@ -187,12 +189,11 @@ export function chooseStep(store: Store, flow: FlowRow, definition: FlowDefiniti
   const stands = visitStands(store, card, stage, flowPersonOf(card, flow), now);
   if (stands === "changed") { askAgain(store, card, stage.id, null, now); return; }
   if (stands === "coming") { if (card.waiting !== NEWER_COMING) store.updateFlowCard(card.id, { waiting: NEWER_COMING }, now); return; }
-  const { content, person, fresh } = keep(store, flow, definition, stage, card, now, evidenceRoot);
+  const { content, person, first } = keep(store, flow, definition, stage, card, now, evidenceRoot);
   const waiting = `Waiting for ${person} to choose`;
   if (card.waiting !== waiting) store.updateFlowCard(card.id, { waiting }, now);
-  if (!fresh) return;
-  enqueue(store, flow, card, person, content, { key: `flow-choose:${card.id}:${card.entry}`, kind: "flow-decision", attention: true,
-    subject: `${flow.name}: ${content.title}`, body: [askedAbout(store, card, person), flowChooseBody(content)].filter(one => one !== "").join("\n\n") }, now);
+  first(() => enqueue(store, flow, card, person, content, { key: `flow-choose:${card.id}:${card.entry}`, kind: "flow-decision", attention: true,
+    subject: `${flow.name}: ${content.title}`, body: [askedAbout(store, card, person), flowChooseBody(content)].filter(one => one !== "").join("\n\n") }, now));
 }
 
 /** The words above a choice's buttons: what was done, then what to do. */

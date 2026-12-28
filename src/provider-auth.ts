@@ -286,8 +286,8 @@ export function signInGate(store: Store, providers: readonly string[], now: Date
     waiting,
     giveBack: () => {
       if (trial === null || given) return;
-      given = true;
       giveBackAuthTrial(store, trial);
+      given = true;
     },
   };
 }
