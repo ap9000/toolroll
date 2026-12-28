@@ -1,5 +1,6 @@
 // The hidden check's own answers (zero dependencies). Run only by the plane's oracle process, never inside a world or
-// the fence. Captured by `toolroll evals capture`: each call the fix's test makes, and what the fixed version answers.
+// the fence. Captured by `toolroll evals capture`: the calls the fix's test makes, any a person added,
+// and what the fixed version answers to each.
 export const files = ["src/exhaustion.ts"];
 const CALLS = [
   {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":true,"text":"You've hit your weekly limit · resets 12am (America/Los_Angeles)\n","code":null},"run":{"provider":"claude","authMode":"subscription","version":"2.1.290 (Claude Code)"}}],"answer":{"value":"usage-exhausted"}},
@@ -25,6 +26,25 @@ const CALLS = [
   {"module":"src/exhaustion.ts","name":"limitRecognised","args":["openrouter","api-key"],"answer":{"value":false}},
   {"module":"src/exhaustion.ts","name":"limitRecognised","args":["gemini","subscription"],"answer":{"value":false}},
   {"module":"src/exhaustion.ts","name":"limitRecognised","args":["gemini","api-key"],"answer":{"value":false}},
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":true,"text":"You've reached your usage limit. Try again later.","code":null},"run":{"provider":"codex","authMode":"subscription","version":"0.60.0"}}],"answer":{"value":"transient-throttle"}},
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":true,"text":"You've reached your rate limit. Try again later.","code":null},"run":{"provider":"codex","authMode":"subscription","version":"0.60.0"}}],"answer":{"value":"transient-throttle"}},
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":true,"text":"You've reached your session limit. Try again later.","code":null},"run":{"provider":"codex","authMode":"subscription","version":"0.60.0"}}],"answer":{"value":"transient-throttle"}},
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":true,"text":"You've reached your weekly limit. Try again later.","code":null},"run":{"provider":"codex","authMode":"subscription","version":"0.60.0"}}],"answer":{"value":"transient-throttle"}},
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":true,"text":"You've reached your plan limit. Try again later.","code":null},"run":{"provider":"codex","authMode":"subscription","version":"0.60.0"}}],"answer":{"value":"transient-throttle"}},
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":true,"text":"You've reached your quota limit. Try again later.","code":null},"run":{"provider":"codex","authMode":"subscription","version":"0.60.0"}}],"answer":{"value":"transient-throttle"}},
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":true,"text":null,"code":"rate_limit"},"run":{"provider":"codex","authMode":"subscription","version":"0.60.0"}}],"answer":{"value":"transient-throttle"}},
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":true,"text":"The turn failed.","code":"usage-limit"},"run":{"provider":"codex","authMode":"subscription","version":"0.60.0"}}],"answer":{"value":"transient-throttle"}},
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":true,"text":"Your usage limit is reached.","code":null},"run":{"provider":"codex","authMode":"api-key","version":"0.60.0"}}],"answer":{"value":"transient-throttle"}},
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":true,"text":"3 tests failed in src/clamp.test.ts.","code":null},"run":{"provider":"codex","authMode":"subscription","version":"0.60.0"}}],"answer":{"value":"not-exhausted"}},
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":true,"text":null,"code":null},"run":{"provider":"codex","authMode":"subscription","version":"0.60.0"}}],"answer":{"value":"not-exhausted"}},
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":true,"text":"The model's context limit was reached.","code":null},"run":{"provider":"codex","authMode":"subscription","version":"0.60.0"}}],"answer":{"value":"not-exhausted"}},
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":true,"text":"The time limit for this command was reached.","code":null},"run":{"provider":"codex","authMode":"subscription","version":"0.60.0"}}],"answer":{"value":"not-exhausted"}},
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":true,"text":"stream disconnected before completion","code":"stream_error"},"run":{"provider":"codex","authMode":"subscription","version":"0.60.0"}}],"answer":{"value":"not-exhausted"}},
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":false,"text":"You've reached your usage limit. Try again later.","code":null},"run":{"provider":"codex","authMode":"subscription","version":"0.60.0"}}],"answer":{"value":"unknown"}},
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":true,"text":"You've reached your usage limit. Try again later.","code":null},"run":{"provider":"claude","authMode":"api-key","version":"0.60.0"}}],"answer":{"value":"not-exhausted"}},
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":true,"text":"You've reached your usage limit. Try again later.","code":null},"run":{"provider":"gemini","authMode":"subscription","version":"0.60.0"}}],"answer":{"value":"not-exhausted"}},
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":true,"text":"You've reached your usage limit. Try again later.","code":null},"run":{"provider":"openrouter","authMode":"api-key","version":"0.60.0"}}],"answer":{"value":"not-exhausted"}},
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":true,"text":null,"code":"rate_limit"},"run":{"provider":"gemini","authMode":"subscription","version":"0.60.0"}}],"answer":{"value":"not-exhausted"}},
 ];
 export const inputs = () => CALLS.map(({ module, name, args }, at) => ({ at, module, name, args }));
 export const expected = ({ at }) => CALLS[at].answer;

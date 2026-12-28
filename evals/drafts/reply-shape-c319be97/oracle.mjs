@@ -1,5 +1,6 @@
 // The hidden check's own answers (zero dependencies). Run only by the plane's oracle process, never inside a world or
-// the fence. Captured by `toolroll evals capture`: each call the fix's test makes, and what the fixed version answers.
+// the fence. Captured by `toolroll evals capture`: the calls the fix's test makes, any a person added,
+// and what the fixed version answers to each.
 export const files = ["src/html.ts","src/reply-shape.ts"];
 const CALLS = [
   {"module":"src/reply-shape.ts","name":"shapeReply","args":["Run `git log r1 --grep=#42` to see it.\n\n- first\n- second\n\n```\n## not a header 4f2a9c1b4f2a9c1b\n```"],"answer":{"value":"Run `git log r1 --grep=#42` to see it.\n\n- first\n- second\n\n```\n## not a header 4f2a9c1b4f2a9c1b\n```"}},
@@ -100,6 +101,30 @@ const CALLS = [
   {"module":"src/reply-shape.ts","name":"shapeReply","args":["Done. [Review it](/direct-chats/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)",{}],"answer":{"value":"Done. Review it"}},
   {"module":"src/reply-shape.ts","name":"shapeReply","args":["See [this](/t/payout)",{"appOrigin":"http://127.0.0.1:4180"}],"answer":{"value":"See [this](/t/payout)"}},
   {"module":"src/reply-shape.ts","name":"shapeReply","args":["[x](/direct-chats/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/../../settings)",{"appOrigin":"http://127.0.0.1:4180"}],"answer":{"value":"[x](/direct-chats/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/../../settings)"}},
+  {"module":"src/reply-shape.ts","name":"shapeReply","args":["Done. [Review it](/direct-chats/0123456789abcdef0123456789abcdef)",{"appOrigin":"https://so.example.com"}],"answer":{"value":"Done. [Review it](https://so.example.com/direct-chats/0123456789abcdef0123456789abcdef)"}},
+  {"module":"src/reply-shape.ts","name":"shapeReply","args":["Done. [Review it](/direct-chats/0123456789abcdef0123456789abcdef)",{"appOrigin":"https://so.example.com/"}],"answer":{"value":"Done. [Review it](https://so.example.com/direct-chats/0123456789abcdef0123456789abcdef)"}},
+  {"module":"src/reply-shape.ts","name":"shapeReply","args":["Done. [Review it](/direct-chats/0123456789abcdef0123456789abcdef)",{"appOrigin":[null,"ftp://files.example.com","https://so.example.com/","http://127.0.0.1:4180"]}],"answer":{"value":"Done. [Review it](https://so.example.com/direct-chats/0123456789abcdef0123456789abcdef)"}},
+  {"module":"src/reply-shape.ts","name":"shapeReply","args":["Done. [Review it](/direct-chats/0123456789abcdef0123456789abcdef)",{"appOrigin":["http://127.0.0.1:4180","https://so.example.com"]}],"answer":{"value":"Done. [Review it](http://127.0.0.1:4180/direct-chats/0123456789abcdef0123456789abcdef)"}},
+  {"module":"src/reply-shape.ts","name":"shapeReply","args":["Done. [Review it](/direct-chats/0123456789abcdef0123456789abcdef)",{"appOrigin":[null]}],"answer":{"value":"Done. Review it"}},
+  {"module":"src/reply-shape.ts","name":"shapeReply","args":["Done. [Review it](/direct-chats/0123456789abcdef0123456789abcdef)",{"appOrigin":["ftp://files.example.com"]}],"answer":{"value":"Done. Review it"}},
+  {"module":"src/reply-shape.ts","name":"shapeReply","args":["Done. [Review it](/direct-chats/0123456789abcdef0123456789abcdef)",{"appOrigin":null}],"answer":{"value":"Done. Review it"}},
+  {"module":"src/reply-shape.ts","name":"shapeReply","args":["Done. [Review it](/direct-chats/0123456789abcdef0123456789abcdef)"],"answer":{"value":"Done. Review it"}},
+  {"module":"src/reply-shape.ts","name":"shapeReply","args":["[One](/direct-chats/0123456789abcdef0123456789abcdef) and [two](/direct-chats/fedcba9876543210fedcba9876543210)",{"appOrigin":"https://so.example.com"}],"answer":{"value":"[One](https://so.example.com/direct-chats/0123456789abcdef0123456789abcdef) and [two](https://so.example.com/direct-chats/fedcba9876543210fedcba9876543210)"}},
+  {"module":"src/reply-shape.ts","name":"shapeReply","args":["[One](/direct-chats/0123456789abcdef0123456789abcdef) and [two](/direct-chats/fedcba9876543210fedcba9876543210)"],"answer":{"value":"One and two"}},
+  {"module":"src/reply-shape.ts","name":"shapeReply","args":["See [this page](/direct-chats/0123456789abcdef0123456789abcdef0) now.",{"appOrigin":"https://so.example.com"}],"answer":{"value":"See [this page](/direct-chats/) now."}},
+  {"module":"src/reply-shape.ts","name":"shapeReply","args":["See [this page](/direct-chats/0123456789abcdef0123456789abcdef0) now."],"answer":{"value":"See [this page](/direct-chats/) now."}},
+  {"module":"src/reply-shape.ts","name":"shapeReply","args":["See [this page](/direct-chats/0123456789abcdef0123456789abcdef/files) now.",{"appOrigin":"https://so.example.com"}],"answer":{"value":"See [this page](/direct-chats//files) now."}},
+  {"module":"src/reply-shape.ts","name":"shapeReply","args":["See [this page](/direct-chats/0123456789abcdef0123456789abcdef/files) now."],"answer":{"value":"See [this page](/direct-chats//files) now."}},
+  {"module":"src/reply-shape.ts","name":"shapeReply","args":["See [this page](/direct-chats/0123456789abcdef0123456789abcde) now.",{"appOrigin":"https://so.example.com"}],"answer":{"value":"See [this page](/direct-chats/) now."}},
+  {"module":"src/reply-shape.ts","name":"shapeReply","args":["See [this page](/direct-chats/0123456789abcdef0123456789abcde) now."],"answer":{"value":"See [this page](/direct-chats/) now."}},
+  {"module":"src/reply-shape.ts","name":"shapeReply","args":["See [this page](/direct-chats/0123456789ABCDEF0123456789ABCDEF) now.",{"appOrigin":"https://so.example.com"}],"answer":{"value":"See [this page](/direct-chats/0123456789ABCDEF0123456789ABCDEF) now."}},
+  {"module":"src/reply-shape.ts","name":"shapeReply","args":["See [this page](/direct-chats/0123456789ABCDEF0123456789ABCDEF) now."],"answer":{"value":"See [this page](/direct-chats/0123456789ABCDEF0123456789ABCDEF) now."}},
+  {"module":"src/reply-shape.ts","name":"shapeReply","args":["See [this page](/direct-chats/) now.",{"appOrigin":"https://so.example.com"}],"answer":{"value":"See [this page](/direct-chats/) now."}},
+  {"module":"src/reply-shape.ts","name":"shapeReply","args":["See [this page](/direct-chats/) now."],"answer":{"value":"See [this page](/direct-chats/) now."}},
+  {"module":"src/reply-shape.ts","name":"shapeReply","args":["See [this page](/settings/lead) now.",{"appOrigin":"https://so.example.com"}],"answer":{"value":"See [this page](/settings/lead) now."}},
+  {"module":"src/reply-shape.ts","name":"shapeReply","args":["See [this page](/settings/lead) now."],"answer":{"value":"See [this page](/settings/lead) now."}},
+  {"module":"src/reply-shape.ts","name":"shapeReply","args":["See [this page](/t/abc) now.",{"appOrigin":"https://so.example.com"}],"answer":{"value":"See [this page](/t/abc) now."}},
+  {"module":"src/reply-shape.ts","name":"shapeReply","args":["See [this page](/t/abc) now."],"answer":{"value":"See [this page](/t/abc) now."}},
 ];
 export const inputs = () => CALLS.map(({ module, name, args }, at) => ({ at, module, name, args }));
 export const expected = ({ at }) => CALLS[at].answer;
