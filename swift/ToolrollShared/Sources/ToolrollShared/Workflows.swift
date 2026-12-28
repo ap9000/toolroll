@@ -47,6 +47,20 @@ public struct WorkflowInput: Codable, Sendable, Equatable {
     public let answers: [String]?
     public let proposal: Int?
     public let edit: WorkflowEdit.Draft?
+    /// What was on screen when the change was made, and the change.
+    public private(set) var stamp: String?
+    public private(set) var change: WorkflowPower?
+
+    public init(_ source: WorkflowEdit, change: WorkflowPower) {
+        project = source.project
+        id = source.id
+        revision = source.revision
+        stamp = source.intent?.stamp
+        self.change = change
+        answers = nil
+        proposal = nil
+        edit = nil
+    }
 
     public init(_ source: WorkflowEdit, draft: WorkflowEdit.Draft) {
         project = source.project
@@ -95,6 +109,15 @@ public struct WorkflowReview: Codable, Sendable {
     public let title, project, button, digest, nonce: String
     public let lines: [String]
     public static func example(_ input: WorkflowInput) -> Self {
+        if let change = input.change {
+            let row = switch change.act {
+            case "schedule": Row(kind: "fact", label: "Runs", text: change.schedule.flatMap(WorkflowClock.init)?.words ?? "On its schedule")
+            case "merge": Row(kind: "fact", label: "Merging", text: "Pull requests merge once a person approved them and their checks pass.")
+            default: Row(kind: "fact", label: "Merging", text: "Off. Pull requests wait for you to merge.")
+            }
+            return Self(rows: [row], title: "Review returns", project: "Shop", button: change.act == "schedule" ? "Set schedule" : change.act == "merge" ? "Merge when checks pass" : "Stop merging",
+                        digest: "demo", nonce: "demo", lines: [row.label + " · " + row.text])
+        }
         if let edit = input.edit { return WorkflowEdit.exampleReview(input, draft: edit) }
         let create = input.proposal != nil
         let tour = input.id == "tour"
@@ -125,7 +148,7 @@ public struct WorkflowResult: Codable, Sendable {
         self.href = href
     }
     public static func example(_ input: WorkflowInput) -> Self {
-        if input.edit != nil {
+        if input.edit != nil || input.change != nil {
             return Self(said: input.id?.hasPrefix("t-") == true ? "Workflow created (demo)." : "Workflow saved (demo).", href: nil)
         }
         return Self(said: input.proposal == nil ? "Workflow started (demo)." : "Workflow created (demo).", href: input.proposal == nil ? "/flows/12?card=48" : nil)

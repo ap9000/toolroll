@@ -10,7 +10,7 @@ import { parsePlan, parsePlanRevisionProposal, parseProgressSnapshot } from "./p
 import { parseProof, proofSubmissionProblems } from "./proof.js";
 import { parseReview } from "./reviewer.js";
 import { parseReport } from "./scout-report.js";
-import { withoutKeys } from "./secret-shapes.js";
+import { keyPlaces, without, withoutKeys } from "./secret-shapes.js";
 import { agentFileWithoutKeys, parseAgentJson } from "./structured-json.js";
 
 const option = (id: string) => ({ id, label: `Option ${id}`, consequence: `What ${id} does.`, reversible: true });
@@ -287,6 +287,18 @@ describe("keys in what an agent wrote", () => {
       if (raw.includes(aws)) for (const key of [aws, secret]) expect(said).not.toContain(key);
     }), PROPERTY);
     expect(agentSaidTail("Pushed 3f2a9c1d4e5b6a7f8091a2b3c4d5e6f708192a3b to https://git.example.com/team/app/pull/7?tab=files. Ship it?")).toEqual(["Pushed 3f2a9c1d4e5b6a7f8091a2b3c4d5e6f708192a3b to https://git.example.com/team/app/pull/7?[hidden] Ship it?"]);
+  });
+
+  test("a text packed with keys takes time only as it grows", () => {
+    const line = "postgres://app:hunter22x9@db.internal/app\n", escaped = `${aws.slice(0, 9)}\\u200b${aws.slice(9)}`;
+    const packed = (lines: number) => { const text = line.repeat(lines) + escaped; return { text, apart: [...text.matchAll(/app:hunter22x9@/g)].map(one => ({ start: one.index, end: one.index + one[0].length, shown: "[hidden]@" })) }; };
+    const small = packed(8_000), large = packed(16_000);
+    for (const read of [(one: typeof small) => keyPlaces(one.text), (one: typeof small) => keyPlaces(one.text, { apart: one.apart })]) {
+      const fastest = (one: typeof small) => Math.min(...[0, 1, 2].map(() => { const from = performance.now(); read(one); return performance.now() - from; }));
+      expect(without(large.text, read(large))).not.toMatch(/hunter22x9|u200b/);
+      // Twice the text is about twice the time. Looking through every place for every line made it four times.
+      expect(fastest(large) / fastest(small)).toBeLessThan(3);
+    }
   });
 
   test("a file is kept as it was read, so a property written twice keeps only what counts", () => {

@@ -23,8 +23,10 @@ export function checkWorkflowText(words: string[], phone: boolean) {
 
 /** Show the same starts for direct use and a Lead draft. Never include delivery credentials or polling cursors. */
 export function workflowDrawing(store: Store, who: VerifiedApprover, repo: string, definition: FlowDefinition, phone: boolean,
-  { flow, trigger, first = trigger?.zone ?? definition.start, pressed }: {
+  { flow, trigger, first = trigger?.zone ?? definition.start, pressed, clock }: {
     flow?: FlowRow | undefined; trigger?: TriggerConfig | undefined; first?: string | undefined; pressed?: number | undefined;
+    /** The schedule this review changes, 0 for a first one. All of it is said there (prepareChange), as it will be, so what was true before isn't said here too. */
+    clock?: number | undefined;
   }, rows?: WorkflowReviewRow[]) {
   const starts = flow ? store.flowTriggers(flow.id).map(row => {
     const config = row.id === pressed ? trigger : triggerConfigOf(row);
@@ -42,6 +44,11 @@ export function workflowDrawing(store: Store, who: VerifiedApprover, repo: strin
   let start = manualStart;
   const notes: string[] = [];
   for (const { id, state, config } of starts) {
+    if (id === clock) {
+      // Only a schedule that review says in full may be left to it.
+      if (config.kind !== "schedule" || config.order || config.script || config.secrets?.length) throw Error(onMac);
+      continue;
+    }
     if (phone && (takesDeliveries(config) || config.kind === "schedule" && (config.order || config.script))) throw Error(onMac);
     let project = "";
     if (config.kind === "flow") {
@@ -72,8 +79,10 @@ export function workflowDrawing(store: Store, who: VerifiedApprover, repo: strin
   const terms = flowTerms(definition, null, true, (label, text, routes, after) => steps.push(
     routes.length ? { kind: "branch", label, text, routes, after } : { kind: "step", label, text }));
   const startsIn = stepTitle(first);
-  rows?.push({ kind: "fact", label: "Starts", text: start });
-  lines.push("Starts · " + start);
+  if (clock === undefined) {
+    rows?.push({ kind: "fact", label: "Starts", text: start });
+    lines.push("Starts · " + start);
+  }
   // Count visible steps, including branches. Keep explicit button destinations in the plain review.
   if (steps.length > 1) {
     rows?.push({ kind: "fact", label: "First step", text: startsIn });

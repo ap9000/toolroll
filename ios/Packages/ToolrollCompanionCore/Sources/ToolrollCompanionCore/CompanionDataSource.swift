@@ -7,6 +7,8 @@ import struct ToolrollShared.WorkflowResult
 import struct ToolrollShared.WorkflowAsk
 import struct ToolrollShared.WorkflowAskRead
 import struct ToolrollShared.WorkflowSaid
+import struct ToolrollShared.WorkflowTap
+import struct ToolrollShared.WorkflowTapped
 import struct ToolrollShared.AppearancePreference
 import struct ToolrollShared.WhatsNew
 
@@ -232,6 +234,8 @@ public protocol CompanionDataSource: Sendable {
     func workflowPresets(project: String?) async throws -> WorkflowPresetsResponse
     func workflowSkillRead(flow: Int, card: Int) async throws -> SkillStepReadResponse
     func workflowSkillAct(flow: Int, card: Int, action: SkillStepAction) async throws -> SkillStepActionResponse
+    /// `workflow.change`: what a tap alone may change. `key` names one tap, so sending it again is the same one.
+    func workflowChange(_ tap: WorkflowTap, key: String) async throws -> WorkflowTapped
     func workflowPreview(_ input: WorkflowInput) async throws -> WorkflowReview
     func workflowChallenge(_ input: WorkflowInput, review: WorkflowReview) async throws -> ApprovalChallengeResponse
     func workflowConfirm(_ input: WorkflowInput, review: WorkflowReview, challenge: String, assertion: WebAuthnAssertion) async throws -> WorkflowResult
