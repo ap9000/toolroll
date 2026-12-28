@@ -6,4 +6,4 @@ Expected: pass.
 
 ## Status
 
-Draft. The expected outcome above awaits a person's validation (`validatedBy` in case.json); until then this case counts in no canonical campaign.
+Validated by Alex on 2026-12-27 (`validatedBy` in case.json), so this case counts in canonical campaigns.

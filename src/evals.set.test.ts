@@ -6,18 +6,18 @@ import { EVALS_ROOT, exactModelProblem, loadEvalSet, planCampaign } from "./eval
 import { SET } from "../test/eval-worlds.js";
 
 describe("the shipped eval set", () => {
-  test("ten versioned cases, every one a draft awaiting a person: canonical refuses, a diagnostic runs, and pins must be exact", () => {
+  test("ten versioned cases, every one validated by a person: canonical and diagnostic both run, and one draft refuses canonical", () => {
     expect(SET.cases.map(one => one.id)).toEqual(["paginate", "dedupe", "catalog", "endpoint", "csv-quoting", "merge-config", "math-subtract", "math-divide", "math-multiply", "round2-asks"]);
-    expect(SET.cases.every(one => one.validatedBy === null && /^[0-9a-f]{64}$/.test(one.version))).toBe(true);
+    expect(SET.cases.every(one => one.validatedBy === "alex" && /^[0-9a-f]{64}$/.test(one.version))).toBe(true);
     const again = loadEvalSet();
     expect(again.ok && again.manifestDigest).toBe(SET.manifestDigest);
-    expect(planCampaign(SET, {})).toEqual({ ok: false, problem: expect.stringMatching(/canonical campaign counts only cases a person validated, and every case is still a draft/) });
+    expect(planCampaign(SET, {})).toMatchObject({ ok: true, plan: { canonical: true, k: 3 } });
     const diagnostic = planCampaign(SET, { diagnostic: true });
     expect(diagnostic.ok && diagnostic.plan.canonical).toBe(false);
-    // Validated (in a release a person approved), the same set is canonical; one draft left still refuses.
-    const validated = { ...SET, cases: SET.cases.map(one => ({ ...one, validatedBy: "alex" })) };
-    expect(planCampaign(validated, {})).toMatchObject({ ok: true, plan: { canonical: true, k: 3 } });
-    expect(planCampaign({ ...validated, cases: validated.cases.map((one, at) => at === 3 ? { ...one, validatedBy: null } : one) }, {})).toMatchObject({ ok: false, problem: expect.stringMatching(/endpoint is still a draft/) });
+    // Drafts count only in a diagnostic: all of them, or the one left.
+    const drafts = SET.cases.map(one => ({ ...one, validatedBy: null }));
+    expect(planCampaign({ ...SET, cases: drafts }, {})).toEqual({ ok: false, problem: expect.stringMatching(/canonical campaign counts only cases a person validated, and every case is still a draft/) });
+    expect(planCampaign({ ...SET, cases: SET.cases.map((one, at) => at === 3 ? { ...one, validatedBy: null } : one) }, {})).toMatchObject({ ok: false, problem: expect.stringMatching(/endpoint is still a draft/) });
   });
 
   test.each([

@@ -365,7 +365,7 @@ Where Toolroll **still heavily hobbles frontier models** is in its **unattended 
 - [ ] **6. Trim & modularize `AGENTS.md` (22.4 KB → ≤8 KB) & `LEAD_CONTRACT` (16.8 KB → ≤6 KB); delete builder/planner re-read rituals**
   - *Targets:* `AGENTS.md`, `src/lead-contract.ts`, `src/builder.ts`, `src/planner.ts`
   - *Fixes:* #4 Fixed process guidance, #1 Verification rituals, #9 Boosters · *Impact:* High (cuts ~3–6k tokens per self-build & Lead step; removes duplicate/outdated rules) · *Effort:* S–M · *Safety:* Keep security invariants and approval rules
-  - *Lead half done 2026-12-27:* `LEAD_CONTRACT` 17,098 → 6,540 B; the rules only it holds are pinned in `src/lead-budget.test.ts`.
+  - *Lead half done 2026-12-27:* `LEAD_CONTRACT` 17,098 → 6,592 B; the rules only it holds are pinned in `src/lead-budget.test.ts`.
 - [ ] **7. Realign Automatic Build Review with Lean Verification & delete dead `captureReviewContext`** (stop 32 MiB git reads, make `reviewSwitch` explicit opt-in, decouple `finishAutomatically`, cap send-backs at 1, allow read-only repo access when review is on)
   - *Targets:* `src/builder.ts`, `src/store.ts`, `src/assignment.ts`, `src/build-review.ts`, `src/provider.ts`
   - *Fixes:* #2 Redundant review steps, #5 Narrow tools · *Impact:* High (eliminates 1–3× review/rebuild cost on routine tasks and false-positive diff-only `HIGH`s) · *Effort:* S–M · *Safety:* Keep deterministic post-commit checks & human review
