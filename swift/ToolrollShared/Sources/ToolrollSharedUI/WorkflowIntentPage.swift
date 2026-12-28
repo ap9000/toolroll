@@ -103,7 +103,7 @@ struct WorkflowIntentPage<Steps: View>: View {
     }
 
     @ViewBuilder private func whenChoices(_ when: WorkflowIntent.When) -> some View {
-        choice("When you start it", current: !when.pausable, signs: false) { model.pause() }.disabled(!when.pausable)
+        choice("When you start it", current: !when.pausable) { model.pause() }.disabled(!when.pausable)
         if when.editable {
             Section {
                 if let text = when.schedule, WorkflowClock(text) == nil {
@@ -125,7 +125,7 @@ struct WorkflowIntentPage<Steps: View>: View {
         if approval.merges, approval.after != nil {
             choice(approval.off, current: false) { model.stopMerging() }.disabled(!approval.editable)
         } else {
-            choice(approval.off, current: !approval.merges, signs: false) { model.waitToMerge() }
+            choice(approval.off, current: !approval.merges) { model.waitToMerge() }
         }
         if approval.editable || approval.merges {
             choice("Auto-merge when green", current: approval.merges) { model.merge() }
@@ -133,12 +133,9 @@ struct WorkflowIntentPage<Steps: View>: View {
         if !approval.editable, let said = approval.said { Section(said) {} }
     }
 
-    /// `signs`: choosing it opens its review, then asks for Face ID.
-    private func choice(_ words: String, current: Bool, signs: Bool = true, _ pick: @escaping () -> Void) -> some View {
+    private func choice(_ words: String, current: Bool, _ pick: @escaping () -> Void) -> some View {
         Button { if !current { pick() } } label: {
-            if current { Label(words, systemImage: "checkmark") }
-            else if signs { Label(words, systemImage: "faceid") }
-            else { Text(verbatim: words) }
+            if current { Label(words, systemImage: "checkmark") } else { Text(verbatim: words) }
         }
     }
 

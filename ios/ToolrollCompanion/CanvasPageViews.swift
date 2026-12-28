@@ -1368,7 +1368,8 @@ struct PhoneWorkflowToolbarButton: View {
     @State private var handoff = false
 
     var body: some View {
-        if app.editsWorkflows || app.macFeatures?.contains("workflows.v1") == true {
+        // While its sheet is open the button stays: a reconnecting Mac says what it can do again, and the sheet goes with the button.
+        if presented || app.editsWorkflows || app.macFeatures?.contains("workflows.v1") == true {
             Button("Workflows", systemImage: "arrow.triangle.branch") {
                 dismissKeyboard()
                 presented = true

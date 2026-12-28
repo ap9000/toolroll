@@ -419,7 +419,8 @@ final class CompanionJourneyUITests: JourneyCase {
         XCTAssertTrue(composer.waitForExistence(timeout: 20), "the current conversation takes messages again")
     }
 
-    private func workflowShots(_ name: String) {
+    /// `at`: how far down the screen the sheet's background shows in the left margin. A half-height sheet starts lower.
+    private func workflowShots(_ name: String, at: CGFloat = 1 / 3) {
         let device = XCUIDevice.shared
         let saved = device.appearance
         defer { device.appearance = saved }
@@ -432,7 +433,7 @@ final class CompanionJourneyUITests: JourneyCase {
             var previous: UInt8?
             repeat {
                 guard let image = app.screenshot().image.cgImage,
-                      let margin = image.cropping(to: CGRect(x: image.width / 50, y: image.height / 3, width: 4, height: 4)),
+                      let margin = image.cropping(to: CGRect(x: image.width / 50, y: Int(CGFloat(image.height) * at), width: 4, height: 4)),
                       let sample = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 1,
                                              space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue),
                       let pixel = sample.data else { XCTFail("Couldn’t read the sheet background"); return }
@@ -535,7 +536,8 @@ final class CompanionJourneyUITests: JourneyCase {
     }
 
     private func backToSteps() {
-        app.navigationBars.buttons.firstMatch.tap()
+        // The steps open over the workflow's own page, so more than one bar is there. The one in front is last.
+        app.navigationBars.allElementsBoundByIndex.last?.buttons.firstMatch.tap()
         XCTAssertTrue(button("workflow.save").waitForExistence(timeout: 10))
     }
 
@@ -557,6 +559,13 @@ final class CompanionJourneyUITests: JourneyCase {
         XCTAssertTrue(row.waitForExistence(timeout: 20))
         row.tap()
         XCTAssertTrue(app.staticTexts["workflow.brief"].waitForExistence(timeout: 20), "a saved workflow opens on what it is for")
+    }
+
+    /// The review names the change before its button is pressed.
+    private func sign(_ words: String) {
+        waitFor(words)
+        tap("workflow.signing.confirm")
+        XCTAssertTrue(app.buttons["workflow.signing.confirm"].waitForNonExistence(timeout: 20))
     }
 
     private func brief(says words: String) {
@@ -588,10 +597,19 @@ final class CompanionJourneyUITests: JourneyCase {
         tap("workflow.when")
         shot("workflow-intent-when-menu")
         tap("Every Monday at 9:00")
+        // Nothing is saved until the review of exactly this is on screen and confirmed. Cancel leaves it as it was.
+        waitFor("When you start it → Every Monday at 9:00")
+        workflowShots("workflow-intent-review", at: 0.7)
+        tap("workflow.signing.cancel")
+        XCTAssertEqual(app.buttons["workflow.when"].value as? String, "When you start it")
+        tap("workflow.when")
+        tap("Every Monday at 9:00")
+        sign("When you start it → Every Monday at 9:00")
         brief(says: "Every Monday at 9:00")
         XCTAssertEqual(app.buttons["workflow.when"].value as? String, "Every Monday at 9:00")
         tap("workflow.approval")
         tap("Auto-merge when green")
+        sign("Pull requests merge once a person approved them")
         brief(says: "Merges once")
         tap("workflow.approval")
         tap("Open PR & wait")
