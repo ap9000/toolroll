@@ -27,6 +27,10 @@ test("each project is recovered in its own process: a real checkout is done, a m
   const at = Date.now();
   expect(await learningChild({ databaseFile, evidenceRoot: join(base, "evidence"), repo }, 1)).toBe("no-answer");
   expect(Date.now() - at).toBeLessThan(1_000);
+  // The console closes: the process under way ends unfinished, and no other starts.
+  const closing = new AbortController(), under = recoverLearningOffThread({ databaseFile, evidenceRoot: join(base, "evidence"), repos: [repo, "next"] }, { stop: closing.signal });
+  closing.abort();
+  expect([...await under]).toEqual([[repo, "failed"]]);
   // Chat's first-task suggestions too: the project's TODOs, read in a process of its own.
   writeFileSync(join(repo, "todo.ts"), "// TODO: tidy the importer\n"); git(["add", "."]); git(["commit", "-qm", "todo"]);
   expect(await firstTasksOffThread(repo)).toEqual(expect.arrayContaining([expect.objectContaining({ source: "todo" })]));

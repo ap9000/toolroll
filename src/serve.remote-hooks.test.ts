@@ -53,6 +53,24 @@ test("sign-in is checked again while learning recovery is still waiting", async 
   } finally { learning.resolve("done"); }
 });
 
+test("the console closes only once what recovers learning has ended: it has the database open", async () => {
+  const started = Promise.withResolvers<void>();
+  let ended = false;
+  const { server } = consoleProbe(() => {}, {
+    learningRunner: async (_input, _deadlineMs, stop) => {
+      started.resolve();
+      await once(stop!, "abort");
+      await setImmediate();
+      ended = true;
+      return "failed";
+    },
+  });
+  server.emit("listening");
+  await started.promise;
+  await new Promise<void>(resolve => server.close(() => resolve()));
+  expect(ended).toBe(true);
+});
+
 test("/healthz answers while console upkeep contends with a worker writing to SQLite", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
   onTestFinished(() => { vi.useRealTimers(); });
