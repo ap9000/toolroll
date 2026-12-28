@@ -32,7 +32,7 @@ import { heartbeat as runnerHeartbeat, RUNNER_HEARTBEAT_MS } from "./runner.js";
 import { type ParsedDecision, type Problem } from "./decision.js";
 import { parseAsked } from "./asked-question.js";
 import { scoutHandbackSchema } from "./contracts/scout-report.js";
-import { parseReport, REPORT_IMAGE_FILE, REPORT_LIMITS, REPORT_VERSION, SCOUT_OUTPUT_JSON_SCHEMA, type ParsedReport, type ReportImage, type ReportProblem } from "./scout-report.js";
+import { parseReport, REPORT_IMAGE_FILE, REPORT_LIMITS, REPORT_VERSION, SCOUT_OUTPUT_JSON_SCHEMA, type ParsedReport, type ReportImage, type ReportParseResult, type ReportProblem } from "./scout-report.js";
 import { TELEGRAM_TOKEN_ENVS } from "./names.js";
 import {
   evidenceRoot,
@@ -51,7 +51,7 @@ import { liveLogContext } from "./live-detail.js";
 import { taskLog } from "./agent-pulse.js";
 import { proveTreeUntouched, snapshotIgnored } from "./tree-proof.js";
 import { hiddenByAny, scanForSecrets } from "./evidence.js";
-import { valueWithoutKeys } from "./secret-shapes.js";
+import { namedPlaces } from "./secret-shapes.js";
 import { CLAUDE_LIMITS } from "./scope.js";
 import { projectToolsOf, toolLaunchFor } from "./project-tools.js";
 import { grantOf, researchToolsOf, type ResearchTools } from "./mcp-connect.js";
@@ -640,7 +640,7 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
     // An invalid structured question still yields to a valid report file.
     const filed = !parsed.ok && !asked.ok ? readReportFile(output, reportFile)?.parsed ?? null : null;
     cleanup(output, [mailbox, reportFile]);
-    if (filed?.ok === true) return deliver(filed.report);
+    if (filed?.ok === true) return deliver(filed);
     const payloadArtifact = storeEvidence(store, root, request.runId, "park-payload", "park-payload.json", raw, asked.ok ? "scout mailbox (verified tree)" : "scout structured output (verified tree)", clock());
     if (!parsed.ok) {
       return {
@@ -690,10 +690,10 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
       const shortened = await shortenReport(over);
       if (stopRequestedFor(store, request.runId, request.shouldStop)) return stoppedOutcome();
       const again = shortened === null ? null : parseReport(shortened);
-      if (again !== null && again.ok) return deliver(again.report);
+      if (again !== null && again.ok) return deliver(again);
       const longOnly = again !== null && !again.ok && again.problems.every(one => one.reason.endsWith("-too-long"));
       const whole = parseReport(longOnly ? shortened! : written, { stored: true });
-      if (whole.ok) return deliver(whole.report);
+      if (whole.ok) return deliver(whole);
     }
     return {
       ok: false,
@@ -703,7 +703,7 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
       problems: parsed.problems,
     };
   }
-  return deliver(parsed.report);
+  return deliver(parsed);
 
   /** The shorten turn: the scout's own session, resumed once with each field over its limit, no tools. Its new report,
    * or null when it can't run or wrote none; the tree is proved untouched again before anything it wrote is read. */
@@ -745,7 +745,7 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
     }
   }
 
-  function deliver(validated: ParsedReport): ScoutOutcome {
+  function deliver({ report: validated, held }: Extract<ReportParseResult, { ok: true }>): ScoutOutcome {
     // Credential shapes never leave the repository boundary (v4 review,
     // finding 8): a scout that quotes a key it found has the line redacted
     // in every field BEFORE the report is stored, paged, or shown — the
@@ -753,13 +753,17 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
     // File names, URLs and captions too (review 826): a screenshot is read by the name the scout gave it, but
     // stored, captioned and passed on only under its scrubbed one.
     // Every text is judged by the whole report as the scout wrote it, also by an image that is left out below.
-    const beside = valueWithoutKeys(validated) !== validated;
-    const clean = (text: string): string => hiddenByAny(text, { beside });
+    const again = namedPlaces(held.named);
+    const clean = (text: string): string => {
+      const apart = again(text);
+      return hiddenByAny(text, { beside: held.beside, apart, reading: apart.length === 0 ? "" : text });
+    };
     // A link still showing a key keeps only its site, as in scrubUrl: as it stands, or with its escapes read, each by itself.
     // One whose site is itself hidden has no part to keep.
     const link = (text: string): string => {
-      const site = safeDecode(/^[^/]*\/\/(?:[^/?#]*@)?([^/?#]*)/.exec(text)?.[1] ?? "");
-      if (clean(site) !== site) return "https://hidden.invalid/";
+      // The site as a browser finds it: past any number of slashes, and in plain letters.
+      const site = safeDecode(/^[^/\\]*[/\\]+(?:[^/\\?#]*@)?([^/\\?#]*)/.exec(text)?.[1] ?? "").normalize("NFKC");
+      if ([site, new URL(text).hostname].some(one => clean(one) !== one)) return "https://hidden.invalid/";
       const { url } = scrubUrl(text), read = url.replace(/(?:%[0-9a-f]{2})+/gi, safeDecode);
       return clean(url) === url && clean(read) === read ? url : `${new URL(url).origin}/`;
     };

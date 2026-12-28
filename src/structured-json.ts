@@ -1,4 +1,4 @@
-import { allRedacted, heldInBrokenFile, tokenIn, valueWithoutKeys } from "./secret-shapes.js";
+import { allRedacted, type Held, heldIn, heldInBrokenFile, heldKey, tokenIn, valueWithoutKeys } from "./secret-shapes.js";
 
 /** Syntax-only wrappers shared by strict agent payload parsers. */
 type StructuredNormalization = {
@@ -75,17 +75,33 @@ export function parsedJson(raw: string): unknown {
 }
 
 /**
+ * What a file held, judged once from all of it: reading JSON drops a part that is written twice, and what stands around
+ * the JSON. Every property gets a number after its name, so none takes another's place.
+ */
+export function heldInFile(raw: string): Held {
+  const { text } = normalizeStructuredJson(raw);
+  let count = 0, all: Held;
+  try {
+    const every: unknown = JSON.parse(text.replace(/"([^"\\]*(?:\\[^][^"\\]*)*)"(\s*:)?/g, (whole, name: string, colon?: string) => colon === undefined ? whole : `"${name}\\u0000${count++}"${colon}`));
+    all = heldIn(every, key => key.replace(/\u0000\d+$/, ""));
+  } catch {
+    all = { beside: heldInBrokenFile(raw) !== null, named: [] };
+  }
+  return all.beside || text === raw || text.length === raw.trim().length || heldKey(raw) === null ? all : { ...all, beside: true };
+}
+
+/**
  * Read what a build's agent handed in (its result, a question, a plan revision, a proof), with keys taken out of every
  * text in it: what follows shortens those texts, and then they are kept, shown, sent and committed. Equal texts stay
  * equal. Throws as JSON.parse does.
  */
 export function parseAgentJson(raw: string): unknown {
-  return agentValueWithoutKeys(parsedJson(raw));
+  return agentValueWithoutKeys(parsedJson(raw), { held: heldInFile(raw) });
 }
 
-/** The same for what an agent handed in, once it is read. */
-export function agentValueWithoutKeys<T>(said: T, beside: Parameters<typeof valueWithoutKeys>[1] = {}): T {
-  const clean = valueWithoutKeys(said, beside);
+/** The same for what an agent handed in, once it is read, and for what quotes it. */
+export function agentValueWithoutKeys<T>(said: T, from: { held?: Held; known?: ReadonlySet<string> } = {}): T {
+  const clean = valueWithoutKeys(said, from);
   if (tokenIn(JSON.stringify(clean)) !== null) throw new SyntaxError("it holds a key that can't be taken out");
   // Only texts change, each into another text.
   return clean as T;
@@ -113,7 +129,7 @@ export function agentFileWithoutKeys(raw: string): { text: string; hidden: boole
     return held === null ? { text: raw, hidden: false } : all(held);
   }
   try {
-    const clean = valueWithoutKeys(said), text = written(raw, clean), held = tokenIn(text);
+    const clean = valueWithoutKeys(said, { held: heldInFile(raw) }), text = written(raw, clean), held = tokenIn(text);
     return held === null ? { text, hidden: clean !== said } : all(held);
   } catch {
     // Too deep to write.

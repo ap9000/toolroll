@@ -20,8 +20,8 @@
  */
 
 import { hasForbiddenControls } from "./decision.js";
-import { heldKey } from "./secret-shapes.js";
-import { agentFileWithoutKeys, agentValueWithoutKeys, parsedJson } from "./structured-json.js";
+import { type Held } from "./secret-shapes.js";
+import { agentValueWithoutKeys, heldInFile, parsedJson } from "./structured-json.js";
 import type { EvidenceKind } from "./scope.js";
 import { contractProblemOf, type ContractProblem } from "./contracts/contract.js";
 import type { VerifyCommandFacts } from "./contracts/verification-receipt.js";
@@ -165,11 +165,11 @@ function proofRuleProblems(body: Record<string, unknown>, contract: readonly Pro
  */
 export function parseProof(raw: string): ProofParseResult {
   const read = parseProofAsWritten(raw);
-  return read.ok ? { ok: true, proof: proofKeeper(read, [])(read.proof) } : read;
+  return read.ok ? { ok: true, proof: proofKeeper(read, new Set())(read.proof) } : read;
 }
 
-/** A proof with every word as written, and whether a key was anywhere in its file: parsing drops parts it doesn't know. */
-export type ProofAsWritten = { ok: true; proof: ParsedProof; beside: boolean };
+/** A proof with every word as written, and what its file held: parsing drops parts it doesn't know. */
+export type ProofAsWritten = { ok: true; proof: ParsedProof; held: Held };
 
 /**
  * The same proof with every word as written, keys too, for the one place that judges it (builder.ts settleProof): what
@@ -177,11 +177,11 @@ export type ProofAsWritten = { ok: true; proof: ParsedProof; beside: boolean };
  * Why one is refused quotes it, so those words never hold a key.
  */
 export function parseProofAsWritten(raw: string): ProofAsWritten | Extract<ProofParseResult, { ok: false }> {
-  const read = readProof(raw), beside = agentFileWithoutKeys(raw).hidden || heldKey(raw) !== null;
-  return read.ok ? { ...read, beside } : { ok: false, problems: agentValueWithoutKeys(read.problems, { beside }) };
+  const held = heldInFile(raw), read = readProof(raw, held);
+  return read.ok ? { ...read, held } : { ok: false, problems: agentValueWithoutKeys(read.problems, { held }) };
 }
 
-function readProof(raw: string): ProofParseResult {
+function readProof(raw: string, held: Held): ProofParseResult {
   if (Buffer.byteLength(raw, "utf8") > PROOF_LIMITS.payload) {
     return refuse("too-large", `payload: over ${PROOF_LIMITS.payload.toLocaleString("en-US")} bytes`);
   }
@@ -189,7 +189,7 @@ function readProof(raw: string): ProofParseResult {
   try {
     parsed = parsedJson(raw);
     // One that can't be saved without a key is no proof.
-    agentValueWithoutKeys(parsed);
+    agentValueWithoutKeys(parsed, { held });
   } catch (error) {
     return refuse("not-json", `the payload is not JSON: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -203,11 +203,10 @@ function readProof(raw: string): ProofParseResult {
   return { ok: true, proof: read.value };
 }
 
-/** How a build's proof and what was decided on it are saved: without the keys anywhere in the proof's file. `paths`: the
+/** How a build's proof and what was decided on it are saved: without the keys anywhere in the proof's file. `known`: the
  * files the change touches, which stay as they are named. */
-export function proofKeeper({ beside }: Pick<ProofAsWritten, "beside">, paths: Iterable<string>): <T>(said: T) => T {
-  const read = { beside, known: [...paths].join("\n") };
-  return said => agentValueWithoutKeys(said, read);
+export function proofKeeper({ held }: Pick<ProofAsWritten, "held">, known: ReadonlySet<string>): <T>(said: T) => T {
+  return said => agentValueWithoutKeys(said, { held, known });
 }
 
 /** Serialize the validated shape, never the agent's raw bytes (the scout report's rule, `scout.ts`): what is stored
