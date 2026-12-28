@@ -6,7 +6,9 @@
  * the scope proposal is authority-bearing, so it gets the park discipline).
  */
 
-import { parseAgentJson } from "./structured-json.js";
+import { agentValueWithoutKeys, parseAgentJson, whyNotJson } from "./structured-json.js";
+import { withoutKeys } from "./secret-shapes.js";
+import type { ContractTerms } from "./contract-changes.js";
 import { createHash } from "node:crypto";
 import { hasForbiddenControls } from "./decision.js";
 import { parseAcceptanceCriteria, type AcceptanceCriterion } from "./scope.js";
@@ -303,16 +305,19 @@ function planRuleProblems(body: Record<string, unknown>, contract: readonly Plan
  * The planner's handoff, read against the plan contract (src/contracts/plan.ts): fail closed, every problem at once,
  * each one naming its path (`acceptance[0].evidence[0]: must be one of ...`). A plan saved before plans carried
  * `version` reads as it always did.
+ *
+ * Read without the keys in it, so nothing after this holds one. Words that only repeat the contract a person filed stay
+ * as they filed them: those are theirs, already kept, and compared word for word.
  */
-export function parsePlan(raw: string): PlanParseResult {
+export function parsePlan(raw: string, filed: ContractTerms | null = null): PlanParseResult {
   if (Buffer.byteLength(raw, "utf8") > TEXT_LIMITS.planPayloadBytes) {
     return refuse("too-large", `payload: over ${TEXT_LIMITS.planPayloadBytes.toLocaleString("en-US")} bytes`);
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = agentValueWithoutKeys<unknown>(JSON.parse(raw), "plan");
   } catch (error) {
-    return refuse("not-json", `the payload is not JSON: ${error instanceof Error ? error.message : String(error)}`);
+    return refuse("not-json", `the payload is not JSON: ${whyNotJson(raw, error)}`);
   }
   const body = planPayloadBody(parsed);
   if (body === null) return refuse("not-an-object", "payload: must be one JSON object");
@@ -325,13 +330,15 @@ export function parsePlan(raw: string): PlanParseResult {
   if (!read.ok || problems.length > 0) return { ok: false, problems };
 
   const payload = read.value;
+  const theirs = new Map(filed === null ? [] : [filed.goal, filed.outOfScope ?? "", ...filed.touches, ...filed.acceptance.map(one => one.statement)].map(text => [withoutKeys(text), text] as const));
+  const asFiled = (text: string): string => theirs.get(text) ?? text;
   return {
     ok: true,
     plan: {
-      goal: payload.goal,
-      outOfScope: payload.outOfScope === undefined || payload.outOfScope === null || payload.outOfScope === "" ? null : payload.outOfScope,
-      touches: payload.touches ?? [],
-      acceptance: rules.criteria,
+      goal: asFiled(payload.goal),
+      outOfScope: payload.outOfScope === undefined || payload.outOfScope === null || payload.outOfScope === "" ? null : asFiled(payload.outOfScope),
+      touches: (payload.touches ?? []).map(asFiled),
+      acceptance: rules.criteria.map(one => ({ ...one, statement: asFiled(one.statement) })),
       plan: payload.plan,
       amendment: payload.amendment === undefined || payload.amendment === null || payload.amendment === "" ? null : payload.amendment,
       waitsOn: [...new Set(payload.waitsOn ?? [])],

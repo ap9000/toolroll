@@ -56,7 +56,9 @@ import { chromeLaunchArgs, playwrightMcpEnv } from "./chrome-launch.js";
 
 export type { ToolSecret, ToolSpec };
 
-export type ToolTest = { at: string; ok: boolean; tools: string[]; problem: string | null };
+export type ToolTest = { at: string; ok: boolean; tools: string[]; problem: string | null;
+  /** Of its tools, those that say they only read (`readOnlyHint`). Missing: last tested before these were kept. */
+  reads?: string[] };
 
 export type ProjectTool = {
   id: number;
@@ -579,12 +581,31 @@ function toolNames(result: unknown): string[] {
 }
 
 type McpRequest = { method: string; params: unknown; doing: string };
-type McpAnswer = { ok: true; result: unknown } | { ok: false; problem: string };
+/** `unanswered`: the request itself went out and nothing came back, so it may have been carried out all the same. */
+type McpAnswer = { ok: true; result: unknown } | { ok: false; problem: string; unanswered?: true };
+
+/** JSON-RPC's own errors for a request that never began: not a request, no such method, wrong input. */
+const NEVER_BEGAN: readonly unknown[] = [-32600, -32601, -32602];
+type McpError = { code?: unknown; message?: unknown };
+/** A server that answered with an error. Any but those three (a time limit of its own, trouble inside), or one its web
+ * server sent as its own trouble, may have come after the request was carried out. */
+function troubled(error: McpError, doing: string, values: Readonly<Record<string, string>>, status = 200): McpAnswer {
+  const said = safeLine(String(error.message ?? "error"), values);
+  return NEVER_BEGAN.includes(error.code) && status < 500 ? { ok: false, problem: `It refused ${doing}: ${said}.` } : { ok: false, problem: `It had trouble ${doing}: ${said}.`, unanswered: true };
+}
+
+/** Whether a failed fetch certainly sent nothing: the address was no good, wasn't found, took no connection, or its
+ * certificate was refused. Anything else (a timeout, a connection that ended) may have been carried out. */
+export function neverReached(error: unknown): boolean {
+  const cause = (error as { cause?: { code?: unknown; message?: unknown } } | null)?.cause;
+  return cause?.message === "bad port" || (typeof cause?.code === "string"
+    && /^(?:ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT|ERR_INVALID_URL|ERR_SSL_WRONG_VERSION_NUMBER|CERT_.*|ERR_TLS_CERT.*|UNABLE_TO_.*|DEPTH_ZERO_.*|SELF_SIGNED_.*)$/.test(cause.code));
+}
 
 /** Start the server once, ask for its tools, and stop it: the proof a build can use it. */
-export async function testTool(spec: ToolSpec, values: Record<string, string>, options: { timeoutMs?: number; env?: NodeJS.ProcessEnv; omitEnv?: readonly string[]; server: ToolServer | Promise<ToolServer> }): Promise<{ ok: true; tools: string[] } | { ok: false; problem: string }> {
+export async function testTool(spec: ToolSpec, values: Record<string, string>, options: { timeoutMs?: number; env?: NodeJS.ProcessEnv; omitEnv?: readonly string[]; server: ToolServer | Promise<ToolServer> }): Promise<{ ok: true; tools: string[]; reads: string[] } | { ok: false; problem: string }> {
   const answer = await exchange(spec, values, { method: "tools/list", params: {}, doing: "listing its tools" }, options);
-  return answer.ok ? { ok: true, tools: toolNames(answer.result) } : answer;
+  return answer.ok ? { ok: true, tools: toolNames(answer.result), reads: toolActions(answer.result).filter(one => one.readOnly).map(one => one.name) } : answer;
 }
 
 /**
@@ -608,7 +629,7 @@ export function toolActions(result: unknown): ToolActionInfo[] {
   }).slice(0, 100);
 }
 
-export type ToolCall = { ok: true; text: string; isError: boolean } | { ok: false; problem: string };
+export type ToolCall = { ok: true; text: string; isError: boolean } | { ok: false; problem: string; unanswered?: true };
 
 /**
  * Start the server once, call one of its tools, and stop it (v87): a flow's
@@ -672,7 +693,7 @@ function exchangeStdio(spec: ToolSpec, values: Record<string, string>, timeoutMs
       resolve({ ok: false, problem: `It could not start: ${error instanceof Error ? error.message : "unknown error"}.` });
       return;
     }
-    let settled = false, buffer = "", stderr = "";
+    let settled = false, buffer = "", stderr = "", asked = false;
     const finish = (outcome: McpAnswer) => {
       if (settled) return;
       settled = true;
@@ -680,7 +701,8 @@ function exchangeStdio(spec: ToolSpec, values: Record<string, string>, timeoutMs
       try { if (child.pid !== undefined && process.platform !== "win32") process.kill(-child.pid, "SIGTERM"); else child.kill("SIGTERM"); } catch { /* already gone */ }
       resolve(outcome);
     };
-    const timer = setTimeout(() => finish({ ok: false, problem: `It did not answer within ${Math.round(timeoutMs / 1000)} seconds.` }), timeoutMs);
+    const lost = (problem: string) => finish({ ok: false, problem, ...(asked ? { unanswered: true as const } : {}) });
+    const timer = setTimeout(() => lost(`It did not answer within ${Math.round(timeoutMs / 1000)} seconds.`), timeoutMs);
     const send = (message: unknown) => { try { child.stdin?.write(`${JSON.stringify(message)}\n`); } catch { /* the exit handler reports */ } };
     child.on("error", error => finish({ ok: false, problem: `It could not start: ${error.message}.` }));
     child.stdin?.on("error", () => { /* it stopped reading: its exit decides */ });
@@ -688,7 +710,7 @@ function exchangeStdio(spec: ToolSpec, values: Record<string, string>, timeoutMs
     child.on("exit", code => {
       if (settled) return;
       const said = () => safeLine(stderr, values, cut);
-      const ended = () => finish({ ok: false, problem: `It stopped before ${request.doing} (exit ${code ?? "signal"})${said() === "" ? "" : `: ${said()}`}.` });
+      const ended = () => lost(`It stopped before ${request.doing} (exit ${code ?? "signal"})${said() === "" ? "" : `: ${said()}`}.`);
       const held = setTimeout(ended, 1_000);
       child.on("close", () => { clearTimeout(held); ended(); });
     });
@@ -700,14 +722,15 @@ function exchangeStdio(spec: ToolSpec, values: Record<string, string>, timeoutMs
       for (let newline = buffer.indexOf("\n"); newline >= 0; newline = buffer.indexOf("\n")) {
         const line = buffer.slice(0, newline).trim();
         buffer = buffer.slice(newline + 1);
-        let message: { id?: unknown; result?: unknown; error?: { message?: unknown } };
+        let message: { id?: unknown; result?: unknown; error?: McpError };
         try { message = JSON.parse(line) as typeof message; } catch { continue; }
         if (message.id === 1) {
           if (message.error !== undefined) { finish({ ok: false, problem: `It refused to start a session: ${safeLine(String(message.error.message ?? "error"), values)}.` }); return; }
           send({ jsonrpc: "2.0", method: "notifications/initialized" });
+          asked = true;
           send({ jsonrpc: "2.0", id: 2, method: request.method, params: request.params });
         } else if (message.id === 2) {
-          if (message.error !== undefined) finish({ ok: false, problem: `It refused ${request.doing}: ${safeLine(String(message.error.message ?? "error"), values)}.` });
+          if (message.error !== undefined) finish(troubled(message.error, request.doing, values));
           else finish({ ok: true, result: message.result });
         }
       }
@@ -722,28 +745,31 @@ async function exchangeHttp(spec: ToolSpec, values: Record<string, string>, time
   for (const [header, secret] of Object.entries(spec.headerSecrets)) if (values[secret]) headers[header] = values[secret]!;
   const signal = AbortSignal.timeout(timeoutMs);
   // Never followed: a redirect would carry the sign-in headers to wherever it points.
-  const call = async (body: unknown, session: string | null): Promise<{ status: number; session: string | null; message: { result?: unknown; error?: { message?: unknown } } | null }> => {
+  const call = async (body: unknown, session: string | null): Promise<{ status: number; session: string | null; message: { result?: unknown; error?: McpError } | null }> => {
     const response = await fetch(spec.url!, { method: "POST", redirect: "error", headers: { ...headers, ...(session === null ? {} : { "mcp-session-id": session }) }, body: JSON.stringify(body), signal });
     const text = (await response.text()).slice(0, 2_000_000);
     const json = (response.headers.get("content-type") ?? "").includes("text/event-stream")
       ? text.split("\n").filter(line => line.startsWith("data:")).map(line => line.slice(5).trim()).find(line => line.startsWith("{")) ?? ""
       : text;
     let message = null;
-    try { message = json === "" ? null : JSON.parse(json) as { result?: unknown; error?: { message?: unknown } }; } catch { message = null; }
+    try { message = json === "" ? null : JSON.parse(json) as { result?: unknown; error?: McpError }; } catch { message = null; }
     return { status: response.status, session: response.headers.get("mcp-session-id") ?? session, message };
   };
+  let asked = false;
   try {
     const opened = await call(initialize(1), null);
     if (opened.status === 401 || opened.status === 403) return { ok: false, problem: "It refused the sign-in. Check the secret's value." };
     if (opened.status >= 400 || opened.message === null) return { ok: false, problem: `It did not start a session (HTTP ${opened.status}).` };
     if (opened.message.error !== undefined) return { ok: false, problem: `It refused to start a session: ${safeLine(String(opened.message.error.message ?? "error"), values)}.` };
     await fetch(spec.url!, { method: "POST", redirect: "error", headers: { ...headers, ...(opened.session === null ? {} : { "mcp-session-id": opened.session }) }, body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }), signal }).then(r => r.body?.cancel()).catch(() => undefined);
+    asked = true;
     const answered = await call({ jsonrpc: "2.0", id: 2, method: request.method, params: request.params }, opened.session);
-    if (answered.message === null) return { ok: false, problem: `It did not answer ${request.doing} (HTTP ${answered.status}).` };
-    if (answered.message.error !== undefined) return { ok: false, problem: `It refused ${request.doing}: ${safeLine(String(answered.message.error.message ?? "error"), values)}.` };
+    if (answered.message === null) return { ok: false, problem: `It did not answer ${request.doing} (HTTP ${answered.status}).`, ...(answered.status >= 400 && answered.status < 500 && answered.status !== 408 ? {} : { unanswered: true as const }) };
+    if (answered.message.error !== undefined) return troubled(answered.message.error, request.doing, values, answered.status);
     return { ok: true, result: answered.message.result };
   } catch (error) {
-    return { ok: false, problem: error instanceof Error && error.name === "TimeoutError" ? `It did not answer within ${Math.round(timeoutMs / 1000)} seconds.` : localAppOf(spec)?.offline ?? "It could not be reached." };
+    return { ok: false, problem: error instanceof Error && error.name === "TimeoutError" ? `It did not answer within ${Math.round(timeoutMs / 1000)} seconds.` : localAppOf(spec)?.offline ?? "It could not be reached.",
+      ...(asked && !neverReached(error) ? { unanswered: true as const } : {}) };
   }
 }
 
@@ -1250,13 +1276,16 @@ export function removeToolFrom(store: ToolWrites, repo: string, name: string, by
 }
 
 /** Test one tool of a project and keep the answer on it. */
-export async function testToolOf(store: ToolWrites & ToolServerStore, repo: string, name: string, now: Date, options: { home?: string | undefined; timeoutMs?: number; omitEnv?: readonly string[]; available?: () => boolean } = {}): Promise<ToolTest | null> {
+export async function testToolOf(store: ToolWrites & ToolServerStore, repo: string, name: string, now: Date, options: { home?: string | undefined; timeoutMs?: number; omitEnv?: readonly string[]; available?: () => boolean;
+  /** Looked at in passing: a failure is not kept, so the tool stands as it stood. */
+  inPassing?: true } = {}): Promise<ToolTest | null> {
   const tool = projectToolsOf(store, repo).find(one => one.name === name);
   if (tool === undefined) return null;
   const server = toolServerFor(store, repo, { ...(options.home === undefined ? {} : { home: options.home }), ...(options.available === undefined ? {} : { available: options.available }) });
   const outcome = await testTool(tool.spec, readToolSecrets(repo, name, options.home), { server, ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }), ...(options.omitEnv === undefined ? {} : { omitEnv: options.omitEnv }) });
-  const test: ToolTest = outcome.ok ? { at: now.toISOString(), ok: true, tools: outcome.tools, problem: null } : { at: now.toISOString(), ok: false, tools: [], problem: outcome.problem };
-  store.recordProjectToolTest(repo, name, JSON.stringify(test));
+  const test: ToolTest = outcome.ok ? { at: now.toISOString(), ok: true, tools: outcome.tools, reads: outcome.reads, problem: null }
+    : { at: now.toISOString(), ok: false, tools: [], ...(tool.lastTest?.reads === undefined ? {} : { reads: tool.lastTest.reads }), problem: outcome.problem };
+  if (test.ok || options.inPassing !== true) store.recordProjectToolTest(repo, name, JSON.stringify(test));
   return test;
 }
 

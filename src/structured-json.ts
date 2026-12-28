@@ -60,12 +60,16 @@ export function normalizeStructuredJson(raw: string): StructuredNormalization {
   return { text, changed: changes.length > 0, changes };
 }
 
-/** As JSON.parse, but what it throws never quotes a file that holds a key. */
+/** Why a file isn't JSON. The words quote a piece of it, except when it holds a key. */
+export function whyNotJson(raw: string, error: unknown): string {
+  return heldInBrokenFile(raw) !== null ? "it can't be read, and it holds a key" : error instanceof Error ? error.message : String(error);
+}
+
 function parsedJson(raw: string): unknown {
   try {
     return JSON.parse(normalizeStructuredJson(raw).text);
   } catch (error) {
-    throw heldInBrokenFile(raw) === null ? error : new SyntaxError("it can't be read, and it holds a key");
+    throw new SyntaxError(whyNotJson(raw, error));
   }
 }
 
@@ -79,9 +83,15 @@ const spaced = (json: string): string => json.replace(/",(?=")/g, '", ');
  * equal. Throws as JSON.parse does, and when a key still shows. `document` names a field that holds a whole document.
  */
 export function parseAgentJson(raw: string, document: string | null = null): unknown {
-  const clean = valueWithoutKeys(parsedJson(raw), document);
+  return agentValueWithoutKeys(parsedJson(raw), document);
+}
+
+/** The same for what an agent handed in, once it is read. */
+export function agentValueWithoutKeys<T>(said: T, document: string | null = null): T {
+  const clean = valueWithoutKeys(said, document);
   if (heldKey(spaced(JSON.stringify(clean))) !== null) throw new SyntaxError("it holds a key that can't be taken out");
-  return clean;
+  // Only texts change, each into another text.
+  return clean as T;
 }
 
 /**

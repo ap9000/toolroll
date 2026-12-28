@@ -107,7 +107,7 @@ import { handleOf, parseSoul, SOUL_CHARS, SUBAGENT_TEMPLATES, subagentLabel } fr
 import { createSubagentFrom, labelOf, nameOf, renamedSoul, saveSoul, setSubagentState } from "./subagent-admin.js";
 import { cleanMemory, editMemory, forgetMemory, tellSubagent } from "./subagent-memory.js";
 import { addRoutine, askSubagent, removeRoutine, routineSchedule, routinesOf } from "./subagent-desk.js";
-import { requestUndo, undoFor } from "./subagent-week.js";
+import { requestUndo, undoFor, whyNoUndo } from "./subagent-week.js";
 import { kitInstalled, kitOf, KITS, setUpKitNow } from "./kits.js";
 import { starterFlowOf, starterOf, startersFor, starterTerms, STARTER_FLOWS, switchOnStarter } from "./flow-starters.js";
 import { answerSubagentQuestion } from "./subagent-work.js";
@@ -1395,7 +1395,7 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
     prepare: ({ store, input, subagentTarget }) => {
       const mate = subagentTarget!, call = store.subagentCall(integer(input, "call"));
       const undo = call === null || call.subagent !== mate.id ? null : undoFor(store, call);
-      if (call === null || undo === null) throw Error(call?.undoneBy ? `${call.undoneBy} already undid it.` : "That call can't be undone: its action has no undo set on the subagent's Tools.");
+      if (call === null || undo === null) throw Error(call?.undoneBy ? whyNoUndo(store, call) : "That call can't be undone: its action has no undo set on the subagent's Tools.");
       return { state: { call: call.id }, title: `Undo ${nameOf(mate)}'s ${call.action}`, terms: [`Undoes: ${callWords(call.tool, call.action, call.input, 300)}`, `By calling: ${callWords(call.tool, undo, call.input, 300)}`, "It's made as you, with the same input, and both calls keep their receipts."] };
     },
     run: ({ store, req, actor, now }) => {

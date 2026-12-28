@@ -51,7 +51,7 @@ import { liveLogContext } from "./live-detail.js";
 import { taskLog } from "./agent-pulse.js";
 import { proveTreeUntouched, snapshotIgnored } from "./tree-proof.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
-import { agentFileWithoutKeys } from "./structured-json.js";
+import { valueWithoutKeys } from "./secret-shapes.js";
 import { CLAUDE_LIMITS } from "./scope.js";
 import { projectToolsOf, toolLaunchFor } from "./project-tools.js";
 import { grantOf, researchToolsOf, type ResearchTools } from "./mcp-connect.js";
@@ -754,8 +754,10 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
     // stored, captioned and passed on only under its scrubbed one.
     const names = scrubbedImageNames(validated.images);
     const imageUrlScrubbed = validated.images.some(image => scrubUrl(image.url).scrubbed);
-    const { report, redacted: redactedText } = redactReport(keepImages(validated, names));
-    const redacted = redactedText || imageUrlScrubbed || [...names].some(([file, name]) => file !== name);
+    const { report: scrubbed, redacted: redactedText } = redactReport(keepImages(validated, names));
+    // The one report that travels on: what is stored, shown and told a person.
+    const report = valueWithoutKeys(scrubbed, "report") as ParsedReport;
+    const redacted = redactedText || report !== scrubbed || imageUrlScrubbed || [...names].some(([file, name]) => file !== name);
 
     // The whole VALIDATED payload is the artifact: re-serialized from the
     // parsed shape, so what the page renders is exactly what passed the
@@ -764,7 +766,7 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
     // the deliverable, and a task whose deliverable does not exist is not
     // done.
     try {
-      const content = Buffer.from(agentFileWithoutKeys(JSON.stringify({ version: REPORT_VERSION, ...report }, null, 2)), "utf8");
+      const content = Buffer.from(JSON.stringify({ version: REPORT_VERSION, ...report }, null, 2), "utf8");
       const key = writeEvidenceFile(root, request.runId, "report.json", content);
       return {
         ok: true,
