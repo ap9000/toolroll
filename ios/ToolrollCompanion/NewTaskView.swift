@@ -71,7 +71,9 @@ final class NewTaskModel {
         guard let project else { return }
         let read = await app.workflowPresets(project: project)
         guard !Task.isCancelled, project == self.project, scope == app.chatScope else { return }
-        presets = read
+        // A read that failed keeps what was offered: a chosen workflow never turns into an ordinary task by itself.
+        if read == nil, presetsProject == project { return }
+        presets = read ?? []
         presetsProject = project
     }
 

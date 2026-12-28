@@ -22,7 +22,7 @@ import ToolrollRoadmapUI
 @MainActor private func skillStep(_ session: SkillStepSession) -> AnyView {
     AnyView(SkillThreadWorkspaceView(threadTitle: "Reply while offline", workflowSubtitle: "New Feature · Shop",
         upstreamLabel: "Research", upstreamSummary: "Threads are already cached on the phone. Replies aren't.",
-        session: session, onPerformAction: { _ in throw CancellationError() }, onClose: {}))
+        session: session, onPerformAction: { _ in throw CancellationError() }, onRead: { session }, onClose: {}))
 }
 
 private final class PreviewWindow: NSWindow {

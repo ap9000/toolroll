@@ -148,7 +148,8 @@ private struct SkillRunSheet: View {
             upstreamLabel: run.read.card.outputs.last?.title,
             upstreamSummary: run.read.card.outputs.last?.text,
             session: run.session,
-            onPerformAction: { try await appState.workflowSkillAct(flow: run.read.flow.id, card: run.read.card.id, action: $0) },
+            onPerformAction: { try await appState.workflowSkillAct(run, action: $0) },
+            onRead: { try await appState.workflowSkillRead(run) },
             onClose: { appState.activeSkillRun = nil }
         )
     }
@@ -301,7 +302,8 @@ private struct DebugWorkflowPreviewHost: View {
         case "skill:new-task": NewTaskView(appState: appState) { _ in }
         default:
             SkillRunSheet(appState: appState, run: .init(read: CompanionDemoFlow.skill,
-                                                         session: screen == "skill:mock-abc" ? .mockABCExample() : .grillMeExample()))
+                                                         session: screen == "skill:mock-abc" ? .mockABCExample() : .grillMeExample(),
+                                                         scope: appState.chatScope))
         }
     }
 

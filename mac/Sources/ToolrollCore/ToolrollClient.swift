@@ -1794,10 +1794,16 @@ public actor ToolrollClient {
 
     public func workflowSkillRead(flow: Int, card: Int) async throws -> SkillStepReadResponse {
         let query = Self.formEncoded([("flow", String(flow)), ("card", String(card))])
-        return try await send(makeRequest(path: "/engine/workflows/skill-step?" + query), as: SkillStepReadResponse.self, allowRedirects: false)
+        return try await renewingStaleSession {
+            try await send(makeRequest(path: "/engine/workflows/skill-step?" + query), as: SkillStepReadResponse.self, allowRedirects: false)
+        }
     }
 
     public func workflowSkillAct(flow: Int, card: Int, action: SkillStepAction) async throws -> SkillStepActionResponse {
+        try await renewingStaleSession { try await workflowSkillActOnce(flow: flow, card: card, action: action) }
+    }
+
+    private func workflowSkillActOnce(flow: Int, card: Int, action: SkillStepAction) async throws -> SkillStepActionResponse {
         guard canConfirmWorkflow, case .localSession(let session) = transport else {
             throw ToolrollClientError.fullSignInNeeded("Sign in locally to interact with skill steps.")
         }

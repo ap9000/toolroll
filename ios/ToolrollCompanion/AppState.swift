@@ -1587,6 +1587,8 @@ final class CompanionAppState {
     struct LiveSkillRun: Identifiable, Equatable {
         let read: FlowCardRead
         let session: SkillStepSession
+        /// The Mac it was opened on: its answers go nowhere else.
+        let scope: String?
         var id: String { session.id }
     }
     var activeSkillRun: LiveSkillRun?
@@ -1605,7 +1607,7 @@ final class CompanionAppState {
             let read = try await fetch { try await $0.flowCard(flow: ref.flow, card: ref.card) }
             if supportsSkillWorkflows,
                let session = try await fetch({ try await $0.workflowSkillRead(flow: ref.flow, card: ref.card) }).session {
-                activeSkillRun = LiveSkillRun(read: read, session: session)
+                activeSkillRun = LiveSkillRun(read: read, session: session, scope: chatScope)
             } else {
                 flowDecision = read
             }
@@ -1617,15 +1619,19 @@ final class CompanionAppState {
         }
     }
 
-    /// The workflows this Mac offers for a project. None when it's too old to run them or couldn't say.
-    func workflowPresets(project: String?) async -> [WorkflowPresetSummary] {
+    /// The workflows this Mac offers for a project: none when it's too old to run them, nil when it couldn't say.
+    func workflowPresets(project: String?) async -> [WorkflowPresetSummary]? {
         guard supportsSkillWorkflows else { return [] }
-        return (try? await fetch { try await $0.workflowPresets(project: project) }.presets) ?? []
+        return try? await fetch { try await $0.workflowPresets(project: project) }.presets
     }
 
-    func workflowSkillAct(flow: Int, card: Int, action: SkillStepAction) async throws -> SkillStepActionResponse {
+    func workflowSkillRead(_ run: LiveSkillRun) async throws -> SkillStepSession? {
+        try await chatFetch(scope: run.scope) { try await $0.workflowSkillRead(flow: run.read.flow.id, card: run.read.card.id) }.session
+    }
+
+    func workflowSkillAct(_ run: LiveSkillRun, action: SkillStepAction) async throws -> SkillStepActionResponse {
         do {
-            let response = try await fetch { try await $0.workflowSkillAct(flow: flow, card: card, action: action) }
+            let response = try await chatFetch(scope: run.scope) { try await $0.workflowSkillAct(flow: run.read.flow.id, card: run.read.card.id, action: action) }
             if response.movedTo != nil { Task { await loadInbox(.needsYou, quiet: true) } }
             return response
         } catch let error as CompanionRPCError {
@@ -3820,6 +3826,8 @@ final class CompanionAppState {
         connectedPath = nil
         consoleUrl = nil
         macFeatures = nil
+        flowDecision = nil
+        activeSkillRun = nil
         releases = ReleaseCards()
         passkeyStatus = nil
         clearApprovalState()
@@ -3921,6 +3929,8 @@ final class CompanionAppState {
         connectedPath = nil
         consoleUrl = nil
         macFeatures = nil
+        flowDecision = nil
+        activeSkillRun = nil
         releases = ReleaseCards()
         passkeyStatus = nil
         clearApprovalState()

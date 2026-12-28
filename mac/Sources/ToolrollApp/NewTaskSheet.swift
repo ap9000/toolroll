@@ -136,14 +136,15 @@ public struct NewTaskSheet: View {
     private func loadPresets() async {
         guard !project.isEmpty else { return }
         let asked = project
-        var read: [WorkflowPresetSummary] = []
+        var read: [WorkflowPresetSummary]? = []
         if store.activeProfile.isDemo {
             read = WorkflowPresetSummary.builtInPresets
         } else if let client = store.client, let path = store.resolvedProjectPath(for: asked) {
-            read = (try? await client.workflowPresets(project: path).presets) ?? []
+            read = try? await client.workflowPresets(project: path).presets
         }
         guard !Task.isCancelled, asked == project else { return }
-        presets = read
+        if read == nil, presetsProject == asked { return }
+        presets = read ?? []
         presetsProject = asked
     }
 

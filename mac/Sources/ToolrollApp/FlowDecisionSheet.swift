@@ -32,6 +32,12 @@ struct FlowDecisionSheet: View {
                         Task { await store.refreshAll() }
                         return response
                     },
+                    onRead: {
+                        guard let client = store.client else {
+                            throw ToolrollClientError.refused("Not connected to Toolroll.")
+                        }
+                        return try await client.workflowSkillRead(flow: session.flow.id, card: card.id).session
+                    },
                     onClose: { dismiss() }
                 )
                 .frame(minWidth: 820, idealWidth: 960, minHeight: 560, idealHeight: 680)

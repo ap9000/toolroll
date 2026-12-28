@@ -13,7 +13,10 @@ public struct SkillThreadWorkspaceView: View {
     @State private var showInspector: Bool
     @State private var actionBusy = false
     @State private var actionError: String?
+    @State private var movedOn = false
     public let onPerformAction: @MainActor (SkillStepAction) async throws -> SkillStepActionResponse
+    /// The step as it is now, or nil once the card has moved on. Read after an act that wasn't confirmed.
+    public let onRead: @MainActor () async throws -> SkillStepSession?
     public var onClose: (() -> Void)?
 
     @Environment(\.toolrollThemeColors) private var colors
@@ -26,6 +29,7 @@ public struct SkillThreadWorkspaceView: View {
         session: SkillStepSession,
         showInspector: Bool = true,
         onPerformAction: @escaping @MainActor (SkillStepAction) async throws -> SkillStepActionResponse,
+        onRead: @escaping @MainActor () async throws -> SkillStepSession?,
         onClose: (() -> Void)? = nil
     ) {
         self.threadTitle = threadTitle
@@ -35,6 +39,7 @@ public struct SkillThreadWorkspaceView: View {
         _session = State(initialValue: session)
         _showInspector = State(initialValue: showInspector)
         self.onPerformAction = onPerformAction
+        self.onRead = onRead
         self.onClose = onClose
     }
 
@@ -98,7 +103,7 @@ public struct SkillThreadWorkspaceView: View {
                     LiveSpecPreviewView(
                         spec: spec,
                         mode: .inspector,
-                        canApprove: session.canApproveBrief,
+                        canApprove: session.canApproveBrief && !movedOn,
                         onApprove: { handle(.approveSpec(expectedRevision: session.revision)) }
                     )
                 }
@@ -197,7 +202,7 @@ public struct SkillThreadWorkspaceView: View {
                 onToggleInspector: allowInlineToggle ? { showInspector.toggle() } : nil,
                 onAction: handle
             )
-            .disabled(actionBusy)
+            .disabled(actionBusy || movedOn)
         }
     }
 
@@ -210,8 +215,19 @@ public struct SkillThreadWorkspaceView: View {
             do {
                 session = try await onPerformAction(action).session
             } catch {
-                actionError = (error as? WorkflowEditError)?.said ?? (error as? LocalizedError)?.errorDescription
-                    ?? "Your answer wasn’t sent. Check the connection and try again."
+                let said = (error as? WorkflowEditError)?.said ?? (error as? LocalizedError)?.errorDescription
+                    ?? "Your answer wasn’t confirmed. Check the connection and try again."
+                do {
+                    guard let now = try await onRead(), now.id == session.id else {
+                        movedOn = true
+                        actionError = "This step has moved on. Close it to see where the card is."
+                        return
+                    }
+                    actionError = now.revision == session.revision ? said : "This step changed. This is the latest."
+                    session = now
+                } catch {
+                    actionError = said
+                }
             }
         }
     }

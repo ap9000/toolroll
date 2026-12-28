@@ -263,6 +263,7 @@ public struct QuestionInterrogationCard: View {
             payload.allAnswered || isHandedOff ? colors.stepBlock : DesignTokens.surfaceQuestion,
             in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous)
         )
+        .onChange(of: payload.activeQuestion?.id) { customReply = "" }
         .accessibilityIdentifier("skill.primitive.questionCard")
     }
 
@@ -370,7 +371,6 @@ public struct QuestionInterrogationCard: View {
                     Button("Send") {
                         let trimmed = customReply.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !trimmed.isEmpty else { return }
-                        customReply = ""
                         onAction(.answerQuestion(
                             expectedRevision: sessionRevision,
                             questionId: question.id,
