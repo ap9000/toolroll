@@ -421,7 +421,11 @@ const projectionSql = (selected: boolean) => `WITH RECURSIVE admitted AS MATERIA
     WHEN state='done' THEN 'result-needs-attention'
     WHEN custody_unresolved AND live_lease IS NULL THEN 'process-needs-attention'
     WHEN state='failed' THEN 'failed'
-    WHEN live_lease IS NOT NULL THEN CASE WHEN question_id IS NOT NULL OR agent_ask IS NOT NULL THEN 'waiting-decision' ELSE 'running' END
+    WHEN live_lease IS NOT NULL THEN CASE WHEN question_id IS NOT NULL OR agent_ask IS NOT NULL THEN 'waiting-decision'
+      -- Taken, with no attempt open yet (or its start failed and it's going back): it waits, as dispatch.ts says too.
+      WHEN live_run IS NULL AND state='queued' THEN CASE WHEN plan='requested' AND NOT COALESCE(approved AND dispatch_approval,0) THEN 'planning-ready'
+        WHEN deliverable='report' THEN 'scouting-ready' ELSE 'queued' END
+      ELSE 'running' END
     WHEN state='running' OR unfinished IS NOT NULL THEN 'vanished-run'
     WHEN EXISTS(SELECT 1 FROM sqlite_master WHERE type='trigger' AND name GLOB 'so_desktop_update_*') THEN 'updating'
     WHEN hold_kind='backoff' AND substr(hold_reason,1,${STORAGE_HOLD_PREFIX.length})='${STORAGE_HOLD_PREFIX}' THEN 'storage-blocked'

@@ -1,0 +1,270 @@
+/**
+ * A claimed task whose start failed goes straight back (claim-handback.ts): a database another process held for a
+ * moment used to leave the task claimed, with no attempt, until the claim's fifteen minutes ran out. Real git, the real
+ * store and the real pass; only the agent is a stand-in, and only the busy write is injected.
+ */
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Runner } from "./builder.js";
+import { handBack, settleOwedHandBacks, takeTask } from "./claim-handback.js";
+import { diagnoseTaskDispatch } from "./dispatch.js";
+import { run as exec } from "./exec.js";
+import { launchStreakOf } from "./launch-failures.js";
+import { modeDigestOf, modeTermsJson, presetTerms } from "./modes.js";
+import { runOperate } from "./operate.js";
+import { register } from "./runner.js";
+import { openStore, shortWriterWait, type Store } from "./store.js";
+import { taskWorkSummaryOf } from "./work-summary.js";
+import { termsArgs } from "../test/approval-terms.js";
+import { initRepo } from "../test/git-identity.js";
+import { OK, T0 } from "../test/tick-kit.js";
+import { allowWhereUnfenced } from "../test/unfenced-test-support.js";
+
+const TOKEN = "tok-builder-1";
+const KINDS = ["planner", "scout", "build"] as const;
+type Kind = (typeof KINDS)[number];
+const DONE = { planner: "planned", scout: "reported", build: "built" } as const;
+type BusyWrite = "saveWorktree" | "startRun" | "stampRun" | "finishRun";
+/** SQLite's own SQLITE_BUSY, as node:sqlite throws it. */
+class LockedError extends Error { errcode = 5; }
+const busyError = () => new LockedError("database is locked");
+
+describe("a claimed task whose start failed goes straight back", () => {
+  let base: string, repo: string, db: string, pool: string, lines: string[], agentRuns: number;
+  /** Which store write meets a busy database, how many more times, and what to throw. */
+  let broken = null as { write: BusyWrite; times: number; error: () => Error } | null;
+  let whenAgentRuns: () => void;
+
+  const agent: Runner = async (_file, args, options) => {
+    agentRuns++;
+    whenAgentRuns();
+    const cwd = options?.cwd ?? "", prompt = String(args[args.indexOf("-p") + 1] ?? "");
+    const answer = async (kind: string, body: unknown) => {
+      const name = new RegExp(`STANDING-ORDERS-${kind}-[0-9a-f]{16}\\.json`).exec(prompt)?.[0];
+      if (name !== undefined && cwd !== "") await writeFile(join(cwd, name), JSON.stringify(body));
+    };
+    if (prompt.includes("STANDING-ORDERS-DONE-") && cwd !== "") await writeFile(join(cwd, "limiter.ts"), "export const limited = true;\n");
+    await answer("DONE", { version: 1, status: "completed", conclusion: "Limiter in place." });
+    await answer("REPORT", { title: "Why it flakes", summary: "The read wins the race.", report: "## Findings\nIt races.\n", followUps: [] });
+    await answer("PLAN", {
+      goal: "Guard the payout endpoint", outOfScope: null, touches: ["src/payouts.ts"],
+      acceptance: [{ id: "c1", statement: "The payout endpoint is rate limited.", evidence: ["check"] }],
+      plan: "## Approach\nWrap the handler.\n## Milestones\n1. Add the limiter.\n## Dependencies\n- None.\n## Risks\n- Shared state.\n## Proof\n- c1 — run the checks.",
+    });
+    return { ...OK, stdout: JSON.stringify({ result: "done" }) };
+  };
+
+  /** The pass's own database, with the armed write failing as SQLite does when another process holds it. */
+  const open = (file: string): Store => {
+    const store = openStore(file);
+    const meet = (write: BusyWrite) => { if (broken?.write === write && broken.times > 0) { broken.times--; throw broken.error(); } };
+    const saveWorktree = store.saveWorktree.bind(store), startRun = store.startRun.bind(store), stampRun = store.stampRun.bind(store), finishRun = store.finishRun.bind(store);
+    store.saveWorktree = row => { meet("saveWorktree"); return saveWorktree(row); };
+    store.startRun = given => { meet("startRun"); return startRun(given); };
+    store.stampRun = (...given) => { meet("stampRun"); return stampRun(...given); };
+    store.finishRun = (...given) => { meet("finishRun"); return finishRun(...given); };
+    return store;
+  };
+  const run = (argv: string[], now: Date = T0) => {
+    lines = [];
+    return runOperate(argv[0]!, argv.slice(1), line => lines.push(line), { databaseFile: db, now, agentRunner: agent, openDatabase: open });
+  };
+  const payload = () => JSON.parse(lines.join("\n"));
+  const tick = (now: Date = T0) =>
+    run(["tick", "--runner", "builder-1", "--token", TOKEN, "--repo", repo, "--pool", pool, "--json"], now).catch((error: unknown) => error);
+  const read = <T>(body: (store: Store, taskRef: number) => T): T => {
+    const store = openStore(db);
+    try { return body(store, store.refFor("built-in", "limiter").id); } finally { store.close(); }
+  };
+  const starts = () => read(store => Number((store.handle.prepare("SELECT COALESCE(SUM(reserved_starts), 0) AS n FROM mode_rail").get() as { n: number }).n));
+
+  beforeEach(async () => {
+    base = realpathSync(await mkdtemp(join(tmpdir(), "toolroll-handback-")));
+    repo = join(base, "repo"); db = join(base, "queue.db"); pool = join(base, "pool");
+    lines = []; agentRuns = 0; broken = null; whenAgentRuns = () => undefined;
+    await initRepo(args => exec("git", args, { cwd: repo }), repo);
+  });
+  afterEach(async () => { await rm(base, { recursive: true, force: true }); });
+
+  /** One task of `kind`, ready to start, in a project whose mode allows a single start a day. */
+  const ready = async (kind: Kind): Promise<void> => {
+    const store = allowWhereUnfenced(openStore(db));
+    register(store, { name: "builder-1", host: "test", capacity: 9, repos: [repo], now: T0, newToken: () => TOKEN });
+    for (const phase of ["build", "plan", "review"] as const) store.setPhaseConfig("installation", phase, "claude", "sonnet", "test", T0);
+    store.close();
+    await run(["approver", "add", "alex", "--json"]);
+    const alex = ["--as", "alex", "--token", payload().token as string];
+    await run(["task", "add", "rate limiter", "--id", "limiter", "--repo", repo, ...(kind === "scout" ? ["--report"] : []), "--json"]);
+    if (kind === "planner") await run(["task", "plan", "limiter", ...alex, "--json"]);
+    else {
+      await run(["task", "scope", "limiter", "--goal", "Guard the payout endpoint", "--acceptance", "It is limited.|manual-review", "--json"]);
+      const digest = read(one => one.getScope("limiter")!.digest);
+      await run(["task", "approve", "limiter", ...alex, "--digest", digest, ...termsArgs(db, "limiter"), "--yes", "--json"]);
+    }
+    expect(payload().ok).toBe(true);
+    read(one => {
+      const terms = { ...presetTerms("hands-off", new Date(T0.getTime() + 86_400_000).toISOString()), dailyRunCap: 1 };
+      one.signMode({ repo, name: "hands-off", termsJson: modeTermsJson(terms), digest: modeDigestOf(terms), signedBy: "alex", absoluteExpiry: terms.absoluteExpiry, publication: terms.publication }, T0);
+    });
+  };
+
+  /** Free again, with nothing spent: no claim, no attempt left open, no start, no strike. */
+  const wentBack = () => read((store, ref) => {
+    expect(store.currentLiveLease(ref, T0)).toBeNull();
+    expect(store.runsFor(ref).filter(one => one.outcome === null)).toEqual([]);
+    expect(launchStreakOf(store, ref)).toBeNull();
+    expect(store.activeHolds(ref, T0)).toEqual([]);
+    expect(store.getTask("limiter")?.state).toBe("queued");
+  });
+
+  const POINTS = [
+    ["its checkout is recorded", "saveWorktree"],
+    ["its attempt opens", "startRun"],
+    ["the attempt's first record after it opens", "stampRun"],
+  ] as const;
+  for (const kind of KINDS) for (const [point, write] of POINTS) {
+    test(`${kind}: a database busy as ${point} hands the task back, and the next pass runs it`, async () => {
+      await ready(kind);
+      broken = { write, times: 1, error: busyError };
+      await tick();
+      expect(broken.times).toBe(0);
+      expect(agentRuns).toBe(0);
+      wentBack();
+      expect(starts()).toBe(0);
+
+      await tick();
+      expect(payload().dispatched, lines.join("\n")).toContainEqual(expect.objectContaining({ id: "limiter", outcome: DONE[kind] }));
+      expect(starts()).toBe(1);
+    }, 60_000);
+  }
+
+  for (const [kind, write] of [["planner", "saveWorktree"], ["scout", "saveWorktree"], ["build", "saveWorktree"], ["build", "finishRun"]] as const) test(`${kind}: a database busy as the finished work is recorded (${write}) keeps the work, and the agent runs once`, async () => {
+    await ready(kind);
+    whenAgentRuns = () => { broken = { write, times: 1, error: busyError }; };
+    await tick();
+    if (broken === null) throw new Error("the agent never ran");
+    expect(broken.times).toBe(0);
+    expect(payload().dispatched).toContainEqual(expect.objectContaining({ id: "limiter", outcome: DONE[kind] }));
+    expect(agentRuns).toBe(1);
+  }, 60_000);
+
+  test("a database that stays busy after the agent ran closes the attempt and frees the task; the start stays spent", async () => {
+    await ready("build");
+    whenAgentRuns = () => { broken = { write: "finishRun", times: 2, error: busyError }; };
+    await tick();
+    if (broken === null) throw new Error("the agent never ran");
+    expect(broken.times).toBe(0);
+    wentBack();
+    expect(read((store, ref) => store.runsFor(ref)).map(one => [one.outcome, one.reason])).toEqual([["failed", "interrupted"]]);
+    expect(starts()).toBe(1);
+  }, 60_000);
+
+  test("a start that fails for any other reason goes back too, and backs off as a failed launch instead of looping", async () => {
+    await ready("planner");
+    broken = { write: "startRun", times: 1, error: () => new Error("the route is not this task's") };
+    await tick();
+    read((store, ref) => {
+      expect(store.currentLiveLease(ref, T0)).toBeNull();
+      expect(launchStreakOf(store, ref)).toMatchObject({ persistent: 1, sentence: expect.stringContaining("the route is not this task's") });
+    });
+    expect(starts()).toBe(0);
+  }, 60_000);
+
+  const claimHere = (store: Store, runner: string, token: string, now: Date) =>
+    takeTask(store, { taskRef: store.refFor("built-in", "limiter").id, taskId: "limiter", repo, runner, trial: null },
+      { now, token, dispatchRole: "planner", repo, provider: "claude", model: "sonnet" });
+
+  test("a hand-back the database refuses is owed: the connection's next pass pays it first, and it's tried again without one", async () => {
+    await ready("planner");
+    const store = openStore(db), other = openStore(db);
+    const ref = store.refFor("built-in", "limiter").id;
+    shortWriterWait(store, 0);
+    try {
+      for (const pay of [() => settleOwedHandBacks(store), () => vi.waitFor(() => expect(store.currentLiveLease(ref, T0)).toBeNull(), { timeout: 20_000 })]) {
+        const got = claimHere(store, "builder-1", TOKEN, T0);
+        if (!("taken" in got)) throw new Error(JSON.stringify(got));
+        other.handle.exec("BEGIN IMMEDIATE");
+        await handBack(store, got.taken, busyError(), () => T0, { budgetMs: 0 });
+        expect(store.currentLiveLease(ref, T0)).toBe(got.taken.lease);
+        other.handle.exec("COMMIT");
+        await pay();
+        wentBack();
+        expect(starts()).toBe(0);
+      }
+    } finally { store.close(); other.close(); }
+  }, 60_000);
+
+  test("two workers: only one takes a handed-back task, and a late hand-back never frees the other's claim", async () => {
+    await ready("planner");
+    const first = openStore(db), second = openStore(db);
+    register(first, { name: "builder-2", host: "test", capacity: 9, repos: [repo], now: T0, newToken: () => "tok-builder-2" });
+    const ref = first.refFor("built-in", "limiter").id;
+    try {
+      const mine = claimHere(first, "builder-1", TOKEN, T0);
+      if (!("taken" in mine)) throw new Error(JSON.stringify(mine));
+      expect(claimHere(second, "builder-2", "tok-builder-2", T0)).not.toHaveProperty("taken");
+      await handBack(first, mine.taken, busyError(), () => T0);
+
+      const again = [claimHere(second, "builder-2", "tok-builder-2", T0), claimHere(first, "builder-1", TOKEN, T0)];
+      const won = again.flatMap(one => "taken" in one ? [one.taken] : []);
+      expect(won).toHaveLength(1);
+      // The same hand-back once more, late: the task is the other worker's now, and so is the start it reserved.
+      await handBack(first, mine.taken, busyError(), () => T0);
+      expect(first.currentLiveLease(ref, T0)).toBe(won[0]!.lease);
+      expect(starts()).toBe(1);
+
+      // Free once more, with a whole pass of each worker after it at the same moment: one agent.
+      await handBack(second, won[0]!, busyError(), () => T0);
+      await Promise.all([["builder-1", TOKEN], ["builder-2", "tok-builder-2"]].map(([runner, token]) =>
+        runOperate("tick", ["--runner", runner!, "--token", token!, "--repo", repo, "--pool", pool, "--json"], () => undefined, { databaseFile: db, now: T0, agentRunner: agent })));
+      expect(agentRuns).toBe(1);
+    } finally { first.close(); second.close(); }
+  }, 60_000);
+
+  test("the worker: another process holds the database as the attempt opens, and the task is planned seconds later", async () => {
+    await ready("planner");
+    const other = openStore(db);
+    let held = 0;
+    const said: string[] = [];
+    const planned = () => read((store, ref) => store.refForId(ref)?.plan === "drafted");
+    try {
+      await runOperate("watch", ["--runner", "builder-1", "--token", TOKEN, "--repo", repo, "--pool", pool, "--for", "30000", "--tick-every", "500", "--reconcile-every", "5000", "--bridge-every", "3600000"], line => said.push(line), {
+        databaseFile: db, agentRunner: agent, shouldStop: () => agentRuns > 0 && planned(),
+        openDatabase: file => {
+          const store = openStore(file), startRun = store.startRun.bind(store);
+          store.startRun = args => {
+            if (held++ > 0) return startRun(args);
+            // Held past the worker's whole wait at the lock, and let go once the pass has met it.
+            other.handle.exec("BEGIN IMMEDIATE");
+            try { return startRun(args); } finally { setImmediate(() => other.handle.exec("COMMIT")); }
+          };
+          return store;
+        },
+      });
+      expect(said.join("\n")).toContain("database is locked");
+      expect(held).toBe(2);
+      expect(agentRuns).toBe(1);
+      expect(planned()).toBe(true);
+      const claims = read(store => store.handle.prepare("SELECT acquired_at AS at, released_by AS how FROM claim ORDER BY lease_generation").all()) as { at: string; how: string }[];
+      expect(claims).toHaveLength(2);
+      expect(Date.parse(claims[1]!.at) - Date.parse(claims[0]!.at)).toBeLessThan(10_000);
+    } finally { other.close(); }
+  }, 60_000);
+
+  test("the task waits, and says so, while a claim has no attempt open", async () => {
+    await ready("planner");
+    const store = openStore(db);
+    try {
+      const ref = store.refFor("built-in", "limiter").id;
+      const got = claimHere(store, "builder-1", TOKEN, T0);
+      if (!("taken" in got)) throw new Error(JSON.stringify(got));
+      const seen = () => [diagnoseTaskDispatch(store, "limiter", T0)?.code, taskWorkSummaryOf(store, "limiter", T0, { principal: "operator", repos: null, includeUnplaced: true })?.status.token];
+      expect(seen()).toEqual(["planning-ready", "planning-ready"]);
+      store.startRun({ taskRef: ref, leaseId: got.taken.lease, runner: "builder-1", role: "planner", provider: "claude", model: "sonnet", branch: "toolroll-plan/limiter", worktree: join(pool, "x"), now: T0, route: { routeDigest: "legacy", phase: "plan", provider: "claude", model: "sonnet", chosen: "legacy" } });
+      expect(seen()).toEqual(["running", "running"]);
+    } finally { store.close(); }
+  }, 60_000);
+});

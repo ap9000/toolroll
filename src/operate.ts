@@ -60,7 +60,8 @@ import { NO_RECORDED_REMOTE, RemoteMains, sweepRemoteMainLeftovers } from "./rem
 import { startCommitFor, waitForStart, type StartCommit } from "./fresh-start.js";
 import { duringWorker, joinLoopLag, type LoopLag } from "./loop-lag.js";
 import { cancelledGitRead, joinHousekeeper, setHousekeeperEngineActive, type BranchDeletionResult, type FromHousekeeper, type Housekeeper, type HousekeeperStart, type ToHousekeeper } from "./housekeeper.js";
-import { retryWriteOnBusy } from "./busy-retry.js";
+import { retryWriteOnBusy, writeOrWait } from "./busy-retry.js";
+import { handBack, settleOwedHandBacks, takeTask, type Taken } from "./claim-handback.js";
 import { awaitWriter, loopSlicer, markWriterBusy, projectTurn, withPriorityWriter, writerFree, writerRecentlyBusy, WriterBusy, WRITER_WAIT_MS } from "./loop-yield.js";
 import { checkoutPlan, cleanCheckouts, cleanFinishedOnce, discardCheckout, finishedCheckouts, onceFileFor, populateCheckoutInspectCache, previewFinishedOnce, readOnceInventory, slimKeptCheckouts, whyWords, type CheckoutItem, type CheckoutPlan, type OnceInventory, type OnceItem } from "./checkout-cleanup.js";
 import { refreshWarmPool, WARM_POOL_PASS_MS } from "./warm-pool.js";
@@ -314,7 +315,7 @@ import { starterOf, startersFor, switchOnStarter } from "./flow-starters.js";
 
 type CapabilityKind = Capability["kind"];
 import {
-  acquire, acquireIfReady, heartbeat, interruptIfStopped, release, reap, currentClaim, DEFAULT_LEASE_MS, FIRST_BACKOFF_MS, SYNC_MAX_AGE_MS, finalize,
+  acquire, heartbeat, interruptIfStopped, release, reap, currentClaim, DEFAULT_LEASE_MS, FIRST_BACKOFF_MS, SYNC_MAX_AGE_MS, finalize,
   type AcquireResult, type FenceResult,
 } from "./claim.js";
 import { moveTask } from "./task-moves.js";
@@ -2842,6 +2843,8 @@ async function tickCommand(
   if (!beat.ok) throw beat.error;
   const auth = beat.value;
   if (!auth.ok) return fail(write, json, "tick", auth.reason, describeAuth(auth.reason, runner), EXIT.refused);
+  // A claim an earlier pass couldn't hand back goes first, before anything new is taken.
+  await settleOwedHandBacks(store);
   if (updateAdmissionPaused(store.raw()) || updateActivationGated(dirname(context.databaseFile))) return fail(write, json, "tick", "updating", UPDATE_PAUSED, EXIT.refused);
 
   const maxGiven = text(flags, "max");
@@ -2949,6 +2952,9 @@ async function tickCommand(
     return startResolved;
   };
 
+  /** This pass's claim until its task is settled, and a sign-in trial no claim has used yet: a pass that throws gives them back. */
+  let taken: Taken | null = null;
+  let untakenTrial: SignInGate | null = null;
   try {
 
   // Probes run at every checkpoint (§3): a key revoked overnight is caught
@@ -3072,6 +3078,11 @@ async function tickCommand(
     return `${message}${launchVerdictWords(failLaunch(store, { taskRef, taskId, reason, message, lease }, () => release(store, lease, at), at), at)}`;
   };
 
+  /** Hand a finished agent's checkout back: its work is behind these writes, so a busy database is waited out. */
+  const returnCheckout = (path: string) => writeOrWait(store, () => worktrees.release(path, clock()));
+  /** The agent ran: the task's run of launch failures, if any, is over. */
+  const launched = (taskRef: number) => writeOrWait(store, () => clearLaunchFailures(store, taskRef, clock()));
+
   // Every walk settled before anything dispatches: a crash anywhere leaves a state this pass closes the same way.
   reconcileWalks(store, clock());
   // The stale-scan (dispatch v3, finding 20): mirrors the courtesy filter
@@ -3109,8 +3120,8 @@ async function tickCommand(
   // gateway re-checks freshly at spawn; this cache only keeps a skipped
   // queue from probing once per task.
   const attestedThisPass = new Map<ProviderId, AttestOutcome | null>();
-  let untakenTrial: SignInGate | null = null;
   for (const ref of ready) {
+    taken = null;
     settleFinished();
     flushSkips();
     untakenTrial?.giveBack();
@@ -3449,16 +3460,8 @@ async function tickCommand(
 
     // THE DAILY RAIL (modes chain D4): a live mode's run cap reserves at
     // admission — atomic, so two watch loops cannot both slip under it.
-    // An ordinary/planner start reserves ONE here. No mode = no-op.
-    if (repo !== null) {
-      const railed = store.reserveModeRail(repo, 1, clock());
-      if (!railed.ok) {
-        dispatched.push({ id, outcome: "skipped", reason: railed.rail, detail: railed.detail });
-        continue;
-      }
-    }
-
-    const claimed = acquireIfReady(store, ref.id, runner, {
+    // An ordinary/planner start reserves ONE here, in the claim's own transaction. No mode = no-op.
+    const admitted = takeTask(store, { taskRef: ref.id, taskId: id, repo, runner, trial: untakenTrial }, {
       ...(wantsPlan ? { dispatchRole: "planner" as const } : wantsScout ? { dispatchRole: "scout" as const } : {}),
       now: clock(),
       token,
@@ -3472,8 +3475,12 @@ async function tickCommand(
       authMode: effectiveAuthMode,
       ...(text(flags, "incarnation") === undefined ? {} : { incarnation: text(flags, "incarnation") as string }),
     });
-    if (claimed.ok) untakenTrial = null;
-    if (!claimed.ok) {
+    if ("railed" in admitted) {
+      dispatched.push({ id, outcome: "skipped", reason: admitted.railed.rail, detail: admitted.railed.detail });
+      continue;
+    }
+    if ("claimed" in admitted) {
+      const { claimed } = admitted;
       // Losing a race, finding the task no longer ready, and a machine that
       // lacks what the task needs are all the system working. None fails the
       // pass; a capability gap names itself so the gaps report can too.
@@ -3509,7 +3516,10 @@ async function tickCommand(
       });
       continue;
     }
-    const lease = claimed.claim.leaseId;
+    // From here until this task is settled, whatever throws hands it back (the catch below).
+    untakenTrial = null;
+    const claim = taken = admitted.taken;
+    const lease = claim.lease;
 
     if (wantsPlan) {
       // THE FILED REQUEST, FIRST (contract handoff, task 1): everything the
@@ -3558,8 +3568,7 @@ async function tickCommand(
         broke++;
         continue;
       }
-      // The planner's own failures back off on their own (claim.ts sealPlanFailure): its launch got this far.
-      clearLaunchFailures(store, ref.id, clock());
+      claim.checkout = { path: planLeased.worktree.path, epoch: planLeased.worktree.leaseEpoch, pool: worktrees };
       // Route provenance (v47): the planner names the route it ran under —
       // a live recommendation before any scope exists — and its exact leg,
       // stamped in the admission transaction.
@@ -3576,6 +3585,7 @@ async function tickCommand(
         now: clock(),
         ...(planStamp === null ? {} : { route: planStamp }),
       });
+      claim.run = planRunId;
       noteBaseStanding(store, planRunId, planLeased.base, base, clock());
       // The source is RECORDED on the attempt before the brief is even
       // composed: the exact bytes the planner reads, sealed as evidence,
@@ -3596,6 +3606,8 @@ async function tickCommand(
           { captureStatus: "ok" },
         );
       } catch (error) {
+        // A busy database is no fault of the plan's: handed back whole, no strike.
+        if (isDatabaseBusy(error)) throw error;
         await worktrees.release(planLeased.worktree.path, clock());
         const unrecorded = finalize(store, lease, {
           kind: "plan-failure",
@@ -3645,10 +3657,12 @@ async function tickCommand(
         await recoverTurn(planRunId, error);
         break;
       }
-      await worktrees.release(planLeased.worktree.path, clock());
+      await returnCheckout(planLeased.worktree.path);
+      // The planner's own failures back off on their own (claim.ts sealPlanFailure): its launch got this far.
+      await launched(ref.id);
 
       if (outcome.ok && "parked" in outcome) {
-        const sealed = finalize(store, lease, {
+        const sealed = await writeOrWait(store, () => finalize(store, lease, {
           kind: "park",
           runId: planRunId,
           taskId: id,
@@ -3656,7 +3670,7 @@ async function tickCommand(
           artifactIds: outcome.parked.artifactIds,
           repairRunId: outcome.parked.repairRunId,
           now: clock(),
-        });
+        }));
         if (sealed.ok) {
           store.resetPlanStrikes(ref.id);
           dispatched.push({ id, outcome: "parked", reason: `decision:${sealed.decisionId}` });
@@ -3671,7 +3685,7 @@ async function tickCommand(
       }
       if (outcome.ok && "waiting" in outcome) {
         const nowWait = clock();
-        const sealed = store.transact(() => {
+        const sealed = await writeOrWait(store, () => store.transact(() => {
           const stopped = interruptIfStopped(store, { leaseId: lease, runId: planRunId, taskId: id, now: nowWait });
           if (stopped !== null) {
             if (outcome.waiting.repairRunId != null) {
@@ -3707,7 +3721,7 @@ async function tickCommand(
             store.finishRun(outcome.waiting.repairRunId, { outcome: "refused", reason: "waiting-for-parent", now: nowWait });
           }
           return { ok: true as const };
-        });
+        }));
         if (!sealed.ok && sealed.reason === "stopped") {
           dispatched.push({ id, outcome: "stopped", reason: `stop:${planRunId}` });
         } else if (!sealed.ok && sealed.reason === "invalid-wait-parent") {
@@ -3727,7 +3741,7 @@ async function tickCommand(
         continue;
       }
       if (outcome.ok) {
-        const sealed = finalize(store, lease, {
+        const sealed = await writeOrWait(store, () => finalize(store, lease, {
           kind: "plan",
           runId: planRunId,
           taskId: id,
@@ -3738,7 +3752,7 @@ async function tickCommand(
           sourceArtifact,
           evidenceRoot: context.evidenceRoot,
           now: clock(),
-        });
+        }));
         if (sealed.ok) {
           store.clearQuota(runner, spec.provider, spec.model ?? "");
           dispatched.push({ id, outcome: "planned", ...(sealed.changes === 0 ? {} : { detail: `${sealed.changes} contract change${sealed.changes === 1 ? "" : "s"} proposed${sealed.amendment === null ? "" : " with an amendment"}` }) });
@@ -3761,13 +3775,13 @@ async function tickCommand(
       if (outcome.reason === "stopped") {
         // A service stop hands the planning attempt back with no plan strike
         // and no hold; a person's stop still wins inside the seal via interruptIfStopped.
-        const handed = finalize(store, lease, {
+        const handed = await writeOrWait(store, () => finalize(store, lease, {
           kind: "hand-back",
           runId: planRunId,
           taskId: id,
           message: outcome.message,
           now: clock(),
-        });
+        }));
         dispatched.push({
           id,
           outcome: "stopped",
@@ -3776,7 +3790,7 @@ async function tickCommand(
         });
         continue;
       }
-      const sealedFailure = finalize(store, lease, {
+      const sealedFailure = await writeOrWait(store, () => finalize(store, lease, {
         kind: "plan-failure",
         runId: planRunId,
         taskId: id,
@@ -3788,7 +3802,7 @@ async function tickCommand(
         ...(outcome.kind === "malformed" && outcome.problems !== undefined ? { problems: outcome.problems.map(problem => problem.message) } : {}),
         ...(outcome.agentSaid === undefined ? {} : { agentSaid: outcome.agentSaid }),
         now: clock(),
-      });
+      }));
       if (!sealedFailure.ok && sealedFailure.reason === "stopped") {
         dispatched.push({ id, outcome: "stopped", reason: `stop:${planRunId}` });
         continue;
@@ -3836,7 +3850,7 @@ async function tickCommand(
         broke++;
         continue;
       }
-      clearLaunchFailures(store, ref.id, clock());
+      claim.checkout = { path: scoutLeased.worktree.path, epoch: scoutLeased.worktree.leaseEpoch, pool: worktrees, disposable: true };
       // Route provenance (v47): a scout runs the sealed build leg's agent
       // (the same sealed profile a build proves against) and says so — a
       // legacy row's scout is keyed by its proven profile.
@@ -3853,6 +3867,7 @@ async function tickCommand(
         now: clock(),
         route: scoutStamp,
       });
+      claim.run = scoutRunId;
       store.stampRun(scoutRunId, { scopeDigest: scopeRow?.approvedDigest ?? "", profileDigest: profileDigestOf(proof.effective.profile) });
       const scoutAnswers = store
         .answeredDecisionsFor(id, 6)
@@ -3891,21 +3906,22 @@ async function tickCommand(
         return null;
       });
       if (scouted === null) break;
-      await worktrees.release(scoutLeased.worktree.path, clock());
+      await returnCheckout(scoutLeased.worktree.path);
+      await launched(ref.id);
       const discarded = !scouted.ok && scouted.reason === "stopped" ? null : await worktrees.discard(scoutLeased.worktree.path, clock());
       // A checkout that could not be discarded is SAID on the outcome —
       // never silently kept; `toolroll worktrees` lists it.
       const leftover = discarded === null || discarded.ok ? {} : { detail: `checkout kept: ${discarded.message}` };
 
       if (scouted.ok && "parked" in scouted) {
-        const sealed = finalize(store, lease, {
+        const sealed = await writeOrWait(store, () => finalize(store, lease, {
           kind: "park",
           runId: scoutRunId,
           taskId: id,
           decision: scouted.parked.decision,
           artifactIds: scouted.parked.artifactIds,
           now: clock(),
-        });
+        }));
         if (sealed.ok) {
           dispatched.push({ id, outcome: "parked", reason: `decision:${sealed.decisionId}`, ...leftover });
           parked++;
@@ -3918,14 +3934,14 @@ async function tickCommand(
         continue;
       }
       if (scouted.ok) {
-        const sealed = finalize(store, lease, {
+        const sealed = await writeOrWait(store, () => finalize(store, lease, {
           kind: "scout",
           runId: scoutRunId,
           taskId: id,
           report: scouted.reported.report,
           artifact: scouted.reported.artifact,
           now: clock(),
-        });
+        }));
         if (sealed.ok) {
           store.clearQuota(runner, spec.provider, spec.model ?? "");
           dispatched.push({ id, outcome: "reported", ...leftover });
@@ -3940,13 +3956,13 @@ async function tickCommand(
       if (scouted.reason === "stopped") {
         // A service stop hands the research attempt back with no strike and no
         // hold; a person's stop still wins inside the seal via interruptIfStopped.
-        const handed = finalize(store, lease, {
+        const handed = await writeOrWait(store, () => finalize(store, lease, {
           kind: "hand-back",
           runId: scoutRunId,
           taskId: id,
           message: scouted.message,
           now: clock(),
-        });
+        }));
         dispatched.push({
           id,
           outcome: "stopped",
@@ -3956,7 +3972,7 @@ async function tickCommand(
         });
         continue;
       }
-      const sealedFailure = finalize(store, lease, {
+      const sealedFailure = await writeOrWait(store, () => finalize(store, lease, {
         kind: "scout-failure",
         runId: scoutRunId,
         taskId: id,
@@ -3965,7 +3981,7 @@ async function tickCommand(
         message: scouted.message,
         ...(scouted.reason === "tool-denied" ? { code: "tool-denied" } : {}),
         now: clock(),
-      });
+      }));
       if (!sealedFailure.ok && sealedFailure.reason === "stopped") {
         dispatched.push({ id, outcome: "stopped", reason: `stop:${scoutRunId}`, ...leftover });
         continue;
@@ -4039,6 +4055,7 @@ async function tickCommand(
       reclaim: { evidenceRoot: context.evidenceRoot },
       ...(exists.code === 0 ? freshBaseFor(store, id, branch, buildFreshBase) : {}),
     });
+    if (leased.ok) claim.checkout = { path: leased.worktree.path, epoch: leased.worktree.leaseEpoch, pool: worktrees };
     // A revision made at Toolroll's merge of main: recorded (from the merge commit to main's) only once the new branch is
     // proved to stand at exactly that commit, before its attempt opens, so the family's whole change runs from main's
     // commit (familyStartOf). A lease that failed, or a branch anywhere else, records nothing and says no merge.
@@ -4105,11 +4122,13 @@ async function tickCommand(
         });
       }
     } catch (error) {
+      if (isDatabaseBusy(error)) throw error;
       await worktrees.release(leased.worktree.path, clock());
       release(store, lease, clock());
       dispatched.push({ id, outcome: "skipped", reason: "admission-refused", detail: error instanceof Error ? error.message : String(error) });
       continue;
     }
+    claim.run = runId;
     noteBaseStanding(store, runId, leased.base, base, clock());
     if (caughtUp !== null && leased.created) recordCatchUp(store, { repo, taskId: id, runId, branch, head: caughtUp.head, onto: caughtUp.onto }, caughtUp.result, clock());
     if (leased.resumedFromRun !== undefined) {
@@ -4184,12 +4203,12 @@ async function tickCommand(
 
     // Handed back either way; a tree with somebody's work in it comes back
     // unverified rather than cleaned, same as `build`.
-    await worktrees.release(leased.worktree.path, clock());
+    await returnCheckout(leased.worktree.path);
 
     // Disposition through the ONE shared service (Phase 2C): sealing,
     // completion fences, publication intents, strikes, and failure classes
     // all live in disposeBuildOutcome now; this loop only reports.
-    const disposition = disposeBuildOutcome(
+    const disposition = await writeOrWait(store, () => disposeBuildOutcome(
       {
         store,
         policy: "tick",
@@ -4208,7 +4227,7 @@ async function tickCommand(
         clock,
       },
       result,
-    );
+    ));
 
     switch (disposition.kind) {
       case "parked":
@@ -4283,7 +4302,9 @@ async function tickCommand(
     // The agent ran (or its result was kept): the task's run of launch failures, if any, is over.
     if (disposition.kind !== "invariant" && disposition.kind !== "skipped") clearLaunchFailures(store, ref.id, clock());
   }
+  taken = null;
   untakenTrial?.giveBack();
+  untakenTrial = null;
 
   // Skips the loop left unwritten (its last task, or a stop), so the watch can log each new (task, reason) once
   // and the follow-up beat can alert when an approved task stays unclaimed past the stall threshold.
@@ -4361,6 +4382,11 @@ async function tickCommand(
     });
   }
   return fail(write, json, "tick", "nothing-dispatched", "everything ready is waiting on a person or held by somebody else", EXIT.refused, { considered, dispatched, newSkips, ...flows, ...startNote });
+  } catch (error) {
+    const trial = untakenTrial;
+    if (trial !== null) await retryWriteOnBusy(store, () => trial.giveBack()).catch(() => undefined);
+    if (taken !== null) await handBack(store, taken, error, clock);
+    throw error;
   } finally {
     await remotes.close();
   }
