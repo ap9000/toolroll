@@ -4159,7 +4159,9 @@ async function startsFromFailedCheck(captured: CapturedBuild, baseRevision: stri
  * of one and the other isn't so: that is never a no. */
 async function startsFromUnrepaired(captured: CapturedBuild, baseRevision: string, pinnedBase: string): Promise<boolean | null> {
   const kept = await startsFromKeptResult(captured, baseRevision, pinnedBase);
-  return kept || await startsFromFailedCheck(captured, baseRevision, pinnedBase) || kept;
+  if (kept) return true;
+  const failed = await startsFromFailedCheck(captured, baseRevision, pinnedBase);
+  return failed || (kept === null ? null : failed);
 }
 
 /** Git couldn't say what this attempt starts from. The attempt fails: work nobody reviewed may never pass for no change. */
