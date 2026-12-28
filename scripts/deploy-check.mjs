@@ -70,7 +70,7 @@ const realOr = path => { try { return realpathSync(path); } catch { return null;
  * The Seatbelt profile every candidate process of the deploy check runs under (Codex review, finding 4): reads denied
  * by default — only the throwaway folder `root`, the release commit's checkout (its build output and dependencies, by
  * their real paths), node's own install and the operating system's are readable, and the person's secret folders never;
- * writes only inside `root` (a build also into the checkout, never its .git); no network, or (`port`) only the
+ * writes only inside `root` (a build also into the checkout's dist); no network, or (`port`) only the
  * rehearsal's own loopback port. Accident-proofing for a person-approved candidate, never a sandbox against hostile
  * code (AGENTS.md).
  * @param {{ root: string, checkout?: string | null, home?: string, port?: number | null, build?: boolean, node?: string,
@@ -103,7 +103,7 @@ export function fenceProfile({ root, checkout = null, home = homedir(), port = n
   // In that case exclude everything but the registry, even from that wider read.
   const cargoHome = build && rust ? dirname(rust.registry) : null;
   const hideCargo = cargoHome !== null && reads.some(dir => cargoHome === dir || cargoHome.startsWith(dir + "/"));
-  const writes = [realRoot, ...(build && checkout !== null ? [realpathSync(checkout)] : [])];
+  const writes = [realRoot, ...(build && checkout !== null ? [join(realpathSync(checkout), "dist")] : [])];
   return [
     "(version 1)",
     "(allow default)",
@@ -121,10 +121,10 @@ export function fenceProfile({ root, checkout = null, home = homedir(), port = n
       `(allow file-read-metadata ${[...new Set(ownCode.flatMap(ancestorsOf))].map(one => `(literal ${sbString(one)})`).join(" ")})`,
     ]),
     ...(hideCargo ? [`(deny file-read-data (require-all (subpath ${sbString(cargoHome)}) (require-not (subpath ${sbString(rust.registry)}))))`] : []),
-    // Writes: the throwaway folder (and, building, the checkout but never its Git directory).
+    // Writes: the throwaway folder and, building, the checkout's dist alone. The check's own scripts and sources run
+    // outside this fence once the build ends, so the build can't change them.
     "(deny file-write*)",
     `(allow file-write* ${writes.map(one => `(subpath ${sbString(one)})`).join(" ")} (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/") (literal "/dev/dtracehelper"))`,
-    ...(build && checkout !== null ? [`(deny file-write* (subpath ${sbString(join(realpathSync(checkout), ".git"))}))`] : []),
     // Network: none, but the rehearsal's own port on loopback, and Unix sockets inside the throwaway folder.
     "(deny network*)",
     ...(port === null ? [] : [
@@ -294,7 +294,7 @@ function rustInputs(checkout, home, platform, outer, clt) {
 
 /**
  * The release commit's build, inside a throwaway computer and the fence (no network, reads of the checkout, node,
- * the system and offline Rust inputs, writes only into the checkout and the throwaway folder): `npm run build`, its scripts and every
+ * the system and offline Rust inputs, writes only into the checkout's dist and the throwaway folder): `npm run build`, its scripts and every
  * dependency they load included. `{ ok, why }`.
  */
 export function buildInFence({ checkout, copy }, io = {}) {
