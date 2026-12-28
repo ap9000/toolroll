@@ -797,8 +797,8 @@ export const leadChatSchema = z.object({
 
 /** One trigger of an automation (flows-ui.ts automationsOf). Removed triggers are never sent. `canCheck`: Run now / Check
  * now runs it (an active polled trigger, a schedule that runs a script, a plane review; a plain schedule only fires when
- * due); `canPress`: an active button, whose `label` and `questions` are its form; `resumeRunsNow`: it is paused, fell due
- * while off, and a live "runs on its own" grant covers it, so Resume may run it once right away. Times are ISO. */
+ * due); `canPress`: an active button, whose `label` and `questions` are its form; `resumeRunsNow`: always false,
+ * kept for older apps: turning a schedule on counts from its next time (flow-triggers.ts). Times are ISO. */
 const automationTriggerSchema = z.object({
   id: z.number().int(),
   kind: z.string(),

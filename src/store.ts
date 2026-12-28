@@ -92,6 +92,7 @@ import { queueLearning } from "./project-learning.js";
 import { PHASE_WORDS, shorten } from "./activity-line.js";
 import { closeRunQuestions, mintAttemptKey, readNow, watchedPing } from "./agent-board.js";
 import { validateTaskText } from "./task-text.js";
+import { flippedJson, RUN_OPTIONS_KEY, runOptions, withStoredValues, type OptionFlip } from "./flow-options.js";
 import { flowDefinitionForStore, flowDefinitionFromStore } from "./flows.js";
 import type { FlowCardChange, FlowCardFields } from "./contracts/flow-card.js";
 import { cardOutputsForStore, cardOutputsFromStore } from "./contracts/stage-output.js";
@@ -12355,7 +12356,25 @@ export class Store {
   saveFlow(id: number, change: { name: string; definitionJson: string; sawRevision: number; by: string }, now: Date): boolean {
     // The one road for a changed flow (flow-changed.ts): what a person approved for the flow as it was ends with it.
     return flowChanged(this, { flow: id }, change.by, now, () => {
-      return this.changedOne("UPDATE flow SET name = ?, definition_json = ?, revision = revision + 1, updated_by = ?, updated_at = ? WHERE id = ? AND revision = ? AND state = 'active'", change.name, flowDefinitionForStore(change.definitionJson), change.by, now.toISOString(), id, change.sawRevision);
+      return this.changedOne("UPDATE flow SET name = ?, definition_json = ?, revision = revision + 1, updated_by = ?, updated_at = ? WHERE id = ? AND revision = ? AND state = 'active'", change.name, flowDefinitionForStore(withStoredValues(this.getFlow(id)?.definitionJson ?? "", change.definitionJson)), change.by, now.toISOString(), id, change.sawRevision);
+    });
+  }
+
+  /** Switch one option to another of its reviewed values (flow-options.ts). Not a change to the flow: its revision, its
+   * digest and what was approved for it stand, and `updated_at` still says when its drawing changed, which is what a step
+   * Toolroll stopped in the middle of is judged by (flow-recovery.ts). The ledger says who switched it, and when. "already" when it is set that way; false when the flow, the option or what
+   * the person saw it set to has changed. */
+  flipFlowOption(id: number, flip: OptionFlip & { sawRevision: number; by: string }, now: Date): boolean | "already" {
+    return this.transact(() => {
+      const flow = this.getFlow(id);
+      if (flow === null || flow.state !== "active" || flow.revision !== flip.sawRevision) return false;
+      const next = flippedJson(flow.definitionJson, flip);
+      if (next === null || next === "already") return next ?? false;
+      this.runSql("UPDATE flow SET definition_json = ? WHERE id = ?", flowDefinitionForStore(next.json), id);
+      const label = (value: string) => next.option.values.find(one => one.id === value)?.label ?? value;
+      this.recordAction({ at: now.toISOString(), actor: flip.by, repo: flow.repo, taskId: null, runId: null, source: "request", action: "workflow option switched", outcome: "recorded",
+        detail: `flow #${id} · ${next.option.label}: ${label(flip.from)} → ${label(flip.to)}` });
+      return true;
     });
   }
 
@@ -12369,6 +12388,8 @@ export class Store {
       const stamp = now.toISOString();
       const id = this.insertId("INSERT INTO flow_card (flow, title, description, stage, state, created_by, created_at, updated_at, source_json, created_kind) VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)", card.flow, card.title, card.description, card.stage, card.by, stamp, stamp, card.source === undefined ? null : JSON.stringify(card.source), card.byKind);
       this.runSql("INSERT INTO flow_event (card, from_stage, to_stage, outcome, actor, note, at) VALUES (?, NULL, ?, 'created', ?, NULL, ?)", id, card.stage, card.by, stamp);
+      const options = runOptions(this.getFlow(card.flow)?.definitionJson ?? "");
+      if (options !== null) this.runSql("UPDATE flow_card SET outputs_json = ? WHERE id = ?", cardOutputsForStore({ [RUN_OPTIONS_KEY]: options }, {}), id);
       return id;
     });
   }

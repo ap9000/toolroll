@@ -25,6 +25,12 @@ export function withoutStep(draft: Draft, removed: Step): Draft {
   return { ...draft, start: (draft.start === removed.id ? next : draft.start) ?? stages[0]!.id, stages };
 }
 
+/** The options that go when these are the steps, said: none of the steps left takes them (the server's keptOptions). */
+export function optionsGone(options: BrowserFlowView["options"], stages: readonly Step[]): string[] {
+  const gone = (options ?? []).filter(option => !stages.some(one => option.steps.includes(one.id) && ["task", "report", "draft"].includes(one.kind)));
+  return gone.length === 0 ? [] : [`${gone.length === 1 ? "The option" : "The options"} ${new Intl.ListFormat("en").format(gone.map(one => `“${one.label}”`))} ${gone.length === 1 ? "goes" : "go"} too.`];
+}
+
 /** The step doing another kind of work: that kind's defaults, keeping what the step already said for them. A sort or a
  * choice has no "Then", so its first answer leads there, and so does each other one that led nowhere yet. */
 export function withKind(step: Step, { kind, defaults = {} }: StepKind, stages: Step[]): Step {

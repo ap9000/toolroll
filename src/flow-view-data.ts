@@ -30,10 +30,10 @@ import { hostOf, linkWords, provedWords, snapshotOf } from "./task-source.js";
 import { SENDER_WORDS } from "./webhook-signing.js";
 import { READER_CAPTURED } from "./webhook-readers.js";
 import { canCheckTrigger, canPressTrigger, describeTrigger, FLOW_TRIGGER_KINDS, FLOW_TRIGGER_WORDS, githubRepoOf, HOOK_PATH, hookReady, planeStatusLink, readHooksBase, readLinearKey, senderOf, takesDeliveries, triggerConfigOf, triggerHeadline, type TriggerConfig } from "./flow-triggers.js";
-import { activeUnattendedGrant, unattendedViewOf } from "./flow-unattended.js";
+import { unattendedViewOf } from "./flow-unattended.js";
 import { BLOCK_GROUPS, withBlock } from "./workflow-blocks.js";
 import { stepKinds } from "./workflow-kinds.js";
-import { deciderOf, FLOW_COLORS, type FlowStage } from "./flows.js";
+import { deciderOf, FLOW_COLORS, optionLines, type FlowStage } from "./flows.js";
 import { nightlyHealthWords } from "./nightly-check.js";
 import { scaledMs } from "./flow-clock.js";
 import { projectName } from "./project.js";
@@ -95,8 +95,6 @@ export function automationFacts(store: Store, flow: FlowRow, now: Date) {
   const trouble = troubleWords(flowInsights(store, flow, now, 7)) ?? nightlyHealthOf(store, flow);
   const next = active.map(one => one.nextAt).filter((one): one is string => one !== null).sort()[0];
   const group: AutomationGroup = waiting.length > 0 ? "needs" : cards.length > 0 ? "running" : active.length > 0 ? "on" : "paused";
-  const grant = triggers.some(one => one.state === "paused") ? activeUnattendedGrant(store, flow.id, now) : null;
-  const covered = new Set(grant?.terms.triggers.map(one => one.id) ?? []);
   const wire: AutomationTrigger[] = triggers.map(one => {
     const config = triggerConfigOf(one);
     const state = one.state === "active" ? "active" as const : "paused" as const;
@@ -106,7 +104,7 @@ export function automationFacts(store: Store, flow: FlowRow, now: Date) {
       lastOutcome: one.lastOutcome === null ? null : one.lastOutcome.slice(0, AUTOMATION_OUTCOME_MAX), failures: one.failures,
       canPress: canPressTrigger(one), canCheck: state === "active" && config !== null && canCheckTrigger(config),
       label: config?.kind === "button" ? config.label : null, questions: config?.kind === "button" ? [...config.questions] : null,
-      resumeRunsNow: state === "paused" && nextAt !== null && Date.parse(nextAt) <= now.getTime() && covered.has(one.id),
+      resumeRunsNow: false,
     };
   });
   const automation: Automation = {
@@ -200,6 +198,7 @@ export function flowView(store: Store, flow: FlowRow, viewer: { name: string; ap
   const browserNow = browserViewOf(store, flow);
   const browser = browserNow === null ? null : { ...browserNow, canApprove: viewer.approver && store.accountOf(viewer.name)?.projects === null };
   const title = (id: string) => stages.find(one => one.id === id)?.title ?? id;
+  const own = unattendedViewOf(store, flow, viewer, setup.now ?? new Date());
   const sortZones = new Set(stages.filter(one => one.kind === "sort").map(one => one.id));
   const decisions = sortZones.size === 0 ? new Map<number, { decisionJson: string }>() : store.flowSortDecisions(flow.id);
   const mates = new Map(store.subagents([flow.repo]).map(one => [one.id, one] as const));
@@ -330,11 +329,12 @@ export function flowView(store: Store, flow: FlowRow, viewer: { name: string; ap
       usedHere: stages.filter(stage => stage.kind === "check" && stage.script === script.name).map(stage => stage.title) })),
     start: definition?.start ?? stages[0]?.id ?? "",
     stages,
+    ...(definition?.options === undefined ? {} : { options: definition.options.map(option => ({ label: option.label, steps: option.steps, line: optionLines({ ...definition, options: [option] })[0]! })) }),
     cards,
     selectedCard,
     live: flowFingerprint(store, flow.id),
     canEdit: viewer.approver,
-    unattended: unattendedViewOf(store, flow, viewer, setup.now ?? now),
+    unattended: { ...own, terms: { ...own.terms, rules: [...own.terms.rules, ...(definition === null ? [] : optionLines(definition))] } },
     browser,
     approvers: store.listApprovers().map(one => one.name).filter(name => store.accountCanAccess(name, flow.repo)),
     projects: [flow.repo, ...setup.repos.filter(one => one !== flow.repo)].map(path => ({ path, name: projectName(path) })),

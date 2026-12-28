@@ -39,7 +39,7 @@ import { checkedEnv, flag, keyedHeaders, kitSave, groupList, mailSink, option, R
 const GROUPS = {
   build: { journeys: 4, real: 3, shared: 1, about: "The lead saves a script and draws a flow from plain words, and a card goes all the way through a real build" },
   lead: { journeys: 5, real: 2, shared: 1, about: "The lead draws a sorting flow and a reply-and-approve flow from plain words" },
-  steps: { journeys: 9, real: 1, shared: 1, about: "A workflow is edited as blocks, the next step is said, steps are added, copied, moved, deleted and brought back, Jev sorts through OpenRouter, a Draft step writes with the lead's agent, web request, email and tool steps reach outside, and a workflow carries on after Toolroll is killed in the middle of it" },
+  steps: { journeys: 10, real: 1, shared: 1, about: "Weekly upkeep is made from its page, A workflow is edited as blocks, the next step is said, steps are added, copied, moved, deleted and brought back, Jev sorts through OpenRouter, a Draft step writes with the lead's agent, web request, email and tool steps reach outside, and a workflow carries on after Toolroll is killed in the middle of it" },
   triggers: { journeys: 10, real: 1, shared: 1, about: "A failing script and Insights, a script that waits for browser use until a person allows it, then a public form, a webhook, GitHub, a schedule, mentions, and the lead on where flows break" },
 };
 /** Not a group: the checks every group has (the first-run setup; the kit adds the browser-error check). */
@@ -617,6 +617,32 @@ const drawn = async (name, stages) => {
   await save(stages);
   return { id, post, save };
 };
+
+await journey("steps", SCRIPTED, "Weekly upkeep is made from its page with any package manager it lists, and its options can be read, at a desk and on a phone", ["Sign in and turn the lead chat on (first-run setup)"], async () => {
+  const made = [];
+  for (const [size, where] of [[{ width: 1280, height: 800 }, "desktop"], [{ width: 390, height: 844 }, "phone"]]) {
+    await page.setViewportSize(size);
+    await page.goto(`${base}/flows/new/weekly-upkeep`);
+    const menu = page.locator('form[data-gallery-use] select[name="outdated"]');
+    const managers = await menu.locator("option").evaluateAll(all => all.map(one => one.value));
+    for (const manager of where === "desktop" ? managers : managers.slice(-1)) {
+      await page.goto(`${base}/flows/new/weekly-upkeep`);
+      await menu.selectOption(manager);
+      // The answers changed, so they are previewed before they are created.
+      await page.locator('form[data-gallery-use] button[value="preview"]:visible').first().click();
+      await page.locator('form[data-gallery-use]', { hasText: `Checks for outdated ${manager} packages` }).waitFor({ timeout: 10_000 });
+      await page.locator('button[value="create"]:visible').first().click();
+      await page.waitForURL(/\/flows\/\d+/, { timeout: 15_000 });
+      made.push(`${where} ${manager}`);
+    }
+    await page.getByText("Options · 4", { exact: true }).click();
+    const lines = await page.locator("[data-flow-options] li").allInnerTexts();
+    if (lines.length !== 4 || !lines.some(one => one.includes("Security audit"))) throw new Error(`the options said: ${lines.join(" | ")}`);
+    await shot(`weekly-upkeep-options-${where}`);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  return { made };
+});
 
 await journey("steps", SCRIPTED, "A workflow is edited as blocks: words changed in place, blocks added, moved and deleted, what goes wrong said before it is saved, and two people's changes both kept, at a desk and on a phone", ["Sign in and turn the lead chat on (first-run setup)"], async () => {
   const stages = [at("write", "Write a reply", "draft", 0, 0, "ask", { instructions: "Write a short reply about {{card.title}}." }),
