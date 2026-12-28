@@ -22,6 +22,32 @@
       "size": 433
     }
   ],
+  "beforeAfter": [
+    {
+      "before": {
+        "run": 2,
+        "shot": {
+          "artifact": 11,
+          "caption": "evidence/before.png",
+          "path": "evidence/before.png",
+          "mime": "image/png",
+          "size": 300033
+        }
+      },
+      "after": {
+        "run": 2,
+        "shot": {
+          "artifact": 12,
+          "caption": "evidence/after.png",
+          "path": "evidence/after.png",
+          "mime": "image/png",
+          "size": 433
+        }
+      },
+      "reading": null,
+      "words": null
+    }
+  ],
   "checks": {
     "status": "failed",
     "exitCode": 1,

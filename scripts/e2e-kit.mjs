@@ -23,6 +23,7 @@
  * Every model call a run makes is in <output>/model-calls.jsonl, and the report
  * counts them: scripted, and real turns.
  */
+import { once } from "node:events";
 import { spawn, execFile, execFileSync } from "node:child_process";
 import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, renameSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync, createWriteStream } from "node:fs";
 import { createServer } from "node:net";
@@ -828,10 +829,25 @@ export async function world(name, { seed, env = {}, groups = null, flowSpeedup =
   const base = `http://127.0.0.1:${port}`;
   const logs = { serve: createWriteStream(join(out, "serve.log")), watch: createWriteStream(join(out, "watch.log")) };
   processesIn(out);
+  const running = new Map();
   const start = (label, argv) => {
     const child = spawnOwned(label, process.execPath, [BIN, ...argv, "--db", db], { env: { ...process.env, NODE_OPTIONS: "", TOOLROLL_MATE_TRACE: "1", STANDING_ORDERS_MATE_TRACE: "1", TOOLROLL_NO_PLAN_PROBE: "1", STANDING_ORDERS_NO_PLAN_PROBE: "1", ...env }, stdio: ["ignore", "pipe", "pipe"] });
-    child.stdout.pipe(logs[label]); child.stderr.pipe(logs[label]);
+    child.stdout.pipe(logs[label], { end: false }); child.stderr.pipe(logs[label], { end: false });
+    running.set(label, { child, argv });
     return child;
+  };
+  /** Kill the console and the worker where they stand, as a crash or a power cut would (nothing gets to finish or tidy
+   * up), then start both again on the same port and database. The worker's project is free once the dead one's lease
+   * ends (within a minute): a service manager keeps starting it until then, so this starts it then. */
+  const crash = async () => {
+    const stopped = ["serve", "watch"].map(label => { const { child, argv } = running.get(label); return { label, argv, gone: once(child, "exit"), group: child.pid }; });
+    for (const one of stopped) process.kill(-one.group, "SIGKILL");
+    await Promise.all(stopped.map(one => one.gone));
+    const [serve, watch] = stopped;
+    start(serve.label, serve.argv);
+    await until("the console to answer again", async () => (await fetch(`${base}/login`).catch(() => null))?.ok, { timeoutMs: 30_000, everyMs: 250 });
+    await until("the killed worker's lease to end", async () => rows("SELECT expires_at FROM watch_lease").every(one => Date.parse(one.expires_at) <= Date.now()), { timeoutMs: 75_000, everyMs: 500 });
+    start(watch.label, watch.argv);
   };
   start("serve", ["serve", "--repo", repo, "--port", String(port)]);
   start("watch", ["watch", "--runner", "worker", "--token-file", join(state, "runner-token"), "--repo", repo, "--pool", join(root, "worktrees"),
@@ -1007,7 +1023,7 @@ export async function world(name, { seed, env = {}, groups = null, flowSpeedup =
     process.exitCode = bad === 0 && unstopped === null && catalogued.length === 0 ? 0 : 1;
   }
 
-  return { root, repo, state, db, out, base, port, passwords, auth, cli, sql, rows, until, check, say, git, browser, signIn, page, json, shot, askLead, leadCalls, pendingCard, confirmCard, problems, openPages, start, finish, bin: BIN,
+  return { root, repo, state, db, out, base, port, passwords, auth, cli, sql, rows, until, check, say, git, crash, browser, signIn, page, json, shot, askLead, leadCalls, pendingCard, confirmCard, problems, openPages, start, finish, bin: BIN,
     journeys, scripted: provider.mode === "scripted", flowSpeedup: speedNow, provider, agentProvider, agentModel, leadProvider, script, listing: false };
 }
 
