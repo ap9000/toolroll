@@ -551,8 +551,8 @@ if (!passed) { console.error('balance probe timed out; 163 passed, 1 failed'); p
   // and the fresh agent starts from the handover note. What fails the check may be outside the code: the repair then
   // says it's stuck, a person fixes that, and the next attempt truthfully changes nothing. The same goes for one that starts
   // from what a repair saved without a handoff. The build still owes its review.
-  test.each(["its repair", "a repair that lost its handoff", "a person"])("a signed mode repairs a failed check, once, and the row reads fixed (by %s)", async by => {
-    const person = by === "a person", lost = by === "a repair that lost its handoff", fixedFile = person ? join(repo, ".git", "logs", "service-up.txt") : "value.txt";
+  test.each(["its repair", "a repair that lost its handoff", "one that git couldn't read at first", "a person"])("a signed mode repairs a failed check, once, and the row reads fixed (by %s)", async by => {
+    const person = by === "a person", unread = by.startsWith("one that git"), lost = unread || by === "a repair that lost its handoff", fixedFile = person ? join(repo, ".git", "logs", "service-up.txt") : "value.txt";
     const { addApprover, propose, approve } = await import("./scope.js");
     const { presetTerms, modeTermsJson, modeDigestOf } = await import("./modes.js");
     const { checkRepairsOfTask } = await import("./check-repair.js");
@@ -589,9 +589,9 @@ if (!passed) { console.error('balance probe timed out; 163 passed, 1 failed'); p
       await writeFile(join(cwd, done), JSON.stringify({ version: 1, status: prompts.length === 1 || !person && !lost ? "completed" : person && prompts.length === 2 ? "failed" : "no-change", conclusion: "Synthetic saved result" }));
       return { ...OK, stdout: JSON.stringify({ result: "Synthetic result" }) };
     };
-    const tick = async (now: Date) => {
+    const tick = async (now: Date, gitRunner: Runner = exec) => {
       const output: string[] = [];
-      await runOperate("tick", ["--runner", "builder-1", "--token", "tok-builder-1", "--repo", repo, "--pool", pool, "--max", "1", "--json"], line => output.push(line), { databaseFile: db, now, agentRunner: provider });
+      await runOperate("tick", ["--runner", "builder-1", "--token", "tok-builder-1", "--repo", repo, "--pool", pool, "--max", "1", "--json"], line => output.push(line), { databaseFile: db, now, agentRunner: provider, gitRunner });
       return output.join("\n");
     };
     await tick(at(1));
@@ -607,7 +607,16 @@ if (!passed) { console.error('balance probe timed out; 163 passed, 1 failed'); p
       expect(stuck.lastBuilderRun(repair.id)).toMatchObject({ outcome: "failed" });
       stuck.close();
       if (person) await writeFile(fixedFile, "fixed");
-      await tick(at(30));
+      if (unread) {
+        // Git failing on what the repair saved never reads as "nothing changed": the attempt fails, and another looks again.
+        let failed = 0;
+        await tick(at(30), async (file, args, options) => args.includes("log") && args.includes("--format=%B") ? { ...OK, code: 128, stderr: `fatal: unreadable ${++failed}` } : exec(file, args, options));
+        const between = allowWhereUnfenced(openStore(db));
+        expect(between.lastBuilderRun(repair.id)).toMatchObject({ outcome: "failed", reason: "retryable-infra", handoff: expect.stringContaining("git could not say") });
+        expect(failed).toBe(2);
+        between.close();
+      }
+      await tick(at(unread ? 45 : 30));
       const done = allowWhereUnfenced(openStore(db));
       const last = done.lastBuilderRun(repair.id)!;
       expect(done.runCheckFor(last.id)).toMatchObject({ status: "passed" });
@@ -619,7 +628,7 @@ if (!passed) { console.error('balance probe timed out; 163 passed, 1 failed'); p
       done.close();
     }
     const after = allowWhereUnfenced(openStore(db));
-    expect(prompts).toHaveLength(person || lost ? 3 : 2);
+    expect(prompts).toHaveLength(unread ? 4 : person || lost ? 3 : 2);
     expect(prompts[1]).toContain("--- BEGIN HANDOFF BRIEF ---");
     expect(checkRepairsOfTask(after, "t-check")).toMatchObject([{ state: "fixed", repairTask: row!.repairTask }]);
     expect(evidencePairsOf(after, evidenceRoot, "t-check", at(3))).toMatchObject([{ reading: "fixed" }]);

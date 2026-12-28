@@ -3021,6 +3021,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
   const finishesLostCommit = dirty.length === 0 && pinnedBase !== baseRevision && captured.investigate === undefined && !observation
     && flexibleAdoption(store, taskId, null, null) === null
     && (startedOnOwnCommit(store, { taskRef, branch }, baseRevision) || handoff.status === "no-change" && await startsFromFailedCheck(captured, baseRevision, pinnedBase));
+  if (finishesLostCommit === null) return keptWorkUnread(captured);
   // An update that needed no edit is the saved work on today's main: a result like any other, reviewed and finished as one.
   if (handoff.status === "no-change" && !finishesLostCommit && !(dirty.length === 0 && pinnedBase !== baseRevision && onlyUpdatesSavedWork(captured, baseRevision))) {
     if (dirty.length > 0 && captured.investigate === undefined) {
@@ -3098,6 +3099,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
 
   // completed
   const finishesKeptWork = finishesLostCommit || dirty.length === 0 && await startsFromKeptWork(captured, baseRevision, pinnedBase);
+  if (finishesKeptWork === null) return keptWorkUnread(captured);
   if (dirty.length === 0 && !finishesKeptWork) {
     return {
       ok: false,
@@ -4095,9 +4097,10 @@ function onlyUpdatesSavedWork({ store, request, investigate, branch }: CapturedB
 /**
  * Whether this attempt starts at the result of a build whose check didn't pass. That build went to nobody for review, so
  * once the check passes (what failed it was outside the code, and somebody put that right), this one owes the review. The
- * same goes for a repair of it that was saved unfinished, when the next attempt finds nothing left to change there.
+ * same goes for a repair of it that was saved unfinished, when the next attempt finds nothing left to change there. Null
+ * when git can't say.
  */
-async function startsFromFailedCheck(captured: CapturedBuild, baseRevision: string, pinnedBase: string): Promise<boolean> {
+async function startsFromFailedCheck(captured: CapturedBuild, baseRevision: string, pinnedBase: string): Promise<boolean | null> {
   const { store, request, branch } = captured;
   const source = store.revisionSourceOf(request.taskRef)?.sourceRun ?? null;
   const check = source === null ? null : store.runCheckFor(source);
@@ -4107,16 +4110,30 @@ async function startsFromFailedCheck(captured: CapturedBuild, baseRevision: stri
     || await startsFromUnhandedWork(captured, baseRevision, pinnedBase);
 }
 
-/** The work-in-progress commit itself, still at the branch's tip (startsFromKeptWork). */
-async function startsFromUnhandedWork({ store, request, git, worktree, branch }: CapturedBuild, baseRevision: string, pinnedBase: string): Promise<boolean> {
+/** Git couldn't say what this attempt starts from. The attempt fails: work nobody reviewed may never pass for no change. */
+const keptWorkUnread = ({ branch, worktree }: CapturedBuild): BuildResult =>
+  ({ ok: false, reason: "git", message: `git could not say what earlier attempts left on ${branch}. It is still there, in ${worktree}, and the next attempt looks again` });
+
+/** One read-only question about saved work, asked again once when it fails. Null when git still can't say. */
+async function askGit({ git, worktree }: CapturedBuild, args: string[], answers: readonly number[]): Promise<{ code: number | null; stdout: string } | null> {
+  for (let left = 2; left > 0; left--) {
+    const said = await git(GIT, ["--no-optional-locks", ...args], { cwd: worktree });
+    if (answers.includes(said.code ?? -1)) return said;
+  }
+  return null;
+}
+
+/** The work-in-progress commit itself, still at the branch's tip (startsFromKeptWork). Null when git can't say. */
+async function startsFromUnhandedWork(captured: CapturedBuild, baseRevision: string, pinnedBase: string): Promise<boolean | null> {
+  const { store, request, branch } = captured;
   const kept = store.runsFor(request.taskRef).some(one =>
     one.id < request.runId && one.role === "builder" && one.branch === branch && (endedInterrupted(one) || (one.outcome === "failed" && (one.reason === "no-handoff" || one.reason === "usage-exhausted"))));
   if (!kept) return false;
-  const message = await git(GIT, ["--no-optional-locks", "log", "-1", "--format=%B", baseRevision], { cwd: worktree });
-  if (message.code !== 0 || !message.stdout.includes(WIP_COMMIT_WORDS)) return false;
+  const message = await askGit(captured, ["log", "-1", "--format=%B", baseRevision], [0]);
+  if (!message?.stdout.includes(WIP_COMMIT_WORDS)) return message === null ? null : false;
   // --quiet exits 1 exactly when the two sides differ.
-  const changed = await git(GIT, ["--no-optional-locks", "diff", "--quiet", pinnedBase, baseRevision, "--"], { cwd: worktree });
-  return changed.code === 1;
+  const changed = await askGit(captured, ["diff", "--quiet", pinnedBase, baseRevision, "--"], [0, 1]);
+  return changed === null ? null : changed.code === 1;
 }
 
 /**
@@ -4127,15 +4144,15 @@ async function startsFromUnhandedWork({ store, request, git, worktree, branch }:
  * that finds them complete and hands off `completed` with a clean tree has
  * done the work, not claimed work it never did.
  */
-async function startsFromKeptWork(captured: CapturedBuild, baseRevision: string, pinnedBase: string): Promise<boolean> {
-  const { store, request, git, worktree, branch } = captured;
+async function startsFromKeptWork(captured: CapturedBuild, baseRevision: string, pinnedBase: string): Promise<boolean | null> {
+  const { store, request, branch } = captured;
   if (pinnedBase === baseRevision) return false;
   if (onlyUpdatesSavedWork(captured, baseRevision)) return true;
   // An earlier attempt's committed work that its self-check already brought up to date with main (builder-self-check.ts):
   // it was handed off as completed and committed, so finishing it with nothing left to change is not a no-op.
   if (buildCatchUpOf(store, request.taskRef, branch) === pinnedBase) {
-    const caughtUp = await git(GIT, ["--no-optional-locks", "diff", "--quiet", pinnedBase, baseRevision, "--"], { cwd: worktree });
-    if (caughtUp.code === 1) return true;
+    const caughtUp = await askGit(captured, ["diff", "--quiet", pinnedBase, baseRevision, "--"], [0, 1]);
+    if (caughtUp?.code !== 0) return caughtUp && true;
   }
   return startsFromUnhandedWork(captured, baseRevision, pinnedBase);
 }
