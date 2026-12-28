@@ -475,6 +475,21 @@ describe("scout tasks, against real git", () => {
     } finally { store.close(); }
   });
 
+  test("a link keeps only its site when a key's other half shows once the link is read, and stays whole otherwise", async () => {
+    const key = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join(""), half = "wJ4xQ7z/".repeat(5);
+    const hidden = [`https://files.example.com/a?page=${half}&sig=abc`, `https://files.example.com/100%/a?page=${encodeURIComponent(half)}`];
+    const urls = [...hidden, "https://example.com/a%20b/caf%C3%A9?q=one%2Ftwo%20three&next=%2Fdocs%2Fstart", "https://example.com/100%/a?rate=5%"];
+    const { runnerToken } = await setup();
+    const items = urls.map(url => ({ title: "A page", why: "It shows it.", url, image: null }));
+    expect(await tick(runnerToken, imagingAgent({}, { ...FOUND, items, images: [], summary: `It carries ${key}.` }))).toBe(EXIT.ok);
+    const store = openStore(db);
+    try {
+      const view = readVerifiedReport(store, join(base, "evidence"), store.refFor("built-in", "flaky").id);
+      if (view === null || !view.ok) throw new Error("no report");
+      expect(view.report.items.map(one => one.url)).toEqual([...hidden.map(() => "https://files.example.com/"), ...urls.slice(hidden.length)]);
+    } finally { store.close(); }
+  });
+
   test("a key only the last check sees is kept nowhere either, and the report says it was cleaned", async () => {
     const tail = "MQ7ZP2MQ7ZP", said = `It carries ${["AKIAQ7ZP2", "\\\\u200b", tail].join("")} here.`;
     const { runnerToken } = await setup();

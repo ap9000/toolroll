@@ -755,8 +755,11 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
     // Every text is judged by the whole report as the scout wrote it, also by an image that is left out below.
     const beside = valueWithoutKeys(validated) !== validated;
     const clean = (text: string): string => hiddenByAny(text, { beside });
-    // A link still showing a key keeps only its site, as in scrubUrl.
-    const link = (text: string): string => { const { url } = scrubUrl(text); return clean(url) === url ? url : `${new URL(url).origin}/`; };
+    // A link still showing a key keeps only its site, as in scrubUrl: as it stands, or with its escapes read, each by itself.
+    const link = (text: string): string => {
+      const { url } = scrubUrl(text), read = url.replace(/(?:%[0-9a-f]{2})+/gi, safeDecode);
+      return clean(url) === url && clean(read) === read ? url : `${new URL(url).origin}/`;
+    };
     const names = scrubbedImageNames(validated.images, clean);
     const named = keepImages(validated, names, link);
     // The one report that travels on: what is stored, shown and told a person.
