@@ -4,9 +4,8 @@
  */
 
 import { builtinSkillOf } from "./builtin-skills-catalog.js";
-import type { FlowColor, FlowDefinition, FlowStage, FlowStageKind, FlowZone } from "./contracts/flow.js";
+import { KIND_COLORS, type FlowColor, type FlowDefinition, type FlowStage, type FlowStageKind, type FlowZone } from "./contracts/flow.js";
 import type { SkillUIPrimitive } from "./contracts/skill-primitives.js";
-import { KIND_COLORS } from "./flows.js";
 
 type WorkflowPresetStepSummary = {
   id: string;

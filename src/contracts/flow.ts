@@ -483,3 +483,6 @@ export function flowFileJsonSchema(): Record<string, unknown> {
     ...toModelSchema(flowFileSchema),
   };
 }
+
+/** The canvas colour a new step of each kind gets. */
+export const KIND_COLORS: Record<FlowStageKind, FlowColor> = { inbox: "slate", task: "blue", report: "violet", approval: "amber", check: "blue", "pull-request": "blue", update: "green", notify: "green", sort: "violet", draft: "violet", request: "blue", email: "green", tool: "blue", wait: "slate", subagent: "violet", send: "green", choose: "amber", skill: "violet", done: "green" };
