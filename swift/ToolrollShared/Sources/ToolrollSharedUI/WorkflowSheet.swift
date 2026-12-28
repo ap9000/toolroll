@@ -11,11 +11,18 @@ public struct WorkflowSheet: View {
     public typealias Confirm = @MainActor (WorkflowInput, WorkflowReview) async throws -> WorkflowResult
     public typealias Open = @MainActor (String, String) async throws -> WorkflowEdit
     public typealias Save = @MainActor (WorkflowInput) async throws -> WorkflowResult
+    /// Saves what a tap alone may change. Without it, a saved workflow opens in its steps.
+    public typealias Tap = @MainActor (WorkflowTap, WorkflowEdit) async throws -> WorkflowTapped
     private let openEdit: Open?
+    private let tap: Tap?
+    /// The account and Mac this phone acts as: a review is signed only by the one that asked for it.
+    private let session: @MainActor () -> String
     private let save: Save?
     private let workflowID: String?
     private let templatesOnly: Bool
     @State private var editor: WorkflowEdit?
+    /// In place of the steps, for a saved workflow on an iPhone.
+    @State private var quick: WorkflowIntentModel?
     @State private var editingRow: WorkflowList.Row?
     @State private var pendingEdit: String?
     private let load: Load
@@ -55,10 +62,12 @@ public struct WorkflowSheet: View {
 
     public init(project: String? = nil, proposal: Int? = nil, offline: Bool = false, load: @escaping Load,
                 preview: @escaping Preview, confirm: @escaping Confirm, onMac: (() -> Void)? = nil,
-                openEdit: Open? = nil, save: Save? = nil, say: WorkflowSay? = nil, workflowID: String? = nil, templatesOnly: Bool = false,
+                openEdit: Open? = nil, tap: Tap? = nil, session: @escaping @MainActor () -> String = { "" }, save: Save? = nil, say: WorkflowSay? = nil, workflowID: String? = nil, templatesOnly: Bool = false,
                 signIn: SignIn? = nil, dismissDraft: (() -> Void)? = nil, onOpenRun: ((String) -> Void)? = nil,
                 initialResult: WorkflowResult? = nil, initialChoiceRow: WorkflowList.Row? = nil, close: (() -> Void)? = nil) {
         self.openEdit = openEdit
+        self.tap = tap
+        self.session = session
         self.save = save
         self.say = say
         self.workflowID = workflowID
@@ -84,15 +93,21 @@ public struct WorkflowSheet: View {
 
     public var body: some View {
         Group {
-            if let editor {
-                WorkflowEditor(source: editor, offline: offline, reload: openEdit, preview: preview, confirm: confirm,
-                               save: save, say: say, onMac: openMac, start: startAction, close: leaveEditor) { saved in
-                    self.editor = nil
-                    result = saved
+            #if os(iOS)
+            if let quick {
+                WorkflowIntentPage(model: quick, offline: offline, onMac: openMac, start: startAction, close: leaveEditor) { source, step, done in
+                    WorkflowEditor(source: source, offline: offline, reload: openEdit, preview: preview, confirm: confirm, save: save,
+                                   say: say, onMac: openMac, start: nil, initialSelected: step, close: done) { _ in
+                        done()
+                        quick.refreshed()
+                    }
                 }
             } else {
-                picker
+                steps
             }
+            #else
+            steps
+            #endif
         }
         .sheet(isPresented: $signingIn) {
             if let signIn {
@@ -114,6 +129,20 @@ public struct WorkflowSheet: View {
         }
     }
 
+    private var steps: some View {
+        Group {
+            if let editor {
+                WorkflowEditor(source: editor, offline: offline, reload: openEdit, preview: preview, confirm: confirm,
+                               save: save, say: say, onMac: openMac, start: startAction, close: leaveEditor) { saved in
+                    self.editor = nil
+                    result = saved
+                }
+            } else {
+                picker
+            }
+        }
+    }
+
     private var openMac: (() -> Void)? {
         onMac.map { action in { finish(); action() } }
     }
@@ -122,11 +151,13 @@ public struct WorkflowSheet: View {
         guard let editingRow, !editingRow.template, canChoose else { return nil }
         return {
             editor = nil
+            quick = nil
             choose(editingRow)
         }
     }
 
     private func leaveEditor() {
+        quick = nil
         if workflowID != nil { finish() }
         else {
             editor = nil
@@ -583,7 +614,7 @@ public struct WorkflowSheet: View {
                         ForEach(group) { item in
                             let edits = openEdit != nil && !item.id.hasPrefix("w-") && (!item.template || item.id.hasPrefix("t-"))
                             Button {
-                                if !item.template && edits && canChoose {
+                                if !item.template && edits && canChoose && tap == nil {
                                     // Run-first choice on saved workflows: offer Run (primary) or Edit steps.
                                     choiceRow = item
                                 } else if edits {
@@ -599,7 +630,7 @@ public struct WorkflowSheet: View {
                                         Text(verbatim: item.summary).foregroundStyle(.secondary).font(.footnote).lineLimit(1)
                                     }
                                     Spacer()
-                                    if !item.template && canChoose {
+                                    if !item.template && canChoose && tap == nil {
                                         Text("Run")
                                             .font(.caption.weight(.semibold))
                                             .foregroundStyle(DesignTokens.tintAction)
@@ -641,7 +672,8 @@ public struct WorkflowSheet: View {
         await perform {
             let opened = try await openEdit(list.project, id)
             guard opened.project == list.project, opened.id == id else { throw WorkflowProblem.unavailable }
-            editor = opened
+            if let tap, opened.intent != nil { quick = WorkflowIntentModel(source: opened, tap: tap, preview: preview, confirm: confirm, reload: openEdit, session: session) }
+            else { editor = opened }
         }
     }
 

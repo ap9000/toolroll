@@ -178,7 +178,7 @@ public struct WorkflowEdit: Decodable, Sendable {
     }
 
     public let id, project, projectName, name, owner, starts, button, start: String
-    public let revision: Int
+    public private(set) var revision: Int
     public let template: Bool
     public let readOnly: String?
     public let owners: [Owner]
@@ -191,6 +191,14 @@ public struct WorkflowEdit: Decodable, Sendable {
     public let blockGroups: [Group]?
     /// Whether this Toolroll turns words into a step. The iPhone hears it from the Mac's features instead.
     public let says: Bool?
+    /// Only for an iPhone, and only from a Toolroll that has it. Without it, the steps open as they always have.
+    public private(set) var intent: WorkflowIntent?
+
+    public func with(_ intent: WorkflowIntent, revision: Int) -> Self {
+        var edit = self
+        (edit.intent, edit.revision) = (intent, revision)
+        return edit
+    }
 
     public func refusal(deleting id: String) -> String? {
         startSteps?.first { $0.step == id }.map { $0.name + " starts here. On the web, remove it or have it start in another step first." }
@@ -356,6 +364,7 @@ extension WorkflowEdit {
         value["id"] = .string(id)
         if id.hasPrefix("t-") {
             value["template"] = .bool(true)
+            value["intent"] = nil
             value["button"] = .string("Create workflow")
             value["name"] = .string("Return requests")
         }

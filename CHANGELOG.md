@@ -13,6 +13,8 @@ the older format.
   tap Inspect to compare them full screen.
 - **Workflow options.** Weekly upkeep has four switches, such as Security audit, all off at first. They are part of what
   you approve, so on iPhone a flip saves at once and counts from the next run.
+- **Workflows at a glance on iPhone.** A workflow opens on what it does, when it runs and who merges, with its options
+  below. Change those there; its steps are one tap further in.
 
 ### Changed
 
