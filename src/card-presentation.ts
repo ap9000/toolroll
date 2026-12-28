@@ -42,7 +42,8 @@ export function plainPermissionSummary(profile: ExecutionProfile | null | undefi
 const BEFORE_PATTERN = /(?:^|[\s:(\-_/.])before(?:$|[\s:)\-_/.])/i;
 const AFTER_PATTERN = /(?:^|[\s:(\-_/.])after(?:$|[\s:)\-_/.])/i;
 
-function normalizePairKey(caption: string): string {
+/** A screenshot's name with before/after and its file type taken out, so the two sides of one screen match. */
+export function normalizePairKey(caption: string): string {
   return caption
     .replace(/\b(?:before|after)\b/gi, "")
     .replace(/\.(?:png|jpe?g|webp|gif)\b/gi, "")

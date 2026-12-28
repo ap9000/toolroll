@@ -5,6 +5,13 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## Unreleased
+
+### Added
+
+- **Before and after on iPhone.** A result shows its after screenshot. Hold it to see before, highlight what changed, or
+  tap Inspect to compare them full screen.
+
 ## 0.9.258 — 2026-12-27
 
 `toolroll release` works again.

@@ -2902,6 +2902,15 @@ final class ResultImages {
         while order.count > 16 { images[order.removeFirst()] = nil }
     }
 
+    func load(_ shot: ResultScreenshot, run: Int, appState: CompanionAppState, task: String, scope: String?) async throws -> UIImage {
+        let key = Self.key(scope: scope, task: task, run: run, artifact: shot.artifact)
+        if let kept = image(key) { return kept }
+        let data = try await appState.resultImage(task: task, run: run, artifact: shot.artifact, scope: scope)
+        guard let decoded = UIImage(data: data) else { throw ResultImageError.malformed }
+        keep(decoded, for: key)
+        return decoded
+    }
+
     func clear() {
         images.removeAll()
         order.removeAll()
@@ -2942,7 +2951,7 @@ struct ResultEvidenceSection: View {
 
     private var content: some View {
         VStack(alignment: .leading, spacing: 0) {
-            let shots = evidence?.screenshots ?? []
+            let shots = evidence?.otherScreenshots ?? []
             if onDemand && evidence == nil && !failed {
                 ProgressView()
             } else if failed {
@@ -2958,13 +2967,17 @@ struct ResultEvidenceSection: View {
                     }
                     if !shots.isEmpty { screenshots(shots) }
                     if let count = evidence.unavailableScreens { Text("Screenshots unavailable (\(count))") }
-                    else if shots.isEmpty { Text("No screenshots saved") }
+                    else if evidence.screenshots.isEmpty { Text("No screenshots saved") }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                if onDemand { details } else { DisclosureGroup("Checks and screenshots") { details } }
+                VStack(alignment: .leading, spacing: 14) {
+                    beforeAfter(evidence)
+                    if onDemand { details } else { DisclosureGroup("Checks and screenshots") { details } }
+                }
             } else if let evidence, !evidence.isEmpty {
                 VStack(alignment: .leading, spacing: 14) {
                     // What it looks like before how it was checked.
+                    beforeAfter(evidence)
                     if !shots.isEmpty {
                         screenshots(shots)
                     }
@@ -2992,6 +3005,13 @@ struct ResultEvidenceSection: View {
             if let shown = evidence?.run {
                 ResultScreenshotViewer(appState: appState, task: task, run: shown, scope: scope, shots: evidence?.screenshots ?? [shot], start: shot)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func beforeAfter(_ evidence: TaskResultEvidence) -> some View {
+        if let comparisons = evidence.beforeAfter, !comparisons.isEmpty {
+            BeforeAfterProofView(appState: appState, task: task, scope: scope, comparisons: comparisons)
         }
     }
 
@@ -3067,12 +3087,8 @@ struct ResultShotImage: View {
         }
         .task(id: "\(key)#\(attempt)") {
             guard image == nil else { return }
-            if let kept = ResultImages.shared.image(key) { image = kept; return }
             do {
-                let data = try await appState.resultImage(task: task, run: run, artifact: shot.artifact, scope: scope)
-                guard let decoded = UIImage(data: data) else { failed = true; return }
-                ResultImages.shared.keep(decoded, for: key)
-                image = decoded
+                image = try await ResultImages.shared.load(shot, run: run, appState: appState, task: task, scope: scope)
             } catch {
                 if !(error is CancellationError) { failed = true }
             }

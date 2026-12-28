@@ -28,7 +28,8 @@ public enum CompanionDemoResult {
                 .init(line: 212, text: " Test Files  1 failed | 41 passed (42)"),
             ], cut: true)
             : ResultCheckOutput(status: "passed", exitCode: 0, command: "npm test", detail: "Checks passed.", failingLine: nil, lines: [], cut: false)
-        return TaskResultEvidence(version: 1, task: task, run: 38, screenshots: shots, checks: checks)
+        let pair = ResultComparison(before: .init(run: 38, shot: shots[0]), after: .init(run: 38, shot: shots[1]))
+        return TaskResultEvidence(version: 1, task: task, run: 38, screenshots: shots, checks: checks, beforeAfter: [pair])
     }
 
     /// A screenshot's bytes, in one piece (the demo has no frame limit to respect).

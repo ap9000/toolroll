@@ -1454,8 +1454,9 @@ final class CompanionJourneyUITests: JourneyCase {
         launchLocked()
         openTask("Show totals in the payouts list")
         tap("Checks and screenshots")
-        let first = waitFor("Screenshot: Payouts before", timeout: 30)
-        XCTAssertTrue(element(containing: "Screenshot: Payouts after").exists, "both screenshots are listed")
+        // The two that are compared show above; the third keeps its place in the row.
+        let first = waitFor("Screenshot: Payouts empty", timeout: 30)
+        XCTAssertFalse(element(containing: "Screenshot: Payouts before").exists, "a compared screenshot isn't listed again")
         // Why it failed is said once, in words, with the act that fits: Accept would only be refused.
         waitFor("1 test failed")
         XCTAssertTrue(element(containing: "the total rounds half up").exists, "the failing test is named")
@@ -1497,7 +1498,7 @@ final class CompanionJourneyUITests: JourneyCase {
         openTask("Show totals in the payouts list")
         // The evidence loads above the files and moves them down, under the dock.
         tap("Checks and screenshots")
-        waitFor("Screenshot: Payouts before")
+        waitFor("Screenshot: Payouts empty")
         app.swipeUp()
         let again = element(containing: "totals.ts")
         again.scrollIntoViewIfNeeded(in: app)
@@ -1526,6 +1527,106 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("$ npm test")
         waitFor("Exit 0")
         shot("47-passed-check-open")
+    }
+
+    /// A result's before and after, from two real saved builds: After shows first, holding the picture shows Before until
+    /// the finger lifts, a switch does the same without holding, the lens marks what changed, and the full screen
+    /// compares three ways and moves between comparisons.
+    func test17bBeforeAndAfter() throws {
+        launchLocked()
+        openTask("Show totals in the payouts list")
+        let picture = app.descendants(matching: .any)["proof.picture"]
+        XCTAssertTrue(picture.waitForExistence(timeout: 30))
+        waitValue(picture, "After")
+        waitFor("still fails on")
+        XCTAssertFalse(element(containing: "passes on").exists, "a check that still fails never reads as fixed")
+        clearPicture(picture)
+        shot("proof-1-after")
+
+        // Read while the finger is down: a press only returns once it has lifted.
+        var held: [String] = []
+        let watch = Timer(timeInterval: 0.25, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                held.append(picture.value as? String ?? "")
+                if held.filter({ $0 == "Before" }).count == 1 { self.shot("proof-2-held") }
+            }
+        }
+        RunLoop.main.add(watch, forMode: .common)
+        picture.press(forDuration: 3)
+        watch.invalidate()
+        XCTAssertTrue(held.contains("Before"), "holding never showed Before: \(held)")
+        waitValue(picture, "After")
+
+        // A finger that rests on the picture and then drags scrolls the page, and the hold is over.
+        let top = picture.frame.minY
+        let middle = picture.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+        middle.press(forDuration: 0.4, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: 140)), withVelocity: .slow, thenHoldForDuration: 0.2)
+        XCTAssertGreaterThan(picture.frame.minY, top + 60, "the page didn't scroll")
+        waitValue(picture, "After")
+
+        let before = app.descendants(matching: .any)["Show before"], lens = app.descendants(matching: .any)["Diff lens"]
+        clearPicture(picture)
+        before.tap()
+        waitValue(picture, "Before")
+        shot("proof-3-before-switch")
+        before.tap()
+        waitValue(picture, "After")
+        lens.tap()
+        waitFor("% changed")
+        shot("proof-4-lens")
+
+        tap("Inspect")
+        let canvas = app.descendants(matching: .any)["proof.canvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 10))
+        waitValue(canvas, "Wipe, 50% before")
+        shot("proof-5-wipe")
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.05, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)))
+        XCTAssertNotEqual(canvas.value as? String, "Wipe, 50% before", "the divider follows the finger")
+        tap("Side by side")
+        waitValue(canvas, "Before and after, side by side")
+        shot("proof-6-side-by-side")
+        app.segmentedControls.buttons["Diff"].tap()
+        waitValue(canvas, "Changes highlighted on after")
+        shot("proof-7-diff")
+        canvas.pinch(withScale: 2, velocity: 2)
+        shot("proof-8-zoomed")
+
+        // The page keeps its own copy of the words underneath.
+        let reading = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "still fails on"))
+        waitCount(reading, 2)
+        XCTAssertFalse(button("Previous").isEnabled)
+        tap("Next")
+        waitFor("Comparison 2 of 2")
+        // The build's own two pictures: no check ties them, so nothing says it failed or passed.
+        waitCount(reading, 1)
+        shot("proof-9-second")
+        XCTAssertFalse(button("Next").isEnabled)
+        tap("Previous")
+        waitFor("Comparison 1 of 2")
+        waitCount(reading, 2)
+        tap("Done")
+        XCTAssertTrue(canvas.waitForNonExistence(timeout: 10))
+    }
+
+    /// Drags the page until the picture sits just under the title, with its controls below it in view.
+    private func clearPicture(_ picture: XCUIElement) {
+        let middle = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        for _ in 0..<4 where abs(picture.frame.minY - 130) > 40 {
+            middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: min(300, max(-300, 130 - picture.frame.minY)))), withVelocity: .slow, thenHoldForDuration: 0.1)
+        }
+    }
+
+    private func waitCount(_ query: XCUIElementQuery, _ count: Int, file: StaticString = #filePath, line: UInt = #line) {
+        let match = XCTNSPredicateExpectation(predicate: NSPredicate(format: "count == %d", count), object: query)
+        XCTAssertEqual(XCTWaiter().wait(for: [match], timeout: 20), .completed, "expected \(count), found \(query.count)", file: file, line: line)
+    }
+
+    private func waitValue(_ element: XCUIElement, _ value: String, file: StaticString = #filePath, line: UInt = #line) {
+        let match = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: element)
+        if XCTWaiter().wait(for: [match], timeout: 20) != .completed {
+            dump("value-\(value.prefix(12))")
+            XCTFail("expected “\(value)”, found “\(element.value as? String ?? "nothing")”", file: file, line: line)
+        }
     }
 
     /// Swipe to decide (Slice 1C): off by default in Settings -> General; turning it on shows Deck;
