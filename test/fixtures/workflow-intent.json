@@ -86,7 +86,7 @@
     ]
   },
   {
-    "brief": "When you start it, this looks into it, builds the change, opens a pull request and more. Goes on to “Tell the desk” once checks pass, without waiting for a merge, with Depth set to Quick.",
+    "brief": "When you start it, this looks into it, builds the change, opens a pull request and more. It goes on to “Tell the desk” once checks pass, without waiting for a merge, with Depth set to Quick.",
     "stamp": "stamp",
     "when": {
       "label": "When you start it",

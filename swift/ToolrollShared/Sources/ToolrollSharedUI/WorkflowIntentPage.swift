@@ -366,3 +366,54 @@ extension View {
         }
     }
 }
+
+/// A day and a time of a person's own, reviewed next like any schedule.
+private struct WorkflowClockPicker: View {
+    @State var clock: WorkflowClock
+    let set: (WorkflowClock) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.toolrollThemeColors) private var colors
+
+    private var time: Binding<Date> {
+        let calendar = Calendar(identifier: .gregorian)
+        return Binding(get: { calendar.date(from: DateComponents(year: 2001, month: 1, day: 1, hour: clock.hour, minute: clock.minute)) ?? .distantPast }, set: {
+            let parts = calendar.dateComponents([.hour, .minute], from: $0)
+            (clock.hour, clock.minute) = (parts.hour ?? 9, parts.minute ?? 0)
+        })
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("Repeats", selection: $clock.days) {
+                        Text("Every day").tag(WorkflowClock.Days.daily)
+                        Text("Weekdays").tag(WorkflowClock.Days.weekdays)
+                        Text("Every week").tag(WorkflowClock.Days.weekly)
+                    }
+                    if clock.days == .weekly {
+                        Picker("Day", selection: $clock.weekday) {
+                            ForEach([1, 2, 3, 4, 5, 6, 0], id: \.self) { Text(WorkflowClock.weekdayNames[$0]).tag($0) }
+                        }
+                    }
+                    DatePicker("Time", selection: time, displayedComponents: .hourAndMinute)
+                } footer: {
+                    if clock.zone != TimeZone.current.identifier { Text("In \(clock.zone.replacing("_", with: " ")) time.") }
+                }
+            }
+            .phoneWorkflowGroups(colors)
+            .navigationTitle("Day and time")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+            .safeAreaInset(edge: .bottom) {
+                Button { set(clock) } label: { Text("Review").frame(maxWidth: .infinity) }
+                    .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.large)
+                    .padding(.horizontal, 16).padding(.vertical, 8)
+                    .accessibilityIdentifier("workflow.setSchedule")
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+}
+#endif
