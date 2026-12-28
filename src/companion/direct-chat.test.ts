@@ -1,3 +1,5 @@
+import { phoneNeedsCount } from "./counts.js";
+import { recordThreadOpening } from "../thread-opening.js";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
@@ -97,11 +99,18 @@ beforeEach(() => {
 afterEach(async () => { host.close(); await host.drainPendingCleanups(); store.close(); cleanTempDirs(dirs); });
 
 test("a paired owner can deny a step, pause while locked and resume only with sending access", async () => {
+  store.upsertProject(repo, "Payments", now);
   const {threadId,turnId} = makeTurnSpec({store,repo,stateRoot:mkTempDir(dirs),binary:"/fake/claude",prompt:"Review totals"});
   changeTurbo(store,repo,"alex",now,{action:"on",selected:["read"],proved:true,version:0});
   const first = await call("read",{threadId});
   const step = recordStep(store,{threadId,turnId,repo,person:"alex"},"x","Bash",{command:"git push"},{clone:repo,cwd:repo,isDirectory:() => true,resolvePath:p => p},now);
   expect(await call("read",{threadId,version:first["version"]})).toMatchObject({guardrails:{pending:[{id:step.id,digest:step.digest}]}});
+  const { opening } = await call("read", { threadId });
+  const before = phoneNeedsCount(store, "alex", now);
+  const viewer = { name: "alex", generation: store.accountOf("alex")!.generation };
+  expect(recordThreadOpening(store, viewer, "direct:" + threadId, String(opening), now, {}, r => r === repo, () => true)?.changed).toBe(true);
+  expect(phoneNeedsCount(store, "alex", now)).toBe(before - 1);
+  expect(await call("list", {})).toMatchObject({ chats: [expect.objectContaining({ id: threadId, seen: true })] });
   const params = {threadId,step:step.id,digest:step.digest,decision:"deny"};
   for (const kind of ["lead","token","model"]) await expect(direct.call({...phone,kind} as PairedDevicePrincipal,"chat.direct.step",params)).rejects.toThrow();
   await expect(call("step",{...params,decision:"allow"})).rejects.toMatchObject({code:"passkey_step_up_required"});

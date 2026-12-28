@@ -1,4 +1,5 @@
 import Foundation
+import UserNotifications
 import LocalAuthentication
 import Network
 import Observation
@@ -44,6 +45,7 @@ struct CompanionCache {
     var inbox: [WorkView: Loadable<InboxPage>] = [:]
     /// Last successful refresh timestamp per inbox view (`WorkView`), never advanced by unrelated task/diff/fleet reads.
     var inboxUpdatedAt: [WorkView: Date] = [:]
+    var alertBadge: Int?
     var needsCount: Int?
     var rows: [String: WorkRow] = [:]
     var steps: [String: Loadable<StepCards>] = [:]
@@ -147,6 +149,7 @@ final class CompanionAppState {
     /// The room stream (`workspace.events`) is open: screens read on its events and don't poll.
     private(set) var liveStreamUp = false
     /// Bumped when a pushed event says the Work lists changed: Work re-reads them quietly.
+    private(set) var threadRefresh = 0
     private(set) var liveWorkTick = 0
     private(set) var liveThreadsTick = 0
     private(set) var pushesThreads = false
@@ -277,6 +280,8 @@ final class CompanionAppState {
             guard workProject != oldValue else { return }
             cache.inbox = [:]
             cache.inboxUpdatedAt = [:]
+            cache.alertBadge = nil
+            cache.needsCount = nil
         }
     }
     /// The projects Work can show one of (`task.projects`); the menu appears with two or more.
@@ -577,13 +582,27 @@ final class CompanionAppState {
 
     func inbox(_ view: WorkView) -> Loadable<InboxPage> { cache.inbox[view] ?? Loadable() }
     func inboxUpdatedAt(_ view: WorkView) -> Date? { cache.inboxUpdatedAt[view] }
-    var needsCount: Int? {
-        guard let total = cache.needsCount else { return nil }
-        guard let page = cache.inbox[.needsYou]?.value ?? cache.inbox[.all]?.value else { return total }
-        let hidden = page.otherNeeds.filter { lists[$0.listKey].hidden }.count
-        let demoHidden = usesDemoData ? page.rows.filter { $0.kind.isNeedsYou && lists["task:" + $0.id].hidden }.count : 0
-        return max(0, total - hidden - demoHidden)
+    var unreadNeedsCount: Int { visibleCounts?.unread ?? 0 }
+
+    func openedThread(_ opening: String) async throws {
+        guard isActive, lockState == .open, isConnectedState, !isOffline, !isTerminal, !usesDemoData, !Task.isCancelled,
+              let ticket = sessions.ticket(), let session = sessions.current(ticket) else { throw CancellationError() }
+        try await liveInboxReads.openedThread {
+            try await session.source.openedThread(opening)
+            guard isCurrent(ticket, session) else { throw CancellationError() }
+        }
     }
+
+    var needsCount: Int? { visibleCounts?.needs }
+
+    private var visibleCounts: (needs: Int, unread: Int)? {
+        guard let total = cache.needsCount else { return nil }
+        guard let page = cache.inbox[.needsYou]?.value ?? cache.inbox[.all]?.value else {
+            return (total, min(total, cache.alertBadge ?? total))
+        }
+        return page.visibleCounts(total: total, badge: cache.alertBadge, lists: lists, demo: usesDemoData)
+    }
+
     func row(_ task: String) -> WorkRow? { cache.rows[task] }
     func steps(_ task: String) -> Loadable<StepCards> { cache.steps[task] ?? Loadable() }
     func diff(_ task: String) -> Loadable<ResultDiff> { cache.diffs[task] ?? Loadable() }
@@ -1794,9 +1813,21 @@ final class CompanionAppState {
         InboxTicket(view: view, epoch: epoch, demo: isDemoMode, order: needsOrder, project: workProject?.id)
     }
 
+    @ObservationIgnored private lazy var liveInboxReads = LiveInboxReads { [weak self] view in
+        await self?.readInbox(view, quiet: true)
+    }
+
     /// `quiet`: a background refresh. The phase doesn't go to loading, and a failure keeps what's shown. A refresh
     /// with more than page 1 loaded keeps the loaded tail (C2).
     func loadInbox(_ view: WorkView, quiet: Bool = false) async {
+        if quiet {
+            await liveInboxReads.request(view).value
+        } else {
+            await readInbox(view, quiet: false)
+        }
+    }
+
+    private func readInbox(_ view: WorkView, quiet: Bool) async {
         let asked = inboxTicket(view)
         if !quiet { cache.inbox[view, default: Loadable()].phase = .loading }
         do {
@@ -1805,15 +1836,21 @@ final class CompanionAppState {
             var c = cache
             c.inbox[view] = Loadable(value: InboxMerge.refreshed(current: c.inbox[view]?.value, firstPage: page), phase: .loaded)
             if !isDemoMode && !isDebugFrozen { c.inboxUpdatedAt[view] = Date() }
-            c.needsCount = page.askingCount
+            if view == .needsYou || view == .all || c.needsCount == nil {
+                c.needsCount = page.askingCount
+                c.alertBadge = page.alertBadge
+            }
             for row in page.rows { c.rows[row.id] = row }
             cache = c
             noteSuccess()
+            if asked.project == nil, let badge = page.alertBadge, isActive, !isDemoMode, !isDebugFrozen {
+                try? await UNUserNotificationCenter.current().setBadgeCount(badge)
+            }
         } catch let error as CompanionRPCError where error.code == "not_found" && asked.project != nil {
             // The project went out of view (removed, or this account lost it): back to every project.
             guard asked == inboxTicket(view) else { return }
             workProject = nil
-            await loadInbox(view, quiet: quiet)
+            await readInbox(view, quiet: quiet)
         } catch {
             guard asked == inboxTicket(view), !quiet else { return }
             let existing = cache.inbox[view] ?? Loadable()
@@ -1854,7 +1891,6 @@ final class CompanionAppState {
             }
             c.inbox[view] = Loadable(value: merged, phase: .loaded)
             if !isDemoMode && !isDebugFrozen && c.inboxUpdatedAt[view] == nil { c.inboxUpdatedAt[view] = Date() }
-            c.needsCount = next.askingCount
             for row in next.rows { c.rows[row.id] = row }
             cache = c
             noteSuccess()
@@ -2047,6 +2083,7 @@ final class CompanionAppState {
 
     private func liveStateChanged(_ up: Bool, gen: Int) {
         guard !Task.isCancelled, gen == epoch, liveEventsTask != nil else { return }
+        if up && !liveStreamUp { threadRefresh &+= 1 }
         liveStreamUp = up
         if !up { pushesThreads = false }
         if up {
@@ -2062,8 +2099,11 @@ final class CompanionAppState {
     /// A pushed event: read again only what it names.
     private func liveRefresh(_ target: LiveRefreshTarget, gen: Int) {
         guard !Task.isCancelled, gen == epoch, isActive else { return }
+        threadRefresh &+= 1
+        liveInboxReads.refresh(target)
         switch target {
-        case .work: liveWorkTick += 1
+        case .work:
+            liveWorkTick += 1
         case .threads(let pushed):
             pushesThreads = pushed
             liveThreadsTick += 1

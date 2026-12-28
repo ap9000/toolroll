@@ -4,6 +4,8 @@
  * edges) are byte-identical to the pages the same viewer gets in a world where that project's items never existed. No
  * title, question or snippet of the other project reaches the viewer, at any page size, in either direction.
  */
+import { readMarkOf } from "../../src/thread-alerts.js";
+import { openingFor, recordThreadOpening } from "../../src/thread-opening.js";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -70,6 +72,23 @@ function world(withB: boolean): World {
   }
   return { store, conversation: conversationId, lead: leadId, viewer: { name: "quinn", generation: store.accountOf("quinn")!.generation }, actor, repoA, repoB };
 }
+
+test("another account's opening cannot be distinguished from a missing receipt or clear a shared decision", () => {
+  const { store, actor, viewer } = world(true);
+  try {
+    const thread = "task:t-a1";
+    const token = openingFor(store, actor.name, thread, at(51), null).opening!;
+    const open = (who: typeof actor, receipt: string) =>
+      recordThreadOpening(store, who, thread, receipt, at(53), {}, () => true, () => true);
+    expect(open(viewer, token)).toBeNull();
+    expect(open(viewer, thread + "|missing")).toBeNull();
+    expect(readMarkOf(store, "alerts:" + thread, actor.name)).toBeNull();
+    expect(open(actor, token)?.changed).toBe(true);
+    expect(open(viewer, token)).toBeNull();
+    expect(readMarkOf(store, "alerts:" + thread, viewer.name)).toBeNull();
+    expect(store.decisionsForTask(store.lookupRef("t-a1")!.id)[0]?.answeredAt).toBeNull();
+  } finally { store.close(); }
+});
 
 test.each(["unlimited", "both projects"])("remote thread reads and waits stay inside the console with a token for %s", async limit => {
   const { store, actor, repoA, repoB, conversation } = world(true);

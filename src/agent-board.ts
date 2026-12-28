@@ -424,7 +424,9 @@ export function answerAgentQuestion(store: Store, reply: { question: number; ans
 
 /** This person opened a finished run (on the board or its result page): it leaves their unread Done. */
 export function markAgentSeen(store: Store, account: string, run: number, at: Date): boolean {
-  return Number(store.handle.prepare("INSERT OR IGNORE INTO agent_seen (account, run, seen_at) VALUES (?, ?, ?)").run(account, boardRunOf(store, run), at.toISOString()).changes) > 0;
+  return Number(store.handle.prepare(`INSERT INTO agent_seen (account, run, seen_at) VALUES (?, ?, ?)
+    ON CONFLICT(account,run) DO UPDATE SET seen_at=excluded.seen_at WHERE seen_at < excluded.seen_at
+      AND seen_at < (SELECT finished_at FROM run WHERE id=?)`).run(account, boardRunOf(store, run), at.toISOString(), run).changes) > 0;
 }
 
 /** A page is watching a run: hold (or renew) its short lease. */

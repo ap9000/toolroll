@@ -17,6 +17,7 @@ struct LiveFleetTests {
           "tiles": [
             {
               "runId": 42,
+              "seen": false,
               "taskId": "t-live-1",
               "title": "Add live worktree diff",
               "project": "toolroll",
@@ -40,6 +41,7 @@ struct LiveFleetTests {
         #expect(decoded.version == 1)
         #expect(decoded.tiles.count == 1)
         let tile = try #require(decoded.tiles.first)
+        #expect(tile.seen == false)
         #expect(tile.runId == 42)
         #expect(tile.taskId == "t-live-1")
         #expect(tile.title == "Add live worktree diff")
@@ -80,6 +82,7 @@ struct LiveFleetTests {
         let decoded = try JSONDecoder().decode(LiveFleetResponse.self, from: Data(raw.utf8))
         #expect(decoded.version == 1)
         let tile = try #require(decoded.tiles.first)
+        #expect(tile.seen == nil)
         #expect(tile.runId == 9)
         #expect(tile.taskId == "t-legacy")
         #expect(tile.provider == "codex")

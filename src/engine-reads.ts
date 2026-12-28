@@ -410,7 +410,7 @@ export function runFacts(runs: readonly DisplayRun[]): Pick<StepCard, "agent" | 
     agent: latest === null ? null : { provider: latest.provider, model: latest.modelReported ?? latest.model ?? null,
       ...(latest.modelChange && { modelChange: latest.modelChange.line }) },
     startedAt: runs.at(-1)?.startedAt ?? null,
-    latestStartedAt: latest?.startedAt ?? null,
+    ...(latest?.startedAt && { latestStartedAt: latest.startedAt }),
     finishedAt: latest?.finishedAt ?? null,
     costUsd: costs.length === 0 ? null : Math.round(costs.reduce((sum, one) => sum + one, 0) * 1e6) / 1e6,
     runs: runs.map(run => run.id),
