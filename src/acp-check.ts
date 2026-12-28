@@ -189,7 +189,7 @@ async function settleChecks(job: AcpCheckJob, clock: () => Date): Promise<void> 
       let discarded = true;
       for (const row of store.listWorktrees().filter(one => one.taskRef === ref && one.branch === branch)) {
         if (!ours()) { discarded = false; break; }
-        if (row.releasedAt === null) await job.pool.release(row.path, clock());
+        if (row.releasedAt === null) await job.pool.release(row.path, clock(), row.leaseEpoch);
         if (!ours()) { discarded = false; break; }
         if (!(await job.pool.discard(row.path, clock())).ok) discarded = false;
       }
