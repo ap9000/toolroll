@@ -381,6 +381,7 @@ export async function secretEntryJourney(w, install, { on, start, verified }) {
       await on.evaluate(() => document.querySelector(".dc-composer-form").submit());
       await waitFor(on.getByText("This looks like a key, so it wasn’t sent."), "why the key that was cut short wasn't sent");
       if (await words.inputValue() !== words2) throw Error("The lines didn't come back as they were");
+      await untilHydrated(on);
       await Promise.all([back(), button(on, "Send anyway").click()]);
       await waitFor(on.locator(".dc-turn").last().getByText("Is this whole?"), "the message sent anyway");
       await settled();
