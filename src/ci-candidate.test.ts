@@ -4,7 +4,7 @@
  * rules it stands on, each with what would get around it.
  */
 import { createRequire } from "node:module";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
@@ -28,6 +28,21 @@ describe("what the candidate is given", () => {
       expect(Object.keys(env).filter(name => /GITHUB|ACTIONS|RUNNER|TOKEN/.test(name))).toEqual([]);
       expect(env).toMatchObject({ HOME: "/c/home", TMPDIR: "/c/tmp", npm_config_cache: "/c/cache", CI: "true" });
     } finally { delete process.env["GITHUB_TOKEN_FOR_THIS_TEST"]; }
+  });
+  test("a Node of its own that it can't change, though everyone may write the runner's", () => {
+    const from = join(folder, "tool-cache"), to = join(folder, "toolchain"), cli = "lib/node_modules/npm/bin/npm-cli.js";
+    mkdirSync(join(from, "bin"), { recursive: true }); mkdirSync(join(from, cli, ".."), { recursive: true });
+    for (const file of ["bin/node", cli]) { writeFileSync(join(from, file), file); chmodSync(join(from, file), 0o777); }
+    symlinkSync(`../${cli}`, join(from, "bin/npm"));
+    // With no umask, so that nothing but the copy itself decides.
+    const copied = spawnSync("/bin/sh", ["-c", 'umask 0; exec "$@"', "sh", process.execPath, "--input-type=module", "-e",
+      `(await import(${JSON.stringify(new URL("../scripts/ci-candidate.mjs", import.meta.url).href)})).copyToolchain(${JSON.stringify(from)}, ${JSON.stringify(to)})`], { encoding: "utf8" });
+    expect(copied.status, copied.stderr).toBe(0);
+    const all = ["", ...readdirSync(to, { recursive: true, encoding: "utf8" })].map(name => ({ name, at: lstatSync(join(to, name)) })).filter(one => !one.at.isSymbolicLink());
+    expect(all.map(one => one.name)).toEqual(expect.arrayContaining(["", "bin", "bin/node", cli]));
+    expect(all.filter(one => (one.at.mode & 0o022) !== 0).map(one => one.name)).toEqual([]);
+    expect(lstatSync(join(to, "bin/node")).mode & 0o777).toBe(0o755);
+    expect(lstatSync(join(to, "bin/npm")).isSymbolicLink()).toBe(true);
   });
   test("ending a user's processes refuses unless root", () => {
     if (process.getuid?.() === 0) return;
