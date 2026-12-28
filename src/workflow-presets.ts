@@ -214,8 +214,11 @@ export function workflowPresetOf(id: string): WorkflowPreset | null {
 export function workflowPresetSummaries(saved: readonly { id: number; name: string; definition: FlowDefinition | null }[] = []) {
   return WORKFLOW_PRESETS.map(({ id, templateId, name, tagline, about, symbol, steps }) => {
     const own = saved.find(one => one.name === name);
+    // A saved workflow of that name runs as it was changed, so only its own steps are described.
+    const changed = own?.definition != null && !own.definition.stages.some(one => one.kind === "approval");
+    const words = changed ? { tagline: "Your saved workflow.", about: "Runs your saved workflow of this name. It has no approval step." } : { tagline, about };
     return {
-      id, templateId, name, tagline, about, symbol, workflow: own === undefined ? null : String(own.id),
+      id, templateId, name, ...words, symbol, workflow: own === undefined ? null : String(own.id),
       steps: own === undefined || own.definition === null ? steps : own.definition.stages.filter(one => one.kind !== "done")
         .map(stage => ({ ...(steps.find(one => one.id === stage.id && one.kind === stage.kind) ?? { symbol: "circle", summary: "" }), id: stage.id, title: stage.title, kind: stage.kind })),
     };

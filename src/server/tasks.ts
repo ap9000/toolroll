@@ -982,8 +982,11 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     }
     // A workflow is a person's to start here, as on its own page: never an API token's.
     if (preset !== null && (who.via !== "cookie" || who.role !== "approver")) return refuse(response, who, 403, "Sign in as an approver to start a workflow.", "/tasks/new");
-    if (preset !== null && (repo === "" || (body.get("from") ?? "").trim() !== "" || body.get("scout") === "1" || (body.get("after") ?? "").trim() !== "" || (body.get("id") ?? "").trim() !== "")) {
-      return refuse(response, who, 400, "A workflow has its own steps. Start it in a project, from a title.", "/tasks/new");
+    // Its questions and approval take a password or passkey, so it isn't started where they can't be answered.
+    if (preset !== null && who.via === "cookie" && who.authority !== "full") return refuse(response, who, 403, localOwnerRefusal(store.accountOf(who.name)?.passwordSet === true, "/tasks/new").message.replace("do this", "start a workflow"), "/tasks/new");
+    if (preset !== null && (repo === "" || (body.get("from") ?? "").trim() !== "" || body.get("scout") === "1" || (body.get("after") ?? "").trim() !== "" || (body.get("id") ?? "").trim() !== ""
+      || body.get("plan-first") === "1" || (body.get("not") ?? "").trim() !== "" || (body.get("touches") ?? "").trim() !== "")) {
+      return refuse(response, who, 400, "A workflow has its own steps. Start it in a project, with a title and details only.", "/tasks/new");
     }
     // One filing door for every surface (Codex adoption review, finding 7).
     const after = (body.get("after") ?? "").trim();
@@ -1084,6 +1087,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       // Its own steps file the work, so no task is filed beside it.
       return answer(fileOnce(() => {
         const started = startPresetWorkflow(store, { repo, preset, title, description: goal || null }, who.name, now);
+        if (started.ok && rootMode) store.upsertProject(repo, projectName(repo), now);
         return started.ok ? { ok: true, id: "", problem: null, card: started.href } : { ok: false, reason: "invalid", message: started.message };
       }));
     }

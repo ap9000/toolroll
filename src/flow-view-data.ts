@@ -11,6 +11,7 @@ import { describeStandingOrder } from "./flow-schedule.js";
 import { flowInsights, troubleWords } from "./flow-insights.js";
 import { toPerson } from "./flow-approved.js";
 import { flowChoiceAt, flowPersonOf, readFlowSend, type FlowSendContent } from "./flow-send.js";
+import { shownOutputs } from "./contracts/stage-output.js";
 import { readSkillStepSession } from "./skill-step-runtime.js";
 import { parseSortDecision, sortChip } from "./flow-sort.js";
 import { flowSecretNames, readEmailSettings, sendingReady } from "./flow-actions.js";
@@ -112,7 +113,7 @@ export function automationFacts(store: Store, flow: FlowRow, now: Date) {
     id: flow.id, name: flow.name, project: projectName(flow.repo) || null, group, starts: triggerWords(store, triggers), nextAt: next === undefined ? null : isoOrNull(next),
     waiting: waiting.length, inProgress: cards.length, trouble, triggers: wire,
   };
-  return { automation, firstWaiting: waiting[0] === undefined ? null : { card: waiting[0], choose: kindOf(waiting[0]) === "choose" }, button, active };
+  return { automation, firstWaiting: waiting[0] === undefined ? null : { card: waiting[0], kind: kindOf(waiting[0]) }, button, active };
 }
 
 /** Every flow given, as the Flows list groups it, for GET /engine/automations: at most AUTOMATIONS_MAX, newest first. */
@@ -262,7 +263,7 @@ export function flowView(store: Store, flow: FlowRow, viewer: { name: string; ap
         })() },
       createdBy: card.createdBy, updatedAt: card.updatedAt,
       canDecide,
-      outputs: Object.entries(card.outputs).filter(([id]) => !id.includes(".") && !id.startsWith("__") && stages.find(one => one.id === id)?.kind !== "send").map(([id, text]) => ({ stage: id, title: title(id), text })),
+      outputs: shownOutputs(card.outputs).filter(([id]) => !id.includes(".") && stages.find(one => one.id === id)?.kind !== "send").map(([id, text]) => ({ stage: id, title: title(id), text })),
       history: [...moves, ...owned].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 30),
       source: card.source === null ? null : (() => { const snapshot = snapshotOf(card.source); return snapshot === null ? card.source : { ...card.source, proved: provedWords(snapshot), host: hostOf(card.source.url), shown: card.source.url === null ? null : linkWords(card.source.url) }; })(),
       owner: card.owner, watchers, watching: watchers.includes(viewer.name),

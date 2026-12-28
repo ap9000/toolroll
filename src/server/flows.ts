@@ -1347,10 +1347,11 @@ function flowsListViewData(
 
     if (facts.group === "needs" && firstWaiting !== null) {
       const first = firstWaiting.card;
-      const said = waiting === 1 ? `${first.title} waits for your decision` : `${plural(waiting, "card")} wait for your decision`;
+      const what = firstWaiting.kind === "skill" ? "answers" : "decision";
+      const said = waiting === 1 ? `${first.title} waits for your ${what}` : `${plural(waiting, "card")} wait for your ${what}`;
       grouped.get("needs")!.push({
         ...base,
-        chip: { label: firstWaiting.choose ? "Choose" : "Approve", tone: "ask", dot: true },
+        chip: { label: firstWaiting.kind === "choose" ? "Choose" : firstWaiting.kind === "skill" ? "Answer" : "Approve", tone: "ask", dot: true },
         desc: `${starts} · ${said}${tail}`,
         wait: true,
         action: { label: "Review", href: `/flows/${flow.id}?card=${first.id}` },

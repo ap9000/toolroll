@@ -128,3 +128,17 @@ test("coordinator credentials expire (older ones until renewed), and a runner's 
   register(store, { name: "builder-9", host: "h", now, newToken: () => "tok-9b" });
   expect(authenticate(store, "builder-9", "tok-9b")).toMatchObject({ ok: true });
 });
+
+test("a signed-in person starts a workflow once, with no task filed beside it", async () => {
+  const cookie = await signIn(), csrf = csrfOf(await (await fetch(`${base}/settings/sessions`, { headers: { cookie } })).text());
+  const start = (more: Record<string, string> = {}) => fetch(`${base}/tasks/add`, { method: "POST", headers: { cookie, origin: base }, redirect: "manual",
+    body: new URLSearchParams({ csrf, title: "Totals are wrong", repo: "/repo/main", preset: "bug-fix", "filing-key": "a".repeat(32), ...more }) });
+  const started = await start();
+  expect(started.status).toBe(303);
+  const [flow] = store.listFlows(["/repo/main"]), [card] = store.flowCards(flow!.id, false);
+  expect(started.headers.get("location")).toBe(`/flows/${flow!.id}?card=${card!.id}`);
+  expect((await start()).headers.get("location")).toBe(started.headers.get("location"));
+  for (const more of [{ scout: "1" }, { "plan-first": "1" }, { not: "The invoices" }, { goal: "x".repeat(4_001) }] as Record<string, string>[]) expect((await start({ ...more, "filing-key": "b".repeat(32) })).status, JSON.stringify(more).slice(0, 30)).toBe(400);
+  expect(store.flowCards(flow!.id, false)).toHaveLength(1);
+  expect(store.handle.prepare("SELECT COUNT(*) AS n FROM task WHERE id LIKE 'task-%'").get()?.["n"]).toBe(0);
+});

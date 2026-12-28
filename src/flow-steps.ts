@@ -38,7 +38,7 @@ import type { AvailableWorkflowSkill } from "./builtin-skills.js";
 import { LINEAR_URL, readLinearKey } from "./flow-triggers.js";
 import { cardEmailOf, fillFlowText, stageUsesSecret, type FlowDefinition, type FlowStage } from "./flows.js";
 import { JEV_MODEL, askJev, readJevAnswers, sortLog, sortRequest, sortState, sortWords } from "./flow-sort.js";
-import { openSkillStep, readSkillStepSession, nextTitleOf, skillInputs, skillOf } from "./skill-step-runtime.js";
+import { openSkillStep, readSkillStepSession, nextTitleOf, skillInputs, skillOf, skillWaiting } from "./skill-step-runtime.js";
 import { skillAsks, writeSkillWords } from "./skill-step-write.js";
 import { claudeDraftRunner, DRAFT_CHARS, DRAFT_TIMEOUT, draftPrompt, wholeDraft, type DraftRunner } from "./flow-draft.js";
 import { overruns, passOn, TEXT_LIMITS, writeWithin } from "./text-limits.js";
@@ -56,7 +56,7 @@ import type { ToolLister } from "./subagent-tools.js";
 import { budgetHoldWords, claudeMachineBilling, monthOf } from "./spend.js";
 import { toolRefusal } from "./policy.js";
 import { pullRequestStep } from "./flow-pull-request.js";
-import { withStageHandoff } from "./contracts/stage-output.js";
+import { shownOutputs, withStageHandoff } from "./contracts/stage-output.js";
 
 export type StepIo = {
   /** `gh` for GitHub; git and the check's shell, both without a model. */
@@ -143,7 +143,13 @@ export async function runFlowSteps(store: Store, repo: string, now: Date, io: St
     }
     if (!(["check", "update", "sort", "draft", "skill", "request", "email", "tool"] as const).includes(stage.kind as "check")) continue;
     // A skill step is written once a visit; after that it waits for the person.
-    if (stage.kind === "skill" && readSkillStepSession(card) !== null) continue;
+    const open = stage.kind === "skill" ? readSkillStepSession(card) : null;
+    if (open !== null) {
+      // The card may have been given to someone else since.
+      const waiting = skillWaiting(open, flowPersonOf(card, known.flow));
+      if (card.waiting !== waiting) store.updateFlowCard(card.id, { waiting }, now);
+      continue;
+    }
     const skill = stage.kind === "skill" ? skillOf(store, repo, stage) : null;
     // Each wait below says why on the card (written only when it changes) and the card is looked at again next pass.
     const wait = (waiting: string): true => { if (card.waiting !== waiting) store.updateFlowCard(card.id, { waiting }, now); return true; };
@@ -354,11 +360,11 @@ async function askSkill(store: Store, flow: FlowRow, definition: FlowDefinition,
   const written = await writeSkillWords({ runner: io.draft ?? claudeDraftRunner(), model, skill, stage, card, definition, inputs: skillInputs(stage, card), next: nextTitleOf(definition, stage),
     spent: costUsd => store.recordDraftSpend({ repo: flow.repo, model: model === "default" ? null : model, costUsd }, now) });
   if (!written.ok) return { state: "retry", said: written.said };
-  const person = flowPersonOf(card, flow), act = skillAsks(skill) === "options" ? "choose" : "answer";
+  const act = skillAsks(skill) === "options" ? "choose" : "answer";
   store.transact(() => {
     store.finishFlowStep(card.id, card.entry, { state: "passed", result: act === "choose" ? "Wrote the options." : "Wrote the questions.", log: `Claude (${model}) · ${(written.ms / 1000).toFixed(1)} s`, durationMs: written.ms }, now);
-    if (openSkillStep(store, definition, stage, { card: card.id, entry: card.entry }, skill, written.words, `Waiting for ${person} to ${act}, in the Mac or iPhone app`, now)) {
-      notifyPeople(store, card, [person], null, { key: `skill:${card.entry}`, attention: true, subject: act === "choose" ? `Choose an option for “${card.title}”` : `“${card.title}” has questions for you`,
+    if (openSkillStep(store, definition, stage, { card: card.id, entry: card.entry }, skill, written.words, flow, now)) {
+      notifyPeople(store, card, [flowPersonOf(store.getFlowCard(card.id) ?? card, flow)], null, { key: `skill:${card.entry}`, attention: true, subject: act === "choose" ? `Choose an option for “${card.title}”` : `“${card.title}” has questions for you`,
         body: `${stage.title} needs you. Open the card in the Mac or iPhone app.` }, now);
     }
   });
@@ -437,7 +443,7 @@ async function runCheck(store: Store, flow: FlowRow, stage: FlowStage, script: F
     // The card as data: never part of a command.
     const input = {
       card: { id: card.id, title: card.title, description: card.description, email: cardEmailOf(card) || null, note: card.note, owner: card.owner, source: card.source === null ? null : { kind: card.source.kind, label: card.source.label, url: card.source.url } },
-      outputs: Object.fromEntries(Object.entries(card.outputs).map(([id, text]) => [id, { zone: titleOf(id), text }])),
+      outputs: Object.fromEntries(shownOutputs(card.outputs).map(([id, text]) => [id, { zone: titleOf(id), text }])),
       flow: { id: flow.id, name: flow.name }, zone: { id: stage.id, title: stage.title }, visit: card.entry, commit,
       answers: (stage.routes ?? []).map(one => one.answer),
     };

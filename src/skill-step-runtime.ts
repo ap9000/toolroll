@@ -7,7 +7,7 @@
  * - A person's answers decide what is built. They never approve a result: an approval step does that, with its passkey.
  */
 import { createHash } from "node:crypto";
-import { listAvailableSkills, type AvailableWorkflowSkill } from "./builtin-skills.js";
+import { workflowSkill, type AvailableWorkflowSkill } from "./builtin-skills.js";
 import { canonicalJson } from "./companion/webauthn.js";
 import type { FlowDefinition, FlowStage } from "./contracts/flow.js";
 import { SKILL_SESSION_VERSION, skillStepActionSchema, skillStepSessionSchema, type SkillStepAction, type SkillStepSession } from "./contracts/skill-primitives.js";
@@ -35,9 +35,8 @@ const STALE = "This step was updated elsewhere. Reload to see the latest.";
 /** The skill a step runs, or why it can't: missing, or a project's skill that changed since the workflow was saved. */
 export function skillOf(store: Store, repo: string, stage: FlowStage): { ok: true; skill: AvailableWorkflowSkill } | { ok: false; said: string } {
   const name = stage.skill?.name ?? "";
-  const skill = listAvailableSkills(store, repo).find(one => one.name === name);
-  if (skill === undefined) return { ok: false, said: `There's no skill called ${name || "(none)"} that can run as a step in this project.` };
-  const pinned = stage.skill?.version ?? null;
+  const pinned = stage.skill?.version ?? null, skill = workflowSkill(store, repo, name, pinned);
+  if (skill === null) return { ok: false, said: `There's no skill called ${name || "(none)"} that can run as a step in this project.` };
   if (skill.source !== "builtin" && pinned !== null && pinned !== skill.version) return { ok: false, said: `The ${name} skill changed. Open the workflow and choose it again to use the new version.` };
   return { ok: true, skill };
 }
@@ -63,8 +62,11 @@ export function readSkillStepSession(card: FlowCardRow): SkillStepSession | null
   }
 }
 
+/** Who an open step waits for, and where they answer. */
+export const skillWaiting = (session: SkillStepSession, person: string) => `Waiting for ${person} to ${session.abPicker === undefined ? "answer" : "choose"}, in the Mac or iPhone app`;
+
 /** Open the step with what was written for this visit. False when the card moved while it was being written. */
-export function openSkillStep(store: Store, definition: FlowDefinition, stage: FlowStage, at: { card: number; entry: number }, skill: AvailableWorkflowSkill, words: SkillWords, waiting: string, now: Date): boolean {
+export function openSkillStep(store: Store, definition: FlowDefinition, stage: FlowStage, at: { card: number; entry: number }, skill: AvailableWorkflowSkill, words: SkillWords, flow: FlowRow, now: Date): boolean {
   return store.transact(() => {
     const card = store.getFlowCard(at.card);
     if (card === null || card.state !== "active" || card.entry !== at.entry || card.stage !== stage.id) return false;
@@ -72,10 +74,10 @@ export function openSkillStep(store: Store, definition: FlowDefinition, stage: F
     const session = skillStepSessionSchema.parse({
       version: SKILL_SESSION_VERSION, flowId: card.flow, cardId: card.id, stageId: stage.id, entry: card.entry, revision: firstRevision(card.entry),
       stepTitle: stage.title, stepIndex: Math.max(0, visible.findIndex(one => one.id === stage.id)) + 1, stepCount: Math.max(1, visible.length),
-      skillName: skill.name, skillVersion: skill.version, status: "waiting", primitives: [...skill.uiPrimitives], nextStepTitle: nextTitleOf(definition, stage),
+      skillName: skill.name, skillVersion: skill.version, status: "waiting", primitives: words.abPicker === undefined ? ["question-card", "live-spec"] : ["ab-picker"], nextStepTitle: nextTitleOf(definition, stage),
       ...words, updatedAt: now.toISOString(),
     });
-    store.updateFlowCard(card.id, { outputs: { ...card.outputs, [SKILL_SESSION_KEY]: JSON.stringify(session) }, waiting }, now);
+    store.updateFlowCard(card.id, { outputs: { ...card.outputs, [SKILL_SESSION_KEY]: JSON.stringify(session) }, waiting: skillWaiting(session, flowPersonOf(card, flow)) }, now);
     return true;
   });
 }
@@ -110,6 +112,7 @@ export function applySkillStepAction(store: Store, flow: FlowRow, definition: Fl
       delete outputs[SKILL_SESSION_KEY];
       store.updateFlowCard(card.id, { outputs, waiting: stage.next === null ? "Finished here. Move the card on when you're ready." : null }, now);
       if (stage.next !== null && !store.moveFlowCard(card.id, { to: stage.next, outcome: "ok", actor, expectEntry: card.entry, historyNote: note }, now)) throw new SkillStepError("stale", STALE);
+      store.recordAction({ at: now.toISOString(), actor, repo: flow.repo, taskId: card.primaryTask, runId: null, action: "flow answers", outcome: "answered", source: "request", detail: `${flow.name} · card ${card.id} · ${stage.title}: ${note}` });
       return { session, nextSession: null, movedTo: stage.next };
     };
 

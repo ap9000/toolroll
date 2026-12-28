@@ -53,7 +53,7 @@ import { createHash } from "node:crypto";
 import { projectName } from "./project.js";
 import { cardReference, type SourceLike } from "./task-source.js";
 import { parseContract, readVersioned, type ContractIssue, type ContractResult } from "./contracts/contract.js";
-import { stageReferenceProblems } from "./contracts/stage-output.js";
+import { STAGE_FIELD_PATTERN, stageReferenceProblems } from "./contracts/stage-output.js";
 import {
   CHOICES_MAX, CHOICES_MIN, FLOW_ALIASES, FLOW_COLORS, FLOW_DEFINITION_VERSION, FLOW_END, FLOW_MERGE_METHODS, FLOW_STAGE_KINDS, flowDefinitionSchema, flowStepsSchema,
   HEADERS_MAX, legacySubagentStep, LONGEST_WAIT_MINUTES, savedFlowDefinitionSchema, SCRIPT_LANGUAGES, SCRIPT_NAME, sortKeyOf, SURE_AT_MAX, SURE_AT_MIN, ZONE_ID,
@@ -507,6 +507,8 @@ export function flowWorkTemplate(instructions: string, card: { description: stri
 /** Script output can carry carriage returns, colour codes and hidden marks a task goal refuses; the goal drops them. */
 const goalSafe = (value: string) => value.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u2028\u2029\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, "");
 
+const STAGE_VALUE = new RegExp(`^stage\\.([a-z0-9-]+)(?:\\.(${STAGE_FIELD_PATTERN}))?$`);
+
 /** How a filled-in value is named where it is attached: the same words flowGoalCuts labels it with. */
 export function flowValueLabel(key: string, stageTitle: (id: string) => string = id => id): string {
   if (key === "card.title") return "The card's title";
@@ -514,9 +516,13 @@ export function flowValueLabel(key: string, stageTitle: (id: string) => string =
   if (key === "card.email") return "The card's email address";
   if (key === "card.source") return "Where the card came from";
   if (key === "note") return "The note it was sent back with";
-  const match = /^stage\.([a-z0-9-]+)(?:\.(items|report))?$/.exec(key);
+  const match = STAGE_VALUE.exec(key);
   if (match === null) return key;
-  return `What ${stageTitle(match[1]!)} ${match[2] === "items" ? "listed" : match[2] === "report" ? "reported in full" : "found"}`;
+  const title = stageTitle(match[1]!);
+  if (match[2] === "brief") return `The brief approved in ${title}`;
+  if (match[2] === "decisions") return `What was decided in ${title}`;
+  if (match[2] === "chosenOption") return `The option chosen in ${title}`;
+  return `What ${title} ${match[2] === "items" ? "listed" : match[2] === "report" ? "reported in full" : "found"}`;
 }
 
 /** A work zone's goal, filled from the card and kept within `limit`: the zone's own words stay whole, and every filled-in

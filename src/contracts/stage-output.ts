@@ -30,6 +30,11 @@ export const stageHandoffSchema = z.strictObject({
 
 export type StageHandoff = z.infer<typeof stageHandoffSchema>;
 export type StageField = Exclude<keyof StageHandoff, "text">;
+/** Every field a step can hand on beside its text, as the part of a pattern that reads `{{stage.<id>.<field>}}`. */
+export const STAGE_FIELD_PATTERN = Object.keys(stageHandoffSchema.shape).filter(field => field !== "text").join("|");
+
+/** The outputs as data for a script or a person: without the ones Toolroll keeps for itself (`__…`). */
+export const shownOutputs = (outputs: Readonly<Record<string, string>>): [string, string][] => Object.entries(outputs).filter(([id]) => !id.startsWith("__"));
 
 const words = stageHandoffSchema.pick({ text: true });
 const reportHandoff = stageHandoffSchema.pick({ text: true, items: true, report: true });

@@ -28,7 +28,7 @@ import { addApprover, approve } from "./scope.js";
 import { openStore, type Store } from "./store.js";
 import { SUBAGENT_TEMPLATES } from "./subagents.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
-import { applySkillStepAction } from "./skill-step-runtime.js";
+import { applySkillStepAction, readSkillStepSession } from "./skill-step-runtime.js";
 
 type Way = {
   event: string; way: string | null; when?: { path: string; is?: unknown[]; not?: unknown[] };
@@ -174,7 +174,7 @@ const EVENTS: Record<FlowStageKind, Record<string, () => Event | Event[]>> = {
   choose: { "a person picks": () => choose(0), "a person replies instead": () => choose(null) },
   skill: { "a person answers": () => ({ set: { skill: { name: "mock-abc" } }, own: /^Option B: Push/, act: (card, minute) => {
     const flow = store.getFlow(store.getFlowCard(card)!.flow)!;
-    applySkillStepAction(store, flow, flowDefinitionOf(flow)!, card, "alex", { action: "select-option", expectedRevision: 1, optionId: "B", lockAndContinue: true }, at(minute));
+    applySkillStepAction(store, flow, flowDefinitionOf(flow)!, card, "alex", { action: "select-option", expectedRevision: readSkillStepSession(store.getFlowCard(card)!)!.revision, optionId: "B", lockAndContinue: true }, at(minute));
   }, io: { draft: async () => ({ ok: true, ms: 1, text: JSON.stringify({ prompt: "Which?", options: ["Pull", "Push", "Both"].map((title, n) => ({ title, summary: title, pros: [], cons: [], recommended: n === 0 })) }) }) } }),
     "it can't be written": () => ({ set: { skill: { name: "mock-abc" } }, io: { draft: async () => ({ ok: false, said: "Claude isn't signed in." }) } }) },
   done: { "a request gets here": () => ({}) },

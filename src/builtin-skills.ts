@@ -53,22 +53,18 @@ function skillEntryFromSaved(saved: SavedSkill, source: "project" | "library"): 
   };
 }
 
+const builtinSkills = (): AvailableWorkflowSkill[] => BUILTIN_SKILLS.map(({ name, label, description, version, metadata, skillMd }) =>
+  ({ name, label, description, version, source: "builtin", uiPrimitives: metadata.uiPrimitives, inputs: metadata.inputs, outputs: metadata.outputs, skillMd }));
+
+/** The skill a step saved: a built-in one stays built in, also where a project has its own skill of that name. */
+export function workflowSkill(store: Store, repo: string, name: string, version: string | null): AvailableWorkflowSkill | null {
+  const from = version?.startsWith("builtin:") === true ? builtinSkills() : listAvailableSkills(store, repo);
+  return from.find(one => one.name === name) ?? null;
+}
+
 /** The skills a step can run in `repo`: the built-in ones, and a project's or the library's own, which win over a built-in of the same name. */
 export function listAvailableSkills(store: Store, repo: string): AvailableWorkflowSkill[] {
-  const byName = new Map<string, AvailableWorkflowSkill>();
-  for (const builtin of BUILTIN_SKILLS) {
-    byName.set(builtin.name, {
-      name: builtin.name,
-      label: builtin.label,
-      description: builtin.description,
-      version: builtin.version,
-      source: "builtin",
-      uiPrimitives: builtin.metadata.uiPrimitives,
-      inputs: builtin.metadata.inputs,
-      outputs: builtin.metadata.outputs,
-      skillMd: builtin.skillMd,
-    });
-  }
+  const byName = new Map(builtinSkills().map(one => [one.name, one]));
   try {
     const installed = effectiveSkillsForRepo(store, repo);
     for (const saved of installed.packages) {

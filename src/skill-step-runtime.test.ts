@@ -1,15 +1,19 @@
 /** Skill steps: Claude writes the questions or options for a card, a person answers, and the answers go on. The card is
  * real, and so are the passes; only Claude's reply is given here. */
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { listAvailableSkills } from "./builtin-skills.js";
 import { stageReferenceProblems } from "./contracts/stage-output.js";
-import { advanceFlows, flowDefinitionOf, moveCardInFlow, startPresetWorkflow } from "./flow-engine.js";
+import { advanceFlows, flowDefinitionOf, flowGoalCuts, moveCardInFlow, startPresetWorkflow } from "./flow-engine.js";
 import { flowCardWaitsOn, flowView } from "./flow-view-data.js";
 import { runFlowSteps, type StepIo } from "./flow-steps.js";
 import { flowFromSteps, readFlowDefinition } from "./flows.js";
 import { projectStates } from "./agent-state.js";
 import { addApprover } from "./scope.js";
 import { applySkillStepAction, readSkillStepSession } from "./skill-step-runtime.js";
+import { importLibrarySkill } from "./skill-library.js";
 import { openStore, type Store } from "./store.js";
 import { WORKFLOW_PRESETS, workflowPresetOf, workflowPresetSummaries } from "./workflow-presets.js";
 
@@ -115,6 +119,57 @@ describe("questions", () => {
   });
 });
 
+describe("who is asked, and what the build is told", () => {
+  test("whoever starts a preset is asked, also in a workflow someone else started first", async () => {
+    const start = (who: string) => { const made = startPresetWorkflow(store, { repo, preset: workflowPresetOf("refactor")!, title: "Tidy exports" }, who, T0); if (!made.ok) throw Error(made.message); return made.cardId; };
+    const first = start("alex"), second = start("sam");
+    expect(store.getFlowCard(second)!.flow).toBe(store.getFlowCard(first)!.flow);
+    replies = [JSON.stringify(QUESTIONS), JSON.stringify(QUESTIONS)];
+    await pass(0);
+    expect([waits(first), waits(first, "sam"), waits(second), waits(second, "sam")]).toEqual([true, false, false, true]);
+    // Given to someone else while it is open: the words follow, on the next pass.
+    store.setFlowCardOwner(second, "alex", "sam", at(1));
+    await pass(1);
+    expect(store.getFlowCard(second)!.waiting).toBe("Waiting for alex to answer, in the Mac or iPhone app");
+    expect(startPresetWorkflow(store, { repo, preset: workflowPresetOf("refactor")!, title: "Tidy", description: "x".repeat(4_001) }, "alex", T0)).toEqual({ ok: false, message: "Keep the details to 4,000 characters to start a workflow." });
+  });
+
+  test("a brief too long for the build's goal is attached to it whole", async () => {
+    const made = startPresetWorkflow(store, { repo, preset: workflowPresetOf("refactor")!, title: "Tidy exports", description: "Keep every export. ".repeat(210).trim() }, "alex", T0);
+    if (!made.ok) throw Error(made.message);
+    replies = [JSON.stringify(QUESTIONS)];
+    await pass(0);
+    act(made.cardId, { action: "answer-question", expectedRevision: 1, questionId: "q1", customText: "Only the last 20 threads" });
+    act(made.cardId, { action: "answer-question", expectedRevision: 2, questionId: "q2", choiceId: "c1" });
+    act(made.cardId, { action: "approve-spec", expectedRevision: 3 });
+    advanceFlows(store, repo, at(2));
+    const task = store.getFlowCard(made.cardId)!.task!, goal = store.getScope(task)!.goal;
+    expect(goal).toContain("[The brief approved in Scope & Risks: attached in full below]");
+    expect(flowGoalCuts(store, task, goal)).toEqual([{ label: "The brief approved in Scope & Risks", text: expect.stringContaining("Only the last 20 threads") as string }]);
+  });
+});
+
+describe("a skill of your own", () => {
+  test("one named like a built-in runs only where it was chosen, and what it asks can always be answered", async () => {
+    const home = mkdtempSync(join(tmpdir(), "so-skill-step-"));
+    try {
+      const text = "---\nname: grill-me\ndescription: Ask our way.\nui_primitives: [live-spec]\n---\nAsk about OUR RULES.";
+      importLibrarySkill(store, { actor: "alex", files: [{ path: "SKILL.md", base64: Buffer.from(text).toString("base64") }], source: "manual", home, env: {} }, T0);
+      const own = listAvailableSkills(store, repo).find(one => one.name === "grill-me")!;
+      expect(own.source).not.toBe("builtin");
+      const pinned = (version: string) => cardOf(flowOf([{ id: "ask", title: "Ask", kind: "skill", skill: { name: "grill-me", version }, next: "Tell" }, { id: "tell", title: "Tell", kind: "inbox" }]), "ask");
+      const builtin = cardOf(flowOf(ask), "ask"), chosen = pinned(own.version);
+      replies = [JSON.stringify(QUESTIONS), JSON.stringify(QUESTIONS)];
+      await pass(0);
+      expect(prompts.map(one => one.includes("OUR RULES"))).toEqual([false, true]);
+      for (const card of [builtin, chosen]) expect(session(card)!.primitives).toEqual(["question-card", "live-spec"]);
+      const old = pinned("0".repeat(64));
+      await pass(1);
+      expect(store.getFlowCard(old)!.waiting).toBe("The grill-me skill changed. Open the workflow and choose it again to use the new version.");
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+});
+
 describe("options", () => {
   test("nothing is chosen for the person, and the choice goes on", async () => {
     const card = cardOf(flowOf(pick), "ask");
@@ -174,7 +229,7 @@ describe("presets", () => {
     const second = startPresetWorkflow(store, { repo, preset, title: "Another" }, "sam", T0);
     expect(second).toMatchObject({ ok: true, flowId: first.flowId });
     const saved = { id: first.flowId, name: "Bug Fix", definition: flowFromSteps([{ id: "fix", title: "Just fix it", kind: "task", instructions: "Fix {{card.title}}" }], null) };
-    expect(workflowPresetSummaries([saved]).find(one => one.id === "bug-fix")).toMatchObject({ workflow: String(first.flowId), steps: [{ id: "fix", title: "Just fix it", kind: "task" }] });
+    expect(workflowPresetSummaries([saved]).find(one => one.id === "bug-fix")).toMatchObject({ workflow: String(first.flowId), about: "Runs your saved workflow of this name. It has no approval step.", steps: [{ id: "fix", title: "Just fix it", kind: "task" }] });
   });
 
   test("a project's own skill is offered only when its file says what the step shows", () => {
