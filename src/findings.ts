@@ -2265,7 +2265,7 @@ export function findingAnswerRule(): string[] {
     '  Reply to each finding in your result file\'s "findingReplies":',
     '  [{"findingId":<id>,"reply":"fixed"|"disagree"|"question","file":"<path>","reason":"what changed or why"}].',
     "  Fixed only counts if this attempt commits a change touching the finding's file (or a cited modified file).",
-    "  Disagree only counts if it names a file in the code. Question escalates immediately. Reading a finding never closes it.",
+    "  Disagree only counts if it names a file in the code. A question goes to a person when this attempt ends. Reading a finding never closes it.",
   ];
 }
 

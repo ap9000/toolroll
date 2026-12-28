@@ -561,15 +561,12 @@ export function parseHandoff(
   }
   const blocked = body["status"] === "blocked";
   const status = blocked ? "failed" : body["status"];
-  const harnessProblems = sanitizeHarnessProblems(body["harnessProblems"]);
+  let harnessProblems = sanitizeHarnessProblems(body["harnessProblems"]);
   if (status !== "completed" && status !== "no-change" && status !== "failed") {
     problems.push({
       reason: "bad-status",
       message: `status must be "completed", "no-change", "failed" or "blocked" (got ${describe(status)})`,
     });
-  }
-  if (blocked && harnessProblems.length === 0) {
-    problems.push({ reason: "blocked-by-nothing", message: 'status "blocked" needs one harnessProblems entry saying what stopped you' });
   }
   const rawOutcome = body["outcome"];
   if (rawOutcome !== undefined) {
@@ -601,6 +598,9 @@ export function parseHandoff(
       conclusion = clean;
     }
   }
+
+  // Blocked without a usable problem beside it: its conclusion says what stopped it, and a person has to see that.
+  if (blocked && harnessProblems.length === 0 && conclusion !== null) harnessProblems = sanitizeHarnessProblems([{ kind: "other", summary: conclusion }]);
 
   const findingReplies = parseHandoffFindingReplies(body["findingReplies"], problems);
   const rootCause = handoffRootCause(body["rootCause"]);

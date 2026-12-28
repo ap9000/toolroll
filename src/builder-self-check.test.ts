@@ -184,6 +184,29 @@ describe("builder self-check on current main", () => {
     }
   });
 
+  test.each(["completed", "blocked"])("the turn that fixes a failed check hands in a result like any other: %s", async status => {
+    const { store, taskRef, runId, wt, evidence } = makeFixture(`t-sc-${status}`, { quickCommand: "quick-check", checkLevel: "quick" });
+    try {
+      let turns = 0, checks = 0;
+      const agent: Runner = async (_file, args) => {
+        turns++;
+        writeFileSync(join(wt, "names.ts"), `export const name = "${turns}";\n`);
+        writeFileSync(join(wt, doneFrom(promptOf(args))), JSON.stringify(turns === 1 ? { version: 2, status: "completed", conclusion: "Updated names." }
+          : { version: 2, status, conclusion: "The compiler is not here.", screenshots: [{ path: "a.png", caption: "After the fix" }] }));
+        return { ...OK, stdout: JSON.stringify({ result: "ok", session_id: "sess-fix" }) };
+      };
+      const settled = await build(store, { taskId: `t-sc-${status}`, taskRef, runner: "builder-1", leaseId: "lease-sc", worktree: wt, branch: "feat/a", now: T0, clock: () => T0, runId, evidenceRoot: evidence, agent,
+        verify: async () => ++checks === 1 ? { code: 1, stdout: "", stderr: "broken\n", timedOut: false, notFound: false } : OK });
+      expect(turns).toBe(2);
+      if (status === "blocked") return expect(settled).toEqual({ ok: false, reason: "environment-blocked", message: "The compiler is not here." });
+      expect(settled).toMatchObject({ ok: true, committed: true });
+      const proof = readVerifiedArtifact(evidence, store.artifactsFor(runId).find(one => one.kind === "proof")!);
+      expect(proof.ok && JSON.parse(proof.content.toString("utf8")).screenshots).toEqual([{ path: "a.png", caption: "After the fix" }]);
+    } finally {
+      store.close();
+    }
+  });
+
   test("a failure that persists or ends unfinished never retries a second time and is never recorded as passed", async () => {
     const { store, taskRef, runId, wt, evidence, sh, handoffOf } = makeFixture("t-sc-still-fail", {
       quickCommand: "quick-check",

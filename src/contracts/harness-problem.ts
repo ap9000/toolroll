@@ -81,10 +81,9 @@ export function stripUntrustedHarnessMarkup(raw: string): string {
 function cleanField(raw: unknown, max: number): string | null {
   if (typeof raw !== "string") return null;
   if (DISGUISED_OR_CONTROL.test(raw)) return null;
-  const collapsed = stripUntrustedHarnessMarkup(raw);
-  if (collapsed === "") return null;
   // Looked for in the whole text, as written and as cleaned: once shortened, part of a key no longer looks like one.
-  const safe = withoutKeys(raw) === raw ? withoutKeys(collapsed) : withoutKeys(raw);
+  const safe = withoutKeys(stripUntrustedHarnessMarkup(withoutKeys(raw)));
+  if (safe === "") return null;
   return safe.length <= max ? safe : `${safe.slice(0, max - 1)}…`;
 }
 

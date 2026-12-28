@@ -2721,6 +2721,13 @@ function typedHandoffResultOf(
   return checked.ok ? checked.value : undefined;
 }
 
+/** Stopped by the computer or the project's setup, in the agent's words: the problem, then the conclusion when it says more. */
+function blockedEnding(handoff: ParsedHandoff): BuildResult {
+  const what = handoff.harnessProblems[0]?.summary ?? "";
+  const same = what === "" || handoff.conclusion.startsWith(what.replace(/…$/, ""));
+  return { ok: false, reason: "environment-blocked", message: same ? handoff.conclusion : `${what}. ${handoff.conclusion}` };
+}
+
 /** Re-prove the read-only workspace at each settlement boundary, including after park evidence capture. */
 async function proveInvestigateWorkspace(captured: CapturedBuild): Promise<BuildResult | null> {
   if (captured.investigate !== undefined) {
@@ -2839,7 +2846,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
     if (resumed !== null) return resumed;
   }
   const refused = splitAttemptResult(captured);
-  if (refused !== null) return { ok: false, reason: "no-op", message: `${refused} already held something else and could not be moved, so nothing this attempt ended with was used` };
+  if (refused !== null) return { ok: false, reason: "no-op", message: unusablePart(refused) };
 
   // The adaptive-execution-plan settlement, checked at exactly the point
   // park is: both are "stop without committing" endings, and both must be
@@ -2974,7 +2981,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
     // Stopped by the computer or the project's setup (its own status): the same block meets every retry, so it goes to a
     // person at once, saying what the agent reported. The report changes no access by itself.
     // Both parts had any key taken out as the handoff was read (decision.ts parseHandoff).
-    if (handoff.blocked) return { ok: false, reason: "environment-blocked", message: `${handoff.harnessProblems[0]!.summary}. ${handoff.conclusion}` };
+    if (handoff.blocked) return blockedEnding(handoff);
     store.recordOutcomeFacts(request.runId, { handoff: handoff.conclusion });
     return { ok: false, reason: "agent-reported", message: handoff.conclusion };
   }
@@ -4146,6 +4153,8 @@ function handoffResumePrompt(done: string, problem: string, limits: AgentBudgetL
   ].join("\n");
 }
 
+const unusablePart = (name: string): string => `${name} already held something else and could not be moved, so nothing this attempt ended with was used`;
+
 /** Give each part of the attempt's one result file its own file, for the readers below (build-result-file.ts). Names the
  * part that stops the whole ending from being used, or null. */
 function splitAttemptResult(captured: CapturedBuild): string | null {
@@ -4193,8 +4202,8 @@ function canResumeSession(captured: CapturedBuild, sessionId: string | undefined
 }
 
 /**
- * Resume the agent's own session when it ended its turn with changes but no
- * handoff, park or plan proposal (run 2085: tests left running in the
+ * Resume the agent's own session when it ended its turn with changes, or with
+ * a result file that can't be read, but no handoff, park or plan proposal (run 2085: tests left running in the
  * background, a wakeup scheduled, the headless process gone). Each turn is a
  * repair-role child run under the same admission and budget as a park
  * repair, in the same worktree, and all of them share a small part of the
@@ -4211,7 +4220,8 @@ async function resumeUnhandedWork(captured: CapturedBuild, sessionId: string | u
   };
   if (!waiting() || !canResumeSession(captured, sessionId, acpLoadSession)) return null;
   const changes = await unhandedChanges(git, worktree);
-  if (changes === null || changes.length === 0) return null;
+  // A result file that can't be read says the agent had something to hand in, such as a question, even with no change.
+  if (changes === null || (changes.length === 0 && !existsSync(join(worktree, done)))) return null;
 
   const maxTurns = effective.maxTurns ?? request.maxTurns;
   const share = wrapUpShare({
@@ -4604,6 +4614,8 @@ async function selfCheckBuild(
   );
   if (stopRequestedFor(store, request.runId, request.shouldStop)) return { ok: false, ending: { ok: false, reason: "stopped", message: await stoppedWords(captured) } };
   const ranTurn = spoken.kind === "ran" && !spoken.outcome.timedOut && spoken.outcome.code === 0 && !spoken.outcome.initFailed;
+  // Split like any other result: what this turn lists (screenshots) counts, and a part that can't be used stops it.
+  const refused = ranTurn ? splitAttemptResult(captured) : null;
   const read = readMailbox(join(worktree, done));
   try { unlinkSync(join(worktree, done)); } catch { /* missing: nothing handed off */ }
   const parsed = read.ok ? parseHandoff(read.raw.toString("utf8")) : null;
@@ -4627,6 +4639,7 @@ async function selfCheckBuild(
   { const moved = await standsAt(captured, head); if (moved !== null) return { ok: false, ending: moved }; }
 
   // Only a repair turn that ran cleanly hands off a fix; otherwise its changes are saved, never committed.
+  if (refused !== null) return { ok: false, ending: { ok: false, reason: "no-op", message: unusablePart(refused) } };
   const second = ranTurn && parsed !== null && parsed.ok ? parsed.handoff : null;
   if (second === null || second.status !== "completed") {
     const left = await unhandedChanges(git, worktree);
@@ -4634,6 +4647,7 @@ async function selfCheckBuild(
       const saved = await saveWorkPatch(git, worktree, join(root, String(request.runId), "self-check-unfinished.patch"), `# self-check changes left uncommitted in ${worktree}\n# kept ${clock().toISOString()}\n`);
       store.addRunNote(request.runId, "Toolroll", `The self-check repair didn't finish; its changes stay uncommitted in ${worktree}${saved.ok ? ` and are saved as ${saved.file}` : ""}.`, clock());
     }
+    if (second?.blocked === true) return { ok: false, ending: blockedEnding(second) };
     const why = second !== null ? `unfinished: ${second.conclusion}` : !ranTurn ? "the self-check repair turn didn't finish" : "the self-check repair turn ended without a valid handoff";
     return {
       ok: true,

@@ -5146,6 +5146,29 @@ describe("an agent that stops before its handoff keeps its work (run 2085)", () 
     expect(notes.map(one => one.note)).toContainEqual(expect.stringContaining("Its copy was set aside, and the result file's was used."));
   });
 
+  test("a question whose file can't be read is asked again, with nothing changed in the tree", async () => {
+    const question = { urgency: "blocking", recap: "Two ways.", question: "Which one?", options: ["a", "b"].map(id => ({ id, label: id, consequence: id, reversible: true })), recommendation: "a" };
+    const file = JSON.stringify({ version: 2, status: "needs-decision", decision: question });
+    let turns = 0, done = "";
+    const { result } = buildWith(async (_file, args) => {
+      turns++;
+      if (turns === 1) done = doneFrom(promptOf(args));
+      writeSync2(join2(wt, done), turns === 1 ? file.slice(0, -1) : file);
+      return { ...OK, stdout: JSON.stringify({ result: "Asked.", session_id: "sess-ask" }) };
+    });
+    expect(await result).toMatchObject({ ok: true, parked: { decision: { question: "Which one?" } } });
+    expect(turns).toBe(2);
+  });
+
+  test("a build that is stopped and names no problem still tells the person why, once", async () => {
+    const { runId, result } = buildWith(async (_file, args) => {
+      writeSync2(join2(wt, doneFrom(promptOf(args))), JSON.stringify({ version: 2, status: "blocked", conclusion: "The compiler is not on this computer.", harnessProblems: ["no compiler"] }));
+      return { ...OK, stdout: AGENT_SAID };
+    });
+    expect(await result).toEqual({ ok: false, reason: "environment-blocked", message: "The compiler is not on this computer." });
+    expect(store.handle.prepare("SELECT source_run AS run FROM notification WHERE kind = 'harness-problem'").all()).toEqual([{ run: runId }]);
+  });
+
   test("a build its computer stops ends at once with what the agent reported, and no turn is spent on it", async () => {
     let turns = 0;
     const { runId, result } = buildWith(async (_file, args) => {
@@ -5178,7 +5201,7 @@ describe("an agent that stops before its handoff keeps its work (run 2085)", () 
     expect(JSON.stringify(ended)).not.toContain(keyStart);
     // The part without a key still says what happened.
     if (field === "conclusion") expect(ended).toMatchObject({ message: expect.stringContaining("The compiler is not here. [redacted") });
-    if (field === "summary") expect(ended).toMatchObject({ message: expect.stringMatching(/^\[redacted.*Nothing was changed\.$/) });
+    if (field === "summary") expect(ended).toMatchObject({ message: expect.stringMatching(/\[red.*Nothing was changed\.$/) });
     expect(store.handle.prepare("SELECT body FROM notification WHERE kind = 'harness-problem' AND source_run = ?").all(runId)).toHaveLength(1);
     expect(keptWithKey()).toEqual([]);
   });

@@ -130,8 +130,8 @@ describe("what the agent can put in the way", () => {
 
 describe("blocked", () => {
   const blocked = { version: 2, status: "blocked", conclusion: "Nothing was changed." };
-  test("reads as a failure that names its problem, and is refused without one", () => {
-    expect(parseHandoff(JSON.stringify(blocked))).toMatchObject({ ok: false, problems: [{ reason: "blocked-by-nothing" }] });
+  test.each([[undefined], [[]], [["No network"]], ["No network"]])("reads as a failure that names its problem, or gives its conclusion as one (%j)", harnessProblems => {
+    expect(parseHandoff(JSON.stringify({ ...blocked, harnessProblems }))).toMatchObject({ ok: true, handoff: { blocked: true, harnessProblems: [{ kind: "other", summary: blocked.conclusion }] } });
     expect(parseHandoff(JSON.stringify({ ...blocked, harnessProblems: [{ kind: "tool-failure", summary: "No network" }] }))).toMatchObject({ ok: true, handoff: { status: "failed", outcome: "failed", blocked: true } });
   });
 });
