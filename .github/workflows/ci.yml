@@ -31,7 +31,7 @@ on:
       macos_lane:
         type: string
         default: macos-pr
-      # The runner of the macOS shards, one at a time: the maintainer's Mac mini (nightly.yml). Empty: GitHub's Macs, side by side.
+      # The runner of the macOS shards, one at a time: the self-hosted Mac mini (nightly.yml). Empty: GitHub's Macs, side by side.
       mac_runner:
         type: string
         default: ""
