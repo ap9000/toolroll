@@ -1303,6 +1303,33 @@ describe("a review whose outcome can't be written", () => {
     } finally { spy.mockRestore(); }
   });
 
+  test.each(["reviewed", "incomplete"])("leaves the ending another gave it just as its save began: %s", async how => {
+    store.setReviewSwitch(REPO, true, "alex", now());
+    fileTask("work-late");
+    const run = finishedBuild("work-late");
+    maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+    const transact = store.transact.bind(store);
+    let stopped = 0;
+    // The other writer has the database first, as this review asks for its own turn to save its outcome.
+    const writes = vi.spyOn(store, "transact").mockImplementation(((work: () => unknown) => {
+      if (/at (settleReviewPass|runAdmittedReview) /.test(new Error().stack ?? "") && stopped++ === 0) {
+        const reviewer = store.runsFor(store.getRun(run)!.taskRef).find(one => one.role === "reviewer")!;
+        transact(() => store.finishRun(reviewer.id, { outcome: "failed", reason: "stopped", now: now() }));
+      }
+      return transact(work as never);
+    }) as typeof store.transact);
+    try {
+      const reports = await pass(async (_file, args, options) => {
+        options?.onSpawn?.(fakePid(1));
+        return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings: [{ severity: "LOW", file: "a.ts", line: 3, scenario: "The name is read twice." }], invariants: invariantsFromBrief(args, options?.stdin).map(one => how === "reviewed" ? one : { ...one, status: "cannot-tell" as const }) }, session_id: "late-1" }) };
+      });
+      expect(reports.map(one => one.outcome)).toEqual(["not-reviewed"]);
+      expect(reviewers("work-late").map(one => one.reason)).toEqual(["stopped"]);
+      expect(store.handle.prepare("SELECT count(*) AS n FROM finding WHERE source_run = ?").get(run)).toEqual({ n: 0 });
+      expect(stopped).toBeGreaterThan(0);
+    } finally { writes.mockRestore(); }
+  });
+
   test("is owed a settlement, retried on the next beat once writes work again, and never stranded", async () => {
     store.setReviewSwitch(REPO, true, "alex", now());
     fileTask("work-owed");

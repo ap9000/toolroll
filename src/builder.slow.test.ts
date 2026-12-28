@@ -3555,6 +3555,19 @@ describe("the proof (Priority 2): a missing or malformed proof never destroys co
     return read.content.toString("utf8");
   };
 
+  test("an older build's own report settles nothing by itself when no check runs", async () => {
+    const criterion = { id: "c1", statement: "the guard exists", evidence: ["check"] as "check"[], how: null };
+    propose(store, { taskId: "t-1", goal: "add a guard", acceptance: [criterion], now: T0 });
+    expect(approve(store, "t-1", "alex", T0, store.getScope("t-1")!.digest, approverToken).ok).toBe(true);
+    claimIt();
+    const said = { ...soundProof, criteria: [{ id: "c1", statement: criterion.statement, verdict: "met", how: "ran it", evidence: [{ kind: "check", ref: "npm test" }] }] };
+    const req = request({ leaseId: "test-lease", agent: agentWithProof(said) });
+    expect(await build(store, req)).toMatchObject({ ok: true, committed: true });
+    expect(store.proofVerdictFor(req.runId)).toMatchObject({ verdict: "short", matrix: [{ id: "c1", state: "missing", detail: expect.arrayContaining([expect.stringContaining("needs a passing approved project check")]) }] });
+    // Its report is still kept, for a person to read.
+    expect(store.artifactsFor(req.runId).filter(one => one.kind === "proof")).toHaveLength(1);
+  });
+
   test("a build told of one result file is not believed about its own checks", async () => {
     const key = ["AKIA", "Q7ZP".repeat(4)].join(""), half = "wJ4xQ7z/".repeat(5);
     const criterion = { id: "c1", statement: "the guard exists", evidence: ["check"] as "check"[], how: null };
@@ -5004,7 +5017,7 @@ describe("adaptive execution plans", () => {
     expect(currentClaim(store, taskRef, T0)?.leaseId).toBe("test-lease");
   });
 
-  test("the last milestones in the live log are still saved when the database is busy as the agent ends", async () => {
+  test.each([["ends", {}], ["is stopped for taking too long", { code: 1, timedOut: true }]])("the last milestones in the live log are still saved when the database is busy as the agent %s", async (_how, ending) => {
     const insert = store.insertRunCheckpoint.bind(store);
     let busy = 1;
     vi.spyOn(store, "insertRunCheckpoint").mockImplementation((...given) => {
@@ -5016,9 +5029,9 @@ describe("adaptive execution plans", () => {
         const brief = readBrief(args), cwd = options?.cwd ?? worktree;
         append(join(cwd, brief.log!), brief.milestones.map(id => `${JSON.stringify({ status: "milestone", id, state: "completed" })}\n`).join(""));
         write(join(cwd, brief.done!), JSON.stringify({ version: 1, status: "completed", conclusion: "Added the guard." }));
-        return { ...OK, stdout: AGENT_SAID };
+        return { ...OK, stdout: AGENT_SAID, ...ending };
       } }));
-      expect(result).toMatchObject({ ok: true, committed: true });
+      expect(result).toMatchObject("timedOut" in ending ? { ok: false, reason: "timeout" } : { ok: true, committed: true });
     } finally { vi.restoreAllMocks(); }
     expect(store.checkpointHistory(runId).map(one => one.snapshot.milestones.map(each => each.state))).toEqual([["completed", "completed", "completed"]]);
   });

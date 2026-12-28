@@ -2760,16 +2760,19 @@ function settleReviewPass(
 ): BuildReviewReport {
   const { reviewerRunId, sourceRunId, taskId, repo, root, clock } = input;
   const passKind = input.passKind ?? "primary";
-  // Something else may have ended this review while its save waited. That ending stands.
-  if (store.getRun(reviewerRunId)?.outcome !== null) return { run: sourceRunId, outcome: "not-reviewed", detail: "this review had already ended" };
+  // Something else may have ended this review while its save waited. That ending stands. Asked under the write lock, so
+  // no other writer can come between the answer and the save.
+  const ended = (): boolean => store.getRun(reviewerRunId)?.outcome !== null;
+  const already: BuildReviewReport = { run: sourceRunId, outcome: "not-reviewed", detail: "this review had already ended" };
   const evaluated = evaluateReviewInvariants(input.requiredInvariants ?? [], input.invariants ?? [], input.findings);
   const words = incompleteReview(evaluated, input.requiredInvariants ?? []);
   if (words !== null) {
-    store.transact(() => {
+    return store.transact(() => {
+      if (ended()) return already;
       store.finishRun(reviewerRunId, { outcome: "failed", reason: "reviewer-incomplete", now: clock() });
       settle(store, sourceRunId, "not-reviewed", { reason: words, passKind, requestId: input.requestId ?? null }, clock());
+      return { run: sourceRunId, outcome: "not-reviewed", detail: words };
     });
-    return { run: sourceRunId, outcome: "not-reviewed", detail: words };
   }
   // The model's reply limit cannot discard a file that needs a person.
   const findings = [...input.hiddenFindings, ...mergeReviewFindings([...input.findings, ...evaluated.synthesizedFindings])];
@@ -2780,6 +2783,7 @@ function settleReviewPass(
   const scopeDigest = sourceRunRow?.scopeDigest ?? store.getScope(taskId)?.digest ?? null;
   // The reviewer's ending, the send-back, unified findings, final-pass handoff/escalation, settled row, and follow-up commit together.
   const settled = store.transact(() => {
+    if (ended()) return null;
     const at = clock();
     store.finishRun(reviewerRunId, { outcome: "no-change", reason: "reviewed", now: at });
     // Bounded: ONLY primary passes may send back; an independent `final` pass never loops or sends back.
@@ -2905,6 +2909,7 @@ function settleReviewPass(
     const problemSummary = [settleReason, blockedFinalReason].filter((one): one is string => one !== null).join("; ") || null;
     return { sentBackAs, problem: problemSummary, followUp, queuedFinal };
   });
+  if (settled === null) return already;
   const counted = `${findings.length} finding${findings.length === 1 ? "" : "s"}, ${high.length} high`;
   const detail = [counted, ...(settled.problem === null ? [] : [settled.problem]), ...(settled.followUp === null ? [] : [`follow-up ${settled.followUp}`])].join("; ");
   return settled.sentBackAs === null
@@ -2943,6 +2948,7 @@ async function runAdmittedReview(
         return { run: request.run, outcome: "not-reviewed", detail: "Toolroll stopped during review; it will rerun after restart" };
       }
       store.transact(() => {
+        if (store.getRun(admitted.reviewerRunId)?.outcome !== null) return; // Ended by another writer: that ending stands.
         store.finishRun(admitted.reviewerRunId, { outcome: reviewed.outcome, reason: `reviewer-${reviewed.reason}`, now: clock() });
         settle(store, request.run, "not-reviewed", { reason: reviewed.words, passKind: request.passKind, requestId: request.id }, clock());
       });
@@ -3033,6 +3039,7 @@ export async function adoptReviewHost(
         return { run: rev.sourceRunId, outcome: "not-reviewed", detail: "Toolroll stopped during review; it will rerun after restart" };
       }
       store.transact(() => {
+        if (store.getRun(run.id)?.outcome !== null) return; // Ended by another writer: that ending stands.
         store.finishRun(run.id, { outcome: reviewed.outcome, reason: `reviewer-${reviewed.reason}`, now: clock() });
         settle(store, rev.sourceRunId, "not-reviewed", { reason: reviewed.words, passKind, requestId: rev.requestId }, clock());
       });

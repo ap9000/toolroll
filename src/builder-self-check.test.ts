@@ -16,8 +16,10 @@ import { build, type Runner } from "./builder.js";
 import { acquire, release } from "./claim.js";
 import { createHash } from "node:crypto";
 import { readVerifiedArtifact, writeEvidenceFile } from "./evidence.js";
+import { forgetSettledHandoff } from "./handoff-taken.js";
 import { parseHandoffResult, structuredHandoffView } from "./result-evidence-readers.js";
 import { wholeChangeBaseOf } from "./task-base.js";
+import { png } from "../test/canvas-fixture.js";
 import { OK, T0, doneFrom, gitIn, makeFixture, promptOf } from "../test/build-checkout.js";
 
 describe("builder self-check on current main", () => {
@@ -233,6 +235,31 @@ describe("builder self-check on current main", () => {
     }
   });
 
+  test.each([["leaves the listed picture alone", "b.png", "a.png"], ["takes the listed picture again", "a.png", null]])("a repair that edits, then stops as blocked, adds no picture to the committed result: it %s", async (_what, shot, kept) => {
+    const { store, taskRef, runId, wt, evidence, sh } = makeFixture("t-sc-undone", { quickCommand: "quick-check", checkLevel: "quick" });
+    try {
+      let turns = 0;
+      const agent: Runner = async (_file, args) => {
+        turns++;
+        const path = turns === 1 ? "a.png" : shot;
+        writeFileSync(join(wt, "names.ts"), `export const name = "${turns === 1 ? "first" : "second"}";\n`);
+        writeFileSync(join(wt, path), png(640, 480 + turns, undefined, true));
+        writeFileSync(join(wt, doneFrom(promptOf(args))), JSON.stringify({ version: 2, conclusion: "Updated names.", screenshots: [{ path, caption: "The page" }],
+          ...(turns === 1 ? { status: "completed" } : { status: "blocked", harnessProblems: [{ kind: "tool-failure", summary: "The database is not running", target: "postgres" }] }) }));
+        return { ...OK, stdout: JSON.stringify({ result: "ok", session_id: "sess-fix" }) };
+      };
+      expect(await build(store, { taskId: "t-sc-undone", taskRef, runner: "builder-1", leaseId: "lease-sc", worktree: wt, branch: "feat/a", now: T0, clock: () => T0, runId, evidenceRoot: evidence, agent,
+        verify: async () => ({ code: 1, stdout: "", stderr: "broken\n", timedOut: false, notFound: false }) })).toMatchObject({ ok: true, committed: true });
+      expect(turns).toBe(2);
+      expect(sh("show", "HEAD:names.ts")).toBe("export const name = \"first\";");
+      const proof = store.artifactsFor(runId).find(one => one.kind === "proof"), read = proof === undefined ? null : readVerifiedArtifact(evidence, proof);
+      expect(read === null ? [] : read.ok && JSON.parse(read.content.toString("utf8")).screenshots.map((one: { path: string }) => one.path)).toEqual(kept === null ? [] : [kept]);
+      expect(store.artifactsFor(runId).filter(one => one.kind === "screenshot").map(one => one.capture)).toEqual(kept === null ? [] : [expect.stringContaining("a.png")]);
+    } finally {
+      store.close();
+    }
+  });
+
   test.each(["needs-decision", "plan-revision"])("what a repair turn asks instead of a fix reaches a person: %s", async status => {
     const { store, taskRef, runId, wt, evidence, sh } = makeFixture("t-sc-asks", { quickCommand: "quick-check", checkLevel: "quick" });
     try {
@@ -268,7 +295,7 @@ describe("builder self-check on current main", () => {
     }
   });
 
-  test.each(["at once", "after a retry this computer stops too", "after a retry that runs out of time"])("a repair this computer stops keeps the committed result with its failed check, says why, and can be finished once that is fixed: %s", async when => {
+  test.each(["at once", "at once, by an agent that says nothing changed", "after a retry this computer stops too", "after a retry that runs out of time"])("a repair this computer stops keeps the committed result with its failed check, says why, and can be finished once that is fixed: %s", async when => {
     const taskId = "t-sc-blocked", { store, taskRef, runId, wt, evidence, sh, handoffOf } = makeFixture(taskId, { quickCommand: "quick-check", checkLevel: "quick" });
     try {
       let turns = 0, databaseUp = false, timesOut = false;
@@ -279,7 +306,7 @@ describe("builder self-check on current main", () => {
         if (turns === 1) writeFileSync(join(wt, "names.ts"), "export const name = \"new\";\n");
         writeFileSync(join(wt, doneFrom(promptOf(args))), JSON.stringify(turns > 1 && !databaseUp
           ? { version: 2, status: "blocked", conclusion: "Nothing else was changed.", harnessProblems: [{ kind: "tool-failure", summary: "The database is not running", target: "postgres" }] }
-          : { version: 2, status: "completed", conclusion: "Updated names." }));
+          : { version: 2, status: turns > 1 && when.endsWith("changed") ? "no-change" : "completed", conclusion: "Updated names." }));
         return { ...OK, stdout: JSON.stringify({ result: "ok", session_id: "sess-db" }) };
       };
       const verify: Runner = async () => databaseUp ? OK : { code: 1, stdout: "", stderr: "connection refused\n", timedOut: false, notFound: false };
@@ -297,6 +324,7 @@ describe("builder self-check on current main", () => {
       // The person starts the database and runs the task again on the same plan: there is nothing left to change.
       const head = sh("rev-parse", "HEAD");
       store.finishRun(runId, { outcome: "built", committed: true, now: T0 });
+      forgetSettledHandoff(store, runId);
       expect(release(store, "lease-sc", T0).ok).toBe(true);
       store.setTaskState(taskId, "done", T0);
       expect(store.requeueTask(taskId, "alex", T0)).toMatchObject({ ok: true, rejectedRun: runId });
@@ -305,7 +333,7 @@ describe("builder self-check on current main", () => {
         const authority = store.routeAuthorityFor(taskRef, "builder");
         return store.startRun({ taskRef, leaseId, runner: "builder-1", branch: "feat/a", worktree: wt, now: T0, ...(authority !== null && authority.ok ? { route: authority.stamp } : {}) });
       };
-      if (when !== "at once") {
+      if (!when.startsWith("at once")) {
         timesOut = when.endsWith("time");
         const between = start("lease-between"), reason = timesOut ? "timeout" : "environment-blocked";
         expect(await attempt(between, "lease-between")).toMatchObject({ ok: false, reason });
@@ -318,7 +346,7 @@ describe("builder self-check on current main", () => {
       databaseUp = true;
       const again = start("lease-again");
       expect(await attempt(again, "lease-again")).toMatchObject({ ok: true, committed: true });
-      expect(turns).toBe(when === "at once" ? 3 : 4);
+      expect(turns).toBe(when.startsWith("at once") ? 3 : 4);
       expect(sh("rev-parse", "HEAD")).toBe(head);
       expect(kinds(again)).toEqual(expect.arrayContaining(["terminal-diff", "handoff"]));
       expect(handoffOf(again).selfCheck).toMatchObject({ checkStatus: "passed", checkExitCode: 0 });

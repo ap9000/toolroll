@@ -151,7 +151,7 @@ import { attemptKeyOf, closeRunQuestions, noteOpenTool, recordAgentTurn } from "
 import { builderLog, openStatusFile, pulseAgentBoard, startBranchWatch, removeStatusFile, statusBrief, type AgentPulseState } from "./agent-pulse.js";
 import { withAgentTurns } from "./agent-turns.js";
 import { agentValueWithoutKeys, heldInFile } from "./structured-json.js";
-import { PROOF_LIMITS, parseProofAsWritten, proofKeeper, serializeProof, adjudicate, sameDiffStatFacts, type DiffStatFacts, type ScreenshotOutcome, type VerifyCommandFacts } from "./proof.js";
+import { PROOF_LIMITS, parseProofAsWritten, proofKeeper, serializeProof, adjudicate, sameDiffStatFacts, type DiffStatFacts, type ParsedProof, type ScreenshotOutcome, type VerifyCommandFacts } from "./proof.js";
 import { parseHandoffArtifact, readHandoffResult, type HandoffArtifact, type HandoffResult } from "./contracts/handoff.js";
 import { wrapUpShare, wrapUpTimeLeft, wrapUpWords, type WrapUpShare } from "./handoff-wrap-up.js";
 import { readVerifiedCommit } from "./commit-extract.js";
@@ -2798,6 +2798,11 @@ async function settleOutcome(captured: CapturedBuild, result: AgentOutcome): Pro
     try { unlinkSync(join(captured.worktree, captured.rubric)); } catch { /* The commit gate still excludes it. */ }
   }
   const { store, request, git, worktree, branch, baseRevision, taskId, taskRef, provider, scope, effective, answers, timeoutMs, root, mailbox, done, clock } = captured;
+  // Milestones the agent's last read met a busy database with: its log is gone by now, however this attempt ends.
+  const last = captured.plan?.progress;
+  if (last?.unsaved != null && !captured.fenced()) {
+    try { await writeOrWait(store, () => ingestProgress(store, last, clock())); } catch { /* bookkeeping never fails an attempt */ }
+  }
   // THE STOP FENCE after the provider (v52): a stop recorded while the
   // agent ran ends the attempt HERE, before any handoff is read, any park
   // sealed, or any commit made — whatever the process wrote is preserved
@@ -3026,9 +3031,11 @@ async function settleOutcome(captured: CapturedBuild, result: AgentOutcome): Pro
 
   // The commit of an earlier attempt whose worker died before checking it. Whether the agent calls that "completed" or
   // "no-change", it's a finished build: checked, reviewed and published like any other. Never for a Flexible Ship's check
-  // task, which takes only its Ship's imported commit (below).
+  // task, which takes only its Ship's imported commit (below). The same goes for the commit whose failed check this computer
+  // kept an earlier attempt from repairing, when nothing is left to change.
   const finishesLostCommit = dirty.length === 0 && pinnedBase !== baseRevision && captured.investigate === undefined && !observation
-    && flexibleAdoption(store, taskId, null, null) === null && startedOnOwnCommit(store, { taskRef, branch }, baseRevision);
+    && flexibleAdoption(store, taskId, null, null) === null
+    && (startedOnOwnCommit(store, { taskRef, branch }, baseRevision) || handoff.status === "no-change" && store.keptResultAwaitsRepair(taskRef, branch, baseRevision, request.runId));
   // An update that needed no edit is the saved work on today's main: a result like any other, reviewed and finished as one.
   if (handoff.status === "no-change" && !finishesLostCommit && !(dirty.length === 0 && pinnedBase !== baseRevision && onlyUpdatesSavedWork(captured, baseRevision))) {
     if (dirty.length > 0 && captured.investigate === undefined) {
@@ -3466,7 +3473,7 @@ async function settleProof(
       // An attempt told of one result file hands in pictures there, and nothing else that counts as proof: this computer
       // runs the checks and reads the change itself. That attempt's files share one nonce; an older brief named its own.
       if (captured.preparedEvidence === undefined && proofFile === sameAttempt(captured.done, PROOF_PREFIX)) {
-        proofParse = { ...proofParse, proof: { ...proofParse.proof, criteria: [], checks: [], changed: [], caveats: [] } };
+        proofParse = { ...proofParse, proof: picturesOnly(proofParse.proof) };
         proofArtifactPresent = proofParse.proof.screenshots.length > 0;
       }
     }
@@ -4060,7 +4067,7 @@ async function settleProof(
     }
   }
 
-  const { verdict, reasons, matrix, machineVerdict } = adjudicate({
+  const facts: Parameters<typeof adjudicate>[0] = {
     directAssessment: true,
     ...(gateCommand === null ? {} : { verificationCommand: gateCommand.command }),
     proofArtifactPresent,
@@ -4073,7 +4080,14 @@ async function settleProof(
     screenshots,
     approvedCriteria,
     ...(reviewContext === undefined ? {} : { reviewContext }),
-  });
+  };
+  let judged = adjudicate(facts);
+  // An older build's own report can still refute it. With no check run here, it settles nothing by itself: what was signed
+  // is judged from what this computer saw, as for any build.
+  if (approvedCriteria.length > 0 && judged.verdict === "attested" && judged.machineVerdict === undefined && proofParse?.ok) {
+    judged = adjudicate({ ...facts, proofParse: { ok: true, proof: picturesOnly(proofParse.proof) } });
+  }
+  const { verdict, reasons, matrix, machineVerdict } = judged;
   // What was signed is the person's, word for word.
   store.saveProofVerdict(runId, verdict, keep(reasons), now(), matrix.map(row => ({ ...keep(row), id: row.id, statement: row.statement })), machineVerdict);
   // v40: a repair attempt that reaches verified/attested closes its chain
@@ -4083,6 +4097,9 @@ async function settleProof(
   // The machine's own word: a passing check with its goal still to be assessed reads "short" overall.
   settleCheckRepairs(store, request.taskId, machineVerdict ?? verdict, now());
 }
+
+/** A proof without anything its agent says it did. */
+const picturesOnly = (proof: ParsedProof): ParsedProof => ({ ...proof, criteria: [], checks: [], changed: [], caveats: [] });
 
 /** A stable, filesystem-safe tag for a claimed screenshot's stored evidence
  * name — derived from its claimed path so two screenshots never collide. */
@@ -4480,6 +4497,15 @@ async function noChangeSelfCheck(captured: CapturedBuild, base: string): Promise
   };
 }
 
+/** What each picture a proof lists shows right now, as one text to compare. */
+function whatPicturesShow(worktree: string, proof: Buffer): string {
+  const read = parseProofAsWritten(proof.toString("utf8"));
+  return !read.ok ? "" : read.proof.screenshots.map(shot => {
+    const found = readMailbox(join(worktree, shot.path), SCREENSHOT_BYTE_CAP);
+    return found.ok ? createHash("sha256").update(found.raw).digest("hex") : "none";
+  }).join(" ");
+}
+
 /**
  * The builder's self-check on current main (builder-self-check.ts), after its first `completed` handoff is committed
  * at `head`:
@@ -4679,7 +4705,7 @@ async function selfCheckBuild(
 
   const changed = await git(GIT, ["--no-optional-locks", "diff", "--name-only", "--no-renames", "-z", base, head, "--"], { cwd: worktree });
   const tests = changed.code === 0 ? touchedTestFiles(worktree, changed.stdout.split("\0").filter(one => one !== "")) : [];
-  const earlier = readMailbox(join(worktree, captured.proof), PROOF_LIMITS.payload);
+  const earlier = readMailbox(join(worktree, captured.proof), PROOF_LIMITS.payload), shown = earlier.ok ? whatPicturesShow(worktree, earlier.raw) : "";
   const spoken = await invokeAgent(
     store,
     admitted.runId,
@@ -4762,6 +4788,14 @@ async function selfCheckBuild(
     if (left !== null && left.length > 0) {
       const saved = await saveWorkPatch(git, worktree, join(root, String(request.runId), "self-check-unfinished.patch"), `# self-check changes left uncommitted in ${worktree}\n# kept ${clock().toISOString()}\n`);
       store.addRunNote(request.runId, "Toolroll", `The self-check repair didn't finish; its changes stay uncommitted in ${worktree}${saved.ok ? ` and are saved as ${saved.file}` : ""}.`, clock());
+    }
+    // Its pictures show edits that aren't in the result. The first handoff's stand, unless this turn wrote over one of them.
+    const listed = readMailbox(join(worktree, captured.proof), PROOF_LIMITS.payload), stand = earlier.ok && whatPicturesShow(worktree, earlier.raw) === shown;
+    if (!(stand && listed.ok && listed.raw.equals(earlier.raw)) && (earlier.ok || listed.ok)) {
+      const path = join(worktree, captured.proof);
+      if (existsSync(path) && !quarantineMailbox(path, root, request.runId)) return { ok: false, ending: { ok: false, reason: "no-op", message: unusablePart(captured.proof) } };
+      if (stand) writeFileSync(path, earlier.raw, { flag: "wx", mode: 0o600 });
+      else if (earlier.ok) store.addRunNote(request.runId, "Toolroll", "The self-check's unfinished repair changed a listed picture, so none was used.", clock());
     }
     // Stopped by this computer, the committed result stands with its failed check, like any repair that didn't finish.
     const why = second?.blocked === true ? `stopped by this computer or the project's setup: ${blockedWords(second)}` : second !== null ? `unfinished: ${second.conclusion}` : !ranTurn ? "the self-check repair turn didn't finish" : "the self-check repair turn ended without a valid handoff";
