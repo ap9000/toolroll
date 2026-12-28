@@ -109,7 +109,7 @@ describe("keys in what an agent wrote", () => {
 
   const escaped = (text: string, layers: number): string => layers === 0 ? text : escaped(JSON.stringify(text).slice(1, -1), layers - 1);
   const hiding = `${aws.slice(0, 9)}\u200b${aws.slice(9)}`, hidingSaid = `${aws.slice(0, 9)}\\u200b${aws.slice(9)}`;
-  test.each([
+  test.each<[string, object, string]>([
     // A value nothing gives away but its name.
     ["a value under its name", { SecretAccessKey: secret }, secret],
     ["a value under its name, after a line end", { SecretAccessKey: `\n${secret}` }, secret],
@@ -120,6 +120,9 @@ describe("keys in what an agent wrote", () => {
     ["a name in small letters, and a value in words", { name: " deploy_token ", value: `It is v1-${commit}, for now.` }, commit],
     ["a name beside a list", { name: "DEPLOY_TOKEN", secret: [`v1-${commit}`] }, commit],
     ["a name beside an object", { name: "SecretAccessKey", val: { now: secret } }, secret],
+    ...["ParameterValue", "content", "data", "default"].map((field): [string, object, string] => [`a name beside ${field}`, { name: "DEPLOY_TOKEN", [field]: `v1-${commit}` }, commit]),
+    ["a description before the name", { description: "Rotate the SecretAccessKey too.", name: "DEPLOY_TOKEN", data: `v1-${commit}` }, commit],
+    ["two names of different kinds", { key: "SecretAccessKey", name: "DEPLOY_TOKEN", data: `v1-${commit}` }, commit],
     ["a name in small letters", { deploy_token: `v1-${commit}` }, commit],
     ["an npm token under its name", { _authToken: long.slice(3) }, long.slice(3)],
     // One key in several texts, as files are quoted.
@@ -170,6 +173,8 @@ describe("keys in what an agent wrote", () => {
       // One long name over many texts, in a file with a key and in one without.
       size => ({ ["n".repeat(size / 2)]: Array(size / 8).fill("a") }),
       size => ({ a: aws, ["n".repeat(size / 2)]: Array(size / 8).fill("a") }),
+      // Many names in one object.
+      size => Object.fromEntries(Array.from({ length: size / 40 }, (_, at) => [`${at}name`, "DEPLOY_TOKEN"])),
     ];
     // Counted, not timed: how many characters every search over a text was given.
     let given = 0;
@@ -197,6 +202,10 @@ describe("keys in what an agent wrote", () => {
       expect(parseAgentJson(raw)).toEqual(said);
       expect(agentFileWithoutKeys(raw)).toEqual({ text: raw, hidden: false });
     }
+  });
+
+  test.each(["{'name': 'DEPLOY_TOKEN', 'value': '#'}", "{DEPLOY_TOKEN: #}", "DEPLOY_TOKEN=#", "export deploy_token = '#'"])("a file that can't be read is hidden when a secret is named in it: %s", text => {
+    expect(agentFileWithoutKeys(text.replace("#", "v1-3f9a1c0be47d2"))).toEqual({ text: "[redacted: named-key detected on this line]", hidden: true });
   });
 
   test("a file is kept as it was read, so a property written twice keeps only what counts", () => {

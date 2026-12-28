@@ -179,8 +179,8 @@ export function heldKey(text: string): string | null {
 
 /** The same for a file that should be JSON and isn't, so nothing says which text belongs to which name. */
 export function heldInBrokenFile(raw: string): string | null {
-  const named = /secret_?access_?key|_authToken|_token\s*"|PRIVATE ?KEY|PuTTY-User-Key/i.test(oneLayerRead(raw));
-  return heldKey(raw) ?? (named && (raw.match(/[A-Za-z0-9/+_=-]{20,}/g) ?? []).some(one => /\d/.test(one)) ? "named-key" : null);
+  const named = /secret_?access_?key|_authToken|_token\s*["'`=:]|PRIVATE ?KEY|PuTTY-User-Key/i.test(oneLayerRead(raw));
+  return heldKey(raw) ?? (named && valueUnder("named-token", raw) ? "named-key" : null);
 }
 
 export const allRedacted = (name: string): string => `[redacted: ${name} detected on this line]`;
@@ -233,17 +233,26 @@ const valueUnder = (name: Named, text: string): boolean => name === "aws-secret-
   ? (text.match(/[A-Za-z0-9/+]{40,}/g) ?? []).some(one => !DOCUMENTED.has(one))
   : (text.match(/[\w+/.-]{16,}/g) ?? []).some(one => /\d/.test(one));
 
-/** A name and its value side by side in one object, as environment variables are written: the secret that name is for. */
-function namedBeside(one: object): Named | null {
-  for (const text of Object.values(one)) {
-    const named = typeof text === "string" ? secretNamed(text) : null;
-    if (named !== null) return named;
+/**
+ * The secrets each property of one object may hold: by its own name, by the one its "name", "key" or "id" gives, as
+ * environment variables are written, or by the name everything here is under. Only one word is a name, never prose.
+ */
+function secretsIn(one: object, under: readonly Named[]): (key: string) => readonly Named[] {
+  const naming = new Map<string, Named>(), times = new Map<Named, number>();
+  for (const [key, text] of Object.entries(one)) {
+    const named = typeof text === "string" && /(?:name|key|id)$/i.test(key.slice(-8)) && /^\S+$/.test(text.trim()) ? secretNamed(text) : null;
+    if (named === null) continue;
+    naming.set(key, named);
+    times.set(named, (times.get(named) ?? 0) + 1);
   }
-  return null;
+  return key => {
+    // Never by the name it gives itself.
+    const own = secretNamed(key), beside = [...times].filter(([named, count]) => count > (naming.get(key) === named ? 1 : 0)).map(([named]) => named);
+    return own !== null ? [own] : beside.length > 0 ? beside : under;
+  };
 }
-/** The secret one property holds: by its own name, by the name beside it, or by the name everything here is under. */
-const namedFor = (key: string, beside: Named | null, named: Named | null): Named | null =>
-  secretNamed(key) ?? (/^(?:value|val|secret)$/i.test(key.trim()) ? beside : null) ?? named;
+/** The secret a text is, under any of those names. */
+const hiddenAs = (text: string, names: readonly Named[]): Named | undefined => names.find(name => valueUnder(name, text));
 
 /** How many levels deep a value is read. What sits deeper is hidden: no answer needs it, and it can be made too deep to read at all. */
 const LEVELS_READ = 100;
@@ -255,29 +264,32 @@ const LEVELS_READ = 100;
  */
 export function valueWithoutKeys(value: unknown): unknown {
   let held = false;
-  const look = (one: unknown, named: Named | null, level: number): void => {
+  const look = (one: unknown, named: readonly Named[], level: number): void => {
     if (held) return;
-    if (typeof one === "string") held = heldKey(one) !== null || (named !== null && valueUnder(named, one));
+    if (typeof one === "string") held = heldKey(one) !== null || hiddenAs(one, named) !== undefined;
     if (one === null || typeof one !== "object") return;
     if (level > LEVELS_READ) { held = true; return; }
     if (Array.isArray(one)) { for (const inside of one) look(inside, named, level + 1); return; }
-    const beside = namedBeside(one);
+    const secrets = secretsIn(one, named);
     for (const [key, inside] of Object.entries(one)) {
       held ||= heldKey(key) !== null;
-      look(inside, namedFor(key, beside, named), level + 1);
+      look(inside, secrets(key), level + 1);
     }
   };
-  look(value, null, 0);
+  look(value, [], 0);
   if (!held) return value;
-  const clean = (one: unknown, named: Named | null, level: number): unknown => {
-    if (typeof one === "string") return named !== null && valueUnder(named, one) ? allRedacted(named) : withoutLongRuns(withoutKeys(one));
+  const clean = (one: unknown, named: readonly Named[], level: number): unknown => {
+    if (typeof one === "string") {
+      const secret = hiddenAs(one, named);
+      return secret === undefined ? withoutLongRuns(withoutKeys(one)) : allRedacted(secret);
+    }
     if (one === null || typeof one !== "object") return one;
     if (level > LEVELS_READ) return allRedacted("unreadable-text");
     if (Array.isArray(one)) return one.map(inside => clean(inside, named, level + 1));
-    const beside = namedBeside(one);
-    return Object.fromEntries(Object.entries(one).map(([key, inside]) => [withoutKeys(key), clean(inside, namedFor(key, beside, named), level + 1)]));
+    const secrets = secretsIn(one, named);
+    return Object.fromEntries(Object.entries(one).map(([key, inside]) => [withoutKeys(key), clean(inside, secrets(key), level + 1)]));
   };
-  return clean(value, null, 0);
+  return clean(value, [], 0);
 }
 
 /** The first key in text a person is about to send. Stricter than a scan for alerts: a false alarm here stops someone mid-sentence. */
