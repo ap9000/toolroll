@@ -21,7 +21,7 @@
 
 import { hasForbiddenControls } from "./decision.js";
 import { type Held } from "./secret-shapes.js";
-import { agentValueWithoutKeys, heldInFile, parsedJson } from "./structured-json.js";
+import { agentValueWithoutKeys, type Answer, asAnswer, parsedJson } from "./structured-json.js";
 import type { EvidenceKind } from "./scope.js";
 import { contractProblemOf, type ContractProblem } from "./contracts/contract.js";
 import type { VerifyCommandFacts } from "./contracts/verification-receipt.js";
@@ -176,8 +176,8 @@ export type ProofAsWritten = { ok: true; proof: ParsedProof; held: Held };
  * cites a command or names a file is compared with exactly that. Only what `proofKeeper` leaves of it is saved or shown.
  * Why one is refused quotes it, so those words never hold a key.
  */
-export function parseProofAsWritten(raw: string): ProofAsWritten | Extract<ProofParseResult, { ok: false }> {
-  const held = heldInFile(raw), read = readProof(raw, held);
+export function parseProofAsWritten(said: string | Answer): ProofAsWritten | Extract<ProofParseResult, { ok: false }> {
+  const { text, held } = asAnswer(said), read = readProof(text, held);
   return read.ok ? { ...read, held } : { ok: false, problems: agentValueWithoutKeys(read.problems, { held }) };
 }
 
@@ -187,7 +187,7 @@ function readProof(raw: string, held: Held): ProofParseResult {
   }
   let parsed: unknown;
   try {
-    parsed = parsedJson(raw);
+    parsed = parsedJson(raw, held);
     // One that can't be saved without a key is no proof.
     agentValueWithoutKeys(parsed, { held });
   } catch (error) {

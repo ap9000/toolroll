@@ -1573,6 +1573,31 @@ describe("the filed contract reaches planning and survives it", () => {
     expect(withStore(store => store.planningEvidence("dark", "owner choices the plan listed"))).not.toEqual([]);
   });
 
+  test("a key elsewhere in the plan takes its other half out of the choices that are kept", async () => {
+    const { runnerToken } = await setup();
+    const key = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join(""), half = "wJ4xQ7z7".repeat(5);
+    await tick(runnerToken, replying([() => ({ file: "plan", body: { ...planListing(about(`Paid with ${half}.`))().body, notes: key } })]));
+    withStore(store => {
+      expect(store.planningEvidence("dark", "owner choices the plan listed")).not.toEqual([]);
+      const kept = keptText(store, join(base, "evidence"));
+      expect(kept).toContain("Paid with [redacted: long-value].");
+      expect(kept).not.toContain(half);
+    });
+  });
+
+  test("a key in a plan that was sent back takes its other half out of the corrected one", async () => {
+    const { runnerToken } = await setup();
+    const key = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join(""), half = "wJ4xQ7z7".repeat(5);
+    const corrected = planListing(about(`Paid with ${half}.`))();
+    await tick(runnerToken, replying([planListing(about(`Paid with ${key}.`, "none-such")), () => ({ ...corrected, body: { ...corrected.body, plan: `${corrected.body.plan}\n\nSigned with ${half}.` } })]));
+    expect(prompts).toHaveLength(2);
+    withStore(store => {
+      const kept = keptText(store, join(base, "evidence"));
+      expect(kept).toContain("Paid with [redacted: long-value].");
+      expect(kept).not.toContain(half);
+    });
+  });
+
   test("two choices asked in the same words are two questions", async () => {
     const { runnerToken, approverToken } = await setup();
     const plan = replying([planListing(about("Domestic orders."), about(`International orders. ${"Long. ".repeat(60)}`))]);
