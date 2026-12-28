@@ -107,7 +107,7 @@ export function prepareChange(store: Store, who: VerifiedApprover, selected: Pow
   if (!when) throw new EditProblem("schedule", "Choose a day and a time.");
   if (schedules.length > 1 || old && !plainSchedule(old)) throw Error(onMac);
   if (old?.state === "active" && old.config.schedule === change.schedule) throw new EditProblem("schedule", "It already runs at that time.");
-  const drawing = phoneDrawing(store, who, source, phone, rows);
+  const drawing = phoneDrawing(store, who, source, phone, rows, old?.id ?? 0);
   const was = !old ? manualStart : (old.state === "paused" ? "Paused · " : "") + scheduled(old.config.schedule);
   const line = `Runs · ${was} → ${scheduled(change.schedule)} (${describeSchedule(when)})`;
   // What changes comes first, above the workflow as it is.

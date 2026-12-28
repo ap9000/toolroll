@@ -23,8 +23,10 @@ export function checkWorkflowText(words: string[], phone: boolean) {
 
 /** Show the same starts for direct use and a Lead draft. Never include delivery credentials or polling cursors. */
 export function workflowDrawing(store: Store, who: VerifiedApprover, repo: string, definition: FlowDefinition, phone: boolean,
-  { flow, trigger, first = trigger?.zone ?? definition.start, pressed }: {
+  { flow, trigger, first = trigger?.zone ?? definition.start, pressed, clock }: {
     flow?: FlowRow | undefined; trigger?: TriggerConfig | undefined; first?: string | undefined; pressed?: number | undefined;
+    /** The schedule this review gives another time, 0 for a first one. The review says when it runs itself, so what was true before isn't said here too. */
+    clock?: number | undefined;
   }, rows?: WorkflowReviewRow[]) {
   const starts = flow ? store.flowTriggers(flow.id).map(row => {
     const config = row.id === pressed ? trigger : triggerConfigOf(row);
@@ -53,9 +55,10 @@ export function workflowDrawing(store: Store, who: VerifiedApprover, repo: strin
     const details = !flow || id === pressed ? notes : watches;
     if (!flow && config.kind !== "button") start = source;
     else if (!flow || id === pressed) details.push("Using · " + source);
+    else if (id === clock) { if (config.zone) details.push("Scheduled runs start in " + stepTitle(config.zone)); }
     else details.push((state === "paused" ? "Paused" : "Also starts from") + " · " + source + " → " + stepTitle(config.zone ?? definition.start));
     if (config.kind === "schedule") {
-      if (config.description) details.push(flowReviewDetails(config.description));
+      if (config.description) details.push((id === clock ? "Each scheduled run is told · " : "") + flowReviewDetails(config.description));
       if (config.script) scripts.push(store.flowScript(repo, config.script));
       details.push(...scriptGets(config));
       if (config.order) details.push(...describeStandingOrder(config.order, repo, config.schedule));
@@ -72,8 +75,10 @@ export function workflowDrawing(store: Store, who: VerifiedApprover, repo: strin
   const terms = flowTerms(definition, null, true, (label, text, routes, after) => steps.push(
     routes.length ? { kind: "branch", label, text, routes, after } : { kind: "step", label, text }));
   const startsIn = stepTitle(first);
-  rows?.push({ kind: "fact", label: "Starts", text: start });
-  lines.push("Starts · " + start);
+  if (clock === undefined) {
+    rows?.push({ kind: "fact", label: "Starts", text: start });
+    lines.push("Starts · " + start);
+  }
   // Count visible steps, including branches. Keep explicit button destinations in the plain review.
   if (steps.length > 1) {
     rows?.push({ kind: "fact", label: "First step", text: startsIn });

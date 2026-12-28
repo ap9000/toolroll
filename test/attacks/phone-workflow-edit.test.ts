@@ -526,6 +526,8 @@ test("a schedule or merging takes a passkey for exactly that change; taking eith
   const monday = await sign(ask({ act: "schedule", schedule: "weekly:1:09:00@Europe/London" })), daily = await sign(ask({ act: "schedule", schedule: "daily:09:00@Europe/London" }));
   expect(monday.lines[0]).toBe("Runs · When you start it → Every Monday at 9:00 (every Monday at 09:00 Europe/London)");
   expect(monday.rows[0]).toEqual({ kind: "fact", label: "Runs", text: "When you start it → Every Monday at 9:00 (every Monday at 09:00 Europe/London)" });
+  // When it runs is said once: what was true before isn't under the new time.
+  expect([monday.rows.filter(row => row.label === "Starts"), monday.lines.filter(line => line.startsWith("Starts"))]).toEqual([[], []]);
   await expect(confirm({ ...daily.review, ...monday.proof })).rejects.toThrow();
   await expect(confirm({ ...monday.review, workflow: daily.review.workflow, ...monday.proof })).rejects.toThrow();
   expect(store.flowTriggers(id)).toEqual([]);
@@ -549,6 +551,7 @@ test("a schedule or merging takes a passkey for exactly that change; taking eith
   const after = JSON.parse(store.getFlow(id)!.definitionJson) as FlowDefinition;
   expect(after.stages).toEqual(before.stages.map(({ merge: _merge, ...stage }) => stage));
   const wake = await sign(ask({ act: "schedule", schedule: "weekly:1:09:00@Europe/London" }));
+  expect(JSON.stringify([wake.rows, wake.lines])).not.toMatch(/Starts ·|"Starts"|Also starts|Paused · e/);
   await confirm({ ...wake.review, ...wake.proof });
   expect(store.flowTriggers(id).map(row => row.state)).toEqual(["active"]);
 });
