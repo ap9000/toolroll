@@ -36,14 +36,11 @@ export type ProofVerdict = "verified" | "attested" | "short" | "refuted";
  * byte for byte. */
 export type ApprovedCriterion = { id: string; statement: string; evidence: readonly EvidenceKind[] };
 
-/** Word for word. A proof is read without keys, and still says what was signed where it repeated that exactly (parseProof). */
-const sameStatement = (approved: ApprovedCriterion, answer: ParsedCriterion): boolean => approved.statement.trim() === answer.statement.trim();
-
 /** Shared by preflight and final adjudication; presentation text is never a rubric. */
 function criterionContractProblems(approved: ApprovedCriterion, answer: ParsedCriterion | undefined): { kind: "missing" | "statement" | "evidence"; message: string }[] {
   if (answer === undefined) return [{ kind: "missing", message: `the proof does not answer approved criterion "${approved.id}"` }];
   const problems: { kind: "missing" | "statement" | "evidence"; message: string }[] = [];
-  if (!sameStatement(approved, answer)) {
+  if (answer.statement.trim() !== approved.statement.trim()) {
     problems.push({ kind: "statement", message: `criterion "${approved.id}" was signed as "${approved.statement}" and the proof restates it as "${answer.statement}"` });
   }
   for (const kind of approved.evidence) {
@@ -163,18 +160,18 @@ function proofRuleProblems(body: Record<string, unknown>, contract: readonly Pro
 /**
  * Read a proof: the payload byte cap and JSON first, then the proof schema (version 2 as itself, the version 1 a
  * builder writes upgraded, a newer one refused plainly), then the plain-code rules. Every problem names its path and
- * is reported at once; fail closed. A statement that repeats the `signed` one with its id, word for word as the agent
- * wrote it, keeps those words: they are the person's.
+ * is reported at once; fail closed. The proof keeps every word as written, keys too: what cites a command or names a file
+ * is compared with exactly that. Only what `proofKeeper` leaves is saved or shown.
  */
-export function parseProof(raw: string, signed: readonly Pick<ApprovedCriterion, "id" | "statement">[] = []): ProofParseResult {
+export function parseProof(raw: string): ProofParseResult {
   if (Buffer.byteLength(raw, "utf8") > PROOF_LIMITS.payload) {
     return refuse("too-large", `payload: over ${PROOF_LIMITS.payload.toLocaleString("en-US")} bytes`);
   }
-  let said: unknown, parsed: unknown;
+  let parsed: unknown;
   try {
-    // A command and a reference to it lose the same text, so they still match.
-    said = parsedJson(raw);
-    parsed = agentValueWithoutKeys(said);
+    parsed = parsedJson(raw);
+    // One that can't be saved without a key is no proof.
+    agentValueWithoutKeys(parsed);
   } catch (error) {
     return refuse("not-json", `the payload is not JSON: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -185,12 +182,14 @@ export function parseProof(raw: string, signed: readonly Pick<ApprovedCriterion,
   if (contract.some(problem => problem.reason === "newer-version" || problem.reason === "bad-version")) return { ok: false, problems: contract };
   const problems = [...contract, ...proofRuleProblems(body, contract)];
   if (!read.ok || problems.length > 0) return { ok: false, problems };
-  const wrote = proofPayloadBody(said)?.["criteria"];
-  const criteria = read.value.criteria.map((one, at) => {
-    const theirs = signed.find(it => it.id === one.id)?.statement, words = Array.isArray(wrote) ? (wrote[at] as { statement?: unknown } | undefined)?.statement : undefined;
-    return theirs !== undefined && typeof words === "string" && words.trim() === theirs.trim() ? { ...one, statement: words } : one;
-  });
-  return { ok: true, proof: { ...read.value, criteria } };
+  return { ok: true, proof: read.value };
+}
+
+/** How a build's proof and what was decided on it are saved: without the keys anywhere in the proof. `paths`: the files the
+ * change touches, which stay as they are named. */
+export function proofKeeper(proof: ParsedProof, paths: Iterable<string>): <T>(said: T) => T {
+  const read = { beside: agentValueWithoutKeys(proof) !== proof, known: [...paths].join("\n") };
+  return said => agentValueWithoutKeys(said, read);
 }
 
 /** Serialize the validated shape, never the agent's raw bytes (the scout report's rule, `scout.ts`): what is stored
@@ -666,7 +665,7 @@ function criterionMatrix(
     if (answer === undefined) {
       return { ...base, state: "missing", detail: contract.map(one => one.message), answered: [] };
     }
-    if (!sameStatement(approved, answer)) {
+    if (answer.statement.trim() !== approved.statement.trim()) {
       return {
         ...base,
         state: "failed",
@@ -944,7 +943,7 @@ export function adjudicate(input: AdjudicateInput): AdjudicateResult {
   const proof: ParsedProof = {
     ...submitted,
     criteria: submitted.criteria.map(one => one.verdict === "pending-verification" && finalCheckPassed && pendingContractValid &&
-      approvedCriteria.some(approved => approved.id === one.id && approved.evidence.includes("check") && sameStatement(approved, one))
+      approvedCriteria.some(approved => approved.id === one.id && approved.evidence.includes("check") && approved.statement.trim() === one.statement.trim())
       ? { ...one, verdict: "met" } : one),
   };
   const matrix = matrixOf(proof);

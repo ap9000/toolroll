@@ -150,7 +150,8 @@ import { deliverCodeMap } from "./code-map-admission.js";
 import { attemptKeyOf, closeRunQuestions, noteOpenTool, recordAgentTurn } from "./agent-board.js";
 import { builderLog, openStatusFile, pulseAgentBoard, startBranchWatch, removeStatusFile, statusBrief, type AgentPulseState } from "./agent-pulse.js";
 import { withAgentTurns } from "./agent-turns.js";
-import { PROOF_LIMITS, parseProof, serializeProof, adjudicate, sameDiffStatFacts, type DiffStatFacts, type ScreenshotOutcome, type VerifyCommandFacts } from "./proof.js";
+import { agentValueWithoutKeys } from "./structured-json.js";
+import { PROOF_LIMITS, parseProof, proofKeeper, serializeProof, adjudicate, sameDiffStatFacts, type DiffStatFacts, type ScreenshotOutcome, type VerifyCommandFacts } from "./proof.js";
 import { parseHandoffArtifact, readHandoffResult, type HandoffArtifact, type HandoffResult } from "./contracts/handoff.js";
 import { wrapUpShare, wrapUpTimeLeft, wrapUpWords, type WrapUpShare } from "./handoff-wrap-up.js";
 import { readVerifiedCommit } from "./commit-extract.js";
@@ -3496,14 +3497,17 @@ async function settleProof(
   }
 
   let proofParse: ReturnType<typeof parseProof> | null = null;
+  // Judged by its own words, and saved without the keys in them.
+  let keep = <T,>(said: T): T => agentValueWithoutKeys(said);
   const proofArtifactPresent = read.ok;
   if (read.ok) {
-    proofParse = parseProof(read.raw.toString("utf8"), store.getScope(request.taskId)?.acceptance);
+    proofParse = parseProof(read.raw.toString("utf8"));
     if (proofParse.ok) {
+      keep = proofKeeper(proofParse.proof, diffStat?.paths ?? []);
       // Re-serialized from the validated shape, never the agent's raw
       // bytes (the scout report's rule): what is stored, and later
       // hash-verified, is exactly what this parser admitted.
-      const content = Buffer.from(serializeProof(proofParse.proof), "utf8");
+      const content = Buffer.from(serializeProof(keep(proofParse.proof)), "utf8");
       storeEvidence(store, root, runId, "proof", "proof.json", content, "agent-authored proof (validated, re-serialized)", now());
     } else {
       // The payload is preserved as evidence even though it is malformed
@@ -3540,7 +3544,7 @@ async function settleProof(
             "screenshot",
             `screenshot-${screenshotFileTag(shot.path)}.${checked.kind === "png" ? "png" : "jpg"}`,
             found.raw,
-            `agent-claimed screenshot at ${shot.path} (validated ${checked.kind})`,
+            `agent-claimed screenshot at ${keep(shot.path)} (validated ${checked.kind})`,
             now(),
           );
           // v39: read straight off the header, never trusted — feeds the
@@ -4103,7 +4107,8 @@ async function settleProof(
     approvedCriteria,
     ...(reviewContext === undefined ? {} : { reviewContext }),
   });
-  store.saveProofVerdict(runId, verdict, reasons, now(), matrix, machineVerdict);
+  // What was signed is the person's, word for word.
+  store.saveProofVerdict(runId, verdict, keep(reasons), now(), matrix.map(row => ({ ...keep(row), id: row.id, statement: row.statement })), machineVerdict);
   // v40: a repair attempt that reaches verified/attested closes its chain
   // right here — a review can only ever lower this verdict, never raise
   // it, so this structural save is the one place "resolved" can fire.

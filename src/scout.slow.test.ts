@@ -490,6 +490,19 @@ describe("scout tasks, against real git", () => {
     } finally { store.close(); }
   });
 
+  test("a link whose site is itself a key, or its other half, keeps none of it", async () => {
+    const key = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join(""), half = "wJ4xQ7z7".repeat(5);
+    const { runnerToken } = await setup();
+    const items = [`https://${key}.example.com/a`, `https://${half}.example.com/a`, `https://%41${key.slice(1)}.example.com/`, "https://files.example.com/a"].map(url => ({ title: "A page", why: "It shows it.", url, image: null }));
+    expect(await tick(runnerToken, imagingAgent({}, { ...FOUND, items, images: [], summary: `It carries ${key}.` }))).toBe(EXIT.ok);
+    const store = openStore(db);
+    try {
+      const view = readVerifiedReport(store, join(base, "evidence"), store.refFor("built-in", "flaky").id);
+      if (view === null || !view.ok) throw new Error("no report");
+      expect(view.report.items.map(one => one.url)).toEqual([...Array(3).fill("https://hidden.invalid/"), "https://files.example.com/a"]);
+    } finally { store.close(); }
+  });
+
   test("a key only the last check sees is kept nowhere either, and the report says it was cleaned", async () => {
     const tail = "MQ7ZP2MQ7ZP", said = `It carries ${["AKIAQ7ZP2", "\\\\u200b", tail].join("")} here.`;
     const { runnerToken } = await setup();

@@ -756,7 +756,10 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
     const beside = valueWithoutKeys(validated) !== validated;
     const clean = (text: string): string => hiddenByAny(text, { beside });
     // A link still showing a key keeps only its site, as in scrubUrl: as it stands, or with its escapes read, each by itself.
+    // One whose site is itself hidden has no part to keep.
     const link = (text: string): string => {
+      const site = safeDecode(/^[^/]*\/\/(?:[^/?#]*@)?([^/?#]*)/.exec(text)?.[1] ?? "");
+      if (clean(site) !== site) return "https://hidden.invalid/";
       const { url } = scrubUrl(text), read = url.replace(/(?:%[0-9a-f]{2})+/gi, safeDecode);
       return clean(url) === url && clean(read) === read ? url : `${new URL(url).origin}/`;
     };

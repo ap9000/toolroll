@@ -31,7 +31,7 @@ import {
   type BigIntStats,
 } from "node:fs";
 import { basename, join, sep } from "node:path";
-import { allRedacted, type Hidden, isPlaceholderSecret, keyPlaces, SECRET_PATTERNS, without, withoutKeys } from "./secret-shapes.js";
+import { allRedacted, type Hidden, isPlaceholderSecret, keyPlaces, matchesOf, SECRET_PATTERNS, without, withoutKeys } from "./secret-shapes.js";
 import { agentFileWithoutKeys, keepsItsLines } from "./structured-json.js";
 import { hideKeyFiles, keyBodyReplacement, legacyKeyLine, patchLines, previouslyMasked, privateKeyIn } from "./diff-keys.js";
 import { namedPath } from "./names.js";
@@ -920,7 +920,7 @@ export function scanForSecrets(text: string): SecretHit[] {
   const lines = text.split("\n");
   for (let index = 0; index < lines.length; index += 1) {
     for (const { name, pattern } of SECRET_PATTERNS) {
-      if (pattern.test(lines[index] as string)) {
+      if (name === "password-in-url" ? !matchesOf(name, lines[index]!).next().done : pattern.test(lines[index]!)) {
         hits.push({ name, line: index + 1 });
         break;
       }
@@ -931,8 +931,8 @@ export function scanForSecrets(text: string): SecretHit[] {
 
 /** The first secret shape on a line that is not a placeholder, if any. */
 function realSecretShape(line: string): string | null {
-  for (const { name, pattern } of SECRET_PATTERNS) {
-    for (const match of line.matchAll(new RegExp(pattern.source, `${pattern.flags}g`))) {
+  for (const { name } of SECRET_PATTERNS) {
+    for (const match of matchesOf(name, line)) {
       if (!isPlaceholderSecret(name, line, match)) return name;
     }
   }
@@ -1038,10 +1038,10 @@ export function redactSecretLines(text: string, hits: readonly SecretHit[], pref
  * One text an agent wrote as it is kept or shown: the one place where the scan by line, the reading for keys and any
  * places the caller hides itself (`apart`) meet. Each judges the text as it was written, since what one of them hides is
  * how another knows what belongs to it, and what any of them hides stays hidden. A line isn't taken for a key that is
- * already hidden in it.
+ * already hidden in it, unless one still shows in `reading`, the same lines with those places taken out in another way.
  */
-export function hiddenByAny(text: string, { beside = false, apart = [] }: { beside?: boolean; apart?: readonly Hidden[] } = {}): string {
-  const hits = scanForSecrets(without(text, apart)), places = keyPlaces(text, { beside, apart });
+export function hiddenByAny(text: string, { beside = false, apart = [], reading = "" }: { beside?: boolean; apart?: readonly Hidden[]; reading?: string } = {}): string {
+  const hits = [...scanForSecrets(without(text, apart)), ...scanForSecrets(reading)], places = keyPlaces(text, { beside, apart });
   if (hits.length > 0) {
     const names = new Map(hits.map(hit => [hit.line, hit.name]));
     let start = 0;

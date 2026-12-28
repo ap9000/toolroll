@@ -152,7 +152,9 @@ export function agentSaidTail(text: string | null | undefined): string[] {
   // A web address's userinfo, query and fragment are hidden apart, so the address itself survives the key scan's line rule.
   const said = bounded.join("\n");
   const inAddresses = (pattern: RegExp, shown: string): Hidden[] => [...said.matchAll(pattern)].map(({ 0: address, 1: before = "", index }) => ({ start: index + before.length, end: index + address.length, shown }));
-  const redacted = hiddenByAny(said, { apart: [...inAddresses(URL_USERINFO, "[hidden]@"), ...inAddresses(URL_QUERY, "?[hidden]")] });
+  // An "@" inside a query reads as the end of a password, which leaves the rest of that query. A key there takes the line.
+  const reading = said.replace(URL_USERINFO, "$1[hidden]@").replace(URL_QUERY, "$1?[hidden]");
+  const redacted = hiddenByAny(said, { reading, apart: [...inAddresses(URL_USERINFO, "[hidden]@"), ...inAddresses(URL_QUERY, "?[hidden]")] });
   const lines = redacted.split("\n")
     // A network address is never a folder on this computer: kept whole (its secrets hidden above) while paths are said
     // as [path]. It ends where its query does (a space, a quote or an angle bracket), so a path written right after it
