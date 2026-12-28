@@ -1,9 +1,7 @@
 import SwiftUI
 import ToolrollShared
 
-/// Reusable customizable task workflow preset picker for Mac and iPhone.
-/// Lets users choose a single task or a modular workflow preset (New Feature, Bug Fix, Refactor),
-/// preview its ordered step pipeline, and open WorkflowEditor to customize steps or models.
+/// One task, or one of the workflows the server offers, with its steps in order. `onCustomize` opens the real workflow.
 public struct WorkflowPresetPicker: View {
     public let presets: [WorkflowPresetSummary]
     @Binding public var selectedPresetId: String?
@@ -12,7 +10,7 @@ public struct WorkflowPresetPicker: View {
     @Environment(\.toolrollThemeColors) private var colors
 
     public init(
-        presets: [WorkflowPresetSummary] = WorkflowPresetSummary.builtInPresets,
+        presets: [WorkflowPresetSummary],
         selectedPresetId: Binding<String?>,
         onCustomize: ((WorkflowPresetSummary) -> Void)? = nil
     ) {
@@ -119,47 +117,7 @@ public struct WorkflowPresetPicker: View {
     }
 }
 
-/// Public host for rendering `WorkflowEditor` directly on a preset or workflow edit payload.
-public struct WorkflowPresetEditorView: View {
-    public let source: WorkflowEdit
-    public let initialSelectedStepId: String?
-    public let close: () -> Void
-    public let onSave: ((WorkflowEdit.Draft) -> Void)?
-
-    public init(
-        source: WorkflowEdit,
-        initialSelectedStepId: String? = nil,
-        close: @escaping () -> Void = {},
-        onSave: ((WorkflowEdit.Draft) -> Void)? = nil
-    ) {
-        self.source = source
-        self.initialSelectedStepId = initialSelectedStepId
-        self.close = close
-        self.onSave = onSave
-    }
-
-    public var body: some View {
-        WorkflowEditor(
-            source: source,
-            offline: false,
-            reload: nil,
-            preview: { input in WorkflowEdit.exampleReview(input, draft: input.edit ?? source.draft) },
-            confirm: { input, _ in WorkflowResult.example(input) },
-            save: { input in
-                if let draft = input.edit { onSave?(draft) }
-                return WorkflowResult.example(input)
-            },
-            say: nil,
-            onMac: nil,
-            start: nil,
-            initialSelected: initialSelectedStepId,
-            close: close,
-            completed: { _ in close() }
-        )
-    }
-}
-
-/// Clean wrapping flow layout so all 6 preset steps remain visible without horizontal clipping.
+/// Clean wrapping flow layout so every step stays visible without horizontal clipping.
 private struct WrappingPipelineLayout: Layout {
     var spacing: CGFloat = 6
 

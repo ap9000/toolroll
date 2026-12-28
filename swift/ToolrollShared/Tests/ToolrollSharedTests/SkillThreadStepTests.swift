@@ -2,123 +2,74 @@ import Foundation
 import Testing
 @testable import ToolrollShared
 
-@Suite("Modular Skill Thread Step & Presets")
+@Suite("Skill steps and workflow presets")
 struct SkillThreadStepTests {
-    @Test("All 7 standard UI primitives round-trip and unknown future primitives decode safely")
-    func primitiveCodableRoundTrip() throws {
-        let all: [SkillUIPrimitive] = SkillUIPrimitive.allStandard + [.unknown("future-canvas-grid")]
-        let data = try JSONEncoder().encode(all)
-        let decoded = try JSONDecoder().decode([SkillUIPrimitive].self, from: data)
-        #expect(decoded == all)
-        #expect(decoded.last?.rawValue == "future-canvas-grid")
+    @Test("A step reads as the server sends it: nothing chosen, and what was removed is left out")
+    func serverSession() throws {
+        let json = #"""
+        {"session":{"version":1,"flowId":3,"cardId":9,"stageId":"mock-abc","entry":2,"revision":1,"stepTitle":"Mock A / B / C",
+         "stepIndex":3,"stepCount":5,"skillName":"mock-abc","skillVersion":"builtin:0123456789abcdef","status":"waiting",
+         "primitives":["ab-picker","approval-gate"],"nextStepTitle":"Build","updatedAt":"2026-12-27T10:00:00Z",
+         "abPicker":{"title":"Options","prompt":"Choose","selectedOptionId":null,"locked":false,"options":[
+           {"id":"A","badge":"Option A","title":"One","summary":"First","pros":[],"cons":[],"recommended":true},
+           {"id":"B","badge":"Option B","title":"Two","summary":"Second","pros":[],"cons":[]}]},
+         "approvalGate":{"approved":true},"model":"old"}}
+        """#
+        let session = try #require(try JSONDecoder().decode(SkillStepReadResponse.self, from: Data(json.utf8)).session)
+        #expect(session.abPicker?.selectedOptionId == nil)
+        #expect(session.primitives == [.abPicker, .unknown("approval-gate")])
+        let kept = String(decoding: try JSONEncoder().encode(session), as: UTF8.self)
+        #expect(!kept.contains("approvalGate") && !kept.contains("model"))
+        #expect(try JSONDecoder().decode(SkillStepReadResponse.self, from: Data(#"{"session":null}"#.utf8)).session == nil)
     }
 
-    @Test("Flagship grill-me interrogation updates live brief and locks on Approve & Continue")
-    func grillMeLifecycle() throws {
-        var session = SkillStepSession.grillMeExample()
-        #expect(session.primitives == [.questionCard, .liveSpec])
-        #expect(session.questionCard?.answeredCount == 1)
-        #expect(session.status == .waiting)
-
-        // Answer Q2 with Decide for me
-        session = session.applying(.answerQuestion(
-            expectedRevision: session.revision,
-            questionId: "surfaces",
-            choiceId: nil,
-            customText: nil,
-            decideForMe: true
-        ))
-        #expect(session.questionCard?.answeredCount == 2)
-        #expect(session.liveSpec?.markdown.contains("Recommended default") == true)
-
-        // Answer Q3 with custom reply
-        session = session.applying(.answerQuestion(
-            expectedRevision: session.revision,
-            questionId: "guardrails",
-            choiceId: nil,
-            customText: "Require Touch ID on Mac and Face ID on iPhone.",
-            decideForMe: false
-        ))
-        #expect(session.questionCard?.allAnswered == true)
-        #expect(session.status == .ready)
-
-        // Approve & Continue locks the brief
-        session = session.applying(.approveSpec(expectedRevision: session.revision))
-        #expect(session.liveSpec?.locked == true)
-        #expect(session.liveSpec?.digest != nil)
-        #expect(session.status == .handedOff)
-        #expect(session.lockedOutputs?["brief"]?.contains("Require Touch ID") == true)
-
-        // Full session round-trips through Codable
-        let encoded = try JSONEncoder().encode(session)
-        let decoded = try JSONDecoder().decode(SkillStepSession.self, from: encoded)
-        #expect(decoded == session)
+    @Test("Each action is sent in the server's words", arguments: [
+        (SkillStepAction.answerQuestion(expectedRevision: 2, questionId: "q1", choiceId: "c1", customText: nil, decideForMe: false),
+         #"{"action":"answer-question","choiceId":"c1","expectedRevision":2,"questionId":"q1"}"#),
+        (.approveSpec(expectedRevision: 3), #"{"action":"approve-spec","expectedRevision":3}"#),
+        (.selectOption(expectedRevision: 1, optionId: "B", lockAndContinue: true),
+         #"{"action":"select-option","expectedRevision":1,"lockAndContinue":true,"optionId":"B"}"#),
+    ])
+    func actions(action: SkillStepAction, sent: String) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        #expect(String(decoding: try encoder.encode(action), as: UTF8.self) == sent)
     }
 
-    @Test("Mock A/B/C picker, Review triage, and Launch approval gate enforce transitions")
-    func mockReviewLaunchTransitions() {
-        let mock = SkillStepSession.mockABCExample()
-            .applying(.selectOption(expectedRevision: 1, optionId: "B", lockAndContinue: true))
-        #expect(mock.abPicker?.locked == true)
-        #expect(mock.status == .handedOff)
-        #expect(mock.lockedOutputs?["chosenOption"]?.contains("Option B") == true)
-
-        var review = SkillStepSession.reviewAndLaunchExample()
-        review = review.applying(.triageFinding(expectedRevision: review.revision, findingId: "f2", decision: .fix))
-        #expect(review.diffTriage?.fixCount == 1)
-        #expect(review.status == .ready)
-
-        // Wrong digest must not approve gate
-        let rejected = review.applying(.approveGate(expectedRevision: review.revision, confirmationDigest: "wrong"))
-        #expect(rejected.approvalGate?.approved == false)
-
-        // Exact digest approves gate
-        let approved = review.applying(.approveGate(
-            expectedRevision: review.revision,
-            confirmationDigest: review.approvalGate!.digest
-        ))
-        #expect(approved.approvalGate?.approved == true)
-        #expect(approved.status == .handedOff)
+    @Test("The brief can be approved only once every question is answered")
+    func approveAfterAnswers() async {
+        let demo = DemoSkillSteps()
+        for id in ["q2", "q3"] {
+            let session = await demo.session
+            #expect(!session.canApproveBrief)
+            _ = await demo.act(.answerQuestion(expectedRevision: session.revision, questionId: id, choiceId: nil, customText: nil, decideForMe: true))
+        }
+        #expect(await demo.session.canApproveBrief)
+        let done = await demo.act(.approveSpec(expectedRevision: 4))
+        #expect(done.session.status == .handedOff && !done.session.canApproveBrief)
+        #expect(await demo.session.abPicker?.selectedOptionId == nil)
     }
 
-    @Test("New Feature preset has 6 modular steps, live model options, and advanced field markers")
-    func newFeaturePresetAndAdvancedFields() {
-        let presets = WorkflowPresetSummary.builtInPresets
-        #expect(presets.map(\.id) == ["new-feature", "bug-fix", "refactor"])
-        #expect(presets[0].steps.map(\.title) == ["Research", "Grill Me", "Mock A / B / C", "Build", "Review", "Launch"])
-
-        let edit = WorkflowEdit.newFeatureExample()
-        #expect(edit.draft.ordered.map(\.title) == ["Research", "Grill Me", "Mock A / B / C", "Build", "Review", "Launch", "Done"])
-
-        let skillKind = edit.kinds.first { $0.kind == "skill" }
-        #expect(skillKind != nil)
-        #expect(skillKind?.fields.contains { $0.path == "model" } == true)
-
-        let requestKind = edit.kinds.first { $0.kind == "request" }
-        let headersField = requestKind?.fields.first { $0.path == "request.headers" }
-        #expect(headersField?.isAdvanced == true)
+    @Test("A preset says which saved workflow it uses, or that there is none")
+    func presetWorkflow() throws {
+        func workflow(_ value: String) throws -> String? {
+            let json = #"{"id":"bug-fix","templateId":"t-bug-fix","name":"Bug Fix","tagline":"","about":"","symbol":"ladybug","steps":[]\#(value)}"#
+            return try JSONDecoder().decode(WorkflowPresetSummary.self, from: Data(json.utf8)).workflow
+        }
+        #expect(try workflow(#","workflow":"12""#) == "12")
+        #expect(try workflow(#","workflow":null"#) == nil)
+        #expect(try workflow("") == nil)
     }
 
-    @Test("Preset examples load each preset individually with block metadata and plain-English skill fill-ins")
-    func presetExamplesPerType() {
-        let newFeature = WorkflowEdit.presetExample(for: "new-feature")
-        #expect(newFeature.name == "New Feature")
-        #expect(newFeature.start == "research")
-        #expect(newFeature.stages.map(\.id) == ["research", "grill-me", "mock-abc", "build", "review", "launch", "done"])
-        #expect(newFeature.kinds.first { $0.kind == "skill" }?.block?.name == "Run a skill")
-
-        let bugFix = WorkflowEdit.presetExample(for: "bug-fix")
-        #expect(bugFix.name == "Bug Fix")
-        #expect(bugFix.start == "reproduce")
-        #expect(bugFix.stages.map(\.id) == ["reproduce", "fix", "review", "launch", "done"])
-
-        let refactor = WorkflowEdit.presetExample(for: "refactor")
-        #expect(refactor.name == "Refactor")
-        #expect(refactor.start == "grill-me")
-        #expect(refactor.stages.map(\.id) == ["grill-me", "refactor", "review", "launch", "done"])
-
-        let plain = newFeature.plain("Build using {{stage.grill-me.brief}} and {{stage.mock-abc.chosenOption}}", newFeature.draft)
-        #expect(plain.contains("the brief from Grill Me"))
-        #expect(plain.contains("the chosen option from Mock A / B / C"))
+    @Test("The demo opens each preset with its own steps")
+    func presetExamples() throws {
+        for preset in WorkflowPresetSummary.builtInPresets {
+            let edit = try WorkflowEdit.example(preset.templateId)
+            #expect(edit.name == preset.name)
+            #expect(edit.draft.ordered.map(\.title) == preset.steps.map(\.title) + ["Done"])
+        }
+        let edit = try WorkflowEdit.example("t-new-feature")
+        let plain = edit.plain("Build using {{stage.grill-me.brief}} and {{stage.mock-abc.chosenOption}}", edit.draft)
+        #expect(plain.contains("the brief from Grill Me") && plain.contains("the chosen option from Mock A / B / C"))
     }
 }

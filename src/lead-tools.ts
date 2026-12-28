@@ -101,6 +101,7 @@ import { activeUnattendedGrant } from "./flow-unattended.js";
 import { planInChat } from "./chat-decide.js";
 import { flowDecisionAt } from "./chat-flow.js";
 import { flowPersonOf } from "./flow-send.js";
+import { readSkillStepSession } from "./skill-step-runtime.js";
 import { buildHandoffBrief, extractHandoffIntent, HandoffBriefBudgetError, handoffIntentDigest, parseHandoffIntentInput, type ConfirmedHandoffIntent } from "./agent-handoff.js";
 import { findingsInReach, findingSourceWords, findingStandingWords } from "./findings.js";
 import { flowInsights } from "./flow-insights.js";
@@ -1471,7 +1472,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       const needsYou = (flow: FlowRow, definition: FlowDefinition | null, card: FlowCardRow) => {
         const at = definition?.stages.find(one => one.id === card.stage);
         // A "Person chooses" zone waits for the card's person; a "Person decides" one for its decider.
-        if (at?.kind === "choose") return flowPersonOf(card, flow) === ctx.who.name;
+        if (at?.kind === "choose" || at?.kind === "skill" && readSkillStepSession(card) !== null) return flowPersonOf(card, flow) === ctx.who.name;
         if (at?.kind !== "approval") return false;
         const decider = deciderOf(at, flow);
         return decider === null || decider === ctx.who.name;
@@ -1518,7 +1519,9 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
             card: card.id, title: card.title, ...(card.description === null ? {} : { description: card.description.slice(0, 300) }),
             at: titleOf(card.stage) ?? card.stage, state: card.state, needsYou: card.state === "active" && needsYou(flow, definition, card),
             // Names never reach the model; a decision says whose it is in its own terms.
-            waiting: card.state === "active" && definition.stages.find(one => one.id === card.stage)?.kind === "choose" && card.waiting !== null
+            waiting: card.state === "active" && readSkillStepSession(card) !== null
+              ? (needsYou(flow, definition, card) ? "Waiting for you to answer, in the Mac or iPhone app" : "Waiting for someone else to answer")
+              : card.state === "active" && definition.stages.find(one => one.id === card.stage)?.kind === "choose" && card.waiting !== null
               ? (flowPersonOf(card, flow) === ctx.who.name ? "Waiting for you to choose (operation choose: choice by number, or note to reply)" : "Waiting for someone else to choose")
               : card.state !== "active" || definition.stages.find(one => one.id === card.stage)?.kind !== "approval" || card.waiting === null ? card.waiting
               : needsYou(flow, definition, card) ? "Waiting for you to approve or send it back" : "Waiting for someone else to decide",

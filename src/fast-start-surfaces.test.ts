@@ -53,6 +53,13 @@ describe("New task", () => {
     expect(filed.status).toBe(303);
   });
 
+  test("a workflow isn't started without a password: its questions and approval need one", async () => {
+    const session = await world.localSession();
+    const refused = await world.post("/tasks/add", session.cookie, { csrf: session.csrf, title: "Totals are wrong", repo: world.repo, preset: "bug-fix" });
+    expect([refused.status, refused.body.includes("Set a password to start a workflow.")]).toEqual([403, true]);
+    expect(world.store.listFlows([world.repo])).toEqual([]);
+  });
+
   test("Build refuses a form it didn't render, with nothing filed", async () => {
     const session = await world.localSession();
     const before = world.store.handle.prepare("SELECT COUNT(*) AS n FROM task").get()?.["n"];

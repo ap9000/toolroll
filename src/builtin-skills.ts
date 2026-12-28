@@ -7,13 +7,12 @@ import {
   BUILTIN_SKILLS,
   builtinSkillOf,
   parseSkillManifestMetadata,
+  skillOutputs,
 } from "./builtin-skills-catalog.js";
 import type { SavedSkill } from "./contracts/project-skills.js";
 import type { SkillUIPrimitive } from "./contracts/skill-primitives.js";
 import { effectiveSkillsForRepo } from "./project-skills.js";
 import type { Store } from "./store.js";
-
-export { BUILTIN_SKILLS, builtinSkillOf, parseSkillManifestMetadata };
 
 export type AvailableWorkflowSkill = {
   name: string;
@@ -24,6 +23,8 @@ export type AvailableWorkflowSkill = {
   uiPrimitives: readonly SkillUIPrimitive[];
   inputs: readonly string[];
   outputs: readonly string[];
+  /** The skill's own text, for Claude to follow when it writes the step. */
+  skillMd: string;
 };
 
 function titleFromSlug(slug: string): string {
@@ -33,47 +34,43 @@ function titleFromSlug(slug: string): string {
     .join(" ");
 }
 
-function skillEntryFromSaved(saved: SavedSkill, source: "project" | "library"): AvailableWorkflowSkill {
+/** A saved skill that can run as a step: its file says which of a step's cards it shows. Any other skill can't. */
+function skillEntryFromSaved(saved: SavedSkill, source: "project" | "library"): AvailableWorkflowSkill | null {
   const main = saved.files.find((f) => f.path === "SKILL.md");
-  const body = main ? Buffer.from(main.base64, "base64").toString("utf8") : "";
-  const parsed = parseSkillManifestMetadata(body);
-  const builtin = builtinSkillOf(saved.name);
+  const skillMd = main ? Buffer.from(main.base64, "base64").toString("utf8") : "";
+  const parsed = parseSkillManifestMetadata(skillMd);
+  if (parsed.uiPrimitives.length === 0) return null;
   return {
     name: saved.name,
-    label: builtin?.label ?? titleFromSlug(saved.name),
+    label: builtinSkillOf(saved.name)?.label ?? titleFromSlug(saved.name),
     description: saved.description,
     version: saved.sha,
     source,
-    uiPrimitives: parsed.uiPrimitives.length > 0 ? parsed.uiPrimitives : (builtin?.metadata.uiPrimitives ?? ["question-card"]),
-    inputs: parsed.inputs.length > 0 ? parsed.inputs : (builtin?.metadata.inputs ?? []),
-    outputs: parsed.outputs.length > 0 ? parsed.outputs : (builtin?.metadata.outputs ?? ["artifact"]),
+    uiPrimitives: parsed.uiPrimitives,
+    inputs: parsed.inputs,
+    outputs: skillOutputs(parsed.uiPrimitives),
+    skillMd,
   };
 }
 
-/**
- * List every skill available to a workflow step in `repo`:
- * enabled project/library skills override built-in skills of the same name;
- * built-in modular skills (`grill-me`, `mock-abc`, `review-triage`, `launch-gate`) are always available.
- */
+const builtinSkills = (): AvailableWorkflowSkill[] => BUILTIN_SKILLS.map(({ name, label, description, version, metadata, skillMd }) =>
+  ({ name, label, description, version, source: "builtin", uiPrimitives: metadata.uiPrimitives, inputs: metadata.inputs, outputs: metadata.outputs, skillMd }));
+
+/** The skill a step saved: a built-in one stays built in, also where a project has its own skill of that name. */
+export function workflowSkill(store: Store, repo: string, name: string, version: string | null): AvailableWorkflowSkill | null {
+  const from = version?.startsWith("builtin:") === true ? builtinSkills() : listAvailableSkills(store, repo);
+  return from.find(one => one.name === name) ?? null;
+}
+
+/** The skills a step can run in `repo`: the built-in ones, and a project's or the library's own, which win over a built-in of the same name. */
 export function listAvailableSkills(store: Store, repo: string): AvailableWorkflowSkill[] {
-  const byName = new Map<string, AvailableWorkflowSkill>();
-  for (const builtin of BUILTIN_SKILLS) {
-    byName.set(builtin.name, {
-      name: builtin.name,
-      label: builtin.label,
-      description: builtin.description,
-      version: builtin.version,
-      source: "builtin",
-      uiPrimitives: builtin.metadata.uiPrimitives,
-      inputs: builtin.metadata.inputs,
-      outputs: builtin.metadata.outputs,
-    });
-  }
+  const byName = new Map(builtinSkills().map(one => [one.name, one]));
   try {
     const installed = effectiveSkillsForRepo(store, repo);
     for (const saved of installed.packages) {
       const source: "project" | "library" = saved.source.startsWith("library:") ? "library" : "project";
-      byName.set(saved.name, skillEntryFromSaved(saved, source));
+      const entry = skillEntryFromSaved(saved, source);
+      if (entry !== null) byName.set(saved.name, entry);
     }
   } catch {
     // Store may not have project skills configured yet; built-in skills remain available.

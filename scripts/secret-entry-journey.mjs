@@ -392,13 +392,14 @@ export async function secretEntryJourney(w, install, { on, start, verified }) {
   }
 }
 
-/** Files under `folder` with any of `values`. The install is running, so one that goes meanwhile holds nothing. */
-function holding(folder, values) {
+/** Files under `folder` with any of `values`, but for `skip`. The install is running, so one that goes meanwhile holds nothing. */
+export function holding(folder, values, skip = "") {
   let all;
   try { all = readdirSync(folder, { withFileTypes: true }); } catch (error) { if (error.code === "ENOENT") return []; throw error; }
   return all.flatMap(one => {
     const path = join(folder, one.name);
-    if (one.isDirectory()) return holding(path, values);
+    if (path === skip) return [];
+    if (one.isDirectory()) return holding(path, values, skip);
     if (!one.isFile()) return [];
     try { const text = readFileSync(path); return values.some(value => text.includes(value)) ? [path] : []; }
     catch (error) { if (error.code === "ENOENT") return []; throw error; }

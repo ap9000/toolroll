@@ -1390,18 +1390,22 @@ struct PhoneWorkflowToolbarButton: View {
 
 struct PhoneWorkflowSheet: View {
     let app: CompanionAppState
+    var project: String? = nil
     var proposal: Int? = nil
-    let onMac: () -> Void
+    var workflowID: String? = nil
+    let onMac: (() -> Void)?
     var dismissDraft: (() -> Void)? = nil
     var onOpenRun: ((String) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openRoute) private var openRoute
     @State private var say: WorkflowSay
 
-    init(app: CompanionAppState, proposal: Int? = nil, onMac: @escaping () -> Void,
+    init(app: CompanionAppState, project: String? = nil, proposal: Int? = nil, workflowID: String? = nil, onMac: (() -> Void)?,
          dismissDraft: (() -> Void)? = nil, onOpenRun: ((String) -> Void)? = nil) {
         self.app = app
+        self.project = project
         self.proposal = proposal
+        self.workflowID = workflowID
         self.onMac = onMac
         self.dismissDraft = dismissDraft
         self.onOpenRun = onOpenRun
@@ -1412,12 +1416,12 @@ struct PhoneWorkflowSheet: View {
     }
 
     var body: some View {
-        WorkflowSheet(project: app.workProject?.id, proposal: proposal, offline: app.isOffline,
+        WorkflowSheet(project: project ?? app.workProject?.id, proposal: proposal, offline: app.isOffline,
                       load: { try await app.workflowList($0, $1) },
                       preview: { try await app.workflowPreview($0) },
                       confirm: { try await app.workflowConfirm($0, $1) }, onMac: onMac,
                       openEdit: app.editsWorkflows ? { try await app.workflowOpen($0, $1) } : nil, say: app.saysWorkflows ? say : nil,
-                      dismissDraft: dismissDraft,
+                      workflowID: workflowID, dismissDraft: dismissDraft,
                       onOpenRun: onOpenRun ?? { href in
                           if href.hasPrefix("/t/") {
                               let taskId = String(href.dropFirst(3)).split(separator: "?").first.map(String.init) ?? ""

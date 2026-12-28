@@ -794,14 +794,12 @@ export function ZonePanel({ children, phone = false, stage, stages, view, csrf, 
     </Field>}
     {stage.kind === "choose" && <ChooseSettings options={stage.options ?? []} others={others} set={options => update({ options })} />}
     {stage.kind === "skill" && <>
-      <Field label="Skill" hint="Runs natively inside the thread and locks typed outputs for downstream steps.">
-        <Input value={stage.skill?.name ?? "grill-me"} maxLength={64} onChange={event => update({ skill: { ...stage.skill, name: event.target.value } })} aria-label="Skill" />
+      <Field label="Skill" hint="Claude asks what must be decided, or offers options. A person answers in the Mac or iPhone app.">
+        <Input value={stage.skill?.name ?? "grill-me"} maxLength={64} onChange={event => update({ skill: { name: event.target.value, ...(stage.skill?.inputs === undefined ? {} : { inputs: stage.skill.inputs }) } })} aria-label="Skill" />
       </Field>
-      {stage.skill?.version && <p className="text-caption text-muted-foreground font-normal">Version: {stage.skill.version}</p>}
-      {(stage.skill?.primitives?.length ?? 0) > 0 && <p className="text-caption text-muted-foreground font-normal">UI primitives: {stage.skill!.primitives!.join(", ")}</p>}
-      {(stage.skill?.outputs?.length ?? 0) > 0 && <p className="text-caption text-muted-foreground font-normal">Hands off: {stage.skill!.outputs!.join(", ")}</p>}
-      <Field label="Step guidance (optional)" hint="Additional plain-language context for this skill step.">
-        <Textarea rows={4} value={stage.instructions ?? ""} maxLength={8000} onChange={event => update({ instructions: event.target.value || null })} aria-label="Step guidance (optional)" />
+      {stage.skill?.version?.startsWith("builtin:") === false && <p className="text-caption text-muted-foreground font-normal">Uses version {stage.skill.version.slice(0, 8)}</p>}
+      <Field label="What it should ask about (optional)">
+        <Textarea rows={4} value={stage.instructions ?? ""} maxLength={8000} onChange={event => update({ instructions: event.target.value || null })} aria-label="What it should ask about (optional)" />
       </Field>
     </>}
     {stage.kind === "task" && <Field label="Plan first?">

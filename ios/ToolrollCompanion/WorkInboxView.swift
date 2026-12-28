@@ -59,6 +59,8 @@ struct WorkInboxView: View {
     @State private var showWorkflows = false
     @State private var workflowHandoff = false
     @State private var showNewTask = false
+    /// A workflow just started, opened once the New task sheet is gone.
+    @State private var startedRun: String?
     @FocusState private var promptFocused: Bool
     @State private var filingPrompt = ""
     @State private var filingScope: String?
@@ -345,20 +347,22 @@ struct WorkInboxView: View {
                         },
                         onOpenFlow: { href in
                             showDeck = false
-                            Task { _ = await appState.openFlowDecision(href: href) }
+                            Task { if let error = await appState.openFlowDecision(href: href) { appState.notice = error } }
                         },
                         onDismiss: { showDeck = false }
                     )
                 }
             }
-            .sheet(isPresented: $showNewTask) {
+            .sheet(isPresented: $showNewTask, onDismiss: {
+                if let href = startedRun { startedRun = nil; openWorkflowRun(href) }
+            }) {
                 NewTaskView(appState: appState, prompt: filingPrompt, onPromptFiled: {
                     if filingScope == appState.chatScope, appState.leadChat.homeDraft == filingPrompt {
                         appState.leadChat.homeDraft = ""
                     }
                 }) { made in
                     guard filingScope == appState.chatScope else { return }
-                    openTask(made.task)
+                    if let task = made.task { openTask(task) } else { startedRun = made.flowHref }
                     Task { await appState.loadInbox(filter.view, quiet: true) }
                 }
             }

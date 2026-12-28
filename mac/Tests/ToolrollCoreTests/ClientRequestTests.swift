@@ -235,6 +235,16 @@ struct ClientRequestTests {
             [("title", "Fix local filing"), ("planning-policy", "choice"), ("plain", "1"), ("filing-key", filingKey)] + planning)
     }
 
+    @Test("Starting a workflow lands on its run, so no task is named")
+    func presetFiling() async throws {
+        let server = StubServer { _, _ in StubReply(status: 303, body: Data(), headers: ["Location": "/flows/12?card=48"]) }
+        let (client, _) = client(server)
+        let reply = try await client.fileTask(title: "Reply while offline", project: "/repo", body: "", planFirst: false, key: filingKey, preset: "new-feature")
+        #expect(reply.taskId == nil)
+        #expect(server.requests.first?.form["preset"] == "new-feature")
+        #expect(server.requests.first?.form["plan-first"] == nil)
+    }
+
     private func client(_ server: StubServer) -> (ToolrollClient, Int) {
         let port = StubRegistry.register(server)
         return (ToolrollClient(localSession: .stub(port: port), session: StubURLProtocol.session()), port)

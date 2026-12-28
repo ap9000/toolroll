@@ -10,6 +10,8 @@
  * - update — comments on the GitHub or Linear issue the card came from, and
  *            can close it (Linear: moves it to the team's done state), with
  *            the person's own `gh` login and Linear key.
+ * - skill  — Claude writes the questions or options (skill-step-write.ts),
+ *   then the card waits there for a person's answers;
  * - draft  — (v86) Claude writes from the card (flow-draft.ts); the draft
  *            is kept on the card for a person and later steps.
  * - sort   — (v85) asks Jev through OpenRouter which of the zone's answers
@@ -31,9 +33,13 @@ import { handedInHold, NEWER_COMING, resultForStep, sendToLook } from "./flow-ap
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import { flowCardHref, flowDefinitionOf } from "./flow-engine.js";
 import { cardFollowers, notifyPeople } from "./flow-people.js";
+import { flowPersonOf } from "./flow-send.js";
+import type { AvailableWorkflowSkill } from "./builtin-skills.js";
 import { LINEAR_URL, readLinearKey } from "./flow-triggers.js";
 import { cardEmailOf, fillFlowText, stageUsesSecret, type FlowDefinition, type FlowStage } from "./flows.js";
 import { JEV_MODEL, askJev, readJevAnswers, sortLog, sortRequest, sortState, sortWords } from "./flow-sort.js";
+import { openSkillStep, readSkillStepSession, nextTitleOf, skillInputs, skillOf, skillWaiting } from "./skill-step-runtime.js";
+import { skillAsks, writeSkillWords } from "./skill-step-write.js";
 import { claudeDraftRunner, DRAFT_CHARS, DRAFT_TIMEOUT, draftPrompt, wholeDraft, type DraftRunner } from "./flow-draft.js";
 import { overruns, passOn, TEXT_LIMITS, writeWithin } from "./text-limits.js";
 import { readFlowSecrets, sendingReady, runRequest, sendEmail, toolWaiting, useTool, type MailSender, type ToolCaller } from "./flow-actions.js";
@@ -50,7 +56,7 @@ import type { ToolLister } from "./subagent-tools.js";
 import { budgetHoldWords, claudeMachineBilling, monthOf } from "./spend.js";
 import { toolRefusal } from "./policy.js";
 import { pullRequestStep } from "./flow-pull-request.js";
-import { withStageHandoff } from "./contracts/stage-output.js";
+import { shownOutputs, withStageHandoff } from "./contracts/stage-output.js";
 
 export type StepIo = {
   /** `gh` for GitHub; git and the check's shell, both without a model. */
@@ -135,7 +141,16 @@ export async function runFlowSteps(store: Store, repo: string, now: Date, io: St
       }
       continue;
     }
-    if (!(["check", "update", "sort", "draft", "request", "email", "tool"] as const).includes(stage.kind as "check")) continue;
+    if (!(["check", "update", "sort", "draft", "skill", "request", "email", "tool"] as const).includes(stage.kind as "check")) continue;
+    // A skill step is written once a visit; after that it waits for the person.
+    const open = stage.kind === "skill" ? readSkillStepSession(card) : null;
+    if (open !== null) {
+      // The card may have been given to someone else since.
+      const waiting = skillWaiting(open, flowPersonOf(card, known.flow));
+      if (card.waiting !== waiting) store.updateFlowCard(card.id, { waiting }, now);
+      continue;
+    }
+    const skill = stage.kind === "skill" ? skillOf(store, repo, stage) : null;
     // Each wait below says why on the card (written only when it changes) and the card is looked at again next pass.
     const wait = (waiting: string): true => { if (card.waiting !== waiting) store.updateFlowCard(card.id, { waiting }, now); return true; };
     // Code handed in from someone's computer meets a saved secret only after a person looked at it.
@@ -143,19 +158,19 @@ export async function runFlowSteps(store: Store, repo: string, now: Date, io: St
     if (unseen !== null && wait(unseen)) continue;
     // Email and tools wait, saying why, until what they need is set up.
     const setup = stage.kind === "email" && !sendingReady(io.dir) ? "Email isn't set up yet. Add your mail server or a Google account in Settings → Email."
-      : stage.kind === "tool" ? toolWaiting(store, stage, repo) : null;
+      : stage.kind === "tool" ? toolWaiting(store, stage, repo) : skill !== null && !skill.ok ? skill.said : null;
     if (setup !== null && wait(setup)) continue;
     const key = stage.kind === "sort" ? (io.openRouterKey ?? (() => readProviderKey("openrouter")))() : null;
     if (stage.kind === "sort" && key === null && wait("Sorting needs an OpenRouter key. Add one in Settings → AI providers.")) continue;
     // v105: sorting spends the key's credit, and a draft whatever this computer's Claude bills: a budget for this project
     // (or everything) that holds key work holds them.
     const agents = stage.kind === "sort" ? [{ provider: "openrouter", billing: "api-key" as const }]
-      : stage.kind === "draft" ? [{ provider: "claude", billing: claudeMachineBilling(store.handle) }] : null;
+      : stage.kind === "draft" || stage.kind === "skill" ? [{ provider: "claude", billing: claudeMachineBilling(store.handle) }] : null;
     const held = agents === null ? null : budgetGate({ project: repo, person: null, subagent: null, agents });
     if (held !== null && held.over !== null && wait(`${budgetHoldWords(held, monthOf(now).name)}. Raise it on Spend to go on.`)) continue;
     // Sprint 8: a sort, a draft or a tool call the organisation policy doesn't allow waits, saying which rule.
     const disallowed = stage.kind === "sort" ? store.agentPolicyRefusal("openrouter", JEV_MODEL)
-      : stage.kind === "draft" ? store.agentPolicyRefusal("claude", draftModel(store))
+      : stage.kind === "draft" || stage.kind === "skill" ? store.agentPolicyRefusal("claude", draftModel(store))
         : stage.kind === "tool" && stage.tool !== undefined && stage.tool !== null ? toolRefusal(store.orgPolicy(), stage.tool.server) : null;
     if (disallowed !== null && wait(disallowed)) continue;
     const script = stage.kind === "check" && stage.script !== null ? store.flowScript(repo, stage.script) : null;
@@ -170,15 +185,16 @@ export async function runFlowSteps(store: Store, repo: string, now: Date, io: St
     // rather than run and crash inside the sandbox; it runs on its own once approved.
     const browser = stage.kind === "check" && stage.browser === true ? (script === null || known.definition === null ? { allowed: false as const, said: "This zone's script can't be read." } : browserStanding(store, known.flow.id, stage.id, { definition: known.definition, script })) : null;
     if (browser !== null && !browser.allowed && wait(browser.said)) continue;
-    if (!claimStep(store, card, { stage: stage.id, kind: stage.kind as FlowStepKind, script: script?.name ?? null, scriptVersion: script?.version ?? null }, now)) continue;
+    if (!claimStep(store, card, { stage: stage.id, kind: stage.kind === "skill" ? "draft" : stage.kind as FlowStepKind, script: script?.name ?? null, scriptVersion: script?.version ?? null }, now)) continue;
     pass.ran++;
-    store.updateFlowCard(card.id, { waiting: { check: "Running its check…", sort: "Sorting…", draft: "Writing the draft…", request: "Calling the address…", email: "Sending the email…", tool: "Using the tool…" }[stage.kind as string] ?? "Updating the issue…" }, now);
-    let outcome: Outcome;
+    store.updateFlowCard(card.id, { waiting: { check: "Running its check…", sort: "Sorting…", draft: "Writing the draft…", skill: skill?.ok === true && skillAsks(skill.skill) === "options" ? "Writing the options…" : "Writing the questions…", request: "Calling the address…", email: "Sending the email…", tool: "Using the tool…" }[stage.kind as string] ?? "Updating the issue…" }, now);
+    let outcome: Outcome | null;
     const started = Date.now();
     try {
       outcome = stage.kind === "check" ? await runCheck(store, known.flow, stage, script!, card, copies ? step.build.result?.head ?? null : null, io)
         : stage.kind === "sort" ? await sortCard(known.definition!, stage, card, key!, io)
         : stage.kind === "draft" ? await draftCard(store, known.definition!, stage, card, io, repo, now)
+        : stage.kind === "skill" ? skill?.ok === true ? await askSkill(store, known.flow, known.definition!, stage, card, skill.skill, io, now) : { state: "failed", said: skill?.said ?? "That skill can't run." }
         : stage.kind === "request" ? await runRequest(stage, card, repo, io)
         : stage.kind === "email" ? await sendEmail(stage, card, io, threadOf(store, card), repo)
         : stage.kind === "tool" ? await useTool(store, stage, card, repo, io)
@@ -186,6 +202,8 @@ export async function runFlowSteps(store: Store, repo: string, now: Date, io: St
     } catch (error) {
       outcome = { state: "retry", said: error instanceof Error ? error.message : "It couldn't run." };
     }
+    // A skill step that asked something stays where it is until a person answers.
+    if (outcome === null) continue;
     // What went out is kept before the card moves on, so a reply that comes back at once still finds it.
     if (outcome.state === "passed" && outcome.mail !== undefined) recordSent(store, card, outcome.mail, now);
     settle(store, known.definition!, stage, store.getFlowCard(card.id)!, outcome, now, Date.now() - started);
@@ -336,6 +354,23 @@ async function draftCard(store: Store, definition: FlowDefinition, stage: FlowSt
   return draftOutcome(text, model, answer.ms, written.repaired);
 }
 
+/** A skill step: Claude writes its questions or options, and the card waits there for its person. Null once it asks. */
+async function askSkill(store: Store, flow: FlowRow, definition: FlowDefinition, stage: FlowStage, card: FlowCardRow, skill: AvailableWorkflowSkill, io: StepIo, now: Date): Promise<Outcome | null> {
+  const model = draftModel(store);
+  const written = await writeSkillWords({ runner: io.draft ?? claudeDraftRunner(), model, skill, stage, card, definition, inputs: skillInputs(stage, card), next: nextTitleOf(definition, stage),
+    spent: costUsd => store.recordDraftSpend({ repo: flow.repo, model: model === "default" ? null : model, costUsd }, now) });
+  if (!written.ok) return { state: "retry", said: written.said };
+  const act = skillAsks(skill) === "options" ? "choose" : "answer";
+  store.transact(() => {
+    store.finishFlowStep(card.id, card.entry, { state: "passed", result: act === "choose" ? "Wrote the options." : "Wrote the questions.", log: `Claude (${model}) · ${(written.ms / 1000).toFixed(1)} s`, durationMs: written.ms }, now);
+    if (openSkillStep(store, definition, stage, { card: card.id, entry: card.entry }, skill, written.words, flow, now)) {
+      notifyPeople(store, card, [flowPersonOf(store.getFlowCard(card.id) ?? card, flow)], null, { key: `skill:${card.entry}`, attention: true, subject: act === "choose" ? `Choose an option for “${card.title}”` : `“${card.title}” has questions for you`,
+        body: `${stage.title} needs you. Open the card in the Mac or iPhone app.` }, now);
+    }
+  });
+  return null;
+}
+
 /** A draft step's result: the draft whole, on the card and in its log. */
 function draftOutcome(text: string, model: string, ms: number | null, shortened: boolean): Outcome {
   const words = text.split(/\s+/).filter(Boolean).length;
@@ -408,7 +443,7 @@ async function runCheck(store: Store, flow: FlowRow, stage: FlowStage, script: F
     // The card as data: never part of a command.
     const input = {
       card: { id: card.id, title: card.title, description: card.description, email: cardEmailOf(card) || null, note: card.note, owner: card.owner, source: card.source === null ? null : { kind: card.source.kind, label: card.source.label, url: card.source.url } },
-      outputs: Object.fromEntries(Object.entries(card.outputs).map(([id, text]) => [id, { zone: titleOf(id), text }])),
+      outputs: Object.fromEntries(shownOutputs(card.outputs).map(([id, text]) => [id, { zone: titleOf(id), text }])),
       flow: { id: flow.id, name: flow.name }, zone: { id: stage.id, title: stage.title }, visit: card.entry, commit,
       answers: (stage.routes ?? []).map(one => one.answer),
     };

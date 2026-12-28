@@ -1,6 +1,6 @@
 import { permittedSecret, secretLog, secretScrubber } from "./secret-request.js";
 import { APPROVE_AGAIN, promisedLimit } from "../launch-access.js";
-import { turboProject } from "../turbo.js";
+import { hasTurbo, turboProject } from "../turbo.js";
 import { turboChannel, initError, channelError } from "./turbo-channel.js";
 import { hasRetentionWriter, logWriter } from "../computer-use/retention.js";
 /**
@@ -235,15 +235,15 @@ export async function runChatTurn(
       // Resolve without holding the writer. Only the launch mode read inside the transaction decides if this is required.
       const clonePath = initial?.["clone_path"];
       let resolved: string | null = null;
-      if (turn.provider === "claude" && typeof clonePath === "string") {
+      if (hasTurbo(turn.provider) && typeof clonePath === "string") {
         try { resolved = realpathSync.native(clonePath); } catch { /* A folder that can't be resolved never matches, so the turn is refused below. */ }
       }
       opened.store.transact(() => {
         const row = readRecord();
         if (row === undefined) throw new Error("This turn's process record is no longer open. Nothing was started.");
-        turbo = turn.provider === "claude" && turboProject(opened.store, String(row["repo"])).enabled;
+        turbo = hasTurbo(turn.provider) && turboProject(opened.store, String(row["repo"])).enabled;
         // The permission channel is fixed at launch. Keep its mode with this turn across host restarts.
-        if (turn.provider === "claude") opened.store.setServiceCursor("turbo-turn:" + owner.turnId, Number(turbo), opts?.clock?.() ?? new Date());
+        if (hasTurbo(turn.provider)) opened.store.setServiceCursor("turbo-turn:" + owner.turnId, Number(turbo), opts?.clock?.() ?? new Date());
         if (turbo) {
           if (row["clone_path"] !== clonePath || resolved !== turn.cwd) throw Error(initError);
         }

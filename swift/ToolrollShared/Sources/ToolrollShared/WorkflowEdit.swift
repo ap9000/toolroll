@@ -207,9 +207,6 @@ public struct WorkflowEdit: Decodable, Sendable {
                 if words.contains(where: \.isLetter) { return String(line) }
             }
         }
-        if step["kind"]?.text == "skill", let name = step["skill.name"]?.text, !name.isEmpty {
-            return "Runs skill “\(name)” inside the thread."
-        }
         return kind(of: step)?.about ?? ""
     }
 
@@ -361,6 +358,18 @@ extension WorkflowEdit {
             value["template"] = .bool(true)
             value["button"] = .string("Create workflow")
             value["name"] = .string("Return requests")
+        }
+        if let preset = WorkflowPresetSummary.builtInPresets.first(where: { $0.templateId == id }) {
+            value["name"] = .string(preset.name)
+            value["start"] = .string(preset.steps[0].id)
+            value["stages"] = .array(preset.steps.enumerated().map { at, step in
+                var stage: [String: WorkflowValue] = [
+                    "id": .string(step.id), "kind": .string(step.kind), "title": .string(step.title),
+                    "next": .string(preset.steps.indices.contains(at + 1) ? preset.steps[at + 1].id : "done"),
+                ]
+                if let name = step.skillName { stage["skill"] = .object(["name": .string(name)]) }
+                return .object(stage)
+            } + [.object(["id": .string("done"), "kind": .string("done"), "title": .string("Done")])])
         }
         return try JSONDecoder().decode(Self.self, from: JSONEncoder().encode(value))
     }

@@ -17,6 +17,7 @@ import struct ToolrollShared.PastedSecret
 import struct ToolrollShared.ReviewSuggestion
 import enum ToolrollShared.ThreadBucket
 import struct ToolrollShared.WorkActivity
+import struct ToolrollShared.WorkflowPresetSummary
 import enum ToolrollShared.SecretText
 import struct ToolrollShared.TurboStep
 import enum ToolrollShared.WorkStatusKind
@@ -6032,8 +6033,8 @@ public final class WorkbenchStore {
     }
 
     @discardableResult
-    func submitTaskDraft(_ draft: Binding<ComposerDraft>, project: String?, planFirst: Bool, details: String? = nil, preset: String? = nil) -> Task<Void, Never>? {
-        let destination = ["task", activeProfile.origin, activeProfile.account, project, String(planFirst), details, preset]
+    func submitTaskDraft(_ draft: Binding<ComposerDraft>, project: String?, planFirst: Bool, details: String? = nil, preset: WorkflowPresetSummary? = nil) -> Task<Void, Never>? {
+        let destination = ["task", activeProfile.origin, activeProfile.account, project, String(planFirst), details, preset?.id]
         guard let sent = draft.wrappedValue.begin(destination: destination) else { return nil }
         let composed = ComposerAttachmentStore.composeSubmission(text: sent.text, attachments: sent.attachments)
         return Task { [sender] in
@@ -6047,7 +6048,7 @@ public final class WorkbenchStore {
         }
     }
 
-    func fileTask(title: String, project: String?, body: String, planFirst: Bool, key: String = DirectChatDateParser.makeHex32RequestId(), canvasKey: String? = nil, preset: String? = nil, from sender: Sender) async throws -> String? {
+    func fileTask(title: String, project: String?, body: String, planFirst: Bool, key: String = DirectChatDateParser.makeHex32RequestId(), canvasKey: String? = nil, preset: WorkflowPresetSummary? = nil, from sender: Sender) async throws -> String? {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw ToolrollClientError.refused("Enter a task title.") }
         busyLabel = "Filing task…"
@@ -6056,18 +6057,18 @@ public final class WorkbenchStore {
         if activeProfile.isDemo {
             if canvasKey != nil { throw ToolrollClientError.refused("Connect to a workspace to create the task.") }
             isNewTaskSheetOpen = false
-            notice = WorkbenchNotice(kind: .info, message: "Filed demo task \"\(trimmed)\".")
+            notice = WorkbenchNotice(kind: .info, message: preset.map { "Started \($0.name) (demo)." } ?? "Filed demo task \"\(trimmed)\".")
             return nil
         }
         guard let client = sender.client else { throw ToolrollClientError.refused("Not connected to Toolroll.") }
-        let reply = try await client.fileTask(title: trimmed, project: project, body: body, planFirst: planFirst, key: key, canvasKey: canvasKey, preset: preset)
+        let reply = try await client.fileTask(title: trimmed, project: project, body: body, planFirst: planFirst, key: key, canvasKey: canvasKey, preset: preset?.id)
         guard still(sender) != nil else { return reply.taskId }
         if canvasKey != nil && reply.taskId == nil {
             throw ToolrollClientError.refused("Task creation wasn’t confirmed. Check Tasks before retrying the pin.")
         }
         isNewTaskSheetOpen = false
         isComposingNewWork = false
-        notice = WorkbenchNotice(kind: .info, message: reply.message)
+        notice = WorkbenchNotice(kind: .info, message: preset.map { "Started \($0.name)." } ?? reply.message)
         await refreshAll()
         return reply.taskId
     }

@@ -394,48 +394,21 @@ test("clearing a long list is never told to slow down, and starting work still i
   expect(await codeOf(() => create(107))).toBe("rate_limited");
 });
 
-test("task.create with a workflow preset starts its real workflow run instead of appending a text note", async () => {
+test("task.create with a workflow starts that workflow once, and files no task beside it", async () => {
   const work = harness(), alex = pairPhone("dev-alex", "alex");
-  expect(await codeOf(() => work.call(alex, "task.create", {
-    project: idOf(repo), title: "Bad preset", planFirst: true, preset: "no-such-preset", idempotencyKey: KEY(200),
-  }))).toBe("invalid_params");
+  const ask = { project: idOf(repo), title: "Offline Thread Sync", description: "Keep recent threads readable offline.", planFirst: false };
+  expect(await codeOf(() => work.call(alex, "task.create", { ...ask, preset: "no-such-preset", idempotencyKey: KEY(200) }))).toBe("invalid_params");
+  // It has its own steps: a plan of its own, or a link's text, would be dropped, so they are refused instead.
+  expect(await codeOf(() => work.call(alex, "task.create", { ...ask, planFirst: true, preset: "new-feature", idempotencyKey: KEY(204) }))).toBe("invalid_params");
 
-  const first = await work.call(alex, "task.create", {
-    project: idOf(repo), title: "Offline Thread Sync", description: "Keep recent threads readable offline.",
-    planFirst: true, preset: "new-feature", idempotencyKey: KEY(201),
-  }) as { task: string; preset?: string; flow?: number; card?: number; flowHref?: string; replayed: boolean };
-  expect(first.preset).toBe("new-feature");
-  expect(first.flow).toBeGreaterThan(0);
-  expect(first.card).toBeGreaterThan(0);
-  expect(first.flowHref).toBe(`/flows/${first.flow}?card=${first.card}`);
-  // The task keeps its clean goal rather than a fake text note.
-  const scope = store.getScope(first.task)!;
-  expect(scope.goal).toBe("Keep recent threads readable offline.");
-  expect(scope.goal).not.toContain("Workflow preset:");
-  // Replaying with the same idempotency key does not duplicate the workflow card.
-  const replay = await work.call(alex, "task.create", {
-    project: idOf(repo), title: "Offline Thread Sync", description: "Keep recent threads readable offline.",
-    planFirst: true, preset: "new-feature", idempotencyKey: KEY(201),
-  }) as { flow?: number; card?: number; replayed: boolean };
-  expect(replay.replayed).toBe(true);
-  expect(replay.flow).toBe(first.flow);
-  expect(replay.card).toBe(first.card);
-  expect(store.flowCards(first.flow!, false)).toHaveLength(1);
-
-  // A second New Feature task reuses the active New Feature workflow in the same project.
-  const second = await work.call(alex, "task.create", {
-    project: idOf(repo), title: "Passkey rotation", planFirst: true, preset: "new-feature", idempotencyKey: KEY(202),
-  }) as { flow?: number; card?: number };
+  const tasks = store.listTasks().length;
+  const first = await work.call(alex, "task.create", { ...ask, preset: "new-feature", idempotencyKey: KEY(201) }) as { task?: string; preset?: string; flow?: number; card?: number; flowHref?: string };
+  expect(first).toMatchObject({ preset: "new-feature", flowHref: `/flows/${first.flow}?card=${first.card}` });
+  expect(first.task).toBeUndefined();
+  expect(store.listTasks()).toHaveLength(tasks);
+  const replay = await work.call(alex, "task.create", { ...ask, preset: "new-feature", idempotencyKey: KEY(201) });
+  expect(replay).toMatchObject({ replayed: true, flow: first.flow, card: first.card });
+  const second = await work.call(alex, "task.create", { ...ask, title: "Passkey rotation", preset: "new-feature", idempotencyKey: KEY(202) }) as { flow?: number };
   expect(second.flow).toBe(first.flow);
-  expect(second.card).not.toBe(first.card);
   expect(store.flowCards(first.flow!, false)).toHaveLength(2);
-
-  // Refactor starts on a skill stage (grill-me) and initializes its live skill session immediately.
-  const refactor = await work.call(alex, "task.create", {
-    project: idOf(repo), title: "Split flow store", planFirst: true, preset: "refactor", idempotencyKey: KEY(203),
-  }) as { flow?: number; card?: number };
-  expect(refactor.flow).toBeGreaterThan(0);
-  const card = store.getFlowCard(refactor.card!)!;
-  expect(card.stage).toBe("grill-me");
-  expect(card.outputs["__skill_session"]).toBeTruthy();
 });

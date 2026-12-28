@@ -63,7 +63,7 @@ extension LiveCompanionSource {
 
     public func createTask(_ request: TaskCreateRequest) async throws -> TaskCreateResult {
         let reply: TaskCreateResult = try await client.call("task.create", params: request)
-        guard !reply.task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard [reply.task, reply.flowHref].contains(where: { $0?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false }) else {
             throw CompanionRPCError(code: CompanionRPCError.invalidResponse, message: "Your Mac didn't confirm the task.")
         }
         return reply
