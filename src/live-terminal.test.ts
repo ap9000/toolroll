@@ -478,6 +478,22 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
     }
   });
 
+  test("removing a closed terminal waits a moment for a program that is ending, and not for one that stays", async () => {
+    let looks = Infinity;
+    const host2 = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, "ending"), closeGraceMs: 200, programs: { shell: { file: "/bin/sh", args: ["-c", "read x"] } },
+      env: () => ({ PATH: process.env["PATH"] ?? "" }), residents: () => looks > 0 && looks-- > 0 ? new Set([4242]) : new Set() });
+    looks = 0;
+    const started = await host2.start(ALEX, repo, "shell");
+    await host2.close(started.id);
+    expect(host2.get(started.id)).toMatchObject({ cleanup: "clean" });
+    looks = Infinity;
+    await expect(host2.remove(started.id)).rejects.toThrow(/may still be running .*\(process 4242\)/);
+    expect(existsSync(started.worktree)).toBe(true);
+    looks = 3;
+    await Promise.all([host2.remove(started.id), host2.remove(started.id)]);
+    expect(existsSync(started.worktree)).toBe(false);
+  });
+
   test.each([["the first two reads", 2, "clean"], ["every read until its program had to be ended", 6, "uncertain"]] as const)(
     "a program's own children are listed before it is ended, though %s fail", async (_, count, cleanup) => {
       // The child leaves the terminal and its session: only its parent, while it is there, shows whose it is.
@@ -497,8 +513,9 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
         failures = count;
         await host2.close(started.id);
         expect(host2.get(started.id)).toMatchObject({ cleanup });
-        // On Linux the guard ends everything of a launch with its program.
-        expect(alive(pid)).toBe(cleanup === "uncertain" && process.platform === "darwin");
+        // On Linux the guard ends everything of a launch with its program, a moment after it.
+        if (cleanup === "uncertain" && process.platform === "darwin") expect(alive(pid)).toBe(true);
+        else await until(() => !alive(pid), 5_000);
       } finally { if (pid > 0 && alive(pid)) process.kill(pid, "SIGKILL"); await host2.stop(); }
     });
 
