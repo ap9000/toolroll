@@ -54,8 +54,14 @@ test("Canvas on HTTP uses the same published data for coordinators and read toke
     if (!coordinator.ok) throw new Error("mint");
     const scoped = token("alex");
     const person = realClient(scoped.token), bot = realClient(coordinator.token);
-    for (const client of [person, bot]) expect(await client.canvasTools()).toEqual(["canvas_list_screens", "canvas_read_pins"]);
+    expect(await person.canvasTools()).toEqual(["canvas_list_screens", "canvas_read_pins"]);
+    // A coordinator looks them up, and the caller reads the same screens as a call by the tool's own name.
+    const found = JSON.parse((await bot.call("find_tools", { query: "canvas_list_screens, canvas_read_pins" })).content[0]!.text) as { tools: { name: string; call: string }[] };
+    expect(found.tools.map(one => [one.name, one.call])).toEqual([["canvas_list_screens", "call_read_tool"], ["canvas_read_pins", "call_read_tool"]]);
     const args = { repo: "Studio", screen: "web:work" };
+    const direct = await bot.call("canvas_read_pins", args);
+    expect(direct.isError).toBeUndefined();
+    expect(await bot.call("call_read_tool", { name: "canvas_read_pins", arguments: args })).toEqual(direct);
     const denied = await realClient(token("sam").token).call("canvas_read_pins", args);
     expect(denied.isError).toBe(true);
     const listing = await person.call("canvas_list_screens", { repo: w.repo });

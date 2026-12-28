@@ -793,9 +793,6 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/agent-thread/session.ts#sendBackFlexibleThread@1": 3,
     "src/flow-engine.ts#workStage@1>filed:store.transact(_)@1": 12,
     "src/flow-pull-request.ts#pullRequestStep@1": 2,
-    "src/flow-send.ts#chooseStep@1": 3,
-    "src/flow-send.ts#keep@1": 5,
-    "src/flow-send.ts#sendStep@1": 3,
     // The re-read card (`fresh`), never a password: its tasks are recorded for the step it admits (task-tidy.md).
     "src/browser/views/settings-form.tsx#SettingsSectionForm@1>needsPasswordPrompt@1": 1,
     // `view.fresh` on ModelsPageView is the list of newly discovered models ("New models"), unrelated to password freshness.

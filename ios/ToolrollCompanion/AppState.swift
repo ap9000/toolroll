@@ -375,6 +375,9 @@ final class CompanionAppState {
     @ObservationIgnored private var debugPatches: [String: [String: Any]] = [:]
     /// DEBUG-only: demo results shown with a failing check (`failed-check:<task>`), for journeys and screenshots.
     @ObservationIgnored private var debugFailedChecks: Set<String> = []
+    /// DEBUG-only: demo screenshots that fail the first time they're read (`--demo-picture-failure`).
+    @ObservationIgnored private var debugFailedPictures: Set<Int> = ProcessInfo.processInfo.arguments.contains("--demo-picture-failure")
+        ? [CompanionDemoResult.beforeArtifact, CompanionDemoResult.afterArtifact] : []
     #endif
 
     private var isDebugFrozen: Bool {
@@ -1503,7 +1506,10 @@ final class CompanionAppState {
 
     /// One screenshot's bytes (`task.result.image`, in pieces checked against its digest), from the same Mac.
     func resultImage(task: String, run: Int, artifact: Int, scope: String?) async throws -> Data {
-        try await chatFetch(scope: scope) { try await $0.taskResultImage(task: task, run: run, artifact: artifact) }
+        #if DEBUG
+        if isDemoMode, debugFailedPictures.remove(artifact) != nil { throw ResultImageError.malformed }
+        #endif
+        return try await chatFetch(scope: scope) { try await $0.taskResultImage(task: task, run: run, artifact: artifact) }
     }
 
     /// Whether this Mac supports confirming/dismissing allowlisted Lead chat cards (`chat.cards.v1`).

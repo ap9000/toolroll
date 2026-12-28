@@ -21,6 +21,8 @@ import type { CompanionReadHandlers, PairedDevicePrincipal } from "./daemon.js";
 import { checkpointStates } from "./reads.js";
 import { activatePendingDevice, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
 import { budgetedStatJson, parseNumstat, storeEvidence } from "../evidence.js";
+import { saveEvidencePair } from "../evidence-pair.js";
+import { sealVerificationReceipt } from "../verification-evidence.js";
 import { boundedContext } from "./diff-parts.js";
 import { MAX_LOGICAL_UNARY_RESPONSE_BYTES } from "./framing.js";
 
@@ -37,6 +39,13 @@ const place = (id: string, where: string): number => {
 };
 const runOf = (refId: number, lease: string): number => store.startRun({ taskRef: refId, leaseId: lease, runner: "r", branch: "x", worktree: "/w", now: T0,
   route: { routeDigest: "legacy", phase: "build", provider: "claude", model: null, chosen: "legacy" } });
+
+const png = (fill: number, size: number) => {
+  const head = Buffer.alloc(33);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(head, 0);
+  head.writeUInt32BE(13, 8); head.write("IHDR", 12, "ascii"); head.writeUInt32BE(390, 16); head.writeUInt32BE(844, 20);
+  return Buffer.concat([head, Buffer.alloc(size, fill)]);
+};
 
 /** A read's refusal as the phone sees it: its code and message. */
 async function refusal(work: () => unknown): Promise<{ code: string; message: string }> {
@@ -273,12 +282,6 @@ describe("the phone's reads, as its account", () => {
   });
 
   test("a result's evidence for the phone: both screenshots, the failed check's command, exit and failing line; only that run's screenshots are served", async () => {
-    const png = (fill: number, size: number) => {
-      const head = Buffer.alloc(33);
-      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(head, 0);
-      head.writeUInt32BE(13, 8); head.write("IHDR", 12, "ascii"); head.writeUInt32BE(390, 16); head.writeUInt32BE(844, 20);
-      return Buffer.concat([head, Buffer.alloc(size, fill)]);
-    };
     const before = png(1, 300_000), after = png(2, 400);
     const shotOf = (run: number, name: string, bytes: Buffer) => storeEvidence(store, evidenceRoot, run, "screenshot", `${name}.png`, bytes, `agent-claimed screenshot at evidence/${name}.png (validated png)`, T0);
     const beforeId = shotOf(visibleRun, "before", before), afterId = shotOf(visibleRun, "after", after);
@@ -289,6 +292,7 @@ describe("the phone's reads, as its account", () => {
 
     const result = await reads.taskResult!(principal, { task: "t-mine" }) as {
       run: number; screenshots: Array<{ artifact: number; caption: string; mime: string; size: number }>;
+      beforeAfter: Array<Record<"before" | "after", { shot: { artifact: number } }>>;
       checks: { status: string; exitCode: number; command: string; failingLine: number; lines: Array<{ line: number; text: string }>; cut: boolean };
     };
     expect(result.run).toBe(visibleRun);
@@ -303,7 +307,9 @@ describe("the phone's reads, as its account", () => {
     expect(result.checks.lines.map(one => one.text)).toContain("FAIL src/totals.test.ts > rounds half up");
     // The phone's Swift decoder reads this same answer (CompanionResultEvidenceTests), with its ids fixed.
     const fixture = join(import.meta.dirname, "../../test/fixtures/companion-work-result.json");
-    const shown = { ...result, task: "t-mine", run: 2, screenshots: result.screenshots.map((one, index) => ({ ...one, artifact: 11 + index })) };
+    const fixed = (side: { shot: { artifact: number } }) => ({ run: 2, shot: { ...side.shot, artifact: side.shot.artifact === beforeId ? 11 : 12 } });
+    const shown = { ...result, task: "t-mine", run: 2, screenshots: result.screenshots.map((one, index) => ({ ...one, artifact: 11 + index })),
+      beforeAfter: result.beforeAfter.map(one => ({ ...one, before: fixed(one.before), after: fixed(one.after) })) };
     if (process.env["TOOLROLL_WRITE_FIXTURES"] === "1") writeFileSync(fixture, `${JSON.stringify(shown, null, 2)}\n`);
     expect(shown).toEqual(JSON.parse(readFileSync(fixture, "utf8")));
 
@@ -332,6 +338,58 @@ describe("the phone's reads, as its account", () => {
     expect(await refusal(() => reads.taskResult!(principal, { task: "t-hidden" }))).toEqual(noTask);
     expect(await refusal(() => reads.taskResult!(principal, { task: "t-nowhere" }))).toEqual(noTask);
     expect(await refusal(() => reads.taskResult!(principal, { task: "t-mine", run: String(hiddenRun) }))).toMatchObject({ code: "not_found" });
+  });
+
+  test("a result's before and after: the failed build beside the newest one, then what the build captured itself, only from runs in view", async () => {
+    store.setVerifyCommand({ repo, command: "npm test", timeoutMs: 60_000, approvedBy: "alex" }, new Date(T0.getTime() - 60_000));
+    const task = store.getRun(visibleRun)!.taskRef;
+    const checked = (run: number, head: string, exitCode: number, shots: string[]): number[] => {
+      store.recordOutcomeFacts(run, { headRevision: head.repeat(40) });
+      storeEvidence(store, evidenceRoot, run, "check-log", "check.log", Buffer.from(`$ npm test\n(exit ${exitCode})`), "npm test", T0, { captureStatus: "ok" });
+      sealVerificationReceipt(store, evidenceRoot, run, head.repeat(40), store.liveVerifyCommand(repo)!, { configured: true, ran: true, exitCode }, T0);
+      store.finishRun(run, { outcome: "built", committed: true, now: T0 });
+      return shots.map((name, index) => storeEvidence(store, evidenceRoot, run, "screenshot", `${name}.png`, png(index + run, 100), `agent-claimed screenshot at evidence/${name}.png (validated png)`, T0));
+    };
+    type Read = { screenshots: unknown[]; beforeAfter?: Array<{ before: { run: number; shot: { artifact: number } } | null; after: { run: number; shot: { artifact: number } } | null; reading: string | null; words: string | null }> };
+    const read = async (run: number) => ((await reads.taskResult!(principal, { task: "t-mine", run: String(run) })) as Read).beforeAfter
+      ?.map(one => [one.before && [one.before.run, one.before.shot.artifact], one.after && [one.after.run, one.after.shot.artifact], one.reading]);
+
+    const [cart, list] = checked(visibleRun, "a", 1, ["cart", "list"]);
+    expect(saveEvidencePair(store, evidenceRoot, { taskId: "t-mine", runId: visibleRun, by: "alex" }, T0)).toMatchObject({ ok: true });
+    // One side only: the field is left out, and the phone keeps its row of screenshots.
+    expect(await read(visibleRun)).toBeUndefined();
+
+    // The second build fails too. Its screens match by file, not by order, and its own "before" isn't what it looks like now.
+    const second = runOf(task, "second");
+    const [listAgain, menuBefore, menuAfter] = checked(second, "b", 1, ["list", "menu-before", "menu-after"]);
+    expect(await read(second)).toEqual([
+      [[visibleRun, list], [second, listAgain], "still-failing"],
+      [[second, menuBefore], [second, menuAfter], null],
+    ]);
+    const words = ((await reads.taskResult!(principal, { task: "t-mine", run: String(second) })) as Read).beforeAfter!.map(one => one.words);
+    expect(words).toEqual([expect.stringMatching(/still fails/), null]);
+    // Each side's bytes come from its own run, through the route's own checks.
+    expect(await reads.taskResultImage!(principal, { task: "t-mine", run: String(visibleRun), artifact: list })).toMatchObject({ artifact: list });
+    expect(await refusal(() => reads.taskResultImage!(principal, { task: "t-mine", run: String(second), artifact: cart }))).toMatchObject({ code: "not_found" });
+
+    // The third passes with no picture: only the before side has one. A fourth with no check makes that out of date.
+    const third = runOf(task, "third");
+    checked(third, "c", 0, []);
+    expect(await read(third)).toEqual([[[visibleRun, cart], null, "fixed"]]);
+    const fourth = runOf(task, "fourth");
+    store.recordOutcomeFacts(fourth, { headRevision: "d".repeat(40) });
+    store.finishRun(fourth, { outcome: "built", committed: true, now: T0 });
+    expect(await read(fourth)).toEqual([[[visibleRun, cart], null, "out-of-date"]]);
+    // Once a fifth saves pictures, still unchecked, its page compares its own and never the checked build's.
+    const fifth = runOf(task, "fifth");
+    const fifthList = storeEvidence(store, evidenceRoot, fifth, "screenshot", "list.png", png(9, 100), "agent-claimed screenshot at evidence/list.png (validated png)", T0);
+    store.recordOutcomeFacts(fifth, { headRevision: "e".repeat(40) });
+    store.finishRun(fifth, { outcome: "built", committed: true, now: T0 });
+    expect(await read(fifth)).toEqual([[[visibleRun, list], [fifth, fifthList], "out-of-date"]]);
+
+    // A saved pair that names a run out of this person's view is left out whole.
+    store.handle.prepare("UPDATE evidence_pair SET before_run = ?").run(hiddenRun);
+    expect(await read(second)).toEqual([[[second, menuBefore], [second, menuAfter], null]]);
   });
 
   test("a zero in an unverified log cannot make the phone report a passing check", async () => {

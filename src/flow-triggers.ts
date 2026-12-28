@@ -49,6 +49,7 @@ import { describeSchedule, fileStandingOrder, firstFireAt, nextFireAt, parseSche
 import { takeReply } from "./flow-replies.js";
 import { mailboxAccess, mailCursorOf, mailCursorText, readThroughImap, type MailReader } from "./mailbox.js";
 import type { CodeResult } from "./flow-code.js";
+import { heldUntil, whileHeld } from "./flow-hold.js";
 import { readFlowSecrets } from "./flow-secrets.js";
 import { prepareUnattendedCandidates, grantSignsScriptOf, scriptProvenanceOf, scriptRanDigestOf } from "./flow-unattended.js";
 import { tmpdir } from "node:os";
@@ -539,7 +540,7 @@ export function canPressTrigger(trigger: FlowTriggerRow): boolean {
 export type Incoming = { key: string; title: string; description: string | null; source: FlowCardSource; onTime?: boolean; ranScript?: string | null };
 type Made = "added" | "seen" | "skipped";
 
-function startZone(config: TriggerConfig, definition: FlowDefinition): string {
+export function startZone(config: TriggerConfig, definition: FlowDefinition): string {
   return config.zone !== null && definition.stages.some(one => one.id === config.zone) ? config.zone : definition.start;
 }
 
@@ -655,6 +656,8 @@ export function prepareFlowButton(store: Store, trigger: FlowTriggerRow, answers
 // -------------------------------------------------- the worker's pass
 
 export type TriggerIo = { gh: Runner; fetch: typeof fetch; dir: string | null;
+  /** The time as a schedule's script starts and ends: it may run for an hour (default: the pass's own time). */
+  clock?: () => Date;
   /** How mail is read (default: IMAP; tests pass a scripted mailbox). */
   mail?: MailReader;
   /** v90: how a schedule's script runs (default: the same runner as gh) and where (default: beside the database). */
@@ -818,21 +821,69 @@ export function runScheduleNow(store: Store, trigger: FlowTriggerRow, actor: str
   return { ok: true, card: made.card };
 }
 
+/** What a schedule keeps in its cursor while its script runs: the time it runs for, and until when it is its worker's
+ * own (that worker says so again well within it). */
+type ScriptRun = { slot: string; until: string };
+function scriptRunOf(trigger: FlowTriggerRow): ScriptRun | null {
+  try {
+    const run = JSON.parse(trigger.cursor ?? "null") as Partial<ScriptRun> | null;
+    return typeof run?.slot === "string" && typeof run.until === "string" ? run as ScriptRun : null;
+  } catch { return null; }
+}
+
+/** Take a due time for this worker. "held": another worker is running it. "asked": Toolroll stopped in the middle of its
+ * run. A script may have acted by then, so it never runs twice for one time: the schedule goes on to its next, and its
+ * owner hears. */
+function takeScriptRun(store: Store, trigger: FlowTriggerRow, config: Extract<TriggerConfig, { kind: "schedule" }>, flow: FlowRow, next: string | null, now: Date): { run: string } | { asked: string } | "held" {
+  const slot = trigger.nextAt!, left = scriptRunOf(trigger);
+  if (left !== null && Date.parse(left.until) > now.getTime()) return "held";
+  if (left !== null) {
+    const said = `Toolroll stopped while ${config.script} ran, so it can't tell whether ${config.script} finished. Look at what it changes; Run now runs it again.`;
+    return store.transact(() => {
+      if (!store.swapFlowScriptRun(trigger.id, trigger.cursor!, null)) return "held";
+      // Turned off and on since, the schedule may be due for another time by now: that one still runs, on the next pass.
+      store.updateFlowTrigger(trigger.id, { ...(left.slot === slot ? { nextAt: next } : {}), lastAt: now.toISOString(), lastOutcome: said, failures: trigger.failures + 1 }, now);
+      if (store.accountCanAccess(flow.owner, flow.repo)) store.enqueueNotification({ dedupeKey: `flow-script:${trigger.id}:${left.slot}`, kind: "flow-card", recipient: flow.owner, pushClass: "attention",
+        subject: `${flow.name}: Did ${config.script} finish?`.slice(0, 200), body: said, link: `/flows/${flow.id}`, source: { project: flow.repo } }, now);
+      return { asked: said };
+    });
+  }
+  const run = JSON.stringify({ slot, until: heldUntil(now).toISOString() } satisfies ScriptRun);
+  return store.takeFlowScriptRun(trigger.id, slot, trigger.cursor, run) ? { run } : "held";
+}
+
 /** A schedule's script (v90): it runs in a clean folder inside the agents' fence; each item it prints is a card, once. */
 async function fireScript(store: Store, trigger: FlowTriggerRow, config: Extract<TriggerConfig, { kind: "schedule" }>, now: Date, io: TriggerIo, scheduled: boolean): Promise<{ ok: boolean; said: string; added: number }> {
   const schedule = parseSchedule(config.schedule);
   const next = scheduled && schedule !== null && trigger.nextAt !== null ? nextFireAt(schedule, trigger.nextAt, now) : trigger.nextAt;
-  const flow = store.getFlow(trigger.flow);
-  const done = (ok: boolean, said: string, added = 0) => {
-    store.updateFlowTrigger(trigger.id, { nextAt: next, lastAt: now.toISOString(), lastOutcome: said, failures: ok ? 0 : trigger.failures + 1 }, now);
+  const flow = store.getFlow(trigger.flow), clock = io.clock ?? (() => now);
+  // The time this worker took, once it has: it ends only its own run (Run now takes none, and leaves the schedule as it is).
+  let run: string | null = null;
+  const done = (ok: boolean, said: string, added = 0) => store.transact(() => {
+    if (run === null || store.swapFlowScriptRun(trigger.id, run, null))
+      store.updateFlowTrigger(trigger.id, { ...(scheduled && store.getFlowTrigger(trigger.id)?.nextAt === trigger.nextAt ? { nextAt: next } : {}), lastAt: clock().toISOString(), lastOutcome: said, failures: ok ? 0 : trigger.failures + 1 }, clock());
     return { ok, said, added };
-  };
+  });
   const script = flow === null ? null : store.flowScript(flow.repo, config.script!);
   if (flow === null || script === null) return done(false, `There's no script called ${config.script} in this project any more.`);
   if (script.held !== null) return done(false, `The ${script.name} script came with an imported flow. Approve it on the Scripts panel to run it.`);
   const saved = readFlowSecrets(io.dir, flow.repo);
   const missing = (config.secrets ?? []).filter(name => saved[name] === undefined);
   if (missing.length > 0) return done(false, `${script.name} needs the secret${missing.length === 1 ? "" : "s"} ${missing.join(", ")}. Save ${missing.length === 1 ? "it" : "them"} on the flow first.`);
+  if (scheduled) {
+    const taken = takeScriptRun(store, trigger, config, flow, next, clock());
+    if (taken === "held") return { ok: true, said: `${script.name} is running already.`, added: 0 };
+    if ("asked" in taken) return { ok: false, said: taken.asked, added: 0 };
+    run = taken.run;
+  }
+  /** False when this time is no longer this worker's. */
+  const hold = (until: Date): boolean => {
+    if (run === null) return true;
+    const held = JSON.stringify({ ...JSON.parse(run) as ScriptRun, until: until.toISOString() });
+    if (!store.swapFlowScriptRun(trigger.id, run, held)) return false;
+    run = held;
+    return true;
+  };
   // Loaded when a script first runs: the runner reaches the builder's modules, which reach back to these triggers.
   const { cardsFromOutput, cleanFolder, flowLaunch, runCode } = await import("./flow-code.js");
   const scratch = io.scratch ?? join(io.dir ?? tmpdir(), "flow-scratch");
@@ -845,15 +896,19 @@ async function fireScript(store: Store, trigger: FlowTriggerRow, config: Extract
   const launch = await flowLaunch(store, { repo: flow.repo, folder, scratch, copy: false, policy: store.flowFencePolicy(flow.id), ...(io.fenceAvailable === undefined ? {} : { available: io.fenceAvailable }), ...(io.home === undefined ? {} : { home: io.home }) });
   try {
     if (launch !== null && "problem" in launch) return done(false, launch.problem);
-    ran = await runCode({ script, cwd: folder, root: flow.repo, scratch, shell: io.shell ?? io.gh,
+    // Right before it starts: this time is still ours (this computer may have slept past the hold), or it doesn't.
+    if (!hold(heldUntil(clock()))) return { ok: true, said: `${script.name} was taken up by another worker.`, added: 0 };
+    ran = await whileHeld(() => hold(heldUntil(clock())), () => runCode({ script, cwd: folder, root: flow.repo, scratch, shell: io.shell ?? io.gh,
       input: { flow: { id: flow.id, name: flow.name }, trigger: trigger.id, lastRun: trigger.lastAt }, secrets: Object.fromEntries((config.secrets ?? []).map(name => [name, saved[name]!])),
       env: { FLOW_NAME: flow.name, FLOW_TRIGGER_ID: String(trigger.id), FLOW_PROJECT: flow.repo, FLOW_LAST_RUN: trigger.lastAt ?? "" },
-      launch });
+      launch }));
   } finally {
     if (launch !== null && !("problem" in launch)) launch.dispose();
     rmSync(folder, { recursive: true, force: true });
   }
-  if (ran.state === "failed") return done(false, ran.said.split("\n")[0]!);
+  // Toolroll's own stop ended it: left like a run it stopped in the middle of, for the next pass to take up.
+  if (ran.state === "stopped" && scheduled) { hold(clock()); return { ok: true, said: ran.said, added: 0 }; }
+  if (ran.state !== "passed") return done(false, ran.said.split("\n")[0]!);
   const ranScript = pin === null ? null : scriptRanDigestOf(before, await pin(), script);
   const items = cardsFromOutput(ran.printed);
   const results = items.slice(0, CARDS_PER_CHECK).map(item => makeCard(store, trigger, config, {

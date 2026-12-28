@@ -39,7 +39,7 @@ import { checkedEnv, flag, keyedHeaders, kitSave, groupList, mailSink, option, R
 const GROUPS = {
   build: { journeys: 4, real: 3, shared: 1, about: "The lead saves a script and draws a flow from plain words, and a card goes all the way through a real build" },
   lead: { journeys: 5, real: 2, shared: 1, about: "The lead draws a sorting flow and a reply-and-approve flow from plain words" },
-  steps: { journeys: 8, real: 1, shared: 1, about: "A workflow is edited as blocks, the next step is said, steps are added, copied, moved, deleted and brought back, Jev sorts through OpenRouter, a Draft step writes with the lead's agent, and web request, email and tool steps reach outside" },
+  steps: { journeys: 9, real: 1, shared: 1, about: "A workflow is edited as blocks, the next step is said, steps are added, copied, moved, deleted and brought back, Jev sorts through OpenRouter, a Draft step writes with the lead's agent, web request, email and tool steps reach outside, and a workflow carries on after Toolroll is killed in the middle of it" },
   triggers: { journeys: 10, real: 1, shared: 1, about: "A failing script and Insights, a script that waits for browser use until a person allows it, then a public form, a webhook, GitHub, a schedule, mentions, and the lead on where flows break" },
 };
 /** Not a group: the checks every group has (the first-run setup; the kit adds the browser-error check). */
@@ -1122,6 +1122,54 @@ createInterface({ input: process.stdin }).on("line", line => {
     return { request: calls[0].url, tool: posted, emails: mail.received.length };
   } finally {
     web.close(); mail.server.close();
+  }
+});
+
+await journey("steps", SCRIPTED, "Toolroll is killed in the middle of a workflow: the step runs again by itself, the card says so, and the workflow finishes", ["Sign in and turn the lead chat on (first-run setup)"], async () => {
+  const asked = [];
+  const times = method => asked.filter(one => one === method).length;
+  // The first look-up is never answered: Toolroll dies waiting for it. The second waits until its card has been read.
+  let read = () => {};
+  const web = createHttpServer((request, response) => {
+    asked.push(request.method);
+    const answer = () => { response.writeHead(200, { "content-type": "application/json" }); response.end('{"stock": 3}'); };
+    if (request.method !== "GET") answer();
+    else if (times("GET") > 1) read = answer;
+  });
+  await new Promise(done => web.listen(0, "127.0.0.1", done));
+  try {
+    await page.goto(`${base}/flows/new/blank`);
+    await page.fill('form[data-gallery-use] input[name="name"]', "Restock");
+    await Promise.all([page.waitForNavigation(), page.click('form[data-gallery-use] button[value="create"]')]);
+    const id = Number(/\/flows\/(\d+)/.exec(page.url())[1]), view = await flowView(id), csrf = await page.locator('input[name="csrf"]').first().inputValue();
+    const none = { instructions: null, planning: null, approver: null, message: null, close: null, script: null, sort: null };
+    const call = (method, path) => ({ method, url: `http://127.0.0.1:${web.address().port}/${path}`, headers: {}, body: method === "GET" ? null : '{"order": "{{card.title}}"}' });
+    const zone = x => ({ x, y: 0, w: 260, h: 300, color: "blue" });
+    const drawing = { version: 1, start: "stock", stages: [
+      { ...none, id: "stock", title: "Look up the stock", kind: "request", zone: zone(0), request: call("GET", "stock"), next: "order", onFail: null },
+      { ...none, id: "order", title: "Place the order", kind: "request", zone: zone(300), request: call("POST", "orders"), next: "done", onFail: null },
+      { ...view.stages.find(one => one.id === "done"), zone: zone(600) },
+    ] };
+    const saved = await page.request.post(`${base}/flows/${id}/save`, { form: { csrf, name: "Restock", owner: "alex", revision: String(view.flow.revision), definition: JSON.stringify(drawing) }, headers: await keyedHeaders(page, { accept: "application/json", origin: base }) });
+    if (!saved.ok()) throw new Error(`the drawing wasn't saved: ${await saved.text()}`);
+    await page.reload(); await page.waitForSelector("[data-zone]");
+    await page.click('button:has-text("New run")');
+    await page.fill('input[aria-label="Title"]', "Paper cups");
+    await page.click('button:has-text("Start run")');
+    const seen = async () => JSON.stringify({ asked, cards: (await flowView(id).catch(() => null))?.cards.map(one => [one.stage, one.state, one.waiting]) });
+    await until("the stock to be looked up", async () => times("GET") === 1, { timeoutMs: 60_000, everyMs: 200, seen });
+    await w.crash();
+    // Nobody does anything: it is looked up again, and the card on the page says why.
+    await until("the stock to be looked up again", async () => times("GET") === 2, { timeoutMs: 60_000, everyMs: 200, seen });
+    await page.goto(`${base}/flows/${id}`);
+    await page.locator("[data-card]", { hasText: "Paper cups" }).getByText("Toolroll restarted. This step is running again.").waitFor({ timeout: 15_000 });
+    await shot("restarted-running-again");
+    read();
+    await until("the workflow to finish", async () => (await flowView(id)).cards.some(one => one.title === "Paper cups" && one.state === "done"), { timeoutMs: 60_000, everyMs: 500, seen });
+    if (times("POST") !== 1) throw new Error(`the web server was asked ${asked.join(", ")}`);
+    return { asked };
+  } finally {
+    web.closeAllConnections(); web.close();
   }
 });
 
