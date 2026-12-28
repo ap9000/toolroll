@@ -84,11 +84,19 @@ export async function retryWriteOnBusy<T>(
   }
 }
 
-/** A write whose loss would lose finished work: tried as it stands, then once more when the lock is free again, waiting
- * for that off the loop. Still busy after that, it throws like any other. */
-export async function writeOrWait<T>(store: Store, write: () => T | Promise<T>): Promise<T> {
-  try { return await write(); } catch (error) { if (!isDatabaseBusy(error)) throw error; }
-  markWriterBusy(store);
-  await writerFree(store, WRITER_WAIT_MS);
-  return await write();
+/** A write whose loss would lose finished work: short tries, with every wait between them off the event loop. It goes on
+ * for two of the connection's own waits at the lock and WRITER_WAIT_MS between them, or `keepMs` when that is longer
+ * (what was paid for has a deadline of its own). Still busy after that, it throws like any other. */
+export async function writeOrWait<T>(store: Store, write: () => T | Promise<T>, keepMs = 0): Promise<T> {
+  const own = Number(store.raw().prepare("PRAGMA busy_timeout").get()?.["timeout"] ?? 0);
+  const until = performance.now() + Math.max(keepMs, 2 * own + WRITER_WAIT_MS);
+  for (;;) {
+    const tried = await retryWriteOnBusy(store, write, { budgetMs: until - performance.now() });
+    if (!tried.ok) throw tried.error;
+    // A write that does other work first (handing a checkout back) meets the lock after its try returned.
+    try { return await tried.value; } catch (error) {
+      if (!isDatabaseBusy(error) || performance.now() >= until) throw error;
+      markWriterBusy(store);
+    }
+  }
 }

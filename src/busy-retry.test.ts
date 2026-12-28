@@ -5,10 +5,11 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { retryWriteOnBusy } from "./busy-retry.js";
+import { retryWriteOnBusy, writeOrWait } from "./busy-retry.js";
 import { markWriterBusy } from "./loop-yield.js";
-import { openStore, type Store } from "./store.js";
+import { openStore, shortWriterWait, type Store } from "./store.js";
 
 let dir: string;
 let store: Store;
@@ -37,4 +38,18 @@ test("past the budget, a stale busy mark still gets one zero-wait try once the l
   const result = await retryWriteOnBusy(store, () => { writes++; return "released"; }, { budgetMs: 0 });
   expect(result).toEqual({ ok: true, value: "released" });
   expect(writes).toBe(1);
+});
+
+test("a write that meets the lock after other work of its own is made again until the lock is free", async () => {
+  shortWriterWait(store, 1);
+  const other = new DatabaseSync(join(dir, "orders.db"));
+  let tries = 0;
+  try {
+    expect(await writeOrWait(store, async () => {
+      if (++tries <= 3) other.exec("BEGIN IMMEDIATE");
+      await Promise.resolve();
+      try { return store.transact(() => "handed back"); } finally { if (other.isTransaction) other.exec("ROLLBACK"); }
+    })).toBe("handed back");
+    expect(tries).toBe(4);
+  } finally { other.close(); }
 });

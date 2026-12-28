@@ -260,6 +260,10 @@ describe("a shared conversation's message that meets a busy database", () => {
     shortWriterWait(store, 1);
     const other = new DatabaseSync(file);
     let armed = false, sent = 0;
+    // The wait for the answer's save is the turn's own deadline: time goes past it once the message was seen running.
+    const real = performance.now.bind(performance), time = vi.spyOn(performance, "now");
+    let ahead = 0;
+    time.mockImplementation(() => real() + ahead);
     const hold = (now: typeof moment) => { if (armed && now === moment) { armed = false; other.exec("BEGIN IMMEDIATE"); } };
     const saveAnswer = store.finalizeLeadTurn.bind(store);
     store.finalizeLeadTurn = (...given) => { hold("while the answer came in"); if (moment === "each time the answer was saved") { armed = false; throw Object.assign(new Error("database is locked"), { errcode: 5 }); } const saved = saveAnswer(...given); hold("after the answer was saved"); return saved; };
@@ -282,11 +286,12 @@ describe("a shared conversation's message that meets a busy database", () => {
       await vi.waitFor(() => expect(message()).toMatchObject({ status: "running", error: null }));
       await new Promise(resolve => setImmediate(resolve));
       if (other.isTransaction) other.exec("ROLLBACK");
+      if (moment === "each time the answer was saved") ahead = 300_000;
       if (stopped) await runtime.execute(actor, { operation: "stop", args: { conversationId, messageId: message().id } });
       await vi.waitFor(async () => { await runtime.pass(); expect(message().status).toBe(wanted.status); });
       await runtime.pass();
       expect(message()).toMatchObject({ status: wanted.status, error: wanted.status === "answered" ? null : wanted.status === "cancelled" ? "Stopped." : expect.stringContaining("Check the saved activity") });
       expect(sent).toBe(wanted.sent);
-    } finally { if (other.isTransaction) other.exec("ROLLBACK"); await runtime.close(); other.close(); store.close(); rmSync(dir, { recursive: true, force: true }); }
+    } finally { time.mockRestore(); if (other.isTransaction) other.exec("ROLLBACK"); await runtime.close(); other.close(); store.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 });

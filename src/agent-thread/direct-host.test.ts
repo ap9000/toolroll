@@ -137,6 +137,35 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
     } finally { if (other.isTransaction) other.exec("ROLLBACK"); other.close(); host.close(); vi.useRealTimers(); store.close(); }
   });
 
+  /** The one statement meets a database another process holds, once. */
+  const busyOnce = (store: ReturnType<typeof openStore>, statement: RegExp) => {
+    const db = store.handle, prepare = db.prepare.bind(db);
+    let met = false;
+    return vi.spyOn(db, "prepare").mockImplementation(((sql: string) => {
+      if (!met && statement.test(sql)) { met = true; throw Object.assign(new Error("database is locked"), { errcode: 5 }); }
+      return prepare(sql);
+    }) as typeof db.prepare);
+  };
+
+  test("a queued change of agent that a busy database refuses is held, and the next message says nothing of it", async () => {
+    const root = tempDir(), repo = makeGitRepo(root), store = openStore(join(root, "state.db")), custody = new FakeCustody(), prompts: string[] = [];
+    let next = 122;
+    const host = makeHost(store, join(root, "state"), custody, i => { prompts.push(i.args.join(" ")); const pid = fakePid(next++); custody.add(pid, pid, `s${pid}`); return { pid, pgid: pid, startIdentity: `s${pid}` }; }, { locateBinary: () => "/fake/bin" });
+    try {
+      const made = await host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: "1".repeat(32), repo, provider: "claude", prompt: "First question" });
+      if (!made.ok) throw new Error(made.error);
+      const threadId = made.thread.id;
+      expect(host.switchModel({ owner: "alex", threadId, provider: "codex", modelId: "gpt-5.4" })).toMatchObject({ ok: true, queued: true });
+      busyOnce(store, /^UPDATE direct_chat_thread SET provider = \?/);
+      expect(host.stopThread("alex", threadId)).toMatchObject({ ok: true, stopped: true });
+      expect(host.getThread("alex", threadId)).toMatchObject({ thread: { provider: "claude" }, queuedSwitch: { provider: "codex", held: "Toolroll’s database was busy" } });
+      expect(host.switchedFrom(threadId)).toBeUndefined();
+      expect(await host.sendMessage({ owner: "alex", threadId, requestId: "2".repeat(32), prompt: "Go on" })).toMatchObject({ ok: true, turn: { switchedFromProvider: null } });
+      expect(prompts[1]).toContain("Go on");
+      expect(prompts[1]).not.toMatch(/Handoff Brief|Relay:/);
+    } finally { host.close(); store.close(); }
+  });
+
   test("a queued reply requires its completed predecessor at admission, but its receipt can still replay", async () => {
     const root = tempDir(), repo = makeGitRepo(root), store = openStore(join(root, "state.db")), custody = new FakeCustody();
     let launches = 0;

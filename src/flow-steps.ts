@@ -430,7 +430,7 @@ async function draftCard(store: Store, definition: FlowDefinition, stage: FlowSt
 async function askSkill(store: Store, flow: FlowRow, definition: FlowDefinition, stage: FlowStage, card: FlowCardRow, skill: AvailableWorkflowSkill, io: StepIo, clock: () => Date, attempt: number): Promise<Outcome | null> {
   const model = draftModel(store);
   const written = await writeSkillWords({ runner: io.draft ?? claudeDraftRunner(), model, skill, stage, card, definition, inputs: skillInputs(stage, card), next: nextTitleOf(definition, stage),
-    spent: costUsd => writeOrWait(store, () => store.recordDraftSpend({ repo: flow.repo, model: model === "default" ? null : model, costUsd }, clock())) });
+    spent: costUsd => writeOrWait(store, () => store.recordDraftSpend({ repo: flow.repo, model: model === "default" ? null : model, costUsd }, clock()), DRAFT_TIMEOUT) });
   if (!written.ok) return { state: "retry", said: written.said };
   const act = skillAsks(skill) === "options" ? "choose" : "answer", now = clock();
   await writeOrWait(store, () => store.transact(() => {
@@ -439,7 +439,7 @@ async function askSkill(store: Store, flow: FlowRow, definition: FlowDefinition,
       notifyPeople(store, card, [flowPersonOf(store.getFlowCard(card.id) ?? card, flow)], null, { key: `skill:${card.entry}`, attention: true, subject: act === "choose" ? `Choose an option for “${card.title}”` : `“${card.title}” has questions for you`,
         body: `${stage.title} needs you. Open the card in the Mac or iPhone app.` }, now);
     }
-  }));
+  }), DRAFT_TIMEOUT); // Lost, it would be written and paid for again: worth as long a wait as writing it.
   return null;
 }
 

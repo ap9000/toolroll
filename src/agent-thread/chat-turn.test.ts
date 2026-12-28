@@ -12,6 +12,7 @@ import { fakePid } from "../../test/fake-pid.js";
 import { setAuthMode } from "../keys.js";
 import { openStore, shortWriterWait } from "../store.js";
 import { FakeCustody, cleanTempDirs, makeGitRepo, mkTempDir } from "./_test-kit.js";
+import { listArtifactsForThread } from "./artifacts.js";
 import { runChatTurn, chatTurnSpecFrom, type ChatTurnSpec } from "./chat-turn.js";
 import { DirectChatHost } from "./direct-host.js";
 import type { DirectChatCliFenceFn } from "./fence.js";
@@ -324,6 +325,64 @@ test.each(["starts", "can't start"])("a database another process holds as the ag
     expect(turn()).toMatchObject({ status: starts ? "completed" : "failed" });
     expect(w.host.getThread("alex", made.thread.id)?.running).toBe(false);
   } finally { if (other.isTransaction) other.exec("ROLLBACK"); other.close(); w.host.close(); w.store.close(); }
+});
+
+// Stop reaches the agent whether or not it can be saved yet, and the chat ends as stopped, never as an answer cut short.
+test.each(["running", "whose launch isn't saved", "whose launch is saved with the Stop"])("Stop while another process holds the database, for an agent %s", async which => {
+  let hold = which !== "running";
+  const w = world(undefined, () => { if (hold) other.exec("BEGIN IMMEDIATE"); });
+  const other = new DatabaseSync(join(w.root, "state.db"));
+  shortWriterWait(w.store, 1);
+  try {
+    hold = false;
+    const first = await start(w.host, w.repo, "codex", "1");
+    if (!first.ok) throw new Error(first.error);
+    settle(w, first.turn.id);
+    const threadId = first.thread.id, shown = () => w.host.getThread("alex", threadId)!;
+    hold = which !== "running";
+    expect(await w.host.sendMessage({ owner: "alex", threadId, requestId: hex("2"), prompt: "Check the footer" })).toMatchObject({ ok: true });
+    const pid = [...w.custody.rows.keys()].at(-1)!, told = [{ targets: [expect.objectContaining({ pid })], signal: "SIGTERM" }];
+    if (which === "whose launch is saved with the Stop") {
+      other.exec("ROLLBACK");
+      expect(w.host.stopThread("alex", threadId)).toMatchObject({ ok: true });
+      expect(w.custody.signaled).toEqual(told);
+    } else {
+      if (which === "running") other.exec("BEGIN IMMEDIATE");
+      expect(w.host.stopThread("alex", threadId)).toEqual({ ok: true, stopped: false, stopping: true });
+      expect(w.custody.signaled).toEqual(which === "running" ? told : []);
+      if (which === "running") w.custody.kill(pid);
+      // Not judged by a record that doesn't say it was stopped.
+      w.host.reconcileRunningTurns();
+      expect(shown()).toMatchObject({ running: true });
+      other.exec("ROLLBACK");
+      w.host.reconcileRunningTurns();
+      if (which !== "running") expect(w.custody.signaled).toEqual(told);
+    }
+    w.custody.kill(pid);
+    w.host.reconcileRunningTurns();
+    expect(shown()).toMatchObject({ running: false });
+    expect(shown().turns.at(-1)).toMatchObject({ status: "stopped" });
+  } finally { if (other.isTransaction) other.exec("ROLLBACK"); other.close(); w.host.close(); w.store.close(); }
+});
+
+test("a turn whose settling a busy database cuts short is settled again, and its picture is listed once", async () => {
+  const w = world(), prepare = w.store.handle.prepare.bind(w.store.handle);
+  try {
+    const made = await start(w.host, w.repo, "codex", "1");
+    if (!made.ok) throw new Error(made.error);
+    writeFileSync(join(made.thread.clonePath, "chart.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"));
+    // The last save of the settle meets a database another process holds, once.
+    let met = false;
+    vi.spyOn(w.store.handle, "prepare").mockImplementation(((sql: string) => {
+      if (!met && sql.startsWith("UPDATE direct_chat_custody SET settled_at")) { met = true; throw Object.assign(new Error("database is locked"), { errcode: 5 }); }
+      return prepare(sql);
+    }) as typeof prepare);
+    expect(() => settle(w, made.turn.id)).toThrow("database is locked");
+    expect(w.host.getThread("alex", made.thread.id)).toMatchObject({ running: true });
+    w.host.reconcileRunningTurns();
+    expect(w.host.getThread("alex", made.thread.id)).toMatchObject({ running: false });
+    expect(listArtifactsForThread(w.store, made.thread.id).map(one => one.sourcePath)).toEqual(["chart.png"]);
+  } finally { w.host.close(); w.store.close(); }
 });
 
 test("a turn reserved but never launched (Toolroll stopped in between) can be stopped, and a late wrapper can't claim it", async () => {
