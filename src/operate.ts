@@ -3080,8 +3080,13 @@ async function tickCommand(
 
   /** Hand a finished agent's checkout back: its work is behind these writes, so a busy database is waited out. */
   const returnCheckout = (path: string) => writeOrWait(store, () => worktrees.release(path, clock()));
-  /** The agent ran: the task's run of launch failures, if any, is over. */
-  const launched = (taskRef: number) => writeOrWait(store, () => clearLaunchFailures(store, taskRef, clock()));
+  /** Save how a finished agent's attempt ended. The task's run of launch failures ends with that write and never before
+   * it: work that can't be saved keeps its count, so a paid agent isn't run again without end (claim-handback.ts). */
+  const saveEnding = <T extends { ok: true } | { ok: false; reason: string }>(taskRef: number, write: () => T): Promise<T> => writeOrWait(store, () => store.transact(() => {
+    const saved = write();
+    if (saved.ok || saved.reason !== "fenced") clearLaunchFailures(store, taskRef, clock());
+    return saved;
+  }));
 
   // Every walk settled before anything dispatches: a crash anywhere leaves a state this pass closes the same way.
   reconcileWalks(store, clock());
@@ -3658,11 +3663,9 @@ async function tickCommand(
         break;
       }
       await returnCheckout(planLeased.worktree.path);
-      // The planner's own failures back off on their own (claim.ts sealPlanFailure): its launch got this far.
-      await launched(ref.id);
 
       if (outcome.ok && "parked" in outcome) {
-        const sealed = await writeOrWait(store, () => finalize(store, lease, {
+        const sealed = await saveEnding(ref.id, () => finalize(store, lease, {
           kind: "park",
           runId: planRunId,
           taskId: id,
@@ -3685,7 +3688,7 @@ async function tickCommand(
       }
       if (outcome.ok && "waiting" in outcome) {
         const nowWait = clock();
-        const sealed = await writeOrWait(store, () => store.transact(() => {
+        const sealed = await saveEnding(ref.id, () => store.transact(() => {
           const stopped = interruptIfStopped(store, { leaseId: lease, runId: planRunId, taskId: id, now: nowWait });
           if (stopped !== null) {
             if (outcome.waiting.repairRunId != null) {
@@ -3741,7 +3744,7 @@ async function tickCommand(
         continue;
       }
       if (outcome.ok) {
-        const sealed = await writeOrWait(store, () => finalize(store, lease, {
+        const sealed = await saveEnding(ref.id, () => finalize(store, lease, {
           kind: "plan",
           runId: planRunId,
           taskId: id,
@@ -3775,7 +3778,7 @@ async function tickCommand(
       if (outcome.reason === "stopped") {
         // A service stop hands the planning attempt back with no plan strike
         // and no hold; a person's stop still wins inside the seal via interruptIfStopped.
-        const handed = await writeOrWait(store, () => finalize(store, lease, {
+        const handed = await saveEnding(ref.id, () => finalize(store, lease, {
           kind: "hand-back",
           runId: planRunId,
           taskId: id,
@@ -3790,7 +3793,7 @@ async function tickCommand(
         });
         continue;
       }
-      const sealedFailure = await writeOrWait(store, () => finalize(store, lease, {
+      const sealedFailure = await saveEnding(ref.id, () => finalize(store, lease, {
         kind: "plan-failure",
         runId: planRunId,
         taskId: id,
@@ -3907,14 +3910,13 @@ async function tickCommand(
       });
       if (scouted === null) break;
       await returnCheckout(scoutLeased.worktree.path);
-      await launched(ref.id);
       const discarded = !scouted.ok && scouted.reason === "stopped" ? null : await worktrees.discard(scoutLeased.worktree.path, clock());
       // A checkout that could not be discarded is SAID on the outcome —
       // never silently kept; `toolroll worktrees` lists it.
       const leftover = discarded === null || discarded.ok ? {} : { detail: `checkout kept: ${discarded.message}` };
 
       if (scouted.ok && "parked" in scouted) {
-        const sealed = await writeOrWait(store, () => finalize(store, lease, {
+        const sealed = await saveEnding(ref.id, () => finalize(store, lease, {
           kind: "park",
           runId: scoutRunId,
           taskId: id,
@@ -3934,7 +3936,7 @@ async function tickCommand(
         continue;
       }
       if (scouted.ok) {
-        const sealed = await writeOrWait(store, () => finalize(store, lease, {
+        const sealed = await saveEnding(ref.id, () => finalize(store, lease, {
           kind: "scout",
           runId: scoutRunId,
           taskId: id,
@@ -3956,7 +3958,7 @@ async function tickCommand(
       if (scouted.reason === "stopped") {
         // A service stop hands the research attempt back with no strike and no
         // hold; a person's stop still wins inside the seal via interruptIfStopped.
-        const handed = await writeOrWait(store, () => finalize(store, lease, {
+        const handed = await saveEnding(ref.id, () => finalize(store, lease, {
           kind: "hand-back",
           runId: scoutRunId,
           taskId: id,
@@ -3972,7 +3974,7 @@ async function tickCommand(
         });
         continue;
       }
-      const sealedFailure = await writeOrWait(store, () => finalize(store, lease, {
+      const sealedFailure = await saveEnding(ref.id, () => finalize(store, lease, {
         kind: "scout-failure",
         runId: scoutRunId,
         taskId: id,
@@ -4299,8 +4301,8 @@ async function tickCommand(
         broke++;
         break;
     }
-    // The agent ran (or its result was kept): the task's run of launch failures, if any, is over.
-    if (disposition.kind !== "invariant" && disposition.kind !== "skipped") clearLaunchFailures(store, ref.id, clock());
+    // The attempt's ending is saved: the task's run of launch failures, if any, is over.
+    if (disposition.kind !== "invariant" && disposition.kind !== "skipped") await writeOrWait(store, () => clearLaunchFailures(store, ref.id, clock()));
   }
   taken = null;
   untakenTrial?.giveBack();

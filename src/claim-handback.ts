@@ -7,8 +7,10 @@
  * the claim's fifteen minutes ran out.
  *
  * Now what the claim holds and spent is written down as it's taken (Taken), and a pass that throws gives all of it back
- * in one transaction. A busy database is nobody's failure: no launch strike, no start of the day, no sign-in or quota
- * trial. Anything else that threw is a failed launch and backs off like any other (launch-failures.ts). Every step is
+ * in one transaction. A database busy before the agent ran is nobody's failure: no launch strike, no start of the day,
+ * no sign-in or quota trial. Anything else is a failed launch and backs off like any other (launch-failures.ts), and so
+ * is work that couldn't be saved once an agent had run, whatever the reason: each new try runs a paid agent again, so
+ * those tries end with a person being asked. Only work that is saved ends that count (operate.ts). Every step is
  * tied to the exact claim, so a task someone else holds by now is never touched. The hand-back can meet the busy
  * database too: it waits off the event loop, and what it still owes is kept beside the connection, paid first by the
  * connection's next pass and tried again in between. A crash before then is covered by the claim's own end.
@@ -114,15 +116,18 @@ async function giveBack(store: Store, taken: Taken, error: unknown, clock: () =>
       if (!ours()) return;
       const now = clock();
       const run = taken.run === null ? null : store.getRun(taken.run);
+      const busy = isDatabaseBusy(error);
       const why = error instanceof Error ? error.message : String(error);
       // What an agent used stays spent.
-      if (run === null || run.providerStartedAt === null) taken.refund(now);
+      const agentRan = run !== null && run.providerStartedAt !== null;
+      if (!agentRan) taken.refund(now);
       const back = () => {
         if (run !== null && run.outcome === null) finalize(store, taken.lease, { kind: "hand-back", runId: run.id, taskId: taken.taskId, message: "", now });
         else release(store, taken.lease, now);
       };
-      if (isDatabaseBusy(error)) back();
-      else failLaunch(store, { taskRef: taken.taskRef, taskId: taken.taskId, reason: "error", message: why, lease: taken.lease }, back, now);
+      // A person's stop ends the attempt as theirs: it's no failure of the task's.
+      if ((busy && !agentRan) || (run !== null && store.applicableStopFor(run.id) !== null)) back();
+      else failLaunch(store, { taskRef: taken.taskRef, taskId: taken.taskId, reason: agentRan ? "unsaved" : "error", message: agentRan && busy ? "its database stayed busy" : why, lease: taken.lease }, back, now);
     }), budgetMs === undefined ? {} : { budgetMs });
     return given.ok;
   } catch (problem) {

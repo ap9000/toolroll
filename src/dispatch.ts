@@ -7,7 +7,7 @@
  * diagnosis can go stale; it can never grant a lease.
  */
 
-import { STORAGE_HOLD_PREFIX } from "./needs-you.js";
+import { STARTING, STORAGE_HOLD_PREFIX } from "./needs-you.js";
 import { followUpParentBlocker, PARENT_WAIT_OWNER, parentOfWaitReason, parentWaitWords } from "./follow-up-parent.js";
 import { LAUNCH_HOLD_PREFIX, launchHoldSentence } from "./launch-failures.js";
 import { authorityStandsSql } from "./approval-authority.js";
@@ -304,8 +304,10 @@ function answer(
   };
 }
 
-/** Nothing stops it: it starts when a builder does. */
-function readyAnswer(role: "builder" | "planner" | "scout"): DispatchDiagnosis {
+/** Nothing stops it: it starts when a builder does, or one has `taken` it and its attempt isn't open yet. Both keep the
+ * same codes: other lists, the iPhone app among them, know a task by them. */
+function readyAnswer(role: "builder" | "planner" | "scout", taken = false): DispatchDiagnosis {
+  if (taken) return answer(role === "planner" ? "planning-ready" : role === "scout" ? "scouting-ready" : "ready", "retrying", STARTING.summary, STARTING.detail, { role });
   if (role === "planner") return answer("planning-ready", "retrying", "Waiting to plan", "A builder can draft the plan next.", { role });
   if (role === "scout") return answer("scouting-ready", "retrying", "Waiting to research", "A builder can write the report next.", { role });
   return answer("ready", "retrying", "Ready to run", "A builder is free and nothing is in the way.", { role });
@@ -462,9 +464,9 @@ export function diagnoseTaskDispatch(
   }
   const lease = store.currentLiveLease(ref.id, now);
   if (lease !== null) {
-    // Taken, with no attempt open (its checkout is being made, or its start failed and it's going back): it waits.
+    // Taken, with no attempt open (its checkout is being made, or its start failed and it's going back): it's starting.
     const open = store.handle.prepare("SELECT 1 FROM run WHERE task_ref = ? AND lease_id = ? AND outcome IS NULL LIMIT 1").get(ref.id, lease) !== undefined;
-    if (!open && task.state === "queued") return readyAnswer(dispatchRoleFor(store, ref.id, now));
+    if (!open && task.state === "queued") return readyAnswer(dispatchRoleFor(store, ref.id, now), true);
     return answer("running", "running", "Running now", "A builder is working on it now.");
   }
   if (task.state === "running") return answer("vanished-run", "waiting", "Build vanished", "The build stopped unexpectedly. Retry it.", { action: "retry-task" });

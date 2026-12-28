@@ -17,6 +17,7 @@ import { modeDigestOf, modeTermsJson, presetTerms } from "./modes.js";
 import { runOperate } from "./operate.js";
 import { register } from "./runner.js";
 import { openStore, shortWriterWait, type Store } from "./store.js";
+import { workIndexPage } from "./work-index.js";
 import { taskWorkSummaryOf } from "./work-summary.js";
 import { termsArgs } from "../test/approval-terms.js";
 import { initRepo } from "../test/git-identity.js";
@@ -27,14 +28,14 @@ const TOKEN = "tok-builder-1";
 const KINDS = ["planner", "scout", "build"] as const;
 type Kind = (typeof KINDS)[number];
 const DONE = { planner: "planned", scout: "reported", build: "built" } as const;
-type BusyWrite = "saveWorktree" | "startRun" | "stampRun" | "finishRun";
+type BusyWrite = "saveWorktree" | "startRun" | "stampRun" | "finishRun" | "artifactsFor";
 /** SQLite's own SQLITE_BUSY, as node:sqlite throws it. */
 class LockedError extends Error { errcode = 5; }
 const busyError = () => new LockedError("database is locked");
 
 describe("a claimed task whose start failed goes straight back", () => {
   let base: string, repo: string, db: string, pool: string, lines: string[], agentRuns: number;
-  /** Which store write meets a busy database, how many more times, and what to throw. */
+  /** Which store call meets a busy database, how many more times, and what to throw. */
   let broken = null as { write: BusyWrite; times: number; error: () => Error } | null;
   let whenAgentRuns: () => void;
 
@@ -46,7 +47,7 @@ describe("a claimed task whose start failed goes straight back", () => {
       const name = new RegExp(`STANDING-ORDERS-${kind}-[0-9a-f]{16}\\.json`).exec(prompt)?.[0];
       if (name !== undefined && cwd !== "") await writeFile(join(cwd, name), JSON.stringify(body));
     };
-    if (prompt.includes("STANDING-ORDERS-DONE-") && cwd !== "") await writeFile(join(cwd, "limiter.ts"), "export const limited = true;\n");
+    if (prompt.includes("STANDING-ORDERS-DONE-") && cwd !== "") await writeFile(join(cwd, "limiter.ts"), `export const limited = ${agentRuns};\n`);
     await answer("DONE", { version: 1, status: "completed", conclusion: "Limiter in place." });
     await answer("REPORT", { title: "Why it flakes", summary: "The read wins the race.", report: "## Findings\nIt races.\n", followUps: [] });
     await answer("PLAN", {
@@ -61,11 +62,12 @@ describe("a claimed task whose start failed goes straight back", () => {
   const open = (file: string): Store => {
     const store = openStore(file);
     const meet = (write: BusyWrite) => { if (broken?.write === write && broken.times > 0) { broken.times--; throw broken.error(); } };
-    const saveWorktree = store.saveWorktree.bind(store), startRun = store.startRun.bind(store), stampRun = store.stampRun.bind(store), finishRun = store.finishRun.bind(store);
+    const saveWorktree = store.saveWorktree.bind(store), startRun = store.startRun.bind(store), stampRun = store.stampRun.bind(store), finishRun = store.finishRun.bind(store), artifactsFor = store.artifactsFor.bind(store);
     store.saveWorktree = row => { meet("saveWorktree"); return saveWorktree(row); };
     store.startRun = given => { meet("startRun"); return startRun(given); };
     store.stampRun = (...given) => { meet("stampRun"); return stampRun(...given); };
     store.finishRun = (...given) => { meet("finishRun"); return finishRun(...given); };
+    store.artifactsFor = (...given) => { meet("artifactsFor"); return artifactsFor(...given); };
     return store;
   };
   const run = (argv: string[], now: Date = T0) => {
@@ -89,8 +91,8 @@ describe("a claimed task whose start failed goes straight back", () => {
   });
   afterEach(async () => { await rm(base, { recursive: true, force: true }); });
 
-  /** One task of `kind`, ready to start, in a project whose mode allows a single start a day. */
-  const ready = async (kind: Kind): Promise<void> => {
+  /** One task of `kind`, ready to start, in a project whose mode allows `dailyRunCap` starts a day. */
+  const ready = async (kind: Kind, dailyRunCap = 1): Promise<void> => {
     const store = allowWhereUnfenced(openStore(db));
     register(store, { name: "builder-1", host: "test", capacity: 9, repos: [repo], now: T0, newToken: () => TOKEN });
     for (const phase of ["build", "plan", "review"] as const) store.setPhaseConfig("installation", phase, "claude", "sonnet", "test", T0);
@@ -106,7 +108,7 @@ describe("a claimed task whose start failed goes straight back", () => {
     }
     expect(payload().ok).toBe(true);
     read(one => {
-      const terms = { ...presetTerms("hands-off", new Date(T0.getTime() + 86_400_000).toISOString()), dailyRunCap: 1 };
+      const terms = { ...presetTerms("hands-off", new Date(T0.getTime() + 86_400_000).toISOString()), dailyRunCap };
       one.signMode({ repo, name: "hands-off", termsJson: modeTermsJson(terms), digest: modeDigestOf(terms), signedBy: "alex", absoluteExpiry: terms.absoluteExpiry, publication: terms.publication }, T0);
     });
   };
@@ -151,16 +153,70 @@ describe("a claimed task whose start failed goes straight back", () => {
     expect(agentRuns).toBe(1);
   }, 60_000);
 
-  test("a database that stays busy after the agent ran closes the attempt and frees the task; the start stays spent", async () => {
-    await ready("build");
-    whenAgentRuns = () => { broken = { write: "finishRun", times: 2, error: busyError }; };
+  /** Eight passes far enough apart that no wait between two tries can be what holds the task back. */
+  const eightPasses = async (from = 0): Promise<void> => {
+    for (let pass = from; pass < from + 8; pass++) await tick(new Date(T0.getTime() + pass * 20 * 60_000));
+  };
+  const launchNotices = () => read(store => store.handle.prepare("SELECT body FROM notification WHERE kind = 'launch-blocked'").all() as { body: string }[]);
+
+  // Saving a plan reads what the planner was given first; the others close their attempt. Two busy moments: the save, and its one more try.
+  for (const [kind, write] of [["planner", "artifactsFor"], ["scout", "finishRun"], ["build", "finishRun"]] as const)
+    for (const [why, error, times] of [["busy", busyError, 2], ["broken", () => new Error("disk I/O error"), 1]] as const) {
+      test(`${kind}: work that can never be saved (${why}) runs its agent four times at most, then waits for a person`, async () => {
+        await ready(kind, 50);
+        whenAgentRuns = () => { broken = { write, times, error }; };
+        await eightPasses();
+        expect(agentRuns).toBe(4);
+        const later = new Date(T0.getTime() + 8 * 20 * 60_000);
+        read((store, ref) => {
+          expect(store.currentLiveLease(ref, later)).toBeNull();
+          expect(store.runsFor(ref).map(one => [one.outcome, one.reason])).toEqual(Array(4).fill(["failed", "interrupted"]));
+          expect(launchStreakOf(store, ref)).toMatchObject({ persistent: 4, hold: { until: null }, sentence: expect.stringContaining("couldn't save") });
+          expect(diagnoseTaskDispatch(store, "limiter", later)).toMatchObject({ code: "launch-blocked", action: "unhold" });
+        });
+        expect(launchNotices()).toHaveLength(1);
+        // What an agent used stays spent.
+        expect(starts()).toBe(4);
+      }, 120_000);
+    }
+
+  for (const [kind, write] of [["planner", "artifactsFor"], ["scout", "finishRun"], ["build", "finishRun"]] as const) test(`${kind}: work saved after three failures starts the count again`, async () => {
+    await ready(kind, 50);
+    whenAgentRuns = () => { broken = agentRuns > 3 ? null : { write, times: 2, error: busyError }; };
+    for (let pass = 0; pass < 3; pass++) await tick(new Date(T0.getTime() + pass * 20 * 60_000));
+    expect(read((store, ref) => launchStreakOf(store, ref))).toMatchObject({ persistent: 3 });
+    await tick(new Date(T0.getTime() + 60 * 60_000));
+    expect(payload().dispatched, lines.join("\n")).toContainEqual(expect.objectContaining({ id: "limiter", outcome: DONE[kind] }));
+    expect(read((store, ref) => launchStreakOf(store, ref))).toBeNull();
+    expect(launchNotices()).toEqual([]);
+  }, 120_000);
+
+  test("work that can't be saved after a person stopped it waits under their stop, and isn't counted", async () => {
+    await ready("scout");
+    whenAgentRuns = () => {
+      read((store, ref) => expect(store.requestRunStop({ runId: store.runsFor(ref)[0]!.id, taskRef: ref, by: "alex", via: "cli" }, T0).ok).toBe(true));
+      broken = { write: "finishRun", times: 2, error: busyError };
+    };
     await tick();
-    if (broken === null) throw new Error("the agent never ran");
-    expect(broken.times).toBe(0);
-    wentBack();
-    expect(read((store, ref) => store.runsFor(ref)).map(one => [one.outcome, one.reason])).toEqual([["failed", "interrupted"]]);
-    expect(starts()).toBe(1);
+    expect(agentRuns).toBe(1);
+    expect(broken).toMatchObject({ times: 0 });
+    read((store, ref) => {
+      expect(store.currentLiveLease(ref, T0)).toBeNull();
+      expect(store.activeHolds(ref, T0).map(one => one.ownerKind)).toEqual(["stop"]);
+      expect(launchStreakOf(store, ref)).toBeNull();
+    });
   }, 60_000);
+
+  for (const kind of KINDS) test(`${kind}: a database busy before the agent, pass after pass, is never counted`, async () => {
+    await ready(kind);
+    broken = { write: "startRun", times: 8, error: busyError };
+    for (let pass = 0; pass < 8; pass++) { await tick(); wentBack(); }
+    expect(broken.times).toBe(0);
+    expect(agentRuns).toBe(0);
+    expect(launchNotices()).toEqual([]);
+    await tick();
+    expect(payload().dispatched, lines.join("\n")).toContainEqual(expect.objectContaining({ id: "limiter", outcome: DONE[kind] }));
+  }, 120_000);
 
   test("a start that fails for any other reason goes back too, and backs off as a failed launch instead of looping", async () => {
     await ready("planner");
@@ -173,9 +229,9 @@ describe("a claimed task whose start failed goes straight back", () => {
     expect(starts()).toBe(0);
   }, 60_000);
 
-  const claimHere = (store: Store, runner: string, token: string, now: Date) =>
+  const claimHere = (store: Store, runner: string, token: string, now: Date, dispatchRole: "planner" | "scout" | "builder" = "planner") =>
     takeTask(store, { taskRef: store.refFor("built-in", "limiter").id, taskId: "limiter", repo, runner, trial: null },
-      { now, token, dispatchRole: "planner", repo, provider: "claude", model: "sonnet" });
+      { now, token, dispatchRole, repo, provider: "claude", model: "sonnet" });
 
   test("a hand-back the database refuses is owed: the connection's next pass pays it first, and it's tried again without one", async () => {
     await ready("planner");
@@ -254,17 +310,24 @@ describe("a claimed task whose start failed goes straight back", () => {
     } finally { other.close(); }
   }, 60_000);
 
-  test("the task waits, and says so, while a claim has no attempt open", async () => {
-    await ready("planner");
+  const SAYS = "A builder has taken it and is getting it ready.";
+  // The codes older apps know stay; only the words change.
+  for (const [kind, code] of [["planner", "planning-ready"], ["scout", "scouting-ready"], ["build", "ready"]] as const) test(`${kind}: a task a builder has just taken says it's starting, everywhere, until its attempt opens`, async () => {
+    await ready(kind);
     const store = openStore(db);
     try {
       const ref = store.refFor("built-in", "limiter").id;
-      const got = claimHere(store, "builder-1", TOKEN, T0);
+      const got = claimHere(store, "builder-1", TOKEN, T0, kind === "build" ? "builder" : kind);
       if (!("taken" in got)) throw new Error(JSON.stringify(got));
-      const seen = () => [diagnoseTaskDispatch(store, "limiter", T0)?.code, taskWorkSummaryOf(store, "limiter", T0, { principal: "operator", repos: null, includeUnplaced: true })?.status.token];
-      expect(seen()).toEqual(["planning-ready", "planning-ready"]);
-      store.startRun({ taskRef: ref, leaseId: got.taken.lease, runner: "builder-1", role: "planner", provider: "claude", model: "sonnet", branch: "toolroll-plan/limiter", worktree: join(pool, "x"), now: T0, route: { routeDigest: "legacy", phase: "plan", provider: "claude", model: "sonnet", chosen: "legacy" } });
-      expect(seen()).toEqual(["running", "running"]);
+      const access = { principal: "operator", repos: null, includeUnplaced: true } as const;
+      const said = () => [workIndexPage(store, T0, access).items[0]!.status.detail, taskWorkSummaryOf(store, "limiter", T0, access)!.status.detail];
+      expect(diagnoseTaskDispatch(store, "limiter", T0)).toMatchObject({ code, summary: "Starting", detail: SAYS });
+      expect(said()).toEqual([SAYS, SAYS]);
+      const route = store.routeAuthorityFor(ref, kind === "build" ? "builder" : kind);
+      store.startRun({ taskRef: ref, leaseId: got.taken.lease, runner: "builder-1", role: kind === "build" ? "builder" : kind, provider: "claude", model: "sonnet", branch: "toolroll/limiter", worktree: join(pool, "x"), now: T0,
+        route: route?.ok ? route.stamp : { routeDigest: "legacy", phase: "plan", provider: "claude", model: "sonnet", chosen: "legacy" } });
+      expect(diagnoseTaskDispatch(store, "limiter", T0)?.code).toBe("running");
+      expect(said()).not.toContain(SAYS);
     } finally { store.close(); }
   }, 60_000);
 });
