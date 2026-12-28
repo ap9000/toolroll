@@ -1417,6 +1417,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     const scope = store.getScope("a")!;
     expect(approve(store, "a", "alex", clockNow, scope.digest, approverToken).ok).toBe(true);
     script.push(
+      () => answer([{ type: "tool_use", id: "load", name: "find_tools", input: { query: "get_agents, propose_agents" } }]),
       () => answer([{ type: "tool_use", id: "g1", name: "get_agents", input: { task: "a" } }]),
       () => {
         return answer([{ type: "tool_use", id: "p1", name: "propose_agents", input: { task: "a", role: "planner", agent: { provider: "codex", model: "gpt-5-codex" }, why: "the change touches money" } }]);
@@ -1796,6 +1797,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     const cookie = await login();
     const csrf = await mint(cookie);
     script.push(
+      () => answer([{ type: "tool_use", id: "load", name: "find_tools", input: { query: "propose_next" } }]),
       () => answer([{ type: "tool_use", id: "c1", name: "propose_next", input: { task: "b" } }]),
       () => answer([{ type: "text", text: "I propose moving b to the front." }]),
     );
@@ -1840,6 +1842,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     const cookie = await login();
     const csrf = await mint(cookie);
     script.push(
+      () => answer([{ type: "tool_use", id: "load", name: "find_tools", input: { query: "queue, propose_next" } }]),
       () => answer([{ type: "tool_use", id: "c1", name: "queue", input: { repo: "r1" } }, { type: "tool_use", id: "c2", name: "propose_next", input: { task: "b" } }]),
       () => answer([{ type: "text", text: "I propose moving b to the front." }]),
     );
@@ -1847,12 +1850,12 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(sent.status).toBe(303);
     await settle();
     const turn = store.recentLeadTurns("alex", 1)[0];
-    expect(turn).toMatchObject({ state: "answered", steps: 2 });
+    expect(turn).toMatchObject({ state: "answered", steps: 3 });
     let html = await page(cookie);
     expect(html).toContain("I propose moving b to the front.");
     expect(html).toContain("read 1");
     expect(html).toContain("proposed 1");
-    expect(html).toContain("2 steps");
+    expect(html).toContain("3 steps");
     expect(html).toContain('data-card-kind="next"');
     expect(html).toContain('data-card-confirm="true"');
     expect(html).toContain('data-card-dismiss="true"');
@@ -1872,6 +1875,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(store.getLeadProposal(1)?.state).toBe("confirmed");
     // A proposal the queue outran: the door refuses with the typed reason, rendered on the card.
     script.push(
+      () => answer([{ type: "tool_use", id: "load", name: "find_tools", input: { query: "propose_next" } }]),
       () => answer([{ type: "tool_use", id: "c3", name: "propose_next", input: { task: "a" } }]),
       () => answer([{ type: "text", text: "Now a." }]),
     );
@@ -1885,7 +1889,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(html).toContain("the queue moved since this was proposed");
     // Session spend is the two turns' settled cost, shown on the page.
     const session = store.activeLeadSession("alex");
-    expect(session?.spentMicrousd).toBe(4 * (100 * 2 + 20 * 10));
+    expect(session?.spentMicrousd).toBe(6 * (100 * 2 + 20 * 10));
     expect(workspaceOf(html).controls).toMatchObject({ spentWords: "Estimated <$0.01", ceilingWords: "$50.00" });
   });
 
@@ -1895,6 +1899,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     const cookie = await login();
     const csrf = await mint(cookie);
     script.push(
+      () => answer([{ type: "tool_use", id: "load", name: "find_tools", input: { query: "propose_dependency_repair" } }]),
       () => answer([
         { type: "tool_use", id: "c1", name: "get_task", input: { task: "b" } },
         { type: "tool_use", id: "c2", name: "propose_dependency_repair", input: { task: "b", blocker: "a", operation: "unlink" } },
@@ -1923,6 +1928,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     const cookie = await login();
     const csrf = await mint(cookie);
     script.push(
+      () => answer([{ type: "tool_use", id: "load", name: "find_tools", input: { query: "propose_cancel" } }]),
       () => answer([{ type: "tool_use", id: "c1", name: "propose_cancel", input: { task: "a", reason: "superseded" } }, { type: "tool_use", id: "c2", name: "propose_hold", input: { task: "b", reason: "not yet" } }]),
       () => answer([{ type: "text", text: "Two suggestions." }]),
     );
