@@ -94,6 +94,12 @@ function fieldsOf(raw: string): Record<string, unknown> | null {
   }
 }
 
+/** Whether a result names pictures of its own. */
+export function listsPictures(raw: string): boolean {
+  const shots = fieldsOf(raw)?.["screenshots"];
+  return Array.isArray(shots) && shots.length > 0;
+}
+
 /** Split the attempt's result file into the files settlement reads. Safe to call again: nothing is written twice. */
 export function splitResultFile(places: ResultFilePlaces): ResultFileSplit {
   const { worktree, outside, evidence } = places;

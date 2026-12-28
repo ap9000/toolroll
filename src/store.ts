@@ -10904,6 +10904,13 @@ export class Store {
     return Number(changes) > 0;
   }
 
+  /** How many times builds changed the plan by themselves since a person or a planner last set it. */
+  automaticPlanRevisions(taskRef: number): number {
+    const row = this.getOne(`SELECT count(*) AS n FROM plan_revision p WHERE task_ref = ? AND status = 'applied' AND kind = 'builder-proposal' AND resolved_by IS NULL
+      AND revision > coalesce((SELECT max(revision) FROM plan_revision WHERE task_ref = p.task_ref AND status = 'applied' AND (kind != 'builder-proposal' OR resolved_by IS NOT NULL)), 0)`, taskRef);
+    return Number(row?.["n"] ?? 0);
+  }
+
   /** Stamp the exact plan revision and authority snapshot a run's brief was
    * built from — set once, early, before the agent is invoked. */
   setRunPlanRevision(id: number, planRevisionId: number | null, authorityDigest: string | null): void { this.runSql("UPDATE run SET plan_revision = ?, authority_digest = ? WHERE id = ?", planRevisionId, authorityDigest, id); }

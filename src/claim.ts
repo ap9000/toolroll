@@ -1728,8 +1728,11 @@ function describeSourceDrift(source: PlannerSource, current: PlannerSource["cont
   return `the filed request changed while the planner ran: ${parts.length === 0 ? "its source identity moved" : parts.join("; ")} (planned against ${source.sourceDigest.slice(0, 12)})`;
 }
 
+/** How often builds may change a task's plan by themselves before a person decides (store.automaticPlanRevisions). */
+const AUTO_PLAN_REVISIONS = 2;
+
 export type RevisionFinalize =
-  | { ok: true; revisionId: number; authorityKind: "plan-only" | "authority-change" }
+  | { ok: true; revisionId: number; applied: boolean }
   | { ok: false; reason: "fenced" | "unknown" | "stopped" };
 
 /**
@@ -1753,6 +1756,8 @@ export type RevisionFinalize =
  *                    APPLIED. The claim releases plainly, the task returns
  *                    to the ready set, and the next attempt reads the new
  *                    plan — that is the "resume" the subject line promises.
+ *                    Past AUTO_PLAN_REVISIONS it lands 'blocked' instead,
+ *                    under the same hold as below.
  *
  *   authority-change something else moved the signed scope or the
  *                    publication authority WHILE this build ran. Whatever
@@ -1774,7 +1779,9 @@ function sealRevision(store: Store, leaseId: string, args: RevisionSeal): Revisi
   const fenced = releaseOrRefuse(store, leaseId, "released", runId, now);
   if (fenced !== null) return fenced;
 
-  const applied = revision.authorityKind === "plan-only";
+  // Builds change a plan by themselves only so often: each change releases the task to run again, with no strike.
+  const often = store.automaticPlanRevisions(taskRef) >= AUTO_PLAN_REVISIONS;
+  const applied = revision.authorityKind === "plan-only" && !often;
   const revisionId = store.insertPlanRevision(
     { taskRef, ...revision, kind: "builder-proposal", status: applied ? "applied" : "blocked" },
     now,
@@ -1782,13 +1789,14 @@ function sealRevision(store: Store, leaseId: string, args: RevisionSeal): Revisi
   const moved = revision.changedFields
     .map(field => (field === "signed-scope" ? "the signed scope" : "publication authority"))
     .join(" and ");
+  const why = moved === "" ? "builds already changed its plan twice" : `${moved} changed while this build ran`;
   if (!applied) {
     store.holdOwned(
       {
         taskRef,
         ownerKind: "revision",
         ownerId: String(revisionId),
-        reason: `plan-revision-blocked — ${moved} changed while this build ran, so revision ${revision.revision} waits for a person`,
+        reason: `plan-revision-blocked — ${why}, so revision ${revision.revision} waits for a person`,
         until: null,
       },
       now,
@@ -1805,11 +1813,11 @@ function sealRevision(store: Store, leaseId: string, args: RevisionSeal): Revisi
       subject: `${taskId}: plan revision ${revision.revision} ${applied ? "applied — resuming" : "awaiting your approval"}`,
       body: applied
         ? `The build found the plan wrong and rewrote it: ${oneLine(revision.reason, 200)}\nEvidence: ${oneLine(revision.evidenceLink ?? "none given", 200)}\nNothing was committed. The next attempt builds against the new plan.`
-        : `The build proposed a new plan, but ${moved} changed while it ran — so nothing was applied: ${oneLine(revision.reason, 200)}\nEvidence: ${oneLine(revision.evidenceLink ?? "none given", 200)}\nNothing runs on this task until you accept or reject the revision.`,
+        : `The build proposed a new plan, but ${moved === "" ? why : `${moved} changed while it ran`} — so nothing was applied: ${oneLine(revision.reason, 200)}\nEvidence: ${oneLine(revision.evidenceLink ?? "none given", 200)}\nNothing runs on this task until you accept or reject the revision.`,
     },
     now,
   );
-  return { ok: true as const, revisionId, authorityKind: revision.authorityKind };
+  return { ok: true as const, revisionId, applied };
 }
 
 export type RevisionSeal = {

@@ -4932,6 +4932,34 @@ describe("adaptive execution plans", () => {
     expect(readdir(worktree).filter(name => name.startsWith("STANDING-ORDERS-PROPOSAL-"))).toHaveLength(0);
   });
 
+  test("a build rewrites its plan twice by itself, then a person decides", async () => {
+    let lease = "test-lease", run = runId;
+    const revise = async (count: number) => {
+      if (count > 1) {
+        lease = `lease-${count}`;
+        expect(acquire(store, taskRef, "builder-1", { token: tok("builder-1"), now: T0, ttlMs: 100 * 365 * 24 * 60 * 60_000, newLeaseId: () => lease }).ok).toBe(true);
+        run = store.startRun({ taskRef, leaseId: lease, runner: "builder-1", branch: "feat/a", worktree, now: T0, ...presented(store, taskRef, "builder") });
+      }
+      return build(store, request({ leaseId: lease, runId: run, agent: revisingAgent({ ...goodProposal, reason: `Reason ${count}` }) }));
+    };
+    expect(await revise(1)).toMatchObject({ reason: "plan-revised" });
+    expect(await revise(2)).toMatchObject({ reason: "plan-revised" });
+    expect(await revise(3)).toMatchObject({ ok: false, reason: "plan-revision-blocked", message: "Reason 3" });
+    const waiting = store.latestPlanRevision(taskRef)!;
+    expect(waiting).toMatchObject({ status: "blocked", authorityKind: "plan-only", changedFields: [] });
+    expect(store.currentPlanRevision(taskRef)?.reason).toBe("Reason 2");
+    expect(store.activeHold(taskRef, T0)).toMatchObject({ ownerKind: "revision", ownerId: String(waiting.id), reason: expect.stringContaining("builds already changed its plan twice") });
+    // Keeping the current plan doesn't start the count again; accepting the change does.
+    const decide = (outcome: "applied" | "rejected") => {
+      expect(store.resolvePlanRevision(store.latestPlanRevision(taskRef)!.id, outcome, "alex", T0)).toBe(true);
+      store.releaseOwnedHold("revision", String(store.latestPlanRevision(taskRef)!.id));
+    };
+    decide("rejected");
+    expect(await revise(4)).toMatchObject({ reason: "plan-revision-blocked" });
+    decide("applied");
+    expect(await revise(5)).toMatchObject({ reason: "plan-revised" });
+  });
+
   test("a revision filed after the signed scope moved waits for a person, behind a named hold", async () => {
     // The defense is not against the proposal — a builder's proposal carries
     // no scope fields at all — but against the world moving under a live
@@ -5065,6 +5093,15 @@ describe("adaptive execution plans", () => {
         taskRef: ref, leaseId: "test-lease", runner: "builder-1", branch: "feat/a", worktree, now: T0,
         ...presented(bare, ref, "builder"),
       });
+
+      // An answer the brief never offered changes nothing by itself: it is refused like any status nobody knows.
+      const revising: Runner = async (_file, args, options) => {
+        write(join(options?.cwd ?? worktree, attemptFile(args[args.indexOf("-p") + 1]!, "PROPOSAL")!), JSON.stringify(goodProposal));
+        write(join(options?.cwd ?? worktree, readBrief(args).done!), JSON.stringify({ version: 2, status: "plan-revision", planRevision: goodProposal }));
+        return { ...OK, stdout: AGENT_SAID };
+      };
+      expect(await build(bare, request({ taskRef: ref, runId: bareRun, agent: revising }))).toMatchObject({ ok: false, reason: "no-handoff" });
+      expect(bare.listPlanRevisions(ref)).toHaveLength(0);
 
       const result = await build(bare, request({ taskRef: ref, runId: bareRun, agent: checkpointingAgent([]) }));
 

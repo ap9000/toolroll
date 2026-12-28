@@ -145,7 +145,7 @@ import {
   storeEvidence,
   validateScreenshotBytes,
   imageDimensions,
-  SCREENSHOT_BYTE_CAP, boundStreamHeadTail, HANDOFF_PREFIX, PROOF_PREFIX, PROPOSAL_PREFIX, sameAttempt } from "./evidence.js";
+  SCREENSHOT_BYTE_CAP, boundStreamHeadTail, HANDOFF_PREFIX, PROOF_PREFIX, PROPOSAL_PREFIX, quarantineMailbox, sameAttempt } from "./evidence.js";
 import { deliverCodeMap } from "./code-map-admission.js";
 import { attemptKeyOf, closeRunQuestions, noteOpenTool, recordAgentTurn } from "./agent-board.js";
 import { builderLog, openStatusFile, pulseAgentBoard, startBranchWatch, removeStatusFile, statusBrief, type AgentPulseState } from "./agent-pulse.js";
@@ -156,7 +156,7 @@ import { parseHandoffArtifact, readHandoffResult, type HandoffArtifact, type Han
 import { wrapUpShare, wrapUpTimeLeft, wrapUpWords, type WrapUpShare } from "./handoff-wrap-up.js";
 import { readVerifiedCommit } from "./commit-extract.js";
 import { captureReviewContext } from "./review-context.js";
-import { splitResultFile } from "./build-result-file.js";
+import { listsPictures, splitResultFile } from "./build-result-file.js";
 import { milestoneSnapshot } from "./milestone-log.js";
 import { saveFailingFirstReport } from "./failing-first.js";
 import { automaticReviewWanted } from "./review-switch.js";
@@ -1681,6 +1681,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     const parsedPlan = parseExecutionPlanDocument(planDocument);
     if (parsedPlan.ok) milestones = milestonesOf(parsedPlan.document);
   }
+  const revisable = milestones.length === 0 ? null : planRevisionHash;
   // Stamped BEFORE the agent is invoked, so a run always carries the exact
   // plan and the exact authority it started under — even if the agent never
   // touches either protocol file.
@@ -2018,9 +2019,9 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     // real plan with real milestones to checkpoint against: no plan means
     // no revision to name, no ids to report, and nothing to propose a
     // replacement for.
-    milestones.length === 0 || planRevisionHash === null
+    revisable === null
       ? null
-      : { revision: planRevisionNumber, hash: planRevisionHash, milestones, ...(statusName === null ? { progress } : {}) },
+      : { revision: planRevisionNumber, hash: revisable, milestones, ...(statusName === null ? { progress } : {}) },
     scope === null ? [] : flowGoalCuts(store, scope.taskId, scope.goal),
     steerBox === null ? null : { folder: steerFolder, key: steerBox.key, live: liveSession !== null },
     briefCheck,
@@ -2088,7 +2089,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
         runner, provider, scope, effective, answers, timeoutMs, root, mailbox, done, proof, rubric,
         ...(preparedEvidence ? { preparedEvidence } : {}),
         clock, fenced: () => fencedMidBuild,
-        plan: { proposal, revision: planRevisionNumber, authority, progress: progressState },
+        plan: { proposal: revisable === null ? null : proposal, revision: planRevisionNumber, authority, progress: progressState },
       };
       const outcome: AgentOutcome = { code: 0, stderr: "", timedOut: false, notFound: false, sessionId: null, initFailed: false, finalMessage: `prepared candidate ${prepared.slice(0, 7)}`, usage: { tokensIn: null, tokensOut: null, costUsd: null } };
       return await settleProviderOutcome(captured, outcome);
@@ -2306,7 +2307,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     store, request, agent, git, worktree, branch, baseRevision, taskId, taskRef,
     runner, provider, scope, effective, answers, timeoutMs, root, mailbox, done, proof, rubric,
     clock, fenced: () => fencedMidBuild,
-    plan: { proposal, revision: planRevisionNumber, authority, progress: progressState },
+    plan: { proposal: revisable === null ? null : proposal, revision: planRevisionNumber, authority, progress: progressState },
     ...(liveSession === null ? {} : { live: { close: liveSession.closeReason, maxTurns: liveSession.maxTurns } }),
     ...(investigateMode && investigateDir !== null && investigateBefore !== null ? { investigate: { dir: investigateDir, before: investigateBefore } } : {}),
     skills: projectSkills,
@@ -2591,8 +2592,8 @@ export async function captureInvestigateSnapshot(
 
 /** What settlement needs to know about the plan this attempt built against. */
 type PlanBinding = {
-  /** This attempt's terminal revision-proposal file, worktree-relative. */
-  proposal: string;
+  /** This attempt's terminal revision-proposal file, worktree-relative. Null when its brief had no plan to revise. */
+  proposal: string | null;
   /** The revision number the brief named — what a page and a page's
    * notification say out loud. */
   revision: number;
@@ -2796,7 +2797,7 @@ async function settleOutcome(captured: CapturedBuild, result: AgentOutcome): Pro
   if (captured.rubric !== undefined) {
     try { unlinkSync(join(captured.worktree, captured.rubric)); } catch { /* The commit gate still excludes it. */ }
   }
-  const { store, request, agent, git, worktree, branch, baseRevision, taskId, taskRef, provider, scope, effective, answers, timeoutMs, root, mailbox, done, clock } = captured;
+  const { store, request, git, worktree, branch, baseRevision, taskId, taskRef, provider, scope, effective, answers, timeoutMs, root, mailbox, done, clock } = captured;
   // THE STOP FENCE after the provider (v52): a stop recorded while the
   // agent ran ends the attempt HERE, before any handoff is read, any park
   // sealed, or any commit made — whatever the process wrote is preserved
@@ -2850,7 +2851,7 @@ async function settleOutcome(captured: CapturedBuild, result: AgentOutcome): Pro
     const said = agentSaidTail(result.stderr.trim() !== "" ? result.stderr : result.finalMessage);
     return { ok: false, reason: ceiling ? "agent" : "agent-error", message: agentExitWords(result), ...(said.length === 0 ? {} : { agentSaid: said }) };
   }
-  if (captured.live?.close === "turn-budget" && ![done, mailbox, captured.plan?.proposal].some(name => name !== undefined && (existsSync(join(worktree, name)) || (captured.investigate !== undefined && existsSync(join(captured.investigate.dir, name)))))) {
+  if (captured.live?.close === "turn-budget" && ![done, mailbox, captured.plan?.proposal].some(name => name != null && (existsSync(join(worktree, name)) || (captured.investigate !== undefined && existsSync(join(captured.investigate.dir, name)))))) {
     return { ok: false, reason: "agent", message: agentExitWords({ ...result, ending: { subtype: "error_max_turns", turns: captured.live.maxTurns } }) };
   }
 
@@ -2897,56 +2898,10 @@ async function settleOutcome(captured: CapturedBuild, result: AgentOutcome): Pro
     } catch {
       // Bookkeeping never fails an attempt — the same rule as the pulse.
     }
-    const revised = settleRevisionProposal(captured, captured.plan);
-    // A filed proposal is terminal for this attempt: no handoff is
-    // required, nothing commits, and the rest of settlement is skipped
-    // exactly the way a park skips it.
-    if (revised !== null) return revised;
   }
 
-  const parked = await ingestPark({
-    profile: effective.profile,
-    skills: captured.skills ?? null,
-    store,
-    request,
-    agent,
-    git,
-    worktree,
-    ...(captured.investigate !== undefined ? { mailboxDir: captured.investigate.dir, investigateMode: true } : {}),
-    mailbox,
-    baseRevision,
-    root,
-    sessionId: result.sessionId ?? undefined,
-    acpLoadSession,
-  });
-  if (stopRequestedFor(store, request.runId, request.shouldStop)) return { ok: false, reason: "stopped", message: await stoppedWords(captured) };
-  if (parked !== null && "exhausted" in parked) {
-    const kept = captured.investigate === undefined ? await keepForNextAgent(captured) : null;
-    return kept ?? { ok: false, reason: "agent", message: "The agent ran out of its plan while correcting its answer." };
-  }
-  if (parked !== null) {
-    if ("fenced" in parked) {
-      return {
-        ok: false,
-        reason: "fenced",
-        message: `${taskId}'s lease did not survive its repair turns — the park is not this lease's to seal`,
-      };
-    }
-    if (parked.ok) {
-      const modified = await proveInvestigateWorkspace(captured);
-      if (modified !== null) return modified;
-      return { ok: true, parked: parked.park, branch };
-    }
-    // A correction turn its settings refused a tool: said as that, never as a malformed decision.
-    const deniedRepair = parked.problems.find(problem => problem.reason === "tool-denied");
-    if (deniedRepair !== undefined) return { ok: false, reason: "tool-denied", message: deniedRepair.message };
-    return {
-      ok: false,
-      reason: "malformed-decision",
-      message: `the agent parked, but the payload is not a decision: ${parked.problems.map(problem => problem.reason).join(", ")}`,
-      problems: parked.problems,
-    };
-  }
+  const asked = await settleAsked(captured, result.sessionId ?? undefined, acpLoadSession);
+  if (asked !== null) return asked;
 
   // The branch and HEAD laws (proveBranchAndHead): the agent's word about staying put is not evidence.
   { const moved = await proveBranchAndHead(captured); if (moved !== null) return moved; }
@@ -3295,6 +3250,7 @@ async function settleOutcome(captured: CapturedBuild, result: AgentOutcome): Pro
  */
 function settleRevisionProposal(captured: CapturedBuild, binding: PlanBinding): BuildResult | null {
   const { store, request, worktree, taskId, taskRef, root, clock } = captured;
+  if (binding.proposal === null) return null;
   const path = join(worktree, binding.proposal);
   const read = readMailbox(path, REVISION_LIMITS.payload);
   if (!read.ok && read.missing) return null;
@@ -3426,7 +3382,7 @@ function settleRevisionProposal(captured: CapturedBuild, binding: PlanBinding): 
   }
   return {
     ok: false,
-    reason: sealed.authorityKind === "plan-only" ? "plan-revised" : "plan-revision-blocked",
+    reason: sealed.applied ? "plan-revised" : "plan-revision-blocked",
     message: proposal.reason,
   };
 }
@@ -4212,6 +4168,64 @@ async function keptWorkResult(captured: CapturedBuild, base: string, head: strin
   return { ok: true, committed: true, branch, summary };
 }
 
+/**
+ * What an attempt ended with instead of a handoff: a plan revision or a question. Null when it left neither. Read here for
+ * the build's own turn and for the turn that repairs a failed check, so neither one's question can be lost.
+ */
+async function settleAsked(captured: CapturedBuild, sessionId: string | undefined, acpLoadSession: boolean | null): Promise<BuildResult | null> {
+  const { store, request, agent, git, worktree, mailbox, baseRevision, root, branch, taskId, effective } = captured;
+  // A filed proposal is terminal for this attempt: no handoff is
+  // required, nothing commits, and the rest of settlement is skipped
+  // exactly the way a park skips it.
+  const revised = captured.plan === undefined ? null : settleRevisionProposal(captured, captured.plan);
+  if (revised !== null) return revised;
+
+  const parked = await ingestPark({
+    profile: effective.profile,
+    skills: captured.skills ?? null,
+    store,
+    request,
+    agent,
+    git,
+    worktree,
+    ...(captured.investigate !== undefined ? { mailboxDir: captured.investigate.dir, investigateMode: true } : {}),
+    mailbox,
+    baseRevision,
+    root,
+    sessionId,
+    acpLoadSession,
+  });
+  if (stopRequestedFor(store, request.runId, request.shouldStop)) return { ok: false, reason: "stopped", message: await stoppedWords(captured) };
+  if (parked !== null && "exhausted" in parked) {
+    const kept = captured.investigate === undefined ? await keepForNextAgent(captured) : null;
+    return kept ?? { ok: false, reason: "agent", message: "The agent ran out of its plan while correcting its answer." };
+  }
+  if (parked !== null) {
+    if ("fenced" in parked) {
+      return {
+        ok: false,
+        reason: "fenced",
+        message: `${taskId}'s lease did not survive its repair turns — the park is not this lease's to seal`,
+      };
+    }
+    if (parked.ok) {
+      const modified = await proveInvestigateWorkspace(captured);
+      if (modified !== null) return modified;
+      return { ok: true, parked: parked.park, branch };
+    }
+    // A correction turn its settings refused a tool: said as that, never as a malformed decision.
+    const deniedRepair = parked.problems.find(problem => problem.reason === "tool-denied");
+    if (deniedRepair !== undefined) return { ok: false, reason: "tool-denied", message: deniedRepair.message };
+    return {
+      ok: false,
+      reason: "malformed-decision",
+      message: `the agent parked, but the payload is not a decision: ${parked.problems.map(problem => problem.reason).join(", ")}`,
+      problems: parked.problems,
+    };
+  }
+  return null;
+}
+
 /** The short turn a stopped agent's own session is resumed with. */
 function handoffResumePrompt(done: string, problem: string, limits: AgentBudgetLimits): string {
   return [
@@ -4305,7 +4319,7 @@ async function resumeUnhandedWork(captured: CapturedBuild, sessionId: string | u
     if (splitAttemptResult(captured) !== null) return false;
     return (() => { const read = readMailbox(join(worktree, done)); return !read.ok ? read.missing || read.bytesOriginal !== undefined : !parseHandoff(read.raw.toString("utf8")).ok; })() &&
     !existsSync(join(worktree, mailbox)) &&
-    (captured.plan === undefined || !existsSync(join(worktree, captured.plan.proposal)));
+    (captured.plan?.proposal == null || !existsSync(join(worktree, captured.plan.proposal)));
   };
   if (!waiting() || !canResumeSession(captured, sessionId, acpLoadSession)) return null;
   const changes = await unhandedChanges(git, worktree);
@@ -4665,6 +4679,7 @@ async function selfCheckBuild(
 
   const changed = await git(GIT, ["--no-optional-locks", "diff", "--name-only", "--no-renames", "-z", base, head, "--"], { cwd: worktree });
   const tests = changed.code === 0 ? touchedTestFiles(worktree, changed.stdout.split("\0").filter(one => one !== "")) : [];
+  const earlier = readMailbox(join(worktree, captured.proof), PROOF_LIMITS.payload);
   const spoken = await invokeAgent(
     store,
     admitted.runId,
@@ -4709,6 +4724,7 @@ async function selfCheckBuild(
   const ranTurn = spoken.kind === "ran" && !spoken.outcome.timedOut && spoken.outcome.code === 0 && !spoken.outcome.initFailed;
   // Split like any other result: what this turn lists (screenshots) counts, and a part that can't be used stops it.
   const refused = ranTurn ? splitAttemptResult(captured) : null;
+  const asks = ranTurn && refused === null && [captured.mailbox, captured.plan?.proposal].some(name => name != null && existsSync(join(worktree, name)));
   const read = readMailbox(join(worktree, done));
   try { unlinkSync(join(worktree, done)); } catch { /* missing: nothing handed off */ }
   const parsed = read.ok ? parseHandoff(read.raw.toString("utf8")) : null;
@@ -4724,7 +4740,7 @@ async function selfCheckBuild(
     }
   }
   store.finishRun(admitted.runId, stopped ? { outcome: "failed", reason: "environment-blocked", now: clock() }
-    : { outcome: ranTurn && parsed?.ok === true ? "built" : "failed", reason: spoken.kind === "refused" ? spoken.reason : "self-check", now: clock() });
+    : { outcome: ranTurn && (asks || parsed?.ok === true) ? "built" : "failed", reason: spoken.kind === "refused" ? spoken.reason : "self-check", now: clock() });
   // A tool its settings blocked: the repair's handoff and changes are never committed as a fix.
   if (spoken.kind === "refused" && spoken.reason === "tool-denied") return { ok: false, ending: { ok: false, reason: "tool-denied", message: spoken.diagnostic ?? "the agent's own settings blocked a tool it needed" } };
   if (spoken.kind === "refused" && spoken.acp?.failureKind === "resume-unsupported") recordRunAcpCapabilities(store, request.runId, { loadSession: false }, clock());
@@ -4737,6 +4753,9 @@ async function selfCheckBuild(
 
   // Only a repair turn that ran cleanly hands off a fix; otherwise its changes are saved, never committed.
   if (refused !== null) return { ok: false, ending: { ok: false, reason: "no-op", message: unusablePart(refused) } };
+  // One that asks instead: a person answers, or the plan changes, and the committed result waits on its branch for the next attempt.
+  const answered = asks ? await settleAsked(captured, sessionId, input.acpLoadSession) : null;
+  if (answered !== null) return { ok: false, ending: answered };
   const second = ranTurn && parsed !== null && parsed.ok ? parsed.handoff : null;
   if (second === null || second.status !== "completed") {
     const left = await unhandedChanges(git, worktree);
@@ -4764,6 +4783,12 @@ async function selfCheckBuild(
     if (nowHead.code !== 0 || nowHead.stdout.trim() === "") return { ok: false, ending: { ok: false, reason: "git", message: `could not re-read HEAD in ${worktree} (${gitFailureWords(nowHead)})` } };
     head = nowHead.stdout.trim();
     recordOwnCommit(store, request.runId, head, clock());
+    // The first handoff's pictures show the result before this fix. Only what the fix lists itself is proof of it.
+    const now = readMailbox(join(worktree, captured.proof), PROOF_LIMITS.payload);
+    if (earlier.ok && now.ok && now.raw.equals(earlier.raw) && !(read.ok && listsPictures(read.raw.toString("utf8")))) {
+      if (!quarantineMailbox(join(worktree, captured.proof), root, request.runId)) return { ok: false, ending: { ok: false, reason: "no-op", message: unusablePart(captured.proof) } };
+      store.addRunNote(request.runId, "Toolroll", "The pictures listed before the self-check's fix don't show the fixed result, so they weren't used.", clock());
+    }
   }
 
   // Re-run the approved quick check ONCE on the updated commit so the recorded status is truthful.
