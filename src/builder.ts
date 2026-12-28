@@ -28,7 +28,7 @@ import type { LaunchNetwork } from "./invoke.js";
 import type { ProviderId } from "./contracts/provider.js";
 import { fullAccessProfile, isAcpProvider } from "./acp-agents.js";
 import { OBSERVATION_MAILBOX, observationBrief, parseObservationCases, collectObservations } from "./observations.js";
-import { checkCommandFor, effectiveCheckLevel, recordRunCheckLevel } from "./check-levels.js";
+import { checkCommandFor, effectiveCheckLevel, recordRunCheckLevel, runCheckLevel } from "./check-levels.js";
 import { captureCheckConditions, learnRequestFor, recordCheckFacts, type CheckConditions } from "./check-facts.js";
 import { queueBatchCheck } from "./batch-checks.js";
 import { batchesFullCheck } from "./batch-policy.js";
@@ -47,7 +47,7 @@ import { knowledgeContext } from "./project-knowledge.js";
 import { renderStandingDirectionsPrompt } from "./standing-directions.js";
 import { flowGoalCuts } from "./flow-engine.js";
 import { readCodingHandoff, verifyCodingHandoffBase } from "./agent-thread/coding-compat.js";
-import { PREPARED_EVIDENCE_FILE, preparedEvidenceGit, preparedScreenshotMatches, preparedWords, readPreparedEvidence, writePreparedEvidence, type PreparedEvidence } from "./prepared-evidence.js";
+import { PREPARED_EVIDENCE_FILE, preparedEvidenceGit, preparedScreenshotMatches, preparedWords, readInCheckout, readPreparedEvidence, writePreparedEvidence, type PreparedEvidence } from "./prepared-evidence.js";
 /**
  * The first thing here that runs an agent.
  *
@@ -3034,11 +3034,14 @@ async function settleOutcome(captured: CapturedBuild, result: AgentOutcome): Pro
 
   // The commit of an earlier attempt whose worker died before checking it. Whether the agent calls that "completed" or
   // "no-change", it's a finished build: checked, reviewed and published like any other. Never for a Flexible Ship's check
-  // task, which takes only its Ship's imported commit (below). The same goes for the commit whose failed check this computer
-  // kept an earlier attempt from repairing, when nothing is left to change.
+  // task, which takes only its Ship's imported commit (below). The same goes, when its agent finds nothing to change, for a
+  // revision of a build whose check failed, and for the commit whose failed check this computer kept an earlier attempt
+  // from repairing.
   const finishesLostCommit = dirty.length === 0 && pinnedBase !== baseRevision && captured.investigate === undefined && !observation
     && flexibleAdoption(store, taskId, null, null) === null
-    && (startedOnOwnCommit(store, { taskRef, branch }, baseRevision) || handoff.status === "no-change" && store.keptResultAwaitsRepair(taskRef, branch, baseRevision, request.runId));
+    && (startedOnOwnCommit(store, { taskRef, branch }, baseRevision)
+      || handoff.status === "no-change" && await startsFromUnrepaired(captured, baseRevision, pinnedBase));
+  if (finishesLostCommit === null) return keptWorkUnread(captured);
   // An update that needed no edit is the saved work on today's main: a result like any other, reviewed and finished as one.
   if (handoff.status === "no-change" && !finishesLostCommit && !(dirty.length === 0 && pinnedBase !== baseRevision && onlyUpdatesSavedWork(captured, baseRevision))) {
     if (dirty.length > 0 && captured.investigate === undefined) {
@@ -3116,6 +3119,7 @@ async function settleOutcome(captured: CapturedBuild, result: AgentOutcome): Pro
 
   // completed
   const finishesKeptWork = finishesLostCommit || dirty.length === 0 && await startsFromKeptWork(captured, baseRevision, pinnedBase);
+  if (finishesKeptWork === null) return keptWorkUnread(captured);
   if (dirty.length === 0 && !finishesKeptWork) {
     return {
       ok: false,
@@ -3506,8 +3510,7 @@ async function settleProof(
   const screenshots: ScreenshotOutcome[] =
     proofParse !== null && proofParse.ok
       ? proofParse.proof.screenshots.map(shot => {
-          const path = join(worktree, shot.path);
-          const found = readMailbox(path, SCREENSHOT_BYTE_CAP);
+          const found = readInCheckout(worktree, shot.path, SCREENSHOT_BYTE_CAP);
           if (!found.ok) {
             return { path: shot.path, ok: false, problem: found.missing ? "the file does not exist" : found.problem };
           }
@@ -4137,6 +4140,65 @@ function onlyUpdatesSavedWork({ store, request, investigate, branch }: CapturedB
 }
 
 /**
+ * Whether this attempt starts at the result of a build whose check didn't pass. That build went to nobody for review, so
+ * once the check passes (what failed it was outside the code, and somebody put that right), this one owes the review. The
+ * same goes for a repair of it that was saved unfinished, when the next attempt finds nothing left to change there. Null
+ * when git can't say.
+ */
+async function startsFromFailedCheck(captured: CapturedBuild, baseRevision: string, pinnedBase: string): Promise<boolean | null> {
+  const { store, request, branch } = captured;
+  const source = store.revisionSourceOf(request.taskRef)?.sourceRun ?? null;
+  const check = source === null ? null : store.runCheckFor(source);
+  if (source === null || check === null || check.status === "passed" || runCheckLevel(store, source) === "off") return false;
+  // Only from where Toolroll itself put the branch, as in onlyUpdatesSavedWork.
+  return baseRevision === store.getRun(source)?.headRevision || baseRevision === store.latestBranchBaseMove(request.taskRef, branch)?.from
+    || await startsFromUnhandedWork(captured, baseRevision, pinnedBase);
+}
+
+/** Whether this attempt starts at a result that still owes its review, by either way above or below. Null when git can't say
+ * of one and the other isn't so: that is never a no. */
+async function startsFromUnrepaired(captured: CapturedBuild, baseRevision: string, pinnedBase: string): Promise<boolean | null> {
+  const kept = await startsFromKeptResult(captured, baseRevision, pinnedBase);
+  return kept || await startsFromFailedCheck(captured, baseRevision, pinnedBase) || kept;
+}
+
+/** Git couldn't say what this attempt starts from. The attempt fails: work nobody reviewed may never pass for no change. */
+const keptWorkUnread = ({ branch, worktree }: CapturedBuild): BuildResult =>
+  ({ ok: false, reason: "git", message: `git could not say what earlier attempts left on ${branch}. It is still there, in ${worktree}, and the next attempt looks again` });
+
+/** One read-only question about saved work, asked again once when it fails. Null when git still can't say. */
+async function askGit({ git, worktree }: CapturedBuild, args: string[], answers: readonly number[]): Promise<{ code: number | null; stdout: string } | null> {
+  for (let left = 2; left > 0; left--) {
+    const said = await git(GIT, ["--no-optional-locks", ...args], { cwd: worktree });
+    if (answers.includes(said.code ?? -1)) return said;
+  }
+  return null;
+}
+
+/** The commit an earlier attempt finished, whose failed quick check this computer kept it from repairing. Once a person
+ * fixed that, there may be nothing left to change; every check still runs on this attempt's own result. Null when git
+ * can't say. */
+async function startsFromKeptResult(captured: CapturedBuild, baseRevision: string, pinnedBase: string): Promise<boolean | null> {
+  const { store, request, branch } = captured;
+  if (!store.keptResultAwaitsRepair(request.taskRef, branch, baseRevision, request.runId)) return false;
+  const finished = await askGit(captured, ["diff", "--quiet", pinnedBase, baseRevision, "--"], [0, 1]);
+  return finished === null ? null : finished.code === 1;
+}
+
+/** The work-in-progress commit itself, still at the branch's tip (startsFromKeptWork). Null when git can't say. */
+async function startsFromUnhandedWork(captured: CapturedBuild, baseRevision: string, pinnedBase: string): Promise<boolean | null> {
+  const { store, request, branch } = captured;
+  const kept = store.runsFor(request.taskRef).some(one =>
+    one.id < request.runId && one.role === "builder" && one.branch === branch && (endedInterrupted(one) || (one.outcome === "failed" && (one.reason === "no-handoff" || one.reason === "usage-exhausted"))));
+  if (!kept) return false;
+  const message = await askGit(captured, ["log", "-1", "--format=%B", baseRevision], [0]);
+  if (!message?.stdout.includes(WIP_COMMIT_WORDS)) return message === null ? null : false;
+  // --quiet exits 1 exactly when the two sides differ.
+  const changed = await askGit(captured, ["diff", "--quiet", pinnedBase, baseRevision, "--"], [0, 1]);
+  return changed === null ? null : changed.code === 1;
+}
+
+/**
  * Whether this attempt starts from the work-in-progress commit an earlier
  * no-handoff attempt of this task left (keepUnhandedWork), with changes
  * against the task's original base. That commit's changes are the unfinished
@@ -4144,30 +4206,19 @@ function onlyUpdatesSavedWork({ store, request, investigate, branch }: CapturedB
  * that finds them complete and hands off `completed` with a clean tree has
  * done the work, not claimed work it never did.
  */
-async function startsFromKeptWork(captured: CapturedBuild, baseRevision: string, pinnedBase: string): Promise<boolean> {
-  const { store, request, git, worktree, branch } = captured;
+async function startsFromKeptWork(captured: CapturedBuild, baseRevision: string, pinnedBase: string): Promise<boolean | null> {
+  const { store, request, branch } = captured;
   if (pinnedBase === baseRevision) return false;
   if (onlyUpdatesSavedWork(captured, baseRevision)) return true;
   // An earlier attempt's committed work that its self-check already brought up to date with main (builder-self-check.ts):
   // it was handed off as completed and committed, so finishing it with nothing left to change is not a no-op.
   if (buildCatchUpOf(store, request.taskRef, branch) === pinnedBase) {
-    const caughtUp = await git(GIT, ["--no-optional-locks", "diff", "--quiet", pinnedBase, baseRevision, "--"], { cwd: worktree });
-    if (caughtUp.code === 1) return true;
+    const caughtUp = await askGit(captured, ["diff", "--quiet", pinnedBase, baseRevision, "--"], [0, 1]);
+    if (caughtUp?.code !== 0) return caughtUp && true;
   }
-  // The commit an earlier attempt finished, whose failed quick check this computer kept it from repairing. Once a person
-  // fixed that, there may be nothing left to change; every check still runs on this attempt's own result.
-  if (store.keptResultAwaitsRepair(request.taskRef, branch, baseRevision, request.runId)) {
-    const finished = await git(GIT, ["--no-optional-locks", "diff", "--quiet", pinnedBase, baseRevision, "--"], { cwd: worktree });
-    if (finished.code === 1) return true;
-  }
-  const kept = store.runsFor(request.taskRef).some(one =>
-    one.id < request.runId && one.role === "builder" && one.branch === branch && (endedInterrupted(one) || (one.outcome === "failed" && (one.reason === "no-handoff" || one.reason === "usage-exhausted"))));
-  if (!kept) return false;
-  const message = await git(GIT, ["--no-optional-locks", "log", "-1", "--format=%B", baseRevision], { cwd: worktree });
-  if (message.code !== 0 || !message.stdout.includes(WIP_COMMIT_WORDS)) return false;
-  // --quiet exits 1 exactly when the two sides differ.
-  const changed = await git(GIT, ["--no-optional-locks", "diff", "--quiet", pinnedBase, baseRevision, "--"], { cwd: worktree });
-  return changed.code === 1;
+  const finished = await startsFromKeptResult(captured, baseRevision, pinnedBase);
+  if (finished !== false) return finished;
+  return startsFromUnhandedWork(captured, baseRevision, pinnedBase);
 }
 
 /**

@@ -16,6 +16,7 @@ import { build, type Runner } from "./builder.js";
 import { acquire, release } from "./claim.js";
 import { createHash } from "node:crypto";
 import { readVerifiedArtifact, writeEvidenceFile } from "./evidence.js";
+import { run as exec } from "./exec.js";
 import { forgetSettledHandoff } from "./handoff-taken.js";
 import { parseHandoffResult, structuredHandoffView } from "./result-evidence-readers.js";
 import { wholeChangeBaseOf } from "./task-base.js";
@@ -326,7 +327,7 @@ describe("builder self-check on current main", () => {
     }
   });
 
-  test.each(["at once", "at once, by an agent that says nothing changed", "after a retry this computer stops too", "after a retry that runs out of time"])("a repair this computer stops keeps the committed result with its failed check, says why, and can be finished once that is fixed: %s", async when => {
+  test.each(["at once", "at once, by an agent that says nothing changed", "at once, but git can't say what was changed", "after a retry this computer stops too", "after a retry that runs out of time"])("a repair this computer stops keeps the committed result with its failed check, says why, and can be finished once that is fixed: %s", async when => {
     const taskId = "t-sc-blocked", { store, taskRef, runId, wt, evidence, sh, handoffOf } = makeFixture(taskId, { quickCommand: "quick-check", checkLevel: "quick" });
     try {
       let turns = 0, databaseUp = false, timesOut = false;
@@ -341,7 +342,7 @@ describe("builder self-check on current main", () => {
         return { ...OK, stdout: JSON.stringify({ result: "ok", session_id: "sess-db" }) };
       };
       const verify: Runner = async () => databaseUp ? OK : { code: 1, stdout: "", stderr: "connection refused\n", timedOut: false, notFound: false };
-      const attempt = (run: number, leaseId: string) => build(store, { taskId, taskRef, runner: "builder-1", leaseId, worktree: wt, branch: "feat/a", now: T0, clock: () => T0, runId: run, evidenceRoot: evidence, agent, verify });
+      const attempt = (run: number, leaseId: string, over: { git?: Runner } = {}) => build(store, { taskId, taskRef, runner: "builder-1", leaseId, worktree: wt, branch: "feat/a", now: T0, clock: () => T0, runId: run, evidenceRoot: evidence, agent, verify, ...over });
 
       const settled = await attempt(runId, "lease-sc");
       expect(settled).toMatchObject({ ok: true, committed: true, summary: "Updated names." });
@@ -376,6 +377,13 @@ describe("builder self-check on current main", () => {
       }
       databaseUp = true;
       const again = start("lease-again");
+      if (when.includes("git can't")) {
+        // Never taken for "nothing changed": that would finish work nobody reviewed.
+        const git: Runner = async (file, args, options) => args.includes("--quiet") && args.includes(head) ? { ...OK, code: 128, stderr: "fatal: no" } : exec(file, args, options);
+        expect(await attempt(again, "lease-again", { git })).toMatchObject({ ok: false, reason: "git" });
+        expect(turns).toBe(3);
+        return;
+      }
       expect(await attempt(again, "lease-again")).toMatchObject({ ok: true, committed: true });
       expect(turns).toBe(when.startsWith("at once") ? 3 : 4);
       expect(sh("rev-parse", "HEAD")).toBe(head);

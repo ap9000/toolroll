@@ -11,6 +11,7 @@
 import { cliApprover } from "../test/cli-world.js";
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,6 +20,7 @@ import { runOperate, EXIT } from "./operate.js";
 import { run as exec } from "./exec.js";
 import { openStore } from "./store.js";
 import { acquire } from "./claim.js";
+import { recordTakenHandoff } from "./handoff-taken.js";
 import { WorktreePool } from "./worktree.js";
 import type { Runner } from "./builder.js";
 import { createSweepSupervisor, storageSweepSupervisor } from "./storage-sweep-process.js";
@@ -689,5 +691,45 @@ describe("watch — the loop, zero tokens idle", () => {
     const second = await run(["tick", "--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", pool, "--json"], recoveryAgent);
     expect(second).toBe(EXIT.refused);
     expect(payload()).toMatchObject({ ok: false, reason: "empty" });
+  });
+
+  // The end of `--for` used to wait for as long as something of a lost attempt still ran: here, its project check. SIGTERM
+  // never did, and leaves the same behind.
+  test.each(["its time runs out", "SIGTERM"])("a recovery its predecessor's check holds up doesn't hold up the watch (%s)", async how => {
+    const { runnerToken, approverToken } = await setup();
+    await approved("t-1", approverToken);
+    const store = openStore(db), past = new Date(Date.now() - 10 * 60_000);
+    const check = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", detached: true });
+    const lost = Promise.withResolvers<void>();
+    check.once("exit", () => lost.resolve());
+    const patience = setTimeout(() => check.kill("SIGKILL"), 30_000); // guard: bound what a watch that never ends would wait for
+    try {
+      const ref = store.refFor("built-in", "t-1").id;
+      expect(acquire(store, ref, "builder-1", { token: runnerToken, now: past, ttlMs: 60 * 60_000, newLeaseId: () => "lease-dead" })).toMatchObject({ ok: true });
+      store.setTaskState("t-1", "running", past);
+      const id = store.startRun({ taskRef: ref, leaseId: "lease-dead", runner: "builder-1", branch: "toolroll/t-1", worktree: join(pool, "x"), now: past, ...presented(store, ref, "builder") });
+      // It was built by a pass that died after taking its agent's handoff, with the check still running.
+      recordTakenHandoff(store, id, past);
+      store.recordRunProcess(id, check.pid!, past, true);
+      const watch = (time: string, stop?: () => boolean) => run(["watch", "--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", pool,
+        "--for", time, "--tick-every", "3600000", "--bridge-every", "3600000", "--reconcile-every", "3600000"], agent, stop);
+      const held = () => lines.some(line => line.includes(`run #${id} remains held`));
+      const watched = watch(how === "SIGTERM" ? "120000" : "1000");
+      if (how === "SIGTERM") {
+        await vi.waitFor(() => expect(held()).toBe(true), { timeout: 20_000 });
+        process.emit("SIGTERM");
+      }
+      expect(await watched, lines.join("\n")).toBe(EXIT.ok);
+      expect(held(), lines.join("\n")).toBe(true);
+      // It ended first, and left the attempt as it was: still open, under its claim.
+      expect([check.exitCode, check.signalCode]).toEqual([null, null]);
+      expect(store.getRun(id)?.outcome).toBeNull();
+      expect(store.currentLiveLease(ref, new Date())).toBe("lease-dead");
+      check.kill("SIGKILL");
+      await lost.promise;
+      expect(await watch("60000", () => store.getRun(id)?.outcome !== null)).toBe(EXIT.ok);
+      expect(store.getRun(id)).toMatchObject({ outcome: "failed", reason: "interrupted" });
+      expect(store.getTask("t-1")?.state).toBe("queued");
+    } finally { clearTimeout(patience); check.kill("SIGKILL"); store.close(); }
   });
 });

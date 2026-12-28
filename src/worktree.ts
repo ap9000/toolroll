@@ -986,12 +986,17 @@ export class WorktreePool {
    * `git reset --hard` leaves untracked files behind and destroys work that
    * might have been repairable, which is why the failure taxonomy this project
    * borrows says to preserve a failed commit rather than blanket-reset.
+   *
+   * `leaseEpoch` is the lease the caller holds. A slow worker can wake after its attempt was recovered and the same
+   * checkout leased again: that lease isn't its to end, so nothing changes.
    */
-  async release(path: string, now: Date): Promise<LeaseResult> {
+  async release(path: string, now: Date, leaseEpoch?: string | null): Promise<LeaseResult> {
     const initial = this.store.getWorktree(path);
     if (initial === null) {
       return { ok: false, reason: "git", message: `${path} is not a worktree we made` };
     }
+    const moved: LeaseResult = { ok: false, reason: "held", message: `${path} has another lease now, so it was left alone` };
+    if (leaseEpoch !== undefined && (initial.leaseEpoch ?? null) !== leaseEpoch) return moved;
     if (busy.has(path)) {
       return { ok: false, reason: "in-use", message: `${path} is busy; try again in a moment` };
     }
@@ -1014,14 +1019,10 @@ export class WorktreePool {
       if (existing === null) {
         return { ok: false, reason: "git", message: `${path} is not a worktree we made` };
       }
-      if (existing.leaseEpoch !== initial.leaseEpoch) {
-        throw Error("Workspace owner changed during release");
-      }
+      if (existing.leaseEpoch !== initial.leaseEpoch) return moved;
 
       const dirty = await this.isDirty(path);
-      if (this.store.getWorktree(path)?.leaseEpoch !== existing.leaseEpoch) {
-        throw Error("Workspace owner changed during release");
-      }
+      if (this.store.getWorktree(path)?.leaseEpoch !== existing.leaseEpoch) return moved;
       // Free ports/DB resources using this lease's exact allocation token BEFORE publishing the checkout
       // as released, while holding `busy` + `reserveCheckout(path)` so no replacement lease can interleave.
       const expectedToken = typeof existing.leaseEpoch === "string" && existing.leaseEpoch !== ""

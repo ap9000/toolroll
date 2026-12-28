@@ -7,16 +7,22 @@
  * worker leaves: real Git, the real lease, settlement and recovery, with only the agent's detached host stood in for.
  */
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { build, type Runner } from "./builder.js";
-import { acquireIfReady, finalize, reap } from "./claim.js";
+import { acquireIfReady, currentClaim, finalize, reap } from "./claim.js";
 import { disposeBuildOutcome, type Disposition } from "./dispose.js";
 import { readVerifiedArtifact } from "./evidence.js";
+import * as engine from "./engine-launch.js";
 import { run } from "./exec.js";
 import { forgetClosedHandoffs, recordOwnCommit } from "./handoff-taken.js";
+import { hostIdentityKey } from "./host-custody.js";
 import { adoptStartupRunsForRepo } from "./operate.js";
+import * as hosts from "./run-host.js";
+import * as stores from "./store.js";
+import * as checkouts from "./worktree.js";
 import { wholeChangeBaseOf } from "./task-base.js";
 import { OK, T0, attemptFile, doneFrom, makeFixture, promptOf } from "../test/build-checkout.js";
 import { childHosts } from "../test/child-host.js";
@@ -318,6 +324,125 @@ describe("a worker dies after taking the build's handoff", () => {
       await recover(store, args);
       const { result } = await again("completed");
       expect(result).toMatchObject({ ok: false, reason: "commit-failure", message: expect.stringContaining(".envrc") });
+    } finally { await close(); }
+  });
+
+  test("nobody waits for the database while a recovery asks the engine what still runs", async () => {
+    const { store, runId, args, close } = await died("in the project check");
+    try {
+      const original = engine.execEngineLivenessSync, locked: string[] = [];
+      let probes = 0;
+      vi.spyOn(engine, "execEngineLivenessSync").mockImplementation((command, timeout) => {
+        probes++;
+        if ((store.handle as unknown as { isTransaction: boolean }).isTransaction) locked.push(command.join(" "));
+        return original(command, timeout);
+      });
+      await recover(store, args);
+      expect(store.getRun(runId)).toMatchObject({ reason: "interrupted" });
+      expect(probes).toBeGreaterThan(0);
+      expect(locked).toEqual([]);
+    } finally { await close(); }
+  });
+
+  test("a finished attempt whose hand-back fails is handed back by the next try", async () => {
+    const { store, taskRef, runId, wt, args, close } = await died("in the project check");
+    try {
+      // Its ending was written, but nothing of it was released.
+      store.finishRun(runId, { outcome: "failed", reason: "interrupted", now: T0 });
+      store.handle.prepare("DELETE FROM service_cursor WHERE key = ?").run(`host-quiescent:${runId}`);
+      store.handle.exec("CREATE TEMP TRIGGER full BEFORE UPDATE OF released_at ON worktree BEGIN SELECT RAISE(ABORT, 'the disk is full'); END");
+      const held: string[] = [];
+      const { tasks } = await adoptStartupRunsForRepo(store, { ...args, progress: line => {
+        if (!line.includes("remains held")) return;
+        held.push(line);
+        store.handle.exec("DROP TRIGGER full");
+      } });
+      await Promise.all(tasks);
+      expect(held).toEqual([expect.stringContaining("the disk is full")]);
+      expect(currentClaim(store, taskRef, T0)).toBeNull();
+      expect(store.getWorktree(wt)?.releasedAt).not.toBeNull();
+    } finally { await close(); }
+  });
+
+  test("a recovery waiting for its next try when the watch's time runs out doesn't take it", async () => {
+    const { store, taskRef, runId, args, close } = await died("in the project check");
+    try {
+      store.handle.exec("CREATE TEMP TRIGGER full BEFORE UPDATE OF released_at ON worktree BEGIN SELECT RAISE(ABORT, 'the disk is full'); END");
+      const { tasks } = await adoptStartupRunsForRepo(store, { ...args, progress: line => {
+        if (!line.includes("remains held")) return;
+        // Once it has begun to wait.
+        queueMicrotask(() => { store.windowEnded = true; store.handle.exec("DROP TRIGGER full"); });
+      } });
+      await Promise.all(tasks);
+      expect(store.windowEnded).toBe(true);
+      expect(store.getRun(runId)?.outcome).toBeNull();
+      expect(currentClaim(store, taskRef, T0)).toMatchObject({ leaseId: "lease-sc" });
+    } finally { await close(); }
+  });
+
+  test.each(["at once", "during its wait"])("nor does one whose claim couldn't be renewed yet, because the database was busy (time runs out %s)", async when => {
+    const { store, taskRef, runId, args, close } = await died("while its agent runs");
+    try {
+      const renew = stores.rebindAdoptedRunClaim;
+      let renewals = 0;
+      vi.spyOn(stores, "rebindAdoptedRunClaim").mockImplementation((...given) => {
+        // Startup renews it, then the recovery does.
+        if (++renewals !== 2) return renew(...given);
+        if (when === "at once") store.windowEnded = true;
+        else queueMicrotask(() => { store.windowEnded = true; });
+        throw Object.assign(Error("database is locked"), { errcode: 5 });
+      });
+      const { tasks } = await adoptStartupRunsForRepo(store, args);
+      await Promise.all(tasks);
+      expect(renewals).toBe(2);
+      expect(store.getRun(runId)?.outcome).toBeNull();
+      expect(currentClaim(store, taskRef, T0)).toMatchObject({ leaseId: "lease-sc" });
+    } finally { await close(); }
+  });
+
+  test("a host that crashes under a watch and leaves something running doesn't hold up the watch's end", async () => {
+    const { store, taskRef, runId, wt, args, close } = await died("while its agent runs");
+    const left = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { cwd: wt, stdio: "ignore", detached: true });
+    const patience = setTimeout(() => left.kill("SIGKILL"), 20_000); // guard: bound what a watch that never ends would wait for
+    try {
+      const { record } = await hosts.inspectRunHostAsync("", runId) as { record: hosts.RunHostRecord };
+      vi.restoreAllMocks();
+      store.recordRunProcess(runId, left.pid!, T0, true);
+      const crashed = Promise.withResolvers<void>();
+      vi.spyOn(hosts, "inspectRunHostAsync").mockResolvedValue({ status: "alive", record, spec: { ...record, file: process.execPath, args: [], env: {}, secretEnv: [], owner: "builder-1", transport: "plain" } });
+      vi.spyOn(hosts, "superviseRunHost").mockImplementation(async () => {
+        store.setServiceCursor(`host-sealed:${runId}:${hostIdentityKey(record)}`, 1, T0);
+        crashed.resolve();
+        return { kind: "crashed", reason: "host crashed", lastSeq: 1 };
+      });
+      const { tasks } = await adoptStartupRunsForRepo(store, { ...args, shouldStop: () => false });
+      await crashed.promise;
+      store.windowEnded = true;
+      await Promise.all(tasks);
+      expect([left.exitCode, left.signalCode]).toEqual([null, null]);
+      expect(store.getRun(runId)?.outcome).toBeNull();
+      expect(currentClaim(store, taskRef, T0)).toMatchObject({ leaseId: "lease-sc" });
+    } finally { clearTimeout(patience); left.kill("SIGKILL"); await close(); }
+  });
+
+  test("a recovery that lost the attempt while it asked what still runs writes nothing about it", async () => {
+    const { store, runId, args, close } = await died("in the project check");
+    try {
+      const ended = spawn(process.execPath, ["-e", ""], { stdio: "ignore", detached: true });
+      const exited = once(ended, "exit");
+      store.recordRunProcess(runId, ended.pid!, T0, true);
+      await exited;
+      const open = () => store.handle.prepare("SELECT COUNT(*) AS n FROM run_process WHERE run = ? AND exited_at IS NULL").get(runId)?.["n"];
+      const ask = checkouts.worktreeProcessOccupancy, seen: unknown[] = [];
+      vi.spyOn(checkouts, "worktreeProcessOccupancy").mockImplementation((...given) => {
+        seen.push(open());
+        store.handle.exec("UPDATE claim SET incarnation = 'another'");
+        return ask(...given);
+      });
+      const { tasks } = await adoptStartupRunsForRepo(store, args);
+      await Promise.all(tasks);
+      expect([seen, open()]).toEqual([[1], 1]);
+      expect(store.getRun(runId)?.outcome).toBeNull();
     } finally { await close(); }
   });
 

@@ -1,7 +1,7 @@
 /** Committed image inventory, never claimed checks, completion, or approval. */
 import { noLazyFetch, viewedGitSync } from './teardown-git.js';
 import { createHash } from 'node:crypto';
-import { lstatSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { imageDimensions, looksLikeProtocolFile, readMailbox, SCREENSHOT_BYTE_CAP, validateScreenshotBytes } from './evidence.js';
 import { parseProofAsWritten, PROOF_LIMITS, proofKeeper, SCREENSHOT_EVIDENCE_MIN_BYTES, SCREENSHOT_EVIDENCE_MIN_HEIGHT, SCREENSHOT_EVIDENCE_MIN_WIDTH, serializeProof, type ParsedProof } from './proof.js';
@@ -73,15 +73,36 @@ export function preparedScreenshotMatches(inventory: PreparedEvidence, path: str
 /** What is said about the list, as it may be shown. */
 export const preparedWords = (inventory: PreparedEvidence, said: string): string => proofKeeper(inventory, new Set())(said);
 
+/** `name` in a folder held open, whatever its own path leads to by now. Node can't open a file relative to a folder, so the
+ * system's own name for the open one stands in: macOS takes one by its file number (not on exFAT or a network share). */
+function inFolder(folder: number, name: string): string {
+  if (process.platform === 'linux') return `/proc/self/fd/${folder}/${name}`;
+  const { dev, ino } = fstatSync(folder, { bigint: true });
+  return `/.vol/${dev}/${ino}/${name}`;
+}
+
+/** A file named by its path in the checkout. Every folder on the way is opened in the one before it, never through a link,
+ * so one that's swapped meanwhile leads nowhere else. */
+export function readInCheckout(worktree: string, path: string, cap: number): ReturnType<typeof readMailbox> {
+  const refused = { ok: false as const, missing: false, problem: 'its folder is missing or a link' };
+  const parts = path.split('/');
+  if (parts.some(part => part === '' || part === '.' || part === '..')) return refused;
+  let folder: number | undefined;
+  try {
+    folder = openSync(worktree, constants.O_RDONLY | constants.O_DIRECTORY);
+    for (const part of parts.slice(0, -1)) {
+      const next = openSync(inFolder(folder, part), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      closeSync(folder);
+      folder = next;
+    }
+    return readMailbox(inFolder(folder, parts.at(-1)!), cap);
+  } catch { return refused; } finally { if (folder !== undefined) closeSync(folder); }
+}
+
 /** After checkout/setup, read without following links and mint this worker's receipt. */
 export function writePreparedEvidence(worktree: string, nonceFile: string, inventory: PreparedEvidence): void {
   for (const file of inventory.files) {
-    const parts = file.path.split('/');
-    for (let count = 1; count < parts.length; count++) {
-      const parent = lstatSync(join(worktree, ...parts.slice(0, count)));
-      if (!parent.isDirectory() || parent.isSymbolicLink()) fail(`${file.path} has a linked or missing parent directory.`);
-    }
-    const read = readMailbox(join(worktree, file.path), file.cap);
+    const read = readInCheckout(worktree, file.path, file.cap);
     if (!read.ok || !preparedScreenshotMatches(inventory, file.path, read.raw)) fail(`${file.path} no longer matches the saved commit.`);
   }
   writeFileSync(join(worktree, nonceFile), serializeProof(inventory.proof), { flag: 'wx', mode: 0o600 });

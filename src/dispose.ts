@@ -32,6 +32,8 @@ import { modeTermsFromJson } from "./modes.js";
 import { evidenceRoot, readVerifiedArtifact, writeEvidenceFile } from "./evidence.js";
 import { queueBuildReview, regateAttempt } from "./build-review.js";
 import { followBuiltRun } from "./check-repair.js";
+import { askAnswerFacts } from "./findings.js";
+import { InputsChanged, PreparedReads } from "./prepared-reads.js";
 import { homedir } from "node:os";
 import type { BuildResult } from "./builder.js";
 import type { ClosedState, Store } from "./store.js";
@@ -201,11 +203,29 @@ export function disposeBuildOutcome(context: DisposeContext, result: BuildResult
   // is built and stored right after commit so disk reads never hold the write lock and
   // any failure leaves a durable, diagnosable pending intent for sweep reconstruction.
   let pendingReceipt: PendingDoneReceipt | null = null;
-  const disposition = context.store.transact(() => {
-    const ended = disposeBuildOutcomeLocked(context, result, pending => { pendingReceipt = pending; });
+  const end = (answerFacts: PreparedReads): Disposition => {
+    const ended = disposeBuildOutcomeLocked(context, result, pending => { pendingReceipt = pending; }, answerFacts);
     forgetSettledHandoff(context.store, context.runId);
     return ended;
-  });
+  };
+  const gather = (facts: PreparedReads): void => {
+    if (result.ok && result.parked === undefined) askAnswerFacts(context.store, context.evidenceRoot ?? evidenceRoot(homedir()), context.runId, context.worktreePath, facts);
+  };
+  const facts = new PreparedReads();
+  let disposition: Disposition;
+  try {
+    disposition = facts.write(context.store, writing => {
+      gather(facts);
+      return writing ? end(facts) : null;
+    })!;
+  } catch (error) {
+    if (!(error instanceof InputsChanged)) throw error;
+    // Its findings moved on at every try. The build still ends; if one moves again, the answers stay saved.
+    const last = new PreparedReads();
+    gather(last);
+    last.seal();
+    disposition = context.store.transact(() => end(last));
+  }
   if (pendingReceipt !== null) {
     emitWorkerDoneReceipt(context.store, pendingReceipt, context.clock());
   }
@@ -216,6 +236,7 @@ function disposeBuildOutcomeLocked(
   context: DisposeContext,
   result: BuildResult,
   scheduleReceipt: (pending: PendingDoneReceipt) => void,
+  answerFacts: PreparedReads,
 ): Disposition {
   const { store, policy, leaseId, runId, taskId, taskRef, runner, repo, branch, origin, provider, model, worktreePath, clock } =
     context;
@@ -358,7 +379,7 @@ function disposeBuildOutcomeLocked(
       const evRoot = context.evidenceRoot ?? evidenceRoot(homedir());
       // Settle builder finding replies (HandoffResult.findingReplies + mailbox) BEFORE queuing automatic review
       // so any verified answers are already recorded when the reviewer pass settles.
-      followBuiltRun(store, repo, evRoot, runId, worktreePath, clock());
+      followBuiltRun(store, repo, evRoot, runId, worktreePath, clock(), answerFacts);
       maybeRequestAutoReview(store, repo, runId, result.committed, result.noChange === true, clock(), context.evidenceRoot);
       queueReceipt("succeeded", evRoot);
       return { kind: "built", committed: result.committed, noChange: result.noChange === true };
