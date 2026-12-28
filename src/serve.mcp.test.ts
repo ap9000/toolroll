@@ -12,6 +12,7 @@ import { SOURCE_BUDGET_DEFAULTS } from "./request-budget.js";
 import { mintCoordinator } from "./coordinator.js";
 import { ENVELOPE_VERSION } from "./envelope.js";
 import { LEGACY, MODERN, TOOLS } from "./mcp-core.js";
+import { listedTools } from "./mcp-lookup.js";
 import type { Principal, RunOperateAs } from "./mcp-person.js";
 import { runOperate } from "./operate.js";
 
@@ -230,7 +231,9 @@ describe("the /mcp door", () => {
     const minted = mintCoordinator(store, { name: "ci-bot", repos: ["/repo/shop"], by: "alex", now: new Date() });
     if (!minted.ok) throw new Error("mint");
     const bot = client(minted.token);
-    expect(await bot.tools()).toEqual(TOOLS.map(one => one.name));
+    expect(await bot.tools()).toEqual(listedTools(TOOLS).map(one => one.name));
+    const recap = await bot.call("recap", {});
+    expect(await bot.call("call_read_tool", { name: "recap" })).toEqual(recap);
     const status = await bot.call("status", {});
     expect(status.isError).toBeUndefined();
     expect(JSON.parse(status.content[0]!.text)).toHaveProperty("waitsOnYou");

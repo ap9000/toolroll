@@ -544,8 +544,10 @@ export function startFixture(options = {}) {
     // a tool result step (after a proposal call) answers with plain text.
     const last = [...request.history].reverse().find(one => one.role === 'operator' || one.role === 'tool');
     requests.push({ role: last?.role ?? null, text: String(last?.text ?? '') });
-    if (last?.role === 'tool') return { ok: true, answer: { text: 'Confirm the card below when you are ready; nothing changes until you do.', calls: [], tokensIn: 40, tokensOut: 20, reportedCostMicrousd: null } };
-    const text = String(last?.text ?? '').toLowerCase();
+    // Revising a plan loads its tool first, as a real lead does.
+    const loaded = last?.role === 'tool' && last.name === 'find_tools';
+    if (last?.role === 'tool' && !loaded) return { ok: true, answer: { text: 'Confirm the card below when you are ready; nothing changes until you do.', calls: [], tokensIn: 40, tokensOut: 20, reportedCostMicrousd: null } };
+    const text = String((loaded ? [...request.history].reverse().find(one => one.role === 'operator') : last)?.text ?? '').toLowerCase();
     if (text.includes('slowly')) await new Promise(resolve => setTimeout(resolve, options.slowMs ?? 20_000));
     // Synthetic reproduction of the corrected live chat overflow report.
     if (text.includes(LONG_REQUEST_PATH.toLowerCase())) {
@@ -556,6 +558,9 @@ export function startFixture(options = {}) {
     }
     if (text.includes('pause')) {
       return { ok: true, answer: { text: 'I’ll pause **Rework the portfolio ledger export** so nothing starts before you review it. Confirm the card below.', calls: [{ id: 'hold-1', name: 'propose_hold', args: { task: 'ledger-export', reason: 'Review the export scope before the first attempt.' } }], tokensIn: 120, tokensOut: 30, reportedCostMicrousd: null } };
+    }
+    if (!loaded && (text.includes('tighter') || text.includes('revise'))) {
+      return { ok: true, answer: { text: '', calls: [{ id: 'load-1', name: 'find_tools', args: { query: 'propose_scope' } }], tokensIn: 100, tokensOut: 10, reportedCostMicrousd: null } };
     }
     if (text.includes('tighter') || text.includes('revise')) {
       return { ok: true, answer: { text: 'Here is a tighter scope for **Rework the portfolio ledger export**: the CSV writer and range filter only, with the progress control deferred. Confirm it, then approve it with your password on the task.', calls: [{ id: 'scope-1', name: 'propose_scope', args: { task: 'ledger-export', goal: 'Replace the ad-hoc CSV writer with a streaming RFC 4180 writer and add an inclusive date-range filter. Keep every current column name.', not: 'No progress control this time; no settlement, schema or reconciliation changes.', touches: ['src/export/csv.ts', 'src/export/csv.test.ts', 'src/export/range.ts', 'src/export/range.test.ts'], acceptance: [{ id: 'c1', statement: 'Quoted, comma and newline fields round-trip through a standard CSV parser.', evidence: ['check'] }, { id: 'c2', statement: 'The date range is inclusive on both ends in the project timezone.', evidence: ['check'] }] } }], tokensIn: 140, tokensOut: 60, reportedCostMicrousd: null } };
