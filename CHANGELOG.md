@@ -25,6 +25,8 @@ the older format.
   Toolroll read your project. It now reads the project first and saves in a moment.
 - **Tasks no longer stall at start.** When the database is busy as a task starts, the task starts again within seconds.
   It used to wait 15 minutes while its page said an agent was working on it.
+- **Finished builds survive a crash.** If Toolroll stopped right after a build saved its work, or during its checks, the
+  build could end as a failure and use up its tries. It now carries on from the saved work and runs every check.
 
 ### Action needed
 

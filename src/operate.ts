@@ -462,6 +462,7 @@ import { reevaluateResultRecords } from "./route-results.js";
 import { holdRuleOff, routeRulesPass, taskEvidenceWords } from "./route-rules.js";
 import { ruleHoldOf } from "./route-store.js";
 import { wasInterrupted } from "./run-ending.js";
+import { takenHandoff } from "./handoff-taken.js";
 import { loginFileOf, migrateLegacyLogin, removeStaleSavedLogin, savedLoginFile, writableLoginFile } from "./login-secrets.js";
 import { runWords } from "./needs-you.js";
 
@@ -20005,8 +20006,10 @@ export async function adoptStartupRunsForRepo(
     const inspect = (id: number) => inspectRunHostAsync(args.stateDir, id, args.hostProbe, store.databaseFile() ?? undefined);
     const root = store.getRun(runId)!;
     let aborted = args.interruptedRun === runId ? args.abortedLaunch : undefined;
+    // A build whose handoff an earlier worker took can't be settled again: its work may be committed, and its check half run.
     const interruptAttempt = args.interruptedRun !== undefined || children.length > 0 || root.outcome !== null
-      || (root.role === "planner" && store.isCommitteePlanTask(row.task_id));
+      || (root.role === "planner" && store.isCommitteePlanTask(row.task_id))
+      || (root.role === "builder" && takenHandoff(store, runId) !== null);
     const claimless = !!row.claimless;
     const released = row.released_at !== null;
     const checkout = root.worktree === null ? null : store.getWorktree(root.worktree);

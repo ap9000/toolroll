@@ -23,7 +23,7 @@ explicit completion and refusal of duplicate dispatch. `--keep` retains a
 passing sandbox; `--output` writes the certificate. A changed runtime during a
 journey prevents a passing result.
 
-The crash canary kills real CLI workers at planning, setup, building,
+The crash canary kills real CLI workers at planning, setup, building, repair,
 after-commit and verification process barriers. It retains normal lease expiry,
 process custody, saved stop intent and the no-overlapping-writer/no-duplicate-
 commit assertions. The former model-review crash stage was removed with the

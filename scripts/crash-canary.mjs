@@ -348,6 +348,9 @@ async function one(stage, round) {
       record.checks.finalHead = finalHead;
       const build = after.runs.find(run => run.role === "builder" && run.headRevision === finalHead && run.outcome !== null);
       assert(build, "the retained candidate has no finished builder");
+      // Only a built result is reviewed and published.
+      if (record.checks.committedBeforeCrash) assert.equal(build.outcome, "built", "the recovered commit did not end as a build");
+      assert.equal(rows("SELECT strikes FROM task_ref WHERE external_id='work'")[0].strikes, 0, "recovery charged a strike");
       const leadFile = await createFixtureLead(cli, { repo, auth, tokenFile: join(control, "lead.token") });
       record.checks.completion = await completeFixtureAssignment(cli, "work", leadFile, { head: finalHead, runId: build.id });
       assert.equal(after.runs.filter(run => run.role === "reviewer").length, 0, "recovery started a retired reviewer");

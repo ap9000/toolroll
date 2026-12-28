@@ -3,6 +3,7 @@ import { ownCommand } from "./toolroll-guard.js";
 import { personPath } from "./program-folders.js";
 import { leadSuggestionFor } from "./lead-try-again.js";
 import { endedInterrupted } from "./run-ending.js";
+import { isLostAttemptsCommit, recordTakenHandoff } from "./handoff-taken.js";
 import { formatAgentLimits, type AgentBudgetLimits } from "./agent-limits.js";
 import { autoResolveHarnessProblemsOnSuccess, recordHarnessProblems, scrubSecrets } from "./harness-problems.js";
 import { builderRevisionContext } from "./builder-revision.js";
@@ -1434,7 +1435,8 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   if (revision.code !== 0) {
     return { ok: false, reason: "git", message: `could not read the base revision in ${worktree} (${gitFailureWords(revision)})` };
   }
-  const baseRevision = revision.stdout.trim();
+  // A taken-over attempt keeps the base it started from: a commit its agent made before the last worker died is a move too.
+  const baseRevision = (adopting ? store.getRun(request.runId)?.baseRevision : null) ?? revision.stdout.trim();
   if (codingHandoff !== null) {
     try { verifyCodingHandoffBase(store, { taskId, taskRef, repo: leased.repo, branch, head: baseRevision }); }
     catch (error) { return { ok: false, reason: "no-op", message: error instanceof Error ? error.message : "The coding review base changed before dispatch." }; }
@@ -2902,6 +2904,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
   const spoken = investigateDonePath !== null && existsSync(investigateDonePath)
     ? readMailbox(investigateDonePath)
     : readMailbox(join(worktree, done));
+  recordTakenHandoff(store, request.runId, null, clock());
   try {
     if (investigateDonePath !== null) unlinkSync(investigateDonePath);
   } catch { /* ignore */ }
@@ -3005,8 +3008,16 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
   // its family's original start on main instead, earlier attempts' work that's still in it included.
   const pinnedBase = wholeChangeBaseOf(store, taskRef, branch) ?? baseRevision;
 
+  // The commit of an earlier attempt whose worker died before checking it. Whether the agent calls that "completed" or
+  // "no-change", it's a finished build: checked, reviewed and published like any other. Never for a Flexible Ship's check
+  // task, which takes only its Ship's imported commit (below).
+  const finishesLostCommit = dirty.length === 0 && pinnedBase !== baseRevision && captured.investigate === undefined && !observation
+    && flexibleAdoption(store, taskId, null, null) === null && await isLostAttemptsCommit(store, { taskRef, runId: request.runId, branch, head: baseRevision }, async commit => {
+      const read = await git(GIT, ["--no-optional-locks", "rev-list", "--parents", "-n", "1", commit], { cwd: worktree });
+      return read.code === 0 ? read.stdout.trim().split(" ").slice(1) : null;
+    });
   // An update that needed no edit is the saved work on today's main: a result like any other, reviewed and finished as one.
-  if (handoff.status === "no-change" && !(dirty.length === 0 && pinnedBase !== baseRevision && onlyUpdatesSavedWork(captured, baseRevision))) {
+  if (handoff.status === "no-change" && !finishesLostCommit && !(dirty.length === 0 && pinnedBase !== baseRevision && onlyUpdatesSavedWork(captured, baseRevision))) {
     if (dirty.length > 0 && captured.investigate === undefined) {
       return {
         ok: false,
@@ -3081,7 +3092,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
   }
 
   // completed
-  const finishesKeptWork = dirty.length === 0 && await startsFromKeptWork(captured, baseRevision, pinnedBase);
+  const finishesKeptWork = finishesLostCommit || dirty.length === 0 && await startsFromKeptWork(captured, baseRevision, pinnedBase);
   if (dirty.length === 0 && !finishesKeptWork) {
     return {
       ok: false,
@@ -3112,6 +3123,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
     const newHead = await git(GIT, ["--no-optional-locks", "rev-parse", "HEAD"], { cwd: worktree });
     if (newHead.code === 0) {
       let head = newHead.stdout.trim();
+      recordTakenHandoff(store, request.runId, head, clock());
       // The builder's self-check on current main (builder-self-check.ts): merge trusted current main, run the
       // project's approved quick check, and on failure send back to the builder in the same session once before handoff.
       let finalHandoff = handoff;
