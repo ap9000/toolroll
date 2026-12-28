@@ -27,7 +27,7 @@ import type { LaunchNetwork } from "./invoke.js";
 import type { ProviderId } from "./contracts/provider.js";
 import { fullAccessProfile, isAcpProvider } from "./acp-agents.js";
 import { OBSERVATION_MAILBOX, observationBrief, parseObservationCases, collectObservations } from "./observations.js";
-import { checkCommandFor, effectiveCheckLevel, recordRunCheckLevel } from "./check-levels.js";
+import { checkCommandFor, effectiveCheckLevel, recordRunCheckLevel, runCheckLevel } from "./check-levels.js";
 import { captureCheckConditions, learnRequestFor, recordCheckFacts, type CheckConditions } from "./check-facts.js";
 import { queueBatchCheck } from "./batch-checks.js";
 import { batchesFullCheck } from "./batch-policy.js";
@@ -3016,9 +3016,11 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
 
   // The commit of an earlier attempt whose worker died before checking it. Whether the agent calls that "completed" or
   // "no-change", it's a finished build: checked, reviewed and published like any other. Never for a Flexible Ship's check
-  // task, which takes only its Ship's imported commit (below).
+  // task, which takes only its Ship's imported commit (below). The same goes for a revision of a build whose check failed,
+  // when its agent finds nothing to change.
   const finishesLostCommit = dirty.length === 0 && pinnedBase !== baseRevision && captured.investigate === undefined && !observation
-    && flexibleAdoption(store, taskId, null, null) === null && startedOnOwnCommit(store, { taskRef, branch }, baseRevision);
+    && flexibleAdoption(store, taskId, null, null) === null
+    && (startedOnOwnCommit(store, { taskRef, branch }, baseRevision) || handoff.status === "no-change" && startsFromFailedCheck(captured, baseRevision));
   // An update that needed no edit is the saved work on today's main: a result like any other, reviewed and finished as one.
   if (handoff.status === "no-change" && !finishesLostCommit && !(dirty.length === 0 && pinnedBase !== baseRevision && onlyUpdatesSavedWork(captured, baseRevision))) {
     if (dirty.length > 0 && captured.investigate === undefined) {
@@ -4089,6 +4091,18 @@ function onlyUpdatesSavedWork({ store, request, investigate, branch }: CapturedB
   if (baseRevision !== store.latestBranchBaseMove(request.taskRef, branch)?.from && (source === null || baseRevision !== store.getRun(source)?.headRevision)) return false;
   const task = store.refById(request.taskRef), from = store.revisionSourceOf(request.taskRef)?.sourceRun ?? null;
   return task?.repo != null && from !== null && onlyBringsUpToDate(store.allDiffComments(from).filter(one => one.consumedBy === task.externalId), landsOn(store, task.repo));
+}
+
+/**
+ * Whether this attempt starts at the result of a build whose check didn't pass. That build went to nobody for review, so
+ * once the check passes (what failed it was outside the code, and somebody put that right), this one owes the review.
+ */
+function startsFromFailedCheck({ store, request, branch }: CapturedBuild, baseRevision: string): boolean {
+  const source = store.revisionSourceOf(request.taskRef)?.sourceRun ?? null;
+  const check = source === null ? null : store.runCheckFor(source);
+  if (source === null || check === null || check.status === "passed" || runCheckLevel(store, source) === "off") return false;
+  // Only from where Toolroll itself put the branch, as in onlyUpdatesSavedWork.
+  return baseRevision === store.getRun(source)?.headRevision || baseRevision === store.latestBranchBaseMove(request.taskRef, branch)?.from;
 }
 
 /**

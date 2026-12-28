@@ -548,22 +548,25 @@ if (!passed) { console.error('balance probe timed out; 163 passed, 1 failed'); p
   });
 
   // The same real dispatch, under a mode a person signed for repairs: one failed check, one repair under that signature,
-  // and the fresh agent starts from the handover note.
-  test("a signed mode repairs a failed check, once, and the row reads fixed", async () => {
+  // and the fresh agent starts from the handover note. What fails the check may be outside the code: the repair then
+  // says it's stuck, a person fixes that, and the next attempt truthfully changes nothing. The build still owes its review.
+  test.each(["its repair", "a person"])("a signed mode repairs a failed check, once, and the row reads fixed (by %s)", async by => {
+    const person = by === "a person", fixedFile = person ? join(repo, ".git", "logs", "service-up.txt") : "value.txt";
     const { addApprover, propose, approve } = await import("./scope.js");
     const { presetTerms, modeTermsJson, modeDigestOf } = await import("./modes.js");
     const { checkRepairsOfTask } = await import("./check-repair.js");
     const { evidencePairsOf } = await import("./evidence-pair.js");
     await writeFile(join(repo, "value.txt"), "initial");
-    await writeFile(join(repo, "check.cjs"), "const fs = require('node:fs'); if (fs.readFileSync('value.txt','utf8') !== 'fixed') { console.error('value is wrong'); process.exitCode = 1; }\n");
+    await writeFile(join(repo, "check.cjs"), `const fs = require('node:fs'); if (fs.readFileSync(${JSON.stringify(fixedFile)},'utf8') !== 'fixed') { console.error('value is wrong'); process.exitCode = 1; }\n`);
+    if (person) await writeFile(fixedFile, "down");
     await git(["add", "."]);
     await git(["commit", "-qm", "synthetic verification fixture"]);
     const store = allowWhereUnfenced(openStore(db));
     const who = addApprover(store, "alex", T0);
     if (!who.ok) throw Error("approver");
     for (const phase of ["plan", "build", "review"] as const) store.setPhaseConfig("installation", phase, "claude", "sonnet", "alex", T0);
-    // An explicit reviewer now turns automatic review on by default; this test isolates check-repair.
-    store.setReviewSwitch(repo, false, "alex", T0);
+    // An explicit reviewer now turns automatic review on by default; the first row isolates check-repair.
+    store.setReviewSwitch(repo, person, "alex", T0);
     register(store, { name: "builder-1", host: "test", capacity: 4, repos: [repo], now: T0, newToken: () => "tok-builder-1" });
     store.createTask({ id: "t-check", title: "Repair saved state" }, T0);
     const ref = store.refFor("built-in", "t-check");
@@ -577,10 +580,11 @@ if (!passed) { console.error('balance probe timed out; 163 passed, 1 failed'); p
     const prompts: string[] = [];
     const provider: Runner = async (_file, args, options) => {
       const cwd = options!.cwd!, prompt = args[args.indexOf("-p") + 1]!;
+      const done = /STANDING-ORDERS-DONE-[0-9a-f]{16}\.json/.exec(prompt)?.[0];
+      if (done === undefined) return { ...OK, code: 1 }; // the reviewer: only its start matters here
       prompts.push(prompt);
-      await writeFile(join(cwd, "value.txt"), prompts.length === 1 ? "broken" : "fixed");
-      const done = /STANDING-ORDERS-DONE-[0-9a-f]{16}\.json/.exec(prompt)![0];
-      await writeFile(join(cwd, done), JSON.stringify({ version: 1, status: "completed", conclusion: "Synthetic saved result" }));
+      if (!person || prompts.length === 1) await writeFile(join(cwd, "value.txt"), prompts.length === 1 ? "broken" : "fixed");
+      await writeFile(join(cwd, done), JSON.stringify({ version: 1, status: !person || prompts.length === 1 ? "completed" : prompts.length === 2 ? "failed" : "no-change", conclusion: "Synthetic saved result" }));
       return { ...OK, stdout: JSON.stringify({ result: "Synthetic result" }) };
     };
     const tick = async (now: Date) => {
@@ -595,8 +599,23 @@ if (!passed) { console.error('balance probe timed out; 163 passed, 1 failed'); p
     expect(between.getScope(row!.repairTask!)?.approvedAt).not.toBeNull();
     between.close();
     await tick(at(2));
+    if (person) {
+      const stuck = allowWhereUnfenced(openStore(db));
+      const repair = stuck.refFor("built-in", row!.repairTask!);
+      expect(stuck.lastBuilderRun(repair.id)).toMatchObject({ outcome: "failed" });
+      stuck.close();
+      await writeFile(fixedFile, "fixed");
+      await tick(at(30));
+      const done = allowWhereUnfenced(openStore(db));
+      const last = done.lastBuilderRun(repair.id)!;
+      expect(done.runCheckFor(last.id)).toMatchObject({ status: "passed" });
+      expect(last).toMatchObject({ outcome: "built", headRevision: done.lastBuilderRun(ref.id)!.headRevision });
+      // The same pass went on to start its review.
+      expect(done.handle.prepare("SELECT run, origin, consumed_reason FROM review_request").all()).toMatchObject([{ run: last.id, origin: "automatic", consumed_reason: "dispatched" }]);
+      done.close();
+    }
     const after = allowWhereUnfenced(openStore(db));
-    expect(prompts).toHaveLength(2);
+    expect(prompts).toHaveLength(person ? 3 : 2);
     expect(prompts[1]).toContain("--- BEGIN HANDOFF BRIEF ---");
     expect(checkRepairsOfTask(after, "t-check")).toMatchObject([{ state: "fixed", repairTask: row!.repairTask }]);
     expect(evidencePairsOf(after, evidenceRoot, "t-check", at(3))).toMatchObject([{ reading: "fixed" }]);
