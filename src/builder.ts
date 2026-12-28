@@ -3453,7 +3453,7 @@ async function settleProof(
   if (read.ok) {
     proofParse = parseProofAsWritten(read.raw.toString("utf8"));
     if (proofParse.ok) {
-      keep = proofKeeper(proofParse.proof, diffStat?.paths ?? []);
+      keep = proofKeeper(proofParse, diffStat?.paths ?? []);
       // Re-serialized from the validated shape, never the agent's raw
       // bytes (the scout report's rule): what is stored, and later
       // hash-verified, is exactly what this parser admitted.
