@@ -1,9 +1,10 @@
 /** Only the deploy check of a main release a person approved with their passkey starts outside the agent guard. Its
  * script starts a stricter sandbox of its own, which macOS refuses inside another. Real launches of the real runner. */
-import { rmSync } from "node:fs";
+import { renameSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { linuxFenceAvailable, macosFenceAvailable } from "../../src/agent-fence.js";
+import { GUARD_REFUSAL } from "../../src/toolroll-guard.js";
 import { launchInlineCheck } from "../../src/builder.js";
 import { run } from "../../src/exec.js";
 import { releaseCheckPurposeFor } from "../../src/release-carry.js";
@@ -115,6 +116,12 @@ describe.skipIf(!FENCED)("where it starts (real launches)", () => {
   test("any other command of the approved release stays inside the guard", async () => {
     approve(file("deploy"));
     expect(await launch()).toEqual(["database-refused", ...mac("no-sandbox"), "token="]);
+  });
+
+  test("a checkout reached through a link is refused before the command starts", async () => {
+    approve(file("deploy"));
+    const pool = join(f.dir, "state", "worktrees");
+    await expect(launch(() => { renameSync(pool, `${pool}-real`); symlinkSync(`${pool}-real`, pool); return allowed(); })).rejects.toThrow(GUARD_REFUSAL);
   });
 
   test("a project whose checks are sandboxed gets no exception", async () => {
