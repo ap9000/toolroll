@@ -58,14 +58,15 @@ struct DirectChatView: View {
     @State private var showingTurbo = false
     @State private var turboAction: TurboAction?
     @State private var turboFailure: (action: TurboAction, message: String)?
-    @State private var availableHeight: CGFloat = 0
 
     @State private var readLifecycle = DirectChat.ReadLifecycle()
     @State private var focusRequest = 0
     @State private var composerFocused = false
     @State private var scrollFollow = ChatScrollFollowModel()
     @State private var scrollThrottler = ChatScrollThrottler()
-    @State private var userScrolling = false
+    @State private var phaseScrolling = false
+    @GestureState private var dragging = false
+    private var userScrolling: Bool { phaseScrolling || dragging }
     @State private var prewarmTask: Task<Void, Never>?
     @State private var changes = false
     @State private var visible = false
@@ -135,15 +136,16 @@ struct DirectChatView: View {
     }
 
     var body: some View {
-        ZStack {
-            chatLayer
-            terminalLayer
+        GeometryReader { pane in
+            ZStack {
+                chatLayer
+                terminalLayer
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .composerBar { directComposerBar(availableHeight: pane.size.height) }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { directToolbar }
-        .composerBar { directComposerBar }
-        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { availableHeight = $0 }
         .sheet(isPresented: $showingTurbo) {
             if let rails, let snapshot {
                 TurboModeSheet(rails: rails, enabled: canAct(on: snapshot), saving: turboAction != nil,
@@ -266,7 +268,7 @@ struct DirectChatView: View {
                 onReturnToChat: {
                     showingTerminal = false
                     readLifecycle.requestRefresh()
-                    Task { await chat.readDirectList() }
+                    Task { await chat.readDirectList(pushed: true) }
                 },
                 onEndDirectTerminal: {
                     try await endDirectTerminal(termID)
@@ -277,7 +279,7 @@ struct DirectChatView: View {
                         feed(bytes)
                     }) {
                         readLifecycle.requestRefresh()
-                        Task { await chat.readDirectList() }
+                        Task { await chat.readDirectList(pushed: true) }
                     }
                 } : nil,
                 isActiveInContainer: showingTerminal
@@ -352,7 +354,7 @@ struct DirectChatView: View {
     }
 
     @ViewBuilder
-    private var directComposerBar: some View {
+    private func directComposerBar(availableHeight: CGFloat) -> some View {
         if !showingTerminal, let snapshot {
             DirectComposerDock(
                 app: app,
@@ -523,7 +525,7 @@ struct DirectChatView: View {
             mountedTerminalID = nil
             showingTerminal = false
             readLifecycle.requestRefresh()
-            await chat.readDirectList()
+            await chat.readDirectList(pushed: true)
             return
         }
         _ = try await app.chatFetch(scope: scope) { [id] in try await $0.directTerminalClose(id) }
@@ -531,7 +533,7 @@ struct DirectChatView: View {
         showingTerminal = false
         readLifecycle.requestRefresh()
         await app.phoneTerminals.refresh()
-        await chat.readDirectList()
+        await chat.readDirectList(pushed: true)
     }
 
     private func retryRead() {
@@ -722,6 +724,7 @@ struct DirectChatView: View {
             .modifier(BottomTracker(
                 follow: Bindable(scrollFollow).state,
                 userScrolling: userScrolling,
+                shelfResizing: { app.shelfResizing },
                 coordinateSpaceName: "directChatScroll",
                 onResize: { proxy.scrollTo("end", anchor: .bottom) },
                 onCatchUp: {
@@ -731,7 +734,7 @@ struct DirectChatView: View {
                     }
                 }
             ))
-            .modifier(UserScrollTracker(isScrolling: $userScrolling))
+            .modifier(UserScrollTracker(isScrolling: $phaseScrolling, dragging: $dragging))
             .modifier(EndOvershootFix { proxy.scrollTo("end", anchor: .bottom) })
             .scrollDismissesKeyboard(.interactively)
             .simultaneousGesture(TapGesture().onEnded {
@@ -1079,6 +1082,7 @@ struct DirectChatView: View {
 
 /// Isolated composer dock so typing in a direct chat's draft never invalidates the virtualized message list.
 private struct DirectComposerDock: View {
+    @Environment(\.liveShelfHeight) private var shelfLimit
     let app: CompanionAppState
     let chat: LeadChatModel
     let id: String
@@ -1172,13 +1176,14 @@ private struct DirectComposerDock: View {
             }
             if let writeError { Text(writeError).foregroundStyle(ToolrollTheme.danger) }
             if let request = pending.first {
-                TurboStepCard(request: request, count: pending.count, availableHeight: availableHeight,
+                TurboStepCard(request: request, count: pending.count, availableHeight: max(0, availableHeight - (snapshot.chat.readOnly ? 0 : shelfLimit / 2)),
                               enabled: canAct, saving: turboBusy, error: turboError, answer: onAnswer)
                     .id(request.digest + "-" + String(request.id))
                     .transition(.opacity)
             }
             if !snapshot.chat.readOnly {
                 let question = secrets.question(for: draft)
+                PhoneLiveShelf(app: app, decision: !pending.isEmpty).equatable()
                 ChatComposer(text: Binding(get: { draft }, set: {
                                  chat.setDirectDraft($0, thread: id)
                                  secrets.edited($0)

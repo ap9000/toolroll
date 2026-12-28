@@ -197,7 +197,28 @@ function earlierEntries(store: Store, state: AgentPulseState): BaseEntries | nul
   return prior ? baseEntriesOf(store, state.root, Number(prior["id"]), earlier) : null;
 }
 
-type LiveCursor = { gen: string; keys: KeyState; ids?: [string, number][] };
+// The checkpoint survives adoption. Editing a different item must not restart the current step.
+function stepClock(items: LiveChecklistItem[], started?: string, tasks?: LiveRecorderOptions["tasks"]) {
+  const identity = (plan: LiveChecklistItem[]) => {
+    const index = plan.findIndex(item => item.status === "active");
+    const item = plan[index];
+    if (!item) return null;
+    // TaskUpdate edits the same bound object. A replacement list has only its item names.
+    const bound = tasks?.items[index];
+    if (bound && bound.text === item.text && bound.status === item.status && Array.from(tasks.ids.values()).includes(bound)) return bound;
+    return plan.some((other, i) => i !== index && other.text === item.text) ? undefined : item.text;
+  };
+  let active = identity(items);
+  return (next: LiveChecklistItem[], at: string) => {
+    const current = identity(next);
+    if (current == null || active === undefined) started = undefined;
+    else if (current !== active) started = at;
+    active = current;
+    return started;
+  };
+}
+
+type LiveCursor = { activeStepAt?: string | undefined; gen: string; keys: KeyState; ids?: [string, number][] };
 type Step = Extract<LiveRecord, { k: "step" }>;
 
 function cursorOf(raw: unknown): LiveCursor | null {
@@ -258,6 +279,7 @@ function foldLive(store: Store, state: AgentPulseState, drain = false): void {
   if (!previous || previous.damaged || previous.cursor?.gen.startsWith("adopted:")) return;
   let { offset, cursor } = previous;
   let { plan, planAt } = previous.saved;
+  let stamp = stepClock(plan, previous.saved.activeStepAt);
   let step: Step | undefined, reset = false;
   for (let i = 0; i < (drain ? 128 : 3) && offset < LIVE_FILE_CAP; i++) {
     const win = readLiveWindow(state.root, state.run, offset, false, 128 * 1024);
@@ -269,6 +291,7 @@ function foldLive(store: Store, state: AgentPulseState, drain = false): void {
       offset = 0;
       plan = [];
       planAt = null;
+      stamp = stepClock([]);
       continue;
     }
     cursor ??= { gen: win.gen, keys: { inKey: false } };
@@ -277,6 +300,7 @@ function foldLive(store: Store, state: AgentPulseState, drain = false): void {
       if (record.k !== "step") continue;
       step = record;
       if (record.checklist) {
+        cursor.activeStepAt = stamp(record.checklist, record.at);
         plan = record.checklist;
         planAt = record.at;
         delete cursor.ids; // A file-only replacement cannot inherit another plan's bindings.
@@ -304,6 +328,8 @@ export function builderLog(store: Store, state: AgentPulseState, options: LiveRe
     for (const [id, i] of initial?.cursor?.ids ?? []) if (tasks.items[i]) tasks.ids.set(id, tasks.items[i]);
     if (saved?.intentText && saved.intentAt) tasks.intent = { text: saved.intentText, at: Date.parse(saved.intentAt), ...(saved.intentItem ? { item: saved.intentItem } : {}) };
     let planAt = saved?.planAt ?? null;
+    let activeStepAt = saved?.activeStepAt;
+    const stamp = stepClock(tasks.items, activeStepAt, tasks);
     let previous = initial, retired = !adopting && !!initial?.cursor;
     let offset = initial?.offset ?? 0, gen = adopting ? "adopted:" + randomUUID() : "", step: Step | undefined;
     const keys = initial?.cursor?.keys ?? { inKey: false };
@@ -318,7 +344,7 @@ export function builderLog(store: Store, state: AgentPulseState, options: LiveRe
         }
         if (!previous) { retired = true; return; }
         const ids: [string, number][] = Array.from(tasks.ids, ([id, item]) => [id, tasks.items.indexOf(item)]);
-        retired = !previous.save(offset, { gen, keys, ids }, tasks.items, planAt, step);
+        retired = !previous.save(offset, { gen, keys, ids, activeStepAt }, tasks.items, planAt, step);
         dirty = false;
         if (step) nextWrite = Date.parse(step.at) + 5000;
       } catch { retry = Date.now() + 5000; }
@@ -329,7 +355,7 @@ export function builderLog(store: Store, state: AgentPulseState, options: LiveRe
       for (const record of records) if (record.k === "step") {
         step = record;
         moved = true;
-        if (record.checklist) { planAt = record.at; changed = true; }
+        if (record.checklist) { activeStepAt = stamp(record.checklist, record.at); planAt = record.at; changed = true; }
       }
       if (moved) {
         dirty = true;

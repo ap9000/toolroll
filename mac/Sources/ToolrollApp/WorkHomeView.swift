@@ -148,6 +148,7 @@ struct WorkHomeView: View {
             }
         }
         .background(ToolrollPalette.ground.opacity(0.45))
+        .shelfPane(store, store.primaryShelf, focused: quickPromptFocused)
         .onAppear {
             if let pending = store.pendingComposerDraft, !pending.isEmpty {
                 store.workDraftText = store.workDraftText.isEmpty ? pending : "\(store.workDraftText)\n\(pending)"
@@ -217,6 +218,7 @@ struct WorkHomeView: View {
                     }
                 }
             }
+            if currentGear == .lead || store.showLeadConversation { MacLiveShelf(store: store).equatable() }
             unifiedComposer
         }
         .padding(.horizontal, 24)
@@ -509,9 +511,9 @@ struct WorkHomeView: View {
                             .background(ToolrollPalette.raised, in: Circle())
                     }
                     .buttonStyle(.plain)
-                    .keyboardShortcut(.cancelAction)
+                    .keyboardShortcut(store.ownsEscape(store.primaryShelf) && !store.primaryShelf.capturesEscape ? .cancelAction : nil)
                     .accessibilityLabel("Stop")
-                    .help("Stop (⎋)")
+                    .help(store.primaryShelf.capturesEscape ? "Stop" : "Stop (⎋)")
                     .disabled(!store.leadCanStop)
                 }
 
@@ -1147,9 +1149,9 @@ struct LeadActivityLine: View {
     let turn: LiveLeadTurn?
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { tick in
+        LiveShelfTime { now in
             let words = turn?.status.isEmpty == false ? turn!.status : "Thinking…"
-            KineticThinkingRow(label: ChatReplyWords.timedStatus(words, started: turn?.stepStartedAt, now: tick.date))
+            KineticThinkingRow(label: ChatReplyWords.timedStatus(words, started: turn?.stepStartedAt, now: now))
                 .monospacedDigit()
         }
     }

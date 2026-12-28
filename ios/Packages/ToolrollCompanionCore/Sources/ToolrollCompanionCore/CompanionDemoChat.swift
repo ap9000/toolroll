@@ -670,6 +670,13 @@ public actor DemoDirectChatBook {
         )
         self.threads = [claude.id: claude, codex.id: codex, checkout.id: checkout]
         self.order = [claude.id, codex.id, checkout.id]
+        for lane in LiveShelfModel.sample.projects.flatMap(\.lanes) {
+            guard case .direct(let id) = lane.thread else { continue }
+            threads[id] = ThreadState(id: id, agent: "Codex", title: lane.title, project: lane.project, changed: 0,
+                turns: [DirectTurn(id: 1, agent: "Codex", prompt: lane.title, reply: lane.activity, status: "running")],
+                running: true, sessionView: codex.sessionView)
+            order.append(id)
+        }
     }
 
     func applyTurbo(_ id: String, action: TurboAction) throws {

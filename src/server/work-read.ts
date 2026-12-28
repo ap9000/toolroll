@@ -263,7 +263,7 @@ export function readWork(store: Store, now: Date, job: WorkRead) {
   // The app's poll of one project shows only its own; the page also counts every project (below).
   const linked = workForYou(store, now, access, { project: job.rows ? project : null }), grouping = (view === "all" || view === "needs-you") && !options.board && !options.deck;
   const forYou = state !== null ? null : forYouView(linked, { project, rows: needs.total, first: grouping && cursor === null,
-    name: repo => project !== null || (access.repos?.length === 1) ? null : repo === null ? "Unplaced" : projectName(repo) });
+    name: repo => !job.rows && (project !== null || access.repos?.length === 1) ? null : repo === null ? "Unplaced" : projectName(repo) });
   for (const group of forYou?.groups ?? []) {
     // The row's own act where it says more: a release's sheet, or a plan that can't take a yes yet.
     const act = asked.get(group.id)?.action;

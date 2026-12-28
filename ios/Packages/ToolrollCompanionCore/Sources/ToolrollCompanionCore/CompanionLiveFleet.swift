@@ -67,7 +67,6 @@ public struct LivePlan: Codable, Hashable, Sendable {
 /// One live or recently ended agent from `agents.live` (`GET /agents/live`).
 /// Defensively decoded so older Macs or extra future fields never fail decoding.
 public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiable {
-    public private(set) var seen: Bool?
     public var id: String { runId > 0 ? "run-\(runId)" : "task-\(taskId)" }
 
     public let runId: Int
@@ -78,12 +77,20 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
     public let provider: String
     public let model: String?
     public let modelChange: String?
+    public let seen: Bool?
+    public let rootId: String?
+    public let activeStepAt: String?
     public let state: String
     public let now: String?
     public private(set) var fileOverlap: String?
     public let plan: LivePlan?
     public let subagentCount: Int
     public private(set) var usage: SessionUsage?
+    public var withoutUsage: Self {
+        var copy = self
+        copy.usage = nil
+        return copy
+    }
     public let changedFiles: Int
     public let insertions: Int?
     public let deletions: Int?
@@ -107,6 +114,9 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
         role: String = "builder",
         provider: String = "",
         model: String? = nil,
+        seen: Bool? = nil,
+        rootId: String? = nil,
+        activeStepAt: String? = nil,
         state: String = "working",
         now: String? = nil,
         plan: LivePlan? = nil,
@@ -134,6 +144,9 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
         self.provider = provider
         self.model = model
         self.modelChange = nil
+        self.seen = seen
+        self.rootId = rootId
+        self.activeStepAt = activeStepAt
         self.state = state
         self.now = now
         self.plan = plan
@@ -155,9 +168,8 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
     }
 
     private enum CodingKeys: String, CodingKey {
-        case seen
         case signalAt, activity, stepStates, fileOverlap
-        case runId, id, taskId, title, project, role, provider, agent, model, modelChange, state, now, current, plan
+        case seen, rootId, activeStepAt, runId, id, taskId, title, project, role, provider, agent, model, modelChange, state, now, current, plan
         case subagentCount, changedFiles, insertions, deletions
         case startedAt, endedAt, why, stuckWhy, quietSince, local, parentRun, taskHref
     }
@@ -185,6 +197,8 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
             ?? ""
         model = try c.decodeIfPresent(String.self, forKey: .model)
         modelChange = try c.decodeIfPresent(String.self, forKey: .modelChange)
+        rootId = try c.decodeIfPresent(String.self, forKey: .rootId)
+        activeStepAt = try c.decodeIfPresent(String.self, forKey: .activeStepAt)
         state = try c.decodeIfPresent(String.self, forKey: .state) ?? "working"
         fileOverlap = try c.decodeIfPresent(String.self, forKey: .fileOverlap)
         plan = try? c.decode(LivePlan.self, forKey: .plan)
@@ -220,6 +234,8 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
         try c.encode(provider, forKey: .provider)
         try c.encodeIfPresent(model, forKey: .model)
         try c.encodeIfPresent(modelChange, forKey: .modelChange)
+        try c.encodeIfPresent(rootId, forKey: .rootId)
+        try c.encodeIfPresent(activeStepAt, forKey: .activeStepAt)
         try c.encode(state, forKey: .state)
         try c.encodeIfPresent(now, forKey: .now)
         try c.encodeIfPresent(fileOverlap, forKey: .fileOverlap)
@@ -239,6 +255,13 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
         try c.encodeIfPresent(local, forKey: .local)
         try c.encodeIfPresent(parentRun, forKey: .parentRun)
         try c.encodeIfPresent(taskHref, forKey: .taskHref)
+    }
+
+    public var shelfLane: LiveShelfModel.Lane? {
+        .init(thread: .task(rootId ?? taskId), run: runId > 0 ? runId : nil, title: title, project: project,
+              state: state, seen: seen, quiet: isQuietOrOffline, now: now,
+              steps: plan?.items.map { .init($0.text, $0.status) } ?? [],
+              startedAt: startedAt, activeStepAt: activeStepAt, signalAt: signalAt, endedAt: endedAt)
     }
 
     public var isQuietOrOffline: Bool {
@@ -439,5 +462,22 @@ public struct TaskPauseResumeResult: Codable, Equatable, Sendable {
         try c.encodeIfPresent(id, forKey: .id)
         try c.encodeIfPresent(paused, forKey: .paused)
         try c.encodeIfPresent(resumed, forKey: .resumed)
+    }
+}
+
+public extension DirectChatSummary {
+    func shelfLane(turboPending: Bool = false, detail: DirectChatSummary? = nil) -> LiveShelfModel.Lane? {
+        guard turboPending || sessionView?.needsAnswer == true || live?.status == .asking || live?.status == .working else { return nil }
+        let card = ThreadCard(self, turboPending: turboPending)
+        guard card.status == .asking || card.status == .working else { return nil }
+        let matching = detail?.id == id && detail?.live?.signalAt == live?.signalAt && detail?.live?.startedAt == live?.startedAt
+        let titles = matching && detail?.live?.steps?.map(\.state) == card.steps.map(\.state) ? detail?.live?.steps : nil
+        let steps = card.steps.enumerated().map { index, step in
+            let active = step.state == "in_progress"
+            let title = titles?[index].title ?? step.title ?? (active ? card.activity : nil) ?? "Step \(index + 1)"
+            return LiveShelfModel.Step(title, active ? "active" : step.state == "completed" ? "done" : step.state)
+        }
+        return .init(thread: .direct(id), title: title, project: project, state: card.status == .asking ? "needs-you" : "working",
+                     now: card.activity ?? live?.activity, steps: steps, startedAt: live?.startedAt, signalAt: live?.signalAt)
     }
 }

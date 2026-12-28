@@ -471,7 +471,7 @@ public struct DirectChatsListResponse: Codable, Equatable, Sendable {
         problem = try c.decodeIfPresent(String.self, forKey: .problem)
         backgroundOn = try c.decodeIfPresent(Bool.self, forKey: .backgroundOn) ?? false
         models = try c.decodeIfPresent([DirectChatModelOption].self, forKey: .models) ?? []
-        threads = try c.decodeIfPresent([DirectChatSummaryDTO].self, forKey: .threads) ?? []
+        threads = try c.decode([DirectChatSummaryDTO].self, forKey: .threads)
     }
 }
 

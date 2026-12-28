@@ -15,6 +15,19 @@ struct ToolrollCompanionApp: App {
         WindowGroup {
             RootView(appState: appState)
                 .background(appearance.model.value.palette.colors.surfaceWindow.ignoresSafeArea())
+                .liveShelfBounds()
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+                    guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+                          let screen = (note.object as? UIScreen) ?? UIApplication.shared.connectedScenes
+                            .compactMap({ ($0 as? UIWindowScene)?.keyWindow?.screen }).first else { return }
+                    // The hardware shortcut strip leaves room for the drawer.
+                    appState.shelfKeyboardUp = frame.intersection(screen.bounds).height > DesignTokens.targetTouch * 2
+                    if appState.shelfKeyboardUp { appState.shelfSelection = .init() }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+                    appState.shelfKeyboardUp = false
+                }
+                .onChange(of: appState.chatScope) { appState.shelfSelection = .init() }
                 .environment(\.toolrollAppearance, appearance)
                 .environment(\.toolrollInterface, appearance.model.value.style(reduced: reduced))
                 .environment(\.toolrollButtonAccent, appearance.tint)
