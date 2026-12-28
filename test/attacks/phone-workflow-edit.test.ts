@@ -551,7 +551,9 @@ test("a schedule or merging takes a passkey for exactly that change; taking eith
   const after = JSON.parse(store.getFlow(id)!.definitionJson) as FlowDefinition;
   expect(after.stages).toEqual(before.stages.map(({ merge: _merge, ...stage }) => stage));
   const wake = await sign(ask({ act: "schedule", schedule: "weekly:1:09:00@Europe/London" }));
-  expect(JSON.stringify([wake.rows, wake.lines])).not.toMatch(/Starts ·|"Starts"|Also starts|Paused · e/);
+  // Nor is the time it replaces, below the line that gives both.
+  expect(wake.lines[0]).toContain("Paused · Every Monday at 9:00 → Every Monday at 9:00");
+  expect(JSON.stringify([wake.rows.slice(1), wake.lines.slice(1)])).not.toMatch(/Monday|Paused/i);
   await confirm({ ...wake.review, ...wake.proof });
   expect(store.flowTriggers(id).map(row => row.state)).toEqual(["active"]);
 });
