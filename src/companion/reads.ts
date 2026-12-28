@@ -33,6 +33,8 @@ import { assignmentChecksForRun } from "../assignment.js";
 import { readVerifiedArtifact } from "../evidence.js";
 import { resultDiffContextOf, resultDiffFileOf, resultDiffOf, runDiffContextOf, runDiffFileOf, runDiffOf, stepCardsOf, taskResultOf } from "../engine-reads.js";
 import { lastErrorLineOf } from "../workspace-projection.js";
+import { evidencePairsOf } from "../evidence-pair.js";
+import { beforeAfterOf, shotWire, type SavedShot, type SavedShots } from "./before-after.js";
 import { deviceActors, EngineError, liveWindowOf, onlyKeys, refuse, resultRunOf, stringOf, TASK_ID } from "../engine-service.js";
 import { DIFF_CONTEXT_MAX } from "../contracts/engine-api.js";
 import { wasInterrupted } from "../run-ending.js";
@@ -42,7 +44,7 @@ import { readChildWindow } from "../live-children-read.js";
 import { readMainWindow } from "../live-main-read.js";
 import { steerCapabilityOf } from "../steer-capabilities.js";
 import { familyStamp } from "./list-actions.js";
-import { archiveOf, runLiveCommands, type Artifact, type Run, type Store, type TaskFamily } from "../store.js";
+import { archiveOf, runLiveCommands, type Run, type Store, type TaskFamily } from "../store.js";
 import type { HandlerContext } from "../server/handler-context.js";
 import { requestContext } from "../server/request-context.js";
 import { ROUTES } from "../server/route-table.js";
@@ -245,7 +247,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
 
   /** The screenshots the web's result shows for this run (taskResultOf: verified proof screenshots), with their
    * artifact rows. Only these artifacts are ever served by task.result.image. */
-  function resultScreenshotsOf(family: TaskFamily, run: Run, screens = taskResultOf(store, runtime.evidenceRoot, family, run, runtime.clock()).screenshots): Array<{ caption: string; path: string; artifact: Artifact }> {
+  function resultScreenshotsOf(family: TaskFamily, run: Run, screens = taskResultOf(store, runtime.evidenceRoot, family, run, runtime.clock()).screenshots): SavedShot[] {
     const artifacts = store.artifactsFor(run.id);
     return screens.flatMap(shot => {
       const match = RESULT_SCREENSHOT_URL.exec(shot.url);
@@ -253,6 +255,21 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       const artifact = artifacts.find(one => one.id === Number(match[2]) && one.run === run.id && one.kind === "screenshot");
       return artifact === undefined ? [] : [{ caption: shot.caption, path: shot.path, artifact }];
     });
+  }
+
+  /** The result's before/after comparisons. Every run one names must be in this person's view, checked again after the
+   * read, and each picture is one task.result.image serves for that run. */
+  function comparisonsOf(family: TaskFamily, run: Run, own: SavedShots) {
+    const inView = (id: number): Run | null => resultRunOf(store, family, one => runtime.runVisible(one), id)?.run ?? null;
+    const pairs = evidencePairsOf(store, runtime.evidenceRoot, family.root.id, runtime.clock())
+      .filter(pair => [pair.before.run, pair.after?.run, pair.latestRun].every(id => id == null || inView(id) !== null));
+    const shown = beforeAfterOf(run.id, own, pairs, id => {
+      const other = inView(id);
+      if (other === null) return { shots: [], unread: false };
+      const result = taskResultOf(store, runtime.evidenceRoot, family, other, runtime.clock());
+      return { shots: resultScreenshotsOf(family, other, result.screenshots), unread: (result.unavailableScreens ?? 0) > 0 };
+    });
+    return shown.filter(one => [one.before, one.after].every(side => side === null || inView(side.run) !== null));
   }
 
   /** The run's check as the result's Checks section reads it (status, exit and command from its receipt), with the
@@ -587,6 +604,8 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       const report = readable === null || readable.report === null || !readable.report.ok
         ? (readable?.report ?? null)
         : { ...readable.report, shots: readable.report.shots.map(shot => ({ ...shot, artifactUrl: null })) };
+      const shots = run === null ? [] : resultScreenshotsOf(family, run, readable?.screenshots);
+      const beforeAfter = run === null ? [] : comparisonsOf(family, run, { shots, unread: (readable?.unavailableScreens ?? 0) > 0 });
       const answer = run === null
         ? {
           version: ENGINE_API_VERSION,
@@ -607,13 +626,8 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
           summary: readable?.summary ?? null,
           report,
           handoff: readable?.handoff ?? null,
-          screenshots: resultScreenshotsOf(family, run, readable?.screenshots).map(one => ({
-            artifact: one.artifact.id,
-            caption: one.caption,
-            path: one.path,
-            mime: /validated jpeg\)/.test(one.artifact.capture) ? "image/jpeg" : "image/png",
-            size: one.artifact.bytesStored,
-          })),
+          screenshots: shots.map(shotWire),
+          ...(beforeAfter.length > 0 ? { beforeAfter } : {}),
           checks: selected?.checks ?? null,
           unavailableScreens: readable?.unavailableScreens,
           ...(readable?.proof ? { revision: readable.revision, proof: readable.proof,

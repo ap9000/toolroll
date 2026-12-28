@@ -7,6 +7,11 @@ the older format.
 
 ## Unreleased
 
+### New
+
+- **Before and after on iPhone.** A result shows its after screenshot. Hold it to see before, highlight what changed, or
+  tap Inspect to compare them full screen.
+
 ### Changed
 
 - **Shorter MCP tool list.** `toolroll mcp` lists 12 tools instead of 38, so an agent reads less on every turn.
