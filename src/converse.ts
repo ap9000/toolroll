@@ -596,7 +596,27 @@ export function leadWorstCaseForPrice(
 }
 
 export type LeadToolSchema = { name: string; description: string; inputSchema: Record<string, unknown> };
-export type LeadToolCall = { id: string; name: string; args: Record<string, unknown> };
+/** `wire`: the call exactly as the model made it, when it came through `use_tool`; later requests replay that. */
+export type LeadToolCall = { id: string; name: string; args: Record<string, unknown>; wire?: { name: string; args: Record<string, unknown> } };
+
+/**
+ * How a direct model without `tool_addition` calls a tool loaded mid-reply. Adding one to `tools[]` would change the
+ * front of the request and re-bill all of it, so `tools[]` stays the core tools and this, and a loaded tool's schema
+ * arrives as a message. The call is unwrapped before anything reads it: gates, checks, words and records see the real tool.
+ */
+export const LEAD_USE_TOOL: LeadToolSchema = {
+  name: "use_tool",
+  description: "Call a tool that find_tools loaded in this reply: its name, and its input as that tool's schema asks.",
+  inputSchema: { type: "object", properties: { name: { type: "string" }, input: { type: "object" } }, required: ["name", "input"], additionalProperties: false },
+};
+
+/** A `use_tool` call as the call it stands for; any other call unchanged. A missing input is checked as an empty one. */
+export function unwrapLeadCall(call: LeadToolCall): LeadToolCall {
+  const name = call.args["name"], input = call.args["input"];
+  if (call.name !== LEAD_USE_TOOL.name || typeof name !== "string") return call;
+  return { id: call.id, name, args: typeof input === "object" && input !== null && !Array.isArray(input) ? input as Record<string, unknown> : {},
+    wire: { name: call.name, args: call.args } };
+}
 /** Anthropic reasoning blocks that must be returned unchanged in subsequent requests of the same turn. */
 type LeadThinkingBlock =
   | { type: "thinking"; thinking: string; signature: string }
@@ -1009,9 +1029,12 @@ export function composeLeadRequest(args: {
   dataDocument: string;
   history: readonly LeadHistoryMessage[];
   tools: readonly LeadToolSchema[];
+  /** Loaded tools' schemas, for a model that gets them as a message (LEAD_USE_TOOL). Absent: `tool_addition` needs none. */
+  loadedTools?: readonly LeadToolSchema[];
   /** Anthropic prompt caching (direct Anthropic API and Anthropic models on OpenRouter): breakpoints after the first
-   * `coreTools` tools, on the system block, at the stable history boundary before DATA, and on the growing conversation
-   * tail so steps 2–8 read prior history and tool results from cache. Absent: no cache annotations. */
+   * `coreTools` tools (never a deferred one: the API refuses a request that marks one), on the system block, at the
+   * stable history boundary before DATA, and on the growing conversation tail so steps 2–8 read prior history and tool
+   * results from cache. Absent: no cache annotations. */
   cache?: { coreTools: number };
   /** Explicit index in `history` for the current turn's opening operator message where DATA attaches. */
   dataAnchor?: number;
@@ -1031,6 +1054,8 @@ export function composeLeadRequest(args: {
     ? args.dataAnchor
     : dataAnchorIndex(args.history);
   const ephemeral = { cache_control: { type: "ephemeral" } };
+  const loadedBlock = (names: readonly string[]) =>
+    `TOOLS LOADED (by Toolroll, for ${LEAD_USE_TOOL.name}):\n${deterministicJson((args.loadedTools ?? []).filter(one => names.includes(one.name)))}`;
   let lastCacheableIndex = args.history.length - 1;
   while (lastCacheableIndex >= 0 && args.history[lastCacheableIndex]!.role === "tool_addition") {
     lastCacheableIndex--;
@@ -1081,7 +1106,7 @@ export function composeLeadRequest(args: {
             for (const thought of one.thinking) blocks.push(thought);
           }
           if (one.text !== "") blocks.push({ type: "text", text: one.text });
-          for (const call of one.calls) blocks.push({ type: "tool_use", id: call.id, name: call.name, input: call.args });
+          for (const call of one.calls) blocks.push({ type: "tool_use", id: call.id, name: (call.wire ?? call).name, input: (call.wire ?? call).args });
         }
         if (cached && isLast && blocks.length > 0) {
           // Anthropic rejects cache_control on thinking / redacted_thinking blocks: attach only to the last cacheable block.
@@ -1110,6 +1135,8 @@ export function composeLeadRequest(args: {
           role: "system",
           content: one.tools.map(name => ({ type: "tool_addition", tool: { type: "tool_reference", name } })),
         });
+      } else if (one.role === "tool_addition" && one.tools.length > 0) {
+        messages.push({ role: "user", content: [{ type: "text", text: loadedBlock(one.tools) }] });
       }
     }
     if (args.stepBudget !== undefined && lastCacheableIndex >= 0 && args.history[lastCacheableIndex]!.role === "assistant") {
@@ -1127,11 +1154,7 @@ export function composeLeadRequest(args: {
       : standingText === null
         ? args.system
         : `${args.system}\n\n${standingText}`;
-    const toolCacheIndex = cached
-      ? (deferredEnabled
-          ? args.tools.length - 1
-          : args.cache!.coreTools > 0 ? Math.min(args.cache!.coreTools, args.tools.length) - 1 : -1)
-      : -1;
+    const toolCacheIndex = cached ? Math.min(args.cache!.coreTools, args.tools.length) - 1 : -1;
     return {
       url: "https://api.anthropic.com/v1/messages",
       headers: {
@@ -1211,7 +1234,7 @@ export function composeLeadRequest(args: {
         content: one.text === "" ? null : one.text,
         ...(one.calls.length === 0
           ? {}
-          : { tool_calls: one.calls.map(call => ({ id: call.id, type: "function", function: { name: call.name, arguments: deterministicJson(call.args) } })) }),
+          : { tool_calls: one.calls.map(call => ({ id: call.id, type: "function", function: { name: (call.wire ?? call).name, arguments: deterministicJson((call.wire ?? call).args) } })) }),
       });
     } else if (one.role === "tool") {
       const stamp = one.stepBudget ?? (isLast ? args.stepBudget : undefined);
@@ -1236,6 +1259,8 @@ export function composeLeadRequest(args: {
       } else {
         messages.push({ role: "user", content: stamp !== undefined ? `${text}\n\n${stamp}` : text });
       }
+    } else if (one.tools.length > 0) {
+      messages.push({ role: "user", content: loadedBlock(one.tools) });
     }
   }
   if (args.stepBudget !== undefined && lastCacheableIndex >= 0 && args.history[lastCacheableIndex]!.role === "assistant") {

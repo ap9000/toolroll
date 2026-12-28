@@ -8,7 +8,7 @@
  */
 import { Buffer } from "node:buffer";
 import { deterministicJson } from "./canonical-json.js";
-import { composeLeadRequest, type LeadToolSchema } from "./converse.js";
+import { composeLeadRequest, LEAD_USE_TOOL, type LeadToolSchema } from "./converse.js";
 import { composeSubscriptionLeadParts, subscriptionLeadSessionOutputSchema } from "./subscription-chat.js";
 
 export const LEAD_BUDGET_MULTIPLIER = 1.05;
@@ -16,20 +16,21 @@ export const LEAD_BUDGET_MULTIPLIER = 1.05;
 /** Measured baselines (UTF-8 bytes, real composed wire prefixes + components) as of 2026-12-20, when reading code
  * (core) and the web and public GitHub (found on demand) joined the Lead's tools. The three full-registry baselines were
  * measured again when the six Page tools (found on demand) joined. The contract and every prefix that carries it were
- * measured again on 2026-12-27, when the contract went from 17,098 to 6,540 bytes. */
+ * measured again on 2026-12-27, when the contract went from 17,098 to 6,540 bytes; the core schemas and the prefixes that
+ * carry only them, the same day, when the core went from 45 tools to 30. */
 export const LEAD_BUDGET_BASELINES = Object.freeze({
   contractBytes: 6_540,
-  coreToolSchemasBytes: 29_776,
-  fixedPrefixBytes: 36_311,
+  coreToolSchemasBytes: 23_179,
+  fixedPrefixBytes: 29_719,
   fullRegistryBytes: 102_111,
   /** Real `composeLeadRequest` (Anthropic core-only cached) `system` + `tools` prefix before `messages`. */
-  directAnthropicCorePrefixBytes: 36_493,
+  directAnthropicCorePrefixBytes: 30_180,
   /** Real `composeLeadRequest` (Anthropic deferred-tools full-registry cached) `system` + `tools` prefix before `messages`. */
   directAnthropicDeferredPrefixBytes: 114_240,
   /** Real `composeLeadRequest` (OpenRouter Anthropic cached) `messages[0]` system + OpenAI `tools` wrapper before user turns. */
-  openRouterCorePrefixBytes: 37_826,
+  openRouterCorePrefixBytes: 31_107,
   /** Real `composeSubscriptionLeadParts` static `systemPrompt` + any prefix before `DATA:\n` (directions + protocol + core tools). */
-  subscriptionPrefixBytes: 37_202,
+  subscriptionPrefixBytes: 30_610,
   /** Real `subscriptionLeadSessionOutputSchema` JSON schema envelope sent on every live subscription Lead session (updated for rm-157 `report_harness_problem`). */
   subscriptionOutputSchemaBytes: 2_159,
   /** Longest core tool description baseline (`remember` at 778 B). */
@@ -78,6 +79,8 @@ function measureLeadFixedContext(
   const deferredSchemas = schemas.filter(one => !coreTools.has(one.name));
   const allToolsOrdered = [...coreSchemas, ...deferredSchemas];
   const deferredNames = new Set(deferredSchemas.map(one => one.name));
+  // Without `tool_addition`, a direct model's fixed list is the core tools and the one that calls a loaded tool.
+  const directTools = [...coreSchemas, LEAD_USE_TOOL];
   const directionsOpt = options.standingDirections !== undefined && options.standingDirections !== ""
     ? { standingDirections: options.standingDirections }
     : {};
@@ -96,8 +99,8 @@ function measureLeadFixedContext(
     ...directionsOpt,
     dataDocument: "",
     history: minimalHistory,
-    tools: coreSchemas,
-    cache: { coreTools: coreSchemas.length },
+    tools: directTools,
+    cache: { coreTools: directTools.length },
   }).body) as { system: unknown; tools: unknown };
   const directAnthropicCorePrefixBytes = Buffer.byteLength(
     deterministicJson({ system: directCoreBody.system, tools: directCoreBody.tools }, true),
@@ -131,8 +134,8 @@ function measureLeadFixedContext(
     ...directionsOpt,
     dataDocument: "",
     history: minimalHistory,
-    tools: coreSchemas,
-    cache: { coreTools: coreSchemas.length },
+    tools: directTools,
+    cache: { coreTools: directTools.length },
   }).body) as { messages: unknown[]; tools: unknown };
   const openRouterCorePrefixBytes = Buffer.byteLength(
     deterministicJson({ system: openRouterBody.messages[0], tools: openRouterBody.tools }),
