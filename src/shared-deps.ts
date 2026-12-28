@@ -19,7 +19,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { execFile, spawnSync } from "node:child_process";
 import { rm } from "node:fs/promises";
-import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { markNeverIndex, NEVER_INDEX } from "./never-index.js";
 import { ownCommand } from "./toolroll-guard.js";
@@ -588,7 +588,12 @@ export function promoteCheckoutCache(sharedCacheDir: string, sourceCacheDir: str
     writeFileSync(join(partial, CACHE_READY_NOTE), `${JSON.stringify(ready)}\n`, { mode: 0o600 });
     markNeverIndex(partial);
     writable(partial, false);
+    // macOS 15 refuses to rename a folder its owner can't write to (macOS 26 doesn't): the outer folder, and only it,
+    // turns read-only after the rename. Everything in it already is, and the manifest is checked before each use.
+    const mode = statSync(partial).mode & 0o777;
+    chmodSync(partial, mode | 0o200);
     renameSync(partial, sharedCacheDir);
+    chmodSync(sharedCacheDir, mode);
     return true;
   } catch {
     removeTree(partial);

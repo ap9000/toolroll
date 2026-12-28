@@ -84,6 +84,9 @@ test("console requests stay within their commit, read worker and write limits", 
   const home = await serverRequest(server, "/", { cookie });
   expect(home.status).toBe(200);
   const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(home.body)![1]!;
+  // A kept list answers with no read at all until something is saved. A slow machine saved the visit above as a slow
+  // request, a fast one saved nothing: save something here, so the count never depends on the machine's speed.
+  store.createTask({ id: "two", title: "File receipts" }, now);
   await measure("GET / (warm)", 200, () => serverRequest(server, "/", { cookie }));
 
   const reader = { authorization: `Bearer ${api.token}` };

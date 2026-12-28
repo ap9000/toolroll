@@ -14,11 +14,12 @@ import { lookup } from "node:dns/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { build } from "esbuild";
+import { run } from "./exec.js";
 import { PLAYWRIGHT_MCP_CONFIG_PATH } from "./chrome-launch.js";
 import { readReportImage, scoutBrowserLaunch, scoutProxyEnv } from "./scout.js";
 import { startScoutProxy, type ScoutProxy } from "./scout-net.js";
 import { installDenied, linuxFenceAvailable, macosFenceAvailable, NO_GRANTS, sandboxedSpawn } from "./agent-fence.js";
-import { ownNpm, SCOUT_BROWSER_ENV, scoutBrowserTool, startContractedBrowser, startScoutBrowser, type BrowserLaunch, type ScoutBrowserServer } from "./scout-browser.js";
+import { ownNpm, SCOUT_BROWSER_ENV, scoutBrowserHelper, scoutBrowserTool, startContractedBrowser, startScoutBrowser, type BrowserLaunch, type ScoutBrowserServer } from "./scout-browser.js";
 
 describe("a browser that can't start", () => {
   let folder = "";
@@ -69,17 +70,25 @@ const why =
   : null;
 if (why !== null) console.warn(`The scout's real browser tests are skipped: ${why}.`);
 
+/** For a failure only: the pinned Chrome started once by itself, with everything it printed (the product keeps one line). */
+async function launchLog(helpers: string): Promise<string> {
+  const { folder, browsers } = scoutBrowserHelper(helpers);
+  const script = `require(${JSON.stringify(join(folder, "node_modules", "playwright"))}).chromium.launch({ chromiumSandbox: true, timeout: 20000 }).then(async one => { console.log("Chrome alone starts: " + one.version()); await one.close(); }, error => console.log(String(error.message)))`;
+  const ran = await run(process.execPath, ["-e", script], { env: { PATH: "/usr/bin:/bin", HOME: homedir(), TMPDIR: tmpdir(), PLAYWRIGHT_BROWSERS_PATH: browsers }, envAllowlist: [], timeoutMs: 30_000 });
+  return `${ran.stdout}\n${ran.stderr}`.trim().slice(0, 6_000);
+}
+
 describe.skipIf(why !== null)(`the scout's real browser${why === null ? "" : ` (skipped: ${why})`}`, () => {
   let root = "";
   let folder = "";
   let proxy: ScoutProxy;
   let server: ScoutBrowserServer | null = null;
-  const refused: string[] = [];
+  const refused: string[] = [], refusals: string[] = [];
 
   beforeAll(async () => {
     root = realpathSync(mkdtempSync(join(tmpdir(), "toolroll-scout-browser-")));
     folder = mkdtempSync(join(root, "images-"));
-    proxy = await startScoutProxy({ refused: target => refused.push(target) });
+    proxy = await startScoutProxy({ refused: (target, why) => { refused.push(target); refusals.push(`${target}: ${why}`); } });
   });
   afterAll(async () => {
     await server?.close();
@@ -101,7 +110,7 @@ describe.skipIf(why !== null)(`the scout's real browser${why === null ? "" : ` (
     await startContractedBrowser({ command: "/bin/false", args: [] }, { env, folder, contract });
     const at = Date.now();
     const started = await startContractedBrowser(launch, { env, folder, contract });
-    expect(started).toMatchObject({ ok: true, server: { url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/) } });
+    expect(started, started.ok ? "" : [started.reason, ...refusals, await launchLog(helpers)].join("\n")).toMatchObject({ ok: true, server: { url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/) } });
     expect(Date.now() - at).toBeLessThan(65_000);
     server = started.ok ? started.server : null;
     // The preflight's own screenshot and notes are gone: the folder is the scout's.
