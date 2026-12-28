@@ -31,7 +31,7 @@ import {
   type BigIntStats,
 } from "node:fs";
 import { join, sep } from "node:path";
-import { allRedacted, isPlaceholderSecret, SECRET_PATTERNS, withoutKeys } from "./secret-shapes.js";
+import { allRedacted, type Hidden, isPlaceholderSecret, keyPlaces, SECRET_PATTERNS, without, withoutKeys } from "./secret-shapes.js";
 import { agentFileWithoutKeys, keepsItsLines } from "./structured-json.js";
 import { hideKeyFiles, keyBodyReplacement, legacyKeyLine, patchLines, previouslyMasked, privateKeyIn } from "./diff-keys.js";
 import { namedPath } from "./names.js";
@@ -1034,22 +1034,32 @@ export function redactSecretLines(text: string, hits: readonly SecretHit[], pref
 }
 
 /**
- * What two readings of one text leave: `kept`, which is that text without the keys in it, and the scan by line. Both judge
- * the text as it was written, since a key one of them took out is how the other knows what belongs to it. Taking keys out
- * only ever joins lines, so the same number of them are the same lines. Otherwise nothing says which is which, and all goes.
+ * One text an agent wrote as it is kept or shown: the one place where the scan by line, the reading for keys and any
+ * places the caller hides itself (`apart`) meet. Each judges the text as it was written, since what one of them hides is
+ * how another knows what belongs to it, and what any of them hides stays hidden. A line isn't taken for a key that is
+ * already hidden in it.
  */
-export function hiddenByEither(raw: string, kept: string): string {
-  const hits = scanForSecrets(raw);
-  if (hits.length === 0) return kept;
-  return kept.split("\n").length === raw.split("\n").length ? redactSecretLines(kept, hits) : allRedacted(hits[0]!.name);
+export function hiddenByAny(text: string, { beside = false, apart = [] }: { beside?: boolean; apart?: readonly Hidden[] } = {}): string {
+  const hits = scanForSecrets(without(text, apart)), places = keyPlaces(text, { beside, apart });
+  if (hits.length > 0) {
+    const names = new Map(hits.map(hit => [hit.line, hit.name]));
+    let start = 0;
+    for (const [at, line] of text.split("\n").entries()) {
+      const name = names.get(at + 1);
+      if (name !== undefined) places.push({ start, end: start + line.length, shown: allRedacted(name) });
+      start += line.length + 1;
+    }
+  }
+  return without(text, places);
 }
 
 /** An agent's own file or reply as it is saved, and whether anything in it was hidden. */
 export function savedAgentAnswer(raw: string): { text: string; hidden: boolean } {
   const kept = agentFileWithoutKeys(raw), hits = scanForSecrets(raw);
   if (hits.length === 0) return kept;
-  const aligned = kept.text === raw || keepsItsLines(raw);
-  return { text: aligned ? hiddenByEither(kept.text === raw ? raw : raw.trimEnd(), kept.text) : allRedacted(hits[0]!.name), hidden: true };
+  // Its lines are the ones the scan read only when it is written again just as it was, with none of them joined.
+  const aligned = kept.text === raw || (keepsItsLines(raw) && kept.text.split("\n").length === raw.trimEnd().split("\n").length);
+  return { text: aligned ? redactSecretLines(kept.text, hits) : allRedacted(hits[0]!.name), hidden: true };
 }
 
 /**

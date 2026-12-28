@@ -460,6 +460,21 @@ describe("scout tasks, against real git", () => {
     } finally { store.close(); }
   });
 
+  test.each([["address", true], ["address", false], ["file name", true], ["file name", false], ["caption", false]] as const)("a key only in an image's %s takes its other half out of the report, with the image there or not: %s", async (where, there) => {
+    const key = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join(""), half = "wJ4xQ7z/".repeat(5), file = where === "file name" ? `${key}.png` : "page.png";
+    const { runnerToken } = await setup();
+    const images = [{ file, caption: where === "caption" ? `Shows ${key}` : "The page", url: `https://files.example.com/${where === "address" ? key : "a"}` }];
+    expect(await tick(runnerToken, imagingAgent(there ? { [file]: png() } : {}, { ...FOUND, images, report: `## Finding\nline one\nand ${half} too\n` }))).toBe(EXIT.ok);
+    const store = openStore(db);
+    try {
+      const view = readVerifiedReport(store, join(base, "evidence"), store.refFor("built-in", "flaky").id);
+      if (view === null || !view.ok) throw new Error("no report");
+      expect(view.report.report).toContain("line one");
+      expect(JSON.stringify(view.report)).not.toContain(half);
+      expect(JSON.stringify(view.report)).not.toContain(key);
+    } finally { store.close(); }
+  });
+
   test("a key only the last check sees is kept nowhere either, and the report says it was cleaned", async () => {
     const tail = "MQ7ZP2MQ7ZP", said = `It carries ${["AKIAQ7ZP2", "\\\\u200b", tail].join("")} here.`;
     const { runnerToken } = await setup();
