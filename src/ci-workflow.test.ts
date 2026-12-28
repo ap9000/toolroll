@@ -10,6 +10,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runInNewContext } from "node:vm";
 import { afterAll, describe, expect, test } from "vitest";
 import { parse } from "yaml";
 import { areaLanes, diffEntries, docsPath, parseNameStatus, releaseFilesOnly } from "../scripts/ci-scope.mjs";
@@ -98,9 +99,11 @@ const IOS_BUILD = "${{ !cancelled() && (needs.scope.outputs.app == 'skip' || !(g
 const IOS_BUILD_STEP = "${{ needs.scope.outputs.app != 'skip' && !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-') && github.event.pull_request.head.repo.full_name == github.repository) }}";
 /** What ios.yml's scope decides for an event: only a pull request is ever spared. */
 const swiftNeeds = (event: Event) => event.kind === "pull_request" ? swiftScope(event.paths) : swiftScope(null);
-/** ios.yml's Mac jobs run on Linux, and pass there, for a change that needs no Mac. */
+/** ios.yml's Mac jobs go to the maintainer's Mac mini when the IOS_RUNNER variable says so, for the maintainer's own runs. */
+const MAC_MINI = "vars.IOS_RUNNER == 'mac-mini' && github.actor == 'ap9000' && github.triggering_actor == 'ap9000' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && 'toolroll-mac'";
+/** ios.yml's Mac jobs run on Linux, and pass there, for a change that needs no Mac. These tests take IOS_RUNNER as unset. */
 const RUNNERS: Record<string, (event: Event) => string> = Object.fromEntries((["tests", "app"] as const).map(need =>
-  [`\${{ needs.scope.outputs.${need} == 'skip' && 'ubuntu-24.04' || 'macos-latest' }}`, (event: Event) => swiftNeeds(event)[need] ? "macos-latest" : "ubuntu-24.04"]));
+  [`\${{ needs.scope.outputs.${need} == 'skip' && 'ubuntu-24.04' || ${MAC_MINI} || 'macos-latest' }}`, (event: Event) => swiftNeeds(event)[need] ? "macos-latest" : "ubuntu-24.04"]));
 const CONDITIONS: Record<string, (event: Event) => boolean> = {
   "${{ always() }}": () => true,
   "${{ !cancelled() }}": () => true,
@@ -1352,6 +1355,33 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
       for (const [event, build] of [[pr(paths), "macos-latest"], [release(paths), "skipped"], [fork, "macos-latest"]] as const) {
         expect(reported(event).map(job => job.name)).not.toContain("iOS Simulator screenshots");
         expect(iphone(event), path).toMatchObject({ ...always, [TESTS]: "macos-latest", [APP]: build });
+      }
+    }
+  });
+
+  test("only the maintainer's own iPhone jobs go to the Mac mini, and only while IOS_RUNNER says so", () => {
+    const REPO = "ap9000/toolroll", ME = "ap9000";
+    const own = { event_name: "pull_request", actor: ME, triggering_actor: ME, repository: REPO, event: { pull_request: { head: { repo: { full_name: REPO } } } } };
+    const from = (full_name: string | undefined) => ({ pull_request: { head: { repo: full_name === undefined ? {} : { full_name } } } });
+    const cases: [string, string | undefined, object, string][] = [
+      ["own pull request", "mac-mini", own, "toolroll-mac"],
+      ["dispatched by the maintainer", "mac-mini", { ...own, event_name: "workflow_dispatch", event: {} }, "toolroll-mac"],
+      ["switch unset", undefined, own, "macos-latest"],
+      ["switch set to something else", "github", own, "macos-latest"],
+      ["fork", "mac-mini", { ...own, event: from("evil/toolroll") }, "macos-latest"],
+      ["fork since deleted", "mac-mini", { ...own, event: from(undefined) }, "macos-latest"],
+      ["someone else's run", "mac-mini", { ...own, actor: "evil" }, "macos-latest"],
+      ["re-run by someone else", "mac-mini", { ...own, triggering_actor: "evil" }, "macos-latest"],
+      ["dispatched by someone else", "mac-mini", { ...own, event_name: "workflow_dispatch", event: {}, actor: "evil" }, "macos-latest"],
+    ];
+    for (const [id, need] of [["core-tests", "tests"], ["app-build", "app"]] as const) {
+      // GitHub's operators here mean the same in JavaScript, so this evaluates the workflow's own expression.
+      const expression = workflow("ios.yml").jobs[id]!["runs-on"]!.replace(/^\$\{\{|\}\}$/g, "");
+      const runner = (IOS_RUNNER: string | undefined, github: object, scope: string) =>
+        runInNewContext(expression, { vars: { IOS_RUNNER }, github, needs: { scope: { outputs: { [need]: scope } } } }) as string;
+      for (const [name, variable, github, expected] of cases) {
+        expect(runner(variable, github, "run"), `${id}: ${name}`).toBe(expected);
+        expect(runner(variable, github, "skip"), `${id}: ${name}, nothing to do`).toBe("ubuntu-24.04");
       }
     }
   });

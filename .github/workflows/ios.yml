@@ -65,6 +65,12 @@ jobs:
     with:
       mac: ${{ needs.scope.outputs.tests }}
 
+  # The maintainer's own runs can use the maintainer's Mac mini (runner label `toolroll-mac`, a fresh VM for each job).
+  # The switch is the repository variable IOS_RUNNER: `mac-mini` turns it on; unset or anything else means GitHub's Macs.
+  # If the Mac mini is down, its jobs wait in the queue: run `gh variable delete IOS_RUNNER`, cancel the run and re-run it.
+  # A fork's pull request and anyone else's run always use GitHub's Macs. The runner itself refuses them as well, since a
+  # pull request can edit this file.
+  #
   # Keep the two existing Macs. Run both Debug builds serially after swift test
   # while app-build links Release on its own clean runner.
   core-tests:
@@ -72,7 +78,7 @@ jobs:
     if: ${{ !cancelled() }}
     name: Core tests (swift test)
     # Only a scope that said so takes the Mac away: one that failed leaves it.
-    runs-on: ${{ needs.scope.outputs.tests == 'skip' && 'ubuntu-24.04' || 'macos-latest' }}
+    runs-on: ${{ needs.scope.outputs.tests == 'skip' && 'ubuntu-24.04' || vars.IOS_RUNNER == 'mac-mini' && github.actor == 'ap9000' && github.triggering_actor == 'ap9000' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && 'toolroll-mac' || 'macos-latest' }}
     timeout-minutes: 40
     steps:
       - name: No Swift change
@@ -114,7 +120,7 @@ jobs:
     # A release branch's app is built on the maintainer's Mac before the push; with no app change there is nothing to skip.
     if: ${{ !cancelled() && (needs.scope.outputs.app == 'skip' || !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-') && github.event.pull_request.head.repo.full_name == github.repository)) }}
     name: App build (Simulator, unsigned)
-    runs-on: ${{ needs.scope.outputs.app == 'skip' && 'ubuntu-24.04' || 'macos-latest' }}
+    runs-on: ${{ needs.scope.outputs.app == 'skip' && 'ubuntu-24.04' || vars.IOS_RUNNER == 'mac-mini' && github.actor == 'ap9000' && github.triggering_actor == 'ap9000' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && 'toolroll-mac' || 'macos-latest' }}
     timeout-minutes: 40
     steps:
       - name: No app change
