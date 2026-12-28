@@ -206,7 +206,6 @@ struct TaskDetailView: View {
         }
         .overlay(alignment: .top) { SigningBanner(wording: appState.signingWording) }
         .discardingLinks()
-        .navigationTitle(headerMeta)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(appState.leadChat.tab == .threads ? .visible : .hidden, for: .tabBar)
         .toolbar {
@@ -442,14 +441,6 @@ struct TaskDetailView: View {
     private var headerProject: String? {
         let project = row?.project ?? steps.value?.task.project.map(projectName)
         return project?.isEmpty == false ? project : nil
-    }
-
-    /// "api-gateway · #36": the project and the latest run.
-    private var headerMeta: String {
-        var parts: [String] = []
-        if let project = headerProject { parts.append(project) }
-        if let run = steps.value?.latestRun { parts.append("#\(run)") }
-        return parts.isEmpty ? "Task" : parts.joined(separator: " · ")
     }
 
     // MARK: Status line

@@ -24,10 +24,17 @@ struct LiveThreadCard: View {
     var offline = false
     var stale = false
     let open: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         Button(action: open) {
-            ThreadCardLabel(card: card, defaultHost: defaultHost, offline: offline, stale: stale).equatable()
+            ThreadCardLabel(
+                card: card,
+                defaultHost: defaultHost,
+                offline: offline,
+                stale: stale,
+                dynamicTypeSize: dynamicTypeSize
+            ).equatable()
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
@@ -40,10 +47,14 @@ private struct ThreadCardLabel: View, Equatable {
     let defaultHost: String?
     let offline: Bool
     var stale = false
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let dynamicTypeSize: DynamicTypeSize
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.card == rhs.card && lhs.defaultHost == rhs.defaultHost && lhs.offline == rhs.offline && lhs.stale == rhs.stale
+        lhs.card == rhs.card
+            && lhs.defaultHost == rhs.defaultHost
+            && lhs.offline == rhs.offline
+            && lhs.stale == rhs.stale
+            && lhs.dynamicTypeSize == rhs.dynamicTypeSize
     }
 
     private var workTone: WorkTone? {

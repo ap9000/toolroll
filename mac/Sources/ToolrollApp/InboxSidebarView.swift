@@ -626,7 +626,13 @@ public struct InboxSidebarView: View {
         }
         .buttonStyle(.plain)
         .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 6))
-        .accessibilityLabel(archived ? "\(row.title), archived" : "\(row.title), \(row.word)\(row.check == nil ? "" : ", " + row.checkSummary(steps: nil).label)")
+        .accessibilityLabel({
+            let repo = row.project?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let repoPart = repo.isEmpty ? "" : ", \(repo)"
+            return archived
+                ? "\(row.title)\(repoPart), archived"
+                : "\(row.title)\(repoPart), \(row.word)\(row.check == nil ? "" : ", " + row.checkSummary(steps: nil).label)"
+        }())
         .contextMenu {
             if archived { ArchivedRowMenuItems(store: store, row: row) } else { TaskRowMenuItems(store: store, row: row) }
         }
@@ -834,7 +840,11 @@ private struct SidebarHoverPeekTaskRow: View {
         }
         .buttonStyle(.plain)
         .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 6))
-        .accessibilityLabel("\(row.title), \(group?.before?.line ?? group?.sentence ?? row.waitsFor?.words ?? row.word)\(row.check == nil ? "" : ", " + row.checkSummary(steps: nil).label)")
+        .accessibilityLabel({
+            let repo = row.project?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let repoPart = repo.isEmpty ? "" : ", \(repo)"
+            return "\(row.title)\(repoPart), \(group?.before?.line ?? group?.sentence ?? row.waitsFor?.words ?? row.word)\(row.check == nil ? "" : ", " + row.checkSummary(steps: nil).label)"
+        }())
         .accessibilityValue(row.fileOverlap ?? "")
         .accessibilityHint("Opens the task. More actions in its context menu.")
         .contextMenu { TaskRowMenuItems(store: store, row: row) }
@@ -920,7 +930,6 @@ struct NeedAskRow: View {
     }
 }
 
-/// Uniform 2-line (~60pt) sidebar row: Line 1 title + relative age, Line 2 tinted 2-letter repo pill + concise status/preview (+ optional non-default host badge).
 struct SidebarInsetRow: View {
     let title: String
     let age: String?
@@ -933,6 +942,26 @@ struct SidebarInsetRow: View {
     var isSelected: Bool = false
     var emphasized: Bool = false
     var mutedTitle: Bool = false
+
+    private var accessibilitySummary: String {
+        let trimmedProject = project?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let effectivePreview = preview.isEmpty ? (trimmedProject.isEmpty ? "Workspace" : trimmedProject) : preview
+        var parts: [String] = [title]
+        if !trimmedProject.isEmpty && !effectivePreview.localizedCaseInsensitiveContains(trimmedProject) {
+            parts.append(trimmedProject)
+        }
+        if !effectivePreview.isEmpty {
+            parts.append(effectivePreview)
+        }
+        if let host, !host.isEmpty {
+            parts.append(host)
+        }
+        let compactTime = RepoPill.compactAge(age)
+        if !compactTime.isEmpty {
+            parts.append(compactTime)
+        }
+        return parts.joined(separator: ", ")
+    }
 
     var body: some View {
         let compactTime = RepoPill.compactAge(age)
@@ -980,6 +1009,8 @@ struct SidebarInsetRow: View {
         )
         .toolrollHoverSurface(cornerRadius: DesignTokens.radiusMd, isSelected: false)
         .contentShape(RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(accessibilitySummary)
     }
 }
 
