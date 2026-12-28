@@ -127,16 +127,20 @@ export function workflowIntent(store: Store, who: Viewer, flow: FlowRow, definit
   return { brief: briefOf(definition, label, options, runsUnmerged(store, who, flow, definition, false)), stamp: intentStamp(flow, starts), when, ...(approval ? { approval } : {}), options, steps };
 }
 
-/** The options that are on, or set to something, by name. */
-const activeOptions = (options: readonly IntentOption[]) => options.flatMap(option =>
-  option.kind === "choice" ? [`${option.label} set to ${option.values.find(one => one.id === option.value)?.label ?? option.value}`] : option.value === "on" ? [`${option.label} on`] : []);
+/** The options that are on, or set to something, by name. "" for none. */
+function activeOptions(options: readonly IntentOption[]): string {
+  const on = options.filter(option => option.kind === "toggle" && option.value === "on").map(option => option.label);
+  const set = options.filter(option => option.kind === "choice").map(option => `${option.label} set to ${option.values.find(one => one.id === option.value)?.label ?? option.value}`);
+  if (on.length + set.length > 3) return set.length > 0 ? `${on.length + set.length} options set` : `${list([...on.slice(0, 2), `${on.length - 2} more`])} on`;
+  return [...(on.length > 0 ? [`${list(on)} on`] : []), ...(set.length > 0 ? [list(set)] : [])].join(on.length > 1 ? ", and " : " and ");
+}
 
 /** What happens to its pull requests, true for each of them. */
 function mergeWords(definition: FlowDefinition, unmerged: string | null): string {
   const opens = definition.stages.filter(stage => stage.kind === "pull-request"), kept = opens.filter(stage => stage.merge === undefined).length;
-  if (kept === 0) return "Merges once it’s approved and its checks pass";
-  if (unmerged === null) return kept === opens.length ? "Waits for you to merge" : `Merges some pull requests once approved, and leaves ${kept === 1 ? "one" : "the others"} for you to merge`;
-  return `${kept === opens.length ? "Goes" : "Merges some pull requests, and goes"} on to ${unmerged} once checks pass, without waiting for a merge`;
+  if (kept === 0) return "It merges once it’s approved and its checks pass";
+  if (unmerged === null) return kept === opens.length ? "It waits for you to merge" : `It merges some pull requests once approved, and leaves ${kept === 1 ? "one" : "the others"} for you to merge`;
+  return `It ${kept === opens.length ? "goes" : "merges some pull requests, and goes"} on to ${unmerged} once checks pass, without waiting for a merge`;
 }
 
 function briefOf(definition: FlowDefinition, start: string, options: readonly IntentOption[], unmerged: string | null): string {
@@ -145,7 +149,7 @@ function briefOf(definition: FlowDefinition, start: string, options: readonly In
   const opens = DOES["pull-request"]!, pulls = does.includes(opens);
   const said = does.length <= 4 ? does : [...does.slice(0, 3).includes(opens) || !pulls ? does.slice(0, 3) : [...does.slice(0, 2), opens], "more"];
   const steps = does.length === 0 ? "keeps each request for a person" : list(said);
-  const active = activeOptions(options), set = active.length === 0 ? "" : list(active.length > 3 ? [...active.slice(0, 2), `${active.length - 2} more`] : active);
-  const second = pulls ? `${mergeWords(definition, unmerged)}${set === "" ? "" : `, with ${set}`}.` : set === "" ? "" : `Runs with ${set}.`;
+  const set = activeOptions(options);
+  const second = pulls ? `${mergeWords(definition, unmerged)}${set === "" ? "" : `, with ${set}`}.` : set === "" ? "" : `It runs with ${set}.`;
   return `${start}, this ${steps}.${second === "" ? "" : ` ${second}`}`;
 }
