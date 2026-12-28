@@ -2304,6 +2304,9 @@ export class DirectChatHost {
   /** Reads what a turn's agent wrote since the last look. A read that couldn't be saved is read again from the same line,
    * so what it left in memory goes back to how that line found it (the timeline is built again from the log). */
   private drainTurnLog(thread: DirectChatThreadRow, turn: DirectChatTurnRow, flushPartial = false): boolean | "more" {
+    // What is still to save comes first (reconcileSingleTurn): a last line read before a Stop is saved would end the turn
+    // as if nobody had stopped it.
+    if (this.unsavedTurns.has(turn.id)) return false;
     const background = structuredClone(this.backgroundByTurn.get(turn.id));
     const reset = this.resetOnNextTextDelta.has(turn.id), ended = this.sawTerminalByTurn.has(turn.id);
     try { return this.readTurnLog(thread, turn, flushPartial); } catch (error) {

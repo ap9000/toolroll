@@ -53,3 +53,14 @@ test("a write that meets the lock after other work of its own is made again unti
     expect(tries).toBe(4);
   } finally { other.close(); }
 });
+
+test("a store closed while a write waits for the lock ends the wait: the write never runs", async () => {
+  const other = new DatabaseSync(join(dir, "orders.db"));
+  let writes = 0, met = 0;
+  other.exec("BEGIN IMMEDIATE");
+  try {
+    const result = await retryWriteOnBusy(store, () => { writes++; }, { budgetMs: 2_000, onBusy: () => { met++; setImmediate(() => store.close()); } });
+    expect(result.ok).toBe(false);
+    expect([writes, met]).toEqual([0, 1]);
+  } finally { other.close(); }
+});

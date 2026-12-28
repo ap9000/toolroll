@@ -246,7 +246,7 @@ export async function runFlowSteps(store: Store, repo: string, started: Date, io
     }
     if (outcome.state === "unknown") outcome = { ...outcome, state: "retry" };
     const over = outcome, ended = clock();
-    await writeOrWait(store, () => settle(store, known.definition!, stage, card, { attempt, failed }, over, ended, ended.getTime() - now.getTime()));
+    await writeOrWait(store, () => settle(store, known.definition!, stage, card, { attempt, failed }, over, ended, ended.getTime() - now.getTime()), DRAFT_TIMEOUT);
     if (over.state === "retry") pass.problems.push(`flow card ${card.id}: ${over.said}`);
   }
   return pass;
@@ -416,7 +416,7 @@ async function draftCard(store: Store, definition: FlowDefinition, stage: FlowSt
   const written = await writeWithin(async shorten => {
     const answer = await runner({ model, prompt: draftPrompt(stage, card, definition, shorten === null || first === null ? null : { draft: first, ask: shorten }), timeoutMs: DRAFT_TIMEOUT });
     // v105: what it cost, billed as this computer's Claude does (a plan's is $0).
-    if (answer.ok) { await writeOrWait(store, () => store.recordDraftSpend({ repo, model: model === "default" ? null : model, costUsd: answer.costUsd ?? null }, now)); first ??= wholeDraft(answer.text); }
+    if (answer.ok) { await writeOrWait(store, () => store.recordDraftSpend({ repo, model: model === "default" ? null : model, costUsd: answer.costUsd ?? null }, now), DRAFT_TIMEOUT); first ??= wholeDraft(answer.text); }
     return answer;
   }, answer => answer.ok ? overruns({ draft: wholeDraft(answer.text) }, { draft: DRAFT_CHARS }) : []);
   const answer = written.answer;

@@ -25,6 +25,8 @@ export async function retryWriteOnBusy<T>(
   const maxDelayMs = Math.max(1, options.maxDelayMs ?? 250);
   let delayMs = Math.max(1, options.initialDelayMs ?? 25);
   const deadline = performance.now() + budgetMs;
+  // A closed store (shutdown) never takes the write: waiting for it would only hold up the stop.
+  const over = (): boolean => store.isClosed || options.shouldStop?.() === true;
   let attempt = 0;
   // Past the budget, one zero-wait try (it can't block the loop): a stale busy mark must never skip it, or a lease
   // release at a shutdown deadline is left to expire even though the lock has cleared.
@@ -43,10 +45,10 @@ export async function retryWriteOnBusy<T>(
     let busyError: Error;
     // Check SQLite's write lock off-loop (0 ms wait) before attempting a synchronous write so concurrent callers on
     // the worker event loop never stack synchronous busy_timeout waits while another process holds the lock.
-    const free = (await writerFree(store, 0, options.shouldStop === undefined ? {} : { shouldStop: options.shouldStop }))
+    const free = (await writerFree(store, 0, { shouldStop: over }))
       && !writerRecentlyBusy(store);
     // A stop or handoff can arrive while we awaited the lock check: re-check synchronously right before the write.
-    if (options.shouldStop?.() === true) return { ok: false, error: new WriterBusy() };
+    if (over()) return { ok: false, error: new WriterBusy() };
     if (free) {
       try {
         return { ok: true, value: briefly(store, write, attemptWaitMs) };
@@ -59,27 +61,25 @@ export async function retryWriteOnBusy<T>(
       busyError = new WriterBusy();
     }
     options.onBusy?.(busyError, attempt);
-    if (options.shouldStop?.() === true) return { ok: false, error: busyError };
+    if (over()) return { ok: false, error: busyError };
     if (performance.now() >= deadline) return lastChance(busyError);
     // Wait asynchronously (yielding the event loop) until the write lock is free or our bounded backoff slice elapses.
     for (;;) {
       const remaining = deadline - performance.now();
-      if (remaining <= 0 || options.shouldStop?.() === true) break;
+      if (remaining <= 0 || over()) break;
       const waitMs = Math.min(delayMs, remaining);
       const start = performance.now();
-      const ready = await writerFree(store, waitMs, options.shouldStop === undefined ? {} : { shouldStop: options.shouldStop });
+      const ready = await writerFree(store, waitMs, { shouldStop: over });
       const waited = performance.now() - start;
       delayMs = Math.min(maxDelayMs, delayMs * 2);
-      if (ready) {
-        // If writerFree returned immediately (race or synthetic busy error), yield briefly so we never hot-spin.
-        if (waited < Math.min(waitMs, 10)) {
-          const rest = Math.min(waitMs - waited, Math.max(0, deadline - performance.now()));
-          if (rest > 0) await new Promise(done => setTimeout(done, rest));
-        }
-        break;
+      // If writerFree returned immediately, whatever it said, wait on a timer so we never hot-spin.
+      if (waited < Math.min(waitMs, 10) && !over()) {
+        const rest = Math.min(waitMs - waited, Math.max(0, deadline - performance.now()));
+        if (rest > 0) await new Promise(done => setTimeout(done, rest));
       }
+      if (ready) break;
     }
-    if (options.shouldStop?.() === true) return { ok: false, error: busyError };
+    if (over()) return { ok: false, error: busyError };
     if (performance.now() >= deadline) return lastChance(busyError);
   }
 }

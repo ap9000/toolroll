@@ -365,6 +365,26 @@ test.each(["running", "whose launch isn't saved", "whose launch is saved with th
   } finally { if (other.isTransaction) other.exec("ROLLBACK"); other.close(); w.host.close(); w.store.close(); }
 });
 
+test("a last line read before a Stop could be saved doesn't end the chat as if nobody had stopped it", async () => {
+  const w = world(), other = new DatabaseSync(join(w.root, "state.db"));
+  shortWriterWait(w.store, 1);
+  try {
+    const made = await start(w.host, w.repo, "codex", "1");
+    if (!made.ok) throw new Error(made.error);
+    const turn = () => w.host.getThread("alex", made.thread.id)!.turns.at(-1)!;
+    other.exec("BEGIN IMMEDIATE");
+    expect(w.host.stopThread("alex", made.thread.id)).toEqual({ ok: true, stopped: false, stopping: true });
+    appendFileSync(turn().logPath, JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } }) + "\n");
+    other.exec("ROLLBACK");
+    // The quick look at the log comes round before the one that saves the Stop.
+    w.host.drainRunningTurnLogs();
+    expect(turn()).toMatchObject({ status: "running" });
+    w.custody.kill(turn().pid!);
+    w.host.reconcileRunningTurns();
+    expect(turn()).toMatchObject({ status: "stopped" });
+  } finally { if (other.isTransaction) other.exec("ROLLBACK"); other.close(); w.host.close(); w.store.close(); }
+});
+
 test("a turn whose settling a busy database cuts short is settled again, and its picture is listed once", async () => {
   const w = world(), prepare = w.store.handle.prepare.bind(w.store.handle);
   try {
