@@ -1659,7 +1659,11 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       }
       return malformed("reportedCostUsd" in result ? result.reportedCostUsd : null);
     }
-    const answer: LeadProviderAnswer = { ...result.answer, calls: result.answer.calls.map(unwrapLeadCall) };
+    const answer: LeadProviderAnswer = { ...result.answer, calls: result.answer.calls.map(one => {
+      const meant = unwrapLeadCall(one);
+      // A name that is no tool stays a `use_tool` call, which the dispatcher refuses and the model can correct.
+      return isLeadTool(meant.name) ? meant : one;
+    }) };
     const halted = answer.stopReason === "refusal" || answer.stopReason === "max_tokens" || answer.stopReason === "schema_enforcement_failed";
     // The streamed reply's finished narration beside tool calls, once, secret-checked whole.
     // Final answers (calls.length === 0) are recorded once below after repair/shorten/secret checks so `answer: true`
@@ -1831,7 +1835,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     }
     if (answer.calls.length > LEAD_MAX_CALLS_PER_STEP) return fail("malformed-reply", LEAD_FAILURE_COPY.unusable, false);
     for (const call of answer.calls) {
-      if (!isLeadTool(call.name)) return fail("malformed-reply", LEAD_FAILURE_COPY.unusable, false);
+      if (!isLeadTool(call.name) && call.name !== LEAD_USE_TOOL.name) return fail("malformed-reply", LEAD_FAILURE_COPY.unusable, false);
     }
     history.push(assistantEntry(answer.calls));
     const foundBeforeStep = direct ? new Set(findTools.found) : null;

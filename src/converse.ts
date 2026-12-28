@@ -610,6 +610,9 @@ export const LEAD_USE_TOOL: LeadToolSchema = {
   inputSchema: { type: "object", properties: { name: { type: "string" }, input: { type: "object" } }, required: ["name", "input"], additionalProperties: false },
 };
 
+/** How deep a call's own input may nest. `use_tool` holds that input one level down, so it is read one level deeper. */
+export const LEAD_TOOL_CALL_DEPTH = 6;
+
 /** A `use_tool` call as the call it stands for; any other call unchanged. A missing input is checked as an empty one. */
 export function unwrapLeadCall(call: LeadToolCall): LeadToolCall {
   const name = call.args["name"], input = call.args["input"];
@@ -821,10 +824,10 @@ export function parseLeadProviderWrapper(
   if (!parsed.ok) return { ok: false, problem: parsed.problem };
   const body = parsed.value as Record<string, unknown>;
   if (typeof body !== "object" || body === null) return { ok: false, problem: "not-an-object" };
-  const readArgs = (raw: unknown): Record<string, unknown> | null => {
+  const readArgs = (name: string, raw: unknown): Record<string, unknown> | null => {
     const text = typeof raw === "string" ? raw : JSON.stringify(raw ?? null);
     if (Buffer.byteLength(text, "utf8") > LEAD_TOOL_CALL_CAP_BYTES) return null;
-    const inner = strictJsonParse(Buffer.from(text, "utf8"), LEAD_TOOL_CALL_CAP_BYTES, 6);
+    const inner = strictJsonParse(Buffer.from(text, "utf8"), LEAD_TOOL_CALL_CAP_BYTES, LEAD_TOOL_CALL_DEPTH + (name === LEAD_USE_TOOL.name ? 1 : 0));
     if (!inner.ok || typeof inner.value !== "object" || inner.value === null || Array.isArray(inner.value)) return null;
     return inner.value as Record<string, unknown>;
   };
@@ -833,7 +836,7 @@ export function parseLeadProviderWrapper(
   const readCall = (id: unknown, name: unknown, rawArgs: unknown): LeadToolCall | null => {
     if (typeof id !== "string" || id === "" || Buffer.byteLength(id, "utf8") > LEAD_TOOL_CALL_ID_CAP_BYTES) return null;
     if (typeof name !== "string" || name === "" || name.length > 64) return null;
-    const args = readArgs(rawArgs);
+    const args = readArgs(name, rawArgs);
     if (args === null) return null;
     const call = { id, name, args };
     if (Buffer.byteLength(JSON.stringify(call), "utf8") > LEAD_TOOL_CALL_CAP_BYTES) return null;

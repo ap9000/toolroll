@@ -354,8 +354,13 @@ describe("the lead's turn", () => {
     expect(script.bodies[1]).toContain("propose_cancel isn't available in this step, so nothing ran. It is loaded now");
     expect(script.bodies[2]).toContain("reason: required");
     expect(store.listLeadProposals(thread().id, ["pending"]).map(one => one.kind)).toEqual(["cancel"]);
-    // A name that is no lead tool still ends the reply, as it does called directly.
-    expect(await turn("x", scripted([answer([via("no_such_tool", {})])]).fetcher)).toMatchObject({ ok: false, failed: "malformed-reply" });
+    // A misspelled or missing name runs nothing, loads nothing and can be corrected; called directly, it ends the reply.
+    const corrected = scripted([answer([via("propose_cancle", { task: "in-1", reason: "x" }), call("use_tool", { input: {} }, "toolu_nameless")]), text("Which task?")]);
+    expect(await turn("cancel it", corrected.fetcher)).toMatchObject({ ok: true, steps: 2, proposals: 0, reply: "Which task?" });
+    expect(corrected.bodies[1]!.split("Nothing ran: `name` must be a tool's exact name.")).toHaveLength(3);
+    expect(corrected.bodies[1]).not.toContain("TOOLS LOADED");
+    expect(corrected.bodies[1]).toContain('"input":{"input":{"reason":"x","task":"in-1"},"name":"propose_cancle"}');
+    expect(await turn("x", scripted([answer([call("no_such_tool", {})])]).fetcher)).toMatchObject({ ok: false, failed: "malformed-reply" });
   });
 
   test("fixed tools array on supported direct Anthropic models: declares all tools with defer_loading, offers found tools via tool_addition, keeps signed thinking", async () => {

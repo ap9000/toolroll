@@ -9,7 +9,7 @@ import type { TeamChatProviderResolver } from "./team-chat-authorization.js";
 import { redactSecretAssignments } from "./builder.js";
 import { deterministicJson } from "./canonical-json.js";
 import { preparePluginInstallAction } from "./chat-actions.js";
-import { LEAD_TOOL_RESULT_CAP_BYTES } from "./converse.js";
+import { LEAD_TOOL_RESULT_CAP_BYTES, LEAD_USE_TOOL } from "./converse.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import { prepareChatStart, type FastPreview } from "./fast-start.js";
 import { executeLocalInstantProposal } from "./lead-doors.js";
@@ -212,7 +212,9 @@ export function createLeadDispatcher<Ended>(turn: LeadDispatchTurn<Ended>): Lead
       const changed = await turn.recheck();
       if (changed !== null) return { ended: changed };
     }
-    const outcome = !advertised.has(call.name)
+    const outcome = call.name === LEAD_USE_TOOL.name
+      ? { ok: false as const, message: "Nothing ran: `name` must be a tool's exact name. Call find_tools with what you want to do, then use a name it lists from your next step." }
+      : !advertised.has(call.name)
       ? { ok: false as const, message: turn.context.findTools !== undefined && loadLeadTool(turn.context.findTools.found, call.name)
           ? `${call.name} isn't available in this step, so nothing ran. It is loaded now: check its inputs and call it from your next step.`
           : `${call.name} isn't available in this step. Call find_tools with what you want to do; tools it finds can be called from your next step.` }

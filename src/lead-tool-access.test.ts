@@ -4,6 +4,9 @@
  */
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { CHAT_ACTION_PARITY } from "./chat-channel.js";
+import { parseContract } from "./contracts/contract.js";
+import { LEAD_TOOL_INPUTS } from "./contracts/lead-tools.js";
+import { LEAD_TOOL_CALL_DEPTH, parseLeadProviderWrapper, unwrapLeadCall } from "./converse.js";
 import { createLeadDispatcher } from "./lead-dispatch.js";
 import { leadToolLabel } from "./lead-progress.js";
 import { QUICK_READ_TOOLS } from "./lead-route.js";
@@ -75,6 +78,64 @@ test.each(ALL)("%s is loaded or loads by its name, runs only once loaded, and ha
   expect(CHAT_ACTION_PARITY[name]).toBeDefined();
 });
 
+/** One provider answer holding this call, read by the real parser and unwrapped; or the parser's problem. */
+function received(provider: "anthropic-api" | "openrouter-api", name: string, input: unknown) {
+  const body = provider === "anthropic-api"
+    ? { type: "message", stop_reason: "tool_use", content: [{ type: "tool_use", id: "c1", name, input }], usage: { input_tokens: 1, output_tokens: 1 } }
+    : { choices: [{ message: { content: null, tool_calls: [{ id: "c1", type: "function", function: { name, arguments: JSON.stringify(input) } }] } }], usage: { prompt_tokens: 1, completion_tokens: 1 } };
+  const read = parseLeadProviderWrapper(provider, Buffer.from(JSON.stringify(body)));
+  if (!read.ok) return read.problem;
+  const { name: tool, args } = unwrapLeadCall(read.answer.calls[0]!);
+  return { tool, args };
+}
+const PROVIDERS = ["anthropic-api", "openrouter-api"] as const;
+const card = (type: string, props: object) => ({ spec: { root: "a", elements: { a: { type, props, children: [] } } } });
+const nested = (depth: number): unknown => depth === 0 ? 1 : { a: nested(depth - 1) };
+
+test.each([
+  ["show_card", card("Table", { source: "tasks", columns: ["title", "state"] })],
+  ["show_card", card("Fields", { source: "tasks", facts: ["total"] })],
+  ["propose_flow", { operation: "create", repo: "r1", name: "Triage", steps: [{ title: "Sort", kind: "sort", question: "How urgent?",
+    answers: [{ answer: "Now", goesTo: "Done" }, { answer: "Later", goesTo: "Done" }], alsoNote: [{ question: "How angry?", kind: "score", levels: ["calm", "cross"] }] }] }],
+] as const)("%s at its deepest reads the same through use_tool as called directly: %j", (tool, args) => {
+  expect(parseContract(LEAD_TOOL_INPUTS[tool] as never, args)).toMatchObject({ ok: true });
+  for (const provider of PROVIDERS) {
+    expect(received(provider, tool, args)).toEqual({ tool, args });
+    expect(received(provider, "use_tool", { name: tool, input: args })).toEqual({ tool, args });
+  }
+});
+
+test("a call's own input keeps one depth limit, wrapped or not", () => {
+  for (const provider of PROVIDERS) {
+    expect(received(provider, "use_tool", { name: "show_card", input: nested(LEAD_TOOL_CALL_DEPTH) })).toEqual({ tool: "show_card", args: nested(LEAD_TOOL_CALL_DEPTH) });
+    expect(received(provider, "show_card", nested(LEAD_TOOL_CALL_DEPTH + 1))).toBe("bad-tool-call");
+    expect(received(provider, "use_tool", { name: "show_card", input: nested(LEAD_TOOL_CALL_DEPTH + 1) })).toBe("bad-tool-call");
+  }
+});
+
+type Shape = { $ref?: string; $defs?: Record<string, Shape>; anyOf?: Shape[]; oneOf?: Shape[]; allOf?: Shape[]; type?: string; properties?: Record<string, Shape>; additionalProperties?: Shape | boolean; items?: Shape };
+/** The deepest value a schema describes: every object and list it names, filled along its longest path. */
+function deepest(shape: Shape, defs: Record<string, Shape>): unknown {
+  const levels = (value: unknown): number => typeof value !== "object" || value === null ? 0 : 1 + Math.max(0, ...Object.values(value).map(levels));
+  const of = (one: Shape) => deepest(one, defs);
+  if (shape.$ref !== undefined) return of(defs[shape.$ref.split("/").at(-1)!]!);
+  const found: unknown[] = [...(shape.anyOf ?? []), ...(shape.oneOf ?? []), ...(shape.allOf ?? [])].map(of);
+  if (shape.type === "array") found.push([of(shape.items ?? {})]);
+  if (shape.type === "object") found.push(Object.fromEntries([
+    ...Object.entries(shape.properties ?? {}).map(([name, one]) => [name, of(one)]),
+    ...(typeof shape.additionalProperties === "object" ? [["any", of(shape.additionalProperties)]] : []),
+  ]));
+  return found.sort((a, b) => levels(b) - levels(a))[0] ?? 1;
+}
+
+test.each(LEAD_TOOL_SCHEMAS.map(one => [one.name, one.inputSchema as Shape] as const))("%s: the deepest input its schema describes is readable however it is called", (name, schema) => {
+  const args = deepest(schema, schema.$defs ?? {});
+  for (const provider of PROVIDERS) {
+    expect(received(provider, name, args)).toEqual({ tool: name, args });
+    if (!LEAD_CORE_TOOLS.has(name)) expect(received(provider, "use_tool", { name, input: args })).toEqual({ tool: name, args });
+  }
+});
+
 test("a request in a person's words finds each tool that moved, and tidying", () => {
   for (const [asked, name] of [
     ["put away old tasks", "tidy_preview"], ["put this at the top of the queue", "propose_next"], ["reserve this for codex", "propose_reserve"],
@@ -82,7 +143,7 @@ test("a request in a person's words finds each tool that moved, and tidying", ()
     ["use another model for this", "propose_agents"], ["which model builds this", "get_agents"], ["repair the lockfile", "propose_dependency_repair"],
     ["check the evidence", "get_acceptance_evidence"], ["open a settings page", "get_controls"],
     ["what questions are waiting", "list_decisions"], ["did it work", "get_action_status"], ["how long do tasks take", "get_project_activity"],
-    ["catch me up on everything", "get_brief"],
+    ["catch me up on everything", "get_brief"], ["tighten this plan", "propose_scope"], ["reorder the queue", "propose_next"], ["put a task first in the queue", "propose_next"],
   ] as const) expect(findLeadTools(asked).map(one => one.name), asked).toContain(name);
   // Names alone load exactly those, whatever is already loaded among them; "queue" in a sentence is only a word.
   expect(findLeadTools("queue, propose_next, get_task").map(one => one.name)).toEqual(["queue", "propose_next"]);
