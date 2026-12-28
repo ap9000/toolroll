@@ -36,6 +36,8 @@ Workflows you can read, adjust and ask about on iPhone, and work that survives c
   Toolroll read your project. It now reads the project first and saves in a moment.
 - **Tasks no longer stall at start.** When the database is busy as a task starts, the task starts again within seconds.
   It used to wait 15 minutes while its page said an agent was working on it.
+- **Work starts on a busy computer.** The first agent after a restart could be refused with "Protection for Toolroll’s
+  files is unavailable" when the computer was slow for a moment. Toolroll now checks a second time.
 - **Finished builds survive a crash.** A build stopped right after its work was saved could fail or run again. It now
   carries on from the saved work. After three stops in a row, Toolroll keeps the work and tells you.
 - **Messages and steps survive a busy database.** A chat message or workflow step that meets one now waits a moment and

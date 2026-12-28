@@ -717,8 +717,9 @@ export function guardCheck(): { ok: boolean; said: string } {
       : [...namespace, "--tmpfs", "/etc", "--", ...check];
     const start = () => spawnSync(binary, args, { env: {}, stdio: ["ignore", "ignore", "pipe"], encoding: "utf8", timeout: 750 });
     let ran = start();
-    // A disk that comes or goes meanwhile stops bubblewrap (NEVER_STARTED).
-    if (binary === bwrap && ran.status === 1) ran = start();
+    // One that ran out of time says nothing about the guard: a busy computer starts programs slowly. And a disk that
+    // comes or goes meanwhile stops bubblewrap (NEVER_STARTED). Either way it has to start properly the second time.
+    if ((ran.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT" || (binary === bwrap && ran.status === 1)) ran = start();
     return { ok: ready = ran.status === 0, said: ran.stderr ?? "" };
   } catch { return { ok: false, said: "" }; }
 }
