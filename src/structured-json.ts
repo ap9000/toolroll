@@ -60,9 +60,9 @@ export function normalizeStructuredJson(raw: string): StructuredNormalization {
   return { text, changed: changes.length > 0, changes };
 }
 
-/** Why a file isn't JSON. The words quote a piece of it, except when it holds a key. */
+/** Why a file isn't JSON. The words quote a piece of it, except when it may hold a key. */
 export function whyNotJson(raw: string, error: unknown): string {
-  return heldInBrokenFile(raw) !== null ? "it can't be read, and it holds a key" : error instanceof Error ? error.message : String(error);
+  return heldInBrokenFile(raw) !== null ? "it can't be read, and it may hold a key" : error instanceof Error ? error.message : String(error);
 }
 
 /** What an agent's file says, word for word. */

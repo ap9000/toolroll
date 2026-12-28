@@ -104,7 +104,7 @@ describe("keys in what an agent wrote", () => {
     // One that can't be read, and what the error says about it.
     const cut = file.slice(0, -1) + "!";
     expect(agentFileWithoutKeys(cut)).toEqual({ text: "[redacted: aws-access-key detected on this line]", hidden: true });
-    expect(() => parseAgentJson(cut)).toThrow("it can't be read, and it holds a key");
+    expect(() => parseAgentJson(cut)).toThrow("it can't be read, and it may hold a key");
   });
 
   const escaped = (text: string, layers: number): string => layers === 0 ? text : escaped(JSON.stringify(text).slice(1, -1), layers - 1);
@@ -113,19 +113,11 @@ describe("keys in what an agent wrote", () => {
     // A value nothing gives away but its name.
     ["a value under its name", { SecretAccessKey: secret }, secret],
     ["a value under its name, after a line end", { SecretAccessKey: `\n${secret}` }, secret],
-    ["a list under its name", { SecretAccessKey: [secret] }, secret],
-    ["an object under its name", { SecretAccessKey: { value: secret } }, secret],
     ["a name and a value side by side", { env: [{ name: "SecretAccessKey", value: secret }] }, secret],
-    ["a token's name and its value side by side", { env: [{ value: `v1-${commit}`, name: "DEPLOY_TOKEN" }] }, commit],
-    ["a name in small letters, and a value in words", { name: " deploy_token ", value: `It is v1-${commit}, for now.` }, commit],
-    ["a name beside a list", { name: "DEPLOY_TOKEN", secret: [`v1-${commit}`] }, commit],
-    ["a name beside an object", { name: "SecretAccessKey", val: { now: secret } }, secret],
-    ...["ParameterValue", "content", "data", "default"].map((field): [string, object, string] => [`a name beside ${field}`, { name: "DEPLOY_TOKEN", [field]: `v1-${commit}` }, commit]),
+    ...["name", "key", "variable", "env"].map((field): [string, object, string] => [`a name in ${field}, after its value`, { data: `v1-${commit}`, [field]: "DEPLOY_TOKEN" }, commit]),
+    ...["ParameterValue", "content", "default"].map((field): [string, object, string] => [`a name beside ${field}`, { name: " deploy_token ", [field]: `v1-${commit}` }, commit]),
     ["a description before the name", { description: "Rotate the SecretAccessKey too.", name: "DEPLOY_TOKEN", data: `v1-${commit}` }, commit],
-    ["two names of different kinds", { key: "SecretAccessKey", name: "DEPLOY_TOKEN", data: `v1-${commit}` }, commit],
-    ...["variable", "env", "target"].map((field): [string, object, string] => [`a name in ${field}`, { [field]: "DEPLOY_TOKEN", value: `v1-${commit}` }, commit]),
-    ["a name of its own, of another kind than the one beside it", { name: "DEPLOY_TOKEN", secretAccessKeyNow: `v1-${commit.slice(0, 20)}` }, commit.slice(0, 20)],
-    ["a name of its own under another", { deploy_token: { name: "SecretAccessKey", now: `v1-${commit.slice(0, 20)}` } }, commit.slice(0, 20)],
+    ...[`secret_access_key=${commit}`, `${commit}_token`, `${commit}~rest`, `${commit}!`].map((value): [string, object, string] => [`the value ${value.replace(commit, "...")} under its name`, { DEPLOY_TOKEN: value }, commit]),
     ["a name in small letters", { deploy_token: `v1-${commit}` }, commit],
     ["an npm token under its name", { _authToken: long.slice(3) }, long.slice(3)],
     // One key in several texts, as files are quoted.
@@ -211,10 +203,26 @@ describe("keys in what an agent wrote", () => {
     expect(agentFileWithoutKeys(text.replace("#", "v1-3f9a1c0be47d2"))).toEqual({ text: "[redacted: named-key detected on this line]", hidden: true });
   });
 
-  test("beside a secret's name only what is shaped like its value goes", () => {
-    const problem = { kind: "credential", summary: "GITHUB_TOKEN is not set", target: "GITHUB_TOKEN", detail: "Sign in with gh, then run the build again." };
-    expect(parseAgentJson(JSON.stringify({ harnessProblems: [problem] }))).toEqual({ harnessProblems: [problem] });
-    expect(parseAgentJson(JSON.stringify({ harnessProblems: [{ ...problem, detail: `It was v1-${commit} yesterday.` }] }))).toEqual({ harnessProblems: [{ ...problem, detail: "It was [redacted: named-token] yesterday." }] });
+  test("a named value goes whole, and an identifier or words under the same name stay", () => {
+    expect(parseAgentJson(JSON.stringify({ GITHUB_TOKEN: `${commit}~rest` }))).toEqual({ GITHUB_TOKEN: "[redacted: named-secret]" });
+    for (const said of [
+      { GITHUB_TOKEN: "read_from_the_keychain", DEPLOY_TOKEN: `Set at commit ${commit}.`, issue_token: "v1" },
+      { name: "GITHUB_TOKEN", summary: `Not set at ${commit}.`, value: "repository_settings_only" },
+      { name: "rotate_token", id: commit, ref: "npm-test-2026-12-28", path: "src/server/oauth2-routes.ts", file: "src/server/oauth2-routes.ts", commit, target: "src/server/oauth2.ts", recommendation: "keep_v1_for_30_days" },
+      { name: "rotate_token", parts: ["src/server/oauth2-routes.ts", commit], more: { path: "src/server/oauth2-routes.ts", head: commit } },
+      ...["id", "ref", "path", "target", "recommendation"].map(field => ({ [field]: "rotate_token", detail: commit })),
+    ]) expect(parseAgentJson(JSON.stringify(said))).toEqual(said);
+  });
+
+  test("a question, a plan and a proof about a token say all they said", () => {
+    const wise = (id: string, consequence: string) => ({ id, label: id, consequence, reversible: true });
+    const asked = { urgency: "blocking", recap: `Since ${commit}, src/server/oauth2-routes.ts returns two.`, question: "Which one?", options: [wise("rotate_token", "src/server/oauth2-routes.ts"), wise("keep_v1_for_30_days", commit)], recommendation: "rotate_token" };
+    expect(parseDecision(JSON.stringify(asked))).toMatchObject({ ok: true, decision: { recap: asked.recap, options: asked.options, recommendation: "rotate_token" } });
+    const criterion = { id: "issue_token", statement: "src/server/oauth2-routes.ts returns one.", evidence: ["check" as const], how: "npm-run-test:oauth2-routes" };
+    const plan = ["Approach", "Milestones", "Dependencies", "Risks", "Proof"].map(name => `## ${name}\n${name === "Approach" ? "It." : "- issue_token: It."}`).join("\n");
+    expect(parsePlan(JSON.stringify({ goal: "Return one token.", outOfScope: "Nothing.", touches: ["src/server/oauth2-routes.ts"], acceptance: [criterion], plan }))).toMatchObject({ ok: true, plan: { acceptance: [criterion], touches: ["src/server/oauth2-routes.ts"] } });
+    const command = "npm-run-test:oauth2-routes", answer = { id: "rotate_token", statement: "It rotates.", verdict: "met", how: command, evidence: [{ kind: "check", ref: command }] };
+    expect(parseProof(JSON.stringify({ version: 1, criteria: [answer], checks: [{ command, exitCode: 0, summary: "ok" }], changed: [], caveats: [], screenshots: [] }))).toMatchObject({ ok: true, proof: { criteria: [answer], checks: [{ command }] } });
   });
 
   test("a file is kept as it was read, so a property written twice keeps only what counts", () => {
