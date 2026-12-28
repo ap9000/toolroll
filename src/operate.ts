@@ -1124,7 +1124,7 @@ export const OPERATE_VALUE_FLAGS: ReadonlySet<string> = new Set([
   // stuck campaign a person ends (recover --abandon).
   "case", "k", "world", "deny", "abandon",
   // evals capture: the fix, the test that proves it, and the files the case holds (eval-capture.ts).
-  "fix", "pr", "test", "test-at", "only", "files", "case-version",
+  "fix", "pr", "test", "test-at", "only", "files", "calls", "case-version",
   "token-file", "bin", "poll", "github", "remote", "head-prefix", "password",
   // v102: project rules.
   "not-requester", "protect", "protect-paths",

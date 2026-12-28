@@ -9,7 +9,7 @@
  * checkout knows main (it settles nothing more: the result is only ever a draft).
  *
  * It proves the case before writing it. The fixed version must give the same answers, and the version before it the same
- * wrong ones, on every run, whatever the clock and the random numbers say; then the oracle itself (eval-oracle.ts) must
+ * wrong ones, on every run, whatever the clock, the random numbers and the computer say; then the oracle itself (eval-oracle.ts) must
  * pass one and fail the other, every time. So the same inputs always write the same bytes, and a flake is captured only
  * when it fails every time. The repository's code runs only through the oracle's own guarded runner. No model is called.
  *
@@ -20,13 +20,14 @@
  */
 import { closeSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeSync } from "node:fs";
 import { createRequire } from "node:module";
+import { hostname, userInfo } from "node:os";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import type ts from "typescript-parser";
 import { checkLaunchRoot } from "./agent-fence.js";
 import { projectGitDir } from "./check-report.js";
 import { verifiedRange, verifiedView, type VerifiedCommit, type VerifiedView } from "./commit-extract.js";
 import { envelopeJson } from "./envelope.js";
-import { clockAndChance, MAX_CALLS, probeSource, recorderSource, TS_IMPORTS } from "./eval-capture-programs.js";
+import { MAX_CALLS, probeSource, recorderSource, surroundings, TS_IMPORTS } from "./eval-capture-programs.js";
 import { inEvalWorld, readNoFollow } from "./eval-gate.js";
 import { canonical, fencedGradeRunner, gradeCase, type GradeRunner } from "./eval-oracle.js";
 import { CASE_ID, FIXTURE_PATH, MAX_CASE_FILE_BYTES } from "./evals.js";
@@ -46,7 +47,8 @@ const PLAIN_PATH = /^[\w@.][\w@.+/-]*$/;
 const MAX_FILES = 8;
 /** How many files a test may load, itself included, while its calls are listed. */
 const MAX_TEST_FILES = 200;
-/** Days the clock moves between runs (a month, a year and a half day, back in time): an answer that follows it shows. */
+/** Days the clock moves between runs (a month, a year and a half day, back in time): an answer that follows it shows.
+ * Every run but the first is also on another computer, as far as the code can tell (eval-capture-programs.ts). */
 const CLOCKS = [0, 31.55, 400.3, -200.8];
 const GRADINGS = 3;
 const RUN_MS = 30_000;
@@ -58,6 +60,8 @@ export type CaptureAsk = {
   fix?: string | undefined; pr?: string | undefined; run?: string | undefined;
   test?: string | undefined; testAt?: string | undefined; only?: string | undefined; files?: readonly string[] | undefined;
   id?: string | undefined; title?: string | undefined; goal?: string | undefined;
+  /** Calls the test doesn't make but the goal needs checked, as JSON gave them: `[{ module, name, args }]`. */
+  calls?: unknown;
 };
 export type CaptureContext = {
   /** Where the command was run: the checkout around it is read and written. */
@@ -66,8 +70,12 @@ export type CaptureContext = {
   runner?: GradeRunner;
   /** Called when everything is written and nothing is in place yet (the crash test). */
   beforePlace?: () => void;
+  /** The fix already read (openFix), for a caller that captures several cases from it. */
+  opened?: OpenedFix;
+  /** This computer's own names (machineNames), which no case may hold. */
+  names?: readonly string[];
 };
-export type Captured = { id: string; dir: string; fix: string; before: string; files: string[]; calls: number; changed: number; goalGiven: boolean };
+export type Captured = { id: string; dir: string; fix: string; before: string; files: string[]; calls: number; added: number; changed: number; goalGiven: boolean };
 /** Something a person or an agent can put right, in one plain sentence; `suggest`: complete options that would work. */
 class Refusal extends Error {
   /** Its words can quote the repository or its code: one bounded line, with no escape, control character or key in it. */
@@ -81,16 +89,21 @@ const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n =
 
 type Checkout = { root: string; evals: string; main: string; gitDir: string };
 
+/** The set's folders are this checkout's own, not links to somewhere else; `drafts` may be missing. */
+function realFolders(evals: string): void {
+  for (const folder of [evals, join(evals, "cases"), join(evals, "drafts")]) {
+    const stat = lstatSync(folder, { throwIfNoEntry: false });
+    if (stat === undefined ? folder !== join(evals, "drafts") : !stat.isDirectory()) refuse(stat === undefined ? "Run this in a checkout of Toolroll: this one has no evals folder." : `${folder.slice(dirname(evals).length + 1)} is a link or a file, not a folder.`);
+  }
+}
+
 /** The checkout around `cwd`, its eval set's folder, and the main checkout its Git data belongs to. */
 function checkoutOf(cwd: string): Checkout {
   let root = realpathSync(cwd);
   const pointer = () => lstatSync(join(root, ".git"), { throwIfNoEntry: false });
   while (pointer() === undefined) root = dirname(root) === root ? refuse("Run this in a checkout of Toolroll.") : dirname(root);
   const evals = join(root, "evals");
-  for (const folder of [evals, join(evals, "cases"), join(evals, "drafts")]) {
-    const stat = lstatSync(folder, { throwIfNoEntry: false });
-    if (stat === undefined ? folder !== join(evals, "drafts") : !stat.isDirectory()) refuse(stat === undefined ? "Run this in a checkout of Toolroll: this one has no evals folder." : `${folder.slice(root.length + 1)} is a link or a file, not a folder.`);
-  }
+  realFolders(evals);
   let main = root;
   if (!pointer()!.isDirectory()) {
     const own = /^gitdir: (.+?)\n?$/.exec(readFileSync(join(root, ".git"), "utf8"))?.[1];
@@ -177,25 +190,22 @@ function treeOf(view: VerifiedView, tree: string) {
   const entries = new Map(taken(view.treeEntries(tree)).map(one => [one.path, one]));
   const read = (paths: readonly string[]) => new Map([...taken(view.blobs(tree, paths))].map(([path, blob]) => [path, blob.bytes]));
   let sources: Map<string, Buffer> | null = null;
-  return {
-    entries, read,
-    text: (path: string): string => (sources ??= read([...entries.keys()].filter(one => SOURCE.test(one)))).get(path)?.toString("utf8") ?? "",
-  };
+  const bytes = (path: string) => (sources ??= read([...entries.values()].filter(one => SOURCE.test(one.path) && one.mode.startsWith("100")).map(one => one.path))).get(path);
+  return { entries, read, bytes, text: (path: string): string => bytes(path)?.toString("utf8") ?? "" };
 }
 
 /** A named file's text as this commit has it: a plain text file a case can hold. */
 function fileText(tree: Tree, path: string, when: string): string {
   const entry = tree.entries.get(path) ?? refuse(`${path} isn't in the project ${when}.`);
   if (entry.mode === "120000" || entry.mode === "160000") refuse(`${path} is a link, not a file.`);
-  const bytes = tree.read([path]).get(path)!, text = bytes.toString("utf8");
+  const bytes = tree.bytes(path) ?? tree.read([path]).get(path)!, text = bytes.toString("utf8");
   if (bytes.length > MAX_CASE_FILE_BYTES) refuse(`${path} is over ${MAX_CASE_FILE_BYTES / 1024} KB, too big for a case.`);
   return bytes.includes(0) || !Buffer.from(text).equals(bytes) ? refuse(`${path} isn't a text file.`) : text;
 }
 
 /** Options that would work, from what the fix changed: each changed test with the changed files it reaches that can
  * stand alone. */
-function suggestions(view: VerifiedView, before: VerifiedCommit, after: VerifiedCommit, test: string | undefined): string[] {
-  const now = treeOf(view, after.tree);
+function suggestions({ view, before, after, now }: OpenedFix, test: string | undefined): string[] {
   const changes = taken(view.treeDiff(before.tree, after.tree)).filter(one => one.after !== null && !one.binary && SOURCE.test(one.path));
   const alone = new Map(changes.filter(one => one.before !== null && !TEST.test(one.path) && !TEST_FOLDER.test(one.path)).flatMap(one => {
     const needs = closure(now, one.path, false, MAX_FILES);
@@ -222,15 +232,16 @@ async function runOver(files: ReadonlyMap<string, string | Buffer>, program: str
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 }
 
-/** What one version says to every call, under each clock and seed; null when it doesn't say the same each time. */
+/** A program with other surroundings put in before its first line runs. A function, so no `$` in them is read as a pattern. */
+const amid = (program: string, day: number, seed: number): string => program.replace(/^process\.env\.TZ/m, line => `${surroundings(day, seed)}${line}`);
+
+/** What one version says to every call, in each run's surroundings; null when it doesn't say the same each time. */
 async function answers(files: ReadonlyMap<string, string>, probe: string, calls: readonly Call[], context: CaptureContext, hidden: string): Promise<unknown[] | string | null> {
-  let first: unknown[] | string | null = null;
-  for (const [at, day] of CLOCKS.entries()) {
-    const said = await runOver(files, probe.replace(/^process\.env\.TZ/m, `${clockAndChance(day, 7919 + at)}$&`), { nonce: "capture", inputs: calls }, context, hidden);
-    const now = typeof said === "string" ? said : said["outputs"] as unknown[];
-    if (at === 0) first = now; else if (canonical(first) !== canonical(now)) return null;
-  }
-  return first;
+  const said = await Promise.all(CLOCKS.map(async (day, at) => {
+    const one = await runOver(files, amid(probe, day, 7919 + at), { nonce: "capture", inputs: calls }, context, hidden);
+    return typeof one === "string" ? one : one["outputs"] as unknown[];
+  }));
+  return said.every(one => canonical(one) === canonical(said[0])) ? said[0]! : null;
 }
 
 // ------------------------------------------------------------------ writing
@@ -261,6 +272,23 @@ function* stringsIn(value: unknown): Generator<string> {
   if ($ === "bytes") for (const as of ["utf8", "latin1", "utf16le"] as const) yield Buffer.from(String(v), "base64").toString(as);
   for (const [key, one] of Object.entries(value)) { yield key; yield* stringsIn(one); }
 }
+/** Names so many computers share that they say nothing about one, and that a test may well use. */
+const COMMON_NAMES = new Set(["root", "user", "admin", "home", "test", "node", "local", "localhost", "ubuntu", "runner", "builder", "worker", "macbook", "macbook-pro", "macbook-air", "mac-mini"]);
+/** What this computer and its user are called: short names and shared ones left out. */
+export function machineNames(host = hostname(), user = (() => { try { return userInfo().username; } catch { return ""; } })()): string[] {
+  return [...new Set([host, host.split(".")[0]!, user].map(name => name.toLowerCase()))].filter(name => name.length >= 4 && !COMMON_NAMES.has(name));
+}
+/** A short name counts only as a word of its own ("alex", not "alexandria"); a long one anywhere. */
+const holdsName = (text: string, name: string): boolean => name.length >= 8 ? text.toLowerCase().includes(name)
+  : new RegExp(`(?<![a-z0-9])${name.replace(/[^a-z0-9]/g, "\\$&")}(?![a-z0-9])`, "i").test(text);
+/** What in a call or an answer must never be published, or null: its strings are read as they are, before JSON. */
+export function privateValue(value: unknown, names: readonly string[]): string | null {
+  for (const one of stringsIn(value)) {
+    const found = privateIn(one) ?? (names.some(name => holdsName(one, name)) ? "the name of this computer or its user" : null);
+    if (found !== null) return found;
+  }
+  return null;
+}
 /** Nothing private goes into a public repository: checked over every file of the case, as it will be written. */
 function checkPrivate(files: ReadonlyMap<string, string>): void {
   for (const [path, text] of files) {
@@ -281,7 +309,10 @@ function place(checkout: Checkout, id: string, files: ReadonlyMap<string, string
     const made = join(staged, id);
     for (const [path, body] of files) writeNew(join(made, path), body);
     beforePlace?.();
+    // Looked at again now: a rename would follow a link put here since the start.
+    realFolders(checkout.evals);
     mkdirSync(dirname(dir), { recursive: true });
+    realFolders(checkout.evals);
     try { renameSync(made, dir); } catch (error) {
       if (["ENOTEMPTY", "EEXIST", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) refuse(`A draft named ${id} already exists. Choose another name with --id.`);
       throw error;
@@ -317,10 +348,11 @@ export async function captureCase(ask: CaptureAsk, context: CaptureContext): Pro
   }
 }
 
-async function capture(ask: CaptureAsk, context: CaptureContext): Promise<Captured> {
+export type OpenedFix = { tip: string; view: VerifiedView; fix: string; before: VerifiedCommit; after: VerifiedCommit; was: Tree; now: Tree };
+/** The fix, found on main and read from its verified objects, with the version before it. */
+export function openFix(ask: Pick<CaptureAsk, "fix" | "pr" | "run">, context: CaptureContext): OpenedFix {
   const checkout = checkoutOf(context.cwd);
   if ([ask.fix, ask.pr, ask.run].filter(one => one !== undefined).length !== 1) refuse("Name the fix one way: --fix <commit>, --pr <number> or --run <number>.");
-  if (ask.id !== undefined) freeName(checkout, ask.id);
   const tips = gitLines(checkout, ["for-each-ref", "--sort=-refname", "--format=%(objectname)", "refs/remotes/origin/main", "refs/heads/main"]);
   const tip = tips?.[0] ?? refuse("This checkout has no main branch.");
   const landed = ask.run === undefined ? { fix: ask.fix, pr: ask.pr } : { fix: undefined, pr: undefined, ...landedRun(context.store, checkout, ask.run) };
@@ -328,11 +360,28 @@ async function capture(ask: CaptureAsk, context: CaptureContext): Promise<Captur
   const view = taken(verifiedView(checkout.gitDir));
   const after = taken(view.commit(fix));
   const before = taken(view.commit(after.parents[0] ?? refuse("That is the project's first commit: there is nothing before it.")));
+  return { tip, view, fix, before, after, was: treeOf(view, before.tree), now: treeOf(view, after.tree) };
+}
+
+/** The calls added by hand, or a sentence on what they look like. */
+function addedCalls(given: unknown, files: readonly string[]): Call[] {
+  if (given === undefined) return [];
+  const calls = Array.isArray(given) ? given as Partial<Call>[] : [];
+  if (calls.length === 0 || calls.length > MAX_CALLS || !calls.every(one => typeof one === "object" && one !== null && Object.keys(one).length === 3 && files.includes(one.module!) && typeof one.name === "string" && /^[\w$]{1,80}$/.test(one.name) && Array.isArray(one.args))) {
+    refuse(`--calls names a JSON file: a list of up to ${MAX_CALLS} { "module", "name", "args" }, where module is one of --files.`);
+  }
+  return calls.map(({ module, name, args }) => ({ module: module!, name: name!, args: args! }));
+}
+
+async function capture(ask: CaptureAsk, context: CaptureContext): Promise<Captured> {
+  const checkout = checkoutOf(context.cwd);
+  if (ask.id !== undefined) freeName(checkout, ask.id);
+  const opened = context.opened ?? openFix(ask, context), { tip, view, fix, before, after, was, now } = opened;
   const { test } = ask;
   if (test !== undefined && !PLAIN_PATH.test(test)) refuse("--test is a path of letters, digits and . _ @ + - /.");
   const files = [...new Set(ask.files ?? [])].sort();
   if (test === undefined || files.length === 0) {
-    const suggest = suggestions(view, before, after, test);
+    const suggest = suggestions(opened, test);
     refuse(suggest.length > 0 ? "Name the test that proves the fix and the files it fixed. These would work:"
       : "Name the test that proves the fix (--test) and the files it fixed (--files). Nothing this fix changed can stand alone with a test it changed.", suggest);
   }
@@ -341,10 +390,10 @@ async function capture(ask: CaptureAsk, context: CaptureContext): Promise<Captur
   if (odd !== undefined) refuse(`${odd} isn't a source file a case can hold (.js, .mjs or .ts, at most four folders deep, not a test).`);
 
   // Both versions of the named files, each complete without the rest of the project.
-  const was = treeOf(view, before.tree), now = treeOf(view, after.tree);
   const broken = new Map(files.map(path => [path, fileText(was, path, "before the fix")]));
   const fixed = new Map(files.map(path => [path, fileText(now, path, "after the fix")]));
   if (files.every(path => broken.get(path) === fixed.get(path))) refuse("The fix doesn't change any of those files.");
+  const added = addedCalls(ask.calls, files);
   const id = ask.id ?? freeName(checkout, `${basename(files.find(path => broken.get(path) !== fixed.get(path))!).replace(/\.[^.]+$/, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 38)}-${fix.slice(0, 8)}`);
   const subject = cleanTerminalLine(after.message.split("\n")[0]!).replace(/ \(#\d+\)$/, "").trim();
   const title = cleanTerminalLine(ask.title ?? subject).trim(), goal = (ask.goal ?? `Fix this in ${files.join(" and ")}: ${subject}. Keep every export, and everything else the code does, as it is.`).trim();
@@ -366,34 +415,37 @@ async function capture(ask: CaptureAsk, context: CaptureContext): Promise<Captur
   const reads = [...testTree.text(test!).matchAll(/["'`]([\w@./-]+)["'`]/g)].flatMap(match => [posix.join(posix.dirname(test!), match[1]!), posix.normalize(match[1]!)]);
   const support = testTree.read([...new Set([...helpers, ...reads])].filter(path => !files.includes(path)));
 
-  // The calls the test makes, listed twice under different clocks and seeds.
+  // The calls the test makes, listed twice in different surroundings.
   const typescript = files.some(path => path.endsWith(".ts")), probe = probeSource(typescript);
   const recorded: { calls: Call[]; left: number; tests: number }[] = [];
-  for (const day of [CLOCKS[0]!, CLOCKS[2]!]) {
-    const said = await runOver(new Map<string, string | Buffer>([...support, ...fixed]), recorderSource().replace(/^process\.env\.TZ/m, `${clockAndChance(day, 7919 + day)}$&`), { test, modules: files, only: ask.only ?? null }, context, checkout.evals);
+  for (const said of await Promise.all([CLOCKS[0]!, CLOCKS[2]!].map(day =>
+    runOver(new Map<string, string | Buffer>([...support, ...fixed]), amid(recorderSource(), day, 7919 + Math.round(day)), { test, modules: files, only: ask.only ?? null }, context, checkout.evals)))) {
     if (typeof said === "string" || typeof said["problem"] === "string") refuse(`The test can't be replayed: ${typeof said === "string" ? said : String(said["problem"])}. Choose other tests with --only.`);
     recorded.push(said as unknown as (typeof recorded)[number]);
   }
   const [heard, again] = recorded as [(typeof recorded)[number], (typeof recorded)[number]];
   if (heard.tests === 0) refuse(ask.only === undefined ? `${test} has no tests that run here.` : `No test in ${test} has "${ask.only}" in its name.`);
-  if (canonical(heard) !== canonical(again)) refuse("The test asks different things from run to run (it follows the clock or chance), so it can't become a case.");
+  if (canonical(heard) !== canonical(again)) refuse("The test asks different things from run to run (it follows the clock, chance or this computer), so it can't become a case.");
   if (heard.calls.length > MAX_CALLS) refuse(`The test makes more than ${MAX_CALLS} calls. Choose fewer tests with --only.`);
-  const calls = [...new Map(heard.calls.map(one => [canonical(one), one])).values()];
-  if (calls.length === 0) refuse("The test makes no call with plain data to those files, so there is nothing to check.");
+  if (heard.calls.length === 0) refuse("The test makes no call with plain data to those files, so there is nothing to check.");
+  const calls = [...new Map([...heard.calls, ...added].map(one => [canonical(one), one])).values()], extra = new Set(added.map(canonical));
 
   // What each version says. A flake is a case only once it fails the same way every time.
   const right = await answers(fixed, probe, calls, context, checkout.evals);
-  if (right === null) refuse("The fixed version doesn't give the same answers every time, so nothing was captured.");
+  if (right === null) refuse("The fixed version doesn't give the same answers every time (they follow the clock, chance or this computer), so nothing was captured.");
   if (typeof right === "string") refuse(`The fixed version can't be run on its own: ${right}.`);
   const wrong = await answers(broken, probe, calls, context, checkout.evals);
   if (wrong === null) refuse("The version before the fix doesn't fail the same way every time, so nothing was captured. Capture a flake once a test makes it fail every time.");
   const of = (said: unknown, at: number) => (Array.isArray(said) ? said[at] : { stopped: true }) as Record<string, unknown>;
   // Left out: an answer that isn't plain data, and a function the fix added, whose name no one could know.
   const kept = calls.map((call, at) => ({ call, right: of(right, at), wrong: of(wrong, at) })).filter(one => one.right["other"] !== true && one.wrong["missing"] !== true);
+  const lost = calls.find(one => extra.has(canonical(one)) && !kept.some(({ call }) => call === one));
+  if (lost !== undefined) refuse(`--calls: ${lost.name}(${lost.args.map(quoted).join(", ")}) can't be checked. Its answer isn't plain data, or the function isn't there before the fix.`);
   const changed = kept.filter(one => canonical(one.right) !== canonical(one.wrong));
   if (changed.length === 0) refuse("The test's calls get the same answers before and after the fix, so it doesn't show the bug.");
 
-  for (const one of stringsIn(kept)) { const found = privateIn(one); if (found !== null) refuse(`The test's calls or their answers hold ${found}. Choose other tests with --only.`); }
+  const secret = privateValue(kept, context.names ?? machineNames());
+  if (secret !== null) refuse(`The test's calls or their answers hold ${secret}. Choose other tests with --only.`);
   const visible = `test/${id}.test.mjs`, left = heard.left + calls.length - kept.length;
   const code = (value: unknown): string => json(value, 2);
   const out = new Map<string, string>([
@@ -404,7 +456,8 @@ async function capture(ask: CaptureAsk, context: CaptureContext): Promise<Captur
     [`fixture/${visible}`, `${typescript ? 'import "./typescript.mjs";\n' : ""}import test from "node:test";\nimport assert from "node:assert/strict";\n\n${files.map(path => `test(${JSON.stringify(`${path} loads`)}, async () => assert.ok(await import(${JSON.stringify(`../${path}`)})));\n`).join("")}`],
     ...(typescript ? [["fixture/test/typescript.mjs", `// The project imports its TypeScript files as ".js". Node needs telling.\n${TS_IMPORTS}`] as const] : []),
     ["oracle.mjs", `// The hidden check's own answers (zero dependencies). Run only by the plane's oracle process, never inside a world or
-// the fence. Captured by \`toolroll evals capture\`: each call the fix's test makes, and what the fixed version answers.
+// the fence. Captured by \`toolroll evals capture\`: the calls the fix's test makes, any a person added,
+// and what the fixed version answers to each.
 export const files = ${JSON.stringify(files)};
 const CALLS = [
 ${kept.map(one => `  ${json({ ...one.call, answer: one.right })},`).join("\n")}
@@ -418,7 +471,7 @@ export const expected = ({ at }) => CALLS[at].answer;
 Captured by \`toolroll evals capture\` from ${fix}: ${subject}
 
 - The fixture is ${files.join(", ")} from ${before.id}, the commit before it.
-- The hidden check is ${plural(kept.length, "call")} made by ${test}${testAt === after ? "" : ` at ${testAt.id}`}${ask.only === undefined ? "" : `, in tests named "${cleanTerminalLine(ask.only)}"`}. The right answers are the fixed version's.${left === 0 ? "" : ` Left out: ${plural(left, "call")} whose data can't be written down, or to a function the fix added.`}
+- The hidden check is ${plural(kept.length, "call")} made by ${test}${testAt === after ? "" : ` at ${testAt.id}`}${ask.only === undefined ? "" : `, in tests named "${cleanTerminalLine(ask.only)}"`}. ${extra.size === 0 ? "" : ` With ${plural(extra.size, "call")} a person added.`} The right answers are the fixed version's.${left === 0 ? "" : ` Left out: ${plural(left, "call")} whose data can't be written down, or to a function the fix added.`}
 
 Expected: pass (${files.length === 1 ? "the file stands" : "the files stand"} alone, and the version before the fix fails every time).
 
@@ -429,6 +482,11 @@ The goal in case.json has to ask for ${changed.length === 1 ? "this answer" : `e
 \`\`\`text
 ${changed.slice(0, 40).map(one => `${one.call.name}(${one.call.args.map(quoted).join(", ")})\n  should be ${answerWords(one.right)}\n  was ${one.wrong["stopped"] === true ? `nothing: ${String(wrong)}` : answerWords(one.wrong)}`).join("\n")}${changed.length > 40 ? `\nand ${changed.length - 40} more` : ""}
 \`\`\`
+
+## What a person checks
+
+- The goal asks for every answer listed above.
+- Every demand in the goal has a hidden check. A demand none of them covers lets a wrong solution pass, and nothing here can notice that: read CALLS in oracle.mjs against the goal, one demand at a time. Capture again with \`--calls <file>\` to add calls (the fixed version answers them), or cut the demand.
 
 ## Status
 
@@ -443,22 +501,23 @@ Draft: no canonical campaign counts it. Once the goal is right, a person moves t
     const versions = { pass: fixed, fail: broken } as const;
     for (const [path, body] of out) writeNew(join(trial, "evals", id, path), body);
     for (const [outcome, version] of Object.entries(versions)) for (const [path, body] of version) writeNew(join(trial, outcome, path), body);
-    for (const outcome of ["pass", "fail"] as const) for (let at = 0; at < GRADINGS; at++) {
-      const said = await gradeCase({ databaseFile: context.databaseFile, caseDir: join(trial, "evals", id), evalsRoot: join(trial, "evals"), inputDir: join(trial, outcome), timeoutMs: RUN_MS, deny: [checkout.evals], ...(context.runner === undefined ? {} : { runner: context.runner }) });
+    const graded = await Promise.all((["pass", "fail"] as const).flatMap(outcome => Array.from({ length: GRADINGS }, async () => ({ outcome,
+      said: await gradeCase({ databaseFile: context.databaseFile, caseDir: join(trial, "evals", id), evalsRoot: join(trial, "evals"), inputDir: join(trial, outcome), timeoutMs: RUN_MS, deny: [checkout.evals], ...(context.runner === undefined ? {} : { runner: context.runner }) }) }))));
+    for (const { outcome, said } of graded) {
       if (said.outcome !== outcome) refuse(`The case doesn't hold: the ${outcome === "pass" ? "fixed version didn't pass" : "version before the fix didn't fail"} its hidden check${said.why === null ? "" : ` (${said.why})`}. Nothing was captured.`);
     }
   } finally { rmSync(trial, { recursive: true, force: true }); }
-  return { id, dir: place(checkout, id, out, context.beforePlace), fix, before: before.id, files, calls: kept.length, changed: changed.length, goalGiven: ask.goal !== undefined };
+  return { id, dir: place(checkout, id, out, context.beforePlace), fix, before: before.id, files, calls: kept.length, added: extra.size, changed: changed.length, goalGiven: ask.goal !== undefined };
 }
 
 // ------------------------------------------------------------------ the command
 
-export const CAPTURE_USAGE = "Use: toolroll evals capture --fix <commit> | --pr <number> | --run <number> --test <file> --files <a,b> [--only <words in the test's name>] [--test-at <commit>] [--id <name>] [--title <text>] [--goal <text>]";
+export const CAPTURE_USAGE = "Use: toolroll evals capture --fix <commit> | --pr <number> | --run <number> --test <file> --files <a,b> [--only <words in the test's name>] [--test-at <commit>] [--id <name>] [--title <text>] [--goal <text>] [--calls <JSON file>]";
 
 export async function captureCommand(positional: readonly string[], flags: ReadonlyMap<string, string | true>, context: CaptureContext & { write: (line: string) => void; json: boolean }): Promise<number> {
   const command = "evals capture";
   const say = (ok: boolean, body: Record<string, unknown>, lines: readonly string[]) => context.write(context.json ? envelopeJson({ ok, command, ...body }) : lines.join("\n"));
-  const own = new Set(["fix", "pr", "run", "test", "test-at", "only", "files", "id", "title", "goal", "json", "db"]);
+  const own = new Set(["fix", "pr", "run", "test", "test-at", "only", "files", "id", "title", "goal", "calls", "json", "db"]);
   const stray = [...flags.keys()].find(name => !own.has(name));
   if (positional.length > 1 || stray !== undefined) {
     const message = stray === undefined ? CAPTURE_USAGE : `evals capture has no --${stray}. ${CAPTURE_USAGE}`;
@@ -467,7 +526,11 @@ export async function captureCommand(positional: readonly string[], flags: Reado
   }
   if (inEvalWorld()) { say(false, { reason: "refused", message: "An eval world captures no cases." }, ["An eval world captures no cases."]); return EXIT.refused; }
   const word = (name: string) => { const value = flags.get(name); return typeof value === "string" ? value : undefined; };
-  const done = await captureCase({ fix: word("fix"), pr: word("pr"), run: word("run"), test: word("test"), testAt: word("test-at"), only: word("only"), id: word("id"), title: word("title"), goal: word("goal"),
+  const extra = word("calls"), text = extra === undefined ? null : readNoFollow(resolve(context.cwd, extra), MAX_CASE_FILE_BYTES);
+  let calls: unknown;
+  // What can't be read or parsed is refused with the same sentence as a list of the wrong shape.
+  if (extra !== undefined) try { calls = JSON.parse(text?.toString("utf8") ?? ""); } catch { calls = null; }
+  const done = await captureCase({ calls, fix: word("fix"), pr: word("pr"), run: word("run"), test: word("test"), testAt: word("test-at"), only: word("only"), id: word("id"), title: word("title"), goal: word("goal"),
     files: word("files")?.split(",").map(one => one.trim()).filter(Boolean) }, context);
   if (!done.ok) {
     say(false, { reason: "refused", message: done.message, suggest: done.suggest }, [done.message, ...done.suggest.map(one => `  ${one}`)]);
@@ -477,6 +540,7 @@ export async function captureCommand(positional: readonly string[], flags: Reado
   say(true, { ...value, draft: true, validatedBy: null }, [
     `Draft saved in ${where}. ${plural(value.calls, "hidden check")}, ${value.changed} of them wrong before the fix. The fixed version passed every run and the one before it failed every run.`,
     `${value.goalGiven ? "Check that" : "The goal is only the commit's title:"} ${value.goalGiven ? `the goal in ${where}/case.json asks` : `edit ${where}/case.json so it asks`} for every answer listed in source.md.`,
+    "Then check that every demand in the goal has a hidden check in oracle.mjs: one without lets a wrong solution pass. Add calls with --calls, or cut the demand.",
   ]);
   return EXIT.ok;
 }
