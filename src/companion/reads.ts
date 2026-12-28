@@ -13,6 +13,8 @@
  * Nothing here mints an approval nonce or reads a browser session; spend and provider limits are never sent.
  */
 
+import { phoneNeedsCount } from "./counts.js";
+import { openingFor, recordThreadOpening } from "../thread-opening.js";
 import { IncomingMessage, ServerResponse } from "node:http";
 import { Socket } from "node:net";
 import { defaults, parseAppearance, savedAppearance, writeAppearance } from "../appearance.js";
@@ -436,7 +438,9 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         }
         return need;
       }) }));
-      return { ...rows, rows: tasks, needs, next: nextCursor, spend: null, limits: null };
+      const alertBadge = cursor === null
+        ? phoneNeedsCount(store, principal.accountName, ctx.now, runtime.workAccess()) : undefined;
+      return { ...rows, alertBadge, rows: tasks, needs, next: nextCursor, spend: null, limits: null };
     }),
 
     appearance: (principal, params, save) => store.transact(() => {
@@ -491,10 +495,23 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       }, undefined, prove);
     }),
 
+    threadOpened: (principal, params) => asDevice(principal, () => {
+      onlyKeys(params, ["opening"]);
+      const opening = stringParam(params, "opening");
+      if (!opening) return refuse("invalid_params", "Missing thread.");
+      const name = principal.accountName;
+      const viewer = { name, generation: store.accountOf(name)!.generation };
+      const result = recordThreadOpening(store, viewer, opening.split("|")[0]!, opening, runtime.clock(),
+        { enrolled: runtime.managedRepos() }, repo => gate.canSee(principal, repo), () => stands(principal));
+      if (!result) return refuse("not_found", "No such thread.");
+      return { ok: true };
+    }),
+
     taskSteps: (principal, params) => asDevice(principal, () => {
       const family = familyInView(params);
       const now = runtime.clock();
       const cards = stepCardsOf({ store, family, now, access: runtime.workAccess(), evidenceRoot: runtime.evidenceRoot, viewer: principal.accountName, withChoices: false, canSee: repo => runtime.visible(repo) });
+      Object.assign(cards, openingFor(store, principal.accountName, "task:" + family.current.id, now, null, cards.latestRun));
       const passkey = passkeyHintsOf(family);
       const finish = phoneFinishOf(store, family, principal.accountName, { now, access: runtime.workAccess(), evidenceRoot: runtime.evidenceRoot, git: finishGit });
       // Open blocking question for this task (with per-option reversibility so the phone can arm irreversible choices).
@@ -693,7 +710,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       const canSee = (run: { taskRef: number; repo: string | null }) =>
         run.repo !== null && runtime.visible(run.repo) && store.accountCanAccess(principal.accountName, run.repo);
       const tiles = agentsLiveOf(store, runtime.clock(), {
-        canSee,
+        canSee, account: principal.accountName,
         localRunner: runtime.options.localRunner,
         evidenceRoot: runtime.evidenceRoot,
       });
@@ -722,6 +739,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
           taskId: tile.taskId,
           role: tile.role,
           state: tile.state,
+          ...(tile.seen === undefined ? {} : { seen: tile.seen }),
           why: tile.why,
           quietSince: tile.quietSince,
           agent: tile.agent,

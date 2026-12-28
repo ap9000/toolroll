@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "7381e9af8b3582f717ee92729a5d3668a7739664c195da3567d3c6bdc90abff6"
+    public static let engineContractDigest = "07ad313b41e2ddd782b2736dbb0d11dd4550b5f7d0b23a6ca1bc7f1b7028c982"
     public static let engineAPIVersion = 1
 }
 
@@ -1085,6 +1085,7 @@ public struct WorkRow: Codable, Equatable, Sendable, Identifiable {
     public var threadAgent: String?
     public var threadRun: Int?
     public var familyStamp: String?
+    public let seen: Bool?
     public let fileOverlap: String?
     public let id: String
     public let title: String
@@ -1107,7 +1108,8 @@ public struct WorkRow: Codable, Equatable, Sendable, Identifiable {
     public let archived: WorkRowArchived?
     public let movedToRoadmap: WorkRowMovedToRoadmap?
 
-    public init(fileOverlap: String? = nil, id: String, title: String, href: String, project: String? = nil, age: String, status: WorkStatus, word: WorkWord, ask: String? = nil, chip: String? = nil, group: WorkRowGroup, rank: Int, check: WorkCheck? = nil, landed: String? = nil, detail: String? = nil, problem: String? = nil, need: NeedRow? = nil, waiting: WorkWaiting? = nil, waitsFor: [LinkedWords]? = nil, archived: WorkRowArchived? = nil, movedToRoadmap: WorkRowMovedToRoadmap? = nil) {
+    public init(seen: Bool? = nil, fileOverlap: String? = nil, id: String, title: String, href: String, project: String? = nil, age: String, status: WorkStatus, word: WorkWord, ask: String? = nil, chip: String? = nil, group: WorkRowGroup, rank: Int, check: WorkCheck? = nil, landed: String? = nil, detail: String? = nil, problem: String? = nil, need: NeedRow? = nil, waiting: WorkWaiting? = nil, waitsFor: [LinkedWords]? = nil, archived: WorkRowArchived? = nil, movedToRoadmap: WorkRowMovedToRoadmap? = nil) {
+        self.seen = seen
         self.fileOverlap = fileOverlap
         self.id = id
         self.title = title
@@ -1179,6 +1181,7 @@ public struct ProviderLimit: Codable, Equatable, Sendable {
 }
 
 public struct WorkRows: Codable, Equatable, Sendable {
+    public let alertBadge: Int?
     public let version: Int
     public let project: String?
     public let projectName: String
@@ -1192,7 +1195,8 @@ public struct WorkRows: Codable, Equatable, Sendable {
     public let spend: SpendSummary?
     public let limits: [ProviderLimit]?
 
-    public init(version: Int = 1, project: String? = nil, projectName: String, needsCount: Int, forYou: ForYou? = nil, groups: [WorkGroup]? = nil, rows: [WorkRow] = [], needs: [NeedGroup] = [], next: String? = nil, room: String, spend: SpendSummary? = nil, limits: [ProviderLimit]? = nil) {
+    public init(alertBadge: Int? = nil, version: Int = 1, project: String? = nil, projectName: String, needsCount: Int, forYou: ForYou? = nil, groups: [WorkGroup]? = nil, rows: [WorkRow] = [], needs: [NeedGroup] = [], next: String? = nil, room: String, spend: SpendSummary? = nil, limits: [ProviderLimit]? = nil) {
+        self.alertBadge = alertBadge
         self.version = version
         self.project = project
         self.projectName = projectName
@@ -1644,6 +1648,7 @@ public struct StepMovedToRoadmap: Codable, Equatable, Sendable {
 }
 
 public struct StepCards: Codable, Equatable, Sendable {
+    public let opening: String?
     public let fileOverlap: String?
     public let version: Int
     public let task: StepTask
@@ -1681,7 +1686,8 @@ public struct StepCards: Codable, Equatable, Sendable {
     public let question: StepQuestion?
     public let steer: StepSteer?
 
-    public init(fileOverlap: String? = nil, version: Int = 1, task: StepTask, chain: StepChain, headline: String? = nil, liveRun: Int? = nil, latestRun: Int? = nil, familyBuilds: [Int]? = nil, models: [StepModel]? = nil, cards: [StepCard]? = nil, review: StepReview? = nil, shell: StepShell? = nil, failure: StepFailure? = nil, waiting: StepWaiting? = nil, held: StepHeld? = nil, retry: StepRetry? = nil, planStopped: StepPlanStopped? = nil, plan: PlanAsk? = nil, planQueued: Bool? = nil, waitsFor: [LinkedWords]? = nil, approval: StepApproval? = nil, scopeDigest: String? = nil, agentChoices: TaskAgentChoices? = nil, pendingAgentChange: PendingAgentChange? = nil, landing: StepLanding? = nil, check: WorkCheck? = nil, runChecks: RunChecksOffer? = nil, behindMain: BehindMain? = nil, findings: [StepFinding]? = nil, stopped: StepStopped? = nil, movedToRoadmap: StepMovedToRoadmap? = nil, room: String? = nil, passkey: StepPasskeyHints? = nil, finish: StepFinish? = nil, question: StepQuestion? = nil, steer: StepSteer? = nil) {
+    public init(opening: String? = nil, fileOverlap: String? = nil, version: Int = 1, task: StepTask, chain: StepChain, headline: String? = nil, liveRun: Int? = nil, latestRun: Int? = nil, familyBuilds: [Int]? = nil, models: [StepModel]? = nil, cards: [StepCard]? = nil, review: StepReview? = nil, shell: StepShell? = nil, failure: StepFailure? = nil, waiting: StepWaiting? = nil, held: StepHeld? = nil, retry: StepRetry? = nil, planStopped: StepPlanStopped? = nil, plan: PlanAsk? = nil, planQueued: Bool? = nil, waitsFor: [LinkedWords]? = nil, approval: StepApproval? = nil, scopeDigest: String? = nil, agentChoices: TaskAgentChoices? = nil, pendingAgentChange: PendingAgentChange? = nil, landing: StepLanding? = nil, check: WorkCheck? = nil, runChecks: RunChecksOffer? = nil, behindMain: BehindMain? = nil, findings: [StepFinding]? = nil, stopped: StepStopped? = nil, movedToRoadmap: StepMovedToRoadmap? = nil, room: String? = nil, passkey: StepPasskeyHints? = nil, finish: StepFinish? = nil, question: StepQuestion? = nil, steer: StepSteer? = nil) {
+        self.opening = opening
         self.fileOverlap = fileOverlap
         self.version = version
         self.task = task
@@ -2894,6 +2900,7 @@ public struct LeadPastConversation: Codable, Equatable, Sendable {
 }
 
 public struct LeadChatResponse: Codable, Equatable, Sendable {
+    public let opening: String?
     public let version: Int
     public let room: String
     public let session: Int?
@@ -2909,7 +2916,8 @@ public struct LeadChatResponse: Codable, Equatable, Sendable {
     public let earlier: [LeadEarlierConversation]?
     public let past: LeadPastConversation?
 
-    public init(version: Int = 1, room: String, session: Int? = nil, leadName: String, canSend: Bool, recovery: String? = nil, problem: String? = nil, project: String? = nil, busy: Bool, pendingProposals: Int, queued: [LeadQueuedMessage] = [], messages: [LeadMessage] = [], earlier: [LeadEarlierConversation]? = nil, past: LeadPastConversation? = nil) {
+    public init(opening: String? = nil, version: Int = 1, room: String, session: Int? = nil, leadName: String, canSend: Bool, recovery: String? = nil, problem: String? = nil, project: String? = nil, busy: Bool, pendingProposals: Int, queued: [LeadQueuedMessage] = [], messages: [LeadMessage] = [], earlier: [LeadEarlierConversation]? = nil, past: LeadPastConversation? = nil) {
+        self.opening = opening
         self.version = version
         self.room = room
         self.session = session
@@ -3203,6 +3211,7 @@ public struct DirectChatUsage: Codable, Equatable, Sendable {
 }
 
 public struct DirectChatSummary: Codable, Equatable, Sendable, Identifiable {
+    public let seen: Bool?
     public let id: String
     public let title: String
     public let project: String
@@ -3222,7 +3231,8 @@ public struct DirectChatSummary: Codable, Equatable, Sendable, Identifiable {
     public let updatedAt: String
     public let sessionView: SessionView?
 
-    public init(id: String, title: String, project: String, branch: String, provider: DirectChatProvider, modelId: String, effort: String? = nil, providerLabel: String? = nil, pickerProvider: String? = nil, posture: DirectChatPosture, running: Bool, lastStatus: DirectChatTurnStatus? = nil, changedFilesCount: Int, mainDirtyFiles: [String] = [], usage: DirectChatUsage? = nil, createdAt: String, updatedAt: String, sessionView: SessionView? = nil) {
+    public init(seen: Bool? = nil, id: String, title: String, project: String, branch: String, provider: DirectChatProvider, modelId: String, effort: String? = nil, providerLabel: String? = nil, pickerProvider: String? = nil, posture: DirectChatPosture, running: Bool, lastStatus: DirectChatTurnStatus? = nil, changedFilesCount: Int, mainDirtyFiles: [String] = [], usage: DirectChatUsage? = nil, createdAt: String, updatedAt: String, sessionView: SessionView? = nil) {
+        self.seen = seen
         self.id = id
         self.title = title
         self.project = project
@@ -3677,6 +3687,7 @@ public struct DirectChatGuardrails: Codable, Equatable, Sendable {
 }
 
 public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
+    public let opening: String?
     public let version: Int
     public let room: String
     public let thread: DirectChatSummary
@@ -3692,7 +3703,8 @@ public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
     public let providerCapabilities: DirectChatProviderCapabilities?
     public let guardrails: DirectChatGuardrails?
 
-    public init(version: Int = 1, room: String, thread: DirectChatSummary, turns: [DirectChatTurn] = [], attachments: [DirectChatArtifact] = [], ships: [DirectChatShipSummary] = [], diff: DirectChatDiff, sessionView: SessionView? = nil, queuedFollowUp: DirectChatQueuedFollowUp? = nil, queue: DirectChatQueue? = nil, arrived: [String]? = nil, slashCommands: [DirectChatSlashCommand]? = nil, providerCapabilities: DirectChatProviderCapabilities? = nil, guardrails: DirectChatGuardrails? = nil) {
+    public init(opening: String? = nil, version: Int = 1, room: String, thread: DirectChatSummary, turns: [DirectChatTurn] = [], attachments: [DirectChatArtifact] = [], ships: [DirectChatShipSummary] = [], diff: DirectChatDiff, sessionView: SessionView? = nil, queuedFollowUp: DirectChatQueuedFollowUp? = nil, queue: DirectChatQueue? = nil, arrived: [String]? = nil, slashCommands: [DirectChatSlashCommand]? = nil, providerCapabilities: DirectChatProviderCapabilities? = nil, guardrails: DirectChatGuardrails? = nil) {
+        self.opening = opening
         self.version = version
         self.room = room
         self.thread = thread

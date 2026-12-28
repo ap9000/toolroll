@@ -668,7 +668,7 @@ public struct InboxSidebarView: View {
                 tone: needsAnswer ? .needs : (isRunning ? .running : .finished),
                 showsGlyph: needsAnswer || (isRunning && store.notificationPreferences.working.listBadge),
                 isSelected: isSelected,
-                emphasized: needsAnswer
+                emphasized: needsAnswer && thread.seen != true
             )
         }
         .buttonStyle(.plain)
@@ -835,7 +835,7 @@ private struct SidebarHoverPeekTaskRow: View {
                 showsGlyph: showsGlyph,
                 bounce: store.newlyNeedsYouBounceCounts[row.id] ?? 0,
                 isSelected: isSelected,
-                emphasized: row.status == .needs
+                emphasized: row.status == .needs && row.seen != true
             )
         }
         .buttonStyle(.plain)

@@ -282,6 +282,7 @@ export const WORK_WORD_TONES = ["", "needs", "ask", "live", "done", "failed"] as
  * row it is sent, whatever its group, tone or token (the token is open: dozens of status words each have their own),
  * by these closed enums and the rank. */
 const workRowSchema = z.object({
+  seen: z.boolean().optional(),
   fileOverlap: z.string().optional(),
   id: z.string(), title: z.string(), href: z.string(), project: z.string().nullable(), age: z.string(),
   status: z.object({ label: z.string(), tone: z.enum(WORK_STATUS_TONES), token: z.string() }),
@@ -314,6 +315,7 @@ const workRowSchema = z.object({
 
 /** `GET /work/rows`: Work's list (`/`) as data, same grouping and Needs-you facts, under the same query keys. */
 export const workRowsSchema = z.object({
+  alertBadge: z.number().int().optional(),
   version,
   project: z.string().nullable(),
   projectName: z.string(),
@@ -392,6 +394,7 @@ export const stepCardSchema = z.object({
 /** `GET /t/<task>/steps`: the task page's stepper rows (workspace-ui.ts stepRowsOf over the same road) with who ran
  * each step, when, and what it cost; `cards` is null when the task has no road (cancelled, or no status yet). */
 export const stepCardsSchema = z.object({
+  opening: z.string().optional(),
   fileOverlap: z.string().optional(),
   version,
   task: z.object({ id: z.string(), root: z.string(), title: z.string(), state: z.string(), project: z.string().nullable() }),
@@ -775,6 +778,7 @@ const leadQueuedSchema = z.object({
  * plain text, validated `ChatCard` blocks, and confirmable proposals — never HTML). Sends go to `POST /chat` and live
  * reply updates arrive on `GET /live?room=<room>` as `event: turn` and `event: change`. */
 export const leadChatSchema = z.object({
+  opening: z.string().optional(),
   version,
   room: z.string(),
   session: z.number().int().nullable(),
@@ -945,6 +949,7 @@ export const directChatQueuedFollowUpSchema = z.object({
   held: z.string().nullable().optional(),
 });
 export const directChatSummarySchema = z.object({
+  seen: z.boolean().optional(),
   id: hex32,
   title: z.string(),
   project: z.string(),
@@ -1036,6 +1041,7 @@ export const directChatQueueSchema = z.object({
   unread: z.string().nullable(),
 });
 export const directChatDetailSchema = z.object({
+  opening: z.string().optional(),
   version,
   room: z.string(),
   thread: directChatSummarySchema,

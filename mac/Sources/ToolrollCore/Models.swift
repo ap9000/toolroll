@@ -203,6 +203,7 @@ public struct NeedRow: Codable, Sendable, Equatable {
 }
 
 public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
+    public private(set) var seen: Bool?
     public let id: String
     public let title: String
     public let href: String
@@ -278,11 +279,13 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
+        case seen
         case id, title, href, project, age, status, word, ask, chip, group, rank, detail, problem, need, archived, fileOverlap, check, movedToRoadmap, waitsFor, host, computer, runnerHost
     }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(seen, forKey: .seen)
         try c.encode(id, forKey: .id)
         try c.encode(title, forKey: .title)
         try c.encode(href, forKey: .href)
@@ -307,6 +310,7 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        seen = try c.decodeIfPresent(Bool.self, forKey: .seen)
         id = try c.decode(String.self, forKey: .id)
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? id
         href = try c.decodeIfPresent(String.self, forKey: .href) ?? "/t/\(id)"
@@ -962,6 +966,7 @@ public struct PlanStopped: Codable, Sendable, Equatable {
 }
 
 public struct StepCardsResponse: Codable, Sendable, Equatable {
+    public private(set) var opening: String?
     public let version: Int
     public private(set) var fileOverlap: String?
     public private(set) var waitsFor: [LinkedWords]?
@@ -986,6 +991,7 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
     public let movedToRoadmap: StepMovedToRoadmap?
 
     enum CodingKeys: String, CodingKey {
+        case opening
         case version, task, headline, cards, review, finish, fileOverlap, failure, plan, retry, held, question, models, scopeDigest, agentChoices, pendingAgentChange, check, movedToRoadmap, waitsFor
         case liveRun = "live_run"
         case latestRun = "latest_run"
@@ -1040,6 +1046,7 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        opening = try c.decodeIfPresent(String.self, forKey: .opening)
         let alt = try decoder.container(keyedBy: CamelKeys.self)
         version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
         task = try c.decode(StepTaskSummary.self, forKey: .task)
@@ -1684,6 +1691,7 @@ public struct LeadTakeBackResponse: Codable, Sendable, Equatable {
 }
 
 public struct LeadChatResponse: Codable, Sendable, Equatable {
+    public private(set) var opening: String?
     public let version: Int
     public let room: String
     public let leadName: String
@@ -1699,6 +1707,7 @@ public struct LeadChatResponse: Codable, Sendable, Equatable {
     public let past: LeadPastConversation?
 
     enum CodingKeys: String, CodingKey {
+        case opening
         case version, room, busy, messages, problem, recovery, session, queued, earlier, past
         case leadName = "lead_name"
         case canSend = "can_send"
@@ -1739,6 +1748,7 @@ public struct LeadChatResponse: Codable, Sendable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        opening = try c.decodeIfPresent(String.self, forKey: .opening)
         let alt = try decoder.container(keyedBy: CamelKeys.self)
         version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
         room = try c.decodeIfPresent(String.self, forKey: .room) ?? "chat"
@@ -2329,6 +2339,7 @@ extension WorkRowsResponse {
 }
 
 public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
+    public private(set) var seen: Bool?
     public let runId: Int?
     public let tileId: String?
     public let taskId: String
@@ -2405,6 +2416,7 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
+        case seen
         case runId, id, taskId, title, project, role, provider, agent, model, modelChange, state
         case now, current, subagentCount, changedFiles, insertions, deletions
         case startedAt, endedAt, why, stuckWhy, quietSince, local, parentRun, taskHref
@@ -2461,6 +2473,7 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        seen = try c.decodeIfPresent(Bool.self, forKey: .seen)
         let explicitRunId = try? c.decodeIfPresent(Int.self, forKey: .runId)
         let idAsInt = try? c.decodeIfPresent(Int.self, forKey: .id)
         let idAsString = try? c.decodeIfPresent(String.self, forKey: .id)
@@ -2496,6 +2509,7 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(seen, forKey: .seen)
         try usage?.encode(to: encoder)
         try c.encodeIfPresent(runId, forKey: .runId)
         try c.encodeIfPresent(tileId, forKey: .id)

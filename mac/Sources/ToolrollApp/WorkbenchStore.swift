@@ -2553,26 +2553,52 @@ public final class WorkbenchStore {
 
     public private(set) var newlyNeedsYouBounceCounts: [String: Int] = [:]
 
+    var taskOpening: String? {
+        guard let selectedTaskId, let steps = stepCards, !loadingResult,
+              steps.task.id == selectedTaskId || steps.task.root == selectedTaskId else { return nil }
+        return steps.opening
+    }
+
+    private var quietTasks = Set<String>()
+
+    private var bannerScope: String {
+        Data(SHA256.hash(data: Data((activeProfile.origin + "\0" + activeProfile.account).utf8))).base64EncodedString()
+    }
+
+    private func quietDirectChats(_ ids: Set<String>) {
+        for index in chats.directChatAlerts.indices where ids.contains(chats.directChatAlerts[index].threadId) {
+            chats.directChatAlerts[index].isRead = true
+        }
+        DesktopNotifier.shared.clear(scope: bannerScope, chats: ids)
+    }
+
+    private var quietPermissions: Int {
+        let opened = Set(chatThreads.filter { $0.seen == true }.map(\.id))
+        return turboNeeds.filter { opened.contains($0.turboThreadId ?? "") }.count
+    }
+
     func dockBadgeCount(for rows: [WorkRow]) -> Int {
         var total = 0
         if let forYou = workRowsResponse.forYou {
             let failed = failedNeeds(forYou, in: rows)
-            if notificationPreferences.needsYou.appBadge { total += max(0, forYou.count - failed) + pendingAgentRequests.count }
-            if notificationPreferences.error.appBadge { total += failed }
+            let quiet = waitingEverywhere.filter { $0.seen == true }
+            let quietErrors = quiet.filter { $0.displayTone == .failed }.count
+            if notificationPreferences.needsYou.appBadge { total += max(0, forYou.count - failed - quiet.count + quietErrors - quietPermissions) + pendingAgentRequests.count }
+            if notificationPreferences.error.appBadge { total += max(0, failed - quietErrors) }
         } else {
             if notificationPreferences.needsYou.appBadge {
-                total += turboNeeds.count
-                total += rows.filter { $0.displayTone == .needs }.count + pendingAgentRequests.count
+                total += turboNeeds.count - quietPermissions
+                total += rows.filter { $0.seen != true && $0.displayTone == .needs }.count + pendingAgentRequests.count
             }
             if notificationPreferences.error.appBadge {
-                total += rows.filter { $0.displayTone == .failed }.count
+                total += rows.filter { $0.seen != true && $0.displayTone == .failed }.count
             }
         }
         if notificationPreferences.done.appBadge {
-            total += rows.filter { $0.displayTone == .finished }.count
+            total += rows.filter { $0.seen != true && $0.displayTone == .finished }.count
         }
         if notificationPreferences.working.appBadge {
-            total += rows.filter { $0.displayTone == .running }.count
+            total += rows.filter { $0.seen != true && $0.displayTone == .running }.count
         }
         return total
     }
@@ -2582,7 +2608,7 @@ public final class WorkbenchStore {
     }
 
     public var notificationBellBadgeCount: Int {
-        (workRowsResponse.forYou?.count ?? waitingEverywhere.count + turboNeeds.count) + pendingAgentRequests.count + chats.directChatAlerts.filter { !$0.isRead }.count
+        max(0, (workRowsResponse.forYou?.count ?? waitingEverywhere.count + turboNeeds.count) - waitingEverywhere.filter { $0.seen == true }.count - quietPermissions) + pendingAgentRequests.count + chats.directChatAlerts.filter { !$0.isRead }.count
     }
 
     public func markDirectChatAlertRead(_ id: String) {
@@ -2620,7 +2646,7 @@ public final class WorkbenchStore {
             subtitle: subtitle,
             changedFilesCount: changedCount,
             timestamp: Date(),
-            isRead: selectedChatThreadId == thread.id && NSApp.isActive
+            isRead: thread.seen == true
         )
         chats.directChatAlerts.removeAll { $0.threadId == thread.id }
         chats.directChatAlerts.insert(alert, at: 0)
@@ -2629,13 +2655,13 @@ public final class WorkbenchStore {
         }
         let chatState: WorkStatusKind = status == "failed" ? .error : .done
         let chatChannels = notificationPreferences[chatState]
-        if chatChannels.systemNotification && (!onlyWhenNeeded || status == "failed") && !(selectedChatThreadId == thread.id && NSApp.isActive) {
+        if chatChannels.systemNotification && (!onlyWhenNeeded || status == "failed") && !alert.isRead {
             DesktopNotifier.shared.notifyDirectChat(
                 threadId: thread.id,
                 title: status == "failed" ? "Direct Chat failed" : "Direct Chat finished",
                 subtitle: "\(thread.title) (\(thread.projectName))",
                 body: subtitle,
-                playSound: chatChannels.sound
+                playSound: chatChannels.sound, scope: bannerScope
             )
         }
         Task { await refreshLeadChat() }
@@ -2678,6 +2704,7 @@ public final class WorkbenchStore {
                 .filter { !deletingChatThreadIds.contains($0.id) }
                 .map { AgentChatThread(summary: $0, preserving: existingById[$0.id]) }
             chatThreads = pendingThreads + serverThreads
+            quietDirectChats(Set(serverThreads.filter { $0.seen == true }.map(\.id)))
             for summary in list.threads where !deletingChatThreadIds.contains(summary.id) {
                 if let sv = summary.sessionView {
                     directChatSessionViews[summary.id] = sv
@@ -2753,6 +2780,9 @@ public final class WorkbenchStore {
                 chatThreads[idx] = updated
             } else {
                 chatThreads.insert(updated, at: 0)
+            }
+            if updated.seen == true || (updated.seen == nil && selectedChatThreadId == threadId && NSApp.isActive && NSApp.keyWindow?.attachedSheet == nil && chatMode(for: threadId) != .terminal) {
+                quietDirectChats([threadId])
             }
             placeSecretCard(in: threadId)
             chatThreadDiffs[threadId] = AgentChatGitDiff(dto: detail.diff)
@@ -7230,13 +7260,16 @@ public final class WorkbenchStore {
     private func processTaskNotifications(_ rows: [WorkRow]) {
         updateDockBadge(for: rows)
 
+        let previouslyQuiet = quietTasks
+        quietTasks = Set(rows.filter { $0.seen == true }.map(\.id))
+        DesktopNotifier.shared.clear(scope: bannerScope, tasks: quietTasks)
         let hadBaseline = !lastKnownTaskStatuses.isEmpty
         let repeated = Set(workRowsResponse.forYou?.grouped ?? []).subtracting(workRowsResponse.forYou?.groups.map(\.id) ?? [])
         for row in rows {
             let current = row.displayTone
             let prev = lastKnownTaskStatuses[row.id]
             lastKnownTaskStatuses[row.id] = current
-            guard hadBaseline, prev != current, !repeated.contains(row.id) else { continue }
+            guard row.seen != true, hadBaseline, prev != current || (current == .needs && previouslyQuiet.contains(row.id)), !repeated.contains(row.id) else { continue }
             if current == .needs {
                 newlyNeedsYouBounceCounts[row.id, default: 0] += 1
             }
@@ -7262,7 +7295,7 @@ public final class WorkbenchStore {
                 title: row.project ?? "Toolroll",
                 subtitle: subtitle,
                 body: row.title,
-                playSound: channels.sound
+                playSound: channels.sound, scope: bannerScope
             )
         }
     }
@@ -8885,6 +8918,15 @@ public final class WorkbenchStore {
         case .everything:
             await refreshAll()
         case .workList:
+            if isLocalSession, let client, let list = try? await client.fetchDirectChats(), self.client === client {
+                let quiet = Set(list.threads.filter { $0.seen == true }.map(\.id))
+                quietDirectChats(quiet)
+                for summary in list.threads {
+                    if let index = chatThreads.firstIndex(where: { $0.id == summary.id && $0.seen != summary.seen }) {
+                        chatThreads[index] = AgentChatThread(summary: summary, preserving: chatThreads[index])
+                    }
+                }
+            }
             if leadChat.messages.contains(where: { $0.cards.contains { $0.taskHeadline != nil } }) {
                 await refreshLeadChat()
             }

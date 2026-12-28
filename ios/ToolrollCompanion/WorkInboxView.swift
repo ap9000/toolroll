@@ -1608,7 +1608,7 @@ struct WorkRowCard: View {
                     StatusGlyph(badgeTone, size: 12)
                 }
                 Text(verbatim: row.title)
-                    .font(.subheadline.weight(.semibold))
+                    .font(.subheadline.weight(row.seen == true ? .regular : .semibold))
                     .foregroundStyle(ToolrollTheme.ink)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                     .truncationMode(.tail)

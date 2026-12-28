@@ -7,6 +7,59 @@ import UniformTypeIdentifiers
 import ToolrollCompanionCore
 import ToolrollSharedUI
 
+// A restored navigation destination can load before the person sees it.
+struct VisibleThread: UIViewControllerRepresentable {
+    let app: CompanionAppState
+    let opening: String?
+    @Environment(\.scenePhase) private var phase
+
+    final class Observer: UIViewController {
+        var show: (() -> Void)?
+        private var appeared = false
+        private var last: String?
+        private var sending: Task<Void, Never>?
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            appeared = true
+            show?()
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            appeared = false
+            last = nil
+            sending?.cancel()
+        }
+
+        func update(_ opening: String?, app: CompanionAppState) {
+            guard appeared, let opening, UIApplication.shared.applicationState == .active,
+                  let window = viewIfLoaded?.window, window.isKeyWindow else {
+                last = nil
+                sending?.cancel()
+                return
+            }
+            var top = window.rootViewController
+            while let next = top?.presentedViewController { top = next }
+            let revision = opening.split(separator: "|").dropLast().joined(separator: "|")
+            guard let front = top?.viewIfLoaded, view.isDescendant(of: front), last != revision else { return }
+            last = revision
+            sending?.cancel()
+            sending = Task { [weak self] in
+                guard self?.appeared == true, self?.viewIfLoaded?.window?.isKeyWindow == true else { return }
+                await app.openedThread(opening)
+            }
+        }
+    }
+
+    func makeUIViewController(context: Context) -> Observer { Observer() }
+    func updateUIViewController(_ controller: Observer, context: Context) {
+        let ready = phase == .active && app.lockState == .open && app.appIsActive && app.connection == .connected && !app.isOffline
+        controller.show = { [weak controller] in controller?.update(ready ? opening : nil, app: app) }
+        controller.show?()
+    }
+}
+
 private extension UIView {
     var composingText: Bool {
         if isFirstResponder, let input = self as? UITextInput { return input.markedTextRange != nil }
@@ -32,7 +85,7 @@ struct RootTabs: View {
         TabView(selection: Binding(get: { chat.tab }, set: { chat.selectTab($0) })) {
             WorkInboxView(appState: appState)
                 .tabItem { Label(Vocabulary.Phone.forYou, systemImage: (appState.needsCount ?? 0) > 0 ? "tray.full.fill" : "tray.full") }
-                .badge(appState.isOffline ? 0 : appState.needsCount ?? 0)
+                .badge(appState.isOffline ? 0 : appState.unreadNeedsCount)
                 .tag(RootTab.work)
             LeadChatView(appState: appState, chat: chat)
                 .tabItem { Label(Vocabulary.Phone.lead, systemImage: chat.isStreaming || chat.chat?.busy == true
@@ -332,6 +385,13 @@ struct LeadChatView: View {
         }
     }
 
+    private var visibleOpening: String? {
+        guard chat.tab == .lead, path.isEmpty, chat.direct.id == nil, chat.phase == .loaded,
+              !chat.stale, !chat.isWorking, !showConversations, !configureLead, !showThreads,
+              chat.chat?.key == chat.thread.key else { return nil }
+        return chat.chat?.opening
+    }
+
     private var navigation: some View {
         NavigationStack(path: $path) {
             content
@@ -342,6 +402,7 @@ struct LeadChatView: View {
                 .contentShape(Rectangle())
                 .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
             .environment(\.showsStaleData, chat.stale)
+            .background(VisibleThread(app: appState, opening: visibleOpening))
             .navigationTitle(navigationTitleText)
             .navigationBarTitleDisplayMode(.inline)
             .modifier(LeadNavigationSubtitle(text: subtitle))

@@ -24,6 +24,7 @@
  * Nothing here confirms a card, approves, accepts, lands or ships: cards are read-only in Slice 1, and those acts stay on
  * the passkey verbs (daemon.ts Gate 2) and the Mac.
  */
+import { leadOpening } from "../thread-opening.js";
 import { phoneProjects } from "./projects.js";
 import type { TeamExecute } from "../team-contract.js";
 import { leadConfigFor } from "../project-lead.js";
@@ -693,7 +694,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
       }
     }
     const waiting = queueRows.filter(row => row.status === "queued").map(row => row.message);
-    return boundedRead({ ...head, ...(waiting.length ? { waiting } : {}) }, phoneMessages, earlier);
+    return boundedRead({ ...head, ...(!readOnly ? leadOpening(store, who.name, runtime.clock(), phoneMessages.at(-1)) : {}), ...(waiting.length ? { waiting } : {}) }, phoneMessages, earlier);
   }
 
   /** Each message's files: the person's attachments (an operator message; PDF pages are the lead's copy, not listed) and

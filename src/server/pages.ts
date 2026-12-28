@@ -1,3 +1,4 @@
+import { openedSince } from "../thread-alerts.js";
 import { advancedShownNow } from "../advanced-view.js";
 import { detailShown, type LedgerEntry } from "../action-ledger.js";
 import { ACTIVITY_ACTORS, activityAge, activityLimit, activityMetrics, activityScope } from "../project-activity.js";
@@ -1327,7 +1328,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     const { who, request, response } = ctx;
     response.setHeader("cache-control", "no-store");
     const readTiles = async (canSee: (run: { taskRef: number }) => boolean) => {
-      const tiles = agentsLiveOf(store, clock(), { canSee, localRunner: options.localRunner, evidenceRoot: runtime.evidenceRoot });
+      const tiles = agentsLiveOf(store, clock(), { account: who.name, canSee, localRunner: options.localRunner, evidenceRoot: runtime.evidenceRoot });
       return ctx.url.searchParams.get("usage") === "1" ? withSessionUsage(store, tiles) : tiles;
     };
     const remote = who.via === "bearer" && who.principal !== undefined && isRemoteTerminalRequest(request);
@@ -1675,12 +1676,12 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
   }
 
   async function workRows(ctx: HandlerContext): Promise<void> {
-    await visitList(ctx, built => respond(ctx.response, 200, "application/json", JSON.stringify(workRowsBodyOf(built))));
+    await visitList(ctx, built => respond(ctx.response, 200, "application/json", JSON.stringify(workRowsBodyOf(built, ctx.who.name))));
   }
 
   function readWorkRows(ctx: HandlerContext, threadRuns?: Map<string, number>): Promise<WorkRows | null> {
     return visitList(ctx, built => {
-      const rows = workRowsBodyOf(built);
+      const rows = workRowsBodyOf(built, ctx.who.name);
       for (const item of built.rows?.metadata ?? []) {
         if (item.threadRun != null) threadRuns?.set(item.rootId, item.threadRun);
       }
@@ -1688,7 +1689,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     });
   }
 
-  function workRowsBodyOf(built: WorkList): WorkRows {
+  function workRowsBodyOf(built: WorkList, account: string): WorkRows {
     const { view } = built, list = view.list;
     if (!built.rows) throw Error("Missing Work rows");
     const { waiting, landed, spend, limits, metadata } = built.rows;
@@ -1700,7 +1701,8 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
       version: ENGINE_API_VERSION, project: view.project, projectName: view.projectName, needsCount: view.needsCount, ...(view.forYou === undefined ? {} : { forYou: view.forYou }), groups: list.groups,
       rows: list.rows.map(row => {
         const raw = rawById.get(row.id);
-        return { id: row.id, title: row.title, href: row.href, project: row.project, age: row.age, status: row.status,
+        const seen = raw && openedSince(store, account, "task:" + raw.activeTaskId, raw.listedAt);
+        return { ...(seen ? { seen } : {}), id: row.id, title: row.title, href: row.href, project: row.project, age: row.age, status: row.status,
           // For a manual check the engine reports Ready with the exact requirement in detail.
           word: raw?.manual && row.chip !== null ? { word: row.chip, tone: "ask" } : row.word, ask: row.ask,
           ...(row.fileOverlap ? { fileOverlap: row.fileOverlap } : {}),

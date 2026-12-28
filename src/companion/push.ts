@@ -10,6 +10,7 @@
  *   APNs responds with `410 Unregistered` / `400 BadDeviceToken`.
  */
 
+import { alertOpened } from "../thread-alerts.js";
 import type { WorkIndexPage } from "../work-index.js";
 import { phaseOf, previewLine } from "../activity-line.js";
 import { runActivityOf } from "../task-activity.js";
@@ -364,7 +365,7 @@ export class ApnsPushCoordinator {
   private readonly clock: () => number;
   private readonly seenPairs = new Map<string, string>();
   /** notificationId -> Map<tokenHex, { sandbox }> for alerts actually sent to APNs (eligible for withdrawal). */
-  private readonly deliveredAlerts = new Map<number, Map<string, { sandbox: boolean }>>();
+  private readonly deliveredAlerts = new Map<number, Map<string, { sandbox: boolean; deviceId: string }>>();
   /** notificationId -> Set<holdKey> currently waiting in PresenceHold. */
   private readonly heldByNotification = new Map<number, Set<string>>();
   private readonly activities = new Map<string, { state: string; at: number }>();
@@ -411,7 +412,7 @@ export class ApnsPushCoordinator {
 
   private async deliverAlert(item: PendingApnsAlert): Promise<void> {
     const { phoneNeedsCount } = await this.counts;
-    const holdKey = `${item.notificationId}:${item.tokenHex}`;
+    const holdKey = `${item.notificationId}:${item.deviceId}:${item.tokenHex}`;
     this.heldByNotification.get(item.notificationId)?.delete(holdKey);
     if (this.heldByNotification.get(item.notificationId)?.size === 0) {
       this.heldByNotification.delete(item.notificationId);
@@ -422,7 +423,7 @@ export class ApnsPushCoordinator {
     const live = this.liveAlertToken(item.tokenHex, item.deviceId);
     if (live === undefined) return;
     const notif = this.store.notificationById(item.notificationId);
-    if (notif === null || notif.resolvedAt !== null) return;
+    if (notif === null || notif.resolvedAt !== null || alertOpened(this.store, live.accountName, notif)) return;
     if (live.onlyWhenNeeded && isRoutineUpdate(notif)) return;
     if (notif.recipient !== null && notif.recipient !== live.accountName) return;
     if (!this.store.accountCanAccess(live.accountName, notif.project) || !this.store.pingAllowed(notif, live.accountName)) return;
@@ -451,7 +452,8 @@ export class ApnsPushCoordinator {
         sentForNotif = new Map();
         this.deliveredAlerts.set(item.notificationId, sentForNotif);
       }
-      sentForNotif.set(item.tokenHex, { sandbox: item.sandbox });
+      sentForNotif.set(item.tokenHex, { sandbox: item.sandbox, deviceId: item.deviceId });
+      if (alertOpened(this.store, live.accountName, notif)) await this.withdrawOpened(now, live.accountName);
     } else if (res.invalidToken) {
       // Auto-prune even if caller supplied a custom ApnsSender without an onInvalidToken hook.
       this.prunedCounter += prunePushTokenByHex(this.store.handle, item.tokenHex);
@@ -490,7 +492,7 @@ export class ApnsPushCoordinator {
       const { phoneNeedsCount } = await this.counts;
       for (const [tokenHex, meta] of delivered.entries()) {
         // A phone retired since its alert was delivered gets nothing more; a standing one, its own account's badge.
-        const live = this.liveAlertToken(tokenHex);
+        const live = this.liveAlertToken(tokenHex, meta.deviceId);
         if (live === undefined) continue;
         const res = await this.sender.sendWithdrawal(tokenHex, String(notificationId), {
           sandbox: meta.sandbox,
@@ -507,6 +509,46 @@ export class ApnsPushCoordinator {
     }
 
     return { cancelled, withdrawn };
+  }
+
+  private async withdrawPair(id: number, token: CompanionPushTokenRow, now: Date) {
+    const { phoneNeedsCount } = await this.counts;
+    const live = this.liveAlertToken(token.tokenHex, token.deviceId);
+    const row = this.store.notificationById(id);
+    if (!live || !row || live.accountName !== token.accountName || !this.store.accountCanAccess(live.accountName, row.project)
+      || !alertOpened(this.store, live.accountName, row)) return 0;
+    const result = await this.sender.sendWithdrawal(live.tokenHex, String(id), {
+      sandbox: live.sandbox, badge: phoneNeedsCount(this.store, live.accountName, now),
+    });
+    if (result.ok) return 1;
+    if (result.invalidToken) this.prunedCounter += prunePushTokenByHex(this.store.handle, live.tokenHex);
+    else {
+      this.lastPassFailed++;
+      this.seenPairs.delete(id + ":" + live.deviceId + ":" + live.tokenHex);
+    }
+    return 0;
+  }
+
+  async withdrawOpened(now: Date, account?: string) {
+    const tokens = listActivePushTokens(this.store, { kind: "alert", approver: account ?? null });
+    const pending: Promise<number>[] = [];
+    let cancelled = 0;
+    for (const id of new Set([...this.heldByNotification.keys(), ...this.deliveredAlerts.keys()])) {
+      const row = this.store.notificationById(id);
+      if (!row || row.resolvedAt) continue;
+      const held = this.heldByNotification.get(id), delivered = this.deliveredAlerts.get(id);
+      for (const token of tokens) {
+        const key = id + ":" + token.deviceId + ":" + token.tokenHex;
+        const sent = delivered?.get(token.tokenHex)?.deviceId === token.deviceId;
+        if (!held?.has(key) && !sent) continue;
+        if (!alertOpened(this.store, token.accountName, row)) continue;
+        if (held?.delete(key) && this.presenceHold.cancel(key)) cancelled++;
+        if (sent && delivered?.delete(token.tokenHex)) pending.push(this.withdrawPair(id, token, now));
+      }
+      if (!held?.size) this.heldByNotification.delete(id);
+      if (!delivered?.size) this.deliveredAlerts.delete(id);
+    }
+    return { cancelled, withdrawn: (await Promise.all(pending)).reduce((sum, one) => sum + one, 0) };
   }
 
   /** Spend each window on new deliveries. Keep decisions oldest first and pick the newest routine updates. */
@@ -529,7 +571,7 @@ export class ApnsPushCoordinator {
         const recipients = tokens.filter(token => {
           if (notif.recipient !== null && notif.recipient !== token.accountName) return false;
           if (notif.createdAt < token.deviceCreatedAt) return false;
-          const key = `${notif.id}:${token.tokenHex}`;
+          const key = `${notif.id}:${token.deviceId}:${token.tokenHex}`;
           if (this.seenPairs.has(key)) return false;
           if (!this.store.accountCanAccess(token.accountName, notif.project) || !this.store.pingAllowed(notif, token.accountName)) return false;
           if (!token.onlyWhenNeeded || !isRoutineUpdate(notif)) return true;
@@ -568,6 +610,9 @@ export class ApnsPushCoordinator {
 
     this.store.resolveObsoletePhoneAsks(now);
 
+    const opened = await this.withdrawOpened(now);
+    report.cancelled += opened.cancelled;
+    report.withdrawn += opened.withdrawn;
     // 1. Check tracked notifications for resolution -> cancel held (zero buzz) or send silent withdrawal!
     const trackedIds = new Set<number>([
       ...this.heldByNotification.keys(),
@@ -597,10 +642,15 @@ export class ApnsPushCoordinator {
         });
 
         for (const token of recipients) {
-          const pairKey = `${notif.id}:${token.tokenHex}`;
+          const pairKey = `${notif.id}:${token.deviceId}:${token.tokenHex}`;
           if (this.seenPairs.has(pairKey)) continue;
           this.seenPairs.set(pairKey, notif.createdAt);
 
+          // After restart there is no delivery ledger. A silent removal is harmless on a phone that missed the alert.
+          if (alertOpened(this.store, token.accountName, notif)) {
+            report.withdrawn += await this.withdrawPair(notif.id, token, now);
+            continue;
+          }
           const pending: PendingApnsAlert = {
             notificationId: notif.id,
             deviceId: token.deviceId,
@@ -787,4 +837,8 @@ export function triggerApnsWithdrawalsForStore(store: Store, notificationIds: re
       // Best-effort immediate withdrawal; next pushPass tick retries if needed.
     });
   }
+}
+
+export function triggerOpenedAlerts(store: Store, account: string, now: Date) {
+  void storeCoordinators.get(store)?.withdrawOpened(now, account).catch(() => {});
 }

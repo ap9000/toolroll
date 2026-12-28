@@ -87,6 +87,7 @@ public struct ThreadLive: Decodable, Sendable {
 }
 
 public struct ThreadCard: Identifiable, Equatable, Sendable {
+    public private(set) var seen: Bool?
     public enum Destination: Hashable, Sendable { case task(String), direct(String) }
     public private(set) var runId: Int?
     public let id: Destination
@@ -112,6 +113,7 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
 
     public init(_ chat: DirectChatSummary, turboPending: Bool = false, host: String? = nil) {
         retryAt = nil
+        seen = chat.seen
         id = .direct(chat.id)
         project = chat.project.isEmpty ? nil : chat.project
         self.host = host
@@ -167,6 +169,7 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
     }
 
     public init(_ row: WorkRow, tile: LiveFleetTile?, host: String? = nil) {
+        seen = row.seen
         id = .task(row.id)
         if row.kind == .running, let tile, tile.isActive { runId = tile.runId }
         title = row.title

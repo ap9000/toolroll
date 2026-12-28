@@ -9,6 +9,9 @@ the older format.
 
 ### New
 
+- **Read once across devices.** Open a thread on Mac or iPhone to clear its alerts on your devices.
+  Questions and approvals stay in For you until you act.
+
 - **Before and after on iPhone.** A result shows its after screenshot. Hold it to see before, highlight what changed, or
   tap Inspect to compare them full screen.
 - **Workflow options.** Weekly upkeep has four switches, such as Security audit, all off at first. They are part of what

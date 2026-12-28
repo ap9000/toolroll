@@ -8,7 +8,7 @@ import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { attemptKeyOf } from "../agent-board.js";
+import { ingestStatus, attemptKeyOf } from "../agent-board.js";
 import { acquire } from "../claim.js";
 import { canvasProjectId } from "../canvas-reads.js";
 import { storeEvidence } from "../evidence.js";
@@ -191,6 +191,23 @@ describe("Companion Gate 1 reads: agents.live, run.diff, run.window.read & run.w
     // No saved process for these runs. The phone can ask for usage without
     // gaining another project or getting invented zeros.
     expect(await reads.agentsLive!(beaPrincipal, { usage: true })).toEqual(res);
+    const tile = async () => ((await reads.agentsLive!(beaPrincipal, {})) as typeof res).tiles.find(t => t.runId === sealedRun);
+    expect(await tile()).toMatchObject({ seen: false });
+    const { opening } = await reads.taskSteps(beaPrincipal, { task: "t-sealed" }) as { opening: string };
+    expect(await tile()).toMatchObject({ seen: false });
+    await reads.threadOpened!(beaPrincipal, { opening });
+    expect(await tile()).toMatchObject({ seen: true });
+    const asking = async () => ((await reads.agentsLive!(beaPrincipal, {})) as typeof res).tiles.find(t => t.runId === visibleRun);
+    const ask = (key: string, nextOffset: number) => ingestStatus(store, visibleRun, attemptKeyOf(store, visibleRun)!,
+      { nextOffset, lines: [{ status: "needs-decision", key, question: "Keep the old format?" }] }, T0);
+    ask("format", 1);
+    expect(await asking()).toMatchObject({ state: "needs-you", seen: false });
+    await reads.threadOpened!(beaPrincipal, { opening: (await reads.taskSteps(beaPrincipal, { task: "t-vis" }) as { opening: string }).opening });
+    expect(await asking()).toMatchObject({ state: "needs-you", seen: true });
+    ask("second", 2);
+    expect(await asking()).toMatchObject({ state: "needs-you", seen: false });
+    expect(store.setAccountProjects("bea", [repoB], "alex", T0)).toEqual({ ok: true });
+    await expect(reads.threadOpened!(beaPrincipal, { opening })).rejects.toMatchObject({ code: "standing_revoked" });
   });
 
   test("run.diff returns live worktree diff, file hunks, sealed fallback, and denies hidden runs", async () => {

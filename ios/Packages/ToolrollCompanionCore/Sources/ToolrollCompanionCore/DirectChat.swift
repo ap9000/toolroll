@@ -28,6 +28,7 @@ public struct DirectCard: Codable, Equatable, Sendable {
 }
 
 public struct DirectChatSummary: Decodable, Identifiable, Sendable {
+    public private(set) var seen: Bool?
     public let id: String
     public let agent: String
     public let title: String
@@ -110,6 +111,7 @@ public struct DirectTurn: Decodable, Sendable, Identifiable {
 }
 
 public struct DirectSnapshot: Decodable, Sendable {
+    public private(set) var opening: String?
     public let chat: DirectChatSummary
     public let version: String
     public let running: Bool

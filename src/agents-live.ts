@@ -3,6 +3,8 @@
  * which ended in the last ten minutes, with the facts a tile shows. Store facts only — it verifies nothing, grants
  * nothing, and reads no live file; visibility is proved by the caller's `canSee` for each run.
  */
+import { boardRunOf } from "./agent-board.js";
+import { questionOf, readMarkOf } from "./thread-alerts.js";
 import { closeSync, readSync } from "node:fs";
 import { modelChanges } from "./run-model.js";
 import { runActivityOf } from "./task-activity.js";
@@ -31,6 +33,7 @@ export type AgentLiveTile = {
   startedAt: string;
   endedAt: string | null;
   state: AgentLiveState;
+  seen?: boolean;
   /** Silence is informational. Only a question needs an answer. */
   why: "quiet" | "question" | null;
   /** Since when it has been quiet, when that is why. */
@@ -106,7 +109,7 @@ function subagentCountOf(evidenceRoot: string, runId: number): number {
 export function agentsLiveOf(
   store: Store,
   now: Date,
-  viewer: { canSee: (run: AgentsLiveRun) => boolean; localRunner: string | undefined; evidenceRoot?: string },
+  viewer: { account?: string; canSee: (run: AgentsLiveRun) => boolean; localRunner: string | undefined; evidenceRoot?: string },
 ): AgentLiveTile[] {
   const tiles: AgentLiveTile[] = [];
   const runs = agentsLiveRuns(store, new Date(now.getTime() - LIVE_ENDED_KEEP_MS)).filter(run => viewer.canSee(run));
@@ -128,7 +131,16 @@ export function agentsLiveOf(
     const subagentCount = local && viewer.evidenceRoot !== undefined ? subagentCountOf(viewer.evidenceRoot, run.id) : undefined;
     const coordinator = taskCoordinatorOf(store, run.taskId);
     const relayChain = relayChainForTask(store, run.taskId);
+    let seen: boolean | undefined;
+    if (viewer.account && run.finishedAt) {
+      seen = !!store.handle.prepare("SELECT 1 FROM agent_seen WHERE account=? AND run=? AND seen_at>=?")
+        .get(viewer.account, boardRunOf(store, run.id), run.finishedAt);
+    } else if (viewer.account && state === "needs-you") {
+      const question = questionOf(store, run.id);
+      seen = question > 0 && question === Number(readMarkOf(store, "alerts:task:" + run.taskId, viewer.account)?.key.split(":")[1]);
+    }
     tiles.push({
+      ...(seen === undefined ? {} : { seen }),
       runId: run.id, role: run.role, taskId: run.taskId, title: run.title, project: run.repo, agent: run.provider, model: run.model, ...(modelChange && { modelChange }),
       startedAt: run.startedAt, endedAt: run.finishedAt, state, why, quietSince,
       local,

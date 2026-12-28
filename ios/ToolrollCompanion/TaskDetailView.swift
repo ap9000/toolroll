@@ -5,6 +5,13 @@ import ToolrollSharedUI
 struct TaskDetailView: View {
     let appState: CompanionAppState
     let taskId: String
+    @State private var loadedTask: String?
+    private var visibleOpening: String? {
+        guard loadedTask == taskId, steps.phase == .loaded, steps.failure == nil, liveSheet == nil,
+              let cards = steps.value, cards.task.id == taskId || cards.task.root == taskId else { return nil }
+        return cards.opening
+    }
+
     @State private var liveSheet: LiveSheet?
     @State private var showFiles = false
     @State private var showDetails = false
@@ -225,8 +232,11 @@ struct TaskDetailView: View {
             }
             ToolbarItem(placement: .topBarTrailing) { AskLeadButton(appState: appState, taskId: taskId, title: title) }
         }
+        .background(VisibleThread(app: appState, opening: visibleOpening))
+        .onDisappear { loadedTask = nil }
         .task(id: "\(taskId)#\(appState.refreshTick)") {
             await appState.loadTask(taskId)
+            if !Task.isCancelled { loadedTask = taskId }
             if steps.value?.liveRun != nil || waitingForAnswer || waitingToContinue { await appState.loadLiveFleet() }
             if appState.passkeyStatus == nil {
                 await appState.refreshPasskeyStatus()

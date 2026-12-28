@@ -88,7 +88,7 @@ private struct ThreadCardLabel: View, Equatable {
                         StatusGlyph(tone, size: 12)
                     }
                     Text(card.title)
-                        .font(.subheadline.weight(.semibold))
+                        .font(.subheadline.weight(card.seen == true ? .regular : .semibold))
                         .foregroundStyle(ToolrollTheme.ink)
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                         .truncationMode(.tail)

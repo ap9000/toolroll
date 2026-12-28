@@ -1,20 +1,29 @@
 /** The figures a phone shows outside its app (its icon's badge and its Live Activity): the ones its own list shows,
  * where linked tasks are one item (for-you.ts). Apart from push.ts, which store.ts loads before the Work reads exist. */
-import { forYouView } from "../for-you.js";
+import { openedSince } from "../thread-alerts.js";
+import { forYouDelta, forYouView } from "../for-you.js";
 import { otherAsks } from "../server/work-read.js";
 import type { Store } from "../store.js";
-import { workCountsByProject, workForYou, type WorkIndexPage } from "../work-index.js";
+import { workStateRows, workForYou, type WorkIndexPage } from "../work-index.js";
 
 /** What needs this person: only what their account may open counts. */
-export function phoneNeedsCount(store: Store, accountName: string, now: Date): number {
-  const account = store.accountOf(accountName), limited = account?.projects ?? null;
-  const access = { principal: "operator" as const, repos: limited === null ? null : [...limited], includeUnplaced: limited === null, viewer: accountName };
-  const tasks = workCountsByProject(store, now, access).reduce((sum, one) => sum + one.totals["needs-you"], 0);
+export function phoneNeedsCount(store: Store, accountName: string, now: Date, ceiling?: { repos: string[] | null; includeUnplaced: boolean }): number {
+  const account = store.accountOf(accountName);
+  if (!account || account.revokedAt !== null) return 0;
+  const limited = ceiling?.repos?.filter(repo => store.accountCanAccess(accountName, repo)) ?? account.projects;
+  const access = { principal: "operator" as const, repos: limited === null ? null : [...limited], includeUnplaced: limited === null && ceiling?.includeUnplaced !== false, viewer: accountName };
+  const families = workStateRows(store, now, access);
+  const grouped = workForYou(store, now, access, { families });
+  const repeated = new Set(grouped.groups.flatMap(group => group.grouped.filter(id => id !== group.id)));
+  const waiting = families.filter(row => row.needs && (repeated.has(row.rootId)
+    || !openedSince(store, accountName, "task:" + row.taskId, row.at)));
+  const tasks = Math.max(0, waiting.length + forYouDelta(grouped, null));
   if (account?.role !== "approver") return tasks;
-  const flows = store.listProjects().map(one => one.path).filter(repo => store.accountCanAccess(accountName, repo));
+  const flows = access.repos ?? store.listProjects().map(one => one.path).filter(repo => store.accountCanAccess(accountName, repo));
   const asks = otherAsks(store, now, { access, project: null, asks: { name: accountName, phone: true, managed: [], flows, steps: null, blocked: [] } });
-  const problems = (asks.harnessProblems ?? []).filter(one => one.repo === null || store.accountCanAccess(accountName, one.repo));
-  return tasks + asks.held.length + asks.flows.length + (asks.turbo?.length ?? 0) + problems.length;
+  const problems = (asks.harnessProblems ?? []).filter(one => one.repo === null ? access.includeUnplaced : flows.includes(one.repo));
+  const pending = asks.turbo?.filter(step => !openedSince(store, accountName, "direct:" + step.href.slice("/direct-chats/".length), step.at ?? "")).length ?? 0;
+  return tasks + asks.held.length + asks.flows.length + pending + problems.length;
 }
 
 type Asking = { count: number; top: string | null };
