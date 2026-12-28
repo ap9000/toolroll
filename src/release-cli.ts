@@ -17,7 +17,8 @@ const sqlite = (): typeof import("node:sqlite") => createRequire(import.meta.url
 import { checkedEnvelopeJson } from "./contracts/cli.js";
 import { readJournal, RELEASE_LIMITS, RELEASE_STEPS, runRelease, writeJournal, type ReleaseAdapters, type ReleaseOptions, type ReleaseOutcome } from "./release.js";
 import { superviseRelease } from "./release-supervise.js";
-import { exec, prepareRelease, processes, readMainVersion, recordedReleaseRepo, releaseAdapters, releaseTools } from "./release-adapters.js";
+import { exec, prepareRelease, processes, readMainVersion, recordedReleaseRepo, releaseAdapters } from "./release-adapters.js";
+import { ownGh } from "./release-git.js";
 import { mainRunKey, releaseBranchFor } from "./release-main.js";
 import { journals, releaseGate, type GateReleaseWorld } from "./release-gate.js";
 import { rescueDeployment, type RescueWorld } from "./deploy-rescue.js";
@@ -316,7 +317,7 @@ export async function runReleaseCommand(args: readonly string[], write: (line: s
     ? releaseAdapters({ checkout, say, ...(tap === undefined ? {} : { tap }), ...(limits["deploy"] === undefined ? {} : { deployMinutes: limits["deploy"] }) })
     : { ...deps.adapters, say };
   if (fromMain && version === undefined) {
-    const read = deps.mainVersion ?? (async () => readMainVersion(exec, releaseTools("").gh, await adapters.repo.github()));
+    const read = deps.mainVersion ?? (async () => readMainVersion(exec, ownGh(), await adapters.repo.github()));
     try { version = await read() ?? undefined; }
     catch (error) { return refuse("github", `Couldn't read main's version from GitHub: ${(error as Error).message}. Name it: \`toolroll release <version>\`.`, 3); }
     if (version === undefined) return refuse("usage", "Main's package.json names no version. Name it: `toolroll release <version>`.", 2);
@@ -668,7 +669,7 @@ async function runPrepareCommand(version: string, flags: { repo: string; notes: 
   }
   const prepare = deps.prepare ?? (async (input: { version: string; notes: string | null }) => {
     const slug = recordedReleaseRepo(databasePath(process.env, homedir()), flags.repo).slug;
-    return { ...(await prepareRelease(exec, releaseTools("").gh, { repo: slug, version: input.version, notes: input.notes, date: new Date().toISOString().slice(0, 10) })), repo: slug };
+    return { ...(await prepareRelease(exec, ownGh(), { repo: slug, version: input.version, notes: input.notes, date: new Date().toISOString().slice(0, 10) })), repo: slug };
   });
   let made: Awaited<ReturnType<typeof prepare>>;
   try { made = await prepare({ version, notes }); }

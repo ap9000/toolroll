@@ -9,6 +9,7 @@ import { installUpdateGate } from "./update-gate.js";
 import { BRANCH_GONE_LOOKS, BRANCH_GONE_PAUSE_MS, bumpFormula, cliRuntimes, deployedRuntime, gateStateOf, githubSlug, releaseAdapters, releaseAdapters as quietAdapters, serviceRuntimes, stageGate, workflowRunsOnChange, type Exec, type ReleaseRepo, type ReleaseTools } from "./release-adapters.js";
 import { openStore, type Database } from "./store.js";
 import { fakePid } from "../test/fake-pid.js";
+import { ownProgram } from "./program-folders.js";
 
 const root = () => mkdtempSync(join(tmpdir(), "so-release-adapters-"));
 const SHA = "a".repeat(40);
@@ -614,4 +615,11 @@ describe("security scan: only exactly the formula bump is ever merged into the t
     const problem = tapChangeProblem({ ...input, ...over } as typeof input);
     if (why === null) expect(problem).toBeNull(); else expect(problem).toMatch(why);
   });
+});
+
+test("a release reads GitHub with the gh Toolroll has, wherever it is installed", async () => {
+  const asked: string[] = [];
+  const adapters = releaseAdapters({ checkout: tmpdir(), say: () => {}, sleep: async () => {}, run: async command => { asked.push(command); return { code: 0, stdout: "a".repeat(40), stderr: "" }; } });
+  await adapters.github.mainHead("o/r").catch(() => {});
+  expect(new Set(asked)).toEqual(new Set([ownProgram("gh") ?? "/usr/bin/gh"]));
 });
