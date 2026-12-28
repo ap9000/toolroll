@@ -354,7 +354,7 @@ export function parsePlan(raw: string): PlanParseResult {
 
 export type MilestoneState = "pending" | "current" | "completed" | "blocked";
 
-const MILESTONE_STATES: readonly MilestoneState[] = ["pending", "current", "completed", "blocked"];
+export const MILESTONE_STATES: readonly MilestoneState[] = ["pending", "current", "completed", "blocked"];
 
 export type Milestone = { id: string; description: string };
 

@@ -2725,6 +2725,7 @@ async function buildCommand(
     const broke =
       result.reason === "agent" ||
       result.reason === "agent-reported" ||
+      result.reason === "environment-blocked" ||
       result.reason === "no-op" ||
       result.reason === "no-handoff" ||
       result.reason === "moved-head" ||

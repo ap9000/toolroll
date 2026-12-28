@@ -151,7 +151,7 @@ describe("the bound", () => {
     expect(store.handle.prepare("SELECT source, sent_by FROM finding WHERE id = ?").get(id.id)).toEqual({ source: "lead", sent_by: "alex" });
     const found = getFinding(store, id.id)!;
     expect(findingFromWords(found)).toBe("the lead, confirmed by alex");
-    expect(findingsBriefLines([found], { folder: "f", key: KEY }).join("\n")).toContain("From the lead, confirmed by a person");
+    expect(findingsBriefLines([found], true).join("\n")).toContain("From the lead, confirmed by a person");
     const view = followThroughData(store, worktree, "t-1", "/t/t-1", false, T0);
     expect(typeof view.findings === "object" && view.findings !== null ? view.findings.items[0]?.from : undefined).toBe("the lead, confirmed by alex");
     // The table refuses any source it doesn't name.
@@ -182,7 +182,7 @@ describe("finding text is data", () => {
 
   test("it is one quoted line in the brief, and the end marker it names is not the block's end", () => {
     const id = send(hostile, { excerpt: `log line\n${hostile}` });
-    const lines = findingsBriefLines([getFinding(store, id)!], { folder: "f", key: KEY });
+    const lines = findingsBriefLines([getFinding(store, id)!], true);
     const begin = lines.indexOf("--- BEGIN FINDINGS ---"), end = lines.indexOf("--- END FINDINGS ---");
     expect(end).toBeGreaterThan(begin);
     for (const one of lines.slice(begin + 1, end)) { expect(one.startsWith("| ")).toBe(true); expect(one).not.toMatch(/\n/); expect(one).not.toContain("STANDING-ORDERS-"); }

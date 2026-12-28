@@ -8,6 +8,7 @@
  * was given and answers in the CLI's output envelope.
  */
 
+import { attemptFile } from "../test/build-checkout.js";
 import { cliApprover } from "../test/cli-world.js";
 import { saveRepos } from "./repos.js";
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
@@ -256,7 +257,7 @@ describe("the park, end to end — a judgement call survives the night", () => {
   const parkingAgent: Runner = async (_file, args, options) => {
     const cwd = options?.cwd ?? "";
     const prompt = args[args.indexOf("-p") + 1] ?? "";
-    const mailbox = /STANDING-ORDERS-PARK-[0-9a-f]{16}\.json/.exec(prompt)?.[0];
+    const mailbox = attemptFile(prompt, "PARK");
     if (mailbox === undefined) throw new Error("the brief named no mailbox");
     // Work in progress first — the park must preserve it, uncommitted.
     await writeFile(join(cwd, "half-done.ts"), "// the part before the question\n");
@@ -280,7 +281,7 @@ describe("the park, end to end — a judgement call survives the night", () => {
   const babblingAgent: Runner = async (_file, args, options) => {
     const cwd = options?.cwd ?? "";
     const prompt = args[args.indexOf("-p") + 1] ?? "";
-    const mailbox = /STANDING-ORDERS-PARK-[0-9a-f]{16}\.json/.exec(prompt)?.[0];
+    const mailbox = attemptFile(prompt, "PARK");
     if (mailbox !== undefined) {
       await writeFile(join(cwd, mailbox), JSON.stringify({ urgency: "blocking", recap: "er" }));
     }
@@ -440,7 +441,7 @@ describe("decide, end to end — the morning answers and the machine hears it", 
   const parkingAgent: Runner = async (_file, args, options) => {
     const cwd = options?.cwd ?? "";
     const prompt = args[args.indexOf("-p") + 1] ?? "";
-    const mailbox = /STANDING-ORDERS-PARK-[0-9a-f]{16}\.json/.exec(prompt)?.[0];
+    const mailbox = attemptFile(prompt, "PARK");
     if (mailbox === undefined) throw new Error("the brief named no mailbox");
     await writeFile(
       join(cwd, mailbox),
@@ -645,7 +646,7 @@ describe("decide, end to end — the morning answers and the machine hears it", 
     const babbling: Runner = async (_file, args, options) => {
       const cwd = options?.cwd ?? "";
       const prompt = args[args.indexOf("-p") + 1] ?? "";
-      const mailbox = /STANDING-ORDERS-PARK-[0-9a-f]{16}\.json/.exec(prompt)?.[0];
+      const mailbox = attemptFile(prompt, "PARK");
       if (mailbox !== undefined) await writeFile(join(cwd, mailbox), "not even json");
       return { ...OK, stdout: JSON.stringify({ result: "tried" }) };
     };
@@ -683,7 +684,7 @@ describe("the bridge, end to end — a tap on a phone resumes the night", () => 
   const parkingAgent: Runner = async (_file, args, options) => {
     const cwd = options?.cwd ?? "";
     const prompt = args[args.indexOf("-p") + 1] ?? "";
-    const mailbox = /STANDING-ORDERS-PARK-[0-9a-f]{16}\.json/.exec(prompt)?.[0];
+    const mailbox = attemptFile(prompt, "PARK");
     if (mailbox === undefined) throw new Error("the brief named no mailbox");
     await writeFile(
       join(cwd, mailbox),

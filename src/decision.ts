@@ -264,6 +264,8 @@ export type ParsedHandoff = {
   findingReplies: HandoffFindingReply[];
   /** Optional harness-level problems reported by the agent (rm-157); advisory only, never blocks or fails a run. */
   harnessProblems: HarnessProblem[];
+  /** The agent said `blocked`: one of those problems stopped the work, so another try would meet it too. Reads as failed. */
+  blocked: boolean;
   /** The agent's own account of its judgement calls (one-workspace S5): what it decided, what it assumed, what it left
    * undone and the risks it sees. Optional: an agent that reports none (and every handoff before these existed) has
    * empty lists, which a page says as "didn't report", never as "none". Display text, never a check. */
@@ -557,12 +559,17 @@ export function parseHandoff(
       message: `version must be 1 or ${HANDOFF_VERSION} (got ${describe(body["version"])})`,
     });
   }
-  const status = body["status"];
+  const blocked = body["status"] === "blocked";
+  const status = blocked ? "failed" : body["status"];
+  const harnessProblems = sanitizeHarnessProblems(body["harnessProblems"]);
   if (status !== "completed" && status !== "no-change" && status !== "failed") {
     problems.push({
       reason: "bad-status",
-      message: `status must be "completed", "no-change", or "failed" (got ${describe(status)})`,
+      message: `status must be "completed", "no-change", "failed" or "blocked" (got ${describe(status)})`,
     });
+  }
+  if (blocked && harnessProblems.length === 0) {
+    problems.push({ reason: "blocked-by-nothing", message: 'status "blocked" needs one harnessProblems entry saying what stopped you' });
   }
   const rawOutcome = body["outcome"];
   if (rawOutcome !== undefined) {
@@ -627,7 +634,8 @@ export function parseHandoff(
       typedVerification: parsedVerification.typed,
       artifacts: parseHandoffArtifacts(body["artifacts"]),
       findingReplies,
-      harnessProblems: sanitizeHarnessProblems(body["harnessProblems"]),
+      harnessProblems,
+      blocked,
       decisions: handoffReportList(body["decisions"]),
       assumptions: handoffReportList(body["assumptions"]),
       notDone: handoffReportList(body["notDone"]),

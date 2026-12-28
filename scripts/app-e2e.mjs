@@ -6218,7 +6218,20 @@ await journey("easy-start", SCRIPTED, "A revision with long words, then a build 
   const titled = laptopRows(`SELECT title FROM task WHERE id = '${failing}'`)[0]?.title ?? "";
   if (titled !== longTitle) throw new Error(`the long title reads: ${titled}`);
   await bothSizes(on, "13-failed", "easy-start");
-  return { revision, failed: failing, status: status.slice(0, 160) };
+  // A build this computer stops: the agent says what is broken in its one result file. A person reads that, and it isn't
+  // tried again on its own, where any other failure waits a minute and starts over.
+  script({ role: "builder", when: [/exchange rates/], answer: { status: "blocked", conclusion: "The rates could not be fetched, so nothing was changed.",
+    harnessProblems: [{ kind: "tool-failure", summary: "The rates service refused every connection", target: "rates.example" }] } });
+  const blocked = await fileLocally(on, install.base, "Show prices in the reader's currency from today's exchange rates");
+  await approveFromHome(on, install.base, blocked);
+  await until(`${blocked}'s build to stop`, async () => laptopBuild(blocked)?.finished_at ? true : null, { timeoutMs: 300_000, everyMs: 1000, seen: () => JSON.stringify(laptopBuild(blocked)) });
+  const holds = laptopRows(`SELECT owner_kind, until FROM hold WHERE task_ref = (SELECT id FROM task_ref WHERE external_id = '${blocked}')`);
+  if (laptopBuild(blocked).reason !== "environment-blocked" || holds.length !== 1 || holds[0].owner_kind !== "incident" || holds[0].until !== null) throw new Error(`a blocked build ended as ${JSON.stringify(laptopBuild(blocked))}, held by ${JSON.stringify(holds)}`);
+  await on.goto(`${install.base}/t/${encodeURIComponent(blocked)}`);
+  await waitFor(on.getByText(/The rates service refused every connection/).first(), "what the agent reported", { timeoutMs: 30_000, seen: () => saysNow(on) });
+  await waitFor(on.getByText(/on this computer or in the project.s setup stopped it/).first(), "Toolroll's own words for it", { timeoutMs: 5_000, seen: () => saysNow(on) });
+  await bothSizes(on, "14-blocked", "easy-start");
+  return { revision, failed: failing, blocked, status: status.slice(0, 160) };
 });
 
 await journey("easy-start", SCRIPTED, "A refused act offers Set a password; setting it signs in fully and goes back to the act", ["A new laptop install opens signed in with no password: the welcome, the sample project, a starter approved with no password, Ready, Complete"], async () => {

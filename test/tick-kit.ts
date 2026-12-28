@@ -2,6 +2,7 @@
  * Fixtures shared by the tick suites (src/tick.*.test.ts): runner enrollment,
  * the agent's half of the terminal handoff and a typed proof manifest.
  */
+import { attemptFile } from "./build-checkout.js";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { openStore } from "../src/store.js";
@@ -54,7 +55,7 @@ export const proveChangedPath = async (
   path: string,
 ): Promise<void> => {
   const prompt = args[args.indexOf("-p") + 1] ?? "";
-  const name = /STANDING-ORDERS-PROOF-[0-9a-f]{16}\.json/.exec(prompt)?.[0];
+  const name = attemptFile(prompt, "PROOF");
   if (name === undefined || cwd === "") return;
   await writeFile(join(cwd, name), JSON.stringify({
     version: 1,

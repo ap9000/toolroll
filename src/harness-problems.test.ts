@@ -380,7 +380,7 @@ describe("rm-157: idempotent Needs-you recording and end-to-end agent channels",
       git: testGit,
     });
     if (!res.ok) throw new Error(`build failed: ${JSON.stringify(res)}`);
-    expect(capturedBrief.match(/harnessProblems/g)?.length).toBe(1);
+    expect(capturedBrief).toContain('"harnessProblems"');
     expect(capturedBrief).not.toMatch(/MUST[^.\n]*harnessProblems/);
 
     // Needs-you item was created with builder attribution

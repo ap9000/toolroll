@@ -120,26 +120,25 @@ export function removeStatusFile(path: string | null): void {
 }
 
 /** The brief's few lines: where to write, what each status means, and how a reply arrives. */
-export function statusBrief(name: string, steerFolder: string | null): string {
+export function statusBrief(name: string, steerFolder: string | null, milestones = false): string {
   return [
     "",
-    "Status for the person watching (the Agents board):",
-    "- If you have a todo tool, list 3 to 8 checkable outcomes in it before editing and keep exactly one in progress. Without one, the progress file is enough; do not look for one or report it.",
-    "  Mark done only when true. Update a changed plan and explain why in your next status.",
+    "While you work, a live log for the person watching:",
     `- Append one JSON object per line to ${name} in the worktree root. Never rewrite or delete it; it is never committed.`,
-    '  {"status":"working","note":"<what you are doing, one short line>"}',
+    "  It never ends your run, whatever its status says: only the result file does.",
+    '  {"status":"working","note":"<what you are doing and why, at most 120 characters>","intent":"<optional: why>","item":<optional: checklist number>}',
+    ...(milestones ? ['  {"status":"milestone","id":"<exact id>","state":"current" | "completed" | "blocked","note":"<optional>"} when a plan milestone above changes'] : []),
     '  {"status":"needs-decision","key":"<short-key>","question":"<one question a person must answer>"}',
-    '  {"status":"blocked","note":"<what stops you>"}',
+    '  {"status":"blocked","note":"<what stops you>","on":"human" | "credential" | "dependency" | "tool" | "other"}',
     '  {"status":"done","note":"<one-line outcome>"}',
-    "- Say what you are doing and why in 120 characters. Report blockers and decisions immediately. Never include commands or secrets.",
-    "- Before a step over a minute or a change of direction, add intent (why) and item (one-based) to working.",
-    "  Explain what you will prove next. Skip command narration. On blocked, add on (human, credential, dependency, tool or other).",
-    "- Give each helper a one-line job and finish condition. Report what you await, then its result or failure.",
-    "- After three identical attempts, stop and report blocked with what you tried and suspect. Announce silences over five minutes first.",
-    "- Name the check and its result or say 'not run'. Finish with done, the outcome, omissions and uncertainties.",
+    "- Report blockers and decisions immediately. Never include commands or secrets, and skip command narration.",
+    "- If you have a todo tool, list 3 to 8 checkable outcomes in it before editing, keep exactly one in progress, and mark done only when true. Without one, this log is enough; do not look for one or report it.",
+    "- Add intent and item before a step over a minute or a change of direction. Announce silences over five minutes first.",
+    "- Give each helper a one-line job and finish condition, then report its result or failure.",
+    "- After three identical attempts, stop and report blocked with what you tried and suspect.",
     "- Use needs-decision only for a real judgement call inside the agreed scope; a key is lowercase letters, digits and",
     "  hyphens, at most 40 characters, and is asked once. Keep working on anything that does not depend on the answer.",
-    `- At most ${QUESTIONS_OPEN_MAX} questions can be open at once, and ${QUESTIONS_PER_ATTEMPT} in all; any more reach no one.`,
+    `  At most ${QUESTIONS_OPEN_MAX} questions can be open at once, and ${QUESTIONS_PER_ATTEMPT} in all; any more reach no one.`,
     steerFolder === null
       ? "- A reply cannot reach this attempt while it runs; if the answer is required to finish, park instead."
       : `- A reply arrives as a note in ${steerFolder}/ that begins 'Reply to your question "<short-key>"'.`,

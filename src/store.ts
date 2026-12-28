@@ -97,7 +97,7 @@ import type { FlowCardChange, FlowCardFields } from "./contracts/flow-card.js";
 import { cardOutputsForStore, cardOutputsFromStore } from "./contracts/stage-output.js";
 import { chatControlHref, chatResultHref } from "./chat-controls.js";
 import { actorLabel, currentActor, type Actor } from "./actor.js";
-import { scanForSecrets } from "./evidence.js";
+import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import { LIVE_ACTIVITY_KINDS, type LiveActivityKind } from "./live.js";
 import { hashSecret, mintGrokToken, mintLeadToken, parseCredential, secretMatches, tokenPurpose, tokenRotationProblem, type CredentialKind, type TokenPurpose } from "./api-tokens.js";
 import { admitTrialRun, bumpModelsGeneration, forgetProjectRoutes, liveEarnedRules, liveTrialFor, noteExposureCancelled, noteExposureFiled, noteExposureSealed, releaseTrialPlaces, reserveTrialPlace, ruleHoldOf, settleTrialPlaces, trialSealProblem, writeRunCohort } from "./route-store.js";
@@ -10700,9 +10700,11 @@ export class Store {
     });
   }
 
-  /** The accepted head and the validated conclusion, once known. */
+  /** The accepted head and the validated conclusion, once known. The conclusion is the agent's own words, shown on many
+   * pages and quoted in a pull request, so a line with a key in it is redacted here, before anything can shorten it. */
   recordOutcomeFacts(id: number, facts: { headRevision?: string; handoff?: string }): void {
-    this.runSql(`UPDATE run SET head_revision = COALESCE(?, head_revision), handoff = COALESCE(?, handoff) WHERE id = ?`, facts.headRevision ?? null, facts.handoff ?? null, id);
+    const handoff = facts.handoff === undefined ? null : redactSecretLines(facts.handoff, scanForSecrets(facts.handoff));
+    this.runSql(`UPDATE run SET head_revision = COALESCE(?, head_revision), handoff = COALESCE(?, handoff) WHERE id = ?`, facts.headRevision ?? null, handoff, id);
   }
 
   /** Save the small, machine-owned projection of a run's approved project

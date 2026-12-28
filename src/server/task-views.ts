@@ -3,6 +3,7 @@ import { broughtInOnBranch, keptHandoffOf, landingHistoryOf, landingOf, publishe
 import type { TaskLanding } from "../task-projection.js";
 import { requestContext } from "./request-context.js";
 import { heldFindingCount } from "../findings.js";
+import { scrubSecrets } from "../harness-problems.js";
 import { familyInWebReach } from "../findings.js";
 import { existsSync } from "node:fs";
 import { resultRecordWordsOf } from "../route-results.js";
@@ -215,7 +216,9 @@ export function workRowReads(runtime: Pick<TaskViewsRuntime, "store" | "evidence
         hasSetup: repo !== null && runtime.store.liveWorktreeSetup(repo) !== null,
       });
     }
-    return { kind: "reason", ...(run.reason === "tool-denied" ? { reason: "tool-denied" } : {}), line: failedAttemptSentence(run.reason), evidence: null, suggestion: codexHint ?? stopSuggestionOf(run.reason),
+    // What the agent says is broken is the thing to fix, so it's shown, as the agent's words.
+    const reported = run.reason === "environment-blocked" && run.handoff !== null ? `The agent reported: ${oneLineOf(scrubSecrets(run.handoff), 240)}` : null;
+    return { kind: "reason", ...(run.reason === "tool-denied" ? { reason: "tool-denied" } : {}), line: failedAttemptSentence(run.reason), evidence: reported, suggestion: codexHint ?? stopSuggestionOf(run.reason),
       link: internal ? { label: "The recorded error", href: `/r/${run.id}?record=1#run-reason-detail` } : see };
   }
 

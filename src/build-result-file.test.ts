@@ -1,0 +1,127 @@
+/** The one file a build hands in (build-result-file.ts): each ending in it settles through the reader that has always
+ * read that ending, with that reader's own checks, and a file an older brief asked for is never replaced. */
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { splitResultFile } from "./build-result-file.js";
+import { parseHandoff } from "./decision.js";
+import { readMailbox } from "./evidence.js";
+import { milestoneSnapshot } from "./milestone-log.js";
+import { milestonesOf, parseProgressSnapshot, type ExecutionPlanDocument } from "./plan.js";
+import { OBSERVATION_MAILBOX } from "./observations.js";
+
+const file = (kind: string) => `STANDING-ORDERS-${kind}-0123456789abcdef.json`;
+const DECISION = { urgency: "blocking", recap: "Two ways", question: "Which?", options: [{ id: "a", label: "A", consequence: "a", reversible: true }, { id: "b", label: "B", consequence: "b", reversible: true }], recommendation: "a" };
+let dir: string;
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "so-result-file-")); });
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+const places = (over: Partial<Parameters<typeof splitResultFile>[0]> = {}) => ({ worktree: dir, done: file("DONE"), mailbox: file("PARK"), proof: file("PROOF"), proposal: file("PROPOSAL"), observes: false, ...over });
+const hand = (value: unknown, at = dir) => writeFileSync(join(at, file("DONE")), typeof value === "string" ? value : JSON.stringify(value));
+const has = (kind: string) => existsSync(join(dir, file(kind)));
+const read = (kind: string) => JSON.parse(readFileSync(join(dir, file(kind)), "utf8"));
+
+describe("each ending goes to the reader that owns it", () => {
+  test("a question becomes the question's file and leaves no handoff behind", () => {
+    hand("```json\n" + JSON.stringify({ version: 2, status: "needs-decision", decision: DECISION }) + "\n```");
+    splitResultFile(places());
+    expect(read("PARK")).toEqual(DECISION);
+    expect(has("DONE")).toBe(false);
+  });
+
+  test("a question with nothing in it still reaches the question's reader, which asks for it again", () => {
+    hand({ version: 2, status: "needs-decision" });
+    splitResultFile(places());
+    expect(read("PARK")).toBeNull();
+  });
+
+  test("a plan revision goes to its reader only when this attempt was given a plan", () => {
+    const planRevision = { reason: "The file is gone", evidenceLink: "git log", plan: "## Approach" };
+    hand({ version: 2, status: "plan-revision", planRevision });
+    splitResultFile(places({ proposal: null }));
+    expect(has("DONE")).toBe(true);
+    expect(parseHandoff(readFileSync(join(dir, file("DONE")), "utf8")).ok).toBe(false);
+    splitResultFile(places());
+    expect(read("PROPOSAL")).toEqual(planRevision);
+    expect(has("DONE")).toBe(false);
+  });
+
+  test("screenshots, observations and the failing-test report travel with a handoff that stands, and not before", () => {
+    const body = { version: 2, status: "no-change", screenshots: [{ path: "evidence/a.png", caption: "The page" }], observations: [{ criterion: "c1" }], failingFirst: { test: "a.test.ts", output: "1 failed" } };
+    hand(body);
+    expect(splitResultFile(places({ observes: true }))).toEqual({ failingFirst: null });
+    expect([has("PROOF"), existsSync(join(dir, OBSERVATION_MAILBOX))]).toEqual([false, false]);
+    hand({ ...body, conclusion: "It already does this." });
+    expect(splitResultFile(places())).toEqual({ failingFirst: body.failingFirst });
+    expect(read("PROOF")).toEqual({ version: 1, screenshots: body.screenshots });
+    expect(existsSync(join(dir, OBSERVATION_MAILBOX))).toBe(false);
+    splitResultFile(places({ observes: true }));
+    expect(JSON.parse(readFileSync(join(dir, OBSERVATION_MAILBOX), "utf8"))).toEqual({ version: 1, observations: body.observations });
+    expect(has("DONE")).toBe(true);
+  });
+
+  test("a read-only run's question stays outside the checkout", () => {
+    const outside = mkdtempSync(join(tmpdir(), "so-result-outside-"));
+    try {
+      hand({ version: 2, status: "needs-decision", decision: DECISION }, outside);
+      splitResultFile(places({ outside }));
+      expect(existsSync(join(outside, file("PARK")))).toBe(true);
+      expect(has("PARK")).toBe(false);
+    } finally { rmSync(outside, { recursive: true, force: true }); }
+  });
+});
+
+describe("what the agent can put in the way", () => {
+  test("a file an older brief asked for is never replaced", () => {
+    writeFileSync(join(dir, file("PARK")), JSON.stringify({ ...DECISION, question: "Its own" }));
+    hand({ version: 2, status: "needs-decision", decision: DECISION });
+    splitResultFile(places());
+    expect(read("PARK").question).toBe("Its own");
+  });
+
+  test("a link in a part's place is never written through, and its reader refuses it", () => {
+    const target = join(dir, "elsewhere.json");
+    writeFileSync(target, "untouched");
+    symlinkSync(target, join(dir, file("PARK")));
+    hand({ version: 2, status: "needs-decision", decision: DECISION });
+    splitResultFile(places());
+    expect(readFileSync(target, "utf8")).toBe("untouched");
+    expect(readMailbox(join(dir, file("PARK")))).toMatchObject({ ok: false, missing: false });
+  });
+
+  test("a linked or oversized result file is split into nothing", () => {
+    const target = join(dir, "real.json");
+    writeFileSync(target, JSON.stringify({ version: 2, status: "needs-decision", decision: DECISION }));
+    symlinkSync(target, join(dir, file("DONE")));
+    splitResultFile(places());
+    rmSync(join(dir, file("DONE")));
+    hand({ version: 2, status: "needs-decision", decision: { ...DECISION, recap: "x".repeat(70_000) } });
+    splitResultFile(places());
+    expect(has("PARK")).toBe(false);
+  });
+});
+
+describe("blocked", () => {
+  const blocked = { version: 2, status: "blocked", conclusion: "Nothing was changed." };
+  test("reads as a failure that names its problem, and is refused without one", () => {
+    expect(parseHandoff(JSON.stringify(blocked))).toMatchObject({ ok: false, problems: [{ reason: "blocked-by-nothing" }] });
+    expect(parseHandoff(JSON.stringify({ ...blocked, harnessProblems: [{ kind: "tool-failure", summary: "No network" }] }))).toMatchObject({ ok: true, handoff: { status: "failed", outcome: "failed", blocked: true } });
+  });
+});
+
+describe("milestones in the live log", () => {
+  const ids = milestonesOf({ milestones: ["Find it", "Fix it", "Test it"] } as ExecutionPlanDocument).map(one => one.id);
+  const HASH = "a".repeat(64);
+  const log = (...lines: (object | string)[]) => writeFileSync(join(dir, "log.jsonl"), lines.map(one => typeof one === "string" ? one : `${JSON.stringify(one)}\n`).join(""));
+  const states = () => { const raw = milestoneSnapshot(join(dir, "log.jsonl"), HASH, ids); if (raw === null) return null; const parsed = parseProgressSnapshot(raw.toString("utf8"), HASH, ids); return parsed.ok ? parsed.snapshot.milestones.map(one => one.state) : parsed.problems; };
+
+  test("adds up to the whole picture; a finished one stays finished and only one is current", () => {
+    log({ status: "working", note: "Reading" });
+    expect(states()).toBeNull();
+    log({ status: "milestone", id: ids[0], state: "current" }, { status: "milestone", id: ids[0], state: "completed", note: "Found\nit" }, { status: "milestone", id: ids[0], state: "current" },
+      { status: "milestone", id: ids[1], state: "current" }, { status: "milestone", id: ids[2], state: "current" }, { status: "milestone", id: "m9-nope", state: "completed" }, "not json\n",
+      `{"status":"milestone","id":"${ids[2]}","state":"completed"`);
+    expect(states()).toEqual(["completed", "pending", "current"]);
+  });
+});

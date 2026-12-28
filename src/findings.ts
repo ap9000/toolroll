@@ -2256,19 +2256,18 @@ export function checkFindingAt(store: Store, root: string, taskId: string, runId
   return { ok: true, summary: `The approved check failed on ${head?.slice(0, 7) ?? "this result"}.`, head, excerpt: failure.log.slice(-FINDING_EXCERPT_LIMIT) };
 }
 
-/** The folder an attempt's answers go in, and what the brief says about writing one. Trusted words: nothing here is quoted. */
-export function findingAnswerRule(folder: string, key: string): string[] {
+/** What the brief says about answering a finding. Trusted words: nothing here is quoted. */
+export function findingAnswerRule(): string[] {
   return [
-    "  Reply to each finding in your HandoffResult's findingReplies[] array:",
-    '  [{"findingId":<id>,"reply":"fixed"|"disagree"|"question","sha":"<head>","reason":"what changed or why"}]',
-    `  (or write ${folder}/answers/<finding id>.json with key ${key} and answer "fixed"|"disagree"|"question").`,
+    '  Reply to each finding in your result file\'s "findingReplies":',
+    '  [{"findingId":<id>,"reply":"fixed"|"disagree"|"question","file":"<path>","reason":"what changed or why"}].',
     "  Fixed only counts if this attempt commits a change touching the finding's file (or a cited modified file).",
     "  Disagree only counts if it names a file in the code. Question escalates immediately. Reading a finding never closes it.",
   ];
 }
 
-/** The findings a fresh attempt starts with, quoted as data. `answer` is the folder and key, when this attempt has one. */
-export function findingsBriefLines(findings: readonly Finding[], answer: { folder: string; key: string } | null, more = 0): string[] {
+/** The findings a fresh attempt starts with, quoted as data. `reply` adds how to answer them. */
+export function findingsBriefLines(findings: readonly Finding[], reply: boolean, more = 0): string[] {
   if (findings.length === 0) return [];
   const shown = findings.slice(0, BRIEF_FINDINGS);
   const overflow = findings.length - shown.length + Math.max(0, more);
@@ -2284,7 +2283,7 @@ export function findingsBriefLines(findings: readonly Finding[], answer: { folde
     ]),
     ...(overflow > 0 ? [fence(`${overflow} more on the task page.`)] : []),
     "--- END FINDINGS ---",
-    ...(answer === null ? [] : findingAnswerRule(answer.folder, answer.key)),
+    ...(reply ? findingAnswerRule() : []),
     "",
   ];
 }

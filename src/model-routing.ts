@@ -38,10 +38,10 @@ export const DEFAULT_HEADROOM_FLOOR_PERCENT = 20;
 
 const BUCKET_MODELS: Readonly<Record<ProviderFamily, Readonly<Record<ModelBucket, string>>>> = Object.freeze({
   claude: Object.freeze({
-    low: "claude-haiku-4-5",
-    medium: "claude-sonnet-4-6",
-    high: "claude-sonnet-4-6",
-    premium: "claude-opus-4-6",
+    low: "claude-haiku-5-5",
+    medium: "claude-sonnet-5-6",
+    high: "claude-sonnet-5-6",
+    premium: "claude-opus-5-6",
   }),
   codex: Object.freeze({
     low: "gpt-5.4-mini",
@@ -177,7 +177,8 @@ export function modelForBucket(provider: string, bucket: ModelBucket, referenceM
   const base = BUCKET_MODELS[family][bucket];
   if (provider.trim().toLowerCase() === "openrouter-api" || provider.trim().toLowerCase() === "openrouter") {
     const prefix = family === "claude" ? "anthropic/" : family === "codex" ? "openai/" : "google/";
-    return `${prefix}${base}`;
+    // OpenRouter writes a Claude version with a dot: anthropic/claude-haiku-5.5.
+    return `${prefix}${family === "claude" ? base.replace(/-(\d+)-(\d+)$/, "-$1.$2") : base}`;
   }
   return base;
 }

@@ -3,6 +3,7 @@
  * the next approved agent, and every way that could go wrong spends nothing. Only the agents are stubs, speaking the
  * exact terminal a real exhausted run produced (test/fixtures/fallback). docs/plans/fallback-chains.md.
  */
+import { attemptFile } from "../test/build-checkout.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { readFileSync, realpathSync } from "node:fs";
@@ -178,7 +179,7 @@ describe("a chain, against real git", () => {
     const parks: Runner = async (_file, args, options) => {
       const cwd = options?.cwd ?? "";
       await seen(args, cwd);
-      const name = /STANDING-ORDERS-PARK-[0-9a-f]{16}\.json/.exec(args[args.indexOf("-p") + 1] ?? "")?.[0];
+      const name = attemptFile(args[args.indexOf("-p") + 1] ?? "", "PARK");
       await writeFile(join(cwd, name!), JSON.stringify(PARK));
       return { ...OK, stdout: JSON.stringify({ result: "parked it" }) };
     };

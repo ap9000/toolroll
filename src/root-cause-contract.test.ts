@@ -367,7 +367,7 @@ describe("root-cause-first contract (rm-90 / A28)", () => {
         budgetMicrousd: null, proposedAt: T0.toISOString(), digest: "d".repeat(64),
         approvedAt: T0.toISOString(), approvedBy: "alex", approvedDigest: "d".repeat(64),
       },
-      "toolroll/t-b", "PARK.json", "DONE.json", "PROOF.json",
+      "toolroll/t-b", "DONE.json",
     );
     expect(text).toContain("`how` is advisory");
     expect(text).toContain("Run cart.test.ts");

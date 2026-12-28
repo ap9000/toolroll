@@ -83,10 +83,11 @@ if (phase === "plan") {
     process.exit(0);
   }
   await checkpoint("building", true);
-  const rubricFile = /STANDING-ORDERS-RUBRIC-[a-f0-9]{16}\.json/.exec(prompt)?.[0];
-  const rubric = JSON.parse(readFileSync(rubricFile, "utf8"));
-  const proofFile = /STANDING-ORDERS-PROOF-[a-f0-9]{16}\.json/.exec(prompt)?.[0];
+  // The brief names one file; the attempt's others share its nonce.
   const doneFile = /STANDING-ORDERS-DONE-[a-f0-9]{16}\.json/.exec(prompt)?.[0];
+  const rubricFile = doneFile.replace("-DONE-", "-RUBRIC-");
+  const rubric = JSON.parse(readFileSync(rubricFile, "utf8"));
+  const proofFile = doneFile.replace("-DONE-", "-PROOF-");
   const tracked = ["after-commit", "verification"].includes(config.stage) && existsSync(join(control, "released"));
   writeFileSync(proofFile, JSON.stringify({ version: 1, criteria: rubric.map(one => ({ id: one.id, statement: one.statement, verdict: "met", how: "Fixture result and approved check.", evidence: one.evidence.map(kind => ({ kind, ref: kind === "check" ? config.check : path })) })), checks: [{ command: config.check, exitCode: 0, summary: "Fixture expectation; the worker independently runs this command." }], changed: [path], screenshots: [], caveats: [] }));
   writeFileSync(doneFile, JSON.stringify({ version: 2, status: existed && tracked ? "no-change" : "completed", conclusion: "The requested result is present.", changes: ["result.txt contains recovered."], verification: [], followUps: [] }));

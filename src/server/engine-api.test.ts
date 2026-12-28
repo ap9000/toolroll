@@ -457,6 +457,28 @@ describe("every answer is its contract's shape", () => {
     store.handle.prepare("UPDATE task_ref SET strikes = ? WHERE id = ?").run(strikes, ref);
   });
 
+  test("a build its computer stopped shows what the agent reported, with no part of a key in it", async () => {
+    const run = started("t-env", repoA, true);
+    // Built here, so no key-shaped text sits in the source. The page shortens the line in the middle of it.
+    const keyShaped = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join("");
+    const page = async (said: string): Promise<string> => {
+      store.recordOutcomeFacts(run, { handoff: said });
+      return (await fetch(`${base}/t/t-env`, { headers: { cookie: cookies["operator"]! } })).text();
+    };
+    store.finishRun(run, { outcome: "failed", reason: "environment-blocked", now: new Date() } as never);
+    const lease = store.handle.prepare("SELECT lease_id FROM claim WHERE task_ref = ?").get(store.lookupRef("t-env")!.id) as { lease_id?: string } | undefined;
+    if (lease?.lease_id !== undefined) release(store, lease.lease_id, new Date());
+    store.setTaskState("t-env", "failed", T0);
+    expect(await page("The compiler is not on this computer.")).toContain("The agent reported: The compiler is not on this computer.");
+    const shown = await page(`${"x".repeat(225)} ${keyShaped}`);
+    expect(shown).toContain("The agent reported: [redacted");
+    expect(shown).not.toContain(keyShaped.slice(0, 8));
+    // A row kept before keys were taken out as it is written: the line the page shortens is still checked whole.
+    store.handle.prepare("UPDATE run SET handoff = ? WHERE id = ?").run(`${"x".repeat(225)} ${keyShaped}`, run);
+    const older = await (await fetch(`${base}/t/t-env`, { headers: { cookie: cookies["operator"]! } })).text();
+    expect(older).toContain("The agent reported: [redacted");
+  });
+
   test("a cancelled task keeps its builds on its steps and ends Cancelled", async () => {
     const run = started("t-gone", repoA, true);
     store.finishRun(run, { outcome: "failed", reason: "agent-error", now: new Date() } as never);

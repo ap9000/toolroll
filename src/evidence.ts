@@ -171,6 +171,14 @@ export function mailboxName(): string {
   return `${MAILBOX_PREFIX}${randomBytes(8).toString("hex")}${MAILBOX_SUFFIX}`;
 }
 
+/** Another of the same attempt's files: its own prefix on the nonce the attempt already has, so one unpredictable value
+ * names them all and the brief needs to say only the one the agent writes. */
+export function sameAttempt(name: string, prefix: string): string {
+  const nonce = /([0-9a-f]{16})\.jsonl?$/.exec(name)?.[1];
+  if (nonce === undefined) throw new Error("An attempt's file has no nonce to share.");
+  return `${prefix}${nonce}${MAILBOX_SUFFIX}`;
+}
+
 /** Every protocol file the sweep must never let an old attempt leave behind.
  * The pre-rename NIGHTORDERS- prefix stays recognized here — a worktree cut
  * down before 2026-08-13 may still hold one, and cleanup has no vintage. */
@@ -212,34 +220,12 @@ export function steerFolderName(): string {
   return `${STEER_PREFIX}${randomBytes(8).toString("hex")}`;
 }
 
-export function handoffName(): string {
-  return `${HANDOFF_PREFIX}${randomBytes(8).toString("hex")}${MAILBOX_SUFFIX}`;
-}
-
 export function planFileName(): string {
   return `${PLAN_PREFIX}${randomBytes(8).toString("hex")}${MAILBOX_SUFFIX}`;
 }
 
-/** The build's optional proof manifest (Priority 2), named exactly like
- * every other protocol file — a nonce the agent learns only from its brief. */
-export function proofFileName(): string {
-  return `${PROOF_PREFIX}${randomBytes(8).toString("hex")}${MAILBOX_SUFFIX}`;
-}
-
-export function rubricFileName(): string {
-  return `${RUBRIC_PREFIX}${randomBytes(8).toString("hex")}${MAILBOX_SUFFIX}`;
-}
-
 export function reportFileName(): string {
   return `${REPORT_PREFIX}${randomBytes(8).toString("hex")}${MAILBOX_SUFFIX}`;
-}
-
-export function progressFileName(): string {
-  return `${PROGRESS_PREFIX}${randomBytes(8).toString("hex")}${MAILBOX_SUFFIX}`;
-}
-
-export function proposalFileName(): string {
-  return `${PROPOSAL_PREFIX}${randomBytes(8).toString("hex")}${MAILBOX_SUFFIX}`;
 }
 
 /**
