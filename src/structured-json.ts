@@ -1,4 +1,4 @@
-import { allRedacted, type Held, heldIn, heldInBrokenFile, heldKey, tokenIn, valueWithoutKeys } from "./secret-shapes.js";
+import { allRedacted, type Held, heldIn, heldInBrokenFile, heldKey, NOTHING_HELD, tokenIn, valueWithoutKeys } from "./secret-shapes.js";
 
 /** Syntax-only wrappers shared by strict agent payload parsers. */
 type StructuredNormalization = {
@@ -61,8 +61,8 @@ export function normalizeStructuredJson(raw: string): StructuredNormalization {
 }
 
 /** Why a file isn't JSON. The words quote a piece of it, except when it may hold a key. */
-export function whyNotJson(raw: string, error: unknown): string {
-  return heldInBrokenFile(raw) !== null ? "it can't be read, and it may hold a key" : error instanceof Error ? error.message : String(error);
+export function whyNotJson(raw: string, error: unknown, held: Held = NOTHING_HELD): string {
+  return held.beside || heldInBrokenFile(raw) !== null ? "it can't be read, and it may hold a key" : error instanceof Error ? error.message : String(error);
 }
 
 /** What an agent's file says, word for word. */
@@ -75,7 +75,8 @@ export function parsedJson(raw: string): unknown {
 }
 
 /**
- * What a file held, judged once from all of it: reading JSON drops a part that is written twice, and what stands around
+ * What a file held, judged once from all of it, before any part is taken out or written again. Whoever hands such a part
+ * on hands this on with it, since the part alone can't say it. All of it counts: reading JSON drops a part that is written twice, and what stands around
  * the JSON. Every property gets a number after its name, so none takes another's place.
  */
 export function heldInFile(raw: string): Held {

@@ -490,16 +490,32 @@ describe("scout tasks, against real git", () => {
     } finally { store.close(); }
   });
 
-  test("a link whose site is itself a key, or its other half, keeps none of it", async () => {
+  test.each(["with or without slashes", "the same for a token", "in other letters, or beside a user", "but an ordinary one stays whole"])("a link whose site is itself a key, or its other half, keeps none of it: %s", async which => {
     const key = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join(""), half = "wJ4xQ7z7".repeat(5), token = ["ghp", "_", "a1B2".repeat(9)].join("");
     const { runnerToken } = await setup();
-    const items = [`https://${key}.example.com/a`, `https://${half}.example.com/a`, `https://%41${key.slice(1)}.example.com/`, `https:///${token}.example.org/a`, `https:\\\\${key}.example.org/a`, "https://files.example.com/a"].map(url => ({ title: "A page", why: "It shows it.", url, image: null }));
+    const sites = /slashes|token/.test(which) ? ["https:", "https:/", "https:///", "https:\\\\"].map(start => `${start}${which.includes("token") ? token : key}.example.org/a`)
+      : which.startsWith("in") ? [`https://${key}.example.com/a`, `https://${half}.example.com/a`, `https://%41${key.slice(1)}.example.com/`, `https://@${key}.example.org/a`, `https:@${key}.example.org:8080/a`, `https:${half}.example.org`]
+      : ["https://files.example.com/a", "https:files.example.com/a", "https://Files.Example.com:8080/a", "https://m\u00fcnchen.example/a", "https://xn--mnchen-3ya.example/a", "https://[2001:db8::1]:8080/a"];
+    const items = sites.map(url => ({ title: "A page", why: "It shows it.", url, image: null }));
     expect(await tick(runnerToken, imagingAgent({}, { ...FOUND, items, images: [], summary: `It carries ${key}.` }))).toBe(EXIT.ok);
     const store = openStore(db);
     try {
       const view = readVerifiedReport(store, join(base, "evidence"), store.refFor("built-in", "flaky").id);
       if (view === null || !view.ok) throw new Error("no report");
-      expect(view.report.items.map(one => one.url)).toEqual([...Array(5).fill("https://hidden.invalid/"), "https://files.example.com/a"]);
+      expect(view.report.items.map(one => one.url)).toEqual(which.startsWith("but") ? sites : sites.map(() => "https://hidden.invalid/"));
+    } finally { store.close(); }
+  });
+
+  test("a key beside the report in the same answer takes its other half out of the report", async () => {
+    const key = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join(""), half = "wJ4xQ7z7".repeat(5);
+    const { runnerToken } = await setup();
+    expect(await tick(runnerToken, planModeAgent({ kind: "report", notes: `Signed in with ${key}`, report: { ...FOUND, summary: `It carries ${half}.` } }))).toBe(EXIT.ok);
+    const store = openStore(db);
+    try {
+      const view = readVerifiedReport(store, join(base, "evidence"), store.refFor("built-in", "flaky").id);
+      if (view === null || !view.ok) throw new Error("no report");
+      expect(view.report.summary).toBe("It carries [redacted: long-value].");
+      expect(keptText(store, join(base, "evidence"))).not.toContain(half);
     } finally { store.close(); }
   });
 

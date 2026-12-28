@@ -314,6 +314,8 @@ const LEVELS_READ = 100;
  * this, since what is kept may no longer have the part, or the name, that told. */
 export type Held = { beside: boolean; named: readonly string[] };
 export const NOTHING_HELD: Held = { beside: false, named: [] };
+/** What a text held, and what stood around it where it was taken from. */
+export const heldTogether = (one: Held, other: Held): Held => ({ beside: one.beside || other.beside, named: [...new Set([...one.named, ...other.named])] });
 
 /** `nameOf`: a property's name as it was written. */
 export function heldIn(value: unknown, nameOf = (key: string): string => key): Held {

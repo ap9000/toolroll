@@ -18,7 +18,7 @@ import {
   type ParsedReport,
 } from "./contracts/scout-report.js";
 import { hasForbiddenControls } from "./decision.js";
-import { type Held } from "./secret-shapes.js";
+import { type Held, heldTogether, NOTHING_HELD } from "./secret-shapes.js";
 import { agentValueWithoutKeys, heldInFile, normalizeStructuredJson, whyNotJson } from "./structured-json.js";
 import { TEXT_LIMITS, type TextLimitKey } from "./text-limits.js";
 
@@ -43,8 +43,10 @@ function refuse(reason: string, message: string): ReportParseResult {
 }
 
 /** A report, checked. `stored`: one already kept as evidence, read without the length caps (a report written under
- * higher limits stays readable); every other check still holds. */
-export function parseReport(raw: string, options: { stored?: boolean } = {}): ReportParseResult {
+ * higher limits stays readable); every other check still holds. `held`: what the whole answer
+ * held that `raw` was taken from. */
+export function parseReport(raw: string, options: { stored?: boolean; held?: Held | undefined } = {}): ReportParseResult {
+  const held = heldTogether(options.held ?? NOTHING_HELD, heldInFile(raw));
   const stored = options.stored === true;
   if (!stored && Buffer.byteLength(raw, "utf8") > REPORT_LIMITS.payload) {
     return refuse("too-large", `payload: over ${REPORT_LIMITS.payload.toLocaleString("en-US")} bytes`);
@@ -53,7 +55,7 @@ export function parseReport(raw: string, options: { stored?: boolean } = {}): Re
   try {
     parsed = JSON.parse(normalizeStructuredJson(raw).text);
   } catch (error) {
-    return refuse("not-json", `payload: not JSON: ${whyNotJson(raw, error)}`);
+    return refuse("not-json", `payload: not JSON: ${whyNotJson(raw, error, held)}`);
   }
   const body = reportPayloadBody(parsed);
   if (body === null) return refuse("not-an-object", "payload: must be one JSON object");
@@ -62,7 +64,6 @@ export function parseReport(raw: string, options: { stored?: boolean } = {}): Re
   // Every report limit counts UTF-8 bytes, including those TEXT_LIMITS names without "Bytes" (a summary, a goal).
   const issues = (read.ok ? [] : read.issues).map(issue => (issue.kind === "too-long" ? { ...issue, line: issue.line.replace(/ characters$/, " bytes") } : issue));
   // A refusal names what it refuses, so it is cleaned here; a report that is read is cleaned where it is kept (scout.ts).
-  const held = heldInFile(raw);
   const contract = agentValueWithoutKeys(issues.map(contractProblemOf), { held });
   if (contract.some(problem => problem.reason === "newer-version" || problem.reason === "bad-version")) return { ok: false, problems: contract };
   const problems = [...contract, ...agentValueWithoutKeys(reportRuleProblems(body, issues, stored), { held })];

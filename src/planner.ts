@@ -72,6 +72,7 @@ import {
   STRUCTURED_REPAIR_MAX_TURNS,
   STRUCTURED_REPAIR_TIMEOUT_MS,
 } from "./structured-output.js";
+import { agentValueWithoutKeys, heldInFile } from "./structured-json.js";
 import {
   contractChangesOf,
   describeContractChanges,
@@ -264,7 +265,7 @@ function ownerChoicesLeft(store: Store, root: string, taskId: string): PlanOwner
 function ownerChoicesListed(raw: string | Buffer): unknown[] | null {
   const text = raw.toString("utf8");
   try {
-    const listed = (JSON.parse(normalizeStructuredJson(text).text) as { ownerQuestions?: unknown } | null)?.ownerQuestions;
+    const listed = agentValueWithoutKeys((JSON.parse(normalizeStructuredJson(text).text) as { ownerQuestions?: unknown } | null)?.ownerQuestions, { held: heldInFile(text) });
     if (listed === undefined || listed === null) return text.includes("ownerQuestions") ? [] : null;
     return !Array.isArray(listed) ? [listed] : listed.length === 0 ? null : listed;
   } catch {
@@ -649,7 +650,7 @@ function plannerPayload(store: Store, taskId: string, worktree: string, mailbox:
   try {
     const normalized = normalizeStructuredJson(decoded.text);
     if (kind === "decision") {
-      const parsed = parseAsked(store, taskId, normalized.text);
+      const parsed = parseAsked(store, taskId, decoded.text);
       if (!parsed.ok) {
         return {
           state: "malformed",
@@ -667,7 +668,7 @@ function plannerPayload(store: Store, taskId: string, worktree: string, mailbox:
     }
 
     const anchor = planAuthorityAnchor(decoded.text);
-    const parsedShape = parsePlan(normalized.text, source.contract.scope);
+    const parsedShape = parsePlan(normalized.text, source.contract.scope, heldInFile(decoded.text));
     // A well-formed plan that silently amends the filed contract or names an
     // invalid waitsOn dependency is a malformed plan: the shape passed, the
     // contract or dependency check did not.

@@ -51,7 +51,8 @@ import { liveLogContext } from "./live-detail.js";
 import { taskLog } from "./agent-pulse.js";
 import { proveTreeUntouched, snapshotIgnored } from "./tree-proof.js";
 import { hiddenByAny, scanForSecrets } from "./evidence.js";
-import { namedPlaces } from "./secret-shapes.js";
+import { type Held, namedPlaces } from "./secret-shapes.js";
+import { agentValueWithoutKeys, heldInFile } from "./structured-json.js";
 import { CLAUDE_LIMITS } from "./scope.js";
 import { projectToolsOf, toolLaunchFor } from "./project-tools.js";
 import { grantOf, researchToolsOf, type ResearchTools } from "./mcp-connect.js";
@@ -654,12 +655,13 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
     return { ok: true, parked: { decision: parsed.decision, artifactIds: [payloadArtifact] } };
   }
 
-  const fromStructured = handback?.kind === "report" ? parseReport(handback.raw) : null;
+  const fromStructured = handback?.kind === "report" ? parseReport(handback.raw, { held: handback.held }) : null;
   const fileRead = fromStructured?.ok === true ? null : readReportFile(output, reportFile);
   const filed = fileRead?.parsed ?? null;
   cleanup(output, [mailbox, reportFile]);
   // The report as written, for a shorten turn and for keeping it whole.
   const structuredRaw = handback?.kind === "report" ? handback.raw : null;
+  const around = handback?.kind === "report" ? handback.held : undefined;
   const written = fromStructured?.ok === true ? structuredRaw : fileRead !== null ? fileRead.raw : structuredRaw;
   // A valid report wins from either channel; otherwise the file's
   // problems, then the structured payload's.
@@ -689,10 +691,10 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
     if (written !== null && over.length > 0 && over.length === parsed.problems.length) {
       const shortened = await shortenReport(over);
       if (stopRequestedFor(store, request.runId, request.shouldStop)) return stoppedOutcome();
-      const again = shortened === null ? null : parseReport(shortened);
+      const again = shortened === null ? null : parseReport(shortened, { held: around });
       if (again !== null && again.ok) return deliver(again);
       const longOnly = again !== null && !again.ok && again.problems.every(one => one.reason.endsWith("-too-long"));
-      const whole = parseReport(longOnly ? shortened! : written, { stored: true });
+      const whole = parseReport(longOnly ? shortened! : written, { stored: true, held: around });
       if (whole.ok) return deliver(whole);
     }
     return {
@@ -761,9 +763,10 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
     // A link still showing a key keeps only its site, as in scrubUrl: as it stands, or with its escapes read, each by itself.
     // One whose site is itself hidden has no part to keep.
     const link = (text: string): string => {
-      // The site as a browser finds it: past any number of slashes, and in plain letters.
-      const site = safeDecode(/^[^/\\]*[/\\]+(?:[^/\\?#]*@)?([^/\\?#]*)/.exec(text)?.[1] ?? "").normalize("NFKC");
-      if ([site, new URL(text).hostname].some(one => clean(one) !== one)) return "https://hidden.invalid/";
+      // The site as a browser finds it, and as it was written: past any number of slashes, or none. A browser puts it in
+      // small letters, where a key no longer looks like one, so a site that isn't found as written isn't shown.
+      const site = safeDecode(/^[^:]*:[/\\]*(?:[^/\\?#]*@)?([^/\\?#]*?)(?::\d*)?(?:[/\\?#]|$)/.exec(text)?.[1] ?? "").normalize("NFKC"), { hostname } = new URL(text);
+      if (!sameSite(site, hostname) || clean(site) !== site || clean(hostname) !== hostname) return "https://hidden.invalid/";
       const { url } = scrubUrl(text), read = url.replace(/(?:%[0-9a-f]{2})+/gi, safeDecode);
       return clean(url) === url && clean(read) === read ? url : `${new URL(url).origin}/`;
     };
@@ -862,7 +865,7 @@ export function readReportImage(folder: string, file: string): { ok: true; bytes
  * never a handback, even when it is JSON. Its shape is `scoutHandbackSchema`; the branch goes to `parseReport` or
  * `parseDecision` re-serialized, so every cap and rule still applies and each refusal names its path in the branch. */
 type Handback =
-  | { kind: "report" | "question"; raw: string }
+  | { kind: "report" | "question"; raw: string; held: Held }
   | { kind: "invalid"; problems: ReportProblem[] };
 
 function structuredHandback(structuredOutput: string | null): Handback | null {
@@ -884,7 +887,14 @@ function structuredHandback(structuredOutput: string | null): Handback | null {
     const field = kind === "report" ? "report" : "decision";
     return { kind: "invalid", problems: [{ reason: `structured-missing-${field}`, message: `${field}: required for kind "${kind}"` }] };
   }
-  return { kind, raw: JSON.stringify(inner) };
+  // What stands beside the branch is left behind here, so what it held goes along. A question is cleaned at once, as
+  // `parseDecision` would.
+  const held = heldInFile(structuredOutput);
+  try {
+    return { kind, raw: JSON.stringify(kind === "report" ? inner : agentValueWithoutKeys(inner, { held })), held };
+  } catch {
+    return { kind: "invalid", problems: [{ reason: "structured-unreadable", message: `${kind}: it holds a key that can't be taken out` }] };
+  }
 }
 
 /** The report file as written and its verdict, or null when the scout wrote none. */
@@ -980,6 +990,13 @@ export function scrubUrl(text: string): { url: string; scrubbed: boolean } {
   }
   if (!scrubbed) return { url: text, scrubbed: false };
   return { url: scanForSecrets(safeDecode(url.href)).length > 0 ? `${url.origin}/` : url.href, scrubbed: true };
+}
+
+/** Whether `hostname`, as a browser reads a link, is `site` as the link writes it: the same but for the size of its
+ * letters, and with a name outside plain letters in its coded form. */
+function sameSite(site: string, hostname: string): boolean {
+  const written = site.split(/[.\u3002]/), read = hostname.split(".");
+  return written.length === read.length && written.every((part, at) => part.toLowerCase() === read[at] || read[at]!.startsWith("xn--") && /[^\x00-\x7f]/.test(part));
 }
 
 function safeDecode(text: string): string {
