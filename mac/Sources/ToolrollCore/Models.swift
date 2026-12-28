@@ -222,6 +222,7 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
     public let waitsFor: [LinkedWords]?
     public let check: WorkCheck?
     public let movedToRoadmap: WorkRowMovedToRoadmap?
+    public let host: String?
 
     public init(
         id: String,
@@ -241,7 +242,8 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
         archived: WorkRowArchived? = nil,
         check: WorkCheck? = nil,
         movedToRoadmap: WorkRowMovedToRoadmap? = nil,
-        waitsFor: [LinkedWords]? = nil
+        waitsFor: [LinkedWords]? = nil,
+        host: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -261,6 +263,7 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
         self.check = check
         self.movedToRoadmap = movedToRoadmap
         self.waitsFor = waitsFor
+        self.host = host
     }
 
     private struct WireWord: Decodable {
@@ -275,7 +278,31 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, href, project, age, status, word, ask, chip, group, rank, detail, problem, need, archived, fileOverlap, check, movedToRoadmap, waitsFor
+        case id, title, href, project, age, status, word, ask, chip, group, rank, detail, problem, need, archived, fileOverlap, check, movedToRoadmap, waitsFor, host, computer, runnerHost
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(title, forKey: .title)
+        try c.encode(href, forKey: .href)
+        try c.encodeIfPresent(project, forKey: .project)
+        try c.encode(age, forKey: .age)
+        try c.encode(status, forKey: .status)
+        try c.encode(word, forKey: .word)
+        try c.encodeIfPresent(ask, forKey: .ask)
+        try c.encodeIfPresent(chip, forKey: .chip)
+        try c.encode(group, forKey: .group)
+        try c.encode(rank, forKey: .rank)
+        try c.encodeIfPresent(detail, forKey: .detail)
+        try c.encodeIfPresent(problem, forKey: .problem)
+        try c.encodeIfPresent(need, forKey: .need)
+        try c.encodeIfPresent(archived, forKey: .archived)
+        try c.encodeIfPresent(fileOverlap, forKey: .fileOverlap)
+        try c.encodeIfPresent(check, forKey: .check)
+        try c.encodeIfPresent(movedToRoadmap, forKey: .movedToRoadmap)
+        try c.encodeIfPresent(waitsFor, forKey: .waitsFor)
+        try c.encodeIfPresent(host, forKey: .host)
     }
 
     public init(from decoder: Decoder) throws {
@@ -297,6 +324,9 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
         check = try c.decodeIfPresent(WorkCheck.self, forKey: .check)
         movedToRoadmap = try? c.decodeIfPresent(WorkRowMovedToRoadmap.self, forKey: .movedToRoadmap)
         waitsFor = try? c.decodeIfPresent([LinkedWords].self, forKey: .waitsFor)
+        host = (try? c.decodeIfPresent(String.self, forKey: .host))
+            ?? (try? c.decodeIfPresent(String.self, forKey: .computer))
+            ?? (try? c.decodeIfPresent(String.self, forKey: .runnerHost))
 
         let wire = try? c.decode(WireStatus.self, forKey: .status)
         if let sObj = wire {

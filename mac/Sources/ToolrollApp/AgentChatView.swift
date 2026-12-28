@@ -276,7 +276,7 @@ public struct AgentChatView: View {
                 }
             }
         }
-        .background(ToolrollPalette.ground)
+        .background(ToolrollPalette.codeBg)
         .modifier(CanvasPageSplit(store: store, pages: pages, scope: .thread(thread.id), running: isRunning,
                                   namespace: pageTransition, composer: $replyFocused,
                                   minWidth: store.chatMode(for: thread.id) == .split ? 621 : 380))
@@ -424,38 +424,42 @@ public struct AgentChatView: View {
             if let rules = thread.guardrails {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) {
+                        ThreadBreadcrumbView(project: thread.projectName, title: thread.title)
+                        Spacer(minLength: 8)
                         chatModeGlassSwitch
                         branchLabel
                         turboButton(rules.line, paused: rules.state == "paused")
-                        Spacer()
                         workspaceFacts
                     }
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 8) {
-                            chatModeGlassSwitch
-                            turboButton(rules.line, paused: rules.state == "paused")
-                            Spacer(minLength: 0)
-                        }
-                        HStack(spacing: 8) {
-                            branchLabel
-                            Spacer(minLength: 0)
-                            workspaceFacts
-                        }
+                    HStack(spacing: 8) {
+                        ThreadBreadcrumbView(project: thread.projectName, title: thread.title)
+                        Spacer(minLength: 6)
+                        chatModeGlassSwitch
+                        turboButton(rules.line, paused: rules.state == "paused")
                     }
                 }
             } else {
-                HStack(spacing: 8) {
-                    chatModeGlassSwitch
-                    branchLabel
-                    postureButton
-                    Spacer()
-                    workspaceFacts
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        ThreadBreadcrumbView(project: thread.projectName, title: thread.title)
+                        Spacer(minLength: 8)
+                        chatModeGlassSwitch
+                        branchLabel
+                        postureButton
+                        workspaceFacts
+                    }
+                    HStack(spacing: 8) {
+                        ThreadBreadcrumbView(project: thread.projectName, title: thread.title)
+                        Spacer(minLength: 6)
+                        chatModeGlassSwitch
+                        branchLabel
+                    }
                 }
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 6)
-        .background(ToolrollPalette.ground)
+        .padding(.vertical, 8)
+        .background(ToolrollPalette.codeBg)
         .overlay(alignment: .bottom) { HairlineDivider() }
     }
 
@@ -1518,121 +1522,133 @@ public struct AgentChatView: View {
                 }
             }
 
-            TextField(
-                "Message \(thread.agentName) in \(thread.projectName)…",
-                text: replyTextBinding,
-                axis: .vertical
-            )
-            .textFieldStyle(.plain)
-            .font(.system(size: 13.5))
-            .foregroundStyle(ToolrollPalette.ink)
-            .lineLimit(1...6)
-            .focused($replyFocused)
-            .onChange(of: paneFocused) { _, focused in
-                replyFocused = focused == true && store.chatMode(for: thread.id) == .chat
+            if let queued = store.queuedChatSwitchByThread[thread.id], isRunning {
+                HStack(spacing: 4) {
+                    StatusGlyph(tone: .queued)
+                    Text("Switching to \(store.agentName(for: queued.provider)) after this turn…")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(ToolrollPalette.muted)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 4)
             }
-            .draftHistory(store: store, thread: "chat:" + thread.id, focused: replyFocused, draft: Binding(
-                get: { store.chatReplyDrafts[thread.id] ?? ComposerDraft() },
-                set: { store.chatReplyDrafts[thread.id] = $0 }
-            ))
-            .markingKey(question?.mark)
-            .onSubmit { if question == nil { store.sendChatMessage(threadId: thread.id) } else { savePasted() } }
-            .onKeyPress(.escape) {
-                guard question != nil else { return .ignored }
-                store.secrets(in: thread.id).dismiss()
-                return .handled
-            }
-            .disabled(draft.isSending)
-            .padding(.horizontal, 4)
 
-            HStack(spacing: 8) {
+            HStack(alignment: .bottom, spacing: 8) {
                 ComposerAttachMenuButton(demoMode: store.activeProfile.isDemo, compact: true) { incoming in
                     addChatAttachments(incoming, to: store.chats)
                 }
+
+                TextField(
+                    "Message \(thread.agentName) in \(thread.projectName)…",
+                    text: replyTextBinding,
+                    axis: .vertical
+                )
+                .textFieldStyle(.plain)
+                .font(.system(size: 13))
+                .foregroundStyle(ToolrollPalette.ink)
+                .lineLimit(1...4)
+                .focused($replyFocused)
+                .onChange(of: paneFocused) { _, focused in
+                    replyFocused = focused == true && store.chatMode(for: thread.id) == .chat
+                }
+                .draftHistory(store: store, thread: "chat:" + thread.id, focused: replyFocused, draft: Binding(
+                    get: { store.chatReplyDrafts[thread.id] ?? ComposerDraft() },
+                    set: { store.chatReplyDrafts[thread.id] = $0 }
+                ))
+                .markingKey(question?.mark)
+                .onSubmit { if question == nil { store.sendChatMessage(threadId: thread.id) } else { savePasted() } }
+                .onKeyPress(.escape) {
+                    guard question != nil else { return .ignored }
+                    store.secrets(in: thread.id).dismiss()
+                    return .handled
+                }
+                .disabled(draft.isSending)
+                .frame(minWidth: 120, minHeight: 28)
+                .padding(.vertical, 3)
 
                 Button {
                     switcherTab = store.queuedChatSwitchByThread[thread.id]?.provider ?? thread.pickerChoice
                     isHarnessSwitcherOpen.toggle()
                 } label: {
-                    HStack(spacing: 5) {
-                        ProviderBrandGlyph(provider: thread.pickerChoice.id, size: 20)
-                        if thread.guardrails == nil || chatSize.width >= 520 {
+                    HStack(spacing: 4) {
+                        ProviderBrandGlyph(provider: thread.pickerChoice.id, size: 18)
+                        if thread.guardrails == nil || chatSize.width >= 560 {
                             Text(store.directChatModelLabel(provider: thread.pickerChoice, modelId: thread.modelId))
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(ToolrollPalette.ink)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(ToolrollPalette.muted)
                                 .lineLimit(1)
-                            if let eff = thread.effort, !eff.isEmpty {
-                                Text("· \(eff)")
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(ToolrollPalette.muted)
-                            }
+                                .truncationMode(.middle)
+                                .frame(maxWidth: 130)
                         }
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 8.5, weight: .semibold))
+                            .font(.system(size: 8, weight: .semibold))
                             .foregroundStyle(ToolrollPalette.muted)
                     }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
+                    .padding(.horizontal, 7)
+                    .frame(height: 28)
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .fixedSize()
                 .accessibilityLabel(store.directChatModelLabel(provider: thread.pickerChoice, modelId: thread.modelId))
                 .popover(isPresented: $isHarnessSwitcherOpen, arrowEdge: .top) {
                     inChatHarnessSwitcherPopover
                 }
 
-                if let queued = store.queuedChatSwitchByThread[thread.id], isRunning {
-                    HStack(spacing: 4) {
-                        StatusGlyph(tone: .queued)
-                        Text("Switching to \(store.agentName(for: queued.provider)) after this turn…")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(ToolrollPalette.muted)
-                            .lineLimit(1)
-                    }
-                }
-
-                Spacer()
                 if isRunning {
                     Button {
                         guard canStopFromKeyboard(), !isHarnessSwitcherOpen, !isUsagePopoverOpen, !isPosturePopoverOpen else { return }
                         store.stopChatThread(threadId: thread.id)
                     } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "stop.fill")
-                                .font(.system(size: 9))
-                            if thread.guardrails == nil || chatSize.width >= 380 {
-                                Text("Stop")
-                            }
-                        }
-                        .font(.system(size: 12, weight: .medium))
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .frame(width: 28, height: 28)
+                            .foregroundStyle(ToolrollPalette.ink)
+                            .background(ToolrollPalette.raised, in: Circle())
                     }
-                    .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                    .buttonStyle(.plain)
                     .accessibilityLabel("Stop")
                     .help("Stop")
                     .keyboardShortcut(.cancelAction)
                 }
+
                 if !draft.isQueued {
                     Button {
                         store.sendChatMessage(threadId: thread.id)
                     } label: {
-                        HStack(spacing: 4) {
-                            Text(draft.isSending ? "Sending…" : isRunning ? "Send after turn" : draft.problem == nil ? "Send" : "Retry")
-                                .fixedSize()
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 10, weight: .bold))
+                        Group {
+                            if draft.isSending {
+                                ProgressView().controlSize(.mini)
+                            } else if draft.problem != nil {
+                                Text("Retry")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .padding(.horizontal, 10)
+                                    .frame(height: 28)
+                            } else {
+                                Image(systemName: "arrow.up")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .frame(width: 28, height: 28)
+                            }
                         }
-                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(draft.isEmpty || draft.isSending || question != nil ? ToolrollPalette.muted : ToolrollPalette.onTint)
+                        .background(
+                            draft.isEmpty || draft.isSending || question != nil ? ToolrollPalette.raised : ToolrollPalette.tint,
+                            in: Capsule()
+                        )
                     }
-                    .buttonStyle(KitButtonStyle(thread.pendingStep == nil ? .primary : .ghost, compact: true))
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(draft.isSending ? "Sending…" : isRunning ? "Send after turn" : draft.problem == nil ? "Send" : "Retry")
+                    .help(isRunning ? "Send after turn" : "Send")
                     .disabled(draft.isEmpty || draft.isSending || question != nil)
                 }
             }
         }
-        .padding(12)
-        .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: currentAttachments.isEmpty && question == nil ? DesignTokens.radiusComposer : DesignTokens.radiusXl, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(isComposerDropTargeted ? ToolrollPalette.live : .clear, lineWidth: 1)
+            RoundedRectangle(cornerRadius: currentAttachments.isEmpty && question == nil ? DesignTokens.radiusComposer : DesignTokens.radiusXl, style: .continuous)
+                .strokeBorder(isComposerDropTargeted ? ToolrollPalette.live : ToolrollPalette.line.opacity(0.45), lineWidth: isComposerDropTargeted ? 1.5 : 0.75)
         )
         .onComposerPaste(isActive: !store.activeProfile.isDemo && replyFocused) { incoming in
             addChatAttachments(incoming, to: store.chats)
@@ -1643,8 +1659,8 @@ public struct AgentChatView: View {
                 addChatAttachments(incoming, to: chats)
             }
         }
-        .padding(.horizontal, 24)
-        .padding(.bottom, 14)
+        .padding(.horizontal, 20)
+        .padding(.bottom, 12)
         .padding(.top, 6)
         .frame(maxWidth: 868)
         .frame(maxWidth: .infinity)

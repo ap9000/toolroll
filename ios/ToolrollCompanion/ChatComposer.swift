@@ -42,6 +42,7 @@ struct ChatComposer: View {
     @State private var voice = VoiceInputController()
     @FocusState private var focused: Bool
     @Environment(\.toolrollThemeColors) private var colors
+    @Environment(\.toolrollAppearance) private var appearance
     @ScaledMetric(relativeTo: .body) private var arrowSize: CGFloat = 32
 
     private var count: Int { text.trimmingCharacters(in: .whitespacesAndNewlines).count }
@@ -85,11 +86,11 @@ struct ChatComposer: View {
                                 } else {
                                     Image(systemName: "arrow.up")
                                         .font(.system(size: min(arrowSize, 56) * 0.47, weight: .bold))
-                                        .foregroundStyle(sendable ? ToolrollTheme.onInk : ToolrollTheme.muted)
+                                        .foregroundStyle(sendable ? appearance.onTint : ToolrollTheme.muted)
                                 }
                             }
                             .frame(width: min(arrowSize, 56), height: min(arrowSize, 56))
-                            .background(Circle().fill(sendable ? ToolrollTheme.ink : colors.surfaceRaised))
+                            .background(Circle().fill(sendable ? appearance.tint : colors.surfaceRaised))
                             .frame(minWidth: 44, minHeight: 44)
                             .contentShape(Rectangle())
                         }
@@ -288,10 +289,11 @@ private struct ComposerFill: ViewModifier {
     @Environment(\.toolrollThemeColors) private var colors
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
         // The system fill is translucent. Composite it on a cell, never on scrolling text.
         content.background(colors.composerFill(scheme), in: shape)
             .background(colors.surfaceCell, in: shape)
+            .overlay(shape.strokeBorder(DesignTokens.separator.opacity(0.45), lineWidth: 0.5))
     }
 }
 

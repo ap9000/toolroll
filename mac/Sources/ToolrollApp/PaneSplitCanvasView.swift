@@ -4,7 +4,7 @@ import ToolrollCore
 import ToolrollSharedUI
 
 struct PaneSplitCanvasView<PrimaryContent: View>: View {
-    static var paneGap: CGFloat { 6 }
+    static var paneGap: CGFloat { 8 }
 
     @Bindable var store: WorkbenchStore
     @ViewBuilder let primaryContent: () -> PrimaryContent
@@ -28,7 +28,7 @@ struct PaneSplitCanvasView<PrimaryContent: View>: View {
                 nodeView(store.paneWorkspace.root)
             }
         }
-        .padding(usesTerminalFlushLayout ? 0 : Self.paneGap)
+        .padding(usesTerminalFlushLayout ? EdgeInsets() : EdgeInsets(top: 6, leading: 4, bottom: 10, trailing: 10))
         .background(ToolrollPalette.ground)
     }
 

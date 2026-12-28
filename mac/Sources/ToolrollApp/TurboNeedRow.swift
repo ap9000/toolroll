@@ -5,27 +5,24 @@ import ToolrollSharedUI
 struct TurboNeedRow: View {
     let store: WorkbenchStore
     let need: NeedRow
-    @Environment(\.toolrollSecondary) private var muted
 
     var body: some View {
         if let id = need.turboThreadId {
             Button { store.openTurboChat(id) } label: {
-                HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Allow this step?").font(.headline).foregroundStyle(ToolrollPalette.ink)
-                        Text(verbatim: store.turboTitle(need))
-                            .font(.callout).foregroundStyle(muted).lineLimit(2)
-                    }
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(muted).accessibilityHidden(true)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .background(store.selectedChatThreadId == id ? ToolrollPalette.tintSoft : .clear,
-                            in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .contentShape(Rectangle())
+                SidebarInsetRow(
+                    title: "Allow this step?",
+                    age: need.age,
+                    project: need.project,
+                    preview: store.turboTitle(need),
+                    host: nil,
+                    tone: .needs,
+                    showsGlyph: true,
+                    isSelected: store.selectedChatThreadId == id,
+                    emphasized: true
+                )
             }
             .buttonStyle(.plain)
+            .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 6))
             .accessibilityHint("Open chat")
         }
     }
