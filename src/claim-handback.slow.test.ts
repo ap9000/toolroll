@@ -202,17 +202,17 @@ describe("a claimed task whose start failed goes straight back", () => {
           openDatabase: file => {
             const store = openStore(file), before = agentRuns;
             shortWriterWait(store); // the worker's own
-            const { saveWorktree, transact, currentLiveLease } = store;
+            const saveWorktree = store.saveWorktree.bind(store), transact = store.transact.bind(store), currentLiveLease = store.currentLiveLease.bind(store);
             let saving = false;
             // The save is the first thing written once the checkout is back; handing the task back starts with its claim.
-            store.saveWorktree = row => { saving = agentRuns > before && row.releasedAt !== null; saveWorktree.call(store, row); };
+            store.saveWorktree = row => { saving = agentRuns > before && row.releasedAt !== null; saveWorktree(row); };
             store.transact = body => {
               if (saving && !(store.raw() as { isTransaction?: boolean }).isTransaction) { saving = false; other.exec("BEGIN IMMEDIATE"); since = performance.now(); }
-              return transact.call(store, body) as ReturnType<typeof body>;
+              return transact(body) as ReturnType<typeof body>;
             };
             store.currentLiveLease = (...given) => {
               if (other.isTransaction) { waits.push(performance.now() - since); other.exec("ROLLBACK"); }
-              return currentLiveLease.apply(store, given);
+              return currentLiveLease(...given);
             };
             return store;
           },
