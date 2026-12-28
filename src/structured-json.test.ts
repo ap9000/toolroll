@@ -3,7 +3,7 @@ import fc from "fast-check";
 import { PROPERTY } from "../test/property.js";
 import { agentSaidTail } from "./agent-said.js";
 import { contractChangesOf } from "./contract-changes.js";
-import { hiddenByEither, redactSecretLines, savedAgentAnswer, scanForSecrets } from "./evidence.js";
+import { hiddenByAny, redactSecretLines, savedAgentAnswer, scanForSecrets } from "./evidence.js";
 import { cleanFindingText } from "./findings.js";
 import { parseDecision, parseHandoff } from "./decision.js";
 import { parsePlan, parsePlanRevisionProposal, parseProgressSnapshot } from "./plan.js";
@@ -250,7 +250,7 @@ describe("keys in what an agent wrote", () => {
       expect(hidden.filter(one => shown.includes(one))).toEqual([]);
       for (const key of [aws, long, secret, "hunter22"]) if (!byLine.includes(key) || !byText.includes(key)) expect(shown).not.toContain(key);
       // The same for a text of its own, a finding's or a scout's.
-      const kept = withoutKeys(raw), either = hiddenByEither(raw, kept);
+      const kept = withoutKeys(raw), either = hiddenByAny(raw);
       expect(parts.filter(one => (!byLine.includes(one) || !kept.includes(one)) && either.includes(one))).toEqual([]);
     }), PROPERTY);
   });
@@ -268,6 +268,25 @@ describe("keys in what an agent wrote", () => {
       expect(said).not.toContain(aws);
       expect(said).not.toContain("leftleft");
     }
+  });
+
+  test("an address loses its query whatever else on its line is hidden", () => {
+    const said = agentSaidTail(`Used ${aws}.\nRead http://intranet/${"aB3/".repeat(12)}page?code=x7y8 then.\nSee http://intranet/docs?code=z9 too.`).join("\n");
+    expect(said).toMatch(/Read .*then\./);
+    expect(said).toContain("http://intranet/docs?[hidden] too.");
+    expect(said).not.toMatch(/x7y8|z9/);
+  });
+
+  test("no address in an agent's last words shows its query or password, or a key's other half, wherever the key is", () => {
+    const place = fc.constantFrom("", "/docs", `/${"aB3/".repeat(12)}page`, `/${secret}`, `/${aws}`), host = fc.constantFrom("intranet", "files.example.com", "app:hunter22@db.internal");
+    const query = fc.constantFrom("", "?code=x7y8", "#x7y8", `?key=${aws}&code=x7y8`, `?key=${secret}`);
+    const piece = fc.oneof(fc.tuple(host, place, query).map(parts => `https://${parts.join("")}`), fc.constantFrom(aws, secret, "It works.", "src/app.ts", "\n", "\n"));
+    fc.assert(fc.property(fc.array(piece, { maxLength: 8 }), pieces => {
+      const raw = pieces.join(" "), said = agentSaidTail(raw).join("\n");
+      expect(said).not.toMatch(/x7y8|hunter22/);
+      if (raw.includes(aws)) for (const key of [aws, secret]) expect(said).not.toContain(key);
+    }), PROPERTY);
+    expect(agentSaidTail("Pushed 3f2a9c1d4e5b6a7f8091a2b3c4d5e6f708192a3b to https://git.example.com/team/app/pull/7?tab=files. Ship it?")).toEqual(["Pushed 3f2a9c1d4e5b6a7f8091a2b3c4d5e6f708192a3b to https://git.example.com/team/app/pull/7?[hidden] Ship it?"]);
   });
 
   test("a file is kept as it was read, so a property written twice keeps only what counts", () => {

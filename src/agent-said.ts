@@ -6,9 +6,9 @@
  * control characters stripped; a folder on this computer (any absolute path) said as "[path]", a key-shaped line
  * hidden, and anything the outbound privacy rule (outbound-privacy.ts) would still refuse dropped whole.
  */
-import { hiddenByEither } from "./evidence.js";
+import { hiddenByAny } from "./evidence.js";
 import { privateWords } from "./outbound-privacy.js";
-import { withoutKeys } from "./secret-shapes.js";
+import { type Hidden, withoutKeys } from "./secret-shapes.js";
 
 export const AGENT_SAID_LINES = 8;
 export const AGENT_SAID_CHARS = 200;
@@ -122,7 +122,7 @@ const cutStart = (line: string): string => `… ${line.replace(/^[^\s"'`<>]*[\s"
 const capped = (line: string): string => line.length <= LINE_AT_MOST ? line : cutStart(line.slice(-(LINE_AT_MOST - 2)));
 /** A web address's userinfo ("https://user:pass@") and its query and fragment (where tokens ride): hidden. */
 const URL_USERINFO = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@"'`<>]+@/gi;
-const URL_QUERY = /\b([a-z][a-z0-9+.-]*:\/\/(?:\[redacted: [a-z-]+\]|[^\s?#"'`<>])*)[?#](?:\[redacted: [a-z-]+\]|[^\s"'`<>])*/gi;
+const URL_QUERY = /\b([a-z][a-z0-9+.-]*:\/\/[^\s?#"'`<>]*)[?#][^\s"'`<>]*/gi;
 
 /** A web address and its query or fragment (the second group), as the cleaning above leaves them. */
 const ADDRESS_QUERY = /\b[a-z][a-z0-9+.-]*:\/\/[^\s?#"'`<>]*([?#][^\s"'`<>]*)?/gi;
@@ -150,9 +150,9 @@ export function agentSaidTail(text: string | null | undefined): string[] {
   // Every line at most LINE_AT_MOST before any pattern reads it.
   const bounded = plain.split("\n").map((line, at) => capped(at === 0 && sliced ? cutStart(line) : line));
   // A web address's userinfo, query and fragment are hidden apart, so the address itself survives the key scan's line rule.
-  const addresses = bounded.map(line => line.replace(URL_USERINFO, "$1[hidden]@")).join("\n");
-  const withoutQueries = (said: string): string => said.replace(URL_QUERY, "$1?[hidden]");
-  const redacted = hiddenByEither(withoutQueries(addresses), withoutQueries(withoutKeys(addresses)));
+  const said = bounded.join("\n");
+  const inAddresses = (pattern: RegExp, shown: string): Hidden[] => [...said.matchAll(pattern)].map(({ 0: address, 1: before = "", index }) => ({ start: index + before.length, end: index + address.length, shown }));
+  const redacted = hiddenByAny(said, { apart: [...inAddresses(URL_USERINFO, "[hidden]@"), ...inAddresses(URL_QUERY, "?[hidden]")] });
   const lines = redacted.split("\n")
     // A network address is never a folder on this computer: kept whole (its secrets hidden above) while paths are said
     // as [path]. It ends where its query does (a space, a quote or an angle bracket), so a path written right after it

@@ -50,7 +50,7 @@ import { MARKER as LEASE_MARKER } from "./worktree.js";
 import { liveLogContext } from "./live-detail.js";
 import { taskLog } from "./agent-pulse.js";
 import { proveTreeUntouched, snapshotIgnored } from "./tree-proof.js";
-import { hiddenByEither, scanForSecrets } from "./evidence.js";
+import { hiddenByAny, scanForSecrets } from "./evidence.js";
 import { valueWithoutKeys } from "./secret-shapes.js";
 import { CLAUDE_LIMITS } from "./scope.js";
 import { projectToolsOf, toolLaunchFor } from "./project-tools.js";
@@ -752,15 +752,16 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
     // same high-confidence detector the diff capture uses.
     // File names, URLs and captions too (review 826): a screenshot is read by the name the scout gave it, but
     // stored, captioned and passed on only under its scrubbed one.
-    const names = scrubbedImageNames(validated.images);
-    const linkScrubbed = [...validated.items, ...validated.images].some(one => scrubUrl(one.url).scrubbed);
-    const named = keepImages(validated, names), link = <T extends { url: string }>(one: T): T => ({ ...one, url: scrubUrl(one.url).url });
-    const linked: ParsedReport = { ...named, items: named.items.map(link), images: named.images.map(link) };
-    // Read beside the report as the scout wrote it: a key in a link is gone from the scrubbed one.
-    const [, withoutItsKeys] = valueWithoutKeys([named, linked]) as [ParsedReport, ParsedReport];
+    // Every text is judged by the whole report as the scout wrote it, also by an image that is left out below.
+    const beside = valueWithoutKeys(validated) !== validated;
+    const clean = (text: string): string => hiddenByAny(text, { beside });
+    // A link still showing a key keeps only its site, as in scrubUrl.
+    const link = (text: string): string => { const { url } = scrubUrl(text); return clean(url) === url ? url : `${new URL(url).origin}/`; };
+    const names = scrubbedImageNames(validated.images, clean);
+    const named = keepImages(validated, names, link);
     // The one report that travels on: what is stored, shown and told a person.
-    const { report, redacted: redactedText } = redactReport(linked, withoutItsKeys);
-    const redacted = redactedText || withoutItsKeys !== linked || linkScrubbed || [...names].some(([file, name]) => file !== name);
+    const report = redactReport(named, clean, link);
+    const redacted = JSON.stringify(report) !== JSON.stringify(named) || validated.images.some(one => link(one.url) !== one.url) || [...names].some(([file, name]) => file !== name);
 
     // The whole VALIDATED payload is the artifact: re-serialized from the
     // parsed shape, so what the page renders is exactly what passed the
@@ -799,12 +800,12 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
   /** Each image the report names, verified and stored as screenshot evidence with its sha256, caption and source
    * URL. One that isn't a plain PNG or JPEG file in the output folder, or is over the size cap, is left out, its
    * item keeps no picture, and the report says so; the findings themselves still arrive. */
-  function keepImages(report: ParsedReport, names: ReadonlyMap<string, string>): ParsedReport {
+  function keepImages(report: ParsedReport, names: ReadonlyMap<string, string>, link: (url: string) => string): ParsedReport {
     const kept: ReportImage[] = [];
     const refused: string[] = [];
     for (const image of report.images) {
       const file = names.get(image.file) ?? image.file;
-      const url = scrubUrl(image.url).url;
+      const url = link(image.url);
       const checked = readReportImage(imageFolder, image.file);
       if (!checked.ok) {
         refused.push(`${file.slice(0, 100)} (${checked.problem})`);
@@ -920,25 +921,15 @@ export function touchesPlanFile(event: Record<string, unknown>): boolean {
   });
 }
 
-/** Redact credential-shaped lines in every field; say whether any were. `kept` is the same report without the keys in it. */
-function redactReport(report: ParsedReport, kept: ParsedReport): { report: ParsedReport; redacted: boolean } {
-  let redacted = false;
-  const clean = (text: string, left: string): string => {
-    redacted ||= scanForSecrets(text).length > 0;
-    return hiddenByEither(text, left);
-  };
-  // A link still showing a key keeps only its site, as in scrubUrl.
-  const link = (url: string, left: string): string => left === url ? url : `${new URL(url).origin}/`;
+/** The report with every text and link in it cleaned. */
+function redactReport(report: ParsedReport, clean: (text: string) => string, link: (url: string) => string): ParsedReport {
   return {
-    report: {
-      title: clean(report.title, kept.title),
-      summary: clean(report.summary, kept.summary),
-      report: clean(report.report, kept.report),
-      followUps: report.followUps.map((one, at) => ({ title: clean(one.title, kept.followUps[at]!.title), goal: clean(one.goal, kept.followUps[at]!.goal) })),
-      items: kept.items.map((one, at) => ({ ...one, url: link(report.items[at]!.url, one.url), title: clean(report.items[at]!.title, one.title), why: clean(report.items[at]!.why, one.why) })),
-      images: kept.images.map((one, at) => ({ ...one, url: link(report.images[at]!.url, one.url), caption: clean(report.images[at]!.caption, one.caption) })),
-    },
-    redacted,
+    title: clean(report.title),
+    summary: clean(report.summary),
+    report: clean(report.report),
+    followUps: report.followUps.map(one => ({ title: clean(one.title), goal: clean(one.goal) })),
+    items: report.items.map(one => ({ ...one, title: clean(one.title), why: clean(one.why), url: link(one.url) })),
+    images: report.images.map(one => ({ ...one, caption: clean(one.caption), url: link(one.url) })),
   };
 }
 
@@ -990,10 +981,10 @@ function safeDecode(text: string): string {
 }
 
 /** Each image's name as stored and shown: its own, unless it carries a credential, then `screenshot-<n>`. */
-function scrubbedImageNames(images: readonly ReportImage[]): Map<string, string> {
+function scrubbedImageNames(images: readonly ReportImage[], clean: (text: string) => string): Map<string, string> {
   const taken = new Set(images.map(one => one.file));
   return new Map(images.map((one, index) => {
-    if (scanForSecrets(one.file).length === 0) return [one.file, one.file];
+    if (clean(one.file) === one.file) return [one.file, one.file];
     const extension = /\.jpe?g$/i.test(one.file) ? ".jpg" : ".png";
     let name = `screenshot-${index + 1}${extension}`;
     for (let again = 2; taken.has(name); again += 1) name = `screenshot-${index + 1}-${again}${extension}`;
