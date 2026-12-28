@@ -234,7 +234,7 @@ export function workflowAdjusts({ store, clock, setup, runner = run }: { store: 
           [step.secrets, mac] = [[...new Set([...step.secrets ?? [], text])], true];
           rows.push({ label: named(step.id), text: "Gets a saved secret" });
           break;
-        default: return unusable;
+        case "schedule": case "pause": case "merge": case "wait": case "set": return unusable;
       }
     }
     if (drawing.options?.length === 0) delete drawing.options;
@@ -272,6 +272,8 @@ export function workflowAdjusts({ store, clock, setup, runner = run }: { store: 
         return moved.length === 0 ? cant("It’s set that way already.") : { state: "proposal", rows: moved.map(({ option, to }) => ({ label: option!.label, text: to!.label })),
           taps: moved.map(({ option, to }) => ({ ...target, act: "option", option: option!.id, from: option!.value, to: to!.id })) };
       }
+      // Changes to the steps or the options themselves, drawn below.
+      case "option": case "remove": case "instructions": case "script": case "project": case "secret": break;
     }
     const made = drawn(changes, from, who);
     if (typeof made === "string") return cant(made);
