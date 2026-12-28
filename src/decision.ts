@@ -21,6 +21,7 @@ import { readDecisionPayload, type DecisionPayload } from "./contracts/decision.
 import { HANDOFF_RESULT_CONCLUSION_MAX_CHARS, HANDOFF_RESULT_MAX_TOKENS, type HandoffChange, type HandoffFindingReply, type HandoffVerification } from "./contracts/handoff.js";
 import { sanitizeHarnessProblems, type HarnessProblem } from "./contracts/harness-problem.js";
 import { TEXT_LIMITS } from "./text-limits.js";
+import { withoutKeys } from "./secret-shapes.js";
 
 /** A decision as read: the payload's fields, its text trimmed, and the optional ones present or null. */
 export type ParsedDecision = Omit<DecisionPayload, "assignee" | "deadline"> & {
@@ -540,7 +541,9 @@ export function parseHandoff(
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(normalizeStructuredJson(raw).text);
+    // Every text in it, whichever field and whichever turn wrote it: what follows shortens them, and then they are kept
+    // on the run, in the commit's message and in the saved result.
+    parsed = JSON.parse(normalizeStructuredJson(raw).text, (_key, value: unknown) => typeof value === "string" ? withoutKeys(value) : value);
   } catch (error) {
     return {
       ok: false,

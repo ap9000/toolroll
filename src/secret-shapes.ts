@@ -60,6 +60,12 @@ export function isPlaceholderSecret(name: string, line: string, match: RegExpExe
   return reservedHost(host) || repeatedFiller(password);
 }
 
+/** One field an agent wrote, without a key in it. The whole field goes: a key's end is never certain, and this runs before
+ * anything shortens the text, because part of a key no longer looks like one. */
+export function withoutKeys(text: string): string {
+  const hit = SECRET_PATTERNS.find(one => one.pattern.test(text));
+  return hit === undefined ? text : `[redacted: ${hit.name} detected on this line]`;
+}
 
 /** A message with one kind of line ending. A form sends CR LF where its text field holds LF, so a place or a yes for one is wrong for the other. */
 export const plainLines = (text: string): string => text.replace(/\r\n?/g, "\n");

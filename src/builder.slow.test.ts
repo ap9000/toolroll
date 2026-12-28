@@ -62,7 +62,7 @@ function bootstrapApprover(store: Store): string {
 }
 const AGENT_SAID = JSON.stringify({ result: "Added the guard and a test for it." });
 
-import { cpSync, existsSync as existsSync2, mkdtempSync, realpathSync, rmSync, readFileSync, renameSync as renameSync2, writeFileSync as writeSync2 } from "node:fs";
+import { cpSync, existsSync as existsSync2, mkdtempSync, readdirSync as readdirSync2, realpathSync, rmSync, readFileSync, renameSync as renameSync2, writeFileSync as writeSync2 } from "node:fs";
 import { steerStandingWords } from "./steer-status.js";
 import { tmpdir as tmpdir2 } from "node:os";
 import { join as join2 } from "node:path";
@@ -5150,14 +5150,35 @@ describe("an agent that stops before its handoff keeps its work (run 2085)", () 
     expect(tables.filter(one => JSON.stringify(store.handle.prepare(`SELECT * FROM "${one.name}"`).all()).includes(start))).toEqual([]);
   });
 
-  test("a key in the conclusion of a failed build is not kept on its run", async () => {
-    const { runId, result } = buildWith(async (_file, args) => {
-      writeSync2(join2(wt, doneFrom(promptOf(args))), JSON.stringify({ version: 2, status: "failed", conclusion: `Refused with ${keyShaped}` }));
-      return { ...OK, stdout: AGENT_SAID };
+  test.each(["the build's own turn", "the turn that finishes a missing handoff"])("a key an agent writes in its result is in no commit, no saved file and no row: %s", async from => {
+    // Built here, so no key-shaped text sits in the source. Cut short, its start no longer matches a key's pattern.
+    const keyShaped = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join("");
+    const start = keyShaped.slice(0, 8);
+    const list = [`Used ${keyShaped}`, `${"x".repeat(230)} ${keyShaped}`];
+    let turns = 0;
+    const { result } = buildWith(async (_file, args) => {
+      turns++;
+      writeSync2(join2(wt, "names.ts"), "export const name = \"new\";\n");
+      if (turns === 1 && from !== "the build's own turn") return { ...OK, stdout: JSON.stringify({ result: "Renamed.", session_id: "sess-1" }) };
+      writeSync2(join2(wt, doneFrom(promptOf(args))), JSON.stringify({ version: 2, status: "completed", conclusion: `Renamed it with ${keyShaped}.`,
+        changes: [...list, { path: "names.ts", summary: list[0] }], verification: [...list, { command: list[0], status: "passed", detail: list[0] }], followUps: list,
+        decisions: list, assumptions: list, notDone: list, risks: list, rootCause: list[0], checkedSurfaces: list,
+        harnessProblems: [{ kind: "other", summary: list[0], target: list[1], detail: list[0] }] }));
+      return { ...OK, stdout: JSON.stringify({ result: "Renamed.", session_id: "sess-1" }) };
     });
     const ended = await result;
-    expect(ended).toMatchObject({ ok: false, reason: "agent-reported" });
-    expect(JSON.stringify([ended, store.getRun(runId)])).not.toContain(keyShaped);
+    expect(ended).toMatchObject({ ok: true, committed: true });
+    expect(turns).toBe(from === "the build's own turn" ? 1 : 2);
+    expect(JSON.stringify(ended)).not.toContain(start);
+    expect(sh("log", "--format=%B")).toContain("[redacted: aws-access-key");
+    expect(sh("log", "--format=%B")).not.toContain(start);
+    const saved = readdirSync2(evidence, { recursive: true, withFileTypes: true }).filter(one => one.isFile())
+      .map(one => ({ name: one.name, text: readFileSync(join2(one.parentPath, one.name), "utf8") }));
+    expect(saved.map(one => one.name).some(name => name.includes("handoff"))).toBe(true);
+    expect(saved.filter(one => one.text.includes(start)).map(one => one.name)).toEqual([]);
+    const tables = store.handle.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[];
+    expect(tables.length).toBeGreaterThan(50);
+    expect(tables.filter(one => JSON.stringify(store.handle.prepare(`SELECT * FROM "${one.name}"`).all()).includes(start))).toEqual([]);
   });
 
   test.each([null, "{broken", "x".repeat(16 * 1024 + 1), JSON.stringify({ version: 2, status: "completed", conclusion: "" })])("an absent or invalid handoff %# resumes in the same session and preserves its work", async invalid => {
