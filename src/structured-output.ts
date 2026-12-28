@@ -20,6 +20,7 @@ export const STRUCTURED_REPAIR_TIMEOUT_MS = 5 * 60_000;
  * notes concise without imposing a second, stricter transport contract. */
 export const REVIEW_OUTPUT_LIMITS = { comments: 40, criteria: 12, note: TEXT_LIMITS.reviewNote, path: TEXT_LIMITS.reviewPath } as const;
 
+import { agentFileWithoutKeys } from "./structured-json.js";
 export { normalizeStructuredJson } from "./structured-json.js";
 
 export type StructuredAttemptPhase = "planner" | "reviewer" | "builder-proof";
@@ -54,7 +55,8 @@ export function storeStructuredAttempt(
   const rawBytes = Buffer.isBuffer(args.raw) ? args.raw : Buffer.from(args.raw, "utf8");
   const rawText = rawBytes.toString("utf8");
   const hits = scanForSecrets(rawText);
-  const content = hits.length === 0 ? rawBytes : Buffer.from(redactSecretLines(rawText, hits), "utf8");
+  const lines = hits.length === 0 ? rawText : redactSecretLines(rawText, hits), kept = agentFileWithoutKeys(lines);
+  const content = kept === rawText ? rawBytes : Buffer.from(kept, "utf8");
   // `accepted: false` can mean strict validation, provider status, session
   // identity, or another provenance gate rejected the bytes. Keep the
   // evidence wording honest without pretending every refusal was a parser
@@ -77,7 +79,7 @@ export function storeStructuredAttempt(
     `${args.phase} response ${args.attempt} from run ${args.authoredRunId} (${state})`,
     args.now,
     {
-      redacted: hits.length > 0,
+      redacted: kept !== rawText,
       captureStatus: args.accepted ? "ok" : "failed",
       sourceBytesOriginal: args.sourceBytesOriginal ?? rawBytes.length,
     },
