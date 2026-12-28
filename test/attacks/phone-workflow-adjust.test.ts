@@ -26,7 +26,7 @@ import type { WorkflowEdit, WorkflowList, WorkflowReview } from "../../src/workf
 /** What a person asks for in plain words on a paired iPhone, with Claude's side played by the test. Whatever Claude
  * answers, nothing changes without the taps and the passkey every other change takes. */
 let store: Store, dir: string, actions: CompanionActionHandlers, phone: PairedDevicePrincipal, project: string, clock = now;
-let adjusts: ReturnType<typeof workflowAdjusts>, answer: unknown, prompts: string[];
+let adjusts: ReturnType<typeof workflowAdjusts>, answer: unknown, prompts: string[], authority: { name: string; token: string };
 const key = simulatedPasskey();
 const handle = () => derivePasskeyUserHandle(store.workspaceIdentity().id, "sam");
 const other = "/repos/returns";
@@ -43,7 +43,9 @@ beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "so-adjust-"));
   [store, clock, prompts] = [openStore(":memory:"), now, []];
   const op = addApprover(store, "operator", now);
-  if (!op.ok || !addApprover(store, "sam", now, { name: "operator", token: op.token }).ok) throw Error("approvers");
+  if (!op.ok) throw Error("approvers");
+  authority = { name: "operator", token: op.token };
+  if (!addApprover(store, "sam", now, authority).ok) throw Error("approvers");
   expect(store.setAccountProjects("sam", [repo], "operator", now).ok).toBe(true);
   store.upsertProject(repo, "Shop", now);
   store.upsertProject(other, "Returns", now);
@@ -82,6 +84,8 @@ const skip = change("option", { label: "Skip major bumps", kind: "toggle", steps
 /** Asks, and waits for the answer Claude is played to give. */
 async function ask(id: number, said: string, given: unknown, more: Record<string, unknown> = {}): Promise<AdjustReply> {
   answer = given;
+  // At a person's pace.
+  clock = new Date(clock.getTime() + 10_000);
   const { id: job } = adjusts.adjust(standing("sam"), { workflow: target(id), said, ...more });
   for (;;) {
     await turned();
@@ -165,6 +169,45 @@ test("an answer that isn't a change this workflow can take comes to nothing", as
   expect(store.getFlow(id)).toEqual(before);
 });
 
+test("what changes nothing is never something to sign, and the same words set another way is only a switch", async () => {
+  const id = upkeep({ desk: false }), before = store.getFlow(id), same = change("option", { option: "audit", label: "Security audit", kind: "toggle", steps: ["update"], values: [{ label: "", says: audit.values[0]!.says }, { label: "", says: "" }] });
+  const told = change("instructions", { step: "update", text: "Update the desk’s private list first." });
+  for (const nothing of [[{ ...same, text: "Off" }], [{ ...same, text: "" }], [told], [{ ...same, text: "off" }, told], [change("set", { option: "audit", text: "off" })], [change("script", { step: "look", text: "tell-desk" })]])
+    expect(await ask(id, "Do it", changes(...nothing)), JSON.stringify(nothing)).toMatchObject({ state: "cant", said: "That’s how it already works." });
+  // Saving the drawing would leave it off: it is flipped instead, by the road a flip takes.
+  const on = await proposal(id, "Have the audit on", { ...same, text: "On" });
+  expect([on.signed, on.rows, on.taps]).toEqual([undefined, [{ label: "Security audit", text: "On" }], [expect.objectContaining({ act: "option", option: "audit", from: "off", to: "on" })]]);
+  expect(await ask(id, "Do it", changes({ ...same, text: "On" }, skip))).toMatchObject({ state: "cant" });
+  // One thing that changes beside one that doesn't: only what changes is said.
+  expect((await proposal(id, "Do it", told, skip)).rows.map(row => row.label)).toEqual(["New option", "What it tells the agent", "Used in step"]);
+  expect(store.getFlow(id)).toEqual(before);
+});
+
+test("a secret is only ever one the person named", async () => {
+  const id = upkeep(), secret = change("secret", { step: "look", text: "DESK_TOKEN" });
+  for (const said of ["Do it", "Give it the token", "Give it the desk tokens"])
+    expect(await ask(id, said, changes(secret)), said).toMatchObject({ state: "cant", said: "Say the secret’s name, as it is saved on your Mac." });
+  await proposal(id, "Use DESK_TOKEN there", secret);
+  // Named a moment ago counts while it is the same conversation, and only then.
+  expect(await ask(id, "And let me skip major versions", changes(secret, skip))).toMatchObject({ state: "cant" });
+  const { id: earlier } = await proposal(id, "Use the desk token there", secret);
+  expect((await ask(id, "And let me skip major versions", changes(secret, skip), { earlier })).state).toBe("proposal");
+});
+
+test("asks are counted when they reach Claude, stopped or not", async () => {
+  const id = upkeep();
+  answer = changes(skip);
+  let refused = "";
+  for (let n = 0; n < 200; n++) try { adjusts.adjust(standing("sam"), { workflow: target(id), said: "Let me skip major versions" }); } catch (error) { refused = (error as Error).message; }
+  await turned();
+  expect([prompts.length, refused]).toEqual([6, "That’s a lot of changes in a minute. Wait a little, then try again."]);
+  // Another person has their own.
+  store.setAccountProjects("operator", [repo], "operator", now);
+  expect(() => adjusts.adjust(standing("operator"), { workflow: target(id), said: "Let me skip major versions" })).not.toThrow();
+  clock = new Date(clock.getTime() + 60_000);
+  expect((await ask(id, "Let me skip major versions", changes(skip))).state).toBe("proposal");
+});
+
 test("a workflow whose settings stay on the Mac tells Claude and the phone no more than its page does", async () => {
   const id = upkeep({ desk: true });
   expect(open(id).readOnly).toMatch(/Mac/);
@@ -189,8 +232,8 @@ const cards = () => store.handle.prepare("SELECT id, kind, state, payload_json F
 test("a script, a project or a secret waits for the Mac's review, once, and the phone can neither confirm nor read it", async () => {
   const id = upkeep(), before = store.getFlow(id);
   for (const [one, row] of [
-    [change("script", { step: "look", text: "tell-floor" }), "Runs another saved script"], [change("secret", { step: "look", text: "DESK_TOKEN" }), "Can use a secret saved on your Mac"],
-  ] as const) expect(await proposal(id, "Do it", one)).toEqual({ id: expect.any(String), state: "proposal", rows: [{ label: "Look it over", text: row }], said: expect.stringContaining("Mac") });
+    [change("script", { step: "look", text: "tell-floor" }), "Runs another saved script"], [change("secret", { step: "look", text: "DESK_TOKEN" }), "Can use a secret saved on your Mac: DESK_TOKEN"],
+  ] as const) expect(await proposal(id, "Do it with the desk token", one)).toEqual({ id: expect.any(String), state: "proposal", rows: [{ label: "Look it over", text: row }], said: expect.stringContaining("Mac") });
   const { id: job } = await proposal(id, "Give it the desk token", change("secret", { step: "look", text: "DESK_TOKEN" }));
   expect(() => adjusts.adjust(standing("sam"), { id: job, act: "send" })).toThrow(/Lead/);
   lead();
@@ -212,6 +255,20 @@ test("a script, a project or a secret waits for the Mac's review, once, and the 
   chat.close();
   expect(read).toContain("Review this on your Mac.");
   expect(read).not.toContain("DESK_TOKEN");
+});
+
+test("a request that can't be sent on says so plainly, and not what the workflow holds", async () => {
+  const id = upkeep(), { name, definitionJson, revision } = store.getFlow(id)!, drawn = JSON.parse(definitionJson) as FlowDefinition;
+  lead();
+  // Asked for by name, and moved to another project before it is sent.
+  if (!addApprover(store, "priya", now, authority).ok) throw Error("priya");
+  store.setAccountProjects("priya", [repo], "operator", now);
+  drawn.stages.find(step => step.id === "decide")!.approver = "priya";
+  expect(store.saveFlow(id, { name, definitionJson: JSON.stringify(drawn), sawRevision: revision, by: "sam" }, now)).toBe(true);
+  const { id: job } = await proposal(id, "Give it the desk token", change("secret", { step: "look", text: "DESK_TOKEN" }));
+  store.setAccountProjects("priya", [other], "operator", now);
+  expect(() => adjusts.adjust(standing("sam"), { id: job, act: "send" })).toThrow("This can’t be sent as the workflow is now. Open it on your Mac to change it.");
+  expect(cards()).toEqual([]);
 });
 
 test("an answer is for the person who asked and the workflow as it was", async () => {

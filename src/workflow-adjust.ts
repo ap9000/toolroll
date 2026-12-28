@@ -20,10 +20,13 @@ import { z } from "zod";
 import { placeApprovalCard } from "./agent-thread/slash-workflows.js";
 import { prepareSharedAction } from "./chat-actions.js";
 import type { CommandRunner } from "./claude-print.js";
+import { canonicalJson } from "./canonical-json.js";
 import { parseContract, toModelSchema } from "./contracts/contract.js";
 import { FLOW_OPTION_KINDS, type FlowDefinition, type FlowOption } from "./contracts/flow.js";
 import { hasDisguisedText } from "./decision.js";
+import { ActLimits, CHAT_SEND_LIMITS } from "./engine-service.js";
 import { run } from "./exec.js";
+import { sameTerms, storedValues } from "./flow-options.js";
 import { draftModel } from "./flow-steps.js";
 import { optionRows } from "./flows.js";
 import type { VerifiedApprover } from "./principal.js";
@@ -109,6 +112,9 @@ type Job = { id: string; owner: string; ask: Asking; turns: Turn[]; reply: Adjus
 const cant = (said: string): Reply => ({ state: "cant", said });
 const unusable = "That didn’t turn into a change that can be saved. Say it another way.";
 const gone = "That was a while ago. Ask again.";
+const asItIs = "That’s how it already works.";
+const nameTheSecret = "Say the secret’s name, as it is saved on your Mac.";
+const bare = (text: string) => ` ${text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim()} `;
 const oneAtATime = "That’s more than one kind of change. Ask for one at a time, like when it runs first.";
 const macOnly = "Change that on your Mac.";
 const reviewedOnMac = "This needs your Mac. It waits in the Lead chat there until you review it.";
@@ -182,7 +188,7 @@ export function workflowAdjusts({ store, clock, setup, runner = run }: { store: 
   }
 
   /** The same drawing with every change in it, each said in full; or why not. `mac`: only a review there may save it. */
-  function drawn(changes: Change[], from: Seen, who: VerifiedApprover): { drawing: FlowDefinition; rows: Row[]; mac: boolean } | string {
+  function drawn(changes: Change[], from: Seen, who: VerifiedApprover, turns: Turn[]): { drawing: FlowDefinition; rows: Row[]; mac: boolean } | string {
     const drawing = structuredClone(from.definition), rows: Row[] = [], words = told(from);
     let mac = from.restricted;
     const named = (id: string) => from.intent.steps.find(step => step.id === id)?.title ?? "";
@@ -193,6 +199,8 @@ export function workflowAdjusts({ store, clock, setup, runner = run }: { store: 
           const made = optionOf(change, { ...from, definition: drawing });
           if (!made) return unusable;
           const { option, old } = made, options = drawing.options ?? [];
+          // The same words set another way is a switch, which saving a drawing never does (storedValues).
+          if (old && sameTerms(old, option)) { if (old.value === option.value) break; return oneAtATime; }
           if (!old && options.length >= 8) return "A workflow holds up to 8 options. Remove one first.";
           drawing.options = old ? options.map(have => have === old ? option : have) : [...options, option];
           const [first, ...more] = optionRows(option, !old, named);
@@ -210,6 +218,7 @@ export function workflowAdjusts({ store, clock, setup, runner = run }: { store: 
           const says = plainLines(change.text).trim();
           if (from.restricted) return macOnly;
           if (!step || !words.has(step.id) || !says || says.length > limits.flowInstructions || safe(says) !== says || hasDisguisedText(says)) return unusable;
+          if (step.instructions === says) break;
           step.instructions = says;
           rows.push({ label: named(step.id), text: says });
           break;
@@ -217,6 +226,7 @@ export function workflowAdjusts({ store, clock, setup, runner = run }: { store: 
         case "script":
           if (step?.kind !== "check") return unusable;
           if (!store.flowScript(from.repo, text)) return "There’s no saved script with that name. Add it on your Mac first.";
+          if (step.script === text) break;
           [step.script, mac] = [text, true];
           rows.push({ label: named(step.id), text: "Runs another saved script" });
           break;
@@ -224,19 +234,26 @@ export function workflowAdjusts({ store, clock, setup, runner = run }: { store: 
           const [to, ...more] = who.repos.filter(repo => store.accountCanAccess(who.name, repo) && same(projectName(repo), text));
           if (step?.kind !== "task") return unusable;
           if (!to || more.length > 0) return "Choose the project on your Mac.";
+          if ((step.repo ?? from.repo) === to) break;
           [step.repo, mac] = [to, true];
           rows.push({ label: named(step.id), text: "Works in another project" });
           break;
         }
         case "secret":
           if (step?.kind !== "check" || !/^[A-Z][A-Z0-9_]{0,63}$/.test(text)) return macOnly;
-          [step.secrets, mac] = [[...new Set([...step.secrets ?? [], text])], true];
-          rows.push({ label: named(step.id), text: "Can use a secret saved on your Mac" });
+          // Only one the person named themselves, in any of their words so far: never one Claude came up with.
+          if (!turns.some(turn => "said" in turn && bare(turn.said).includes(bare(text)))) return nameTheSecret;
+          if (step.secrets?.includes(text)) break;
+          [step.secrets, mac] = [[...step.secrets ?? [], text], true];
+          rows.push({ label: named(step.id), text: `Can use a secret saved on your Mac: ${text}` });
           break;
         case "schedule": case "pause": case "merge": case "wait": case "set": return unusable;
       }
     }
     if (drawing.options?.length === 0) delete drawing.options;
+    // What it would be saved as is what is there: nothing to agree to, or to send on.
+    const { options: _was, ...rest } = drawing;
+    if (canonicalJson({ ...rest, ...storedValues(from.definition.options, drawing.options) }) === canonicalJson(from.definition)) return asItIs;
     return { drawing, rows, mac };
   }
 
@@ -268,13 +285,18 @@ export function workflowAdjusts({ store, clock, setup, runner = run }: { store: 
         const sets = changes.map(change => { const option = intent.options.find(have => have.id === change.option); return { option, to: option?.values.find(have => have.id === change.text.trim()) }; });
         if (sets.some(({ option, to }) => !option || !to) || new Set(sets.map(({ option }) => option!.id)).size !== sets.length) return cant(unusable);
         const moved = sets.filter(({ option, to }) => option!.value !== to!.id);
-        return moved.length === 0 ? cant("It’s set that way already.") : { state: "proposal", rows: moved.map(({ option, to }) => ({ label: option!.label, text: to!.label })),
+        return moved.length === 0 ? cant(asItIs) : { state: "proposal", rows: moved.map(({ option, to }) => ({ label: option!.label, text: to!.label })),
           taps: moved.map(({ option, to }) => ({ ...target, act: "option", option: option!.id, from: option!.value, to: to!.id })) };
       }
+      case "option": {
+        const made = changes.length === 1 ? optionOf(first, from) : null;
+        if (made?.old && sameTerms(made.old, made.option)) return proposal(job, who, [{ ...first, act: "set", text: made.option.value }], now);
+        break;
+      }
       // Changes to the steps or the options themselves, drawn below.
-      case "option": case "remove": case "instructions": case "script": case "project": case "secret": break;
+      case "remove": case "instructions": case "script": case "project": case "secret": break;
     }
-    const made = drawn(changes, from, who);
+    const made = drawn(changes, from, who, job.turns);
     if (typeof made === "string") return cant(made);
     const { drawing, rows, mac } = made;
     if (mac) {
@@ -315,6 +337,9 @@ export function workflowAdjusts({ store, clock, setup, runner = run }: { store: 
     return reply;
   }
 
+  /** Asks that reached Claude, one stopped for the next one too: at the pace a person may write to the Lead. */
+  const paces = new ActLimits(CHAT_SEND_LIMITS);
+
   function start(who: VerifiedApprover, ask: Asking): AdjustReply {
     const said = saidWords(ask.said, "Say what should change.");
     const earlier = ask.earlier === undefined ? null : jobs.get(ask.earlier);
@@ -326,6 +351,8 @@ export function workflowAdjusts({ store, clock, setup, runner = run }: { store: 
     if (refused !== null) throw new EditProblem("said", refused);
     for (const job of [...jobs.values()]) if (job.owner === who.name && job.id !== ask.earlier) forget(job);
     if ([...jobs.values()].filter(job => job.reply.state === "working").length >= BUSY_MAX) throw new EditProblem("said", "Claude is busy with other changes. Try again in a minute.");
+    const pace = paces.take(who.name, who.name, clock().getTime());
+    if (pace !== "ok") throw new EditProblem("said", `That’s a lot of changes in ${pace === "minute" ? "a minute" : "an hour"}. Wait a little, then try again.`);
     const id = randomBytes(16).toString("hex");
     const job: Job = { id, owner: who.name, ask, turns, reply: { id, state: "working" }, until: clock().getTime() + TIMEOUT_MS + KEPT_MS, stop: new AbortController() };
     jobs.set(id, job);
@@ -343,7 +370,7 @@ export function workflowAdjusts({ store, clock, setup, runner = run }: { store: 
       return placeApprovalCard(store, { owner: who.name, repo, accountGeneration: who.generation }, who.repos, { operation: "flow_edit",
         input: { flow: flow.id, definition: drawing }, summary: "a workflow change", message: `You asked on your iPhone to change the “${flow.name}” workflow. Review it on your Mac.` }, clock());
     });
-    if (!placed.ok) throw new EditProblem("send", placed.reason);
+    if (!placed.ok) throw new EditProblem("send", placed.inTerms ? "This can’t be sent as the workflow is now. Open it on your Mac to change it." : placed.reason);
     return job.reply = { id: job.id, state: "sent", said: "Waiting for your review. Open the Lead chat on your Mac to see it." };
   }
 

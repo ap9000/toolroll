@@ -48,7 +48,7 @@ import { CARD_SUPERSEDED, confirmLeadProposal, dismissLeadProposal, phoneCardAct
 import { LEAD_MESSAGE_MAX_CHARS } from "../lead.js";
 import type { LeadQueueContext, LeadQueueRow, PersonalQueue } from "../lead-queue.js";
 import type { VerifiedApprover } from "../principal.js";
-import { ActLimits, deviceActors, deviceReceipts, EngineError, idempotencyKeyOf, onlyKeys, refuse, resultRunOf, TASK_ID } from "../engine-service.js";
+import { ActLimits, CHAT_SEND_LIMITS, deviceActors, deviceReceipts, EngineError, idempotencyKeyOf, onlyKeys, refuse, resultRunOf, TASK_ID } from "../engine-service.js";
 import { chatSnapshot } from "../server/live.js";
 import { chatRecovery, decisionsFor, type LiveTurn } from "../server/chat-projection.js";
 import type { ServerRuntime } from "../server/runtime.js";
@@ -129,8 +129,6 @@ export interface CompanionChatDeps {
 export const CHAT_WATCH_RECORD_BYTES = 56_000;
 /** A whole chat.read response, the RPC envelope included. */
 export const CHAT_READ_BYTES = 512 * 1024;
-/** Send limits: per iPhone 6 a minute and 60 an hour; per account, across its phones, 10 a minute and 120 an hour. */
-const CHAT_SEND_LIMITS = { device: { perMinute: 6, perHour: 60 }, account: { perMinute: 10, perHour: 120 } } as const;
 /** What a viewer sees instead of a conversation. */
 export const CHAT_NOT_APPROVER = "The lead talks with approvers. Ask an approver to change your role.";
 

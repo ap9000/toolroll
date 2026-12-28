@@ -115,7 +115,7 @@ export function workflowSlashRequest(command: WorkflowSlashCommand, args: string
 export function placeApprovalCard(
   store: Store, chat: { owner: string; repo: string; accountGeneration: number }, repos: readonly string[],
   request: Pick<Extract<WorkflowRequest, { ok: true }>, "input" | "summary"> & { operation: Extract<WorkflowRequest, { ok: true }>["operation"] | "flow_edit"; message?: string }, now: Date,
-): { ok: true; reviewPath: string } | { ok: false; reason: string } {
+): { ok: true; reviewPath: string } | { ok: false; reason: string; /** In the workflow's own terms, which not every reader may see. */ inTerms?: true } {
   const verified = verifyApproverStanding(store, chat.owner, chat.accountGeneration, repos, "personal");
   if (!verified.ok || !verified.who.repos.includes(chat.repo)) return { ok: false, reason: "Check your project access and sign in again." };
   const who = verified.who;
@@ -128,7 +128,7 @@ export function placeApprovalCard(
   }
   let action: SharedAction;
   try { action = prepareSharedAction(store, who, request.operation, request.input, undefined, now); }
-  catch (error) { return { ok: false, reason: error instanceof Error ? error.message : "Check the command and try again." }; }
+  catch (error) { return { ok: false, reason: error instanceof Error ? error.message : "Check the command and try again.", inTerms: true }; }
 
   const opened = store.openLeadTurn({
     approver: who.name, principal: who, session: session.id, thread: thread.id, credentialKey: session.credentialKey,

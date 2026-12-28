@@ -238,7 +238,7 @@
     "rows": [
       {
         "label": "Look it over",
-        "text": "Can use a secret saved on your Mac"
+        "text": "Can use a secret saved on your Mac: DESK_TOKEN"
       }
     ],
     "said": "This needs your Mac. It waits in the Lead chat there until you review it.",

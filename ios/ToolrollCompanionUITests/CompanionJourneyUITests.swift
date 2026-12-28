@@ -693,7 +693,8 @@ final class CompanionJourneyUITests: JourneyCase {
         openIntent("Morning desk")
         adjust("Let it use the night token")
         waitFor("Review this on your Mac")
-        XCTAssertFalse(element(containing: "NIGHT_TOKEN").exists)
+        // The one the person named, by the name they gave.
+        waitFor("Can use a secret saved on your Mac: NIGHT_TOKEN")
         workflowShots("workflow-ask-mac", at: 0.2)
         tap("workflow.adjust.apply")
         waitFor("Sent to your Mac")
