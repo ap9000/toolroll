@@ -18,8 +18,8 @@ import {
   type ParsedReport,
 } from "./contracts/scout-report.js";
 import { hasForbiddenControls } from "./decision.js";
-import { withoutKeys } from "./secret-shapes.js";
-import { normalizeStructuredJson, whyNotJson } from "./structured-json.js";
+import { type Held } from "./secret-shapes.js";
+import { agentValueWithoutKeys, heldInFile, normalizeStructuredJson, whyNotJson } from "./structured-json.js";
 import { TEXT_LIMITS, type TextLimitKey } from "./text-limits.js";
 
 export {
@@ -35,7 +35,7 @@ export {
 export type ReportProblem = ContractProblem;
 
 export type ReportParseResult =
-  | { ok: true; report: ParsedReport }
+  | { ok: true; report: ParsedReport; held: Held }
   | { ok: false; problems: ReportProblem[] };
 
 function refuse(reason: string, message: string): ReportParseResult {
@@ -62,14 +62,16 @@ export function parseReport(raw: string, options: { stored?: boolean } = {}): Re
   // Every report limit counts UTF-8 bytes, including those TEXT_LIMITS names without "Bytes" (a summary, a goal).
   const issues = (read.ok ? [] : read.issues).map(issue => (issue.kind === "too-long" ? { ...issue, line: issue.line.replace(/ characters$/, " bytes") } : issue));
   // A refusal names what it refuses, so it is cleaned here; a report that is read is cleaned where it is kept (scout.ts).
-  const contract = issues.map(contractProblemOf).map(one => ({ ...one, message: withoutKeys(one.message) }));
+  const held = heldInFile(raw);
+  const contract = agentValueWithoutKeys(issues.map(contractProblemOf), { held });
   if (contract.some(problem => problem.reason === "newer-version" || problem.reason === "bad-version")) return { ok: false, problems: contract };
-  const problems = [...contract, ...reportRuleProblems(body, issues, stored)];
+  const problems = [...contract, ...agentValueWithoutKeys(reportRuleProblems(body, issues, stored), { held })];
   if (!read.ok || problems.length > 0) return { ok: false, problems };
 
   const payload = read.value;
   return {
     ok: true,
+    held,
     report: {
       title: payload.title,
       summary: payload.summary,

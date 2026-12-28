@@ -19,7 +19,7 @@ import { resolveRouteCandidates } from "./agentconfig.js";
 import { fence } from "./brief-fence.js";
 import { readVerifiedArtifact, storeEvidence } from "./evidence.js";
 import type { AuthMode } from "./keys.js";
-import { agentValueWithoutKeys } from "./structured-json.js";
+import { agentValueWithoutKeys, heldInFile } from "./structured-json.js";
 import { parsePlan, type ParsedPlan } from "./plan.js";
 import { exactModelId, phaseBar, type RouteCandidate } from "./phase-routing.js";
 import { plannerSourceOf, type PlannerSource } from "./planner-source.js";
@@ -293,7 +293,7 @@ function unwrapJson(raw: string): string {
 
 function extractDisagreements(raw: string): CommitteeDisagreement[] {
   try {
-    const parsed = agentValueWithoutKeys(JSON.parse(unwrapJson(raw)) as { disagreements?: unknown });
+    const parsed = agentValueWithoutKeys(JSON.parse(unwrapJson(raw)) as { disagreements?: unknown }, { held: heldInFile(raw) });
     if (!Array.isArray(parsed?.disagreements)) return [];
     const out: CommitteeDisagreement[] = [];
     for (const item of parsed.disagreements.slice(0, MAX_RAW_DISAGREEMENTS)) {

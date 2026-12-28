@@ -19,7 +19,7 @@ import { fence } from "./brief-fence.js";
 import { retryWriteOnBusy } from "./busy-retry.js";
 import { hiddenByAny } from "./evidence.js";
 import { readingFleet } from "./fleet-schema.js";
-import { withoutKeys } from "./secret-shapes.js";
+import { cleanedName, withoutKeys } from "./secret-shapes.js";
 import { buildReviewOf } from "./review-switch.js";
 import { failedVerificationEvidence } from "./verification-evidence.js";
 import { parseHandoffResult } from "./result-evidence-readers.js";
@@ -1125,7 +1125,7 @@ const repoPath = (path: string): boolean => path !== "" && !path.startsWith("/")
 
 /** Whether the file an answer names is in the code at that commit. The checkout is the agent's: the hardened git reads it. */
 function fileAt(worktree: string, head: string, path: string): boolean {
-  if (!repoPath(path) || !FULL_SHA.test(head)) return false;
+  if (!repoPath(path) || cleanedName(path) || !FULL_SHA.test(head)) return false;
   try { return viewedGitSync(worktree, ["cat-file", "-e", `${head}:${path}`], { timeoutMs: 5_000 }).status === 0; } catch { return false; }
 }
 
@@ -1135,7 +1135,7 @@ function diffChangedFiles(worktree: string, fromSha: string, toSha: string): Set
   try {
     const res = viewedGitSync(worktree, ["diff", "--no-ext-diff", "--no-textconv", "--name-only", `${fromSha}..${toSha}`], { timeoutMs: 5_000 });
     if (res.status !== 0) return null;
-    return new Set(res.stdout.split("\n").map(s => s.trim()).filter(Boolean));
+    return new Set(res.stdout.split("\n").map(s => s.trim()).filter(one => one !== "" && !cleanedName(one)));
   } catch {
     return null;
   }

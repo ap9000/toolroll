@@ -6,7 +6,7 @@
  * the scope proposal is authority-bearing, so it gets the park discipline).
  */
 
-import { agentValueWithoutKeys, parseAgentJson, whyNotJson } from "./structured-json.js";
+import { agentValueWithoutKeys, heldInFile, parseAgentJson, whyNotJson } from "./structured-json.js";
 import type { ContractTerms } from "./contract-changes.js";
 import { isRecord } from "./is-record.js";
 import { createHash } from "node:crypto";
@@ -341,7 +341,7 @@ export function parsePlan(raw: string, filed: ContractTerms | null = null): Plan
   let parsed: unknown;
   try {
     const said: unknown = JSON.parse(raw);
-    parsed = withFiledWords(agentValueWithoutKeys(said), said, filed);
+    parsed = withFiledWords(agentValueWithoutKeys(said, { held: heldInFile(raw) }), said, filed);
   } catch (error) {
     return refuse("not-json", `the payload is not JSON: ${whyNotJson(raw, error)}`);
   }

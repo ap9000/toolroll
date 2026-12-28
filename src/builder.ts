@@ -150,7 +150,7 @@ import { deliverCodeMap } from "./code-map-admission.js";
 import { attemptKeyOf, closeRunQuestions, noteOpenTool, recordAgentTurn } from "./agent-board.js";
 import { builderLog, openStatusFile, pulseAgentBoard, startBranchWatch, removeStatusFile, statusBrief, type AgentPulseState } from "./agent-pulse.js";
 import { withAgentTurns } from "./agent-turns.js";
-import { agentValueWithoutKeys } from "./structured-json.js";
+import { agentValueWithoutKeys, heldInFile } from "./structured-json.js";
 import { PROOF_LIMITS, parseProofAsWritten, proofKeeper, serializeProof, adjudicate, sameDiffStatFacts, type DiffStatFacts, type ScreenshotOutcome, type VerifyCommandFacts } from "./proof.js";
 import { parseHandoffArtifact, readHandoffResult, type HandoffArtifact, type HandoffResult } from "./contracts/handoff.js";
 import { wrapUpShare, wrapUpTimeLeft, wrapUpWords, type WrapUpShare } from "./handoff-wrap-up.js";
@@ -2069,7 +2069,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
         ? "The approved setup changed the prepared candidate's tracked files. The checkout is preserved; no candidate was committed or checked."
         : "The prepared candidate could not be verified after setup. The checkout is preserved." };
       try { if (preparedEvidence) writePreparedEvidence(worktree, proof, preparedEvidence); }
-      catch (error) { return { ok: false, reason: "no-op", message: error instanceof Error ? error.message : "The checked-out screenshots no longer match the saved result." }; }
+      catch (error) { return { ok: false, reason: "no-op", message: error instanceof Error ? agentValueWithoutKeys(error.message, { held: heldInFile(serializeProof(preparedEvidence!.proof)) }) : "The checked-out screenshots no longer match the saved result." }; }
       const sinceHead = await git(GIT, ["--no-optional-locks", "diff", "--name-only", "-z", "--no-renames", "HEAD", prepared], { cwd: worktree });
       const sinceBase = await git(GIT, ["--no-optional-locks", "diff", "--name-only", "-z", "--no-renames", pinned, prepared], { cwd: worktree });
       if (sinceHead.code !== 0 || sinceBase.code !== 0) return { ok: false, reason: "git", message: firstLine(sinceHead.stderr || sinceBase.stderr) };
@@ -3462,7 +3462,7 @@ async function settleProof(
   if (read.ok) {
     proofParse = parseProofAsWritten(read.raw.toString("utf8"));
     if (proofParse.ok) {
-      keep = proofKeeper(proofParse, diffStat?.paths ?? []);
+      keep = proofKeeper(proofParse, diffStat?.paths ?? new Set());
       // An attempt told of one result file hands in pictures there, and nothing else that counts as proof: this computer
       // runs the checks and reads the change itself. That attempt's files share one nonce; an older brief named its own.
       if (captured.preparedEvidence === undefined && proofFile === sameAttempt(captured.done, PROOF_PREFIX)) {
