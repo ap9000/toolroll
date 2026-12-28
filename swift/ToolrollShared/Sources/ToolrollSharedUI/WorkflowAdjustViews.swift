@@ -23,7 +23,11 @@ struct WorkflowAdjustBar: View {
     private var problem: String? { ask.problem ?? (model.problem?.control == .ask ? model.problem?.said : nil) }
 
     /// What shows of the card's words. Less of them while the keyboard is up.
-    private var tall: CGFloat { min(height, focused ? 110 : size.isAccessibilitySize ? 240 : 260) }
+    private var tall: CGFloat { min(height, focused ? 140 : size.isAccessibilitySize ? 240 : 260) }
+
+    private var more: Bool { end > tall + 8 }
+    /// The room "More below" takes at the end of what shows.
+    private var below: CGFloat { focused ? 36 : 64 }
 
     /// All of it, or the start of it with more to read plainly marked.
     private var words: some View {
@@ -36,12 +40,19 @@ struct WorkflowAdjustBar: View {
             .scrollBounceBehavior(.basedOnSize)
             .scrollIndicatorsFlash(onAppear: true)
             .frame(height: tall)
+            // The words end before the button does, so nothing of them is behind it.
+            .mask {
+                VStack(spacing: 0) {
+                    Color.black
+                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: more ? below / 2 : 0)
+                    Color.clear.frame(height: more ? below / 2 : 0)
+                }
+            }
             .overlay(alignment: .bottom) {
-                if end > tall + 8 {
+                if more {
                     Button { withAnimation(still ? nil : .smooth(duration: DesignTokens.motionPage)) { place.scrollTo("words", anchor: .bottom) } } label: {
                         Label("More below", systemImage: "chevron.down").font(DesignTokens.typeFootnote.weight(.semibold)).foregroundStyle(DesignTokens.textPrimary)
-                            .frame(maxWidth: .infinity, minHeight: 64, alignment: .bottom)
-                            .background(LinearGradient(stops: [.init(color: colors.surfaceCell.opacity(0), location: 0), .init(color: colors.surfaceCell, location: 0.5)], startPoint: .top, endPoint: .bottom))
+                            .frame(maxWidth: .infinity, minHeight: below, alignment: .bottom)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -143,7 +154,8 @@ struct WorkflowAdjustBar: View {
 
     private func heading(_ words: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(verbatim: "“" + ask.said + "”").font(DesignTokens.typeFootnote).foregroundStyle(.secondary).lineLimit(3)
+            // The keyboard leaves room for one of them, and the change matters more.
+            if !focused { Text(verbatim: "“" + ask.said + "”").font(DesignTokens.typeFootnote).foregroundStyle(.secondary).lineLimit(3) }
             Text(verbatim: words).font(DesignTokens.typeHeadline).foregroundStyle(DesignTokens.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
@@ -177,7 +189,7 @@ struct WorkflowAdjustBar: View {
         let cancel = secondary("Cancel") { ask.dismiss() }.accessibilityIdentifier("workflow.adjust.cancel")
         return layout {
             if !stacked { cancel }
-            Button { if proposal.needsMac { ask.sendToMac() } else { model.apply(proposal) } } label: {
+            Button { focused = false; if proposal.needsMac { ask.sendToMac() } else { model.apply(proposal) } } label: {
                 Group {
                     if applying { ProgressView().controlSize(.small) } else { Text(proposal.needsMac ? "Send to Mac" : "Apply") }
                 }
