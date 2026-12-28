@@ -42,6 +42,7 @@ createInterface({ input: process.stdin }).on("line", line => {
   else if (message.method === "tools/list") reply(message.id, { tools: [
     { name: "lookup_order", description: "Look an order up", inputSchema: { type: "object", properties: { order: { type: "string" } }, required: ["order"] }, annotations: { readOnlyHint: true } },
     { name: "refund_order", description: "Refund an order", inputSchema: { type: "object", properties: { order: { type: "string" }, amount: { type: "number" } }, required: ["order", "amount"] } },
+    { name: "get_or_create_customer", description: "Find a customer, or make one", inputSchema: { type: "object", properties: { email: { type: "string" } }, required: ["email"] } },
     { name: "delete_customer", description: "Delete a customer", inputSchema: { type: "object", properties: { email: { type: "string" } }, required: ["email"] } },
   ] });
   else if (message.method === "tools/call") {
@@ -130,10 +131,10 @@ test("a tool that stops listening once it has started is a problem said, not an 
 
 test("reading is free and the rest asks first, until its manager says otherwise; a limit holds in code", () => {
   const grant = store.subagentGrant(mate.id, "shop")!;
-  expect(grant.rules).toEqual({ lookup_order: { use: "free" }, refund_order: { use: "ask" }, delete_customer: { use: "ask" } });
+  expect(grant.rules).toEqual({ lookup_order: { use: "free" }, refund_order: { use: "ask" }, get_or_create_customer: { use: "free" }, delete_customer: { use: "ask" } });
   expect(setToolRules(store, mate, "shop", { refund_order: { use: "free", limit: { field: "order", over: 50 } } }, "alex", T0)).toMatchObject({ ok: false, said: "refund_order has no number called order." });
   expect(setToolRules(store, mate, "shop", { refund_order: { use: "free", limit: { field: "amount", over: -1 } } }, "alex", T0)).toMatchObject({ ok: false });
-  expect(setToolRules(store, mate, "shop", { wire_money: { use: "free" } }, "alex", T0)).toMatchObject({ ok: false, said: "shop has no action called wire_money. Its actions: lookup_order, refund_order, delete_customer." });
+  expect(setToolRules(store, mate, "shop", { wire_money: { use: "free" } }, "alex", T0)).toMatchObject({ ok: false, said: "shop has no action called wire_money. Its actions: lookup_order, refund_order, get_or_create_customer, delete_customer." });
   // Loosening (ask first → on its own up to a limit) takes the person's proof (chat-management.md §0a.3).
   expect(setToolRules(store, mate, "shop", { refund_order: { use: "free", limit: { field: "amount", over: 50 } }, delete_customer: { use: "never" } }, "alex", T0)).toMatchObject({ ok: false, said: expect.stringContaining("takes your password") });
   expect(setToolRules(store, mate, "shop", { refund_order: { use: "free", limit: { field: "amount", over: 50 } }, delete_customer: { use: "never" } }, "alex", T0, PROVED)).toMatchObject({ ok: true });
@@ -302,10 +303,25 @@ test("once a call got no answer, the same action asks its person on that visit, 
     ...Array.from({ length: 2 }, () => ["lookup_order", "failed", "It did not answer within 120 seconds. Nobody can tell whether it went through."]),
     ["refund_order", "asked", "An earlier call here got no answer, so it may have gone through already."]]);
   expect(store.openSubagentQuestionOn(card, 1)).toMatchObject({ askedOf: "alex" });
+  // A name isn't a promise: one that doesn't say it only reads is asked about too.
+  const made = { action: "use_tool", tool: "shop.get_or_create_customer", input: '{"email": "priya@example.com"}', reason: "Asked." }, named = cardFor("Who is priya@example.com?");
+  await runFlowSteps(store, repo, at(2), { ...io(turns(made, made)), callTool: silent });
+  expect(store.subagentCallsOn(named).map(one => one.state)).toEqual(["failed", "asked"]);
   // On another card it acts alone, as its rule says.
   const other = cardFor("Refund $5 on order 1052");
   await runFlowSteps(store, repo, at(3), { ...io(turns(use("refund_order"), { action: "route", answer: "Refunded", text: "", reason: "Done." })), callTool: async (_spec, _secrets, name) => { asked.push(name); return { ok: true, text: "Refunded", isError: false }; } });
   expect(store.subagentCallsOn(other).map(one => one.state)).toEqual(["done"]);
+});
+
+test("a subagent whose worker lost the step while it was thinking calls nothing: the worker that took it up does", async () => {
+  setToolRules(store, mate, "shop", { refund_order: { use: "free" } }, "alex", T0, PROVED);
+  const card = cardFor("Refund $5 on order 1053"), refund = { action: "use_tool", tool: "shop.refund_order", input: '{"order": "1053", "amount": 5}', reason: "Asked." };
+  const next = turns(refund, { action: "route", answer: "Refunded", text: "", reason: "Done." }), slow = turns(refund, refund);
+  // This computer slept while the turn was taken; meanwhile another worker did the whole step.
+  await runFlowSteps(store, repo, at(1), io((async request => { if (slow.prompts.length === 0) await runFlowSteps(store, repo, at(20), io(next)); return slow(request); }) as TurnRunner));
+  expect(made()).toEqual([{ name: "refund_order", arguments: { order: "1053", amount: 5 } }]);
+  expect(store.subagentCallsOn(card).map(one => [one.state, one.result])).toEqual([["done", "Refunded $5 on order 1053"], ["refused", "Another worker had this step by then."]]);
+  expect(store.getFlowCard(card)!.stage).toBe("done");
 });
 
 test("an approved call is made only if its rules still allow it when it's made", async () => {

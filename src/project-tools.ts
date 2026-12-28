@@ -582,6 +582,16 @@ type McpRequest = { method: string; params: unknown; doing: string };
 /** `unanswered`: the request itself went out and nothing came back, so it may have been carried out all the same. */
 type McpAnswer = { ok: true; result: unknown } | { ok: false; problem: string; unanswered?: true };
 
+/** JSON-RPC's own errors for a request that never began: not a request, no such method, wrong input. */
+const NEVER_BEGAN: readonly unknown[] = [-32600, -32601, -32602];
+type McpError = { code?: unknown; message?: unknown };
+/** A server that answered with an error. Any but those three (a time limit of its own, trouble inside), or one its web
+ * server sent as its own trouble, may have come after the request was carried out. */
+function troubled(error: McpError, doing: string, values: Readonly<Record<string, string>>, status = 200): McpAnswer {
+  const said = safeLine(String(error.message ?? "error"), values);
+  return NEVER_BEGAN.includes(error.code) && status < 500 ? { ok: false, problem: `It refused ${doing}: ${said}.` } : { ok: false, problem: `It had trouble ${doing}: ${said}.`, unanswered: true };
+}
+
 /** Whether a failed fetch certainly sent nothing: the address was no good, wasn't found, took no connection, or its
  * certificate was refused. Anything else (a timeout, a connection that ended) may have been carried out. */
 export function neverReached(error: unknown): boolean {
@@ -710,7 +720,7 @@ function exchangeStdio(spec: ToolSpec, values: Record<string, string>, timeoutMs
       for (let newline = buffer.indexOf("\n"); newline >= 0; newline = buffer.indexOf("\n")) {
         const line = buffer.slice(0, newline).trim();
         buffer = buffer.slice(newline + 1);
-        let message: { id?: unknown; result?: unknown; error?: { message?: unknown } };
+        let message: { id?: unknown; result?: unknown; error?: McpError };
         try { message = JSON.parse(line) as typeof message; } catch { continue; }
         if (message.id === 1) {
           if (message.error !== undefined) { finish({ ok: false, problem: `It refused to start a session: ${safeLine(String(message.error.message ?? "error"), values)}.` }); return; }
@@ -718,7 +728,7 @@ function exchangeStdio(spec: ToolSpec, values: Record<string, string>, timeoutMs
           asked = true;
           send({ jsonrpc: "2.0", id: 2, method: request.method, params: request.params });
         } else if (message.id === 2) {
-          if (message.error !== undefined) finish({ ok: false, problem: `It refused ${request.doing}: ${safeLine(String(message.error.message ?? "error"), values)}.` });
+          if (message.error !== undefined) finish(troubled(message.error, request.doing, values));
           else finish({ ok: true, result: message.result });
         }
       }
@@ -733,14 +743,14 @@ async function exchangeHttp(spec: ToolSpec, values: Record<string, string>, time
   for (const [header, secret] of Object.entries(spec.headerSecrets)) if (values[secret]) headers[header] = values[secret]!;
   const signal = AbortSignal.timeout(timeoutMs);
   // Never followed: a redirect would carry the sign-in headers to wherever it points.
-  const call = async (body: unknown, session: string | null): Promise<{ status: number; session: string | null; message: { result?: unknown; error?: { message?: unknown } } | null }> => {
+  const call = async (body: unknown, session: string | null): Promise<{ status: number; session: string | null; message: { result?: unknown; error?: McpError } | null }> => {
     const response = await fetch(spec.url!, { method: "POST", redirect: "error", headers: { ...headers, ...(session === null ? {} : { "mcp-session-id": session }) }, body: JSON.stringify(body), signal });
     const text = (await response.text()).slice(0, 2_000_000);
     const json = (response.headers.get("content-type") ?? "").includes("text/event-stream")
       ? text.split("\n").filter(line => line.startsWith("data:")).map(line => line.slice(5).trim()).find(line => line.startsWith("{")) ?? ""
       : text;
     let message = null;
-    try { message = json === "" ? null : JSON.parse(json) as { result?: unknown; error?: { message?: unknown } }; } catch { message = null; }
+    try { message = json === "" ? null : JSON.parse(json) as { result?: unknown; error?: McpError }; } catch { message = null; }
     return { status: response.status, session: response.headers.get("mcp-session-id") ?? session, message };
   };
   let asked = false;
@@ -752,8 +762,8 @@ async function exchangeHttp(spec: ToolSpec, values: Record<string, string>, time
     await fetch(spec.url!, { method: "POST", redirect: "error", headers: { ...headers, ...(opened.session === null ? {} : { "mcp-session-id": opened.session }) }, body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }), signal }).then(r => r.body?.cancel()).catch(() => undefined);
     asked = true;
     const answered = await call({ jsonrpc: "2.0", id: 2, method: request.method, params: request.params }, opened.session);
-    if (answered.message === null) return { ok: false, problem: `It did not answer ${request.doing} (HTTP ${answered.status}).`, ...(answered.status >= 400 && answered.status < 500 ? {} : { unanswered: true as const }) };
-    if (answered.message.error !== undefined) return { ok: false, problem: `It refused ${request.doing}: ${safeLine(String(answered.message.error.message ?? "error"), values)}.` };
+    if (answered.message === null) return { ok: false, problem: `It did not answer ${request.doing} (HTTP ${answered.status}).`, ...(answered.status >= 400 && answered.status < 500 && answered.status !== 408 ? {} : { unanswered: true as const }) };
+    if (answered.message.error !== undefined) return troubled(answered.message.error, request.doing, values, answered.status);
     return { ok: true, result: answered.message.result };
   } catch (error) {
     return { ok: false, problem: error instanceof Error && error.name === "TimeoutError" ? `It did not answer within ${Math.round(timeoutMs / 1000)} seconds.` : localAppOf(spec)?.offline ?? "It could not be reached.",

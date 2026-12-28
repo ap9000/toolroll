@@ -874,10 +874,13 @@ async function fireScript(store: Store, trigger: FlowTriggerRow, config: Extract
     if ("asked" in taken) return { ok: false, said: taken.asked, added: 0 };
     run = taken.run;
   }
-  const hold = (until: Date) => {
-    if (run === null) return;
+  /** False when this time is no longer this worker's. */
+  const hold = (until: Date): boolean => {
+    if (run === null) return true;
     const held = JSON.stringify({ ...JSON.parse(run) as ScriptRun, until: until.toISOString() });
-    if (store.swapFlowScriptRun(trigger.id, trigger.nextAt!, run, held)) run = held;
+    if (!store.swapFlowScriptRun(trigger.id, trigger.nextAt!, run, held)) return false;
+    run = held;
+    return true;
   };
   // Loaded when a script first runs: the runner reaches the builder's modules, which reach back to these triggers.
   const { cardsFromOutput, cleanFolder, flowLaunch, runCode } = await import("./flow-code.js");
@@ -891,7 +894,9 @@ async function fireScript(store: Store, trigger: FlowTriggerRow, config: Extract
   const launch = await flowLaunch(store, { repo: flow.repo, folder, scratch, copy: false, policy: store.flowFencePolicy(flow.id), ...(io.fenceAvailable === undefined ? {} : { available: io.fenceAvailable }), ...(io.home === undefined ? {} : { home: io.home }) });
   try {
     if (launch !== null && "problem" in launch) return done(false, launch.problem);
-    ran = await whileHeld(() => { hold(heldUntil(clock())); }, () => runCode({ script, cwd: folder, root: flow.repo, scratch, shell: io.shell ?? io.gh,
+    // Right before it starts: this time is still ours (this computer may have slept past the hold), or it doesn't.
+    if (!hold(heldUntil(clock()))) return { ok: true, said: `${script.name} was taken up by another worker.`, added: 0 };
+    ran = await whileHeld(() => hold(heldUntil(clock())), () => runCode({ script, cwd: folder, root: flow.repo, scratch, shell: io.shell ?? io.gh,
       input: { flow: { id: flow.id, name: flow.name }, trigger: trigger.id, lastRun: trigger.lastAt }, secrets: Object.fromEntries((config.secrets ?? []).map(name => [name, saved[name]!])),
       env: { FLOW_NAME: flow.name, FLOW_TRIGGER_ID: String(trigger.id), FLOW_PROJECT: flow.repo, FLOW_LAST_RUN: trigger.lastAt ?? "" },
       launch }));

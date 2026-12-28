@@ -224,20 +224,23 @@ describe("updating the issue a card came from", () => {
 
   test("a GitHub comment that failed is posted again only when it certainly wasn't posted; any other end asks its person", async () => {
     const flow = store.createFlow({ repo, name: "Issues", by: "alex", definitionJson: JSON.stringify(flowFromSteps([{ id: "say", title: "Say it", kind: "update", message: "Fixed." }], null)) }, T0);
-    const ends = async (ran: Partial<ExecResult>): Promise<{ posts: number; waiting: string | null }> => {
+    const ends = async (ran: Partial<ExecResult>): Promise<{ posts: number; waiting: string | null; after: string | null }> => {
       const card = store.addFlowCard({ flow, title: "Crash", description: null, stage: "say", by: "GitHub", byKind: "automation", source: { kind: "github", label: "GitHub issue #15", url: "https://github.com/acme/shop/issues/15" } }, at(1));
       const gh = vi.fn<Runner>(async () => ({ code: 1, stdout: "", stderr: "", timedOut: false, notFound: false, ...ran }));
       await runFlowSteps(store, repo, at(1), io({ gh }));
       const { waiting } = store.getFlowCard(card)!;
       await runFlowSteps(store, repo, at(7), io({ gh }));
+      const after = store.getFlowCard(card)!.waiting;
       store.updateFlowCard(card, { state: "cancelled" }, at(7));
-      return { posts: gh.mock.calls.length, waiting };
+      return { posts: gh.mock.calls.length, waiting, after };
     };
     for (const sure of [{ notFound: true, code: 127 }, { code: 4, stderr: "To get started with GitHub CLI, please run:  gh auth login" }, { stderr: "gh: Validation Failed (HTTP 422)" },
       { stderr: "error connecting to api.github.com\ncheck your internet connection" }, { stderr: 'Post "https://api.github.com/x": dial tcp 140.82.1.1:443: connect: connection refused' }])
-      expect(await ends(sure), JSON.stringify(sure)).toEqual({ posts: 2, waiting: expect.stringMatching(/^GitHub didn't take the comment: .* Trying again in 5 minutes\.$/) });
-    for (const unsure of [{ stderr: "gh: Server Error (HTTP 502)" }, { stderr: 'Post "https://api.github.com/x": unexpected EOF' }, { signal: "SIGKILL" as const }, { stoppedByPlane: true, signal: "SIGKILL" as const }, { timedOut: true }, {}])
-      expect(await ends(unsure), JSON.stringify(unsure)).toEqual({ posts: 1, waiting: expect.stringMatching(/Toolroll can't tell whether the comment was posted\. Look at the issue, then move the card on, or to another step and back to post it again\.$/) });
+      expect(await ends(sure), JSON.stringify(sure)).toMatchObject({ posts: 2, waiting: expect.stringMatching(/^GitHub didn't take the comment: .* Trying again in 5 minutes\.$/) });
+    for (const unsure of [{ stderr: "gh: Server Error (HTTP 502)" }, { stderr: 'Post "https://api.github.com/x": unexpected EOF' }, { signal: "SIGKILL" as const }, { stderr: "gh: Request Timeout (HTTP 408)" }, { timedOut: true }, {}])
+      expect(await ends(unsure), JSON.stringify(unsure)).toMatchObject({ posts: 1, waiting: expect.stringMatching(/Toolroll can't tell whether the comment was posted\. Look at the issue, then use Move on the card: .* to post it again\.$/) });
+    // Toolroll's own stop: left like a step it stopped in the middle of, for the next pass to ask about.
+    expect(await ends({ stoppedByPlane: true, signal: "SIGKILL" })).toMatchObject({ posts: 1, after: expect.stringMatching(/^Toolroll stopped in the middle of this step\. Toolroll can't tell whether the comment was posted\./) });
   });
 });
 

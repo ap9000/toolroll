@@ -45,10 +45,10 @@ import { skillAsks, writeSkillWords } from "./skill-step-write.js";
 import { claudeDraftRunner, DRAFT_CHARS, DRAFT_TIMEOUT, draftPrompt, wholeDraft, type DraftRunner } from "./flow-draft.js";
 import { neverRan, type ExecResult } from "./exec.js";
 import { overruns, passOn, TEXT_LIMITS, writeWithin } from "./text-limits.js";
-import { readFlowSecrets, sendingReady, runRequest, sendEmail, toolWaiting, useTool, type MailSender, type ToolCaller } from "./flow-actions.js";
+import { readFlowSecrets, sendingReady, runRequest, sendEmail, sendThroughServer, toolWaiting, useTool, type MailSender, type ToolCaller } from "./flow-actions.js";
 import { cleanFolder, flowLaunch, runCode } from "./flow-code.js";
 import { heldUntil, whileHeld } from "./flow-hold.js";
-import { actsOutside, askWhetherItRan, cantTell, closeLeftSteps, RUNNING_AGAIN, stoppedBefore, takeUpStep } from "./flow-recovery.js";
+import { actsOutside, askWhetherItRan, cantTell, closeLeftSteps, mayHaveActed, RUNNING_AGAIN, stepRan, stopsOf, takeUpStep } from "./flow-recovery.js";
 import { browserStanding } from "./flow-browser.js";
 import { readProviderKey } from "./keys.js";
 import { neverReached } from "./project-tools.js";
@@ -129,12 +129,14 @@ export async function runFlowSteps(store: Store, repo: string, started: Date, io
     const now = clock();
     // A card whose task is put away (v145) runs nothing — no step, subagent turn or pull request — until it's restored.
     if (cardTaskArchived(store, card.id)) continue;
+    // Whether this visit's step is free to take: not while its worker has it, nor once it is over.
+    const free = takeUpStep(store, card, now);
     // What a yes was about is what this step gets (flow-approved.ts): changed since, the card goes back and asks again.
     const step = resultForStep(store, known.definition!, card);
     if (!step.ok) { if (sendToLook(store, known.definition!, card, step.back, now)) pass.ran++; continue; }
     // v92: a subagent's turn — a zone it handles, or a decision it staffs (a person decides when it's paused or gone).
     if (stage.kind === "subagent" || (stage.kind === "approval" && stage.subagent !== undefined)) {
-      if (takeUpStep(store, known.flow, stage, card, now)) await subagentStep(store, known.flow, known.definition!, stage, card, clock, io, pass);
+      if (free) await subagentStep(store, known.flow, known.definition!, stage, card, clock, io, pass);
       continue;
     }
     // What needs the card's own build: a newer version that can still finish is waited for, never passed over.
@@ -159,8 +161,7 @@ export async function runFlowSteps(store: Store, repo: string, started: Date, io
       if (card.waiting !== waiting) store.updateFlowCard(card.id, { waiting }, now);
       continue;
     }
-    // Its worker still has it, or it stopped in the middle and its person was asked.
-    if (!takeUpStep(store, known.flow, stage, card, now)) continue;
+    if (!free) continue;
     const skill = stage.kind === "skill" ? skillOf(store, repo, stage) : null;
     // Each wait below says why on the card (written only when it changes) and the card is looked at again next pass.
     const wait = (waiting: string): true => { if (card.waiting !== waiting) store.updateFlowCard(card.id, { waiting }, now); return true; };
@@ -196,37 +197,47 @@ export async function runFlowSteps(store: Store, repo: string, started: Date, io
     // rather than run and crash inside the sandbox; it runs on its own once approved.
     const browser = stage.kind === "check" && stage.browser === true ? (script === null || known.definition === null ? { allowed: false as const, said: "This zone's script can't be read." } : browserStanding(store, known.flow.id, stage.id, { definition: known.definition, script })) : null;
     if (browser !== null && !browser.allowed && wait(browser.said)) continue;
-    const again = stoppedBefore(store.flowStepRun(card.id, card.entry));
+    // Stops aren't tries: only what ended by itself counts against trying again.
+    const stops = stopsOf(store.flowStepRun(card.id, card.entry));
     if (!claimStep(store, card, { stage: stage.id, kind: stage.kind === "skill" ? "draft" : stage.kind as FlowStepKind, script: script?.name ?? null, scriptVersion: script?.version ?? null }, now)) continue;
     pass.ran++;
     const attempt = store.flowStepRun(card.id, card.entry)!.attempts;
-    store.updateFlowCard(card.id, { waiting: again ? RUNNING_AGAIN : { check: "Running its check…", sort: "Sorting…", draft: "Writing the draft…", skill: skill?.ok === true && skillAsks(skill.skill) === "options" ? "Writing the options…" : "Writing the questions…", request: "Calling the address…", email: "Sending the email…", tool: "Using the tool…" }[stage.kind as string] ?? "Updating the issue…" }, now);
-    let outcome: Outcome | null;
+    store.updateFlowCard(card.id, { waiting: stops > 0 ? RUNNING_AGAIN : { check: "Running its check…", sort: "Sorting…", draft: "Writing the draft…", skill: skill?.ok === true && skillAsks(skill.skill) === "options" ? "Writing the options…" : "Writing the questions…", request: "Calling the address…", email: "Sending the email…", tool: "Using the tool…" }[stage.kind as string] ?? "Updating the issue…" }, now);
+    let outcome: Outcome | null, went = false, lost = false;
+    const hold = () => store.holdFlowStep(card.id, card.entry, attempt, heldUntil(clock()));
+    // Right before anything goes out: this step is still ours (this computer may have slept past the hold), or nothing does.
+    const go = () => { if (!hold()) { lost = true; throw new Error("Another worker has this step now."); } went = true; };
+    const out: StepIo = { ...io, gh: (...asked) => { go(); return io.gh(...asked); }, shell: (...asked) => { go(); return io.shell(...asked); }, fetch: (...asked) => { go(); return io.fetch(...asked); },
+      mail: (...asked) => { go(); return (io.mail ?? sendThroughServer)(...asked); } };
     try {
-      outcome = await whileHeld(() => { store.holdFlowStep(card.id, card.entry, attempt, heldUntil(clock())); }, async () => stage.kind === "check" ? await runCheck(store, known.flow, stage, script!, card, copies ? step.build.result?.head ?? null : null, io)
+      outcome = await whileHeld(hold, async () => stage.kind === "check" ? await runCheck(store, known.flow, stage, script!, card, copies ? step.build.result?.head ?? null : null, out)
         : stage.kind === "sort" ? await sortCard(known.definition!, stage, card, key!, io)
         : stage.kind === "draft" ? await draftCard(store, known.definition!, stage, card, io, repo, now)
         : stage.kind === "skill" ? skill?.ok === true ? await askSkill(store, known.flow, known.definition!, stage, card, skill.skill, io, clock, attempt) : { state: "failed", said: skill?.said ?? "That skill can't run." }
-        : stage.kind === "request" ? await runRequest(stage, card, repo, io)
-        : stage.kind === "email" ? await sendEmail(stage, card, io, threadOf(store, card), repo)
-        : stage.kind === "tool" ? await useTool(store, stage, card, repo, io)
-        : await updateSource(store, stage, card, io, now));
+        : stage.kind === "request" ? await runRequest(stage, card, repo, out)
+        : stage.kind === "email" ? await sendEmail(stage, card, out, threadOf(store, card), repo)
+        : stage.kind === "tool" ? await useTool(store, stage, card, repo, io, go)
+        : await updateSource(store, stage, card, out, now));
     } catch (error) {
-      // The script may have run by then, and one never runs again by itself.
-      outcome = { state: stage.kind === "check" ? "failed" : "retry", said: error instanceof Error ? error.message : "It couldn't run." };
+      outcome = { state: went ? "unknown" : "retry", said: error instanceof Error ? error.message : "It couldn't run." };
     }
+    if (lost) continue;
+    if (outcome?.state === "unknown" && !went) outcome = { ...outcome, state: "retry" };
     // A skill step that asked something stays where it is until a person answers.
     if (outcome === null) continue;
     // Toolroll's own stop ended it: left like a step it stopped in the middle of, for the next pass to take up.
     if (outcome.state === "stopped") { store.holdFlowStep(card.id, card.entry, attempt, clock()); continue; }
-    // It went out and nothing came back: only a step that can run twice without harm is tried again by itself.
-    if (outcome.state === "unknown" && actsOutside(stage, card)) {
-      askWhetherItRan(store, known.flow, stage, { card: card.id, entry: card.entry, attempt }, `${outcome.said} ${cantTell(stage)}`, clock(), { ...(outcome.log === undefined ? {} : { log: keptLog(outcome.log) }), durationMs: clock().getTime() - now.getTime() });
+    // It went out and nothing came back: only a step that can run twice without harm is tried again by itself. Any other
+    // takes its own path for a failure, saying so, or asks its person.
+    const ran = stepRan(store.flowStepRun(card.id, card.entry)!.kind, stage), unsure = outcome.state === "unknown" && actsOutside(store, repo, ran, card);
+    if (unsure && stage.onFail !== null) outcome = { ...outcome, state: "failed", said: `${outcome.said} ${mayHaveActed(ran)}` };
+    else if (unsure) {
+      askWhetherItRan(store, { card: card.id, entry: card.entry, attempt, title: stage.title, decides: false }, `${outcome.said} ${cantTell(ran)}`, clock(), { ...(outcome.log === undefined ? {} : { log: keptLog(outcome.log) }), durationMs: clock().getTime() - now.getTime() });
       pass.problems.push(`flow card ${card.id}: ${outcome.said}`);
       continue;
     }
     if (outcome.state === "unknown") outcome = { ...outcome, state: "retry" };
-    settle(store, known.definition!, stage, card, attempt, outcome, clock(), clock().getTime() - now.getTime());
+    settle(store, known.definition!, stage, card, { attempt, tries: attempt - stops }, outcome, clock(), clock().getTime() - now.getTime());
     if (outcome.state === "retry") pass.problems.push(`flow card ${card.id}: ${outcome.said}`);
   }
   return pass;
@@ -263,12 +274,14 @@ async function subagentStep(store: Store, flow: FlowRow, definition: FlowDefinit
   }
   // Waiting on a person: its own question, or (v94) a tool call they approve first.
   if (store.openSubagentQuestionOn(card.id, card.entry) !== null) return true;
+  const stops = stopsOf(store.flowStepRun(card.id, card.entry));
   if (!claimStep(store, card, { stage: stage.id, kind: "subagent", script: null, scriptVersion: null }, now)) return true;
   pass.ran++;
-  const attempt = store.flowStepRun(card.id, card.entry)!.attempts;
+  const attempt = store.flowStepRun(card.id, card.entry)!.attempts, tries = attempt - stops;
+  const hold = () => store.holdFlowStep(card.id, card.entry, attempt, heldUntil(clock()));
   let outcome: SubagentOutcome;
   try {
-    outcome = await whileHeld(() => { store.holdFlowStep(card.id, card.entry, attempt, heldUntil(clock())); }, () => subagentTurn(store, flow, definition, stage, card, mate!, now, { ...(io.subagent === undefined ? {} : { turn: io.subagent }), ...(io.evidenceRoot === undefined ? {} : { evidenceRoot: io.evidenceRoot }),
+    outcome = await whileHeld(hold, () => subagentTurn(store, flow, definition, stage, card, mate!, now, { go: () => { if (!hold()) throw new Error("Another worker has this step now."); }, ...(io.subagent === undefined ? {} : { turn: io.subagent }), ...(io.evidenceRoot === undefined ? {} : { evidenceRoot: io.evidenceRoot }),
       ...(io.callTool === undefined ? {} : { callTool: io.callTool }), ...(io.listTools === undefined ? {} : { listTools: io.listTools }), ...(io.toolHome === undefined ? {} : { toolHome: io.toolHome }) }));
   } catch (error) {
     outcome = { state: "retry", said: error instanceof Error ? error.message : "It couldn't take its turn." };
@@ -276,9 +289,9 @@ async function subagentStep(store: Store, flow: FlowRow, definition: FlowDefinit
   const ended = clock();
   const kept = { log: outcome.log === undefined ? null : keptLog(outcome.log), durationMs: ended.getTime() - now.getTime(), ...(outcome.decisionJson === undefined ? {} : { decisionJson: outcome.decisionJson }) };
   if (outcome.state === "retry") {
-    if (attempt <= SUBAGENT_RETRY_MS.length) {
-      if (!store.finishFlowStep(card.id, card.entry, { state: "waiting", result: outcome.said, nextAt: new Date(ended.getTime() + SUBAGENT_RETRY_MS[attempt - 1]!).toISOString(), ...kept }, ended, attempt)) return true;
-      if (stage.kind !== "approval" && store.getFlowCard(card.id)?.entry === card.entry) store.updateFlowCard(card.id, { waiting: `${outcome.said} Trying again in ${attempt === 1 ? "a minute" : "5 minutes"}.` }, ended);
+    if (tries <= SUBAGENT_RETRY_MS.length) {
+      if (!store.finishFlowStep(card.id, card.entry, { state: "waiting", result: outcome.said, nextAt: new Date(ended.getTime() + SUBAGENT_RETRY_MS[tries - 1]!).toISOString(), ...kept }, ended, attempt)) return true;
+      if (stage.kind !== "approval" && store.getFlowCard(card.id)?.entry === card.entry) store.updateFlowCard(card.id, { waiting: `${outcome.said} Trying again in ${tries === 1 ? "a minute" : "5 minutes"}.` }, ended);
       pass.problems.push(`flow card ${card.id}: ${outcome.said}`);
       return true;
     }
@@ -297,20 +310,20 @@ async function subagentStep(store: Store, flow: FlowRow, definition: FlowDefinit
 
 /** Record what a step did and move the card: on for a pass, down its failure path for a fail, or wait to try again. One
  * write: a run that is over always has its card where that leads, wherever Toolroll stops. */
-function settle(store: Store, definition: FlowDefinition, stage: FlowStage, visit: FlowCardRow, attempt: number, outcome: Outcome, now: Date, durationMs: number): void {
-  store.transact(() => settleNow(store, definition, stage, visit, attempt, outcome, now, durationMs));
+function settle(store: Store, definition: FlowDefinition, stage: FlowStage, visit: FlowCardRow, run: { attempt: number; tries: number }, outcome: Outcome, now: Date, durationMs: number): void {
+  store.transact(() => settleNow(store, definition, stage, visit, run, outcome, now, durationMs));
 }
 
-function settleNow(store: Store, definition: FlowDefinition, stage: FlowStage, visit: FlowCardRow, attempt: number, outcome: Outcome, now: Date, durationMs: number): void {
+function settleNow(store: Store, definition: FlowDefinition, stage: FlowStage, visit: FlowCardRow, { attempt, tries }: { attempt: number; tries: number }, outcome: Outcome, now: Date, durationMs: number): void {
   // What went out is kept wherever the card is now, so a reply that comes back at once still finds it.
   if (outcome.state === "passed" && outcome.mail !== undefined) recordSent(store, visit, outcome.mail, now);
   const kept = { log: outcome.log === undefined ? null : keptLog(outcome.log), exitCode: outcome.exitCode ?? null, durationMs, ...(outcome.decisionJson === undefined ? {} : { decisionJson: outcome.decisionJson }) };
   // Someone may have moved the card while the step ran: the run keeps what it did, and the card stays where it was put.
   const here = (): FlowCardRow | null => { const card = store.getFlowCard(visit.id); return card !== null && card.state === "active" && card.entry === visit.entry ? card : null; };
   if (outcome.state === "retry") {
-    if (attempt <= RETRY_MS.length) {
-      if (store.finishFlowStep(visit.id, visit.entry, { state: "waiting", result: outcome.said, nextAt: new Date(now.getTime() + RETRY_MS[attempt - 1]!).toISOString(), ...kept }, now, attempt) && here())
-        store.updateFlowCard(visit.id, { waiting: `${outcome.said} Trying again in ${attempt === 1 ? 5 : 15} minutes.` }, now);
+    if (tries <= RETRY_MS.length) {
+      if (store.finishFlowStep(visit.id, visit.entry, { state: "waiting", result: outcome.said, nextAt: new Date(now.getTime() + RETRY_MS[tries - 1]!).toISOString(), ...kept }, now, attempt) && here())
+        store.updateFlowCard(visit.id, { waiting: `${outcome.said} Trying again in ${tries === 1 ? 5 : 15} minutes.` }, now);
       return;
     }
     outcome = { state: "failed", said: `${outcome.said} It didn't work after three tries.` };
@@ -514,7 +527,7 @@ const COMMENTED = JSON.stringify({ commented: true });
 /** Whether a failed `gh api` certainly posted nothing: it never ran, isn't signed in (its exit 4), never connected, or
  * GitHub said no (4xx, which gh ends its line with). Any other end, a 5xx included, may have come after the comment did. */
 const surelyNotPosted = (ran: ExecResult): boolean => neverRan(ran) || (ran.signal == null
-  && (ran.code === 4 || /\(HTTP 4\d\d\)\s*$|^error connecting to |\bdial tcp\b/m.test(ran.stderr)));
+  && (ran.code === 4 || /\(HTTP 4(?!08)\d\d\)\s*$|^error connecting to |\bdial tcp\b/m.test(ran.stderr)));
 /** Linear answered, and the answer was no. */
 class LinearSaid extends Error {}
 
@@ -535,7 +548,7 @@ async function updateSource(store: Store, stage: FlowStage, card: FlowCardRow, i
     const [, repo, what, number] = github;
     if (!commented) {
       const posted = await io.gh("gh", ["api", "-X", "POST", `repos/${repo}/issues/${number}/comments`, "-f", `body=${text}`], { timeoutMs: 20_000 });
-      if (posted.stoppedByPlane === true) return { state: "unknown", said: "Toolroll stopped while it was posting the comment." };
+      if (posted.stoppedByPlane === true) return { state: "stopped", said: "Toolroll stopped while it was posting the comment." };
       if (posted.timedOut) return { state: "unknown", said: "GitHub didn't answer in time." };
       const words = (posted.stderr || posted.stdout).trim().split("\n")[0]?.slice(0, 160) ?? "";
       if (posted.code !== 0) return surelyNotPosted(posted) ? { state: "retry", said: `GitHub didn't take the comment: ${words}.` } : { state: "unknown", said: `GitHub didn't confirm the comment${words === "" ? "" : `: ${words}`}.` };
@@ -555,7 +568,7 @@ async function updateSource(store: Store, stage: FlowStage, card: FlowCardRow, i
     const ask = async (query: string, variables: Record<string, unknown>) => {
       const response = await io.fetch(LINEAR_URL, { method: "POST", headers: { "content-type": "application/json", authorization: key }, body: JSON.stringify({ query, variables }), signal: AbortSignal.timeout(20_000) });
       const body = await response.json() as { data?: Record<string, unknown>; errors?: { message?: string }[] };
-      if (response.status >= 500) throw new Error(`Linear said: status ${response.status}.`);
+      if (response.status === 408 || response.status >= 500) throw new Error(`Linear said: status ${response.status}.`);
       if (!response.ok || (body.errors?.length ?? 0) > 0) throw new LinearSaid(`Linear said: ${(body.errors?.[0]?.message ?? `status ${response.status}`).slice(0, 160)}.`);
       return body.data ?? {};
     };

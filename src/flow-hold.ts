@@ -8,11 +8,11 @@ import { scaledMs } from "./flow-clock.js";
 const HOLD_MS = 90_000;
 const holdMs = (): number => Math.max(10_000, scaledMs(HOLD_MS));
 export const heldUntil = (now: Date): Date => new Date(now.getTime() + holdMs());
-/** A step that stopped Toolroll this many times isn't tried again by itself: it may be what stops it. */
+/** A step that stopped Toolroll this many times in a row isn't tried again by itself: it may be what stops it. */
 export const STOPPED_LIMIT = 4;
 
 /** Say `hold` again and again while `work` runs, on a timer of its own: a script may take an hour. */
-export async function whileHeld<T>(hold: () => void, work: () => Promise<T>): Promise<T> {
+export async function whileHeld<T>(hold: () => unknown, work: () => Promise<T>): Promise<T> {
   // A database too busy to say so now is asked again at the next beat; the hold outlasts several.
   const beat = setInterval(() => { try { hold(); } catch { /* the next beat */ } }, holdMs() / 6);
   beat.unref?.();

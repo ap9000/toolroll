@@ -4,7 +4,7 @@
  * on Monday mornings; and a person can undo a tool call with the action its
  * manager named — the same input, against a real MCP server.
  */
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,7 +15,7 @@ import { runFlowSteps, type StepIo } from "./flow-steps.js";
 import { moveCardInFlow } from "./flow-engine.js";
 import { addToolTo, validateToolSpec } from "./project-tools.js";
 import { answerSubagentQuestion } from "./subagent-work.js";
-import { grantTool, setToolRules } from "./subagent-tools.js";
+import { grantTool, receiptWords, setToolRules, type ToolIo } from "./subagent-tools.js";
 import { requestUndo, runRequestedUndos, sendSubagentWeeklies, undoCall, undoFor, weekOf } from "./subagent-week.js";
 import { claudeTurnRunner, SUBAGENT_TEMPLATES, type TurnRequest, type TurnRunner } from "./subagents.js";
 import { NO_OS_FENCE } from "../test/inside-fence.js";
@@ -133,4 +133,55 @@ test("a person undoes a call with the action its manager named: the same input, 
     ["add_label", "done", null, null], ["add_label", "done", null, null], ["remove_label", "done", urgent!.id, "alex"], ["remove_label", "failed", stuck!.id, "alex"], ["remove_label", "failed", stuck!.id, "alex"],
   ]);
   expect(weekOf(store, fresh, at(7)).calls).toMatchObject({ made: 2, undone: 1 });
+});
+
+describe("an undo that got no answer", () => {
+  let card: number, call: number;
+  const person = () => store.getSubagent(mate.id)!;
+  const receipts = () => store.subagentCallsOn(card).map(one => receiptWords(store, one));
+  const MAYBE = ["Done · alex asked to undo it, and no answer came: it may be undone. Look in desk", "alex asked · No answer: it may have gone through. Look in desk"];
+  beforeEach(async () => {
+    setToolRules(store, mate, "desk", { add_label: { use: "free", undo: "remove_label" }, remove_label: { use: "never" } }, "alex", T0, { widening: "proved" });
+    card = cardFor("Label the printer ticket");
+    await runFlowSteps(store, repo, at(1), io(turns({ action: "use_tool", tool: "desk.add_label", input: '{"ticket": "T-1", "label": "urgent"}', reason: "It's urgent." }, { action: "route", answer: "Done", reason: "Labelled." })));
+    call = store.subagentCallsOn(card)[0]!.id;
+  });
+
+  test("may have gone through: the card says so, it isn't offered or made again, and it isn't counted as undone", async () => {
+    let asked = 0;
+    const silent: ToolIo = { toolHome: dir, callTool: async () => { asked++; return { ok: false, problem: "It did not answer within 120 seconds.", unanswered: true }; } };
+    expect(await undoCall(store, person(), call, "alex", silent, at(2))).toEqual({ ok: false, said: "The undo got no answer, so it may have gone through. Look in desk before you do anything else." });
+    expect(receipts()).toEqual(MAYBE);
+    expect(undoFor(store, store.subagentCall(call)!)).toBeNull();
+    expect(await undoCall(store, person(), call, "alex", silent, at(3))).toEqual({ ok: false, said: "alex already asked to undo it. Look in desk before you do anything else." });
+    expect(weekOf(store, person(), at(4)).calls).toMatchObject({ made: 1, undone: 0 });
+    expect(asked).toBe(1);
+  });
+
+  test("Toolroll stopped in the middle of it: the worker's pass says the same once the call can't still be running, and tells whoever asked, once", async () => {
+    await new Promise<void>(begun => { void undoCall(store, person(), call, "alex", { toolHome: dir, callTool: () => { begun(); return new Promise(() => {}); } }, at(2)); });
+    expect(receipts()[0]).toBe("Done · being undone by alex");
+    const never: ToolIo = { toolHome: dir, callTool: async () => { throw new Error("made again"); } };
+    await runRequestedUndos(store, never, at(4));
+    expect(receipts()[0]).toBe("Done · being undone by alex");
+    for (const minute of [8, 9]) await runRequestedUndos(store, never, at(minute));
+    expect(receipts()).toEqual(MAYBE);
+    expect(store.subagentCallsOn(card)).toHaveLength(2);
+    expect(store.listNotifications("all").map(sent => [sent.recipient, sent.subject, sent.body])).toEqual([["alex", "Support: Was desk.remove_label done for “Label the printer ticket”?",
+      "You asked to undo a tool call, and no answer came, so it may have gone through. Look in desk before you do anything else."]]);
+  });
+
+  test("the worker began it just as the page was about to: it is made once, and the page doesn't call it failed", async () => {
+    const worker = openStore(join(dir, "orders.db")), grant = store.subagentGrant.bind(store);
+    try {
+      // Another process takes it between this one's look and its own claim.
+      const read = vi.spyOn(store, "subagentGrant").mockImplementation((...of) => {
+        for (const one of worker.pendingSubagentUndos()) worker.moveSubagentCall(one.id, ["approved"], { state: "running" }, at(2));
+        return grant(...of);
+      });
+      expect(await undoCall(store, person(), call, "alex", { toolHome: dir, callTool: async () => { throw new Error("made twice"); } }, at(2))).toEqual({ ok: true, said: "It's being undone now." });
+      expect(read).toHaveBeenCalled();
+      expect(receipts()).toEqual(["Done · being undone by alex", "alex approved · making it now"]);
+    } finally { worker.close(); }
+  });
 });

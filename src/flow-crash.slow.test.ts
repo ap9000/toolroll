@@ -132,7 +132,7 @@ describe("two processes work on the same workflow", () => {
     try {
       const run = running(store), clock = { now: new Date(Date.parse(run.started_at) + RESTART_MS) }, io = crashIo(dir, () => clock.now);
       for (let pass = 0; pass < 3; pass++) expect((await runFlowSteps(store, repo, clock.now, io)).ran).toBe(0);
-      const said = "Toolroll stopped in the middle of this step. Toolroll can't tell whether the email went out. Check your sent mail, then move the card on, or to another step and back to send it again.";
+      const said = "Toolroll stopped in the middle of this step. Toolroll can't tell whether the email went out. Check your sent mail, then use Move on the card: to the next step if it did, or to another step and back to send it again.";
       expect(store.getFlowCard(1)).toMatchObject({ stage: "mail", waiting: said });
       const asked = store.listNotifications("all").filter(one => one.subject.includes("Email them"));
       expect(asked.map(one => [one.recipient, one.subject, one.body])).toEqual([["alex", "Ship it: Did Email them finish for “Tidy the docs”?", said]]);

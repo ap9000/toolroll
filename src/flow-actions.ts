@@ -123,9 +123,9 @@ export async function runRequest(stage: FlowStage, card: FlowCardRow, repo: stri
   const log = `${request.method} ${shown}\n→ ${response.status} ${response.statusText}\n\n${clip(answered, 64_000)}`;
   const first = answered.trim().split("\n")[0]?.slice(0, 160) ?? "";
   if (response.ok) return { state: "passed", said: `${where} answered ${response.status}.`, log, output: answered };
-  // Busy means it wasn't done. Any other trouble at a server, or any at all once this was sent on, may have come after it was.
-  const busy = response.status === 429 || response.status === 503;
-  if (busy || response.status >= 500) return { state: busy && hops === 0 ? "retry" : "unknown", said: `${where} answered ${response.status}${first === "" ? "" : `: ${first}`}.`, log };
+  // Too many requests means it wasn't done. Trouble at a server, or any at all once this was sent on, may have come after it was.
+  const busy = response.status === 429;
+  if (busy || response.status === 408 || response.status >= 500) return { state: busy && hops === 0 ? "retry" : "unknown", said: `${where} answered ${response.status}${first === "" ? "" : `: ${first}`}.`, log };
   return { state: "failed", said: `${where} refused it (${response.status})${first === "" ? "" : `: ${first}`}.`, log, output: answered };
 }
 
@@ -227,13 +227,14 @@ export function toolWaiting(store: Store, stage: FlowStage, repo: string): strin
   return projectToolsOf(store, repo).some(one => one.name === wanted) ? null : `There's no tool called ${wanted || "(none)"} in this project. Add it on the Tools page.`;
 }
 
-export async function useTool(store: Store, stage: FlowStage, card: FlowCardRow, repo: string, io: { callTool?: ToolCaller; toolHome?: string; fenceAvailable?: () => boolean }): Promise<ActionOutcome> {
+export async function useTool(store: Store, stage: FlowStage, card: FlowCardRow, repo: string, io: { callTool?: ToolCaller; toolHome?: string; fenceAvailable?: () => boolean }, go: () => void = () => {}): Promise<ActionOutcome> {
   const call = stage.tool!;
   const tool = projectToolsOf(store, repo).find(one => one.name === call.server);
   if (tool === undefined) return { state: "retry", said: `There's no tool called ${call.server} in this project.` };
   const text = { title: card.title, description: card.description, note: card.note, outputs: card.outputs };
   const args = fillJson(JSON.parse(call.args), one => fillFlowText(one, text, filledAs(one))) as Record<string, unknown>;
   const values = readToolSecrets(repo, tool.name, io.toolHome);
+  go();
   const answer = await (io.callTool ?? ((spec, secrets, name, given) => callProjectTool(spec, secrets, name, given, { timeoutMs: 120_000, omitEnv: ALL_CREDENTIAL_ENV,
     server: toolServerFor(store, repo, { ...(io.toolHome === undefined ? {} : { home: io.toolHome }), ...(io.fenceAvailable === undefined ? {} : { available: io.fenceAvailable }) }) })))(tool.spec, values, call.name, args);
   if (!answer.ok) return { state: answer.unanswered === true ? "unknown" : "retry", said: `${call.server}: ${answer.problem}` };

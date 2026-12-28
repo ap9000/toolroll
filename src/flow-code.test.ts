@@ -139,7 +139,7 @@ describe("a code step", () => {
     expect(await ends(async () => ({ ...ok(), code: 1, stoppedByPlane: true }))).toMatchObject({ times: 1, card: { stage: "tally",
       waiting: expect.stringMatching(/^Toolroll stopped in the middle of this step\. Toolroll can't tell whether tally finished\. Look at what it changes/) } });
     expect(store.listNotifications("all").map(sent => [sent.recipient, sent.subject])).toEqual([["alex", "Leads: Did Tally finish for “Try”?"]]);
-    expect(await ends(async () => { throw new Error("The disk is full."); })).toMatchObject({ times: 1, card: { stage: "inbox", note: "The disk is full." } });
+    expect(await ends(async () => { throw new Error("The disk is full."); })).toMatchObject({ times: 1, card: { stage: "inbox", note: "The disk is full. No clear answer came, so tally may have finished. Look at what it changes." } });
   });
 
   test.runIf(macosFenceAvailable() || linuxFenceAvailable())("a script can't read Toolroll's own database, like an agent can't", async () => {
@@ -222,6 +222,14 @@ describe("a schedule's script and a worker that stops", () => {
     expect(store.listNotifications("all").map(sent => [sent.recipient, sent.subject, sent.body])).toEqual([["alex", "Leads: Did count finish?", said]]);
     // The next time is a new one: it runs.
     expect(await runFlowTriggers(store, repo, new Date(Date.parse(trigger().nextAt!) + 1000), tio(exec))).toMatchObject({ added: 1, problems: [] });
+  });
+
+  test("nothing runs from a worker that lost the time while it was getting ready", async () => {
+    // Just before the script starts, the schedule is no longer this worker's.
+    const lose = () => { store.swapFlowScriptRun(trigger().id, slot, trigger().cursor, null); return true; };
+    expect(await runFlowTriggers(store, repo, when(1), { ...tio(exec), fenceAvailable: lose })).toMatchObject({ added: 0, problems: [] });
+    expect(ran).toBe(0);
+    expect(trigger().lastOutcome).toBeNull();
   });
 
   test("a long one stays its worker's past its first hold: nobody is asked about it, and it ends as it should", async () => {

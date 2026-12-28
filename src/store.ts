@@ -12652,8 +12652,8 @@ export class Store {
       card: Number(row["card"]), flow: Number(row["flow"]), title: String(row["title"]), subagentTo: String(row["mine_to"]), personTo: String(row["later_to"]), by: String(row["later_actor"]), at: String(row["later_at"]) }), actor, actor, since);
   }
 
-  /** v97: undo calls a person asked for that aren't made yet. */
-  pendingSubagentUndos(): SubagentCallRow[] { return this.mapAll("SELECT * FROM subagent_call WHERE undo_of IS NOT NULL AND state = 'approved' ORDER BY id LIMIT 50", readSubagentCall); }
+  /** v97: undo calls a person asked for that aren't made yet, or are being made. */
+  pendingSubagentUndos(): SubagentCallRow[] { return this.mapAll("SELECT * FROM subagent_call WHERE undo_of IS NOT NULL AND state IN ('approved', 'running') ORDER BY id LIMIT 50", readSubagentCall); }
 
   /** v97: an undo that failed leaves the call as it was. */
   clearSubagentCallUndone(id: number, now: Date): void {
